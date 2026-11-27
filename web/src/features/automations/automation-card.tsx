@@ -8,8 +8,6 @@ import {
 } from "../../api/automation-json";
 import { getAutomation } from "../../api/automations";
 import { ApiError, useBaseUrlVersion } from "../../api/client";
-import type { NotificationDestination } from "../../api/notifications";
-import type { AutomationStep, Device, Entity } from "../../api/types";
 import { Button } from "../../components/button";
 import { Card } from "../../components/card";
 import { SegmentedControl } from "../../components/segmented-control";
@@ -17,20 +15,16 @@ import { cn } from "../../lib/utils";
 import { JsonCode } from "./automation-code";
 import {
   ConditionText,
-  entityLabelText,
   InitialVariables,
+  readWording,
   SentenceSequence,
   StackSequence,
   TriggerText,
 } from "./automation-read";
 import type { ReadContext } from "./automation-read";
-import {
-  automationEntityIds,
-  describeAutomationSteps,
-} from "./definition-tree";
+import { useAutomationReferences } from "./automation-references";
 import { readAutomationDocument } from "./document";
 import type { AutomationDocument, AutomationReadStyle } from "./document";
-import { collection } from "./resources";
 
 const paragraph = "my-[5px] text-label text-muted-foreground";
 const heading = "m-0 text-body font-semibold";
@@ -46,42 +40,10 @@ interface Props {
   entityLabels?: ReadonlyMap<string, string>;
   headingLevel?: 2 | 3 | 4;
 }
-type ChildStatus =
-  | { status: "loading" }
-  | { status: "missing" }
-  | { status: "error" }
-  | { status: "ready"; name: string };
 type ChildPreviewState =
   | { status: "loading" }
   | { status: "error"; message: string }
   | { status: "ready"; document: AutomationDocument };
-
-const referencedChildren = (steps: AutomationStep[]): string[] => {
-  const ids = new Set<string>();
-  const visit = (sequence: AutomationStep[]) => {
-    for (const step of sequence) {
-      if (step.kind === "sub_automation") {
-        ids.add(step.automation_id);
-      }
-      if (step.kind === "if") {
-        visit(step.then);
-        if (step.else) {
-          visit(step.else);
-        }
-      }
-      if (step.kind === "choose") {
-        for (const branch of step.branches) {
-          visit(branch.steps);
-        }
-        if (step.default) {
-          visit(step.default);
-        }
-      }
-    }
-  };
-  visit(steps);
-  return [...ids];
-};
 
 const CardContent = ({
   document,
@@ -100,110 +62,8 @@ const CardContent = ({
 }) => {
   const [style, setStyle] = useState<AutomationReadStyle>("sentence");
   const [child, setChild] = useState<string | null>(null);
-  const [childNamesState, setChildNamesState] = useState<{
-    key: string;
-    names: Record<string, ChildStatus>;
-  } | null>(null);
-  const [referenceNames, setReferenceNames] = useState<{
-    key: string;
-    entities: Entity[];
-    devices: Device[];
-    destinations: NotificationDestination[];
-  } | null>(null);
+  const references = useAutomationReferences(document, entityLabels);
   const opener = useRef<HTMLButtonElement | null>(null);
-  const backend = useBaseUrlVersion();
-  const childIdsKey = JSON.stringify(
-    referencedChildren(document.definition.steps)
-  );
-  const childrenKey = `${backend}:${childIdsKey}`;
-  const childIds: string[] = JSON.parse(childIdsKey);
-  const childNames: Record<string, ChildStatus> =
-    childNamesState?.key === childrenKey
-      ? childNamesState.names
-      : Object.fromEntries(
-          childIds.map((id) => [id, { status: "loading" as const }])
-        );
-  const needsEntityNames =
-    !entityLabels && automationEntityIds(document.definition).length > 0;
-  const needsDestinationNames =
-    describeAutomationSteps(document.definition.steps).notificationCount > 0;
-  const referenceKey = `${backend}:${needsEntityNames}:${needsDestinationNames}`;
-  const referenceNamesForRender =
-    referenceNames?.key === referenceKey
-      ? referenceNames
-      : { entities: [], devices: [], destinations: [] };
-  const { entities, devices, destinations } = referenceNamesForRender;
-  useEffect(() => {
-    const controller = new AbortController();
-    const ids: string[] = JSON.parse(childIdsKey);
-    const initialNames: Record<string, ChildStatus> = Object.fromEntries(
-      ids.map((id) => [id, { status: "loading" as const }])
-    );
-    const update = (id: string, status: ChildStatus) => {
-      setChildNamesState((previous) => {
-        const names =
-          previous?.key === childrenKey ? previous.names : initialNames;
-        return { key: childrenKey, names: { ...names, [id]: status } };
-      });
-    };
-    const load = async (id: string) => {
-      try {
-        const value = await getAutomation(id, controller.signal);
-        const valid = readAutomationDocument(
-          automationJsonSource(value.definition)
-        );
-        if (!controller.signal.aborted) {
-          update(id, { status: "ready", name: valid.definition.name });
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) {
-          update(id, {
-            status:
-              error instanceof ApiError && error.status === 404
-                ? "missing"
-                : "error",
-          });
-        }
-      }
-    };
-    for (const id of ids) {
-      void load(id);
-    }
-    return () => controller.abort();
-  }, [childIdsKey, childrenKey]);
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      const [entityValues, deviceValues, destinationValues] = await Promise.all(
-        [
-          needsEntityNames
-            ? collection<Entity>("/v1/entities").catch((): Entity[] => [])
-            : Promise.resolve<Entity[]>([]),
-          needsEntityNames
-            ? collection<Device>("/v1/devices").catch((): Device[] => [])
-            : Promise.resolve<Device[]>([]),
-          needsDestinationNames
-            ? collection<NotificationDestination>(
-                "/v1/notification-destinations"
-              ).catch((): NotificationDestination[] => [])
-            : Promise.resolve<NotificationDestination[]>([]),
-        ]
-      );
-      if (active) {
-        setReferenceNames({
-          key: referenceKey,
-          entities: entityValues,
-          devices: deviceValues,
-          destinations: destinationValues,
-        });
-      }
-    };
-    // Names are best effort: a failed read leaves each reference labeled by its ID.
-    void load();
-    return () => {
-      active = false;
-    };
-  }, [needsDestinationNames, needsEntityNames, referenceKey]);
   const inspect = (id: string, button: HTMLButtonElement) => {
     opener.current = button;
     setChild(id);
@@ -227,29 +87,7 @@ const CardContent = ({
       target.focus();
     });
   }, []);
-  const ctx: ReadContext = {
-    document,
-    inspect,
-    entityLabel: (id) => {
-      if (entityLabels) {
-        return entityLabels.get(id);
-      }
-      const found = entities.find((item) => item.id === id);
-      return (
-        found &&
-        entityLabelText(
-          found.name,
-          devices.find((item) => item.id === found.device_id)?.name
-        )
-      );
-    },
-    destinationName: (id) => destinations.find((item) => item.id === id)?.name,
-    childName: (id) => {
-      const state = childNames[id];
-      return state?.status === "ready" ? state.name : undefined;
-    },
-    childMissing: (id) => childNames[id]?.status === "missing",
-  };
+  const ctx: ReadContext = { ...references, inspect };
   const { definition } = document;
   return (
     <>
@@ -268,7 +106,7 @@ const CardContent = ({
                   · Trigger {trigger.id}
                 </Fragment>
               ))
-            : "Manual only · no automatic Triggers"}
+            : readWording.manualOnly}
         </p>
         {definition.conditions && (
           <>

@@ -144,7 +144,10 @@ const commandedValue = (
 
 export const createCoreHandlers = (
   overrides: Entity[] = [],
-  { commandDelayMs }: { commandDelayMs?: number } = {}
+  {
+    commandDelayMs,
+    extraDevices = [],
+  }: { commandDelayMs?: number; extraDevices?: Device[] } = {}
 ) => {
   const entities = new Map(
     [...createEntities(), ...overrides].map((entity) => [entity.id, entity])
@@ -164,6 +167,7 @@ export const createCoreHandlers = (
     adapter_name: name,
     name_override: null,
   }));
+  devices.push(...extraDevices);
   let commandNumber = 0;
   return [
     artworkHandler,

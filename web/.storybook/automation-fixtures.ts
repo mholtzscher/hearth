@@ -7,7 +7,7 @@ import { entityId } from "./fixtures";
 /** Synthetic saved definitions; these do not execute or establish device effects. */
 export const automationId = "aut_01920000-0000-7000-8000-000000000001";
 export const childAutomationId = "aut_01920000-0000-7000-8000-000000000002";
-const destinationId = "ndst_01920000-0000-7000-8000-000000000003";
+export const destinationId = "ndst_01920000-0000-7000-8000-000000000003";
 const definitionSource = `{
   "name": "Hallway light at dusk",
   "enabled": true,
