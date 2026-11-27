@@ -26,6 +26,8 @@ export type PlainPart =
   | string
   | { entity: string }
   | { automation: string }
+  /** A link to one retained Run or Skip of an Automation. */
+  | { history: { automation: string; entry: string; text: string } }
   /** Household-supplied text, such as a notification message, shown in quotes. */
   | { quote: string }
   /** An Automation expression, which has no plain form. */
@@ -362,6 +364,38 @@ const statePhrase = (entity: string, predicate: Predicate): PlainPart[] => [
   predicate.negated ? " is not " : " is ",
   predicate.words,
 ];
+
+/**
+ * A recorded State value in words, as "Garage door was 40 % open". The value
+ * is canonical, like an operand; anything not recognised returns undefined.
+ */
+export const readingPhrase = (
+  facts: PlainFacts,
+  entityId: string,
+  pointer: string,
+  value: unknown
+): Phrase | undefined => {
+  const entity = facts.entity(entityId);
+  if (!entity) {
+    return undefined;
+  }
+  if (entity.type === "hearth.cover/v1" && pointer === "/position") {
+    const predicate = coverPredicate({
+      value_pointer: pointer,
+      operator: "eq",
+      operand: value,
+    });
+    return predicate && [{ entity: entityId }, ` was ${predicate.words}`];
+  }
+  const words =
+    valueWords(entity, pointer, value) ?? quantityWords(entity, pointer, value);
+  if (words === undefined) {
+    return undefined;
+  }
+  return pointer
+    ? [{ entity: entityId }, ` ${fieldWords(pointer)} was ${words}`]
+    : [{ entity: entityId }, ` was ${words}`];
+};
 
 // Triggers
 

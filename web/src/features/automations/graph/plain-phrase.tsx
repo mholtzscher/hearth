@@ -40,6 +40,16 @@ const Part = ({
       </Link>
     );
   }
+  if ("history" in part) {
+    return (
+      <Link
+        className={readLinkClass}
+        to={`/automations/${encodeURIComponent(part.history.automation)}?history_id=${encodeURIComponent(part.history.entry)}`}
+      >
+        {part.history.text}
+      </Link>
+    );
+  }
   if ("quote" in part) {
     return `“${part.quote}”`;
   }

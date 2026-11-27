@@ -2,8 +2,28 @@ import type { ReactNode } from "react";
 
 import { cn } from "../../../lib/utils";
 
-/** The plan cannot know which way a Run goes; a run view marks the path it took. */
-export type GraphPathTaken = "unknown";
+/**
+ * Whether a Run went along a connector. A plan, and the parts a running Run
+ * has not reached yet, are `unknown` and drawn neutrally.
+ */
+export type GraphPathTaken = "unknown" | "taken" | "not-taken";
+
+/** Connector colors: the afterglow orange for the path taken, quieter than neutral for the path not taken. */
+export const pathLine: Record<GraphPathTaken, string> = {
+  unknown: "bg-gray-5",
+  taken: "bg-orange",
+  "not-taken": "bg-gray-4",
+};
+export const pathBorder: Record<GraphPathTaken, string> = {
+  unknown: "border-gray-5",
+  taken: "border-orange",
+  "not-taken": "border-gray-4",
+};
+const pathBefore: Record<GraphPathTaken, string> = {
+  unknown: "before:bg-gray-5",
+  taken: "before:bg-orange",
+  "not-taken": "before:bg-gray-4",
+};
 
 export interface GraphSequenceItem {
   /** The node or fork id; unique within the graph. */
@@ -35,15 +55,21 @@ export const GraphSequence = ({
     aria-labelledby={labelledBy}
     className={cn("m-0 flex list-none flex-col p-0", className)}
   >
-    {items.map((item) => (
-      <li
-        key={item.id}
-        data-slot="graph-sequence-item"
-        data-taken={item.taken ?? "unknown"}
-        className="before:bg-gray-5 relative flex flex-col items-center pt-6 before:absolute before:top-0 before:left-1/2 before:h-6 before:w-px first:pt-0 first:before:hidden"
-      >
-        {item.content}
-      </li>
-    ))}
+    {items.map((item) => {
+      const taken = item.taken ?? "unknown";
+      return (
+        <li
+          key={item.id}
+          data-slot="graph-sequence-item"
+          data-taken={taken}
+          className={cn(
+            "relative flex flex-col items-center pt-6 before:absolute before:top-0 before:left-1/2 before:h-6 before:w-px first:pt-0 first:before:hidden",
+            pathBefore[taken]
+          )}
+        >
+          {item.content}
+        </li>
+      );
+    })}
   </ol>
 );

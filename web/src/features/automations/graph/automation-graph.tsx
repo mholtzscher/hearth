@@ -3,8 +3,15 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { JsonPath } from "../../../api/automation-json";
-import type { AutomationTrigger } from "../../../api/types";
+import { automationJsonSource } from "../../../api/automation-json";
+import type {
+  AutomationBranchCondition,
+  AutomationDefinition,
+  AutomationHistoryEntry,
+  AutomationTrigger,
+} from "../../../api/types";
 import { cn } from "../../../lib/utils";
+import { useMinuteClock } from "../../views/cards/observation";
 import {
   ChoosePathTitle,
   ConditionText,
@@ -20,11 +27,27 @@ import type { AutomationReferences } from "../automation-references";
 import { assertNever } from "../definition-tree";
 import { readAutomationDocument } from "../document";
 import type { AutomationDocument } from "../document";
+import {
+  admissionWords,
+  causeWords,
+  executionWords,
+  phraseText,
+  runSummary,
+  runTime,
+  startSkipWords,
+  unreachedWords,
+} from "../plain-run-wording";
+import type { RunWords } from "../plain-run-wording";
 import { plainCondition, plainStep, plainTrigger } from "../plain-wording";
 import type { Phrase } from "../plain-wording";
+import { snapshotStep } from "../run-evidence";
 import { GraphFork, graphForkWidth, graphSideWidth } from "./graph-fork";
 import type { GraphForkSide } from "./graph-fork";
-import { describeAutomationGraph, sideRejoins } from "./graph-model";
+import {
+  describeAutomationGraph,
+  graphAdmissionId,
+  sideRejoins,
+} from "./graph-model";
 import type {
   GraphFork as GraphForkModel,
   GraphLinearStep,
@@ -33,10 +56,16 @@ import type {
   GraphSide,
 } from "./graph-model";
 import { GraphNode } from "./graph-node";
-import type { GraphNodeKind } from "./graph-node";
+import type {
+  GraphNodeKind,
+  GraphNodeState,
+  GraphNodeStatus,
+} from "./graph-node";
 import { GraphSequence } from "./graph-sequence";
 import type { GraphSequenceItem } from "./graph-sequence";
 import { PlainPhrase } from "./plain-phrase";
+import { describeRunOnGraph, graphSteps } from "./run-overlay";
+import type { RunNodeState, RunOverlay } from "./run-overlay";
 
 /**
  * `plain` words the plan for the household and falls back to the exact
@@ -68,6 +97,8 @@ const plainWording = {
   otherwiseCarryOn: "Otherwise: carry on",
   check: "Check",
   end: "End",
+  stepsOmitted:
+    "Steps not shown: a Skip keeps only its Triggers and Only if check",
 } as const;
 
 const plainKindLabel: Partial<Record<GraphLinearStep["kind"], string>> = {
@@ -87,11 +118,129 @@ const stepKind: Record<GraphLinearStep["kind"], GraphNodeKind> = {
   read_state: "data",
 };
 
+interface RunContext {
+  overlay: RunOverlay;
+  snapshot: AutomationDefinition;
+  now: Date;
+  /** A Skip drawn without its revision's Steps, which it does not retain. */
+  stepsOmitted: boolean;
+}
+
 interface GraphContext {
   refs: AutomationReferences;
   wording: AutomationGraphWording;
   triggers: readonly AutomationTrigger[];
+  run?: RunContext;
 }
+
+const nodeStates: Record<RunNodeState, GraphNodeState> = {
+  done: "done",
+  failed: "failed",
+  running: "running",
+  interrupted: "interrupted",
+  skipped: "skipped",
+  "not-reached": "not-reached",
+  upcoming: "upcoming",
+};
+
+const toStatus = (ctx: GraphContext, words: RunWords): GraphNodeStatus => ({
+  tone: words.tone,
+  outcome: words.outcome,
+  ...(words.at ? { at: words.at } : {}),
+  ...(words.evidence
+    ? { evidence: <PlainPhrase ctx={ctx.refs} phrase={words.evidence} /> }
+    : {}),
+  ...(words.code ? { code: words.code } : {}),
+  ...(words.pending ? { pending: true } : {}),
+});
+
+const runStepOf = (run: RunContext) => (id: string) =>
+  snapshotStep(run.snapshot, id);
+
+/** A Step's or check's state and status in the drawn Run, if a Run is drawn. */
+const runStatus = (
+  ctx: GraphContext,
+  id: string
+): { state: GraphNodeState; status: GraphNodeStatus } | undefined => {
+  const { run } = ctx;
+  const node = run?.overlay.nodes.get(id);
+  if (!run || !node) {
+    return undefined;
+  }
+  const words = node.execution
+    ? executionWords(
+        ctx.refs,
+        node.execution,
+        run.snapshot,
+        runStepOf(run),
+        run.now
+      )
+    : unreachedWords(node.state === "upcoming");
+  return { state: nodeStates[node.state], status: toStatus(ctx, words) };
+};
+
+/** When the entry began: a Run's start, or the moment a Skip was recorded. */
+const entryTime = (run: RunContext) => {
+  const { entry } = run.overlay;
+  return runTime(
+    entry.kind === "run" ? entry.run.started_at : entry.skip.skipped_at,
+    run.now
+  );
+};
+
+const startStatus = (ctx: GraphContext, run: RunContext): GraphNodeStatus => {
+  const { overlay } = run;
+  if (
+    overlay.skipReason === "automation_busy" ||
+    overlay.skipReason === "stale_fact"
+  ) {
+    return toStatus(ctx, startSkipWords(overlay.skipReason, entryTime(run)));
+  }
+  const cause = causeWords(ctx.refs, overlay.cause, ctx.triggers);
+  // A Skip matched but started nothing, so its cause reads as a match.
+  const phrase =
+    overlay.entry.kind === "run"
+      ? cause
+      : [
+          "Matched: ",
+          ...cause.map((part, index) =>
+            index === 0 && typeof part === "string"
+              ? part.replace(/^Started /u, "")
+              : part
+          ),
+        ];
+  return {
+    tone: "ok",
+    outcome: <PlainPhrase ctx={ctx.refs} phrase={phrase} />,
+    at: entryTime(run),
+  };
+};
+
+const admissionStatus = (
+  ctx: GraphContext,
+  run: RunContext,
+  condition: AutomationBranchCondition
+): { state: GraphNodeState; status: GraphNodeStatus } => {
+  const { overlay } = run;
+  const state =
+    nodeStates[overlay.nodes.get(graphAdmissionId)?.state ?? "not-reached"];
+  if (overlay.admission === "not-configured" || state === "not-reached") {
+    return { state, status: toStatus(ctx, unreachedWords(false)) };
+  }
+  return {
+    state,
+    status: toStatus(
+      ctx,
+      admissionWords(
+        ctx.refs,
+        overlay.admission,
+        condition,
+        [...overlay.admissionResults.values()],
+        entryTime(run)
+      )
+    ),
+  };
+};
 
 const conditionPhrase = (
   ctx: GraphContext,
@@ -150,6 +299,7 @@ const StepNode = ({
     ctx.wording === "plain" && step.kind === "function"
       ? "data"
       : stepKind[step.kind];
+  const run = runStatus(ctx, node.id);
   return (
     <GraphNode
       kind={kind}
@@ -159,6 +309,8 @@ const StepNode = ({
         )
       }
       nodeId={node.id}
+      state={run?.state}
+      status={run?.status}
     >
       {wording ? (
         <>
@@ -209,6 +361,97 @@ const TriggerLine = ({
   );
 };
 
+const StartNode = ({
+  ctx,
+  node,
+}: {
+  ctx: GraphContext;
+  node: Extract<GraphNodeModel, { type: "start" }>;
+}) => {
+  const plain = ctx.wording === "plain";
+  const matched = ctx.run?.overlay.matchedTriggerIds;
+  return (
+    <GraphNode
+      kind="start"
+      label="When"
+      nodeId={node.id}
+      state={
+        ctx.run
+          ? nodeStates[ctx.run.overlay.nodes.get(node.id)?.state ?? "done"]
+          : undefined
+      }
+      status={ctx.run && startStatus(ctx, ctx.run)}
+    >
+      {node.triggers.length > 0 ? (
+        <ul className="m-0 list-none p-0">
+          {node.triggers.map(({ trigger, path }, index) => (
+            <li
+              key={trigger.id}
+              data-matched={matched ? matched.includes(trigger.id) : undefined}
+              className="data-[matched=false]:text-muted-foreground"
+            >
+              <TriggerLine
+                ctx={ctx}
+                trigger={trigger}
+                path={path}
+                index={index}
+              />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        (plain ? plainWording : readWording).manualOnly
+      )}
+      <InitialVariables ctx={ctx.refs} />
+    </GraphNode>
+  );
+};
+
+const EndNode = ({
+  ctx,
+  node,
+}: {
+  ctx: GraphContext;
+  node: Extract<GraphNodeModel, { type: "end" }>;
+}) => {
+  const plain = ctx.wording === "plain";
+  const { run } = ctx;
+  if (run?.stepsOmitted) {
+    return (
+      <GraphNode kind="end" nodeId={node.id} state="not-reached">
+        {plainWording.stepsOmitted}
+      </GraphNode>
+    );
+  }
+  const reached = run?.overlay.nodes.get(node.id)?.state;
+  const entry = run?.overlay.entry;
+  let status: GraphNodeStatus | undefined;
+  if (
+    run &&
+    reached === "done" &&
+    entry?.kind === "run" &&
+    entry.run.status === "succeeded"
+  ) {
+    status = toStatus(ctx, {
+      tone: "ok",
+      outcome: "Finished",
+      at: runTime(entry.run.completed_at, run.now),
+    });
+  } else if (run) {
+    status = toStatus(ctx, unreachedWords(reached === "upcoming"));
+  }
+  return (
+    <GraphNode
+      kind="end"
+      nodeId={node.id}
+      state={reached ? nodeStates[reached] : undefined}
+      status={status}
+    >
+      {(plain ? plainWording : exactWording).end}
+    </GraphNode>
+  );
+};
+
 const NodeView = ({
   ctx,
   node,
@@ -216,30 +459,9 @@ const NodeView = ({
   ctx: GraphContext;
   node: GraphNodeModel;
 }) => {
-  const plain = ctx.wording === "plain";
   switch (node.type) {
     case "start": {
-      return (
-        <GraphNode kind="start" label="When" nodeId={node.id}>
-          {node.triggers.length > 0 ? (
-            <ul className="m-0 list-none p-0">
-              {node.triggers.map(({ trigger, path }, index) => (
-                <li key={trigger.id}>
-                  <TriggerLine
-                    ctx={ctx}
-                    trigger={trigger}
-                    path={path}
-                    index={index}
-                  />
-                </li>
-              ))}
-            </ul>
-          ) : (
-            (plain ? plainWording : readWording).manualOnly
-          )}
-          <InitialVariables ctx={ctx.refs} />
-        </GraphNode>
-      );
+      return <StartNode ctx={ctx} node={node} />;
     }
     case "step": {
       return <StepNode ctx={ctx} node={node} />;
@@ -253,11 +475,7 @@ const NodeView = ({
       );
     }
     case "end": {
-      return (
-        <GraphNode kind="end" nodeId={node.id}>
-          {(plain ? plainWording : exactWording).end}
-        </GraphNode>
-      );
+      return <EndNode ctx={ctx} node={node} />;
     }
     default: {
       return assertNever(node);
@@ -322,14 +540,20 @@ const sequenceItems = (
 ): { items: GraphSequenceItem[]; width: number } => {
   let width = graphSideWidth;
   const items = sequence.map((item): GraphSequenceItem => {
+    const taken = ctx.run?.overlay.into.get(item.id) ?? "unknown";
     if (item.type !== "fork") {
-      return { id: item.id, content: <NodeView ctx={ctx} node={item} /> };
+      return {
+        id: item.id,
+        taken,
+        content: <NodeView ctx={ctx} node={item} />,
+      };
     }
     const sides = forkSides(ctx, item);
     // The side's own 12px padding on each side surrounds the inner fork.
     width = Math.max(width, graphForkWidth(sides) + 24);
     return {
       id: item.id,
+      taken,
       content: <ForkView ctx={ctx} fork={item} sides={sides} />,
     };
   });
@@ -339,6 +563,7 @@ const sequenceItems = (
 const forkSides = (ctx: GraphContext, fork: GraphForkModel): GraphForkSide[] =>
   fork.sides.map((side) => {
     const label = sideLabel(ctx, side);
+    const taken = ctx.run?.overlay.sides.get(side.id) ?? "unknown";
     const ends =
       side.sequence.length > 0 &&
       side.sequence.every((item) => item.type === "stop");
@@ -349,6 +574,7 @@ const forkSides = (ctx: GraphContext, fork: GraphForkModel): GraphForkSide[] =>
         label,
         items: [],
         rejoins: false,
+        taken,
         endNodeId: side.sequence[0]?.id,
       };
     }
@@ -358,6 +584,7 @@ const forkSides = (ctx: GraphContext, fork: GraphForkModel): GraphForkSide[] =>
       label,
       items,
       rejoins: sideRejoins(side),
+      taken,
       maxWidth: width,
     };
   });
@@ -375,9 +602,12 @@ const ForkView = ({
   const plain = ctx.wording === "plain";
   switch (check.type) {
     case "admission": {
+      const run = ctx.run && admissionStatus(ctx, ctx.run, check.condition);
       return (
         <GraphFork
           label="Only if"
+          state={run?.state}
+          status={run?.status}
           check={
             plain ? (
               <PlainPhrase
@@ -416,9 +646,12 @@ const ForkView = ({
             plainWording.choose
           );
       }
+      const run = runStatus(ctx, fork.id);
       return (
         <GraphFork
           label={(plain ? plainWording : exactWording).check}
+          state={run?.state}
+          status={run?.status}
           check={text}
           nodeId={fork.id}
           sides={sides}
@@ -431,24 +664,131 @@ const ForkView = ({
   }
 };
 
+/** A Step's household name for the summary sentence, or its kind and id. */
+const stepName =
+  (ctx: GraphContext, snapshot: AutomationDefinition) => (id: string) => {
+    const step = snapshotStep(snapshot, id);
+    if (!step) {
+      return id;
+    }
+    const text = (phrase: Phrase) =>
+      phraseText(phrase, ctx.refs.entityLabel, ctx.refs.childName);
+    if (step.kind === "if") {
+      return text(plainCondition(ctx.refs, step.conditions, [], ctx.triggers));
+    }
+    if (step.kind === "choose") {
+      return plainWording.choose;
+    }
+    const wording = plainStep(ctx.refs, step);
+    return wording ? text(wording.phrase) : `${stepKindText(step.kind)} ${id}`;
+  };
+
 const GraphBody = ({
   document,
   entityLabels,
   wording,
   labelledBy,
+  historyEntry,
+  stepsOmitted,
 }: {
   document: AutomationDocument;
   entityLabels?: ReadonlyMap<string, string>;
   wording: AutomationGraphWording;
   labelledBy: string;
+  historyEntry?: AutomationHistoryEntry;
+  stepsOmitted: boolean;
 }) => {
+  const summaryId = useId();
   const refs = useAutomationReferences(document, entityLabels);
+  // "Today" for run times follows the cards' minute clock.
+  const now = new Date(useMinuteClock());
   const graph = describeAutomationGraph(document.definition);
-  const { items } = sequenceItems(
-    { refs, wording, triggers: document.definition.triggers },
-    graph.sequence
+  const overlay = historyEntry && describeRunOnGraph(graph, historyEntry);
+  const ctx: GraphContext = {
+    refs,
+    wording,
+    triggers: document.definition.triggers,
+    ...(overlay
+      ? {
+          run: {
+            overlay,
+            snapshot: document.definition,
+            now,
+            stepsOmitted,
+          },
+        }
+      : {}),
+  };
+  const { items } = sequenceItems(ctx, graph.sequence);
+  return (
+    <>
+      {overlay && (
+        <p
+          id={summaryId}
+          data-slot="automation-graph-summary"
+          className="text-label text-gray-9 m-0 mb-4"
+        >
+          {runSummary({
+            entry: overlay.entry,
+            at: overlay.stoppedAt ?? overlay.runningAt,
+            total: graphSteps(graph).length,
+            stepName: stepName(ctx, document.definition),
+          })}
+        </p>
+      )}
+      <GraphSequence labelledBy={labelledBy} items={items} />
+    </>
   );
-  return <GraphSequence labelledBy={labelledBy} items={items} />;
+};
+
+/**
+ * The definition a history entry is drawn on: a Run's own snapshot; for a
+ * Skip, which keeps no snapshot, the given document when it is the revision the
+ * Skip matched, else only what the Skip retains (its matched Triggers and the
+ * admission Conditions it decided on).
+ */
+const drawnDocument = (
+  document: AutomationDocument,
+  entry: AutomationHistoryEntry | undefined,
+  revision: number | undefined
+): {
+  document: AutomationDocument;
+  stepsOmitted: boolean;
+  validate: boolean;
+} => {
+  if (!entry) {
+    return { document, stepsOmitted: false, validate: true };
+  }
+  if (entry.kind === "run") {
+    return {
+      document: {
+        source: automationJsonSource(entry.run.snapshot),
+        definition: entry.run.snapshot,
+      },
+      stepsOmitted: false,
+      validate: true,
+    };
+  }
+  const { skip } = entry;
+  if (revision === skip.revision) {
+    return { document, stepsOmitted: false, validate: true };
+  }
+  const decision = skip.condition_decision;
+  const definition: AutomationDefinition = {
+    name: skip.automation_name,
+    enabled: true,
+    triggers: skip.matched_triggers,
+    ...(decision.mode === "not_configured"
+      ? {}
+      : { conditions: decision.snapshot }),
+    steps: [],
+  };
+  // Core retained this evidence; it is not an authored definition to validate.
+  return {
+    document: { source: automationJsonSource(definition), definition },
+    stepsOmitted: true,
+    validate: false,
+  };
 };
 
 interface AutomationGraphProps {
@@ -460,6 +800,13 @@ interface AutomationGraphProps {
   headingLevel?: 2 | 3 | 4;
   /** Entity names the host already has; without them the graph reads them from Core. */
   entityLabels?: ReadonlyMap<string, string>;
+  /**
+   * A retained Run or Skip to draw: its path in orange and each reached
+   * node's outcome. A Run is drawn on its own snapshot, not on `document`.
+   */
+  historyEntry?: AutomationHistoryEntry;
+  /** The revision `document` is at, so a Skip of that revision can show its Steps. */
+  documentRevision?: number;
   className?: string;
 }
 
@@ -473,17 +820,24 @@ export const AutomationGraph = ({
   wording = "plain",
   headingLevel = 3,
   entityLabels,
+  historyEntry,
+  documentRevision,
   className,
 }: AutomationGraphProps) => {
   const headingId = useId();
   const Heading = `h${headingLevel}` as const;
-  let valid: AutomationDocument | undefined;
+  const drawn = drawnDocument(document, historyEntry, documentRevision);
+  let valid: AutomationDocument | undefined = drawn.validate
+    ? undefined
+    : drawn.document;
   let message = "Invalid definition";
-  try {
-    valid = readAutomationDocument(document.source);
-  } catch (error) {
-    if (error instanceof Error) {
-      ({ message } = error);
+  if (drawn.validate) {
+    try {
+      valid = readAutomationDocument(drawn.document.source);
+    } catch (error) {
+      if (error instanceof Error) {
+        ({ message } = error);
+      }
     }
   }
   return (
@@ -492,6 +846,7 @@ export const AutomationGraph = ({
       aria-label={valid ? undefined : "Automation graph"}
       data-slot="automation-graph"
       data-wording={wording}
+      data-history={historyEntry?.kind}
       className={cn("min-w-0 [overflow-wrap:anywhere]", className)}
     >
       {valid ? (
@@ -504,6 +859,8 @@ export const AutomationGraph = ({
             entityLabels={entityLabels}
             wording={wording}
             labelledBy={headingId}
+            historyEntry={historyEntry}
+            stepsOmitted={drawn.stepsOmitted}
           />
         </>
       ) : (

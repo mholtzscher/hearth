@@ -28,9 +28,7 @@ import type {
   AutomationHistorySummary,
   AutomationRun,
   AutomationSkip,
-  AutomationSkipReason,
   AutomationTrigger,
-  AutomationValueFailure,
   Collection,
   AutomationDeviceFact,
   Device,
@@ -60,6 +58,12 @@ import {
 import { AutomationCard } from "../features/automations/automation-card";
 import { entityLabelText } from "../features/automations/automation-read";
 import { fromSavedAutomation } from "../features/automations/document";
+import {
+  delayDueAt,
+  skipReasonNote,
+  snapshotStep,
+  valueFailureLabel,
+} from "../features/automations/run-evidence";
 import { Canvas } from "../features/dashboards/canvas";
 import { useOptionalWorkspace } from "../features/workspace/workspace";
 import {
@@ -72,16 +76,6 @@ import AutomationStepTree, {
   AutomationConditionTree,
   AutomationVariables,
 } from "./automation-step-tree.tsx";
-
-const failureLabel = (failure: AutomationValueFailure): string => {
-  if (failure.field) {
-    return `${failure.failure_code} · ${failure.field}`;
-  }
-  if (failure.condition_id) {
-    return `${failure.failure_code} · condition ID ${failure.condition_id}`;
-  }
-  return failure.failure_code;
-};
 
 const HISTORY_PAGE_LIMIT = 50;
 
@@ -365,23 +359,16 @@ const DelayExecutionEvidence = ({
   execution: ExecutionOf<"delay">;
   snapshot: AutomationDefinition;
 }) => {
-  const step = describeAutomationSteps(snapshot.steps).rows.find(
-    (row) => row.type === "step" && row.step.id === execution.step_id
-  );
-  const duration =
-    step?.type === "step" && step.step.kind === "delay"
-      ? step.step.duration_ms
-      : undefined;
+  const step = snapshotStep(snapshot, execution.step_id);
+  const duration = step?.kind === "delay" ? step.duration_ms : undefined;
+  const due = delayDueAt(execution, snapshot);
   return (
     <>
-      {duration !== undefined && (
+      {duration !== undefined && due !== undefined && (
         <>
           <p>Duration: {automationDurationText(duration)}</p>
           <p className="text-label font-mono">
-            Expected due (diagnostic):{" "}
-            {new Date(
-              Date.parse(execution.started_at) + duration
-            ).toISOString()}
+            Expected due (diagnostic): {new Date(due).toISOString()}
           </p>
         </>
       )}
@@ -400,14 +387,8 @@ const SubAutomationExecutionEvidence = ({
   execution: ExecutionOf<"sub_automation">;
   snapshot: AutomationDefinition;
 }) => {
-  const row = describeAutomationSteps(snapshot.steps).rows.find(
-    (candidate) =>
-      candidate.type === "step" && candidate.step.id === execution.step_id
-  );
-  const target =
-    row?.type === "step" && row.step.kind === "sub_automation"
-      ? row.step.automation_id
-      : undefined;
+  const row = snapshotStep(snapshot, execution.step_id);
+  const target = row?.kind === "sub_automation" ? row.automation_id : undefined;
   const { evidence } = execution;
   return (
     <>
@@ -652,7 +633,7 @@ const StepExecutionTimeline = ({ run }: { run: AutomationRun }) => (
                 execution.evidence.value_failure && (
                   <p>
                     Step value failure:{" "}
-                    {failureLabel(execution.evidence.value_failure)}
+                    {valueFailureLabel(execution.evidence.value_failure)}
                   </p>
                 )}
               {execution.kind !== "if" && execution.kind !== "choose" && (
@@ -808,27 +789,6 @@ const ConditionDecisionView = ({
   }
 };
 
-/** Plain-language meaning of a Skip reason (GLOSSARY.md: Automation Skip). */
-const skipReasonNote = (reason: AutomationSkipReason): string => {
-  switch (reason) {
-    case "automation_busy": {
-      return "Matched while this Automation already had a running Run, so no second Run started.";
-    }
-    case "stale_fact": {
-      return "Matched a Fact that was already too old to run, so no Run started. A Skip never queues execution.";
-    }
-    case "conditions_false": {
-      return "Conditions were false, so no Run started.";
-    }
-    case "conditions_unknown": {
-      return "Conditions could not be confirmed, so no Run started.";
-    }
-    default: {
-      return assertNever(reason);
-    }
-  }
-};
-
 const runOutcomeRows = (run: AutomationRun): [string, ReactNode][] => {
   switch (run.status) {
     case "running": {
@@ -886,7 +846,9 @@ const RunInitialization = ({ run }: { run: AutomationRun }) => {
         {initialization.kind} at {initialization.recorded_at}
       </p>
       {initialization.kind === "failed" && (
-        <p>Initialization failure: {failureLabel(initialization.failure)}</p>
+        <p>
+          Initialization failure: {valueFailureLabel(initialization.failure)}
+        </p>
       )}
       <details>
         <summary className="cursor-pointer">Exact initialization JSON</summary>

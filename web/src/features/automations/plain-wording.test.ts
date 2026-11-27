@@ -103,6 +103,9 @@ const text = (phrase: Phrase | undefined): string | undefined =>
       if ("automation" in part) {
         return `[automation ${part.automation}]`;
       }
+      if ("history" in part) {
+        return `[${part.history.text}]`;
+      }
       if ("quote" in part) {
         return `“${part.quote}”`;
       }

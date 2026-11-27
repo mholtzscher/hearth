@@ -3,8 +3,8 @@ import type { CSSProperties, ReactNode } from "react";
 
 import { cn } from "../../../lib/utils";
 import { GraphNode } from "./graph-node";
-import type { GraphNodeState } from "./graph-node";
-import { GraphSequence } from "./graph-sequence";
+import type { GraphNodeState, GraphNodeStatus } from "./graph-node";
+import { GraphSequence, pathBorder, pathLine } from "./graph-sequence";
 import type { GraphPathTaken, GraphSequenceItem } from "./graph-sequence";
 
 export interface GraphForkSide {
@@ -36,6 +36,8 @@ interface GraphForkProps {
   /** The Step id of the branching Step, or `#admission`. */
   nodeId?: string;
   state?: GraphNodeState;
+  /** A Run's outcome and evidence for the check. */
+  status?: GraphNodeStatus;
   /** Two or more sides in definition order. */
   sides: readonly GraphForkSide[];
 }
@@ -48,15 +50,12 @@ interface GraphForkProps {
 export const graphSideWidth = 340;
 const sideWidth = (side: Pick<GraphForkSide, "maxWidth">) =>
   side.maxWidth ?? graphSideWidth;
-/** The width a bypass (an empty side beside a filled one) asks for when sizing a parent side. */
-const bypassWidth = 176;
 /**
- * The bypass track and its mirror, which keeps the filled sides centered on
- * the line: 176px for a short label such as "Otherwise: carry on", never more
- * than a quarter of the fork so a filled side keeps its room near the
- * stacking threshold.
+ * The track a bypass (an empty side beside filled ones) and its mirror take:
+ * room for a short label such as "Otherwise: carry on". The mirror keeps the
+ * filled sides centered on the line.
  */
-const bypassTrack = "minmax(min(11rem,25%),1fr)";
+const bypassWidth = 176;
 
 type Layout = "gate" | "bypass" | "columns";
 
@@ -115,25 +114,72 @@ export const graphForkWidth = (
 type Position = "first" | "trunk" | "middle" | "last";
 type RejoinPosition = Position | "through" | "only";
 
+/** Each piece's geometry; `pieceColor` adds its color from whether its side was taken. */
 const split: Record<Position, string> = {
   first: "left-1/2 right-0 rounded-tl-md border-t border-l",
   trunk: "left-1/2 right-0 border-t border-l",
   middle:
-    "inset-x-0 border-t before:absolute before:inset-y-0 before:left-1/2 before:w-px before:bg-gray-5",
+    "inset-x-0 border-t before:absolute before:inset-y-0 before:left-1/2 before:w-px",
   last: "left-0 right-[calc(50%-1px)] rounded-tr-md border-t border-r",
 };
 const rejoin: Record<RejoinPosition, string> = {
   first: "left-1/2 right-0 rounded-bl-md border-b border-l",
   trunk: "left-1/2 right-0 border-b border-l",
   middle:
-    "inset-x-0 border-b before:absolute before:inset-y-0 before:left-1/2 before:w-px before:bg-gray-5",
+    "inset-x-0 border-b before:absolute before:inset-y-0 before:left-1/2 before:w-px",
   through: "inset-x-0 border-b",
   last: "left-0 right-[calc(50%-1px)] rounded-br-md border-b border-r",
-  only: "left-1/2 w-px bg-gray-5",
+  only: "left-1/2 w-px",
+};
+/**
+ * A piece's color. An elbow is its side's own branch; a middle piece's bar is
+ * shared, so only its drop takes the side's color and the path overlay draws
+ * the shared bar.
+ */
+const pieceColor = (
+  position: RejoinPosition,
+  taken: GraphPathTaken,
+  bar: GraphPathTaken
+) => {
+  switch (position) {
+    case "first":
+    case "last": {
+      return pathBorder[taken];
+    }
+    case "trunk": {
+      return cn(
+        pathBorder[bar],
+        {
+          unknown: "border-l-gray-5",
+          taken: "border-l-orange",
+          "not-taken": "border-l-gray-4",
+        }[taken]
+      );
+    }
+    case "middle": {
+      return cn(
+        pathBorder[bar],
+        {
+          unknown: "before:bg-gray-5",
+          taken: "before:bg-orange",
+          "not-taken": "before:bg-gray-4",
+        }[taken]
+      );
+    }
+    case "through": {
+      return pathBorder[bar];
+    }
+    case "only": {
+      return pathLine[taken];
+    }
+    default: {
+      return "";
+    }
+  }
 };
 
 /** A line from this point down, on the center of its box. */
-const drop = "hidden w-px self-start ml-[50%] bg-gray-5";
+const drop = "hidden w-px self-start ml-[50%]";
 
 const splitPosition = (
   index: number,
@@ -172,6 +218,24 @@ const rejoinPosition = (
   return rejoins ? "middle" : "through";
 };
 
+/** The stem and stacked rail lead to every side: taken if any side was. */
+const leading = (sides: readonly GraphForkSide[]): GraphPathTaken => {
+  const paths = sides.map((side) => side.taken ?? "unknown");
+  if (paths.includes("taken")) {
+    return "taken";
+  }
+  return paths.every((path) => path === "not-taken") ? "not-taken" : "unknown";
+};
+
+/** Words that tell assistive technology which way a Run went; the drawing shows it in color. */
+const takenWords: Record<GraphPathTaken, string | undefined> = {
+  unknown: undefined,
+  taken: "Taken",
+  "not-taken": "Not taken",
+};
+const TakenWords = ({ taken }: { taken: GraphPathTaken }) =>
+  takenWords[taken] && <span className="sr-only">{takenWords[taken]}: </span>;
+
 /**
  * The admission check: "Yes" carries on down the line and the other sides end
  * in a short stub. The labels overlap the connector band that the next item in
@@ -187,64 +251,131 @@ const Gate = ({
   sides: readonly GraphForkSide[];
 }) => {
   const [carryOn, ...ends] = sides;
+  const carryOnTaken = carryOn.taken ?? "unknown";
   return (
     <ol
       data-slot="graph-fork-sides"
       data-layout="gate"
       aria-labelledby={checkId}
-      className="before:bg-gray-5 text-label text-muted-foreground relative m-0 -mb-6 grid min-h-6 w-full list-none grid-cols-2 content-center p-0 before:absolute before:inset-y-0 before:left-1/2 before:w-px"
+      className={cn(
+        "text-label text-muted-foreground relative m-0 -mb-6 grid min-h-6 w-full list-none grid-cols-2 content-center p-0 before:absolute before:inset-y-0 before:left-1/2 before:w-px",
+        {
+          unknown: "before:bg-gray-5",
+          taken: "before:bg-orange",
+          "not-taken": "before:bg-gray-4",
+        }[carryOnTaken]
+      )}
     >
       <li
         data-slot="graph-fork-side"
         data-side-id={carryOn.id}
         data-rejoins="true"
-        data-taken={carryOn.taken ?? "unknown"}
+        data-taken={carryOnTaken}
         className="col-start-1 row-start-1 min-w-0 pr-3 text-right"
       >
+        <TakenWords taken={carryOnTaken} />
         {carryOn.label}
       </li>
-      {ends.map((side) => (
-        <li
-          key={side.id}
-          data-slot="graph-fork-side"
-          data-side-id={side.id}
-          data-node-id={side.endNodeId}
-          data-rejoins="false"
-          data-taken={side.taken ?? "unknown"}
-          className="col-start-2 flex min-w-0 items-start gap-2"
-        >
-          <span
-            aria-hidden="true"
-            data-slot="graph-fork-stub"
-            className="border-gray-5 before:bg-gray-5 relative mt-1.5 h-2 w-5 shrink-0 border-r before:absolute before:inset-x-0 before:top-1/2 before:h-px"
-          />
-          {side.label}
-        </li>
-      ))}
+      {ends.map((side) => {
+        const taken = side.taken ?? "unknown";
+        return (
+          <li
+            key={side.id}
+            data-slot="graph-fork-side"
+            data-side-id={side.id}
+            data-node-id={side.endNodeId}
+            data-rejoins="false"
+            data-taken={taken}
+            className="col-start-2 flex min-w-0 items-start gap-2"
+          >
+            <span
+              aria-hidden="true"
+              data-slot="graph-fork-stub"
+              className={cn(
+                "relative mt-1.5 h-2 w-5 shrink-0 border-r before:absolute before:inset-x-0 before:top-1/2 before:h-px",
+                pathBorder[taken],
+                {
+                  unknown: "before:bg-gray-5",
+                  taken: "before:bg-orange",
+                  "not-taken": "before:bg-gray-4",
+                }[taken]
+              )}
+            />
+            <span>
+              <TakenWords taken={taken} />
+              {side.label}
+            </span>
+          </li>
+        );
+      })}
     </ol>
+  );
+};
+
+/** An elbow's rounded corner: the overlay stops short of it so the curve stays clean. */
+const elbowRadius = 8;
+
+/**
+ * The orange stretch of a shared bar, from the fork's center to a taken side's
+ * center. Track weights fix each side's center as a fraction of the sides'
+ * box, so this is placed by CSS alone.
+ */
+const PathBar = ({
+  center,
+  trim,
+  edge,
+}: {
+  /** The side's center as a fraction of the sides' box. */
+  center: number;
+  /** Pixels to stop short at the side's end, for an elbow. */
+  trim: number;
+  edge: "top" | "bottom";
+}) => {
+  if (Math.abs(center - 0.5) < 1e-9) {
+    return null;
+  }
+  const from = Math.min(center, 0.5) * 100;
+  const span = Math.abs(center - 0.5) * 100;
+  const left = center < 0.5 ? `calc(${from}% + ${trim}px)` : `${from}%`;
+  return (
+    <span
+      aria-hidden="true"
+      data-slot="graph-fork-path"
+      className={cn(
+        "bg-orange absolute left-[var(--path-left)] hidden h-px w-[var(--path-width)] @min-[240px]/fork:block",
+        edge === "top" ? "top-0" : "bottom-0"
+      )}
+      style={
+        {
+          "--path-left": left,
+          "--path-width": `calc(${span}% + ${1 - trim}px)`,
+        } as CSSProperties
+      }
+    />
   );
 };
 
 /**
  * A check followed by its labelled sides, which rejoin the line below it.
  *
- * Every connector is a border or a pseudo-element sized by CSS. The sides sit
- * side by side while each column keeps at least 240px, about 28 characters of
- * Label text beside its neighbours; narrower, they stack under one rail. Side
- * by side, each side is at most `maxWidth` wide and the group is centered on
- * the line it leaves; a trailing empty side is a bypass only as wide as its
- * label, beside a filled side that stays on the line.
+ * Every connector is a border or a pseudo-element sized by CSS. Side by side,
+ * the sides share the width in proportion to the width each asks for, up to
+ * their sum, centered on the line they leave; a trailing empty side is a
+ * bypass beside the filled sides, which keep the line. Below 240px for the
+ * narrowest filled side (or 120px for a bypass), they stack under one rail.
  *
- * The decision is a container query on the `graph-fork-frame` slot, a box one
- * column wide (the fork's width divided by `--graph-columns`) that its body
- * overflows back to the fork's full width. One 240px query therefore holds for
- * any number of sides, and each nested fork decides on its own column.
+ * The decision is a container query on the `graph-fork-frame` slot, a box as
+ * wide as that narrowest side's share of the fork (`--graph-share`) that its
+ * body overflows back to the fork's full width. Each nested fork decides on
+ * its own width. Because the shares are fixed, each side's center is a known
+ * fraction, so a Run's path along the shared bars is drawn without measuring.
  */
 export const GraphFork = ({
   label,
   check,
   nodeId,
   state,
+  status,
   sides,
 }: GraphForkProps) => {
   const checkId = useId();
@@ -257,6 +388,7 @@ export const GraphFork = ({
       label={label}
       nodeId={nodeId}
       state={state}
+      status={status}
     >
       {check}
     </GraphNode>
@@ -273,16 +405,46 @@ export const GraphFork = ({
       </div>
     );
   }
-  const filled = layout === "bypass" ? sides.slice(0, -1) : sides;
-  const tracks = filled
-    .map((side) => `minmax(0,${sideWidth(side)}px)`)
-    .join(" ");
+  const bypass = layout === "bypass";
+  const filled = bypass ? sides.slice(0, -1) : sides;
+  // Track weights in px: a bypass and its mirror around the filled sides.
+  const weights = bypass
+    ? [bypassWidth, ...filled.map(sideWidth), bypassWidth]
+    : sides.map(sideWidth);
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  // Side by side only while each filled side keeps 240px and a bypass half that.
+  const share =
+    Math.min(...filled.map(sideWidth), ...(bypass ? [2 * bypassWidth] : [])) /
+    total;
+  const tracks = weights.map((weight) => `minmax(0,${weight}fr)`).join(" ");
+  // Each side's center as a fraction of the sides' box.
+  // A bypass layout shifts filled sides one track right of the mirror.
+  const columnOf = (index: number) => {
+    if (!bypass) {
+      return index;
+    }
+    return index === sides.length - 1 ? weights.length - 1 : index + 1;
+  };
+  const centers = sides.map((_, index) => {
+    const column = columnOf(index);
+    const before = weights
+      .slice(0, column)
+      .reduce((sum, weight) => sum + weight, 0);
+    return (before + weights[column] / 2) / total;
+  });
   const rejoining = sides.flatMap((side, index) =>
     side.rejoins === false ? [] : [index]
   );
   const firstRejoin = rejoining[0] ?? -1;
   const lastRejoin = rejoining.at(-1) ?? -1;
-  const trunk = layout === "bypass" && sides.length === 2;
+  const trunk = bypass && sides.length === 2;
+  const stem = leading(sides);
+  // Shared bars are quiet once a Run settles every side; the overlay draws the taken stretch.
+  const bar: GraphPathTaken = sides.some(
+    (side) => (side.taken ?? "unknown") === "unknown"
+  )
+    ? "unknown"
+    : "not-taken";
   return (
     <div
       data-slot="graph-fork"
@@ -290,11 +452,9 @@ export const GraphFork = ({
       className="flex w-full flex-col items-center"
       style={
         {
-          "--graph-columns": sides.length,
-          "--graph-tracks":
-            layout === "bypass"
-              ? `${bypassTrack} ${tracks} ${bypassTrack}`
-              : tracks,
+          "--graph-share": share,
+          "--graph-tracks": tracks,
+          "--graph-span": `${total}px`,
         } as CSSProperties
       }
     >
@@ -302,115 +462,169 @@ export const GraphFork = ({
       <span
         aria-hidden="true"
         data-slot="graph-fork-stem"
-        className="bg-gray-5 ml-[50%] h-3 w-px self-start"
+        data-taken={stem}
+        className={cn("ml-[50%] h-3 w-px self-start", pathLine[stem])}
       />
       <div
         data-slot="graph-fork-frame"
-        className="@container/fork w-[calc(100%/var(--graph-columns))] self-start"
+        className="@container/fork w-[calc(100%*var(--graph-share))] self-start"
       >
         <div
           data-slot="graph-fork-body"
-          className="relative w-[calc(100%*var(--graph-columns))]"
+          className="relative w-[calc(100%/var(--graph-share))]"
         >
           <span
             aria-hidden="true"
             data-slot="graph-fork-rail"
-            className="border-gray-5 absolute inset-y-0 left-0 w-[calc(50%+1px)] rounded-l-md border-y border-l @min-[240px]/fork:hidden"
+            data-taken={stem}
+            className={cn(
+              "absolute inset-y-0 left-0 w-[calc(50%+1px)] rounded-l-md border-y border-l @min-[240px]/fork:hidden",
+              pathBorder[stem]
+            )}
           />
-          <ol
-            data-slot="graph-fork-sides"
-            data-layout={layout}
-            aria-labelledby={checkId}
-            className="m-0 flex list-none flex-col gap-4 p-0 py-4 @min-[240px]/fork:grid @min-[240px]/fork:grid-cols-[var(--graph-tracks)] @min-[240px]/fork:justify-center @min-[240px]/fork:gap-0 @min-[240px]/fork:py-0"
-          >
+          <div className="relative w-full @min-[240px]/fork:mx-auto @min-[240px]/fork:max-w-[var(--graph-span)]">
+            <ol
+              data-slot="graph-fork-sides"
+              data-layout={layout}
+              aria-labelledby={checkId}
+              className="m-0 flex list-none flex-col gap-4 p-0 py-4 @min-[240px]/fork:grid @min-[240px]/fork:grid-cols-[var(--graph-tracks)] @min-[240px]/fork:gap-0 @min-[240px]/fork:py-0"
+            >
+              {sides.map((side, index) => {
+                const rejoins = side.rejoins !== false;
+                const isBypass = bypass && index === sides.length - 1;
+                const taken = side.taken ?? "unknown";
+                const labelId = `${sideIds}-${index}`;
+                const splitAt = splitPosition(index, sides.length, layout);
+                const rejoinAt = rejoinPosition(
+                  index,
+                  firstRejoin,
+                  lastRejoin,
+                  rejoins,
+                  trunk
+                );
+                return (
+                  <li
+                    key={side.id}
+                    data-slot="graph-fork-side"
+                    data-side-id={side.id}
+                    data-rejoins={rejoins}
+                    data-bypass={isBypass || undefined}
+                    data-node-id={side.endNodeId}
+                    data-taken={taken}
+                    className={cn(
+                      "relative flex min-w-0 flex-col pl-6 @min-[240px]/fork:px-3 @min-[240px]/fork:py-3",
+                      bypass && index === 0 && "@min-[240px]/fork:col-start-2"
+                    )}
+                  >
+                    <span
+                      aria-hidden="true"
+                      data-slot="graph-fork-split"
+                      className={cn(
+                        "absolute top-0 hidden h-3 @min-[240px]/fork:block",
+                        split[splitAt],
+                        pieceColor(splitAt, taken, bar)
+                      )}
+                    />
+                    <p
+                      id={labelId}
+                      data-slot="graph-fork-side-label"
+                      className={cn(
+                        "text-label text-muted-foreground relative m-0 before:absolute before:top-[10px] before:-left-6 before:h-px before:w-4 @min-[240px]/fork:text-center @min-[240px]/fork:before:hidden",
+                        {
+                          unknown: "before:bg-gray-5",
+                          taken: "before:bg-orange",
+                          "not-taken": "before:bg-gray-4",
+                        }[taken]
+                      )}
+                    >
+                      <TakenWords taken={taken} />
+                      {side.label}
+                    </p>
+                    {side.items.length > 0 && (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            drop,
+                            "h-3 @min-[240px]/fork:block",
+                            pathLine[taken]
+                          )}
+                        />
+                        <GraphSequence
+                          items={side.items}
+                          labelledBy={labelId}
+                          className="mt-3 @min-[240px]/fork:mt-0"
+                        />
+                        {rejoins && (
+                          <span
+                            aria-hidden="true"
+                            data-slot="graph-fork-return"
+                            className={cn(
+                              "-ml-6 h-3 w-[calc(50%+1.5rem+1px)] self-start rounded-br-md border-r border-b @min-[240px]/fork:hidden",
+                              pathBorder[taken]
+                            )}
+                          />
+                        )}
+                      </>
+                    )}
+                    {rejoins && (
+                      <span
+                        aria-hidden="true"
+                        data-slot="graph-fork-tail"
+                        className={cn(
+                          drop,
+                          "min-h-3 flex-1 @min-[240px]/fork:block",
+                          pathLine[taken]
+                        )}
+                      />
+                    )}
+                    {rejoinAt && (
+                      <span
+                        aria-hidden="true"
+                        data-slot="graph-fork-rejoin"
+                        className={cn(
+                          "absolute bottom-0 hidden h-3 @min-[240px]/fork:block",
+                          rejoin[rejoinAt],
+                          pieceColor(rejoinAt, taken, bar)
+                        )}
+                      />
+                    )}
+                  </li>
+                );
+              })}
+            </ol>
             {sides.map((side, index) => {
-              const rejoins = side.rejoins !== false;
-              const bypass = layout === "bypass" && index === sides.length - 1;
-              const labelId = `${sideIds}-${index}`;
+              if (side.taken !== "taken") {
+                return null;
+              }
+              const splitAt = splitPosition(index, sides.length, layout);
+              const elbow = splitAt === "first" || splitAt === "last";
               const rejoinAt = rejoinPosition(
                 index,
                 firstRejoin,
                 lastRejoin,
-                rejoins,
+                true,
                 trunk
               );
+              const rejoinElbow = rejoinAt === "first" || rejoinAt === "last";
               return (
-                <li
-                  key={side.id}
-                  data-slot="graph-fork-side"
-                  data-side-id={side.id}
-                  data-rejoins={rejoins}
-                  data-bypass={bypass || undefined}
-                  data-node-id={side.endNodeId}
-                  data-taken={side.taken ?? "unknown"}
-                  className={cn(
-                    "relative flex min-w-0 flex-col pl-6 @min-[240px]/fork:px-3 @min-[240px]/fork:py-3",
-                    layout === "bypass" &&
-                      index === 0 &&
-                      "@min-[240px]/fork:col-start-2",
-                    bypass &&
-                      "@min-[240px]/fork:w-fit @min-[240px]/fork:max-w-full @min-[240px]/fork:justify-self-start"
-                  )}
-                >
-                  <span
-                    aria-hidden="true"
-                    data-slot="graph-fork-split"
-                    className={cn(
-                      "border-gray-5 absolute top-0 hidden h-3 @min-[240px]/fork:block",
-                      split[splitPosition(index, sides.length, layout)]
-                    )}
+                <span key={side.id} className="contents">
+                  <PathBar
+                    center={centers[index]}
+                    trim={elbow ? elbowRadius : 0}
+                    edge="top"
                   />
-                  <p
-                    id={labelId}
-                    data-slot="graph-fork-side-label"
-                    className="text-label text-muted-foreground before:bg-gray-5 relative m-0 before:absolute before:top-[10px] before:-left-6 before:h-px before:w-4 @min-[240px]/fork:text-center @min-[240px]/fork:before:hidden"
-                  >
-                    {side.label}
-                  </p>
-                  {side.items.length > 0 && (
-                    <>
-                      <span
-                        aria-hidden="true"
-                        className={cn(drop, "h-3 @min-[240px]/fork:block")}
-                      />
-                      <GraphSequence
-                        items={side.items}
-                        labelledBy={labelId}
-                        className="mt-3 @min-[240px]/fork:mt-0"
-                      />
-                      {rejoins && (
-                        <span
-                          aria-hidden="true"
-                          data-slot="graph-fork-return"
-                          className="border-gray-5 -ml-6 h-3 w-[calc(50%+1.5rem+1px)] self-start rounded-br-md border-r border-b @min-[240px]/fork:hidden"
-                        />
-                      )}
-                    </>
-                  )}
-                  {rejoins && (
-                    <span
-                      aria-hidden="true"
-                      data-slot="graph-fork-tail"
-                      className={cn(
-                        drop,
-                        "min-h-3 flex-1 @min-[240px]/fork:block"
-                      )}
+                  {side.rejoins !== false && (
+                    <PathBar
+                      center={centers[index]}
+                      trim={rejoinElbow ? elbowRadius : 0}
+                      edge="bottom"
                     />
                   )}
-                  {rejoinAt && (
-                    <span
-                      aria-hidden="true"
-                      data-slot="graph-fork-rejoin"
-                      className={cn(
-                        "border-gray-5 absolute bottom-0 hidden h-3 @min-[240px]/fork:block",
-                        rejoin[rejoinAt]
-                      )}
-                    />
-                  )}
-                </li>
+                </span>
               );
             })}
-          </ol>
+          </div>
         </div>
       </div>
     </div>

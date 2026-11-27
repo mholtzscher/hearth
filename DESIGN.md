@@ -199,8 +199,8 @@ The palette is a neutral night ground with sparing, purposeful color.
   alpha) backs selected segments and small selected-view marks.
 - **Action orange** (`orange`, and its alias `primary`) fills Save dashboard,
   Send, a Development page's primary action, and the afterglow on a changed
-  reading. Hover uses the lighter `orange-hover`, and text on orange uses the
-  dark `on-orange`.
+  reading. It also draws the path a Run took on an Automation graph. Hover uses
+  the lighter `orange-hover`, and text on orange uses the dark `on-orange`.
 
 ### Secondary
 
@@ -249,10 +249,13 @@ alias resolves to one token above:
 
 ### Named Rules
 
-**The One Action Rule.** Reserve orange for the primary action and the afterglow
-on a changed reading. Charts and trends draw no now marker: the time axis ends
-at the window's end. Use outline controls for filters, pagination, and secondary
-actions. Disabled primary actions become gray, not dimmed orange.
+**The One Action Rule.** Reserve orange for the primary action, the afterglow
+on a changed reading, and the path a Run took on an Automation graph. The graph
+contains no primary action, and a host never shows an orange primary action
+beside a drawn path, so orange still means one thing on screen. Charts and
+trends draw no now marker: the time axis ends at the window's end. Use outline
+controls for filters, pagination, and secondary actions. Disabled primary
+actions become gray, not dimmed orange.
 
 **The Evidence Rule.** The afterglow marks newer data that changed what a card
 shows. It says nothing about a reading's age, Entity availability, or Command
@@ -729,6 +732,55 @@ conversation shows its history without motion.
   reverses it. Phones switch screens without motion.
 - Copy changes to Copied with Confirm.
 
+### Automation graph
+
+The Automation graph draws one Automation's plan top to bottom as a diagram in
+a document: no canvas, dragging, zooming, or panning. It fills its container's
+width, and its heading names the Automation.
+
+- **Nodes** use the compact card: a 12px Caption kind label (When, Only if,
+  Check, Action, Wait, Message, Runs another Automation) above 14px text, at
+  most 280px wide. Function, Set variables, and Read state are Hearth's own
+  bookkeeping: an outline without the card surface, in `muted-foreground`. End
+  is a short centered mark.
+- **Connectors** are 1px `gray-5` lines, 24px between nodes, drawn by borders
+  and pseudo-elements without measuring the page. Where a branch leaves the line
+  and rejoins it, the outer corners take 8px radii.
+- **Forks** set their sides side by side, centered on the check above them, in
+  proportion to the width each side asks for: 340px for a side of nodes, more
+  for a side that holds a fork of its own. Below 240px for the narrowest side,
+  or 120px for a bypass, a fork's sides stack under one rail with a tick for
+  each label, and each side returns to the rail. Each nested fork decides on
+  its own width.
+- **Side labels** are 14px `muted-foreground` words: Yes and No; If and the
+  condition, then Otherwise, for a choice.
+- **An empty side** is a bypass: its label and a line beside the filled sides,
+  which keep the line ("No: carry on").
+- **The admission check** ends its other side in a short stub with an end mark
+  ("No: nothing happens") inside the connector band below the check, so the next
+  node follows at the usual 24px.
+- **Wording** is household words by default and falls back to the exact
+  configured wording for any part it does not recognise. The exact wording, in
+  the Automation card's terms, is available for checking what is configured.
+
+A drawn Run reflows the graph: plan nodes stay compact, and each node in a Run
+grows by its status line.
+
+- **The path a Run took** is orange. Connectors it did not take use `gray-4`;
+  parts a running Run has not reached yet stay `gray-5`. Side labels do not say
+  taken or not taken; assistive technology reads it on each side.
+- **Each reached node** states its outcome with a 6px tone dot and words, then
+  its time, a line of evidence, and any failure code in monospace: `ok` for done,
+  `info` while running (the dot breathes, Pending), `warn` for stopped or
+  skipped, `error` for failed. Warn and error words take their tone. Nodes the
+  Run never reached have no surface and `muted-foreground` text, and read Not
+  reached, or Not yet while the Run goes on.
+- **Evidence** says only what the record shows: a Command is confirmed only when
+  an observation satisfied it, and a notification was accepted by its provider,
+  not delivered.
+- **One sentence** above the graph sums up the Run, such as "Failed at “Lock
+  Front door”. 2 of 30 steps ran."
+
 ### View cards
 
 **The One Frame Rule.** Every data card in a view uses one frame. Future card
@@ -1171,7 +1223,8 @@ cards that draw sky conditions.
 - **Don't** turn orange into a series color or a disabled brown primary button.
 - **Don't** tint the neutral gray ramp or replace status colors with brand hues.
 - **Don't** use the afterglow for anything but a changed reading: not age,
-  availability, or successful Commands.
+  availability, or successful Commands. A Run's path on an Automation graph is
+  the one other use of orange, and its nodes state each outcome in words.
 - **Don't** use broad decorative gradients or depend on color alone for meaning.
 - **Don't** draw a radial gauge or a now marker.
 - **Don't** restyle the focus ring.
