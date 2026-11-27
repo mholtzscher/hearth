@@ -48,6 +48,12 @@ const referencedChildren = (steps: AutomationStep[]): string[] => {
   return [...ids];
 };
 
+/** The read view's names, plus the Entities they come from for household wording. */
+export interface AutomationReferences extends ReadReferences {
+  /** The loaded Entity, in household units, or undefined while unknown. */
+  entity: (id: string) => Entity | undefined;
+}
+
 /**
  * Names for the Entities, destinations and child Automations a definition
  * references, read from Core. Each lookup is best effort: until it arrives, or
@@ -56,7 +62,7 @@ const referencedChildren = (steps: AutomationStep[]): string[] => {
 export const useAutomationReferences = (
   document: AutomationDocument,
   entityLabels?: ReadonlyMap<string, string>
-): ReadReferences => {
+): AutomationReferences => {
   const [childNamesState, setChildNamesState] = useState<{
     key: string;
     names: Record<string, ChildStatus>;
@@ -162,6 +168,7 @@ export const useAutomationReferences = (
   }, [needsDestinationNames, needsEntityNames, referenceKey]);
   return {
     document,
+    entity: (id) => entities.find((item) => item.id === id),
     entityLabel: (id) => {
       if (entityLabels) {
         return entityLabels.get(id);

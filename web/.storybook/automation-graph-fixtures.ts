@@ -44,7 +44,14 @@ const graphEntity = (
   name: string,
   type: string,
   value: unknown,
-  operations: Record<string, unknown> = {}
+  operations: Record<string, unknown> = {},
+  {
+    state: support = {},
+    quantities,
+  }: {
+    state?: Record<string, unknown>;
+    quantities?: Entity["quantities"];
+  } = {}
 ): Entity => {
   const base = fixtureEntity(1);
   return {
@@ -54,8 +61,8 @@ const graphEntity = (
     name,
     adapter_name: name,
     type: `hearth.${type}/v1`,
-    support: { state: {}, operations },
-    quantities: undefined,
+    support: { state: support, operations },
+    quantities,
     state: base.state && {
       ...base.state,
       value,
@@ -67,18 +74,61 @@ const graphEntity = (
 const entities: Entity[] = [
   graphEntity(701, 701, "Motion", "binarysensor", false),
   graphEntity(702, 702, "Porch light", "power", false, { set: {} }),
-  graphEntity(703, 701, "Illuminance", "numericsensor", 4),
+  graphEntity(
+    703,
+    701,
+    "Illuminance",
+    "numericsensor",
+    4,
+    {},
+    {
+      state: { unit: "lx", quantity_kind: "illuminance" },
+      quantities: { "": { unit: "lx", label: "lx", fraction_digits: 0 } },
+    }
+  ),
   graphEntity(704, 704, "Button", "enumevent", {}),
-  graphEntity(705, 705, "Lock", "lock", "unlocked", { set: {} }),
-  graphEntity(706, 706, "Garage door", "cover", { position: 0 }, { close: {} }),
+  graphEntity(705, 705, "Front door", "lock", "unlocked", { set: {} }),
+  graphEntity(
+    706,
+    706,
+    "Garage door",
+    "cover",
+    { position: 0, motion: "idle" },
+    { set: {}, stop: {} },
+    {
+      quantities: {
+        "/position": { unit: "%", label: "%", fraction_digits: 0 },
+      },
+    }
+  ),
   graphEntity(707, 707, "Living room light", "power", true, { set: {} }),
   graphEntity(708, 708, "Kitchen light", "power", true, { set: {} }),
   graphEntity(709, 709, "TV", "power", true, { set: {} }),
-  {
-    ...graphEntity(710, 710, "Thermostat", "thermostat", {}, { set_range: {} }),
-    quantities: {},
-  },
-  graphEntity(711, 711, "Hallway brightness", "brightness", 60, { set: {} }),
+  graphEntity(
+    710,
+    710,
+    "Thermostat",
+    "thermostat",
+    { mode: "heat", target_temperature_low: 18, target_temperature_high: 24 },
+    { set_range: {}, set_mode: {} },
+    {
+      quantities: Object.fromEntries(
+        ["/target_temperature_low", "/target_temperature_high"].map((path) => [
+          path,
+          { unit: "Cel", label: "°C", fraction_digits: 1 },
+        ])
+      ),
+    }
+  ),
+  graphEntity(
+    711,
+    711,
+    "Hallway brightness",
+    "brightness",
+    60,
+    { set: {} },
+    { quantities: { "": { unit: "%", label: "%", fraction_digits: 0 } } }
+  ),
   graphEntity(712, 711, "Hallway light", "power", true, { set: {} }),
   graphEntity(713, 713, "Away mode", "power", false),
   graphEntity(714, 713, "Guest mode", "power", false),
@@ -313,8 +363,10 @@ export const goodnightDocument: AutomationDocument = readAutomationDocument(`{
           "id": "close-garage",
           "kind": "command",
           "entity_id": "${entityId(706)}",
-          "operation": "close",
-          "parameters": {}
+          "operation": "set",
+          "parameters": {
+            "position": 0
+          }
         },
         {
           "id": "garage-wait",
@@ -392,8 +444,8 @@ export const goodnightDocument: AutomationDocument = readAutomationDocument(`{
               "entity_id": "${entityId(710)}",
               "operation": "set_range",
               "parameters": {
-                "low": 19,
-                "high": 24
+                "low": 19000,
+                "high": 24000
               }
             }
           ]
@@ -406,7 +458,7 @@ export const goodnightDocument: AutomationDocument = readAutomationDocument(`{
             "entity_id": "${entityId(101)}",
             "value_pointer": "",
             "operator": "lt",
-            "operand": 8
+            "operand": 8000
           },
           "steps": [
             {
@@ -415,8 +467,8 @@ export const goodnightDocument: AutomationDocument = readAutomationDocument(`{
               "entity_id": "${entityId(710)}",
               "operation": "set_range",
               "parameters": {
-                "low": 18,
-                "high": 24
+                "low": 18000,
+                "high": 24000
               }
             }
           ]
@@ -429,8 +481,8 @@ export const goodnightDocument: AutomationDocument = readAutomationDocument(`{
           "entity_id": "${entityId(710)}",
           "operation": "set_range",
           "parameters": {
-            "low": 17,
-            "high": 24
+            "low": 17000,
+            "high": 24000
           }
         }
       ]
@@ -601,6 +653,61 @@ export const manualDocument: AutomationDocument = readAutomationDocument(`{
       "assignments": {
         "movie": true
       }
+    }
+  ]
+}`);
+
+/**
+ * Parts with no plain form: an expression check, a colour and a seek Command,
+ * and an expression-valued message. Plain wording shows them exactly.
+ */
+export const fallbackDocument: AutomationDocument = readAutomationDocument(`{
+  "name": "Reading corner",
+  "enabled": true,
+  "triggers": [
+    {
+      "id": "double",
+      "kind": "entity_event",
+      "entity_id": "${entityId(704)}",
+      "event_name": "double_press"
+    }
+  ],
+  "variables": { "reading": true },
+  "steps": [
+    {
+      "id": "reading-time",
+      "kind": "if",
+      "conditions": { "id": "reading", "kind": "expression", "expr": "vars.reading" },
+      "then": [
+        {
+          "id": "warm-light",
+          "kind": "command",
+          "entity_id": "${entityId(12)}",
+          "operation": "set",
+          "parameters": { "hue": 30, "saturation": 60 }
+        },
+        {
+          "id": "rewind",
+          "kind": "command",
+          "entity_id": "${entityId(601)}",
+          "operation": "seek",
+          "parameters": { "position_seconds": 0 }
+        }
+      ]
+    },
+    {
+      "id": "lamp-on",
+      "kind": "command",
+      "entity_id": "${entityId(14)}",
+      "operation": "set",
+      "parameters": { "value": true }
+    },
+    {
+      "id": "tell",
+      "kind": "notification",
+      "destination_id": "${destinationId}",
+      "title": "Reading corner",
+      "message_expr": "'Reading mode: ' + string(vars.reading)"
     }
   ]
 }`);

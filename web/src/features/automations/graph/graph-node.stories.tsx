@@ -16,8 +16,8 @@ const meta = {
   ],
   args: {
     kind: "action",
-    label: "Command",
-    children: 'set Lamp power (Hallway lamp) · parameters {"value":true}',
+    label: "Action",
+    children: "Turn on Lamp power (Hallway lamp)",
     nodeId: "lamp-on",
   },
 } satisfies Meta<typeof GraphNode>;
@@ -29,7 +29,7 @@ export const Start: Story = {
   args: {
     kind: "start",
     label: "When",
-    children: "schedule 30 22 * * * (household timezone) · Trigger nightly",
+    children: "Every day at 10:30 PM",
     nodeId: "#start",
   },
 };
@@ -39,7 +39,7 @@ export const Check: Story = {
   args: {
     kind: "check",
     label: "Check",
-    children: "If Illuminance (Porch sensor) is below 10",
+    children: "Illuminance (Porch sensor) is below 10 lx",
     nodeId: "dark",
   },
 };
@@ -51,7 +51,7 @@ export const Action: Story = {};
 export const Wait: Story = {
   args: {
     kind: "wait",
-    label: "Delay",
+    label: "Wait",
     children: "Wait 10 minutes",
     nodeId: "settle",
   },
@@ -61,9 +61,8 @@ export const Wait: Story = {
 export const Message: Story = {
   args: {
     kind: "message",
-    label: "Notification",
-    children:
-      'Notify Household · title "Goodnight" · message "The house is settled."',
+    label: "Message",
+    children: "Tell Household: “The house is settled.”",
     nodeId: "goodnight",
   },
 };
@@ -72,7 +71,7 @@ export const Message: Story = {
 export const RunsAnotherAutomation: Story = {
   args: {
     kind: "automation",
-    label: "Sub automation",
+    label: "Runs another Automation",
     children: "Run Porch light off",
     nodeId: "porch-routine",
   },
@@ -95,7 +94,7 @@ export const DataStep: Story = {
   },
 };
 
-/** The admission check's stopping side: no Run starts. */
+/** A stop box, for an end that is not drawn as a stub. */
 export const Stop: Story = {
   args: {
     kind: "stop",
@@ -114,9 +113,9 @@ export const End: Story = {
 export const LongText: Story = {
   args: {
     kind: "message",
-    label: "Notification",
+    label: "Message",
     children:
-      'Notify Household · title "Windows" · message "The bedroom window is open, rain is expected overnight, and the forecast says the wind will pick up after midnight."',
+      "Tell Household: “The bedroom window is open, rain is expected overnight, and the forecast says the wind will pick up after midnight.”",
     nodeId: "windows-rain",
   },
   play: async ({ canvas }) => {

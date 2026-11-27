@@ -68,7 +68,7 @@ const join = (nodes: ReactNode[], separator: string) =>
 export const readLinkClass =
   "text-link focus-visible:outline-ring underline underline-offset-[3px] focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-solid";
 /** An Entity reads as its name and Device; the ID stays in the link's tooltip and target. */
-const EntityRef = ({ ctx, id }: { ctx: ReadReferences; id: string }) => (
+export const EntityRef = ({ ctx, id }: { ctx: ReadReferences; id: string }) => (
   <Link
     className={readLinkClass}
     to={`/entities/${encodeURIComponent(id)}`}
