@@ -124,7 +124,10 @@ const outcomeOf = (script: ReturnType<typeof fixtureTurn>) => {
 export const LoadedConversation: Story = {
   parameters: loaded,
   play: async ({ args, canvas, userEvent }) => {
-    await expect(await canvas.findByText(conversationReply)).toBeVisible();
+    // The reply fades in: found is not yet visible.
+    await waitFor(async () =>
+      expect(await canvas.findByText(conversationReply)).toBeVisible()
+    );
     await userEvent.click(canvas.getByText("Used 1 tool", { exact: true }));
     await expect(canvas.getByText("compose_view · complete")).toBeVisible();
     const open = canvas.getByRole("button", { name: "Open in canvas" });
@@ -143,7 +146,10 @@ export const LoadedConversation: Story = {
 export const LegacyViewConversation: Story = {
   parameters: { conversation: { history: conversationHistory("legacy-view") } },
   play: async ({ canvas, userEvent }) => {
-    await expect(await canvas.findByText(conversationReply)).toBeVisible();
+    // The reply fades in: found is not yet visible.
+    await waitFor(async () =>
+      expect(await canvas.findByText(conversationReply)).toBeVisible()
+    );
     await userEvent.click(canvas.getByText("Used 1 tool", { exact: true }));
     await expect(canvas.getByText("present_view · complete")).toBeVisible();
     await expect(
@@ -323,7 +329,10 @@ export const MotionOpenedConversation: Story = {
   tags: ["motion"],
   parameters: loaded,
   play: async ({ canvas }) => {
-    await expect(await canvas.findByText(conversationReply)).toBeVisible();
+    // The reply fades in: found is not yet visible.
+    await waitFor(async () =>
+      expect(await canvas.findByText(conversationReply)).toBeVisible()
+    );
     const names = animationNames(canvas.getByRole("log"));
     await expect(names).not.toContain("motion-arrive");
     await expect(names).not.toContain("motion-resolve");
@@ -528,7 +537,10 @@ export const MotionReusedViewCall: Story = {
       name: "Evening overview",
     });
     await waitFor(() => expect(evening).toBeVisible());
-    await expect(await canvas.findByText(conversationReply)).toBeVisible();
+    // The reply fades in: found is not yet visible.
+    await waitFor(async () =>
+      expect(await canvas.findByText(conversationReply)).toBeVisible()
+    );
     conversationOf(context).commit(outcome.history);
     await waitFor(() => expect(morning).toBeVisible());
     await expect(firstPending).not.toBeInTheDocument();
