@@ -33,7 +33,7 @@ const Selectable = (args: ComponentProps<typeof AutomationRunHistory>) => {
 };
 
 const meta = {
-  title: "Components/AutomationRunHistory",
+  title: "Components/Automations/Run history",
   component: AutomationRunHistory,
   tags: ["ai-generated"],
   decorators: [

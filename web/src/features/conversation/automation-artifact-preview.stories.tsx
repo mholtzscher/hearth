@@ -8,7 +8,7 @@ import {
 import { AutomationArtifactPreview } from "./automation-artifact-preview";
 
 const meta = {
-  title: "Components/AutomationArtifactPreview",
+  title: "Components/Automations/Artifact preview",
   component: AutomationArtifactPreview,
   tags: ["ai-generated"],
   args: {

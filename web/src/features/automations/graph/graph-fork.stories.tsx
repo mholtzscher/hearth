@@ -23,7 +23,7 @@ const wide: Decorator = (Story) => (
 );
 
 const meta = {
-  title: "Components/GraphFork",
+  title: "Components/Automations/Graph/Parts/Fork",
   component: GraphFork,
   tags: ["ai-generated"],
   decorators: [

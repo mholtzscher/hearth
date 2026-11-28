@@ -4,7 +4,7 @@ import { expect } from "storybook/test";
 import { GraphNode } from "./graph-node";
 
 const meta = {
-  title: "Components/GraphNode",
+  title: "Components/Automations/Graph/Parts/Node",
   component: GraphNode,
   tags: ["ai-generated"],
   decorators: [

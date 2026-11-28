@@ -11,7 +11,7 @@ import { expectNoHorizontalOverflow } from "../../../.storybook/play";
 import { AutomationLibrary } from "./automation-library";
 
 const meta = {
-  title: "Pages/AutomationLibrary",
+  title: "Pages/Automations/Library",
   component: AutomationLibrary,
   tags: ["ai-generated"],
   parameters: {
