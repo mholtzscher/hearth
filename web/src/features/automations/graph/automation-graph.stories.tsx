@@ -342,6 +342,17 @@ export const RunPorchNo: Story = {
       "data-state",
       "done"
     );
+    // The line leaves this fork inside the wider No side's track, so that
+    // side's bar is shared: only the stretch toward No is the path.
+    const bars = ["dark/then", "dark/else"].map(
+      (side) =>
+        getComputedStyle(
+          canvasElement.querySelector(
+            `[data-side-id="${side}"] > [data-slot="graph-fork-split"]`
+          ) ?? canvasElement
+        ).borderTopColor
+    );
+    await expect(bars[1]).toBe(bars[0]);
   },
 };
 

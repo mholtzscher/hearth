@@ -131,10 +131,51 @@ const rejoin: Record<RejoinPosition, string> = {
   last: "left-0 right-[calc(50%-1px)] rounded-br-md border-b border-r",
   only: "left-1/2 w-px",
 };
+const dropLeft: Record<GraphPathTaken, string> = {
+  unknown: "border-l-gray-5",
+  taken: "border-l-orange",
+  "not-taken": "border-l-gray-4",
+};
+const dropRight: Record<GraphPathTaken, string> = {
+  unknown: "border-r-gray-5",
+  taken: "border-r-orange",
+  "not-taken": "border-r-gray-4",
+};
+/** Where an elbow turns, by the bar's edge and the side's end of it. */
+const corner = {
+  top: {
+    first: "-top-px -left-px rounded-tl-md border-t border-l",
+    last: "-top-px -right-px rounded-tr-md border-t border-r",
+  },
+  bottom: {
+    first: "-bottom-px -left-px rounded-bl-md border-b border-l",
+    last: "-bottom-px -right-px rounded-br-md border-b border-r",
+  },
+};
+
 /**
- * A piece's color. An elbow is its side's own branch; a middle piece's bar is
- * shared, so only its drop takes the side's color and the path overlay draws
- * the shared bar.
+ * A taken elbow's corner. Sides differ in width, so the line a fork leaves can
+ * fall inside an end side's track: that side's bar is shared like any other,
+ * and only its drop and this corner belong to the side.
+ */
+const PathCorner = ({
+  edge,
+  position,
+}: {
+  edge: "top" | "bottom";
+  position: RejoinPosition;
+}) =>
+  (position === "first" || position === "last") && (
+    <span
+      data-slot="graph-fork-path"
+      className={cn("border-orange absolute size-2", corner[edge][position])}
+    />
+  );
+
+/**
+ * A piece's color. Every bar is shared, so a piece's bar takes the bar's color
+ * and only its drop takes the side's; the path overlay draws the taken stretch
+ * of the bar.
  */
 const pieceColor = (
   position: RejoinPosition,
@@ -143,18 +184,11 @@ const pieceColor = (
 ) => {
   switch (position) {
     case "first":
-    case "last": {
-      return pathBorder[taken];
-    }
     case "trunk": {
-      return cn(
-        pathBorder[bar],
-        {
-          unknown: "border-l-gray-5",
-          taken: "border-l-orange",
-          "not-taken": "border-l-gray-4",
-        }[taken]
-      );
+      return cn(pathBorder[bar], dropLeft[taken]);
+    }
+    case "last": {
+      return cn(pathBorder[bar], dropRight[taken]);
     }
     case "middle": {
       return cn(
@@ -524,7 +558,11 @@ export const GraphFork = ({
                         split[splitAt],
                         pieceColor(splitAt, taken, bar)
                       )}
-                    />
+                    >
+                      {taken === "taken" && (
+                        <PathCorner edge="top" position={splitAt} />
+                      )}
+                    </span>
                     <p
                       id={labelId}
                       data-slot="graph-fork-side-label"
@@ -587,7 +625,11 @@ export const GraphFork = ({
                           rejoin[rejoinAt],
                           pieceColor(rejoinAt, taken, bar)
                         )}
-                      />
+                      >
+                        {taken === "taken" && (
+                          <PathCorner edge="bottom" position={rejoinAt} />
+                        )}
+                      </span>
                     )}
                   </li>
                 );
