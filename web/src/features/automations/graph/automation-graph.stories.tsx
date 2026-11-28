@@ -724,10 +724,23 @@ export const SummaryCheckOpened: Story = {
   args: { document: goodnightDocument },
   play: async ({ canvas, canvasElement }) => {
     await canvas.findByText(/^Yes: close Garage door/u);
+    const folded = foldControl(
+      canvasElement,
+      "garage-open"
+    )?.getBoundingClientRect();
     await pressFold(canvasElement, "garage-open", "Fold");
     await expect(forkIds(canvasElement)).toStrictEqual([
       "#admission",
       "garage-open",
+    ]);
+    // The control keeps its size when its word changes.
+    const opened = foldControl(
+      canvasElement,
+      "garage-open"
+    )?.getBoundingClientRect();
+    await expect([opened?.width, opened?.height]).toStrictEqual([
+      folded?.width,
+      folded?.height,
     ]);
     await expect(
       foldControl(canvasElement, "garage-still-open")

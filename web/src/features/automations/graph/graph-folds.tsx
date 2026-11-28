@@ -32,7 +32,13 @@ export const FoldButton = ({
     aria-expanded={open}
     onClick={onToggle}
   >
-    {open ? "Fold" : "Open"}
+    {/* The other word holds the same cell unseen, so the control keeps its size when it flips. */}
+    <span
+      data-other={open ? "Open" : "Fold"}
+      className="grid justify-items-center after:invisible after:col-start-1 after:row-start-1 after:content-[attr(data-other)]"
+    >
+      <span className="col-start-1 row-start-1">{open ? "Fold" : "Open"}</span>
+    </span>
   </Button>
 );
 
