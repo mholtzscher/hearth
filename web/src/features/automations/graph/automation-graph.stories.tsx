@@ -35,7 +35,9 @@ import { AutomationGraph } from "./automation-graph";
 const phone = { viewport: { value: "phone", isRotated: false } };
 
 const meta = {
-  title: "Components/AutomationGraph",
+  title: "Components/AutomationGraph/Examples",
+  // Keeps the story ids that the motion docs and tests link to.
+  id: "components-automationgraph",
   component: AutomationGraph,
   tags: ["ai-generated"],
   decorators: [

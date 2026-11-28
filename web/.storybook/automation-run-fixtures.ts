@@ -27,7 +27,7 @@ import { entityId } from "./fixtures";
  * schedule's Runs read 10:30 PM; they do not establish real device effects.
  */
 
-const id = (prefix: string, n: number) =>
+export const id = (prefix: string, n: number) =>
   `${prefix}_01930000-0000-7000-8000-${String(n).padStart(12, "0")}`;
 const goodnightId = id("aut", 21);
 const hallwayId = automationId;
@@ -65,8 +65,26 @@ const evaluation = (
   nodes: leaves.map(stateNode),
 });
 
+type ChooseEvaluations = {
+  branch_id: string;
+  evaluation: ReturnType<typeof evaluation>;
+}[];
+const chooseEvidence = (selected: string, evaluations: ChooseEvaluations) => {
+  if (selected === "default") {
+    return { outcome: "default" as const, evaluations };
+  }
+  if (selected === "none") {
+    return { outcome: "no_match" as const, evaluations };
+  }
+  return {
+    outcome: "branch" as const,
+    selected_branch_id: selected,
+    evaluations,
+  };
+};
+
 /** One run of Steps, each starting a second after the previous one finished. */
-class Trace {
+export class Trace {
   private readonly rows: Execution[] = [];
   private clock: number;
   constructor(start: string) {
@@ -209,7 +227,8 @@ class Trace {
   }
   choose(
     stepId: string,
-    selected: string | "default",
+    /** A branch id, "default", or "none" when nothing matched and there is no Default. */
+    selected: string,
     evaluated: { branch: string; leaf: Omit<Leaf, "observedAt" | "result"> }[]
   ) {
     const time = this.time();
@@ -228,10 +247,7 @@ class Trace {
       phase: "succeeded",
       started_at: time,
       completed_at: time,
-      evidence:
-        selected === "default"
-          ? { outcome: "default", evaluations }
-          : { outcome: "branch", selected_branch_id: selected, evaluations },
+      evidence: chooseEvidence(selected, evaluations),
     });
   }
   variables(stepId: string, values: Record<string, unknown>) {
@@ -307,7 +323,7 @@ const admission = (
 
 const schedule: AutomationAdmissionCause = { kind: "schedule" };
 
-const runEntry = (
+export const runEntry = (
   automation: { id: string; snapshot: AutomationDefinition; revision?: number },
   fields: Pick<
     AutomationRun,
