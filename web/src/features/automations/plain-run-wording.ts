@@ -1,4 +1,5 @@
 import type {
+  AutomationSkipReason,
   AutomationAdmissionCause,
   AutomationBranchCondition,
   AutomationConditionEvaluation,
@@ -38,6 +39,13 @@ export interface RunWords {
   pending?: boolean;
 }
 
+/** A recorded instant's local time of day, as "5:30 PM". */
+export const clockTime = (instant: string): string =>
+  new Date(instant).toLocaleTimeString(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+
 /**
  * A recorded instant in local time: the time alone on the same day as `now`,
  * else with a short date, as card "since" lines do.
@@ -46,7 +54,7 @@ export const runTime = (instant: string, now: Date): string => {
   const date = new Date(instant);
   const sameDay = date.toDateString() === now.toDateString();
   return sameDay
-    ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+    ? clockTime(instant)
     : date.toLocaleString(undefined, {
         month: "short",
         day: "numeric",
@@ -767,6 +775,30 @@ export interface RunSummaryFacts {
   now: Date;
 }
 
+/**
+ * Why a Skip started no Run, as the graph's summary and the history list both
+ * say it.
+ */
+export const skipOutcome = (reason: AutomationSkipReason): string => {
+  switch (reason) {
+    case "conditions_false": {
+      return "Didn't run: the Only if check said no";
+    }
+    case "conditions_unknown": {
+      return "Didn't run: the Only if check couldn't be answered";
+    }
+    case "automation_busy": {
+      return "Didn't run: it was already running";
+    }
+    case "stale_fact": {
+      return "Didn't run: the report that matched came too late";
+    }
+    default: {
+      return assertNever(reason);
+    }
+  }
+};
+
 /** The outcome half of the summary, without its time. */
 const runOutcome = ({
   entry,
@@ -775,23 +807,7 @@ const runOutcome = ({
   stepName,
 }: Omit<RunSummaryFacts, "now">): string => {
   if (entry.kind === "skip") {
-    switch (entry.skip.reason) {
-      case "conditions_false": {
-        return "Didn't run: the Only if check said no.";
-      }
-      case "conditions_unknown": {
-        return "Didn't run: the Only if check couldn't be answered.";
-      }
-      case "automation_busy": {
-        return "Didn't run: it was already running.";
-      }
-      case "stale_fact": {
-        return "Didn't run: the report that matched came too late.";
-      }
-      default: {
-        return assertNever(entry.skip.reason);
-      }
-    }
+    return `${skipOutcome(entry.skip.reason)}.`;
   }
   const { run } = entry;
   const count = run.executions.length;

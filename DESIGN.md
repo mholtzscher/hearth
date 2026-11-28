@@ -629,6 +629,29 @@ height. Notices grow with their content rather than taking a control height.
 Callers choose `role="alert"` for errors or `role="status"` for non-urgent
 feedback. Recovery actions are caller-owned shared Buttons.
 
+### Timeline
+
+`Timeline` from `components/timeline.tsx` lists timed entries newest first
+under group headings. The State timeline card's Feed and an Automation's Run
+history both use it; each keeps its own grouping and wording.
+
+- **Headings** are 14px, weight 500, `muted-foreground`, with 4px below and
+  14px above every group after the first.
+- **Entries** use three columns: the time, a 4.6rem right-aligned
+  `muted-foreground` `<time>`; a 14px marker column; then the words, with an
+  optional block under them. An entry is at least 30px high.
+- **The marker** is a dot in a color the caller passes as a token. A series dot
+  is 9px with a 3px `gray-1` ring and sits on a 1px `gray-4` rail through the
+  marker column. A status dot is the 6px tone dot status words take, breathes
+  while its outcome is pending (Pending), and goes without the rail.
+- **A pressable entry** is one button across all three columns, inset 12px,
+  with a `gray-2` hover and the selected treatment of a selected segment:
+  `violet-soft` and a 1px inset `violet` line, announced as pressed. It is 36px
+  with a fine pointer at tablet widths and up, and 44px otherwise. Its group
+  heading insets to match.
+- **Show earlier** is an outline touch button under the entries, lined up with
+  their words, and at the start in a container under 420px.
+
 ### Navigation
 
 Navigation uses quiet text, neutral active backgrounds, and a violet active
@@ -857,6 +880,43 @@ On a drawn Run, a collapsed node follows the Run-card rule:
   each action's details.
 - Switching between the plan and a Run, or between Runs, keeps the chosen
   detail level; what a Run keeps expanded follows the Run.
+
+### Run history
+
+An Automation's Run history is a [Timeline](#timeline) of its retained Runs and
+Skips, newest first, beside the graph in a 320 to 360px column or full width on
+a phone. Selecting a row draws that entry on the graph.
+
+- **Day headings** read Today, Yesterday, then the day ("Sat, Nov 7"), with the
+  year for an earlier year, and follow the local calendar day. A run log is read
+  by night, so the conversation list's week and month buckets do not apply.
+- **Each row** is a pressable entry: the local time, a status dot, and one line.
+  The line says what happened: Worked, Failed, Stopped, Running, or a Skip's
+  reason in the graph's own words ("Didn't run: the Only if check said no"). An
+  unrecognised status or reason shows its code in monospace. A few words follow
+  only when the start was out of the ordinary: "started by hand", "started by
+  another Automation", a device start that is not the usual one ("started by
+  Button (Bedside button)"), or "check bypassed". A summary carries no Steps, so
+  a row never says where a Run failed; the graph does once it is selected.
+- **Worked** takes the neutral tone and `muted-foreground` words, so a column of
+  successes reads calm; Failed is `error`, Stopped and Skips that are not an
+  Only if "no" are `warn`, and Running is `info` with the Pending dot. Words
+  always carry the outcome.
+- **Selection** is one row at most. Pressing the selected row again, or **Show
+  the plan** beside the heading, returns the graph to the plan.
+- **A busy day stays short.** More than three plain successes in a row, which
+  have no note, show their newest and fold the rest into one line, "14 more
+  worked" with its time span, which expands in place with Expand and Collapse.
+  Failures, stops, Skips, noted rows and the selected row are never folded.
+- **The filter** is a `SegmentedControl` of All and Problems: failures, stops,
+  and Skips other than an Only if "no", which is the Automation working as
+  designed. Problems shows its count only when every page is loaded.
+- **Paging** ends the list with **Show earlier runs** while more exist; a failed
+  page shows a notice with Try again under the loaded rows.
+- **States:** the first load shows six still placeholder rows at a row's height;
+  a failed first load shows only its notice; an Automation that has never run
+  says "Hasn't run yet" and what will appear; a filter with no matches says "No
+  problems in what's loaded." while more pages exist.
 
 ### View cards
 
@@ -1159,12 +1219,11 @@ in one of three styles.
 - **Ledger** rows lead with the current value at the compact reading size, a
   "since" time, and totals, over a 6px neutral strip. One axis sits below the
   last row.
-- **Feed** lists changes newest first under part-of-day headings ("This
-  morning", "Overnight"), each with a quiet time, a series-colored dot on a
-  rail, and words such as "Front door open for 6 min". More than three changes
-  of one row in one part of the day fold into one line with a count and a pulse
-  strip; text changes pulse as ticks. It shows 12 entries and an outline **Show
-  earlier changes** button.
+- **Feed** is a [Timeline](#timeline) of changes under part-of-day headings
+  ("This morning", "Overnight"), each with its row's series dot on the rail and
+  words such as "Front door open for 6 min". More than three changes of one row
+  in one part of the day fold into one line with a count and a pulse strip; text
+  changes pulse as ticks. It shows 12 entries, then **Show N earlier changes**.
 
 Axes use 12px Caption labels, like every chart axis, because 14px labels
 overlap at a 440px width; labels may still overlap at narrower widths. The axis

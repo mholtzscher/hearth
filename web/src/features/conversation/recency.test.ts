@@ -1,7 +1,8 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { groupByRecency, useLocalDay } from "./recency";
+import { useLocalDay } from "../../lib/local-day";
+import { groupByRecency } from "./recency";
 
 const local = (...parts: [number, number, number, number?, number?]) =>
   new Date(

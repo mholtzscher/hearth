@@ -5,9 +5,10 @@ import { Link, useMatch } from "react-router-dom";
 
 import { Button } from "../../components/button";
 import { Input } from "../../components/input";
+import { useLocalDay } from "../../lib/local-day";
 import { cn } from "../../lib/utils";
 import { useConversations } from "./conversations-provider";
-import { groupByRecency, useLocalDay } from "./recency";
+import { groupByRecency } from "./recency";
 
 /** Past this many conversations, a search field helps find older ones. */
 const SEARCH_THRESHOLD = 12;

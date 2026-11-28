@@ -1,6 +1,7 @@
 import { Button } from "../../../components/button";
 import { usePhoneLayout } from "../../../components/details-surface";
 import { SegmentedControl } from "../../../components/segmented-control";
+import { SwapWord } from "../swap-word";
 import type { GraphDetail } from "./graph-fold";
 import type { GraphPathTaken } from "./graph-sequence";
 
@@ -32,15 +33,10 @@ export const FoldButton = ({
     aria-expanded={open}
     onClick={onToggle}
   >
-    {/* The other word holds the same cell unseen, so the control keeps its size when it flips. */}
-    <span
-      data-other={open ? "Expand" : "Collapse"}
-      className="grid justify-items-center after:invisible after:col-start-1 after:row-start-1 after:content-[attr(data-other)]"
-    >
-      <span className="col-start-1 row-start-1">
-        {open ? "Collapse" : "Expand"}
-      </span>
-    </span>
+    <SwapWord
+      word={open ? "Collapse" : "Expand"}
+      other={open ? "Expand" : "Collapse"}
+    />
   </Button>
 );
 
