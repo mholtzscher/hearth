@@ -98,8 +98,28 @@ interface GraphNodeProps {
   details?: GraphNodeDetails;
   /** Lets a fork name its sides after this node. */
   id?: string;
+  /** A control at the top end of the card, such as Open; it sits above the details target. */
+  action?: ReactNode;
+  /** Secondary lines after the text, outside the node's name, such as a folded check's sides. */
+  more?: ReactNode;
   className?: string;
 }
+
+const cardClasses = (
+  kind: GraphNodeKind,
+  quiet: boolean,
+  pressable: boolean,
+  className: string | undefined
+) =>
+  cn(
+    "group/node w-full max-w-[280px] [overflow-wrap:anywhere]",
+    (kind === "data" || quiet) && "bg-transparent",
+    (kind === "stop" || kind === "end") &&
+      "w-auto min-w-[120px] px-4 py-2 text-center",
+    pressable &&
+      "data-[selected=true]:border-gray-6 pointer-fine:has-[[data-slot=graph-node-details]:hover]:border-gray-5 relative transition-colors",
+    className
+  );
 
 /** One box of the Automation graph: a named article, not a control. */
 export const GraphNode = ({
@@ -112,6 +132,8 @@ export const GraphNode = ({
   outcome,
   details,
   id,
+  action,
+  more,
   className,
 }: GraphNodeProps) => {
   const generated = useId();
@@ -127,14 +149,7 @@ export const GraphNode = ({
     <Card
       asChild
       size="compact"
-      className={cn(
-        "group/node w-full max-w-[280px] [overflow-wrap:anywhere]",
-        (kind === "data" || quiet) && "bg-transparent",
-        terminal && "w-auto min-w-[120px] px-4 py-2 text-center",
-        details &&
-          "data-[selected=true]:border-gray-6 pointer-fine:has-[[data-slot=graph-node-details]:hover]:border-gray-5 relative transition-colors",
-        className
-      )}
+      className={cardClasses(kind, quiet, Boolean(details), className)}
     >
       <article
         id={id}
@@ -172,6 +187,14 @@ export const GraphNode = ({
           >
             {details.content}
           </DetailsSurface>
+        )}
+        {action && (
+          <div
+            data-slot="graph-node-action"
+            className="relative z-10 float-end ms-2 -me-1 -mt-1"
+          >
+            {action}
+          </div>
         )}
         {label && (
           <p
@@ -214,6 +237,7 @@ export const GraphNode = ({
             </span>
           </p>
         )}
+        {more}
       </article>
     </Card>
   );

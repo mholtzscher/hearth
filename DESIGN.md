@@ -799,6 +799,65 @@ only when the Run did something the plan does not already say.
   began, in local time: "Nov 6, 5:30 PM · Failed at “Lock Front door”. 2 of 30
   steps ran." A Run from today shows only the time.
 
+Two levels of detail, **Summary** and **Every step**, keep a long plan short.
+Every step draws every node as above. Summary folds the graph over the same
+plan; it changes what is drawn, never the wording of a node it draws.
+
+- **Summary is the default** above 14 Steps, counted in every branch: the plain
+  graph spends about 120px a Step, so 14 Steps fill about two screens. A
+  shorter Automation draws Every step and offers no choice, so it looks as it
+  always has.
+- **The toolbar** sits above the graph, inside its region, and wraps rather
+  than scrolls: the `SegmentedControl` (Summary, Every step), then Open all and
+  Fold all as outline buttons in Summary only, Jump to where it stopped when a
+  drawn Run failed, stopped or is still running, and a hint in words ("Checks
+  are folded. Open one to see inside." or "Showing every step."). It has no
+  primary action. At 720px and below its controls are 44px high.
+- **A folded check** is one node: the kind label, the check's text, and one
+  line per side in 12px Caption, each starting with the side's label: "Yes:
+  close Garage door, wait 30 seconds, then one more check (4 steps)", "No:
+  carry on". A line names a side's Steps in household words, in order; names
+  its first two pieces and counts the rest when a side is long; names a nested
+  check as "one more check" rather than expanding it; and counts a Step that
+  has no household wording ("1 step") rather than describing it. The total
+  follows whenever the words do not name each Step. The Only if check is
+  never folded: it already costs no height.
+- **A folded action group** gathers three or more Commands in a row that share
+  one household verb and say nothing after their Entity: "Turn off 3 things",
+  with the Entities listed under it. Two in a row stay apart. Exact wording
+  groups nothing.
+- **Open and Fold** sit at the top end of a folded node and of an opened check.
+  Opening draws that one check as its fork, or that group as its actions, in
+  place; checks inside it stay folded with their own Open. Opening happens at
+  once, without Grow: the folded node is replaced rather than revealed, and
+  the graph's height changes by design. Focus stays on the control, which now
+  reads the other word. Summary's main line lets its cards grow to 360px, so
+  they wrap less; cards inside an opened check keep 280px.
+- **A narrow container** keeps Summary as one column with no stacked rails; an
+  opened check uses the stacked rendering.
+
+On a drawn Run, a folded node follows the Run-card rule:
+
+- **A folded check on the path** gives its one answer line ("Yes · was fully
+  open"). The side line it took keeps full strength and the others go quiet;
+  assistive technology reads taken or not taken. The orange path runs straight
+  through it.
+- **Where the Run stopped is never folded away.** Every check and group that
+  holds the failed, stopped or running node opens down to it, shows no Fold
+  while the Run is drawn, and the hint says "Where it stopped stays open." (or
+  "The running step stays open.").
+- **The unreached tail** after a failed or stopped node folds, at each level
+  that holds the stop, into one quiet stub: "Not reached: 23 more steps", with
+  Show them to open it in place. Sides a finished Run did not take are already
+  summed up by their folded check.
+- **Jump to where it stopped** scrolls that node to the middle of the screen,
+  smoothly unless reduced motion is preferred, and moves focus to its details.
+- **Details** open from every reached card, folded or not; a folded check's
+  details describe the check. A folded group opens nothing: open it to reach
+  each action's details.
+- Switching between the plan and a Run, or between Runs, keeps the chosen
+  detail level; what a Run keeps open follows the Run.
+
 ### View cards
 
 **The One Frame Rule.** Every data card in a view uses one frame. Future card

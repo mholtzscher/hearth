@@ -15,9 +15,11 @@ import {
   goodnightClean,
   goodnightCold,
   goodnightGarage,
+  goodnightGarageStopped,
   goodnightInterrupted,
   goodnightLockFailed,
   goodnightManual,
+  goodnightRunning,
   hallwayFailed,
   hallwayManual,
   hallwayOlderRevision,
@@ -63,6 +65,10 @@ export const Hallway: Story = {
       canvas.getByRole("link", { name: "Lamp brightness (Hallway lamp)" })
     ).toBeVisible();
     await expect(canvas.getByText("No: nothing happens")).toBeVisible();
+    // Four Steps: too short for Summary, so it offers no choice.
+    await expect(
+      canvas.queryByRole("group", { name: "Graph detail" })
+    ).not.toBeInTheDocument();
   },
 };
 
@@ -77,13 +83,19 @@ export const HallwayPhone: Story = {
 /** An Observation Trigger and an If with a nested If on its No side. */
 export const Porch: Story = {
   args: { document: porchDocument },
-  play: async ({ canvas }) => {
+  play: async ({ canvas, canvasElement }) => {
     await expect(
       await canvas.findByRole("link", { name: "Motion (Porch sensor)" })
     ).toBeVisible();
     await expect(await canvas.findByText(/is below 10\slx/u)).toBeVisible();
     await expect(canvas.getByRole("list", { name: "No" })).toBeVisible();
     await expect(canvas.getByText("No: carry on")).toBeVisible();
+    await expect(
+      canvas.queryByRole("group", { name: "Graph detail" })
+    ).not.toBeInTheDocument();
+    await expect(
+      canvasElement.querySelector('[data-slot="graph-node-sides"]')
+    ).toBeNull();
   },
 };
 
@@ -98,7 +110,7 @@ export const PorchPhone: Story = {
 
 /** Two Triggers, an admission check, nine checks nested three deep, and every node kind. */
 export const Goodnight: Story = {
-  args: { document: goodnightDocument },
+  args: { document: goodnightDocument, detail: "every-step" },
   play: async ({ canvas, canvasElement }) => {
     await expect(
       await canvas.findByRole("link", { name: "Porch light off" })
@@ -133,7 +145,7 @@ export const Goodnight: Story = {
 };
 
 export const GoodnightPhone: Story = {
-  args: { document: goodnightDocument },
+  args: { document: goodnightDocument, detail: "every-step" },
   globals: phone,
   play: async ({ canvas, canvasElement }) => {
     await canvas.findByText(/to heat at 19\s°C and cool at 24\s°C/u);
@@ -143,7 +155,7 @@ export const GoodnightPhone: Story = {
 
 /** The same routine exactly as configured, as a page will offer it. */
 export const GoodnightExactWording: Story = {
-  args: { document: goodnightDocument, wording: "exact" },
+  args: { document: goodnightDocument, detail: "every-step", wording: "exact" },
   play: async ({ canvas }) => {
     await canvas.findAllByRole("link", {
       name: "Front door (Front door lock)",
@@ -390,12 +402,20 @@ export const RunPorchNo: Story = {
  * adds only the summary and one line per check it answered.
  */
 export const RunGoodnightClean: Story = {
-  args: { document: goodnightDocument, historyEntry: goodnightClean },
+  args: {
+    document: goodnightDocument,
+    detail: "every-step",
+    historyEntry: goodnightClean,
+  },
   render: (args) => (
     <div className="grid gap-10">
       {/* The plan is only a ruler here; it stays out of the accessibility tree. */}
       <div data-testid="plan" inert>
-        <AutomationGraph document={args.document} headingLevel={2} />
+        <AutomationGraph
+          document={args.document}
+          detail="every-step"
+          headingLevel={2}
+        />
       </div>
       <div data-testid="run">
         <AutomationGraph {...args} />
@@ -428,7 +448,11 @@ export const RunGoodnightClean: Story = {
 
 /** The garage was open: closing was sent and the door stayed open, so it sent the alert. */
 export const RunGoodnightGarage: Story = {
-  args: { document: goodnightDocument, historyEntry: goodnightGarage },
+  args: {
+    document: goodnightDocument,
+    detail: "every-step",
+    historyEntry: goodnightGarage,
+  },
   play: async ({ canvasElement }) => {
     await findLine(canvasElement, "garage-open", "Yes · was fully open");
     await expect(cardLine(canvasElement, "close-garage")).toBeUndefined();
@@ -442,7 +466,11 @@ export const RunGoodnightGarage: Story = {
 
 /** Locking failed, so nothing after it ran. */
 export const RunGoodnightFailedAtLock: Story = {
-  args: { document: goodnightDocument, historyEntry: goodnightLockFailed },
+  args: {
+    document: goodnightDocument,
+    detail: "every-step",
+    historyEntry: goodnightLockFailed,
+  },
   play: async ({ canvasElement }) => {
     await findLine(canvasElement, "lock", "Failed: the device was unavailable");
     await waitFor(() =>
@@ -458,7 +486,11 @@ export const RunGoodnightFailedAtLock: Story = {
 };
 
 export const RunGoodnightFailedAtLockPhone: Story = {
-  args: { document: goodnightDocument, historyEntry: goodnightLockFailed },
+  args: {
+    document: goodnightDocument,
+    detail: "every-step",
+    historyEntry: goodnightLockFailed,
+  },
   globals: phone,
   play: async ({ canvasElement }) => {
     await findLine(canvasElement, "lock", "Failed: the device was unavailable");
@@ -471,7 +503,11 @@ export const RunGoodnightFailedAtLockPhone: Story = {
  * started it stays full strength and the schedule goes quiet.
  */
 export const RunGoodnightBedside: Story = {
-  args: { document: goodnightDocument, historyEntry: goodnightBedside },
+  args: {
+    document: goodnightDocument,
+    detail: "every-step",
+    historyEntry: goodnightBedside,
+  },
   play: async ({ canvas, canvasElement }) => {
     await expect(
       await canvas.findByRole("article", {
@@ -487,7 +523,11 @@ export const RunGoodnightBedside: Story = {
 
 /** A cold night: the heating check took its second choice. */
 export const RunGoodnightSecondChoice: Story = {
-  args: { document: goodnightDocument, historyEntry: goodnightCold },
+  args: {
+    document: goodnightDocument,
+    detail: "every-step",
+    historyEntry: goodnightCold,
+  },
   play: async ({ canvasElement }) => {
     await findLine(canvasElement, "heating", "Choice 2 · was 3 °C");
     await expect(
@@ -498,7 +538,11 @@ export const RunGoodnightSecondChoice: Story = {
 
 /** Started by hand with the admission check bypassed. */
 export const RunGoodnightManualBypass: Story = {
-  args: { document: goodnightDocument, historyEntry: goodnightManual },
+  args: {
+    document: goodnightDocument,
+    detail: "every-step",
+    historyEntry: goodnightManual,
+  },
   play: async ({ canvasElement }) => {
     await findLine(canvasElement, "#admission", "Not checked: started by hand");
     await expect(cardLine(canvasElement, "#start")).toBe("Started by hand");
@@ -507,7 +551,11 @@ export const RunGoodnightManualBypass: Story = {
 
 /** Hearth restarted during the ten-minute wait; the wait does not resume. */
 export const RunGoodnightInterrupted: Story = {
-  args: { document: goodnightDocument, historyEntry: goodnightInterrupted },
+  args: {
+    document: goodnightDocument,
+    detail: "every-step",
+    historyEntry: goodnightInterrupted,
+  },
   play: async ({ canvasElement }) => {
     await findLine(canvasElement, "settle", "Stopped: Hearth restarted");
     await expect(node(canvasElement, "settle")).toHaveAttribute(
@@ -563,7 +611,11 @@ export const RunDetailsFailedCommand: Story = {
 
 /** A check's details name what was read, Entity included. */
 export const RunDetailsCheck: Story = {
-  args: { document: goodnightDocument, historyEntry: goodnightGarage },
+  args: {
+    document: goodnightDocument,
+    detail: "every-step",
+    historyEntry: goodnightGarage,
+  },
   play: async ({ canvasElement }) => {
     const details = await openDetails(
       canvasElement,
@@ -586,5 +638,245 @@ export const RunDetailsPhoneSheet: Story = {
     await expect(
       canvasElement.ownerDocument.querySelector('[data-placement="bottom"]')
     ).toBeVisible();
+  },
+};
+
+// Summary: a long plan folds its checks and runs of like actions.
+
+const graphOf = (canvasElement: HTMLElement) => {
+  const found = canvasElement.querySelector<HTMLElement>(
+    '[data-slot="automation-graph"]'
+  );
+  if (!found) {
+    throw new Error("No graph");
+  }
+  return found;
+};
+const foldControl = (canvasElement: HTMLElement, id: string) =>
+  canvasElement.querySelector<HTMLElement>(`[data-fold-control="${id}"]`);
+/** Presses a fold control and waits for it to redraw as the other word. */
+const pressFold = async (
+  canvasElement: HTMLElement,
+  id: string,
+  next: "Open" | "Fold"
+) => {
+  const control = foldControl(canvasElement, id);
+  if (!control) {
+    throw new Error(`No fold control for ${id}`);
+  }
+  await userEvent.click(control);
+  await waitFor(() => expect(foldControl(canvasElement, id)).toHaveFocus());
+  await expect(foldControl(canvasElement, id)).toHaveTextContent(next);
+};
+const forkIds = (canvasElement: HTMLElement) =>
+  [
+    ...canvasElement.querySelectorAll<HTMLElement>('[data-slot="graph-fork"]'),
+  ].map((fork) => fork.dataset.forkId);
+const stackedRails = (canvasElement: HTMLElement) =>
+  [...canvasElement.querySelectorAll('[data-slot="graph-fork-rail"]')].filter(
+    (rail) => getComputedStyle(rail).display !== "none"
+  ).length;
+
+/**
+ * Thirty Steps open in Summary: every check folds to one node with a line per
+ * side, and the three lights going off fold into one action.
+ */
+export const GoodnightSummary: Story = {
+  args: { document: goodnightDocument },
+  play: async ({ canvas, canvasElement }) => {
+    await canvas.findByText(/^Yes: close Garage door/u);
+    await expect(
+      canvas.getByRole("button", { name: "Summary", pressed: true })
+    ).toBeVisible();
+    await expect(
+      canvas.getByText("Checks are folded. Open one to see inside.")
+    ).toBeVisible();
+    // Only the admission check stays a fork; it costs no height.
+    await expect(forkIds(canvasElement)).toStrictEqual(["#admission"]);
+    await expect(
+      canvasElement.querySelectorAll('[data-slot="graph-node"]')
+    ).toHaveLength(14);
+    await expect(
+      graphOf(canvasElement).getBoundingClientRect().height
+    ).toBeLessThanOrEqual(1800);
+  },
+};
+
+/** On a phone, Summary is one clean column: no fork stacks until one is opened. */
+export const GoodnightSummaryPhone: Story = {
+  args: { document: goodnightDocument },
+  globals: phone,
+  play: async ({ canvas, canvasElement }) => {
+    await canvas.findByText(/^Yes: close Garage door/u);
+    await expect(stackedRails(canvasElement)).toBe(0);
+    await expect(
+      graphOf(canvasElement).getBoundingClientRect().height
+    ).toBeLessThanOrEqual(2000);
+    await expectNoHorizontalOverflow(canvasElement);
+    await userEvent.click(canvas.getByRole("button", { name: "Open all" }));
+    await waitFor(() => expect(stackedRails(canvasElement)).toBeGreaterThan(0));
+    await expectNoHorizontalOverflow(canvasElement);
+  },
+};
+
+/** One check opened in place; the check inside it stays folded. */
+export const SummaryCheckOpened: Story = {
+  args: { document: goodnightDocument },
+  play: async ({ canvas, canvasElement }) => {
+    await canvas.findByText(/^Yes: close Garage door/u);
+    await pressFold(canvasElement, "garage-open", "Fold");
+    await expect(forkIds(canvasElement)).toStrictEqual([
+      "#admission",
+      "garage-open",
+    ]);
+    await expect(
+      foldControl(canvasElement, "garage-still-open")
+    ).toHaveTextContent("Open");
+    await pressFold(canvasElement, "garage-open", "Open");
+    await expect(forkIds(canvasElement)).toStrictEqual(["#admission"]);
+  },
+};
+
+/** A check opened inside an opened check; nothing else opens. */
+export const SummaryNestedCheckOpened: Story = {
+  args: { document: goodnightDocument },
+  play: async ({ canvas, canvasElement }) => {
+    await canvas.findByText(/^Yes: close Garage door/u);
+    await pressFold(canvasElement, "garage-open", "Fold");
+    await pressFold(canvasElement, "garage-still-open", "Fold");
+    await expect(forkIds(canvasElement)).toStrictEqual([
+      "#admission",
+      "garage-open",
+      "garage-still-open",
+    ]);
+  },
+};
+
+/** Open all draws every check and group; Fold all folds them again. Focus stays put. */
+export const SummaryOpenAll: Story = {
+  args: { document: goodnightDocument },
+  play: async ({ canvas, canvasElement }) => {
+    await canvas.findByText(/^Yes: close Garage door/u);
+    const openAll = canvas.getByRole("button", { name: "Open all" });
+    await userEvent.click(openAll);
+    await waitFor(() => expect(forkIds(canvasElement)).toHaveLength(10));
+    await expect(openAll).toHaveFocus();
+    await expect(node(canvasElement, "tv-off")).toBeVisible();
+    const foldAll = canvas.getByRole("button", { name: "Fold all" });
+    await userEvent.click(foldAll);
+    await waitFor(() => expect(forkIds(canvasElement)).toHaveLength(1));
+    await expect(foldAll).toHaveFocus();
+  },
+};
+
+/** "Turn off 3 things" opened into its three actions. */
+export const SummaryActionGroupOpened: Story = {
+  args: { document: goodnightDocument },
+  play: async ({ canvas, canvasElement }) => {
+    await expect(await canvas.findByText("Turn off 3 things")).toBeVisible();
+    await pressFold(canvasElement, "#group/living-off", "Fold");
+    await expect(
+      ["living-off", "kitchen-off", "tv-off"].map(
+        (id) => node(canvasElement, id).dataset.nodeId
+      )
+    ).toStrictEqual(["living-off", "kitchen-off", "tv-off"]);
+    await expect(
+      canvas.queryByText("Turn off 3 things")
+    ).not.toBeInTheDocument();
+  },
+};
+
+/** The garage Run in Summary: each folded check gives its answer and the side it took. */
+export const SummaryGarageRun: Story = {
+  args: { document: goodnightDocument, historyEntry: goodnightGarage },
+  play: async ({ canvasElement }) => {
+    await findLine(canvasElement, "garage-open", "Yes · was fully open");
+    const sides = node(canvasElement, "garage-open").querySelectorAll("li");
+    await expect(sides[0]).toHaveAttribute("data-taken", "taken");
+    await expect(sides[0]).toHaveTextContent(/\(taken\)$/u);
+    await expect(sides[1]).toHaveAttribute("data-taken", "not-taken");
+    // The path runs straight through the folded check to the next node.
+    await expect(
+      canvasElement.querySelector(
+        '[data-slot="graph-sequence-item"]:has(> [data-node-id="#group/living-off"])'
+      )
+    ).toHaveAttribute("data-taken", "taken");
+    await expect(
+      canvasElement.querySelector('[data-slot="graph-jump"]')
+    ).toBeNull();
+  },
+};
+
+/** Locking failed: everything after it folds into one stub, which Show them opens. */
+export const SummaryFailedAtLock: Story = {
+  args: { document: goodnightDocument, historyEntry: goodnightLockFailed },
+  play: async ({ canvas, canvasElement }) => {
+    await findLine(canvasElement, "lock", "Failed: the device was unavailable");
+    await expect(canvas.getByText("Not reached: 28 more steps")).toBeVisible();
+    await userEvent.click(canvas.getByRole("button", { name: "Show them" }));
+    await waitFor(() =>
+      expect(node(canvasElement, "lock-check")).toHaveFocus()
+    );
+    await expect(canvas.queryByText(/^Not reached:/u)).not.toBeInTheDocument();
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Jump to where it stopped" })
+    );
+    await expect(
+      within(node(canvasElement, "lock")).getByRole("button", {
+        name: "Details: Lock Front door (Front door lock)",
+      })
+    ).toHaveFocus();
+  },
+};
+
+/**
+ * Hearth restarted during the wait inside the garage check: Summary opens down
+ * to it and keeps it open, and each level's unreached rest folds.
+ */
+export const SummaryStoppedInsideCheck: Story = {
+  args: { document: goodnightDocument, historyEntry: goodnightGarageStopped },
+  play: async ({ canvas, canvasElement }) => {
+    await findLine(canvasElement, "garage-wait", "Stopped: Hearth restarted");
+    await expect(forkIds(canvasElement)).toStrictEqual([
+      "#admission",
+      "garage-open",
+    ]);
+    // Where it stopped cannot be folded away while the Run is drawn.
+    await expect(foldControl(canvasElement, "garage-open")).toBeNull();
+    await expect(
+      canvas.getByText(/Where it stopped stays open\./u)
+    ).toBeVisible();
+    await expect(canvas.getByText("Not reached: 2 more steps")).toBeVisible();
+    await userEvent.click(canvas.getByRole("button", { name: "Fold all" }));
+    await expect(node(canvasElement, "garage-wait")).toBeVisible();
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Jump to where it stopped" })
+    );
+    await expect(
+      within(node(canvasElement, "garage-wait")).getByRole("button", {
+        name: "Details: Wait 30 seconds",
+      })
+    ).toHaveFocus();
+  },
+};
+
+/** Tonight's Run, waiting after closing the garage: the running step stays open. */
+export const SummaryRunInProgress: Story = {
+  args: { document: goodnightDocument, historyEntry: goodnightRunning },
+  play: async ({ canvas, canvasElement }) => {
+    await canvas.findByText(/^Waiting until \d/u);
+    await expect(forkIds(canvasElement)).toContain("garage-open");
+    await expect(
+      canvas.getByText(/The running step stays open\./u)
+    ).toBeVisible();
+    await expect(canvas.queryByText(/^Not reached:/u)).not.toBeInTheDocument();
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Jump to where it is" })
+    );
+    await expect(
+      within(node(canvasElement, "garage-wait")).getByRole("button", {
+        name: "Details: Wait 30 seconds",
+      })
+    ).toHaveFocus();
   },
 };

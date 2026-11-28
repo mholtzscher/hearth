@@ -6,6 +6,7 @@ import {
   goodnightClean,
   goodnightCold,
   goodnightGarage,
+  goodnightGarageStopped,
   goodnightInterrupted,
   goodnightLockFailed,
   goodnightManual,
@@ -132,6 +133,16 @@ describe(describeRunOnGraph, () => {
       "#end": "not-reached",
     });
     expect(result.into.get("windows-open")).toBe("not-taken");
+  });
+
+  it("takes a side a Run stopped inside without leaving it for the line below", () => {
+    const stopped = overlay(goodnightGarageStopped);
+    expect(stopped.sides.get("garage-open/then")).toBe("taken");
+    expect(stopped.exits.get("garage-open/then")).toBe("not-taken");
+    expect(stopped.exits.get("garage-open/else")).toBe("not-taken");
+    const finished = overlay(goodnightGarage);
+    expect(finished.exits.get("garage-open/then")).toBe("taken");
+    expect(finished.exits.get("garage-still-open/then")).toBe("taken");
   });
 
   it("follows an If to its then side", () => {

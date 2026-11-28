@@ -62,6 +62,11 @@ export interface RunOverlay {
   into: ReadonlyMap<string, RunPath>;
   /** Each fork side, keyed by side id. */
   sides: ReadonlyMap<string, RunPath>;
+  /**
+   * Whether the path left each fork side for the line below its fork, keyed by
+   * side id. A Run that failed or stopped inside a side took it without leaving.
+   */
+  exits: ReadonlyMap<string, RunPath>;
   admission: AdmissionOutcome;
   /** Admission Condition results by Condition id, where they were evaluated. */
   admissionResults: ReadonlyMap<string, AutomationConditionNodeResult>;
@@ -210,6 +215,31 @@ const drawPaths = (graph: AutomationGraph, facts: EntryFacts) => {
   const nodes = new Map<string, RunNode>();
   const into = new Map<string, RunPath>();
   const sides = new Map<string, RunPath>();
+  const exits = new Map<string, RunPath>();
+  /** Whether the Run went through every item of a sequence it entered. */
+  const completes = (sequence: GraphSequence): boolean =>
+    sequence.every((item) => {
+      if (item.type !== "fork") {
+        return item.type === "step"
+          ? facts.executions.get(item.id)?.phase === "succeeded"
+          : true;
+      }
+      if (item.check.type === "admission") {
+        return facts.startedRun;
+      }
+      const execution = facts.executions.get(item.id);
+      const selected =
+        execution?.phase === "succeeded"
+          ? selectedSide(item, execution)
+          : undefined;
+      return selected ? completes(selected.sequence) : false;
+    });
+  const exit = (side: GraphFork["sides"][number], path: RunPath): RunPath => {
+    if (path !== "taken" || completes(side.sequence)) {
+      return path;
+    }
+    return facts.terminal ? "not-taken" : "unknown";
+  };
   /** A path that is not taken is "unknown" while a Run could still take it. */
   const absent = (onPath: boolean): RunPath =>
     onPath && !facts.terminal ? "unknown" : "not-taken";
@@ -236,6 +266,7 @@ const drawPaths = (graph: AutomationGraph, facts: EntryFacts) => {
           ? facts.startedRun
           : facts.reachedAdmission && !facts.startedRun;
       sides.set(side.id, taken ? "taken" : "not-taken");
+      exits.set(side.id, taken ? "taken" : "not-taken");
       walk(side.sequence, taken);
     }
   };
@@ -252,6 +283,7 @@ const drawPaths = (graph: AutomationGraph, facts: EntryFacts) => {
         path = side === selected ? "taken" : "not-taken";
       }
       sides.set(side.id, path);
+      exits.set(side.id, exit(side, path));
       walk(side.sequence, path !== "not-taken");
     }
   };
@@ -296,7 +328,7 @@ const drawPaths = (graph: AutomationGraph, facts: EntryFacts) => {
     }
   };
   walk(graph.sequence, true);
-  return { nodes, into, sides };
+  return { nodes, into, sides, exits };
 };
 
 /** Where the entry stopped and where a running Run is. */

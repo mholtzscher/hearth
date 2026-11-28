@@ -71,7 +71,8 @@ const graphEntity = (
   };
 };
 
-const entities: Entity[] = [
+/** The Entities the graph stories describe, as Core lists them. */
+export const graphEntities: Entity[] = [
   graphEntity(701, 701, "Motion", "binarysensor", false),
   graphEntity(702, 702, "Porch light", "power", false, { set: {} }),
   graphEntity(
@@ -734,7 +735,7 @@ const porchOff: Automation = {
 
 /** Core reads the graph makes for names: Entities, Devices, destinations and child Automations. */
 export const automationGraphHandlers = () => [
-  ...createCoreHandlers(entities, { extraDevices: devices }),
+  ...createCoreHandlers(graphEntities, { extraDevices: devices }),
   ...automationHandlers(),
   http.get(`/v1/automations/${porchOffAutomationId}`, () =>
     HttpResponse.json(porchOff)

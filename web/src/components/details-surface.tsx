@@ -19,6 +19,10 @@ const subscribePhone = (change: () => void) => {
 };
 const isPhone = () => window.matchMedia?.(phoneQuery).matches ?? false;
 
+/** Whether the viewport is phone-sized (720px or narrower), as details and sheets switch. */
+export const usePhoneLayout = () =>
+  useSyncExternalStore(subscribePhone, isPhone);
+
 /** An exact local instant with seconds and time zone, as details show evidence times. */
 export const detailTime = (instant: string): string =>
   new Date(instant).toLocaleString([], {
@@ -58,7 +62,7 @@ export const DetailsSurface = ({
   align?: "start" | "center" | "end";
   children?: ReactNode;
 }) => {
-  const phone = useSyncExternalStore(subscribePhone, isPhone);
+  const phone = usePhoneLayout();
   const headingId = useId();
   const descriptionId = useId();
   const descriptionClass = "mt-1.5 mb-[22px] text-muted-foreground";

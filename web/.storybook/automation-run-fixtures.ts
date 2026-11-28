@@ -913,3 +913,50 @@ export const runDocuments: Record<string, AutomationDocument> = {
   porch: porchDocument,
   goodnight: goodnightDocument,
 };
+
+/** The night's opening Steps, through closing the open garage, then its 30-second wait ending as `end`. */
+const garageWait = (start: string, end: "running" | { interrupted: string }) =>
+  new Trace(start)
+    .variables("mark", { routine: "goodnight" })
+    .command("lock", { value: "locked" })
+    .ifStep("lock-check", "no_match", [
+      { id: "not-locked", entity: 705, value: "locked" },
+    ])
+    .read("garage-position", 706, 100)
+    .ifStep("garage-open", "then", [
+      { id: "garage-up", entity: 706, value: 100 },
+    ])
+    .command("close-garage", { position: 0 }, "dispatched")
+    .delay("garage-wait", 30, end);
+
+/** Hearth restarted during the wait inside the garage check: a stop two levels down. */
+export const goodnightGarageStopped = (() => {
+  const start = "2026-11-01T22:30:00Z";
+  const trace = garageWait(start, { interrupted: "core_restarted" });
+  return runEntry(goodnight, {
+    id: id("arn", 17),
+    cause: schedule,
+    matched_trigger_ids: ["nightly"],
+    started_at: start,
+    condition_decision: goodnightAdmission(start),
+    executions: trace.executions,
+    status: "interrupted",
+    completed_at: trace.now,
+    failure_code: "core_restarted",
+  });
+})();
+
+/** Tonight's Run, still inside the wait after closing the garage. */
+export const goodnightRunning = (() => {
+  const start = "2026-11-09T09:58:00Z";
+  const trace = garageWait(start, "running");
+  return runEntry(goodnight, {
+    id: id("arn", 18),
+    cause: schedule,
+    matched_trigger_ids: ["nightly"],
+    started_at: start,
+    condition_decision: goodnightAdmission(start),
+    executions: trace.executions,
+    status: "running",
+  });
+})();

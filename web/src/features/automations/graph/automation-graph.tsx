@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
@@ -10,6 +10,8 @@ import type {
   AutomationHistoryEntry,
   AutomationTrigger,
 } from "../../../api/types";
+import { Button } from "../../../components/button";
+import { prefersReducedMotion } from "../../../lib/motion";
 import { cn } from "../../../lib/utils";
 import { useMinuteClock } from "../../views/cards/observation";
 import {
@@ -46,6 +48,18 @@ import {
 } from "../run-card-lines";
 import type { CardLine } from "../run-card-lines";
 import { snapshotStep } from "../run-evidence";
+import {
+  foldableIds,
+  groupActions,
+  groupPhrase,
+  offersSummary,
+  openingFor,
+  sideSummary,
+  tailId,
+  unreachedTail,
+} from "./graph-fold";
+import type { ActionGroup, FoldItem, GraphDetail } from "./graph-fold";
+import { FoldButton, FoldedSides, FoldToolbar } from "./graph-folds";
 import { GraphFork, graphForkWidth, graphSideWidth } from "./graph-fork";
 import type { GraphForkSide } from "./graph-fork";
 import {
@@ -83,6 +97,7 @@ import type { RunNodeState, RunOverlay } from "./run-overlay";
  * configured, in the read view's wording.
  */
 export type AutomationGraphWording = "plain" | "exact";
+export type { GraphDetail } from "./graph-fold";
 
 /** Exact-mode words the read view has no counterpart for. */
 const exactWording = {
@@ -139,11 +154,28 @@ interface RunContext {
   select: (id: string | undefined) => void;
 }
 
+/** Summary's folding, present only while Summary is drawn. */
+interface FoldContext {
+  /** Folds drawn open: the reader's, and those a Run keeps open. */
+  open: ReadonlySet<string>;
+  /** Folds that hold where a Run stopped or is; they cannot fold. */
+  pinned: ReadonlySet<string>;
+  /** Opens or folds one fold; `focus` names the node to focus after it redraws. */
+  toggle: (id: string, open: boolean, focus?: string) => void;
+  /** Where a failed or stopped Run stopped, whose unreached tail folds. */
+  stop?: string;
+  /** Each unreached tail drawn, so Open all can show them too. */
+  tails: string[];
+  /** A Step's household name, for fold controls' names. */
+  name: (id: string) => string;
+}
+
 interface GraphContext {
   refs: AutomationReferences;
   wording: AutomationGraphWording;
   triggers: readonly AutomationTrigger[];
   run?: RunContext;
+  fold?: FoldContext;
 }
 
 const nodeStates: Record<RunNodeState, GraphNodeState> = {
@@ -261,11 +293,11 @@ const executionCard = (
       runStepOf(run),
       run.now
     ),
-    times: {
-      started: execution.started_at,
-      ...(execution.completed_at ? { completed: execution.completed_at } : {}),
-      ...(execution.kind === "delay" ? { spanLabel: "Waited" } : {}),
-    },
+    // A Wait's evidence already says how long it waited.
+    times:
+      execution.kind === "delay" || !execution.completed_at
+        ? { started: execution.started_at }
+        : { started: execution.started_at, completed: execution.completed_at },
   });
 };
 
@@ -404,9 +436,12 @@ const ExactStepText = ({
 const StepNode = ({
   ctx,
   node,
+  action,
 }: {
   ctx: GraphContext;
   node: Extract<GraphNodeModel, { type: "step" }>;
+  /** Summary's Fold on the first Step of an opened group. */
+  action?: ReactNode;
 }) => {
   const { step } = node;
   const wording =
@@ -432,6 +467,7 @@ const StepNode = ({
         )
       }
       nodeId={node.id}
+      action={action}
       {...run}
     >
       {wording ? (
@@ -650,6 +686,9 @@ const sequenceItems = (
   ctx: GraphContext,
   sequence: GraphSequenceModel
 ): { items: GraphSequenceItem[]; width: number } => {
+  if (ctx.fold) {
+    return foldedItems(ctx, ctx.fold, sequence);
+  }
   let width = graphSideWidth;
   const items = sequence.map((item): GraphSequenceItem => {
     const taken = ctx.run?.overlay.into.get(item.id) ?? "unknown";
@@ -669,6 +708,288 @@ const sequenceItems = (
       content: <ForkView ctx={ctx} fork={item} sides={sides} />,
     };
   });
+  return { items, width };
+};
+
+const runState = (ctx: GraphContext, id: string) =>
+  ctx.run?.overlay.nodes.get(id)?.state;
+const reached = (ctx: GraphContext, id: string) => {
+  const state = runState(ctx, id);
+  return state !== undefined && state !== "not-reached" && state !== "upcoming";
+};
+const intoItem = (ctx: GraphContext, id: string) =>
+  ctx.run?.overlay.into.get(id) ?? "unknown";
+const firstNodeId = (item: FoldItem) =>
+  item.type === "group" ? (item.members[0]?.id ?? item.id) : item.id;
+
+/** A side's label as words alone, for a folded check's side lines. */
+const sideLabelText = (ctx: GraphContext, side: GraphSide): string => {
+  if (side.kind !== "branch") {
+    const label = sideLabel(ctx, side);
+    return typeof label === "string" ? label : "";
+  }
+  return ctx.wording === "plain"
+    ? `${plainWording.ifBranch}${phraseText(
+        conditionPhrase(ctx, side.condition, side.path),
+        ctx.refs.entityLabel,
+        ctx.refs.childName
+      )}`
+    : `Path ${side.index + 1}`;
+};
+
+/** "Yes: close Garage door, wait 30 seconds, then one more check (4 steps)" */
+const foldedSideText = (ctx: GraphContext, side: GraphSide): string => {
+  const label = sideLabelText(ctx, side);
+  const summary = sideSummary(ctx.refs, side.sequence, ctx.wording === "plain");
+  return summary
+    ? `${label}: ${phraseText(summary, ctx.refs.entityLabel, ctx.refs.childName)}`
+    : label;
+};
+
+/** A check drawn as one node: its text and one line per side. */
+const FoldedCheckNode = ({
+  ctx,
+  fold,
+  fork,
+  check,
+}: {
+  ctx: GraphContext;
+  fold: FoldContext;
+  fork: GraphForkModel;
+  check: Extract<GraphForkModel["check"], { type: "if" | "choose" }>;
+}) => (
+  <GraphNode
+    kind="check"
+    label={(ctx.wording === "plain" ? plainWording : exactWording).check}
+    nodeId={fork.id}
+    {...executionCard(
+      ctx,
+      fork.id,
+      <StepCopy ctx={ctx.refs} step={check.step} path={check.path} />
+    )}
+    action={
+      <FoldButton
+        id={fork.id}
+        open={false}
+        name={fold.name(fork.id)}
+        onToggle={() => fold.toggle(fork.id, true)}
+      />
+    }
+    more={
+      <FoldedSides
+        sides={fork.sides.map((side) => ({
+          id: side.id,
+          text: foldedSideText(ctx, side),
+          taken: ctx.run?.overlay.sides.get(side.id) ?? "unknown",
+        }))}
+      />
+    }
+  >
+    {checkText(ctx, check)}
+  </GraphNode>
+);
+
+/** One state for a group, when its members share it; else it would be open. */
+const groupState = (ctx: GraphContext, group: ActionGroup) => {
+  const states = new Set(
+    group.members.map((member) => runState(ctx, member.id))
+  );
+  const [state] = states;
+  return states.size === 1 && state ? state : undefined;
+};
+
+/** Like actions in a row drawn as one node: "Turn off 3 things". */
+const FoldedGroupNode = ({
+  ctx,
+  fold,
+  group,
+}: {
+  ctx: GraphContext;
+  fold: FoldContext;
+  group: ActionGroup;
+}) => {
+  const state = groupState(ctx, group);
+  const text = groupPhrase(group);
+  return (
+    <GraphNode
+      kind="action"
+      label={plainKindLabel.command}
+      nodeId={group.id}
+      state={state && nodeStates[state]}
+      outcome={state && outcomeName[state]}
+      action={
+        <FoldButton
+          id={group.id}
+          open={false}
+          name={text}
+          onToggle={() => fold.toggle(group.id, true)}
+        />
+      }
+      more={
+        <p
+          data-slot="graph-node-members"
+          className="text-caption text-gray-9 group-data-[state=not-reached]/node:text-muted-foreground m-0 mt-1.5"
+        >
+          {group.members
+            .map(({ step }) =>
+              step.kind === "command"
+                ? (ctx.refs.entityLabel(step.entity_id) ?? step.entity_id)
+                : step.id
+            )
+            .join(", ")}
+        </p>
+      }
+    >
+      {text}
+    </GraphNode>
+  );
+};
+
+/** What Summary draws for one item: a folded node, or the item opened. */
+const foldedItem = (
+  ctx: GraphContext,
+  fold: FoldContext,
+  item: FoldItem
+): { items: GraphSequenceItem[]; width: number } => {
+  const open = fold.open.has(item.id);
+  const control = (name: string) =>
+    fold.pinned.has(item.id) ? undefined : (
+      <FoldButton
+        id={item.id}
+        open
+        name={name}
+        onToggle={() => fold.toggle(item.id, false)}
+      />
+    );
+  if (item.type === "group") {
+    if (!open) {
+      return {
+        items: [
+          {
+            id: item.id,
+            taken: intoItem(ctx, firstNodeId(item)),
+            content: <FoldedGroupNode ctx={ctx} fold={fold} group={item} />,
+          },
+        ],
+        width: graphSideWidth,
+      };
+    }
+    return {
+      items: item.members.map((member, index) => ({
+        id: member.id,
+        taken: intoItem(ctx, member.id),
+        content: (
+          <StepNode
+            ctx={ctx}
+            node={member}
+            action={index === 0 ? control(groupPhrase(item)) : undefined}
+          />
+        ),
+      })),
+      width: graphSideWidth,
+    };
+  }
+  const taken = intoItem(ctx, item.id);
+  if (item.type !== "fork") {
+    return {
+      items: [
+        { id: item.id, taken, content: <NodeView ctx={ctx} node={item} /> },
+      ],
+      width: graphSideWidth,
+    };
+  }
+  const { check } = item;
+  if (check.type !== "admission" && !open) {
+    return {
+      items: [
+        {
+          id: item.id,
+          taken,
+          content: (
+            <FoldedCheckNode ctx={ctx} fold={fold} fork={item} check={check} />
+          ),
+        },
+      ],
+      width: graphSideWidth,
+    };
+  }
+  const sides = forkSides(ctx, item);
+  return {
+    items: [
+      {
+        id: item.id,
+        taken,
+        content: (
+          <ForkView
+            ctx={ctx}
+            fork={item}
+            sides={sides}
+            action={
+              check.type === "admission"
+                ? undefined
+                : control(fold.name(item.id))
+            }
+          />
+        ),
+      },
+    ],
+    // The side's own 12px padding on each side surrounds the inner fork.
+    width: Math.max(graphSideWidth, graphForkWidth(sides) + 24),
+  };
+};
+
+/**
+ * Summary's items: checks and groups folded unless open, and a stopped Run's
+ * unreached tail folded into one quiet stub.
+ */
+const foldedItems = (
+  ctx: GraphContext,
+  fold: FoldContext,
+  sequence: GraphSequenceModel
+): { items: GraphSequenceItem[]; width: number } => {
+  const all = groupActions(ctx.refs, sequence, ctx.wording === "plain");
+  const tail = fold.stop
+    ? unreachedTail(all, fold.stop, (id) => reached(ctx, id))
+    : undefined;
+  const hidden = tail ? all[tail.from] : undefined;
+  const key = hidden && tailId(hidden);
+  if (key) {
+    fold.tails.push(key);
+  }
+  const folded = tail && hidden && key && !fold.open.has(key);
+  const drawn = folded ? all.slice(0, tail.from) : all;
+  let width = graphSideWidth;
+  const items = drawn.flatMap((item) => {
+    const one = foldedItem(ctx, fold, item);
+    width = Math.max(width, one.width);
+    return one.items;
+  });
+  if (folded) {
+    items.push({
+      id: key,
+      taken: intoItem(ctx, firstNodeId(hidden)),
+      content: (
+        <GraphNode
+          kind="data"
+          state="not-reached"
+          nodeId={key}
+          action={
+            <Button
+              variant="outline"
+              className="max-tablet:h-11"
+              data-fold-control={key}
+              onClick={() => fold.toggle(key, true, hidden.id)}
+            >
+              Show them
+            </Button>
+          }
+        >
+          Not reached:{" "}
+          {tail.steps === 1 ? "1 more step" : `${tail.steps} more steps`}
+        </GraphNode>
+      ),
+    });
+  }
   return { items, width };
 };
 
@@ -697,18 +1018,43 @@ const forkSides = (ctx: GraphContext, fork: GraphForkModel): GraphForkSide[] =>
       items,
       rejoins: sideRejoins(side),
       taken,
+      exit: ctx.run?.overlay.exits.get(side.id),
       maxWidth: width,
     };
   });
+
+/** A branching Step's check, as its card words it. */
+const checkText = (
+  ctx: GraphContext,
+  check: Extract<GraphForkModel["check"], { type: "if" | "choose" }>
+): ReactNode => {
+  if (ctx.wording !== "plain") {
+    return <StepCopy ctx={ctx.refs} step={check.step} path={check.path} />;
+  }
+  return check.type === "if" ? (
+    <PlainPhrase
+      ctx={ctx.refs}
+      phrase={conditionPhrase(ctx, check.step.conditions, [
+        ...check.path,
+        "conditions",
+      ])}
+    />
+  ) : (
+    plainWording.choose
+  );
+};
 
 const ForkView = ({
   ctx,
   fork,
   sides,
+  action,
 }: {
   ctx: GraphContext;
   fork: GraphForkModel;
   sides: GraphForkSide[];
+  /** Summary's Fold on an opened check. */
+  action?: ReactNode;
 }) => {
   const { check } = fork;
   const plain = ctx.wording === "plain";
@@ -748,23 +1094,6 @@ const ForkView = ({
     }
     case "if":
     case "choose": {
-      let text: ReactNode = (
-        <StepCopy ctx={ctx.refs} step={check.step} path={check.path} />
-      );
-      if (plain) {
-        text =
-          check.type === "if" ? (
-            <PlainPhrase
-              ctx={ctx.refs}
-              phrase={conditionPhrase(ctx, check.step.conditions, [
-                ...check.path,
-                "conditions",
-              ])}
-            />
-          ) : (
-            plainWording.choose
-          );
-      }
       const run = executionCard(
         ctx,
         fork.id,
@@ -774,7 +1103,8 @@ const ForkView = ({
         <GraphFork
           label={(plain ? plainWording : exactWording).check}
           {...run}
-          check={text}
+          action={action}
+          check={checkText(ctx, check)}
           nodeId={fork.id}
           sides={sides}
         />
@@ -810,6 +1140,88 @@ const stepName =
     return `${kind.charAt(0).toUpperCase()}${kind.slice(1)}`;
   };
 
+/** Moves focus into the graph after it redraws: a fold control, else a node. */
+const focusInGraph = (
+  root: HTMLElement | null,
+  target: { control?: string; node?: string },
+  scroll = false
+) => {
+  const control =
+    target.control &&
+    root?.querySelector<HTMLElement>(
+      `[data-fold-control="${CSS.escape(target.control)}"]`
+    );
+  const nodeId = target.node ?? target.control;
+  const node =
+    nodeId &&
+    root?.querySelector<HTMLElement>(
+      `[data-slot="graph-node"][data-node-id="${CSS.escape(nodeId)}"]`
+    );
+  const element =
+    control ||
+    (node &&
+      (node.querySelector<HTMLElement>('[data-slot="graph-node-details"]') ??
+        node));
+  if (!element) {
+    return;
+  }
+  if (element === node && !node.hasAttribute("tabindex")) {
+    // An unreached node has no control; it takes focus only from here.
+    node.tabIndex = -1;
+  }
+  if (scroll) {
+    (node || element).scrollIntoView({
+      block: "center",
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
+    });
+  }
+  element.focus({ preventScroll: scroll });
+};
+
+const stuckStates = new Set<RunNodeState>(["failed", "running", "interrupted"]);
+
+/** Where a Run stopped or is, for Jump; only a failed, stopped or running Run has one. */
+const runPlace = (overlay: RunOverlay | undefined) => {
+  if (overlay?.entry.kind !== "run") {
+    return;
+  }
+  if (overlay.runningAt) {
+    return { id: overlay.runningAt, label: "Jump to where it is" };
+  }
+  return overlay.stoppedAt
+    ? { id: overlay.stoppedAt, label: "Jump to where it stopped" }
+    : undefined;
+};
+
+interface FoldProps {
+  /** Summary or Every step; uncontrolled by default. */
+  detail?: GraphDetail;
+  onDetailChange?: (detail: GraphDetail) => void;
+  /** The checks, groups and unreached tails the reader opened in Summary. */
+  openFolds?: ReadonlySet<string>;
+  onOpenFoldsChange?: (open: ReadonlySet<string>) => void;
+}
+
+const useFoldState = (
+  defaultDetail: GraphDetail,
+  { detail, onDetailChange, openFolds, onOpenFoldsChange }: FoldProps
+) => {
+  const [ownDetail, setOwnDetail] = useState<GraphDetail>();
+  const [ownOpen, setOwnOpen] = useState<ReadonlySet<string>>(new Set());
+  return {
+    detail: detail ?? ownDetail ?? defaultDetail,
+    setDetail: (next: GraphDetail) => {
+      setOwnDetail(next);
+      onDetailChange?.(next);
+    },
+    open: openFolds ?? ownOpen,
+    setOpen: (next: ReadonlySet<string>) => {
+      setOwnOpen(next);
+      onOpenFoldsChange?.(next);
+    },
+  };
+};
+
 const GraphBody = ({
   document,
   entityLabels,
@@ -817,6 +1229,7 @@ const GraphBody = ({
   labelledBy,
   historyEntry,
   stepsOmitted,
+  folds,
 }: {
   document: AutomationDocument;
   entityLabels?: ReadonlyMap<string, string>;
@@ -824,18 +1237,72 @@ const GraphBody = ({
   labelledBy: string;
   historyEntry?: AutomationHistoryEntry;
   stepsOmitted: boolean;
+  folds: FoldProps;
 }) => {
   const summaryId = useId();
   const [selected, setSelected] = useState<string>();
+  const rootId = useId();
+  // Where focus goes once a fold redraws; each request is a new object.
+  const [focusRequest, setFocusRequest] = useState<{
+    control?: string;
+    node?: string;
+  }>();
   const refs = useAutomationReferences(document, entityLabels);
   // "Today" for run times follows the cards' minute clock.
   const now = new Date(useMinuteClock());
   const graph = describeAutomationGraph(document.definition);
   const overlay = historyEntry && describeRunOnGraph(graph, historyEntry);
+  const offers = offersSummary(graph);
+  const state = useFoldState(offers ? "summary" : "every-step", folds);
+  const plain = wording === "plain";
+  const summary = state.detail === "summary";
+  useEffect(() => {
+    if (focusRequest) {
+      focusInGraph(window.document.querySelector(`#${rootId}`), focusRequest);
+    }
+  }, [focusRequest, rootId]);
+  // The folds that hold where the Run stopped or is stay open while it is drawn.
+  const pinned =
+    summary && overlay
+      ? openingFor(
+          refs,
+          graph.sequence,
+          new Set(
+            [...overlay.nodes]
+              .filter(([, node]) => stuckStates.has(node.state))
+              .map(([id]) => id)
+          ),
+          plain
+        )
+      : new Set<string>();
+  const name = stepName(
+    { refs, wording, triggers: document.definition.triggers },
+    document.definition
+  );
+  const fold: FoldContext | undefined = summary
+    ? {
+        open: new Set([...state.open, ...pinned]),
+        pinned,
+        toggle: (id, open, focus) => {
+          const next = new Set(state.open);
+          if (open) {
+            next.add(id);
+          } else {
+            next.delete(id);
+          }
+          setFocusRequest(focus ? { node: focus } : { control: id });
+          state.setOpen(next);
+        },
+        ...(overlay?.stoppedAt ? { stop: overlay.stoppedAt } : {}),
+        tails: [],
+        name,
+      }
+    : undefined;
   const ctx: GraphContext = {
     refs,
     wording,
     triggers: document.definition.triggers,
+    ...(fold ? { fold } : {}),
     ...(overlay
       ? {
           run: {
@@ -850,8 +1317,47 @@ const GraphBody = ({
       : {}),
   };
   const { items } = sequenceItems(ctx, graph.sequence);
+  const place = runPlace(overlay);
+  let hint = "Showing every step.";
+  if (summary) {
+    hint = "Checks are folded. Open one to see inside.";
+    if (pinned.size > 0) {
+      hint += overlay?.runningAt
+        ? " The running step stays open."
+        : " Where it stopped stays open.";
+    }
+  }
   return (
-    <>
+    <div id={rootId} className="contents">
+      {offers && (
+        <FoldToolbar
+          detail={state.detail}
+          onDetailChange={(next) => state.setDetail(next)}
+          onOpenAll={() =>
+            state.setOpen(
+              new Set([
+                ...foldableIds(refs, graph.sequence, plain),
+                ...(fold?.tails ?? []),
+              ])
+            )
+          }
+          onFoldAll={() => state.setOpen(new Set())}
+          {...(place
+            ? {
+                jump: {
+                  label: place.label,
+                  onJump: () =>
+                    focusInGraph(
+                      window.document.querySelector(`#${rootId}`),
+                      { node: place.id },
+                      true
+                    ),
+                },
+              }
+            : {})}
+          hint={hint}
+        />
+      )}
       {overlay && (
         <p
           id={summaryId}
@@ -867,8 +1373,16 @@ const GraphBody = ({
           })}
         </p>
       )}
-      <GraphSequence labelledBy={labelledBy} items={items} />
-    </>
+      <GraphSequence
+        labelledBy={labelledBy}
+        items={items}
+        // Summary's main line has room to spare, so its cards wrap less.
+        className={cn(
+          summary &&
+            "[&>li>[data-slot=graph-fork]>[data-slot=graph-node]]:max-w-[360px] [&>li>[data-slot=graph-node]]:max-w-[360px]"
+        )}
+      />
+    </div>
   );
 };
 
@@ -922,7 +1436,7 @@ const drawnDocument = (
   };
 };
 
-interface AutomationGraphProps {
+interface AutomationGraphProps extends FoldProps {
   /** The definition, with the exact source its literal values are shown from. */
   document: AutomationDocument;
   /** Household wording by default; `exact` shows precisely what is configured. */
@@ -944,7 +1458,9 @@ interface AutomationGraphProps {
 /**
  * An Automation's plan as a top-to-bottom diagram: its Triggers, admission
  * check, Steps with their branches, and end. It fills its container's width.
- * Node and side ids follow `describeAutomationGraph`.
+ * Node and side ids follow `describeAutomationGraph`. A long plan opens in
+ * Summary, which folds its checks and runs of like actions; the detail level
+ * and the open folds are its own state unless the host controls them.
  */
 export const AutomationGraph = ({
   document,
@@ -954,6 +1470,7 @@ export const AutomationGraph = ({
   historyEntry,
   documentRevision,
   className,
+  ...folds
 }: AutomationGraphProps) => {
   const headingId = useId();
   const Heading = `h${headingLevel}` as const;
@@ -992,6 +1509,7 @@ export const AutomationGraph = ({
             labelledBy={headingId}
             historyEntry={historyEntry}
             stepsOmitted={drawn.stepsOmitted}
+            folds={folds}
           />
         </>
       ) : (

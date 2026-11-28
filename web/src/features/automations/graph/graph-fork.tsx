@@ -23,6 +23,11 @@ export interface GraphForkSide {
   /** Recorded on the side as `data-taken`. */
   taken?: GraphPathTaken;
   /**
+   * Whether the path left this side for the line below the fork; defaults to
+   * `taken`. A Run that stopped inside a side took it without leaving it.
+   */
+  exit?: GraphPathTaken;
+  /**
    * The widest this side grows beside its siblings, in px. A side holding a
    * fork asks for that fork's width (`graphForkWidth`) so the inner fork can
    * keep its own sides side by side.
@@ -46,6 +51,8 @@ interface GraphForkProps {
   outcome?: string;
   /** Run details the check card opens. */
   details?: GraphNodeDetails;
+  /** A control on the check card, such as Summary's Fold. */
+  action?: ReactNode;
   /** Two or more sides in definition order. */
   sides: readonly GraphForkSide[];
 }
@@ -421,6 +428,7 @@ export const GraphFork = ({
   status,
   outcome,
   details,
+  action,
   sides,
 }: GraphForkProps) => {
   const checkId = useId();
@@ -444,6 +452,7 @@ export const GraphFork = ({
       status={status}
       outcome={outcome}
       details={details}
+      action={action}
     >
       {check}
     </GraphNode>
@@ -548,6 +557,7 @@ export const GraphFork = ({
                 const rejoins = side.rejoins !== false;
                 const isBypass = bypass && index === sides.length - 1;
                 const taken = side.taken ?? "unknown";
+                const exit = side.exit ?? taken;
                 const labelId = `${sideIds}-${index}`;
                 const splitAt = splitPosition(index, sides.length, layout);
                 const rejoinAt = rejoinPosition(
@@ -620,7 +630,7 @@ export const GraphFork = ({
                             data-slot="graph-fork-return"
                             className={cn(
                               "-ml-6 h-3 w-[calc(50%+1.5rem+1px)] self-start rounded-br-md border-r border-b @min-[240px]/fork:hidden",
-                              pathBorder[taken]
+                              pathBorder[exit]
                             )}
                           />
                         )}
@@ -633,7 +643,7 @@ export const GraphFork = ({
                         className={cn(
                           drop,
                           "min-h-3 flex-1 @min-[240px]/fork:block",
-                          pathLine[taken]
+                          pathLine[exit]
                         )}
                       />
                     )}
@@ -644,10 +654,10 @@ export const GraphFork = ({
                         className={cn(
                           "absolute bottom-0 hidden h-3 @min-[240px]/fork:block",
                           rejoin[rejoinAt],
-                          pieceColor(rejoinAt, taken, bar)
+                          pieceColor(rejoinAt, exit, bar)
                         )}
                       >
-                        {taken === "taken" && (
+                        {exit === "taken" && (
                           <PathCorner edge="bottom" position={rejoinAt} />
                         )}
                       </span>
@@ -677,13 +687,14 @@ export const GraphFork = ({
                     trim={elbow ? elbowRadius : 0}
                     edge="top"
                   />
-                  {side.rejoins !== false && (
-                    <PathBar
-                      center={centers[index]}
-                      trim={rejoinElbow ? elbowRadius : 0}
-                      edge="bottom"
-                    />
-                  )}
+                  {side.rejoins !== false &&
+                    (side.exit ?? "taken") === "taken" && (
+                      <PathBar
+                        center={centers[index]}
+                        trim={rejoinElbow ? elbowRadius : 0}
+                        edge="bottom"
+                      />
+                    )}
                 </span>
               );
             })}
