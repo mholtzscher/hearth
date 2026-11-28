@@ -430,6 +430,30 @@ export const hallwayRunning = (() => {
   });
 })();
 
+/** Started by hand yesterday morning; the admission check still ran. */
+export const hallwayManual = (() => {
+  const start = "2026-11-08T08:15:00Z";
+  const trace = new Trace(start)
+    .command("lamp-on", { value: true })
+    .delay("settle", 600)
+    .command("dim", { value: 40 })
+    .notify(
+      "tell",
+      "Hallway light",
+      "The hallway light is on for the evening."
+    );
+  return runEntry(hallway, {
+    id: id("arn", 19),
+    cause: { kind: "manual" },
+    matched_trigger_ids: [],
+    started_at: start,
+    condition_decision: hallwayAdmission(start, false),
+    executions: trace.executions,
+    status: "succeeded",
+    completed_at: trace.now,
+  });
+})();
+
 /**
  * A Run from revision 2, before the wait was shortened and the dimming Step
  * added: the graph draws this snapshot, not the current definition.

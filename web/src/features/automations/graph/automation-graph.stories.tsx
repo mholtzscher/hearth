@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, waitFor } from "storybook/test";
+import { expect, userEvent, waitFor, within } from "storybook/test";
 
 import {
   automationGraphHandlers,
@@ -19,6 +19,7 @@ import {
   goodnightLockFailed,
   goodnightManual,
   hallwayFailed,
+  hallwayManual,
   hallwayOlderRevision,
   hallwayRunning,
   hallwaySkipped,
@@ -185,22 +186,12 @@ export const ManualOnly: Story = {
   },
 };
 
-// Runs: the path a retained Run took, drawn on its own snapshot.
+// Runs: the path a retained Run took, drawn on its own snapshot. A card adds
+// at most one line, only when the Run did something the plan does not say.
 
 const summary = (canvasElement: HTMLElement) =>
   canvasElement.querySelector('[data-slot="automation-graph-summary"]')
     ?.textContent;
-/** Waits for an evidence line that reads `text`, links included. */
-const findEvidence = (canvasElement: HTMLElement, text: RegExp) =>
-  waitFor(() => {
-    const found = [
-      ...canvasElement.querySelectorAll('[data-slot="graph-node-evidence"]'),
-    ].find((element) => text.test(element.textContent ?? ""));
-    if (!found) {
-      throw new Error(`No evidence matching ${text}`);
-    }
-    return found;
-  });
 const node = (canvasElement: HTMLElement, id: string) => {
   const found = canvasElement.querySelector<HTMLElement>(
     `[data-slot="graph-node"][data-node-id="${id}"]`
@@ -210,20 +201,49 @@ const node = (canvasElement: HTMLElement, id: string) => {
   }
   return found;
 };
+/** The one line a Run added to a card, or undefined when it added none. */
+const cardLine = (canvasElement: HTMLElement, id: string) =>
+  node(canvasElement, id)
+    .querySelector('[data-slot="graph-node-status"]')
+    ?.textContent?.replaceAll(" ", " ");
+/** Waits until a node's card line reads `text`. */
+const findLine = (canvasElement: HTMLElement, id: string, text: string) =>
+  waitFor(() => expect(cardLine(canvasElement, id)).toBe(text));
+/** An element's height with its vertical margins. */
+const block = (element: Element) => {
+  const style = getComputedStyle(element);
+  return (
+    element.getBoundingClientRect().height +
+    Number(style.marginTop.replace("px", "")) +
+    Number(style.marginBottom.replace("px", ""))
+  );
+};
+/** Opens a node's details and returns the surface it opened. */
+const openDetails = async (canvasElement: HTMLElement, name: string) => {
+  const body = within(canvasElement.ownerDocument.body);
+  const [target] = await within(canvasElement).findAllByRole("button", {
+    name: `Details: ${name}`,
+  });
+  if (!target) {
+    throw new Error(`No details for ${name}`);
+  }
+  await userEvent.click(target);
+  return within(await body.findByRole("dialog"));
+};
 
-/** Last evening's Run: every Step done, the path orange to the end. */
+/** Last evening's Run: every Step worked, so no card adds anything. */
 export const RunHallwaySucceeded: Story = {
   args: { historyEntry: hallwaySucceeded },
   play: async ({ canvas, canvasElement }) => {
     await canvas.findByRole("link", { name: "Lamp brightness (Hallway lamp)" });
-    await expect(summary(canvasElement)).toBe("Finished. 4 of 4 steps ran.");
-    await expect(node(canvasElement, "dim")).toHaveAttribute(
-      "data-state",
-      "done"
+    await expect(summary(canvasElement)).toMatch(
+      /^Nov \d+, \d+:30\s[AP]M · Finished\. 4 of 4 steps ran\.$/u
     );
+    await expect(cardLine(canvasElement, "lamp-on")).toBeUndefined();
+    await expect(cardLine(canvasElement, "#start")).toBeUndefined();
     await expect(
-      canvas.getByRole("article", { name: /Turn on .*Done/u })
-    ).toBeVisible();
+      canvas.getByRole("article", { name: /Turn on .*\s?, done$/u })
+    ).toHaveAttribute("data-state", "done");
   },
 };
 
@@ -239,41 +259,43 @@ export const RunHallwaySucceededPhone: Story = {
 /** The lamp was already on: the admission check said no and nothing ran. */
 export const RunHallwaySkipped: Story = {
   args: { historyEntry: hallwaySkipped, documentRevision: 3 },
-  play: async ({ canvasElement }) => {
-    await findEvidence(canvasElement, /Lamp power \(Hallway lamp\) was on/u);
-    await expect(summary(canvasElement)).toBe(
-      "Didn't run: the Only if check said no."
+  play: async ({ canvas, canvasElement }) => {
+    await findLine(canvasElement, "#admission", "No · was on");
+    await expect(summary(canvasElement)).toMatch(
+      /· Didn't run: the Only if check said no\.$/u
     );
-    await expect(node(canvasElement, "#admission")).toHaveAttribute(
-      "data-state",
-      "skipped"
-    );
+    await expect(cardLine(canvasElement, "#start")).toBeUndefined();
     await expect(node(canvasElement, "lamp-on")).toHaveAttribute(
       "data-state",
       "not-reached"
     );
+    await expect(
+      canvas.getByRole("article", { name: /Wait 10 minutes\s?, not reached$/u })
+    ).toBeVisible();
   },
 };
 
-/** The first Command failed: the lamp was unavailable, so nothing confirmed it. */
+/** The first Command failed: the lamp was unavailable. */
 export const RunHallwayFailedAtFirstCommand: Story = {
   args: { historyEntry: hallwayFailed },
   play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText(
-      "The device was unavailable, so nothing confirmed it"
+    await findLine(
+      canvasElement,
+      "lamp-on",
+      "Failed: the device was unavailable"
     );
     await waitFor(() =>
-      expect(summary(canvasElement)).toBe(
-        "Failed at “Turn on Lamp power (Hallway lamp)”. 1 of 4 steps ran."
+      expect(summary(canvasElement)).toMatch(
+        /· Failed at “Turn on Lamp power \(Hallway lamp\)”\. 1 of 4 steps ran\.$/u
       )
     );
     await expect(
-      canvas.getByRole("article", { name: /Turn on .*Failed/u })
+      canvas.getByRole("article", { name: /Turn on .*Failed: the device/u })
     ).toBeVisible();
-    await expect(node(canvasElement, "settle")).toHaveAttribute(
-      "data-state",
-      "not-reached"
-    );
+    await expect(cardLine(canvasElement, "settle")).toBeUndefined();
+    await expect(
+      canvas.queryByRole("button", { name: "Details: Wait 10 minutes" })
+    ).not.toBeInTheDocument();
   },
 };
 
@@ -283,7 +305,7 @@ export const MotionRunInProgress: Story = {
   tags: ["motion"],
   args: { historyEntry: hallwayRunning },
   play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText(/Waiting until/u);
+    await canvas.findByText(/^Waiting until \d/u);
     await expect(node(canvasElement, "settle")).toHaveAttribute(
       "data-state",
       "running"
@@ -293,9 +315,20 @@ export const MotionRunInProgress: Story = {
         '[data-slot="pending-command-dot"]'
       )
     ).not.toBeNull();
-    await expect(node(canvasElement, "dim")).toHaveAttribute(
-      "data-state",
-      "upcoming"
+    await expect(
+      await canvas.findByRole("article", { name: /^Action Set .*, not yet$/u })
+    ).toHaveAttribute("data-state", "upcoming");
+  },
+};
+
+/** Started by hand yesterday morning; the Trigger did not start it, so the start says so. */
+export const RunStartedByHand: Story = {
+  args: { historyEntry: hallwayManual },
+  play: async ({ canvasElement }) => {
+    await findLine(canvasElement, "#start", "Started by hand");
+    await findLine(canvasElement, "#admission", "Yes · was off");
+    await expect(summary(canvasElement)).toMatch(
+      /^Nov \d+, \d+:15\s[AP]M · Finished/u
     );
   },
 };
@@ -308,7 +341,9 @@ export const RunFromOlderRevision: Story = {
     await expect(
       canvasElement.querySelector('[data-node-id="dim"]')
     ).toBeNull();
-    await expect(summary(canvasElement)).toBe("Finished. 3 of 3 steps ran.");
+    await expect(summary(canvasElement)).toMatch(
+      /· Finished\. 3 of 3 steps ran\.$/u
+    );
   },
 };
 
@@ -316,10 +351,7 @@ export const RunFromOlderRevision: Story = {
 export const RunPorchYes: Story = {
   args: { document: porchDocument, historyEntry: porchDark },
   play: async ({ canvas, canvasElement }) => {
-    await findEvidence(
-      canvasElement,
-      /Illuminance \(Porch sensor\) was 4\slx/u
-    );
+    await findLine(canvasElement, "dark", "Yes · was 4 lx");
     await expect(
       canvasElement.querySelector('[data-side-id="dark/then"]')
     ).toHaveAttribute("data-taken", "taken");
@@ -331,10 +363,7 @@ export const RunPorchYes: Story = {
 export const RunPorchNo: Story = {
   args: { document: porchDocument, historyEntry: porchLight },
   play: async ({ canvasElement }) => {
-    await findEvidence(
-      canvasElement,
-      /Front door \(Front door lock\) was locked/u
-    );
+    await findLine(canvasElement, "dark", "No · was 40 lx");
     await expect(
       canvasElement.querySelector('[data-side-id="dark/else"]')
     ).toHaveAttribute("data-taken", "taken");
@@ -356,25 +385,54 @@ export const RunPorchNo: Story = {
   },
 };
 
-/** A quiet night: every check found nothing to do. */
+/**
+ * A quiet night: every check found nothing to do. Beside its plan, the Run
+ * adds only the summary and one line per check it answered.
+ */
 export const RunGoodnightClean: Story = {
   args: { document: goodnightDocument, historyEntry: goodnightClean },
+  render: (args) => (
+    <div className="grid gap-10">
+      {/* The plan is only a ruler here; it stays out of the accessibility tree. */}
+      <div data-testid="plan" inert>
+        <AutomationGraph document={args.document} headingLevel={2} />
+      </div>
+      <div data-testid="run">
+        <AutomationGraph {...args} />
+      </div>
+    </div>
+  ),
   play: async ({ canvas, canvasElement }) => {
-    const accepted = await canvas.findAllByText(
-      "Accepted by the provider; delivery isn't confirmed"
-    );
-    await expect(accepted.length).toBeGreaterThan(0);
-    await expect(summary(canvasElement)).toMatch(
-      /^Finished\. \d+ of 30 steps ran\.$/u
-    );
+    const run = within(canvas.getByTestId("run"));
+    await run.findAllByText("No · was off");
+    const height = (testId: string) =>
+      canvas
+        .getByTestId(testId)
+        .querySelector('[data-slot="automation-graph"]')
+        ?.getBoundingClientRect().height ?? 0;
+    const lines = [
+      ...canvas
+        .getByTestId("run")
+        .querySelectorAll('[data-slot="graph-node-status"]'),
+    ];
+    await expect(
+      lines.every((line) => line.closest('[data-kind="check"]'))
+    ).toBeTruthy();
+    const added = [
+      ...lines,
+      canvasElement.querySelector('[data-slot="automation-graph-summary"]'),
+    ].reduce((sum, element) => sum + (element ? block(element) : 0), 0);
+    await expect(height("run")).toBeLessThanOrEqual(height("plan") + added + 1);
   },
 };
 
-/** The garage was open: closing was sent but not confirmed, and the door stayed open. */
+/** The garage was open: closing was sent and the door stayed open, so it sent the alert. */
 export const RunGoodnightGarage: Story = {
   args: { document: goodnightDocument, historyEntry: goodnightGarage },
-  play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText("Sent; this kind of change isn't confirmed");
+  play: async ({ canvasElement }) => {
+    await findLine(canvasElement, "garage-open", "Yes · was fully open");
+    await expect(cardLine(canvasElement, "close-garage")).toBeUndefined();
+    await expect(cardLine(canvasElement, "garage-alert")).toBeUndefined();
     await expect(node(canvasElement, "garage-alert")).toHaveAttribute(
       "data-state",
       "done"
@@ -385,13 +443,11 @@ export const RunGoodnightGarage: Story = {
 /** Locking failed, so nothing after it ran. */
 export const RunGoodnightFailedAtLock: Story = {
   args: { document: goodnightDocument, historyEntry: goodnightLockFailed },
-  play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText(
-      "The device was unavailable, so nothing confirmed it"
-    );
+  play: async ({ canvasElement }) => {
+    await findLine(canvasElement, "lock", "Failed: the device was unavailable");
     await waitFor(() =>
-      expect(summary(canvasElement)).toBe(
-        "Failed at “Lock Front door (Front door lock)”. 2 of 30 steps ran."
+      expect(summary(canvasElement)).toMatch(
+        /· Failed at “Lock Front door \(Front door lock\)”\. 2 of 30 steps ran\.$/u
       )
     );
     await expect(node(canvasElement, "goodnight")).toHaveAttribute(
@@ -404,23 +460,25 @@ export const RunGoodnightFailedAtLock: Story = {
 export const RunGoodnightFailedAtLockPhone: Story = {
   args: { document: goodnightDocument, historyEntry: goodnightLockFailed },
   globals: phone,
-  play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText(
-      "The device was unavailable, so nothing confirmed it"
-    );
+  play: async ({ canvasElement }) => {
+    await findLine(canvasElement, "lock", "Failed: the device was unavailable");
     await expectNoHorizontalOverflow(canvasElement);
   },
 };
 
-/** Started early from the bedside button; the schedule Trigger sits quieter. */
+/**
+ * Started early from the bedside button. With several Triggers, the one that
+ * started it stays full strength and the schedule goes quiet.
+ */
 export const RunGoodnightBedside: Story = {
   args: { document: goodnightDocument, historyEntry: goodnightBedside },
   play: async ({ canvas, canvasElement }) => {
     await expect(
       await canvas.findByRole("article", {
-        name: /Started when Button \(Bedside button\) sent “single press”/u,
+        name: /sends “single press” \(started it\)\s?, done$/u,
       })
     ).toBeVisible();
+    await expect(cardLine(canvasElement, "#start")).toBeUndefined();
     await expect(
       canvasElement.querySelector('[data-matched="false"]')
     ).toHaveTextContent("Every day at 10:30 PM");
@@ -430,8 +488,8 @@ export const RunGoodnightBedside: Story = {
 /** A cold night: the heating check took its second choice. */
 export const RunGoodnightSecondChoice: Story = {
   args: { document: goodnightDocument, historyEntry: goodnightCold },
-  play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText("Choice 2 matched");
+  play: async ({ canvasElement }) => {
+    await findLine(canvasElement, "heating", "Choice 2 · was 3 °C");
     await expect(
       canvasElement.querySelector('[data-side-id="heating/branch/cold"]')
     ).toHaveAttribute("data-taken", "taken");
@@ -441,25 +499,92 @@ export const RunGoodnightSecondChoice: Story = {
 /** Started by hand with the admission check bypassed. */
 export const RunGoodnightManualBypass: Story = {
   args: { document: goodnightDocument, historyEntry: goodnightManual },
-  play: async ({ canvas }) => {
-    await expect(
-      await canvas.findByText("Started by hand with this check bypassed")
-    ).toBeVisible();
-    await expect(canvas.getByText("Started by hand")).toBeVisible();
+  play: async ({ canvasElement }) => {
+    await findLine(canvasElement, "#admission", "Not checked: started by hand");
+    await expect(cardLine(canvasElement, "#start")).toBe("Started by hand");
   },
 };
 
 /** Hearth restarted during the ten-minute wait; the wait does not resume. */
 export const RunGoodnightInterrupted: Story = {
   args: { document: goodnightDocument, historyEntry: goodnightInterrupted },
-  play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText("Hearth restarted");
+  play: async ({ canvasElement }) => {
+    await findLine(canvasElement, "settle", "Stopped: Hearth restarted");
     await expect(node(canvasElement, "settle")).toHaveAttribute(
       "data-state",
       "interrupted"
     );
     await expect(summary(canvasElement)).toMatch(
-      /^Stopped at “Wait 10 minutes”: Hearth restarted\./u
+      /· Stopped at “Wait 10 minutes”: Hearth restarted\./u
     );
+  },
+};
+
+// Details: pressing a reached card opens what its line leaves out.
+
+/** A Command that worked: the card is silent, its details say how Hearth knows. */
+export const RunDetailsWorkedCommand: Story = {
+  args: { historyEntry: hallwaySucceeded },
+  play: async ({ canvasElement }) => {
+    const details = await openDetails(
+      canvasElement,
+      "Turn on Lamp power (Hallway lamp)"
+    );
+    await expect(details.getByText("How Hearth knows")).toBeVisible();
+    await expect(details.getByText("Configured as")).toBeVisible();
+    await expect(
+      details.getByRole("link", { name: "Lamp power (Hallway lamp)" })
+    ).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(
+        within(canvasElement).getByRole("button", {
+          name: "Details: Turn on Lamp power (Hallway lamp)",
+        })
+      ).toHaveFocus()
+    );
+  },
+};
+
+/** The failed Command's details keep the exact code the card leaves out. */
+export const RunDetailsFailedCommand: Story = {
+  args: { historyEntry: hallwayFailed },
+  play: async ({ canvasElement }) => {
+    const details = await openDetails(
+      canvasElement,
+      "Turn on Lamp power (Hallway lamp)"
+    );
+    await expect(details.getByText("entity_unavailable")).toBeVisible();
+    await expect(
+      details.getByText("The device was unavailable, so nothing confirmed it")
+    ).toBeVisible();
+  },
+};
+
+/** A check's details name what was read, Entity included. */
+export const RunDetailsCheck: Story = {
+  args: { document: goodnightDocument, historyEntry: goodnightGarage },
+  play: async ({ canvasElement }) => {
+    const details = await openDetails(
+      canvasElement,
+      "Garage door (Garage door opener) is open"
+    );
+    await expect(
+      details.getAllByRole("link", { name: "Garage door (Garage door opener)" })
+        .length
+    ).toBeGreaterThan(0);
+    await expect(details.getByText(/was fully open/u)).toBeVisible();
+  },
+};
+
+/** On a phone, details open as a bottom sheet. */
+export const RunDetailsPhoneSheet: Story = {
+  args: { historyEntry: hallwayFailed },
+  globals: phone,
+  play: async ({ canvasElement }) => {
+    await openDetails(canvasElement, "Turn on Lamp power (Hallway lamp)");
+    await expect(
+      canvasElement.ownerDocument.querySelector('[data-placement="bottom"]')
+    ).toBeVisible();
   },
 };

@@ -2,8 +2,12 @@ import { useId } from "react";
 import type { CSSProperties, ReactNode } from "react";
 
 import { cn } from "../../../lib/utils";
-import { GraphNode } from "./graph-node";
-import type { GraphNodeState, GraphNodeStatus } from "./graph-node";
+import { GraphNode, nodeNameIds } from "./graph-node";
+import type {
+  GraphNodeDetails,
+  GraphNodeState,
+  GraphNodeStatus,
+} from "./graph-node";
 import { GraphSequence, pathBorder, pathLine } from "./graph-sequence";
 import type { GraphPathTaken, GraphSequenceItem } from "./graph-sequence";
 
@@ -36,8 +40,12 @@ interface GraphForkProps {
   /** The Step id of the branching Step, or `#admission`. */
   nodeId?: string;
   state?: GraphNodeState;
-  /** A Run's outcome and evidence for the check. */
+  /** The check's one line in a Run: its answer. */
   status?: GraphNodeStatus;
+  /** The check's outcome for assistive technology when it shows no line. */
+  outcome?: string;
+  /** Run details the check card opens. */
+  details?: GraphNodeDetails;
   /** Two or more sides in definition order. */
   sides: readonly GraphForkSide[];
 }
@@ -278,10 +286,11 @@ const TakenWords = ({ taken }: { taken: GraphPathTaken }) =>
  * rather than covering it.
  */
 const Gate = ({
-  checkId,
+  name,
   sides,
 }: {
-  checkId: string;
+  /** The ids that name the check, which also name its sides. */
+  name: string;
   sides: readonly GraphForkSide[];
 }) => {
   const [carryOn, ...ends] = sides;
@@ -290,7 +299,7 @@ const Gate = ({
     <ol
       data-slot="graph-fork-sides"
       data-layout="gate"
-      aria-labelledby={checkId}
+      aria-labelledby={name}
       className={cn(
         "text-label text-muted-foreground relative m-0 -mb-6 grid min-h-6 w-full list-none grid-cols-2 content-center p-0 before:absolute before:inset-y-0 before:left-1/2 before:w-px",
         {
@@ -410,10 +419,20 @@ export const GraphFork = ({
   nodeId,
   state,
   status,
+  outcome,
+  details,
   sides,
 }: GraphForkProps) => {
   const checkId = useId();
   const sideIds = useId();
+  const names = nodeNameIds(checkId);
+  const sidesName = [
+    label ? names.label : undefined,
+    names.text,
+    status ? names.status : undefined,
+  ]
+    .filter(Boolean)
+    .join(" ");
   const layout = layoutOf(sides);
   const node = (
     <GraphNode
@@ -423,6 +442,8 @@ export const GraphFork = ({
       nodeId={nodeId}
       state={state}
       status={status}
+      outcome={outcome}
+      details={details}
     >
       {check}
     </GraphNode>
@@ -435,7 +456,7 @@ export const GraphFork = ({
         className="flex w-full flex-col items-center"
       >
         {node}
-        <Gate checkId={checkId} sides={sides} />
+        <Gate name={sidesName} sides={sides} />
       </div>
     );
   }
@@ -520,7 +541,7 @@ export const GraphFork = ({
             <ol
               data-slot="graph-fork-sides"
               data-layout={layout}
-              aria-labelledby={checkId}
+              aria-labelledby={sidesName}
               className="m-0 flex list-none flex-col gap-4 p-0 py-4 @min-[240px]/fork:grid @min-[240px]/fork:grid-cols-[var(--graph-tracks)] @min-[240px]/fork:gap-0 @min-[240px]/fork:py-0"
             >
               {sides.map((side, index) => {

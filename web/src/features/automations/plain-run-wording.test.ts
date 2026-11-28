@@ -815,9 +815,23 @@ describe(runSummary, () => {
   ] as const)("sums up %#", (entry, at, expected) => {
     const total =
       entry.kind === "run" && entry.run.snapshot.steps.length === 4 ? 4 : 30;
-    expect(runSummary({ entry, at, total, stepName: summaryNames })).toBe(
-      expected
+    const began =
+      entry.kind === "run" ? entry.run.started_at : entry.skip.skipped_at;
+    expect(runSummary({ entry, at, total, stepName: summaryNames, now })).toBe(
+      `${runTime(began, now)} · ${expected}`
     );
+  });
+
+  it("leads with the time alone for a Run from today", () => {
+    expect(
+      runSummary({
+        entry: hallwayRunning,
+        at: "settle",
+        total: 4,
+        stepName: summaryNames,
+        now,
+      })
+    ).toMatch(/^\d{1,2}:\d{2}\s[AP]M · Running/u);
   });
 
   it("says why an interrupted Run stopped", () => {
@@ -827,9 +841,10 @@ describe(runSummary, () => {
         at: "settle",
         total: 30,
         stepName: summaryNames,
+        now,
       })
     ).toMatch(
-      /^Stopped at “Wait 10 minutes”: Hearth restarted\. \d+ of 30 steps ran\.$/u
+      /· Stopped at “Wait 10 minutes”: Hearth restarted\. \d+ of 30 steps ran\.$/u
     );
   });
 });

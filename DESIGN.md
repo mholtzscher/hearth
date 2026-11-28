@@ -763,23 +763,41 @@ width, and its heading names the Automation.
   configured wording for any part it does not recognise. The exact wording, in
   the Automation card's terms, is available for checking what is configured.
 
-A drawn Run reflows the graph: plan nodes stay compact, and each node in a Run
-grows by its status line.
+A drawn Run keeps each plan card as it is. A card adds at most one line, and
+only when the Run did something the plan does not already say.
 
 - **The path a Run took** is orange. Connectors it did not take use `gray-4`;
   parts a running Run has not reached yet stay `gray-5`. Side labels do not say
   taken or not taken; assistive technology reads it on each side.
-- **Each reached node** states its outcome with a 6px tone dot and words, then
-  its time, a line of evidence, and any failure code in monospace: `ok` for done,
-  `info` while running (the dot breathes, Pending), `warn` for stopped or
-  skipped, `error` for failed. Warn and error words take their tone. Nodes the
-  Run never reached have no surface and `muted-foreground` text, and read Not
-  reached, or Not yet while the Run goes on.
+- **A Step that worked** adds nothing: no dot, word, time, or evidence. Nodes
+  the Run never reached have no surface and `muted-foreground` text; nodes a
+  running Run has not reached yet look like the plan. Neither adds visible
+  words. Every node keeps its outcome in its accessible name ("Turn on Lamp
+  power, done"; "Wait 10 minutes, not reached").
+- **The one line** is a 6px tone dot and a few words, and it wraps rather than
+  truncating. A check gives its answer, with the reading when one State reading
+  decided it ("Yes · was fully open", "Choice 2 · was 9.4 °C"). A running Step
+  reads "Running", or "Waiting until 10:06 AM" for a Wait, in `info` with the
+  breathing dot (Pending). A failure reads "Failed: " and a short reason in
+  `error` ("Failed: the device was unavailable"), or just "Failed". A stop or an
+  uncertain outcome is `warn` ("Stopped: Hearth restarted", "May have been
+  sent"). The start node adds a line only when its Triggers do not say how the
+  Run began ("Started by hand", "Started by another Automation"). With several
+  Triggers, the ones that did not start the Run go quiet. Cards carry no dates
+  or times.
+- **Details** open when a reached card is pressed: the whole card is the press
+  target, and links in its text stay separately pressable. They use Source
+  details' surface: an anchored popover at desktop widths and a bottom sheet at
+  720px and below, one at a time. They give the outcome, the exact local time
+  with seconds and how long it took, how Hearth knows, any code in monospace,
+  and the node exactly as configured. Unreached nodes and plain plans open
+  nothing.
 - **Evidence** says only what the record shows: a Command is confirmed only when
   an observation satisfied it, and a notification was accepted by its provider,
-  not delivered.
-- **One sentence** above the graph sums up the Run, such as "Failed at “Lock
-  Front door”. 2 of 30 steps ran."
+  not delivered. Caveats on a success stay in details.
+- **One sentence** above the graph sums up the Run and starts with when it
+  began, in local time: "Nov 6, 5:30 PM · Failed at “Lock Front door”. 2 of 30
+  steps ran." A Run from today shows only the time.
 
 ### View cards
 
@@ -1224,7 +1242,8 @@ cards that draw sky conditions.
 - **Don't** tint the neutral gray ramp or replace status colors with brand hues.
 - **Don't** use the afterglow for anything but a changed reading: not age,
   availability, or successful Commands. A Run's path on an Automation graph is
-  the one other use of orange, and its nodes state each outcome in words.
+  the one other use of orange, and each node keeps its outcome in words: on
+  the card when the plan does not say it, else in its accessible name.
 - **Don't** use broad decorative gradients or depend on color alone for meaning.
 - **Don't** draw a radial gauge or a now marker.
 - **Don't** restyle the focus ring.

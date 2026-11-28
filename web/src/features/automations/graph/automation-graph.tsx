@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
@@ -33,19 +33,26 @@ import {
   executionWords,
   phraseText,
   runSummary,
-  runTime,
   startSkipWords,
-  unreachedWords,
 } from "../plain-run-wording";
 import type { RunWords } from "../plain-run-wording";
 import { plainCondition, plainStep, plainTrigger } from "../plain-wording";
 import type { Phrase } from "../plain-wording";
+import {
+  admissionCardLine,
+  executionCardLine,
+  outcomeName,
+  startCardLine,
+} from "../run-card-lines";
+import type { CardLine } from "../run-card-lines";
 import { snapshotStep } from "../run-evidence";
 import { GraphFork, graphForkWidth, graphSideWidth } from "./graph-fork";
 import type { GraphForkSide } from "./graph-fork";
 import {
   describeAutomationGraph,
   graphAdmissionId,
+  graphEndId,
+  graphStartId,
   sideRejoins,
 } from "./graph-model";
 import type {
@@ -57,6 +64,7 @@ import type {
 } from "./graph-model";
 import { GraphNode } from "./graph-node";
 import type {
+  GraphNodeDetails,
   GraphNodeKind,
   GraphNodeState,
   GraphNodeStatus,
@@ -64,6 +72,8 @@ import type {
 import { GraphSequence } from "./graph-sequence";
 import type { GraphSequenceItem } from "./graph-sequence";
 import { PlainPhrase } from "./plain-phrase";
+import { RunDetails } from "./run-details";
+import type { RunDetailsTimes } from "./run-details";
 import { describeRunOnGraph, graphSteps } from "./run-overlay";
 import type { RunNodeState, RunOverlay } from "./run-overlay";
 
@@ -124,6 +134,9 @@ interface RunContext {
   now: Date;
   /** A Skip drawn without its revision's Steps, which it does not retain. */
   stepsOmitted: boolean;
+  /** The node whose details are open; one at a time. */
+  selected?: string;
+  select: (id: string | undefined) => void;
 }
 
 interface GraphContext {
@@ -143,103 +156,209 @@ const nodeStates: Record<RunNodeState, GraphNodeState> = {
   upcoming: "upcoming",
 };
 
-const toStatus = (ctx: GraphContext, words: RunWords): GraphNodeStatus => ({
-  tone: words.tone,
-  outcome: words.outcome,
-  ...(words.at ? { at: words.at } : {}),
-  ...(words.evidence
-    ? { evidence: <PlainPhrase ctx={ctx.refs} phrase={words.evidence} /> }
-    : {}),
-  ...(words.code ? { code: words.code } : {}),
-  ...(words.pending ? { pending: true } : {}),
-});
+/** What a drawn Run adds to a card: its state, at most one line, and details. */
+interface RunCardProps {
+  state?: GraphNodeState;
+  status?: GraphNodeStatus;
+  outcome?: string;
+  details?: GraphNodeDetails;
+}
 
 const runStepOf = (run: RunContext) => (id: string) =>
   snapshotStep(run.snapshot, id);
 
-/** A Step's or check's state and status in the drawn Run, if a Run is drawn. */
-const runStatus = (
+/** When the entry began: a Run's start, or the moment a Skip was recorded. */
+const entryStart = (run: RunContext) => {
+  const { entry } = run.overlay;
+  return entry.kind === "run" ? entry.run.started_at : entry.skip.skipped_at;
+};
+
+/**
+ * A card in a drawn Run. A reached card opens details with what its one line
+ * leaves out; an unreached card says nothing visible and opens nothing.
+ */
+const runCard = (
   ctx: GraphContext,
-  id: string
-): { state: GraphNodeState; status: GraphNodeStatus } | undefined => {
+  id: string,
+  card: {
+    state: RunNodeState;
+    line?: CardLine;
+    words?: RunWords;
+    times?: RunDetailsTimes;
+    exact?: ReactNode;
+    name: string;
+  }
+): RunCardProps => {
+  const { run } = ctx;
+  if (!run) {
+    return {};
+  }
+  const reached = card.state !== "not-reached" && card.state !== "upcoming";
+  return {
+    state: nodeStates[card.state],
+    outcome: outcomeName[card.state],
+    ...(card.line
+      ? {
+          status: {
+            tone: card.line.tone,
+            words: <PlainPhrase ctx={ctx.refs} phrase={card.line.words} />,
+            ...(card.line.pending ? { pending: true } : {}),
+          },
+        }
+      : {}),
+    ...(reached && card.words
+      ? {
+          details: {
+            label: `Details: ${card.name}`,
+            description: card.name,
+            open: run.selected === id,
+            onOpenChange: (open: boolean) => run.select(open ? id : undefined),
+            content: (
+              <RunDetails
+                refs={ctx.refs}
+                words={card.words}
+                times={card.times}
+                exact={card.exact}
+              />
+            ),
+          },
+        }
+      : {}),
+  };
+};
+
+/** A Step's or branching Step's card, from its execution row when it has one. */
+const executionCard = (
+  ctx: GraphContext,
+  id: string,
+  exact: ReactNode
+): RunCardProps => {
   const { run } = ctx;
   const node = run?.overlay.nodes.get(id);
   if (!run || !node) {
-    return undefined;
+    return {};
   }
-  const words = node.execution
-    ? executionWords(
-        ctx.refs,
-        node.execution,
-        run.snapshot,
-        runStepOf(run),
-        run.now
-      )
-    : unreachedWords(node.state === "upcoming");
-  return { state: nodeStates[node.state], status: toStatus(ctx, words) };
+  const name = stepName(ctx, run.snapshot)(id);
+  const { execution } = node;
+  if (!execution) {
+    return runCard(ctx, id, { state: node.state, name });
+  }
+  return runCard(ctx, id, {
+    state: node.state,
+    name,
+    exact,
+    line: executionCardLine(
+      ctx.refs,
+      execution,
+      run.snapshot,
+      runStepOf(run),
+      run.now
+    ),
+    words: executionWords(
+      ctx.refs,
+      execution,
+      run.snapshot,
+      runStepOf(run),
+      run.now
+    ),
+    times: {
+      started: execution.started_at,
+      ...(execution.completed_at ? { completed: execution.completed_at } : {}),
+      ...(execution.kind === "delay" ? { spanLabel: "Waited" } : {}),
+    },
+  });
 };
 
-/** When the entry began: a Run's start, or the moment a Skip was recorded. */
-const entryTime = (run: RunContext) => {
-  const { entry } = run.overlay;
-  return runTime(
-    entry.kind === "run" ? entry.run.started_at : entry.skip.skipped_at,
-    run.now
-  );
-};
-
-const startStatus = (ctx: GraphContext, run: RunContext): GraphNodeStatus => {
+const startCard = (ctx: GraphContext, exact: ReactNode): RunCardProps => {
+  const { run } = ctx;
+  if (!run) {
+    return {};
+  }
   const { overlay } = run;
-  if (
+  const late =
     overlay.skipReason === "automation_busy" ||
     overlay.skipReason === "stale_fact"
-  ) {
-    return toStatus(ctx, startSkipWords(overlay.skipReason, entryTime(run)));
-  }
+      ? overlay.skipReason
+      : undefined;
   const cause = causeWords(ctx.refs, overlay.cause, ctx.triggers);
-  // A Skip matched but started nothing, so its cause reads as a match.
-  const phrase =
-    overlay.entry.kind === "run"
-      ? cause
-      : [
-          "Matched: ",
-          ...cause.map((part, index) =>
-            index === 0 && typeof part === "string"
-              ? part.replace(/^Started /u, "")
-              : part
-          ),
-        ];
-  return {
-    tone: "ok",
-    outcome: <PlainPhrase ctx={ctx.refs} phrase={phrase} />,
-    at: entryTime(run),
-  };
+  return runCard(ctx, graphStartId, {
+    state: overlay.nodes.get(graphStartId)?.state ?? "done",
+    name: "When",
+    exact,
+    line: startCardLine(overlay.cause, ctx.triggers, overlay.skipReason),
+    words: late
+      ? startSkipWords(late, "")
+      : {
+          tone: "ok",
+          outcome: overlay.entry.kind === "run" ? "Started" : "Matched",
+          evidence: cause,
+        },
+    times: { started: entryStart(run) },
+  });
 };
 
-const admissionStatus = (
+const admissionCard = (
   ctx: GraphContext,
-  run: RunContext,
-  condition: AutomationBranchCondition
-): { state: GraphNodeState; status: GraphNodeStatus } => {
-  const { overlay } = run;
-  const state =
-    nodeStates[overlay.nodes.get(graphAdmissionId)?.state ?? "not-reached"];
-  if (overlay.admission === "not-configured" || state === "not-reached") {
-    return { state, status: toStatus(ctx, unreachedWords(false)) };
+  condition: AutomationBranchCondition,
+  exact: ReactNode
+): RunCardProps => {
+  const { run } = ctx;
+  if (!run) {
+    return {};
   }
-  return {
+  const { overlay } = run;
+  const state = overlay.nodes.get(graphAdmissionId)?.state ?? "not-reached";
+  const name = `Only if: ${phraseText(
+    conditionPhrase(ctx, condition, ["conditions"]),
+    ctx.refs.entityLabel,
+    ctx.refs.childName
+  )}`;
+  if (overlay.admission === "not-configured" || state === "not-reached") {
+    return runCard(ctx, graphAdmissionId, { state, name });
+  }
+  const { entry } = overlay;
+  const decision =
+    entry.kind === "run"
+      ? entry.run.condition_decision
+      : entry.skip.condition_decision;
+  const evaluatedAt =
+    decision.mode === "evaluated"
+      ? decision.evaluation.evaluated_at
+      : entryStart(run);
+  const nodes = [...overlay.admissionResults.values()];
+  return runCard(ctx, graphAdmissionId, {
     state,
-    status: toStatus(
-      ctx,
-      admissionWords(
-        ctx.refs,
-        overlay.admission,
-        condition,
-        [...overlay.admissionResults.values()],
-        entryTime(run)
-      )
+    name,
+    exact,
+    line: admissionCardLine(
+      ctx.refs,
+      overlay.admission,
+      condition,
+      nodes,
+      evaluatedAt
     ),
-  };
+    words: admissionWords(ctx.refs, overlay.admission, condition, nodes, ""),
+    times: { started: evaluatedAt },
+  });
+};
+
+const endCard = (ctx: GraphContext): RunCardProps => {
+  const { run } = ctx;
+  const state = run?.overlay.nodes.get(graphEndId)?.state;
+  if (!run || !state) {
+    return {};
+  }
+  const { entry } = run.overlay;
+  return runCard(ctx, graphEndId, {
+    state,
+    name: "End",
+    ...(entry.kind === "run" && entry.run.status === "succeeded"
+      ? {
+          words: { tone: "ok", outcome: "Finished" },
+          times: { started: entry.run.completed_at },
+        }
+      : {}),
+  });
 };
 
 const conditionPhrase = (
@@ -299,7 +418,11 @@ const StepNode = ({
     ctx.wording === "plain" && step.kind === "function"
       ? "data"
       : stepKind[step.kind];
-  const run = runStatus(ctx, node.id);
+  const run = executionCard(
+    ctx,
+    node.id,
+    <ExactStepText ctx={ctx} step={step} path={node.path} />
+  );
   return (
     <GraphNode
       kind={kind}
@@ -309,8 +432,7 @@ const StepNode = ({
         )
       }
       nodeId={node.id}
-      state={run?.state}
-      status={run?.status}
+      {...run}
     >
       {wording ? (
         <>
@@ -370,34 +492,46 @@ const StartNode = ({
 }) => {
   const plain = ctx.wording === "plain";
   const matched = ctx.run?.overlay.matchedTriggerIds;
+  const exact =
+    node.triggers.length > 0 ? (
+      <ul className="m-0 list-none p-0">
+        {node.triggers.map(({ trigger, path }) => (
+          <li key={trigger.id}>
+            <TriggerText ctx={ctx.refs} trigger={trigger} path={path} /> ·
+            Trigger {trigger.id}
+          </li>
+        ))}
+      </ul>
+    ) : (
+      readWording.manualOnly
+    );
   return (
     <GraphNode
       kind="start"
       label="When"
       nodeId={node.id}
-      state={
-        ctx.run
-          ? nodeStates[ctx.run.overlay.nodes.get(node.id)?.state ?? "done"]
-          : undefined
-      }
-      status={ctx.run && startStatus(ctx, ctx.run)}
+      {...startCard(ctx, exact)}
     >
       {node.triggers.length > 0 ? (
         <ul className="m-0 list-none p-0">
-          {node.triggers.map(({ trigger, path }, index) => (
-            <li
-              key={trigger.id}
-              data-matched={matched ? matched.includes(trigger.id) : undefined}
-              className="data-[matched=false]:text-muted-foreground"
-            >
-              <TriggerLine
-                ctx={ctx}
-                trigger={trigger}
-                path={path}
-                index={index}
-              />
-            </li>
-          ))}
+          {node.triggers.map(({ trigger, path }, index) => {
+            const started = matched?.includes(trigger.id);
+            return (
+              <li
+                key={trigger.id}
+                data-matched={matched ? started : undefined}
+                className="data-[matched=false]:text-muted-foreground"
+              >
+                <TriggerLine
+                  ctx={ctx}
+                  trigger={trigger}
+                  path={path}
+                  index={index}
+                />
+                {started && <span className="sr-only"> (started it)</span>}
+              </li>
+            );
+          })}
         </ul>
       ) : (
         (plain ? plainWording : readWording).manualOnly
@@ -423,30 +557,8 @@ const EndNode = ({
       </GraphNode>
     );
   }
-  const reached = run?.overlay.nodes.get(node.id)?.state;
-  const entry = run?.overlay.entry;
-  let status: GraphNodeStatus | undefined;
-  if (
-    run &&
-    reached === "done" &&
-    entry?.kind === "run" &&
-    entry.run.status === "succeeded"
-  ) {
-    status = toStatus(ctx, {
-      tone: "ok",
-      outcome: "Finished",
-      at: runTime(entry.run.completed_at, run.now),
-    });
-  } else if (run) {
-    status = toStatus(ctx, unreachedWords(reached === "upcoming"));
-  }
   return (
-    <GraphNode
-      kind="end"
-      nodeId={node.id}
-      state={reached ? nodeStates[reached] : undefined}
-      status={status}
-    >
+    <GraphNode kind="end" nodeId={node.id} {...endCard(ctx)}>
       {(plain ? plainWording : exactWording).end}
     </GraphNode>
   );
@@ -602,12 +714,19 @@ const ForkView = ({
   const plain = ctx.wording === "plain";
   switch (check.type) {
     case "admission": {
-      const run = ctx.run && admissionStatus(ctx, ctx.run, check.condition);
+      const run = admissionCard(
+        ctx,
+        check.condition,
+        <ConditionText
+          ctx={ctx.refs}
+          condition={check.condition}
+          path={check.path}
+        />
+      );
       return (
         <GraphFork
           label="Only if"
-          state={run?.state}
-          status={run?.status}
+          {...run}
           check={
             plain ? (
               <PlainPhrase
@@ -646,12 +765,15 @@ const ForkView = ({
             plainWording.choose
           );
       }
-      const run = runStatus(ctx, fork.id);
+      const run = executionCard(
+        ctx,
+        fork.id,
+        <StepCopy ctx={ctx.refs} step={check.step} path={check.path} />
+      );
       return (
         <GraphFork
           label={(plain ? plainWording : exactWording).check}
-          state={run?.state}
-          status={run?.status}
+          {...run}
           check={text}
           nodeId={fork.id}
           sides={sides}
@@ -664,7 +786,7 @@ const ForkView = ({
   }
 };
 
-/** A Step's household name for the summary sentence, or its kind and id. */
+/** A Step's household name for the summary sentence and details, or its kind. */
 const stepName =
   (ctx: GraphContext, snapshot: AutomationDefinition) => (id: string) => {
     const step = snapshotStep(snapshot, id);
@@ -680,7 +802,12 @@ const stepName =
       return plainWording.choose;
     }
     const wording = plainStep(ctx.refs, step);
-    return wording ? text(wording.phrase) : `${stepKindText(step.kind)} ${id}`;
+    if (wording) {
+      return text(wording.phrase);
+    }
+    // No household form: the Step's kind, as its card's label names it.
+    const kind = stepKindText(step.kind);
+    return `${kind.charAt(0).toUpperCase()}${kind.slice(1)}`;
   };
 
 const GraphBody = ({
@@ -699,6 +826,7 @@ const GraphBody = ({
   stepsOmitted: boolean;
 }) => {
   const summaryId = useId();
+  const [selected, setSelected] = useState<string>();
   const refs = useAutomationReferences(document, entityLabels);
   // "Today" for run times follows the cards' minute clock.
   const now = new Date(useMinuteClock());
@@ -715,6 +843,8 @@ const GraphBody = ({
             snapshot: document.definition,
             now,
             stepsOmitted,
+            ...(selected ? { selected } : {}),
+            select: setSelected,
           },
         }
       : {}),
@@ -733,6 +863,7 @@ const GraphBody = ({
             at: overlay.stoppedAt ?? overlay.runningAt,
             total: graphSteps(graph).length,
             stepName: stepName(ctx, document.definition),
+            now,
           })}
         </p>
       )}

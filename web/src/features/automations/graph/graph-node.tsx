@@ -2,6 +2,7 @@ import { useId } from "react";
 import type { ReactNode } from "react";
 
 import { Card } from "../../../components/card";
+import { DetailsSurface } from "../../../components/details-surface";
 import { cn } from "../../../lib/utils";
 import { StatusDot } from "../../views/controls/status-dot";
 
@@ -38,19 +39,35 @@ export type GraphNodeState =
 /** The status tone: a 6px dot, and the words' color for warn and error (DESIGN.md, Card frame). */
 export type GraphNodeTone = "ok" | "error" | "warn" | "info" | "neutral";
 
+/** The one line a Run adds to a card, such as "Failed: the device was unavailable". */
 export interface GraphNodeStatus {
   tone: GraphNodeTone;
-  /** The outcome in a word or two, such as "Done" or "Failed". */
-  outcome: ReactNode;
-  /** When it happened, already formatted. */
-  at?: string;
-  /** What the evidence shows. */
-  evidence?: ReactNode;
-  /** An exact failure or reason code, shown secondarily. */
-  code?: string;
+  words: ReactNode;
   /** Still awaiting an outcome: the dot breathes (Pending). */
   pending?: boolean;
 }
+
+/** What a reached card opens when pressed: the evidence its card leaves out. */
+export interface GraphNodeDetails {
+  /** The press target's accessible name, such as "Details: Turn on Lamp power". */
+  label: string;
+  /** Under the details heading: what the details are about. */
+  description: ReactNode;
+  content: ReactNode;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}
+
+/**
+ * The ids of the parts that name a node: its label, text and status line. A
+ * fork names its sides with these rather than the whole card, whose details
+ * button would otherwise read into the name.
+ */
+export const nodeNameIds = (id: string) => ({
+  label: `${id}-label`,
+  text: `${id}-text`,
+  status: `${id}-status`,
+});
 
 const toneWords: Record<GraphNodeTone, string> = {
   ok: "text-gray-9",
@@ -70,8 +87,15 @@ interface GraphNodeProps {
   nodeId?: string;
   /** Recorded as `data-state` for state styling. */
   state?: GraphNodeState;
-  /** A Run's outcome and evidence for this node, below its text. */
+  /** The one line a Run adds below the text, when it has something to tell. */
   status?: GraphNodeStatus;
+  /**
+   * The outcome in words for assistive technology when the card shows no line,
+   * such as "done" or "not reached".
+   */
+  outcome?: string;
+  /** Run details the whole card opens; links inside stay separately pressable. */
+  details?: GraphNodeDetails;
   /** Lets a fork name its sides after this node. */
   id?: string;
   className?: string;
@@ -85,14 +109,20 @@ export const GraphNode = ({
   nodeId,
   state = "planned",
   status,
+  outcome,
+  details,
   id,
   className,
 }: GraphNodeProps) => {
-  const labelId = useId();
-  const textId = useId();
-  const statusId = useId();
+  const generated = useId();
+  const names = nodeNameIds(id ?? generated);
+  const labelId = names.label;
+  const textId = names.text;
+  const statusId = names.status;
   const terminal = kind === "stop" || kind === "end";
-  const quiet = state === "not-reached" || state === "upcoming";
+  const quiet = state === "not-reached";
+  const spoken = outcome && !status ? outcome : undefined;
+  const handleDetailsChange = (open: boolean) => details?.onOpenChange(open);
   return (
     <Card
       asChild
@@ -101,6 +131,8 @@ export const GraphNode = ({
         "group/node w-full max-w-[280px] [overflow-wrap:anywhere]",
         (kind === "data" || quiet) && "bg-transparent",
         terminal && "w-auto min-w-[120px] px-4 py-2 text-center",
+        details &&
+          "data-[selected=true]:border-gray-6 pointer-fine:has-[[data-slot=graph-node-details]:hover]:border-gray-5 relative transition-colors",
         className
       )}
     >
@@ -110,6 +142,7 @@ export const GraphNode = ({
         data-kind={kind}
         data-state={state}
         data-node-id={nodeId}
+        data-selected={details ? details.open : undefined}
         aria-labelledby={[
           label ? labelId : undefined,
           textId,
@@ -118,6 +151,28 @@ export const GraphNode = ({
           .filter(Boolean)
           .join(" ")}
       >
+        {details && (
+          <DetailsSurface
+            open={details.open}
+            onOpenChange={handleDetailsChange}
+            align="center"
+            title="Run details"
+            description={details.description}
+            trigger={
+              // One press target covers the card, as a dashboard library card's
+              // link does; links in the text sit above it.
+              <button
+                type="button"
+                data-slot="graph-node-details"
+                aria-label={details.label}
+                aria-expanded={details.open}
+                className="rounded-card focus-visible:outline-ring absolute inset-0 cursor-pointer outline-none focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-solid"
+              />
+            }
+          >
+            {details.content}
+          </DetailsSurface>
+        )}
         {label && (
           <p
             id={labelId}
@@ -130,48 +185,34 @@ export const GraphNode = ({
         <div
           id={textId}
           data-slot="graph-node-text"
-          className="text-label text-foreground group-data-[kind=data]/node:text-muted-foreground group-data-[state=not-reached]/node:text-muted-foreground group-data-[state=upcoming]/node:text-muted-foreground"
+          className={cn(
+            "text-label text-foreground group-data-[kind=data]/node:text-muted-foreground group-data-[state=not-reached]/node:text-muted-foreground",
+            // Links come from the wording; they stay pressable above the card's target.
+            details && "[&_a]:relative [&_a]:z-10"
+          )}
         >
           {children}
+          {spoken && <span className="sr-only">, {spoken}</span>}
         </div>
         {status && (
-          <div
+          <p
             id={statusId}
             data-slot="graph-node-status"
             data-tone={status.tone}
             className={cn(
-              "text-label mt-1.5 flex flex-col gap-0.5",
-              terminal && "items-center"
+              "text-label m-0 mt-1.5 flex gap-x-1.5",
+              terminal && "justify-center",
+              details && "[&_a]:relative [&_a]:z-10"
             )}
           >
-            <p
-              className={cn("m-0 flex gap-x-1.5", terminal && "justify-center")}
-            >
-              {/* The dot sits on the first line when the words wrap. */}
-              <span className="flex h-[1lh] shrink-0 items-center">
-                <StatusDot tone={status.tone} pending={status.pending} />
-              </span>
-              <span className="min-w-0">
-                <span className={toneWords[status.tone]}>{status.outcome}</span>
-                {status.at && (
-                  <span className="text-muted-foreground"> · {status.at}</span>
-                )}
-              </span>
-            </p>
-            {status.evidence && (
-              <p data-slot="graph-node-evidence" className="text-gray-9 m-0">
-                {status.evidence}
-              </p>
-            )}
-            {status.code && (
-              <p
-                data-slot="graph-node-code"
-                className="text-muted-foreground m-0 font-mono"
-              >
-                {status.code}
-              </p>
-            )}
-          </div>
+            {/* The dot sits on the first line when the words wrap. */}
+            <span className="flex h-[1lh] shrink-0 items-center">
+              <StatusDot tone={status.tone} pending={status.pending} />
+            </span>
+            <span className={cn("min-w-0", toneWords[status.tone])}>
+              {status.words}
+            </span>
+          </p>
         )}
       </article>
     </Card>

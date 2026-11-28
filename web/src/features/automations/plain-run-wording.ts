@@ -763,18 +763,17 @@ export interface RunSummaryFacts {
   total: number;
   /** A Step's household name, such as "Lock Front door (Front door lock)". */
   stepName: (id: string) => string;
+  /** Today, for whether the entry's time needs its date. */
+  now: Date;
 }
 
-/**
- * One sentence for the whole entry, for the top of the graph and for any page
- * that lists history: "Failed at “Lock Front door”. 3 of 24 steps ran."
- */
-export const runSummary = ({
+/** The outcome half of the summary, without its time. */
+const runOutcome = ({
   entry,
   at,
   total,
   stepName,
-}: RunSummaryFacts): string => {
+}: Omit<RunSummaryFacts, "now">): string => {
   if (entry.kind === "skip") {
     switch (entry.skip.reason) {
       case "conditions_false": {
@@ -820,4 +819,17 @@ export const runSummary = ({
       return assertNever(run);
     }
   }
+};
+
+/**
+ * One sentence for the whole entry, for the top of the graph and for any page
+ * that lists history: when it began in local time, then its outcome, as
+ * "Nov 6, 5:30 PM · Failed at “Lock Front door”. 3 of 24 steps ran." A Run
+ * from today shows just its time.
+ */
+export const runSummary = (facts: RunSummaryFacts): string => {
+  const { entry, now } = facts;
+  const began =
+    entry.kind === "run" ? entry.run.started_at : entry.skip.skipped_at;
+  return `${runTime(began, now)} · ${runOutcome(facts)}`;
 };
