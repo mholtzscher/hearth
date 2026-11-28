@@ -197,9 +197,11 @@ export const weekPatternRequest = (
 
 /** The start of the local hour 23 hours before the current one: 24 one-hour periods end at now. */
 export const hourTotalsStart = (now: Date): Date => {
-  const start = new Date(now);
-  start.setMinutes(0, 0, 0);
-  return new Date(start.getTime() - 23 * 3_600_000);
+  // Subtract the time into the hour rather than setting the minutes: in the
+  // hour a clock change repeats, setting them picks its first occurrence.
+  const intoHour =
+    now.getMinutes() * 60_000 + now.getSeconds() * 1000 + now.getMilliseconds();
+  return new Date(now.getTime() - intoHour - 23 * 3_600_000);
 };
 
 /** Seconds true in each of the last 24 hours, in one-hour periods from `start`. */
@@ -331,6 +333,7 @@ export const readWeekPattern = (
           start: cell.getTime(),
           end: cell.getTime() + 3_600_000,
           seconds: null as number | null,
+          known: 0,
           entries: 0,
           future: cell.getTime() >= now.getTime(),
         };
@@ -350,6 +353,7 @@ export const readWeekPattern = (
     const cell = day?.hours[time.getHours()];
     if (cell && bucket.known_seconds > 0) {
       cell.seconds = (cell.seconds ?? 0) + bucket.seconds_true;
+      cell.known += bucket.known_seconds;
       cell.entries += bucket.transitions_into_true;
       cell.future = false;
     }

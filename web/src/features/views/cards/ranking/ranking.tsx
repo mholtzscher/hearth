@@ -94,14 +94,27 @@ const shownRows = (
       range && extent
         ? `, ${format.format(extent.low)} to ${format.format(extent.high)} over the ${rangeWords[range]}`
         : "";
+    const status = rowStatus(input);
+    // The drawn rows are hidden from assistive technology, so a row's load or
+    // refresh failure is said here too. Unavailability is already in words.
+    const failures = status
+      .filter(
+        (entry) => entry.key !== "unavailable" && entry.key !== "disabled"
+      )
+      .map((entry) =>
+        entry.detail ? `${entry.text}. ${entry.detail}` : `${entry.text}.`
+      );
     return {
       key: `${index}`,
       label,
       value,
       dimmed,
       ...extent,
-      status: rowStatus(input),
-      summary: `${label}: ${reading}${span}${dimmed ? ", unavailable, last reading" : ""}.`,
+      status,
+      summary: [
+        `${label}: ${reading}${span}${dimmed ? ", unavailable, last reading" : ""}.`,
+        ...failures,
+      ].join(" "),
     };
   });
 

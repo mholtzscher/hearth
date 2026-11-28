@@ -179,8 +179,11 @@ export const HistoryUnavailable: Story = {
     const plot = await canvas.findByRole("region", {
       name: "Room temperatures, dot on a shared scale, highest first",
     });
+    // The summary says so too: the drawn rows are hidden from screen readers.
     await waitFor(() =>
-      expect(plot).toHaveTextContent("Living room: 21.5 °C.")
+      expect(plot).toHaveTextContent(
+        "Living room: 21.5 °C. Couldn't load this reading."
+      )
     );
   },
 };

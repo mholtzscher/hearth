@@ -30,6 +30,7 @@ const week: WeekPatternData = {
       end: from + day * 86_400_000 + (hour + 1) * 3_600_000,
       seconds:
         day === 6 && hour > 12 ? null : [0, 60, 360, 960, 1860][hour % 5],
+      known: day === 6 && hour > 12 ? 0 : 3600,
       entries: hour === 3 ? 1 : 0,
       future: day === 6 && hour > 12,
     })),

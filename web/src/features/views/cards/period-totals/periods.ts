@@ -1,8 +1,14 @@
 import type {
   PeriodTotal,
   PeriodTotalsData,
+  WeekCell,
   WeekPatternData,
 } from "../../bindings/types";
+
+/** An hour that has started and whose known seconds fall short of the time elapsed in it. */
+const partlyUnknown = (cell: WeekCell, now: number): boolean =>
+  !cell.future &&
+  cell.known < (Math.min(cell.end, now) - cell.start) / 1000 - 1;
 
 /** Seven local days of on-time, summed from the week's hourly seconds. A day with no known hour has no history. */
 export const dayTotals = (week: WeekPatternData): PeriodTotalsData => ({
@@ -20,7 +26,7 @@ export const dayTotals = (week: WeekPatternData): PeriodTotalsData => ({
       partial: end > week.to,
       gaps:
         known.length > 0 &&
-        day.hours.some((cell) => cell.seconds === null && !cell.future),
+        day.hours.some((cell) => partlyUnknown(cell, week.to)),
     };
   }),
 });

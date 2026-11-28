@@ -218,7 +218,7 @@ const TypicalPlot = ({
           stroke="none"
           fill="var(--chart-6)"
           fillOpacity={0.3}
-          connectNulls
+          connectNulls={false}
           isAnimationActive={false}
         />
         <Line
@@ -227,7 +227,7 @@ const TypicalPlot = ({
           stroke="var(--gray-6)"
           strokeWidth={1}
           dot={false}
-          connectNulls
+          connectNulls={false}
           isAnimationActive={false}
         />
         <Line

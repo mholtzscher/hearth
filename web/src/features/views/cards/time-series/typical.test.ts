@@ -114,6 +114,23 @@ describe(dayRows, () => {
     expect(rows).toHaveLength(289);
     expect(rows[1]).toMatchObject({ minute: 5, today: 7, usual: null });
     expect(rows.at(-1)).toMatchObject({ minute: 1440, usual: [11, 12] });
+    expect(rows.at(-2)).toMatchObject({ minute: 1435, usual: [11, 12] });
+  });
+
+  it("draws the band between neighbouring half hours and leaves a gap elsewhere", () => {
+    // 6:00 and 6:30 have a usual range; 7:00 does not.
+    const usual = usualRange(
+      [1, 2].flatMap((day) => [
+        bucketAt(at(day, 6, 0), 10 + day),
+        bucketAt(at(day, 6, 30), 14 + day),
+      ])
+    );
+    const row = (minute: number) =>
+      dayRows([], usual).find((item) => item.minute === minute);
+    expect(row(360)).toMatchObject({ usual: [11, 12], typical: 11.5 });
+    expect(row(375)).toMatchObject({ usual: [13, 14], typical: 13.5 });
+    expect(row(390)).toMatchObject({ usual: [15, 16] });
+    expect(row(395)).toMatchObject({ usual: null, typical: null });
   });
 });
 

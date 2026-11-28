@@ -132,10 +132,34 @@ export interface DayRow {
   typical: number | null;
 }
 
+/** The usual range at a minute of the day, drawn between two neighbouring half-hour marks. */
+const usualAt = (
+  minute: number,
+  usual: (UsualSlot | null)[]
+): UsualSlot | null => {
+  const index = Math.min(Math.floor(minute / SLOT_MINUTES), SLOTS - 1);
+  const from = usual[index] ?? null;
+  const part = (minute - index * SLOT_MINUTES) / SLOT_MINUTES;
+  if (!from || part === 0) {
+    return from;
+  }
+  // The last half hour holds its range to midnight, where the axis ends.
+  const to = index === SLOTS - 1 ? from : (usual[index + 1] ?? null);
+  if (!to) {
+    return null;
+  }
+  const between = (start: number, end: number) => start + (end - start) * part;
+  return {
+    low: between(from.low, to.low),
+    high: between(from.high, to.high),
+    mean: between(from.mean, to.mean),
+  };
+};
+
 /**
- * One row per five minutes of the day for the plot. The usual range sits on
- * its half-hour marks, with a last row at midnight so the band reaches the
- * end of the axis.
+ * One row per five minutes of the day for the plot. The usual range is drawn
+ * from one half-hour mark to the next only when both have one, so a time of
+ * day without a usual range stays a gap in the band.
  */
 export const dayRows = (
   today: TodayPoint[],
@@ -144,10 +168,7 @@ export const dayRows = (
   const values = new Map(today.map((point) => [point.minute, point.value]));
   const rows: DayRow[] = [];
   for (let at = 0; at <= 24 * 60; at += TODAY_MINUTES) {
-    const onSlot = at % SLOT_MINUTES === 0;
-    const slot = onSlot
-      ? usual[Math.min(at / SLOT_MINUTES, SLOTS - 1)]
-      : undefined;
+    const slot = usualAt(at, usual);
     rows.push({
       minute: at,
       today: values.get(at) ?? null,

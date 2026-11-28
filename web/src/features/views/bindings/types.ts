@@ -115,6 +115,8 @@ export interface WeekCell {
   start: number;
   end: number;
   seconds: number | null;
+  /** Seconds of the hour with a known value; less than the hour when history is partial. */
+  known: number;
   entries: number;
   future: boolean;
 }

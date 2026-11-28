@@ -1,16 +1,23 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { readHourTotals } from "../../bindings/changes";
+import { hourTotalsStart, readHourTotals } from "../../bindings/changes";
 import type { WeekPatternData } from "../../bindings/types";
 import { barDuration, compactDuration, dayTotals, summarize } from "./periods";
 
 const hour = 3_600_000;
-const day = (start: number, seconds: (number | null)[], future = false) => ({
+const day = (
+  start: number,
+  seconds: (number | null)[],
+  future = false,
+  known = 3600
+) => ({
   start,
   hours: Array.from({ length: 24 }, (_, index) => ({
     start: start + index * hour,
     end: start + (index + 1) * hour,
     seconds: seconds[index] ?? null,
+    // An hour with a total is fully known unless a test says otherwise.
+    known: (seconds[index] ?? null) === null ? 0 : known,
     entries: 0,
     future: future && index > 10,
   })),
@@ -52,6 +59,41 @@ const read = () => {
     new Date(now)
   );
 };
+
+describe(hourTotalsStart, () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("starts 23 hours before the top of the current hour", () => {
+    vi.stubEnv("TZ", "UTC");
+    expect(hourTotalsStart(new Date("2026-11-09T10:20:30Z"))).toStrictEqual(
+      new Date("2026-11-08T11:00:00Z")
+    );
+  });
+
+  it("keeps the second occurrence of the hour a clock change repeats", () => {
+    vi.stubEnv("TZ", "America/New_York");
+    // 01:30 EST on 1 November 2026, after the clocks went back.
+    expect(
+      hourTotalsStart(new Date("2026-11-01T01:30:00-05:00"))
+    ).toStrictEqual(new Date("2026-10-31T03:00:00-04:00"));
+  });
+});
+
+describe("dayTotals with partly known hours", () => {
+  it("flags a day whose hours all have some history but not all of it", () => {
+    const start = Date.UTC(2026, 10, 3);
+    const half = Array.from({ length: 24 }, () => 1800);
+    const week: WeekPatternData = {
+      from: start,
+      to: start + 24 * hour,
+      days: [day(start, half, false, 1800)],
+    };
+    expect(dayTotals(week).periods[0]).toMatchObject({
+      seconds: 43_200,
+      gaps: true,
+    });
+  });
+});
 
 describe(dayTotals, () => {
   const start = Date.UTC(2026, 10, 3);
