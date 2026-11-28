@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 
 import type { AutomationHistorySummary } from "../../api/types";
 import { Button } from "../../components/button";
+import { usePhoneLayout } from "../../components/details-surface";
 import { Notice } from "../../components/notice";
 import { SegmentedControl } from "../../components/segmented-control";
 import {
@@ -284,6 +285,7 @@ export const AutomationRunHistory = ({
 }: AutomationRunHistoryProps) => {
   const headingId = useId();
   const [filter, setFilter] = useState<Filter>("all");
+  const phone = usePhoneLayout();
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const household = useHouseholdTime();
   const { zone } = household;
@@ -364,12 +366,12 @@ export const AutomationRunHistory = ({
       )}
       {ready && rows.length > 0 && (
         <>
-          <div className="mb-2 w-full max-w-[240px]">
+          <div className="mb-2 w-fit">
             <SegmentedControl
               label="Show"
               value={filter}
               onValueChange={setFilter}
-              size="touch"
+              size={phone ? "touch" : "default"}
               options={[
                 { value: "all", label: "All" },
                 {
