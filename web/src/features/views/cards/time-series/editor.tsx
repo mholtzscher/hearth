@@ -60,20 +60,30 @@ export const TimeSeriesEditor = ({
       return false;
     }
   });
+  // Series that share a type and field change field together. A chart that
+  // mixes them, such as a thermostat's target and room temperature, edits each
+  // series' field on its own, or one change would make two series identical.
+  const uniform = value.series.every(
+    (item) =>
+      item.source.entity_type === chartType &&
+      (item.source.field ?? "") === path
+  );
   return (
     <>
-      <FieldSelect
-        source={chartSource}
-        onChange={(field) =>
-          onChange({
-            ...value,
-            series: value.series.map((item) => ({
-              ...item,
-              source: { ...item.source, field },
-            })),
-          })
-        }
-      />
+      {uniform && (
+        <FieldSelect
+          source={chartSource}
+          onChange={(field) =>
+            onChange({
+              ...value,
+              series: value.series.map((item) => ({
+                ...item,
+                source: { ...item.source, field },
+              })),
+            })
+          }
+        />
+      )}
       <TextField
         label="Chart title"
         value={value.title}
@@ -135,6 +145,21 @@ export const TimeSeriesEditor = ({
                 })
               }
             />
+            {!uniform && (
+              <FieldSelect
+                source={item.source}
+                onChange={(field) =>
+                  onChange({
+                    ...value,
+                    series: value.series.map((entry, i) =>
+                      i === index
+                        ? { ...entry, source: { ...entry.source, field } }
+                        : entry
+                    ),
+                  })
+                }
+              />
+            )}
             <Button
               variant="outline"
               size="touch"

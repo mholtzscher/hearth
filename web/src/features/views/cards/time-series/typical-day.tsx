@@ -15,12 +15,14 @@ import type { NumericSource, Resolved, SeriesData } from "../../bindings/types";
 import { DataCard } from "../data-card";
 import { useMinuteClock } from "../observation";
 import { cardStatus } from "../status";
+import type { StatusEntry } from "../status";
 import { niceTicks, timeLabel } from "./scale";
 import {
   dayRows,
   departure,
   localMidnight,
   SLOT_MINUTES,
+  TODAY_MINUTES,
   todayPoints,
   usualRange,
 } from "./typical";
@@ -30,7 +32,7 @@ import type { DayRow, Departure, TodayPoint, UsualSlot } from "./typical";
 const todaySpan: HistorySpan = {
   name: "today",
   range: (to) => ({ from: localMidnight(to), to }),
-  bucket: "5m0s",
+  bucket: `${TODAY_MINUTES}m0s`,
 };
 /** The 7 local days before today, in half-hour buckets. */
 const usualSpan: HistorySpan = {
@@ -244,6 +246,33 @@ const TypicalPlot = ({
   );
 };
 
+/**
+ * Today's status, plus a failure of the 7-day read. That read is a second
+ * request: when it fails the card still plots today, and says the usual range
+ * could not be loaded or refreshed rather than that history is missing.
+ */
+const statusEntries = (
+  today: StatusEntry[],
+  usual: Resolved<SeriesData>
+): StatusEntry[] => {
+  const failure = cardStatus(usual).entries.find(
+    (entry) => entry.key === "error" || entry.key === "refresh-failed"
+  );
+  if (!failure || today.some((entry) => entry.key === failure.key)) {
+    return today;
+  }
+  return [
+    ...today,
+    failure.key === "error"
+      ? { ...failure, text: "Couldn't load the usual range" }
+      : {
+          ...failure,
+          text: "Couldn't refresh the usual range",
+          detail: "Showing the last one.",
+        },
+  ];
+};
+
 const formatter =
   (data: SeriesData | undefined) =>
   (value: number): string => {
@@ -271,6 +300,8 @@ export const TypicalDay = ({
 }) => {
   const now = useMinuteClock();
   const status = cardStatus(today);
+  const entries = statusEntries(status.entries, usualResource);
+  const usualFailed = usualResource.status === "error";
   const { data } = today;
   const format = formatter(data);
   const points = data ? todayPoints(data.buckets) : [];
@@ -285,7 +316,7 @@ export const TypicalDay = ({
     <DataCard
       title={title}
       unit={data?.format.unit_label}
-      status={status.entries}
+      status={entries}
       arrivals={
         latest
           ? [
@@ -327,11 +358,14 @@ export const TypicalDay = ({
         </p>
       )}
       <TypicalKey comparable={comparable} />
-      {data && !comparable && usualResource.status !== "loading" && (
-        <p className="text-label text-muted-foreground mb-2">
-          Not enough history to compare.
-        </p>
-      )}
+      {data &&
+        !comparable &&
+        !usualFailed &&
+        usualResource.status !== "loading" && (
+          <p className="text-label text-muted-foreground mb-2">
+            Not enough history to compare.
+          </p>
+        )}
       {data ? (
         <section
           aria-label={`${title}, today against the last 7 days' range for each time of day`}

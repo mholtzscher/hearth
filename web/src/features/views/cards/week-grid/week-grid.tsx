@@ -19,11 +19,14 @@ import {
 import type { GridBlock, GridDay } from "./blocks";
 import type { weekGridSchema } from "./schema";
 
-/** Seven local days in three-hour buckets: 56 reads at most. */
+/**
+ * Seven local days in one-hour buckets, at most 168. An hour is the longest
+ * bucket that stays inside one three-hour local block when the clocks change.
+ */
 export const weekSpan: HistorySpan = {
-  name: "week-3h",
+  name: "week-1h",
   range: (to) => ({ from: weekStart(to), to }),
-  bucket: "3h0m0s",
+  bucket: "1h0m0s",
 };
 
 // Light text on the three dark shades, dark text on the two light ones.
@@ -214,9 +217,9 @@ export const WeekGrid = ({
       sourceExtra={
         <>
           <p>
-            Each cell averages the readings in three local hours. A dashed cell
-            has no readings; an outlined cell is still to come. The current
-            block shows its average so far.
+            Each cell averages the hourly averages of three local hours. A
+            dashed cell has no readings; an outlined cell is still to come. The
+            current block shows its average so far.
           </p>
           {data && (
             <p>

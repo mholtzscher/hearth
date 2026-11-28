@@ -81,6 +81,17 @@ export const EditThreshold: Story = {
     );
   },
 };
+/** Unusable text is reported upward, so the editor cannot save the number it replaced. */
+export const ClearedThreshold: Story = {
+  play: async ({ canvas, userEvent, args }) => {
+    const lower = canvas.getByLabelText("Lower threshold (mCel)");
+    await userEvent.clear(lower);
+    await expect(canvas.getByText("Enter a number.")).toBeVisible();
+    await expect(args.onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ thresholds: [Number.NaN, 22_000] })
+    );
+  },
+};
 export const DropUpperThreshold: Story = {
   play: async ({ canvas, userEvent, args }) => {
     await userEvent.click(

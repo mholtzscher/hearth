@@ -78,6 +78,19 @@ describe(departure, () => {
     });
   });
 
+  it("starts the run after a gap in today's samples", () => {
+    // Out of range at 9:00, nothing until 9:30, out of range again from then.
+    const points = todayPoints([
+      bucketAt(at(8, 9, 0), 15),
+      bucketAt(at(8, 9, 30), 14),
+      bucketAt(at(8, 9, 35), 14),
+    ]);
+    expect(departure(points, usual)).toMatchObject({
+      kind: "outside",
+      since: at(8, 9, 30).getTime(),
+    });
+  });
+
   it("reports below with the distance under the low edge", () => {
     expect(departure(today([9]), usual)).toMatchObject({
       kind: "outside",

@@ -22,7 +22,7 @@ const canonicalUnit =
     : "Cel";
 
 /**
- * A week of three-hour history that warms toward the afternoon, with one
+ * A week of hourly history that warms toward the afternoon, with one
  * evening block and the whole of one day missing.
  */
 const threeHourWeek = (gaps = true) =>
@@ -32,7 +32,7 @@ const threeHourWeek = (gaps = true) =>
     };
     const from = Date.parse(query.range.from);
     const to = Date.parse(query.range.to);
-    const step = 3 * 3_600_000;
+    const step = 3_600_000;
     const display = createEntities().find(
       (entity) => entity.id === entityId(15)
     )?.quantities?.[""];
@@ -41,8 +41,8 @@ const threeHourWeek = (gaps = true) =>
       (_, index) => {
         const start = from + index * step;
         const date = new Date(start);
-        const hour = date.getHours() + 1.5;
-        const day = Math.floor(index / 8);
+        const hour = date.getHours() + 0.5;
+        const day = Math.floor(index / 24);
         const gap = gaps && (day === 2 || (day === 4 && hour > 18));
         const mean =
           19 + 3 * Math.sin(((hour - 9) / 24) * 2 * Math.PI) + day / 5;
@@ -66,7 +66,7 @@ const threeHourWeek = (gaps = true) =>
       range: query.range,
       time_axis: "observed_at",
       coverage: { basis: "retained_observations", completeness: "unverified" },
-      bucket: { duration: "3h0m0s", alignment: "range_start" },
+      bucket: { duration: "1h0m0s", alignment: "range_start" },
       buckets,
     });
   });
@@ -129,7 +129,7 @@ export const NoHistory: Story = {
             basis: "retained_observations",
             completeness: "unverified",
           },
-          bucket: { duration: "3h0m0s", alignment: "range_start" },
+          bucket: { duration: "1h0m0s", alignment: "range_start" },
           buckets: [],
         });
       })

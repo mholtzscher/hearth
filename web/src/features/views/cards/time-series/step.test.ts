@@ -33,6 +33,13 @@ describe(stepValues, () => {
     ]);
   });
 
+  it("ends on the next bucket's value when a bucket changed and changed back", () => {
+    // 20, 22, 20 inside one bucket: the extremes alone would suggest 22.
+    const steps = stepValues([bucket(20), bucket(20, 22, 21), bucket(20)]);
+    expect(steps.map((step) => step.value)).toStrictEqual([20, 20, 20]);
+    expect(steps.some((step) => step.changed)).toBeFalsy();
+  });
+
   it("follows a change downward", () => {
     const steps = stepValues([bucket(21), bucket(17.5, 21, 20), bucket(17.5)]);
     expect(steps.map((step) => step.value)).toStrictEqual([21, 17.5, 17.5]);

@@ -158,6 +158,37 @@ export const AgainstTypical: Story = {
     await expect(chart).toHaveTextContent("Usual range at this time");
   },
 };
+/** The 7-day read fails on its own: today still plots, and the card says what failed. */
+export const UsualRangeUnavailable: Story = {
+  args: AgainstTypical.args,
+  beforeEach: ({ msw }) => {
+    msw.use(
+      http.post("/v1/entities/:id/state/history", async ({ request }) => {
+        const query = (await request.clone().json()) as {
+          result: { bucket: { duration: string } };
+        };
+        return query.result.bucket.duration === "30m0s"
+          ? HttpResponse.json(
+              { detail: "History unavailable" },
+              { status: 503 }
+            )
+          : undefined;
+      })
+    );
+  },
+  play: async ({ canvas }) => {
+    const chart = await canvas.findByRole("region", {
+      name: /^Outdoor temperature, today against the last 7 days/u,
+    });
+    await expect(chart).toHaveTextContent("Today: latest");
+    await expect(
+      await canvas.findByText("Couldn't load the usual range")
+    ).toBeVisible();
+    await expect(
+      canvas.queryByText("Not enough history to compare.")
+    ).not.toBeInTheDocument();
+  },
+};
 export const AgainstTypicalPhone: Story = {
   args: AgainstTypical.args,
   globals: { viewport: { value: "phone", isRotated: false } },

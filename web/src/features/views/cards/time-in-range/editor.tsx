@@ -38,9 +38,10 @@ const ThresholdInput = ({
 }) => {
   const [text, setText] = useState(String(value));
   const [synced, setSynced] = useState(value);
-  if (value !== synced) {
+  // NaN is this input's own report of unusable text: keep that text.
+  if (!Object.is(value, synced)) {
     setSynced(value);
-    if (Number(text) !== value) {
+    if (!Number.isNaN(value) && Number(text) !== value) {
       setText(String(value));
     }
   }
@@ -55,11 +56,15 @@ const ThresholdInput = ({
         aria-invalid={invalid || undefined}
         onChange={(event) => {
           setText(event.target.value);
-          const next = Number(event.target.value);
-          if (event.target.value.trim() !== "" && Number.isFinite(next)) {
-            setSynced(next);
-            onChange(next);
-          }
+          // Unusable text goes up as NaN, which no saved view accepts, so
+          // the editor blocks Save instead of keeping the previous number.
+          const parsed = Number(event.target.value);
+          const next =
+            event.target.value.trim() !== "" && Number.isFinite(parsed)
+              ? parsed
+              : Number.NaN;
+          setSynced(next);
+          onChange(next);
         }}
       />
       {invalid && <span className="text-destructive">Enter a number.</span>}

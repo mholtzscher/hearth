@@ -1,5 +1,7 @@
 import type { SeriesData } from "../../bindings/types";
 
+/** Today is read in five-minute buckets. */
+export const TODAY_MINUTES = 5;
 /** The usual range is kept per half hour of the local day. */
 export const SLOT_MINUTES = 30;
 export const SLOTS = (24 * 60) / SLOT_MINUTES;
@@ -104,8 +106,14 @@ export const departure = (
   if (now === 0) {
     return { kind: "within", latest };
   }
+  // The run reaches back only through consecutive samples: a gap in today's
+  // history is not evidence that the value stayed out of range.
   let start = today.length - 1;
-  while (start > 0 && side(today[start - 1], usual) === now) {
+  while (
+    start > 0 &&
+    today[start].time - today[start - 1].time <= TODAY_MINUTES * 60_000 &&
+    side(today[start - 1], usual) === now
+  ) {
     start -= 1;
   }
   return {
@@ -135,7 +143,7 @@ export const dayRows = (
 ): DayRow[] => {
   const values = new Map(today.map((point) => [point.minute, point.value]));
   const rows: DayRow[] = [];
-  for (let at = 0; at <= 24 * 60; at += 5) {
+  for (let at = 0; at <= 24 * 60; at += TODAY_MINUTES) {
     const onSlot = at % SLOT_MINUTES === 0;
     const slot = onSlot
       ? usual[Math.min(at / SLOT_MINUTES, SLOTS - 1)]

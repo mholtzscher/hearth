@@ -136,3 +136,52 @@ export const TitleRequired: Story = {
     ).toBeVisible();
   },
 };
+/** Series with different fields each keep their own field; changing one leaves the other. */
+export const MixedFields: Story = {
+  args: {
+    value: {
+      title: "Hallway thermostat",
+      series: [
+        {
+          label: "Heat to",
+          source: {
+            kind: "entity-series",
+            entity_id: entityId(501),
+            entity_type: "hearth.thermostat/v1",
+            field: "/target_temperature_low",
+            window: "24h",
+          },
+        },
+        {
+          label: "Room",
+          source: {
+            kind: "entity-series",
+            entity_id: entityId(501),
+            entity_type: "hearth.thermostat/v1",
+            field: "/current_temperature",
+            window: "24h",
+          },
+        },
+      ],
+    },
+  },
+  play: async ({ args, canvas, userEvent }) => {
+    const fields = canvas.getAllByLabelText("State field");
+    await expect(fields).toHaveLength(2);
+    await userEvent.selectOptions(fields[0], "/target_temperature_high");
+    await expect(args.onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        series: [
+          expect.objectContaining({
+            source: expect.objectContaining({
+              field: "/target_temperature_high",
+            }),
+          }),
+          expect.objectContaining({
+            source: expect.objectContaining({ field: "/current_temperature" }),
+          }),
+        ],
+      })
+    );
+  },
+};
