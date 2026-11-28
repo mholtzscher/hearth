@@ -850,13 +850,12 @@ plan; it changes what is drawn, never the wording of a node it draws.
   shorter Automation draws All steps and offers no choice, so it looks as it
   always has.
 - **The toolbar** sits above the graph, inside its region, and wraps rather
-  than scrolls: the `SegmentedControl` (Summary, All steps), Jump to where it
-  stopped when a drawn Run failed, stopped or is still running, and a hint in
-  words ("Checks are collapsed. Expand one to see inside." or "Showing all
-  steps."). It has no primary action and no way to expand or collapse every
-  check at once: All steps is that view. The detail control is 200px, so "All
-  steps" never wraps inside its segment. At 720px and below its controls are
-  44px high, and the hint is announced but not shown.
+  than scrolls: the `SegmentedControl` (Summary, All steps), and Jump to where
+  it stopped when a drawn Run failed, stopped or is still running. It has no
+  primary action, no helper text, and no way to expand or collapse every check
+  at once: All steps is that view. The detail control is 200px, so "All steps"
+  never wraps inside its segment. At 720px and below its controls are 44px
+  high.
 - **A collapsed check** is one node: the kind label, the check's text, and one
   line per side in 12px Caption, each starting with the side's label: "Yes:
   close Garage door, wait 30 seconds, then one more check (4 steps)", "No:
@@ -887,9 +886,8 @@ On a drawn Run, a collapsed node follows the Run-card rule:
   assistive technology reads taken or not taken. The orange path runs straight
   through it.
 - **Where the Run stopped is never collapsed away.** Every check and group that
-  holds the failed, stopped or running node expands down to it, shows no Collapse
-  while the Run is drawn, and the hint says "Where it stopped stays expanded." (or
-  "The running step stays expanded.").
+  holds the failed, stopped or running node expands down to it, and shows no
+  Collapse while the Run is drawn.
 - **The unreached tail** after a failed or stopped node collapses, at each level
   that holds the stop, into one quiet stub: "Not reached: 23 more steps", with
   Show them to expand it in place. Sides a finished Run did not take are already

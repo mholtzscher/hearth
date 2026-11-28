@@ -1143,24 +1143,6 @@ const stepName =
     return `${kind.charAt(0).toUpperCase()}${kind.slice(1)}`;
   };
 
-/** What the toolbar says the current detail level is doing. */
-const toolbarHint = (
-  summary: boolean,
-  pinned: boolean,
-  running: boolean
-): string => {
-  if (!summary) {
-    return "Showing all steps.";
-  }
-  const base = "Checks are collapsed. Expand one to see inside.";
-  if (!pinned) {
-    return base;
-  }
-  return running
-    ? `${base} The running step stays expanded.`
-    : `${base} Where it stopped stays expanded.`;
-};
-
 /**
  * The sentence that sums up a drawn Run, a still placeholder while the
  * household's zone is unknown, or nothing for a plan.
@@ -1390,11 +1372,6 @@ const GraphBody = ({
   };
   const { items } = sequenceItems(ctx, graph.sequence);
   const place = runPlace(overlay);
-  const hint = toolbarHint(
-    summary,
-    pinned.size > 0,
-    Boolean(overlay?.runningAt)
-  );
   return (
     <div id={rootId} className="contents">
       {offers && (
@@ -1414,7 +1391,6 @@ const GraphBody = ({
                 },
               }
             : {})}
-          hint={hint}
         />
       )}
       <RunSummaryLine

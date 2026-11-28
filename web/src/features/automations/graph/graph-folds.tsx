@@ -81,20 +81,18 @@ export const FoldedSides = ({ sides }: { sides: readonly FoldedSide[] }) => (
 );
 
 /**
- * Above the graph, inside its region: the detail level, a way to where a Run
- * stopped, and a hint in words.
+ * Above the graph, inside its region: the detail level and a way to where a
+ * Run stopped.
  */
 export const FoldToolbar = ({
   detail,
   onDetailChange,
   jump,
-  hint,
 }: {
   detail: GraphDetail;
   onDetailChange: (detail: GraphDetail) => void;
   /** Where a failed, stopped or running Run is, when it has such a place. */
   jump?: { label: string; onJump: () => void };
-  hint: string;
 }) => {
   const phone = usePhoneLayout();
   return (
@@ -126,14 +124,6 @@ export const FoldToolbar = ({
           {jump.label}
         </Button>
       )}
-      <p
-        data-slot="automation-graph-hint"
-        aria-live="polite"
-        // On a phone the controls take two rows and the hint is only announced.
-        className="text-label text-muted-foreground max-tablet:sr-only m-0"
-      >
-        {hint}
-      </p>
     </fieldset>
   );
 };

@@ -698,9 +698,6 @@ export const GoodnightSummary: Story = {
     await expect(
       canvas.getByRole("button", { name: "Summary", pressed: true })
     ).toBeVisible();
-    await expect(
-      canvas.getByText("Checks are collapsed. Expand one to see inside.")
-    ).toBeVisible();
     // Only the admission check stays a fork; it costs no height.
     await expect(forkIds(canvasElement)).toStrictEqual(["#admission"]);
     await expect(
@@ -849,9 +846,6 @@ export const SummaryStoppedInsideCheck: Story = {
     ]);
     // Where it stopped cannot be folded away while the Run is drawn.
     await expect(foldControl(canvasElement, "garage-open")).toBeNull();
-    await expect(
-      canvas.getByText(/Where it stopped stays expanded\./u)
-    ).toBeVisible();
     await expect(canvas.getByText("Not reached: 2 more steps")).toBeVisible();
     await userEvent.click(
       canvas.getByRole("button", { name: "Jump to where it stopped" })
@@ -870,9 +864,6 @@ export const SummaryRunInProgress: Story = {
   play: async ({ canvas, canvasElement }) => {
     await canvas.findByText(/^Waiting until \d/u);
     await expect(forkIds(canvasElement)).toContain("garage-open");
-    await expect(
-      canvas.getByText(/The running step stays expanded\./u)
-    ).toBeVisible();
     await expect(canvas.queryByText(/^Not reached:/u)).not.toBeInTheDocument();
     await userEvent.click(
       canvas.getByRole("button", { name: "Jump to where it is" })
