@@ -560,7 +560,7 @@ describe(executionWords, () => {
       zone
     );
     expect([result.outcome, text(result.evidence)]).toStrictEqual([
-      "Choice 2 matched",
+      "Choice 2 of 2 matched",
       "Outdoor temperature was 3 °C",
     ]);
   });

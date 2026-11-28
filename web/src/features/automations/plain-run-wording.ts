@@ -514,7 +514,10 @@ const chooseWords = (
   const read = readings(condition, deciding?.evaluation);
   return {
     tone: "ok",
-    outcome: index >= 0 ? `Choice ${index + 1} matched` : "None matched",
+    outcome:
+      index >= 0
+        ? `Choice ${index + 1} of ${step.branches.length} matched`
+        : `None matched, so ${step.default?.length ? "Otherwise ran" : "it carried on"}`,
     ...(read ? { evidence: read } : {}),
     at: time,
   };

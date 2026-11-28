@@ -411,7 +411,7 @@ describe(executionCardLine, () => {
         }),
         step
       )
-    ).toStrictEqual(["ok", "Choice 2 · was 3 °C"]);
+    ).toStrictEqual(["ok", "Matched · was 3 °C"]);
     expect(
       sayExecution(
         row({
@@ -423,7 +423,7 @@ describe(executionCardLine, () => {
         }),
         step
       )
-    ).toStrictEqual(["ok", "None matched · was 3 °C"]);
+    ).toStrictEqual(["ok", "Otherwise · was 3 °C"]);
   });
 });
 

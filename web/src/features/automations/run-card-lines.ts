@@ -226,7 +226,8 @@ const checkLine = (
     return line(
       "ok",
       answer(
-        index >= 0 ? `Choice ${index + 1}` : "None matched",
+        // The words echo the side the path took; the path shows which one.
+        index >= 0 ? "Matched" : "Otherwise",
         decidingReading(facts, condition, deciding?.evaluation)
       )
     );

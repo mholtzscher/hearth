@@ -182,7 +182,7 @@ export const SecondChoice: Story = {
     historyEntry: goodnightCold,
   },
   play: async ({ canvasElement }) => {
-    await findLine(canvasElement, "heating", "Choice 2 · was 3 °C");
+    await findLine(canvasElement, "heating", "Matched · was 3 °C");
     await expect(
       canvasElement.querySelector('[data-side-id="heating/branch/cold"]')
     ).toHaveAttribute("data-taken", "taken");

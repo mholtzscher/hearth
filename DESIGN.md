@@ -830,7 +830,9 @@ only when the Run did something the plan does not already say.
   power, done"; "Wait 10 minutes, not reached").
 - **The one line** is a 6px tone dot and a few words, and it wraps rather than
   truncating. A check gives its answer, with the reading when one State reading
-  decided it ("Yes · was fully open", "Choice 2 · was 9.4 °C"). A running Step
+  decided it ("Yes · was fully open"). A choice echoes the side the path took,
+  "Matched · was 3 °C" or "Otherwise · was 9.4 °C", and its details say which
+  choice ("Choice 2 of 3 matched"). A running Step
   reads "Running", or "Waiting until 10:06 AM" for a Wait, in `info` with the
   breathing dot (Pending). A failure reads "Failed: " and a short reason in
   `error` ("Failed: the device was unavailable"), or just "Failed". A stop or an
