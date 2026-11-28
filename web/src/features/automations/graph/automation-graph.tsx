@@ -164,7 +164,7 @@ interface FoldContext {
   toggle: (id: string, open: boolean, focus?: string) => void;
   /** Where a failed or stopped Run stopped, whose unreached tail folds. */
   stop?: string;
-  /** Each unreached tail drawn, so Open all can show them too. */
+  /** Each unreached tail drawn, so Expand all can show them too. */
   tails: string[];
   /** A Step's household name, for fold controls' names. */
   name: (id: string) => string;
@@ -440,7 +440,7 @@ const StepNode = ({
 }: {
   ctx: GraphContext;
   node: Extract<GraphNodeModel, { type: "step" }>;
-  /** Summary's Fold on the first Step of an opened group. */
+  /** Summary's Collapse on the first Step of an opened group. */
   action?: ReactNode;
 }) => {
   const { step } = node;
@@ -1053,7 +1053,7 @@ const ForkView = ({
   ctx: GraphContext;
   fork: GraphForkModel;
   sides: GraphForkSide[];
-  /** Summary's Fold on an opened check. */
+  /** Summary's Collapse on an expanded check. */
   action?: ReactNode;
 }) => {
   const { check } = fork;
@@ -1320,11 +1320,11 @@ const GraphBody = ({
   const place = runPlace(overlay);
   let hint = "Showing every step.";
   if (summary) {
-    hint = "Checks are folded. Open one to see inside.";
+    hint = "Checks are collapsed. Expand one to see inside.";
     if (pinned.size > 0) {
       hint += overlay?.runningAt
-        ? " The running step stays open."
-        : " Where it stopped stays open.";
+        ? " The running step stays expanded."
+        : " Where it stopped stays expanded.";
     }
   }
   return (

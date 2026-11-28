@@ -28,16 +28,18 @@ export const FoldButton = ({
     variant="outline"
     className={touchHeight}
     data-fold-control={id}
-    aria-label={`${open ? "Fold" : "Open"}: ${name}`}
+    aria-label={`${open ? "Collapse" : "Expand"}: ${name}`}
     aria-expanded={open}
     onClick={onToggle}
   >
     {/* The other word holds the same cell unseen, so the control keeps its size when it flips. */}
     <span
-      data-other={open ? "Open" : "Fold"}
+      data-other={open ? "Expand" : "Collapse"}
       className="grid justify-items-center after:invisible after:col-start-1 after:row-start-1 after:content-[attr(data-other)]"
     >
-      <span className="col-start-1 row-start-1">{open ? "Fold" : "Open"}</span>
+      <span className="col-start-1 row-start-1">
+        {open ? "Collapse" : "Expand"}
+      </span>
     </span>
   </Button>
 );
@@ -83,8 +85,8 @@ export const FoldedSides = ({ sides }: { sides: readonly FoldedSide[] }) => (
 );
 
 /**
- * Above the graph, inside its region: the detail level, then Open all and
- * Fold all in Summary, a way to where a Run stopped, and a hint in words.
+ * Above the graph, inside its region: the detail level, then Expand all and
+ * Collapse all in Summary, a way to where a Run stopped, and a hint in words.
  */
 export const FoldToolbar = ({
   detail,
@@ -128,14 +130,14 @@ export const FoldToolbar = ({
             className={`${touchHeight} max-tablet:px-2.5`}
             onClick={onOpenAll}
           >
-            Open all
+            Expand all
           </Button>
           <Button
             variant="outline"
             className={`${touchHeight} max-tablet:px-2.5`}
             onClick={onFoldAll}
           >
-            Fold all
+            Collapse all
           </Button>
         </>
       )}

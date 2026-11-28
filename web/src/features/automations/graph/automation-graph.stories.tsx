@@ -658,7 +658,7 @@ const foldControl = (canvasElement: HTMLElement, id: string) =>
 const pressFold = async (
   canvasElement: HTMLElement,
   id: string,
-  next: "Open" | "Fold"
+  next: "Expand" | "Collapse"
 ) => {
   const control = foldControl(canvasElement, id);
   if (!control) {
@@ -689,7 +689,7 @@ export const GoodnightSummary: Story = {
       canvas.getByRole("button", { name: "Summary", pressed: true })
     ).toBeVisible();
     await expect(
-      canvas.getByText("Checks are folded. Open one to see inside.")
+      canvas.getByText("Checks are collapsed. Expand one to see inside.")
     ).toBeVisible();
     // Only the admission check stays a fork; it costs no height.
     await expect(forkIds(canvasElement)).toStrictEqual(["#admission"]);
@@ -713,7 +713,7 @@ export const GoodnightSummaryPhone: Story = {
       graphOf(canvasElement).getBoundingClientRect().height
     ).toBeLessThanOrEqual(2000);
     await expectNoHorizontalOverflow(canvasElement);
-    await userEvent.click(canvas.getByRole("button", { name: "Open all" }));
+    await userEvent.click(canvas.getByRole("button", { name: "Expand all" }));
     await waitFor(() => expect(stackedRails(canvasElement)).toBeGreaterThan(0));
     await expectNoHorizontalOverflow(canvasElement);
   },
@@ -728,7 +728,7 @@ export const SummaryCheckOpened: Story = {
       canvasElement,
       "garage-open"
     )?.getBoundingClientRect();
-    await pressFold(canvasElement, "garage-open", "Fold");
+    await pressFold(canvasElement, "garage-open", "Collapse");
     await expect(forkIds(canvasElement)).toStrictEqual([
       "#admission",
       "garage-open",
@@ -744,8 +744,8 @@ export const SummaryCheckOpened: Story = {
     ]);
     await expect(
       foldControl(canvasElement, "garage-still-open")
-    ).toHaveTextContent("Open");
-    await pressFold(canvasElement, "garage-open", "Open");
+    ).toHaveTextContent("Expand");
+    await pressFold(canvasElement, "garage-open", "Expand");
     await expect(forkIds(canvasElement)).toStrictEqual(["#admission"]);
   },
 };
@@ -755,8 +755,8 @@ export const SummaryNestedCheckOpened: Story = {
   args: { document: goodnightDocument },
   play: async ({ canvas, canvasElement }) => {
     await canvas.findByText(/^Yes: close Garage door/u);
-    await pressFold(canvasElement, "garage-open", "Fold");
-    await pressFold(canvasElement, "garage-still-open", "Fold");
+    await pressFold(canvasElement, "garage-open", "Collapse");
+    await pressFold(canvasElement, "garage-still-open", "Collapse");
     await expect(forkIds(canvasElement)).toStrictEqual([
       "#admission",
       "garage-open",
@@ -765,17 +765,17 @@ export const SummaryNestedCheckOpened: Story = {
   },
 };
 
-/** Open all draws every check and group; Fold all folds them again. Focus stays put. */
+/** Expand all draws every check and group; Collapse all collapses them again. Focus stays put. */
 export const SummaryOpenAll: Story = {
   args: { document: goodnightDocument },
   play: async ({ canvas, canvasElement }) => {
     await canvas.findByText(/^Yes: close Garage door/u);
-    const openAll = canvas.getByRole("button", { name: "Open all" });
+    const openAll = canvas.getByRole("button", { name: "Expand all" });
     await userEvent.click(openAll);
     await waitFor(() => expect(forkIds(canvasElement)).toHaveLength(10));
     await expect(openAll).toHaveFocus();
     await expect(node(canvasElement, "tv-off")).toBeVisible();
-    const foldAll = canvas.getByRole("button", { name: "Fold all" });
+    const foldAll = canvas.getByRole("button", { name: "Collapse all" });
     await userEvent.click(foldAll);
     await waitFor(() => expect(forkIds(canvasElement)).toHaveLength(1));
     await expect(foldAll).toHaveFocus();
@@ -787,7 +787,7 @@ export const SummaryActionGroupOpened: Story = {
   args: { document: goodnightDocument },
   play: async ({ canvas, canvasElement }) => {
     await expect(await canvas.findByText("Turn off 3 things")).toBeVisible();
-    await pressFold(canvasElement, "#group/living-off", "Fold");
+    await pressFold(canvasElement, "#group/living-off", "Collapse");
     await expect(
       ["living-off", "kitchen-off", "tv-off"].map(
         (id) => node(canvasElement, id).dataset.nodeId
@@ -857,10 +857,10 @@ export const SummaryStoppedInsideCheck: Story = {
     // Where it stopped cannot be folded away while the Run is drawn.
     await expect(foldControl(canvasElement, "garage-open")).toBeNull();
     await expect(
-      canvas.getByText(/Where it stopped stays open\./u)
+      canvas.getByText(/Where it stopped stays expanded\./u)
     ).toBeVisible();
     await expect(canvas.getByText("Not reached: 2 more steps")).toBeVisible();
-    await userEvent.click(canvas.getByRole("button", { name: "Fold all" }));
+    await userEvent.click(canvas.getByRole("button", { name: "Collapse all" }));
     await expect(node(canvasElement, "garage-wait")).toBeVisible();
     await userEvent.click(
       canvas.getByRole("button", { name: "Jump to where it stopped" })
@@ -873,14 +873,14 @@ export const SummaryStoppedInsideCheck: Story = {
   },
 };
 
-/** Tonight's Run, waiting after closing the garage: the running step stays open. */
+/** Tonight's Run, waiting after closing the garage: the running step stays expanded. */
 export const SummaryRunInProgress: Story = {
   args: { document: goodnightDocument, historyEntry: goodnightRunning },
   play: async ({ canvas, canvasElement }) => {
     await canvas.findByText(/^Waiting until \d/u);
     await expect(forkIds(canvasElement)).toContain("garage-open");
     await expect(
-      canvas.getByText(/The running step stays open\./u)
+      canvas.getByText(/The running step stays expanded\./u)
     ).toBeVisible();
     await expect(canvas.queryByText(/^Not reached:/u)).not.toBeInTheDocument();
     await userEvent.click(
