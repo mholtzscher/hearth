@@ -63,8 +63,16 @@ import {
 } from "./graph-fold";
 import type { ActionGroup, FoldItem, GraphDetail } from "./graph-fold";
 import { FoldButton, FoldedSides, FoldToolbar } from "./graph-folds";
-import { GraphFork, graphForkWidth, graphSideWidth } from "./graph-fork";
+import {
+  GraphColumn,
+  GraphFork,
+  graphForkChain,
+  graphForkWidth,
+  graphSideWidth,
+} from "./graph-fork";
 import type { GraphForkSide } from "./graph-fork";
+import { columnLanes, laneLevel, mergeChains, noChain } from "./graph-lanes";
+import type { GraphChain } from "./graph-lanes";
 import {
   describeAutomationGraph,
   graphAdmissionId,
@@ -687,15 +695,30 @@ const sideLabel = (ctx: GraphContext, side: GraphSide): ReactNode => {
   }
 };
 
-/** Items and the width their widest fork asks for, so a side can make room for it. */
+/**
+ * A drawn sequence: its items, the width its widest fork asks for so a side
+ * can make room for it, and its chain of one-sided checks (`graph-lanes.ts`).
+ */
+interface DrawnSequence {
+  items: GraphSequenceItem[];
+  width: number;
+  chain: GraphChain;
+}
+
+/**
+ * Items, their width and their chain. `level` is the lane level a one-sided
+ * check directly in this sequence takes: 1 where a column starts.
+ */
 const sequenceItems = (
   ctx: GraphContext,
-  sequence: GraphSequenceModel
-): { items: GraphSequenceItem[]; width: number } => {
+  sequence: GraphSequenceModel,
+  level: number
+): DrawnSequence => {
   if (ctx.fold) {
-    return foldedItems(ctx, ctx.fold, sequence);
+    return foldedItems(ctx, ctx.fold, sequence, level);
   }
   let width = graphSideWidth;
+  const chains: GraphChain[] = [];
   const items = sequence.map((item): GraphSequenceItem => {
     const taken = ctx.run?.overlay.into.get(item.id) ?? "unknown";
     if (item.type !== "fork") {
@@ -705,16 +728,17 @@ const sequenceItems = (
         content: <NodeView ctx={ctx} node={item} />,
       };
     }
-    const sides = forkSides(ctx, item);
+    const { sides, chain, lane } = forkSides(ctx, item, level);
     // The side's own 12px padding on each side surrounds the inner fork.
     width = Math.max(width, graphForkWidth(sides) + 24);
+    chains.push(chain);
     return {
       id: item.id,
       taken,
-      content: <ForkView ctx={ctx} fork={item} sides={sides} />,
+      content: <ForkView ctx={ctx} fork={item} sides={sides} lane={lane} />,
     };
   });
-  return { items, width };
+  return { items, width, chain: mergeChains(chains) };
 };
 
 const runState = (ctx: GraphContext, id: string) =>
@@ -855,8 +879,9 @@ const FoldedGroupNode = ({
 const foldedItem = (
   ctx: GraphContext,
   fold: FoldContext,
-  item: FoldItem
-): { items: GraphSequenceItem[]; width: number } => {
+  item: FoldItem,
+  level: number
+): DrawnSequence => {
   const open = fold.open.has(item.id);
   const control = (name: string) =>
     fold.pinned.has(item.id) ? undefined : (
@@ -878,6 +903,7 @@ const foldedItem = (
           },
         ],
         width: graphSideWidth,
+        chain: noChain,
       };
     }
     return {
@@ -893,6 +919,7 @@ const foldedItem = (
         ),
       })),
       width: graphSideWidth,
+      chain: noChain,
     };
   }
   const taken = intoItem(ctx, item.id);
@@ -902,6 +929,7 @@ const foldedItem = (
         { id: item.id, taken, content: <NodeView ctx={ctx} node={item} /> },
       ],
       width: graphSideWidth,
+      chain: noChain,
     };
   }
   const { check } = item;
@@ -917,9 +945,10 @@ const foldedItem = (
         },
       ],
       width: graphSideWidth,
+      chain: noChain,
     };
   }
-  const sides = forkSides(ctx, item);
+  const { sides, chain, lane } = forkSides(ctx, item, level);
   return {
     items: [
       {
@@ -930,6 +959,7 @@ const foldedItem = (
             ctx={ctx}
             fork={item}
             sides={sides}
+            lane={lane}
             action={
               check.type === "admission"
                 ? undefined
@@ -941,6 +971,7 @@ const foldedItem = (
     ],
     // The side's own 12px padding on each side surrounds the inner fork.
     width: Math.max(graphSideWidth, graphForkWidth(sides) + 24),
+    chain,
   };
 };
 
@@ -951,8 +982,9 @@ const foldedItem = (
 const foldedItems = (
   ctx: GraphContext,
   fold: FoldContext,
-  sequence: GraphSequenceModel
-): { items: GraphSequenceItem[]; width: number } => {
+  sequence: GraphSequenceModel,
+  level: number
+): DrawnSequence => {
   const all = groupActions(ctx.refs, sequence, ctx.wording === "plain");
   const tail = fold.stop
     ? unreachedTail(all, fold.stop, (id) => reached(ctx, id))
@@ -962,9 +994,11 @@ const foldedItems = (
   const folded = tail && hidden && key && !fold.open.has(key);
   const drawn = folded ? all.slice(0, tail.from) : all;
   let width = graphSideWidth;
+  const chains: GraphChain[] = [];
   const items = drawn.flatMap((item) => {
-    const one = foldedItem(ctx, fold, item);
+    const one = foldedItem(ctx, fold, item, level);
     width = Math.max(width, one.width);
+    chains.push(one.chain);
     return one.items;
   });
   if (folded) {
@@ -993,17 +1027,41 @@ const foldedItems = (
       ),
     });
   }
-  return { items, width };
+  return { items, width, chain: mergeChains(chains) };
 };
 
-const forkSides = (ctx: GraphContext, fork: GraphForkModel): GraphForkSide[] =>
-  fork.sides.map((side) => {
+/** A side that only stops: drawn as a stub, not a box. */
+const onlyStops = (side: GraphSide) =>
+  side.sequence.length > 0 &&
+  side.sequence.every((item) => item.type === "stop");
+
+/** Steps on the first side only, and a second side that carries on: what a lane can draw. */
+const oneSided = ({ sides: [filled, empty, ...rest] }: GraphForkModel) =>
+  filled !== undefined &&
+  empty !== undefined &&
+  rest.length === 0 &&
+  filled.sequence.length > 0 &&
+  !onlyStops(filled) &&
+  sideRejoins(filled) &&
+  empty.sequence.length === 0 &&
+  sideRejoins(empty);
+
+/**
+ * A fork's sides, the chain it adds to its sequence, and its lane level when
+ * it is a one-sided check within its column's cap. A lane check's Steps stay
+ * in its column, one level deeper; every other side starts a column.
+ */
+const forkSides = (
+  ctx: GraphContext,
+  fork: GraphForkModel,
+  level: number
+): { sides: GraphForkSide[]; chain: GraphChain; lane: number | undefined } => {
+  const lane = oneSided(fork) ? laneLevel(level) : undefined;
+  let filledChain = noChain;
+  const sides = fork.sides.map((side, index): GraphForkSide => {
     const label = sideLabel(ctx, side);
     const taken = ctx.run?.overlay.sides.get(side.id) ?? "unknown";
-    const ends =
-      side.sequence.length > 0 &&
-      side.sequence.every((item) => item.type === "stop");
-    if (ends) {
+    if (onlyStops(side)) {
       // A side that only stops is drawn as a stub, not a box.
       return {
         id: side.id,
@@ -1014,7 +1072,16 @@ const forkSides = (ctx: GraphContext, fork: GraphForkModel): GraphForkSide[] =>
         endNodeId: side.sequence[0]?.id,
       };
     }
-    const { items, width } = sequenceItems(ctx, side.sequence);
+    const inColumn = lane !== undefined && index === 0;
+    const { items, width, chain } = sequenceItems(
+      ctx,
+      side.sequence,
+      inColumn ? lane + 1 : 1
+    );
+    if (index === 0) {
+      filledChain = chain;
+    }
+    const column = inColumn ? undefined : columnLanes(chain);
     return {
       id: side.id,
       label,
@@ -1023,8 +1090,11 @@ const forkSides = (ctx: GraphContext, fork: GraphForkModel): GraphForkSide[] =>
       taken,
       exit: ctx.run?.overlay.exits.get(side.id),
       maxWidth: width,
+      ...(column ? { column } : {}),
     };
   });
+  return { sides, chain: graphForkChain(sides, filledChain), lane };
+};
 
 /** A branching Step's check, as its card words it. */
 const checkText = (
@@ -1051,11 +1121,14 @@ const ForkView = ({
   ctx,
   fork,
   sides,
+  lane,
   action,
 }: {
   ctx: GraphContext;
   fork: GraphForkModel;
   sides: GraphForkSide[];
+  /** The check's lane level in its column, when it is a one-sided check. */
+  lane: number | undefined;
   /** Summary's Collapse on an expanded check. */
   action?: ReactNode;
 }) => {
@@ -1110,6 +1183,7 @@ const ForkView = ({
           check={checkText(ctx, check)}
           nodeId={fork.id}
           sides={sides}
+          lane={lane}
         />
       );
     }
@@ -1370,7 +1444,19 @@ const GraphBody = ({
         }
       : {}),
   };
-  const { items } = sequenceItems(ctx, graph.sequence);
+  const { items, chain } = sequenceItems(ctx, graph.sequence, 1);
+  const lanes = columnLanes(chain);
+  const line = (
+    <GraphSequence
+      labelledBy={labelledBy}
+      items={items}
+      // Summary's main line has room to spare, so its cards wrap less.
+      className={cn(
+        summary &&
+          "[&>li>[data-slot=graph-fork]>[data-slot=graph-node]]:max-w-[360px] [&>li>[data-slot=graph-node]]:max-w-[360px]"
+      )}
+    />
+  );
   const place = runPlace(overlay);
   return (
     <div id={rootId} className="contents">
@@ -1409,15 +1495,7 @@ const GraphBody = ({
         }
         deviceTime={household.status === "fallback"}
       />
-      <GraphSequence
-        labelledBy={labelledBy}
-        items={items}
-        // Summary's main line has room to spare, so its cards wrap less.
-        className={cn(
-          summary &&
-            "[&>li>[data-slot=graph-fork]>[data-slot=graph-node]]:max-w-[360px] [&>li>[data-slot=graph-node]]:max-w-[360px]"
-        )}
-      />
+      {lanes ? <GraphColumn lanes={lanes}>{line}</GraphColumn> : line}
     </div>
   );
 };

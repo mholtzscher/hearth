@@ -204,6 +204,10 @@ const preview: Preview = {
     a11y: { test: "error" },
     viewport: {
       options: {
+        smallPhone: {
+          name: "Small phone",
+          styles: { width: "320px", height: "568px" },
+        },
         phone: { name: "Phone", styles: { width: "390px", height: "844px" } },
         tablet: { name: "Tablet", styles: { width: "900px", height: "900px" } },
         desktop: {

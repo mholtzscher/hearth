@@ -798,6 +798,18 @@ width, and its heading names the Automation.
   condition, then Otherwise, for a choice.
 - **An empty side** is a bypass: its label and a line beside the filled sides,
   which keep the line ("No: carry on").
+- **A narrow column** keeps a check's real fork when only one side has Steps
+  (an If without Else, a Choose whose only other way is an empty Default). The
+  Steps stay on the main line and the empty side runs down a 20px lane in a
+  gutter on the column's right, rejoining below them; the side labels sit either
+  side of the line under the check, as the admission check's do ("Yes",
+  "No: carry on"). One such check inside another takes the next lane in, so
+  lines never cross. A column is the graph's own line or one stacked side; it
+  takes lanes while it is narrower than 640px and too narrow for those checks
+  side by side, and then every card in it shares one straight line. Two lanes at
+  most: in a 320px phone's 280px graph they leave a 240px card. A check deeper
+  than that, or one with Steps on two or more sides, stacks under its rail, and
+  each of its stacked sides is a column of its own.
 - **The admission check** ends its other side in a short stub with an end mark
   ("No: nothing happens") inside the connector band below the check, so the next
   node follows at the usual 24px.
@@ -877,7 +889,7 @@ plan; it changes what is drawn, never the wording of a node it draws.
   reads the other word. Summary's main line lets its cards grow to 360px, so
   they wrap less; cards inside an expanded check keep 280px.
 - **A narrow container** keeps Summary as one column with no stacked rails; an
-  expanded check uses the stacked rendering.
+  expanded check is drawn as it is in All steps, with a lane or a stacked rail.
 
 On a drawn Run, a collapsed node follows the Run-card rule:
 

@@ -3,6 +3,9 @@
 
 @custom-variant short (@media (max-height: 600px));
 
+/* A narrow Automation graph column: its one-sided checks draw lanes (`graph-lanes.ts`, `graphColumnProbe`). */
+@custom-variant lane (@container column (width < 10000px));
+
 /*
  * Scale whichever monospace a device picks so its x-height matches Figtree's
  * half-em, keeping codes the same visual size as the text beside them.

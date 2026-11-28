@@ -14,6 +14,7 @@ import {
 import { expectNoHorizontalOverflow } from "../../../../.storybook/play";
 import { AutomationGraph } from "./automation-graph";
 import {
+  expectLaneFork,
   graphMeta,
   findLine,
   foldControl,
@@ -67,7 +68,10 @@ export const Plan: Story = {
   },
 };
 
-/** On a phone, Summary is one clean column: no fork stacks until one is opened. */
+/**
+ * On a phone, Summary is one clean column. An opened check with Steps on one
+ * side keeps its fork, its empty side running down a lane.
+ */
 export const PlanPhone: Story = {
   name: "Plan on a phone",
   args: { document: goodnightDocument },
@@ -80,7 +84,9 @@ export const PlanPhone: Story = {
     ).toBeLessThanOrEqual(2000);
     await expectNoHorizontalOverflow(canvasElement);
     await pressFold(canvasElement, "garage-open", "Collapse");
-    await waitFor(() => expect(stackedRails(canvasElement)).toBeGreaterThan(0));
+    // Opened, its Steps on one side keep the fork: they stay on the line and "No" takes a lane.
+    await expectLaneFork(canvasElement, "garage-open");
+    await expect(stackedRails(canvasElement)).toBe(0);
     await expectNoHorizontalOverflow(canvasElement);
   },
 };

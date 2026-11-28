@@ -24,6 +24,9 @@ export const graphMeta = {
 } satisfies Omit<Meta<typeof AutomationGraph>, "title" | "component" | "tags">;
 
 export const phone = { viewport: { value: "phone", isRotated: false } };
+export const smallPhone = {
+  viewport: { value: "smallPhone", isRotated: false },
+};
 
 // What the plays read: nodes, forks, their sides and the colour of the path.
 
@@ -88,8 +91,9 @@ export const pathColor = (canvasElement: HTMLElement) => {
 export const sideLine = (side: HTMLElement) => {
   // Only this side's own pieces, never those of a fork nested inside it.
   const piece =
-    side.querySelector(':scope > [data-slot="graph-fork-tail"]') ??
-    side.querySelector(':scope > [data-slot="graph-fork-split"]');
+    side.querySelector(
+      ':scope > [data-slot="graph-fork-tail"], :scope > div > [data-slot="graph-fork-tail"]'
+    ) ?? side.querySelector(':scope > [data-slot="graph-fork-split"]');
   return piece ? getComputedStyle(piece).backgroundColor : "";
 };
 /**
@@ -204,3 +208,109 @@ export const stackedRails = (canvasElement: HTMLElement) =>
   [...canvasElement.querySelectorAll('[data-slot="graph-fork-rail"]')].filter(
     (rail) => getComputedStyle(rail).display !== "none"
   ).length;
+
+// Lanes: a one-sided check keeping its real fork in a narrow column.
+
+const centre = (element: Element) => {
+  const { left, right } = element.getBoundingClientRect();
+  return (left + right) / 2;
+};
+const overlaps = (a: DOMRect, b: DOMRect) =>
+  a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+const cardsIn = (element: Element) => [
+  ...element.querySelectorAll<HTMLElement>('[data-slot="graph-node"]'),
+];
+/** A fork's own piece, not one of a fork nested inside it. */
+const ownPiece = (fork: HTMLElement, slot: string) =>
+  fork.querySelector<HTMLElement>(
+    `:scope > [data-slot="graph-fork-frame"] > [data-slot="graph-fork-body"] > [data-slot="${slot}"]`
+  );
+/** The card after a fork on the line, past the end of any check it closes. */
+const cardAfter = (fork: HTMLElement): Element | null | undefined => {
+  const item = fork.closest('[data-slot="graph-sequence-item"]');
+  const next = item?.nextElementSibling;
+  if (next) {
+    return next.querySelector('[data-slot="graph-node"]');
+  }
+  const outer = item?.parentElement?.closest<HTMLElement>(
+    '[data-slot="graph-fork"]'
+  );
+  return outer && cardAfter(outer);
+};
+/** A one-sided fork's side with Steps, its empty side and that side's lane. */
+const laneParts = (canvasElement: HTMLElement, forkId: string) => {
+  const fork = forkOf(canvasElement, forkId);
+  const [filled, empty] = sidesOf(fork);
+  const lane = empty?.querySelector<HTMLElement>(
+    ':scope > [data-slot="graph-fork-lane"]'
+  );
+  if (!(filled && empty && lane)) {
+    throw new Error(`Fork ${forkId} has no lane`);
+  }
+  return { fork, filled, empty, lane };
+};
+
+/**
+ * Pins a one-sided check drawn with a lane: the check, each card of its Steps
+ * and the card after it share one center, so the main line is straight; the
+ * fork has not stacked; its lane runs right of its cards; and the empty side's
+ * label covers no card.
+ */
+export const expectLaneFork = async (
+  canvasElement: HTMLElement,
+  forkId: string
+) => {
+  await wordsReady(canvasElement);
+  await canvasElement.ownerDocument.fonts.ready;
+  const { fork, filled, empty, lane } = laneParts(canvasElement, forkId);
+  const check = fork.querySelector(':scope > [data-slot="graph-node"]');
+  const after = cardAfter(fork);
+  if (!(check && after)) {
+    throw new Error(`Fork ${forkId} has no check or no card after it`);
+  }
+  const line = [check, ...cardsIn(filled), after];
+  const at = centre(check);
+  await expect(
+    line.map((card) => Math.abs(centre(card) - at) < 0.5)
+  ).toStrictEqual(line.map(() => true));
+  const rail = ownPiece(fork, "graph-fork-rail");
+  await expect(rail && getComputedStyle(rail).display).toBe("none");
+  await expect(getComputedStyle(lane).display).toBe("block");
+  const laneAt = lane.getBoundingClientRect().right;
+  await expect(
+    cardsIn(filled).every((card) => card.getBoundingClientRect().right < laneAt)
+  ).toBe(true);
+  const label = empty.querySelector('[data-slot="graph-fork-side-label"]');
+  if (!label) {
+    throw new Error(`Fork ${forkId} has no label on its empty side`);
+  }
+  const labelBox = label.getBoundingClientRect();
+  await expect(
+    cardsIn(canvasElement).filter((card) =>
+      overlaps(card.getBoundingClientRect(), labelBox)
+    )
+  ).toHaveLength(0);
+};
+
+/**
+ * Which of a lane fork's lines a Run drew as the path: the line into its
+ * Steps, the line back out of them, and the lane around them.
+ */
+export const laneTaken = (canvasElement: HTMLElement, forkId: string) => {
+  const { filled, lane } = laneParts(canvasElement, forkId);
+  const orange = pathColor(canvasElement);
+  const label = filled.querySelector(
+    ':scope > [data-slot="graph-fork-side-label"]'
+  );
+  const back = filled.querySelector(
+    ':scope > div > [data-slot="graph-fork-tail"]'
+  );
+  if (!(label && back)) {
+    throw new Error("No line into or out of the Steps");
+  }
+  return {
+    into: getComputedStyle(label, "::after").backgroundColor === orange,
+    back: getComputedStyle(back).backgroundColor === orange,
+    lane: getComputedStyle(lane).borderRightColor === orange,
+  };
+};

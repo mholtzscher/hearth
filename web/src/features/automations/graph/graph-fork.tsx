@@ -2,6 +2,13 @@ import { useId } from "react";
 import type { CSSProperties, ReactNode } from "react";
 
 import { cn } from "../../../lib/utils";
+import {
+  graphColumnProbe,
+  graphLaneWidth,
+  noChain,
+  oneSidedChain,
+} from "./graph-lanes";
+import type { GraphChain, GraphColumnLanes } from "./graph-lanes";
 import { GraphNode, nodeNameIds } from "./graph-node";
 import type {
   GraphNodeDetails,
@@ -35,6 +42,11 @@ export interface GraphForkSide {
   maxWidth?: number;
   /** The node id of the end an empty, non-rejoining side stands for, such as `#skip`. */
   endNodeId?: string;
+  /**
+   * The lanes this side's own line reserves when the fork stacks; a stacked
+   * side starts a column of its own (`GraphColumn`).
+   */
+  column?: GraphColumnLanes;
 }
 
 interface GraphForkProps {
@@ -55,6 +67,11 @@ interface GraphForkProps {
   action?: ReactNode;
   /** Two or more sides in definition order. */
   sides: readonly GraphForkSide[];
+  /**
+   * This one-sided check's level in its column's chain (`graph-lanes.ts`). In
+   * a narrow column it keeps its fork and its empty side runs down that lane.
+   */
+  lane?: number;
 }
 
 /**
@@ -106,10 +123,10 @@ const layoutOf = (
   return "columns";
 };
 
+type SizedSide = Pick<GraphForkSide, "items" | "rejoins" | "maxWidth">;
+
 /** The width a fork's sides ask for side by side, for sizing the side that holds it. */
-export const graphForkWidth = (
-  sides: readonly Pick<GraphForkSide, "items" | "rejoins" | "maxWidth">[]
-): number => {
+export const graphForkWidth = (sides: readonly SizedSide[]): number => {
   switch (layoutOf(sides)) {
     case "gate": {
       return graphSideWidth;
@@ -125,6 +142,91 @@ export const graphForkWidth = (
     }
   }
 };
+
+/**
+ * Side by side, the track weights in px (a bypass and its mirror around the
+ * filled sides), their sum, and the narrowest filled side's share of it, or
+ * half a bypass's when that is narrower.
+ */
+const tracksOf = (sides: readonly SizedSide[]) => {
+  const bypass = layoutOf(sides) === "bypass";
+  const filled = bypass ? sides.slice(0, -1) : sides;
+  const weights = bypass
+    ? [bypassWidth, ...filled.map(sideWidth), bypassWidth]
+    : sides.map(sideWidth);
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  const share =
+    Math.min(...filled.map(sideWidth), ...(bypass ? [2 * bypassWidth] : [])) /
+    total;
+  return { weights, total, share };
+};
+
+/** A bypass beside one filled side: the check that lanes can draw. */
+const isOneSided = (sides: readonly SizedSide[]) =>
+  sides.length === 2 && layoutOf(sides) === "bypass";
+
+/**
+ * The chain a fork adds to the sequence it sits in: a one-sided check's own
+ * and the chain inside its Steps. Every other fork's sides start columns.
+ */
+export const graphForkChain = (
+  sides: readonly SizedSide[],
+  inner: GraphChain
+): GraphChain => {
+  const [filled] = sides;
+  if (!(filled && isOneSided(sides))) {
+    return noChain;
+  }
+  const { total, share } = tracksOf(sides);
+  return oneSidedChain({ share, total, filled: sideWidth(filled), inner });
+};
+
+/**
+ * A line that starts a column: the graph's own, or a stacked side's. It
+ * reserves a gutter for its lanes on the right while its chain does not fit
+ * side by side, and the lane checks in it draw there.
+ *
+ * The decision is a container query on the `graph-column` slot, a probe that
+ * reaches `graphColumnProbe` px to the left of the column less the width its
+ * chain needs, so it is narrower than `graphColumnProbe` exactly while the
+ * column is narrower than that width. Its body takes the column's own box
+ * back; both offsets are whole pixels, so the body is exactly the column. A
+ * side of a fork that sits side by side needs nothing, so it never draws lanes.
+ */
+export const GraphColumn = ({
+  lanes,
+  nested = false,
+  className,
+  children,
+}: {
+  lanes: GraphColumnLanes;
+  /** A stacked side's column, inside its fork's frame. */
+  nested?: boolean;
+  className?: string;
+  children: ReactNode;
+}) => (
+  <div
+    data-slot="graph-column"
+    data-lanes={lanes.lanes}
+    className={cn(
+      "@container/column pointer-events-none ml-[calc(var(--graph-column-need)-var(--graph-column-probe))] [--graph-column-need:var(--graph-column-wide-at)]",
+      nested && "@min-[240px]/fork:[--graph-column-need:0px]",
+      className
+    )}
+    style={
+      {
+        "--graph-column-probe": `${graphColumnProbe}px`,
+        "--graph-column-wide-at": `${Math.min(graphColumnProbe, Math.ceil(lanes.wideAt))}px`,
+        "--graph-lanes": lanes.lanes,
+        "--graph-lane-width": `${graphLaneWidth}px`,
+      } as CSSProperties
+    }
+  >
+    <div className="lane:pr-[calc(var(--graph-lanes)*var(--graph-lane-width))] pointer-events-auto ml-[calc(var(--graph-column-probe)-var(--graph-column-need))]">
+      {children}
+    </div>
+  </div>
+);
 
 type Position = "first" | "trunk" | "middle" | "last";
 type RejoinPosition = Position | "through" | "only";
@@ -413,6 +515,9 @@ const PathBar = ({
  * their sum, centered on the line they leave; a trailing empty side is a
  * bypass beside the filled sides, which keep the line. Below 240px for the
  * narrowest filled side (or 120px for a bypass), they stack under one rail.
+ * A lane check (`lane`), with Steps on one side only, instead keeps its fork in
+ * a narrow column (`GraphColumn`): its Steps stay on the line and its empty
+ * side runs down its lane in the column's gutter.
  *
  * The decision is a container query on the `graph-fork-frame` slot, a box as
  * wide as that narrowest side's share of the fork (`--graph-share`) that its
@@ -430,6 +535,7 @@ export const GraphFork = ({
   details,
   action,
   sides,
+  lane,
 }: GraphForkProps) => {
   const checkId = useId();
   const sideIds = useId();
@@ -470,16 +576,8 @@ export const GraphFork = ({
     );
   }
   const bypass = layout === "bypass";
-  const filled = bypass ? sides.slice(0, -1) : sides;
-  // Track weights in px: a bypass and its mirror around the filled sides.
-  const weights = bypass
-    ? [bypassWidth, ...filled.map(sideWidth), bypassWidth]
-    : sides.map(sideWidth);
-  const total = weights.reduce((sum, weight) => sum + weight, 0);
   // Side by side only while each filled side keeps 240px and a bypass half that.
-  const share =
-    Math.min(...filled.map(sideWidth), ...(bypass ? [2 * bypassWidth] : [])) /
-    total;
+  const { weights, total, share } = tracksOf(sides);
   const tracks = weights.map((weight) => `minmax(0,${weight}fr)`).join(" ");
   // Each side's center as a fraction of the sides' box.
   // A bypass layout shifts filled sides one track right of the mirror.
@@ -502,6 +600,9 @@ export const GraphFork = ({
   const firstRejoin = rejoining[0] ?? -1;
   const lastRejoin = rejoining.at(-1) ?? -1;
   const trunk = bypass && sides.length === 2;
+  // In a narrow column a lane check keeps its fork; `lane:` styles only it.
+  const lanes = lane !== undefined && trunk;
+  const inLane = (classes: string) => (lanes ? classes : undefined);
   const stem = leading(sides);
   // Shared bars are quiet once a Run settles every side; the overlay draws the taken stretch.
   const bar: GraphPathTaken = sides.some(
@@ -519,6 +620,7 @@ export const GraphFork = ({
           "--graph-share": share,
           "--graph-tracks": tracks,
           "--graph-span": `${total}px`,
+          ...(lanes ? { "--graph-lane-level": lane } : {}),
         } as CSSProperties
       }
     >
@@ -531,7 +633,12 @@ export const GraphFork = ({
       />
       <div
         data-slot="graph-fork-frame"
-        className="@container/fork w-[calc(100%*var(--graph-share))] self-start"
+        className={cn(
+          "@container/fork w-[calc(100%*var(--graph-share))] self-start",
+          // A lane check's frame stops answering its sides' queries, so they start from
+          // the stacked styles: the next frame out has stacked, or there is none.
+          inLane("lane:[container-type:normal]")
+        )}
       >
         <div
           data-slot="graph-fork-body"
@@ -543,7 +650,8 @@ export const GraphFork = ({
             data-taken={stem}
             className={cn(
               "absolute inset-y-0 left-0 w-[calc(50%+1px)] rounded-l-md border-y border-l @min-[240px]/fork:hidden",
-              pathBorder[stem]
+              pathBorder[stem],
+              inLane("lane:hidden")
             )}
           />
           <div className="relative w-full @min-[240px]/fork:mx-auto @min-[240px]/fork:max-w-[var(--graph-span)]">
@@ -551,7 +659,13 @@ export const GraphFork = ({
               data-slot="graph-fork-sides"
               data-layout={layout}
               aria-labelledby={sidesName}
-              className="m-0 flex list-none flex-col gap-4 p-0 py-4 @min-[240px]/fork:grid @min-[240px]/fork:grid-cols-[var(--graph-tracks)] @min-[240px]/fork:gap-0 @min-[240px]/fork:py-0"
+              className={cn(
+                "m-0 flex list-none flex-col gap-4 p-0 py-4 @min-[240px]/fork:grid @min-[240px]/fork:grid-cols-[var(--graph-tracks)] @min-[240px]/fork:gap-0 @min-[240px]/fork:py-0",
+                // Labels share the first row, either side of the line; the Steps take the second.
+                inLane(
+                  "lane:grid lane:grid-cols-2 lane:grid-rows-[auto_1fr] lane:gap-0 lane:py-0"
+                )
+              )}
             >
               {sides.map((side, index) => {
                 const rejoins = side.rejoins !== false;
@@ -567,6 +681,21 @@ export const GraphFork = ({
                   rejoins,
                   trunk
                 );
+                const sequenceClass = cn(
+                  "mt-3 @min-[240px]/fork:mt-0",
+                  inLane("lane:mt-0")
+                );
+                const back = rejoins && (
+                  <span
+                    aria-hidden="true"
+                    data-slot="graph-fork-return"
+                    className={cn(
+                      "-ml-6 block h-3 w-[calc(50%+1.5rem+1px)] self-start rounded-br-md border-r border-b @min-[240px]/fork:hidden",
+                      pathBorder[exit],
+                      inLane("lane:hidden")
+                    )}
+                  />
+                );
                 return (
                   <li
                     key={side.id}
@@ -578,7 +707,14 @@ export const GraphFork = ({
                     data-taken={taken}
                     className={cn(
                       "relative flex min-w-0 flex-col pl-6 @min-[240px]/fork:px-3 @min-[240px]/fork:py-3",
-                      bypass && index === 0 && "@min-[240px]/fork:col-start-2"
+                      bypass && index === 0 && "@min-[240px]/fork:col-start-2",
+                      isBypass
+                        ? inLane(
+                            "lane:static lane:[grid-area:1/2/2/3] lane:pl-3"
+                          )
+                        : inLane(
+                            "lane:grid lane:grid-cols-2 lane:grid-rows-subgrid lane:pl-0 lane:[grid-area:1/1/3/3]"
+                          )
                     )}
                   >
                     <span
@@ -603,49 +739,108 @@ export const GraphFork = ({
                           unknown: "before:bg-gray-5",
                           taken: "before:bg-orange",
                           "not-taken": "before:bg-gray-4",
-                        }[taken]
+                        }[taken],
+                        inLane("lane:pt-2 lane:before:hidden"),
+                        // Beside the line, as the admission check's "Yes" is; the line runs past it.
+                        !isBypass &&
+                          inLane(
+                            cn(
+                              "lane:[grid-area:1/1/2/2] lane:pr-3 lane:text-right lane:after:absolute lane:after:inset-y-0 lane:after:left-full lane:after:w-px",
+                              {
+                                unknown: "lane:after:bg-gray-5",
+                                taken: "lane:after:bg-orange",
+                                "not-taken": "lane:after:bg-gray-4",
+                              }[taken]
+                            )
+                          )
                       )}
                     >
                       <TakenWords taken={taken} />
                       {side.label}
                     </p>
-                    {side.items.length > 0 && (
-                      <>
+                    {lanes && isBypass && (
+                      <span
+                        aria-hidden="true"
+                        data-slot="graph-fork-lane"
+                        className={cn(
+                          "lane:block absolute inset-y-0 hidden rounded-r-md border-y border-r",
+                          // Its lane's center: the outermost check takes the outermost lane.
+                          "right-[calc((var(--graph-lane-level)_-_var(--graph-lanes)_-_0.5)_*_var(--graph-lane-width))]",
+                          // A lane the Run did not take stops beside the line, so the path stays whole.
+                          taken === "not-taken"
+                            ? "left-[calc(50%+1px)]"
+                            : "left-1/2",
+                          pathBorder[taken]
+                        )}
+                      />
+                    )}
+                    {side.items.length > 0 ? (
+                      // A box only for a lane check, whose Steps take the second row.
+                      <div
+                        className={cn(
+                          "contents",
+                          inLane(
+                            "lane:flex lane:flex-col lane:[grid-area:2/1/3/3]"
+                          )
+                        )}
+                      >
                         <span
                           aria-hidden="true"
                           className={cn(
                             drop,
                             "h-3 @min-[240px]/fork:block",
-                            pathLine[taken]
+                            pathLine[taken],
+                            inLane("lane:block")
                           )}
                         />
-                        <GraphSequence
-                          items={side.items}
-                          labelledBy={labelId}
-                          className="mt-3 @min-[240px]/fork:mt-0"
-                        />
+                        {side.column ? (
+                          // A stacked side starts a column; its return meets that line's center.
+                          <GraphColumn
+                            lanes={side.column}
+                            nested
+                            className={sequenceClass}
+                          >
+                            <GraphSequence
+                              items={side.items}
+                              labelledBy={labelId}
+                            />
+                            {back}
+                          </GraphColumn>
+                        ) : (
+                          <>
+                            <GraphSequence
+                              items={side.items}
+                              labelledBy={labelId}
+                              className={sequenceClass}
+                            />
+                            {back}
+                          </>
+                        )}
                         {rejoins && (
                           <span
                             aria-hidden="true"
-                            data-slot="graph-fork-return"
+                            data-slot="graph-fork-tail"
                             className={cn(
-                              "-ml-6 h-3 w-[calc(50%+1.5rem+1px)] self-start rounded-br-md border-r border-b @min-[240px]/fork:hidden",
-                              pathBorder[exit]
+                              drop,
+                              "min-h-3 flex-1 @min-[240px]/fork:block",
+                              pathLine[exit],
+                              inLane("lane:block")
                             )}
                           />
                         )}
-                      </>
-                    )}
-                    {rejoins && (
-                      <span
-                        aria-hidden="true"
-                        data-slot="graph-fork-tail"
-                        className={cn(
-                          drop,
-                          "min-h-3 flex-1 @min-[240px]/fork:block",
-                          pathLine[exit]
-                        )}
-                      />
+                      </div>
+                    ) : (
+                      rejoins && (
+                        <span
+                          aria-hidden="true"
+                          data-slot="graph-fork-tail"
+                          className={cn(
+                            drop,
+                            "min-h-3 flex-1 @min-[240px]/fork:block",
+                            pathLine[exit]
+                          )}
+                        />
+                      )
                     )}
                     {rejoinAt && (
                       <span

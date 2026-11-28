@@ -482,7 +482,8 @@ let runNumber = 400;
 const ranOn = (
   document: AutomationDocument,
   build: (trace: Trace) => Trace,
-  start = "2026-11-08T23:00:00Z"
+  start = "2026-11-08T23:00:00Z",
+  failure?: string
 ): AutomationHistoryEntry => {
   runNumber += 1;
   const trace = build(new Trace(start));
@@ -495,8 +496,10 @@ const ranOn = (
       started_at: start,
       condition_decision: { mode: "not_configured", bypass_requested: false },
       executions: trace.executions,
-      status: "succeeded",
       completed_at: trace.now,
+      ...(failure
+        ? { status: "failed", failure_code: failure }
+        : { status: "succeeded" }),
     }
   );
 };
@@ -584,4 +587,14 @@ export const ifInsideIfOuterNo = ranOn(ifInsideIf, (trace) =>
   trace
     .ifStep("door", "else", unlocked("locked"))
     .command("tv-off", { value: false })
+);
+/** Outer Yes, and locking failed inside it: the Run stopped inside the outer check's Steps. */
+export const ifInsideIfStoppedInside = ranOn(
+  ifInsideIf,
+  (trace) =>
+    trace
+      .ifStep("door", "then", unlocked("unlocked"))
+      .command("lock", { value: "locked" }, { failed: "entity_unavailable" }),
+  undefined,
+  "entity_unavailable"
 );
