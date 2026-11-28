@@ -121,7 +121,7 @@ const MoreLine = ({
   canCollapse: boolean;
   onToggle: () => void;
 }) => {
-  const words = `${rows.length} more worked`;
+  const words = `${rows.length} more ${rows.length === 1 ? "run" : "runs"}`;
   return (
     <div
       data-slot="history-more"

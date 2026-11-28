@@ -136,7 +136,7 @@ export const PorchNightExpanded: Story = {
       '[data-slot="timeline-entry-press"]'
     ).length;
     const [expand] = canvas.getAllByRole("button", {
-      name: /^Expand: \d+ more worked$/u,
+      name: /^Expand: \d+ more runs$/u,
     });
     await userEvent.click(expand);
     await expect(expand).toHaveFocus();

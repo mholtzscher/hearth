@@ -14,7 +14,7 @@ import type { RunTone } from "./plain-run-wording";
  */
 export interface HistoryRowWords {
   tone: RunTone;
-  /** "Worked", "Failed", "Didn't run: the Only if check said no". */
+  /** "Ran", "Failed", "Didn't run: the Only if check said no". */
   outcome: string;
   /** An unrecognised status or reason, shown as its exact code. */
   code?: string;
@@ -29,7 +29,7 @@ export interface HistoryRowWords {
 }
 
 const runOutcomes: Record<string, { outcome: string; tone: RunTone }> = {
-  succeeded: { outcome: "Worked", tone: "neutral" },
+  succeeded: { outcome: "Ran", tone: "neutral" },
   failed: { outcome: "Failed", tone: "error" },
   interrupted: { outcome: "Stopped", tone: "warn" },
   running: { outcome: "Running", tone: "info" },

@@ -891,14 +891,14 @@ a phone. Selecting a row draws that entry on the graph.
   year for an earlier year, and follow the local calendar day. A run log is read
   by night, so the conversation list's week and month buckets do not apply.
 - **Each row** is a pressable entry: the local time, a status dot, and one line.
-  The line says what happened: Worked, Failed, Stopped, Running, or a Skip's
+  The line says what happened: Ran, Failed, Stopped, Running, or a Skip's
   reason in the graph's own words ("Didn't run: the Only if check said no"). An
   unrecognised status or reason shows its code in monospace. A few words follow
   only when the start was out of the ordinary: "started by hand", "started by
   another Automation", a device start that is not the usual one ("started by
   Button (Bedside button)"), or "check bypassed". A summary carries no Steps, so
   a row never says where a Run failed; the graph does once it is selected.
-- **Worked** takes the neutral tone and `muted-foreground` words, so a column of
+- **Ran** takes the neutral tone and `muted-foreground` words, so a column of
   successes reads calm; Failed is `error`, Stopped and Skips that are not an
   Only if "no" are `warn`, and Running is `info` with the Pending dot. Words
   always carry the outcome.
@@ -906,7 +906,7 @@ a phone. Selecting a row draws that entry on the graph.
   the plan** beside the heading, returns the graph to the plan.
 - **A busy day stays short.** More than three plain successes in a row, which
   have no note, show their newest and fold the rest into one line, "14 more
-  worked" with its time span, which expands in place with Expand and Collapse.
+  runs" with its time span, which expands in place with Expand and Collapse.
   Failures, stops, Skips, noted rows and the selected row are never folded.
 - **The filter** is a `SegmentedControl` of All and Problems: failures, stops,
   and Skips other than an Only if "no", which is the Automation working as

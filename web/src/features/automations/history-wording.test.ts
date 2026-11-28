@@ -77,7 +77,7 @@ const shape = (pattern: string) =>
 
 describe(historyRowWords, () => {
   it.each([
-    ["a success", run("succeeded"), ["neutral", "Worked", "ordinary", ""]],
+    ["a success", run("succeeded"), ["neutral", "Ran", "ordinary", ""]],
     ["a failure", run("failed"), ["error", "Failed", "", "problem"]],
     ["a stop", run("interrupted"), ["warn", "Stopped", "", "problem"]],
     ["a running Run", run("running"), ["info", "Running", "", ""]],
@@ -133,7 +133,7 @@ describe(historyRowWords, () => {
         condition_mode: "bypassed",
         bypass_requested: true,
       } as Partial<AutomationHistorySummary>),
-      "Worked | started by hand, check bypassed",
+      "Ran | started by hand, check bypassed",
     ],
     [
       "a start by another Automation",
@@ -145,14 +145,14 @@ describe(historyRowWords, () => {
           parent_step_id: "s",
         },
       }),
-      "Worked | started by another Automation",
+      "Ran | started by another Automation",
     ],
     [
       "an unusual device start, by its Entity",
       run("succeeded", { cause: button }),
-      "Worked | started by Button (Bedside button)",
+      "Ran | started by Button (Bedside button)",
     ],
-    ["the usual schedule start, unsaid", run("succeeded"), "Worked"],
+    ["the usual schedule start, unsaid", run("succeeded"), "Ran"],
   ])("notes %s", (_, summary, expected) => {
     expect(
       say(summary, {
@@ -166,7 +166,7 @@ describe(historyRowWords, () => {
   it("says a device report without a name it does not know", () => {
     expect(
       say(run("succeeded", { cause: button }), { usual: "schedule" })[1]
-    ).toBe("Worked | started by a device report");
+    ).toBe("Ran | started by a device report");
   });
 
   it("keeps a noted success out of a collapsed run", () => {

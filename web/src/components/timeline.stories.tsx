@@ -100,7 +100,7 @@ const Pressable = () => {
       <TimelineGroup heading="Today" inset>
         {entry("a", "09:58", "var(--color-info)", "Running")}
         {entry("b", "07:30", "var(--color-destructive)", "Failed")}
-        {entry("c", "06:30", "var(--color-gray-7)", "Worked")}
+        {entry("c", "06:30", "var(--color-gray-7)", "Ran")}
       </TimelineGroup>
       <TimelineEarlierButton inset>Show earlier runs</TimelineEarlierButton>
     </Timeline>
@@ -116,11 +116,11 @@ export const PressableStatus: Story = {
     await expect(failed).toHaveAccessibleName(
       /^Today, \d+:\d{2}\s[AP]M Failed$/u
     );
-    const worked = canvas.getByRole("button", { name: /Worked$/u });
-    await userEvent.click(worked);
+    const ran = canvas.getByRole("button", { name: /Ran$/u });
+    await userEvent.click(ran);
     await expect(onPress).toHaveBeenCalledWith("c");
-    await expect(worked).toHaveAttribute("aria-pressed", "true");
+    await expect(ran).toHaveAttribute("aria-pressed", "true");
     await expect(failed).toHaveAttribute("aria-pressed", "false");
-    await expect(worked).toHaveFocus();
+    await expect(ran).toHaveFocus();
   },
 };
