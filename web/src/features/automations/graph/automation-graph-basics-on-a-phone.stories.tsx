@@ -21,6 +21,7 @@ import {
   graphMeta,
   laneTaken,
   node,
+  pathDrawn,
   phone,
   smallPhone,
   wordsReady,
@@ -150,6 +151,7 @@ export const RunWithoutElseYes: Story = {
   args: { document: ifWithoutElse, historyEntry: ifWithoutElseYes },
   play: async ({ canvasElement }) => {
     await expectLaneFork(canvasElement, "dark");
+    await pathDrawn(canvasElement);
     await expect(laneTaken(canvasElement, "dark")).toStrictEqual({
       into: true,
       back: true,
@@ -165,6 +167,7 @@ export const RunWithoutElseNo: Story = {
   args: { document: ifWithoutElse, historyEntry: ifWithoutElseNo },
   play: async ({ canvasElement }) => {
     await expectLaneFork(canvasElement, "dark");
+    await pathDrawn(canvasElement);
     await expect(laneTaken(canvasElement, "dark")).toStrictEqual({
       into: false,
       back: false,
@@ -185,6 +188,7 @@ export const RunIfInsideIfInnerNo: Story = {
   play: async ({ canvasElement }) => {
     await expectLaneFork(canvasElement, "door");
     await expectLaneFork(canvasElement, "dark");
+    await pathDrawn(canvasElement);
     await expect(laneTaken(canvasElement, "door")).toStrictEqual({
       into: true,
       back: true,
@@ -205,6 +209,7 @@ export const RunIfInsideIfStoppedInside: Story = {
   args: { document: ifInsideIf, historyEntry: ifInsideIfStoppedInside },
   play: async ({ canvasElement }) => {
     await expectLaneFork(canvasElement, "door");
+    await pathDrawn(canvasElement);
     await expect(laneTaken(canvasElement, "door")).toStrictEqual({
       into: true,
       back: false,

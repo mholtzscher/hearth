@@ -87,6 +87,11 @@ export const pathColor = (canvasElement: HTMLElement) => {
   }
   return getComputedStyle(taken, "::before").backgroundColor;
 };
+/** Waits until a drawn Run's path is on the graph, which follows its first paint. */
+export const pathDrawn = (canvasElement: HTMLElement) =>
+  waitFor(() => {
+    pathColor(canvasElement);
+  });
 /** The colour of a side's line back down to the rejoin, or its drop when it has Steps. */
 export const sideLine = (side: HTMLElement) => {
   // Only this side's own pieces, never those of a fork nested inside it.
