@@ -81,21 +81,17 @@ export const FoldedSides = ({ sides }: { sides: readonly FoldedSide[] }) => (
 );
 
 /**
- * Above the graph, inside its region: the detail level, then Expand all and
- * Collapse all in Summary, a way to where a Run stopped, and a hint in words.
+ * Above the graph, inside its region: the detail level, a way to where a Run
+ * stopped, and a hint in words.
  */
 export const FoldToolbar = ({
   detail,
   onDetailChange,
-  onOpenAll,
-  onFoldAll,
   jump,
   hint,
 }: {
   detail: GraphDetail;
   onDetailChange: (detail: GraphDetail) => void;
-  onOpenAll: () => void;
-  onFoldAll: () => void;
   /** Where a failed, stopped or running Run is, when it has such a place. */
   jump?: { label: string; onJump: () => void };
   hint: string;
@@ -107,7 +103,7 @@ export const FoldToolbar = ({
       data-slot="automation-graph-toolbar"
       className="m-0 mb-4 flex min-w-0 flex-wrap items-center gap-1.5 border-0 p-0"
     >
-      {/* Wide enough that "Every step" never wraps inside its segment. */}
+      {/* Wide enough that "All steps" never wraps inside its segment. */}
       <div className="w-[200px] max-w-full shrink-0">
         <SegmentedControl
           label="Detail"
@@ -116,28 +112,10 @@ export const FoldToolbar = ({
           size={phone ? "touch" : "default"}
           options={[
             { value: "summary", label: "Summary" },
-            { value: "every-step", label: "Every step" },
+            { value: "every-step", label: "All steps" },
           ]}
         />
       </div>
-      {detail === "summary" && (
-        <>
-          <Button
-            variant="outline"
-            className={`${touchHeight} max-tablet:px-2.5`}
-            onClick={onOpenAll}
-          >
-            Expand all
-          </Button>
-          <Button
-            variant="outline"
-            className={`${touchHeight} max-tablet:px-2.5`}
-            onClick={onFoldAll}
-          >
-            Collapse all
-          </Button>
-        </>
-      )}
       {jump && (
         <Button
           variant="outline"

@@ -841,22 +841,22 @@ only when the Run did something the plan does not already say.
   began, in local time: "Nov 6, 5:30 PM · Failed at “Lock Front door”. 2 of 30
   steps ran." A Run from today shows only the time.
 
-Two levels of detail, **Summary** and **Every step**, keep a long plan short.
-Every step draws every node as above. Summary collapses the graph over the same
+Two levels of detail, **Summary** and **All steps**, keep a long plan short.
+All steps draws every node as above. Summary collapses the graph over the same
 plan; it changes what is drawn, never the wording of a node it draws.
 
 - **Summary is the default** above 14 Steps, counted in every branch: the plain
   graph spends about 120px a Step, so 14 Steps fill about two screens. A
-  shorter Automation draws Every step and offers no choice, so it looks as it
+  shorter Automation draws All steps and offers no choice, so it looks as it
   always has.
 - **The toolbar** sits above the graph, inside its region, and wraps rather
-  than scrolls: the `SegmentedControl` (Summary, Every step), then Expand all and
-  Collapse all as outline buttons in Summary only, Jump to where it stopped when a
-  drawn Run failed, stopped or is still running, and a hint in words ("Checks
-  are collapsed. Expand one to see inside." or "Showing every step."). It has no
-  primary action. The detail control is 200px, so "Every step" never wraps
-  inside its segment. At 720px and below its controls are 44px high and take at
-  most two rows, and the hint is announced but not shown.
+  than scrolls: the `SegmentedControl` (Summary, All steps), Jump to where it
+  stopped when a drawn Run failed, stopped or is still running, and a hint in
+  words ("Checks are collapsed. Expand one to see inside." or "Showing all
+  steps."). It has no primary action and no way to expand or collapse every
+  check at once: All steps is that view. The detail control is 200px, so "All
+  steps" never wraps inside its segment. At 720px and below its controls are
+  44px high, and the hint is announced but not shown.
 - **A collapsed check** is one node: the kind label, the check's text, and one
   line per side in 12px Caption, each starting with the side's label: "Yes:
   close Garage door, wait 30 seconds, then one more check (4 steps)", "No:

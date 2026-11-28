@@ -723,7 +723,7 @@ export const GoodnightSummaryPhone: Story = {
       graphOf(canvasElement).getBoundingClientRect().height
     ).toBeLessThanOrEqual(2000);
     await expectNoHorizontalOverflow(canvasElement);
-    await userEvent.click(canvas.getByRole("button", { name: "Expand all" }));
+    await pressFold(canvasElement, "garage-open", "Collapse");
     await waitFor(() => expect(stackedRails(canvasElement)).toBeGreaterThan(0));
     await expectNoHorizontalOverflow(canvasElement);
   },
@@ -772,23 +772,6 @@ export const SummaryNestedCheckOpened: Story = {
       "garage-open",
       "garage-still-open",
     ]);
-  },
-};
-
-/** Expand all draws every check and group; Collapse all collapses them again. Focus stays put. */
-export const SummaryOpenAll: Story = {
-  args: { document: goodnightDocument },
-  play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText(/^Yes: close Garage door/u);
-    const openAll = canvas.getByRole("button", { name: "Expand all" });
-    await userEvent.click(openAll);
-    await waitFor(() => expect(forkIds(canvasElement)).toHaveLength(10));
-    await expect(openAll).toHaveFocus();
-    await expect(node(canvasElement, "tv-off")).toBeVisible();
-    const foldAll = canvas.getByRole("button", { name: "Collapse all" });
-    await userEvent.click(foldAll);
-    await waitFor(() => expect(forkIds(canvasElement)).toHaveLength(1));
-    await expect(foldAll).toHaveFocus();
   },
 };
 
@@ -870,8 +853,6 @@ export const SummaryStoppedInsideCheck: Story = {
       canvas.getByText(/Where it stopped stays expanded\./u)
     ).toBeVisible();
     await expect(canvas.getByText("Not reached: 2 more steps")).toBeVisible();
-    await userEvent.click(canvas.getByRole("button", { name: "Collapse all" }));
-    await expect(node(canvasElement, "garage-wait")).toBeVisible();
     await userEvent.click(
       canvas.getByRole("button", { name: "Jump to where it stopped" })
     );

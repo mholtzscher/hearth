@@ -53,7 +53,6 @@ import {
 import type { CardLine } from "../run-card-lines";
 import { snapshotStep } from "../run-evidence";
 import {
-  foldableIds,
   groupActions,
   groupPhrase,
   offersSummary,
@@ -170,8 +169,6 @@ interface FoldContext {
   toggle: (id: string, open: boolean, focus?: string) => void;
   /** Where a failed or stopped Run stopped, whose unreached tail folds. */
   stop?: string;
-  /** Each unreached tail drawn, so Expand all can show them too. */
-  tails: string[];
   /** A Step's household name, for fold controls' names. */
   name: (id: string) => string;
 }
@@ -962,9 +959,6 @@ const foldedItems = (
     : undefined;
   const hidden = tail ? all[tail.from] : undefined;
   const key = hidden && tailId(hidden);
-  if (key) {
-    fold.tails.push(key);
-  }
   const folded = tail && hidden && key && !fold.open.has(key);
   const drawn = folded ? all.slice(0, tail.from) : all;
   let width = graphSideWidth;
@@ -1156,7 +1150,7 @@ const toolbarHint = (
   running: boolean
 ): string => {
   if (!summary) {
-    return "Showing every step.";
+    return "Showing all steps.";
   }
   const base = "Checks are collapsed. Expand one to see inside.";
   if (!pinned) {
@@ -1267,7 +1261,7 @@ const runPlace = (overlay: RunOverlay | undefined) => {
 };
 
 interface FoldProps {
-  /** Summary or Every step; uncontrolled by default. */
+  /** Summary or All steps; uncontrolled by default. */
   detail?: GraphDetail;
   onDetailChange?: (detail: GraphDetail) => void;
   /** The checks, groups and unreached tails the reader opened in Summary. */
@@ -1372,7 +1366,6 @@ const GraphBody = ({
           state.setOpen(next);
         },
         ...(overlay?.stoppedAt ? { stop: overlay.stoppedAt } : {}),
-        tails: [],
         name,
       }
     : undefined;
@@ -1408,15 +1401,6 @@ const GraphBody = ({
         <FoldToolbar
           detail={state.detail}
           onDetailChange={(next) => state.setDetail(next)}
-          onOpenAll={() =>
-            state.setOpen(
-              new Set([
-                ...foldableIds(refs, graph.sequence, plain),
-                ...(fold?.tails ?? []),
-              ])
-            )
-          }
-          onFoldAll={() => state.setOpen(new Set())}
           {...(place
             ? {
                 jump: {

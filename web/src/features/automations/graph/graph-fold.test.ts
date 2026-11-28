@@ -9,7 +9,6 @@ import type { AutomationDefinition, AutomationStep } from "../../../api/types";
 import { phraseText } from "../plain-run-wording";
 import type { PlainFacts } from "../plain-wording";
 import {
-  foldableIds,
   groupActions,
   groupPhrase,
   offersSummary,
@@ -215,23 +214,6 @@ describe(sideSummary, () => {
     expect(words(sideOf("garage-open", "garage-open/then"), false)).toBe(
       "4 steps"
     );
-  });
-});
-
-describe(foldableIds, () => {
-  it("lists every check and group, but never the admission check", () => {
-    expect(foldableIds(facts, goodnight.sequence)).toStrictEqual([
-      "lock-check",
-      "garage-open",
-      "garage-still-open",
-      "#group/living-off",
-      "heating",
-      "guest-mode",
-      "porch-on",
-      "windows-open",
-      "rain-expected",
-      "heavy-rain",
-    ]);
   });
 });
 

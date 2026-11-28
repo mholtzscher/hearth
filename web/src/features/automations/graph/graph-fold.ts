@@ -10,7 +10,7 @@ import { graphSteps } from "./run-overlay";
 
 /**
  * Summary folds the graph's checks and runs of like actions into single nodes
- * that open in place; Every step draws every node. Folding only changes what is
+ * that open in place; All steps draws every node. Folding only changes what is
  * drawn: it works over the same graph model.
  */
 export type GraphDetail = "summary" | "every-step";
@@ -285,25 +285,6 @@ const joinPieces = (head: readonly Phrase[], last: Phrase | string): Phrase => {
     ...tail,
   ];
 };
-
-/** Every id Summary can fold in a sequence, at any depth: checks and groups. */
-export const foldableIds = (
-  facts: PlainFacts,
-  sequence: GraphSequence,
-  groups = true
-): string[] =>
-  groupActions(facts, sequence, groups).flatMap((item) => {
-    if (item.type === "group") {
-      return [item.id];
-    }
-    if (item.type !== "fork") {
-      return [];
-    }
-    const inner = item.sides.flatMap((side) =>
-      foldableIds(facts, side.sequence, groups)
-    );
-    return item.check.type === "admission" ? inner : [item.id, ...inner];
-  });
 
 /**
  * The folds that must stay open so every target node is drawn: each check and
