@@ -60,20 +60,30 @@ export const TimeSeriesEditor = ({
       return false;
     }
   });
+  // Series that share a type and field change field together. A chart that
+  // mixes them, such as a thermostat's target and room temperature, edits each
+  // series' field on its own, or one change would make two series identical.
+  const uniform = value.series.every(
+    (item) =>
+      item.source.entity_type === chartType &&
+      (item.source.field ?? "") === path
+  );
   return (
     <>
-      <FieldSelect
-        source={chartSource}
-        onChange={(field) =>
-          onChange({
-            ...value,
-            series: value.series.map((item) => ({
-              ...item,
-              source: { ...item.source, field },
-            })),
-          })
-        }
-      />
+      {uniform && (
+        <FieldSelect
+          source={chartSource}
+          onChange={(field) =>
+            onChange({
+              ...value,
+              series: value.series.map((item) => ({
+                ...item,
+                source: { ...item.source, field },
+              })),
+            })
+          }
+        />
+      )}
       <TextField
         label="Chart title"
         value={value.title}
@@ -85,25 +95,29 @@ export const TimeSeriesEditor = ({
         Time window
         <NativeSelect
           size="auto"
-          value={window}
-          onChange={(event) =>
+          value={value.compare ?? window}
+          onChange={(event) => {
+            // Comparing with the usual range is a 24-hour, single-series chart.
+            const typical = event.target.value === "typical";
+            const next = typical ? "24h" : (event.target.value as SeriesWindow);
             onChange({
               ...value,
+              compare: typical ? "typical" : undefined,
               series: value.series.map((item) => ({
                 ...item,
-                source: {
-                  ...item.source,
-                  window: event.target.value as SeriesWindow,
-                },
+                source: { ...item.source, window: next },
               })),
-            })
-          }
+            });
+          }}
         >
           {windows.map(([windowValue, label]) => (
             <option key={windowValue} value={windowValue}>
               {label}
             </option>
           ))}
+          <option value="typical" disabled={value.series.length !== 1}>
+            Today against the last 7 days
+          </option>
         </NativeSelect>
       </EditorLabel>
       <fieldset>
@@ -131,6 +145,21 @@ export const TimeSeriesEditor = ({
                 })
               }
             />
+            {!uniform && (
+              <FieldSelect
+                source={item.source}
+                onChange={(field) =>
+                  onChange({
+                    ...value,
+                    series: value.series.map((entry, i) =>
+                      i === index
+                        ? { ...entry, source: { ...entry.source, field } }
+                        : entry
+                    ),
+                  })
+                }
+              />
+            )}
             <Button
               variant="outline"
               size="touch"
@@ -152,7 +181,7 @@ export const TimeSeriesEditor = ({
           <NativeSelect
             size="auto"
             value=""
-            disabled={value.series.length >= 8}
+            disabled={value.series.length >= 8 || value.compare !== undefined}
             onChange={(event) => {
               if (event.target.value) {
                 onChange({

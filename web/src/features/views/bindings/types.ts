@@ -115,6 +115,8 @@ export interface WeekCell {
   start: number;
   end: number;
   seconds: number | null;
+  /** Seconds of the hour with a known value; less than the hour when history is partial. */
+  known: number;
   entries: number;
   future: boolean;
 }
@@ -122,4 +124,19 @@ export interface WeekPatternData {
   from: number;
   to: number;
   days: { start: number; hours: WeekCell[] }[];
+}
+/** One period's seconds true. `seconds` is null when the period has no history, which is not zero. */
+export interface PeriodTotal {
+  start: number;
+  end: number;
+  seconds: number | null;
+  /** The current period, still being counted. */
+  partial: boolean;
+  /** Part of the period has no history. */
+  gaps: boolean;
+}
+export interface PeriodTotalsData {
+  from: number;
+  to: number;
+  periods: PeriodTotal[];
 }
