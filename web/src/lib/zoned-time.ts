@@ -125,15 +125,27 @@ export const sameZonedDay = (
   zone: string | undefined
 ): boolean => zonedDay(a, zone) === zonedDay(b, zone);
 
+/** How far the zone's wall clock is ahead of UTC at an instant, in ms. */
+const zoneOffset = (instant: number, zone: string | undefined): number => {
+  const { year, month, day, hour, minute, second } = zonedParts(instant, zone);
+  return (
+    Date.UTC(year, month - 1, day, hour, minute, second) -
+    Math.floor(instant / 1000) * 1000
+  );
+};
+
 /**
- * Milliseconds from `now` until the zone's next midnight. A daylight-saving
- * change can make the day 23 or 25 hours; callers recheck when it fires.
+ * Milliseconds from `now` until the zone's next calendar midnight, across a
+ * daylight-saving change's 23- or 25-hour day. At least a second.
  */
 export const untilZonedMidnight = (
   now: number,
   zone: string | undefined
 ): number => {
-  const { hour, minute, second } = zonedParts(now, zone);
-  const elapsed = ((hour * 60 + minute) * 60 + second) * 1000 + (now % 1000);
-  return Math.max(1000, 86_400_000 - elapsed);
+  const { year, month, day } = zonedParts(now, zone);
+  const midnight = Date.UTC(year, month - 1, day + 1);
+  // Midnight's offset can differ from now's; a second pass settles on it.
+  const guess = midnight - zoneOffset(midnight, zone);
+  const next = midnight - zoneOffset(guess, zone);
+  return Math.max(1000, next - now);
 };

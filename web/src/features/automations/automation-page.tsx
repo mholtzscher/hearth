@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Link,
   useNavigate,
@@ -43,6 +43,7 @@ import {
 } from "./automation-requests";
 import { AutomationRunHistory } from "./automation-run-history";
 import { AutomationGraph } from "./graph/automation-graph";
+import { anyRunning, mergeHistoryRows } from "./history-rows";
 import { automationsPath, developmentAutomationPath } from "./paths";
 import type { RunTone } from "./plain-run-wording";
 
@@ -157,16 +158,22 @@ const useRunHistory = (automationId: string, polling: boolean) => {
       setEarlier((current) => ({ ...current, loading: false, failed: true }));
     }
   };
-  // A reread first page can overlap the earlier pages; each entry shows once.
-  const seen = new Set<string>();
-  const summaries = [...(first.data?.items ?? []), ...earlier.items].filter(
-    (summary) => {
-      if (seen.has(summary.id)) {
-        return false;
-      }
-      seen.add(summary.id);
-      return true;
-    }
+  // Rows earlier first-page reads showed: a reread first page drops its last
+  // rows when new entries arrive, and the earlier pages start past them.
+  const [shown, setShown] = useState<{
+    page: Collection<AutomationHistorySummary> | null;
+    rows: AutomationHistorySummary[];
+  }>({ page: null, rows: [] });
+  if (first.data && first.data !== shown.page) {
+    setShown({
+      page: first.data,
+      rows: mergeHistoryRows(first.data.items, shown.rows, []),
+    });
+  }
+  const summaries = mergeHistoryRows(
+    first.data?.items ?? [],
+    shown.rows,
+    earlier.items
   );
   let status: "loading" | "failed" | "ready" = "ready";
   if (!first.data) {
@@ -183,8 +190,6 @@ const useRunHistory = (automationId: string, polling: boolean) => {
   };
 };
 
-const newestRunning = (summaries: readonly AutomationHistorySummary[]) =>
-  summaries[0]?.kind === "run" && summaries[0].status === "running";
 const entryRunning = (entry: AutomationHistoryEntry | null) =>
   entry?.kind === "run" && entry.run.status === "running";
 
@@ -428,11 +433,19 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
     polling ? RUNNING_POLL_MS : null
   );
   const entry = entryRequest.data;
-  // Poll only while the newest entry or the drawn Run is still running.
-  const running = newestRunning(history.summaries) || entryRunning(entry);
+  // Poll only while a loaded Run or the drawn Run is still running.
+  const running = anyRunning(history.summaries) || entryRunning(entry);
   if (running !== polling) {
     setPolling(running);
   }
+  // An action that finishes after the page has gone acts on nothing.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const { refresh: refreshHistory } = history;
   const { refresh: refreshEntry } = entryRequest;
   useEffect(() => {
@@ -509,9 +522,15 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
     setLine({ tone: "info", words: "Starting a Run…", pending: true });
     try {
       const run = await startManualRun(automationId);
+      if (!mounted.current) {
+        return;
+      }
       setLine({ tone: "neutral", words: "Run started." });
       select(run.id);
     } catch (error) {
+      if (!mounted.current) {
+        return;
+      }
       setLine(runNowLine(error));
       const skip = blockedSkipId(error);
       if (skip) {
@@ -533,8 +552,8 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
       pending: true,
     });
     try {
-      await replaceEnablement(automation, enabled);
-      await automationRequest.refresh();
+      // The saved Automation, not a reread that may fail, is what the switch shows.
+      automationRequest.setData(await replaceEnablement(automation, enabled));
       setLine(undefined);
     } catch (error) {
       if (problemCode(error) === "revision_conflict") {
@@ -559,7 +578,9 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
     setRemoving(true);
     try {
       await deleteAutomation(automationId, automation.revision);
-      navigate(automationsPath);
+      if (mounted.current) {
+        navigate(automationsPath);
+      }
     } catch (error) {
       setConfirming(false);
       setRemoving(false);
