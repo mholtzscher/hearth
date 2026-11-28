@@ -13,11 +13,14 @@ import { expectNoHorizontalOverflow } from "../../.storybook/play";
 import App from "../app";
 
 const meta = {
-  title: "Application/Automations/Pages",
+  title: "Application/Automations/Development",
   component: App,
   tags: ["ai-generated", "!autodocs"],
   decorators: applicationMeta.decorators,
-  parameters: { ...applicationMeta.parameters, appPath: "/automations" },
+  parameters: {
+    ...applicationMeta.parameters,
+    appPath: "/development/automations",
+  },
   argTypes: applicationMeta.argTypes,
   loaders: applicationMeta.loaders,
   beforeEach: ({ msw, loaded }) => {
@@ -32,7 +35,7 @@ export const Library: ApplicationStory = {
   play: async ({ canvas }) => {
     await expect(
       await canvas.findByRole("link", { name: "Open Hallway light at dusk" })
-    ).toHaveAttribute("href", `/automations/${automationId}`);
+    ).toHaveAttribute("href", `/development/automations/${automationId}`);
     await expect(
       canvas.getByRole("link", { name: "Open Settle the hallway" })
     ).toBeVisible();
@@ -87,7 +90,7 @@ export const NewDraft: ApplicationStory = {
     ).toBeVisible();
     await expect(
       canvas.getByText(
-        "Draft changes do not execute. Run saved Automations from their detail page."
+        "Draft changes do not execute. Run a saved Automation with Run now on its page."
       )
     ).toBeVisible();
   },

@@ -22,7 +22,9 @@ import { entityId } from "./fixtures";
 /**
  * Synthetic retained history for the graph stories, shaped exactly like Core's
  * Run and Skip detail. Times sit before the preview's fixed clock
- * (2026-11-09T10:00:30Z); they do not establish real device effects.
+ * (2026-11-09T10:00:30Z) and fall on household wall-clock times in the
+ * fixture household's zone (America/New_York, UTC-5 after Nov 1), so a 10:30 PM
+ * schedule's Runs read 10:30 PM; they do not establish real device effects.
  */
 
 const id = (prefix: string, n: number) =>
@@ -354,7 +356,7 @@ const hallwayAdmission = (time: string, lampOn: boolean) =>
 
 /** Last evening's scheduled Run: every Step confirmed or accepted. */
 export const hallwaySucceeded = (() => {
-  const start = "2026-11-08T17:30:00Z";
+  const start = "2026-11-08T22:30:00Z";
   const trace = new Trace(start)
     .command("lamp-on", { value: true })
     .delay("settle", 600)
@@ -385,16 +387,16 @@ export const hallwaySkipped: AutomationHistoryEntry = {
     automation_name: hallway.snapshot.name,
     revision: 3,
     cause: schedule,
-    condition_decision: hallwayAdmission("2026-11-07T17:30:00Z", true),
+    condition_decision: hallwayAdmission("2026-11-07T22:30:00Z", true),
     matched_triggers: hallway.snapshot.triggers,
     reason: "conditions_false",
-    skipped_at: "2026-11-07T17:30:00Z",
+    skipped_at: "2026-11-07T22:30:00Z",
   },
 };
 
 /** The first Command failed: the lamp was unavailable, so nothing confirmed it. */
 export const hallwayFailed = (() => {
-  const start = "2026-11-06T17:30:00Z";
+  const start = "2026-11-06T22:30:00Z";
   const trace = new Trace(start).command(
     "lamp-on",
     { value: true },
@@ -432,7 +434,7 @@ export const hallwayRunning = (() => {
 
 /** Started by hand yesterday morning; the admission check still ran. */
 export const hallwayManual = (() => {
-  const start = "2026-11-08T08:15:00Z";
+  const start = "2026-11-08T13:15:00Z";
   const trace = new Trace(start)
     .command("lamp-on", { value: true })
     .delay("settle", 600)
@@ -547,7 +549,7 @@ const motion = (emitted: string): AutomationAdmissionCause => ({
 
 /** Dark outside: the Yes side ran. */
 export const porchDark = (() => {
-  const start = "2026-11-08T23:12:04Z";
+  const start = "2026-11-09T04:12:04Z";
   const trace = new Trace(start)
     .ifStep("dark", "then", [{ id: "dim-outside", entity: 703, value: 4 }])
     .command("porch-on", { value: true })
@@ -567,7 +569,7 @@ export const porchDark = (() => {
 
 /** Light outside but the house locked: the No side sent the message. */
 export const porchLight = (() => {
-  const start = "2026-11-08T14:41:10Z";
+  const start = "2026-11-08T19:41:10Z";
   const trace = new Trace(start)
     .ifStep("dark", "else", [{ id: "dim-outside", entity: 703, value: 40 }])
     .ifStep("locked-up", "then", [
@@ -695,24 +697,24 @@ const nightly = (
 };
 
 /** Every check found nothing to do: lights off, heating set, goodnight sent. */
-export const goodnightClean = nightly(10, { start: "2026-11-08T22:30:00Z" });
+export const goodnightClean = nightly(10, { start: "2026-11-09T03:30:00Z" });
 
 /** The garage was open; closing was sent but not confirmed, and it stayed open. */
 export const goodnightGarage = nightly(11, {
-  start: "2026-11-07T22:30:00Z",
+  start: "2026-11-08T03:30:00Z",
   garage: "stuck",
 });
 
 /** A cold night: the heating check took its second choice. */
 export const goodnightCold = nightly(12, {
-  start: "2026-11-06T22:30:00Z",
+  start: "2026-11-07T03:30:00Z",
   outside: 3,
 });
 
 /** Started early from the bedside button. */
 export const goodnightBedside = nightly(
   13,
-  { start: "2026-11-05T21:48:12Z" },
+  { start: "2026-11-06T02:48:12Z" },
   {
     kind: "device_fact",
     fact: {
@@ -721,7 +723,7 @@ export const goodnightBedside = nightly(
       entity_id: entityId(704),
       event_id: id("evt", 13),
       name: "single_press",
-      emitted_at: "2026-11-05T21:48:12Z",
+      emitted_at: "2026-11-06T02:48:12Z",
     },
   },
   ["bedside"]
@@ -729,7 +731,7 @@ export const goodnightBedside = nightly(
 
 /** Locking failed: the lock was unavailable, so nothing after it ran. */
 export const goodnightLockFailed = (() => {
-  const start = "2026-11-04T22:30:00Z";
+  const start = "2026-11-05T03:30:00Z";
   const trace = new Trace(start)
     .variables("mark", { routine: "goodnight" })
     .command("lock", { value: "locked" }, { failed: "entity_unavailable" });
@@ -748,7 +750,7 @@ export const goodnightLockFailed = (() => {
 
 /** Started by hand with the admission check bypassed. */
 export const goodnightManual = (() => {
-  const start = "2026-11-03T20:05:00Z";
+  const start = "2026-11-04T01:05:00Z";
   const trace = night(new Trace(start), { start });
   return runEntry(goodnight, {
     id: id("arn", 15),
@@ -770,7 +772,7 @@ export const goodnightManual = (() => {
 
 /** Hearth restarted during the ten-minute wait; nothing resumes after a restart. */
 export const goodnightInterrupted = (() => {
-  const start = "2026-11-02T22:30:00Z";
+  const start = "2026-11-03T03:30:00Z";
   const trace = night(new Trace(start), { start });
   const cut = trace.executions.findIndex(
     (execution) => execution.step_id === "settle"
@@ -813,7 +815,7 @@ export const porchOffInvoked = (() => {
       ],
     })
   ).definition;
-  const start = "2026-11-01T22:31:30Z";
+  const start = "2026-11-02T03:31:30Z";
   const trace = new Trace(start).command("off", { value: false });
   return runEntry(
     { id: porchOffAutomationId, snapshot, revision: 1 },
@@ -843,7 +845,7 @@ export const skipWith = (
     | "conditions_false"
     | "conditions_unknown"
 ): AutomationHistoryEntry => {
-  const time = "2026-11-08T23:40:00Z";
+  const time = "2026-11-09T04:40:00Z";
   const decision: AutomationConditionDecision =
     reason === "conditions_false" || reason === "conditions_unknown"
       ? {
@@ -931,7 +933,7 @@ const garageWait = (start: string, end: "running" | { interrupted: string }) =>
 
 /** Hearth restarted during the wait inside the garage check: a stop two levels down. */
 export const goodnightGarageStopped = (() => {
-  const start = "2026-11-01T22:30:00Z";
+  const start = "2026-11-02T03:30:00Z";
   const trace = garageWait(start, { interrupted: "core_restarted" });
   return runEntry(goodnight, {
     id: id("arn", 17),

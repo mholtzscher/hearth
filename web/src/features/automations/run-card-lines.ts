@@ -240,7 +240,9 @@ export const executionCardLine = (
   execution: AutomationStepExecution,
   snapshot: AutomationDefinition,
   stepOf: (id: string) => AutomationStep | undefined,
-  now: Date
+  now: Date,
+  /** The household's IANA zone; undefined uses this device's. */
+  zone: string | undefined
 ): CardLine | undefined => {
   if (execution.kind === "if" || execution.kind === "choose") {
     return checkLine(facts, execution, stepOf(execution.step_id));
@@ -255,7 +257,7 @@ export const executionCardLine = (
       ? line("info", "Running", true)
       : line(
           "info",
-          `Waiting until ${runTime(new Date(due).toISOString(), now)}`,
+          `Waiting until ${runTime(new Date(due).toISOString(), now, zone)}`,
           true
         );
   }

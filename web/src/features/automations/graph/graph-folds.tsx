@@ -107,7 +107,8 @@ export const FoldToolbar = ({
       data-slot="automation-graph-toolbar"
       className="m-0 mb-4 flex min-w-0 flex-wrap items-center gap-1.5 border-0 p-0"
     >
-      <div className="max-tablet:w-[172px] w-[176px] max-w-full">
+      {/* Wide enough that "Every step" never wraps inside its segment. */}
+      <div className="w-[200px] max-w-full shrink-0">
         <SegmentedControl
           label="Detail"
           value={detail}
@@ -150,7 +151,8 @@ export const FoldToolbar = ({
       <p
         data-slot="automation-graph-hint"
         aria-live="polite"
-        className="text-label text-muted-foreground m-0"
+        // On a phone the controls take two rows and the hint is only announced.
+        className="text-label text-muted-foreground max-tablet:sr-only m-0"
       >
         {hint}
       </p>

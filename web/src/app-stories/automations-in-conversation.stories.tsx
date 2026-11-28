@@ -31,9 +31,17 @@ const openSavedAutomationEditor = async ({
   await userEvent.click(
     await canvas.findByRole("link", { name: "Development" })
   );
-  await userEvent.click(
-    await canvas.findByRole("link", { name: /^Automations$/u })
+  // The household sidebar has an Automations link too; the editor is a Development page.
+  const automationLinks = await canvas.findAllByRole("link", {
+    name: /^Automations$/u,
+  });
+  const development = automationLinks.find(
+    (link) => link.getAttribute("href") === "/development/automations"
   );
+  if (!development) {
+    throw new Error("No Development Automations link");
+  }
+  await userEvent.click(development);
   await userEvent.click(
     await canvas.findByRole("link", { name: "Open Hallway light at dusk" })
   );

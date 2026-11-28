@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+import { untilZonedMidnight } from "./zoned-time";
+
 /** The start of the local calendar day `offset` days from `date`, in milliseconds. */
 export const startOfLocalDay = (date: Date, offset = 0): number =>
   new Date(
@@ -27,4 +29,22 @@ export const useLocalDay = (): number => {
     };
   }, [day]);
   return day;
+};
+
+/**
+ * Now, refreshed at the next midnight in `zone` and when a hidden tab becomes
+ * visible again, so "Today" headings follow the household's calendar.
+ */
+export const useZonedNow = (zone: string | undefined): number => {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const update = () => setNow(Date.now());
+    const timer = setTimeout(update, untilZonedMidnight(now, zone));
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [now, zone]);
+  return now;
 };

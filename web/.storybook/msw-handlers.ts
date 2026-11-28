@@ -142,6 +142,9 @@ const commandedValue = (
     : parameters.value;
 };
 
+/** The fixture household's time zone; Run fixtures fall on its wall-clock times. */
+export const fixtureHouseholdZone = "America/New_York";
+
 export const createCoreHandlers = (
   overrides: Entity[] = [],
   {
@@ -171,6 +174,14 @@ export const createCoreHandlers = (
   let commandNumber = 0;
   return [
     artworkHandler,
+    // Deliberately neither UTC nor a test machine's usual zone, so a Run time
+    // shown in the wrong zone reads wrong in every story.
+    http.get("/v1/household", () =>
+      HttpResponse.json({
+        timezone: fixtureHouseholdZone,
+        unit_system: "metric",
+      })
+    ),
     http.get("/v1/entities", ({ request }) => {
       const device = new URL(request.url).searchParams.get("device_id");
       const items = [...entities.values()].filter(

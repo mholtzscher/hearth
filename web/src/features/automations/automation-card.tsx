@@ -25,6 +25,7 @@ import type { ReadContext } from "./automation-read";
 import { useAutomationReferences } from "./automation-references";
 import { readAutomationDocument } from "./document";
 import type { AutomationDocument, AutomationReadStyle } from "./document";
+import { automationPath } from "./paths";
 
 const paragraph = "my-[5px] text-label text-muted-foreground";
 const heading = "m-0 text-body font-semibold";
@@ -271,7 +272,7 @@ const ChildPreview = ({
       </div>
       <Link
         className="text-violet-text focus-visible:outline-ring focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-solid"
-        to={`/automations/${encodeURIComponent(id)}`}
+        to={automationPath(id)}
       >
         Open Automation and history
       </Link>

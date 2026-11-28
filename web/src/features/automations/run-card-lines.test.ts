@@ -55,6 +55,7 @@ const facts: PlainFacts = {
   destinationName: () => "Household",
 };
 const now = new Date("2026-11-09T10:00:30Z");
+const zone = "America/New_York";
 const started = "2026-11-09T09:58:00Z";
 const finished = "2026-11-09T09:58:02Z";
 const snapshot: AutomationDefinition = {
@@ -116,7 +117,8 @@ const sayExecution = (
       execution,
       snapshot,
       () => step ?? snapshot.steps[0],
-      now
+      now,
+      zone
     )
   );
 const row = (fields: Record<string, unknown>) =>
@@ -204,7 +206,7 @@ describe(executionCardLine, () => {
       }),
       [
         "info",
-        `Waiting until ${runTime("2026-11-09T10:08:00Z", now)}`,
+        `Waiting until ${runTime("2026-11-09T10:08:00Z", now, zone)}`,
         "pending",
       ],
     ],

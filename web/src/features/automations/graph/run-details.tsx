@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { detailTime } from "../../../components/details-surface";
+import { zonedExact } from "../../../lib/zoned-time";
 import { StatusDot } from "../../views/controls/status-dot";
 import type { ReadReferences } from "../automation-read";
 import { automationDurationText } from "../definition-tree";
@@ -37,11 +37,14 @@ const Fact = ({ term, children }: { term: string; children: ReactNode }) => (
  */
 export const RunDetails = ({
   refs,
+  zone,
   words,
   times,
   exact,
 }: {
   refs: ReadReferences;
+  /** The household's IANA zone; undefined uses this device's. */
+  zone: string | undefined;
   words: RunWords;
   times?: RunDetailsTimes;
   /** The node as configured, in the read view's exact wording. */
@@ -61,7 +64,9 @@ export const RunDetails = ({
       </Fact>
       {times && (
         <Fact term="When">
-          <time dateTime={times.started}>{detailTime(times.started)}</time>
+          <time dateTime={times.started}>
+            {zonedExact(times.started, zone)}
+          </time>
           {completed && (
             <span className="text-muted-foreground block">
               {times.spanLabel ?? "Took"}{" "}

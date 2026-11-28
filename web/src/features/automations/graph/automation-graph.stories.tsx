@@ -248,8 +248,10 @@ export const RunHallwaySucceeded: Story = {
   args: { historyEntry: hallwaySucceeded },
   play: async ({ canvas, canvasElement }) => {
     await canvas.findByRole("link", { name: "Lamp brightness (Hallway lamp)" });
-    await expect(summary(canvasElement)).toMatch(
-      /^Nov \d+, \d+:30\s[AP]M · Finished\. 4 of 4 steps ran\.$/u
+    await waitFor(() =>
+      expect(summary(canvasElement)).toMatch(
+        /^Nov \d+, \d+:30\s[AP]M · Finished\. 4 of 4 steps ran\.$/u
+      )
     );
     await expect(cardLine(canvasElement, "lamp-on")).toBeUndefined();
     await expect(cardLine(canvasElement, "#start")).toBeUndefined();
@@ -273,8 +275,10 @@ export const RunHallwaySkipped: Story = {
   args: { historyEntry: hallwaySkipped, documentRevision: 3 },
   play: async ({ canvas, canvasElement }) => {
     await findLine(canvasElement, "#admission", "No · was on");
-    await expect(summary(canvasElement)).toMatch(
-      /· Didn't run: the Only if check said no\.$/u
+    await waitFor(() =>
+      expect(summary(canvasElement)).toMatch(
+        /· Didn't run: the Only if check said no\.$/u
+      )
     );
     await expect(cardLine(canvasElement, "#start")).toBeUndefined();
     await expect(node(canvasElement, "lamp-on")).toHaveAttribute(
@@ -339,8 +343,10 @@ export const RunStartedByHand: Story = {
   play: async ({ canvasElement }) => {
     await findLine(canvasElement, "#start", "Started by hand");
     await findLine(canvasElement, "#admission", "Yes · was off");
-    await expect(summary(canvasElement)).toMatch(
-      /^Nov \d+, \d+:15\s[AP]M · Finished/u
+    await waitFor(() =>
+      expect(summary(canvasElement)).toMatch(
+        /^Nov \d+, \d+:15\s[AP]M · Finished/u
+      )
     );
   },
 };
@@ -353,8 +359,10 @@ export const RunFromOlderRevision: Story = {
     await expect(
       canvasElement.querySelector('[data-node-id="dim"]')
     ).toBeNull();
-    await expect(summary(canvasElement)).toMatch(
-      /· Finished\. 3 of 3 steps ran\.$/u
+    await waitFor(() =>
+      expect(summary(canvasElement)).toMatch(
+        /· Finished\. 3 of 3 steps ran\.$/u
+      )
     );
   },
 };
@@ -562,8 +570,10 @@ export const RunGoodnightInterrupted: Story = {
       "data-state",
       "interrupted"
     );
-    await expect(summary(canvasElement)).toMatch(
-      /· Stopped at “Wait 10 minutes”: Hearth restarted\./u
+    await waitFor(() =>
+      expect(summary(canvasElement)).toMatch(
+        /· Stopped at “Wait 10 minutes”: Hearth restarted\./u
+      )
     );
   },
 };

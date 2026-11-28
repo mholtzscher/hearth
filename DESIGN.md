@@ -655,7 +655,9 @@ history both use it; each keeps its own grouping and wording.
 ### Navigation
 
 Navigation uses quiet text, neutral active backgrounds, and a violet active
-icon. On phones it moves into the drawer. While the server is not ready, the
+icon: Home, Dashboards, Automations, then Development. On phones it moves into
+the drawer, and the phone bar names the page. The household areas are Home,
+Dashboards and `/automations`; every other address is a Development page. While the server is not ready, the
 menu button carries a status dot in its tone, with the status in its accessible
 name and in words inside the drawer. Status chips pair words with their tone.
 
@@ -696,6 +698,23 @@ date after that.
   in reading order. Its confirmation uses the destructive button.
 - The first load shows empty card frames at a ready card's height. A failed load
   shows only its notice, never the empty state.
+
+### Automations library
+
+The household's Automations at `/automations` follow the Dashboard library: one
+card per Automation, ordered by name, whose title link covers the card.
+
+- Each card shows the 20px `gray-8` Automation icon with On or Off and its dot
+  opposite, the 14px weight-500 name, when it runs in household words on one
+  truncated line ("Every day at 10:30 PM", "Motion (Porch sensor) turns on",
+  "Only when run by hand"), and its latest outcome in household time ("Ran
+  yesterday at 11:12 PM", "Failed today at 5:30 PM", "Hasn't run yet").
+- Each card reads its own latest entry, so outcomes arrive one by one into a
+  reserved line and a card whose read fails stays quiet.
+- **New Automation** is an outline button that starts a new conversation on
+  Home, since Automations are made by asking Hearth.
+- The first load shows empty card frames at a ready card's height. A failed
+  load shows only its notice, never the empty state.
 
 ### Conversation
 
@@ -835,7 +854,9 @@ plan; it changes what is drawn, never the wording of a node it draws.
   Collapse all as outline buttons in Summary only, Jump to where it stopped when a
   drawn Run failed, stopped or is still running, and a hint in words ("Checks
   are collapsed. Expand one to see inside." or "Showing every step."). It has no
-  primary action. At 720px and below its controls are 44px high.
+  primary action. The detail control is 200px, so "Every step" never wraps
+  inside its segment. At 720px and below its controls are 44px high and take at
+  most two rows, and the hint is announced but not shown.
 - **A collapsed check** is one node: the kind label, the check's text, and one
   line per side in 12px Caption, each starting with the side's label: "Yes:
   close Garage door, wait 30 seconds, then one more check (4 steps)", "No:
@@ -888,9 +909,11 @@ Skips, newest first, beside the graph in a 320 to 360px column or full width on
 a phone. Selecting a row draws that entry on the graph.
 
 - **Day headings** read Today, Yesterday, then the day ("Sat, Nov 7"), with the
-  year for an earlier year, and follow the local calendar day. A run log is read
-  by night, so the conversation list's week and month buckets do not apply.
-- **Each row** is a pressable entry: the local time, a status dot, and one line.
+  year for an earlier year, and follow the household's calendar day: a Run at
+  11:30 PM household time stays on that day wherever the browser is, and Today
+  rolls at household midnight. A run log is read by night, so the conversation
+  list's week and month buckets do not apply.
+- **Each row** is a pressable entry: the household time, a status dot, and one line.
   The line says what happened: Ran, Failed, Stopped, Running, or a Skip's
   reason in the graph's own words ("Didn't run: the Only if check said no"). An
   unrecognised status or reason shows its code in monospace. A few words follow
@@ -917,6 +940,54 @@ a phone. Selecting a row draws that entry on the graph.
   a failed first load shows only its notice; an Automation that has never run
   says "Hasn't run yet" and what will appear; a filter with no matches says "No
   problems in what's loaded." while more pages exist.
+
+**Household time.** Run times, the graph's summary sentence, Run details, Wait
+times and history days use the household's time zone from Core's household
+settings, never the browser's, so a 10:30 PM schedule's Runs read 10:30 PM.
+Until the zone is known, those times wait behind their loading treatment rather
+than show a wrong one. If the settings cannot be read, times use this device's
+zone and say so in a quiet line: "Times are in this device's time zone".
+Dashboard cards and Source details still use the browser's zone.
+
+### Automation page
+
+An Automation's household page lives at `/automations/:id`. The graph is its
+picture and its Run history the timeline beside it.
+
+- **The header** is a `PageHeader`: the Automation's name, then its controls as
+  44px outline buttons with no primary action, since a drawn path sits beside
+  them. A `Switch` labelled Automatic Runs reads On or Off; Off adds "· runs only
+  by hand", because Run now works either way. Then **Run now**, **Ask Hearth to
+  change**, which opens the Automation in the composer on Home, and **Remove**.
+  Under the title, a quiet **Open in Development** link sits beside one reserved
+  status line that every action speaks on, so feedback never moves the page.
+- **Run now** creates exactly one Run and selects it, so it draws as it goes. A
+  Run Core refused says why in household words ("It's already running, so no
+  new Run started."); an Only if check that said no selects the Skip it
+  recorded; an unclear failure says "It may have started. Check History before
+  running it again." and is never retried.
+- **On and Off** replace the definition at its revision. The switch shows the
+  requested state with a pending line until Core answers, returns to the
+  observed state on failure, and a revision conflict reloads and says it changed
+  elsewhere.
+- **Remove** confirms with the destructive button, then returns to the list. It
+  says a Run already going finishes; retained history is not mentioned because
+  deleting does not remove it.
+- **The body** puts the history in a 340px column beside the graph. At 720px and
+  below one `SegmentedControl` switches between Graph and History; both stay
+  mounted, so the graph keeps its detail level, and choosing a Run shows the
+  graph.
+- **Selection is the address**: `?history_id=` draws that Run, Back restores the
+  previous one, and Show the plan removes it. While the Run loads the graph keeps
+  the plan and its row breathes (Pending). A Run that is no longer kept says so
+  and shows the plan.
+- **Freshness:** while the newest entry or the drawn Run is still running, the
+  page rereads them every 5 seconds; otherwise it reads once more when the
+  window regains focus and never polls.
+- **States:** the first load shows still frames; a missing Automation says
+  "This Automation no longer exists" with a link to the list; a failed load
+  shows only its notice with Try again; a definition this version cannot draw
+  says so and points to Development.
 
 ### View cards
 

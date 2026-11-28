@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  goodnightClean,
   goodnightLockFailed,
   hallwayFailed,
   hallwayRunning,
@@ -26,6 +27,7 @@ import {
   startSkipWords,
 } from "./plain-run-wording";
 import type { RunWords } from "./plain-run-wording";
+import { plainSchedule } from "./plain-wording";
 import type { Phrase, PlainFacts } from "./plain-wording";
 
 const entity = (
@@ -75,6 +77,8 @@ const text = (phrase: Phrase | undefined) =>
     () => "Porch light off"
   );
 const now = new Date("2026-11-09T10:00:30Z");
+/** The household zone the fixtures use; deliberately not UTC or the test runner's zone. */
+const zone = "America/New_York";
 const started = "2026-11-09T09:58:00Z";
 const finished = "2026-11-09T09:58:02Z";
 
@@ -90,7 +94,7 @@ const snapshot: AutomationDefinition = {
 const stepOf = (id: string) =>
   snapshot.steps.find((step) => step.id === id) as AutomationStep | undefined;
 const words = (execution: AutomationStepExecution) => {
-  const result = executionWords(facts, execution, snapshot, stepOf, now);
+  const result = executionWords(facts, execution, snapshot, stepOf, now, zone);
   return {
     ...result,
     evidence: text(result.evidence),
@@ -443,10 +447,11 @@ describe(executionWords, () => {
       },
       snapshot,
       stepOf,
-      now
+      now,
+      zone
     );
     expect(text(result.evidence)).toBe(
-      `Waiting until ${runTime("2026-11-09T10:08:00Z", now)}`
+      `Waiting until ${runTime("2026-11-09T10:08:00Z", now, zone)}`
     );
     expect(result.pending).toBeTruthy();
   });
@@ -489,7 +494,8 @@ describe(executionWords, () => {
       },
       snapshot,
       () => step,
-      now
+      now,
+      zone
     );
     expect([result.outcome, text(result.evidence)]).toStrictEqual([
       "Yes",
@@ -550,7 +556,8 @@ describe(executionWords, () => {
       },
       snapshot,
       () => step,
-      now
+      now,
+      zone
     );
     expect([result.outcome, text(result.evidence)]).toStrictEqual([
       "Choice 2 matched",
@@ -595,7 +602,8 @@ describe(executionWords, () => {
           "check",
           '{"id":"is-on","kind":"entity_state","entity_id":"lamp","value_pointer":"","operator":"eq","operand":true}'
         ),
-      now
+      now,
+      zone
     );
     expect([result.tone, text(result.evidence), result.code]).toStrictEqual([
       "error",
@@ -817,9 +825,9 @@ describe(runSummary, () => {
       entry.kind === "run" && entry.run.snapshot.steps.length === 4 ? 4 : 30;
     const began =
       entry.kind === "run" ? entry.run.started_at : entry.skip.skipped_at;
-    expect(runSummary({ entry, at, total, stepName: summaryNames, now })).toBe(
-      `${runTime(began, now)} · ${expected}`
-    );
+    expect(
+      runSummary({ entry, at, total, stepName: summaryNames, now, zone })
+    ).toBe(`${runTime(began, now, zone)} · ${expected}`);
   });
 
   it("leads with the time alone for a Run from today", () => {
@@ -830,6 +838,7 @@ describe(runSummary, () => {
         total: 4,
         stepName: summaryNames,
         now,
+        zone,
       })
     ).toMatch(/^\d{1,2}:\d{2}\s[AP]M · Running/u);
   });
@@ -842,6 +851,7 @@ describe(runSummary, () => {
         total: 30,
         stepName: summaryNames,
         now,
+        zone,
       })
     ).toMatch(
       /· Stopped at “Wait 10 minutes”: Hearth restarted\. \d+ of 30 steps ran\.$/u
@@ -850,14 +860,40 @@ describe(runSummary, () => {
 });
 
 describe(runTime, () => {
-  it("shows the time alone today and adds the date on other days", () => {
-    expect(runTime("2026-11-09T09:58:00Z", now)).toBe(
-      new Date("2026-11-09T09:58:00Z").toLocaleTimeString(undefined, {
-        hour: "numeric",
-        minute: "2-digit",
-      })
+  it("shows the time alone on the household's day and adds the date on others", () => {
+    expect(runTime("2026-11-09T09:58:00Z", now, zone)).toMatch(/^4:58\sAM$/u);
+    expect(runTime("2026-11-03T03:30:00Z", now, zone)).toMatch(
+      /^Nov\s2,\s10:30\sPM$/u
     );
-    expect(runTime("2026-11-02T22:30:00Z", now)).toContain("Nov");
+  });
+
+  it("uses the household's day, not UTC's, across midnight", () => {
+    // 11:30 PM in New York is already the next day in UTC.
+    const late = "2026-11-09T04:30:00Z";
+    const evening = new Date("2026-11-08T23:00:00Z");
+    expect(runTime(late, evening, zone)).toMatch(/^11:30\sPM$/u);
+    expect(runTime(late, evening, "UTC")).toMatch(/^Nov\s9,\s4:30\sAM$/u);
+  });
+
+  it("reads a scheduled Run at the schedule's own household clock time", () => {
+    // The schedule is household wall-clock; the runner's zone is neither UTC nor New York.
+    expect(plainSchedule("30 22 * * *")).toMatch(/10:30\sPM$/u);
+    const nightly =
+      goodnightClean.kind === "run" ? goodnightClean.run.started_at : "";
+    expect(runTime(nightly, now, zone)).toMatch(/10:30\sPM$/u);
+    expect(
+      Intl.DateTimeFormat().resolvedOptions().timeZone === zone
+    ).toBeFalsy();
+  });
+
+  it("follows a daylight-saving change", () => {
+    // New York left daylight saving at 2 AM on Nov 1, 2026.
+    expect(runTime("2026-10-31T02:30:00Z", now, zone)).toMatch(
+      /^Oct\s30,\s10:30\sPM$/u
+    );
+    expect(runTime("2026-11-02T03:30:00Z", now, zone)).toMatch(
+      /^Nov\s1,\s10:30\sPM$/u
+    );
   });
 });
 

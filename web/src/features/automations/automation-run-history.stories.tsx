@@ -1,12 +1,8 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
 import type { ComponentProps } from "react";
-import { expect, fn, userEvent, waitFor, within } from "storybook/test";
+import { expect, fn, userEvent, waitFor } from "storybook/test";
 
-import {
-  automationGraphHandlers,
-  goodnightDocument,
-} from "../../../.storybook/automation-graph-fixtures";
 import {
   goodnightLockFailedId as lockFailedId,
   goodnightWeek,
@@ -14,15 +10,10 @@ import {
   hallwayQuietWeek,
   hallwayWeek,
   historyEntityLabels,
-  historyEntries,
   porchNights,
 } from "../../../.storybook/automation-history-fixtures";
 import { expectNoHorizontalOverflow } from "../../../.storybook/play";
-import { usePhoneLayout } from "../../components/details-surface";
-import { SegmentedControl } from "../../components/segmented-control";
-import { cn } from "../../lib/utils";
 import { AutomationRunHistory } from "./automation-run-history";
-import { AutomationGraph } from "./graph/automation-graph";
 
 const phone = { viewport: { value: "phone", isRotated: false } };
 
@@ -46,14 +37,10 @@ const meta = {
   component: AutomationRunHistory,
   tags: ["ai-generated"],
   decorators: [
-    (Story, { parameters }) => (
+    (Story) => (
       <div className="max-tablet:px-5 px-7 py-6">
-        {/* The column the list is designed for beside the graph, unless a story lays out its own. */}
-        <div
-          className={cn(
-            !parameters.ownLayout && "max-tablet:max-w-none max-w-[340px]"
-          )}
-        >
+        {/* The column the list is designed for beside the graph. */}
+        <div className="max-tablet:max-w-none max-w-[340px]">
           <Story />
         </div>
       </div>
@@ -83,6 +70,13 @@ const rowOf = (canvasElement: HTMLElement, id: string) => {
   }
   return found;
 };
+/** Waits until the household's zone has arrived and the rows replaced their placeholders. */
+const rowsReady = (canvasElement: HTMLElement) =>
+  waitFor(() =>
+    expect(
+      canvasElement.querySelector('[data-slot="history-placeholder"]')
+    ).toBeNull()
+  );
 const dayHeadings = (canvasElement: HTMLElement) =>
   [...canvasElement.querySelectorAll('[data-slot="timeline-heading"]')].map(
     (heading) => heading.textContent
@@ -91,6 +85,7 @@ const dayHeadings = (canvasElement: HTMLElement) =>
 /** A week of the dusk light: one Run a day, one failure, one Only if "no". */
 export const Hallway: Story = {
   play: async ({ args, canvas, canvasElement }) => {
+    await rowsReady(canvasElement);
     await expect(
       canvas.getByRole("heading", { level: 2, name: "History" })
     ).toBeVisible();
@@ -119,6 +114,7 @@ export const Hallway: Story = {
 export const PorchBusyNights: Story = {
   args: { summaries: porchNights },
   play: async ({ canvas, canvasElement }) => {
+    await rowsReady(canvasElement);
     const more = canvasElement.querySelectorAll('[data-slot="history-more"]');
     await expect(more.length).toBeGreaterThanOrEqual(3);
     // The failure never hides inside a folded run.
@@ -132,6 +128,7 @@ export const PorchBusyNights: Story = {
 export const PorchNightExpanded: Story = {
   args: { summaries: porchNights },
   play: async ({ canvas, canvasElement }) => {
+    await rowsReady(canvasElement);
     const before = canvasElement.querySelectorAll(
       '[data-slot="timeline-entry-press"]'
     ).length;
@@ -156,7 +153,8 @@ export const PorchNightExpanded: Story = {
 /** The bedtime routine's week, a Run still going at the top. */
 export const Goodnight: Story = {
   args: { summaries: goodnightWeek },
-  play: async ({ canvas }) => {
+  play: async ({ canvas, canvasElement }) => {
+    await rowsReady(canvasElement);
     await expect(canvas.getByText("Running")).toBeVisible();
     await expect(
       canvas.getByText(/started by Button \(Bedside button\)/u)
@@ -171,6 +169,7 @@ export const Goodnight: Story = {
 export const ProblemsFilter: Story = {
   args: { summaries: goodnightWeek },
   play: async ({ canvas, canvasElement }) => {
+    await rowsReady(canvasElement);
     const problems = canvas.getByRole("button", { name: "Problems 3" });
     await userEvent.click(problems);
     await expect(problems).toHaveFocus();
@@ -191,6 +190,7 @@ export const ProblemsFilter: Story = {
 export const SelectedRow: Story = {
   args: { summaries: goodnightWeek, selectedId: lockFailedId },
   play: async ({ args, canvas, canvasElement }) => {
+    await rowsReady(canvasElement);
     await expect(rowOf(canvasElement, lockFailedId)).toHaveAttribute(
       "aria-pressed",
       "true"
@@ -213,7 +213,8 @@ export const SelectedRow: Story = {
 /** More pages exist: Show earlier asks for them, and Problems shows no count. */
 export const PagingHasMore: Story = {
   args: { summaries: goodnightWeek, hasMore: true },
-  play: async ({ args, canvas }) => {
+  play: async ({ args, canvas, canvasElement }) => {
+    await rowsReady(canvasElement);
     await expect(
       canvas.getByRole("button", { name: "Problems" })
     ).toBeVisible();
@@ -226,7 +227,8 @@ export const PagingHasMore: Story = {
 
 export const PagingLoadingMore: Story = {
   args: { summaries: goodnightWeek, hasMore: true, loadingMore: true },
-  play: async ({ canvas }) => {
+  play: async ({ canvas, canvasElement }) => {
+    await rowsReady(canvasElement);
     await expect(
       canvas.getByRole("button", { name: "Loading earlier runs…" })
     ).toBeDisabled();
@@ -237,6 +239,7 @@ export const PagingLoadingMore: Story = {
 export const PagingLoadMoreFailed: Story = {
   args: { summaries: goodnightWeek, hasMore: true, loadMoreFailed: true },
   play: async ({ args, canvas, canvasElement }) => {
+    await rowsReady(canvasElement);
     await expect(canvas.getByRole("alert")).toHaveTextContent(
       "Couldn't load earlier runs."
     );
@@ -254,7 +257,8 @@ export const NoProblemsLoaded: Story = {
     summaries: hallwayQuietWeek,
     hasMore: true,
   },
-  play: async ({ canvas }) => {
+  play: async ({ canvas, canvasElement }) => {
+    await rowsReady(canvasElement);
     await userEvent.click(canvas.getByRole("button", { name: "Problems" }));
     await expect(
       canvas.getByText("No problems in what's loaded.")
@@ -284,7 +288,8 @@ export const FirstLoad: Story = {
 
 export const NeverRun: Story = {
   args: { summaries: [] },
-  play: async ({ canvas }) => {
+  play: async ({ canvas, canvasElement }) => {
+    await rowsReady(canvasElement);
     await expect(canvas.getByText("Hasn't run yet")).toBeVisible();
     await expect(canvas.queryByRole("group", { name: "Show" })).toBeNull();
   },
@@ -307,6 +312,7 @@ export const GoodnightPhone: Story = {
   args: { summaries: goodnightWeek },
   globals: phone,
   play: async ({ canvasElement }) => {
+    await rowsReady(canvasElement);
     await expectNoHorizontalOverflow(canvasElement);
     const row = canvasElement.querySelector(
       '[data-slot="timeline-entry-press"]'
@@ -314,119 +320,5 @@ export const GoodnightPhone: Story = {
     await expect(row?.getBoundingClientRect().height).toBeGreaterThanOrEqual(
       44
     );
-  },
-};
-
-// History with graph: a story-only harness to feel the interaction.
-
-const HistoryWithGraphHarness = () => {
-  const [selected, setSelected] = useState<string | null>(null);
-  const [view, setView] = useState<"graph" | "history">("history");
-  const phoneLayout = usePhoneLayout();
-  const entry = selected ? historyEntries.get(selected) : undefined;
-  const list = (
-    <AutomationRunHistory
-      summaries={goodnightWeek}
-      selectedId={selected}
-      onSelect={(id) => {
-        setSelected(id);
-        if (id && phoneLayout) {
-          setView("graph");
-        }
-      }}
-      status="ready"
-      entityLabels={historyEntityLabels}
-      headingLevel={2}
-    />
-  );
-  const graph = (
-    <AutomationGraph
-      document={goodnightDocument}
-      headingLevel={2}
-      {...(entry ? { historyEntry: entry } : {})}
-    />
-  );
-  if (phoneLayout) {
-    return (
-      <div className="grid gap-4">
-        <SegmentedControl
-          label="View"
-          value={view}
-          onValueChange={setView}
-          size="touch"
-          options={[
-            { value: "graph", label: "Graph" },
-            { value: "history", label: "History" },
-          ]}
-        />
-        {/* Both stay mounted, so the graph keeps its detail level. */}
-        <div hidden={view !== "history"}>{list}</div>
-        <div hidden={view !== "graph"}>{graph}</div>
-      </div>
-    );
-  }
-  return (
-    <div className="grid grid-cols-[340px_minmax(0,1fr)] items-start gap-8">
-      {list}
-      {graph}
-    </div>
-  );
-};
-
-/**
- * The list beside the Goodnight graph: selecting a row draws that Run, Show the
- * plan returns to the plan, and the graph keeps its detail level throughout.
- */
-export const HistoryWithGraph: Story = {
-  parameters: { ownLayout: true },
-  beforeEach: ({ msw }) => {
-    msw.use(...automationGraphHandlers());
-  },
-  render: () => <HistoryWithGraphHarness />,
-  play: async ({ canvas, canvasElement }) => {
-    const row = rowOf(canvasElement, lockFailedId);
-    await userEvent.click(row);
-    await expect(row).toHaveFocus();
-    await waitFor(() =>
-      expect(
-        canvasElement.querySelector('[data-slot="automation-graph-summary"]')
-          ?.textContent
-      ).toMatch(/Failed at “Lock Front door \(Front door lock\)”/u)
-    );
-    await userEvent.click(canvas.getByRole("button", { name: "Every step" }));
-    await userEvent.click(
-      canvas.getByRole("button", { name: "Show the plan" })
-    );
-    await waitFor(() =>
-      expect(
-        canvasElement.querySelector('[data-slot="automation-graph-summary"]')
-      ).toBeNull()
-    );
-    // The graph kept the detail level chosen while a Run was drawn.
-    await expect(
-      within(canvasElement).getByRole("button", {
-        name: "Every step",
-        pressed: true,
-      })
-    ).toBeVisible();
-  },
-};
-
-export const HistoryWithGraphPhone: Story = {
-  ...HistoryWithGraph,
-  globals: phone,
-  play: async ({ canvas, canvasElement }) => {
-    await userEvent.click(rowOf(canvasElement, lockFailedId));
-    // Choosing a Run on a phone shows it on the graph.
-    await expect(
-      canvas.getByRole("button", { name: "Graph", pressed: true })
-    ).toBeVisible();
-    await waitFor(() =>
-      expect(
-        canvasElement.querySelector('[data-slot="automation-graph-summary"]')
-          ?.textContent
-      ).toMatch(/Failed at/u)
-    );
-    await expectNoHorizontalOverflow(canvasElement);
   },
 };

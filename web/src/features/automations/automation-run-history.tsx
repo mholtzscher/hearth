@@ -11,8 +11,12 @@ import {
   TimelineGroup,
   timelineColumns,
 } from "../../components/timeline";
-import { useLocalDay } from "../../lib/local-day";
+import { useZonedNow } from "../../lib/local-day";
 import { cn } from "../../lib/utils";
+import {
+  deviceTimeNote,
+  useHouseholdTime,
+} from "../household/household-settings";
 import {
   collapseOrdinary,
   historyDays,
@@ -62,12 +66,17 @@ interface Row {
 const HistoryRow = ({
   row,
   day,
+  zone,
   selected,
+  loading,
   onPress,
 }: {
   row: Row;
   day: string;
+  zone: string | undefined;
   selected: boolean;
+  /** The selected entry's detail is still loading: its dot breathes. */
+  loading: boolean;
   onPress: () => void;
 }) => {
   const { summary, words } = row;
@@ -79,7 +88,7 @@ const HistoryRow = ({
       }}
       time={{
         dateTime: summary.recorded_at,
-        text: clockTime(summary.recorded_at),
+        text: clockTime(summary.recorded_at, zone),
         // The day heading is outside the button; the name carries it too.
         prefix: day,
       }}
@@ -87,7 +96,7 @@ const HistoryRow = ({
       marker="status"
       // A rail would run through the selected row's surface.
       rail={false}
-      pending={words.pending}
+      pending={words.pending || (selected && loading)}
       press={{ pressed: selected, onPress }}
     >
       <span className="[overflow-wrap:anywhere]">
@@ -111,11 +120,13 @@ const HistoryRow = ({
 /** A run of plain successes folded to one line that expands in place. */
 const MoreLine = ({
   rows,
+  zone,
   open,
   canCollapse,
   onToggle,
 }: {
   rows: readonly Row[];
+  zone: string | undefined;
   open: boolean;
   /** False while the run holds the selected entry, which stays in view. */
   canCollapse: boolean;
@@ -131,7 +142,10 @@ const MoreLine = ({
         <span>
           {words}
           <span className="text-caption block">
-            {spanText(rows.map((row) => row.summary))}
+            {spanText(
+              rows.map((row) => row.summary),
+              zone
+            )}
           </span>
         </span>
         {(canCollapse || !open) && (
@@ -216,6 +230,12 @@ const Paging = ({
   );
 };
 
+/** Until the household's zone is known, rows wait rather than show the wrong time. */
+const heldStatus = (
+  zone: "loading" | "ready" | "fallback",
+  first: "loading" | "failed" | "ready"
+) => (zone === "loading" && first === "ready" ? "loading" : first);
+
 export interface AutomationRunHistoryProps {
   /** Loaded history summaries, newest first. */
   summaries: readonly AutomationHistorySummary[];
@@ -232,6 +252,8 @@ export interface AutomationRunHistoryProps {
   loadingMore?: boolean;
   /** The last earlier page failed to load. */
   loadMoreFailed?: boolean;
+  /** The selected entry's detail is loading; its row shows Pending. */
+  selectedLoading?: boolean;
   /** Entity names the host already has, for a start worth naming. */
   entityLabels?: ReadonlyMap<string, string>;
   /** The level of the list's own heading; day headings sit one below. */
@@ -248,8 +270,9 @@ export interface AutomationRunHistoryProps {
 export const AutomationRunHistory = ({
   summaries,
   selectedId,
+  selectedLoading = false,
   onSelect,
-  status,
+  status: firstStatus,
   onRetry,
   hasMore = false,
   onLoadMore,
@@ -262,7 +285,10 @@ export const AutomationRunHistory = ({
   const headingId = useId();
   const [filter, setFilter] = useState<Filter>("all");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
-  const now = new Date(useLocalDay());
+  const household = useHouseholdTime();
+  const { zone } = household;
+  const now = new Date(useZonedNow(zone));
+  const status = heldStatus(household.status, firstStatus);
   const Heading = `h${headingLevel}` as const;
   const dayLevel = (headingLevel + 1) as 3 | 4 | 5;
   const usual = usualStart(summaries);
@@ -306,6 +332,14 @@ export const AutomationRunHistory = ({
           </Button>
         )}
       </div>
+      {household.status === "fallback" && ready && (
+        <p
+          data-slot="history-zone-note"
+          className="text-caption text-muted-foreground m-0 mb-2"
+        >
+          {deviceTimeNote}
+        </p>
+      )}
       {status === "loading" && <Placeholder />}
       {status === "failed" && (
         <Notice role="alert" className="mt-0">
@@ -361,7 +395,8 @@ export const AutomationRunHistory = ({
                 recorded_at: row.summary.recorded_at,
                 id: row.summary.id,
               })),
-              now
+              now,
+              zone
             ).map((day) => (
               <TimelineGroup
                 key={day.key}
@@ -379,7 +414,9 @@ export const AutomationRunHistory = ({
                         key={line.item.id}
                         row={line.item}
                         day={day.label}
+                        zone={zone}
                         selected={line.item.id === selectedId}
+                        loading={selectedLoading}
                         onPress={() =>
                           onSelect(
                             line.item.id === selectedId ? null : line.item.id
@@ -397,6 +434,7 @@ export const AutomationRunHistory = ({
                     <li key={line.id}>
                       <MoreLine
                         rows={line.items}
+                        zone={zone}
                         open={open}
                         canCollapse={!holdsSelected}
                         onToggle={() => toggle(line.id)}
@@ -408,7 +446,9 @@ export const AutomationRunHistory = ({
                             key={item.id}
                             row={item}
                             day={day.label}
+                            zone={zone}
                             selected={item.id === selectedId}
+                            loading={selectedLoading}
                             onPress={() =>
                               onSelect(item.id === selectedId ? null : item.id)
                             }

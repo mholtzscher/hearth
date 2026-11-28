@@ -78,3 +78,16 @@ export const replaceAutomation = (
     method: "PUT",
     body: serializeAutomationDocument(document, revision),
   });
+/**
+ * Deletes an Automation at the revision the caller last read. Core keeps its
+ * retained history and lets a Run in progress finish.
+ */
+export const deleteAutomation = async (
+  id: string,
+  expectedRevision: number
+): Promise<void> => {
+  await automationFetch<undefined>(
+    `/v1/automations/${encodeURIComponent(id)}?expected_revision=${expectedRevision}`,
+    { method: "DELETE" }
+  );
+};

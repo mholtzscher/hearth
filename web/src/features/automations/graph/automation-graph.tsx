@@ -13,6 +13,10 @@ import type {
 import { Button } from "../../../components/button";
 import { prefersReducedMotion } from "../../../lib/motion";
 import { cn } from "../../../lib/utils";
+import {
+  deviceTimeNote,
+  useHouseholdTime,
+} from "../../household/household-settings";
 import { useMinuteClock } from "../../views/cards/observation";
 import {
   ChoosePathTitle,
@@ -147,6 +151,8 @@ interface RunContext {
   overlay: RunOverlay;
   snapshot: AutomationDefinition;
   now: Date;
+  /** The household's IANA zone for Run times; undefined uses this device's. */
+  zone: string | undefined;
   /** A Skip drawn without its revision's Steps, which it does not retain. */
   stepsOmitted: boolean;
   /** The node whose details are open; one at a time. */
@@ -248,6 +254,7 @@ const runCard = (
             content: (
               <RunDetails
                 refs={ctx.refs}
+                zone={run.zone}
                 words={card.words}
                 times={card.times}
                 exact={card.exact}
@@ -284,14 +291,16 @@ const executionCard = (
       execution,
       run.snapshot,
       runStepOf(run),
-      run.now
+      run.now,
+      run.zone
     ),
     words: executionWords(
       ctx.refs,
       execution,
       run.snapshot,
       runStepOf(run),
-      run.now
+      run.now,
+      run.zone
     ),
     // A Wait's evidence already says how long it waited.
     times:
@@ -1140,6 +1149,70 @@ const stepName =
     return `${kind.charAt(0).toUpperCase()}${kind.slice(1)}`;
   };
 
+/** What the toolbar says the current detail level is doing. */
+const toolbarHint = (
+  summary: boolean,
+  pinned: boolean,
+  running: boolean
+): string => {
+  if (!summary) {
+    return "Showing every step.";
+  }
+  const base = "Checks are collapsed. Expand one to see inside.";
+  if (!pinned) {
+    return base;
+  }
+  return running
+    ? `${base} The running step stays expanded.`
+    : `${base} Where it stopped stays expanded.`;
+};
+
+/**
+ * The sentence that sums up a drawn Run, a still placeholder while the
+ * household's zone is unknown, or nothing for a plan.
+ */
+const RunSummaryLine = ({
+  id,
+  pending,
+  sentence,
+  deviceTime,
+}: {
+  id: string;
+  pending: boolean;
+  sentence: string | undefined;
+  /** The household's zone could not be read, so times are this device's. */
+  deviceTime: boolean;
+}) => {
+  if (pending) {
+    return (
+      <p
+        data-slot="automation-graph-summary-pending"
+        aria-busy="true"
+        className="m-0 mb-4 h-5"
+      >
+        <span className="bg-gray-3 inline-block h-3.5 w-64 max-w-full rounded-xs" />
+      </p>
+    );
+  }
+  if (!sentence) {
+    return null;
+  }
+  return (
+    <p
+      id={id}
+      data-slot="automation-graph-summary"
+      className="text-label text-gray-9 m-0 mb-4"
+    >
+      {sentence}
+      {deviceTime && (
+        <span className="text-caption text-muted-foreground block">
+          {deviceTimeNote}
+        </span>
+      )}
+    </p>
+  );
+};
+
 /** Moves focus into the graph after it redraws: a fold control, else a node. */
 const focusInGraph = (
   root: HTMLElement | null,
@@ -1251,7 +1324,12 @@ const GraphBody = ({
   // "Today" for run times follows the cards' minute clock.
   const now = new Date(useMinuteClock());
   const graph = describeAutomationGraph(document.definition);
-  const overlay = historyEntry && describeRunOnGraph(graph, historyEntry);
+  const household = useHouseholdTime();
+  // Until the household's zone is known, the Run waits rather than show the wrong times.
+  const overlay =
+    historyEntry && household.status !== "loading"
+      ? describeRunOnGraph(graph, historyEntry)
+      : undefined;
   const offers = offersSummary(graph);
   const state = useFoldState(offers ? "summary" : "every-step", folds);
   const plain = wording === "plain";
@@ -1309,6 +1387,7 @@ const GraphBody = ({
             overlay,
             snapshot: document.definition,
             now,
+            zone: household.zone,
             stepsOmitted,
             ...(selected ? { selected } : {}),
             select: setSelected,
@@ -1318,15 +1397,11 @@ const GraphBody = ({
   };
   const { items } = sequenceItems(ctx, graph.sequence);
   const place = runPlace(overlay);
-  let hint = "Showing every step.";
-  if (summary) {
-    hint = "Checks are collapsed. Expand one to see inside.";
-    if (pinned.size > 0) {
-      hint += overlay?.runningAt
-        ? " The running step stays expanded."
-        : " Where it stopped stays expanded.";
-    }
-  }
+  const hint = toolbarHint(
+    summary,
+    pinned.size > 0,
+    Boolean(overlay?.runningAt)
+  );
   return (
     <div id={rootId} className="contents">
       {offers && (
@@ -1358,21 +1433,22 @@ const GraphBody = ({
           hint={hint}
         />
       )}
-      {overlay && (
-        <p
-          id={summaryId}
-          data-slot="automation-graph-summary"
-          className="text-label text-gray-9 m-0 mb-4"
-        >
-          {runSummary({
+      <RunSummaryLine
+        id={summaryId}
+        pending={Boolean(historyEntry) && !overlay}
+        sentence={
+          overlay &&
+          runSummary({
             entry: overlay.entry,
             at: overlay.stoppedAt ?? overlay.runningAt,
             total: graphSteps(graph).length,
             stepName: stepName(ctx, document.definition),
             now,
-          })}
-        </p>
-      )}
+            zone: household.zone,
+          })
+        }
+        deviceTime={household.status === "fallback"}
+      />
       <GraphSequence
         labelledBy={labelledBy}
         items={items}

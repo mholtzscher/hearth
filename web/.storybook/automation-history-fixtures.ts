@@ -128,9 +128,9 @@ export const hallwayWeek = newestFirst([
   summaryOf(hallwayManual),
   summaryOf(hallwaySkipped),
   summaryOf(hallwayFailed),
-  runLike(hallwayRun, 1, "2026-11-05T17:30:00Z"),
-  runLike(hallwayRun, 2, "2026-11-04T17:30:00Z"),
-  runLike(hallwayRun, 3, "2026-11-03T17:30:00Z"),
+  runLike(hallwayRun, 1, "2026-11-05T22:30:00Z"),
+  runLike(hallwayRun, 2, "2026-11-04T22:30:00Z"),
+  runLike(hallwayRun, 3, "2026-11-03T22:30:00Z"),
 ]);
 
 // Porch light on motion: busy evenings, one failure among them.
@@ -153,7 +153,7 @@ const motionAt = (emitted: string): AutomationAdmissionCause => ({
 const porchEvening = (day: string, first: number, failAt?: number) =>
   Array.from({ length: 14 }, (_, index) => {
     const minutes = 4 + index * 24 + ((index * 7) % 11);
-    const recorded = new Date(Date.parse(`${day}T18:00:00Z`) + minutes * 60_000)
+    const recorded = new Date(Date.parse(`${day}T23:00:00Z`) + minutes * 60_000)
       .toISOString()
       .replace(".000Z", "Z");
     return runLike(
@@ -168,7 +168,7 @@ export const porchNights = newestFirst([
   summaryOf(porchDark),
   summaryOf(porchLight),
   ...porchEvening("2026-11-08", 100).filter(
-    (summary) => summary.recorded_at < "2026-11-08T23:00:00Z"
+    (summary) => summary.recorded_at < "2026-11-09T04:00:00Z"
   ),
   ...porchEvening("2026-11-07", 200, 9),
   ...porchEvening("2026-11-06", 300),
@@ -212,3 +212,5 @@ export const hallwayFailedId = summaryOf(hallwayFailed).id;
 export const hallwayQuietWeek = hallwayWeek.filter(
   (summary) => summary.id !== hallwayFailedId
 );
+/** Hallway's Run still in progress, by its history id. */
+export const hallwayRunningId = summaryOf(hallwayRunning).id;

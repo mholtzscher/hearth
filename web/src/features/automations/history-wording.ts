@@ -3,7 +3,7 @@ import type {
   AutomationHistorySummary,
   AutomationSkipReason,
 } from "../../api/types";
-import { startOfLocalDay } from "../../lib/local-day";
+import { shiftDay, zonedDay, zonedDayName } from "../../lib/zoned-time";
 import { clockTime, skipOutcome } from "./plain-run-wording";
 import type { RunTone } from "./plain-run-wording";
 
@@ -173,34 +173,36 @@ export interface HistoryDay<T> {
   items: T[];
 }
 
-const dayLabel = (start: number, now: Date): string => {
-  if (start === startOfLocalDay(now)) {
+const dayLabel = (
+  day: string,
+  first: number,
+  now: Date,
+  zone: string | undefined
+): string => {
+  const today = zonedDay(now, zone);
+  if (day === today) {
     return "Today";
   }
-  if (start === startOfLocalDay(now, -1)) {
+  if (day === shiftDay(today, -1)) {
     return "Yesterday";
   }
-  const date = new Date(start);
-  return date.toLocaleDateString(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
-  });
+  return zonedDayName(first, zone, day.slice(0, 4) !== today.slice(0, 4));
 };
 
 /**
- * Newest-first entries under one heading per local calendar day: Today,
- * Yesterday, then the day itself. A run log is read by day, so the
- * conversation list's week and month buckets would hide which night a Run
- * belongs to. Entries keep their order; one with no readable time goes under
- * Earlier, at the end.
+ * Newest-first entries under one heading per calendar day in the household's
+ * zone: Today, Yesterday, then the day itself. A Run at 11:30 PM household
+ * time belongs to that household day wherever the browser is. A run log is read
+ * by day, so the conversation list's week and month buckets would hide which
+ * night a Run belongs to. Entries keep their order; one with no readable time
+ * goes under Earlier, at the end.
  */
 export const historyDays = <T extends { recorded_at: string }>(
   items: readonly T[],
-  now: Date
+  now: Date,
+  zone: string | undefined
 ): HistoryDay<T>[] => {
-  const days = new Map<number, T[]>();
+  const days = new Map<string, { first: number; items: T[] }>();
   const undated: T[] = [];
   for (const item of items) {
     const time = Date.parse(item.recorded_at);
@@ -208,18 +210,18 @@ export const historyDays = <T extends { recorded_at: string }>(
       undated.push(item);
       continue;
     }
-    const start = startOfLocalDay(new Date(time));
-    const day = days.get(start);
+    const key = zonedDay(time, zone);
+    const day = days.get(key);
     if (day) {
-      day.push(item);
+      day.items.push(item);
     } else {
-      days.set(start, [item]);
+      days.set(key, { first: time, items: [item] });
     }
   }
-  const result = [...days].map(([start, dayItems]) => ({
-    key: String(start),
-    label: dayLabel(start, now),
-    items: dayItems,
+  const result = [...days].map(([key, day]) => ({
+    key,
+    label: dayLabel(key, day.first, now, zone),
+    items: day.items,
   }));
   return undated.length > 0
     ? [...result, { key: "earlier", label: "Earlier", items: undated }]
@@ -279,8 +281,13 @@ export const collapseOrdinary = <T extends { id: string }>(
 };
 
 /** "9:02 PM – 11:48 PM": when a collapsed run began and ended, oldest first. */
-export const spanText = (items: readonly { recorded_at: string }[]): string => {
+export const spanText = (
+  items: readonly { recorded_at: string }[],
+  zone: string | undefined
+): string => {
   const newest = items[0]?.recorded_at;
   const oldest = items.at(-1)?.recorded_at;
-  return newest && oldest ? `${clockTime(oldest)} – ${clockTime(newest)}` : "";
+  return newest && oldest
+    ? `${clockTime(oldest, zone)} – ${clockTime(newest, zone)}`
+    : "";
 };

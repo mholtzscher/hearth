@@ -17,7 +17,6 @@ import {
   startSignature,
   usualStart,
 } from "./history-wording";
-import { clockTime } from "./plain-run-wording";
 
 const schedule: AutomationAdmissionCause = { kind: "schedule" };
 const button: AutomationAdmissionCause = {
@@ -62,9 +61,6 @@ const say = (
   ];
 };
 
-/** A local instant on a November 2026 day. */
-const local = (day: number, hour: number) =>
-  new Date(2026, 10, day, hour).toISOString();
 /** Entries by kind letter: o ordinary, anything else not. */
 const items = (pattern: string) =>
   [...pattern].map((kind, index) => ({ id: `e${index}`, kind }));
@@ -192,37 +188,76 @@ describe(usualStart, () => {
 });
 
 describe(historyDays, () => {
-  const now = new Date(2026, 10, 9, 4);
+  const zone = "America/New_York";
+  // 5:00 AM on Monday, Nov 9 in New York.
+  const now = new Date("2026-11-09T10:00:00Z");
+  const labels = (
+    entries: { recorded_at: string }[],
+    at = now,
+    inZone = zone
+  ) =>
+    historyDays(entries, at, inZone).map((day) => [
+      day.label,
+      day.items.length,
+    ]);
 
-  it("heads each local day: Today, Yesterday, then the day", () => {
-    const days = historyDays(
-      [
-        { recorded_at: local(9, 3) },
-        { recorded_at: local(8, 23) },
-        { recorded_at: local(8, 1) },
-        { recorded_at: local(4, 22) },
+  it("heads each household day: Today, Yesterday, then the day", () => {
+    expect(
+      labels([
+        { recorded_at: "2026-11-09T08:00:00Z" },
+        { recorded_at: "2026-11-09T04:30:00Z" },
+        { recorded_at: "2026-11-08T06:00:00Z" },
+        { recorded_at: "2026-11-05T03:00:00Z" },
         { recorded_at: "not a time" },
-      ],
-      now
-    );
-    expect(days.map((day) => [day.label, day.items.length])).toStrictEqual([
+      ])
+    ).toStrictEqual([
       ["Today", 1],
       ["Yesterday", 2],
-      [
-        new Date(2026, 10, 4).toLocaleDateString(undefined, {
-          weekday: "short",
-          month: "short",
-          day: "numeric",
-        }),
-        1,
-      ],
+      ["Wed, Nov 4", 1],
       ["Earlier", 1],
     ]);
   });
 
+  it("keeps an 11:30 PM Run on its household day when UTC is a day ahead", () => {
+    const late = [{ recorded_at: "2026-11-09T04:30:00Z" }];
+    expect(labels(late)).toStrictEqual([["Yesterday", 1]]);
+    expect(labels(late, now, "UTC")).toStrictEqual([["Today", 1]]);
+  });
+
+  it("rolls Today at household midnight", () => {
+    const evening = [{ recorded_at: "2026-11-09T01:00:00Z" }];
+    // 11:59 PM and 12:01 AM in New York.
+    expect(labels(evening, new Date("2026-11-09T04:59:00Z"))).toStrictEqual([
+      ["Today", 1],
+    ]);
+    expect(labels(evening, new Date("2026-11-09T05:01:00Z"))).toStrictEqual([
+      ["Yesterday", 1],
+    ]);
+  });
+
+  it("groups by household day across a daylight-saving change", () => {
+    // 10:30 PM on Oct 31 (EDT) and Nov 1 (EST) are 25 hours apart.
+    expect(
+      labels(
+        [
+          { recorded_at: "2026-11-02T03:30:00Z" },
+          { recorded_at: "2026-11-01T02:30:00Z" },
+        ],
+        new Date("2026-11-02T12:00:00Z")
+      )
+    ).toStrictEqual([
+      ["Yesterday", 1],
+      ["Sat, Oct 31", 1],
+    ]);
+  });
+
   it("adds the year for another year", () => {
-    const [day] = historyDays([{ recorded_at: local(-400, 12) }], now);
-    expect(day?.label).toMatch(/\d{4}/u);
+    const [day] = historyDays(
+      [{ recorded_at: "2025-06-01T16:00:00Z" }],
+      now,
+      zone
+    );
+    expect(day?.label).toMatch(/2025/u);
   });
 });
 
@@ -253,8 +288,11 @@ describe(spanText, () => {
   it("runs from the oldest to the newest", () => {
     const newest = "2026-11-08T23:40:00Z";
     const oldest = "2026-11-08T18:04:00Z";
-    expect(spanText([{ recorded_at: newest }, { recorded_at: oldest }])).toBe(
-      `${clockTime(oldest)} – ${clockTime(newest)}`
-    );
+    expect(
+      spanText(
+        [{ recorded_at: newest }, { recorded_at: oldest }],
+        "America/New_York"
+      )
+    ).toMatch(/^1:04\sPM – 6:40\sPM$/u);
   });
 });

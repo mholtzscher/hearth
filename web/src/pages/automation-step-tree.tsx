@@ -6,6 +6,7 @@ import type {
   AutomationStep,
 } from "../api/types.ts";
 import { linkClass } from "../components/link-styles.ts";
+import { developmentAutomationPath } from "../features/automations/paths";
 import {
   assertNever,
   automationDurationText,
@@ -157,7 +158,7 @@ const stepDescription = (
           {" "}
           ·{" "}
           <RouterLink
-            to={`/automations/${step.automation_id}`}
+            to={developmentAutomationPath(step.automation_id)}
             className={linkClass}
           >
             {step.automation_id}

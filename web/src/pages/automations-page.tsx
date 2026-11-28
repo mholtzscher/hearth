@@ -29,6 +29,10 @@ import {
 } from "../components/table.tsx";
 import { AutomationCard } from "../features/automations/automation-card";
 import { readAutomationDocument } from "../features/automations/document";
+import {
+  developmentAutomationPath,
+  developmentNewAutomationPath,
+} from "../features/automations/paths";
 import { useOptionalWorkspace } from "../features/workspace/workspace";
 import { describeAutomationSteps } from "./automation-step-tree.ts";
 
@@ -64,7 +68,9 @@ const AutomationsLibrary = ({
           </Button>
         ) : (
           <Button size="default" asChild>
-            <RouterLink to="/automations/new">New Automation</RouterLink>
+            <RouterLink to={developmentNewAutomationPath}>
+              New Automation
+            </RouterLink>
           </Button>
         )}
         <SegmentedControl
@@ -117,7 +123,7 @@ const AutomationsLibrary = ({
                       </p>
                       <RouterLink
                         className="text-link focus-visible:outline-ring underline-offset-4 hover:underline focus-visible:underline focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-solid"
-                        to={`/automations/${automation.id}`}
+                        to={developmentAutomationPath(automation.id)}
                       >
                         Open {automation.definition.name}
                       </RouterLink>
@@ -136,7 +142,7 @@ const AutomationsLibrary = ({
                       </p>
                       <RouterLink
                         className={linkClass}
-                        to={`/automations/${automation.id}`}
+                        to={developmentAutomationPath(automation.id)}
                       >
                         Inspect {automation.definition.name}
                       </RouterLink>
@@ -171,7 +177,7 @@ const AutomationsLibrary = ({
                     <TableRow key={automation.id}>
                       <TableCell className="font-medium">
                         <RouterLink
-                          to={`/automations/${automation.id}`}
+                          to={developmentAutomationPath(automation.id)}
                           className={linkClass}
                         >
                           {automation.definition.name}

@@ -10,11 +10,9 @@ import {
   automationFetch,
   automationJsonFieldText,
   automationJsonText,
-  serializeAutomationEnablement,
 } from "../api/automation-json.ts";
 import { useBaseUrlVersion } from "../api/client.ts";
 import { useApi } from "../api/hooks.ts";
-import { fetchAllCollectionPages } from "../api/pagination.ts";
 import { problemCode } from "../api/problem.ts";
 import type {
   Automation,
@@ -31,8 +29,6 @@ import type {
   AutomationTrigger,
   Collection,
   AutomationDeviceFact,
-  Device,
-  Entity,
 } from "../api/types.ts";
 import { Button } from "../components/button.tsx";
 import { Card } from "../components/card.tsx";
@@ -56,8 +52,17 @@ import {
   TableRow,
 } from "../components/table.tsx";
 import { AutomationCard } from "../features/automations/automation-card";
-import { entityLabelText } from "../features/automations/automation-read";
+import {
+  automationReferenceIds,
+  manualRunProblem,
+  replaceEnablement,
+  startManualRun,
+  useAutomationHistoryEntry,
+  useAutomationHistoryPage,
+  useEntityLabels,
+} from "../features/automations/automation-requests";
 import { fromSavedAutomation } from "../features/automations/document";
+import { developmentAutomationPath } from "../features/automations/paths";
 import {
   delayDueAt,
   skipReasonNote,
@@ -69,80 +74,12 @@ import { useOptionalWorkspace } from "../features/workspace/workspace";
 import {
   assertNever,
   automationDurationText,
-  automationEntityIds,
   describeAutomationSteps,
 } from "./automation-step-tree.ts";
 import AutomationStepTree, {
   AutomationConditionTree,
   AutomationVariables,
 } from "./automation-step-tree.tsx";
-
-const HISTORY_PAGE_LIMIT = 50;
-
-/** One page path for the newest-first Automation history keyset. */
-const automationHistoryPath = (
-  automationId: string,
-  cursor: string | undefined
-): string =>
-  `/v1/automations/${automationId}/history?limit=${HISTORY_PAGE_LIMIT}${
-    cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""
-  }`;
-
-const EMPTY_LABELS: ReadonlyMap<string, string> = new Map();
-
-/** Best-effort Entity labels, "Name (Device)", for the referenced IDs. The
-    lookup reads the Entities and Devices collections once per server and keeps
-    only the referenced IDs. A failed Entities read leaves references labeled by
-    ID; a failed Devices read leaves the name alone. Neither blocks the page.
-    `entityIds` is joined for effect identity, so a re-render with the same IDs
-    does not refetch. */
-const useEntityLabels = (entityIds: string[]): ReadonlyMap<string, string> => {
-  const [labels, setLabels] = useState<ReadonlyMap<string, string>>(new Map());
-  const wanted = entityIds.join(",");
-  useEffect(() => {
-    const ids = new Set(wanted ? wanted.split(",") : []);
-    if (ids.size === 0) {
-      return;
-    }
-    let cancelled = false;
-    const devices = fetchAllCollectionPages<Device>("/v1/devices")
-      .then(
-        (collection) =>
-          new Map(collection.items.map((device) => [device.id, device.name]))
-      )
-      .catch(() => new Map<string, string>());
-    const load = async () => {
-      try {
-        const [collection, deviceNames] = await Promise.all([
-          fetchAllCollectionPages<Entity>("/v1/entities"),
-          devices,
-        ]);
-        if (cancelled) {
-          return;
-        }
-        const found = new Map<string, string>();
-        for (const entity of collection.items) {
-          if (ids.has(entity.id)) {
-            found.set(
-              entity.id,
-              entityLabelText(entity.name, deviceNames.get(entity.device_id))
-            );
-          }
-        }
-        setLabels(found);
-      } catch {
-        if (!cancelled) {
-          setLabels(new Map());
-        }
-      }
-    };
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [wanted]);
-  return wanted ? labels : EMPTY_LABELS;
-};
 
 /** Entity reference in a Trigger or Step: always a link to the Entity page,
     labeled with the resolved name when the lookup found one. */
@@ -398,7 +335,7 @@ const SubAutomationExecutionEvidence = ({
           {target ? (
             <RouterLink
               className={linkClass}
-              to={`/automations/${target}?history_id=${evidence.child_run_id}`}
+              to={developmentAutomationPath(target, evidence.child_run_id)}
             >
               {evidence.child_run_id}
             </RouterLink>
@@ -413,7 +350,7 @@ const SubAutomationExecutionEvidence = ({
           {target ? (
             <RouterLink
               className={linkClass}
-              to={`/automations/${target}?history_id=${evidence.skip_id}`}
+              to={developmentAutomationPath(target, evidence.skip_id)}
             >
               {evidence.skip_id}
             </RouterLink>
@@ -723,7 +660,7 @@ const causeRows = (
           <RouterLink
             key="Parent Automation"
             className={linkClass}
-            to={`/automations/${cause.parent_automation_id}`}
+            to={developmentAutomationPath(cause.parent_automation_id)}
           >
             {cause.parent_automation_id}
           </RouterLink>,
@@ -733,7 +670,10 @@ const causeRows = (
           <RouterLink
             key="Parent Run"
             className={linkClass}
-            to={`/automations/${cause.parent_automation_id}?history_id=${cause.parent_run_id}`}
+            to={developmentAutomationPath(
+              cause.parent_automation_id,
+              cause.parent_run_id
+            )}
           >
             {cause.parent_run_id}
           </RouterLink>,
@@ -986,8 +926,8 @@ const AutomationHistoryEntryView = ({
 /** Plain-language explanation for a failed manual Run POST. The POST is
     non-idempotent, so the caller needs to know whether a Run may exist. */
 const manualRunFailure = (error: unknown): string | null => {
-  switch (problemCode(error)) {
-    case "automation_busy": {
+  switch (manualRunProblem(error)) {
+    case "busy": {
       return "This Automation already has a running Run, so no Run was created (409 automation_busy).";
     }
     case "admission_unavailable": {
@@ -1000,41 +940,6 @@ const manualRunFailure = (error: unknown): string | null => {
       return null;
     }
   }
-};
-
-const automationReferenceIds = (
-  definition: AutomationDefinition | undefined,
-  entry: AutomationHistoryEntry | null,
-  startedRun: AutomationRun | null
-): string[] => {
-  const ids = new Set<string>();
-  for (const snapshot of [
-    definition,
-    entry?.kind === "run" ? entry.run.snapshot : undefined,
-    startedRun?.snapshot,
-  ]) {
-    if (snapshot) {
-      for (const id of automationEntityIds(snapshot)) {
-        ids.add(id);
-      }
-    }
-  }
-  for (const trigger of entry?.kind === "skip"
-    ? entry.skip.matched_triggers
-    : []) {
-    if (trigger.kind !== "cron") {
-      ids.add(trigger.entity_id);
-    }
-  }
-  for (const cause of [
-    entry?.kind === "run" ? entry.run.cause : entry?.skip.cause,
-    startedRun?.cause,
-  ]) {
-    if (cause?.kind === "device_fact") {
-      ids.add(cause.fact.entity_id);
-    }
-  }
-  return [...ids];
 };
 
 const savedAuthoringDocument = (automation: Automation | null) => {
@@ -1542,32 +1447,23 @@ const useAutomationHistory = ({
     setSelection({ scope: selectionScope, entryId });
   };
 
-  const historyKey = `automation-history-${automationId}-${historyNonce}-${historyCursor ?? "first"}`;
   const {
     data: history,
     error: historyError,
     loading: historyLoading,
     refresh: refreshHistory,
-  } = useApi(historyKey, () =>
-    automationFetch<Collection<AutomationHistorySummary>>(
-      automationHistoryPath(automationId, historyCursor)
-    )
-  );
+  } = useAutomationHistoryPage({
+    automationId,
+    cursor: historyCursor,
+    nonce: historyNonce,
+  });
 
   const {
     data: entry,
     error: entryError,
     loading: entryLoading,
     refresh: refreshEntry,
-  } = useApi<AutomationHistoryEntry | null>(
-    `automation-history-entry-${automationId}-${selectedEntryId ?? "none"}`,
-    () =>
-      selectedEntryId
-        ? automationFetch<AutomationHistoryEntry>(
-            `/v1/automations/${automationId}/history/${selectedEntryId}`
-          )
-        : Promise.resolve(null)
-  );
+  } = useAutomationHistoryEntry(automationId, selectedEntryId);
 
   /** Refetch the history summaries and, when an entry is selected, that
       entry's recorded detail too: a Run still executing changes its Step
@@ -1643,12 +1539,7 @@ const useAutomationActions = ({
     let run: AutomationRun | null = null;
     let failure: Error | null = null;
     try {
-      run = await automationFetch<AutomationRun>(
-        `/v1/automations/${automationId}/runs`,
-        {
-          method: "POST",
-        }
-      );
+      run = await startManualRun(automationId);
     } catch (error_) {
       failure = error_ instanceof Error ? error_ : new Error(String(error_));
     }
@@ -1684,10 +1575,7 @@ const useAutomationActions = ({
     setConflictNotice(null);
     let failure: Error | null = null;
     try {
-      await automationFetch<Automation>(`/v1/automations/${automationId}`, {
-        method: "PUT",
-        body: serializeAutomationEnablement(current, enabled),
-      });
+      await replaceEnablement(current, enabled);
       if (!active.current) {
         return;
       }

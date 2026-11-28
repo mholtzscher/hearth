@@ -113,11 +113,12 @@ export const useApi = <T>(key: string, fetcher: () => Promise<T>) => {
 };
 
 /** Polling variant for health indicators. Skips a tick while a request is still
-    in flight instead of piling up overlapping fetches. */
+    in flight instead of piling up overlapping fetches. A null interval pauses
+    polling and leaves a plain request with manual refresh. */
 export const usePolling = <T>(
   key: string,
   fetcher: () => Promise<T>,
-  intervalMs: number
+  intervalMs: number | null
 ) => {
   const result = useApi<T>(key, fetcher);
   const resultRef = useRef(result);
@@ -128,7 +129,7 @@ export const usePolling = <T>(
   }, [result]);
   const polling = useRef<{
     key: string;
-    intervalMs: number;
+    intervalMs: number | null;
     timer?: ReturnType<typeof setInterval>;
   }>({ key, intervalMs });
   // A key or interval change restarts the interval; other renders leave it be.
@@ -145,6 +146,10 @@ export const usePolling = <T>(
     previous.intervalMs = intervalMs;
     if (previous.timer !== undefined) {
       clearInterval(previous.timer);
+      previous.timer = undefined;
+    }
+    if (intervalMs === null) {
+      return;
     }
     previous.timer = setInterval(() => {
       const latest = resultRef.current;

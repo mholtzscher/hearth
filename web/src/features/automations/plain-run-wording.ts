@@ -10,6 +10,7 @@ import type {
   AutomationStepExecution,
   AutomationTrigger,
 } from "../../api/types";
+import { sameZonedDay, zonedClock, zonedDateTime } from "../../lib/zoned-time";
 import { assertNever, automationDurationText } from "./definition-tree";
 import { plainTrigger, readingPhrase } from "./plain-wording";
 import type { Phrase, PlainFacts, PlainPart } from "./plain-wording";
@@ -39,29 +40,22 @@ export interface RunWords {
   pending?: boolean;
 }
 
-/** A recorded instant's local time of day, as "5:30 PM". */
-export const clockTime = (instant: string): string =>
-  new Date(instant).toLocaleTimeString(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-  });
+/** A recorded instant's time of day in the household's zone, as "5:30 PM". */
+export const clockTime = (instant: string, zone: string | undefined): string =>
+  zonedClock(instant, zone);
 
 /**
- * A recorded instant in local time: the time alone on the same day as `now`,
- * else with a short date, as card "since" lines do.
+ * A recorded instant in the household's zone: the time alone on the same
+ * household day as `now`, else with a short date.
  */
-export const runTime = (instant: string, now: Date): string => {
-  const date = new Date(instant);
-  const sameDay = date.toDateString() === now.toDateString();
-  return sameDay
-    ? clockTime(instant)
-    : date.toLocaleString(undefined, {
-        month: "short",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-      });
-};
+export const runTime = (
+  instant: string,
+  now: Date,
+  zone: string | undefined
+): string =>
+  sameZonedDay(instant, now, zone)
+    ? zonedClock(instant, zone)
+    : zonedDateTime(instant, zone);
 
 const interruptionWords: Record<string, string> = {
   core_stopping: "Hearth was shutting down",
@@ -240,6 +234,7 @@ const delayWords = (
   execution: ExecutionOf<"delay">,
   snapshot: AutomationDefinition,
   now: Date,
+  zone: string | undefined,
   time: string
 ): RunWords => {
   const due = delayDueAt(execution, snapshot);
@@ -248,7 +243,9 @@ const delayWords = (
       return running(
         due === undefined
           ? undefined
-          : [`Waiting until ${runTime(new Date(due).toISOString(), now)}`],
+          : [
+              `Waiting until ${runTime(new Date(due).toISOString(), now, zone)}`,
+            ],
         time
       );
     }
@@ -561,9 +558,15 @@ export const executionWords = (
   execution: AutomationStepExecution,
   snapshot: AutomationDefinition,
   stepOf: (id: string) => AutomationStep | undefined,
-  now: Date
+  now: Date,
+  /** The household's IANA zone; undefined uses this device's. */
+  zone: string | undefined
 ): RunWords => {
-  const time = runTime(execution.completed_at ?? execution.started_at, now);
+  const time = runTime(
+    execution.completed_at ?? execution.started_at,
+    now,
+    zone
+  );
   switch (execution.kind) {
     case "command": {
       return commandWords(execution, time);
@@ -576,7 +579,8 @@ export const executionWords = (
         execution,
         snapshot,
         now,
-        runTime(execution.started_at, now)
+        zone,
+        runTime(execution.started_at, now, zone)
       );
     }
     case "sub_automation": {
@@ -773,6 +777,8 @@ export interface RunSummaryFacts {
   stepName: (id: string) => string;
   /** Today, for whether the entry's time needs its date. */
   now: Date;
+  /** The household's IANA zone; undefined uses this device's. */
+  zone: string | undefined;
 }
 
 /**
@@ -805,7 +811,7 @@ const runOutcome = ({
   at,
   total,
   stepName,
-}: Omit<RunSummaryFacts, "now">): string => {
+}: Omit<RunSummaryFacts, "now" | "zone">): string => {
   if (entry.kind === "skip") {
     return `${skipOutcome(entry.skip.reason)}.`;
   }
@@ -844,8 +850,8 @@ const runOutcome = ({
  * from today shows just its time.
  */
 export const runSummary = (facts: RunSummaryFacts): string => {
-  const { entry, now } = facts;
+  const { entry, now, zone } = facts;
   const began =
     entry.kind === "run" ? entry.run.started_at : entry.skip.skipped_at;
-  return `${runTime(began, now)} · ${runOutcome(facts)}`;
+  return `${runTime(began, now, zone)} · ${runOutcome(facts)}`;
 };

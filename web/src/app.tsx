@@ -1,10 +1,13 @@
 import { Navigate, RouterProvider } from "react-router-dom";
 import type { RouteObject, RouterProviderProps } from "react-router-dom";
 
+import { AutomationLibrary } from "./features/automations/automation-library.tsx";
+import { AutomationPage } from "./features/automations/automation-page.tsx";
 import { ConversationsProvider } from "./features/conversation/conversations-provider.tsx";
 import { Canvas } from "./features/dashboards/canvas.tsx";
 import { DashboardLibrary } from "./features/dashboards/dashboard-library.tsx";
 import { WorkspaceProvider } from "./features/dashboards/workspace.tsx";
+import { HouseholdSettingsProvider } from "./features/household/household-settings.tsx";
 import { ViewDataProvider } from "./features/views/data/provider.tsx";
 import { HouseholdShell } from "./features/workspace/shell.tsx";
 import { useVisibleViewport } from "./lib/visible-viewport.ts";
@@ -26,13 +29,15 @@ import NotificationsPage from "./pages/notifications-page.tsx";
 const Shell = () => {
   useVisibleViewport();
   return (
-    <ViewDataProvider>
-      <ConversationsProvider>
-        <WorkspaceProvider>
-          <HouseholdShell />
-        </WorkspaceProvider>
-      </ConversationsProvider>
-    </ViewDataProvider>
+    <HouseholdSettingsProvider>
+      <ViewDataProvider>
+        <ConversationsProvider>
+          <WorkspaceProvider>
+            <HouseholdShell />
+          </WorkspaceProvider>
+        </ConversationsProvider>
+      </ViewDataProvider>
+    </HouseholdSettingsProvider>
   );
 };
 
@@ -50,9 +55,14 @@ export const appRoutes: RouteObject[] = [
       { path: "entities/:entityId", element: <EntityDetailPage /> },
       { path: "devices", element: <DevicesPage /> },
       { path: "adapters", element: <AdaptersPage /> },
-      { path: "automations", element: <AutomationsPage /> },
-      { path: "automations/new", element: <AutomationDraftPage /> },
-      { path: "automations/:automationId", element: <AutomationDetailPage /> },
+      { path: "automations", element: <AutomationLibrary /> },
+      { path: "automations/:automationId", element: <AutomationPage /> },
+      { path: "development/automations", element: <AutomationsPage /> },
+      { path: "development/automations/new", element: <AutomationDraftPage /> },
+      {
+        path: "development/automations/:automationId",
+        element: <AutomationDetailPage />,
+      },
       { path: "commands", element: <CommandsPage /> },
       {
         path: "notification-destinations",

@@ -3,6 +3,7 @@ import {
   HouseIcon,
   LayoutDashboardIcon,
   PlusIcon,
+  WorkflowIcon,
   WrenchIcon,
   XIcon,
 } from "lucide-react";
@@ -125,6 +126,15 @@ const MainNavigation = ({
       >
         <LayoutDashboardIcon className={navIconClass} aria-hidden="true" />
         <span>Dashboards</span>
+      </NavLink>
+      <NavLink
+        to="/automations"
+        aria-label="Automations"
+        className={linkClass}
+        onClick={onNavigate}
+      >
+        <WorkflowIcon className={navIconClass} aria-hidden="true" />
+        <span>Automations</span>
       </NavLink>
       <NavLink
         to="/devices"

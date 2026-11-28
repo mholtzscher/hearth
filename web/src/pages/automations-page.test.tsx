@@ -204,7 +204,9 @@ describe(AutomationsPage, () => {
     installTwoDefinitionFetch();
     renderAutomationsPage();
     const { link } = await rowForName(AUTOMATION_NAME);
-    expect(link.getAttribute("href")).toBe(`/automations/${AUTOMATION_ID}`);
+    expect(link.getAttribute("href")).toBe(
+      `/development/automations/${AUTOMATION_ID}`
+    );
     // The raw page stays available for debugging.
     expect(
       screen.getByRole("button", { name: "Raw list JSON" })
