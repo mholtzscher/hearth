@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { startOfLocalDay } from "../../lib/local-day";
 
 /** A run of conversations under one date heading in the Recent list. */
 export interface RecencyGroup<T> {
@@ -29,12 +29,7 @@ export const groupByRecency = <T extends Dated>(
   items: readonly T[],
   now: Date
 ): RecencyGroup<T>[] => {
-  const day = (offset: number) =>
-    new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate() - offset
-    ).getTime();
+  const day = (offset: number) => startOfLocalDay(now, -offset);
   const bounds: [string, number][] = [
     ["Today", day(0)],
     ["Yesterday", day(1)],
@@ -66,34 +61,4 @@ export const groupByRecency = <T extends Dated>(
   return undated.length
     ? [...result, { label: "Earlier", items: undated }]
     : result;
-};
-
-const startOfDay = (offset = 0) => {
-  const now = new Date();
-  return new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate() + offset
-  ).getTime();
-};
-
-/**
- * The start of the local calendar day, in milliseconds. It advances at local
- * midnight and when a hidden tab becomes visible again, since a suspended tab's
- * timer may not fire on time, so date headings never keep yesterday's labels.
- */
-export const useLocalDay = (): number => {
-  const [day, setDay] = useState(() => startOfDay());
-  useEffect(() => {
-    const update = () => setDay(startOfDay());
-    const next = new Date(day);
-    next.setDate(next.getDate() + 1);
-    const timer = setTimeout(update, next.getTime() - Date.now());
-    document.addEventListener("visibilitychange", update);
-    return () => {
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", update);
-    };
-  }, [day]);
-  return day;
 };

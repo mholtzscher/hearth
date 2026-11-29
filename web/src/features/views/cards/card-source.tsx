@@ -1,20 +1,12 @@
-import { ArrowUpRightIcon, XIcon } from "lucide-react";
-import { useId, useState, useSyncExternalStore } from "react";
-import type { MouseEvent, ReactNode } from "react";
+import { ArrowUpRightIcon } from "lucide-react";
+import { useState } from "react";
+import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-  DialogTrigger,
-} from "../../../components/dialog";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "../../../components/popover";
+  DetailsSurface,
+  detailTime,
+} from "../../../components/details-surface";
 import { cn } from "../../../lib/utils";
 import type { ResourceMetadata } from "../bindings/types";
 import { observationAge } from "./observation";
@@ -25,14 +17,6 @@ export interface SourceItem {
   availability?: ResourceMetadata["availability"];
   enabled?: boolean;
 }
-
-const phoneQuery = "(max-width: 720px)";
-const subscribePhone = (change: () => void) => {
-  const media = window.matchMedia?.(phoneQuery);
-  media?.addEventListener("change", change);
-  return () => media?.removeEventListener("change", change);
-};
-const isPhone = () => window.matchMedia?.(phoneQuery).matches ?? false;
 
 const availabilityLabel = (
   availability: NonNullable<SourceItem["availability"]>
@@ -87,21 +71,6 @@ export const CardSource = ({
   children?: ReactNode;
 }) => {
   const [open, setOpen] = useState(false);
-  const phone = useSyncExternalStore(subscribePhone, isPhone);
-  const headingId = useId();
-  const descriptionId = useId();
-  const headingClass = "m-0 text-title";
-  const descriptionClass = "mt-1.5 mb-[22px] text-muted-foreground";
-  const heading = (
-    <h2 id={headingId} className={headingClass}>
-      {observedAt ? "Reading details" : "Source details"}
-    </h2>
-  );
-  const description = (
-    <p id={descriptionId} className={descriptionClass}>
-      {title}
-    </p>
-  );
   const age = observedAt ? observationAge(observedAt, now, "long") : undefined;
   const single = singleSource(sources);
   const trigger = (
@@ -118,38 +87,14 @@ export const CardSource = ({
       <ArrowUpRightIcon className="size-3.5" aria-hidden="true" />
     </button>
   );
-  const closeOnNavigation = (event: MouseEvent) => {
-    // Release the sheet before a route blocker opens its own changes dialog.
-    if (event.target instanceof Element && event.target.closest("a[href]")) {
-      setOpen(false);
-    }
-  };
-  const content = (
-    <>
-      <header className="flex items-start justify-between gap-5">
-        {phone ? (
-          <DialogTitle>
-            {observedAt ? "Reading details" : "Source details"}
-          </DialogTitle>
-        ) : (
-          heading
-        )}
-        <button
-          type="button"
-          className="hover:bg-gray-3 focus-visible:outline-ring -me-2.5 -mt-2.5 grid size-11 shrink-0 cursor-pointer place-items-center rounded-md focus-visible:outline-2 focus-visible:outline-offset-3"
-          aria-label="Close details"
-          onClick={() => setOpen(false)}
-        >
-          <XIcon className="size-[18px]" aria-hidden="true" />
-        </button>
-      </header>
-      {phone ? (
-        <DialogDescription className={descriptionClass}>
-          {title}
-        </DialogDescription>
-      ) : (
-        description
-      )}
+  return (
+    <DetailsSurface
+      open={open}
+      onOpenChange={setOpen}
+      trigger={trigger}
+      title={observedAt ? "Reading details" : "Source details"}
+      description={title}
+    >
       {(observedAt ||
         single?.availability !== undefined ||
         single?.enabled !== undefined) && (
@@ -163,17 +108,7 @@ export const CardSource = ({
               </dt>
               <dd>
                 {Number.isFinite(Date.parse(observedAt)) ? (
-                  <time dateTime={observedAt}>
-                    {new Date(observedAt).toLocaleString([], {
-                      year: "numeric",
-                      month: "short",
-                      day: "numeric",
-                      hour: "numeric",
-                      minute: "2-digit",
-                      second: "2-digit",
-                      timeZoneName: "short",
-                    })}
-                  </time>
+                  <time dateTime={observedAt}>{detailTime(observedAt)}</time>
                 ) : (
                   "Unavailable"
                 )}
@@ -225,34 +160,6 @@ export const CardSource = ({
           {children}
         </section>
       )}
-    </>
-  );
-  return phone ? (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>{trigger}</DialogTrigger>
-      <DialogContent
-        placement="bottom"
-        data-placement="bottom"
-        aria-modal="true"
-        onClick={closeOnNavigation}
-      >
-        {content}
-      </DialogContent>
-    </Dialog>
-  ) : (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent
-        className="block"
-        align="end"
-        sideOffset={8}
-        collisionPadding={12}
-        aria-labelledby={headingId}
-        aria-describedby={descriptionId}
-        onClick={closeOnNavigation}
-      >
-        {content}
-      </PopoverContent>
-    </Popover>
+    </DetailsSurface>
   );
 };

@@ -17,19 +17,34 @@ import type { AutomationDocument } from "./document";
 const note = "block text-label text-muted-foreground";
 const paragraph = "my-[5px] text-label text-muted-foreground";
 
+/** A Step's kind in words; callers capitalize it with the `capitalize` utility. */
+export const stepKindText = (kind: AutomationStep["kind"]) =>
+  kind.replaceAll("_", " ");
 /** Same-named Entities, such as several "Power" Entities, are told apart by their Device. */
 export const entityLabelText = (name: string, device?: string) =>
   device ? `${name} (${device})` : name;
 
 /** Display names for referenced resources; undefined while unknown, so the reference shows its ID. */
-export interface ReadContext {
+export interface ReadReferences {
   document: AutomationDocument;
   entityLabel: (id: string) => string | undefined;
   destinationName: (id: string) => string | undefined;
   childName: (id: string) => string | undefined;
   childMissing: (id: string) => boolean;
+}
+/** The read view also opens a referenced Automation's preview in place. */
+export interface ReadContext extends ReadReferences {
   inspect: (id: string, button: HTMLButtonElement) => void;
 }
+/** Branch and Trigger wording shared by every read of a definition. */
+export const readWording = {
+  manualOnly: "Manual only · no automatic Triggers",
+  thenSide: "Then · true",
+  elseSide: "Else · false",
+  noElse: "No Else; continue when false.",
+  defaultSide: "Default",
+  childMissing: "Automation not found. It may have been removed.",
+} as const;
 const operator: Record<string, string> = {
   eq: "equals",
   ne: "is not",
@@ -38,7 +53,7 @@ const operator: Record<string, string> = {
   gt: "is above",
   gte: "is at least",
 };
-const exact = (ctx: ReadContext, path: JsonPath) => (
+const exact = (ctx: ReadReferences, path: JsonPath) => (
   <JsonCode source={documentValue(ctx.document, path)} />
 );
 const join = (nodes: ReactNode[], separator: string) =>
@@ -49,10 +64,13 @@ const join = (nodes: ReactNode[], separator: string) =>
     </Fragment>
   ));
 
+/** A reference to another resource inside read-view text. */
+export const readLinkClass =
+  "text-link focus-visible:outline-ring underline underline-offset-[3px] focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-solid";
 /** An Entity reads as its name and Device; the ID stays in the link's tooltip and target. */
-const EntityRef = ({ ctx, id }: { ctx: ReadContext; id: string }) => (
+export const EntityRef = ({ ctx, id }: { ctx: ReadReferences; id: string }) => (
   <Link
-    className="text-link focus-visible:outline-ring underline underline-offset-[3px] focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-solid"
+    className={readLinkClass}
     to={`/entities/${encodeURIComponent(id)}`}
     title={id}
   >
@@ -63,7 +81,7 @@ const Named = ({ id, name }: { id: string; name: string | undefined }) => (
   <span title={id}>{name ?? id}</span>
 );
 const comparisonText = (
-  ctx: ReadContext,
+  ctx: ReadReferences,
   value: AutomationComparison,
   path: JsonPath
 ): ReactNode => (
@@ -77,7 +95,7 @@ export const ConditionText = ({
   condition,
   path,
 }: {
-  ctx: ReadContext;
+  ctx: ReadReferences;
   condition: AutomationBranchCondition;
   path: JsonPath;
 }): ReactNode => {
@@ -156,7 +174,7 @@ export const TriggerText = ({
   trigger,
   path,
 }: {
-  ctx: ReadContext;
+  ctx: ReadReferences;
   trigger: AutomationTrigger;
   path: JsonPath;
 }): ReactNode => {
@@ -209,8 +227,25 @@ export const TriggerText = ({
     }
   }
 };
+/** A Choose branch reads as its position and Condition. */
+export const ChoosePathTitle = ({
+  ctx,
+  index,
+  condition,
+  path,
+}: {
+  ctx: ReadReferences;
+  index: number;
+  condition: AutomationBranchCondition;
+  path: JsonPath;
+}) => (
+  <>
+    Path {index + 1} ·{" "}
+    <ConditionText ctx={ctx} condition={condition} path={path} />
+  </>
+);
 const binding = (
-  ctx: ReadContext,
+  ctx: ReadReferences,
   path: JsonPath,
   literal: string,
   expression?: string
@@ -221,7 +256,7 @@ const binding = (
     <ExpressionCode source={expression} />
   );
 const assignments = (
-  ctx: ReadContext,
+  ctx: ReadReferences,
   path: JsonPath,
   literals?: Record<string, unknown>,
   expressions?: Record<string, string>
@@ -250,12 +285,12 @@ const duration = (ms: number): string => {
   }
   return `${ms} milliseconds`;
 };
-const StepCopy = ({
+export const StepCopy = ({
   ctx,
   step,
   path,
 }: {
-  ctx: ReadContext;
+  ctx: ReadReferences;
   step: AutomationStep;
   path: JsonPath;
 }) => {
@@ -363,7 +398,7 @@ const StepAside = ({
       <>
         <small className={`${note} mt-0.5`}>
           {ctx.childMissing(step.automation_id)
-            ? "Automation not found. It may have been removed."
+            ? readWording.childMissing
             : "Waits for child success."}
         </small>
         <Button
@@ -398,7 +433,7 @@ const Branches = ({
       <>
         <Arm
           ctx={ctx}
-          title="Then · true"
+          title={readWording.thenSide}
           path={[...path, "then"]}
           steps={step.then}
           mode={mode}
@@ -406,7 +441,7 @@ const Branches = ({
         {step.else ? (
           <Arm
             ctx={ctx}
-            title="Else · false"
+            title={readWording.elseSide}
             path={[...path, "else"]}
             steps={step.else}
             mode={mode}
@@ -419,7 +454,7 @@ const Branches = ({
                 : `${paragraph} max-tablet:ml-6 ml-7`
             }
           >
-            No Else; continue when false.
+            {readWording.noElse}
           </p>
         )}
       </>
@@ -433,14 +468,12 @@ const Branches = ({
             key={branch.id}
             ctx={ctx}
             title={
-              <>
-                Path {index + 1} ·{" "}
-                <ConditionText
-                  ctx={ctx}
-                  condition={branch.conditions}
-                  path={[...path, "branches", index, "conditions"]}
-                />
-              </>
+              <ChoosePathTitle
+                ctx={ctx}
+                index={index}
+                condition={branch.conditions}
+                path={[...path, "branches", index, "conditions"]}
+              />
             }
             path={[...path, "branches", index, "steps"]}
             steps={branch.steps}
@@ -450,7 +483,7 @@ const Branches = ({
         {step.default && (
           <Arm
             ctx={ctx}
-            title="Default"
+            title={readWording.defaultSide}
             path={[...path, "default"]}
             steps={step.default}
             mode={mode}
@@ -550,10 +583,8 @@ export const StackSequence = ({
           </span>
           <div>
             <span className={note}>
-              <span className="capitalize">
-                {step.kind.replaceAll("_", " ")}
-              </span>{" "}
-              · <code className="text-label">{step.id}</code>
+              <span className="capitalize">{stepKindText(step.kind)}</span> ·{" "}
+              <code className="text-label">{step.id}</code>
             </span>
             <div className="text-label mt-0.5">
               <StepCopy ctx={ctx} step={step} path={[...path, index]} />
@@ -566,7 +597,7 @@ export const StackSequence = ({
     ))}
   </ol>
 );
-export const InitialVariables = ({ ctx }: { ctx: ReadContext }) => {
+export const InitialVariables = ({ ctx }: { ctx: ReadReferences }) => {
   const { definition } = ctx.document;
   if (!definition.variables && !definition.variables_expr) {
     return null;

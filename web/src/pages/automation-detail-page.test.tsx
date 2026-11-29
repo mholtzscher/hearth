@@ -97,7 +97,7 @@ const openRetainedBranchRun = async () => {
 };
 
 /** Page route, distinct from the API paths the page reads. */
-const DETAIL_ROUTE = `/automations/${AUTOMATION_ID}`;
+const DETAIL_ROUTE = `/development/automations/${AUTOMATION_ID}`;
 const SECOND_AUTOMATION_ID = "aut_01920000-0000-7000-8000-00000000000c";
 const SECOND_AUTOMATION_NAME = "Hallway light at dusk";
 const DEFINITION_PATH = `/v1/automations/${AUTOMATION_ID}`;
@@ -168,7 +168,7 @@ const renderDetailPage = (route = DETAIL_ROUTE, strict = false) => {
     <MemoryRouter initialEntries={[route]}>
       <Routes>
         <Route
-          path="/automations/:automationId"
+          path="/development/automations/:automationId"
           element={<AutomationDetailPage />}
         />
       </Routes>
@@ -185,13 +185,15 @@ const RouteChangeHarness = () => {
     <>
       <button
         type="button"
-        onClick={() => navigate(`/automations/${SECOND_AUTOMATION_ID}`)}
+        onClick={() =>
+          navigate(`/development/automations/${SECOND_AUTOMATION_ID}`)
+        }
       >
         Open other automation
       </button>
       <Routes>
         <Route
-          path="/automations/:automationId"
+          path="/development/automations/:automationId"
           element={<AutomationDetailPage />}
         />
       </Routes>
@@ -1317,7 +1319,7 @@ describe("Automation detail page", () => {
       <MemoryRouter initialEntries={[DETAIL_ROUTE]}>
         <Routes>
           <Route
-            path="/automations/:automationId"
+            path="/development/automations/:automationId"
             element={<AutomationDetailPage />}
           />
           <Route
@@ -1381,7 +1383,7 @@ describe("Automation detail page", () => {
         screen
           .getByRole("link", { name: SECOND_AUTOMATION_ID })
           .getAttribute("href")
-      ).toBe(`/automations/${SECOND_AUTOMATION_ID}`);
+      ).toBe(`/development/automations/${SECOND_AUTOMATION_ID}`);
       expect(requests.map(({ path }) => path)).toStrictEqual([
         DEFINITION_PATH,
         HISTORY_PATH,
@@ -1479,7 +1481,9 @@ describe("Automation detail page", () => {
           within(parentTimeline)
             .getByRole("link", { name: childRunId })
             .getAttribute("href")
-        ).toBe(`/automations/${SECOND_AUTOMATION_ID}?history_id=${childRunId}`)
+        ).toBe(
+          `/development/automations/${SECOND_AUTOMATION_ID}?history_id=${childRunId}`
+        )
       );
     });
 

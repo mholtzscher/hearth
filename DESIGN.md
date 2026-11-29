@@ -199,8 +199,8 @@ The palette is a neutral night ground with sparing, purposeful color.
   alpha) backs selected segments and small selected-view marks.
 - **Action orange** (`orange`, and its alias `primary`) fills Save dashboard,
   Send, a Development page's primary action, and the afterglow on a changed
-  reading. Hover uses the lighter `orange-hover`, and text on orange uses the
-  dark `on-orange`.
+  reading. It also draws the path a Run took on an Automation graph. Hover uses
+  the lighter `orange-hover`, and text on orange uses the dark `on-orange`.
 
 ### Secondary
 
@@ -249,10 +249,13 @@ alias resolves to one token above:
 
 ### Named Rules
 
-**The One Action Rule.** Reserve orange for the primary action and the afterglow
-on a changed reading. Charts and trends draw no now marker: the time axis ends
-at the window's end. Use outline controls for filters, pagination, and secondary
-actions. Disabled primary actions become gray, not dimmed orange.
+**The One Action Rule.** Reserve orange for the primary action, the afterglow
+on a changed reading, and the path a Run took on an Automation graph. The graph
+contains no primary action, and a host never shows an orange primary action
+beside a drawn path, so orange still means one thing on screen. Charts and
+trends draw no now marker: the time axis ends at the window's end. Use outline
+controls for filters, pagination, and secondary actions. Disabled primary
+actions become gray, not dimmed orange.
 
 **The Evidence Rule.** The afterglow marks newer data that changed what a card
 shows. It says nothing about a reading's age, Entity availability, or Command
@@ -626,10 +629,35 @@ height. Notices grow with their content rather than taking a control height.
 Callers choose `role="alert"` for errors or `role="status"` for non-urgent
 feedback. Recovery actions are caller-owned shared Buttons.
 
+### Timeline
+
+`Timeline` from `components/timeline.tsx` lists timed entries newest first
+under group headings. The State timeline card's Feed and an Automation's Run
+history both use it; each keeps its own grouping and wording.
+
+- **Headings** are 14px, weight 500, `muted-foreground`, with 4px below and
+  14px above every group after the first.
+- **Entries** use three columns: the time, a 4.6rem right-aligned
+  `muted-foreground` `<time>`; a 14px marker column; then the words, with an
+  optional block under them. An entry is at least 30px high.
+- **The marker** is a dot in a color the caller passes as a token. A series dot
+  is 9px with a 3px `gray-1` ring and sits on a 1px `gray-4` rail through the
+  marker column. A status dot is the 6px tone dot status words take, breathes
+  while its outcome is pending (Pending), and goes without the rail.
+- **A pressable entry** is one button across all three columns, inset 12px,
+  with a `gray-2` hover and the selected treatment of a selected segment:
+  `violet-soft` and a 1px inset `violet` line, announced as pressed. It is 36px
+  with a fine pointer at tablet widths and up, and 44px otherwise. Its group
+  heading insets to match.
+- **Show earlier** is an outline touch button under the entries, lined up with
+  their words, and at the start in a container under 420px.
+
 ### Navigation
 
 Navigation uses quiet text, neutral active backgrounds, and a violet active
-icon. On phones it moves into the drawer. While the server is not ready, the
+icon: Home, Dashboards, Automations, then Development. On phones it moves into
+the drawer, and the phone bar names the page. The household areas are Home,
+Dashboards and `/automations`; every other address is a Development page. While the server is not ready, the
 menu button carries a status dot in its tone, with the status in its accessible
 name and in words inside the drawer. Status chips pair words with their tone.
 
@@ -670,6 +698,23 @@ date after that.
   in reading order. Its confirmation uses the destructive button.
 - The first load shows empty card frames at a ready card's height. A failed load
   shows only its notice, never the empty state.
+
+### Automations library
+
+The household's Automations at `/automations` follow the Dashboard library: one
+card per Automation, ordered by name, whose title link covers the card.
+
+- Each card shows the 20px `gray-8` Automation icon with On or Off and its dot
+  opposite, the 14px weight-500 name, when it runs in household words on one
+  truncated line ("Every day at 10:30 PM", "Motion (Porch sensor) turns on",
+  "Only when run by hand"), and its latest outcome in household time ("Ran
+  yesterday at 11:12 PM", "Failed today at 5:30 PM", "Hasn't run yet").
+- Each card reads its own latest entry, so outcomes arrive one by one into a
+  reserved line and a card whose read fails stays quiet.
+- **New Automation** is an outline button that starts a new conversation on
+  Home, since Automations are made by asking Hearth.
+- The first load shows empty card frames at a ready card's height. A failed
+  load shows only its notice, never the empty state.
 
 ### Conversation
 
@@ -728,6 +773,233 @@ conversation shows its history without motion.
   header becomes the compact Showing in canvas preview (Travel). Closing
   reverses it. Phones switch screens without motion.
 - Copy changes to Copied with Confirm.
+
+### Automation graph
+
+The Automation graph draws one Automation's plan top to bottom as a diagram in
+a document: no canvas, dragging, zooming, or panning. It fills its container's
+width, and its heading names the Automation.
+
+- **Nodes** use the compact card: a 12px Caption kind label (When, Only if,
+  Check, Action, Wait, Message, Runs another Automation) above 14px text, at
+  most 280px wide. Function, Set variables, and Read state are Hearth's own
+  bookkeeping: an outline without the card surface, in `muted-foreground`. End
+  is a short centered mark.
+- **Connectors** are 1px `gray-5` lines, 24px between nodes, drawn by borders
+  and pseudo-elements without measuring the page. Where a branch leaves the line
+  and rejoins it, the outer corners take 8px radii.
+- **Forks** set their sides side by side, centered on the check above them, in
+  proportion to the width each side asks for: 340px for a side of nodes, more
+  for a side that holds a fork of its own. Below 240px for the narrowest side,
+  or 120px for a bypass, a fork's sides stack under one rail with a tick for
+  each label, and each side returns to the rail. Each nested fork decides on
+  its own width.
+- **Side labels** are 14px `muted-foreground` words: Yes and No; If and the
+  condition, then Otherwise, for a choice.
+- **An empty side** is a bypass: its label and a line beside the filled sides,
+  which keep the line ("No: carry on").
+- **A narrow column** keeps a check's real fork when only one side has Steps
+  (an If without Else, a Choose whose only other way is an empty Default). The
+  Steps stay on the main line and the empty side runs down a 20px lane in a
+  gutter on the column's right, rejoining below them; the side labels sit either
+  side of the line under the check, as the admission check's do ("Yes",
+  "No: carry on"). One such check inside another takes the next lane in, so
+  lines never cross. A column is the graph's own line or one stacked side; it
+  takes lanes while it is narrower than 640px and too narrow for those checks
+  side by side, and then every card in it shares one straight line. Two lanes at
+  most: in a 320px phone's 280px graph they leave a 240px card. A check deeper
+  than that, or one with Steps on two or more sides, stacks under its rail, and
+  each of its stacked sides is a column of its own.
+- **The admission check** ends its other side in a short stub with an end mark
+  ("No: nothing happens") inside the connector band below the check, so the next
+  node follows at the usual 24px.
+- **Wording** is household words by default and falls back to the exact
+  configured wording for any part it does not recognise. The exact wording, in
+  the Automation card's terms, is available for checking what is configured.
+
+A drawn Run keeps each plan card as it is. A card adds at most one line, and
+only when the Run did something the plan does not already say.
+
+- **The path a Run took** is orange. Connectors it did not take use `gray-4`;
+  parts a running Run has not reached yet stay `gray-5`. Side labels do not say
+  taken or not taken; assistive technology reads it on each side.
+- **A Step that worked** adds nothing: no dot, word, time, or evidence. Nodes
+  the Run never reached have no surface and `muted-foreground` text; nodes a
+  running Run has not reached yet look like the plan. Neither adds visible
+  words. Every node keeps its outcome in its accessible name ("Turn on Lamp
+  power, done"; "Wait 10 minutes, not reached").
+- **The one line** is a 6px tone dot and a few words, and it wraps rather than
+  truncating. A check gives its answer, with the reading when one State reading
+  decided it ("Yes · was fully open"). A choice echoes the side the path took,
+  "Matched · was 3 °C" or "Otherwise · was 9.4 °C", and its details say which
+  choice ("Choice 2 of 3 matched"). A running Step
+  reads "Running", or "Waiting until 10:06 AM" for a Wait, in `info` with the
+  breathing dot (Pending). A failure reads "Failed: " and a short reason in
+  `error` ("Failed: the device was unavailable"), or just "Failed". A stop or an
+  uncertain outcome is `warn` ("Stopped: Hearth restarted", "May have been
+  sent"). The start node adds a line only when its Triggers do not say how the
+  Run began ("Started by hand", "Started by another Automation"). With several
+  Triggers, the ones that did not start the Run go quiet. Cards carry no dates
+  or times.
+- **Details** open when a reached card is pressed: the whole card is the press
+  target, and links in its text stay separately pressable. They use Source
+  details' surface: an anchored popover at desktop widths and a bottom sheet at
+  720px and below, one at a time. They give the outcome, the exact local time
+  with seconds and how long it took, how Hearth knows, any code in monospace,
+  and the node exactly as configured. Unreached nodes and plain plans open
+  nothing.
+- **Evidence** says only what the record shows: a Command is confirmed only when
+  an observation satisfied it, and a notification was accepted by its provider,
+  not delivered. Caveats on a success stay in details.
+- **One sentence** above the graph sums up the Run and starts with when it
+  began, in local time: "Nov 6, 5:30 PM · Failed at “Lock Front door”. 2 of 30
+  steps ran." A Run from today shows only the time.
+
+Two levels of detail, **Summary** and **All steps**, keep a long plan short.
+All steps draws every node as above. Summary collapses the graph over the same
+plan; it changes what is drawn, never the wording of a node it draws.
+
+- **Summary is the default** above 14 Steps, counted in every branch: the plain
+  graph spends about 120px a Step, so 14 Steps fill about two screens. A
+  shorter Automation draws All steps and offers no choice, so it looks as it
+  always has.
+- **The toolbar** sits above the graph, inside its region, and wraps rather
+  than scrolls: the `SegmentedControl` (Summary, All steps), and Jump to where
+  it stopped when a drawn Run failed, stopped or is still running. It has no
+  primary action, no helper text, and no way to expand or collapse every check
+  at once: All steps is that view. The detail control is 200px, so "All steps"
+  never wraps inside its segment. At 720px and below its controls are 44px
+  high.
+- **A collapsed check** is one node: the kind label, the check's text, and one
+  line per side in 12px Caption, each starting with the side's label: "Yes:
+  close Garage door, wait 30 seconds, then one more check (4 steps)", "No:
+  carry on". A line names a side's Steps in household words, in order; names
+  its first two pieces and counts the rest when a side is long; names a nested
+  check as "one more check" rather than expanding it; and counts a Step that
+  has no household wording ("1 step") rather than describing it. The total
+  follows whenever the words do not name each Step. The Only if check is
+  never collapsed: it already costs no height.
+- **A collapsed action group** gathers three or more Commands in a row that share
+  one household verb and say nothing after their Entity: "Turn off 3 things",
+  with the Entities listed under it. Two in a row stay apart. Exact wording
+  groups nothing.
+- **Expand and Collapse** sit at the top end of a collapsed node and of an expanded check.
+  Expanding draws that one check as its fork, or that group as its actions, in
+  place; checks inside it stay collapsed with their own Expand. Expanding happens at
+  once, without Grow: the collapsed node is replaced rather than revealed, and
+  the graph's height changes by design. Focus stays on the control, which now
+  reads the other word. Summary's main line lets its cards grow to 360px, so
+  they wrap less; cards inside an expanded check keep 280px.
+- **A narrow container** keeps Summary as one column with no stacked rails; an
+  expanded check is drawn as it is in All steps, with a lane or a stacked rail.
+
+On a drawn Run, a collapsed node follows the Run-card rule:
+
+- **A collapsed check on the path** gives its one answer line ("Yes · was fully
+  open"). The side line it took keeps full strength and the others go quiet;
+  assistive technology reads taken or not taken. The orange path runs straight
+  through it.
+- **Where the Run stopped is never collapsed away.** Every check and group that
+  holds the failed, stopped or running node expands down to it, and shows no
+  Collapse while the Run is drawn.
+- **The unreached tail** after a failed or stopped node collapses, at each level
+  that holds the stop, into one quiet stub: "Not reached: 23 more steps", with
+  Show them to expand it in place. Sides a finished Run did not take are already
+  summed up by their collapsed check.
+- **Jump to where it stopped** scrolls that node to the middle of the screen,
+  smoothly unless reduced motion is preferred, and moves focus to its details.
+- **Details** open from every reached card, collapsed or not; a collapsed check's
+  details describe the check. A collapsed group has no details of its own: expand it to reach
+  each action's details.
+- Switching between the plan and a Run, or between Runs, keeps the chosen
+  detail level; what a Run keeps expanded follows the Run.
+
+### Run history
+
+An Automation's Run history is a [Timeline](#timeline) of its retained Runs and
+Skips, newest first, beside the graph in a 320 to 360px column or full width on
+a phone. Selecting a row draws that entry on the graph.
+
+- **Day headings** read Today, Yesterday, then the day ("Sat, Nov 7"), with the
+  year for an earlier year, and follow the household's calendar day: a Run at
+  11:30 PM household time stays on that day wherever the browser is, and Today
+  rolls at household midnight. A run log is read by night, so the conversation
+  list's week and month buckets do not apply.
+- **Each row** is a pressable entry: the household time, a status dot, and one line.
+  The line says what happened: Ran, Failed, Stopped, Running, or a Skip's
+  reason in the graph's own words ("Didn't run: the Only if check said no"). An
+  unrecognised status or reason shows its code in monospace. A few words follow
+  only when the start was out of the ordinary: "started by hand", "started by
+  another Automation", a device start that is not the usual one ("started by
+  Button (Bedside button)"), or "check bypassed". A summary carries no Steps, so
+  a row never says where a Run failed; the graph does once it is selected.
+- **Ran** takes the neutral tone and `muted-foreground` words, so a column of
+  successes reads calm; Failed is `error`, Stopped and Skips that are not an
+  Only if "no" are `warn`, and Running is `info` with the Pending dot. Words
+  always carry the outcome.
+- **Selection** is one row at most. Pressing the selected row again, or **Show
+  the plan** beside the heading, returns the graph to the plan.
+- **A busy day stays short.** More than three plain successes in a row, which
+  have no note, show their newest and fold the rest into one line, "14 more
+  runs" with its time span, which expands in place with Expand and Collapse.
+  Failures, stops, Skips, noted rows and the selected row are never folded.
+- **The filter** is a `SegmentedControl` of All and Problems: failures, stops,
+  and Skips other than an Only if "no", which is the Automation working as
+  designed. Problems shows its count only when every page is loaded.
+- **Paging** ends the list with **Show earlier runs** while more exist; a failed
+  page shows a notice with Try again under the loaded rows.
+- **States:** the first load shows six still placeholder rows at a row's height;
+  a failed first load shows only its notice; an Automation that has never run
+  says "Hasn't run yet" and what will appear; a filter with no matches says "No
+  problems in what's loaded." while more pages exist.
+
+**Household time.** Run times, the graph's summary sentence, Run details, Wait
+times and history days use the household's time zone from Core's household
+settings, never the browser's, so a 10:30 PM schedule's Runs read 10:30 PM.
+Until the zone is known, those times wait behind their loading treatment rather
+than show a wrong one. If the settings cannot be read, times use this device's
+zone and say so in a quiet line: "Times are in this device's time zone".
+Dashboard cards and Source details still use the browser's zone.
+
+### Automation page
+
+An Automation's household page lives at `/automations/:id`. The graph is its
+picture and its Run history the timeline beside it.
+
+- **The header** is a `PageHeader`: the Automation's name, then its controls as
+  44px outline buttons with no primary action, since a drawn path sits beside
+  them. A `Switch` labelled Automatic Runs reads On or Off; Off adds "· runs only
+  by hand", because Run now works either way. Then **Run now**, **Ask Hearth to
+  change**, which opens the Automation in the composer on Home, and **Remove**.
+  Under the title, a quiet **Open in Development** link sits beside one reserved
+  status line that every action speaks on, so feedback never moves the page.
+- **Run now** creates exactly one Run and selects it, so it draws as it goes. A
+  Run Core refused says why in household words ("It's already running, so no
+  new Run started."); an Only if check that said no selects the Skip it
+  recorded; an unclear failure says "It may have started. Check History before
+  running it again." and is never retried.
+- **On and Off** replace the definition at its revision. The switch shows the
+  requested state with a pending line until Core answers, returns to the
+  observed state on failure, and a revision conflict reloads and says it changed
+  elsewhere.
+- **Remove** confirms with the destructive button, then returns to the list. It
+  says a Run already going finishes; retained history is not mentioned because
+  deleting does not remove it.
+- **The body** puts the history in a 340px column beside the graph. At 720px and
+  below one `SegmentedControl` switches between Graph and History; both stay
+  mounted, so the graph keeps its detail level, and choosing a Run shows the
+  graph.
+- **Selection is the address**: `?history_id=` draws that Run, Back restores the
+  previous one, and Show the plan removes it. While the Run loads the graph keeps
+  the plan and its row breathes (Pending). A Run that is no longer kept says so
+  and shows the plan.
+- **Freshness:** while the newest entry or the drawn Run is still running, the
+  page rereads them every 5 seconds; otherwise it reads once more when the
+  window regains focus and never polls.
+- **States:** the first load shows still frames; a missing Automation says
+  "This Automation no longer exists" with a link to the list; a failed load
+  shows only its notice with Try again; a definition this version cannot draw
+  says so and points to Development.
 
 ### View cards
 
@@ -1030,12 +1302,11 @@ in one of three styles.
 - **Ledger** rows lead with the current value at the compact reading size, a
   "since" time, and totals, over a 6px neutral strip. One axis sits below the
   last row.
-- **Feed** lists changes newest first under part-of-day headings ("This
-  morning", "Overnight"), each with a quiet time, a series-colored dot on a
-  rail, and words such as "Front door open for 6 min". More than three changes
-  of one row in one part of the day fold into one line with a count and a pulse
-  strip; text changes pulse as ticks. It shows 12 entries and an outline **Show
-  earlier changes** button.
+- **Feed** is a [Timeline](#timeline) of changes under part-of-day headings
+  ("This morning", "Overnight"), each with its row's series dot on the rail and
+  words such as "Front door open for 6 min". More than three changes of one row
+  in one part of the day fold into one line with a count and a pulse strip; text
+  changes pulse as ticks. It shows 12 entries, then **Show N earlier changes**.
 
 Axes use 12px Caption labels, like every chart axis, because 14px labels
 overlap at a 440px width; labels may still overlap at narrower widths. The axis
@@ -1171,7 +1442,9 @@ cards that draw sky conditions.
 - **Don't** turn orange into a series color or a disabled brown primary button.
 - **Don't** tint the neutral gray ramp or replace status colors with brand hues.
 - **Don't** use the afterglow for anything but a changed reading: not age,
-  availability, or successful Commands.
+  availability, or successful Commands. A Run's path on an Automation graph is
+  the one other use of orange, and each node keeps its outcome in words: on
+  the card when the plan does not say it, else in its accessible name.
 - **Don't** use broad decorative gradients or depend on color alone for meaning.
 - **Don't** draw a radial gauge or a now marker.
 - **Don't** restyle the focus ring.

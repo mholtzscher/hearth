@@ -213,19 +213,19 @@ describe("State timeline card", () => {
       { wrapper: MemoryRouter }
     );
     expect(
-      document.querySelectorAll('[data-slot="timeline-feed-entry"]')
+      document.querySelectorAll('[data-slot="timeline-entry"]')
     ).toHaveLength(12);
     fireEvent.click(
       screen.getByRole("button", { name: "Show 16 earlier changes" })
     );
     expect(
-      document.querySelectorAll('[data-slot="timeline-feed-entry"]')
+      document.querySelectorAll('[data-slot="timeline-entry"]')
     ).toHaveLength(24);
     fireEvent.click(
       screen.getByRole("button", { name: "Show 4 earlier changes" })
     );
     expect(
-      document.querySelectorAll('[data-slot="timeline-feed-entry"]')
+      document.querySelectorAll('[data-slot="timeline-entry"]')
     ).toHaveLength(28);
     view.rerender(
       <StateTimeline

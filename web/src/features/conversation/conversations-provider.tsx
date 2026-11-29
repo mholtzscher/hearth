@@ -80,6 +80,9 @@ class SessionRegistry {
 }
 
 const Context = createContext<ConversationsValue | null>(null);
+/** The conversations, or undefined outside the app shell (isolated stories). */
+export const useOptionalConversations = () => useContext(Context);
+
 export const useConversations = () => {
   const value = useContext(Context);
   if (!value) {

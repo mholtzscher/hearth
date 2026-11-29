@@ -45,7 +45,7 @@ const mount = () => {
       router={createMemoryRouter(
         [
           {
-            path: "/automations/:automationId",
+            path: "/development/automations/:automationId",
             element: (
               <WorkspaceProvider>
                 <AutomationDetailPage />
@@ -53,7 +53,7 @@ const mount = () => {
             ),
           },
         ],
-        { initialEntries: [`/automations/${id}`] }
+        { initialEntries: [`/development/automations/${id}`] }
       )}
     />
   );

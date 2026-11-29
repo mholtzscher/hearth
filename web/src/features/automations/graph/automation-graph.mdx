@@ -1,0 +1,40 @@
+import { Meta } from "@storybook/addon-docs/blocks";
+
+<Meta title="Components/Automations/Graph/Overview" />
+
+# Automation graph
+
+`AutomationGraph` draws an Automation as a plan, or as the path one retained Run took. Its stories are grouped below; each link opens the first story of its group.
+
+## Basics
+
+The smallest real Automation for each construct, drawn at All steps in plain wording.
+
+- [Starts](?path=/story/components-automations-graph-basics-starts--schedule): each kind of Trigger, several Triggers, and none.
+- [Only if](?path=/story/components-automations-graph-basics-only-if--one-check): one admission check, a group, and a check right under it.
+- [Straight line](?path=/story/components-automations-graph-basics-straight-line--sequence): a sequence, a Wait, every kind of Step, and running another Automation.
+- [If](?path=/story/components-automations-graph-basics-if--without-else): without and with Else, and on each kind of Condition.
+- [Choose](?path=/story/components-automations-graph-basics-choose--one-branch): one branch, with and without Default, and three branches.
+- [Position](?path=/story/components-automations-graph-basics-position--first-step): a check as the first Step, the last Step, or followed by more.
+- [Nesting](?path=/story/components-automations-graph-basics-nesting--if-inside-if): checks inside checks, down to the deepest nesting Core accepts.
+- [Runs through If](?path=/story/components-automations-graph-basics-runs-through-if--without-else-yes): every way a Run goes through an If, nested Ifs included.
+- [Runs through Choose](?path=/story/components-automations-graph-basics-runs-through-choose--first-branch): first branch, a later branch, Otherwise, and nothing matched.
+- [On a phone](?path=/story/components-automations-graph-basics-on-a-phone--if-without-else): checks at phone width: a check with Steps on one side keeps its fork with a lane, nested lanes, Runs through them, and checks with Steps on two sides stacked.
+
+## Examples
+
+Realistic Automations: Hallway, Porch, and Goodnight.
+
+- [Plans](?path=/story/components-automations-graph-examples-plans--hallway): each Automation as a plan, at desktop and phone widths, in plain and exact wording.
+- [Runs: Hallway](?path=/story/components-automations-graph-examples-runs-hallway--succeeded): succeeded, skipped, failed, in progress, started by hand, and from an older revision.
+- [Runs: Porch](?path=/story/components-automations-graph-examples-runs-porch--yes): one Run down each side of its check.
+- [Runs: Goodnight](?path=/story/components-automations-graph-examples-runs-goodnight--quiet-night): Runs through nested checks, a failure, a bypassed Only if, and an interruption.
+- [Run details](?path=/story/components-automations-graph-examples-run-details--worked-command): what pressing a reached card opens.
+- [Summary](?path=/story/components-automations-graph-examples-summary--plan): a long plan or Run with its checks and like actions folded.
+
+## Parts
+
+- [Node](?path=/story/components-automations-graph-parts-node--start): each kind of card on its own.
+- [Fork](?path=/story/components-automations-graph-parts-fork--side-by-side): a check's sides, side by side and stacked.
+
+[Run history](?path=/story/components-automations-run-history--hallway) and [Artifact preview](?path=/story/components-automations-artifact-preview--missing) sit beside the graph under `Components/Automations`. AutomationCard is under `Components/Cards`, AutomationEditor under `Components/Editors`, and the routed screens under `Pages/Automations`.

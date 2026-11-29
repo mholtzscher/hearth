@@ -1,7 +1,11 @@
 import { useState } from "react";
-import type { CSSProperties } from "react";
 
-import { Button } from "../../../../components/button";
+import {
+  Timeline,
+  TimelineEarlierButton,
+  TimelineEntry,
+  TimelineGroup,
+} from "../../../../components/timeline";
 import { feedEntries } from "../../bindings/changes";
 import type { FeedEntry } from "../../bindings/changes";
 import { useMinuteClock } from "../observation";
@@ -66,7 +70,7 @@ export const TimelineFeed = ({
   }
   const hasHistory = rows.some((row) => row.resource.data?.timeline);
   return (
-    <div className="grid gap-1">
+    <Timeline>
       {visible.length === 0 ? (
         <p className="text-label text-muted-foreground py-6">
           {hasHistory
@@ -74,60 +78,33 @@ export const TimelineFeed = ({
             : "Historical readings will appear here."}
         </p>
       ) : (
-        groups.map((group, groupIndex) => (
-          <section key={group.key}>
-            <h5
-              className={`text-label text-muted-foreground mb-1 font-medium ${groupIndex === 0 ? "mt-0" : "mt-3.5"}`}
-            >
-              {group.label}
-            </h5>
-            <ol className="list-none">
-              {group.entries.map((entry) => (
-                <li
-                  key={`${entry.row}:${entry.at}`}
-                  data-slot="timeline-feed-entry"
-                  className="grid min-h-[30px] grid-cols-[4.6rem_14px_minmax(0,1fr)] gap-x-2.5 gap-y-0"
-                  style={
-                    {
-                      "--timeline-color": `var(--chart-${((indices[entry.row] ?? 0) % 8) + 1})`,
-                    } as CSSProperties
-                  }
-                >
-                  <time
-                    className="text-muted-foreground text-right whitespace-nowrap"
-                    dateTime={new Date(entry.at).toISOString()}
-                  >
-                    {new Date(entry.at).toLocaleTimeString([], {
-                      hour: "numeric",
-                      minute: "2-digit",
-                    })}
-                  </time>
-                  <span
-                    className="before:bg-gray-4 relative before:absolute before:inset-y-0 before:left-1.5 before:w-px before:content-[''] after:absolute after:top-1.5 after:left-0.5 after:size-[9px] after:rounded-full after:bg-(--timeline-color) after:shadow-[0_0_0_3px_var(--gray-1)] after:content-['']"
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0 pb-2.5">
-                    <b className="font-medium">{entry.label}</b>{" "}
-                    <span className="text-muted-foreground">{entry.text}</span>
-                    {entry.pulses && <Pulses pulses={entry.pulses} />}
-                  </div>
-                </li>
-              ))}
-            </ol>
-          </section>
+        groups.map((group) => (
+          <TimelineGroup key={group.key} heading={group.label}>
+            {group.entries.map((entry) => (
+              <TimelineEntry
+                key={`${entry.row}:${entry.at}`}
+                time={{
+                  dateTime: new Date(entry.at).toISOString(),
+                  text: new Date(entry.at).toLocaleTimeString([], {
+                    hour: "numeric",
+                    minute: "2-digit",
+                  }),
+                }}
+                color={`var(--chart-${((indices[entry.row] ?? 0) % 8) + 1})`}
+                detail={entry.pulses && <Pulses pulses={entry.pulses} />}
+              >
+                <b className="font-medium">{entry.label}</b>{" "}
+                <span className="text-muted-foreground">{entry.text}</span>
+              </TimelineEntry>
+            ))}
+          </TimelineGroup>
         ))
       )}
       {entries.length > shown && (
-        <Button
-          variant="outline"
-          size="touch"
-          className="ms-[calc(4.6rem+34px)] mt-1.5 justify-self-start @max-[420px]:ms-0"
-          type="button"
-          onClick={() => setShown((n) => n + 12)}
-        >
+        <TimelineEarlierButton onClick={() => setShown((n) => n + 12)}>
           Show {entries.length - shown} earlier changes
-        </Button>
+        </TimelineEarlierButton>
       )}
-    </div>
+    </Timeline>
   );
 };

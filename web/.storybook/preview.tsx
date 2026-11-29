@@ -10,6 +10,7 @@ import { create } from "storybook/theming";
 import type { ThemeVars } from "storybook/theming";
 
 import { setBaseUrl } from "../src/api/client";
+import { HouseholdSettingsProvider } from "../src/features/household/household-settings";
 import { ViewDataProvider } from "../src/features/views/data/provider";
 import { cn } from "../src/lib/utils";
 
@@ -64,24 +65,26 @@ const preview: Preview = {
           initialEntries={[context.parameters.route?.entry ?? "/"]}
         >
           <ViewDataProvider key={context.id}>
-            <main
-              className={cn(
-                "bg-background text-label text-foreground max-tablet:p-3 p-6 *:mx-auto *:max-w-[1080px]",
-                // An inline docs story takes its content's height, not the viewport's.
-                context.viewMode !== "docs" && "min-h-screen"
-              )}
-            >
-              {context.parameters.route ? (
-                <Routes>
-                  <Route
-                    path={context.parameters.route.path}
-                    element={<Story />}
-                  />
-                </Routes>
-              ) : (
-                <Story />
-              )}
-            </main>
+            <HouseholdSettingsProvider>
+              <main
+                className={cn(
+                  "bg-background text-label text-foreground max-tablet:p-3 p-6 *:mx-auto *:max-w-[1080px]",
+                  // An inline docs story takes its content's height, not the viewport's.
+                  context.viewMode !== "docs" && "min-h-screen"
+                )}
+              >
+                {context.parameters.route ? (
+                  <Routes>
+                    <Route
+                      path={context.parameters.route.path}
+                      element={<Story />}
+                    />
+                  </Routes>
+                ) : (
+                  <Story />
+                )}
+              </main>
+            </HouseholdSettingsProvider>
           </ViewDataProvider>
         </MemoryRouter>
       ),
@@ -151,6 +154,40 @@ const preview: Preview = {
             "Do's and Don'ts",
           ],
           "Components",
+          [
+            "Automations",
+            [
+              "Graph",
+              [
+                "Overview",
+                "Basics",
+                [
+                  "Starts",
+                  "Only if",
+                  "Straight line",
+                  "If",
+                  "Choose",
+                  "Position",
+                  "Nesting",
+                  "Runs through If",
+                  "Runs through Choose",
+                  "On a phone",
+                ],
+                "Examples",
+                [
+                  "Plans",
+                  "Runs",
+                  ["Hallway", "Porch", "Goodnight"],
+                  "Run details",
+                  "Summary",
+                ],
+                "Parts",
+                ["Node", "Fork"],
+              ],
+              "Run history",
+              "Artifact preview",
+            ],
+          ],
           "Pages",
           "Application",
         ],
@@ -167,6 +204,10 @@ const preview: Preview = {
     a11y: { test: "error" },
     viewport: {
       options: {
+        smallPhone: {
+          name: "Small phone",
+          styles: { width: "320px", height: "568px" },
+        },
         phone: { name: "Phone", styles: { width: "390px", height: "844px" } },
         tablet: { name: "Tablet", styles: { width: "900px", height: "900px" } },
         desktop: {

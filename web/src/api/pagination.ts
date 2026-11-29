@@ -62,7 +62,8 @@ export const fetchAllCollectionPages = <T>(
     items.push(...page.items);
 
     const next = page.next_cursor;
-    if (next === undefined || next === "") {
+    // Core omits the cursor on the last page; an explicit null means the same.
+    if (next === undefined || next === null || next === "") {
       return { items };
     }
     if (followedCursors.has(next)) {

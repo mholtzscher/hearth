@@ -21,7 +21,7 @@ const NAV_ITEMS = [
   { to: "/devices", label: "Devices" },
   { to: "/entities", label: "Entities" },
   { to: "/adapters", label: "Adapters" },
-  { to: "/automations", label: "Automations" },
+  { to: "/development/automations", label: "Automations" },
   { to: "/commands", label: "Commands" },
   { to: "/notification-destinations", label: "Destinations" },
   { to: "/notifications", label: "Notifications" },

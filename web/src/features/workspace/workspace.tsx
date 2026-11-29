@@ -35,6 +35,11 @@ import type {
   AutomationDocument,
   AutomationDraft,
 } from "../automations/document";
+import {
+  developmentAutomationPath,
+  developmentAutomationsPath,
+  developmentNewAutomationPath,
+} from "../automations/paths";
 import type { PresentedArtifact } from "../conversation/runtime";
 import {
   draftContext,
@@ -463,11 +468,11 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
       if (
         pending ||
         blocker.state === "blocked" ||
-        !location.pathname.startsWith("/automations/")
+        !location.pathname.startsWith(`${developmentAutomationsPath}/`)
       ) {
         return;
       }
-      navigateRetainingDraft(`/automations/${encodeURIComponent(id)}`);
+      navigateRetainingDraft(developmentAutomationPath(id));
     },
     [blocker.state, location.pathname, navigateRetainingDraft, pending]
   );
@@ -616,7 +621,7 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
       setDraft(newAutomationDraft());
       resetEditor();
       setError("");
-      navigateRetainingDraft("/automations/new");
+      navigateRetainingDraft(developmentNewAutomationPath);
     });
   }, [choose, navigateRetainingDraft, resetEditor, setDraft]);
   const selectAutomation = useCallback(

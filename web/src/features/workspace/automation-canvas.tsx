@@ -416,7 +416,7 @@ export const AutomationCanvasBody = ({
         automationId={draft.base?.automation_id}
       />
       <p className="text-muted-foreground py-10">
-        Draft changes do not execute. Run saved Automations from their detail
+        Draft changes do not execute. Run a saved Automation with Run now on its
         page.
       </p>
     </div>

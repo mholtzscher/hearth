@@ -21,14 +21,30 @@ import { HouseholdSidebar } from "./sidebar";
 import type { NavMode } from "./sidebar";
 import { useWorkspace } from "./workspace";
 
-const pageTitle = (home: boolean, development: boolean): string => {
-  if (home) {
-    return "Home";
+/** The household area a path belongs to; anything else is Development. */
+type ShellSection = "home" | "dashboards" | "automations" | "development";
+
+const shellSection = (
+  pathname: string,
+  conversation: boolean
+): ShellSection => {
+  if (pathname === "/" || pathname === "/agent" || conversation) {
+    return "home";
   }
-  if (development) {
-    return "Development";
+  if (pathname === "/dashboards" || pathname.startsWith("/dashboards/")) {
+    return "dashboards";
   }
-  return "Dashboards";
+  if (pathname === "/automations" || pathname.startsWith("/automations/")) {
+    return "automations";
+  }
+  return "development";
+};
+
+const sectionTitles: Record<ShellSection, string> = {
+  home: "Home",
+  dashboards: "Dashboards",
+  automations: "Automations",
+  development: "Development",
 };
 
 /**
@@ -59,8 +75,7 @@ const useMediaQuery = (query: string): boolean =>
 const PhoneNavigationBar = ({
   drawerOpen,
   server,
-  home,
-  development,
+  title,
   menuButton,
   onNewConversation,
   onOpenDrawer,
@@ -68,8 +83,8 @@ const PhoneNavigationBar = ({
 }: {
   drawerOpen: boolean;
   server: ServerState;
-  home: boolean;
-  development: boolean;
+  /** The page name the bar shows when the page puts nothing in its slot. */
+  title: string;
   menuButton: RefObject<HTMLButtonElement | null>;
   onNewConversation: () => void;
   onOpenDrawer: () => void;
@@ -107,7 +122,7 @@ const PhoneNavigationBar = ({
           data-slot="phone-bar-title"
           className="text-body text-foreground truncate font-semibold group-has-[[data-slot=phone-bar-slot]:not(:empty)]/phone-bar:hidden"
         >
-          {pageTitle(home, development)}
+          {title}
         </span>
         <div ref={setBarSlot} data-slot="phone-bar-slot" />
       </div>
@@ -133,10 +148,8 @@ export const HouseholdShell = () => {
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   const historyButton = useRef<HTMLButtonElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
-  const development =
-    !["/", "/dashboards", "/agent"].includes(location.pathname) &&
-    !location.pathname.startsWith("/conversations/") &&
-    !location.pathname.startsWith("/dashboards/");
+  const section = shellSection(location.pathname, !!conversationId);
+  const development = section === "development";
   const home = location.pathname === "/" || !!conversationId;
   const nav = useNavMode(home && !!workspace.canvasDraft);
   const routeKey = `${location.pathname}:${nav}`;
@@ -196,8 +209,7 @@ export const HouseholdShell = () => {
           <PhoneNavigationBar
             drawerOpen={drawerOpen}
             server={server}
-            home={home}
-            development={development}
+            title={sectionTitles[section]}
             menuButton={menuButton}
             onNewConversation={newConversation}
             onOpenDrawer={() => setDrawerOpen(true)}
