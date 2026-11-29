@@ -44,6 +44,20 @@ describe(shownQuestion, () => {
     expect(shownQuestion(ask())).toStrictEqual(question);
   });
 
+  it("reads null optional fields as missing, as Core does", () => {
+    const withNulls = {
+      question: "Which lights?",
+      multiple: null,
+      options: [
+        { id: "lamps", label: "Lamps only", description: null },
+        { id: "all", label: "All lights" },
+      ],
+    };
+    expect(
+      shownQuestion(ask({ arguments: JSON.stringify(withNulls) }))
+    ).toMatchObject({ question: "Which lights?", multiple: null });
+  });
+
   it.each([
     ["another tool", { name: "list_devices" }],
     ["a pending call", { result: undefined }],

@@ -11,11 +11,12 @@ const questionSchema = z.object({
       z.object({
         id: z.string().min(1),
         label: z.string().min(1),
-        description: z.string().optional(),
+        // Core reads a null optional field as missing; so does the card.
+        description: z.string().nullish(),
       })
     )
     .min(2),
-  multiple: z.boolean().optional(),
+  multiple: z.boolean().nullish(),
 });
 export type Question = z.infer<typeof questionSchema>;
 
