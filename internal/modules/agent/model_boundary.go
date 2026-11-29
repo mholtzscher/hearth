@@ -22,6 +22,11 @@ func (boundary turnModel) Generate(
 	messages []*schema.Message,
 	options ...model.Option,
 ) (*schema.Message, error) {
+	// A shown Question ends the turn here. Ending it in the model call rather
+	// than with ReturnDirectly lets the model retry an ask_user call it got wrong.
+	if boundary.trace.questionAsked() {
+		return questionClosing(), nil
+	}
 	response, err := boundary.BaseChatModel.Generate(ctx, messages, options...)
 	if err != nil {
 		return nil, modelError{err: err}

@@ -126,6 +126,31 @@ Use `agent.max_iterations`, `--agent-max-iterations`, or
 `HEARTHD_AGENT_MAX_ITERATIONS`. This limit counts model-generation cycles, not
 the former graph steps; the values are not interchangeable.
 
+## Questions
+
+The agent asks a Question through its always-visible `ask_user` tool, with a
+`question`, two to six `options` (`id`, `label`, optional `description`), and
+optional `multiple`. Core rejects invalid arguments as a modeled tool failure,
+and the model can call again. A valid call ends the turn: once its tool batch
+finishes, Core ends the run without another model call and without storing a
+closing assistant message. The stored turn ends with the `ask_user` call and its
+tool result, and `turn.finished` carries an empty reply. Text the model writes
+alongside the call is not shown. Other tools in the same batch still run, so the
+tool description tells the model to ask before calling Command tools.
+
+A pick is an ordinary message whose `text` is the chosen labels and whose
+`answer` is `{"call_id":…,"selected":[…option ids]}`. While the turn holds the
+conversation, Core accepts the answer only if `call_id` names an `ask_user` call
+Core accepted in the latest reply, and `selected` holds known ids: exactly one
+unless `multiple` is set. Otherwise the turn fails before saving the message,
+with 400 "this question is no longer open" or "invalid question answer". History
+returns `answer` on the stored user message.
+
+The dashboard shows each accepted call as a Question card instead of tool
+activity. The first user message after it decides the card: a pick for that call
+answers it, and any other message passes it over. Only the latest reply's
+Question accepts picks, and only while the composer could send.
+
 ## Turn lifetime
 
 Core owns each turn, not the request that started it. A turn keeps the caller's

@@ -44,6 +44,49 @@ describe("Agent transport", () => {
     expect(JSON.parse(String(init?.body))).toStrictEqual({ text: "hello" });
   });
 
+  it("sends a Question answer with its text", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response('data: {"type":"turn.finished"}\n\n'));
+    vi.stubGlobal("fetch", fetcher);
+    const answer = { call_id: "ask-1", selected: ["lamps"] };
+    await streamTurn(
+      "conv-1",
+      "Lamps only",
+      undefined,
+      () => null,
+      new AbortController().signal,
+      answer
+    );
+    const [[, init]] = fetcher.mock.calls;
+    expect(JSON.parse(String(init?.body))).toStrictEqual({
+      text: "Lamps only",
+      answer,
+    });
+  });
+
+  it("reads the Question a stored message answers", async () => {
+    const answer = { call_id: "ask-1", selected: ["lamps"] };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockResolvedValue(
+        Response.json({
+          messages: [
+            {
+              message_id: 4,
+              role: "user",
+              content: "Lamps only",
+              answer,
+              created_at: "2026-11-28T00:00:00Z",
+            },
+          ],
+        })
+      )
+    );
+    const history = await loadHistory("conv-1");
+    expect(history.messages[0]?.answer).toStrictEqual(answer);
+  });
+
   it("rejects malformed history at the transport boundary", async () => {
     vi.stubGlobal(
       "fetch",

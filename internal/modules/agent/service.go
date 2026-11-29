@@ -422,6 +422,7 @@ type StoredMessage struct {
 	Artifacts         []Artifact
 	ViewContext       json.RawMessage
 	AutomationContext json.RawMessage
+	Answer            *QuestionAnswer
 	CreatedAt         time.Time
 }
 
@@ -606,6 +607,9 @@ func (service *Service) runTurn(
 		return fail(turnStageHistory, err)
 	}
 	if err = service.checkConversationProvider(turnCtx, conversationID); err != nil {
+		return fail(turnStageHistory, err)
+	}
+	if err = service.checkQuestionAnswer(turnCtx, conversationID, messageInput.Answer); err != nil {
 		return fail(turnStageHistory, err)
 	}
 	userMessage := newUserMessage(messageInput, service.provider)

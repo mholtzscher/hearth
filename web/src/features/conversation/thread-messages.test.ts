@@ -36,4 +36,43 @@ describe(convertMessage, () => {
       reason: "other",
     });
   });
+
+  it("renders a shown Question as its own part, not tool activity", () => {
+    const item: ConversationItem = {
+      ...reply("8"),
+      activities: [
+        ...reply("8").activities,
+        {
+          id: "ask-1",
+          key: "ask",
+          name: "ask_user",
+          arguments: "{}",
+          result: "Question shown.",
+        },
+      ],
+    };
+    const presentation = {
+      callId: "ask-1",
+      question: {
+        question: "Which?",
+        options: [
+          { id: "a", label: "A" },
+          { id: "b", label: "B" },
+        ],
+      },
+      state: "open" as const,
+      selected: [],
+    };
+    const { content } = convertMessage(
+      item,
+      "m8",
+      false,
+      undefined,
+      new Map([["ask", presentation]])
+    );
+    expect(content).toStrictEqual([
+      expect.objectContaining({ type: "tool-call", toolName: "list_entities" }),
+      { type: "data-hearth-question", id: "question:ask", data: presentation },
+    ]);
+  });
 });

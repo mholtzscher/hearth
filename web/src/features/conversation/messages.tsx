@@ -67,6 +67,7 @@ import {
   artifactTitle,
 } from "./artifact-styles";
 import { AutomationArtifactPreview } from "./automation-artifact-preview";
+import { QuestionCard } from "./question-card";
 import type { PresentedArtifact } from "./runtime";
 
 interface ArtifactDisplay {
@@ -673,6 +674,9 @@ const AssistantMessage = () => {
               case "data": {
                 if (part.name === "hearth-view") {
                   return <ArtifactPart {...part} />;
+                }
+                if (part.name === "hearth-question") {
+                  return <QuestionCard {...part} />;
                 }
                 return null;
               }

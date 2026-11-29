@@ -244,6 +244,7 @@ type MessageBody struct {
 	Artifacts         []Artifact      `json:"artifacts,omitempty"`
 	ViewContext       json.RawMessage `json:"view_context,omitempty"`
 	AutomationContext json.RawMessage `json:"automation_context,omitempty"`
+	Answer            *QuestionAnswer `json:"answer,omitempty"             doc:"The Question a user message answers"`
 	CreatedAt         string          `json:"created_at"                   doc:"Persistence time, RFC3339"`
 }
 
@@ -277,6 +278,7 @@ func (handler *Handler) History(
 			ToolCalls: stored.ToolCalls, CreatedAt: stored.CreatedAt.Format(rfc3339Nano),
 			Calls: stored.Calls, ToolCallID: stored.ToolCallID, ToolName: stored.ToolName,
 			Artifacts: stored.Artifacts, ViewContext: stored.ViewContext, AutomationContext: stored.AutomationContext,
+			Answer: stored.Answer,
 		}
 	}
 	return &HistoryOutput{Body: body}, nil

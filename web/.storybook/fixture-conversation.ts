@@ -1,4 +1,4 @@
-import type { AgentMessage, TurnEvent } from "../src/api/agent";
+import type { AgentMessage, QuestionAnswer, TurnEvent } from "../src/api/agent";
 import {
   emptyTurn,
   projectHistory,
@@ -36,7 +36,7 @@ export interface FixtureConversation {
   getSnapshot: () => FixtureState;
   subscribe: (listener: () => void) => () => void;
   /** Like a send: shows the prompt optimistically and starts an empty live turn. */
-  send: (text: string) => void;
+  send: (text: string, answer?: QuestionAnswer) => void;
   /** Reduces each event into the live turn, as the stream does. */
   apply: (events: TurnEvent[]) => void;
   /** Like the post-turn history read: stores the rows, then ends the turn. */
@@ -76,7 +76,7 @@ export const createFixtureConversation = ({
         listeners.delete(listener);
       };
     },
-    send: (text) => {
+    send: (text, answer) => {
       if (state.busy || state.loading || state.needsRecovery) {
         throw new Error("The session does not send while busy or unloaded");
       }
@@ -92,6 +92,7 @@ export const createFixtureConversation = ({
           text: text.trim(),
           activities: [],
           artifacts: [],
+          ...(answer && { answer }),
         },
       });
     },

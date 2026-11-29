@@ -6,12 +6,15 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useParams } from "react-router-dom";
 
+import type { QuestionAnswer } from "../api/agent";
 import { SegmentedControl } from "../components/segmented-control";
 import { ConversationThread } from "../features/conversation/conversation-thread";
 import {
   useConversations,
   useConversationSession,
 } from "../features/conversation/conversations-provider";
+import { QuestionAnswers } from "../features/conversation/question-card";
+import { questionStates } from "../features/conversation/questions";
 import { groupReplies } from "../features/conversation/runtime";
 import type { PresentedArtifact } from "../features/conversation/runtime";
 import { useStarterQuestionSelection } from "../features/conversation/starter-questions";
@@ -137,11 +140,12 @@ const AgentPage = () => {
     media.addEventListener("change", change);
     return () => media.removeEventListener("change", change);
   }, []);
-  const send = async (text: string) => {
+  const send = async (text: string, answer?: QuestionAnswer) => {
     if (workspace.saving || !workspace.editorValid) {
       return;
     }
     await session.send(text, {
+      answer,
       context: workspace.automationContext ?? workspace.context,
       draftVersion: workspace.draftVersion,
       onCreated: (createdId) => {
@@ -158,6 +162,7 @@ const AgentPage = () => {
     [items, optimistic, live, queued]
   );
   const replies = useMemo(() => groupReplies(allItems), [allItems]);
+  const questions = useMemo(() => questionStates(replies), [replies]);
   const {
     starterQuestions,
     starterQuestionsEnabled,
@@ -185,6 +190,12 @@ const AgentPage = () => {
     saving: workspace.saving,
     editorValid: workspace.editorValid,
   });
+  const questionActions = {
+    answer: (callId: string, text: string, selected: string[]) => {
+      send(text, { call_id: callId, selected });
+    },
+    disabled: sendBlocked,
+  };
   const runtime = useExternalStoreRuntime({
     messages: replies,
     isRunning: busy,
@@ -192,7 +203,7 @@ const AgentPage = () => {
     isSendDisabled: sendBlocked,
     suggestions: starters.questions,
     convertMessage: (item, index) =>
-      convertMessage(item, messageId(item, index), busy, followedId),
+      convertMessage(item, messageId(item, index), busy, followedId, questions),
     onNew: async (message) => {
       await send(promptText(message));
     },
@@ -271,49 +282,51 @@ const AgentPage = () => {
         )}
       >
         <AssistantRuntimeProvider runtime={runtime}>
-          <ConversationThread
-            state={{
-              loading,
-              empty: allItems.length === 0,
-              busy,
-              error,
-              failedPrompt,
-              needsRecovery,
-              queued,
-              saving: workspace.saving,
-              editorValid: workspace.editorValid,
-            }}
-            actions={{
-              onSendQueued: () => session.sendQueued(),
-              onDiscardFailed: () => session.discardFailedPrompt(),
-              onCancelQueued: () => session.cancelQueued(),
-              onRetryHistory: () => session.load(),
-            }}
-            display={{
-              select,
-              openId: draft?.origin_artifact_id ?? null,
-              visible: !narrow || !mobileCanvas,
-              threadKey: session.key,
-              messageCount: replies.length,
-              canvasOpen: !!draft,
-              hidden: mobileCanvas,
-            }}
-            starters={{
-              canRegenerate: starters.canRegenerate,
-              regenerating: starters.regenerating,
-              regenerateFailed: starters.regenerateFailed,
-              onRegenerate: starters.regenerate,
-            }}
-            composer={{
-              prompt,
-              automationName: workspace.automationDraft
-                ? workspace.automationDraft.document.definition.name
-                : undefined,
-              viewTitle: workspace.context?.definition.title,
-              onShow: showCanvas,
-              onCloseDraft: closeCanvas,
-            }}
-          />
+          <QuestionAnswers value={questionActions}>
+            <ConversationThread
+              state={{
+                loading,
+                empty: allItems.length === 0,
+                busy,
+                error,
+                failedPrompt,
+                needsRecovery,
+                queued,
+                saving: workspace.saving,
+                editorValid: workspace.editorValid,
+              }}
+              actions={{
+                onSendQueued: () => session.sendQueued(),
+                onDiscardFailed: () => session.discardFailedPrompt(),
+                onCancelQueued: () => session.cancelQueued(),
+                onRetryHistory: () => session.load(),
+              }}
+              display={{
+                select,
+                openId: draft?.origin_artifact_id ?? null,
+                visible: !narrow || !mobileCanvas,
+                threadKey: session.key,
+                messageCount: replies.length,
+                canvasOpen: !!draft,
+                hidden: mobileCanvas,
+              }}
+              starters={{
+                canRegenerate: starters.canRegenerate,
+                regenerating: starters.regenerating,
+                regenerateFailed: starters.regenerateFailed,
+                onRegenerate: starters.regenerate,
+              }}
+              composer={{
+                prompt,
+                automationName: workspace.automationDraft
+                  ? workspace.automationDraft.document.definition.name
+                  : undefined,
+                viewTitle: workspace.context?.definition.title,
+                onShow: showCanvas,
+                onCloseDraft: closeCanvas,
+              }}
+            />
+          </QuestionAnswers>
         </AssistantRuntimeProvider>
         {draft && (
           <Canvas

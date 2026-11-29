@@ -98,6 +98,52 @@ func (q *Queries) ListMessages(ctx context.Context, arg ListMessagesParams) ([]L
 	return items, nil
 }
 
+const listMessagesSinceLastUser = `-- name: ListMessagesSinceLastUser :many
+SELECT reply.role, reply.message_json
+FROM agent_messages AS reply
+WHERE reply.conversation_id = ?1
+  AND reply.role IN ('assistant', 'tool')
+  AND reply.id > COALESCE((
+      SELECT MAX(last_user.id) FROM agent_messages AS last_user
+      WHERE last_user.conversation_id = ?1 AND last_user.role = 'user'
+  ), 0)
+ORDER BY id
+`
+
+type ListMessagesSinceLastUserParams struct {
+	ConversationID string
+}
+
+type ListMessagesSinceLastUserRow struct {
+	Role        string
+	MessageJson string
+}
+
+// ListMessagesSinceLastUser reads the latest reply's assistant and tool rows,
+// oldest-first.
+func (q *Queries) ListMessagesSinceLastUser(ctx context.Context, arg ListMessagesSinceLastUserParams) ([]ListMessagesSinceLastUserRow, error) {
+	rows, err := q.db.QueryContext(ctx, listMessagesSinceLastUser, arg.ConversationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMessagesSinceLastUserRow
+	for rows.Next() {
+		var i ListMessagesSinceLastUserRow
+		if err := rows.Scan(&i.Role, &i.MessageJson); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRecentMessageJson = `-- name: ListRecentMessageJson :many
 SELECT role, message_json
 FROM agent_messages

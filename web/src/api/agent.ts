@@ -100,6 +100,10 @@ const callSchema = z.object({
   name: z.string(),
   arguments: z.string(),
 });
+const questionAnswerSchema = z.object({
+  call_id: z.string().min(1),
+  selected: z.array(z.string()).min(1),
+});
 const messageSchema = z.object({
   message_id: z.number().int(),
   role: z.string(),
@@ -111,6 +115,7 @@ const messageSchema = z.object({
   artifacts: z.array(retainedArtifactSchema).nullish(),
   view_context: viewContextSchema.nullish(),
   automation_context: automationContextSchema.nullish(),
+  answer: questionAnswerSchema.nullish(),
   created_at: z.string(),
 });
 const summarySchema = z.object({
@@ -155,6 +160,8 @@ export type Artifact = z.infer<typeof retainedArtifactSchema>;
 export type AutomationArtifact = z.infer<typeof automationArtifactSchema>;
 export type AutomationContext = z.infer<typeof automationContextSchema>;
 export type AgentMessage = z.infer<typeof messageSchema>;
+/** Links a sent message to the Question it answers. */
+export type QuestionAnswer = z.infer<typeof questionAnswerSchema>;
 export type TurnEvent = z.infer<typeof eventSchema>;
 export interface ViewContext {
   definition: ViewDefinition;
@@ -171,6 +178,12 @@ const contextBody = (context?: SelectedContext) => {
   }
   return { view_context: context };
 };
+const messageBody = (
+  text: string,
+  context?: SelectedContext,
+  answer?: QuestionAnswer
+) =>
+  JSON.stringify({ text, ...contextBody(context), ...(answer && { answer }) });
 
 const parse =
   <T>(schema: z.ZodType<T>) =>
@@ -263,7 +276,7 @@ export const sendMessage = async (
     `/v1/agent/conversations/${encodeURIComponent(id)}/messages`,
     {
       method: "POST",
-      body: JSON.stringify({ text, ...contextBody(context) }),
+      body: messageBody(text, context),
       signal,
     },
     parse(turnSchema)
@@ -275,14 +288,15 @@ export const streamTurn = async (
   text: string,
   context: SelectedContext | undefined,
   onEvent: (event: TurnEvent) => void,
-  signal: AbortSignal
+  signal: AbortSignal,
+  answer?: QuestionAnswer
 ) => {
   const response = await fetch(
     `${getBaseUrl()}/v1/agent/conversations/${encodeURIComponent(id)}/messages/stream`,
     {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text, ...contextBody(context) }),
+      body: messageBody(text, context, answer),
       signal,
     }
   );

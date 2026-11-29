@@ -1,0 +1,296 @@
+import type { Meta, StoryObj } from "@storybook/react-vite";
+import { expect, fn, waitFor, within } from "storybook/test";
+
+import { createApplicationHandlers } from "../../../.storybook/application-fixtures";
+import { FixtureConversationThread } from "../../../.storybook/conversation";
+import { createFixtureConversation } from "../../../.storybook/fixture-conversation";
+import type { FixtureSeed } from "../../../.storybook/fixture-conversation";
+import { fixtureNow } from "../../../.storybook/fixtures";
+import {
+  expectNoHorizontalOverflow,
+  watchHeight,
+} from "../../../.storybook/play";
+import type { AgentMessage } from "../../api/agent";
+import { ConversationThread } from "./conversation-thread";
+
+const single = {
+  question: "Which living room lights should I dim for the movie?",
+  options: [
+    {
+      id: "lamps",
+      label: "Lamps only",
+      description: "Floor lamp and reading lamp",
+    },
+    {
+      id: "all",
+      label: "All lights",
+      description: "Includes the ceiling light",
+    },
+    { id: "ceiling", label: "Ceiling light only" },
+  ],
+};
+const multiple = {
+  question: "Which rooms should the evening scene include?",
+  multiple: true,
+  options: [
+    { id: "living", label: "Living room" },
+    { id: "kitchen", label: "Kitchen" },
+    { id: "hall", label: "Hallway" },
+  ],
+};
+
+/** A conversation whose last reply asked a Question; later rows decide it. */
+const askedHistory = (
+  question: object,
+  later: AgentMessage[] = [],
+  result = "Question shown. End your reply; the person's answer arrives as their next message."
+): AgentMessage[] => [
+  {
+    message_id: 1,
+    role: "user",
+    content: "Dim the lights for a movie.",
+    created_at: fixtureNow,
+  },
+  {
+    message_id: 2,
+    role: "assistant",
+    content: "",
+    tool_calls: ["ask_user"],
+    calls: [
+      { id: "ask-1", name: "ask_user", arguments: JSON.stringify(question) },
+    ],
+    created_at: fixtureNow,
+  },
+  {
+    message_id: 3,
+    role: "tool",
+    content: result,
+    tool_call_id: "ask-1",
+    tool_name: "ask_user",
+    created_at: fixtureNow,
+  },
+  ...later,
+];
+
+const reply = (id: number, content: string): AgentMessage => ({
+  message_id: id,
+  role: "assistant",
+  content,
+  created_at: fixtureNow,
+});
+
+const meta = {
+  title: "Components/QuestionCard",
+  component: ConversationThread,
+  tags: ["ai-generated"],
+  args: {
+    state: {
+      loading: false,
+      empty: false,
+      busy: false,
+      error: "",
+      failedPrompt: "",
+      needsRecovery: false,
+      queued: null,
+      saving: false,
+      editorValid: true,
+    },
+    actions: {
+      onSendQueued: fn(),
+      onDiscardFailed: fn(),
+      onCancelQueued: fn(),
+      onRetryHistory: fn(),
+    },
+    display: {
+      select: fn(),
+      openId: null,
+      visible: true,
+      threadKey: "story-conversation",
+      messageCount: 0,
+      canvasOpen: false,
+      hidden: false,
+    },
+    composer: {
+      prompt: { current: null },
+      automationName: undefined,
+      viewTitle: undefined,
+      onShow: fn(),
+      onCloseDraft: fn(),
+    },
+  },
+  argTypes: { composer: { control: false } },
+  decorators: [
+    (Story) => (
+      <div className="flex h-[720px] flex-col">
+        <Story />
+      </div>
+    ),
+  ],
+  parameters: {
+    docs: {
+      description: {
+        component:
+          "A Question the agent asked with `ask_user`, inside the conversation thread. The person picks from its options, or replies in their own words through the composer. A decided Question keeps every option in place and marks the pick, so the card's height never changes.",
+      },
+    },
+  },
+  loaders: [
+    ({ parameters }) => ({
+      conversation: createFixtureConversation(
+        parameters.conversation as FixtureSeed
+      ),
+    }),
+  ],
+  beforeEach({ msw }) {
+    msw.use(...createApplicationHandlers());
+  },
+  render: (args, { loaded }) => (
+    <FixtureConversationThread conversation={loaded.conversation} {...args} />
+  ),
+} satisfies Meta<typeof ConversationThread>;
+export default meta;
+type Story = StoryObj<typeof meta>;
+
+const findCard = async (canvasElement: HTMLElement) => {
+  const card = canvasElement.querySelector<HTMLElement>(
+    "[data-slot=question-card]"
+  );
+  await expect(card).not.toBeNull();
+  return card as HTMLElement;
+};
+
+export const PickOne: Story = {
+  parameters: { conversation: { history: askedHistory(single) } },
+  play: async ({ canvasElement, userEvent }) => {
+    const card = await findCard(canvasElement);
+    const scope = within(card);
+    await expect(
+      scope.getByRole("heading", { name: single.question })
+    ).toBeVisible();
+    await expect(
+      scope.getByText("Or type your own answer below.")
+    ).toBeVisible();
+    const lamps = scope.getByRole("button", { name: /Lamps only/u });
+    // Arrow keys move between options.
+    lamps.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect(
+      scope.getByRole("button", { name: /All lights/u })
+    ).toHaveFocus();
+    await userEvent.keyboard("{End}");
+    await expect(
+      scope.getByRole("button", { name: /Ceiling light only/u })
+    ).toHaveFocus();
+    await watchHeight(card, async () => {
+      await userEvent.click(lamps);
+      await expect(card).toHaveAttribute("data-state", "sending");
+    });
+    await expect(scope.queryByRole("button")).toBeNull();
+    await expect(scope.getByText("Sending your answer…")).toBeVisible();
+    const chosen = card.querySelector("[data-chosen]");
+    await expect(chosen).toHaveTextContent("Lamps only");
+    await expect(chosen).toHaveTextContent("(your answer)");
+  },
+};
+
+export const PickSeveral: Story = {
+  parameters: { conversation: { history: askedHistory(multiple) } },
+  play: async ({ canvasElement, userEvent }) => {
+    const card = await findCard(canvasElement);
+    const scope = within(card);
+    const send = scope.getByRole("button", { name: "Send" });
+    await expect(send).toBeDisabled();
+    await watchHeight(card, async () => {
+      await userEvent.click(scope.getByRole("button", { name: "Hallway" }));
+      await userEvent.click(scope.getByRole("button", { name: "Living room" }));
+      await expect(scope.getByText("2 selected")).toBeVisible();
+      await expect(
+        scope.getByRole("button", { name: "Hallway" })
+      ).toHaveAttribute("aria-pressed", "true");
+      await userEvent.click(send);
+      await expect(card).toHaveAttribute("data-state", "sending");
+    });
+    // The sent text lists the picks in the order offered; it arrives with a fade.
+    const sent = within(canvasElement).getByText("Living room, Hallway");
+    await waitFor(() => expect(sent).toBeVisible());
+    await expect(card.querySelectorAll("[data-chosen]")).toHaveLength(2);
+  },
+};
+
+export const Answered: Story = {
+  parameters: {
+    conversation: {
+      history: askedHistory(single, [
+        {
+          message_id: 4,
+          role: "user",
+          content: "Lamps only",
+          answer: { call_id: "ask-1", selected: ["lamps"] },
+          created_at: fixtureNow,
+        },
+        reply(5, "I dimmed the floor lamp and reading lamp to 30%."),
+      ]),
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const card = await findCard(canvasElement);
+    await expect(card).toHaveAttribute("data-state", "answered");
+    await expect(within(card).queryByRole("button")).toBeNull();
+    await expect(within(card).getByText("Answered")).toBeVisible();
+    await expect(card.querySelector("[data-chosen]")).toHaveTextContent(
+      "Lamps only"
+    );
+  },
+};
+
+export const AnsweredInOwnWords: Story = {
+  parameters: {
+    conversation: {
+      history: askedHistory(single, [
+        {
+          message_id: 4,
+          role: "user",
+          content: "Just the reading lamp",
+          created_at: fixtureNow,
+        },
+        reply(5, "I dimmed the reading lamp to 30%."),
+      ]),
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const card = await findCard(canvasElement);
+    await expect(card).toHaveAttribute("data-state", "passed");
+    await expect(
+      within(card).getByText("Answered in your own words")
+    ).toBeVisible();
+    await expect(card.querySelector("[data-chosen]")).toBeNull();
+  },
+};
+
+/** A call Core rejected was never shown, so it stays ordinary tool activity. */
+export const RejectedCall: Story = {
+  parameters: {
+    conversation: {
+      history: askedHistory(
+        { question: "Which?", options: [{ id: "a", label: "A" }] },
+        [reply(4, "Which lights should I dim?")],
+        "error: invalid ask_user arguments: options must list 2-6 answers. Fix them and call ask_user again."
+      ),
+    },
+  },
+  play: async ({ canvasElement, canvas }) => {
+    await expect(
+      canvasElement.querySelector("[data-slot=question-card]")
+    ).toBeNull();
+    await expect(await canvas.findByText("Used 1 tool")).toBeVisible();
+  },
+};
+
+export const Phone: Story = {
+  parameters: { conversation: { history: askedHistory(single) } },
+  globals: { viewport: { value: "phone", isRotated: false } },
+  play: async ({ canvasElement }) => {
+    await findCard(canvasElement);
+    await expectNoHorizontalOverflow(canvasElement);
+  },
+};
