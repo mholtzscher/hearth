@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
@@ -595,8 +596,13 @@ func (service *Service) runTurn(
 		return fail(turnStageQueue, gateErr)
 	}
 	defer releaseTurn()
-	// An unknown conversation never runs, so it records no state.
+	// An unknown conversation never runs, so it records no state. Neither does
+	// an answer to a Question that is no longer open: a second tab's pick must
+	// not mark the conversation's turn failed.
 	if err := service.requireConversation(turnCtx, conversationID); err != nil {
+		return fail(turnStageHistory, err)
+	}
+	if err := service.checkQuestionAnswer(turnCtx, conversationID, messageInput.Answer); err != nil {
 		return fail(turnStageHistory, err)
 	}
 	startedAt := time.Now().UTC()
@@ -607,9 +613,6 @@ func (service *Service) runTurn(
 		return fail(turnStageHistory, err)
 	}
 	if err = service.checkConversationProvider(turnCtx, conversationID); err != nil {
-		return fail(turnStageHistory, err)
-	}
-	if err = service.checkQuestionAnswer(turnCtx, conversationID, messageInput.Answer); err != nil {
 		return fail(turnStageHistory, err)
 	}
 	userMessage := newUserMessage(messageInput, service.provider)
@@ -627,7 +630,13 @@ func (service *Service) runTurn(
 		return fail(turnStageRunner, err)
 	}
 	modelCtx := WithModelConversation(turnCtx, conversationID)
-	runErr := trace.failure(consumeRunner(agentRunner.Run(withToolPreparing(modelCtx, trace.preparing), input)))
+	runErr := consumeRunner(agentRunner.Run(withToolPreparing(modelCtx, trace.preparing), input))
+	// A Question asked on the last allowed iteration leaves no iteration for the
+	// call that would close the turn. The Question still ends the turn.
+	if errors.Is(runErr, adk.ErrExceedMaxIterations) && trace.questionAsked() && trace.failure(nil) == nil {
+		runErr, trace.final = nil, questionClosing()
+	}
+	runErr = trace.failure(runErr)
 	if runErr != nil {
 		return fail(runnerFailureStage(runErr), runErr)
 	}

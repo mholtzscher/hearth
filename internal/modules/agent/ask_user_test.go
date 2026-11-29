@@ -2,9 +2,14 @@ package agent //nolint:testpackage // Exercises the unexported Question contract
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/cloudwego/eino/schema"
+
+	"github.com/mholtzscher/hearth/internal/modules/agent/sqlite/dbsqlc"
 )
 
 const validQuestionArguments = `{"question":"Which lights?","options":[` +
@@ -137,5 +142,51 @@ func TestValidateMessageInputChecksAnswerShape(t *testing.T) {
 		Text: "Lamps only", Answer: &QuestionAnswer{CallID: "call-1", Selected: []string{"lamps"}},
 	}); err != nil {
 		t.Fatalf("valid answer rejected: %v", err)
+	}
+}
+
+func TestOpenQuestionRequiresAShownResult(t *testing.T) {
+	t.Parallel()
+	row := func(message *schema.Message) dbsqlc.ListMessagesSinceLastUserRow {
+		raw, err := json.Marshal(message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dbsqlc.ListMessagesSinceLastUserRow{Role: string(message.Role), MessageJson: string(raw)}
+	}
+	asked := row(
+		schema.AssistantMessage(
+			"",
+			[]schema.ToolCall{nativeTestCall("ask-1", askUserToolName, validQuestionArguments)},
+		),
+	)
+	result := func(content string, modeledFailure bool) dbsqlc.ListMessagesSinceLastUserRow {
+		message := &schema.Message{Role: schema.Tool, ToolCallID: "ask-1", ToolName: askUserToolName, Content: content}
+		if modeledFailure {
+			message.Extra = map[string]any{modeledToolFailureKey: true}
+		}
+		return row(message)
+	}
+	cases := map[string]struct {
+		rows []dbsqlc.ListMessagesSinceLastUserRow
+		open bool
+	}{
+		"shown": {
+			rows: []dbsqlc.ListMessagesSinceLastUserRow{asked, result(askUserResult, false)},
+			open: true,
+		},
+		"result not saved": {rows: []dbsqlc.ListMessagesSinceLastUserRow{asked}},
+		"rejected":         {rows: []dbsqlc.ListMessagesSinceLastUserRow{asked, result("error: invalid", true)}},
+		"failed call":      {rows: []dbsqlc.ListMessagesSinceLastUserRow{asked, result(failedToolOutcome, false)}},
+		"not asked":        {rows: []dbsqlc.ListMessagesSinceLastUserRow{result(askUserResult, false)}},
+	}
+	for name, test := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			question, open, err := openQuestion(test.rows, "ask-1")
+			if err != nil || open != test.open || (open && question.Question != "Which lights?") {
+				t.Fatalf("openQuestion = %+v, %v, %v; want open=%v", question, open, err, test.open)
+			}
+		})
 	}
 }

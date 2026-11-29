@@ -200,11 +200,11 @@ func (service *Service) checkQuestionAnswer(ctx context.Context, conversationID 
 	if err != nil {
 		return fmt.Errorf("agent question answer: %w", err)
 	}
-	question, err := openQuestion(rows, answer.CallID)
+	question, open, err := openQuestion(rows, answer.CallID)
 	if err != nil {
 		return err
 	}
-	if question == nil {
+	if !open {
 		return messageTextError{detail: "this question is no longer open"}
 	}
 	if !question.accepts(answer.Selected) {
@@ -213,19 +213,19 @@ func (service *Service) checkQuestionAnswer(ctx context.Context, conversationID 
 	return nil
 }
 
-// storedQuestionAnswer reads a user row's answer link; nil when it has none.
-// openQuestion finds the Question callID asked in the latest reply's rows; nil
-// when the reply did not ask it or Core rejected the call.
-func openQuestion(rows []dbsqlc.ListMessagesSinceLastUserRow, callID string) (*Question, error) {
+// openQuestion finds the Question callID asked in the latest reply's rows: an
+// ask_user call whose result shows Core accepted it. It reports false when the
+// reply did not ask it, Core rejected it, or its result was never saved.
+func openQuestion(rows []dbsqlc.ListMessagesSinceLastUserRow, callID string) (Question, bool, error) {
 	var question *Question
+	shown := false
 	for _, row := range rows {
 		var message schema.Message
 		if err := json.Unmarshal([]byte(row.MessageJson), &message); err != nil {
-			return nil, fmt.Errorf("agent question answer: %w", err)
+			return Question{}, false, fmt.Errorf("agent question answer: %w", err)
 		}
-		if message.Role == schema.Tool && message.ToolCallID == callID && message.Extra[modeledToolFailureKey] == true {
-			// A rejected call is not a Question the person saw.
-			question = nil
+		if message.Role == schema.Tool && message.ToolCallID == callID {
+			shown = message.Content == askUserResult && message.Extra[modeledToolFailureKey] != true
 			continue
 		}
 		for _, call := range message.ToolCalls {
@@ -237,9 +237,13 @@ func openQuestion(rows []dbsqlc.ListMessagesSinceLastUserRow, callID string) (*Q
 			}
 		}
 	}
-	return question, nil
+	if !shown || question == nil {
+		return Question{}, false, nil
+	}
+	return *question, true, nil
 }
 
+// storedQuestionAnswer reads a user row's answer link; nil when it has none.
 func storedQuestionAnswer(messageJSON []byte) *QuestionAnswer {
 	var envelope struct {
 		Extra struct {

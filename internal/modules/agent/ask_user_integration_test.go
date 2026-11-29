@@ -142,6 +142,24 @@ func TestAnswerStartsNextTurnWithQuestionInHistory(t *testing.T) {
 	if !errors.As(err, &messageTextError{}) || err.Error() != "this question is no longer open" {
 		t.Fatalf("second answer err=%v", err)
 	}
+	// A stale pick, such as one from a second tab, does not mark the turn failed.
+	if state, hasState := service.TurnState(conversation.ID); hasState {
+		t.Fatalf("stale answer left turn state %+v", state)
+	}
+}
+
+func TestQuestionOnLastIterationStillEndsTurn(t *testing.T) {
+	t.Parallel()
+	script := newAskingModel(t, func(int32, []*schema.Message) *schema.Message {
+		return askCall("ask-1", validQuestionArguments)
+	})
+	service := newTurnService(t, script)
+	service.maxIterations = 1
+	conversation := mustCreateConversation(t, service)
+	turn, err := service.SendMessage(t.Context(), conversation.ID, MessageInput{Text: "Dim the lights"})
+	if err != nil || turn.Reply != "" || script.calls.Load() != 1 {
+		t.Fatalf("turn=%+v err=%v calls=%d", turn, err, script.calls.Load())
+	}
 }
 
 func TestAnswerRejectsPicksTheQuestionDidNotOffer(t *testing.T) {
