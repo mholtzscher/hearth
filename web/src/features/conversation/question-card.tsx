@@ -1,6 +1,7 @@
 import type { DataMessagePartProps } from "@assistant-ui/react";
 import {
   CheckIcon,
+  ChevronRightIcon,
   CircleDashedIcon,
   CircleIcon,
   MessageCircleQuestionMarkIcon,
@@ -15,10 +16,12 @@ import { Card } from "../../components/card";
 import { cn } from "../../lib/utils";
 import { useBlockArrival } from "./arrival";
 import {
+  activityChevron,
   artifactFrame,
   artifactIcon,
   artifactSummary,
   artifactTitle,
+  growDisclosure,
 } from "./artifact-styles";
 import { answerText } from "./questions";
 import type { Question, QuestionPresentation } from "./questions";
@@ -186,22 +189,75 @@ const DecidedOptions = ({
 );
 
 const statusText = (data: QuestionPresentation, picked: number) => {
-  switch (data.state) {
-    case "sending": {
-      return "Sending your answer…";
-    }
-    case "answered": {
-      return "Answered";
-    }
-    case "passed": {
-      return "Answered in your own words";
-    }
-    default: {
-      return data.question.multiple && picked
-        ? `${picked} selected`
-        : "Or type your own answer below.";
-    }
+  if (data.state === "sending") {
+    return "Sending your answer…";
   }
+  return data.question.multiple && picked
+    ? `${picked} selected`
+    : "Or type your own answer below.";
+};
+
+/**
+ * A decided Question folds to its question and outcome, so a long conversation
+ * keeps only the answer in view. Its options open on request.
+ */
+const DecidedQuestion = ({ data }: { data: QuestionPresentation }) => {
+  const arrival = useBlockArrival();
+  const answered = data.state === "answered";
+  return (
+    <Card
+      asChild
+      className={cn("p-0", arrival?.className)}
+      data-reduced-motion={arrival?.["data-reduced-motion"]}
+    >
+      <details
+        data-slot="question-card"
+        data-state={data.state}
+        className={cn("group/question", growDisclosure)}
+      >
+        <summary className="rounded-card grid min-h-11 cursor-pointer list-none grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-2.5 [&::-webkit-details-marker]:hidden">
+          <MessageCircleQuestionMarkIcon
+            aria-hidden="true"
+            className="text-violet size-4"
+          />
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <span className="text-label text-muted-foreground [overflow-wrap:anywhere]">
+              {data.question.question}
+            </span>
+            <span
+              data-slot="question-outcome"
+              className={cn(
+                "flex items-start gap-1.5 [overflow-wrap:anywhere]",
+                answered
+                  ? "text-body text-foreground"
+                  : "text-label text-muted-foreground"
+              )}
+            >
+              {answered && (
+                <CheckIcon
+                  aria-hidden="true"
+                  className="text-violet mt-[3px] size-4 shrink-0"
+                />
+              )}
+              {answered
+                ? answerText(data.question, data.selected)
+                : "Answered in your own words"}
+            </span>
+          </span>
+          <ChevronRightIcon
+            aria-hidden="true"
+            className={cn(
+              activityChevron,
+              "text-muted-foreground group-open/question:rotate-90"
+            )}
+          />
+        </summary>
+        <div className="px-4 pb-4">
+          <DecidedOptions data={data} confirm={false} />
+        </div>
+      </details>
+    </Card>
+  );
 };
 
 /**
@@ -233,6 +289,9 @@ export const QuestionCard = ({
         ? current.filter((value) => value !== id)
         : [...current, id]
     );
+  if (data.state === "answered" || data.state === "passed") {
+    return <DecidedQuestion data={data} />;
+  }
   return (
     <Card
       asChild

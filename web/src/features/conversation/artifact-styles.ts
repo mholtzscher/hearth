@@ -17,3 +17,8 @@ export const artifactAction = (open: boolean, inlineView = false) =>
     open &&
       "text-muted-foreground hover:text-link hover:bg-transparent @max-[440px]:-ms-3"
   );
+
+/** Grow (DESIGN.md, Motion): a disclosure opens to its content height and closes one step faster. */
+export const growDisclosure =
+  "details-content:h-0 details-content:overflow-clip details-content:opacity-0 details-content:transition-[height,opacity,content-visibility] details-content:transition-discrete details-content:duration-state open:details-content:h-auto open:details-content:opacity-100 open:details-content:duration-layout motion-reduce:details-content:transition-[opacity,content-visibility]";
+export const activityChevron = "-ms-0.5 size-3.5 shrink-0 transition-transform";

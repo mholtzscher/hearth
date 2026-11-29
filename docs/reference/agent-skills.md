@@ -149,7 +149,8 @@ returns `answer` on the stored user message.
 The dashboard shows each accepted call as a Question card instead of tool
 activity. The first user message after it decides the card: a pick for that call
 answers it, and any other message passes it over. Only the latest reply's
-Question accepts picks, and only while the composer could send.
+Question accepts picks, and only while the composer could send. A decided card
+folds to its question and outcome; its options open on request.
 
 ## Turn lifetime
 

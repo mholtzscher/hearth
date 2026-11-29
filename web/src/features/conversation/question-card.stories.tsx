@@ -130,7 +130,7 @@ const meta = {
     docs: {
       description: {
         component:
-          "A Question the agent asked with `ask_user`, inside the conversation thread. The person picks from its options, or replies in their own words through the composer. A decided Question keeps every option in place and marks the pick, so the card's height never changes.",
+          "A Question the agent asked with `ask_user`, inside the conversation thread. The person picks from its options, or replies in their own words through the composer. While a pick sends, every option stays in place with the pick marked, so pressing never moves the card. Once decided, the card folds to its question and outcome; its options open on request.",
       },
     },
   },
@@ -232,11 +232,22 @@ export const Answered: Story = {
       ]),
     },
   },
-  play: async ({ canvasElement }) => {
+  play: async ({ canvasElement, userEvent }) => {
     const card = await findCard(canvasElement);
     await expect(card).toHaveAttribute("data-state", "answered");
+    // Folded: the question and the pick, no options.
+    await expect(card).not.toHaveAttribute("open");
+    await expect(
+      card.querySelector("[data-slot=question-outcome]")
+    ).toHaveTextContent("Lamps only");
+    await expect(card.querySelector("[data-chosen]")).not.toBeVisible();
     await expect(within(card).queryByRole("button")).toBeNull();
-    await expect(within(card).getByText("Answered")).toBeVisible();
+    // The options open on request, with the pick marked.
+    await userEvent.click(within(card).getByText(single.question));
+    await expect(card).toHaveAttribute("open");
+    await waitFor(() =>
+      expect(card.querySelector("[data-chosen]")).toBeVisible()
+    );
     await expect(card.querySelector("[data-chosen]")).toHaveTextContent(
       "Lamps only"
     );
@@ -261,8 +272,8 @@ export const AnsweredInOwnWords: Story = {
     const card = await findCard(canvasElement);
     await expect(card).toHaveAttribute("data-state", "passed");
     await expect(
-      within(card).getByText("Answered in your own words")
-    ).toBeVisible();
+      card.querySelector("[data-slot=question-outcome]")
+    ).toHaveTextContent("Answered in your own words");
     await expect(card.querySelector("[data-chosen]")).toBeNull();
   },
 };

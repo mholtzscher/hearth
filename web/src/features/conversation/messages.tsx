@@ -65,6 +65,8 @@ import {
   artifactIcon,
   artifactSummary,
   artifactTitle,
+  activityChevron,
+  growDisclosure,
 } from "./artifact-styles";
 import { AutomationArtifactPreview } from "./automation-artifact-preview";
 import { QuestionCard } from "./question-card";
@@ -445,10 +447,6 @@ const ContextPart = ({ data }: DataMessagePartProps<unknown>) => {
 const activitySummary =
   "flex min-h-7 w-fit max-w-full cursor-pointer list-none items-center gap-2 rounded-md hover:text-foreground pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden";
 const activityIcon = "size-4 shrink-0";
-/** Grow (DESIGN.md, Motion): a disclosure opens to its content height and closes one step faster. */
-const growDisclosure =
-  "details-content:h-0 details-content:overflow-clip details-content:opacity-0 details-content:transition-[height,opacity,content-visibility] details-content:transition-discrete details-content:duration-state open:details-content:h-auto open:details-content:opacity-100 open:details-content:duration-layout motion-reduce:details-content:transition-[opacity,content-visibility]";
-const activityChevron = "-ms-0.5 size-3.5 shrink-0 transition-transform";
 
 /**
  * A pending activity's dashed icon turns while its reply runs (Pending); a
