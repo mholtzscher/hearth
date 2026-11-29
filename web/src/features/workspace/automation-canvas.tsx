@@ -6,10 +6,10 @@ import { Button } from "../../components/button";
 import { Notice, StatusNotice } from "../../components/notice";
 import { pageHeadingClass } from "../../components/page-header";
 import { cn } from "../../lib/utils";
-import { AutomationCard } from "../automations/automation-card";
 import { AutomationEditor } from "../automations/automation-editor";
 import { automationDocumentIssues } from "../automations/document";
 import type { AutomationDraft, DocumentIssue } from "../automations/document";
+import { AutomationGraph } from "../automations/graph/automation-graph";
 import {
   canvasHeader,
   canvasInner,
@@ -411,10 +411,7 @@ export const AutomationCanvasBody = ({
           />
         </fieldset>
       )}
-      <AutomationCard
-        document={draft.document}
-        automationId={draft.base?.automation_id}
-      />
+      <AutomationGraph document={draft.document} headingLevel={3} />
       <p className="text-muted-foreground py-10">
         Draft changes do not execute. Run a saved Automation with Run now on its
         page.

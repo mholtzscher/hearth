@@ -9,9 +9,9 @@ import { Button } from "../../components/button";
 import { Card } from "../../components/card";
 import { Notice } from "../../components/notice";
 import { cn } from "../../lib/utils";
-import { AutomationCard } from "../automations/automation-card";
 import { readAutomationDocument } from "../automations/document";
 import type { AutomationDocument } from "../automations/document";
+import { AutomationGraph } from "../automations/graph/automation-graph";
 import {
   artifactAction,
   artifactFrame,
@@ -176,7 +176,7 @@ export const AutomationArtifactPreview = ({
       </div>
       {error && <Notice role="alert">{error}</Notice>}
       {!open && document && (
-        <AutomationCard document={document} compact headingLevel={4} />
+        <AutomationGraph document={document} headingLevel={4} />
       )}
       {!document && !error && active && (
         <output className="block">Loading Automation…</output>

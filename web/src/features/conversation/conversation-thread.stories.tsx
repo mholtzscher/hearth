@@ -264,7 +264,7 @@ export const AutomationCreatePreview: Story = {
         level: 4,
       })
     ).toBeVisible();
-    await expect(await log.findByText("Household")).toBeVisible();
+    await expect(await log.findByText(/Tell Household/u)).toBeVisible();
     const officeLinks = await log.findAllByRole("link", {
       name: "Office plug (Office plug)",
     });
@@ -291,7 +291,7 @@ export const AutomationReplacePreview: Story = {
         level: 4,
       })
     ).toBeVisible();
-    await expect(await log.findByText("Household")).toBeVisible();
+    await expect(await log.findByText(/Tell Household/u)).toBeVisible();
     const officeLinks = await log.findAllByRole("link", {
       name: "Office plug (Office plug)",
     });
@@ -315,7 +315,7 @@ export const AutomationReferencePreview: Story = {
         level: 4,
       })
     ).toBeVisible();
-    await expect(await log.findByText("Household")).toBeVisible();
+    await expect(await log.findByText(/Tell Household/u)).toBeVisible();
     const officeLinks = await log.findAllByRole("link", {
       name: "Office plug (Office plug)",
     });

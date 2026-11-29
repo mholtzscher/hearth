@@ -84,10 +84,8 @@ export const NewDraft: ApplicationStory = {
       editor.getByRole("option", { name: /Household/u })
     ).toBeInTheDocument();
     await expect(
-      await canvas.findByRole("button", {
-        name: "Inspect child Settle the hallway",
-      })
-    ).toBeVisible();
+      await canvas.findByRole("link", { name: "Settle the hallway" })
+    ).toHaveAttribute("href", `/automations/${childAutomationId}`);
     await expect(
       canvas.getByText(
         "Draft changes do not execute. Run a saved Automation with Run now on its page."
