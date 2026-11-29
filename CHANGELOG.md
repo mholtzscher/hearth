@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.31.0](https://github.com/mholtzscher/hearth/compare/v0.30.0...v0.31.0) (2026-11-29)
+
+
+### Features
+
+* **agent:** shorten the system prompt and publish Command parameter schemas ([#450](https://github.com/mholtzscher/hearth/issues/450)) ([d5cf2e5](https://github.com/mholtzscher/hearth/commit/d5cf2e5310ee0dbec594bdf7455095f0c35cb1fe))
+* **dashboards:** add step lines, a usual-range comparison, and four chart cards ([#453](https://github.com/mholtzscher/hearth/issues/453)) ([531d237](https://github.com/mholtzscher/hearth/commit/531d23762006102001349bdf0df406ec665e8387))
+* **web:** give households an Automation graph, Run history and pages ([#456](https://github.com/mholtzscher/hearth/issues/456)) ([a1b684e](https://github.com/mholtzscher/hearth/commit/a1b684e7386ef0f77a2c7fa8b74f4d7e0f825fce))
+
 ## [0.30.0](https://github.com/mholtzscher/hearth/compare/v0.29.0...v0.30.0) (2026-11-26)
 
 
