@@ -17,6 +17,11 @@ digest on a schedule, and the browser falls back to fixed questions. A starter
 question must not request a Command. Core drops any that starts with a command
 verb. See [starter questions](docs/reference/agent-skills.md#starter-questions).
 
+**Question**: A choice the agent asks the person to make, with two to six
+answers to pick from. Asking ends the agent's turn. The person's pick, or a reply
+in their own words, starts the next turn. See
+[Questions](docs/reference/agent-skills.md#questions).
+
 **Saved dashboard**: An independently persisted view definition with resource
 references and a revision checked on replacement or deletion. It renders current
 data without its source conversation or a model request.

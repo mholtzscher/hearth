@@ -38,6 +38,7 @@ func storedMessageFromRow(row dbsqlc.ListMessagesRow) (StoredMessage, error) {
 	if message.Role == schema.User {
 		stored.ViewContext = retainedViewContext([]byte(row.MessageJson))
 		stored.AutomationContext = rawAutomationContext([]byte(row.MessageJson))
+		stored.Answer = storedQuestionAnswer([]byte(row.MessageJson))
 	}
 	if message.Role == schema.Tool &&
 		(message.ToolName == composeViewToolName || message.ToolName == legacyViewToolName) &&

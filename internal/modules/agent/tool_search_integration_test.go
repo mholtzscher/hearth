@@ -92,9 +92,10 @@ func TestToolSearchTraceAndRetainedSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantInitial := []string{
-		"get_device", "get_entity", "list_devices", "list_entities", "list_labels", "skill", "tool_search",
+		"ask_user", "get_device", "get_entity", "list_devices", "list_entities", "list_labels", "skill", "tool_search",
 	}
 	wantSelected := []string{
+		"ask_user",
 		"echo_text",
 		"get_device",
 		"get_entity",
@@ -173,7 +174,14 @@ func TestToolSearchNoMatchAndMissingResultDoNotSelect(t *testing.T) {
 			); !reflect.DeepEqual(
 				names,
 				[]string{
-					"get_device", "get_entity", "list_devices", "list_entities", "list_labels", "skill", "tool_search",
+					"ask_user",
+					"get_device",
+					"get_entity",
+					"list_devices",
+					"list_entities",
+					"list_labels",
+					"skill",
+					"tool_search",
 				},
 			) {
 				t.Errorf("step %d tools = %v", step, names)

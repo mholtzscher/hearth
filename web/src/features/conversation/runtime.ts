@@ -1,4 +1,9 @@
-import type { AgentMessage, Artifact, TurnEvent } from "../../api/agent";
+import type {
+  AgentMessage,
+  Artifact,
+  QuestionAnswer,
+  TurnEvent,
+} from "../../api/agent";
 
 export type Base = { dashboard_id: string; revision: number } | null;
 interface ToolCall {
@@ -31,6 +36,8 @@ export interface ConversationItem {
   activities: Activity[];
   artifacts: PresentedArtifact[];
   context?: unknown;
+  /** The Question a user message answers. */
+  answer?: QuestionAnswer;
   pendingArtifacts?: PendingArtifact[];
 }
 
@@ -54,6 +61,16 @@ const historyBase = (row: AgentMessage): Base => {
   return null;
 };
 
+const userItem = (row: AgentMessage): ConversationItem => ({
+  id: `row-${row.message_id}`,
+  role: "user",
+  text: row.content,
+  activities: [],
+  artifacts: [],
+  context: row.automation_context ?? row.view_context,
+  ...(row.answer && { answer: row.answer }),
+});
+
 export const projectHistory = (rows: AgentMessage[]): ConversationItem[] => {
   const output: ConversationItem[] = [];
   let base: Base = null;
@@ -62,18 +79,10 @@ export const projectHistory = (rows: AgentMessage[]): ConversationItem[] => {
   const occurrences = new Map<string, number>();
   for (const row of rows) {
     if (row.role === "user") {
-      const context = row.automation_context ?? row.view_context;
       base = historyBase(row);
       batch = undefined;
       occurrences.clear();
-      output.push({
-        id: `row-${row.message_id}`,
-        role: "user",
-        text: row.content,
-        activities: [],
-        artifacts: [],
-        context,
-      });
+      output.push(userItem(row));
     } else if (row.role === "assistant") {
       const calls = row.calls ?? [];
       batch = {

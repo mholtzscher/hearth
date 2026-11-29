@@ -152,6 +152,16 @@ describe("conversation projections", () => {
     }
   );
 
+  it("keeps the Question a stored message answers", () => {
+    const answer = { call_id: "ask-1", selected: ["lamps"] };
+    const [answered, plain] = projectHistory([
+      row(4, "user", { content: "Lamps only", answer }),
+      row(6, "user", { content: "Thanks" }),
+    ]);
+    expect(answered?.answer).toStrictEqual(answer);
+    expect(plain).not.toHaveProperty("answer");
+  });
+
   it("groups consecutive assistant messages into one reply per user turn", () => {
     const replies = groupReplies([
       { id: "u1", role: "user", text: "temps", activities: [], artifacts: [] },

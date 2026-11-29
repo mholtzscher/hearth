@@ -74,6 +74,8 @@ func (service *Service) newAgentRunner(ctx context.Context, trace *turnTrace, dr
 	if err != nil {
 		return nil, err
 	}
+	// ask_user stays visible: deciding to ask should not wait on a tool search.
+	staticTools = append(staticTools, askUserTool{})
 	handlers := []adk.ChatModelAgentMiddleware{skills, repair}
 	if search != nil {
 		handlers = append(handlers, search)

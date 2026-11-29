@@ -39,6 +39,14 @@ type turnTrace struct {
 	emitMu         sync.Mutex
 	tools          []string
 	final          *schema.Message
+	// asked is set once an ask_user call succeeds; the turn then ends.
+	asked bool
+}
+
+func (trace *turnTrace) questionAsked() bool {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	return trace.asked
 }
 
 type committedArtifact struct {
@@ -68,6 +76,12 @@ func (trace *turnTrace) AfterModelRewriteState(
 	_ *adk.ModelContext,
 ) (context.Context, *adk.ChatModelAgentState, error) {
 	message := state.Messages[len(state.Messages)-1]
+	// The closing message stands in for a model call that never ran, so the
+	// stored turn ends with the Question and its tool result.
+	if isQuestionClosing(message) {
+		trace.final = message
+		return ctx, state, nil
+	}
 	if err := trace.service.persistMessage(ctx, trace.conversationID, message); err != nil {
 		return ctx, state, tracePersistError{err: err}
 	}
@@ -121,26 +135,43 @@ func (trace *turnTrace) WrapInvokableToolCall(
 				Result: truncateEventResult(result),
 			},
 		)
-		if err == nil && !status.modeledFailure && call.Name == composeViewToolName {
-			if artifact, parseErr := dashboards.ParseArtifact([]byte(output)); parseErr == nil {
-				projected := viewArtifact(artifact)
-				trace.mu.Lock()
-				trace.artifacts = append(trace.artifacts, committedArtifact{rowID: rowID, artifact: projected})
-				trace.mu.Unlock()
-				trace.emitEvent(TurnEvent{Type: EventViewPresented, CallID: call.CallID, Artifact: &projected})
-			}
-		}
-		if err == nil && !status.modeledFailure && call.Name == "present_automation" {
-			if artifact, parseErr := automations.ParseArtifact([]byte(output)); parseErr == nil {
-				projected := automationArtifact(artifact)
-				trace.mu.Lock()
-				trace.artifacts = append(trace.artifacts, committedArtifact{rowID: rowID, artifact: projected})
-				trace.mu.Unlock()
-				trace.emitEvent(TurnEvent{Type: EventAutomationPresented, CallID: call.CallID, Artifact: &projected})
-			}
+		if err == nil && !status.modeledFailure {
+			trace.recordAccepted(call, rowID, output)
 		}
 		return output, err
 	}, nil
+}
+
+// recordAccepted notes what an accepted call changed for the rest of the turn:
+// a shown Question ends it, and a committed presentation is announced.
+func (trace *turnTrace) recordAccepted(call *adk.ToolContext, rowID int64, output string) {
+	var projected Artifact
+	var eventType string
+	switch call.Name {
+	case askUserToolName:
+		trace.mu.Lock()
+		trace.asked = true
+		trace.mu.Unlock()
+		return
+	case composeViewToolName:
+		artifact, err := dashboards.ParseArtifact([]byte(output))
+		if err != nil {
+			return
+		}
+		projected, eventType = viewArtifact(artifact), EventViewPresented
+	case "present_automation":
+		artifact, err := automations.ParseArtifact([]byte(output))
+		if err != nil {
+			return
+		}
+		projected, eventType = automationArtifact(artifact), EventAutomationPresented
+	default:
+		return
+	}
+	trace.mu.Lock()
+	trace.artifacts = append(trace.artifacts, committedArtifact{rowID: rowID, artifact: projected})
+	trace.mu.Unlock()
+	trace.emitEvent(TurnEvent{Type: eventType, CallID: call.CallID, Artifact: &projected})
 }
 
 // toolPreparingKey carries the turn's callback for tool calls the model has

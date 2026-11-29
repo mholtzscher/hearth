@@ -22,6 +22,9 @@ func newUserMessage(input MessageInput, provider Provider) *schema.Message {
 	if input.AutomationContext != nil {
 		message.Extra[automationContextKey] = input.AutomationContext
 	}
+	if input.Answer != nil {
+		message.Extra[questionAnswerKey] = input.Answer
+	}
 	return message
 }
 
@@ -30,6 +33,8 @@ type MessageInput struct {
 	Text              string             `json:"text"                         minLength:"1" maxLength:"4000"`
 	ViewContext       *ViewContext       `json:"view_context,omitempty"`
 	AutomationContext *AutomationContext `json:"automation_context,omitempty"`
+	// Answer marks Text as the person's pick for an open Question.
+	Answer *QuestionAnswer `json:"answer,omitempty"`
 }
 
 // ViewContext contains the user's draft and optional saved base.
@@ -107,6 +112,9 @@ func validateMessageInput(input MessageInput) error {
 		if err := input.ViewContext.validate(); err != nil {
 			return messageTextError{detail: "invalid view context"}
 		}
+	}
+	if input.Answer != nil {
+		return input.Answer.validate()
 	}
 	return nil
 }

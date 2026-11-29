@@ -1,6 +1,7 @@
 import { createConversation, loadHistory, streamTurn } from "../../api/agent";
 import type {
   ConversationHistory,
+  QuestionAnswer,
   SelectedContext,
   TurnState,
 } from "../../api/agent";
@@ -28,6 +29,8 @@ interface SendOptions {
   context: SelectedContext | undefined;
   draftVersion: number;
   onCreated: (id: string) => void;
+  /** Marks the text as the person's pick for an open Question. */
+  answer?: QuestionAnswer;
 }
 const turnBase = (context: SelectedContext | undefined) => {
   if (
@@ -49,6 +52,21 @@ export const FOLLOW_INTERVAL_MS = 2000;
 
 const lastUser = (items: ConversationItem[]) =>
   items.findLast((item) => item.role === "user");
+
+/** The sent prompt, shown until history records it. */
+const pendingUser = (
+  prompt: string,
+  context: SelectedContext | undefined,
+  answer: QuestionAnswer | undefined
+): ConversationItem => ({
+  id: `pending-user-${crypto.randomUUID()}`,
+  role: "user",
+  text: prompt,
+  activities: [],
+  artifacts: [],
+  context,
+  ...(answer && { answer }),
+});
 
 /** A turn this page sent, followed or reconciled after its stream ended. */
 interface SentTurn {
@@ -494,7 +512,7 @@ export class ConversationSession {
   }
 
   private async run(prompt: string, options: SendOptions) {
-    const { context, draftVersion, onCreated } = options;
+    const { context, draftVersion, onCreated, answer } = options;
     const controller = new AbortController();
     this.request = controller;
     const base = turnBase(context);
@@ -511,14 +529,7 @@ export class ConversationSession {
       failedPrompt: "",
       failedTurn: "",
       live,
-      optimistic: {
-        id: `pending-user-${crypto.randomUUID()}`,
-        role: "user",
-        text: prompt,
-        activities: [],
-        artifacts: [],
-        context,
-      },
+      optimistic: pendingUser(prompt, context, answer),
     });
     let handedOff = false;
     let streaming = false;
@@ -560,7 +571,8 @@ export class ConversationSession {
             this.present({ artifact: event.artifact, base }, draftVersion);
           }
         },
-        controller.signal
+        controller.signal,
+        answer
       );
       if (controller.signal.aborted) {
         return;

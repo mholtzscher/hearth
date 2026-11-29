@@ -5,7 +5,10 @@ import {
 import type { ComponentProps, ReactNode } from "react";
 import { useMemo, useRef, useSyncExternalStore } from "react";
 
+import type { QuestionAnswer } from "../src/api/agent";
 import { ConversationThread } from "../src/features/conversation/conversation-thread";
+import { QuestionAnswers } from "../src/features/conversation/question-card";
+import { questionStates } from "../src/features/conversation/questions";
 import { groupReplies } from "../src/features/conversation/runtime";
 import { FALLBACK_STARTER_QUESTIONS } from "../src/features/conversation/starter-questions";
 import {
@@ -42,29 +45,39 @@ const useFixtureRuntime = (
     [items, optimistic, live, queued]
   );
   const replies = useMemo(() => groupReplies(allItems), [allItems]);
+  const questions = useMemo(() => questionStates(replies), [replies]);
   const messageId = useTurnMessageIds(key, replies, optimistic?.id);
+  const sendBlocked = sendIsBlocked({
+    busy,
+    loading,
+    needsRecovery,
+    saving,
+    editorValid,
+  });
   const runtime = useExternalStoreRuntime({
     messages: replies,
     isRunning: busy,
     isLoading: loading,
-    isSendDisabled: sendIsBlocked({
-      busy,
-      loading,
-      needsRecovery,
-      saving,
-      editorValid,
-    }),
+    isSendDisabled: sendBlocked,
     suggestions: FALLBACK_STARTER_QUESTIONS,
     convertMessage: (item, index) =>
-      convertMessage(item, messageId(item, index), busy),
+      convertMessage(item, messageId(item, index), busy, undefined, questions),
     onNew: (message) => {
       conversation.send(promptText(message));
       return Promise.resolve();
     },
   });
+  const questionActions = {
+    answer: (callId: string, text: string, selected: string[]) => {
+      const answer: QuestionAnswer = { call_id: callId, selected };
+      conversation.send(text, answer);
+    },
+    disabled: sendBlocked,
+  };
   return {
     state,
     runtime,
+    questionActions,
     empty: allItems.length === 0,
     messageCount: replies.length,
   };
@@ -100,29 +113,29 @@ export const FixtureConversationThread = ({
 }: ComponentProps<typeof ConversationThread> & {
   conversation: FixtureConversation;
 }) => {
-  const { state, runtime, empty, messageCount } = useFixtureRuntime(
-    conversation,
-    args
-  );
+  const { state, runtime, questionActions, empty, messageCount } =
+    useFixtureRuntime(conversation, args);
   // Story args are serialized between stories; a mounted textarea must not end up in them.
   const prompt = useRef<HTMLTextAreaElement>(null);
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <ConversationThread
-        {...props}
-        state={{
-          ...args,
-          empty,
-          loading: state.loading,
-          busy: state.busy,
-          error: state.error,
-          failedPrompt: state.failedPrompt,
-          needsRecovery: state.needsRecovery,
-          queued: state.queued,
-        }}
-        display={{ ...display, threadKey: state.key, messageCount }}
-        composer={{ ...composer, prompt }}
-      />
+      <QuestionAnswers value={questionActions}>
+        <ConversationThread
+          {...props}
+          state={{
+            ...args,
+            empty,
+            loading: state.loading,
+            busy: state.busy,
+            error: state.error,
+            failedPrompt: state.failedPrompt,
+            needsRecovery: state.needsRecovery,
+            queued: state.queued,
+          }}
+          display={{ ...display, threadKey: state.key, messageCount }}
+          composer={{ ...composer, prompt }}
+        />
+      </QuestionAnswers>
     </AssistantRuntimeProvider>
   );
 };

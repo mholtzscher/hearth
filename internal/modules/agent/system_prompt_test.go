@@ -19,6 +19,8 @@ func TestAgentGuidanceKeepsSafetyRules(t *testing.T) {
 		// Discovery and values.
 		{"prompt", prompt, "Never invent an ID"},
 		{"prompt", prompt, "ask the user instead of guessing"},
+		{"prompt", prompt, "never ask what a tool can find out"},
+		{"ask_user", askUserDescription, "do not call Command tools in the same batch"},
 		{"prompt", prompt, "Missing readings are unknown, not zero or idle"},
 		{"prompt", prompt, "A name does not establish what an Entity controls or which units it uses"},
 		{"prompt", prompt, "Do not interchange them"},
