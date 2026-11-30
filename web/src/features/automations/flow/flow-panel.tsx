@@ -1,5 +1,5 @@
 import { XIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import type { JsonPath } from "../../../api/automation-json";
@@ -29,7 +29,13 @@ import {
   replaceAt,
 } from "./flow-edits";
 import type { EditContext } from "./flow-edits";
-import { DurationInput, Field, LazyInput, SourceEditor } from "./flow-fields";
+import {
+  DurationInput,
+  Field,
+  HeldBack,
+  LazyInput,
+  SourceEditor,
+} from "./flow-fields";
 import type { FlowNodeData } from "./flow-model";
 import { kindLabel } from "./flow-parts";
 import type { FlowRunNode } from "./flow-run";
@@ -43,12 +49,28 @@ const useEditorContext = (
   facts: FlowFacts,
   commit: Commit,
   onValidityChange: ((valid: boolean) => void) | undefined
-): Context => {
+): Context & { hold: (key: string, held: boolean) => void } => {
   const [invalidFields, setInvalidFields] = useState<Record<string, string>>(
     {}
   );
   // Text a field can't accept yet holds Save back; closing the panel drops it.
   const valid = Object.keys(invalidFields).length === 0;
+  const setInvalid = useCallback(
+    (key: string, value: string | null) =>
+      setInvalidFields((previous) => {
+        if (value !== null) {
+          return { ...previous, [key]: value };
+        }
+        return Object.fromEntries(
+          Object.entries(previous).filter(([field]) => field !== key)
+        );
+      }),
+    []
+  );
+  const hold = useCallback(
+    (key: string, held: boolean) => setInvalid(key, held ? "" : null),
+    [setInvalid]
+  );
   // The host may pass a new callback each render; only closing resets validity.
   const report = useRef(onValidityChange);
   useEffect(() => {
@@ -73,17 +95,19 @@ const useEditorContext = (
       commit((doc) => editAutomationDocument(doc, path, raw));
     },
     sequence: (path, update) => {
-      commit((doc) => sequenceDocument(doc, path, update));
+      commit((doc) => {
+        // Keys hold array indices, so a held-back draft could land elsewhere.
+        if (!valid) {
+          throw new Error(
+            "Fix or reset the highlighted field before adding or removing parts."
+          );
+        }
+        return sequenceDocument(doc, path, update);
+      });
     },
     invalid: invalidFields,
-    setInvalid: (key, value) =>
-      setInvalidFields((previous) =>
-        value === null
-          ? Object.fromEntries(
-              Object.entries(previous).filter(([field]) => field !== key)
-            )
-          : { ...previous, [key]: value }
-      ),
+    setInvalid,
+    hold,
   };
 };
 
@@ -202,6 +226,13 @@ const StepFields = ({
               value={step.destination_id}
               onChange={(event) => set("destination_id", event.target.value)}
             >
+              {!facts.destinations.some(
+                (destination) => destination.id === step.destination_id
+              ) && (
+                <option value={step.destination_id}>
+                  {step.destination_id}
+                </option>
+              )}
               {facts.destinations.map((destination) => (
                 <option key={destination.id} value={destination.id}>
                   {destination.name}
@@ -423,22 +454,54 @@ const ViewPanel = ({ data, document, refs, run, onClose }: FlowPanelProps) => {
   );
 };
 
+/** Move a Step, or a whole check, one place within its sequence. */
+const StepMoves = ({ path, commit }: { path: JsonPath; commit: Commit }) => (
+  <>
+    <Button
+      variant="outline"
+      disabled={Number(path.at(-1)) === 0}
+      onClick={() => commit((doc) => moveStep(doc, path, -1))}
+    >
+      Move up
+    </Button>
+    <Button
+      variant="outline"
+      onClick={() => commit((doc) => moveStep(doc, path, 1))}
+    >
+      Move down
+    </Button>
+  </>
+);
+
 /** What the floating panel beside the selected card shows. */
 export const FlowPanel = (props: FlowPanelProps) =>
   props.editable ? <EditPanel {...props} /> : <ViewPanel {...props} />;
 
-const EditPanel = ({
+/** Holds the panel's field validity, which Save waits on, around its body. */
+const EditPanel = (props: FlowPanelProps) => {
+  const ctx = useEditorContext(
+    props.document,
+    props.facts,
+    props.commit,
+    props.onValidityChange
+  );
+  return (
+    <HeldBack.Provider value={ctx.hold}>
+      <EditPanelBody {...props} ctx={ctx} />
+    </HeldBack.Provider>
+  );
+};
+
+const EditPanelBody = ({
   data,
   document,
-  facts,
   editContext,
   commit,
-  onValidityChange,
   onClose,
-}: FlowPanelProps) => {
+  ctx,
+}: FlowPanelProps & { ctx: Context }) => {
   const words = useFlowWords();
   const phone = usePhoneLayout();
-  const ctx = useEditorContext(document, facts, commit, onValidityChange);
   const { triggers } = document.definition;
   switch (data.kind) {
     case "start": {
@@ -529,7 +592,6 @@ const EditPanel = ({
     }
     case "step": {
       const { step, path } = data;
-      const index = Number(path.at(-1));
       return (
         <>
           <Header
@@ -547,19 +609,7 @@ const EditPanel = ({
           </Section>
           <Section>
             <div className="flex flex-wrap gap-2">
-              <Button
-                variant="outline"
-                disabled={index === 0}
-                onClick={() => commit((doc) => moveStep(doc, path, -1))}
-              >
-                Move up
-              </Button>
-              <Button
-                variant="outline"
-                onClick={() => commit((doc) => moveStep(doc, path, 1))}
-              >
-                Move down
-              </Button>
+              <StepMoves path={path} commit={commit} />
               <Button
                 variant="destructive"
                 onClick={() =>
@@ -635,6 +685,7 @@ const EditPanel = ({
                     Add Steps for No
                   </Button>
                 )}
+                <StepMoves path={path} commit={commit} />
                 {remove}
               </div>
             </Section>
@@ -726,6 +777,7 @@ const EditPanel = ({
                   Add Otherwise
                 </Button>
               )}
+              <StepMoves path={path} commit={commit} />
               {remove}
             </div>
           </Section>

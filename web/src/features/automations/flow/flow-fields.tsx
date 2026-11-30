@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { createContext, useContext, useEffect, useId, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 
 import { formatJsonSource } from "../../../api/automation-json";
@@ -26,18 +26,57 @@ export const Field = ({
   </label>
 );
 
+/**
+ * Where a field reports text the definition refused, so the host holds Save
+ * back while the form shows something other than what would be saved. The
+ * edit panel provides it; without it a refused field goes back to its value.
+ */
+export const HeldBack = createContext<
+  ((key: string, held: boolean) => void) | null
+>(null);
+
+const useHeldBack = () => {
+  const report = useContext(HeldBack);
+  const key = useId();
+  useEffect(() => () => report?.(key, false), [report, key]);
+  return {
+    available: report !== null,
+    hold: (held: boolean) => report?.(key, held),
+  };
+};
+
+/** False when the definition refused the edit; true or nothing when it took. */
+type Committed = boolean | undefined;
+
 type LazyProps = {
   value: string;
-  onCommit: (value: string) => void;
+  onCommit: (value: string) => Committed;
 } & Omit<ComponentProps<typeof Input>, "value" | "onChange">;
 
 const LazyDraft = ({ value, onCommit, ...props }: LazyProps) => {
   const [draft, setDraft] = useState(value);
-  const done = () => draft !== value && onCommit(draft);
+  const [refused, setRefused] = useState(false);
+  const held = useHeldBack();
+  const settle = (next: boolean) => {
+    setRefused(next);
+    held.hold(next);
+  };
+  const done = () => {
+    if (draft === value) {
+      settle(false);
+    } else if (onCommit(draft) === false) {
+      if (held.available) {
+        settle(true);
+      } else {
+        setDraft(value);
+      }
+    }
+  };
   return (
     <Input
       {...props}
       value={draft}
+      aria-invalid={refused || props["aria-invalid"]}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={done}
       onKeyDown={(event) => {
@@ -47,6 +86,7 @@ const LazyDraft = ({ value, onCommit, ...props }: LazyProps) => {
         }
         if (event.key === "Escape") {
           setDraft(value);
+          settle(false);
         }
       }}
     />
@@ -71,7 +111,7 @@ export const DurationInput = ({
   className,
 }: {
   ms: number;
-  onCommit: (ms: number) => void;
+  onCommit: (ms: number) => Committed;
   className?: string;
 }) => {
   const unit =
@@ -114,9 +154,10 @@ const SourceDraft = ({
 }: {
   current: string;
   label: string;
-  onApply: (draft: string) => void;
+  onApply: (draft: string) => boolean;
 }) => {
   const [draft, setDraft] = useState(current);
+  const held = useHeldBack();
   return (
     <details>
       <summary className="text-caption text-muted-foreground cursor-pointer py-1">
@@ -134,14 +175,17 @@ const SourceDraft = ({
           <Button
             variant="outline"
             disabled={draft === current}
-            onClick={() => onApply(draft)}
+            onClick={() => held.hold(!onApply(draft))}
           >
             Apply
           </Button>
           <Button
             variant="ghost"
             disabled={draft === current}
-            onClick={() => setDraft(current)}
+            onClick={() => {
+              setDraft(current);
+              held.hold(false);
+            }}
           >
             Reset
           </Button>

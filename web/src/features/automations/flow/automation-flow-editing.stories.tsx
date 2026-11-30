@@ -292,3 +292,86 @@ export const PanelFitsOnScreen: Story = {
     });
   },
 };
+
+/** A refused Parameters edit stays on screen and holds Save back until reset. */
+export const RefusedTextHoldsSave: Story = {
+  name: "Refused text holds Save",
+  args: { onValidityChange: fn() },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "dim"));
+    const parameters = await canvas.findByLabelText("Parameters");
+    await userEvent.clear(parameters);
+    await userEvent.type(parameters, "{{{Enter}");
+    await expect(parameters).toHaveAttribute("aria-invalid", "true");
+    await expect(parameters).toHaveValue("{");
+    await waitFor(() =>
+      expect(args.onValidityChange).toHaveBeenLastCalledWith(false)
+    );
+    await userEvent.type(parameters, "{Escape}");
+    await waitFor(() =>
+      expect(args.onValidityChange).toHaveBeenLastCalledWith(true)
+    );
+  },
+};
+
+/** While a field is held back, Triggers can't be added or removed under it. */
+export const NoRemovalWhileInvalid: Story = {
+  name: "No removal while a field is invalid",
+  args: { document: porchDocument },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(await canvas.findByLabelText(/^When:/u));
+    const summary = await canvas.findByText(/observation · motion/u);
+    const trigger = summary.closest("details");
+    if (!trigger?.open) {
+      await userEvent.click(summary);
+    }
+    const operand = await within(trigger ?? canvasElement).findByLabelText(
+      /^Operand/u
+    );
+    await userEvent.clear(operand);
+    await userEvent.type(operand, "{{");
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Remove Trigger" })
+    );
+    await expect(
+      await canvas.findByText(/Fix or reset the highlighted field/u)
+    ).toBeVisible();
+    await expect(args.onChange).not.toHaveBeenCalled();
+  },
+};
+
+/** On a phone a whole check moves with Move up and Move down. */
+export const MoveACheckOnAPhone: Story = {
+  name: "Move a check on a phone",
+  globals: phone,
+  args: { document: goodnightDocument },
+  play: async ({ args, canvasElement }) => {
+    const body = within(canvasElement.ownerDocument.body);
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "lock-check"));
+    const sheet = await body.findByRole("dialog");
+    await userEvent.click(
+      within(sheet).getByRole("button", { name: "Move down" })
+    );
+    await waitFor(() => expect(args.onChange).toHaveBeenCalled());
+  },
+};
+
+const unknownDestination = readAutomationDocument(
+  `{"name":"Lost","enabled":false,"triggers":[],"steps":[{"id":"say","kind":"notification","destination_id":"ndst_01920000-0000-7000-8000-0000000000ff","title":"Hello","message":"Hi"}]}`
+);
+
+/** A Message's destination shows even when it is missing from the list. */
+export const UnknownDestination: Story = {
+  name: "Unknown destination",
+  args: { document: unknownDestination },
+  play: async ({ canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "say"));
+    await expect(await canvas.findByLabelText("Send to")).toHaveValue(
+      "ndst_01920000-0000-7000-8000-0000000000ff"
+    );
+  },
+};
