@@ -228,7 +228,7 @@ export const TriggerText = ({
   }
 };
 /** A Choose branch reads as its position and Condition. */
-export const ChoosePathTitle = ({
+const ChoosePathTitle = ({
   ctx,
   index,
   condition,

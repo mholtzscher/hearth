@@ -100,3 +100,5 @@ export const useFlowHistory = (
     handleDismissError: () => setError(null),
   };
 };
+
+export type FlowHistory = ReturnType<typeof useFlowHistory>;

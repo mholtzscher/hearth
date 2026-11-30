@@ -22,11 +22,13 @@ import type { AutomationDocument } from "../document";
 import { RunDetails } from "../graph/run-details";
 import { TriggerEditor } from "../trigger-editor";
 import {
+  addOnlyIf,
   addSide,
   deleteStep,
   moveStep,
-  removeSide,
   replaceAt,
+  setField,
+  siblingCount,
 } from "./flow-edits";
 import type { EditContext } from "./flow-edits";
 import {
@@ -84,12 +86,6 @@ const useEditorContext = (
     document,
     resources: {
       entities: [...facts.entities],
-      automations: [],
-      destinations: facts.destinations.map((destination) => ({
-        ...destination,
-        available: true,
-      })),
-      functions: [],
     },
     apply: (path, raw) => {
       commit((doc) => editAutomationDocument(doc, path, raw));
@@ -148,7 +144,7 @@ const StepFields = ({
 }) => {
   const { facts } = useFlowWords();
   const set = (key: string, value: unknown) =>
-    commit((doc) => replaceAt(doc, [...path, key], JSON.stringify(value)));
+    commit((doc) => setField(doc, [...path, key], value));
   switch (step.kind) {
     case "delay": {
       return (
@@ -291,7 +287,6 @@ const StepFields = ({
 export interface FlowPanelProps {
   data: FlowNodeData;
   document: AutomationDocument;
-  facts: FlowFacts;
   /** Names for the exact configuration and Run evidence. */
   refs: ReadReferences;
   editable: boolean;
@@ -389,7 +384,8 @@ const Exact = ({
   }
 };
 
-const viewTitle = (
+/** What a card's panel is called: its kind, and what it does. */
+export const panelTitle = (
   data: FlowNodeData,
   words: ReturnType<typeof useFlowWords>,
   triggers: AutomationDocument["definition"]["triggers"]
@@ -429,7 +425,11 @@ const viewTitle = (
 const ViewPanel = ({ data, document, refs, run, onClose }: FlowPanelProps) => {
   const words = useFlowWords();
   const household = useHouseholdTime();
-  const { label, title } = viewTitle(data, words, document.definition.triggers);
+  const { label, title } = panelTitle(
+    data,
+    words,
+    document.definition.triggers
+  );
   const exact = <Exact data={data} refs={refs} />;
   return (
     <>
@@ -455,23 +455,35 @@ const ViewPanel = ({ data, document, refs, run, onClose }: FlowPanelProps) => {
 };
 
 /** Move a Step, or a whole check, one place within its sequence. */
-const StepMoves = ({ path, commit }: { path: JsonPath; commit: Commit }) => (
-  <>
-    <Button
-      variant="outline"
-      disabled={Number(path.at(-1)) === 0}
-      onClick={() => commit((doc) => moveStep(doc, path, -1))}
-    >
-      Move up
-    </Button>
-    <Button
-      variant="outline"
-      onClick={() => commit((doc) => moveStep(doc, path, 1))}
-    >
-      Move down
-    </Button>
-  </>
-);
+const StepMoves = ({
+  document,
+  path,
+  commit,
+}: {
+  document: AutomationDocument;
+  path: JsonPath;
+  commit: Commit;
+}) => {
+  const index = Number(path.at(-1));
+  return (
+    <>
+      <Button
+        variant="outline"
+        disabled={index === 0}
+        onClick={() => commit((doc) => moveStep(doc, path, -1))}
+      >
+        Move up
+      </Button>
+      <Button
+        variant="outline"
+        disabled={index === siblingCount(document, path) - 1}
+        onClick={() => commit((doc) => moveStep(doc, path, 1))}
+      >
+        Move down
+      </Button>
+    </>
+  );
+};
 
 /** What the floating panel beside the selected card shows. */
 export const FlowPanel = (props: FlowPanelProps) =>
@@ -479,14 +491,19 @@ export const FlowPanel = (props: FlowPanelProps) =>
 
 /** Holds the panel's field validity, which Save waits on, around its body. */
 const EditPanel = (props: FlowPanelProps) => {
+  const words = useFlowWords();
   const ctx = useEditorContext(
     props.document,
-    props.facts,
+    words.facts,
     props.commit,
     props.onValidityChange
   );
   return (
     <HeldBack.Provider value={ctx.hold}>
+      <Header
+        {...panelTitle(props.data, words, props.document.definition.triggers)}
+        onClose={props.onClose}
+      />
       <EditPanelBody {...props} ctx={ctx} />
     </HeldBack.Provider>
   );
@@ -500,22 +517,17 @@ const EditPanelBody = ({
   onClose,
   ctx,
 }: FlowPanelProps & { ctx: Context }) => {
-  const words = useFlowWords();
   const phone = usePhoneLayout();
-  const { triggers } = document.definition;
   switch (data.kind) {
     case "start": {
       return (
         <>
-          <Header label="When" title="What starts it" onClose={onClose} />
           <Section title="Automation">
             <Field label="Name">
               <LazyInput
                 value={document.definition.name}
                 onCommit={(value) =>
-                  commit((doc) =>
-                    replaceAt(doc, ["name"], JSON.stringify(value))
-                  )
+                  commit((doc) => setField(doc, ["name"], value))
                 }
               />
             </Field>
@@ -525,9 +537,7 @@ const EditPanelBody = ({
                 aria-label="Automatic Runs"
                 checked={document.definition.enabled}
                 onCheckedChange={(checked) =>
-                  commit((doc) =>
-                    replaceAt(doc, ["enabled"], JSON.stringify(checked))
-                  )
+                  commit((doc) => setField(doc, ["enabled"], checked))
                 }
               />
             </div>
@@ -537,22 +547,7 @@ const EditPanelBody = ({
             {!document.definition.conditions && editContext.entityId && (
               <Button
                 variant="outline"
-                onClick={() =>
-                  commit((doc) =>
-                    replaceAt(
-                      doc,
-                      ["conditions"],
-                      JSON.stringify({
-                        id: "only_if",
-                        kind: "entity_state",
-                        entity_id: editContext.entityId,
-                        value_pointer: "",
-                        operator: "eq",
-                        operand: true,
-                      })
-                    )
-                  )
-                }
+                onClick={() => commit((doc) => addOnlyIf(doc, editContext))}
               >
                 Add an Only if
               </Button>
@@ -564,11 +559,6 @@ const EditPanelBody = ({
     case "admission": {
       return (
         <>
-          <Header
-            label="Only if"
-            title={words.condition(data.condition, data.path, triggers)}
-            onClose={onClose}
-          />
           <Section>
             <Condition
               ctx={ctx}
@@ -581,7 +571,8 @@ const EditPanelBody = ({
             <Button
               variant="destructive"
               onClick={() =>
-                commit((doc) => removeSide(doc, ["conditions"])) && onClose()
+                commit((doc) => replaceAt(doc, ["conditions"], undefined)) &&
+                onClose()
               }
             >
               Remove Only if
@@ -594,11 +585,6 @@ const EditPanelBody = ({
       const { step, path } = data;
       return (
         <>
-          <Header
-            label={kindLabel[step.kind]}
-            title={words.step(step)}
-            onClose={onClose}
-          />
           <Section>
             <StepFields
               document={document}
@@ -609,7 +595,7 @@ const EditPanelBody = ({
           </Section>
           <Section>
             <div className="flex flex-wrap gap-2">
-              <StepMoves path={path} commit={commit} />
+              <StepMoves document={document} path={path} commit={commit} />
               <Button
                 variant="destructive"
                 onClick={() =>
@@ -647,15 +633,6 @@ const EditPanelBody = ({
       if (step.kind === "if") {
         return (
           <>
-            <Header
-              label="Check"
-              title={words.condition(
-                step.conditions,
-                [...path, "conditions"],
-                triggers
-              )}
-              onClose={onClose}
-            />
             <Section title="Continue on Yes when">
               <Condition
                 ctx={ctx}
@@ -670,7 +647,9 @@ const EditPanelBody = ({
                   <Button
                     variant="outline"
                     onClick={() =>
-                      commit((doc) => removeSide(doc, [...path, "else"]))
+                      commit((doc) =>
+                        replaceAt(doc, [...path, "else"], undefined)
+                      )
                     }
                   >
                     Remove the No Steps
@@ -685,7 +664,7 @@ const EditPanelBody = ({
                     Add Steps for No
                   </Button>
                 )}
-                <StepMoves path={path} commit={commit} />
+                <StepMoves document={document} path={path} commit={commit} />
                 {remove}
               </div>
             </Section>
@@ -694,11 +673,6 @@ const EditPanelBody = ({
       }
       return (
         <>
-          <Header
-            label="Choose"
-            title={`${step.branches.length} choice${step.branches.length === 1 ? "" : "s"}`}
-            onClose={onClose}
-          />
           {step.branches.map((branch, index) => (
             <Section key={branch.id} title={`Choice ${index + 1}`}>
               <Condition
@@ -738,7 +712,7 @@ const EditPanelBody = ({
                     variant="ghost"
                     onClick={() =>
                       commit((doc) =>
-                        removeSide(doc, [...path, "branches", index])
+                        replaceAt(doc, [...path, "branches", index], undefined)
                       )
                     }
                   >
@@ -762,7 +736,9 @@ const EditPanelBody = ({
                 <Button
                   variant="outline"
                   onClick={() =>
-                    commit((doc) => removeSide(doc, [...path, "default"]))
+                    commit((doc) =>
+                      replaceAt(doc, [...path, "default"], undefined)
+                    )
                   }
                 >
                   Remove Otherwise
@@ -777,7 +753,7 @@ const EditPanelBody = ({
                   Add Otherwise
                 </Button>
               )}
-              <StepMoves path={path} commit={commit} />
+              <StepMoves document={document} path={path} commit={commit} />
               {remove}
             </div>
           </Section>

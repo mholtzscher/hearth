@@ -80,9 +80,6 @@ export const graphEndId = "#end";
 export const graphAdmissionId = "#admission";
 export const graphSkipId = "#skip";
 
-/** Whether execution continues after the fork from this side. */
-export const sideRejoins = (side: GraphSide) => side.kind !== "skip";
-
 const sequence = (steps: AutomationStep[], path: JsonPath): GraphSequence =>
   steps.map((step, index) => item(step, [...path, index]));
 

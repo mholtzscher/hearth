@@ -36,9 +36,6 @@ const Harness = ({ source }: { source: string }) => {
     document,
     resources: {
       entities: [light],
-      automations: [],
-      destinations: [],
-      functions: [],
     },
     apply: (path, raw) =>
       setDocument((current) => editAutomationDocument(current, path, raw)),

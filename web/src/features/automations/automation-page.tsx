@@ -214,7 +214,7 @@ const referenceIds = (
   }
 };
 
-/** The exact source the graph reads, when this response kept it. */
+/** The exact source the flow reads, when this response kept it. */
 const graphDocument = (automation: Automation) => {
   let source: string | undefined;
   try {
@@ -365,7 +365,7 @@ const RemoveDialog = ({
   </DecisionDialog>
 );
 
-/** What the graph says above itself about the selected entry's detail. */
+/** What the flow says above itself about the selected entry's detail. */
 const EntryNotice = ({
   error,
   onRetry,
@@ -678,7 +678,7 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
               { value: "history", label: "History" },
             ]}
           />
-          {/* Both stay mounted, so the graph keeps its detail level. */}
+          {/* Both stay mounted, so the flow keeps its pan, zoom and selection. */}
           <div hidden={view !== "graph"}>{graph}</div>
           <div hidden={view !== "history"}>{list}</div>
         </div>

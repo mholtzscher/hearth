@@ -8,7 +8,7 @@ import type { RunWords } from "../plain-run-wording";
 import { PlainPhrase } from "./plain-phrase";
 
 /** How long something took, to the second, or "under a second". */
-export const elapsedText = (from: string, to: string): string => {
+const elapsedText = (from: string, to: string): string => {
   const seconds = Math.round((Date.parse(to) - Date.parse(from)) / 1000);
   return seconds < 1
     ? "under a second"

@@ -12,7 +12,6 @@ import {
   useHouseholdTime,
 } from "../../household/household-settings";
 import { useMinuteClock } from "../../views/cards/observation";
-import { useAutomationReferences } from "../automation-references";
 import type { AutomationReferences } from "../automation-references";
 import { readAutomationDocument } from "../document";
 import type { AutomationDocument } from "../document";
@@ -20,23 +19,22 @@ import { drawnDocument } from "../drawn-document";
 import { FlowChrome } from "./flow-chrome";
 import { canStart, deleteStep, insertStep, within } from "./flow-edits";
 import type { EditContext, NewStepKind } from "./flow-edits";
-import { useFlowFacts } from "./flow-facts";
+import { flowReferences, useFlowFacts } from "./flow-facts";
 import { describeFlow } from "./flow-model";
 import type { FlowNodeData, InsertPoint } from "./flow-model";
-import { FlowPanel } from "./flow-panel";
+import { FlowPanel, panelTitle } from "./flow-panel";
 import { FlowPanelHost } from "./flow-panel-host";
 import {
   FlowActionsContext,
   FlowRunContext,
   edgeTypes,
-  kindLabel,
   nodeTypes,
 } from "./flow-parts";
 import type { FlowActions, FlowEdge, FlowNode } from "./flow-parts";
 import { describeFlowRun } from "./flow-run";
 import type { FlowRun } from "./flow-run";
 import { FlowWordsContext, flowWords } from "./flow-words";
-import type { FlowFacts, FlowWords } from "./flow-words";
+import type { FlowFacts } from "./flow-words";
 import { pathOf, useFlowDrag } from "./use-flow-drag";
 import { useFlowHistory } from "./use-flow-history";
 import { useFlowKeys } from "./use-flow-keys";
@@ -110,27 +108,6 @@ const panelOf = (
     : undefined;
 };
 
-/** What the panel for a card is called, for assistive technology. */
-const partName = (data: FlowNodeData, words: FlowWords): string => {
-  switch (data.kind) {
-    case "start": {
-      return "When";
-    }
-    case "admission": {
-      return "Only if";
-    }
-    case "step": {
-      return `${kindLabel[data.step.kind]}: ${words.step(data.step)}`;
-    }
-    case "check": {
-      return kindLabel[data.step.kind];
-    }
-    default: {
-      return "";
-    }
-  }
-};
-
 /** Prefer a power Entity for new Steps: turning something on is the common first Action. */
 const editContextOf = (facts: FlowFacts): EditContext => ({
   entityId:
@@ -201,7 +178,6 @@ const FlowCanvas = ({
   const history = useFlowHistory(initial, onChange);
   const { document, commit } = history;
   const [chosen, setChosen] = useState<string | null>(null);
-  const [showJson, setShowJson] = useState(false);
   const words = useMemo(() => flowWords(facts), [facts]);
   const editContext = useMemo(() => editContextOf(facts), [facts]);
 
@@ -332,6 +308,8 @@ const FlowCanvas = ({
   });
 
   const panel = panelOf(selected, byId, Boolean(drag.drag));
+  const panelName =
+    panel && panelTitle(panel.data, words, document.definition.triggers);
 
   return (
     <FlowWordsContext.Provider value={words}>
@@ -380,15 +358,7 @@ const FlowCanvas = ({
                 <FlowChrome
                   editable={editable}
                   phone={phone}
-                  document={document}
-                  edits={history.edits}
-                  canRedo={history.canRedo}
-                  undo={history.undo}
-                  redo={history.redo}
-                  showJson={showJson}
-                  onToggleJson={() => setShowJson((shown) => !shown)}
-                  error={history.error}
-                  onDismissError={history.handleDismissError}
+                  history={history}
                   {...(run?.stuck ? { jump: run.stuck.label } : {})}
                   onJump={() => {
                     if (run?.stuck) {
@@ -402,14 +372,13 @@ const FlowCanvas = ({
                 <FlowPanelHost
                   phone={phone}
                   nodeId={panel.id}
-                  title={partName(panel.data, words)}
+                  title={`${panelName?.label}: ${panelName?.title}`}
                   onClose={() => setChosen(null)}
                 >
                   <FlowPanel
                     key={panel.id}
                     data={panel.data}
                     document={document}
-                    facts={facts}
                     refs={refs}
                     editable={editable}
                     editContext={editContext}
@@ -437,10 +406,6 @@ const FlowCanvas = ({
     </FlowWordsContext.Provider>
   );
 };
-
-const blankDocument = readAutomationDocument(
-  '{"name":"Automation","enabled":false,"triggers":[],"steps":[{"id":"wait","kind":"delay","duration_ms":1000}]}'
-);
 
 /** Render a preview's canvas only once it comes near the screen. */
 const useNearScreen = (enabled: boolean) => {
@@ -475,7 +440,8 @@ const useNearScreen = (enabled: boolean) => {
 const useDrawnFlow = (
   document: AutomationDocument,
   historyEntry: AutomationHistoryEntry | undefined,
-  documentRevision: number | undefined
+  documentRevision: number | undefined,
+  facts: FlowFacts
 ) => {
   const household = useHouseholdTime();
   const minute = useMinuteClock();
@@ -493,8 +459,10 @@ const useDrawnFlow = (
       return { drawn: picked, valid: null };
     }
   }, [document, historyEntry, documentRevision]);
-  // Reference lookups walk the Steps, so an unreadable definition gets none.
-  const refs = useAutomationReferences(valid ?? blankDocument);
+  const refs = useMemo(
+    () => flowReferences(facts, valid ?? drawn.document),
+    [facts, valid, drawn]
+  );
   const runPending = Boolean(historyEntry) && household.status === "loading";
   const run = useMemo(
     () =>
@@ -542,7 +510,7 @@ export const AutomationFlow = ({
   const Heading = `h${headingLevel}` as const;
   const facts = useFlowFacts();
   const { valid, refs, run, runPending, stepsOmitted, deviceTime } =
-    useDrawnFlow(document, historyEntry, documentRevision);
+    useDrawnFlow(document, historyEntry, documentRevision, facts);
   const [nearRef, near] = useNearScreen(variant === "preview");
   const editable =
     variant === "panel" &&

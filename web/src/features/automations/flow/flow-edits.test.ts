@@ -6,9 +6,10 @@ import {
   addSide,
   deleteStep,
   insertStep,
+  moveStep,
   movesSomewhere,
   moveStepTo,
-  removeSide,
+  replaceAt,
 } from "./flow-edits";
 import type { EditContext } from "./flow-edits";
 
@@ -82,6 +83,12 @@ describe("flow edits", () => {
     ]);
   });
 
+  it("leaves the definition alone when a Step can't move further", () => {
+    const document = automation([wait("a"), wait("b")]);
+    expect(moveStep(document, ["steps", 1], 1)).toBe(document);
+    expect(moveStep(document, ["steps", 0], -1)).toBe(document);
+  });
+
   it("creates a missing Else when a Step is dropped on it", () => {
     const document = automation([check("c", [wait("b")]), wait("a")]);
     const moved = moveStepTo(document, ["steps", 1], {
@@ -129,7 +136,7 @@ describe("flow edits", () => {
         path: ["steps"],
         index: 2,
       })
-    ).toThrow(/no Steps/u);
+    ).toThrow(/at least one Step/u);
   });
 
   it("never drops a check into itself or into the gaps beside it", () => {
@@ -175,7 +182,7 @@ describe("flow edits", () => {
     );
     document = addSide(document, ["steps", choose], "branch", ctx);
     document = addSide(document, ["steps", choose], "default", ctx);
-    document = removeSide(document, ["steps", choose, "branches", 1]);
+    document = replaceAt(document, ["steps", choose, "branches", 1], undefined);
     expect(() => readAutomationDocument(document.source)).not.toThrow();
     const before = document.definition.steps.length;
     document = deleteStep(document, ["steps", 0]);

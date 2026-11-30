@@ -83,7 +83,7 @@ const entryStart = (entry: AutomationHistoryEntry) =>
   entry.kind === "run" ? entry.run.started_at : entry.skip.skipped_at;
 
 /** A Step's household name, as its card names it. */
-export const runStepName =
+const runStepName =
   (refs: FlowRunWording["refs"], snapshot: AutomationDefinition) =>
   (id: string): string => {
     const step = snapshotStep(snapshot, id);

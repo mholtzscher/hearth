@@ -5,6 +5,7 @@ import type {
   AutomationBranchCondition,
   AutomationStep,
   AutomationTrigger,
+  Device,
   Entity,
 } from "../../../api/types";
 import { automationDurationText } from "../definition-tree";
@@ -15,8 +16,11 @@ import type { Phrase, PlainFacts } from "../plain-wording";
 /** What the canvas knows beyond the definition: names for ids. */
 export interface FlowFacts {
   entities: readonly Entity[];
+  devices: readonly Device[];
   destinations: readonly { id: string; name: string }[];
   automations: readonly { id: string; name: string }[];
+  /** Whether the Automations list arrived, so an absent child is missing. */
+  automationsLoaded: boolean;
 }
 
 export interface FlowWords {

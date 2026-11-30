@@ -21,7 +21,7 @@ import { getOperationParametersSchema } from "./operation-parameters";
  * a binary sensor turns on, not "opens", because its type says only on or off.
  */
 
-/** One piece of a phrase; the graph renders Entities as links and exact parts with the read view. */
+/** One piece of a phrase: text, or a reference its renderer names. */
 export type PlainPart =
   | string
   | { entity: string }

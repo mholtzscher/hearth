@@ -1,14 +1,4 @@
 import { apiFetch } from "../../api/client";
-import type { Adapter } from "../../api/types";
-
-export interface AdapterFunction {
-  adapter_id: string;
-  function_key: string;
-  contract_fingerprint: string;
-  description: string;
-  input_schema: Record<string, unknown>;
-  callable: boolean;
-}
 
 /** Complete collection reads; never present an incomplete page as the catalog. */
 export const collection = <T>(path: string): Promise<T[]> => {
@@ -34,28 +24,4 @@ export const collection = <T>(path: string): Promise<T[]> => {
     return readPage(result.next_cursor, page + 1);
   };
   return readPage("", 0);
-};
-
-export const discoverFunctions = async (): Promise<{
-  functions: AdapterFunction[];
-  errors: string[];
-}> => {
-  const adapters = await collection<Adapter>("/v1/adapters");
-  const pages = await Promise.allSettled(
-    adapters.map((adapter) =>
-      collection<AdapterFunction>(
-        `/v1/adapters/${encodeURIComponent(adapter.id)}/functions`
-      )
-    )
-  );
-  return {
-    functions: pages.flatMap((page) =>
-      page.status === "fulfilled" ? page.value : []
-    ),
-    errors: pages.flatMap((page, index) =>
-      page.status === "rejected"
-        ? [`${adapters[index].id}: ${String(page.reason)}`]
-        : []
-    ),
-  };
 };

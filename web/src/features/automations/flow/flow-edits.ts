@@ -81,7 +81,7 @@ const condition = (
   operand: true,
 });
 
-export const newStep = (
+const newStep = (
   document: AutomationDocument,
   kind: NewStepKind,
   ctx: EditContext
@@ -157,27 +157,30 @@ export const insertStep = (
 };
 
 /**
- * Delete the Step at `path`. The only Step of an Else or Default removes that
- * side; the only Step anywhere else is refused by validation, which the caller
- * shows.
+ * Take the Step at `path` out of `source`. The only Step of an Else or Default
+ * takes that side with it; the only Step anywhere else is refused.
  */
+const takeStep = (source: string, path: JsonPath): string => {
+  const parent = path.slice(0, -1);
+  const key = parent.at(-1);
+  const count = (JSON.parse(jsonSourceAt(source, parent)) as unknown[]).length;
+  if (count === 1 && (key === "else" || key === "default")) {
+    return editJsonSource(source, parent, undefined);
+  }
+  if (count === 1) {
+    throw new Error(
+      "A path needs at least one Step. Add or move another Step there first, or delete the check around it."
+    );
+  }
+  return editJsonSource(source, path, undefined);
+};
+
+/** Delete the Step at `path`, as `takeStep` allows. */
 export const deleteStep = (
   document: AutomationDocument,
   path: JsonPath
-): AutomationDocument => {
-  const parent = path.slice(0, -1);
-  const key = parent.at(-1);
-  const siblings = JSON.parse(documentValue(document, parent)) as unknown[];
-  if (siblings.length === 1 && (key === "else" || key === "default")) {
-    return editAutomationDocument(document, parent, undefined);
-  }
-  if (siblings.length === 1) {
-    throw new Error(
-      "A path needs at least one Step. Delete the check around it instead."
-    );
-  }
-  return editAutomationDocument(document, path, undefined);
-};
+): AutomationDocument =>
+  readAutomationDocument(takeStep(document.source, path));
 
 /** Move the Step at `path` one place earlier or later within its sequence. */
 export const moveStep = (
@@ -186,16 +189,20 @@ export const moveStep = (
   by: -1 | 1
 ): AutomationDocument => {
   const index = Number(path.at(-1));
+  const target = index + by;
+  if (target < 0 || target >= siblingCount(document, path)) {
+    return document;
+  }
   return sequenceDocument(document, path.slice(0, -1), (children) => {
-    const target = index + by;
-    if (target < 0 || target >= children.length) {
-      return children;
-    }
     const next = [...children];
     [next[index], next[target]] = [next[target], next[index]];
     return next;
   });
 };
+
+/** How many entries share the sequence that holds `path`. */
+export const siblingCount = (document: AutomationDocument, path: JsonPath) =>
+  (JSON.parse(documentValue(document, path.slice(0, -1))) as unknown[]).length;
 
 /** Add a Choose branch after the last one, or an Else to an If. */
 export const addSide = (
@@ -224,18 +231,29 @@ export const addSide = (
   );
 };
 
-/** Remove an Else, a Default, or one Choose branch (path ends at its index). */
-export const removeSide = (
-  document: AutomationDocument,
-  path: JsonPath
-): AutomationDocument => editAutomationDocument(document, path, undefined);
-
-/** Replace the JSON at `path` with `source`; validation errors propagate. */
+/**
+ * Replace the JSON at `path` with `source`, or remove it when `source` is
+ * undefined; validation errors propagate.
+ */
 export const replaceAt = (
   document: AutomationDocument,
   path: JsonPath,
-  source: string
+  source: string | undefined
 ): AutomationDocument => editAutomationDocument(document, path, source);
+
+/** Set the field at `path` to `value`. */
+export const setField = (
+  document: AutomationDocument,
+  path: JsonPath,
+  value: unknown
+): AutomationDocument => replaceAt(document, path, JSON.stringify(value));
+
+/** Give the Automation an Only if: the first Entity, on. */
+export const addOnlyIf = (
+  document: AutomationDocument,
+  ctx: EditContext
+): AutomationDocument =>
+  setField(document, ["conditions"], condition(document, ctx, new Set()));
 
 /** Whether `path` lies inside the Step at `step` (or is it). */
 export const within = (path: JsonPath, step: JsonPath) =>
@@ -277,8 +295,8 @@ const afterRemoval = (from: JsonPath, to: InsertPoint): InsertPoint => {
 
 /**
  * Move the Step at `from`, with everything inside it, to `to`. The Step's own
- * text is carried over, so exact values inside it are kept. An Else or
- * Default left empty goes away; any other empty path is refused.
+ * text is carried over, so exact values inside it are kept. Taking it out
+ * follows `takeStep`.
  */
 export const moveStepTo = (
   document: AutomationDocument,
@@ -288,21 +306,9 @@ export const moveStepTo = (
   if (!movesSomewhere(from, to)) {
     return document;
   }
-  const parent = from.slice(0, -1);
   const step = jsonSourceAt(document.source, from);
-  let source = editJsonSource(document.source, from, undefined);
-  const left = (JSON.parse(jsonSourceAt(source, parent)) as unknown[]).length;
-  const key = parent.at(-1);
-  const emptied = left === 0 && (key === "else" || key === "default");
-  if (left === 0 && !emptied) {
-    throw new Error(
-      "That would leave a path with no Steps. Move another Step there first, or delete the check."
-    );
-  }
-  if (emptied) {
-    // Before inserting, while `parent` still points at the right check.
-    source = editJsonSource(source, parent, undefined);
-  }
+  // An emptied side goes before inserting, while `from` still points at it.
+  let source = takeStep(document.source, from);
   const target = afterRemoval(from, to);
   source = target.create
     ? editJsonSource(source, target.path, `[${step}]`)

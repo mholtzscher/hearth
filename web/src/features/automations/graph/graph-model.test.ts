@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { readAutomationDocument } from "../document";
-import { describeAutomationGraph, sideRejoins } from "./graph-model";
+import { describeAutomationGraph } from "./graph-model";
 import type { GraphFork, GraphItem, GraphSequence } from "./graph-model";
 
 const child = "aut_01920000-0000-7000-8000-000000000002";
@@ -133,7 +133,6 @@ describe(describeAutomationGraph, () => {
         sequence: [{ type: "stop", id: "#skip" }],
       },
     ]);
-    expect(gate.sides.map(sideRejoins)).toStrictEqual([true, false]);
     expect(graph.sequence[2]?.id).toBe("switch");
   });
 

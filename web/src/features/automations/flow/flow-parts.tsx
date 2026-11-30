@@ -32,7 +32,7 @@ import {
   PopoverTrigger,
 } from "../../../components/popover";
 import { cn } from "../../../lib/utils";
-import { replaceAt } from "./flow-edits";
+import { setField } from "./flow-edits";
 import type { NewStepKind } from "./flow-edits";
 import { DurationInput, LazyInput } from "./flow-fields";
 import type { FlowNodeData, InsertPoint } from "./flow-model";
@@ -290,7 +290,7 @@ const NodeCard = ({
   );
 };
 
-export const StartNode = ({ id, data, selected }: NodeProps<FlowNode>) => {
+const StartNode = ({ id, data, selected }: NodeProps<FlowNode>) => {
   const words = useFlowWords();
   if (data.kind !== "start") {
     return null;
@@ -311,7 +311,7 @@ export const StartNode = ({ id, data, selected }: NodeProps<FlowNode>) => {
   );
 };
 
-export const AdmissionNode = ({ id, data, selected }: NodeProps<FlowNode>) => {
+const AdmissionNode = ({ id, data, selected }: NodeProps<FlowNode>) => {
   const words = useFlowWords();
   if (data.kind !== "admission") {
     return null;
@@ -338,7 +338,7 @@ const InlineEditor = ({
 }) => {
   const { commit } = useContext(FlowActionsContext);
   const set = (key: string, value: unknown) =>
-    commit((doc) => replaceAt(doc, [...path, key], JSON.stringify(value)));
+    commit((doc) => setField(doc, [...path, key], value));
   if (step.kind === "delay") {
     return (
       <DurationInput
@@ -361,12 +361,7 @@ const InlineEditor = ({
   return null;
 };
 
-export const StepNode = ({
-  id,
-  data,
-  selected,
-  dragging,
-}: NodeProps<FlowNode>) => {
+const StepNode = ({ id, data, selected, dragging }: NodeProps<FlowNode>) => {
   const words = useFlowWords();
   const { editable } = useContext(FlowActionsContext);
   if (data.kind !== "step") {
@@ -393,12 +388,7 @@ export const StepNode = ({
   );
 };
 
-export const CheckNode = ({
-  id,
-  data,
-  selected,
-  dragging,
-}: NodeProps<FlowNode>) => {
+const CheckNode = ({ id, data, selected, dragging }: NodeProps<FlowNode>) => {
   const words = useFlowWords();
   if (data.kind !== "check") {
     return null;
@@ -420,7 +410,7 @@ export const CheckNode = ({
   );
 };
 
-export const JoinNode = () => (
+const JoinNode = () => (
   <div
     aria-hidden
     className="bg-gray-5 size-2.5 rounded-full"
@@ -436,7 +426,7 @@ const noopWords: Partial<Record<string, string>> = {
 };
 
 /** An empty side: the Automation continues to the next Step. Pressing it adds a Step. */
-export const NoopNode = ({ data }: NodeProps<FlowNode>) => {
+const NoopNode = ({ data }: NodeProps<FlowNode>) => {
   const { editable } = useContext(FlowActionsContext);
   if (data.kind !== "noop") {
     return null;
@@ -487,7 +477,7 @@ const terminalWords: Partial<Record<FlowNodeData["kind"], string>> = {
 };
 
 /** End, the Only if's "Nothing happens", or an old Skip's missing Steps. */
-export const TerminalNode = ({ id, data, selected }: NodeProps<FlowNode>) => {
+const TerminalNode = ({ id, data, selected }: NodeProps<FlowNode>) => {
   const run = useRunNode(id);
   const words = terminalWords[data.kind] ?? "End";
   return (
@@ -626,7 +616,7 @@ const edgeStyle = (dropping: boolean, run: string | undefined) => {
  * leaves the check; the `+` sits on the line next to the card it inserts
  * beside, and becomes a drop zone while a card is dragged.
  */
-export const FlowEdgeView = ({
+const FlowEdgeView = ({
   id,
   sourceX,
   sourceY,

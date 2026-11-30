@@ -2,12 +2,7 @@ import { useId } from "react";
 
 import { editJsonSource } from "../../api/automation-json";
 import type { JsonPath } from "../../api/automation-json";
-import type { NotificationDestination } from "../../api/notifications";
-import type {
-  Automation,
-  AutomationBranchCondition,
-  Entity,
-} from "../../api/types";
+import type { AutomationBranchCondition, Entity } from "../../api/types";
 import { Button } from "../../components/button";
 import { Input } from "../../components/input";
 import { NativeSelect } from "../../components/native-select";
@@ -23,7 +18,6 @@ import {
   newDocumentID,
 } from "./document";
 import type { AutomationDocument } from "./document";
-import type { AdapterFunction } from "./resources";
 
 const field = "grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1 text-label";
 const condition =
@@ -32,9 +26,6 @@ const paragraph = "my-[5px] text-label text-muted-foreground";
 
 export interface Resources {
   entities: Entity[];
-  automations: Automation[];
-  destinations: NotificationDestination[];
-  functions: AdapterFunction[];
 }
 export interface Context {
   document: AutomationDocument;
@@ -210,7 +201,7 @@ export const StateGuide = ({
     </div>
   );
 };
-export const conditionSource = (
+const conditionSource = (
   ctx: Context,
   kind: string,
   id: string
