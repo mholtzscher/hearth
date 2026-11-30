@@ -169,7 +169,10 @@ describe("Automation page", () => {
     );
     const { sent, release } = holdRequests("DELETE");
     renderPage();
-    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "More actions" })
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Remove…" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove Automation" }));
     await sent;
     act(() => leave());
@@ -210,16 +213,19 @@ describe("Automation page", () => {
       ])
     );
     renderPage();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "More actions" })
+    );
     const automatic = await screen.findByRole("switch", {
       name: "Automatic Runs",
     });
     fireEvent.click(automatic);
     await waitFor(() => expect(automatic.hasAttribute("disabled")).toBeFalsy());
-    expect(screen.getByText("· runs only by hand")).toBeTruthy();
+    expect(screen.getByText("Off · runs only by hand")).toBeTruthy();
     expect(automatic.getAttribute("aria-checked")).toBe("false");
 
     fireEvent.click(automatic);
-    await screen.findByText("On");
+    await screen.findByText("On · runs by itself");
     const puts = requestsFor(requests, "PUT", automationPath);
     expect(puts).toHaveLength(2);
     expect(puts[1]?.body).toMatchObject({

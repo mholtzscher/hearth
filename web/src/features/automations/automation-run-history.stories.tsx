@@ -189,7 +189,7 @@ export const ProblemsFilter: Story = {
 /** A selected row is drawn on the graph; Show the plan clears it. */
 export const SelectedRow: Story = {
   args: { summaries: goodnightWeek, selectedId: lockFailedId },
-  play: async ({ args, canvas, canvasElement }) => {
+  play: async ({ args, canvasElement }) => {
     await rowsReady(canvasElement);
     await expect(rowOf(canvasElement, lockFailedId)).toHaveAttribute(
       "aria-pressed",
@@ -200,13 +200,9 @@ export const SelectedRow: Story = {
         '[data-slot="timeline-entry-press"][aria-pressed="true"]'
       )
     ).toHaveLength(1);
-    await userEvent.click(
-      canvas.getByRole("button", { name: "Show the plan" })
-    );
+    // Pressing the drawn entry again goes back to the plan.
+    await userEvent.click(rowOf(canvasElement, lockFailedId));
     await expect(args.onSelect).toHaveBeenCalledWith(null);
-    await expect(
-      canvas.queryByRole("button", { name: "Show the plan" })
-    ).not.toBeInTheDocument();
   },
 };
 

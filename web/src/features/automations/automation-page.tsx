@@ -1,4 +1,6 @@
+import { ChevronLeftIcon, ChevronRightIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import {
   Link,
   useNavigate,
@@ -21,15 +23,28 @@ import type {
   Collection,
 } from "../../api/types";
 import { Button } from "../../components/button";
+import { Card } from "../../components/card";
 import { DecisionDialog } from "../../components/decision-dialog";
 import { usePhoneLayout } from "../../components/details-surface";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "../../components/dialog";
 import { Notice, StatusNotice } from "../../components/notice";
 import { PageHeader } from "../../components/page-header";
-import { SegmentedControl } from "../../components/segmented-control";
-import { Switch } from "../../components/switch";
 import { cn } from "../../lib/utils";
-import { StatusDot } from "../views/controls/status-dot";
+import {
+  AutomationDraftEditor,
+  useAutomationDraftState,
+} from "../workspace/automation-canvas";
 import { useOptionalWorkspace } from "../workspace/workspace";
+import {
+  AutomationEditHeader,
+  AutomationViewHeader,
+} from "./automation-page-header";
+import type { ActionLine } from "./automation-page-header";
 import {
   automationHistoryPath,
   automationReferenceIds,
@@ -41,11 +56,10 @@ import {
   useAutomationHistoryPage,
   useEntityLabels,
 } from "./automation-requests";
-import { AutomationRunHistory } from "./automation-run-history";
+import { AutomationRunHistory, problemCount } from "./automation-run-history";
 import { LazyAutomationFlow } from "./flow/lazy-automation-flow";
 import { anyRunning, mergeHistoryRows } from "./history-rows";
-import { automationsPath, developmentAutomationPath } from "./paths";
-import type { RunTone } from "./plain-run-wording";
+import { automationsPath } from "./paths";
 
 /**
  * How often a running Run is reread while it is on screen. A Command settles
@@ -61,21 +75,6 @@ const pageFrame =
 const isNotFound = (error: Error | null) =>
   (error instanceof ApiError && error.status === 404) ||
   problemCode(error) === "not_found";
-
-/** One reserved line of feedback for the header's actions. */
-interface ActionLine {
-  tone: RunTone;
-  words: string;
-  pending?: boolean;
-}
-
-const lineWords: Record<RunTone, string> = {
-  ok: "text-muted-foreground",
-  info: "text-muted-foreground",
-  neutral: "text-muted-foreground",
-  warn: "text-warning",
-  error: "text-destructive",
-};
 
 /** The household words for a manual Run that created no Run, or may have. */
 const runNowLine = (error: unknown): ActionLine => {
@@ -220,98 +219,11 @@ const graphDocument = (automation: Automation) => {
   try {
     source = automationJsonSource(automation.definition);
   } catch {
-    // The page says it cannot draw this one and points to Development.
+    // The page says it cannot draw this one.
   }
   return source === undefined
     ? undefined
     : { source, definition: automation.definition };
-};
-
-const AutomationHeader = ({
-  automation,
-  line,
-  toggling,
-  requested,
-  runStarting,
-  onToggle,
-  onRunNow,
-  onAsk,
-  onRemove,
-  developmentHref,
-}: {
-  automation: Automation;
-  line: ActionLine | undefined;
-  toggling: boolean;
-  /** The state asked for while the change is pending. */
-  requested: boolean | undefined;
-  runStarting: boolean;
-  onToggle: (enabled: boolean) => void;
-  onRunNow: () => void;
-  onAsk: (() => void) | undefined;
-  onRemove: () => void;
-  developmentHref: string;
-}) => {
-  const enabled = requested ?? automation.definition.enabled;
-  return (
-    <PageHeader
-      title={automation.definition.name}
-      description={
-        <div className="flex flex-wrap items-center justify-between gap-x-4">
-          <Link
-            className="text-link max-tablet:min-h-11 inline-flex min-h-7 items-center"
-            to={developmentHref}
-          >
-            Open in Development
-          </Link>
-          <p
-            data-slot="automation-action-line"
-            // Reserved whether or not an action has something to say.
-            className="m-0 flex min-h-[21px] items-center gap-1.5"
-            aria-live="polite"
-          >
-            {line && (
-              <>
-                <StatusDot tone={line.tone} pending={line.pending} />
-                <span className={lineWords[line.tone]}>{line.words}</span>
-              </>
-            )}
-          </p>
-        </div>
-      }
-    >
-      <label className="text-label flex min-h-11 items-center gap-2 pe-2">
-        <Switch
-          size="touch"
-          checked={enabled}
-          disabled={toggling}
-          aria-label="Automatic Runs"
-          onCheckedChange={onToggle}
-        />
-        <span>
-          {enabled ? "On" : "Off"}
-          {!enabled && (
-            <span className="text-muted-foreground"> · runs only by hand</span>
-          )}
-        </span>
-      </label>
-      <Button
-        variant="outline"
-        size="touch"
-        disabled={runStarting}
-        onClick={onRunNow}
-      >
-        Run now
-      </Button>
-      {onAsk && (
-        <Button variant="outline" size="touch" onClick={onAsk}>
-          Ask Hearth to change
-        </Button>
-      )}
-      <Button variant="outline" size="touch" onClick={onRemove}>
-        Remove
-      </Button>
-    </PageHeader>
-  );
 };
 
 const failures = {
@@ -407,13 +319,201 @@ const LoadingPage = () => (
   </div>
 );
 
+/**
+ * Edit opens this Automation's draft in place of the drawing, as Development
+ * does, and Ask opens it in the composer.
+ */
+const useEditHere = (
+  workspace: ReturnType<typeof useOptionalWorkspace>,
+  automationId: string,
+  automation: Automation | null | undefined
+) => {
+  const editing =
+    workspace?.automationDraft?.base?.automation_id === automationId;
+  if (!workspace || !automation || editing) {
+    return { editing, edit: undefined, ask: undefined };
+  }
+  return {
+    editing,
+    edit: () => workspace.selectAutomation(automation),
+    ask: () => workspace.selectAutomation(automation, workspace.customize),
+  };
+};
+
+/**
+ * The header while editing in place. Save leaves editing once it lands, and
+ * the page rereads the new revision; Cancel asks first when there are changes.
+ */
+const EditingHeader = ({ onSaved }: { onSaved: () => void }) => {
+  const { workspace, draft, invalid, unsaved, saving } =
+    useAutomationDraftState();
+  const [saved, setSaved] = useState(false);
+  const { closeDraft } = workspace;
+  useEffect(() => {
+    if (saved && !draft.dirty) {
+      closeDraft();
+      onSaved();
+    }
+  }, [saved, draft.dirty, closeDraft, onSaved]);
+  return (
+    <AutomationEditHeader
+      name={draft.document.definition.name}
+      unsaved={unsaved}
+      saving={saving}
+      invalid={invalid}
+      onAsk={() => workspace.customize()}
+      onCancel={() => closeDraft()}
+      onSave={() => {
+        void workspace.save().then(setSaved);
+      }}
+      onSaveAsNew={() => {
+        void workspace.save(true);
+      }}
+    />
+  );
+};
+
+/** History beside the flow on wider screens, and as a bottom sheet on phones. */
+const HistorySurface = ({
+  phone,
+  onClose,
+  children,
+}: {
+  phone: boolean;
+  onClose: () => void;
+  /** The list, given the close button to put beside its heading. */
+  children: (close: ReactNode) => ReactNode;
+}) => {
+  const close = (
+    <Button
+      variant="ghost"
+      size="icon-touch"
+      className="-me-2"
+      aria-label="Close History"
+      title="Close History"
+      onClick={onClose}
+    >
+      <XIcon />
+    </Button>
+  );
+  return phone ? (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent
+        placement="bottom"
+        data-placement="bottom"
+        className="max-h-[75dvh] overflow-y-auto"
+      >
+        <DialogTitle className="sr-only">History</DialogTitle>
+        <DialogDescription className="sr-only">
+          Choose a Run or Skip to draw it on the flow
+        </DialogDescription>
+        {children(close)}
+      </DialogContent>
+    </Dialog>
+  ) : (
+    <Card
+      data-slot="automation-history-panel"
+      className="border-gray-4 bg-background h-[min(78dvh,900px)] min-h-[480px] overflow-y-auto px-4 py-3"
+    >
+      {children(close)}
+    </Card>
+  );
+};
+
+/** Beside a drawn Run's summary: the older and newer loaded entry, and the plan. */
+const RunControls = ({
+  summaries,
+  selectedId,
+  onSelect,
+}: {
+  summaries: readonly AutomationHistorySummary[];
+  selectedId: string;
+  onSelect: (id: string | null) => void;
+}) => {
+  const index = summaries.findIndex((summary) => summary.id === selectedId);
+  const older = index === -1 ? null : summaries[index + 1];
+  const newer = index > 0 ? summaries[index - 1] : null;
+  return (
+    <>
+      <Button
+        variant="ghost"
+        size="icon-touch"
+        aria-label="Older Run"
+        title="Older Run"
+        disabled={!older}
+        onClick={() => older && onSelect(older.id)}
+      >
+        <ChevronLeftIcon />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-touch"
+        aria-label="Newer Run"
+        title="Newer Run"
+        disabled={!newer}
+        onClick={() => newer && onSelect(newer.id)}
+      >
+        <ChevronRightIcon />
+      </Button>
+      <Button variant="outline" size="touch" onClick={() => onSelect(null)}>
+        <XIcon />
+        Show the plan
+      </Button>
+    </>
+  );
+};
+
+/** The saved Automation drawn on the flow, with the selected Run over it. */
+const AutomationDrawing = ({
+  document,
+  revision,
+  drawn,
+  summaries,
+  selectedId,
+  onSelect,
+}: {
+  document: ReturnType<typeof graphDocument>;
+  revision: number;
+  drawn: AutomationHistoryEntry | undefined;
+  summaries: readonly AutomationHistorySummary[];
+  selectedId: string | undefined;
+  onSelect: (id: string | null) => void;
+}) =>
+  document ? (
+    <div className="h-[min(78dvh,900px)] min-h-[480px]">
+      <LazyAutomationFlow
+        document={document}
+        variant="panel"
+        headingLevel={2}
+        documentRevision={revision}
+        runControls={
+          selectedId && (
+            <RunControls
+              summaries={summaries}
+              selectedId={selectedId}
+              onSelect={onSelect}
+            />
+          )
+        }
+        {...(drawn ? { historyEntry: drawn } : {})}
+      />
+    </div>
+  ) : (
+    <Notice role="alert" className="mt-0">
+      This Automation cannot be shown here.
+    </Notice>
+  );
+
 const AutomationPageContent = ({ automationId }: { automationId: string }) => {
   const navigate = useNavigate();
   const workspace = useOptionalWorkspace();
   const phone = usePhoneLayout();
   const [searchParams, setSearchParams] = useSearchParams();
   const selectedId = searchParams.get("history_id") ?? undefined;
-  const [view, setView] = useState<"graph" | "history">("graph");
+  // History opens on demand; a link to a Run opens it beside the drawn Run.
+  const [historyOpen, setHistoryOpen] = useState(
+    () => Boolean(selectedId) && !phone
+  );
   const [line, setLine] = useState<ActionLine>();
   const [requested, setRequested] = useState<boolean>();
   const [toggling, setToggling] = useState(false);
@@ -446,6 +546,11 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
       mounted.current = false;
     };
   }, []);
+  const { editing, edit, ask } = useEditHere(
+    workspace,
+    automationId,
+    automation
+  );
   const { refresh: refreshHistory } = history;
   const { refresh: refreshEntry } = entryRequest;
   useEffect(() => {
@@ -474,7 +579,7 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
     }
     setSearchParams(next);
     if (id && phone) {
-      setView("graph");
+      setHistoryOpen(false);
     }
   };
 
@@ -597,7 +702,7 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
 
   const document = graphDocument(automation);
   const drawn = entry && !entryRequest.error ? entry : undefined;
-  const list = (
+  const list = (close: ReactNode) => (
     <AutomationRunHistory
       summaries={history.summaries}
       selectedId={selectedId ?? null}
@@ -615,6 +720,7 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
       loadMoreFailed={history.earlierFailed}
       entityLabels={labels}
       headingLevel={2}
+      headerAction={close}
     />
   );
   const graph = (
@@ -625,73 +731,69 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
           void entryRequest.refresh();
         }}
       />
-      {document ? (
-        <div className="h-[min(78dvh,900px)] min-h-[480px]">
-          <LazyAutomationFlow
-            document={document}
-            variant="panel"
-            headingLevel={2}
-            documentRevision={automation.revision}
-            {...(drawn ? { historyEntry: drawn } : {})}
-          />
-        </div>
+      {editing ? (
+        <AutomationDraftEditor
+          editor
+          className="h-[min(78dvh,900px)] min-h-[480px]"
+        />
       ) : (
-        <Notice role="alert" className="mt-0">
-          This Automation cannot be shown here. Open it in Development to see
-          exactly what is configured.
-        </Notice>
+        <AutomationDrawing
+          document={document}
+          revision={automation.revision}
+          drawn={drawn}
+          summaries={history.summaries}
+          selectedId={selectedId}
+          onSelect={select}
+        />
       )}
     </div>
   );
+  const showHistory = historyOpen && !editing;
 
   return (
     <div className={pageFrame}>
-      <AutomationHeader
-        automation={automation}
-        line={line}
-        toggling={toggling}
-        requested={requested}
-        runStarting={runStarting}
-        onToggle={(enabled) => {
-          void toggle(enabled);
-        }}
-        onRunNow={() => {
-          void runNow();
-        }}
-        onAsk={
-          workspace
-            ? () => workspace.selectAutomation(automation, workspace.customize)
-            : undefined
-        }
-        onRemove={() => setConfirming(true)}
-        developmentHref={developmentAutomationPath(automationId, selectedId)}
-      />
-      {phone ? (
-        <div className="grid gap-4">
-          <SegmentedControl
-            label="View"
-            value={view}
-            onValueChange={setView}
-            size="touch"
-            options={[
-              { value: "graph", label: "Graph" },
-              { value: "history", label: "History" },
-            ]}
-          />
-          {/* Both stay mounted, so the flow keeps its pan, zoom and selection. */}
-          <div hidden={view !== "graph"}>{graph}</div>
-          <div hidden={view !== "history"}>{list}</div>
-        </div>
+      {editing ? (
+        <EditingHeader
+          onSaved={() => {
+            void automationRequest.refresh();
+          }}
+        />
       ) : (
-        <div
-          className={cn(
-            "grid grid-cols-[minmax(0,340px)_minmax(0,1fr)] items-start gap-8"
-          )}
-        >
-          {list}
-          {graph}
-        </div>
+        <AutomationViewHeader
+          name={automation.definition.name}
+          enabled={requested ?? automation.definition.enabled}
+          toggling={toggling}
+          line={line}
+          runStarting={runStarting}
+          history={{
+            open: historyOpen,
+            problems: problemCount(history.summaries),
+            onToggle: () => setHistoryOpen((open) => !open),
+          }}
+          onToggle={(enabled) => {
+            void toggle(enabled);
+          }}
+          onRunNow={() => {
+            void runNow();
+          }}
+          onEdit={edit}
+          onAsk={ask}
+          onRemove={() => setConfirming(true)}
+        />
       )}
+      <div
+        className={cn(
+          "grid items-start gap-4",
+          showHistory && !phone && "grid-cols-[minmax(0,1fr)_340px]"
+        )}
+      >
+        {graph}
+        {showHistory && (
+          <HistorySurface phone={phone} onClose={() => setHistoryOpen(false)}>
+            {list}
+          </HistorySurface>
+        )}
+      </div>
       {confirming && (
         <RemoveDialog
           name={automation.definition.name}

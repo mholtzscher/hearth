@@ -855,7 +855,8 @@ only when the Run did something the plan does not already say.
   exactly as configured. Unreached cards open only their configuration.
 - **One sentence** above the canvas sums up the Run and starts with when it
   began, in local time: "Nov 6, 5:30 PM · Failed at “Lock Front door”. 2 of 30
-  steps ran."
+  steps ran." It sits in a bordered strip that ends with the host's controls
+  for the drawn Run.
 - **Jump to where it stopped**, or Jump to where it is for a running Run,
   centres that card and selects it.
 - **A Skip from an older revision** keeps only its Triggers and Only if, so the
@@ -865,8 +866,8 @@ only when the Run did something the plan does not already say.
 ### Run history
 
 An Automation's Run history is a [Timeline](#timeline) of its retained Runs and
-Skips, newest first, beside the flow in a 320 to 360px column or full width on
-a phone. Selecting a row draws that entry on the flow.
+Skips, newest first, in a 340px panel beside the flow or a bottom sheet on a
+phone, opened on demand. Selecting a row draws that entry on the flow.
 
 - **Day headings** read Today, Yesterday, then the day ("Sat, Nov 7"), with the
   year for an earlier year, and follow the household's calendar day: a Run at
@@ -886,7 +887,8 @@ a phone. Selecting a row draws that entry on the flow.
   Only if "no" are `warn`, and Running is `info` with the Pending dot. Words
   always carry the outcome.
 - **Selection** is one row at most. Pressing the selected row again, or **Show
-  the plan** beside the heading, returns the flow to the plan.
+  the plan** in the drawn Run's strip, returns the flow to the plan. The host
+  may put one control beside the heading, such as Close History.
 - **A busy day stays short.** More than three plain successes in a row, which
   have no note, show their newest and fold the rest into one line, "14 more
   runs" with its time span, which expands in place with Expand and Collapse.
@@ -912,32 +914,41 @@ Dashboard cards and Source details still use the browser's zone.
 ### Automation page
 
 An Automation's household page lives at `/automations/:id`. The
-[Automation flow](#automation-flow) is its picture and its Run history the
-timeline beside it.
+[Automation flow](#automation-flow) is its focus: it takes the page's width,
+and History opens beside it only when asked for.
 
-- **The header** is a `PageHeader`: the Automation's name, then its controls as
-  44px outline buttons with no primary action, since a drawn path sits beside
-  them. A `Switch` labelled Automatic Runs reads On or Off; Off adds "· runs only
-  by hand", because Run now works either way. Then **Run now**, **Ask Hearth to
-  change**, which opens the Automation in the composer on Home, and **Remove**.
-  Under the title, a quiet **Open in Development** link sits beside one reserved
-  status line that every action speaks on, so feedback never moves the page.
+- **The header** is one `PageHeader` row. On the left are the Automation's name
+  and, beside it in the `status` slot, its state ("On · runs by itself" or "Off
+  · runs only by hand") followed by the one reserved line every action speaks
+  on. On the right are **History** (with a count of problems), **Edit**, then
+  icon buttons for **Run now** and **Ask Hearth to change**, each named by its
+  label and title, and **⋯**. The ⋯ menu holds the less frequent actions: the
+  Automatic Runs switch and **Remove…**.
+- **Edit** edits in place. The header turns to "Editing · unsaved changes" in
+  violet, and its actions become Ask Hearth to change, Cancel, and a primary
+  **Save**, with Save as a new Automation behind ⋯. The flow becomes editable
+  with Undo, Redo and JSON floating on it; the workspace canvas's own header is
+  not shown. Save leaves editing once it lands and the page rereads the new
+  revision; Cancel asks first when there are changes.
 - **Run now** creates exactly one Run and selects it, so it draws as it goes. A
   Run Core refused says why in household words ("It's already running, so no
   new Run started."); an Only if check that said no selects the Skip it
   recorded; an unclear failure says "It may have started. Check History before
   running it again." and is never retried.
-- **On and Off** replace the definition at its revision. The switch shows the
-  requested state with a pending line until Core answers, returns to the
-  observed state on failure, and a revision conflict reloads and says it changed
-  elsewhere.
+- **On and Off**, the ⋯ menu's switch, replace the definition at its revision.
+  The switch shows the requested state with a pending line until Core answers,
+  returns to the observed state on failure, and a revision conflict reloads and
+  says it changed elsewhere.
 - **Remove** confirms with the destructive button, then returns to the list. It
   says a Run already going finishes; retained history is not mentioned because
   deleting does not remove it.
-- **The body** puts the history in a 340px column beside the flow. At 720px and
-  below one `SegmentedControl` switches between Graph and History; both stay
-  mounted, so the flow keeps where it is panned to, and choosing a Run shows
-  the flow.
+- **History** opens and closes from its header button. On wider screens it is
+  a 340px panel docked beside the flow, framed exactly like the flow's `Card`
+  (border, 12px corners, height), and the flow narrows to make room; nothing is
+  covered, so it stays open while Runs are picked. A link to a Run opens it. At
+  720px and below it is a bottom sheet, and choosing a Run closes it.
+- **A drawn Run** shows as one bordered strip above the flow: its summary, then
+  ‹ and › for the older and newer loaded entry, and **Show the plan**.
 - **Selection is the address**: `?history_id=` draws that Run, Back restores the
   previous one, and Show the plan removes it. While the Run loads the flow keeps
   the plan and its row breathes (Pending). A Run that is no longer kept says so
@@ -948,7 +959,7 @@ timeline beside it.
 - **States:** the first load shows still frames; a missing Automation says
   "This Automation no longer exists" with a link to the list; a failed load
   shows only its notice with Try again; a definition this version cannot draw
-  says so and points to Development.
+  says so.
 
 ### View cards
 

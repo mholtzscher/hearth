@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import type { ReactNode } from "react";
 
 import type { AutomationHistorySummary } from "../../api/types";
 import { Button } from "../../components/button";
@@ -231,6 +232,16 @@ const Paging = ({
   );
 };
 
+/** How many loaded entries History lists as problems, for the page's History button. */
+export const problemCount = (
+  summaries: readonly AutomationHistorySummary[]
+): number => {
+  const usual = usualStart(summaries);
+  return summaries.filter(
+    (summary) => historyRowWords(summary, usual ? { usual } : {}).problem
+  ).length;
+};
+
 /** Until the household's zone is known, rows wait rather than show the wrong time. */
 const heldStatus = (
   zone: "loading" | "ready" | "fallback",
@@ -259,13 +270,15 @@ export interface AutomationRunHistoryProps {
   entityLabels?: ReadonlyMap<string, string>;
   /** The level of the list's own heading; day headings sit one below. */
   headingLevel?: 2 | 3 | 4;
+  /** A control beside the heading, such as the host's close button. */
+  headerAction?: ReactNode;
   className?: string;
 }
 
 /**
  * An Automation's retained Runs and Skips, newest first and grouped by local
  * day. Selecting a row asks the host to draw that entry on the graph; pressing
- * it again, or Show the plan, clears it. The host loads pages and the selected
+ * it again clears it. The host loads pages and the selected
  * entry's detail: summaries carry no Steps.
  */
 export const AutomationRunHistory = ({
@@ -281,6 +294,7 @@ export const AutomationRunHistory = ({
   loadMoreFailed = false,
   entityLabels,
   headingLevel = 2,
+  headerAction,
   className,
 }: AutomationRunHistoryProps) => {
   const headingId = useId();
@@ -324,15 +338,7 @@ export const AutomationRunHistory = ({
         <Heading id={headingId} className="text-body m-0 font-semibold">
           History
         </Heading>
-        {selectedId && (
-          <Button
-            variant="outline"
-            className={touchHeight}
-            onClick={() => onSelect(null)}
-          >
-            Show the plan
-          </Button>
-        )}
+        {headerAction}
       </div>
       {household.status === "fallback" && ready && (
         <p

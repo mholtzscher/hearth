@@ -2,6 +2,7 @@ import "@xyflow/react/dist/style.css";
 import { Background, ReactFlow, ReactFlowProvider } from "@xyflow/react";
 import type { NodeChangeset } from "@xyflow/react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 
 import type { AutomationHistoryEntry } from "../../../api/types";
 import { Card } from "../../../components/card";
@@ -62,6 +63,8 @@ export interface AutomationFlowProps {
   historyEntry?: AutomationHistoryEntry;
   /** The revision of `document`, so a Skip of that revision shows its Steps. */
   documentRevision?: number;
+  /** The host's controls for a drawn Run, beside its summary: step and leave. */
+  runControls?: ReactNode;
   /** Level of the heading that names the Automation and labels the region. */
   headingLevel?: 2 | 3 | 4;
   /** Show the heading; it is always there for assistive technology. */
@@ -121,32 +124,49 @@ const RunSummary = ({
   run,
   pending,
   deviceTime,
+  controls,
 }: {
   run: FlowRun | undefined;
   pending: boolean;
   deviceTime: boolean;
+  controls: ReactNode;
 }) => {
-  if (pending) {
-    return (
-      <p
-        data-slot="flow-run-summary-pending"
-        aria-busy="true"
-        className="m-0 mb-3 h-5"
-      >
-        <span className="bg-gray-3 inline-block h-3.5 w-64 max-w-full rounded-xs" />
-      </p>
-    );
+  if (!(pending || run)) {
+    return null;
   }
-  return run ? (
-    <p data-slot="flow-run-summary" className="text-label text-gray-9 m-0 mb-3">
-      {run.summary}
-      {deviceTime && (
-        <span className="text-caption text-muted-foreground block">
-          {deviceTimeNote}
-        </span>
+  return (
+    <Card
+      data-slot="flow-run-bar"
+      size="compact"
+      className="border-gray-4 bg-background mb-3 flex min-h-11 flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1 ps-3.5 pe-1"
+    >
+      {pending ? (
+        <p
+          data-slot="flow-run-summary-pending"
+          aria-busy="true"
+          className="m-0 h-5 min-w-0 flex-1"
+        >
+          <span className="bg-gray-3 inline-block h-3.5 w-64 max-w-full rounded-xs" />
+        </p>
+      ) : (
+        <p
+          data-slot="flow-run-summary"
+          // Wraps the controls under it before it gets narrower than this.
+          className="text-label text-gray-9 m-0 min-w-[min(100%,20rem)] flex-1"
+        >
+          {run?.summary}
+          {deviceTime && (
+            <span className="text-caption text-muted-foreground block">
+              {deviceTimeNote}
+            </span>
+          )}
+        </p>
       )}
-    </p>
-  ) : null;
+      {controls && (
+        <div className="ms-auto flex items-center gap-1">{controls}</div>
+      )}
+    </Card>
+  );
 };
 
 interface CanvasProps {
@@ -505,6 +525,7 @@ export const AutomationFlow = ({
   headingLevel = 3,
   showHeading = false,
   className,
+  runControls,
 }: AutomationFlowProps) => {
   const headingId = useId();
   const Heading = `h${headingLevel}` as const;
@@ -548,7 +569,12 @@ export const AutomationFlow = ({
       >
         {valid.definition.name}
       </Heading>
-      <RunSummary run={run} pending={runPending} deviceTime={deviceTime} />
+      <RunSummary
+        run={run}
+        pending={runPending}
+        deviceTime={deviceTime}
+        controls={runControls}
+      />
       <div ref={nearRef} className="min-h-0 flex-1">
         {near ? (
           <ReactFlowProvider key={canvasKey}>
