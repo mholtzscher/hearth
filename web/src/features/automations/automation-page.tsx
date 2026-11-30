@@ -42,7 +42,7 @@ import {
   useEntityLabels,
 } from "./automation-requests";
 import { AutomationRunHistory } from "./automation-run-history";
-import { AutomationGraph } from "./graph/automation-graph";
+import { LazyAutomationFlow } from "./flow/lazy-automation-flow";
 import { anyRunning, mergeHistoryRows } from "./history-rows";
 import { automationsPath, developmentAutomationPath } from "./paths";
 import type { RunTone } from "./plain-run-wording";
@@ -626,12 +626,15 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
         }}
       />
       {document ? (
-        <AutomationGraph
-          document={document}
-          headingLevel={2}
-          documentRevision={automation.revision}
-          {...(drawn ? { historyEntry: drawn } : {})}
-        />
+        <div className="h-[min(78dvh,900px)] min-h-[480px]">
+          <LazyAutomationFlow
+            document={document}
+            variant="panel"
+            headingLevel={2}
+            documentRevision={automation.revision}
+            {...(drawn ? { historyEntry: drawn } : {})}
+          />
+        </div>
       ) : (
         <Notice role="alert" className="mt-0">
           This Automation cannot be shown here. Open it in Development to see

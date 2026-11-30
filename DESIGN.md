@@ -199,7 +199,7 @@ The palette is a neutral night ground with sparing, purposeful color.
   alpha) backs selected segments and small selected-view marks.
 - **Action orange** (`orange`, and its alias `primary`) fills Save dashboard,
   Send, a Development page's primary action, and the afterglow on a changed
-  reading. It also draws the path a Run took on an Automation graph. Hover uses
+  reading. It also draws the path a Run took on an Automation flow. Hover uses
   the lighter `orange-hover`, and text on orange uses the dark `on-orange`.
 
 ### Secondary
@@ -250,7 +250,7 @@ alias resolves to one token above:
 ### Named Rules
 
 **The One Action Rule.** Reserve orange for the primary action, the afterglow
-on a changed reading, and the path a Run took on an Automation graph. The graph
+on a changed reading, and the path a Run took on an Automation flow. The flow
 contains no primary action, and a host never shows an orange primary action
 beside a drawn path, so orange still means one thing on screen. Charts and
 trends draw no now marker: the time axis ends at the window's end. Use outline
@@ -772,153 +772,100 @@ conversation shows its history without motion.
 - Open in canvas moves the view's cards together into the canvas, and the inline
   header becomes the compact Showing in canvas preview (Travel). Closing
   reverses it. Phones switch screens without motion.
+- An Automation Hearth shows draws as the [Automation flow](#automation-flow)'s
+  read-only preview under its header. Open in canvas opens it in the workspace
+  canvas, whose Edit switches the flow to editing.
 - Copy changes to Copied with Confirm.
 
-### Automation graph
+### Automation flow
 
-The Automation graph draws one Automation's plan top to bottom as a diagram in
-a document: no canvas, dragging, zooming, or panning. It fills its container's
-width, and its heading names the Automation.
+The Automation flow draws one Automation on a pannable, zoomable canvas
+(React Flow) everywhere an Automation appears in the household dashboard: a
+read-only preview in a conversation, view and edit modes in the workspace
+canvas, and view mode with a selected Run on the Automation page. Its region is
+named by the Automation's heading; the preview keeps the heading for assistive
+technology only.
 
-- **Nodes** use the compact card: a 12px Caption kind label (When, Only if,
-  Check, Action, Wait, Message, Runs another Automation) above 14px text, at
-  most 280px wide. Function, Set variables, and Read state are Hearth's own
-  bookkeeping: an outline without the card surface, in `muted-foreground`. End
-  is a short centered mark.
-- **Connectors** are 1px `gray-5` lines, 24px between nodes, drawn by borders
-  and pseudo-elements without measuring the page. Where a branch leaves the line
-  and rejoins it, the outer corners take 8px radii.
-- **Forks** set their sides side by side, centered on the check above them, in
-  proportion to the width each side asks for: 340px for a side of nodes, more
-  for a side that holds a fork of its own. Below 240px for the narrowest side,
-  or 120px for a bypass, a fork's sides stack under one rail with a tick for
-  each label, and each side returns to the rail. Each nested fork decides on
-  its own width.
-- **Side labels** are 14px `muted-foreground` words: Yes and No; If and the
-  condition, then Otherwise, for a choice.
-- **An empty side** is a bypass: its label and a line beside the filled sides,
-  which keep the line ("No: carry on").
-- **A narrow column** keeps a check's real fork when only one side has Steps
-  (an If without Else, a Choose whose only other way is an empty Default). The
-  Steps stay on the main line and the empty side runs down a 20px lane in a
-  gutter on the column's right, rejoining below them; the side labels sit either
-  side of the line under the check, as the admission check's do ("Yes",
-  "No: carry on"). One such check inside another takes the next lane in, so
-  lines never cross. A column is the graph's own line or one stacked side; it
-  takes lanes while it is narrower than 640px and too narrow for those checks
-  side by side, and then every card in it shares one straight line. Two lanes at
-  most: in a 320px phone's 280px graph they leave a 240px card. A check deeper
-  than that, or one with Steps on two or more sides, stacks under its rail, and
-  each of its stacked sides is a column of its own.
-- **The admission check** ends its other side in a short stub with an end mark
-  ("No: nothing happens") inside the connector band below the check, so the next
-  node follows at the usual 24px.
-- **Wording** is household words by default and falls back to the exact
-  configured wording for any part it does not recognise. The exact wording, in
-  the Automation card's terms, is available for checking what is configured.
+- **Layout** is top to bottom. A check's sides sit side by side under it in
+  definition order, so Yes is left of No and a Choose's choices read left to
+  right, then rejoin at a small dot below the tallest side. Lines into a rejoin
+  turn just above it, so no line runs behind a card. The Only if's No ends in a
+  "Nothing happens" mark beside it. The plan opens at its top, centred, at a
+  zoom that fits its width (55% to 100%).
+- **Cards** are 280px compact cards: a 28px tinted icon square, a 12px Caption
+  kind label (When, Only if, Check, Choose, Action, Wait, Message, Runs another
+  Automation), and 14px household words. Function, Set variables, and Read
+  state are Hearth's bookkeeping: a dashed outline without the card surface, in
+  `muted-foreground`. End is a short pill.
+- **An empty side** (an If without Else, a Choose without Otherwise) is a
+  greyed, dashed **Continue** card: "to the next Step" when viewing, "+ add
+  Steps" when editing, where pressing it adds that side's first Step.
+- **Wording** is always household words, falling back to the exact configured
+  wording for a part it cannot word. Pressing a card opens a panel beside it
+  with the card exactly as configured.
+- **Chrome** floats on the canvas: zoom controls bottom left, an overview map
+  bottom right on wider screens, and, while editing, Undo, Redo and JSON top
+  left in an 8px-cornered bar.
+- **The preview** in a conversation never captures the page's wheel or pinch;
+  it grows to fit the plan up to 480px, and a taller plan fades out at the
+  bottom with "Drag to see more, or open in canvas". It renders only once it
+  comes near the screen.
+
+Editing changes the definition, never the drawing; every change is validated,
+and a refused change says why in a floating notice while the drawing stays as
+it was.
+
+- **+** on every line inserts an Action, Wait, Message, Check or Choose there.
+- **Dragging** a card onto a line moves its Step, with everything inside a
+  check. Only drops that change the plan show "Move here", and the one under
+  the pointer reads "Drop here". Dropping into an empty side creates it;
+  moving the last Step out of an Else or Otherwise removes that side.
+- **The panel** opens beside the selected card, 380px wide, and the canvas pans
+  so both stay on screen: the name and Automatic Runs on When, the Trigger
+  editor, the Condition editor on checks, fields for Actions, Waits, Messages
+  and Runs another Automation, Move up and Move down, Delete, and the Step as
+  JSON for kinds without a form. A selected Wait or Message edits its duration
+  or text on its own card.
+- **Keys** act on the canvas only and never while typing: Enter or Space opens
+  the focused card, Escape closes the panel, Delete removes the selected Step,
+  and ⌘Z or Ctrl+Z undoes (with Shift, redoes).
+- **On phones** (720px and below) the panel is a bottom sheet, dragging is off,
+  and Move up and Move down stand in for it.
 
 A drawn Run keeps each plan card as it is. A card adds at most one line, and
 only when the Run did something the plan does not already say.
 
-- **The path a Run took** is orange. Connectors it did not take use `gray-4`;
-  parts a running Run has not reached yet stay `gray-5`. Side labels do not say
-  taken or not taken; assistive technology reads it on each side.
-- **A Step that worked** adds nothing: no dot, word, time, or evidence. Nodes
-  the Run never reached have no surface and `muted-foreground` text; nodes a
-  running Run has not reached yet look like the plan. Neither adds visible
-  words. Every node keeps its outcome in its accessible name ("Turn on Lamp
-  power, done"; "Wait 10 minutes, not reached").
+- **The path a Run took** is orange. Lines it did not take use `gray-4`; parts
+  a running Run has not reached yet stay `gray-5`. Lines are hidden from
+  assistive technology; each card's accessible name ends with its outcome
+  ("Action: Turn on Lamp power, done"; "Wait: Wait 10 minutes, not reached").
+- **A Step that worked** adds nothing. Cards the Run never reached have no
+  surface, a dashed outline and `muted-foreground` text; cards a running Run has
+  not reached yet look like the plan. A failed, running or stopped card's border
+  takes its tone.
 - **The one line** is a 6px tone dot and a few words, and it wraps rather than
-  truncating. A check gives its answer, with the reading when one State reading
-  decided it ("Yes · was fully open"). A choice echoes the side the path took,
-  "Matched · was 3 °C" or "Otherwise · was 9.4 °C", and its details say which
-  choice ("Choice 2 of 3 matched"). A running Step
-  reads "Running", or "Waiting until 10:06 AM" for a Wait, in `info` with the
-  breathing dot (Pending). A failure reads "Failed: " and a short reason in
-  `error` ("Failed: the device was unavailable"), or just "Failed". A stop or an
-  uncertain outcome is `warn` ("Stopped: Hearth restarted", "May have been
-  sent"). The start node adds a line only when its Triggers do not say how the
-  Run began ("Started by hand", "Started by another Automation"). With several
-  Triggers, the ones that did not start the Run go quiet. Cards carry no dates
-  or times.
-- **Details** open when a reached card is pressed: the whole card is the press
-  target, and links in its text stay separately pressable. They use Source
-  details' surface: an anchored popover at desktop widths and a bottom sheet at
-  720px and below, one at a time. They give the outcome, the exact local time
-  with seconds and how long it took, how Hearth knows, any code in monospace,
-  and the node exactly as configured. Unreached nodes and plain plans open
-  nothing.
-- **Evidence** says only what the record shows: a Command is confirmed only when
-  an observation satisfied it, and a notification was accepted by its provider,
-  not delivered. Caveats on a success stay in details.
-- **One sentence** above the graph sums up the Run and starts with when it
+  truncating: a check's answer with its deciding reading ("Yes · was fully
+  open", "Matched · was 3 °C"), "Running" or "Waiting until 10:06 AM" in `info`
+  with the breathing dot, "Failed: " and a short reason in `error`, a stop or an
+  uncertain outcome in `warn`, and on When only how the Run began when its
+  Triggers do not say ("Started by hand").
+- **Details** open in the card's panel when a reached card is pressed: the
+  outcome, the exact local time, how Hearth knows, any code, and the card
+  exactly as configured. Unreached cards open only their configuration.
+- **One sentence** above the canvas sums up the Run and starts with when it
   began, in local time: "Nov 6, 5:30 PM · Failed at “Lock Front door”. 2 of 30
-  steps ran." A Run from today shows only the time.
-
-Two levels of detail, **Summary** and **All steps**, keep a long plan short.
-All steps draws every node as above. Summary collapses the graph over the same
-plan; it changes what is drawn, never the wording of a node it draws.
-
-- **Summary is the default** above 14 Steps, counted in every branch: the plain
-  graph spends about 120px a Step, so 14 Steps fill about two screens. A
-  shorter Automation draws All steps and offers no choice, so it looks as it
-  always has.
-- **The toolbar** sits above the graph, inside its region, and wraps rather
-  than scrolls: the `SegmentedControl` (Summary, All steps), and Jump to where
-  it stopped when a drawn Run failed, stopped or is still running. It has no
-  primary action, no helper text, and no way to expand or collapse every check
-  at once: All steps is that view. The detail control is 200px, so "All steps"
-  never wraps inside its segment. At 720px and below its controls are 44px
-  high.
-- **A collapsed check** is one node: the kind label, the check's text, and one
-  line per side in 12px Caption, each starting with the side's label: "Yes:
-  close Garage door, wait 30 seconds, then one more check (4 steps)", "No:
-  carry on". A line names a side's Steps in household words, in order; names
-  its first two pieces and counts the rest when a side is long; names a nested
-  check as "one more check" rather than expanding it; and counts a Step that
-  has no household wording ("1 step") rather than describing it. The total
-  follows whenever the words do not name each Step. The Only if check is
-  never collapsed: it already costs no height.
-- **A collapsed action group** gathers three or more Commands in a row that share
-  one household verb and say nothing after their Entity: "Turn off 3 things",
-  with the Entities listed under it. Two in a row stay apart. Exact wording
-  groups nothing.
-- **Expand and Collapse** sit at the top end of a collapsed node and of an expanded check.
-  Expanding draws that one check as its fork, or that group as its actions, in
-  place; checks inside it stay collapsed with their own Expand. Expanding happens at
-  once, without Grow: the collapsed node is replaced rather than revealed, and
-  the graph's height changes by design. Focus stays on the control, which now
-  reads the other word. Summary's main line lets its cards grow to 360px, so
-  they wrap less; cards inside an expanded check keep 280px.
-- **A narrow container** keeps Summary as one column with no stacked rails; an
-  expanded check is drawn as it is in All steps, with a lane or a stacked rail.
-
-On a drawn Run, a collapsed node follows the Run-card rule:
-
-- **A collapsed check on the path** gives its one answer line ("Yes · was fully
-  open"). The side line it took keeps full strength and the others go quiet;
-  assistive technology reads taken or not taken. The orange path runs straight
-  through it.
-- **Where the Run stopped is never collapsed away.** Every check and group that
-  holds the failed, stopped or running node expands down to it, and shows no
-  Collapse while the Run is drawn.
-- **The unreached tail** after a failed or stopped node collapses, at each level
-  that holds the stop, into one quiet stub: "Not reached: 23 more steps", with
-  Show them to expand it in place. Sides a finished Run did not take are already
-  summed up by their collapsed check.
-- **Jump to where it stopped** scrolls that node to the middle of the screen,
-  smoothly unless reduced motion is preferred, and moves focus to its details.
-- **Details** open from every reached card, collapsed or not; a collapsed check's
-  details describe the check. A collapsed group has no details of its own: expand it to reach
-  each action's details.
-- Switching between the plan and a Run, or between Runs, keeps the chosen
-  detail level; what a Run keeps expanded follows the Run.
+  steps ran."
+- **Jump to where it stopped**, or Jump to where it is for a running Run,
+  centres that card and selects it.
+- **A Skip from an older revision** keeps only its Triggers and Only if, so the
+  flow draws those and ends in "Steps not shown: a Skip keeps only its Triggers
+  and Only if check".
 
 ### Run history
 
 An Automation's Run history is a [Timeline](#timeline) of its retained Runs and
-Skips, newest first, beside the graph in a 320 to 360px column or full width on
-a phone. Selecting a row draws that entry on the graph.
+Skips, newest first, beside the flow in a 320 to 360px column or full width on
+a phone. Selecting a row draws that entry on the flow.
 
 - **Day headings** read Today, Yesterday, then the day ("Sat, Nov 7"), with the
   year for an earlier year, and follow the household's calendar day: a Run at
@@ -927,18 +874,18 @@ a phone. Selecting a row draws that entry on the graph.
   list's week and month buckets do not apply.
 - **Each row** is a pressable entry: the household time, a status dot, and one line.
   The line says what happened: Ran, Failed, Stopped, Running, or a Skip's
-  reason in the graph's own words ("Didn't run: the Only if check said no"). An
+  reason in the flow's own words ("Didn't run: the Only if check said no"). An
   unrecognised status or reason shows its code in monospace. A few words follow
   only when the start was out of the ordinary: "started by hand", "started by
   another Automation", a device start that is not the usual one ("started by
   Button (Bedside button)"), or "check bypassed". A summary carries no Steps, so
-  a row never says where a Run failed; the graph does once it is selected.
+  a row never says where a Run failed; the flow does once it is selected.
 - **Ran** takes the neutral tone and `muted-foreground` words, so a column of
   successes reads calm; Failed is `error`, Stopped and Skips that are not an
   Only if "no" are `warn`, and Running is `info` with the Pending dot. Words
   always carry the outcome.
 - **Selection** is one row at most. Pressing the selected row again, or **Show
-  the plan** beside the heading, returns the graph to the plan.
+  the plan** beside the heading, returns the flow to the plan.
 - **A busy day stays short.** More than three plain successes in a row, which
   have no note, show their newest and fold the rest into one line, "14 more
   runs" with its time span, which expands in place with Expand and Collapse.
@@ -953,7 +900,7 @@ a phone. Selecting a row draws that entry on the graph.
   says "Hasn't run yet" and what will appear; a filter with no matches says "No
   problems in what's loaded." while more pages exist.
 
-**Household time.** Run times, the graph's summary sentence, Run details, Wait
+**Household time.** Run times, the flow's summary sentence, Run details, Wait
 times and history days use the household's time zone from Core's household
 settings, never the browser's, so a 10:30 PM schedule's Runs read 10:30 PM.
 Until the zone is known, those times wait behind their loading treatment rather
@@ -963,8 +910,9 @@ Dashboard cards and Source details still use the browser's zone.
 
 ### Automation page
 
-An Automation's household page lives at `/automations/:id`. The graph is its
-picture and its Run history the timeline beside it.
+An Automation's household page lives at `/automations/:id`. The
+[Automation flow](#automation-flow) is its picture and its Run history the
+timeline beside it.
 
 - **The header** is a `PageHeader`: the Automation's name, then its controls as
   44px outline buttons with no primary action, since a drawn path sits beside
@@ -985,12 +933,12 @@ picture and its Run history the timeline beside it.
 - **Remove** confirms with the destructive button, then returns to the list. It
   says a Run already going finishes; retained history is not mentioned because
   deleting does not remove it.
-- **The body** puts the history in a 340px column beside the graph. At 720px and
+- **The body** puts the history in a 340px column beside the flow. At 720px and
   below one `SegmentedControl` switches between Graph and History; both stay
-  mounted, so the graph keeps its detail level, and choosing a Run shows the
-  graph.
+  mounted, so the flow keeps where it is panned to, and choosing a Run shows
+  the flow.
 - **Selection is the address**: `?history_id=` draws that Run, Back restores the
-  previous one, and Show the plan removes it. While the Run loads the graph keeps
+  previous one, and Show the plan removes it. While the Run loads the flow keeps
   the plan and its row breathes (Pending). A Run that is no longer kept says so
   and shows the plan.
 - **Freshness:** while the newest entry or the drawn Run is still running, the
@@ -1442,7 +1390,7 @@ cards that draw sky conditions.
 - **Don't** turn orange into a series color or a disabled brown primary button.
 - **Don't** tint the neutral gray ramp or replace status colors with brand hues.
 - **Don't** use the afterglow for anything but a changed reading: not age,
-  availability, or successful Commands. A Run's path on an Automation graph is
+  availability, or successful Commands. A Run's path on an Automation flow is
   the one other use of orange, and each node keeps its outcome in words: on
   the card when the plan does not say it, else in its accessible name.
 - **Don't** use broad decorative gradients or depend on color alone for meaning.

@@ -1,0 +1,693 @@
+import { XIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
+
+import type { JsonPath } from "../../../api/automation-json";
+import type { AutomationStep } from "../../../api/types";
+import { Button } from "../../../components/button";
+import { usePhoneLayout } from "../../../components/details-surface";
+import { NativeSelect } from "../../../components/native-select";
+import { Switch } from "../../../components/switch";
+import { useHouseholdTime } from "../../household/household-settings";
+import type { ReadReferences } from "../automation-read";
+import { ConditionText, StepCopy, TriggerText } from "../automation-read";
+import { Condition } from "../condition-editor";
+import type { Context } from "../condition-editor";
+import { editAutomationDocument, sequenceDocument } from "../document";
+import type { AutomationDocument } from "../document";
+import { RunDetails } from "../graph/run-details";
+import { TriggerEditor } from "../trigger-editor";
+import {
+  addSide,
+  deleteStep,
+  moveStep,
+  removeSide,
+  replaceAt,
+} from "./flow-edits";
+import type { EditContext } from "./flow-edits";
+import { Field, LazyInput, SourceEditor } from "./flow-fields";
+import type { FlowNodeData } from "./flow-model";
+import { kindLabel } from "./flow-parts";
+import type { FlowRunNode } from "./flow-run";
+import { useFlowWords } from "./flow-words";
+import type { FlowFacts } from "./flow-words";
+import type { Commit } from "./use-flow-history";
+
+/** Adapt the canvas's commit to the production editors' context. */
+const useEditorContext = (
+  document: AutomationDocument,
+  facts: FlowFacts,
+  commit: Commit,
+  onValidityChange: ((valid: boolean) => void) | undefined
+): Context => {
+  const [invalidFields, setInvalidFields] = useState<Record<string, string>>(
+    {}
+  );
+  // Text a field can't accept yet holds Save back; closing the panel drops it.
+  const valid = Object.keys(invalidFields).length === 0;
+  useEffect(() => {
+    onValidityChange?.(valid);
+  }, [valid, onValidityChange]);
+  useEffect(() => () => onValidityChange?.(true), [onValidityChange]);
+  return {
+    document,
+    resources: {
+      entities: [...facts.entities],
+      automations: [],
+      destinations: facts.destinations.map((destination) => ({
+        ...destination,
+        available: true,
+      })),
+      functions: [],
+    },
+    apply: (path, raw) => {
+      commit((doc) => editAutomationDocument(doc, path, raw));
+    },
+    sequence: (path, update) => {
+      commit((doc) => sequenceDocument(doc, path, update));
+    },
+    invalid: invalidFields,
+    setInvalid: (key, value) =>
+      setInvalidFields((previous) =>
+        value === null
+          ? Object.fromEntries(
+              Object.entries(previous).filter(([field]) => field !== key)
+            )
+          : { ...previous, [key]: value }
+      ),
+  };
+};
+
+const Section = ({
+  title,
+  children,
+}: {
+  title?: ReactNode;
+  children: ReactNode;
+}) => (
+  <section className="border-border grid gap-2.5 border-t px-4 py-3.5 first:border-t-0">
+    {title && (
+      <h3 className="text-caption text-muted-foreground font-semibold tracking-wide uppercase">
+        {title}
+      </h3>
+    )}
+    {children}
+  </section>
+);
+
+const operationsOf = (support: Record<string, unknown> | undefined) => {
+  const operations = support?.operations;
+  return operations && typeof operations === "object"
+    ? Object.keys(operations)
+    : [];
+};
+
+const StepFields = ({
+  step,
+  path,
+  commit,
+}: {
+  step: AutomationStep;
+  path: JsonPath;
+  commit: Commit;
+}) => {
+  const { facts } = useFlowWords();
+  const set = (key: string, value: unknown) =>
+    commit((doc) => replaceAt(doc, [...path, key], JSON.stringify(value)));
+  switch (step.kind) {
+    case "delay": {
+      return (
+        <p className="text-label text-muted-foreground">
+          Change how long right on the card.
+        </p>
+      );
+    }
+    case "command": {
+      const entity = facts.entities.find((e) => e.id === step.entity_id);
+      const operations = operationsOf(entity?.support);
+      return (
+        <>
+          <Field label="Device">
+            <NativeSelect
+              value={step.entity_id}
+              onChange={(event) => set("entity_id", event.target.value)}
+            >
+              {!entity && (
+                <option value={step.entity_id}>{step.entity_id}</option>
+              )}
+              {facts.entities.map((candidate) => (
+                <option key={candidate.id} value={candidate.id}>
+                  {candidate.name}
+                </option>
+              ))}
+            </NativeSelect>
+          </Field>
+          <Field label="Operation">
+            {operations.length ? (
+              <NativeSelect
+                value={step.operation}
+                onChange={(event) => set("operation", event.target.value)}
+              >
+                {!operations.includes(step.operation) && (
+                  <option value={step.operation}>{step.operation}</option>
+                )}
+                {operations.map((operation) => (
+                  <option key={operation} value={operation}>
+                    {operation}
+                  </option>
+                ))}
+              </NativeSelect>
+            ) : (
+              <LazyInput
+                value={step.operation}
+                onCommit={(value) => set("operation", value)}
+              />
+            )}
+          </Field>
+          {step.parameters !== undefined && (
+            <Field label="Parameters">
+              <LazyInput
+                className="font-mono"
+                value={JSON.stringify(step.parameters)}
+                onCommit={(value) =>
+                  commit((doc) =>
+                    replaceAt(doc, [...path, "parameters"], value)
+                  )
+                }
+              />
+            </Field>
+          )}
+        </>
+      );
+    }
+    case "notification": {
+      return (
+        <>
+          <Field label="Send to">
+            <NativeSelect
+              value={step.destination_id}
+              onChange={(event) => set("destination_id", event.target.value)}
+            >
+              {facts.destinations.map((destination) => (
+                <option key={destination.id} value={destination.id}>
+                  {destination.name}
+                </option>
+              ))}
+            </NativeSelect>
+          </Field>
+          {step.title !== undefined && (
+            <Field label="Title">
+              <LazyInput
+                value={step.title}
+                onCommit={(value) => set("title", value)}
+              />
+            </Field>
+          )}
+          {step.message !== undefined && (
+            <Field label="Message">
+              <LazyInput
+                value={step.message}
+                onCommit={(value) => set("message", value)}
+              />
+            </Field>
+          )}
+        </>
+      );
+    }
+    case "sub_automation": {
+      return (
+        <Field label="Automation">
+          <NativeSelect
+            value={step.automation_id}
+            onChange={(event) => set("automation_id", event.target.value)}
+          >
+            {facts.automations.every((a) => a.id !== step.automation_id) && (
+              <option value={step.automation_id}>{step.automation_id}</option>
+            )}
+            {facts.automations.map((automation) => (
+              <option key={automation.id} value={automation.id}>
+                {automation.name}
+              </option>
+            ))}
+          </NativeSelect>
+        </Field>
+      );
+    }
+    default: {
+      return (
+        <p className="text-label text-muted-foreground">
+          No form for this kind of Step yet; edit it as JSON below.
+        </p>
+      );
+    }
+  }
+};
+
+export interface FlowPanelProps {
+  data: FlowNodeData;
+  document: AutomationDocument;
+  facts: FlowFacts;
+  /** Names for the exact configuration and Run evidence. */
+  refs: ReadReferences;
+  editable: boolean;
+  editContext: EditContext;
+  commit: Commit;
+  /** What a drawn Run did at this card. */
+  run?: FlowRunNode;
+  /** Whether every field holds text it can apply; false holds Save back. */
+  onValidityChange?: (valid: boolean) => void;
+  onClose: () => void;
+}
+
+const Header = ({
+  label,
+  title,
+  onClose,
+}: {
+  label: string;
+  title: string;
+  onClose: () => void;
+}) => (
+  <header className="bg-gray-2/95 border-border sticky top-0 z-10 flex items-start gap-2 border-b px-4 py-3 backdrop-blur">
+    <div className="min-w-0 flex-1">
+      <p className="text-caption text-violet-text">{label}</p>
+      <h2 className="text-label font-semibold [overflow-wrap:anywhere]">
+        {title}
+      </h2>
+    </div>
+    <Button variant="ghost" size="icon" aria-label="Close" onClick={onClose}>
+      <XIcon />
+    </Button>
+  </header>
+);
+
+/** The card as configured, in the read view's exact wording. */
+const Exact = ({
+  data,
+  refs,
+}: {
+  data: FlowNodeData;
+  refs: ReadReferences;
+}) => {
+  switch (data.kind) {
+    case "start": {
+      const { triggers } = data.definition;
+      return triggers.length ? (
+        <ul className="m-0 grid list-none gap-1 p-0">
+          {triggers.map((trigger, index) => (
+            <li key={trigger.id}>
+              <TriggerText
+                ctx={refs}
+                trigger={trigger}
+                path={["triggers", index]}
+              />
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <>No Triggers: started by hand or by another Automation</>
+      );
+    }
+    case "admission": {
+      return (
+        <ConditionText ctx={refs} condition={data.condition} path={data.path} />
+      );
+    }
+    case "step": {
+      return <StepCopy ctx={refs} step={data.step} path={data.path} />;
+    }
+    case "check": {
+      const { step, path } = data;
+      return step.kind === "if" ? (
+        <ConditionText
+          ctx={refs}
+          condition={step.conditions}
+          path={[...path, "conditions"]}
+        />
+      ) : (
+        <ol className="m-0 grid gap-1 ps-5">
+          {step.branches.map((branch, index) => (
+            <li key={branch.id}>
+              <ConditionText
+                ctx={refs}
+                condition={branch.conditions}
+                path={[...path, "branches", index, "conditions"]}
+              />
+            </li>
+          ))}
+        </ol>
+      );
+    }
+    default: {
+      return null;
+    }
+  }
+};
+
+const viewTitle = (
+  data: FlowNodeData,
+  words: ReturnType<typeof useFlowWords>,
+  triggers: AutomationDocument["definition"]["triggers"]
+): { label: string; title: string } => {
+  switch (data.kind) {
+    case "start": {
+      return { label: "When", title: "What starts it" };
+    }
+    case "admission": {
+      return {
+        label: "Only if",
+        title: words.condition(data.condition, data.path, triggers),
+      };
+    }
+    case "step": {
+      return { label: kindLabel[data.step.kind], title: words.step(data.step) };
+    }
+    case "check": {
+      return data.step.kind === "if"
+        ? {
+            label: "Check",
+            title: words.condition(
+              data.step.conditions,
+              [...data.path, "conditions"],
+              triggers
+            ),
+          }
+        : { label: "Choose", title: "Do the first of these that applies" };
+    }
+    default: {
+      return { label: "", title: "" };
+    }
+  }
+};
+
+/** Reading a card: what a drawn Run did there, else exactly what is configured. */
+const ViewPanel = ({ data, document, refs, run, onClose }: FlowPanelProps) => {
+  const words = useFlowWords();
+  const household = useHouseholdTime();
+  const { label, title } = viewTitle(data, words, document.definition.triggers);
+  const exact = <Exact data={data} refs={refs} />;
+  return (
+    <>
+      <Header label={label} title={title} onClose={onClose} />
+      <Section>
+        {run?.details ? (
+          <RunDetails
+            refs={refs}
+            zone={household.zone}
+            words={run.details.words}
+            times={run.details.times}
+            exact={exact}
+          />
+        ) : (
+          <dl className="m-0 grid gap-[3px]">
+            <dt className="text-label text-muted-foreground">Configured as</dt>
+            <dd className="m-0">{exact}</dd>
+          </dl>
+        )}
+      </Section>
+    </>
+  );
+};
+
+/** What the floating panel beside the selected card shows. */
+export const FlowPanel = (props: FlowPanelProps) =>
+  props.editable ? <EditPanel {...props} /> : <ViewPanel {...props} />;
+
+const EditPanel = ({
+  data,
+  document,
+  facts,
+  editContext,
+  commit,
+  onValidityChange,
+  onClose,
+}: FlowPanelProps) => {
+  const words = useFlowWords();
+  const phone = usePhoneLayout();
+  const ctx = useEditorContext(document, facts, commit, onValidityChange);
+  const { triggers } = document.definition;
+  switch (data.kind) {
+    case "start": {
+      return (
+        <>
+          <Header label="When" title="What starts it" onClose={onClose} />
+          <Section title="Automation">
+            <Field label="Name">
+              <LazyInput
+                value={document.definition.name}
+                onCommit={(value) =>
+                  commit((doc) =>
+                    replaceAt(doc, ["name"], JSON.stringify(value))
+                  )
+                }
+              />
+            </Field>
+            <div className="text-label flex items-center justify-between gap-3">
+              <span>Automatic Runs</span>
+              <Switch
+                aria-label="Automatic Runs"
+                checked={document.definition.enabled}
+                onCheckedChange={(checked) =>
+                  commit((doc) =>
+                    replaceAt(doc, ["enabled"], JSON.stringify(checked))
+                  )
+                }
+              />
+            </div>
+          </Section>
+          <Section>
+            <TriggerEditor ctx={ctx} />
+            {!document.definition.conditions && editContext.entityId && (
+              <Button
+                variant="outline"
+                onClick={() =>
+                  commit((doc) =>
+                    replaceAt(
+                      doc,
+                      ["conditions"],
+                      JSON.stringify({
+                        id: "only_if",
+                        kind: "entity_state",
+                        entity_id: editContext.entityId,
+                        value_pointer: "",
+                        operator: "eq",
+                        operand: true,
+                      })
+                    )
+                  )
+                }
+              >
+                Add an Only if
+              </Button>
+            )}
+          </Section>
+        </>
+      );
+    }
+    case "admission": {
+      return (
+        <>
+          <Header
+            label="Only if"
+            title={words.condition(data.condition, data.path, triggers)}
+            onClose={onClose}
+          />
+          <Section>
+            <Condition
+              ctx={ctx}
+              value={data.condition}
+              path={data.path}
+              reached={false}
+            />
+          </Section>
+          <Section>
+            <Button
+              variant="destructive"
+              onClick={() =>
+                commit((doc) => removeSide(doc, ["conditions"])) && onClose()
+              }
+            >
+              Remove Only if
+            </Button>
+          </Section>
+        </>
+      );
+    }
+    case "step": {
+      const { step, path } = data;
+      const index = Number(path.at(-1));
+      return (
+        <>
+          <Header
+            label={kindLabel[step.kind]}
+            title={words.step(step)}
+            onClose={onClose}
+          />
+          <Section>
+            <StepFields step={step} path={path} commit={commit} />
+          </Section>
+          <Section>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                disabled={index === 0}
+                onClick={() => commit((doc) => moveStep(doc, path, -1))}
+              >
+                Move up
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => commit((doc) => moveStep(doc, path, 1))}
+              >
+                Move down
+              </Button>
+              <Button
+                variant="destructive"
+                onClick={() =>
+                  commit((doc) => deleteStep(doc, path)) && onClose()
+                }
+              >
+                Delete
+              </Button>
+            </div>
+            {!phone && (
+              <p className="text-caption text-muted-foreground">
+                Or drag the card onto any + to move it.
+              </p>
+            )}
+            <SourceEditor
+              document={document}
+              path={path}
+              commit={commit}
+              label="Edit as JSON"
+            />
+          </Section>
+        </>
+      );
+    }
+    case "check": {
+      const { step, path } = data;
+      const remove = (
+        <Button
+          variant="destructive"
+          onClick={() => commit((doc) => deleteStep(doc, path)) && onClose()}
+        >
+          Delete with its Steps
+        </Button>
+      );
+      if (step.kind === "if") {
+        return (
+          <>
+            <Header
+              label="Check"
+              title={words.condition(
+                step.conditions,
+                [...path, "conditions"],
+                triggers
+              )}
+              onClose={onClose}
+            />
+            <Section title="Continue on Yes when">
+              <Condition
+                ctx={ctx}
+                value={step.conditions}
+                path={[...path, "conditions"]}
+                reached
+              />
+            </Section>
+            <Section>
+              <div className="flex flex-wrap gap-2">
+                {step.else ? (
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      commit((doc) => removeSide(doc, [...path, "else"]))
+                    }
+                  >
+                    Remove the No Steps
+                  </Button>
+                ) : (
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      commit((doc) => addSide(doc, path, "else", editContext))
+                    }
+                  >
+                    Add Steps for No
+                  </Button>
+                )}
+                {remove}
+              </div>
+            </Section>
+          </>
+        );
+      }
+      return (
+        <>
+          <Header
+            label="Choose"
+            title={`${step.branches.length} choice${step.branches.length === 1 ? "" : "s"}`}
+            onClose={onClose}
+          />
+          {step.branches.map((branch, index) => (
+            <Section key={branch.id} title={`Choice ${index + 1}`}>
+              <Condition
+                ctx={ctx}
+                value={branch.conditions}
+                path={[...path, "branches", index, "conditions"]}
+                reached
+              />
+              {step.branches.length > 1 && (
+                <Button
+                  variant="ghost"
+                  onClick={() =>
+                    commit((doc) =>
+                      removeSide(doc, [...path, "branches", index])
+                    )
+                  }
+                >
+                  Remove choice {index + 1}
+                </Button>
+              )}
+            </Section>
+          ))}
+          <Section>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                onClick={() =>
+                  commit((doc) => addSide(doc, path, "branch", editContext))
+                }
+              >
+                Add choice
+              </Button>
+              {step.default ? (
+                <Button
+                  variant="outline"
+                  onClick={() =>
+                    commit((doc) => removeSide(doc, [...path, "default"]))
+                  }
+                >
+                  Remove Otherwise
+                </Button>
+              ) : (
+                <Button
+                  variant="outline"
+                  onClick={() =>
+                    commit((doc) => addSide(doc, path, "default", editContext))
+                  }
+                >
+                  Add Otherwise
+                </Button>
+              )}
+              {remove}
+            </div>
+          </Section>
+        </>
+      );
+    }
+    default: {
+      return null;
+    }
+  }
+};

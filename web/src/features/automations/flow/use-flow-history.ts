@@ -1,0 +1,102 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import type { AutomationDocument } from "../document";
+
+interface History {
+  past: AutomationDocument[];
+  present: AutomationDocument;
+  future: AutomationDocument[];
+}
+
+/**
+ * Apply an edit to the current document. The edit throws when its result is
+ * invalid; `commit` then keeps the document, records why, and returns false.
+ */
+export type Commit = (
+  update: (current: AutomationDocument) => AutomationDocument
+) => boolean;
+
+/**
+ * The edited document with undo and redo. Each new present, including one
+ * from undo or redo, reaches `onChange`.
+ */
+export const useFlowHistory = (
+  initial: AutomationDocument,
+  onChange: ((document: AutomationDocument) => void) | undefined
+) => {
+  const [history, setHistory] = useState<History>({
+    past: [],
+    present: initial,
+    future: [],
+  });
+  const [error, setError] = useState<string | null>(null);
+  // The latest present, so two edits in one tick each build on the one before.
+  const present = useRef(initial);
+
+  const reported = useRef(initial);
+  useEffect(() => {
+    if (history.present !== reported.current) {
+      reported.current = history.present;
+      onChange?.(history.present);
+    }
+  }, [history.present, onChange]);
+
+  const commit = useCallback<Commit>((update) => {
+    try {
+      const base = present.current;
+      const next = update(base);
+      if (next !== base) {
+        present.current = next;
+        setHistory((current) => ({
+          past: [...current.past, current.present],
+          present: next,
+          future: [],
+        }));
+      }
+      setError(null);
+      return true;
+    } catch (error_) {
+      setError(error_ instanceof Error ? error_.message : String(error_));
+      return false;
+    }
+  }, []);
+
+  const step = useCallback((back: boolean) => {
+    setError(null);
+    setHistory((current) => {
+      if (back) {
+        const previous = current.past.at(-1);
+        if (!previous) {
+          return current;
+        }
+        present.current = previous;
+        return {
+          past: current.past.slice(0, -1),
+          present: previous,
+          future: [current.present, ...current.future],
+        };
+      }
+      const [next, ...rest] = current.future;
+      if (!next) {
+        return current;
+      }
+      present.current = next;
+      return {
+        past: [...current.past, current.present],
+        present: next,
+        future: rest,
+      };
+    });
+  }, []);
+
+  return {
+    document: history.present,
+    commit,
+    undo: useCallback(() => step(true), [step]),
+    redo: useCallback(() => step(false), [step]),
+    edits: history.past.length,
+    canRedo: history.future.length > 0,
+    error,
+    handleDismissError: () => setError(null),
+  };
+};

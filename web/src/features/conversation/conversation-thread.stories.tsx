@@ -264,11 +264,13 @@ export const AutomationCreatePreview: Story = {
         level: 4,
       })
     ).toBeVisible();
-    await expect(await log.findByText("Household")).toBeVisible();
-    const officeLinks = await log.findAllByRole("link", {
-      name: "Office plug (Office plug)",
-    });
-    await expect(officeLinks.length).toBeGreaterThan(0);
+    // The proposal draws as a flow preview, its cards named in household words.
+    await expect(
+      await log.findByRole("article", { name: /^Message: Tell Household/u })
+    ).toBeInTheDocument();
+    await expect(
+      await log.findByRole("article", { name: /^Action: .*Office plug/u })
+    ).toBeInTheDocument();
     await expect(
       log.getByRole("button", { name: "Open in canvas" })
     ).toBeEnabled();
@@ -291,11 +293,13 @@ export const AutomationReplacePreview: Story = {
         level: 4,
       })
     ).toBeVisible();
-    await expect(await log.findByText("Household")).toBeVisible();
-    const officeLinks = await log.findAllByRole("link", {
-      name: "Office plug (Office plug)",
-    });
-    await expect(officeLinks.length).toBeGreaterThan(0);
+    // The proposal draws as a flow preview, its cards named in household words.
+    await expect(
+      await log.findByRole("article", { name: /^Message: Tell Household/u })
+    ).toBeInTheDocument();
+    await expect(
+      await log.findByRole("article", { name: /^Action: .*Office plug/u })
+    ).toBeInTheDocument();
   },
 };
 
@@ -315,11 +319,13 @@ export const AutomationReferencePreview: Story = {
         level: 4,
       })
     ).toBeVisible();
-    await expect(await log.findByText("Household")).toBeVisible();
-    const officeLinks = await log.findAllByRole("link", {
-      name: "Office plug (Office plug)",
-    });
-    await expect(officeLinks.length).toBeGreaterThan(0);
+    // The proposal draws as a flow preview, its cards named in household words.
+    await expect(
+      await log.findByRole("article", { name: /^Message: Tell Household/u })
+    ).toBeInTheDocument();
+    await expect(
+      await log.findByRole("article", { name: /^Action: .*Office plug/u })
+    ).toBeInTheDocument();
   },
 };
 

@@ -42,8 +42,7 @@ const meta = {
 export default meta;
 
 const summaryText = (canvasElement: HTMLElement) =>
-  canvasElement.querySelector('[data-slot="automation-graph-summary"]')
-    ?.textContent;
+  canvasElement.querySelector('[data-slot="flow-run-summary"]')?.textContent;
 const pathOf = ({ loaded }: Pick<ApplicationContext, "loaded">) =>
   `${loaded.router.state.location.pathname}${loaded.router.state.location.search}`;
 

@@ -1,0 +1,608 @@
+import "@xyflow/react/dist/style.css";
+import { Background, ReactFlow, ReactFlowProvider } from "@xyflow/react";
+import type { NodeChangeset } from "@xyflow/react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+
+import type { AutomationHistoryEntry } from "../../../api/types";
+import { Card } from "../../../components/card";
+import { usePhoneLayout } from "../../../components/details-surface";
+import { cn } from "../../../lib/utils";
+import {
+  deviceTimeNote,
+  useHouseholdTime,
+} from "../../household/household-settings";
+import { useMinuteClock } from "../../views/cards/observation";
+import { useAutomationReferences } from "../automation-references";
+import type { AutomationReferences } from "../automation-references";
+import { readAutomationDocument } from "../document";
+import type { AutomationDocument } from "../document";
+import { drawnDocument } from "../drawn-document";
+import { FlowChrome } from "./flow-chrome";
+import { canStart, deleteStep, insertStep, within } from "./flow-edits";
+import type { EditContext, NewStepKind } from "./flow-edits";
+import { useFlowFacts } from "./flow-facts";
+import { describeFlow } from "./flow-model";
+import type { FlowNodeData, InsertPoint } from "./flow-model";
+import { FlowPanel } from "./flow-panel";
+import { FlowPanelHost } from "./flow-panel-host";
+import {
+  FlowActionsContext,
+  FlowRunContext,
+  edgeTypes,
+  kindLabel,
+  nodeTypes,
+} from "./flow-parts";
+import type { FlowActions, FlowEdge, FlowNode } from "./flow-parts";
+import { describeFlowRun } from "./flow-run";
+import type { FlowRun } from "./flow-run";
+import { FlowWordsContext, flowWords } from "./flow-words";
+import type { FlowFacts, FlowWords } from "./flow-words";
+import { pathOf, useFlowDrag } from "./use-flow-drag";
+import { useFlowHistory } from "./use-flow-history";
+import { useFlowKeys } from "./use-flow-keys";
+import { previewMaxHeight, useFlowViewport } from "./use-flow-viewport";
+
+export type FlowMode = "view" | "edit";
+
+/**
+ * `panel` fills a host that owns the name, mode and saving: the workspace
+ * canvas and the Automation page. `preview` is a read-only picture that never
+ * captures page scrolling: a conversation message.
+ */
+export type FlowVariant = "panel" | "preview";
+
+export interface AutomationFlowProps {
+  document: AutomationDocument;
+  variant: FlowVariant;
+  /** Host-controlled mode. `preview` and a drawn Run are always "view". */
+  mode?: FlowMode;
+  /** Every accepted change, including undo and redo. Absent means read-only. */
+  onChange?: (document: AutomationDocument) => void;
+  /** False while a field in the panel holds text it can't apply yet. */
+  onValidityChange?: (valid: boolean) => void;
+  /** A Run or Skip to draw. The flow draws the definition it ran on. */
+  historyEntry?: AutomationHistoryEntry;
+  /** The revision of `document`, so a Skip of that revision shows its Steps. */
+  documentRevision?: number;
+  /** Level of the heading that names the Automation and labels the region. */
+  headingLevel?: 2 | 3 | 4;
+  /** Show the heading; it is always there for assistive technology. */
+  showHeading?: boolean;
+  className?: string;
+}
+
+/**
+ * React Flow's theme variables mapped onto Hearth's tokens; they inherit into
+ * every part of the canvas.
+ */
+const flowTheme = [
+  "bg-background border-gray-4 relative w-full overflow-hidden p-0",
+  "[--xy-background-color:var(--background)] [--xy-background-pattern-dots-color:var(--gray-4)]",
+  "[--xy-edge-stroke:var(--gray-5)] [--xy-edge-stroke-selected:var(--violet)] [--xy-edge-stroke-width:1]",
+  "[--xy-controls-button-background-color:var(--card)] [--xy-controls-button-background-color-hover:var(--gray-3)]",
+  "[--xy-controls-button-color:var(--foreground)] [--xy-controls-button-color-hover:var(--foreground)]",
+  "[--xy-controls-button-border-color:var(--border)] [--xy-controls-box-shadow:none]",
+  "[--xy-minimap-background-color:var(--gray-1)] [--xy-minimap-mask-background-color:rgb(0_0_0/0.6)]",
+  "[--xy-minimap-node-background-color:var(--gray-4)] [--xy-minimap-node-stroke-color:transparent]",
+].join(" ");
+
+const movable = (data: FlowNodeData) =>
+  data.kind === "step" || data.kind === "check";
+
+/** Parts that open no panel: they are neither selected nor focused. */
+const inert = new Set<FlowNodeData["kind"]>([
+  "join",
+  "noop",
+  "stop",
+  "end",
+  "omitted",
+]);
+
+/** The selected card whose panel is open: none while dragging or for inert parts. */
+const panelOf = (
+  selected: string | null,
+  byId: ReadonlyMap<string, FlowNodeData>,
+  dragging: boolean
+) => {
+  const data = selected ? byId.get(selected) : undefined;
+  return selected && data && !dragging && !inert.has(data.kind)
+    ? { id: selected, data }
+    : undefined;
+};
+
+/** What the panel for a card is called, for assistive technology. */
+const partName = (data: FlowNodeData, words: FlowWords): string => {
+  switch (data.kind) {
+    case "start": {
+      return "When";
+    }
+    case "admission": {
+      return "Only if";
+    }
+    case "step": {
+      return `${kindLabel[data.step.kind]}: ${words.step(data.step)}`;
+    }
+    case "check": {
+      return kindLabel[data.step.kind];
+    }
+    default: {
+      return "";
+    }
+  }
+};
+
+/** Prefer a power Entity for new Steps: turning something on is the common first Action. */
+const editContextOf = (facts: FlowFacts): EditContext => ({
+  entityId:
+    facts.entities.find((entity) => entity.type.endsWith(".power/v1"))?.id ??
+    facts.entities[0]?.id,
+  destinationId: facts.destinations[0]?.id,
+});
+
+/** The one sentence a drawn entry adds above the plan, or a placeholder while times load. */
+const RunSummary = ({
+  run,
+  pending,
+  deviceTime,
+}: {
+  run: FlowRun | undefined;
+  pending: boolean;
+  deviceTime: boolean;
+}) => {
+  if (pending) {
+    return (
+      <p
+        data-slot="flow-run-summary-pending"
+        aria-busy="true"
+        className="m-0 mb-3 h-5"
+      >
+        <span className="bg-gray-3 inline-block h-3.5 w-64 max-w-full rounded-xs" />
+      </p>
+    );
+  }
+  return run ? (
+    <p data-slot="flow-run-summary" className="text-label text-gray-9 m-0 mb-3">
+      {run.summary}
+      {deviceTime && (
+        <span className="text-caption text-muted-foreground block">
+          {deviceTimeNote}
+        </span>
+      )}
+    </p>
+  ) : null;
+};
+
+interface CanvasProps {
+  initial: AutomationDocument;
+  variant: FlowVariant;
+  editable: boolean;
+  onChange: ((document: AutomationDocument) => void) | undefined;
+  onValidityChange: ((valid: boolean) => void) | undefined;
+  facts: FlowFacts;
+  refs: AutomationReferences;
+  run: FlowRun | undefined;
+  stepsOmitted: boolean;
+}
+
+const FlowCanvas = ({
+  initial,
+  variant,
+  editable,
+  onChange,
+  onValidityChange,
+  facts,
+  refs,
+  run,
+  stepsOmitted,
+}: CanvasProps) => {
+  const preview = variant === "preview";
+  const phone = usePhoneLayout();
+  const frame = useRef<HTMLDivElement>(null);
+  const history = useFlowHistory(initial, onChange);
+  const { document, commit } = history;
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [showJson, setShowJson] = useState(false);
+  const words = useMemo(() => flowWords(facts), [facts]);
+  const editContext = useMemo(() => editContextOf(facts), [facts]);
+
+  const model = useMemo(
+    () => describeFlow(document.definition, { stepsOmitted }),
+    [document.definition, stepsOmitted]
+  );
+  const byId = useMemo(
+    () => new Map(model.nodes.map((node) => [node.id, node.data])),
+    [model]
+  );
+  // Selection survives edits; it lapses when its node is gone.
+  const selected = chosen && byId.has(chosen) ? chosen : null;
+  const view = useFlowViewport(model, frame, preview);
+
+  const select = (id: string | null) => {
+    setChosen(id);
+    if (id && !phone) {
+      view.bringIntoView(id);
+    }
+  };
+  const drag = useFlowDrag({
+    model,
+    box: view.box,
+    commit,
+    onPick: setChosen,
+    onMoved: view.revealLater,
+  });
+
+  const draggedPath = drag.drag ? pathOf(byId.get(drag.drag.id)) : undefined;
+  const nodes = model.nodes.map((node): FlowNode => {
+    const path = pathOf(node.data);
+    const carried =
+      draggedPath &&
+      node.id !== drag.drag?.id &&
+      path &&
+      within(path, draggedPath);
+    const size = view.measured.get(node.id);
+    return {
+      id: node.id,
+      type: node.data.kind,
+      data: node.data,
+      position:
+        drag.draggedAt?.id === node.id
+          ? drag.draggedAt.position
+          : (view.positions.get(node.id) ?? { x: 0, y: 0 }),
+      selected: node.id === selected,
+      selectable: !preview && !inert.has(node.data.kind),
+      focusable: !preview && !inert.has(node.data.kind),
+      draggable: editable && !phone && movable(node.data),
+      connectable: false,
+      className: carried ? "opacity-30" : undefined,
+      zIndex: drag.draggedAt?.id === node.id ? 10 : 0,
+      ...(size ? { measured: size } : {}),
+    };
+  });
+  const edges = model.edges.map((edge): FlowEdge => ({
+    id: edge.id,
+    source: edge.source,
+    target: edge.target,
+    type: "flow",
+    selectable: false,
+    focusable: false,
+    // Lines are drawing only; each card's name says what happened there.
+    domAttributes: { "aria-hidden": true },
+    ...(edge.sourceHandle ? { sourceHandle: edge.sourceHandle } : {}),
+    ...(edge.targetHandle ? { targetHandle: edge.targetHandle } : {}),
+    data: {
+      label: edge.label,
+      insert: edge.insert,
+      plusAt: edge.plusAt,
+      quietPlus: edge.quietPlus,
+    },
+  }));
+
+  const onNodesChange = (changes: NodeChangeset<FlowNode>) => {
+    const sizes: { id: string; size: { width: number; height: number } }[] = [];
+    for (const change of changes) {
+      if (change.type === "position" && change.position && change.dragging) {
+        drag.follow(change.id, change.position);
+      }
+      if (change.type === "dimensions" && change.dimensions) {
+        sizes.push({ id: change.id, size: change.dimensions });
+      }
+    }
+    if (sizes.length) {
+      view.measure(sizes);
+    }
+  };
+
+  const { revealLater } = view;
+  const actions = useMemo<FlowActions>(
+    () => ({
+      editable,
+      canInsert: (kind: NewStepKind) => canStart(kind, editContext),
+      commit,
+      drag: drag.drag,
+      insert: (at: InsertPoint, kind: NewStepKind) => {
+        let id: string | null = null;
+        const ok = commit((current) => {
+          const result = insertStep(current, at, kind, editContext);
+          ({ id } = result);
+          return result.document;
+        });
+        if (ok && id) {
+          setChosen(id);
+          revealLater(id);
+        }
+      },
+    }),
+    [editable, commit, drag.drag, editContext, revealLater]
+  );
+
+  const onKeyDown = useFlowKeys({
+    enabled: !preview,
+    editable,
+    opens: (id) => !inert.has(byId.get(id)?.kind ?? "join"),
+    selectedPath: selected ? pathOf(byId.get(selected)) : undefined,
+    onOpen: select,
+    onClose: () => setChosen(null),
+    onDelete: (path) => {
+      if (commit((doc) => deleteStep(doc, path))) {
+        setChosen(null);
+      }
+    },
+    onUndo: history.undo,
+    onRedo: history.redo,
+  });
+
+  const panel = panelOf(selected, byId, Boolean(drag.drag));
+
+  return (
+    <FlowWordsContext.Provider value={words}>
+      <FlowRunContext.Provider value={run}>
+        <FlowActionsContext.Provider value={actions}>
+          {/* The keys this region handles are listed in the canvas's help. */}
+          {/* oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- keyboard shortcuts for the canvas's own controls */}
+          <Card
+            ref={frame}
+            data-slot="automation-flow-canvas"
+            data-variant={variant}
+            onKeyDown={onKeyDown}
+            className={cn(flowTheme, !preview && "h-full min-h-[420px]")}
+            style={preview ? { height: view.previewSize.height } : undefined}
+          >
+            <ReactFlow<FlowNode, FlowEdge>
+              nodes={nodes}
+              edges={edges}
+              nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
+              onNodesChange={onNodesChange}
+              onNodeClick={(_, node) =>
+                !preview && !inert.has(node.data.kind) && select(node.id)
+              }
+              onNodeDragStart={drag.handleDragStart}
+              onNodeDrag={drag.handleDrag}
+              onNodeDragStop={drag.handleDragStop}
+              onPaneClick={() => setChosen(null)}
+              nodesConnectable={false}
+              nodeDragThreshold={4}
+              elementsSelectable={!preview}
+              deleteKeyCode={null}
+              forceColorMode="dark"
+              minZoom={0.2}
+              maxZoom={1.5}
+              panOnScroll={!preview}
+              zoomOnScroll={!preview}
+              zoomOnPinch={!preview}
+              zoomOnDoubleClick={!preview}
+              preventScrolling={!preview}
+              zoomActivationKeyCode="Meta"
+              proOptions={{ hideAttribution: true }}
+            >
+              <Background gap={20} size={1} />
+              {!preview && (
+                <FlowChrome
+                  editable={editable}
+                  phone={phone}
+                  document={document}
+                  edits={history.edits}
+                  canRedo={history.canRedo}
+                  undo={history.undo}
+                  redo={history.redo}
+                  showJson={showJson}
+                  onToggleJson={() => setShowJson((shown) => !shown)}
+                  error={history.error}
+                  onDismissError={history.handleDismissError}
+                  {...(run?.stuck ? { jump: run.stuck.label } : {})}
+                  onJump={() => {
+                    if (run?.stuck) {
+                      view.centre(run.stuck.id);
+                      setChosen(run.stuck.id);
+                    }
+                  }}
+                />
+              )}
+              {panel && (
+                <FlowPanelHost
+                  phone={phone}
+                  nodeId={panel.id}
+                  title={partName(panel.data, words)}
+                  onClose={() => setChosen(null)}
+                >
+                  <FlowPanel
+                    key={panel.id}
+                    data={panel.data}
+                    document={document}
+                    facts={facts}
+                    refs={refs}
+                    editable={editable}
+                    editContext={editContext}
+                    commit={commit}
+                    run={run?.nodes.get(panel.id)}
+                    onValidityChange={onValidityChange}
+                    onClose={() => setChosen(null)}
+                  />
+                </FlowPanelHost>
+              )}
+            </ReactFlow>
+            {preview && view.previewSize.cut && (
+              <div
+                aria-hidden
+                className="from-background pointer-events-none absolute inset-x-0 bottom-0 flex h-24 items-end justify-center bg-gradient-to-t to-transparent pb-3"
+              >
+                <span className="text-caption text-muted-foreground">
+                  Drag to see more, or open in canvas
+                </span>
+              </div>
+            )}
+          </Card>
+        </FlowActionsContext.Provider>
+      </FlowRunContext.Provider>
+    </FlowWordsContext.Provider>
+  );
+};
+
+const blankDocument = readAutomationDocument(
+  '{"name":"Automation","enabled":false,"triggers":[],"steps":[{"id":"wait","kind":"delay","duration_ms":1000}]}'
+);
+
+/** Render a preview's canvas only once it comes near the screen. */
+const useNearScreen = (enabled: boolean) => {
+  const element = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState(
+    () => !enabled || typeof IntersectionObserver === "undefined"
+  );
+  useEffect(() => {
+    const target = element.current;
+    if (near || !target) {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setNear(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "400px" }
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [near]);
+  return [element, near] as const;
+};
+
+/**
+ * The definition to draw, validated, and the Run laid over it. A Run waits
+ * for the household's zone rather than show times in the wrong one.
+ */
+const useDrawnFlow = (
+  document: AutomationDocument,
+  historyEntry: AutomationHistoryEntry | undefined,
+  documentRevision: number | undefined
+) => {
+  const household = useHouseholdTime();
+  const minute = useMinuteClock();
+  const { drawn, valid } = useMemo(() => {
+    const picked = drawnDocument(document, historyEntry, documentRevision);
+    if (!picked.validate) {
+      return { drawn: picked, valid: picked.document };
+    }
+    try {
+      return {
+        drawn: picked,
+        valid: readAutomationDocument(picked.document.source),
+      };
+    } catch {
+      return { drawn: picked, valid: null };
+    }
+  }, [document, historyEntry, documentRevision]);
+  // Reference lookups walk the Steps, so an unreadable definition gets none.
+  const refs = useAutomationReferences(valid ?? blankDocument);
+  const runPending = Boolean(historyEntry) && household.status === "loading";
+  const run = useMemo(
+    () =>
+      valid && historyEntry && !runPending
+        ? describeFlowRun(
+            describeFlow(valid.definition, {
+              stepsOmitted: drawn.stepsOmitted,
+            }),
+            valid.definition,
+            historyEntry,
+            { refs, now: new Date(minute), zone: household.zone }
+          )
+        : undefined,
+    [valid, historyEntry, runPending, drawn, refs, minute, household.zone]
+  );
+  return {
+    valid,
+    refs,
+    run,
+    runPending,
+    stepsOmitted: drawn.stepsOmitted,
+    deviceTime: household.status === "fallback",
+  };
+};
+
+/**
+ * An Automation drawn on a React Flow canvas: read in a conversation, viewed
+ * and edited in the workspace canvas, and with a selected Run drawn on it on
+ * the Automation page. Every edit goes through the definition, so an invalid
+ * change is refused with the reason and the drawing stays as it was.
+ */
+export const AutomationFlow = ({
+  document,
+  variant,
+  mode = "view",
+  onChange,
+  onValidityChange,
+  historyEntry,
+  documentRevision,
+  headingLevel = 3,
+  showHeading = false,
+  className,
+}: AutomationFlowProps) => {
+  const headingId = useId();
+  const Heading = `h${headingLevel}` as const;
+  const facts = useFlowFacts();
+  const { valid, refs, run, runPending, stepsOmitted, deviceTime } =
+    useDrawnFlow(document, historyEntry, documentRevision);
+  const [nearRef, near] = useNearScreen(variant === "preview");
+  const editable =
+    variant === "panel" &&
+    mode === "edit" &&
+    !historyEntry &&
+    Boolean(onChange);
+
+  if (!valid) {
+    return (
+      <section aria-label="Automation" className={className}>
+        <p role="alert" className="text-label text-destructive">
+          This Automation cannot be shown.
+        </p>
+      </section>
+    );
+  }
+  // A read-only drawing follows its document; an editor keeps its own history.
+  // A preview also starts over once names arrive, so it re-sizes to them.
+  const canvasKey = onChange
+    ? "editor"
+    : `${valid.source}:${variant === "preview" ? facts.entities.length > 0 : ""}`;
+  return (
+    <section
+      aria-labelledby={headingId}
+      data-slot="automation-flow"
+      className={cn(
+        "min-w-0",
+        variant !== "preview" && "flex h-full flex-col",
+        className
+      )}
+    >
+      <Heading
+        id={headingId}
+        className={showHeading ? "text-title m-0 mb-3" : "sr-only"}
+      >
+        {valid.definition.name}
+      </Heading>
+      <RunSummary run={run} pending={runPending} deviceTime={deviceTime} />
+      <div ref={nearRef} className="min-h-0 flex-1">
+        {near ? (
+          <ReactFlowProvider key={canvasKey}>
+            <FlowCanvas
+              initial={valid}
+              variant={variant}
+              editable={editable}
+              onChange={onChange}
+              onValidityChange={onValidityChange}
+              facts={facts}
+              refs={refs}
+              run={run}
+              stepsOmitted={stepsOmitted}
+            />
+          </ReactFlowProvider>
+        ) : (
+          <Card
+            className="border-gray-4 bg-background p-0"
+            style={{ height: Math.min(previewMaxHeight, 240) }}
+          />
+        )}
+      </div>
+    </section>
+  );
+};

@@ -1,0 +1,153 @@
+import { describe, expect, it } from "vitest";
+
+import { readAutomationDocument } from "../document";
+import type { AutomationDocument } from "../document";
+import {
+  addSide,
+  deleteStep,
+  insertStep,
+  movesSomewhere,
+  moveStepTo,
+  removeSide,
+} from "./flow-edits";
+import type { EditContext } from "./flow-edits";
+
+const ctx: EditContext = {
+  entityId: "ent_lamp",
+  destinationId: "ndst_01920000-0000-7000-8000-000000000003",
+};
+const wait = (id: string) => `{"id":"${id}","kind":"delay","duration_ms":1000}`;
+const check = (id: string, then: string[], otherwise?: string[]) =>
+  `{"id":"${id}","kind":"if","conditions":{"id":"${id}-c","kind":"expression","expr":"true"},"then":[${then.join(",")}]${otherwise ? `,"else":[${otherwise.join(",")}]` : ""}}`;
+const automation = (steps: string[]) =>
+  readAutomationDocument(
+    `{"name":"Edits","enabled":false,"triggers":[],"steps":[${steps.join(",")}]}`
+  );
+const ids = (document: AutomationDocument) =>
+  JSON.stringify(document.definition.steps, (key, value: unknown) =>
+    key === "conditions" || key === "duration_ms" || key === "kind"
+      ? undefined
+      : value
+  );
+
+describe("flow edits", () => {
+  it("moves a Step into another sequence", () => {
+    const document = automation([wait("a"), check("c", [wait("b")])]);
+    const moved = moveStepTo(document, ["steps", 0], {
+      path: ["steps", 1, "then"],
+      index: 1,
+    });
+    expect(moved.definition.steps.map((step) => step.id)).toStrictEqual(["c"]);
+    expect(ids(moved)).toContain('"then":[{"id":"b"},{"id":"a"}]');
+  });
+
+  it("moves a check with every Step inside it", () => {
+    const document = automation([check("c", [wait("b")]), wait("a")]);
+    const moved = moveStepTo(document, ["steps", 0], {
+      path: ["steps"],
+      index: 2,
+    });
+    expect(moved.definition.steps.map((step) => step.id)).toStrictEqual([
+      "a",
+      "c",
+    ]);
+    expect(ids(moved)).toContain('"then":[{"id":"b"}]');
+  });
+
+  it("creates a missing Else when a Step is dropped on it", () => {
+    const document = automation([check("c", [wait("b")]), wait("a")]);
+    const moved = moveStepTo(document, ["steps", 1], {
+      path: ["steps", 0, "else"],
+      index: 0,
+      create: true,
+    });
+    expect(ids(moved)).toContain('"else":[{"id":"a"}]');
+  });
+
+  it("removes an Else that a move leaves empty", () => {
+    const document = automation([
+      check("c", [wait("b")], [wait("e")]),
+      wait("a"),
+    ]);
+    const moved = moveStepTo(document, ["steps", 0, "else", 0], {
+      path: ["steps"],
+      index: 2,
+    });
+    expect(ids(moved)).not.toContain("else");
+    expect(moved.definition.steps.map((step) => step.id)).toStrictEqual([
+      "c",
+      "a",
+      "e",
+    ]);
+  });
+
+  it("refuses to leave a Yes side empty", () => {
+    const document = automation([check("c", [wait("b")]), wait("a")]);
+    expect(() =>
+      moveStepTo(document, ["steps", 0, "then", 0], {
+        path: ["steps"],
+        index: 2,
+      })
+    ).toThrow(/no Steps/u);
+  });
+
+  it("never drops a check into itself or into the gaps beside it", () => {
+    const from = ["steps", 1];
+    expect(
+      movesSomewhere(from, { path: ["steps", 1, "then"], index: 0 })
+    ).toBeFalsy();
+    expect(movesSomewhere(from, { path: ["steps"], index: 1 })).toBeFalsy();
+    expect(movesSomewhere(from, { path: ["steps"], index: 2 })).toBeFalsy();
+    expect(movesSomewhere(from, { path: ["steps"], index: 0 })).toBeTruthy();
+  });
+
+  it("inserts, deletes and adds sides with documents Core accepts", () => {
+    const insertAll = (start: AutomationDocument) => {
+      let current = start;
+      for (const kind of [
+        "command",
+        "delay",
+        "notification",
+        "if",
+        "choose",
+      ] as const) {
+        current = insertStep(
+          current,
+          { path: ["steps"], index: 0 },
+          kind,
+          ctx
+        ).document;
+      }
+      return current;
+    };
+    let document = insertAll(automation([wait("a")]));
+    expect(document.definition.steps.map((step) => step.kind)).toStrictEqual([
+      "choose",
+      "if",
+      "notification",
+      "delay",
+      "command",
+      "delay",
+    ]);
+    const choose = document.definition.steps.findIndex(
+      (step) => step.kind === "choose"
+    );
+    document = addSide(document, ["steps", choose], "branch", ctx);
+    document = addSide(document, ["steps", choose], "default", ctx);
+    document = removeSide(document, ["steps", choose, "branches", 1]);
+    expect(() => readAutomationDocument(document.source)).not.toThrow();
+    const before = document.definition.steps.length;
+    document = deleteStep(document, ["steps", 0]);
+    expect(document.definition.steps).toHaveLength(before - 1);
+  });
+
+  it("refuses to delete the only Step of a Yes side, and removes an only Else Step's side", () => {
+    const document = automation([check("c", [wait("b")], [wait("e")])]);
+    expect(() => deleteStep(document, ["steps", 0, "then", 0])).toThrow(
+      /at least one Step/u
+    );
+    expect(ids(deleteStep(document, ["steps", 0, "else", 0]))).not.toContain(
+      "else"
+    );
+  });
+});

@@ -28,7 +28,7 @@ const meta = {
     docs: {
       description: {
         component:
-          "An Automation's household page: Run history beside the graph, with Run now, On and Off, Ask Hearth to change and Remove. It takes no props. Synthetic Core only.",
+          "An Automation's household page: Run history beside the Automation flow, with Run now, On and Off, Ask Hearth to change and Remove. It takes no props. Synthetic Core only.",
       },
     },
   },
@@ -40,8 +40,7 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 const summaryText = (canvasElement: HTMLElement) =>
-  canvasElement.querySelector('[data-slot="automation-graph-summary"]')
-    ?.textContent;
+  canvasElement.querySelector('[data-slot="flow-run-summary"]')?.textContent;
 
 /** The plan, with the week's history beside it. */
 export const Plan: Story = {
@@ -56,7 +55,7 @@ export const Plan: Story = {
       await canvas.findByRole("switch", { name: "Automatic Runs" })
     ).toBeChecked();
     await expect(
-      canvas.getByRole("button", { name: "Summary", pressed: true })
+      await canvas.findByRole("region", { name: "Goodnight routine" })
     ).toBeVisible();
     await expect(summaryText(canvasElement)).toBeUndefined();
   },

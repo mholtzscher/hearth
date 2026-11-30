@@ -16,7 +16,7 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   AUTOMATION_ID,
@@ -31,6 +31,7 @@ import {
 } from "../../pages/automation-fetch-fake.ts";
 import type { AutomationRoute } from "../../pages/automation-fetch-fake.ts";
 import { AutomationPage } from "./automation-page";
+import { stubFlowLayout } from "./flow/flow-test-dom";
 
 const OTHER_ID = "aut_01920000-0000-7000-8000-000000000099";
 const automationPath = `/v1/automations/${AUTOMATION_ID}`;
@@ -109,6 +110,7 @@ const holdRequests = (method: string) => {
 const settle = () => delay(50);
 
 describe("Automation page", () => {
+  beforeEach(stubFlowLayout);
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
