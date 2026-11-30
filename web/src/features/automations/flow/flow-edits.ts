@@ -299,6 +299,10 @@ export const moveStepTo = (
       "That would leave a path with no Steps. Move another Step there first, or delete the check."
     );
   }
+  if (emptied) {
+    // Before inserting, while `parent` still points at the right check.
+    source = editJsonSource(source, parent, undefined);
+  }
   const target = afterRemoval(from, to);
   source = target.create
     ? editJsonSource(source, target.path, `[${step}]`)
@@ -307,8 +311,5 @@ export const moveStepTo = (
         step,
         ...children.slice(target.index),
       ]);
-  if (emptied) {
-    source = editJsonSource(source, parent, undefined);
-  }
   return readAutomationDocument(source);
 };

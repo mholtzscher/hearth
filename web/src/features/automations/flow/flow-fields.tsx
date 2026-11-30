@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 
+import { formatJsonSource } from "../../../api/automation-json";
 import type { JsonPath } from "../../../api/automation-json";
 import { Button } from "../../../components/button";
 import { Input } from "../../../components/input";
@@ -10,9 +11,6 @@ import { documentValue } from "../document";
 import type { AutomationDocument } from "../document";
 import { replaceAt } from "./flow-edits";
 import type { Commit } from "./use-flow-history";
-
-export const pretty = (source: string) =>
-  JSON.stringify(JSON.parse(source), null, 2);
 
 export const Field = ({
   label,
@@ -165,7 +163,7 @@ export const SourceEditor = ({
   commit: Commit;
   label?: string;
 }) => {
-  const current = pretty(documentValue(document, path));
+  const current = formatJsonSource(documentValue(document, path));
   return (
     <SourceDraft
       key={current}

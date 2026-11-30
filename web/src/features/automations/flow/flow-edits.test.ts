@@ -109,6 +109,19 @@ describe("flow edits", () => {
     ]);
   });
 
+  it("removes an emptied Else when its Step moves before the check", () => {
+    const document = automation([check("c", [wait("b")], [wait("e")])]);
+    const moved = moveStepTo(document, ["steps", 0, "else", 0], {
+      path: ["steps"],
+      index: 0,
+    });
+    expect(ids(moved)).not.toContain("else");
+    expect(moved.definition.steps.map((step) => step.id)).toStrictEqual([
+      "e",
+      "c",
+    ]);
+  });
+
   it("refuses to leave a Yes side empty", () => {
     const document = automation([check("c", [wait("b")]), wait("a")]);
     expect(() =>

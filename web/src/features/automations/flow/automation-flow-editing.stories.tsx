@@ -4,9 +4,11 @@ import type { ComponentProps } from "react";
 import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 
 import {
+  goodnightDocument,
   hallwayDocument,
   porchDocument,
 } from "../../../../.storybook/automation-graph-fixtures";
+import { readAutomationDocument } from "../document";
 import { AutomationFlow } from "./automation-flow";
 import { cards, flowMeta, node, phone, placed } from "./flow-story-helpers";
 
@@ -217,5 +219,76 @@ export const InvalidTextReportedOnce: Story = {
     await userEvent.type(operand, "{{");
     // Valid when the panel opened, then invalid once: no reset on each render.
     await expect(args.onValidityChange).toHaveBeenCalledTimes(2);
+  },
+};
+
+/** The first choice that matches runs, so choices move up and down. */
+export const ReorderChoices: Story = {
+  name: "Reorder choices",
+  args: { document: goodnightDocument },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "heating"));
+    await expect(
+      await canvas.findByRole("button", { name: "Move up choice 1" })
+    ).toBeDisabled();
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Move down choice 1" })
+    );
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: expect.stringMatching(/"id": "cold"[\s\S]*"id": "freezing"/u),
+        })
+      )
+    );
+  },
+};
+
+const exactDocument = readAutomationDocument(
+  `{"name":"Exact","enabled":false,"triggers":[],"steps":[{"id":"remember","kind":"set_variables","assignments":{"large":9007199254740993}},{"id":"pause","kind":"delay","duration_ms":1000}]}`
+);
+
+/** Editing a Step as JSON keeps numbers exactly as written. */
+export const ExactJson: Story = {
+  name: "Exact JSON",
+  args: { document: exactDocument },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "remember"));
+    await userEvent.click(await canvas.findByText("Edit as JSON"));
+    const editor = canvas.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Edit as JSON",
+    });
+    const source = editor.value;
+    await expect(source).toContain("9007199254740993");
+    await userEvent.clear(editor);
+    await userEvent.click(editor);
+    await userEvent.paste(source.replace('"remember"', '"keep"'));
+    await userEvent.click(canvas.getByRole("button", { name: "Apply" }));
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: expect.stringContaining('"large": 9007199254740993'),
+        })
+      )
+    );
+  },
+};
+
+/** Selecting a low card pans until the panel hanging beside it fits too. */
+export const PanelFitsOnScreen: Story = {
+  name: "Panel fits on screen",
+  play: async ({ canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "tell"));
+    const frame = canvasElement.querySelector(".react-flow");
+    await waitFor(() => {
+      const panel = canvasElement.querySelector(".react-flow__node-toolbar");
+      expect(panel).not.toBeNull();
+      expect(panel?.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        (frame?.getBoundingClientRect().bottom ?? 0) + 1
+      );
+    });
   },
 };

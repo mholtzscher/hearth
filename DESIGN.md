@@ -822,7 +822,8 @@ it was.
   moving the last Step out of an Else or Otherwise removes that side.
 - **The panel** opens beside the selected card, 380px wide, and the canvas pans
   so both stay on screen: the name and Automatic Runs on When, the Trigger
-  editor, the Condition editor on checks, fields for Actions, Waits, Messages
+  editor, the Condition editor on checks (a Choose's choices move up and down,
+  because the first that matches runs), fields for Actions, Waits, Messages
   and Runs another Automation, Move up and Move down, Delete, and the Step as
   JSON for kinds without a form. A selected Wait or Message edits its duration
   or text on its own card.

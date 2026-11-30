@@ -11,6 +11,8 @@ import type { FlowModel } from "./flow-model";
 export const previewMaxHeight = 480;
 /** Room the floating panel takes beside a card: its width plus its gap. */
 const panelRoom = 420;
+/** The floating panel's tallest, as `FlowPanelHost` caps it: min(640px, 70vh). */
+const panelMaxHeight = () => Math.min(640, window.innerHeight * 0.7);
 /** Room above the first card: the toolbar in a panel, a margin in a preview. */
 const topRoom = { panel: 64, preview: 16 } as const;
 
@@ -141,10 +143,13 @@ export const useFlowViewport = (
       if (topLeft.x + dx < frame.left + 16) {
         dx = frame.left + 16 - topLeft.x;
       }
+      // The panel hangs from the card's top edge, so leave room for all of it.
+      const panel = Math.min(panelMaxHeight(), frame.height - 88);
+      const bottom = Math.max(bottomRight.y + 120, topLeft.y + panel + 16);
       if (topLeft.y < frame.top + 72) {
         dy = frame.top + 72 - topLeft.y;
-      } else if (bottomRight.y > frame.bottom - 120) {
-        dy = frame.bottom - 120 - bottomRight.y;
+      } else if (bottom > frame.bottom) {
+        dy = Math.max(frame.bottom - bottom, frame.top + 72 - topLeft.y);
       }
       if (dx || dy) {
         void flow.setViewport(

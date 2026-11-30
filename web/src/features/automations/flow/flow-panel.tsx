@@ -13,7 +13,11 @@ import type { ReadReferences } from "../automation-read";
 import { ConditionText, StepCopy, TriggerText } from "../automation-read";
 import { Condition } from "../condition-editor";
 import type { Context } from "../condition-editor";
-import { editAutomationDocument, sequenceDocument } from "../document";
+import {
+  documentValue,
+  editAutomationDocument,
+  sequenceDocument,
+} from "../document";
 import type { AutomationDocument } from "../document";
 import { RunDetails } from "../graph/run-details";
 import { TriggerEditor } from "../trigger-editor";
@@ -108,10 +112,12 @@ const operationsOf = (support: Record<string, unknown> | undefined) => {
 };
 
 const StepFields = ({
+  document,
   step,
   path,
   commit,
 }: {
+  document: AutomationDocument;
   step: AutomationStep;
   path: JsonPath;
   commit: Commit;
@@ -176,7 +182,7 @@ const StepFields = ({
             <Field label="Parameters">
               <LazyInput
                 className="font-mono"
-                value={JSON.stringify(step.parameters)}
+                value={documentValue(document, [...path, "parameters"])}
                 onCommit={(value) =>
                   commit((doc) =>
                     replaceAt(doc, [...path, "parameters"], value)
@@ -532,7 +538,12 @@ const EditPanel = ({
             onClose={onClose}
           />
           <Section>
-            <StepFields step={step} path={path} commit={commit} />
+            <StepFields
+              document={document}
+              step={step}
+              path={path}
+              commit={commit}
+            />
           </Section>
           <Section>
             <div className="flex flex-wrap gap-2">
@@ -646,16 +657,43 @@ const EditPanel = ({
                 reached
               />
               {step.branches.length > 1 && (
-                <Button
-                  variant="ghost"
-                  onClick={() =>
-                    commit((doc) =>
-                      removeSide(doc, [...path, "branches", index])
-                    )
-                  }
-                >
-                  Remove choice {index + 1}
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  {/* The first choice that matches runs, so order matters. */}
+                  <Button
+                    variant="outline"
+                    aria-label={`Move up choice ${index + 1}`}
+                    disabled={index === 0}
+                    onClick={() =>
+                      commit((doc) =>
+                        moveStep(doc, [...path, "branches", index], -1)
+                      )
+                    }
+                  >
+                    Move up
+                  </Button>
+                  <Button
+                    variant="outline"
+                    aria-label={`Move down choice ${index + 1}`}
+                    disabled={index === step.branches.length - 1}
+                    onClick={() =>
+                      commit((doc) =>
+                        moveStep(doc, [...path, "branches", index], 1)
+                      )
+                    }
+                  >
+                    Move down
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    onClick={() =>
+                      commit((doc) =>
+                        removeSide(doc, [...path, "branches", index])
+                      )
+                    }
+                  >
+                    Remove choice {index + 1}
+                  </Button>
+                </div>
               )}
             </Section>
           ))}

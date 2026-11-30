@@ -1,9 +1,9 @@
 import { Controls, MiniMap, Panel } from "@xyflow/react";
 
+import { formatJsonSource } from "../../../api/automation-json";
 import { Button } from "../../../components/button";
 import { cn } from "../../../lib/utils";
 import type { AutomationDocument } from "../document";
-import { pretty } from "./flow-fields";
 
 const floating =
   "bg-gray-1/90 border-gray-4 rounded-md border shadow-[0_8px_30px_#0008] backdrop-blur";
@@ -55,7 +55,7 @@ const EditBar = ({
           "nowheel text-caption text-gray-9 max-h-[60vh] w-[min(420px,calc(100vw-48px))] overflow-auto p-3 font-mono whitespace-pre"
         )}
       >
-        {pretty(document.source)}
+        {formatJsonSource(document.source)}
       </pre>
     )}
   </Panel>
