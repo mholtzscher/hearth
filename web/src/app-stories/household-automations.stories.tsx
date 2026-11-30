@@ -69,7 +69,7 @@ export const ListToPage: ApplicationStory = {
     ).toBeNull();
     // History waits to be asked for, then sits beside the flow.
     await userEvent.click(
-      canvas.getByRole("button", { name: /^History/u, expanded: false })
+      canvas.getByRole("button", { name: "History", expanded: false })
     );
     await expect(
       await canvas.findByRole("region", { name: "History" })
@@ -91,9 +91,7 @@ export const EditOnThePage: ApplicationStory = {
     await expect(pluses.length).toBeGreaterThan(0);
     await expect(canvas.getByRole("button", { name: "Save" })).toBeDisabled();
     await expect(canvas.queryByRole("button", { name: "Edit" })).toBeNull();
-    await expect(
-      canvas.queryByRole("button", { name: /^History/u })
-    ).toBeNull();
+    await expect(canvas.queryByRole("button", { name: "History" })).toBeNull();
     await userEvent.click(canvas.getByRole("button", { name: "Cancel" }));
     await expect(
       await canvas.findByRole("button", { name: "Edit" })
@@ -228,7 +226,7 @@ export const PhoneGraphAndHistory: ApplicationStory = {
   parameters: { appPath: `/automations/${hallwayAutomationId}` },
   play: async ({ canvas, canvasElement, userEvent }) => {
     await userEvent.click(
-      await canvas.findByRole("button", { name: /^History/u })
+      await canvas.findByRole("button", { name: "History" })
     );
     const row = await waitFor(() => {
       const found = canvasElement.ownerDocument.querySelector<HTMLElement>(

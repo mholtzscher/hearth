@@ -920,7 +920,7 @@ and History opens beside it only when asked for.
 - **The header** is one `PageHeader` row. On the left are the Automation's name
   and, beside it in the `status` slot, its state ("On · runs by itself" or "Off
   · runs only by hand") followed by the one reserved line every action speaks
-  on. On the right are **History** (with a count of problems), **Edit**, then
+  on. On the right are **History**, **Edit**, then
   icon buttons for **Run now** and **Ask Hearth to change**, each named by its
   label and title, and **⋯**. The ⋯ menu holds the less frequent actions: the
   Automatic Runs switch and **Remove…**.

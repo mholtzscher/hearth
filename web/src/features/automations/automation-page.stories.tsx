@@ -114,7 +114,7 @@ export const NeverRun: Story = {
   },
   play: async ({ canvas, userEvent }) => {
     await userEvent.click(
-      await canvas.findByRole("button", { name: /^History/u })
+      await canvas.findByRole("button", { name: "History" })
     );
     await expect(await canvas.findByText("Hasn't run yet")).toBeVisible();
     await expect(
@@ -207,7 +207,7 @@ export const PhoneGraph: Story = {
   play: async ({ canvas, canvasElement }) => {
     await canvas.findByRole("region", { name: "Goodnight routine" });
     await expect(
-      canvas.getByRole("button", { name: /^History/u, expanded: false })
+      canvas.getByRole("button", { name: "History", expanded: false })
     ).toBeVisible();
     await expectNoHorizontalOverflow(canvasElement);
   },
@@ -217,7 +217,7 @@ export const PhoneHistory: Story = {
   globals: { viewport: { value: "phone", isRotated: false } },
   play: async ({ canvas, canvasElement, userEvent }) => {
     await userEvent.click(
-      await canvas.findByRole("button", { name: /^History/u })
+      await canvas.findByRole("button", { name: "History" })
     );
     // On a phone History is a bottom sheet over the flow.
     const sheet = await within(canvasElement.ownerDocument.body).findByRole(

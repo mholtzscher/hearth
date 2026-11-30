@@ -148,14 +148,12 @@ const AutomaticRunsItem = ({
   );
 };
 
-/** History opens on demand; the count says how many problems it holds. */
+/** History opens on demand, beside the flow or as a sheet on phones. */
 const HistoryAction = ({
   open,
-  problems,
   onToggle,
 }: {
   open: boolean;
-  problems: number;
   onToggle: () => void;
 }) => (
   <Button
@@ -167,14 +165,6 @@ const HistoryAction = ({
     <HistoryIcon />
     {/* On a phone the icon and count carry it, so the row fits. */}
     <span className="max-tablet:sr-only">History</span>
-    {problems > 0 && (
-      <span
-        className="bg-destructive/20 text-destructive text-caption inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5"
-        aria-label={`${problems} problem${problems === 1 ? "" : "s"}`}
-      >
-        {problems}
-      </span>
-    )}
   </Button>
 );
 
@@ -202,7 +192,7 @@ export const AutomationViewHeader = ({
   toggling: boolean;
   line: ActionLine | undefined;
   runStarting: boolean;
-  history: { open: boolean; problems: number; onToggle: () => void };
+  history: { open: boolean; onToggle: () => void };
   onToggle: (enabled: boolean) => void;
   onRunNow: () => void;
   onEdit: (() => void) | undefined;

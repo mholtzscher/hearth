@@ -232,16 +232,6 @@ const Paging = ({
   );
 };
 
-/** How many loaded entries History lists as problems, for the page's History button. */
-export const problemCount = (
-  summaries: readonly AutomationHistorySummary[]
-): number => {
-  const usual = usualStart(summaries);
-  return summaries.filter(
-    (summary) => historyRowWords(summary, usual ? { usual } : {}).problem
-  ).length;
-};
-
 /** Until the household's zone is known, rows wait rather than show the wrong time. */
 const heldStatus = (
   zone: "loading" | "ready" | "fallback",

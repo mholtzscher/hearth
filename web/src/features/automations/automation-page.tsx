@@ -56,7 +56,7 @@ import {
   useAutomationHistoryPage,
   useEntityLabels,
 } from "./automation-requests";
-import { AutomationRunHistory, problemCount } from "./automation-run-history";
+import { AutomationRunHistory } from "./automation-run-history";
 import { LazyAutomationFlow } from "./flow/lazy-automation-flow";
 import { anyRunning, mergeHistoryRows } from "./history-rows";
 import { automationsPath } from "./paths";
@@ -767,7 +767,6 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
           runStarting={runStarting}
           history={{
             open: historyOpen,
-            problems: problemCount(history.summaries),
             onToggle: () => setHistoryOpen((open) => !open),
           }}
           onToggle={(enabled) => {
