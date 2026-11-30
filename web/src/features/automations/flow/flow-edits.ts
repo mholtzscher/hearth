@@ -1,3 +1,8 @@
+import {
+  editJsonSequence,
+  editJsonSource,
+  jsonSourceAt,
+} from "../../../api/automation-json";
 import type { JsonPath } from "../../../api/automation-json";
 import {
   documentValue,
@@ -232,16 +237,6 @@ export const replaceAt = (
   source: string
 ): AutomationDocument => editAutomationDocument(document, path, source);
 
-type Json = Record<string | number, unknown>;
-
-const at = (root: unknown, path: JsonPath): Json => {
-  let value = root as Json;
-  for (const key of path) {
-    value = value[key] as Json;
-  }
-  return value;
-};
-
 /** Whether `path` lies inside the Step at `step` (or is it). */
 export const within = (path: JsonPath, step: JsonPath) =>
   step.every((key, index) => path[index] === key);
@@ -261,11 +256,29 @@ export const movesSomewhere = (from: JsonPath, to: InsertPoint) => {
   return !(sameSequence && (to.index === index || to.index === index + 1));
 };
 
+/** Where `to` points once the Step at `from` has been taken out. */
+const afterRemoval = (from: JsonPath, to: InsertPoint): InsertPoint => {
+  const parent = from.slice(0, -1);
+  const index = Number(from.at(-1));
+  if (!within(to.path, parent)) {
+    return to;
+  }
+  if (to.path.length === parent.length) {
+    return to.index > index ? { ...to, index: to.index - 1 } : to;
+  }
+  const below = Number(to.path[parent.length]);
+  if (below <= index) {
+    return to;
+  }
+  const path = [...to.path];
+  path[parent.length] = below - 1;
+  return { ...to, path };
+};
+
 /**
- * Move the Step at `from`, with everything inside it, to `to`. Paths are
- * resolved against the definition before the move, so the Step is swapped for
- * a marker first, inserted, and only then is the marker removed. An Else or
- * Default left empty goes away; any other empty path is refused by validation.
+ * Move the Step at `from`, with everything inside it, to `to`. The Step's own
+ * text is carried over, so exact values inside it are kept. An Else or
+ * Default left empty goes away; any other empty path is refused.
  */
 export const moveStepTo = (
   document: AutomationDocument,
@@ -275,27 +288,27 @@ export const moveStepTo = (
   if (!movesSomewhere(from, to)) {
     return document;
   }
-  const value: unknown = JSON.parse(document.source);
-  const source = at(value, from.slice(0, -1)) as unknown as unknown[];
-  const index = Number(from.at(-1));
-  const step = source[index];
-  const marker = {};
-  source[index] = marker;
-  if (to.create) {
-    at(value, to.path.slice(0, -1))[String(to.path.at(-1))] = [];
-  }
-  (at(value, to.path) as unknown as unknown[]).splice(to.index, 0, step);
-  source.splice(source.indexOf(marker), 1);
-  const key = from.at(-2);
-  const owner = at(value, from.slice(0, -2));
-  if (source.length === 0 && key === "else") {
-    delete owner.else;
-  } else if (source.length === 0 && key === "default") {
-    delete owner.default;
-  } else if (source.length === 0) {
+  const parent = from.slice(0, -1);
+  const step = jsonSourceAt(document.source, from);
+  let source = editJsonSource(document.source, from, undefined);
+  const left = (JSON.parse(jsonSourceAt(source, parent)) as unknown[]).length;
+  const key = parent.at(-1);
+  const emptied = left === 0 && (key === "else" || key === "default");
+  if (left === 0 && !emptied) {
     throw new Error(
       "That would leave a path with no Steps. Move another Step there first, or delete the check."
     );
   }
-  return readAutomationDocument(JSON.stringify(value, null, 2));
+  const target = afterRemoval(from, to);
+  source = target.create
+    ? editJsonSource(source, target.path, `[${step}]`)
+    : editJsonSequence(source, target.path, (children) => [
+        ...children.slice(0, target.index),
+        step,
+        ...children.slice(target.index),
+      ]);
+  if (emptied) {
+    source = editJsonSource(source, parent, undefined);
+  }
+  return readAutomationDocument(source);
 };

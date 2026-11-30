@@ -54,6 +54,34 @@ describe("flow edits", () => {
     expect(ids(moved)).toContain('"then":[{"id":"b"}]');
   });
 
+  it("keeps exact numbers when a Step is dragged", () => {
+    const assign =
+      '{"id":"v","kind":"set_variables","assignments":{"large":9007199254740993}}';
+    const document = automation([wait("a"), check("c", [wait("b")]), assign]);
+    const moved = moveStepTo(document, ["steps", 2], {
+      path: ["steps", 1, "then"],
+      index: 0,
+    });
+    expect(moved.source).toContain("9007199254740993");
+    expect(moved.definition.steps.map((step) => step.id)).toStrictEqual([
+      "a",
+      "c",
+    ]);
+  });
+
+  it("moves a Step later in its own sequence", () => {
+    const document = automation([wait("a"), wait("b"), wait("c")]);
+    const moved = moveStepTo(document, ["steps", 0], {
+      path: ["steps"],
+      index: 2,
+    });
+    expect(moved.definition.steps.map((step) => step.id)).toStrictEqual([
+      "b",
+      "a",
+      "c",
+    ]);
+  });
+
   it("creates a missing Else when a Step is dropped on it", () => {
     const document = automation([check("c", [wait("b")]), wait("a")]);
     const moved = moveStepTo(document, ["steps", 1], {

@@ -1,5 +1,5 @@
 import { XIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import type { JsonPath } from "../../../api/automation-json";
@@ -25,7 +25,7 @@ import {
   replaceAt,
 } from "./flow-edits";
 import type { EditContext } from "./flow-edits";
-import { Field, LazyInput, SourceEditor } from "./flow-fields";
+import { DurationInput, Field, LazyInput, SourceEditor } from "./flow-fields";
 import type { FlowNodeData } from "./flow-model";
 import { kindLabel } from "./flow-parts";
 import type { FlowRunNode } from "./flow-run";
@@ -45,10 +45,15 @@ const useEditorContext = (
   );
   // Text a field can't accept yet holds Save back; closing the panel drops it.
   const valid = Object.keys(invalidFields).length === 0;
+  // The host may pass a new callback each render; only closing resets validity.
+  const report = useRef(onValidityChange);
   useEffect(() => {
-    onValidityChange?.(valid);
-  }, [valid, onValidityChange]);
-  useEffect(() => () => onValidityChange?.(true), [onValidityChange]);
+    report.current = onValidityChange;
+  });
+  useEffect(() => {
+    report.current?.(valid);
+  }, [valid]);
+  useEffect(() => () => report.current?.(true), []);
   return {
     document,
     resources: {
@@ -117,9 +122,12 @@ const StepFields = ({
   switch (step.kind) {
     case "delay": {
       return (
-        <p className="text-label text-muted-foreground">
-          Change how long right on the card.
-        </p>
+        <Field label="How long">
+          <DurationInput
+            ms={step.duration_ms}
+            onCommit={(ms) => set("duration_ms", ms)}
+          />
+        </Field>
       );
     }
     case "command": {

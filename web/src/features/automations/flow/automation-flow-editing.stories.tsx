@@ -1,4 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useState } from "react";
+import type { ComponentProps } from "react";
 import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 
 import {
@@ -33,6 +35,20 @@ const meta = {
 } satisfies Meta<typeof AutomationFlow>;
 export default meta;
 type Story = StoryObj<typeof meta>;
+
+/** A host that renders again on every validity report, with a new callback each time. */
+const RerenderingHost = (props: ComponentProps<typeof AutomationFlow>) => {
+  const [, setReports] = useState(0);
+  return (
+    <AutomationFlow
+      {...props}
+      onValidityChange={(valid) => {
+        props.onValidityChange?.(valid);
+        setReports((count) => count + 1);
+      }}
+    />
+  );
+};
 
 /** Ready to edit: a + on every line, Undo and Redo above. */
 export const Hallway: Story = {
@@ -158,5 +174,48 @@ export const OnAPhone: Story = {
     await expect(
       canvasElement.querySelector(".react-flow__node.draggable")
     ).toBeNull();
+  },
+};
+
+/** On a phone the sheet covers the card, so a Wait's duration is in the sheet. */
+export const EditAWaitOnAPhone: Story = {
+  name: "Edit a Wait on a phone",
+  globals: phone,
+  play: async ({ args, canvasElement }) => {
+    const body = within(canvasElement.ownerDocument.body);
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "settle"));
+    const sheet = await body.findByRole("dialog");
+    const duration = within(sheet).getByLabelText("Duration");
+    await userEvent.clear(duration);
+    await userEvent.type(duration, "5{Enter}");
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: expect.stringMatching(/"duration_ms":\s*300000\b/u),
+        })
+      )
+    );
+  },
+};
+
+/** Text a field can't accept holds Save back once, even when the host renders again. */
+export const InvalidTextReportedOnce: Story = {
+  name: "Invalid text reported once",
+  args: { onValidityChange: fn() },
+  render: (args) => <RerenderingHost {...args} />,
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(await canvas.findByLabelText(/^Only if:/u));
+    const operand = await canvas.findByLabelText(/^Operand/u);
+    await userEvent.clear(operand);
+    await userEvent.type(operand, "{{");
+    await waitFor(() =>
+      expect(args.onValidityChange).toHaveBeenLastCalledWith(false)
+    );
+    await expect(await canvas.findByRole("alert")).toBeVisible();
+    await userEvent.type(operand, "{{");
+    // Valid when the panel opened, then invalid once: no reset on each render.
+    await expect(args.onValidityChange).toHaveBeenCalledTimes(2);
   },
 };
