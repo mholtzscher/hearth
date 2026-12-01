@@ -477,3 +477,31 @@ export const EditStartingVariables: Story = {
     );
   },
 };
+
+/** Undo starts the open panel over, so text it held back can't keep Save off. */
+export const UndoDropsHeldText: Story = {
+  name: "Undo drops held text",
+  args: { onValidityChange: fn() },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(await canvas.findByLabelText(/^Only if:/u));
+    await userEvent.selectOptions(
+      await canvas.findByLabelText("Comparison"),
+      "ne"
+    );
+    const operand = canvas.getByLabelText(/^Operand/u);
+    await userEvent.clear(operand);
+    await userEvent.type(operand, "{{");
+    await waitFor(() =>
+      expect(args.onValidityChange).toHaveBeenLastCalledWith(false)
+    );
+    await userEvent.click(canvas.getByRole("button", { name: "Undo" }));
+    await waitFor(() =>
+      expect(args.onValidityChange).toHaveBeenLastCalledWith(true)
+    );
+    await expect(canvas.getByLabelText(/^Operand/u)).not.toHaveAttribute(
+      "aria-invalid",
+      "true"
+    );
+  },
+};

@@ -32,6 +32,8 @@ export const useFlowHistory = (
     future: [],
   });
   const [error, setError] = useState<string | null>(null);
+  // Counts undo and redo, so a panel holding unapplied text can start fresh.
+  const [jumps, setJumps] = useState(0);
   // The latest present, so two edits in one tick each build on the one before.
   const present = useRef(initial);
 
@@ -76,6 +78,7 @@ export const useFlowHistory = (
       return;
     }
     setError(null);
+    setJumps((count) => count + 1);
     setHistory((current) => {
       if (back) {
         const previous = current.past.at(-1);
@@ -108,6 +111,7 @@ export const useFlowHistory = (
     undo: useCallback(() => step(true), [step]),
     redo: useCallback(() => step(false), [step]),
     edits: history.past.length,
+    jumps,
     canRedo: history.future.length > 0,
     error,
     handleDismissError: () => setError(null),

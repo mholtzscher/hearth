@@ -403,7 +403,9 @@ const FlowCanvas = ({
                   onClose={() => setChosen(null)}
                 >
                   <FlowPanel
-                    key={panel.id}
+                    // Undo and redo start the panel over: text it held back
+                    // belonged to the definition being left.
+                    key={`${panel.id}:${history.jumps}`}
                     data={panel.data}
                     document={document}
                     refs={refs}
