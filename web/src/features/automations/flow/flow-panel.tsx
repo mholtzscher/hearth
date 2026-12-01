@@ -10,7 +10,12 @@ import { NativeSelect } from "../../../components/native-select";
 import { Switch } from "../../../components/switch";
 import { useHouseholdTime } from "../../household/household-settings";
 import type { ReadReferences } from "../automation-read";
-import { ConditionText, StepCopy, TriggerText } from "../automation-read";
+import {
+  ConditionText,
+  StepCopy,
+  TriggerText,
+  entityLabelText,
+} from "../automation-read";
 import { Condition } from "../condition-editor";
 import type { Context } from "../condition-editor";
 import {
@@ -29,6 +34,7 @@ import {
   replaceAt,
   setField,
   siblingCount,
+  within,
 } from "./flow-edits";
 import type { EditContext } from "./flow-edits";
 import {
@@ -44,6 +50,16 @@ import type { FlowRunNode } from "./flow-run";
 import { useFlowWords } from "./flow-words";
 import type { FlowFacts } from "./flow-words";
 import type { Commit } from "./use-flow-history";
+
+/** Whether a held-back field's path lies inside `path`; field keys are JSON paths. */
+const heldInside = (invalid: Record<string, string>, path: JsonPath) =>
+  Object.keys(invalid).some((key) => {
+    if (!key.startsWith("[")) {
+      return false;
+    }
+    const held: unknown = JSON.parse(key);
+    return Array.isArray(held) && within(held as JsonPath, path);
+  });
 
 /** Adapt the canvas's commit to the production editors' context. */
 const useEditorContext = (
@@ -88,7 +104,16 @@ const useEditorContext = (
       entities: [...facts.entities],
     },
     apply: (path, raw) => {
-      commit((doc) => editAutomationDocument(doc, path, raw));
+      commit((doc) => {
+        // A field applies its own value at the root; anything narrower replaces
+        // a part, and would orphan a held-back field inside it.
+        if (path.length > 0 && heldInside(invalidFields, path)) {
+          throw new Error(
+            "Fix or reset the highlighted field before changing what holds it."
+          );
+        }
+        return editAutomationDocument(doc, path, raw);
+      });
     },
     sequence: (path, update) => {
       commit((doc) => {
@@ -171,7 +196,13 @@ const StepFields = ({
               )}
               {facts.entities.map((candidate) => (
                 <option key={candidate.id} value={candidate.id}>
-                  {candidate.name}
+                  {/* Adapters reuse Entity names ("Power"); the Device tells them apart. */}
+                  {entityLabelText(
+                    candidate.name,
+                    facts.devices.find(
+                      (device) => device.id === candidate.device_id
+                    )?.name
+                  )}
                 </option>
               ))}
             </NativeSelect>

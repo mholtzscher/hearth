@@ -22,7 +22,9 @@ export type Commit = (
  */
 export const useFlowHistory = (
   initial: AutomationDocument,
-  onChange: ((document: AutomationDocument) => void) | undefined
+  onChange: ((document: AutomationDocument) => void) | undefined,
+  /** Refuses every edit, undo and redo included, as while a save is in flight. */
+  frozen = false
 ) => {
   const [history, setHistory] = useState<History>({
     past: [],
@@ -33,6 +35,11 @@ export const useFlowHistory = (
   // The latest present, so two edits in one tick each build on the one before.
   const present = useRef(initial);
 
+  const frozenNow = useRef(frozen);
+  useEffect(() => {
+    frozenNow.current = frozen;
+  }, [frozen]);
+
   const reported = useRef(initial);
   useEffect(() => {
     if (history.present !== reported.current) {
@@ -42,6 +49,9 @@ export const useFlowHistory = (
   }, [history.present, onChange]);
 
   const commit = useCallback<Commit>((update) => {
+    if (frozenNow.current) {
+      return false;
+    }
     try {
       const base = present.current;
       const next = update(base);
@@ -62,6 +72,9 @@ export const useFlowHistory = (
   }, []);
 
   const step = useCallback((back: boolean) => {
+    if (frozenNow.current) {
+      return;
+    }
     setError(null);
     setHistory((current) => {
       if (back) {

@@ -734,6 +734,7 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
       {editing ? (
         <AutomationDraftEditor
           editor
+          headingLevel={2}
           className="h-[min(78dvh,900px)] min-h-[480px]"
         />
       ) : (

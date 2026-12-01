@@ -375,3 +375,40 @@ export const UnknownDestination: Story = {
     );
   },
 };
+
+/** Changing what holds a held-back field is refused, so it can't be orphaned. */
+export const NoReplacingAroundAnInvalidField: Story = {
+  name: "No replacing around an invalid field",
+  args: { onValidityChange: fn() },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(await canvas.findByLabelText(/^Only if:/u));
+    const operand = await canvas.findByLabelText(/^Operand/u);
+    await userEvent.clear(operand);
+    await userEvent.type(operand, "{{");
+    await userEvent.selectOptions(
+      canvas.getByLabelText("Condition type"),
+      "all"
+    );
+    await expect(
+      await canvas.findByText(/Fix or reset the highlighted field/u)
+    ).toBeVisible();
+    await expect(canvas.getByLabelText(/^Operand/u)).toHaveValue("{");
+    await expect(args.onChange).not.toHaveBeenCalled();
+  },
+};
+
+/** The Device list names each Entity with its Device, since names repeat. */
+export const DeviceNamesInTheList: Story = {
+  name: "Device names in the list",
+  play: async ({ canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "lamp-on"));
+    const device = await canvas.findByLabelText("Device");
+    await waitFor(() =>
+      expect(
+        (device as HTMLSelectElement).selectedOptions[0]?.textContent
+      ).toMatch(/^.+ \(.+\)$/u)
+    );
+  },
+};

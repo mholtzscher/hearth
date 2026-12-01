@@ -36,6 +36,8 @@ import type {
   AutomationDraft,
 } from "../automations/document";
 import {
+  automationPath,
+  automationsPath,
   developmentAutomationPath,
   developmentAutomationsPath,
   developmentNewAutomationPath,
@@ -464,15 +466,16 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     []
   );
   const navigateAfterAutomationSave = useCallback(
-    (id: string) => {
-      if (
-        pending ||
-        blocker.state === "blocked" ||
-        !location.pathname.startsWith(`${developmentAutomationsPath}/`)
-      ) {
+    (id: string, asNew: boolean) => {
+      if (pending || blocker.state === "blocked") {
         return;
       }
-      navigateRetainingDraft(developmentAutomationPath(id));
+      if (location.pathname.startsWith(`${developmentAutomationsPath}/`)) {
+        navigateRetainingDraft(developmentAutomationPath(id));
+      } else if (asNew && location.pathname.startsWith(`${automationsPath}/`)) {
+        // A copy saved from an Automation's page is shown on its own page.
+        navigateRetainingDraft(automationPath(id));
+      }
     },
     [blocker.state, location.pathname, navigateRetainingDraft, pending]
   );
@@ -523,7 +526,7 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
           if (draftBackend.current === getBaseUrl()) {
             setDraft(fromSavedAutomation(result));
             resetEditor();
-            navigateAfterAutomationSave(result.id);
+            navigateAfterAutomationSave(result.id, asNew);
             saved = true;
           }
         } else if (view?.status === "supported") {

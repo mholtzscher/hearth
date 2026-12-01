@@ -101,6 +101,7 @@ export const householdAutomationHandlers = (
     )
   );
   let started = 0;
+  let created = 0;
   return [
     http.get("/v1/automations", () =>
       // Core omits next_cursor on the last page.
@@ -166,6 +167,21 @@ export const householdAutomationHandlers = (
       };
       automations.set(current.id, next);
       return HttpResponse.json(next);
+    }),
+    http.post("/v1/automations", async ({ request }) => {
+      // Save as new: a fresh Automation with the posted definition.
+      const definition = (await request.json()) as Automation["definition"];
+      created += 1;
+      const automation: Automation = {
+        id: `aut_01950000-0000-7000-8000-${String(created).padStart(12, "0")}`,
+        revision: 1,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        definition,
+      };
+      automations.set(automation.id, automation);
+      history.set(automation.id, []);
+      return HttpResponse.json(automation, { status: 201 });
     }),
     http.delete("/v1/automations/:id", ({ params }) => {
       automations.delete(String(params.id));

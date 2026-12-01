@@ -63,6 +63,11 @@ export interface AutomationFlowProps {
   historyEntry?: AutomationHistoryEntry;
   /** The revision of `document`, so a Skip of that revision shows its Steps. */
   documentRevision?: number;
+  /**
+   * Refuses every edit while the host saves, so nothing accepted is lost when
+   * the save replaces the draft. Nothing else about the canvas changes.
+   */
+  frozen?: boolean;
   /** The host's controls for a drawn Run, beside its summary: step and leave. */
   runControls?: ReactNode;
   /** Level of the heading that names the Automation and labels the region. */
@@ -179,6 +184,7 @@ interface CanvasProps {
   refs: AutomationReferences;
   run: FlowRun | undefined;
   stepsOmitted: boolean;
+  frozen: boolean;
 }
 
 const FlowCanvas = ({
@@ -191,11 +197,12 @@ const FlowCanvas = ({
   refs,
   run,
   stepsOmitted,
+  frozen,
 }: CanvasProps) => {
   const preview = variant === "preview";
   const phone = usePhoneLayout();
   const frame = useRef<HTMLDivElement>(null);
-  const history = useFlowHistory(initial, onChange);
+  const history = useFlowHistory(initial, onChange, frozen);
   const { document, commit } = history;
   const [chosen, setChosen] = useState<string | null>(null);
   const words = useMemo(() => flowWords(facts), [facts]);
@@ -247,7 +254,7 @@ const FlowCanvas = ({
       selected: node.id === selected,
       selectable: !preview && !inert.has(node.data.kind),
       focusable: !preview && !inert.has(node.data.kind),
-      draggable: editable && !phone && movable(node.data),
+      draggable: editable && !frozen && !phone && movable(node.data),
       connectable: false,
       className: carried ? "opacity-30" : undefined,
       zIndex: drag.draggedAt?.id === node.id ? 10 : 0,
@@ -526,6 +533,7 @@ export const AutomationFlow = ({
   showHeading = false,
   className,
   runControls,
+  frozen = false,
 }: AutomationFlowProps) => {
   const headingId = useId();
   const Heading = `h${headingLevel}` as const;
@@ -588,6 +596,7 @@ export const AutomationFlow = ({
               refs={refs}
               run={run}
               stepsOmitted={stepsOmitted}
+              frozen={frozen}
             />
           </ReactFlowProvider>
         ) : (

@@ -356,8 +356,11 @@ export const AutomationDraftEditor = ({
   editor,
   onEditStep,
   className = "h-[min(78dvh,960px)]",
+  headingLevel,
 }: {
   editor: boolean;
+  /** The flow's own heading level under the host's headings. */
+  headingLevel?: 2 | 3 | 4;
   /** A save problem's Step was chosen; the host shows the editor. */
   onEditStep?: () => void;
   className?: string;
@@ -391,6 +394,8 @@ export const AutomationDraftEditor = ({
           document={draft.document}
           variant="panel"
           mode={editor ? "edit" : "view"}
+          frozen={saving}
+          {...(headingLevel ? { headingLevel } : {})}
           onChange={(document) => workspace.editAutomation(document)}
           onValidityChange={(valid) => workspace.setEditorValid(valid)}
         />
