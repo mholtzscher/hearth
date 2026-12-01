@@ -19,7 +19,7 @@ your own station.
 2. Copy `configs/accuweather.example.yaml` to a private configuration file.
    Replace the example coordinates. Set `nats_url` to your trusted Hearth NATS
    endpoint and choose a unique stable `adapter_id`.
-3. Supply the API key in `HEARTH_ADAPTER_ACCUWEATHER_API_KEY` through your
+3. Supply the API key in `HEARTH_ACCUWEATHER_API_KEY` through your
    supervisor or secret manager. Do not put it in YAML, shell arguments, source
    control, or Function arguments.
 4. Start the companion while Core is running:
@@ -49,7 +49,7 @@ Restart to apply configuration or credential changes. The CLI also accepts
 use `HEARTH_ADAPTER_ACCUWEATHER_` followed by `CONFIG`, `ADAPTER_ID`, `NATS_URL`,
 `LOG_LEVEL`, or `LOG_FORMAT`.
 
-The companion reads `HEARTH_ADAPTER_ACCUWEATHER_API_KEY` once at startup. The
+The companion reads `HEARTH_ACCUWEATHER_API_KEY` once at startup. The
 value must be nonempty single-line text of at most 4096 bytes after trimming. It
 has no YAML field or CLI option, and startup errors name the variable without its
 value.
@@ -131,7 +131,7 @@ HTTP 429 starts a cooldown shared by polls and Functions. It honors a bounded
 
 | Evidence | Meaning and action |
 | --- | --- |
-| `provider_authentication` | Check `HEARTH_ADAPTER_ACCUWEATHER_API_KEY` and that your plan includes daily forecasts; restart after key changes |
+| `provider_authentication` | Check `HEARTH_ACCUWEATHER_API_KEY` and that your plan includes daily forecasts; restart after key changes |
 | `provider_throttled` | Wait for the cooldown or quota reset; do not repeatedly invoke the Function |
 | `provider_unavailable` | Network failure, timeout, or any other non-success status; later polls can recover |
 | `invalid_response` | Malformed, oversized, or out-of-order data, or an unusable location key |

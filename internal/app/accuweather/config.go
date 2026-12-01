@@ -55,7 +55,7 @@ func (c Config) runtimeConfig() (allergy.Config, error) {
 }
 
 // APIKeyVariable names the only source of the AccuWeather API key.
-const APIKeyVariable = "HEARTH_ADAPTER_ACCUWEATHER_API_KEY" //nolint:gosec // A variable name, not a credential.
+const APIKeyVariable = "HEARTH_ACCUWEATHER_API_KEY" //nolint:gosec // A variable name, not a credential.
 
 // loadAPIKey reads the key once at startup so it never enters serializable
 // Config. Errors name only the variable, never its value.
