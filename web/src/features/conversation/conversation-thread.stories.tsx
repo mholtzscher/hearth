@@ -516,12 +516,18 @@ export const MotionViewReady: Story = {
   },
 };
 
-/** Two batches in one reply can use the same provider call ID. */
+/**
+ * Two batches in one reply can use the same provider call ID. Each view takes
+ * its own place, and the stored history keeps both without remounting them.
+ */
 export const MotionReusedViewCall: Story = {
   name: "Motion · Two views with a reused call ID",
   tags: ["motion"],
   play: async (context) => {
     const { canvas } = context;
+    // A view can swap its placeholder for its card more than once while it
+    // arrives, so arriving headings are found afresh each time they're checked.
+    const heading = (name: string) => canvas.getByRole("heading", { name });
     const script = await startTurn(context, "reused-view-call");
     const outcome = outcomeOf(script);
     const firstPending = await canvas.findByRole("heading", {
@@ -530,26 +536,29 @@ export const MotionReusedViewCall: Story = {
     // Core spaces the batches out; let each placeholder appear before the next one.
     await waitFor(() => expect(firstPending).toBeVisible());
     conversationOf(context).apply(outcome.results);
-    const morning = await canvas.findByRole("heading", {
-      name: "Morning overview",
+    await waitFor(() => expect(heading("Morning overview")).toBeVisible());
+    const secondPending = await waitFor(() => {
+      const pending = heading("Preparing a view");
+      expect(pending).not.toBe(firstPending);
+      return pending;
     });
-    const secondPending = await canvas.findByRole("heading", {
-      name: "Preparing a view",
-    });
-    await expect(secondPending).not.toBe(firstPending);
     await waitFor(() => expect(secondPending).toBeVisible());
     conversationOf(context).apply(outcome.followup ?? []);
-    const evening = await canvas.findByRole("heading", {
-      name: "Evening overview",
-    });
-    await waitFor(() => expect(evening).toBeVisible());
+    await waitFor(() => expect(heading("Evening overview")).toBeVisible());
     // The reply fades in: found is not yet visible.
     await waitFor(async () =>
       expect(await canvas.findByText(conversationReply)).toBeVisible()
     );
+    // Once arrived, the very same cards must survive the stored history.
+    const morning = heading("Morning overview");
+    const evening = heading("Evening overview");
     conversationOf(context).commit(outcome.history);
-    await waitFor(() => expect(morning).toBeVisible());
-    await expect(firstPending).not.toBeInTheDocument();
-    await expect(secondPending).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        canvas.queryByRole("heading", { name: "Preparing a view" })
+      ).not.toBeInTheDocument()
+    );
+    await expect(morning).toBeVisible();
+    await expect(evening).toBeVisible();
   },
 };
