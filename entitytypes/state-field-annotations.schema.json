@@ -25,7 +25,8 @@
         "minimum": {"$ref": "#/$defs/bound"},
         "maximum": {"$ref": "#/$defs/bound"}
       }
-    }
+    },
+    "scale": {"$ref": "#/$defs/supportReference"}
   },
   "$defs": {
     "bound": {

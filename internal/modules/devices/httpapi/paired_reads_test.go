@@ -142,6 +142,8 @@ func TestPairedEntityShapesAndPublishedSchema(t *testing.T) {
 			[]string{`"state":null`}, nil},
 		{"range", `2.54`, `{"state":{"unit":"mm","quantity_kind":"precipitation_depth","minimum":0,"maximum":254}}`, devices.EntityTypeNumericsensorV1, household.UnitSystemUS,
 			[]string{`"value":2.54,"unit":"mm"`, `"range":{"minimum":0,"maximum":10}`}, nil},
+		{"scale", `4`, `{"state":{"unit":"1","quantity_kind":"category_level","minimum":1,"maximum":5,"scale":{"kind":"category","bands":[{"from":1,"words":"Low","concern":"normal"},{"from":2,"words":"High","concern":"high"}]}}}`, devices.EntityTypeNumericsensorV1, household.UnitSystemMetric,
+			[]string{`"scale":{"kind":"category","bands":[{"from":1,"words":"Low","concern":"normal"},{"from":2,"words":"High","concern":"high"}]}`}, nil},
 		{"large canonical number", `900719925474099312345.0001`, `{"state":{"unit":"opaque","minimum":0,"maximum":1e30}}`, devices.EntityTypeNumericsensorV1, household.UnitSystemMetric,
 			[]string{`"value":900719925474099312345.0001,"unit":"opaque"`}, nil},
 	} {

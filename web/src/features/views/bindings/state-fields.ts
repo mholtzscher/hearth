@@ -21,6 +21,7 @@ const numericField = z.strictObject({
     quantity_kind_optional: z.boolean().optional(),
     unit_optional: z.boolean().optional(),
     range: z.strictObject({ minimum: bound, maximum: bound }).optional(),
+    scale: reference.optional(),
   }),
 });
 const booleanField = z.strictObject({

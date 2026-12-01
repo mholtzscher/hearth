@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/mholtzscher/hearth/entitytypes/quantityscale"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
@@ -89,6 +90,7 @@ type displayReading struct {
 	Label          string                  `json:"label"`
 	FractionDigits int                     `json:"fraction_digits"`
 	Range          *devices.QuantityExtent `json:"range,omitempty"`
+	Scale          *quantityscale.Scale    `json:"scale,omitempty"`
 }
 
 func (canonicalReading) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
@@ -178,6 +180,7 @@ func wrapStateQuantities(value any, path string, metadata map[string]devices.Qua
 				Label:          meta.Label,
 				FractionDigits: meta.FractionDigits,
 				Range:          meta.Range,
+				Scale:          meta.Scale,
 			}
 		}
 		return canonicalReading{Value: value, Unit: meta.Unit}

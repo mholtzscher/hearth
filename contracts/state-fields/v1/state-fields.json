@@ -264,6 +264,10 @@
               "root": "support",
               "path": "/state/maximum"
             }
+          },
+          "scale": {
+            "root": "support",
+            "path": "/state/scale"
           }
         }
       }

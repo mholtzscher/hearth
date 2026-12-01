@@ -18,7 +18,7 @@ func TestGeneratedObservationConformance(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Run("linkquality-range", func(t *testing.T) {
-		support, _, err := codecs.Support.Decode(json.RawMessage("{\n        \"state\": {\"minimum\": 0, \"maximum\": 255, \"unit\": \"lqi\"},\n        \"operations\": {}\n      }"))
+		support, _, err := codecs.Support.Decode(json.RawMessage("{\n        \"state\": {\n          \"minimum\": 0,\n          \"maximum\": 255,\n          \"unit\": \"lqi\"\n        },\n        \"operations\": {}\n      }"))
 		if err != nil {
 			t.Fatalf("support: %v", err)
 		}
@@ -158,6 +158,100 @@ func TestGeneratedObservationConformance(t *testing.T) {
 			}
 		}
 	})
+	t.Run("pollen-category-scale", func(t *testing.T) {
+		support, _, err := codecs.Support.Decode(json.RawMessage("{\n        \"state\": {\n          \"minimum\": 1,\n          \"maximum\": 5,\n          \"unit\": \"1\",\n          \"quantity_kind\": \"category_level\",\n          \"scale\": {\n            \"kind\": \"category\",\n            \"bands\": [\n              {\n                \"from\": 1,\n                \"words\": \"Low\",\n                \"concern\": \"normal\"\n              },\n              {\n                \"from\": 2,\n                \"words\": \"Moderate\",\n                \"concern\": \"elevated\"\n              },\n              {\n                \"from\": 3,\n                \"words\": \"High\",\n                \"concern\": \"elevated\"\n              },\n              {\n                \"from\": 4,\n                \"words\": \"Very high\",\n                \"concern\": \"high\"\n              },\n              {\n                \"from\": 5,\n                \"words\": \"Extreme\",\n                \"concern\": \"high\"\n              }\n            ]\n          }\n        },\n        \"operations\": {}\n      }"))
+		if err != nil {
+			t.Fatalf("support: %v", err)
+		}
+		{
+			raw := json.RawMessage("4")
+			state, _, codecErr := codecs.State.Decode(raw)
+			if codecErr != nil {
+				t.Errorf("State example 1 marked valid but rejected by State codec: %v", codecErr)
+			}
+			if codecErr == nil {
+				if _, observationErr := NewObservation(ObservationInput{EntityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab", Support: support, State: state, AdapterReceivedAt: time.Unix(0, 0).UTC()}); observationErr != nil {
+					t.Errorf("State example 1 marked valid but rejected by Observation constructor: %v", observationErr)
+				}
+			}
+		}
+		{
+			raw := json.RawMessage("6")
+			state, _, codecErr := codecs.State.Decode(raw)
+			var plainState State
+			plainErr := json.Unmarshal(raw, &plainState)
+			if codecErr == nil {
+				if _, observationErr := NewObservation(ObservationInput{EntityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab", Support: support, State: state, AdapterReceivedAt: time.Unix(0, 0).UTC()}); observationErr == nil {
+					t.Errorf("State example 2 marked invalid was accepted by Observation constructor")
+				} else {
+					adaptertest.RequireValidationError(t, observationErr, "reject support-incompatible State")
+				}
+			} else if plainErr == nil {
+				// Schema-invalid but Go-representable values must reach the
+				// Observation constructor through ordinary JSON and be
+				// rejected there. Wire-only values that Go cannot represent
+				// stay in contract-test territory. Ordinary JSON construction
+				// may drop authored invalidity (a missing required field
+				// becomes a valid zero-filled field); only inputs that survive
+				// an ordinary JSON roundtrip carry a constructor claim, judged
+				// without production validation.
+				if entitytypetest.CanonicalValue(t, plainState) == entitytypetest.CanonicalJSON(t, raw) {
+					if _, observationErr := NewObservation(ObservationInput{EntityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab", Support: support, State: plainState, AdapterReceivedAt: time.Unix(0, 0).UTC()}); observationErr == nil {
+						t.Errorf("typed-invalid State example 2 was accepted by Observation constructor")
+					} else {
+						adaptertest.RequireValidationError(t, observationErr, "reject typed-invalid State")
+					}
+				}
+			}
+		}
+	})
+	t.Run("uv-standard-scale", func(t *testing.T) {
+		support, _, err := codecs.Support.Decode(json.RawMessage("{\n        \"state\": {\n          \"minimum\": 0,\n          \"maximum\": 20,\n          \"unit\": \"index\",\n          \"quantity_kind\": \"uv_index\",\n          \"scale\": {\n            \"standard\": \"who_uv\"\n          }\n        },\n        \"operations\": {}\n      }"))
+		if err != nil {
+			t.Fatalf("support: %v", err)
+		}
+		{
+			raw := json.RawMessage("7")
+			state, _, codecErr := codecs.State.Decode(raw)
+			if codecErr != nil {
+				t.Errorf("State example 1 marked valid but rejected by State codec: %v", codecErr)
+			}
+			if codecErr == nil {
+				if _, observationErr := NewObservation(ObservationInput{EntityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab", Support: support, State: state, AdapterReceivedAt: time.Unix(0, 0).UTC()}); observationErr != nil {
+					t.Errorf("State example 1 marked valid but rejected by Observation constructor: %v", observationErr)
+				}
+			}
+		}
+		{
+			raw := json.RawMessage("21")
+			state, _, codecErr := codecs.State.Decode(raw)
+			var plainState State
+			plainErr := json.Unmarshal(raw, &plainState)
+			if codecErr == nil {
+				if _, observationErr := NewObservation(ObservationInput{EntityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab", Support: support, State: state, AdapterReceivedAt: time.Unix(0, 0).UTC()}); observationErr == nil {
+					t.Errorf("State example 2 marked invalid was accepted by Observation constructor")
+				} else {
+					adaptertest.RequireValidationError(t, observationErr, "reject support-incompatible State")
+				}
+			} else if plainErr == nil {
+				// Schema-invalid but Go-representable values must reach the
+				// Observation constructor through ordinary JSON and be
+				// rejected there. Wire-only values that Go cannot represent
+				// stay in contract-test territory. Ordinary JSON construction
+				// may drop authored invalidity (a missing required field
+				// becomes a valid zero-filled field); only inputs that survive
+				// an ordinary JSON roundtrip carry a constructor claim, judged
+				// without production validation.
+				if entitytypetest.CanonicalValue(t, plainState) == entitytypetest.CanonicalJSON(t, raw) {
+					if _, observationErr := NewObservation(ObservationInput{EntityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab", Support: support, State: plainState, AdapterReceivedAt: time.Unix(0, 0).UTC()}); observationErr == nil {
+						t.Errorf("typed-invalid State example 2 was accepted by Observation constructor")
+					} else {
+						adaptertest.RequireValidationError(t, observationErr, "reject typed-invalid State")
+					}
+				}
+			}
+		}
+	})
 }
 
 func TestGeneratedObservationMetadata(t *testing.T) {
@@ -165,7 +259,7 @@ func TestGeneratedObservationMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	support, _, err := codecs.Support.Decode(json.RawMessage("{\n        \"state\": {\"minimum\": 0, \"maximum\": 255, \"unit\": \"lqi\"},\n        \"operations\": {}\n      }"))
+	support, _, err := codecs.Support.Decode(json.RawMessage("{\n        \"state\": {\n          \"minimum\": 0,\n          \"maximum\": 255,\n          \"unit\": \"lqi\"\n        },\n        \"operations\": {}\n      }"))
 	if err != nil {
 		t.Fatalf("support: %v", err)
 	}
@@ -209,7 +303,7 @@ func TestGeneratedObservationValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	support, _, err := codecs.Support.Decode(json.RawMessage("{\n        \"state\": {\"minimum\": 0, \"maximum\": 255, \"unit\": \"lqi\"},\n        \"operations\": {}\n      }"))
+	support, _, err := codecs.Support.Decode(json.RawMessage("{\n        \"state\": {\n          \"minimum\": 0,\n          \"maximum\": 255,\n          \"unit\": \"lqi\"\n        },\n        \"operations\": {}\n      }"))
 	if err != nil {
 		t.Fatalf("support: %v", err)
 	}
@@ -241,7 +335,7 @@ func TestGeneratedEntityDescriptor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	support, _, err := codecs.Support.Decode(json.RawMessage("{\n        \"state\": {\"minimum\": 0, \"maximum\": 255, \"unit\": \"lqi\"},\n        \"operations\": {}\n      }"))
+	support, _, err := codecs.Support.Decode(json.RawMessage("{\n        \"state\": {\n          \"minimum\": 0,\n          \"maximum\": 255,\n          \"unit\": \"lqi\"\n        },\n        \"operations\": {}\n      }"))
 	if err != nil {
 		t.Fatalf("support: %v", err)
 	}
@@ -262,11 +356,11 @@ func TestGeneratedEntityDescriptor(t *testing.T) {
 	if descriptor.Type != "hearth.numericsensor/v1" {
 		t.Errorf("descriptor type = %q", descriptor.Type)
 	}
-	if entitytypetest.CanonicalJSON(t, descriptor.Support) != entitytypetest.CanonicalJSON(t, json.RawMessage("{\n        \"state\": {\"minimum\": 0, \"maximum\": 255, \"unit\": \"lqi\"},\n        \"operations\": {}\n      }")) {
+	if entitytypetest.CanonicalJSON(t, descriptor.Support) != entitytypetest.CanonicalJSON(t, json.RawMessage("{\n        \"state\": {\n          \"minimum\": 0,\n          \"maximum\": 255,\n          \"unit\": \"lqi\"\n        },\n        \"operations\": {}\n      }")) {
 		t.Errorf("descriptor support = %s", descriptor.Support)
 	}
 	{
-		invalidSupport1, _, err := codecs.Support.Decode(json.RawMessage("{\n      \"state\": {\"minimum\": 255, \"maximum\": 0, \"unit\": \"lqi\"},\n      \"operations\": {}\n    }"))
+		invalidSupport1, _, err := codecs.Support.Decode(json.RawMessage("{\n      \"state\": {\n        \"minimum\": 255,\n        \"maximum\": 0,\n        \"unit\": \"lqi\"\n      },\n      \"operations\": {}\n    }"))
 		if err != nil {
 			t.Fatalf("invalid support 1: %v", err)
 		}
@@ -274,6 +368,61 @@ func TestGeneratedEntityDescriptor(t *testing.T) {
 			t.Error("descriptor with invalid Entity support 1 was accepted")
 		} else {
 			adaptertest.RequireValidationError(t, err, "reject invalid Entity support 1")
+		}
+	}
+	{
+		invalidSupport2, _, err := codecs.Support.Decode(json.RawMessage("{\n      \"state\": {\n        \"minimum\": 1,\n        \"maximum\": 5,\n        \"unit\": \"1\",\n        \"scale\": {\n          \"kind\": \"category\",\n          \"bands\": [\n            {\n              \"from\": 1,\n              \"words\": \"Low\",\n              \"concern\": \"normal\"\n            },\n            {\n              \"from\": 6,\n              \"words\": \"Beyond\",\n              \"concern\": \"high\"\n            }\n          ]\n        }\n      },\n      \"operations\": {}\n    }"))
+		if err != nil {
+			t.Fatalf("invalid support 2: %v", err)
+		}
+		if _, err := NewEntityDescriptor(metadata, invalidSupport2); err == nil {
+			t.Error("descriptor with invalid Entity support 2 was accepted")
+		} else {
+			adaptertest.RequireValidationError(t, err, "reject invalid Entity support 2")
+		}
+	}
+	{
+		invalidSupport3, _, err := codecs.Support.Decode(json.RawMessage("{\n      \"state\": {\n        \"minimum\": 0,\n        \"maximum\": 1000,\n        \"unit\": \"µg/m³\",\n        \"scale\": {\n          \"standard\": \"us_aqi\"\n        }\n      },\n      \"operations\": {}\n    }"))
+		if err != nil {
+			t.Fatalf("invalid support 3: %v", err)
+		}
+		if _, err := NewEntityDescriptor(metadata, invalidSupport3); err == nil {
+			t.Error("descriptor with invalid Entity support 3 was accepted")
+		} else {
+			adaptertest.RequireValidationError(t, err, "reject invalid Entity support 3")
+		}
+	}
+	{
+		invalidSupport4, _, err := codecs.Support.Decode(json.RawMessage("{\n      \"state\": {\n        \"minimum\": 1,\n        \"maximum\": 5,\n        \"unit\": \"1\",\n        \"scale\": {\n          \"kind\": \"category\",\n          \"bands\": [\n            {\n              \"from\": 1,\n              \"words\": \"Low\",\n              \"concern\": \"normal\"\n            },\n            {\n              \"from\": 2.5,\n              \"words\": \"High\",\n              \"concern\": \"high\"\n            }\n          ]\n        }\n      },\n      \"operations\": {}\n    }"))
+		if err != nil {
+			t.Fatalf("invalid support 4: %v", err)
+		}
+		if _, err := NewEntityDescriptor(metadata, invalidSupport4); err == nil {
+			t.Error("descriptor with invalid Entity support 4 was accepted")
+		} else {
+			adaptertest.RequireValidationError(t, err, "reject invalid Entity support 4")
+		}
+	}
+	{
+		invalidSupport5, _, err := codecs.Support.Decode(json.RawMessage("{\n      \"state\": {\n        \"minimum\": 0,\n        \"maximum\": 100,\n        \"unit\": \"%\",\n        \"scale\": {\n          \"kind\": \"continuous\",\n          \"bands\": [\n            {\n              \"from\": 60,\n              \"words\": \"Humid\",\n              \"concern\": \"elevated\"\n            },\n            {\n              \"from\": 30,\n              \"words\": \"Comfortable\",\n              \"concern\": \"normal\"\n            }\n          ]\n        }\n      },\n      \"operations\": {}\n    }"))
+		if err != nil {
+			t.Fatalf("invalid support 5: %v", err)
+		}
+		if _, err := NewEntityDescriptor(metadata, invalidSupport5); err == nil {
+			t.Error("descriptor with invalid Entity support 5 was accepted")
+		} else {
+			adaptertest.RequireValidationError(t, err, "reject invalid Entity support 5")
+		}
+	}
+	{
+		invalidSupport6, _, err := codecs.Support.Decode(json.RawMessage("{\n      \"state\": {\n        \"minimum\": 0,\n        \"maximum\": 20,\n        \"unit\": \"index\",\n        \"scale\": {\n          \"standard\": \"who_uv\",\n          \"bands\": [\n            {\n              \"from\": 0,\n              \"words\": \"Low\",\n              \"concern\": \"normal\"\n            },\n            {\n              \"from\": 3,\n              \"words\": \"High\",\n              \"concern\": \"high\"\n            }\n          ]\n        }\n      },\n      \"operations\": {}\n    }"))
+		if err != nil {
+			t.Fatalf("invalid support 6: %v", err)
+		}
+		if _, err := NewEntityDescriptor(metadata, invalidSupport6); err == nil {
+			t.Error("descriptor with invalid Entity support 6 was accepted")
+		} else {
+			adaptertest.RequireValidationError(t, err, "reject invalid Entity support 6")
 		}
 	}
 }

@@ -48,6 +48,9 @@ type NumericField struct {
 	// Range is the field's meaningful extent in its canonical unit, when the
 	// type declares one. It describes presentation, not admissible State.
 	Range *QuantityRange
+	// Scale references the optional support object that names the field's
+	// bands, when the type declares one. It describes presentation only.
+	Scale *SupportReference
 }
 
 type BooleanField struct{}
@@ -121,8 +124,12 @@ func copyStateField(field StateField) StateField {
 		if value.Range != nil {
 			bounds := *value.Range
 			value.Range = &bounds
-			field.Value = value
 		}
+		if value.Scale != nil {
+			scale := *value.Scale
+			value.Scale = &scale
+		}
+		field.Value = value
 	}
 	return field
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/mholtzscher/hearth/entitytypes/quantitykind"
+	"github.com/mholtzscher/hearth/entitytypes/quantityscale"
 )
 
 func ValidateState(support Support, state State) error {
@@ -23,6 +24,9 @@ func ValidateSupport(support Support) error {
 		return errors.New("support/state/maximum must be greater than or equal to support/state/minimum")
 	}
 	if err := quantitykind.ValidateSupport(support, "/state/quantity_kind", "/state/unit", ""); err != nil {
+		return err
+	}
+	if err := quantityscale.ValidateSupport(support, "/state/scale", "/state/unit", "", quantityscale.Bound{Path: "/state/minimum"}, quantityscale.Bound{Path: "/state/maximum"}); err != nil {
 		return err
 	}
 	return nil

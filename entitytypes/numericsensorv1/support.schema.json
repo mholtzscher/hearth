@@ -14,7 +14,35 @@
         "minimum": {"type": "number"},
         "maximum": {"type": "number"},
         "quantity_kind": {"type": "string", "minLength": 1, "maxLength": 32},
-        "unit": {"type": "string", "minLength": 1, "maxLength": 32}
+        "unit": {"type": "string", "minLength": 1, "maxLength": 32},
+        "scale": {
+          "description": "Named bands for presenting the reading: a standard Hearth maintains, or a kind and bands in the canonical unit.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "standard": {"type": "string", "enum": ["us_aqi", "epa_pm25_2024", "who_uv"]},
+            "kind": {"type": "string", "enum": ["category", "continuous"]},
+            "bands": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 8,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["from", "words", "concern"],
+                "properties": {
+                  "from": {"type": "number"},
+                  "words": {"type": "string", "minLength": 1, "maxLength": 40},
+                  "concern": {"type": "string", "enum": ["neutral", "normal", "elevated", "high"]}
+                }
+              }
+            }
+          },
+          "oneOf": [
+            {"required": ["standard"], "not": {"required": ["kind"]}},
+            {"required": ["kind", "bands"], "not": {"required": ["standard"]}}
+          ]
+        }
       }
     },
     "operations": {

@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/mholtzscher/hearth/entitytypes/quantityscale"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	"github.com/mholtzscher/hearth/internal/modules/household"
 )
@@ -324,5 +325,66 @@ func TestPresenterCanonicalValueInvertsDisplayConversion(t *testing.T) {
 	if _, err := devices.NewPresenter(household.UnitSystemUS, devices.TableConverter{}).
 		CanonicalValue(temperature.Value.(devices.NumericField), json.RawMessage(`{}`), math.Inf(1)); err == nil {
 		t.Fatal("infinite display value accepted")
+	}
+}
+
+func TestQuantityScaleIsResolvedInEachRepresentationsUnit(t *testing.T) {
+	t.Parallel()
+	warmth := `{"state":{"unit":"Cel","quantity_kind":"temperature","minimum":-40,"maximum":60,"scale":{"kind":"continuous","bands":[{"from":-40,"words":"Cold","concern":"elevated"},{"from":20,"words":"Comfortable","concern":"normal"},{"from":30,"words":"Hot","concern":"high"}]}}}`
+	presenter := devices.NewPresenter(household.UnitSystemUS, devices.TableConverter{})
+	for _, test := range []struct {
+		name  string
+		units devices.ReadUnits
+		froms []float64
+	}{
+		{"display", "", []float64{-40, 68, 86}},
+		{"canonical", devices.UnitsCanonical, []float64{-40, 20, 30}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			_, quantities, err := presenter.Entity(
+				quantityView(devices.EntityTypeNumericsensorV1, warmth, `24`),
+				test.units,
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scale := quantities[""].Scale
+			if scale == nil || scale.Kind != quantityscale.KindContinuous || scale.Standard != "" ||
+				len(scale.Bands) != 3 {
+				t.Fatalf("scale = %+v", scale)
+			}
+			for index, band := range scale.Bands {
+				if math.Abs(band.From-test.froms[index]) > 1e-9 {
+					t.Fatalf("band %q from = %v, want %v", band.Words, band.From, test.froms[index])
+				}
+			}
+		})
+	}
+}
+
+func TestQuantityScaleExpandsAStandardAndIsAbsentWithoutOne(t *testing.T) {
+	t.Parallel()
+	presenter := devices.NewPresenter(household.UnitSystemMetric, devices.TableConverter{})
+	_, quantities, err := presenter.Entity(quantityView(
+		devices.EntityTypeNumericsensorV1,
+		`{"state":{"unit":"index","quantity_kind":"air_quality_index","minimum":0,"maximum":500,"scale":{"standard":"us_aqi"}}}`,
+		`112`,
+	), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scale := quantities[""].Scale
+	if scale == nil || scale.Standard != quantityscale.StandardUSAQI ||
+		scale.Bands[2].Words != "Unhealthy for sensitive groups" {
+		t.Fatalf("scale = %+v", scale)
+	}
+	_, plain, err := presenter.Entity(quantityView(
+		devices.EntityTypeNumericsensorV1,
+		`{"state":{"unit":"index","minimum":0,"maximum":500}}`,
+		`112`,
+	), "")
+	if err != nil || plain[""].Scale != nil {
+		t.Fatalf("an Entity without a scale got one: %+v %v", plain[""], err)
 	}
 }

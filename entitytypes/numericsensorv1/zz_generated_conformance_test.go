@@ -46,4 +46,39 @@ func TestGeneratedConformance(t *testing.T) {
 	if err := ValidateSupport(invalidSupport1); err == nil {
 		t.Error("invalid support 1 was accepted")
 	}
+	invalidSupport2, _, err := codecs.Support.Decode(json.RawMessage("{\"state\":{\"minimum\":1,\"maximum\":5,\"unit\":\"1\",\"scale\":{\"kind\":\"category\",\"bands\":[{\"from\":1,\"words\":\"Low\",\"concern\":\"normal\"},{\"from\":6,\"words\":\"Beyond\",\"concern\":\"high\"}]}},\"operations\":{}}"))
+	if err != nil {
+		t.Fatalf("invalid support 2 is not schema-decodable: %v", err)
+	}
+	if err := ValidateSupport(invalidSupport2); err == nil {
+		t.Error("invalid support 2 was accepted")
+	}
+	invalidSupport3, _, err := codecs.Support.Decode(json.RawMessage("{\"state\":{\"minimum\":0,\"maximum\":1000,\"unit\":\"µg/m³\",\"scale\":{\"standard\":\"us_aqi\"}},\"operations\":{}}"))
+	if err != nil {
+		t.Fatalf("invalid support 3 is not schema-decodable: %v", err)
+	}
+	if err := ValidateSupport(invalidSupport3); err == nil {
+		t.Error("invalid support 3 was accepted")
+	}
+	invalidSupport4, _, err := codecs.Support.Decode(json.RawMessage("{\"state\":{\"minimum\":1,\"maximum\":5,\"unit\":\"1\",\"scale\":{\"kind\":\"category\",\"bands\":[{\"from\":1,\"words\":\"Low\",\"concern\":\"normal\"},{\"from\":2.5,\"words\":\"High\",\"concern\":\"high\"}]}},\"operations\":{}}"))
+	if err != nil {
+		t.Fatalf("invalid support 4 is not schema-decodable: %v", err)
+	}
+	if err := ValidateSupport(invalidSupport4); err == nil {
+		t.Error("invalid support 4 was accepted")
+	}
+	invalidSupport5, _, err := codecs.Support.Decode(json.RawMessage("{\"state\":{\"minimum\":0,\"maximum\":100,\"unit\":\"%\",\"scale\":{\"kind\":\"continuous\",\"bands\":[{\"from\":60,\"words\":\"Humid\",\"concern\":\"elevated\"},{\"from\":30,\"words\":\"Comfortable\",\"concern\":\"normal\"}]}},\"operations\":{}}"))
+	if err != nil {
+		t.Fatalf("invalid support 5 is not schema-decodable: %v", err)
+	}
+	if err := ValidateSupport(invalidSupport5); err == nil {
+		t.Error("invalid support 5 was accepted")
+	}
+	invalidSupport6, _, err := codecs.Support.Decode(json.RawMessage("{\"state\":{\"minimum\":0,\"maximum\":20,\"unit\":\"index\",\"scale\":{\"standard\":\"who_uv\",\"bands\":[{\"from\":0,\"words\":\"Low\",\"concern\":\"normal\"},{\"from\":3,\"words\":\"High\",\"concern\":\"high\"}]}},\"operations\":{}}"))
+	if err != nil {
+		t.Fatalf("invalid support 6 is not schema-decodable: %v", err)
+	}
+	if err := ValidateSupport(invalidSupport6); err == nil {
+		t.Error("invalid support 6 was accepted")
+	}
 }

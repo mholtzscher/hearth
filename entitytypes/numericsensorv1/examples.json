@@ -3,24 +3,235 @@
     {
       "name": "linkquality-range",
       "support": {
-        "state": {"minimum": 0, "maximum": 255, "unit": "lqi"},
+        "state": {
+          "minimum": 0,
+          "maximum": 255,
+          "unit": "lqi"
+        },
         "operations": {}
       },
       "states": [
-        {"value": 18, "valid": true},
-        {"value": 18.5, "valid": true},
-        {"value": 0, "valid": true},
-        {"value": 255, "valid": true},
-        {"value": 256, "valid": false},
-        {"value": -1, "valid": false},
-        {"value": "loud", "valid": false}
+        {
+          "value": 18,
+          "valid": true
+        },
+        {
+          "value": 18.5,
+          "valid": true
+        },
+        {
+          "value": 0,
+          "valid": true
+        },
+        {
+          "value": 255,
+          "valid": true
+        },
+        {
+          "value": 256,
+          "valid": false
+        },
+        {
+          "value": -1,
+          "valid": false
+        },
+        {
+          "value": "loud",
+          "valid": false
+        }
+      ],
+      "operations": {}
+    },
+    {
+      "name": "pollen-category-scale",
+      "support": {
+        "state": {
+          "minimum": 1,
+          "maximum": 5,
+          "unit": "1",
+          "quantity_kind": "category_level",
+          "scale": {
+            "kind": "category",
+            "bands": [
+              {
+                "from": 1,
+                "words": "Low",
+                "concern": "normal"
+              },
+              {
+                "from": 2,
+                "words": "Moderate",
+                "concern": "elevated"
+              },
+              {
+                "from": 3,
+                "words": "High",
+                "concern": "elevated"
+              },
+              {
+                "from": 4,
+                "words": "Very high",
+                "concern": "high"
+              },
+              {
+                "from": 5,
+                "words": "Extreme",
+                "concern": "high"
+              }
+            ]
+          }
+        },
+        "operations": {}
+      },
+      "states": [
+        {
+          "value": 4,
+          "valid": true
+        },
+        {
+          "value": 6,
+          "valid": false
+        }
+      ],
+      "operations": {}
+    },
+    {
+      "name": "uv-standard-scale",
+      "support": {
+        "state": {
+          "minimum": 0,
+          "maximum": 20,
+          "unit": "index",
+          "quantity_kind": "uv_index",
+          "scale": {
+            "standard": "who_uv"
+          }
+        },
+        "operations": {}
+      },
+      "states": [
+        {
+          "value": 7,
+          "valid": true
+        },
+        {
+          "value": 21,
+          "valid": false
+        }
       ],
       "operations": {}
     }
   ],
   "invalid_supports": [
     {
-      "state": {"minimum": 255, "maximum": 0, "unit": "lqi"},
+      "state": {
+        "minimum": 255,
+        "maximum": 0,
+        "unit": "lqi"
+      },
+      "operations": {}
+    },
+    {
+      "state": {
+        "minimum": 1,
+        "maximum": 5,
+        "unit": "1",
+        "scale": {
+          "kind": "category",
+          "bands": [
+            {
+              "from": 1,
+              "words": "Low",
+              "concern": "normal"
+            },
+            {
+              "from": 6,
+              "words": "Beyond",
+              "concern": "high"
+            }
+          ]
+        }
+      },
+      "operations": {}
+    },
+    {
+      "state": {
+        "minimum": 0,
+        "maximum": 1000,
+        "unit": "µg/m³",
+        "scale": {
+          "standard": "us_aqi"
+        }
+      },
+      "operations": {}
+    },
+    {
+      "state": {
+        "minimum": 1,
+        "maximum": 5,
+        "unit": "1",
+        "scale": {
+          "kind": "category",
+          "bands": [
+            {
+              "from": 1,
+              "words": "Low",
+              "concern": "normal"
+            },
+            {
+              "from": 2.5,
+              "words": "High",
+              "concern": "high"
+            }
+          ]
+        }
+      },
+      "operations": {}
+    },
+    {
+      "state": {
+        "minimum": 0,
+        "maximum": 100,
+        "unit": "%",
+        "scale": {
+          "kind": "continuous",
+          "bands": [
+            {
+              "from": 60,
+              "words": "Humid",
+              "concern": "elevated"
+            },
+            {
+              "from": 30,
+              "words": "Comfortable",
+              "concern": "normal"
+            }
+          ]
+        }
+      },
+      "operations": {}
+    },
+    {
+      "state": {
+        "minimum": 0,
+        "maximum": 20,
+        "unit": "index",
+        "scale": {
+          "standard": "who_uv",
+          "bands": [
+            {
+              "from": 0,
+              "words": "Low",
+              "concern": "normal"
+            },
+            {
+              "from": 3,
+              "words": "High",
+              "concern": "high"
+            }
+          ]
+        }
+      },
       "operations": {}
     }
   ]
