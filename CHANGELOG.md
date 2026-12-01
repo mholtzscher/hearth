@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.32.0](https://github.com/mholtzscher/hearth/compare/v0.31.0...v0.32.0) (2026-12-01)
+
+
+### Features
+
+* **agent:** let the agent ask the person a Question ([#457](https://github.com/mholtzscher/hearth/issues/457)) ([9c96c10](https://github.com/mholtzscher/hearth/commit/9c96c101dbfee9623d21ff7f35c8e521839a6b12))
+* **web:** draw and edit Automations on a React Flow canvas ([#460](https://github.com/mholtzscher/hearth/issues/460)) ([07cee90](https://github.com/mholtzscher/hearth/commit/07cee909437b97ff13096f8d3f0f7dc44337b3d2))
+
 ## [0.31.0](https://github.com/mholtzscher/hearth/compare/v0.30.0...v0.31.0) (2026-11-29)
 
 
