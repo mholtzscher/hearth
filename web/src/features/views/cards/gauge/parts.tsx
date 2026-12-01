@@ -8,6 +8,7 @@ import type {
 import { createPortal } from "react-dom";
 
 import { cn } from "../../../../lib/utils";
+import type { Scale } from "../../bindings/quantity";
 import type { NumericFormat } from "../../bindings/types";
 import { StatusDot } from "../../controls/status-dot";
 import { DataCard } from "../data-card";
@@ -321,6 +322,19 @@ const anchorFor = (bar: HTMLElement, index: number, count: number) => {
   };
 };
 
+/** The tooltip's line for the current band: "Now 112", or "Now" for a category. */
+const nowWordsFor = (
+  drawn: DrawnGauge,
+  kind: Scale["kind"],
+  dimmed: boolean
+): string | undefined => {
+  if (!drawn.valueText) {
+    return undefined;
+  }
+  const words = kind === "continuous" ? `Now ${drawn.valueText}` : "Now";
+  return dimmed ? `${words} (last reading)` : words;
+};
+
 /**
  * Hover, tap, or focus a gauge's bar to read the band under the pointer: its
  * words, its extent, and the value when it is the current band. The tooltip
@@ -385,17 +399,16 @@ export const Probe = ({
       setReading(undefined);
     }
   };
-  const band = reading ? scale.bands[reading.index] : undefined;
-  const isCurrent = reading !== undefined && reading.index === current;
+  // A refresh can bring a shorter scale; a band that no longer exists closes the reading.
+  const probed =
+    reading !== undefined && reading.index < count ? reading.index : undefined;
+  const band = probed === undefined ? undefined : scale.bands[probed];
+  const isCurrent = probed !== undefined && probed === current;
   const dimmed = drawn.status.value === "dimmed";
-  const extent = reading ? extentWords(scale, reading.index, format) : "";
-  let nowWords: string | undefined;
-  if (isCurrent && drawn.valueText) {
-    nowWords = scale.kind === "continuous" ? `Now ${drawn.valueText}` : "Now";
-    if (dimmed) {
-      nowWords += " (last reading)";
-    }
-  }
+  const extent = probed === undefined ? "" : extentWords(scale, probed, format);
+  const nowWords = isCurrent
+    ? nowWordsFor(drawn, scale.kind, dimmed)
+    : undefined;
   return (
     <>
       <button
@@ -426,14 +439,14 @@ export const Probe = ({
         onKeyDown={onKeyDown}
       >
         {children}
-        {reading && (
+        {probed !== undefined && (
           // The band being read: a hairline frame around it.
           <span
             data-slot="gauge-reading-frame"
             aria-hidden="true"
             className="border-gray-7 pointer-events-none absolute -inset-y-1 rounded-xs border"
             style={{
-              left: `calc(${(reading.index / count) * 100}% - 2px)`,
+              left: `calc(${(probed / count) * 100}% - 2px)`,
               width: `calc(${100 / count}% + 2px)`,
             }}
           />

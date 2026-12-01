@@ -125,6 +125,25 @@ describe(Gauge, () => {
     expect(status.textContent).toBe("");
   });
 
+  it("closes a reading whose band a shorter scale no longer has", () => {
+    const { rerender } = render(
+      <Gauge label="Tree" resource={ready(4, pollen)} />,
+      { wrapper: MemoryRouter }
+    );
+    const bar = screen.getByRole("button", { name: /Tree scale/u });
+    fireEvent.keyDown(bar, { key: "ArrowRight" });
+    expect(screen.getByRole("status").textContent).toContain("Extreme");
+    const shorter: Scale = {
+      kind: "category",
+      bands: pollen.bands.slice(0, 3),
+    };
+    rerender(<Gauge label="Tree" resource={ready(2, shorter)} />);
+    expect(screen.getByRole("status").textContent).toBe("");
+    expect(
+      document.querySelector('[data-slot="gauge-reading-frame"]')
+    ).toBeNull();
+  });
+
   it("marks the current band in the tooltip", () => {
     render(<Gauge label="Tree" resource={ready(4, pollen)} />, {
       wrapper: MemoryRouter,
