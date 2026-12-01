@@ -20,7 +20,7 @@ import { drawnDocument } from "../drawn-document";
 import { FlowChrome } from "./flow-chrome";
 import { canStart, deleteStep, insertStep, within } from "./flow-edits";
 import type { EditContext, NewStepKind } from "./flow-edits";
-import { flowReferences, useFlowFacts } from "./flow-facts";
+import { commandable, flowReferences, useFlowFacts } from "./flow-facts";
 import { describeFlow } from "./flow-model";
 import type { FlowNodeData, InsertPoint } from "./flow-model";
 import { FlowPanel, panelTitle } from "./flow-panel";
@@ -120,6 +120,7 @@ const panelOf = (
 const editContextOf = (facts: FlowFacts): EditContext => ({
   entityId:
     facts.entities.find((entity) => entity.type.endsWith(".power/v1"))?.id ??
+    facts.entities.find(commandable)?.id ??
     facts.entities[0]?.id,
   destinationId: facts.destinations[0]?.id,
 });

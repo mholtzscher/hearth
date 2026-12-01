@@ -20,6 +20,18 @@ const noFacts: FlowFacts = {
 const settled = <T>(result: PromiseSettledResult<T[]>): T[] =>
   result.status === "fulfilled" ? result.value : [];
 
+/** The Operations an Entity's catalog support allows; none for a sensor. */
+export const operationsOf = (support: Record<string, unknown> | undefined) => {
+  const operations = support?.operations;
+  return operations && typeof operations === "object"
+    ? Object.keys(operations)
+    : [];
+};
+
+/** An Entity a Command can target: one with at least one Operation. */
+export const commandable = (entity: Entity) =>
+  operationsOf(entity.support).length > 0;
+
 /**
  * Names for the canvas from Core: every Entity, Device, destination and
  * Automation. Each read is best effort; until it arrives, references show

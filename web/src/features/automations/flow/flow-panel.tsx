@@ -37,6 +37,7 @@ import {
   within,
 } from "./flow-edits";
 import type { EditContext } from "./flow-edits";
+import { commandable, operationsOf } from "./flow-facts";
 import {
   DurationInput,
   Field,
@@ -170,13 +171,6 @@ const Section = ({
   </section>
 );
 
-const operationsOf = (support: Record<string, unknown> | undefined) => {
-  const operations = support?.operations;
-  return operations && typeof operations === "object"
-    ? Object.keys(operations)
-    : [];
-};
-
 const StepFields = ({
   document,
   step,
@@ -205,6 +199,8 @@ const StepFields = ({
     case "command": {
       const entity = facts.entities.find((e) => e.id === step.entity_id);
       const operations = operationsOf(entity?.support);
+      // Only Entities with Operations can take a Command; one already set stays.
+      const targets = facts.entities.filter(commandable);
       return (
         <>
           <Field label="Device">
@@ -212,10 +208,12 @@ const StepFields = ({
               value={step.entity_id}
               onChange={(event) => set("entity_id", event.target.value)}
             >
-              {!entity && (
-                <option value={step.entity_id}>{step.entity_id}</option>
+              {!targets.some((target) => target.id === step.entity_id) && (
+                <option value={step.entity_id}>
+                  {entity?.name ?? step.entity_id}
+                </option>
               )}
-              {facts.entities.map((candidate) => (
+              {targets.map((candidate) => (
                 <option key={candidate.id} value={candidate.id}>
                   {/* Adapters reuse Entity names ("Power"); the Device tells them apart. */}
                   {entityLabelText(

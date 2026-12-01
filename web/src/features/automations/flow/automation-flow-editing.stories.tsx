@@ -505,3 +505,41 @@ export const UndoDropsHeldText: Story = {
     );
   },
 };
+
+/** Delete on a focused card removes it; Delete on a toolbar button does not. */
+export const DeleteKeyOnlyFromTheCard: Story = {
+  name: "Delete key only from the card",
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    const before = cards(canvasElement);
+    await userEvent.click(node(canvasElement, "dim"));
+    const json = canvas.getByRole("button", { name: "JSON" });
+    json.focus();
+    await userEvent.keyboard("{Delete}");
+    await expect(args.onChange).not.toHaveBeenCalled();
+    await expect(cards(canvasElement)).toBe(before);
+    node(canvasElement, "dim")
+      .closest<HTMLElement>(".react-flow__node")
+      ?.focus();
+    await userEvent.keyboard("{Delete}");
+    await waitFor(() => expect(cards(canvasElement)).toBe(before - 1));
+  },
+};
+
+/** Only Entities with Operations are offered as a Command's target. */
+export const CommandTargetsTakeOperations: Story = {
+  name: "Command targets take Operations",
+  play: async ({ canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "lamp-on"));
+    const device = await canvas.findByLabelText<HTMLSelectElement>("Device");
+    await waitFor(() => expect(device.options.length).toBeGreaterThan(1));
+    const labels = [...device.options].map((option) => option.textContent);
+    await expect(labels.some((label) => label?.startsWith("Illuminance"))).toBe(
+      false
+    );
+    await expect(
+      labels.some((label) => label?.startsWith("Kitchen light"))
+    ).toBe(true);
+  },
+};

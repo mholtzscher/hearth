@@ -90,7 +90,13 @@ export const useFlowKeys = ({
     if (
       editable &&
       selectedPath &&
-      (event.key === "Delete" || event.key === "Backspace")
+      (event.key === "Delete" || event.key === "Backspace") &&
+      // Only from a card or the canvas itself: never from a control on it,
+      // such as Undo, JSON, a + button or the zoom controls.
+      event.target instanceof HTMLElement &&
+      event.target.closest(
+        "button, a, [role=button], .react-flow__panel, .react-flow__controls"
+      ) === null
     ) {
       event.preventDefault();
       onDelete(selectedPath);
