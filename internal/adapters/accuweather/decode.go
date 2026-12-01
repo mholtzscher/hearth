@@ -90,7 +90,7 @@ func decodeLevels(entries []wireAirAndPollen) map[string]Level {
 			if entry.Name != i.provider {
 				continue
 			}
-			if level, ok := decodeLevel(entry.Category, entry.CategoryValue, i.maximumLevel); ok {
+			if level, ok := decodeLevel(entry.Category, entry.CategoryValue, i.maximumLevel()); ok {
 				if i.counted {
 					level.Count = decodeCount(entry.Value)
 				}

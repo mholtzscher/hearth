@@ -24,7 +24,7 @@ func compileFunctionSchemas() (*functionschema.Schema, *functionschema.Schema, e
 	for _, i := range items() {
 		properties := map[string]any{
 			"level": map[string]any{
-				"type": "integer", "minimum": 1, "maximum": i.maximumLevel,
+				"type": "integer", "minimum": 1, "maximum": i.maximumLevel(),
 				"description": "AccuWeather category level; higher is worse.",
 			},
 			"category": map[string]any{

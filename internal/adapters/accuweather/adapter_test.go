@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -90,7 +91,24 @@ func (s *recordingSession) statesByKey(t *testing.T, observations []adapter.Obse
 	return states
 }
 
-func TestRegistrationDescribesLevelAndCategoryEntities(t *testing.T) {
+// scaleJSON is a category scale as the support codec encodes it.
+func scaleJSON(words ...string) string {
+	concerns := map[string]string{
+		"Low": "normal", "Good": "normal", "Moderate": "elevated", "High": "elevated",
+		"Unhealthy for sensitive groups": "elevated",
+	}
+	bands := make([]string, 0, len(words))
+	for index, word := range words {
+		concern, ok := concerns[word]
+		if !ok {
+			concern = "high"
+		}
+		bands = append(bands, fmt.Sprintf(`{"concern":%q,"from":%d,"words":%q}`, concern, index+1, word))
+	}
+	return `{"bands":[` + strings.Join(bands, ",") + `],"kind":"category"}`
+}
+
+func TestRegistrationDescribesLevelEntitiesWithTheirScales(t *testing.T) {
 	t.Parallel()
 	session := &recordingSession{}
 	instance, err := New(session, testConfig(), "secret", &provider{}, slog.New(slog.DiscardHandler))
@@ -102,16 +120,24 @@ func TestRegistrationDescribesLevelAndCategoryEntities(t *testing.T) {
 	}
 	registration := session.snapshot().registration
 	if registration.BindingKey != "location" || registration.Device.Name != "Home Allergy" ||
-		registration.Device.Kind != "sensor" || len(registration.Entities) != 14 {
+		registration.Device.Kind != "sensor" || len(registration.Entities) != 9 {
 		t.Fatalf("registration = %+v", registration)
 	}
 	want := map[string]struct{ name, typ, support string }{
 		"tree-pollen-level": {"Tree Pollen Level", "hearth.numericsensor/v1",
-			`{"state":{"maximum":5,"minimum":1,"quantity_kind":"category_level","unit":"1"},"operations":{}}`},
-		"tree-pollen-category": {"Tree Pollen", "hearth.textsensor/v1", `{"state":{},"operations":{}}`},
+			`{"state":{"maximum":5,"minimum":1,"quantity_kind":"category_level","scale":` +
+				scaleJSON("Low", "Moderate", "High", "Very high", "Extreme") + `,"unit":"1"},"operations":{}}`},
 		"air-quality-level": {"Air Quality Level", "hearth.numericsensor/v1",
-			`{"state":{"maximum":6,"minimum":1,"quantity_kind":"category_level","unit":"1"},"operations":{}}`},
-		"air-quality-category": {"Air Quality", "hearth.textsensor/v1", `{"state":{},"operations":{}}`},
+			`{"state":{"maximum":6,"minimum":1,"quantity_kind":"category_level","scale":` +
+				scaleJSON(
+					"Good",
+					"Moderate",
+					"Unhealthy for sensitive groups",
+					"Unhealthy",
+					"Very unhealthy",
+					"Hazardous",
+				) +
+				`,"unit":"1"},"operations":{}}`},
 		"mold-count": {
 			"Mold Count",
 			"hearth.numericsensor/v1",
@@ -155,7 +181,7 @@ func TestPollingPublishesTodaysLevelsAndRecovers(t *testing.T) {
 		synctest.Wait()
 		recorded := session.snapshot()
 		if len(recorded.health) != 1 || recorded.health[0].Status != adapter.HealthHealthy ||
-			len(recorded.observations) != 14 || len(recorded.availability) != 1 {
+			len(recorded.observations) != 9 || len(recorded.availability) != 1 {
 			t.Fatalf("initial poll: health=%+v observations=%d", recorded.health, len(recorded.observations))
 		}
 		assertTodaysLevels(t, recorded)
@@ -166,7 +192,7 @@ func TestPollingPublishesTodaysLevelsAndRecovers(t *testing.T) {
 		recorded = session.snapshot()
 		if len(recorded.health) != 2 || recorded.health[1].Status != adapter.HealthUnhealthy ||
 			recorded.health[1].ReasonCode != reasonPrefix+reasonProviderUnavailable ||
-			len(recorded.observations) != 14 || len(recorded.availability) != 1 {
+			len(recorded.observations) != 9 || len(recorded.availability) != 1 {
 			t.Fatalf("outage: health=%+v observations=%d", recorded.health, len(recorded.observations))
 		}
 
@@ -175,7 +201,7 @@ func TestPollingPublishesTodaysLevelsAndRecovers(t *testing.T) {
 		synctest.Wait()
 		recorded = session.snapshot()
 		if len(recorded.health) != 3 || recorded.health[2].Status != adapter.HealthHealthy ||
-			len(recorded.observations) != 28 || len(recorded.availability) != 2 || source.locations.Load() != 1 {
+			len(recorded.observations) != 18 || len(recorded.availability) != 2 || source.locations.Load() != 1 {
 			t.Fatalf("recovery: health=%+v observations=%d locations=%d", recorded.health,
 				len(recorded.observations), source.locations.Load())
 		}
@@ -191,8 +217,8 @@ func assertTodaysLevels(t *testing.T, recorded *recordingSession) {
 	t.Helper()
 	states := recorded.statesByKey(t, recorded.observations)
 	for key, want := range map[string]any{
-		"tree-pollen-level": 4.0, "tree-pollen-category": "High", "mold-level": 2.0, "mold-category": "Moderate",
-		"air-quality-level": 1.0, "air-quality-category": "Good", "tree-pollen-count": 120.0, "mold-count": 250.0,
+		"tree-pollen-level": 4.0, "mold-level": 2.0, "air-quality-level": 1.0,
+		"tree-pollen-count": 120.0, "mold-count": 250.0,
 	} {
 		if states[key] != want {
 			t.Errorf("%s = %v, want %v", key, states[key], want)
@@ -249,7 +275,7 @@ func TestMissingLevelsAreUnavailableNotZero(t *testing.T) {
 			if _, published := states["mold-level"]; published {
 				t.Fatalf("published missing mold: %v", states)
 			}
-			mold := map[string]bool{ids["mold-level"]: true, ids["mold-category"]: true}
+			mold := map[string]bool{ids["mold-level"]: true, ids["mold-count"]: true}
 			for _, report := range recorded.availability[0] {
 				if mold[report.EntityID] && (report.Status != adapter.AvailabilityUnavailable ||
 					report.ReasonCode != reasonPrefix+reasonLevelUnavailable) {
