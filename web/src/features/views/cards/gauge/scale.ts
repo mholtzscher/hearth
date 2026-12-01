@@ -58,6 +58,10 @@ const withUnit = (text: string, format: NumericFormat): string =>
 export const numberWords = (value: number, format: NumericFormat): string =>
   withUnit(value.toFixed(format.fraction_digits), format);
 
+/** A category band's level against the scale's top level: "Level 4 of 5". */
+const levelWords = (scale: Scale, index: number): string =>
+  `Level ${scale.bands[index].from} of ${scale.bands.at(-1)?.from}`;
+
 /** The reading as words: "Level 4 of 5" for a category, the number and unit otherwise. */
 export const valueWords = (
   scale: Scale,
@@ -65,7 +69,7 @@ export const valueWords = (
   format: NumericFormat
 ): string =>
   scale.kind === "category"
-    ? `Level ${bandIndex(scale, value) + 1} of ${scale.bands.length}`
+    ? levelWords(scale, bandIndex(scale, value))
     : numberWords(value, format);
 
 const threshold = (value: number, format: NumericFormat): string =>
@@ -73,7 +77,11 @@ const threshold = (value: number, format: NumericFormat): string =>
     maximumFractionDigits: format.fraction_digits,
   }).format(value);
 
-/** A band's extent as words: "50–100 µg/m³", "300 and above", or "Level 3 of 6". */
+/**
+ * A band's extent as words: "51–100", "9.1–35.4 µg/m³", "301 and above", or
+ * "Level 3 of 6". A band ends one display step below the next band's start, so
+ * standards read as published: US AQI Good is 0–50, not 0–51.
+ */
 export const extentWords = (
   scale: Scale,
   index: number,
@@ -81,12 +89,17 @@ export const extentWords = (
 ): string => {
   const { bands } = scale;
   if (scale.kind === "category") {
-    return `Level ${index + 1} of ${bands.length}`;
+    return levelWords(scale, index);
   }
-  const start = threshold(bands[index].from, format);
+  const { from } = bands[index];
+  const start = threshold(from, format);
   const next = bands[index + 1];
+  if (!next) {
+    return withUnit(`${start} and above`, format);
+  }
+  const end = Math.max(from, next.from - 10 ** -format.fraction_digits);
   return withUnit(
-    next ? `${start}–${threshold(next.from, format)}` : `${start} and above`,
+    end > from ? `${start}–${threshold(end, format)}` : start,
     format
   );
 };

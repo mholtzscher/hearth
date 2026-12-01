@@ -316,7 +316,7 @@ export const ReadABand: Story = {
         coords: { clientX: box.left + 4, clientY: box.top + 4 },
       });
       await waitFor(() =>
-        expect(body.getByRole("status")).toHaveTextContent("Good, 0–51")
+        expect(body.getByRole("status")).toHaveTextContent("Good, 0–50")
       );
       await userEvent.unhover(bar);
       await waitFor(() =>
@@ -325,12 +325,12 @@ export const ReadABand: Story = {
       bar.focus();
       await userEvent.keyboard("{ArrowRight}");
       await waitFor(() =>
-        expect(body.getByRole("status")).toHaveTextContent("Unhealthy, 151–201")
+        expect(body.getByRole("status")).toHaveTextContent("Unhealthy, 151–200")
       );
       await userEvent.keyboard("{ArrowLeft}");
       await waitFor(() =>
         expect(body.getByRole("status")).toHaveTextContent(
-          "Unhealthy for sensitive groups, 101–151, Now 112"
+          "Unhealthy for sensitive groups, 101–150, Now 112"
         )
       );
       await userEvent.keyboard("{Escape}");

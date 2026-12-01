@@ -76,6 +76,17 @@ describe("scale geometry", () => {
 
   it("words the value", () => {
     expect(valueWords(pollen, 4, whole)).toBe("Level 4 of 5");
+    // A category's level is its band's own level, not its position: a 0–5 scale.
+    const fromZero: Scale = {
+      kind: "category",
+      bands: [0, 1, 2, 3, 4, 5].map((level) => ({
+        from: level,
+        words: `Level word ${level}`,
+        concern: "normal" as const,
+      })),
+    };
+    expect(valueWords(fromZero, 3, whole)).toBe("Level 3 of 5");
+    expect(extentWords(fromZero, 0, whole)).toBe("Level 0 of 5");
     expect(valueWords(aqi, 112, whole)).toBe("112");
     expect(
       valueWords(aqi, 6.24, { unit_label: "µg/m³", fraction_digits: 1 })
@@ -84,10 +95,33 @@ describe("scale geometry", () => {
 
   it("words each band's extent", () => {
     expect(extentWords(pollen, 2, whole)).toBe("Level 3 of 5");
-    expect(extentWords(aqi, 1, whole)).toBe("50–100");
+    // A band ends one display step below the next band's start.
+    expect(extentWords(aqi, 1, whole)).toBe("50–99");
     expect(extentWords(aqi, 5, whole)).toBe("300 and above");
-    expect(
-      extentWords(aqi, 1, { unit_label: "µg/m³", fraction_digits: 1 })
-    ).toBe("50–100 µg/m³");
+    const pm25: Scale = {
+      kind: "continuous",
+      standard: "epa_pm25_2024",
+      bands: [
+        { from: 0, words: "Good", concern: "normal" },
+        { from: 9.1, words: "Moderate", concern: "elevated" },
+        {
+          from: 35.5,
+          words: "Unhealthy for sensitive groups",
+          concern: "elevated",
+        },
+      ],
+    };
+    const tenths = { unit_label: "µg/m³", fraction_digits: 1 };
+    expect(extentWords(pm25, 0, tenths)).toBe("0–9 µg/m³");
+    expect(extentWords(pm25, 1, tenths)).toBe("9.1–35.4 µg/m³");
+    // A band narrower than one display step names only its start.
+    const narrow: Scale = {
+      kind: "continuous",
+      bands: [
+        { from: 0, words: "Low", concern: "normal" },
+        { from: 0.5, words: "High", concern: "high" },
+      ],
+    };
+    expect(extentWords(narrow, 0, whole)).toBe("0");
   });
 });

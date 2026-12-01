@@ -187,6 +187,8 @@ describe("view card structure", () => {
 
   it.each([
     ["single readings", ["Metric", "State"], "reading"],
+    ["gauges and readings", ["Gauge", "Metric"], "reading"],
+    ["gauge list mixed with gauges", ["Gauge", "GaugeList"], null],
     ["quick switches", ["ToggleTile", "ToggleTile"], "toggle"],
     ["purifier tiles", ["AirPurifierTile", "AirPurifierTile"], "toggle"],
     ["speaker tile and switch", ["MediaPlayerTile", "ToggleTile"], "toggle"],
@@ -207,6 +209,8 @@ describe("view card structure", () => {
     async (_name, types, expected) => {
       respond("available");
       const power = { ...source, entity_type: "hearth.power/v1" };
+      // Only a field that can declare a scale binds a gauge.
+      const scaled = { ...source, entity_type: "hearth.numericsensor/v1" };
       const elements = Object.fromEntries(
         types.map((type, i) => {
           if (type.startsWith("MediaPlayer")) {
@@ -241,9 +245,33 @@ describe("view card structure", () => {
           if (type === "Heading") {
             return [`child${i}`, { type, props: { text: "Heading" } }];
           }
+          if (type === "GaugeList") {
+            const second = {
+              ...scaled,
+              entity_id: "ent_019a3e6a-4111-7000-8000-000000000003",
+            };
+            return [
+              `child${i}`,
+              {
+                type,
+                props: {
+                  title: "Allergy forecast",
+                  rows: [{ source: scaled }, { source: second }],
+                },
+              },
+            ];
+          }
+          if (type === "Gauge") {
+            return [`child${i}`, { type, props: { source: scaled } }];
+          }
           return [
             `child${i}`,
-            { type, props: { source: type === "Metric" ? source : power } },
+            {
+              type,
+              props: {
+                source: type === "Metric" ? source : power,
+              },
+            },
           ];
         })
       );
