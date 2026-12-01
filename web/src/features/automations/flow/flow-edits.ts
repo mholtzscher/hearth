@@ -27,8 +27,10 @@ export type NewStepKind =
  * absent until Core's lists arrive, and the Steps that need it can't be added.
  */
 export interface EditContext {
-  /** An Entity a new Command or Condition names. */
+  /** An Entity a new Condition names; any Entity has a state to check. */
   entityId?: string;
+  /** An Entity a new Command targets; only one with Operations can take it. */
+  commandEntityId?: string;
   /** A destination a new Notification uses. */
   destinationId?: string;
 }
@@ -37,6 +39,9 @@ export interface EditContext {
 export const canStart = (kind: NewStepKind, ctx: EditContext) => {
   if (kind === "notification") {
     return Boolean(ctx.destinationId);
+  }
+  if (kind === "command") {
+    return Boolean(ctx.commandEntityId);
   }
   return kind === "delay" || Boolean(ctx.entityId);
 };
@@ -92,7 +97,7 @@ const newStep = (
       return {
         id: freshId(document, "action", taken),
         kind: "command",
-        entity_id: needed(ctx.entityId, "devices"),
+        entity_id: needed(ctx.commandEntityId, "devices that take Actions"),
         operation: "set",
         parameters: { value: true },
       };

@@ -120,8 +120,11 @@ const panelOf = (
 const editContextOf = (facts: FlowFacts): EditContext => ({
   entityId:
     facts.entities.find((entity) => entity.type.endsWith(".power/v1"))?.id ??
-    facts.entities.find(commandable)?.id ??
     facts.entities[0]?.id,
+  commandEntityId:
+    facts.entities.find(
+      (entity) => entity.type.endsWith(".power/v1") && commandable(entity)
+    )?.id ?? facts.entities.find(commandable)?.id,
   destinationId: facts.destinations[0]?.id,
 });
 

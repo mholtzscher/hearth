@@ -4,6 +4,7 @@ import { readAutomationDocument } from "../document";
 import type { AutomationDocument } from "../document";
 import {
   addSide,
+  canStart,
   deleteStep,
   insertStep,
   moveStep,
@@ -15,6 +16,7 @@ import type { EditContext } from "./flow-edits";
 
 const ctx: EditContext = {
   entityId: "ent_lamp",
+  commandEntityId: "ent_lamp",
   destinationId: "ndst_01920000-0000-7000-8000-000000000003",
 };
 const wait = (id: string) => `{"id":"${id}","kind":"delay","duration_ms":1000}`;
@@ -32,6 +34,14 @@ const ids = (document: AutomationDocument) =>
   );
 
 describe("flow edits", () => {
+  it("offers an Action only with an Entity that takes Commands", () => {
+    // A sensor-only household: Conditions can still name the sensor.
+    const sensorsOnly: EditContext = { entityId: "ent_temperature" };
+    expect(canStart("command", sensorsOnly)).toBeFalsy();
+    expect(canStart("if", sensorsOnly)).toBeTruthy();
+    expect(canStart("command", ctx)).toBeTruthy();
+  });
+
   it("moves a Step into another sequence", () => {
     const document = automation([wait("a"), check("c", [wait("b")])]);
     const moved = moveStepTo(document, ["steps", 0], {
