@@ -3,7 +3,6 @@ package accuweather
 
 import (
 	"errors"
-	"io"
 	"os"
 	"strings"
 	"time"
@@ -22,7 +21,6 @@ type LocationConfig struct {
 type Config struct {
 	AdapterID    string         `yaml:"adapter_id"`
 	NATSURL      string         `yaml:"nats_url"`
-	APIKeyFile   string         `yaml:"api_key_file"`
 	Location     LocationConfig `yaml:"location"`
 	PollInterval *time.Duration `yaml:"poll_interval"`
 }
@@ -38,9 +36,6 @@ func (c Config) Validate() error {
 	}
 	if err := platformconfig.ValidateNATSURL(c.NATSURL); err != nil {
 		return err
-	}
-	if strings.TrimSpace(c.APIKeyFile) == "" {
-		return errors.New("api_key_file is required")
 	}
 	_, err := c.runtimeConfig()
 	return err
@@ -59,27 +54,18 @@ func (c Config) runtimeConfig() (allergy.Config, error) {
 	return config, config.Validate()
 }
 
-func readSecret(path string) (string, error) {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return "", errors.New("API key must reference a regular file")
+// APIKeyVariable names the only source of the AccuWeather API key.
+const APIKeyVariable = "HEARTH_ADAPTER_ACCUWEATHER_API_KEY" //nolint:gosec // A variable name, not a credential.
+
+// loadAPIKey reads the key once at startup so it never enters serializable
+// Config. Errors name only the variable, never its value.
+func loadAPIKey() (string, error) {
+	key := strings.TrimSpace(os.Getenv(APIKeyVariable))
+	if key == "" {
+		return "", errors.New(APIKeyVariable + " is required")
 	}
-	file, err := os.Open(path)
-	if err != nil {
-		return "", errors.New("API key file could not be read")
-	}
-	defer file.Close()
-	info, err = file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return "", errors.New("API key must reference a regular file")
-	}
-	data, err := io.ReadAll(io.LimitReader(file, maximumSecretBytes+1))
-	if err != nil || len(data) > maximumSecretBytes {
-		return "", errors.New("API key file is unreadable or oversized")
-	}
-	key := strings.TrimSpace(string(data))
-	if key == "" || !utf8.ValidString(key) || strings.ContainsAny(key, "\r\n") {
-		return "", errors.New("API key must be nonempty single-line text")
+	if len(key) > maximumSecretBytes || !utf8.ValidString(key) || strings.ContainsAny(key, "\r\n") {
+		return "", errors.New(APIKeyVariable + " must be single-line text of at most 4096 bytes")
 	}
 	return key, nil
 }

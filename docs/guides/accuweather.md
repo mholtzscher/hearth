@@ -16,11 +16,12 @@ your own station.
    reads the 5-day daily forecast with `details=true`, which AccuWeather lists in
    the Starter plan. It does not use the Indices API. If your plan omits forecast
    details, health reports `allergy_data_missing`.
-2. Store the API key in a private regular file readable by the companion. Do not
-   put it in YAML, shell arguments, source control, or Function arguments.
-3. Copy `configs/accuweather.example.yaml` to a private configuration file.
-   Replace the example coordinates and `api_key_file` path. Set `nats_url` to your
-   trusted Hearth NATS endpoint and choose a unique stable `adapter_id`.
+2. Copy `configs/accuweather.example.yaml` to a private configuration file.
+   Replace the example coordinates. Set `nats_url` to your trusted Hearth NATS
+   endpoint and choose a unique stable `adapter_id`.
+3. Supply the API key in `HEARTH_ADAPTER_ACCUWEATHER_API_KEY` through your
+   supervisor or secret manager. Do not put it in YAML, shell arguments, source
+   control, or Function arguments.
 4. Start the companion while Core is running:
 
 ```sh
@@ -28,7 +29,7 @@ go run ./cmd/hearth-adapter-accuweather --config /path/to/accuweather.yaml --log
 ```
 
 The release image is `ghcr.io/mholtzscher/hearth/hearth-adapter-accuweather`.
-Mount configuration and the key file read-only. The companion needs outbound
+Mount the configuration read-only and set the key variable on the container. The companion needs outbound
 HTTPS to `dataservice.accuweather.com` and access to the configured NATS server.
 It has no database, local cache, or inbound HTTP server.
 
@@ -38,7 +39,6 @@ Configuration fields are:
 | --- | --- |
 | `adapter_id` | Stable subject-safe slug; one active process per ID |
 | `nats_url` | NATS URL; CLI default is `nats://127.0.0.1:4222` |
-| `api_key_file` | Regular file, at most 4096 bytes, nonempty single-line key after trimming |
 | `location.name` | Trimmed display name, 1–128 characters; becomes the Device name |
 | `location.latitude` | Required finite number between -90 and 90; zero is valid |
 | `location.longitude` | Required finite number between -180 and 180; zero is valid |
@@ -47,7 +47,12 @@ Configuration fields are:
 Restart to apply configuration or credential changes. The CLI also accepts
 `--adapter-id`, `--nats-url`, `--log-level`, and `--log-format`. Environment sources
 use `HEARTH_ADAPTER_ACCUWEATHER_` followed by `CONFIG`, `ADAPTER_ID`, `NATS_URL`,
-`LOG_LEVEL`, or `LOG_FORMAT`. There is no API-key environment variable or CLI option.
+`LOG_LEVEL`, or `LOG_FORMAT`.
+
+The companion reads `HEARTH_ADAPTER_ACCUWEATHER_API_KEY` once at startup. The
+value must be nonempty single-line text of at most 4096 bytes after trimming. It
+has no YAML field or CLI option, and startup errors name the variable without its
+value.
 
 The companion converts the coordinates to an AccuWeather location key with one
 geoposition search on its first request, then reuses it until restart. The stable
@@ -126,7 +131,7 @@ HTTP 429 starts a cooldown shared by polls and Functions. It honors a bounded
 
 | Evidence | Meaning and action |
 | --- | --- |
-| `provider_authentication` | Check the key file and that your plan includes daily forecasts; restart after key changes |
+| `provider_authentication` | Check `HEARTH_ADAPTER_ACCUWEATHER_API_KEY` and that your plan includes daily forecasts; restart after key changes |
 | `provider_throttled` | Wait for the cooldown or quota reset; do not repeatedly invoke the Function |
 | `provider_unavailable` | Network failure, timeout, or any other non-success status; later polls can recover |
 | `invalid_response` | Malformed, oversized, or out-of-order data, or an unusable location key |
@@ -150,6 +155,6 @@ GO_PACKAGES='./internal/adapters/accuweather ./internal/app/accuweather ./cmd/he
 
 The tests use synthetic responses shaped like AccuWeather's documented ones, so
 they do not establish live compatibility. For a live smoke
-test, supply an authorized key file and location, start the companion, read its
+test, set an authorized key and location, start the companion, read its
 Entities through `/v1/entities`, invoke `get_allergy_forecast`, and compare the
 levels with AccuWeather's website for the same location.

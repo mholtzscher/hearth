@@ -19,7 +19,7 @@ func TestCLIConfigOverridesAndSafeFailures(t *testing.T) {
 	if err := os.WriteFile(
 		path,
 		[]byte(
-			"adapter_id: weather\napi_key_file: /private/key\nlocation:\n  name: Home\n  latitude: 0\n  longitude: 0\n",
+			"adapter_id: weather\nlocation:\n  name: Home\n  latitude: 0\n  longitude: 0\n",
 		),
 		0o600,
 	); err != nil {
@@ -39,8 +39,7 @@ func TestCLIConfigOverridesAndSafeFailures(t *testing.T) {
 		[]string{"weather", "--config", path, "--adapter-id", "weather-home", "--log-format", "json"},
 	)
 	if !called || !errors.Is(err, errAdapterFailed) || !strings.Contains(logs.String(), "run_failed") ||
-		strings.Contains(logs.String(), "sensitive") ||
-		strings.Contains(logs.String(), "/private/key") {
+		strings.Contains(logs.String(), "sensitive") {
 		t.Fatalf("result=%v logs=%s", err, logs.String())
 	}
 }

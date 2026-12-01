@@ -10,8 +10,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,12 +30,9 @@ func (f syntheticTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestAllergyCompanionCoreJourney(t *testing.T) {
 	t.Setenv("HEARTH_OPENAI_API_KEY", "synthetic-unused-model-key")
 	coreURL, brokerURL := startAllergyCore(t)
-	keyPath := filepath.Join(t.TempDir(), "key")
-	if err := os.WriteFile(keyPath, []byte("synthetic-allergy-key"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv(APIKeyVariable, "synthetic-allergy-key")
 	config := validConfig()
-	config.NATSURL, config.APIKeyFile = brokerURL, keyPath
+	config.NATSURL = brokerURL
 	var withoutMold atomic.Bool
 	transport := allergyProviderFixture(&withoutMold)
 

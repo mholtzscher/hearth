@@ -19,7 +19,7 @@ func run(ctx context.Context, config Config, logger *slog.Logger, transport http
 	if err := config.Validate(); err != nil {
 		return err
 	}
-	key, err := readSecret(config.APIKeyFile)
+	key, err := loadAPIKey()
 	if err != nil {
 		return err
 	}

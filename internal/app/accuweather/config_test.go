@@ -1,4 +1,4 @@
-package accuweather //nolint:testpackage // Verifies secret loading and pre-network assembly validation.
+package accuweather //nolint:testpackage // Verifies API key loading and pre-network assembly validation.
 
 import (
 	"context"
@@ -16,7 +16,7 @@ import (
 
 func validConfig() Config {
 	zero := 0.0
-	return Config{AdapterID: "accuweather-home", NATSURL: "nats://127.0.0.1:4222", APIKeyFile: "secret",
+	return Config{AdapterID: "accuweather-home", NATSURL: "nats://127.0.0.1:4222",
 		Location: LocationConfig{Name: " Home Allergy ", Latitude: &zero, Longitude: &zero}}
 }
 
@@ -34,7 +34,7 @@ func TestConfigDefaultsPresenceAndBounds(t *testing.T) {
 	for _, change := range []func(*Config){
 		func(c *Config) { c.Location.Latitude = nil }, func(c *Config) { c.Location.Longitude = nil },
 		func(c *Config) { n := math.Inf(1); c.Location.Latitude = &n }, func(c *Config) { interval := time.Minute; c.PollInterval = &interval },
-		func(c *Config) { c.APIKeyFile = "" }, func(c *Config) { c.AdapterID = "bad.id" },
+		func(c *Config) { c.AdapterID = "bad.id" },
 	} {
 		bad := validConfig()
 		change(&bad)
@@ -45,7 +45,7 @@ func TestConfigDefaultsPresenceAndBounds(t *testing.T) {
 	var decoded Config
 	if err = yaml.Unmarshal(
 		[]byte(
-			"adapter_id: weather\nnats_url: nats://127.0.0.1:4222\napi_key_file: secret\nlocation:\n  name: Home\n  latitude: 0\n  longitude: 0\npoll_interval: 30m\n",
+			"adapter_id: weather\nnats_url: nats://127.0.0.1:4222\nlocation:\n  name: Home\n  latitude: 0\n  longitude: 0\npoll_interval: 30m\n",
 		),
 		&decoded,
 	); err != nil {
@@ -56,35 +56,32 @@ func TestConfigDefaultsPresenceAndBounds(t *testing.T) {
 	}
 }
 
-func TestSecretAndPreflightSafety(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "private-secret")
-	for _, input := range []string{"", " \n", "first\nsecond", strings.Repeat("x", maximumSecretBytes+1), string([]byte{0xff})} {
-		if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		config := validConfig()
-		config.APIKeyFile = path
-		err := Run(t.Context(), config, slog.New(slog.DiscardHandler))
-		if err == nil || strings.Contains(err.Error(), path) {
-			t.Fatalf("unsafe or absent preflight failure: %v", err)
+// Environment mutations keep these tests serial.
+func TestAPIKeyEnvironmentAndPreflightSafety(t *testing.T) {
+	for _, input := range []string{"", " \t", "first\nsecond", strings.Repeat("x", maximumSecretBytes+1),
+		string([]byte{0xff})} {
+		t.Setenv(APIKeyVariable, input)
+		err := Run(t.Context(), validConfig(), slog.New(slog.DiscardHandler))
+		if err == nil || !strings.Contains(err.Error(), APIKeyVariable) ||
+			(strings.TrimSpace(input) != "" && strings.Contains(err.Error(), strings.TrimSpace(input))) {
+			t.Fatalf("unsafe or absent preflight failure for %q: %v", input, err)
 		}
 	}
-	if _, err := readSecret(dir); err == nil {
-		t.Fatal("accepted directory")
-	}
-	if err := os.WriteFile(path, []byte(" test-key\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if key, err := readSecret(path); err != nil || key != "test-key" {
+	t.Setenv(APIKeyVariable, " test-key\n")
+	if key, err := loadAPIKey(); err != nil || key != "test-key" {
 		t.Fatal(key, err)
 	}
-	config := validConfig()
-	config.APIKeyFile = path
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := Run(ctx, config, nil); !errors.Is(err, context.Canceled) {
+	if err := Run(ctx, validConfig(), nil); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+// Static validation must not depend on the process credential.
+func TestConfigValidationDoesNotReadAPIKey(t *testing.T) {
+	t.Setenv(APIKeyVariable, "")
+	if err := validConfig().Validate(); err != nil {
 		t.Fatal(err)
 	}
 }
