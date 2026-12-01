@@ -543,3 +543,28 @@ export const CommandTargetsTakeOperations: Story = {
     ).toBe(true);
   },
 };
+
+/** A canvas too narrow for a card and its panel opens the sheet, even on desktop. */
+export const NarrowCanvasOpensTheSheet: Story = {
+  name: "Narrow canvas opens the sheet",
+  decorators: [
+    (Story) => (
+      <div className="w-[600px]">
+        <Story />
+      </div>
+    ),
+  ],
+  play: async ({ canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "dim"));
+    const sheet = await within(canvasElement.ownerDocument.body).findByRole(
+      "dialog"
+    );
+    await expect(
+      within(sheet).getByRole("button", { name: "Move up" })
+    ).toBeVisible();
+    await expect(
+      canvasElement.querySelector(".react-flow__node-toolbar")
+    ).toBeNull();
+  },
+};

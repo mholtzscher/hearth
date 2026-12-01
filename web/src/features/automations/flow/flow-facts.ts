@@ -6,6 +6,7 @@ import type { Automation, Device, Entity } from "../../../api/types";
 import { entityLabelText } from "../automation-read";
 import type { AutomationReferences } from "../automation-references";
 import type { AutomationDocument } from "../document";
+import { getOperationParametersSchema } from "../operation-parameters";
 import { collection } from "../resources";
 import type { FlowFacts } from "./flow-words";
 
@@ -26,6 +27,76 @@ export const operationsOf = (support: Record<string, unknown> | undefined) => {
   return operations && typeof operations === "object"
     ? Object.keys(operations)
     : [];
+};
+
+/** A Command a new Action can start with, valid as written. */
+export interface CommandStart {
+  entityId: string;
+  operation: string;
+  parameters: Record<string, unknown>;
+}
+
+/**
+ * Parameters valid for any Entity of the type: none required, or each
+ * required one a boolean (true) or a constant. An enum is not enough: a
+ * device may support only some of its values (a thermostat's modes), and a
+ * schema with alternatives needs more than one field.
+ */
+const startingParameters = (
+  schema: Record<string, unknown> | undefined
+): Record<string, unknown> | undefined => {
+  if (
+    !schema ||
+    schema.type !== "object" ||
+    ["oneOf", "anyOf", "allOf", "if"].some((key) => key in schema)
+  ) {
+    return undefined;
+  }
+  const properties = (schema.properties ?? {}) as Record<
+    string,
+    Record<string, unknown>
+  >;
+  const required = Array.isArray(schema.required)
+    ? (schema.required as string[])
+    : [];
+  const parameters: Record<string, unknown> = {};
+  for (const name of required) {
+    const property = properties[name] ?? {};
+    if (property.type === "boolean") {
+      parameters[name] = true;
+    } else if ("const" in property) {
+      parameters[name] = property.const;
+    } else {
+      return undefined;
+    }
+  }
+  return parameters;
+};
+
+/**
+ * The first Entity, power ones first, with an Operation whose parameters
+ * can start valid; none means + offers no Action.
+ */
+const isPower = (entity: Entity) => entity.type.endsWith(".power/v1");
+
+export const commandStart = (
+  entities: readonly Entity[]
+): CommandStart | undefined => {
+  const ordered = [
+    ...entities.filter(isPower),
+    ...entities.filter((entity) => !isPower(entity)),
+  ];
+  for (const entity of ordered) {
+    for (const operation of operationsOf(entity.support)) {
+      const parameters = startingParameters(
+        getOperationParametersSchema(entity.type, operation)
+      );
+      if (parameters) {
+        return { entityId: entity.id, operation, parameters };
+      }
+    }
+  }
+  return undefined;
 };
 
 /** An Entity a Command can target: one with at least one Operation. */

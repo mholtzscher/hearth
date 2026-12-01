@@ -190,6 +190,8 @@ export const useFlowViewport = (
   }, [positions, measured, bringIntoView]);
 
   return {
+    /** The canvas's own width, 0 until measured. */
+    width,
     measured,
     positions,
     box,

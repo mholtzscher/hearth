@@ -16,7 +16,11 @@ import type { EditContext } from "./flow-edits";
 
 const ctx: EditContext = {
   entityId: "ent_lamp",
-  commandEntityId: "ent_lamp",
+  command: {
+    entityId: "ent_lamp",
+    operation: "set",
+    parameters: { value: true },
+  },
   destinationId: "ndst_01920000-0000-7000-8000-000000000003",
 };
 const wait = (id: string) => `{"id":"${id}","kind":"delay","duration_ms":1000}`;

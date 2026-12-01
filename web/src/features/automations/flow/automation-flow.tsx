@@ -20,7 +20,7 @@ import { drawnDocument } from "../drawn-document";
 import { FlowChrome } from "./flow-chrome";
 import { canStart, deleteStep, insertStep, within } from "./flow-edits";
 import type { EditContext, NewStepKind } from "./flow-edits";
-import { commandable, flowReferences, useFlowFacts } from "./flow-facts";
+import { commandStart, flowReferences, useFlowFacts } from "./flow-facts";
 import { describeFlow } from "./flow-model";
 import type { FlowNodeData, InsertPoint } from "./flow-model";
 import { FlowPanel, panelTitle } from "./flow-panel";
@@ -116,15 +116,15 @@ const panelOf = (
     : undefined;
 };
 
+/** Narrower than this, a canvas can't fit a card and its 380px panel side by side. */
+const sheetBelow = 760;
+
 /** Prefer a power Entity for new Steps: turning something on is the common first Action. */
 const editContextOf = (facts: FlowFacts): EditContext => ({
   entityId:
     facts.entities.find((entity) => entity.type.endsWith(".power/v1"))?.id ??
     facts.entities[0]?.id,
-  commandEntityId:
-    facts.entities.find(
-      (entity) => entity.type.endsWith(".power/v1") && commandable(entity)
-    )?.id ?? facts.entities.find(commandable)?.id,
+  command: commandStart(facts.entities),
   destinationId: facts.destinations[0]?.id,
 });
 
@@ -223,10 +223,14 @@ const FlowCanvas = ({
   // Selection survives edits; it lapses when its node is gone.
   const selected = chosen && byId.has(chosen) ? chosen : null;
   const view = useFlowViewport(model, frame, preview);
+  // The panel opens beside its card only where the canvas has room for both;
+  // a narrow canvas, such as the workspace's beside the conversation, gets the
+  // sheet a phone gets.
+  const sheet = phone || (view.width > 0 && view.width < sheetBelow);
 
   const select = (id: string | null) => {
     setChosen(id);
-    if (id && !phone) {
+    if (id && !sheet) {
       view.bringIntoView(id);
     }
   };
@@ -401,7 +405,7 @@ const FlowCanvas = ({
               )}
               {panel && (
                 <FlowPanelHost
-                  phone={phone}
+                  phone={sheet}
                   nodeId={panel.id}
                   title={`${panelName?.label}: ${panelName?.title}`}
                   onClose={() => setChosen(null)}

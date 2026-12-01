@@ -12,6 +12,7 @@ import {
   sequenceDocument,
 } from "../document";
 import type { AutomationDocument } from "../document";
+import type { CommandStart } from "./flow-facts";
 import type { InsertPoint } from "./flow-model";
 
 /** The Steps the `+` menu offers, each with a valid starting definition. */
@@ -29,8 +30,8 @@ export type NewStepKind =
 export interface EditContext {
   /** An Entity a new Condition names; any Entity has a state to check. */
   entityId?: string;
-  /** An Entity a new Command targets; only one with Operations can take it. */
-  commandEntityId?: string;
+  /** The Command a new Action starts with; absent when none can start valid. */
+  command?: CommandStart;
   /** A destination a new Notification uses. */
   destinationId?: string;
 }
@@ -41,7 +42,7 @@ export const canStart = (kind: NewStepKind, ctx: EditContext) => {
     return Boolean(ctx.destinationId);
   }
   if (kind === "command") {
-    return Boolean(ctx.commandEntityId);
+    return Boolean(ctx.command);
   }
   return kind === "delay" || Boolean(ctx.entityId);
 };
@@ -97,9 +98,9 @@ const newStep = (
       return {
         id: freshId(document, "action", taken),
         kind: "command",
-        entity_id: needed(ctx.commandEntityId, "devices that take Actions"),
-        operation: "set",
-        parameters: { value: true },
+        entity_id: needed(ctx.command?.entityId, "devices that take Actions"),
+        operation: ctx.command?.operation,
+        parameters: ctx.command?.parameters,
       };
     }
     case "delay": {
