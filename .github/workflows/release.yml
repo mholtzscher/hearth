@@ -55,6 +55,7 @@ jobs:
             ./cmd/hearth-adapter-esphome \
             ./cmd/hearth-adapter-discord \
             ./cmd/hearth-adapter-pirateweather \
+            ./cmd/hearth-adapter-accuweather \
             ./cmd/hearth-adapter-levoit \
             ./cmd/hearth-adapter-august \
             ./cmd/hearth-adapter-homekit \

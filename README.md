@@ -117,6 +117,7 @@ Choose the setup guide for your companion:
 | ESPHome | [Native API discovery and static devices](docs/guides/esphome.md) |
 | Ecowitt | [GW2000/WS90 weather measurements over MQTT](docs/guides/ecowitt.md) |
 | Pirate Weather | [Current conditions and forecasts](docs/guides/pirateweather.md) |
+| AccuWeather | [Daily pollen, mold and air-quality levels](docs/guides/accuweather.md) |
 | Levoit | [VeSync air purifiers and optimistic Command evidence](docs/guides/levoit.md) |
 | HomeKit | [Selected Devices in Apple Home and Siri](docs/guides/homekit.md) |
 | Discord | [Notification destinations and one-shot sends](docs/guides/discord.md) |

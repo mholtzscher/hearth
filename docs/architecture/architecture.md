@@ -368,6 +368,9 @@ allows an exception for bridge-owned configuration and pairing state.
   health, availability and State; on-demand forecast Functions do not change
   State. Missing measurements do not become zero and forecasts are not current
   readings.
+- [AccuWeather](../guides/accuweather.md) polls today's allergy levels the same
+  way; its outlook Function does not change State, and a missing level stays
+  unavailable rather than becoming zero.
 - [Discord](../guides/discord.md) owns its webhook credential and one bounded
   POST per invocation. Its health describes local readiness, not a provider
   probe.

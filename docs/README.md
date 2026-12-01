@@ -17,6 +17,7 @@ work or proposals awaiting an owner decision.
 - [Automation branching](guides/automation-branching.md): for Automation authors. How do I route a Run through nested If and Choose Steps?
 - [Automation delays](guides/automation-delay-steps.md): for Automation authors. How do I add and inspect an elapsed wait?
 - [Automation Function Steps](guides/automation-function-steps.md): for Automation authors. How do I invoke an Adapter Function from a Run?
+- [AccuWeather allergy levels](guides/accuweather.md): for operators. How do I configure daily pollen, mold and air-quality levels and the allergy outlook Function?
 - [Discord notifications](guides/discord.md): for operators. How do I configure and prove one notification send without replay?
 - [Ecowitt station setup](guides/ecowitt.md): for operators. How do I connect a GW2000/WS90 station over MQTT and inspect its measurements?
 - [ESPHome setup](guides/esphome.md): for operators. How do I configure Native API discovery, static devices and credentials safely?
