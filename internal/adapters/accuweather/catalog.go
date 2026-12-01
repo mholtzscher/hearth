@@ -24,35 +24,23 @@ func entitySuffixes() []string { return []string{levelSuffix, categorySuffix} }
 type item struct {
 	key, field, provider, name string
 	maximumLevel               int
-	quantityKind               string
 }
 
 func items() []item {
 	return []item{
-		{"tree-pollen", "tree_pollen", "Tree", "Tree Pollen", pollenMaximumLevel, quantitykind.AllergenLevel},
-		{"grass-pollen", "grass_pollen", "Grass", "Grass Pollen", pollenMaximumLevel, quantitykind.AllergenLevel},
-		{
-			"ragweed-pollen",
-			"ragweed_pollen",
-			"Ragweed",
-			"Ragweed Pollen",
-			pollenMaximumLevel,
-			quantitykind.AllergenLevel,
-		},
-		{"mold", "mold", "Mold", "Mold", pollenMaximumLevel, quantitykind.AllergenLevel},
-		// Air-quality categories are not allergen levels, so the level stays unclassified.
-		{"air-quality", "air_quality", "AirQuality", "Air Quality", airQualityMaximumLevel, ""},
+		{"tree-pollen", "tree_pollen", "Tree", "Tree Pollen", pollenMaximumLevel},
+		{"grass-pollen", "grass_pollen", "Grass", "Grass Pollen", pollenMaximumLevel},
+		{"ragweed-pollen", "ragweed_pollen", "Ragweed", "Ragweed Pollen", pollenMaximumLevel},
+		{"mold", "mold", "Mold", "Mold", pollenMaximumLevel},
+		{"air-quality", "air_quality", "AirQuality", "Air Quality", airQualityMaximumLevel},
 	}
 }
 
 func (i item) levelSupport() numericsensorv1.Support {
-	support := numericsensorv1.Support{
-		State: numericsensorv1.StateSupport{Minimum: 1, Maximum: float64(i.maximumLevel), Unit: "1"},
-	}
-	if i.quantityKind != "" {
-		support.State.QuantityKind = &i.quantityKind
-	}
-	return support
+	kind := quantitykind.CategoryLevel
+	return numericsensorv1.Support{State: numericsensorv1.StateSupport{
+		Minimum: 1, Maximum: float64(i.maximumLevel), Unit: "1", QuantityKind: &kind,
+	}}
 }
 
 func (i item) descriptors() ([]adapter.EntityDescriptor, error) {

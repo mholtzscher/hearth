@@ -122,6 +122,10 @@ func (presenter *Presenter) displayFormat(quantity ResolvedQuantity, valueType N
 		//nolint:mnd // Scaled integer coordinates have four fractional digits.
 		return QuantityMetadata{Unit: "1", Label: "", FractionDigits: 4}
 	}
+	// Category levels are whole steps on a provider scale, such as pollen 1–5.
+	if quantity.Kind == quantitykind.CategoryLevel {
+		return quantityFormat(quantity.Unit, NumericInteger)
+	}
 	if quantity.Kind == quantitykind.Temperature {
 		if presenter.system == household.UnitSystemUS {
 			return quantityFormat(unitFahrenheit, NumericNumber)

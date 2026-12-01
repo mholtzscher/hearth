@@ -73,14 +73,20 @@ each item:
 | Mold | `mold-level`, 1–5 | `mold-category` |
 | Air quality | `air-quality-level`, 1–6 | `air-quality-category` |
 
-A level is AccuWeather's `CategoryValue`; higher is worse. Pollen and mold levels
-use quantity kind `allergen_level` with unit `1`, so they chart and compare as
-plain numbers in dashboards, history and Automation conditions, such as "tree
-pollen level is at least 4". The category is AccuWeather's matching name, such
-as `Low`, `Moderate`, `High`, `Very High` or `Extreme` for pollen, and `Good`
-through `Hazardous` for air quality. The air-quality level is unclassified
-because its scale is not an allergen scale. The provider's raw `Value` field is
-not published.
+A level is AccuWeather's `CategoryValue`; higher is worse. Every level uses
+quantity kind `category_level` with unit `1`, so it displays as a whole number
+and charts and compares as a plain number in dashboards, history and Automation
+conditions, such as "tree pollen level is at least 4". The category is
+AccuWeather's matching name, such as `Low`, `Moderate`, `High`, `Very High` or
+`Extreme` for pollen, and `Good` through `Hazardous` for air quality. The
+provider's raw `Value` field, a pollen count or an air-quality index, is not
+published.
+
+AccuWeather does not cover every region. Outside its pollen coverage, such as
+Sydney, it reports every item as `Low` with a raw value of `0` on every day, and
+the Adapter publishes that as level 1. This looks the same as a genuinely low
+day, so compare a few days with AccuWeather's website for your location before
+relying on the levels.
 
 Each poll takes the forecast day whose local date at the location is today.
 Observations carry the response receive time and no source time, because

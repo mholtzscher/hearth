@@ -14,7 +14,7 @@ func TestValidate(t *testing.T) {
 		LinkQuality: {"lqi"}, Frequency: {"Hz"}, ElectricalPower: {"W"}, PowerFactor: {"ratio"},
 		Energy: {"kWh"}, ElectricCurrent: {"A"}, Voltage: {"V"}, Duration: {"s"},
 		CarbonDioxide: {"ppm"}, ParticulateMatter: {"µg/m³"}, AirQualityIndex: {"index"},
-		AllergenLevel: {"1"},
+		CategoryLevel: {"1"},
 	}
 	if len(pairs) != 30 {
 		t.Fatalf("got %d kinds", len(pairs))

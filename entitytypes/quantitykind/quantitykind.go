@@ -38,7 +38,7 @@ const (
 	CarbonDioxide            = "carbon_dioxide"
 	ParticulateMatter        = "particulate_matter"
 	AirQualityIndex          = "air_quality_index"
-	AllergenLevel            = "allergen_level"
+	CategoryLevel            = "category_level"
 )
 
 // Validate rejects unknown meanings and incompatible canonical stored unit codes.
@@ -52,7 +52,7 @@ func Validate(kind, unit string) error {
 		BatteryLevel: {"%"}, LinkQuality: {"lqi"}, Frequency: {"Hz"}, ElectricalPower: {"W"},
 		PowerFactor: {"ratio"}, Energy: {"kWh"}, ElectricCurrent: {"A"}, Voltage: {"V"}, Duration: {"s"},
 		CarbonDioxide: {"ppm"}, ParticulateMatter: {"µg/m³"}, AirQualityIndex: {"index"},
-		AllergenLevel: {"1"},
+		CategoryLevel: {"1"},
 	}
 	if !slices.Contains(units[kind], unit) {
 		return fmt.Errorf("invalid quantity kind %q and unit %q", kind, unit)

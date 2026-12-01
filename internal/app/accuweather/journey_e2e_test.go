@@ -40,7 +40,7 @@ func TestAllergyCompanionCoreJourney(t *testing.T) {
 	byName := allergyEntitiesByName(t, waitAllergyEntities(t, coreURL))
 	level, category := byName["Tree Pollen Level"], byName["Tree Pollen"]
 	if level.Type != "hearth.numericsensor/v1" || level.State.Value != 4.0 ||
-		level.Support["state"].(map[string]any)["quantity_kind"] != "allergen_level" {
+		level.Support["state"].(map[string]any)["quantity_kind"] != "category_level" {
 		t.Fatalf("tree level: %+v", level)
 	}
 	if category.Type != "hearth.textsensor/v1" || category.State.Value != "High" {

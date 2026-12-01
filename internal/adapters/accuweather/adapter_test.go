@@ -107,10 +107,10 @@ func TestRegistrationDescribesLevelAndCategoryEntities(t *testing.T) {
 	}
 	want := map[string]struct{ name, typ, support string }{
 		"tree-pollen-level": {"Tree Pollen Level", "hearth.numericsensor/v1",
-			`{"state":{"maximum":5,"minimum":1,"quantity_kind":"allergen_level","unit":"1"},"operations":{}}`},
+			`{"state":{"maximum":5,"minimum":1,"quantity_kind":"category_level","unit":"1"},"operations":{}}`},
 		"tree-pollen-category": {"Tree Pollen", "hearth.textsensor/v1", `{"state":{},"operations":{}}`},
 		"air-quality-level": {"Air Quality Level", "hearth.numericsensor/v1",
-			`{"state":{"maximum":6,"minimum":1,"unit":"1"},"operations":{}}`},
+			`{"state":{"maximum":6,"minimum":1,"quantity_kind":"category_level","unit":"1"},"operations":{}}`},
 		"air-quality-category": {"Air Quality", "hearth.textsensor/v1", `{"state":{},"operations":{}}`},
 	}
 	for _, entity := range registration.Entities {
