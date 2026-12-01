@@ -44,6 +44,7 @@ The trade-off is that the embedded server has no authentication or TLS. V1 accep
 - `hearth.brightness/v1` with native `maximum: 99` and `step: 1` for Multilevel Switch;
 - startup and topology reconciliation against Adapter-owned mappings;
 - ordinary Observations from snapshots and live `value added` or `value updated` events;
+- Central Scene (Command Class 91) taps as Entity Events from event-only `hearth.enum_event/v1` Entities, published from live `value notification` events only;
 - observed Commands accepted after a successful upstream set and satisfied only by a fresh correlated `node.poll_value` result;
 - Adapter health and explicit per-Entity availability;
 - scripted WebSocket integration tests, sanitized server transcripts, and read-only then explicitly approved real-device validation.
@@ -51,10 +52,11 @@ The trade-off is that the embedded server has no authentication or TLS. V1 accep
 ### V1 defers
 
 - inclusion, exclusion, SmartStart, failed-node replacement, interviews, healing or route rebuilding, firmware updates, controller backup and restore, and security-key management;
-- locks, covers, thermostats, fans, scenes, central scenes, notifications, meters, sensors, configuration parameters, associations, and controller Events;
+- locks, covers, thermostats, fans, scenes, notifications, meters, sensors, configuration parameters, associations, and controller Events;
 - Z-Wave Long Range-specific behavior beyond accepting a node ID that fits the protocol payload;
 - automatic canonical-identity transfer after exclusion/re-inclusion or controller replacement;
 - MQTT gateway, Socket.IO, REST, TLS, authentication, reverse-proxy configuration, and untrusted-network exposure;
+- battery-powered or sleeping scene controllers (remotes), which stay excluded by the eligibility rules;
 - sleeping or wake-up-queued actuators, transitions, dimmer values above 99, configurable level scaling, and optimistic Command satisfaction;
 - a generic WebSocket platform package, Core changes, new Entity types, persistence changes, or a frontend change.
 
@@ -278,11 +280,18 @@ type valueEventArgs struct {
     valueID
     NewValue json.RawMessage `json:"newValue"`
 }
+
+// Central Scene taps use a separate decoder; valueEventArgs rejects every keyed Value ID.
+type sceneEventArgs struct {
+    Endpoint int
+    Key      string          // propertyKey, a JSON string of decimal digits
+    Value    json.RawMessage // "value" of a value notification
+}
 ```
 
 **Corrected against source.** Controller `node added` and `node removed` carry no top-level `nodeId`: the payload embeds the whole node dump under `event.node`, so the node ID is read from `event.node.nodeId`. Node-sourced Events (`ready`, `value updated`, `sleep`, and the rest) do carry `nodeId`, which is why this DTO keeps the field optional. Schema 29 `node removed` carries `reason` (`RemoveNodeReason`); the `replaced` boolean it replaced belongs to schema 28 and earlier. The `ready` Event carries its refreshed dump under `event.nodeState`.
 
-V1 consumes controller `node added` and `node removed`, node `ready`, `interview completed`, `value added`, `value updated`, `value removed`, `metadata updated`, `wake up`, `sleep`, `alive`, and `dead`. Node add/remove, ready/interview, removal/metadata, and status Events end the current connection generation; reconnect obtains a complete `start_listening` snapshot before restoring routes. A `value added` Event triggers this only for an unkeyed Binary Switch or Multilevel Switch `currentValue` or `targetValue`, including either half of an incomplete pair; unrelated values do not interrupt the connection. `value updated` Events project ordinary State and hint accepted Command polls without reconnecting. A `sleep` Event immediately invalidates all routes while reconciling so v1 cannot send wake-up-queued writes. Unknown Events are ignored with bounded diagnostics.
+V1 consumes controller `node added` and `node removed`, node `ready`, `interview completed`, `value added`, `value updated`, `value removed`, `metadata updated`, `wake up`, `sleep`, `alive`, and `dead`, plus node `value notification`. Node add/remove, ready/interview, removal/metadata, and status Events end the current connection generation; reconnect obtains a complete `start_listening` snapshot before restoring routes. A `value added` Event triggers this only for an unkeyed Binary Switch or Multilevel Switch `currentValue` or `targetValue`, including either half of an incomplete pair; a `value added` Event for a Central Scene `scene` Value with a decimal-digit `propertyKey` does the same, so a newly appearing scene gets planned; `slowRefresh` and unrelated values do not interrupt the connection. `value updated` Events project ordinary State and hint accepted Command polls without reconnecting. A node `value notification` Event for Command Class 91, property `scene`, and a string `propertyKey` is a tap and publishes one Entity Event (see Central Scene Entity Events); every other `value notification` is ignored with a bounded diagnostic. A `sleep` Event immediately invalidates all routes while reconciling so v1 cannot send wake-up-queued writes. Unknown Events are ignored with bounded diagnostics.
 
 ## Discovery, identity, and reconciliation
 
@@ -321,6 +330,7 @@ Command Class constants are:
 const (
     commandClassBinarySwitch     = 37
     commandClassMultilevelSwitch = 38
+    commandClassCentralScene     = 91
 )
 ```
 
@@ -332,9 +342,36 @@ For each endpoint:
 4. If both Command Classes are valid, Binary Switch owns power and Multilevel Switch owns brightness.
 5. Basic Command Class, `targetValue` reports, duration, restore-previous values observed as current State, non-integral levels, and values outside 0–99 produce no State.
 
-One registration contains all eligible endpoint Entities for the node. Registration order is endpoint number ascending, with power before brightness per endpoint. More than 64 planned Entities makes that node unsupported rather than splitting one physical node across Devices.
+6. A Central Scene Entity (below) is planned for each scene Value of the endpoint that has at least one known Event name.
+
+One registration contains all eligible endpoint Entities for the node. Registration order is endpoint number ascending, with power and brightness first and then Central Scene Entities in ascending scene key per endpoint. A scene Entity counts as a valid plan for node eligibility. More than 64 planned Entities makes that node unsupported rather than splitting one physical node across Devices.
 
 Device kind is `light` when any brightness Entity exists and `relay` otherwise. Device name is the trimmed node name, then trimmed device label, then `Z-Wave Node <nodeID>`. Root Entity names are `Power` and `Brightness`; endpoint Entities prefix a valid endpoint label, falling back to `Endpoint <N>`. Names longer than Hearth's bound are rejected, never truncated.
+
+### Central Scene Entity Events
+
+Central Scene taps are Entity Events, not State, so an Automation can use the existing `entity_event` Trigger. No Core or Automation change is involved. A scene Entity is the event-source Entity of GLOSSARY.md: a `hearth.enum_event/v1` Entity with `Events.Names` only, no State and no Operations.
+
+**Planning.** One Entity per node, endpoint, and scene Value: Command Class 91, property `scene`, a `propertyKey` that is a JSON string of 1–8 decimal digits (for example `"001"`), and non-empty `metadata.states`. Property `slowRefresh`, any other property, a numeric or missing `propertyKey`, invalid metadata, and a scene Value reported twice on one endpoint plan nothing. The Entity key is `scene_<key>` (`scene_001-ep1` on endpoint 1), the external ID is `<homeID>/node/<nodeID>/ep/<endpoint>/scene/<key>`, and the name is the trimmed metadata `label` (for example `Scene 001`), falling back to `Scene <key>`. A non-root endpoint prefixes its endpoint label as power and brightness do. The operator can rename a scene Entity in Hearth.
+
+**Event names.** Each `metadata.states` entry maps a numeric Value to a Z-Wave JS label. Known labels map to Event names; unknown labels and non-numeric state keys are omitted, and a scene with no known label plans no Entity. Event names are ordered by Value.
+
+| Z-Wave JS label | Event name |
+|---|---|
+| `KeyPressed` | `pressed` |
+| `KeyReleased` | `released` |
+| `KeyHeldDown` | `held` |
+| `KeyPressed2x` … `KeyPressed5x` | `pressed_2x` … `pressed_5x` |
+
+The plan keeps the Value-to-name map used to decode notifications.
+
+**Live taps only.** A scene Value in a snapshot is the last tap, not an occurrence: snapshots never produce Entity Events. A live `value notification` Event carries `commandClass`, `endpoint`, `property`, `propertyKey`, and `value`. The Adapter routes it through a scene route table keyed by node, endpoint, and scene key, separate from the State route table, so a keyed scene Value cannot alias a State or Command route. A `value` that is an integral number in the plan's map publishes exactly one Entity Event through `Session.PublishEntityEvent`. A value outside the map, a missing or malformed `propertyKey`, an unrouted Value, or a non-integral value publishes nothing and is logged as an ignored Event at debug level.
+
+**Ordering and buffering.** Entity Events share the generation's publication FIFO with ordinary Observations, so they publish in reader order and never block the coordinator loop. An Event that arrives during reconciliation is buffered with the other Events and published after activation. A failed publication ends the runtime like a failed Observation publication.
+
+**Held repeats.** Repeated `held` notifications are published as received, without deduplication or collapsing.
+
+**Not supported.** Battery-powered and sleeping remotes remain excluded by node eligibility. A scene Entity has no Operations, so a Command to it is rejected.
 
 ### Reconciliation
 
@@ -427,6 +464,7 @@ type Session interface {
     SetHealth(context.Context, adapter.HealthReport) error
     ReportEntityAvailability(context.Context, []adapter.EntityAvailabilityReport) error
     PublishObservation(context.Context, adapter.Observation) (adapter.ObservationID, error)
+    PublishEntityEvent(context.Context, adapter.EntityEvent) (adapter.EntityEventID, error)
 }
 
 type Config struct {
@@ -438,7 +476,7 @@ func (zwave *Adapter) Run(context.Context) error
 func (zwave *Adapter) HandleCommand(context.Context, adapter.Command, adapter.Responder) error
 ```
 
-No Entity Event method is included because v1 plans no event-source Entity. The consuming package defines this minimal SDK seam.
+`PublishEntityEvent` serves only the Central Scene event-source Entities. The consuming package defines this minimal SDK seam.
 
 ### Private WebSocket seam
 
@@ -482,6 +520,7 @@ Owner: `internal/adapters/zwavejs/entity_plan.go`.
 ```go
 type entityPlan struct {
     Endpoint       int
+    Scene          *sceneSource // non-nil for an event-only Central Scene plan; no Observe or PrepareSet
     CurrentValueID valueID
     TargetValueID  valueID
     Descriptor     adapter.EntityDescriptor
@@ -492,10 +531,11 @@ type entityPlan struct {
 type routeSnapshot struct {
     ByEntityID map[string]entityRoute
     ByValueID  map[upstreamValueKey][]entityRoute
+    ByScene    map[sceneRouteKey]entityRoute // Central Scene routes only; never in ByValueID
 }
 ```
 
-Concrete plan construction uses generated `sdk/adapter/powerv1` and `sdk/adapter/brightnessv1` descriptors and observations. Command admission uses the generated codecs and support validators; the prepared matcher closes over the typed target. Vendor JSON does not cross this package boundary.
+Concrete plan construction uses generated `sdk/adapter/powerv1` and `sdk/adapter/brightnessv1` descriptors and observations, and `sdk/adapter/enumeventv1` descriptors and Entity Events for scenes (`scene.go`). Command admission uses the generated codecs and support validators; the prepared matcher closes over the typed target. Vendor JSON does not cross this package boundary.
 
 ## Project layout
 
@@ -520,6 +560,7 @@ internal/
 │       ├── entity_plan.go              # new — private plans and immutable route snapshots
 │       ├── logging.go                  # new — safe event/error classifications
 │       ├── observation.go              # new — current-value translation and typed Observations
+│       ├── scene.go                    # new — Central Scene event Entities, notification decoding, Entity Event publication
 │       ├── observation_test.go         # new — binary, 0–99, invalid values, derived power
 │       ├── publication.go              # bounded generation-scoped Observation FIFO worker
 │       ├── publication_test.go         # overflow cancellation and fresh-snapshot recovery
@@ -565,7 +606,7 @@ No changes are expected in `contracts/v1`, `entitytypes`, `sdk/adapter`, `intern
 
 - [ ] **A1:** A compatible version frame negotiates schema 29, `initialize` and `start_listening` results correlate under concurrent requests, and malformed, duplicate, unknown, oversized, or binary frames cannot silently corrupt routing.
 - [ ] **A2:** Config accepts only an explicit trusted `ws://host:port` endpoint and rejects credentials, TLS, path variants, queries, fragments, missing ports, and malformed NATS/Adapter values.
-- [ ] **A3:** A complete mixed-node snapshot registers every and only valid always-listening Binary Switch and Multilevel Switch endpoint, with deterministic Device kind, ordering, names, keys, external IDs, metadata-type validation, and typed support; sleeping candidates are excluded.
+- [ ] **A3:** A complete mixed-node snapshot registers every and only valid always-listening Binary Switch and Multilevel Switch endpoint, with deterministic Device kind, ordering, names, keys, external IDs, metadata-type validation, and typed support; sleeping candidates are excluded. Central Scene values plan event-only Entities with mapped Event names.
 - [ ] **A4:** Binary power, native 0–99 brightness, and Multilevel-derived power Observations decode exactly; malformed one-Entity values never suppress valid siblings.
 - [ ] **A5:** Restart and rename preserve canonical IDs; a different Home ID under an existing Adapter ID is rejected as a network identity mismatch; a changed node ID creates a new Binding, while same-slot node-ID reuse follows the documented disable-and-reconcile operator safety limitation.
 - [ ] **A6:** Startup lists all owned mappings, marks missing/incomplete/capability-removed resources unavailable, reports healthy before fresh availability, and publishes snapshot State only after registration.

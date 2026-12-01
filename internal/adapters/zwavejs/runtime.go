@@ -28,6 +28,7 @@ const (
 	eventInterviewCompleted = "interview completed"
 	eventValueAdded         = "value added"
 	eventValueUpdated       = "value updated"
+	eventValueNotification  = "value notification"
 	eventValueRemoved       = "value removed"
 	eventMetadataUpdated    = "metadata updated"
 	eventWakeUp             = "wake up"
@@ -780,9 +781,14 @@ func (coordinator *runtimeCoordinator) handleUpstreamEvent(received receivedEven
 		coordinator.handleValueUpdated(received)
 		return
 	}
+	if event.Event.Source == eventSourceNode && event.Event.Event == eventValueNotification {
+		coordinator.handleValueNotification(received)
+		return
+	}
 	if event.Event.Source == eventSourceNode && event.Event.Event == eventValueAdded {
 		args, ok := decodeValueEventArgs(event.Event.Args)
-		if ok && valueAddedChangesSupportedPlan(args.valueID) && event.Event.NodeID > 0 {
+		changesPlan := ok && valueAddedChangesSupportedPlan(args.valueID) || sceneValueAdded(event.Event.Args)
+		if changesPlan && event.Event.NodeID > 0 {
 			coordinator.recycleGeneration(event)
 			return
 		}
@@ -824,6 +830,13 @@ func valueAddedChangesSupportedPlan(id valueID) bool {
 	default:
 		return false
 	}
+}
+
+// sceneValueAdded reports whether one value added Event adds a Central Scene value, which can add an event-source
+// Entity to the plan. Decoding is separate from decodeValueEventArgs, which rejects every keyed Value.
+func sceneValueAdded(raw json.RawMessage) bool {
+	args, ok := decodeSceneEventArgs(raw)
+	return ok && args.Endpoint >= 0
 }
 
 // recycleGeneration closes the active connection and invalidates its routes before queued Commands can be dispatched

@@ -404,7 +404,7 @@ func newDiscoveredNode(
 }
 
 // planNodeEndpoints plans every endpoint of one eligible node in ascending endpoint order, power before brightness per
-// endpoint.
+// endpoint, then that endpoint's Central Scene event Entities.
 func planNodeEndpoints(home string, node nodeState) ([]entityPlan, error) {
 	labels, isolated := endpointLabels(node)
 	plans := make([]entityPlan, 0, maximumEndpointCapabilities)
@@ -424,6 +424,11 @@ func planNodeEndpoints(home string, node nodeState) ([]entityPlan, error) {
 			return nil, err
 		}
 		plans = append(plans, endpointPlans...)
+		scenePlans, sceneErr := planEndpointScenes(home, node.NodeID, endpoint, labels[endpoint], node.Values)
+		if sceneErr != nil {
+			return nil, sceneErr
+		}
+		plans = append(plans, scenePlans...)
 	}
 	return plans, nil
 }

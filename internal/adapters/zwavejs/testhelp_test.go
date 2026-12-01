@@ -257,6 +257,7 @@ type recordingSession struct {
 	registrations []adapter.Registration
 	bindings      []adapter.Binding
 	observations  []adapter.Observation
+	entityEvents  []adapter.EntityEvent
 	availability  [][]adapter.EntityAvailabilityReport
 	health        []adapter.HealthReport
 }
@@ -323,6 +324,17 @@ func (session *recordingSession) PublishObservation(
 	defer session.mutex.Unlock()
 	session.observations = append(session.observations, observation)
 	return adapter.ObservationID(fmt.Sprintf("obs-%d", len(session.observations))), nil
+}
+
+// PublishEntityEvent records one Entity Event and answers a deterministic ID.
+func (session *recordingSession) PublishEntityEvent(
+	_ context.Context,
+	event adapter.EntityEvent,
+) (adapter.EntityEventID, error) {
+	session.mutex.Lock()
+	defer session.mutex.Unlock()
+	session.entityEvents = append(session.entityEvents, event)
+	return adapter.EntityEventID(fmt.Sprintf("evt-%d", len(session.entityEvents))), nil
 }
 
 // registeredBindings returns a copy of every Binding this stub answered.
@@ -414,6 +426,7 @@ type runtimeSession struct {
 
 	observations []adapter.Observation
 	linked       []adapter.Observation
+	entityEvents []adapter.EntityEvent
 	publishError error
 
 	// publishHook and linkedHook intercept one Observation before it is recorded, so a test can block a publication and
@@ -531,6 +544,25 @@ func (session *runtimeSession) PublishObservation(
 	err := session.publishError
 	session.mutex.Unlock()
 	return adapter.ObservationID("obs"), err
+}
+
+// PublishEntityEvent records one Entity Event in the ordered boundary log.
+func (session *runtimeSession) PublishEntityEvent(
+	_ context.Context,
+	event adapter.EntityEvent,
+) (adapter.EntityEventID, error) {
+	session.recorder.add("entity_event:" + event.EntityID + ":" + event.Name)
+	session.mutex.Lock()
+	defer session.mutex.Unlock()
+	session.entityEvents = append(session.entityEvents, event)
+	return adapter.EntityEventID("evt"), session.publishError
+}
+
+// recordedEntityEvents returns a copy of every published Entity Event.
+func (session *runtimeSession) recordedEntityEvents() []adapter.EntityEvent {
+	session.mutex.Lock()
+	defer session.mutex.Unlock()
+	return slices.Clone(session.entityEvents)
 }
 
 // setPublishHook installs one ordinary-publication interceptor.

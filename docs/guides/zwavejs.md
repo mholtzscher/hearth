@@ -89,6 +89,26 @@ If owned mappings have another Home ID, the Adapter registers nothing and
 reports `network_identity_mismatch`. Restore the intended endpoint or use a
 new `adapter_id` for a different network.
 
+## Use Central Scene taps in Automations
+
+A switch with Central Scene support (Command Class 91) gets one event Entity per
+scene, named "Scene 001", "Scene 002", and so on, besides its power and
+brightness Entities. A scene Entity has no State and no Commands; each tap is
+an Entity Event. Rename them in Hearth to match the hardware, for example "Top
+paddle". Event names are `pressed`, `released`, `held`, `pressed_2x`,
+`pressed_3x`, `pressed_4x`, and `pressed_5x`. A scene offers only the names
+its device reports.
+
+To react to a tap, give an Automation an `entity_event` Trigger on the scene
+Entity and the Event name, such as `pressed_2x`. Taps made while the Adapter
+is disconnected are not replayed, and the scene's last tap in the Z-Wave JS
+snapshot is not an Event. A held paddle sends repeated `held` Events, one per
+notification from the device, so make the Automation tolerate repeats.
+
+Only always-listening nodes are planned. Battery-powered remotes are not
+supported yet. A scene that appears later, for example after re-interviewing a
+switch, reconnects the Adapter once to register it.
+
 ## Understand Command evidence
 
 Power and brightness Commands are accepted only after a recognized successful
