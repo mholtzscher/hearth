@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	contractnumericsensorv1 "github.com/mholtzscher/hearth/entitytypes/numericsensorv1"
 	"github.com/mholtzscher/hearth/internal/adapters/esphome/nativeapi"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdkbinarysensorv1 "github.com/mholtzscher/hearth/sdk/adapter/binarysensorv1"
@@ -369,6 +370,10 @@ func numericSupport(mapping sensorMapping) sdknumericsensorv1.Support {
 	if mapping.quantityKind != "" {
 		kind := mapping.quantityKind
 		support.State.QuantityKind = &kind
+	}
+	if mapping.scaleStandard != "" {
+		standard := mapping.scaleStandard
+		support.State.Scale = &contractnumericsensorv1.StateSupportScale{Standard: &standard}
 	}
 	return support
 }

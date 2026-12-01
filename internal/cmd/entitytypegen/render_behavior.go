@@ -17,22 +17,7 @@ func renderBehavior(model entityTypeModel) output {
 		hasValidation = hasValidation || len(operation.ParameterValidation) > 0
 	}
 	isComparable := schemaComparable(model.StateSchema)
-	var imports []string
-	if hasQuantityReference(model.StateFields) {
-		imports = append(imports, "github.com/mholtzscher/hearth/entitytypes/quantitykind")
-	}
-	if hasValidation {
-		imports = append(imports, "errors")
-	}
-	if model.EventSource {
-		imports = append(imports, "fmt", "regexp")
-	}
-	if !isComparable {
-		imports = append(imports, "reflect")
-	}
-	if len(model.Operations) > 0 {
-		imports = append(imports, "time")
-	}
+	imports := behaviorImports(model, hasValidation, isComparable)
 	if len(imports) > 0 {
 		source.WriteString("import (\n")
 		for _, name := range imports {
@@ -47,6 +32,7 @@ func renderBehavior(model entityTypeModel) output {
 	source.WriteString("func ValidateSupport(support Support) error {\n")
 	writeValidationRules(&source, model.SupportValidation, "\t")
 	writeQuantityValidation(&source, model.StateFields)
+	writeScaleValidation(&source, model.StateFields)
 	source.WriteString("\treturn nil\n}\n\n")
 	if isComparable {
 		source.WriteString("func EqualState(left, right State) bool { return left == right }\n\n")
@@ -99,6 +85,31 @@ func renderBehavior(model entityTypeModel) output {
 	}
 }
 
+// behaviorImports lists the packages the rendered behavior uses, in the order
+// they are written.
+func behaviorImports(model entityTypeModel, hasValidation, isComparable bool) []string {
+	var imports []string
+	if hasQuantityReference(model.StateFields) {
+		imports = append(imports, "github.com/mholtzscher/hearth/entitytypes/quantitykind")
+	}
+	if hasQuantityScale(model.StateFields) {
+		imports = append(imports, "github.com/mholtzscher/hearth/entitytypes/quantityscale")
+	}
+	if hasValidation {
+		imports = append(imports, "errors")
+	}
+	if model.EventSource {
+		imports = append(imports, "fmt", "regexp")
+	}
+	if !isComparable {
+		imports = append(imports, "reflect")
+	}
+	if len(model.Operations) > 0 {
+		imports = append(imports, "time")
+	}
+	return imports
+}
+
 func hasQuantityReference(fields []stateFieldModel) bool {
 	for _, field := range fields {
 		if field.Quantity != nil {
@@ -134,6 +145,52 @@ func writeQuantityValidation(source *strings.Builder, fields []stateFieldModel) 
 			fixedUnit,
 		)
 	}
+}
+
+func hasQuantityScale(fields []stateFieldModel) bool {
+	for _, field := range fields {
+		if field.Quantity != nil && field.Quantity.Scale != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// writeScaleValidation checks each declared scale against the same support's
+// unit and range, so the SDK and Core reject the same scales.
+func writeScaleValidation(source *strings.Builder, fields []stateFieldModel) {
+	for _, field := range fields {
+		if field.Quantity == nil || field.Quantity.Range == nil {
+			continue
+		}
+		scale, ok := field.Quantity.Scale.(referenceManifest)
+		if !ok {
+			continue
+		}
+		var unitPath, fixedUnit string
+		switch unit := field.Quantity.Unit.(type) {
+		case referenceManifest:
+			unitPath = unit.Path
+		case string:
+			fixedUnit = unit
+		}
+		fmt.Fprintf(
+			source,
+			"\tif err := quantityscale.ValidateSupport(support, %q, %q, %q, %s, %s); err != nil { return err }\n",
+			scale.Path,
+			unitPath,
+			fixedUnit,
+			scaleBound(field.Quantity.Range.Minimum),
+			scaleBound(field.Quantity.Range.Maximum),
+		)
+	}
+}
+
+func scaleBound(bound any) string {
+	if reference, ok := bound.(referenceManifest); ok {
+		return fmt.Sprintf("quantityscale.Bound{Path: %q}", reference.Path)
+	}
+	return fmt.Sprintf("quantityscale.Bound{Value: %v}", bound)
 }
 
 // writeEntityEventNameBehavior emits the typed name validation and accessor the

@@ -61,7 +61,7 @@ var builtinStateFields = map[EntityTypeID][]StateField{
 		{Path: "/volume_percent", Presence: "sometimes", Value: NumericField{ValueType: "integer", Unit: FixedUnit{Code: "%"}}},
 	},
 	EntityTypeNumericsensorV1: {
-		{Path: "", Presence: "always", Value: NumericField{ValueType: "number", Unit: SupportUnit{Reference: SupportReference{Path: "/state/unit"}, Optional: false}, Kind: SupportKind{Reference: SupportReference{Path: "/state/quantity_kind"}, Optional: true}, Range: &QuantityRange{Minimum: SupportBound{Reference: SupportReference{Path: "/state/minimum"}}, Maximum: SupportBound{Reference: SupportReference{Path: "/state/maximum"}}}}},
+		{Path: "", Presence: "always", Value: NumericField{ValueType: "number", Unit: SupportUnit{Reference: SupportReference{Path: "/state/unit"}, Optional: false}, Kind: SupportKind{Reference: SupportReference{Path: "/state/quantity_kind"}, Optional: true}, Range: &QuantityRange{Minimum: SupportBound{Reference: SupportReference{Path: "/state/minimum"}}, Maximum: SupportBound{Reference: SupportReference{Path: "/state/maximum"}}}, Scale: &SupportReference{Path: "/state/scale"}}},
 	},
 	EntityTypeNumericsettingV1: {
 		{Path: "/choice", Presence: "sometimes", Value: StringField{Enum: []string(nil)}},

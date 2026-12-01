@@ -38,13 +38,18 @@ func TestAllergyCompanionCoreJourney(t *testing.T) {
 
 	stop, join := startAllergyCompanion(t, config, transport)
 	byName := allergyEntitiesByName(t, waitAllergyEntities(t, coreURL))
-	level, category := byName["Tree Pollen Level"], byName["Tree Pollen"]
+	level := byName["Tree Pollen Level"]
 	if level.Type != "hearth.numericsensor/v1" || level.State.Value != 4.0 ||
 		level.Support["state"].(map[string]any)["quantity_kind"] != "category_level" {
 		t.Fatalf("tree level: %+v", level)
 	}
-	if category.Type != "hearth.textsensor/v1" || category.State.Value != "High" {
-		t.Fatalf("tree category: %+v", category)
+	// The level's scale names it; there is no separate category Entity.
+	if scale := level.Quantities[""].Scale; scale == nil || len(scale.Bands) != 5 ||
+		scale.Bands[3].Words != "Very high" {
+		t.Fatalf("tree level scale: %+v", level.Quantities[""])
+	}
+	if _, published := byName["Tree Pollen"]; published {
+		t.Fatal("a category Entity is still published")
 	}
 	// The canonical read keeps plain formatting; display precision is a household-read rule.
 	if count := byName["Tree Pollen Count"]; count.State.Value != 120.0 || count.Quantities[""].Unit != "/m³" {
@@ -253,7 +258,7 @@ func waitAllergyEntities(t *testing.T, base string) []devicesapi.EntityBody {
 	}
 	waitAllergyCondition(t, func() bool {
 		allergyJSON(t, base, http.MethodGet, "/v1/entities?units=canonical", "", &page)
-		if len(page.Items) != 14 {
+		if len(page.Items) != 9 {
 			return false
 		}
 		for _, entity := range page.Items {

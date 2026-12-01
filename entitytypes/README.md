@@ -103,6 +103,48 @@ that combination. A support path cannot serve as both a kind and a unit.
 generator additionally checks numeric context, reference types and requiredness.
 This is not a new general State schema dialect.
 
+## Scales
+
+`scale` points a numeric field at an optional support object that names the
+reading's bands, so a reading can be shown as words such as *Very high* or
+*Unhealthy for sensitive groups* rather than a bare number:
+
+```json
+{"type":"number","hearth":{"unit":{"root":"support","path":"/state/unit"},"range":{"minimum":{"root":"support","path":"/state/minimum"},"maximum":{"root":"support","path":"/state/maximum"}},"scale":{"root":"support","path":"/state/scale"}}}
+```
+
+The reference must target an optional support object, and the field must also
+declare a `range`. `numericsensor/v1` is the only type that declares one. Its
+support's `state.scale` is either a standard Hearth maintains or bands written
+out in the canonical unit:
+
+```json
+{"standard": "us_aqi"}
+{"kind": "category", "bands": [
+  {"from": 1, "words": "Low", "concern": "normal"},
+  {"from": 2, "words": "Moderate", "concern": "elevated"}
+]}
+```
+
+| Standard | Unit | Bands |
+| --- | --- | --- |
+| `us_aqi` | `index` | EPA AQI categories, Good to Hazardous |
+| `epa_pm25_2024` | `µg/m³` | EPA's 2024 24-hour PM2.5 breakpoints, Good to Hazardous |
+| `who_uv` | `index` | WHO UV Index categories, Low to Extreme |
+
+A band starts at `from` and runs until the next band starts; values below the
+first band belong to it, and the last band is open-ended. A `category` band is
+one whole level. `concern` is `neutral` (no better or worse, such as soil
+moisture), `normal`, `elevated`, or `high`; Hearth chooses how each looks.
+
+The adapter chooses the scale, because quantity kinds such as
+`air_quality_index` and `particulate_matter` do not say which standard applies.
+Generated `ValidateSupport` calls `quantityscale.ValidateSupport`, so the SDK
+and Core registration reject the same scales: an unknown standard, a standard on
+another unit, bands that do not strictly increase, fractional category levels,
+and written-out bands that start outside the declared range. A scale is a
+presentation fact like `range`: it can change on re-registration.
+
 ## Supported field derivation
 
 The generator walks concrete scalar roots and named object `properties`, emitting

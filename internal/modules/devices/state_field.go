@@ -48,6 +48,9 @@ type NumericField struct {
 	// Range is the field's meaningful extent in its canonical unit, when the
 	// type declares one. It describes presentation, not admissible State.
 	Range *QuantityRange
+	// Scale references the optional support object that names the field's
+	// bands, when the type declares one. It describes presentation only.
+	Scale *SupportReference
 }
 
 type BooleanField struct{}
@@ -121,8 +124,12 @@ func copyStateField(field StateField) StateField {
 		if value.Range != nil {
 			bounds := *value.Range
 			value.Range = &bounds
-			field.Value = value
 		}
+		if value.Scale != nil {
+			scale := *value.Scale
+			value.Scale = &scale
+		}
+		field.Value = value
 	}
 	return field
 }
@@ -238,6 +245,19 @@ func ResolveRange(field NumericField, support json.RawMessage) (ResolvedRange, e
 		return ResolvedRange{}, errors.New("range minimum must be below its maximum")
 	}
 	return ResolvedRange{Minimum: minimum, Maximum: maximum}, nil
+}
+
+// DeclaresScale reports whether an Entity's support names the scale its field
+// can declare: false for a field that takes no scale or support that omits it.
+func DeclaresScale(field NumericField, support json.RawMessage) (bool, error) {
+	if field.Scale == nil {
+		return false, nil
+	}
+	value, found, err := supportReferenceValue(support, field.Scale.Path)
+	if err != nil {
+		return false, err
+	}
+	return found && value != nil, nil
 }
 
 func resolveBound(bound RangeBound, support json.RawMessage) (float64, error) {

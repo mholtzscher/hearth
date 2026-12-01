@@ -1,6 +1,11 @@
 import { z } from "zod";
 
-import { quantityField, stateField, textField } from "../bindings/state-fields";
+import {
+  quantityField,
+  scaleField,
+  stateField,
+  textField,
+} from "../bindings/state-fields";
 import type { Words } from "../bindings/types";
 import { boundRoles } from "../cards/air-purifier/schema";
 import { definitionSchema, elementSchema } from "./index";
@@ -132,6 +137,37 @@ const validMetric = (
     return false;
   }
   ids.add(props.source.entity_id);
+  return true;
+};
+
+/** A gauge draws a reading against its scale, so the field must be one that can declare one. */
+const validGauge = (
+  { props }: ElementOf<"Gauge">,
+  ids: Set<string>
+): boolean => {
+  if (!scaleField(props.source)) {
+    return false;
+  }
+  ids.add(props.source.entity_id);
+  return true;
+};
+
+const validGaugeList = (
+  { props }: ElementOf<"GaugeList">,
+  ids: Set<string>
+): boolean => {
+  const { rows } = props;
+  if (
+    rows.some((row) => !scaleField(row.source)) ||
+    new Set(
+      rows.map((row) => `${row.source.entity_id}:${row.source.field ?? ""}`)
+    ).size !== rows.length
+  ) {
+    return false;
+  }
+  for (const row of rows) {
+    ids.add(row.source.entity_id);
+  }
   return true;
 };
 
@@ -423,6 +459,14 @@ const validReferences = (elements: ViewElement[]): boolean => {
       }
       case "State": {
         valid = validState(element, ids);
+        break;
+      }
+      case "Gauge": {
+        valid = validGauge(element, ids);
+        break;
+      }
+      case "GaugeList": {
+        valid = validGaugeList(element, ids);
         break;
       }
       case "ReadingList": {

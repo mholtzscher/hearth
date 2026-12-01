@@ -7,11 +7,26 @@ const TypeID = "hearth.numericsensor/v1"
 
 type State float64
 
+type StateSupportScaleBandsItem struct {
+	Concern string  `json:"concern"`
+	From    float64 `json:"from"`
+	Words   string  `json:"words"`
+}
+
+type StateSupportScaleBands []StateSupportScaleBandsItem
+
+type StateSupportScale struct {
+	Bands    *StateSupportScaleBands `json:"bands,omitempty"`
+	Kind     *string                 `json:"kind,omitempty"`
+	Standard *string                 `json:"standard,omitempty"`
+}
+
 type StateSupport struct {
-	Maximum      float64 `json:"maximum"`
-	Minimum      float64 `json:"minimum"`
-	QuantityKind *string `json:"quantity_kind,omitempty"`
-	Unit         string  `json:"unit"`
+	Maximum      float64            `json:"maximum"`
+	Minimum      float64            `json:"minimum"`
+	QuantityKind *string            `json:"quantity_kind,omitempty"`
+	Scale        *StateSupportScale `json:"scale,omitempty"`
+	Unit         string             `json:"unit"`
 }
 
 type OperationSupport struct {

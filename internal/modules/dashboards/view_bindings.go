@@ -20,7 +20,9 @@ type binding struct {
 	Chart      string `json:"-"`
 	ValueKind  string `json:"-"`
 	WithRange  bool   `json:"-"`
-	WithWords  bool   `json:"-"`
+	// WithScale requires a field that can declare a scale, and an Entity that does.
+	WithScale bool `json:"-"`
+	WithWords bool `json:"-"`
 	// BooleanOnly rejects text fields: a WeekPattern measures time true.
 	BooleanOnly bool `json:"-"`
 	// BooleanReason is the fixed rejection when BooleanOnly is violated.
@@ -70,6 +72,8 @@ func collectBindings(raw json.RawMessage) ([]binding, error) {
 		stateTimelineNode: timelineBindings,
 		"WeekPattern":     weekPatternBindings,
 		rankingNode:       rankingBindings,
+		gaugeNode:         gaugeBindings,
+		gaugeListNode:     gaugeListBindings,
 		weekGridNode:      weekGridBindings,
 		timeInRangeNode:   timeInRangeBindings,
 		periodTotalsNode:  periodTotalsBindings,
@@ -132,6 +136,13 @@ func collectBindings(raw json.RawMessage) ([]binding, error) {
 					return nil, invalidDefinition("a ToggleList shows each power Entity once")
 				}
 				rowIDs[b.EntityID] = true
+			}
+			if node.Type == gaugeListNode {
+				identity := b.EntityID + ":" + b.Field
+				if rowIDs[identity] {
+					return nil, invalidDefinition("a GaugeList shows each Entity field once")
+				}
+				rowIDs[identity] = true
 			}
 			all = append(all, b)
 		}
@@ -360,8 +371,14 @@ func validateFieldBinding(b binding) error {
 	if b.WithRange && (!isNumeric || numeric.Range == nil) {
 		return invalidDefinition("range needs a numeric field that declares bounds")
 	}
+	if b.WithScale && (!isNumeric || numeric.Scale == nil) {
+		return invalidDefinition(gaugeScaleReason)
+	}
 	return nil
 }
+
+// gaugeScaleReason is the fixed rejection for a Gauge or GaugeList field that cannot declare a scale.
+const gaugeScaleReason = "Gauge and GaugeList need a numeric field whose Entity type can declare a scale"
 
 const compareWindow = "24h"
 
@@ -400,6 +417,28 @@ func rankingBindings(raw json.RawMessage) ([]binding, error) {
 		result = append(result, row.Source)
 	}
 	return result, nil
+}
+
+func gaugeBindings(raw json.RawMessage) ([]binding, error) {
+	var props struct {
+		Source binding `json:"source"`
+	}
+	if err := json.Unmarshal(raw, &props); err != nil {
+		return nil, err
+	}
+	props.Source.ValueKind, props.Source.WithScale = numericValueKind, true
+	return []binding{props.Source}, nil
+}
+
+func gaugeListBindings(raw json.RawMessage) ([]binding, error) {
+	bindings, err := rankingBindings(raw)
+	if err != nil {
+		return nil, err
+	}
+	for i := range bindings {
+		bindings[i].WithScale = true
+	}
+	return bindings, nil
 }
 
 func weekGridBindings(raw json.RawMessage) ([]binding, error) {
@@ -558,6 +597,11 @@ func bindingUnit(b binding, entity devices.Entity) (string, error) {
 	if b.WithRange {
 		if _, err := devices.ResolveRange(numeric, json.RawMessage(entity.Support)); err != nil {
 			return "", invalidDefinition("the Entity declares no usable range")
+		}
+	}
+	if b.WithScale {
+		if declared, err := devices.DeclaresScale(numeric, json.RawMessage(entity.Support)); err != nil || !declared {
+			return "", invalidDefinition("the Entity declares no scale")
 		}
 	}
 	quantity, err := devices.ResolveQuantity(numeric, json.RawMessage(entity.Support))

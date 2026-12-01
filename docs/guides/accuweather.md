@@ -62,23 +62,38 @@ location, use a different Adapter ID so histories do not mix.
 
 ## Entities
 
-One virtual Device of kind `sensor` contains a level and a category Entity for
-each item, and a count Entity for each pollen and mold item:
+One virtual Device of kind `sensor` contains a level Entity for each item, and
+a count Entity for each pollen and mold item:
 
-| Item | Level (`numericsensor/v1`) | Category (`textsensor/v1`) | Count (`numericsensor/v1`) |
-| --- | --- | --- | --- |
-| Tree pollen | `tree-pollen-level`, 1–5 | `tree-pollen-category` | `tree-pollen-count` |
-| Grass pollen | `grass-pollen-level`, 1–5 | `grass-pollen-category` | `grass-pollen-count` |
-| Ragweed pollen | `ragweed-pollen-level`, 1–5 | `ragweed-pollen-category` | `ragweed-pollen-count` |
-| Mold | `mold-level`, 1–5 | `mold-category` | `mold-count` |
-| Air quality | `air-quality-level`, 1–6 | `air-quality-category` | None |
+| Item | Level (`numericsensor/v1`) | Count (`numericsensor/v1`) |
+| --- | --- | --- |
+| Tree pollen | `tree-pollen-level`, 1–5 | `tree-pollen-count` |
+| Grass pollen | `grass-pollen-level`, 1–5 | `grass-pollen-count` |
+| Ragweed pollen | `ragweed-pollen-level`, 1–5 | `ragweed-pollen-count` |
+| Mold | `mold-level`, 1–5 | `mold-count` |
+| Air quality | `air-quality-level`, 1–6 | None |
 
 A level is AccuWeather's `CategoryValue`; higher is worse. Every level uses
 quantity kind `category_level` with unit `1`, so it displays as a whole number
 and charts and compares as a plain number in dashboards, history and Automation
-conditions, such as "tree pollen level is at least 4". The category is
-AccuWeather's matching name, such as `Low`, `Moderate`, `High`, `Very High` or
-`Extreme` for pollen, and `Good` through `Hazardous` for air quality.
+conditions, such as "tree pollen level is at least 4".
+
+Each level's support declares a category
+[scale](../../entitytypes/README.md#scales) that names every level, so
+dashboards and the agent show words rather than a bare number:
+
+| Level | Pollen and mold | Air quality |
+| --- | --- | --- |
+| 1 | Low | Good |
+| 2 | Moderate | Moderate |
+| 3 | High | Unhealthy for sensitive groups |
+| 4 | Very high | Unhealthy |
+| 5 | Extreme | Very unhealthy |
+| 6 | | Hazardous |
+
+The words are Hearth's, in English, whatever language AccuWeather answers in.
+Level 1 has normal concern, levels 2 and 3 elevated, and level 4 and above
+high.
 
 A count is AccuWeather's raw `Value`: pollen grains or mold spores per cubic
 metre of air, as a whole number from 0 to 1,000,000. Counts use quantity kind

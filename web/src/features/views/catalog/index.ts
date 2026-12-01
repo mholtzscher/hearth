@@ -4,6 +4,7 @@ import { airPurifierSchema } from "../cards/air-purifier/schema";
 import { coverSchema } from "../cards/cover/schema";
 import { deviceSchema } from "../cards/device/schema";
 import { forecastSchema } from "../cards/forecast/schema";
+import { gaugeListSchema, gaugeSchema } from "../cards/gauge/schema";
 import { mediaPlayerSchema } from "../cards/media-player/schema";
 import { metricSchema } from "../cards/metric/schema";
 import { outsideNowSchema } from "../cards/outside-now/schema";
@@ -111,6 +112,11 @@ export const elementSchemas = {
     type: z.literal("MediaPlayer"),
     props: mediaPlayerSchema,
   }),
+  Gauge: z.strictObject({ type: z.literal("Gauge"), props: gaugeSchema }),
+  GaugeList: z.strictObject({
+    type: z.literal("GaugeList"),
+    props: gaugeListSchema,
+  }),
 };
 export const elementSchema = z.discriminatedUnion("type", [
   elementSchemas.Stack,
@@ -139,6 +145,8 @@ export const elementSchema = z.discriminatedUnion("type", [
   elementSchemas.Cover,
   elementSchemas.Thermostat,
   elementSchemas.MediaPlayer,
+  elementSchemas.Gauge,
+  elementSchemas.GaugeList,
 ]);
 export const definitionSchema = z.strictObject({
   schema_version: z.literal(1),

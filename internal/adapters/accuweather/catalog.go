@@ -3,44 +3,75 @@ package accuweather
 import (
 	"time"
 
+	contractnumericsensorv1 "github.com/mholtzscher/hearth/entitytypes/numericsensorv1"
 	"github.com/mholtzscher/hearth/entitytypes/quantitykind"
+	"github.com/mholtzscher/hearth/entitytypes/quantityscale"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/numericsensorv1"
-	"github.com/mholtzscher/hearth/sdk/adapter/textsensorv1"
 )
 
 const (
-	pollenMaximumLevel     = 5
-	airQualityMaximumLevel = 6
-	maxCount               = 1_000_000
-	levelSuffix            = "-level"
-	categorySuffix         = "-category"
-	countSuffix            = "-count"
+	maxCount    = 1_000_000
+	levelSuffix = "-level"
+	countSuffix = "-count"
 )
 
 // item defines one AirAndPollen entry's registration, decoding and publication.
-// Each item has a numeric level Entity and a text category Entity; counted
+// Each item has a numeric level Entity whose scale names its levels; counted
 // items also have a numeric count Entity.
 type item struct {
 	key, field, provider, name string
-	maximumLevel               int
+	levels                     []level
 	counted                    bool
+}
+
+// level is one AccuWeather CategoryValue, from 1, with Hearth's words for it.
+type level struct {
+	words   string
+	concern quantityscale.Concern
+}
+
+// pollenLevels follow AccuWeather's pollen and mold categories.
+func pollenLevels() []level {
+	return []level{
+		{"Low", quantityscale.ConcernNormal},
+		{"Moderate", quantityscale.ConcernElevated},
+		{"High", quantityscale.ConcernElevated},
+		{"Very high", quantityscale.ConcernHigh},
+		{"Extreme", quantityscale.ConcernHigh},
+	}
+}
+
+// airQualityLevels follow AccuWeather's air-quality categories, which use the
+// EPA names.
+func airQualityLevels() []level {
+	return []level{
+		{"Good", quantityscale.ConcernNormal},
+		{"Moderate", quantityscale.ConcernElevated},
+		{"Unhealthy for sensitive groups", quantityscale.ConcernElevated},
+		{"Unhealthy", quantityscale.ConcernHigh},
+		{"Very unhealthy", quantityscale.ConcernHigh},
+		{"Hazardous", quantityscale.ConcernHigh},
+	}
 }
 
 func items() []item {
 	return []item{
-		{"tree-pollen", "tree_pollen", "Tree", "Tree Pollen", pollenMaximumLevel, true},
-		{"grass-pollen", "grass_pollen", "Grass", "Grass Pollen", pollenMaximumLevel, true},
-		{"ragweed-pollen", "ragweed_pollen", "Ragweed", "Ragweed Pollen", pollenMaximumLevel, true},
-		{"mold", "mold", "Mold", "Mold", pollenMaximumLevel, true},
+		{"tree-pollen", "tree_pollen", "Tree", "Tree Pollen", pollenLevels(), true},
+		{"grass-pollen", "grass_pollen", "Grass", "Grass Pollen", pollenLevels(), true},
+		{"ragweed-pollen", "ragweed_pollen", "Ragweed", "Ragweed Pollen", pollenLevels(), true},
+		{"mold", "mold", "Mold", "Mold", pollenLevels(), true},
 		// The air-quality value is an index, not a count, and is not published.
-		{"air-quality", "air_quality", "AirQuality", "Air Quality", airQualityMaximumLevel, false},
+		{"air-quality", "air_quality", "AirQuality", "Air Quality", airQualityLevels(), false},
 	}
 }
 
+// maximumLevel is the item's highest AccuWeather CategoryValue.
+func (i item) maximumLevel() int { return len(i.levels) }
+
 // entityKeys lists the item's Entity keys in registration order.
 func (i item) entityKeys() []string {
-	keys := []string{i.key + levelSuffix, i.key + categorySuffix}
+	keys := []string{i.key + levelSuffix}
 	if i.counted {
 		keys = append(keys, i.key+countSuffix)
 	}
@@ -49,8 +80,16 @@ func (i item) entityKeys() []string {
 
 func (i item) levelSupport() numericsensorv1.Support {
 	kind := quantitykind.CategoryLevel
+	scaleKind := string(quantityscale.KindCategory)
+	bands := make(contractnumericsensorv1.StateSupportScaleBands, 0, len(i.levels))
+	for index, l := range i.levels {
+		bands = append(bands, contractnumericsensorv1.StateSupportScaleBandsItem{
+			From: float64(index + 1), Words: l.words, Concern: string(l.concern),
+		})
+	}
 	return numericsensorv1.Support{State: numericsensorv1.StateSupport{
-		Minimum: 1, Maximum: float64(i.maximumLevel), Unit: "1", QuantityKind: &kind,
+		Minimum: 1, Maximum: float64(i.maximumLevel()), Unit: "1", QuantityKind: &kind,
+		Scale: &contractnumericsensorv1.StateSupportScale{Kind: &scaleKind, Bands: &bands},
 	}}
 }
 
@@ -69,11 +108,7 @@ func (i item) descriptors() ([]adapter.EntityDescriptor, error) {
 	if err != nil {
 		return nil, err
 	}
-	category, err := textsensorv1.NewEntityDescriptor(metadata(categorySuffix, i.name), textsensorv1.Support{})
-	if err != nil {
-		return nil, err
-	}
-	descriptors := []adapter.EntityDescriptor{level, category}
+	descriptors := []adapter.EntityDescriptor{level}
 	if i.counted {
 		count, countErr := numericsensorv1.NewEntityDescriptor(metadata(countSuffix, i.name+" Count"), countSupport())
 		if countErr != nil {
@@ -97,14 +132,7 @@ func (i item) observations(
 	if err != nil {
 		return nil, err
 	}
-	category, err := textsensorv1.NewObservation(textsensorv1.ObservationInput{
-		EntityID: ids[i.key+categorySuffix], Support: textsensorv1.Support{},
-		State: textsensorv1.State(value.Category), AdapterReceivedAt: receivedAt,
-	})
-	if err != nil {
-		return nil, err
-	}
-	observations := map[string]adapter.Observation{i.key + levelSuffix: level, i.key + categorySuffix: category}
+	observations := map[string]adapter.Observation{i.key + levelSuffix: level}
 	if i.counted && value.Count != nil {
 		count, countErr := numericsensorv1.NewObservation(numericsensorv1.ObservationInput{
 			EntityID: ids[i.key+countSuffix], Support: countSupport(),

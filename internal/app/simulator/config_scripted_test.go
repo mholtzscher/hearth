@@ -428,7 +428,10 @@ func TestScriptedAirPurifierMatchesLevoitRoles(t *testing.T) {
 		"pm25": {
 			"PM2.5",
 			"hearth.numericsensor/v1",
-			map[string]any{"minimum": 0, "maximum": 1000, "unit": "µg/m³", "quantity_kind": "particulate_matter"},
+			map[string]any{
+				"minimum": 0, "maximum": 1000, "unit": "µg/m³", "quantity_kind": "particulate_matter",
+				"scale": map[string]any{"standard": "epa_pm25_2024"},
+			},
 			6,
 			false,
 		},

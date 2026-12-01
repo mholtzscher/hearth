@@ -33,6 +33,8 @@ type quantityModel struct {
 	Kind         any         `json:"quantity_kind,omitempty"`
 	KindOptional bool        `json:"quantity_kind_optional,omitempty"`
 	Range        *rangeModel `json:"range,omitempty"`
+	// Scale references an optional support object naming the reading's bands.
+	Scale any `json:"scale,omitempty"`
 }
 
 // rangeModel bounds a quantity in its canonical unit. Each bound is a literal
@@ -49,6 +51,7 @@ type fieldAnnotation struct {
 		Minimum json.RawMessage `json:"minimum"`
 		Maximum json.RawMessage `json:"maximum"`
 	} `json:"range"`
+	Scale json.RawMessage `json:"scale"`
 }
 
 func stateFieldsJSONPath(root string) string {
@@ -364,14 +367,53 @@ func deriveQuantity(
 			}
 		}
 	}
+	if err := deriveExtent(quantity, annotation, support); err != nil {
+		return nil, err
+	}
+	return quantity, nil
+}
+
+// deriveExtent adds the annotation's presentation range and the scale that
+// depends on it.
+func deriveExtent(quantity *quantityModel, annotation fieldAnnotation, support schemaNode) error {
 	if annotation.Range != nil {
-		bounds, rangeErr := deriveRange(annotation.Range.Minimum, annotation.Range.Maximum, support)
-		if rangeErr != nil {
-			return nil, rangeErr
+		bounds, err := deriveRange(annotation.Range.Minimum, annotation.Range.Maximum, support)
+		if err != nil {
+			return err
 		}
 		quantity.Range = bounds
 	}
-	return quantity, nil
+	if len(annotation.Scale) > 0 {
+		scale, err := deriveScale(annotation.Scale, support, quantity.Range != nil)
+		if err != nil {
+			return fmt.Errorf("scale: %w", err)
+		}
+		quantity.Scale = scale
+	}
+	return nil
+}
+
+// deriveScale accepts a reference to an optional support object. Written-out
+// bands are checked against the field's range, so a scale needs one.
+func deriveScale(raw json.RawMessage, support schemaNode, hasRange bool) (referenceManifest, error) {
+	if !hasRange {
+		return referenceManifest{}, errors.New("a scale requires a declared range")
+	}
+	var reference referenceManifest
+	if err := json.Unmarshal(raw, &reference); err != nil {
+		return referenceManifest{}, err
+	}
+	target, always, err := resolveInterpretationReference(support, reference)
+	if err != nil {
+		return referenceManifest{}, err
+	}
+	if target.Type != schemaTypeObject {
+		return referenceManifest{}, errors.New("scale reference must target a support object")
+	}
+	if always {
+		return referenceManifest{}, errors.New("scale reference must target an optional support property")
+	}
+	return reference, nil
 }
 
 // deriveRange accepts literal bounds in ascending order, or references to numeric
@@ -566,6 +608,9 @@ func renderStateField(source *strings.Builder, field stateFieldModel, immutable 
 				renderBound(quantity.Range.Minimum),
 				renderBound(quantity.Range.Maximum),
 			)
+		}
+		if scale, ok := quantity.Scale.(referenceManifest); ok {
+			fmt.Fprintf(source, ", Scale: &SupportReference{Path: %q}", scale.Path)
 		}
 		source.WriteString("}")
 	}

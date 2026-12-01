@@ -887,6 +887,21 @@ func TestGeneratedBuiltinCatalogWiring(t *testing.T) {
 		if _, err := catalog.NormalizeSupport(entity.TypeID, EntitySupport("{\"state\":{\"minimum\":255,\"maximum\":0,\"unit\":\"lqi\"},\"operations\":{}}")); err == nil {
 			t.Error("catalog invalid support 1 unexpectedly accepted")
 		}
+		if _, err := catalog.NormalizeSupport(entity.TypeID, EntitySupport("{\"state\":{\"minimum\":1,\"maximum\":5,\"unit\":\"1\",\"scale\":{\"kind\":\"category\",\"bands\":[{\"from\":1,\"words\":\"Low\",\"concern\":\"normal\"},{\"from\":6,\"words\":\"Beyond\",\"concern\":\"high\"}]}},\"operations\":{}}")); err == nil {
+			t.Error("catalog invalid support 2 unexpectedly accepted")
+		}
+		if _, err := catalog.NormalizeSupport(entity.TypeID, EntitySupport("{\"state\":{\"minimum\":0,\"maximum\":1000,\"unit\":\"µg/m³\",\"scale\":{\"standard\":\"us_aqi\"}},\"operations\":{}}")); err == nil {
+			t.Error("catalog invalid support 3 unexpectedly accepted")
+		}
+		if _, err := catalog.NormalizeSupport(entity.TypeID, EntitySupport("{\"state\":{\"minimum\":1,\"maximum\":5,\"unit\":\"1\",\"scale\":{\"kind\":\"category\",\"bands\":[{\"from\":1,\"words\":\"Low\",\"concern\":\"normal\"},{\"from\":2.5,\"words\":\"High\",\"concern\":\"high\"}]}},\"operations\":{}}")); err == nil {
+			t.Error("catalog invalid support 4 unexpectedly accepted")
+		}
+		if _, err := catalog.NormalizeSupport(entity.TypeID, EntitySupport("{\"state\":{\"minimum\":0,\"maximum\":100,\"unit\":\"%\",\"scale\":{\"kind\":\"continuous\",\"bands\":[{\"from\":60,\"words\":\"Humid\",\"concern\":\"elevated\"},{\"from\":30,\"words\":\"Comfortable\",\"concern\":\"normal\"}]}},\"operations\":{}}")); err == nil {
+			t.Error("catalog invalid support 5 unexpectedly accepted")
+		}
+		if _, err := catalog.NormalizeSupport(entity.TypeID, EntitySupport("{\"state\":{\"minimum\":0,\"maximum\":20,\"unit\":\"index\",\"scale\":{\"standard\":\"who_uv\",\"bands\":[{\"from\":0,\"words\":\"Low\",\"concern\":\"normal\"},{\"from\":3,\"words\":\"High\",\"concern\":\"high\"}]}},\"operations\":{}}")); err == nil {
+			t.Error("catalog invalid support 6 unexpectedly accepted")
+		}
 		if equal, err := catalog.EqualState(entity, Value("18"), Value("18")); err != nil || !equal {
 			t.Errorf("catalog equal State = %v, %v", equal, err)
 		}

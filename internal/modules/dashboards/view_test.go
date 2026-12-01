@@ -53,6 +53,16 @@ var exampleSensorUnits = map[string]string{
 	"ent_01900000-0000-7000-8000-000000000303": "%",
 }
 
+// exampleScaled gives the gauge examples' numeric sensors a category scale, as
+// the AccuWeather pollen levels declare one.
+//
+//nolint:gochecknoglobals // Immutable test fixture keyed by Entity ID.
+var exampleScaled = map[string]bool{
+	"ent_01900000-0000-7000-8000-000000000501": true,
+	"ent_01900000-0000-7000-8000-000000000502": true,
+	"ent_01900000-0000-7000-8000-000000000503": true,
+}
+
 // exampleChoices gives the air purifier example's enum settings the choices
 // their roles require; other enum settings use exampleSupport.
 //
@@ -62,8 +72,14 @@ var exampleChoices = map[string]string{
 	"ent_01900000-0000-7000-8000-000000000305": `["1","2","3","4"]`,
 }
 
+// gaugeSupport is a numeric sensor that declares a five-level category scale.
+const gaugeSupport = `{"state":{"minimum":1,"maximum":5,"unit":"1","scale":{"kind":"category","bands":[{"from":1,"words":"Low","concern":"normal"},{"from":2,"words":"Moderate","concern":"elevated"},{"from":3,"words":"High","concern":"elevated"},{"from":4,"words":"Very high","concern":"high"},{"from":5,"words":"Extreme","concern":"high"}]}},"operations":{}}`
+
 // exampleEntitySupport is the stored Support for one example Entity.
 func exampleEntitySupport(id, entityType string) string {
+	if exampleScaled[id] {
+		return gaugeSupport
+	}
 	if unit, ok := exampleSensorUnits[id]; ok {
 		return `{"state":{"minimum":0,"maximum":10000,"unit":"` + unit + `"},"operations":{}}`
 	}
@@ -163,6 +179,8 @@ func TestRejectedExamplesNameTheViolatedRule(t *testing.T) {
 		noRange  = "range needs a numeric field that declares bounds"
 		boolWord = "words need a yes/no field"
 		orphan   = "every element must be reachable from root"
+
+		gaugeScale = "Gauge and GaugeList need a numeric field whose Entity type can declare a scale"
 	)
 	want := map[string]string{
 		"forecast-hourly-too-few":          schema,
@@ -236,6 +254,11 @@ func TestRejectedExamplesNameTheViolatedRule(t *testing.T) {
 		"period-totals-text-field":         "PeriodTotals needs a yes/no field",
 		"period-totals-numeric-field":      schema,
 		"week-grid-boolean-field":          schema,
+		"gauge-no-scale-field":             gaugeScale,
+		"gauge-non-numeric-entity":         schema,
+		"gauge-unknown-prop":               schema,
+		"gauge-list-one-row":               schema,
+		"gauge-list-duplicate-row":         "a GaugeList shows each Entity field once",
 	}
 	var examples []struct {
 		Name       string          `json:"name"`

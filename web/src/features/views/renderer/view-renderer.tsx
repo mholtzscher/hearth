@@ -8,6 +8,8 @@ import { BoundCover } from "../cards/cover/cover";
 import { DataCard, HeadingLevel } from "../cards/data-card";
 import { BoundDevice } from "../cards/device/device";
 import { BoundForecast } from "../cards/forecast/forecast";
+import { BoundGauge } from "../cards/gauge/gauge";
+import { BoundGaugeList } from "../cards/gauge/gauge-list";
 import { BoundMediaPlayer } from "../cards/media-player/media-player";
 import { BoundMetric } from "../cards/metric/metric";
 import { BoundOutsideNow } from "../cards/outside-now/outside-now";
@@ -49,6 +51,7 @@ const stackGaps = {
 
 const cardDefaultTitles = {
   Metric: "Reading",
+  Gauge: "Reading",
   State: "State",
   Device: "Device",
   WeekPattern: "State",
@@ -84,7 +87,11 @@ const gridKind = (graph: Graph, id: string) => {
   if (elements.every(isTile)) {
     return "toggle";
   }
-  if (types.every((type) => type === "Metric" || type === "State")) {
+  if (
+    types.every(
+      (type) => type === "Metric" || type === "State" || type === "Gauge"
+    )
+  ) {
     return "reading";
   }
 };
@@ -134,7 +141,8 @@ const cardTitle = (node: CardElement): string => {
     node.type === "ReadingList" ||
     node.type === "StateTimeline" ||
     node.type === "ToggleList" ||
-    node.type === "Ranking"
+    node.type === "Ranking" ||
+    node.type === "GaugeList"
   ) {
     return node.props.title;
   }
@@ -196,9 +204,23 @@ class CardBoundary extends Component<CardBoundaryProps, CardBoundaryState> {
   }
 }
 
-/** The chart-form cards, apart from the rest so each switch stays readable. */
+/** The chart-form and gauge cards, apart from the rest so each switch stays readable. */
 const renderChartCard = (node: CardElement, title: string) => {
   switch (node.type) {
+    case "Gauge": {
+      return (
+        <CardBoundary resetKey={JSON.stringify(node.props)} title={title}>
+          <BoundGauge {...node.props} />
+        </CardBoundary>
+      );
+    }
+    case "GaugeList": {
+      return (
+        <CardBoundary resetKey={JSON.stringify(node.props)} title={title}>
+          <BoundGaugeList {...node.props} />
+        </CardBoundary>
+      );
+    }
     case "WeekGrid": {
       return (
         <CardBoundary resetKey={JSON.stringify(node.props)} title={title}>

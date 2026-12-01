@@ -30,6 +30,8 @@ func TestComposeViewSafeArgumentDiagnostics(t *testing.T) {
 			"Metric",
 			"TimeSeries",
 			"Ranking",
+			"Gauge",
+			"GaugeList",
 			"WeekGrid",
 			"TimeInRange",
 			"PeriodTotals",

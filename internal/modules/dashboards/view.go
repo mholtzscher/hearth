@@ -23,6 +23,8 @@ const (
 	forecastNode      = "Forecast"
 	rowsProperty      = "rows"
 	rankingNode       = "Ranking"
+	gaugeNode         = "Gauge"
+	gaugeListNode     = "GaugeList"
 	weekGridNode      = "WeekGrid"
 	timeInRangeNode   = "TimeInRange"
 	periodTotalsNode  = "PeriodTotals"

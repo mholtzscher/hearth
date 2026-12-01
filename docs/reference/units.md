@@ -58,6 +58,24 @@ These pointer-keyed quantities apply to collection, embedded Device, and PATCH
 responses. Entity-detail and aggregate-history responses use the inline paired
 shape below. Null metrics remain gaps, never zero.
 
+A numeric field whose Entity declares a [scale](../../entitytypes/README.md#scales)
+also carries `scale`, already resolved: a standard is expanded to its bands, and
+each band's `from` uses the same unit as the reading, like `range`:
+
+```json
+{
+  "unit": "index", "label": "", "fraction_digits": 0,
+  "range": {"minimum": 0, "maximum": 500},
+  "scale": {
+    "kind": "continuous", "standard": "us_aqi",
+    "bands": [{"from": 0, "words": "Good", "concern": "normal"}, {"from": 51, "words": "Moderate", "concern": "elevated"}]
+  }
+}
+```
+
+The excerpt shows two of the six bands. Entity-detail display readings carry the
+same `scale`; canonical readings and history metrics do not.
+
 ### Paired canonical and display reads
 
 `GET /v1/entities/{entity_id}` always returns both representations

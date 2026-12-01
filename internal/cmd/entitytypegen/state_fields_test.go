@@ -302,3 +302,40 @@ func TestRangeAnnotationsRequireNumericRequiredBounds(t *testing.T) {
 		})
 	}
 }
+
+func TestScaleAnnotationsRequireOptionalSupportObjectAndRange(t *testing.T) {
+	t.Parallel()
+	support := fieldSchema(
+		t,
+		`{"type":"object","required":["minimum","maximum","fixed"],"properties":{"minimum":{"type":"number"},"maximum":{"type":"number"},"scale":{"type":"object","additionalProperties":false,"properties":{"standard":{"type":"string"}}},"fixed":{"type":"object","additionalProperties":false,"properties":{"standard":{"type":"string"}}},"text":{"type":"string"}}}`,
+	)
+	bounded := `"range":{"minimum":{"root":"support","path":"/minimum"},"maximum":{"root":"support","path":"/maximum"}},`
+	for _, tc := range []struct {
+		name, annotation, want string
+	}{
+		{"optional object", bounded + `"scale":{"root":"support","path":"/scale"}`, ""},
+		{"without a range", `"scale":{"root":"support","path":"/scale"}`, "requires a declared range"},
+		{"required object", bounded + `"scale":{"root":"support","path":"/fixed"}`, "optional support property"},
+		{"not an object", bounded + `"scale":{"root":"support","path":"/text"}`, "support object"},
+		{"missing", bounded + `"scale":{"root":"support","path":"/absent"}`, "unresolved"},
+		{"literal", bounded + `"scale":"us_aqi"`, "invalid hearth"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			state := fieldSchema(t, `{"type":"number","hearth":{`+tc.annotation+`}}`)
+			fields, err := deriveStateFields(repoRoot(t), state, support, false)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("derive = %v", err)
+				}
+				if fields[0].Quantity.Scale != (referenceManifest{Root: "support", Path: "/scale"}) {
+					t.Fatalf("scale = %#v", fields[0].Quantity.Scale)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("derive = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

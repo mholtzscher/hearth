@@ -8,7 +8,7 @@ import { StatusList } from "../data-card";
 import { Reading } from "../reading";
 import { listArrivals, oldestObservation } from "../reading-list/reading-rows";
 import { TileFrame, tileActionClass } from "../tile-frame";
-import { choiceWords } from "./category";
+import { choiceWords } from "./choices";
 import { Category, usePurifier } from "./data";
 import type { AirPurifierProps } from "./schema";
 
@@ -59,7 +59,11 @@ const pmDisplay = ({ pm }: { pm: Row }) => {
         )}
       </span>
       {value && (
-        <Category value={value.value} dimmed={pm.status.value === "dimmed"} />
+        <Category
+          value={value.value}
+          scale={value.scale}
+          dimmed={pm.status.value === "dimmed"}
+        />
       )}
     </div>
   );

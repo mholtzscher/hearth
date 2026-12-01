@@ -15,7 +15,7 @@ import {
 } from "../reading-list/reading-rows";
 import type { StatusEntry } from "../status";
 import { AirPurifierTile } from "./air-purifier-tile";
-import { choiceWords, choicesOf } from "./category";
+import { choiceWords, choicesOf } from "./choices";
 import { Category, usePurifier } from "./data";
 import { FanStepper } from "./fan-stepper";
 import { ModeControl } from "./mode-control";
@@ -250,7 +250,11 @@ const NumericRow = ({
       beforeValue={
         row.key === "pm25" &&
         data && (
-          <Category value={data.value} dimmed={row.status.value === "dimmed"} />
+          <Category
+            value={data.value}
+            scale={data.scale}
+            dimmed={row.status.value === "dimmed"}
+          />
         )
       }
       afterValue={

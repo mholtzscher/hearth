@@ -1,17 +1,22 @@
 import type { ReadRequest } from "../data/cache";
 import type { HistorySeries } from "./history";
+import type { Scale } from "./quantity";
 
 export type SeriesWindow = "1h" | "6h" | "24h" | "7d";
 export interface NumericFormat {
   unit_label: string;
   fraction_digits: number;
 }
-/** A numeric reading. range is the field's declared extent in the displayed unit, when its type declares one. */
+/**
+ * A numeric reading. range is the field's declared extent and scale its named
+ * bands, both in the displayed unit, when the Entity declares them.
+ */
 export interface MetricData {
   value: number;
   format: NumericFormat;
   observed_at: string;
   range?: { minimum: number; maximum: number };
+  scale?: Scale;
 }
 /** A yes/no or text reading, already in the words a card shows. */
 export interface TextData {

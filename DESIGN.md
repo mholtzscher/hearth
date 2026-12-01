@@ -403,8 +403,8 @@ conversation.
 
 - Most grids use a 248px minimum and collapse to one column on phones.
 - Grids made only of ToggleTiles and tile-layout AirPurifiers, Covers, and
-  MediaPlayers, or made only of Metric and State cards, use a 160px minimum,
-  including on phones.
+  MediaPlayers, or made only of Metric, State, and Gauge cards, use a 160px
+  minimum, including on phones.
 - Metering ToggleTiles span the full row on phones, so the history range and
   additional reading stay readable instead of wrapping into tall, narrow tiles.
 - Below a 200px content width, ToggleTile, Metric, and State use the narrow
@@ -979,7 +979,7 @@ The frame is the card surface (`gray-1`, a 1px `gray-3` border, 12px corners,
 |---|---|---|
 | Title | The card's label, as a heading one level below the view's headings. | 14px, weight 500, `gray-10` |
 | Unit | A chart's unit, beside its title. A reading's unit stays attached to its value. | 14px `gray-8` |
-| Status | Zero or more status entries opposite the title, wrapping beneath it in a narrow card. Each entry is a 6px tone dot and words, separated by `·`. A ready card from an available Entity has none. | 14px; warn and error words take their tone, neutral words are `gray-9` |
+| Status | Zero or more status entries opposite the title, wrapping beneath it in a narrow card. Each entry is a 6px tone dot and words, separated by `·`. A ready card from an available Entity has none. Gauges carry status on their value line instead (see Gauge and Gauge list). | 14px; warn and error words take their tone, neutral words are `gray-9` |
 | Body | A reading with its unit, or a chart's legend, notes, and plot. | See Typography and Charts |
 | Time | Compact age: `Observed just now`, `Observed 2m ago`, `Observed 3h ago`, or `Observed 2d ago`. Multi-reading cards say `Oldest 2m ago`, with "Oldest reading" in the accessible label. | 14px `gray-8`, tabular figures |
 | Source | An action named **Source** opens reading details in a desktop popover or a phone bottom sheet, outside the grid flow. It links each Entity to its detail page and shows its ID; a chart adds its interval and method. | 14px `gray-8`, 44px target on phones and coarse pointers |
@@ -1128,6 +1128,46 @@ hidden from assistive technology. A declared range uses a thin neutral track,
 end labels, and a marker, never a radial gauge. A value outside it pins the
 marker and states Above or Below the range in words.
 
+#### Gauge and Gauge list
+
+A Gauge draws one reading against the named bands of the scale its Entity
+declares, such as pollen levels, air quality, or UV; a Gauge list draws two to
+eight such readings in one card. Core supplies the bands, their words, and each
+band's concern. Concern maps to tone: normal is `ok`, elevated `warn`, high
+`error`, and neutral (a scale with no better or worse, such as soil moisture)
+`gray-9`. Words always carry the band; color never stands alone.
+
+- **Equal bands.** Every band takes an equal share of the width, with 2px gaps
+  and `xs` corners, so a narrow band such as PM2.5's Good stays visible. A
+  category sits at its band's centre; a continuous value sits within its band
+  in proportion.
+- **Gauge.** A 16px bar of every band tinted at 25% of its tone, the current
+  band solid and full height, and for a continuous value a 2px `gray-10` tick
+  where it sits. Caption labels name the first and last bands beneath; below a
+  200px card they drop, so the Gauge joins 160px tile grids. The band's words
+  follow at the compact reading size, then one quiet line with the value
+  (`Level 4 of 5`, or the number and unit).
+- **Gauge list.** Each row is three fixed lines: the name with the band's words
+  and dot opposite, a 6px bar, and the value line. The bar fills every band up
+  to and including the current one in that band's own tone, and leaves the rest
+  `gray-3`, so the longest bar is the worst row. A continuous value adds the
+  same tick. Two columns from a 460px card.
+- **Fixed height.** Every slot has a fixed height: the words take exactly two
+  compact lines and truncate past them, the title and value line one line each.
+  A gauge's height depends only on its width and its number of rows, never on
+  its words, value, or status.
+- **Status on the value line.** These cards put each status on the reserved
+  value line, before the value, instead of beside the title, so the header never
+  wraps.
+- **Reading a band.** Hovering, tapping, or focusing a bar and pressing the
+  arrow keys names the band under the pointer in a tooltip below the bar: its
+  words, its extent (`51–100`, `301 and above`, or `Level 3 of 6`), and
+  `Now` with the value on the current band. A hairline frame marks the band.
+  The tooltip floats over the page and never moves the card.
+- Unavailable and disabled readings keep their last band in `gray-6` and
+  `gray-8` words. A reading without a scale shows its value and says so on the
+  value line.
+
 #### ReadingList and Device
 
 Rows use the compact reading with 14px labels and units. Each row carries its
@@ -1163,9 +1203,10 @@ The card leads with Power at the reading size, its switch at the end of the row,
 and the mode (and the manual fan level) beneath in 14px `gray-9`. PM2.5 and
 Filter life follow as compact rows.
 
-- PM2.5 names its air category in words beside the value, after a 6px dot: Good
-  takes `ok`; Moderate and Unhealthy for sensitive groups take `warn`; Unhealthy
-  and worse take `error`. Good's words stay `gray-9`; warn and error words take
+- PM2.5 names its air category in words beside the value, after a 6px dot,
+  from the scale the PM2.5 Entity declares (see Gauge): Good takes `ok`;
+  Moderate and Unhealthy for sensitive groups take `warn`; Unhealthy and worse
+  take `error`. A PM2.5 Entity without a scale shows no category. Good's words stay `gray-9`; warn and error words take
   their tone. The category is part of the reading, never a Status entry, and
   dims with an unavailable or disabled PM2.5.
 - Filter life at or below 10 % adds **Replace the filter soon** in `warn`.

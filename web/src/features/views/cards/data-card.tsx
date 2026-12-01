@@ -65,7 +65,12 @@ export const StatusList = ({
 };
 
 /** The parts of a card that a caller may adjust. */
-export type CardSlot = "body" | "footer" | "timeLabel" | "sourceToggle";
+export type CardSlot =
+  | "title"
+  | "body"
+  | "footer"
+  | "timeLabel"
+  | "sourceToggle";
 export interface DataCardProps {
   title: string;
   /** A chart's unit, shown beside its title. */
@@ -226,7 +231,10 @@ export const DataCard = ({
           <Title
             id={titleId}
             data-slot="card-title"
-            className="text-label text-foreground min-w-0 font-medium [overflow-wrap:anywhere]"
+            className={cn(
+              "text-label text-foreground min-w-0 font-medium [overflow-wrap:anywhere]",
+              classNames?.title
+            )}
           >
             {title}
           </Title>

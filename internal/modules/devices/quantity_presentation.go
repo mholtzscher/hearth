@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/mholtzscher/hearth/entitytypes/quantitykind"
+	"github.com/mholtzscher/hearth/entitytypes/quantityscale"
 	"github.com/mholtzscher/hearth/internal/modules/household"
 )
 
@@ -27,6 +28,9 @@ type QuantityMetadata struct {
 	Label          string          `json:"label"`
 	FractionDigits int             `json:"fraction_digits"`
 	Range          *QuantityExtent `json:"range,omitempty"`
+	// Scale names the value's bands in this metadata's unit, when the Entity
+	// declares one.
+	Scale *quantityscale.Scale `json:"scale,omitempty"`
 }
 
 type QuantityExtent struct {
@@ -81,20 +85,59 @@ func (presenter *Presenter) field(
 	}
 	if field.Range != nil {
 		extent, rangeErr := ResolveRange(field, support)
-		if errors.Is(rangeErr, ErrEmptyQuantityRange) {
-			return fieldPresentation{metadata: meta, conversion: conversion}, nil
-		}
-		if rangeErr != nil {
+		switch {
+		case errors.Is(rangeErr, ErrEmptyQuantityRange):
+			// A one-value extent is not drawable; a declared scale still applies.
+		case rangeErr != nil:
 			return fieldPresentation{}, rangeErr
+		default:
+			minimum, minErr := conversion.Apply(extent.Minimum)
+			maximum, maxErr := conversion.Apply(extent.Maximum)
+			if minErr != nil || maxErr != nil {
+				return fieldPresentation{}, errors.New("invalid projected quantity range")
+			}
+			meta.Range = &QuantityExtent{Minimum: minimum, Maximum: maximum}
 		}
-		minimum, minErr := conversion.Apply(extent.Minimum)
-		maximum, maxErr := conversion.Apply(extent.Maximum)
-		if minErr != nil || maxErr != nil {
-			return fieldPresentation{}, errors.New("invalid projected quantity range")
+	}
+	if field.Scale != nil {
+		scale, scaleErr := resolveScale(*field.Scale, support, quantity.Unit, conversion)
+		if scaleErr != nil {
+			return fieldPresentation{}, scaleErr
 		}
-		meta.Range = &QuantityExtent{Minimum: minimum, Maximum: maximum}
+		meta.Scale = scale
 	}
 	return fieldPresentation{metadata: meta, conversion: conversion}, nil
+}
+
+// resolveScale reads a field's declared scale from support, expands a standard,
+// and converts its band thresholds with the same conversion as the value.
+// Support without a scale has none.
+func resolveScale(
+	reference SupportReference,
+	support json.RawMessage,
+	unit string,
+	conversion Affine,
+) (*quantityscale.Scale, error) {
+	value, found, err := supportReferenceValue(support, reference.Path)
+	if err != nil || !found || value == nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("encode scale: %w", err)
+	}
+	scale, err := quantityscale.Resolve(raw, unit)
+	if err != nil {
+		return nil, fmt.Errorf("resolve scale: %w", err)
+	}
+	for index, band := range scale.Bands {
+		from, convertErr := conversion.Apply(band.From)
+		if convertErr != nil {
+			return nil, errors.New("invalid projected scale band")
+		}
+		scale.Bands[index].From = from
+	}
+	return &scale, nil
 }
 
 // CanonicalValue converts a number written in the household display unit of
