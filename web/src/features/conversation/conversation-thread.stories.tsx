@@ -558,7 +558,10 @@ export const MotionReusedViewCall: Story = {
         canvas.queryByRole("heading", { name: "Preparing a view" })
       ).not.toBeInTheDocument()
     );
-    await expect(morning).toBeVisible();
-    await expect(evening).toBeVisible();
+    // Not remounted: still the same elements. A fade may still be finishing.
+    await expect(morning).toBeInTheDocument();
+    await expect(evening).toBeInTheDocument();
+    await waitFor(() => expect(morning).toBeVisible());
+    await waitFor(() => expect(evening).toBeVisible());
   },
 };
