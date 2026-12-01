@@ -68,7 +68,8 @@ func (*dashboardChartFormsModel) Generate(
 		break
 	}
 	room, other, heater := ids["Forms room"], ids["Forms other room"], ids["Forms heater"]
-	if room == "" || other == "" || heater == "" {
+	tree, grass := ids["Forms tree pollen"], ids["Forms grass pollen"]
+	if room == "" || other == "" || heater == "" || tree == "" || grass == "" {
 		return nil, errors.New("the chart form Entities were not discovered")
 	}
 	layout := fmt.Sprintf(
@@ -76,8 +77,10 @@ func (*dashboardChartFormsModel) Generate(
 			`{"type":"Ranking","title":"Warmest","rows":[{"entity_id":%[1]q},{"entity_id":%[2]q}]},`+
 			`{"type":"WeekGrid","entity_id":%[1]q},`+
 			`{"type":"PeriodTotals","entity_id":%[3]q,"period":"day","style":"columns"},`+
-			`{"type":"TimeSeries","title":"Today","window":"24h","compare":"typical","series":[{"entity_id":%[1]q}]}]}`,
-		room, other, heater,
+			`{"type":"TimeSeries","title":"Today","window":"24h","compare":"typical","series":[{"entity_id":%[1]q}]},`+
+			`{"type":"Gauge","entity_id":%[4]q},`+
+			`{"type":"GaugeList","title":"Pollen","rows":[{"entity_id":%[4]q},{"entity_id":%[5]q}]}]}`,
+		room, other, heater, tree, grass,
 	)
 	if strings.Contains(request, "thresholds") {
 		layout = fmt.Sprintf(
@@ -146,6 +149,20 @@ func TestDashboardChartFormsProductionJourney(t *testing.T) {
 			Support: json.RawMessage(`{"state":{},"operations":{}}`),
 		}
 	}
+	// A numeric sensor that declares a category scale, as AccuWeather's pollen levels do.
+	pollen := func(key, name string) adapter.EntityDescriptor {
+		return adapter.EntityDescriptor{
+			Key:        key,
+			ExternalID: key,
+			Name:       name,
+			Type:       "hearth.numericsensor/v1",
+			Support: json.RawMessage(
+				`{"state":{"minimum":1,"maximum":3,"unit":"1","scale":{"kind":"category","bands":[` +
+					`{"from":1,"words":"Low","concern":"normal"},{"from":2,"words":"Moderate","concern":"elevated"},` +
+					`{"from":3,"words":"High","concern":"high"}]}},"operations":{}}`,
+			),
+		}
+	}
 	if _, err = session.Register(t.Context(), adapter.Registration{
 		BindingKey: "forms",
 		Device:     adapter.DeviceDescriptor{Name: "Forms device", Kind: "sensor"},
@@ -156,6 +173,8 @@ func TestDashboardChartFormsProductionJourney(t *testing.T) {
 				Key: "heater", ExternalID: "heater", Name: "Forms heater", Type: "hearth.power/v1",
 				Support: json.RawMessage(`{"state":{},"operations":{"set":{}}}`),
 			},
+			pollen("tree", "Forms tree pollen"),
+			pollen("grass", "Forms grass pollen"),
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -193,7 +212,7 @@ func TestDashboardChartFormsProductionJourney(t *testing.T) {
 	}
 
 	cards := journeyCards(t, compose("Build the chart forms view").Definition)
-	for _, name := range []string{"Ranking", "WeekGrid", "PeriodTotals", "TimeSeries"} {
+	for _, name := range []string{"Ranking", "WeekGrid", "PeriodTotals", "TimeSeries", "Gauge", "GaugeList"} {
 		if cards[name] == nil {
 			t.Fatalf("saved view lacks %s: %v", name, cards)
 		}

@@ -14,12 +14,16 @@ export const FieldSelect = ({
 }: {
   source: NumericSource;
   onChange: (field: string) => void;
-  kind?: "numeric" | "text" | "all";
+  kind?: "numeric" | "scaled" | "text" | "all";
 }) => {
   const fields = Object.entries(stateFields[source.entity_type] ?? {}).filter(
     ([, field]) =>
       kind === "all" ||
-      (kind === "text" ? isTextField(field) : isQuantityField(field))
+      (kind === "text" && isTextField(field)) ||
+      (kind === "scaled" &&
+        isQuantityField(field) &&
+        field.quantity.scale !== undefined) ||
+      (kind === "numeric" && isQuantityField(field))
   );
   if (fields.length < 2) {
     return null;

@@ -246,8 +246,10 @@ func authoringTree(node portableTreeNode) map[string]any {
 		flattenSeries(args, "series")
 	case "Ranking":
 		flattenRows(args)
-	case "WeekGrid", "TimeInRange", "PeriodTotals":
+	case "WeekGrid", "TimeInRange", "PeriodTotals", "Gauge":
 		flattenField(args)
+	case "GaugeList":
+		flattenRows(args)
 	case "AirPurifier":
 		flattenRoles(args)
 		args["entity_id"] = args["power"]
@@ -428,6 +430,14 @@ func catalogSupport(id devices.EntityID, typ devices.EntityTypeID) devices.Entit
 	//nolint:exhaustive // Other types use the empty Support fixture.
 	switch typ {
 	case devices.EntityTypeNumericsensorV1:
+		if suffix == "501" || suffix == "502" || suffix == "503" {
+			return devices.EntitySupport(
+				`{"state":{"minimum":1,"maximum":5,"unit":"1","scale":{"kind":"category","bands":[` +
+					`{"from":1,"words":"Low","concern":"normal"},{"from":2,"words":"Moderate","concern":"elevated"},` +
+					`{"from":3,"words":"High","concern":"elevated"},{"from":4,"words":"Very high","concern":"high"},` +
+					`{"from":5,"words":"Extreme","concern":"high"}]}},"operations":{}}`,
+			)
+		}
 		unit := "%RH"
 		switch suffix {
 		case "104":

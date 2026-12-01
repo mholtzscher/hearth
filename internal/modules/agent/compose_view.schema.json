@@ -109,6 +109,22 @@
         },
         {
           "type": "object", "required": ["type", "entity_id"], "additionalProperties": false,
+          "description": "One reading drawn as the named bands of the scale its Entity declares, such as pollen or mold level, air quality, UV index, or soil moisture. Use instead of Metric for an Entity that declares a scale; Hearth takes the bands and their words from the Entity. An Entity that declares none is rejected.",
+          "properties": {
+            "type": {"const": "Gauge"}, "entity_id": {"$ref": "#/$defs/entity", "description": "hearth.numericsensor/v1 Entity that declares a scale."},
+            "field": {"$ref": "#/$defs/field"}, "label": {"$ref": "#/$defs/label"}
+          }
+        },
+        {
+          "type": "object", "required": ["type", "title", "rows"], "additionalProperties": false,
+          "description": "2–8 readings that each declare a scale, such as tree, grass, and ragweed pollen with air quality, in one card, each row a bar of its bands. Use instead of several Gauges, and instead of a ReadingList or Ranking when the readings have scales; Hearth chooses the drawing.",
+          "properties": {
+            "type": {"const": "GaugeList"}, "title": {"$ref": "#/$defs/label"},
+            "rows": {"type": "array", "minItems": 2, "maxItems": 8, "items": {"$ref": "#/$defs/series_item"}, "description": "Distinct Entity fields that each declare a scale. The Entities need not share a unit."}
+          }
+        },
+        {
+          "type": "object", "required": ["type", "entity_id"], "additionalProperties": false,
           "description": "When one numeric field is usually high or low: its mean in three-hour blocks for each of the last 7 days. For when a yes/no field was true, use WeekPattern.",
           "properties": {
             "type": {"const": "WeekGrid"}, "entity_id": {"$ref": "#/$defs/entity", "description": "Entity with a numeric State field."},

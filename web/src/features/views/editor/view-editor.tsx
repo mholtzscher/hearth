@@ -11,6 +11,7 @@ import { CoverEditor } from "../cards/cover/editor";
 import { DeviceEditor } from "../cards/device/editor";
 import { ForecastEditor } from "../cards/forecast/editor";
 import { forecastTypes } from "../cards/forecast/schema";
+import { GaugeEditor, GaugeListEditor } from "../cards/gauge/editor";
 import { MediaPlayerEditor } from "../cards/media-player/editor";
 import { MetricEditor } from "../cards/metric/editor";
 import { OutsideNowEditor } from "../cards/outside-now/editor";
@@ -139,7 +140,7 @@ const LayoutChildren = ({
   </ol>
 );
 
-/** Editors for the chart-form cards. */
+/** Editors for the chart-form and gauge cards. */
 const ChartElementEditor = ({
   node,
   choices,
@@ -150,6 +151,23 @@ const ChartElementEditor = ({
   onChange: (value: ViewElement) => void;
 }) => {
   switch (node.type) {
+    case "Gauge": {
+      return (
+        <GaugeEditor
+          value={node.props}
+          onChange={(props) => onChange({ ...node, props })}
+        />
+      );
+    }
+    case "GaugeList": {
+      return (
+        <GaugeListEditor
+          value={node.props}
+          choices={choices}
+          onChange={(props) => onChange({ ...node, props })}
+        />
+      );
+    }
     case "WeekGrid": {
       return (
         <WeekGridEditor

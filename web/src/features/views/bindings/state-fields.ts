@@ -81,6 +81,11 @@ export const quantityField = (
   const selected = stateField(source);
   return selected && isQuantityField(selected) ? selected : undefined;
 };
+/** A numeric field whose Entity can declare a scale to draw its readings against. */
+export const scaleField = (source: EntitySource): QuantityField | undefined => {
+  const field = quantityField(source);
+  return field?.quantity.scale ? field : undefined;
+};
 export const textField = (source: EntitySource): TextField | undefined => {
   const selected = stateField(source);
   return selected && isTextField(selected) ? selected : undefined;

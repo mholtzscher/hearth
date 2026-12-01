@@ -113,6 +113,104 @@ const forecast = (number: number, daily: boolean): Entity => {
   );
 };
 
+type Band = NonNullable<Quantity["scale"]>["bands"][number];
+const bands = (
+  rows: [from: number, words: string, concern: Band["concern"]][]
+): Band[] => rows.map(([from, words, concern]) => ({ from, words, concern }));
+
+/** AccuWeather's pollen and mold levels, as the adapter writes them out. */
+export const pollenBands = bands([
+  [1, "Low", "normal"],
+  [2, "Moderate", "elevated"],
+  [3, "High", "elevated"],
+  [4, "Very high", "high"],
+  [5, "Extreme", "high"],
+]);
+/** AccuWeather's air-quality levels. */
+export const airQualityBands = bands([
+  [1, "Good", "normal"],
+  [2, "Moderate", "elevated"],
+  [3, "Unhealthy for sensitive groups", "elevated"],
+  [4, "Unhealthy", "high"],
+  [5, "Very unhealthy", "high"],
+  [6, "Hazardous", "high"],
+]);
+const usAqiBands = bands([
+  [0, "Good", "normal"],
+  [51, "Moderate", "elevated"],
+  [101, "Unhealthy for sensitive groups", "elevated"],
+  [151, "Unhealthy", "high"],
+  [201, "Very unhealthy", "high"],
+  [301, "Hazardous", "high"],
+]);
+const whoUvBands = bands([
+  [0, "Low", "normal"],
+  [3, "Moderate", "elevated"],
+  [6, "High", "elevated"],
+  [8, "Very high", "high"],
+  [11, "Extreme", "high"],
+]);
+const epaPm25Bands = bands([
+  [0, "Good", "normal"],
+  [9.1, "Moderate", "elevated"],
+  [35.5, "Unhealthy for sensitive groups", "elevated"],
+  [55.5, "Unhealthy", "high"],
+  [125.5, "Very unhealthy", "high"],
+  [225.5, "Hazardous", "high"],
+]);
+/** A written-out continuous scale with no concern: soil is simply dry or wet. */
+const soilBands = bands([
+  [0, "Dry", "neutral"],
+  [20, "Moist", "neutral"],
+  [60, "Wet", "neutral"],
+]);
+
+/** A numeric sensor that declares a scale: the support names it, Core resolves it. */
+const scaledEntity = (
+  number: number,
+  name: string,
+  value: number,
+  options: {
+    unit: string;
+    label?: string;
+    fraction?: number;
+    minimum: number;
+    maximum: number;
+    declared: Record<string, unknown>;
+    resolved: NonNullable<Quantity["scale"]>;
+  }
+): Entity =>
+  entity(number, "numericsensor", name, value, {
+    device: 5,
+    quantity: {
+      unit: options.unit,
+      label: options.label ?? "",
+      fraction_digits: options.fraction ?? 0,
+      range: { minimum: options.minimum, maximum: options.maximum },
+      scale: options.resolved,
+    },
+    support: {
+      minimum: options.minimum,
+      maximum: options.maximum,
+      unit: options.unit,
+      scale: options.declared,
+    },
+  });
+
+const categoryEntity = (
+  number: number,
+  name: string,
+  level: number,
+  levels: Band[]
+): Entity =>
+  scaledEntity(number, name, level, {
+    unit: "1",
+    minimum: 1,
+    maximum: levels.length,
+    declared: { kind: "category", bands: levels },
+    resolved: { kind: "category", bands: levels },
+  });
+
 /** A new mutable household for every story; Command effects never cross stories. */
 export const createEntities = (): Entity[] => {
   const ranged = (unit: string, max: number, label = unit, fraction = 1) =>
@@ -197,6 +295,45 @@ export const createEntities = (): Entity[] => {
     }),
     forecast(201, false),
     forecast(202, true),
+    categoryEntity(701, "Tree pollen", 4, pollenBands),
+    categoryEntity(702, "Grass pollen", 2, pollenBands),
+    categoryEntity(703, "Ragweed pollen", 1, pollenBands),
+    categoryEntity(704, "Air quality", 3, airQualityBands),
+    scaledEntity(705, "Outdoor AQI", 112, {
+      unit: "index",
+      minimum: 0,
+      maximum: 500,
+      declared: { standard: "us_aqi" },
+      resolved: { kind: "continuous", standard: "us_aqi", bands: usAqiBands },
+    }),
+    scaledEntity(706, "UV index", 7, {
+      unit: "index",
+      minimum: 0,
+      maximum: 15,
+      declared: { standard: "who_uv" },
+      resolved: { kind: "continuous", standard: "who_uv", bands: whoUvBands },
+    }),
+    scaledEntity(707, "Tomato bed", 38, {
+      unit: "%",
+      label: "%",
+      minimum: 0,
+      maximum: 100,
+      declared: { kind: "continuous", bands: soilBands },
+      resolved: { kind: "continuous", bands: soilBands },
+    }),
+    scaledEntity(708, "Bedroom PM2.5", 6.2, {
+      unit: "µg/m³",
+      label: "µg/m³",
+      fraction: 1,
+      minimum: 0,
+      maximum: 500,
+      declared: { standard: "epa_pm25_2024" },
+      resolved: {
+        kind: "continuous",
+        standard: "epa_pm25_2024",
+        bands: epaPm25Bands,
+      },
+    }),
     entity(301, "power", "Purifier power", true, { device: 1, writable: true }),
     numericEntity(302, "PM2.5", 7, "µg/m³", 500, 1),
     numericEntity(303, "Filter life", 6, "%", 100, 1),
@@ -540,6 +677,22 @@ export const catalogExamples = {
       fan_level: source(305, "hearth.enumsetting/v1"),
       display: power(306),
       child_lock: power(307),
+    },
+  },
+  Gauge: {
+    type: "Gauge",
+    props: { label: "Tree pollen", source: numeric(701) },
+  },
+  GaugeList: {
+    type: "GaugeList",
+    props: {
+      title: "Allergy forecast",
+      rows: [
+        { label: "Tree", source: numeric(701) },
+        { label: "Grass", source: numeric(702) },
+        { label: "Ragweed", source: numeric(703) },
+        { label: "Air quality", source: numeric(704) },
+      ],
     },
   },
 } satisfies { [K in ViewElement["type"]]: Extract<ViewElement, { type: K }> };

@@ -62,6 +62,10 @@ func newChartFormProps(kind string) composeProps {
 	switch kind {
 	case rankingNode:
 		return &rankingProps{}
+	case gaugeNode:
+		return &gaugeProps{}
+	case gaugeListNode:
+		return &gaugeListProps{}
 	case weekGridNode:
 		return &weekGridProps{}
 	case timeInRangeNode:
@@ -282,6 +286,38 @@ func (p *rankingProps) compile(c *cardCompiler) cardProps {
 	props := cardProps{viewTitleProperty: p.Title, rowsProperty: rows}
 	props.optionalText("range", p.Range)
 	return props
+}
+
+// gaugeProps draws one scaled reading; Core resolves the scale from the Entity.
+type gaugeProps struct {
+	entityField
+
+	Label string `json:"label"`
+}
+
+func (p *gaugeProps) compile(c *cardCompiler) cardProps {
+	props := labeledProps(p.Label)
+	props["source"] = c.scalar(p.entityField, "")
+	return props
+}
+
+type gaugeListProps struct {
+	Title string       `json:"title"`
+	Rows  []seriesItem `json:"rows"`
+}
+
+func (p *gaugeListProps) compile(c *cardCompiler) cardProps {
+	rows := make([]cardProps, 0, len(p.Rows))
+	for i, item := range p.Rows {
+		source := c.scalar(item.entityField, fmt.Sprintf("/rows/%d", i))
+		if c.err != nil {
+			break
+		}
+		props := labeledProps(item.Label)
+		props["source"] = source
+		rows = append(rows, props)
+	}
+	return cardProps{viewTitleProperty: p.Title, rowsProperty: rows}
 }
 
 type weekGridProps struct{ readingRow }

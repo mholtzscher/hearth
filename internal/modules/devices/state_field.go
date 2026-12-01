@@ -247,6 +247,19 @@ func ResolveRange(field NumericField, support json.RawMessage) (ResolvedRange, e
 	return ResolvedRange{Minimum: minimum, Maximum: maximum}, nil
 }
 
+// DeclaresScale reports whether an Entity's support names the scale its field
+// can declare: false for a field that takes no scale or support that omits it.
+func DeclaresScale(field NumericField, support json.RawMessage) (bool, error) {
+	if field.Scale == nil {
+		return false, nil
+	}
+	value, found, err := supportReferenceValue(support, field.Scale.Path)
+	if err != nil {
+		return false, err
+	}
+	return found && value != nil, nil
+}
+
 func resolveBound(bound RangeBound, support json.RawMessage) (float64, error) {
 	switch bound := bound.(type) {
 	case LiteralBound:

@@ -234,6 +234,29 @@ annotation (literal bounds or required numeric support references). Bounds use
 the reading's display unit. A value outside them remains visible and is named
 Above/Below the range; the marker pins to the track's endpoint.
 
+Gauge binds one numeric field with an optional label and draws it against the
+named bands its Entity declares, such as pollen or mold level, air quality, UV
+index, or soil moisture. The field must be one that can declare a scale (today
+the root of a `hearth.numericsensor/v1` Entity, through `state.scale`), and the
+Entity's support must declare one; the validator rejects the binding otherwise,
+and a stored view whose Entity later loses its scale shows the value with "No
+scale for this reading". Core resolves the scale into the reading's quantity
+metadata, in the household display unit. Every band takes an equal share of the
+bar. A category scale marks its whole level; a continuous one interpolates the
+value within its band and adds a tick. Each band's concern (neutral, normal,
+elevated, high) sets its tone, and band words always carry a dot. Hovering,
+tapping, or focusing the bar and pressing the arrow keys names each band, its
+extent, and the current value in a tooltip; Escape closes it. Every slot has a
+fixed height, so a Gauge's height depends only on its width, and it joins the
+160px tile grids with Metric and State. Status words stay on the card's reserved
+last line rather than the header.
+
+GaugeList has a title and 2–8 rows of distinct scaled fields, each with an
+optional label. It draws each row as a bar of its bands in which every band up
+to the current one fills in its own tone, so the longest bar is the worst row.
+Rows use two columns from a 460px content width, and each row's status stays on
+its own meta line.
+
 Device cards bind `device:{kind:"device",device_id}` and optionally override
 their title with `label`. They read the Device's live membership, skipping event
 sources and unknown types. Each State-bearing Entity contributes its primary
@@ -474,7 +497,7 @@ to override the speaker's name and `layout:"tile"` for a compact control.
 Grid accepts 1–4 columns as a ceiling. Two kinds of grid use a 160px minimum
 and can retain two columns on phones: grids made only of ToggleTiles,
 tile-layout AirPurifiers, Covers, and MediaPlayers, and grids made only of
-Metric and State cards. Other grids keep the 248px minimum and single-column
+Metric, State, and Gauge cards. Other grids keep the 248px minimum and single-column
 phone layout.
 Metering ToggleTiles span the full row on phones, with tighter spacing and the
 measurement opposite the power State.
