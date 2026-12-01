@@ -35,6 +35,9 @@ func TestQuantityPresentationExamples(t *testing.T) {
 		{name: "unclassified rate", id: devices.EntityTypeNumericsensorV1, support: `{"state":{"unit":"mm/h","minimum":0,"maximum":100}}`, value: `2.54`, want: 2.54, unit: "mm/h", label: "mm/h", digits: 1},
 		{name: "integer percentage", id: devices.EntityTypeBrightnessV1, support: `{}`, value: `80`, want: 80, unit: "%", label: "%", digits: 0},
 		{name: "humidity", id: devices.EntityTypeRelativehumidityV1, support: `{}`, value: `45.123`, want: 45.123, unit: "%", label: "%", digits: 1},
+		{name: "category level", id: devices.EntityTypeNumericsensorV1, support: `{"state":{"unit":"1","quantity_kind":"category_level","minimum":1,"maximum":5}}`, value: `4`, want: 4, unit: "1", label: "", digits: 0},
+		{name: "allergen concentration", id: devices.EntityTypeNumericsensorV1, support: `{"state":{"unit":"/m³","quantity_kind":"allergen_concentration","minimum":0,"maximum":1000000}}`, value: `4759`, want: 4759, unit: "/m³", label: "/m³", digits: 0},
+		{name: "unclassified dimensionless", id: devices.EntityTypeNumericsensorV1, support: `{"state":{"unit":"1","minimum":1,"maximum":5}}`, value: `4`, want: 4, unit: "1", label: "", digits: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

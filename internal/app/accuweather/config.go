@@ -1,0 +1,71 @@
+// Package accuweather assembles the AccuWeather allergy companion process.
+package accuweather
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	allergy "github.com/mholtzscher/hearth/internal/adapters/accuweather"
+	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
+)
+
+type LocationConfig struct {
+	Name      string   `yaml:"name"`
+	Latitude  *float64 `yaml:"latitude"`
+	Longitude *float64 `yaml:"longitude"`
+}
+
+type Config struct {
+	AdapterID    string         `yaml:"adapter_id"`
+	NATSURL      string         `yaml:"nats_url"`
+	Location     LocationConfig `yaml:"location"`
+	PollInterval *time.Duration `yaml:"poll_interval"`
+}
+
+const (
+	maximumSecretBytes  = 4096
+	defaultPollInterval = time.Hour
+)
+
+func (c Config) Validate() error {
+	if err := platformconfig.ValidateSlug("adapter_id", c.AdapterID); err != nil {
+		return err
+	}
+	if err := platformconfig.ValidateNATSURL(c.NATSURL); err != nil {
+		return err
+	}
+	_, err := c.runtimeConfig()
+	return err
+}
+
+func (c Config) runtimeConfig() (allergy.Config, error) {
+	if c.Location.Latitude == nil || c.Location.Longitude == nil {
+		return allergy.Config{}, errors.New("latitude and longitude are required")
+	}
+	interval := defaultPollInterval
+	if c.PollInterval != nil {
+		interval = *c.PollInterval
+	}
+	config := allergy.Config{LocationName: strings.TrimSpace(c.Location.Name), Latitude: *c.Location.Latitude,
+		Longitude: *c.Location.Longitude, PollInterval: interval}
+	return config, config.Validate()
+}
+
+// APIKeyVariable names the only source of the AccuWeather API key.
+const APIKeyVariable = "HEARTH_ACCUWEATHER_API_KEY" //nolint:gosec // A variable name, not a credential.
+
+// loadAPIKey reads the key once at startup so it never enters serializable
+// Config. Errors name only the variable, never its value.
+func loadAPIKey() (string, error) {
+	key := strings.TrimSpace(os.Getenv(APIKeyVariable))
+	if key == "" {
+		return "", errors.New(APIKeyVariable + " is required")
+	}
+	if len(key) > maximumSecretBytes || !utf8.ValidString(key) || strings.ContainsAny(key, "\r\n") {
+		return "", errors.New(APIKeyVariable + " must be single-line text of at most 4096 bytes")
+	}
+	return key, nil
+}
