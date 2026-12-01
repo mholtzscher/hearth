@@ -72,7 +72,7 @@ const graphEntity = (
 };
 
 /** The Entities the graph stories describe, as Core lists them. */
-export const graphEntities: Entity[] = [
+const graphEntities: Entity[] = [
   graphEntity(701, 701, "Motion", "binarysensor", false),
   graphEntity(702, 702, "Porch light", "power", false, { set: {} }),
   graphEntity(
@@ -620,95 +620,6 @@ export const goodnightDocument: AutomationDocument = readAutomationDocument(`{
       "destination_id": "${destinationId}",
       "title": "Goodnight",
       "message": "The house is settled."
-    }
-  ]
-}`);
-
-/** No Triggers and no Conditions: it runs only when someone starts it. */
-export const manualDocument: AutomationDocument = readAutomationDocument(`{
-  "name": "Movie night",
-  "enabled": true,
-  "triggers": [],
-  "steps": [
-    {
-      "id": "living-dim",
-      "kind": "command",
-      "entity_id": "${entityId(707)}",
-      "operation": "set",
-      "parameters": {
-        "value": false
-      }
-    },
-    {
-      "id": "tv-on",
-      "kind": "command",
-      "entity_id": "${entityId(709)}",
-      "operation": "set",
-      "parameters": {
-        "value": true
-      }
-    },
-    {
-      "id": "remember",
-      "kind": "set_variables",
-      "assignments": {
-        "movie": true
-      }
-    }
-  ]
-}`);
-
-/**
- * Parts with no plain form: an expression check, a colour and a seek Command,
- * and an expression-valued message. Plain wording shows them exactly.
- */
-export const fallbackDocument: AutomationDocument = readAutomationDocument(`{
-  "name": "Reading corner",
-  "enabled": true,
-  "triggers": [
-    {
-      "id": "double",
-      "kind": "entity_event",
-      "entity_id": "${entityId(704)}",
-      "event_name": "double_press"
-    }
-  ],
-  "variables": { "reading": true },
-  "steps": [
-    {
-      "id": "reading-time",
-      "kind": "if",
-      "conditions": { "id": "reading", "kind": "expression", "expr": "vars.reading" },
-      "then": [
-        {
-          "id": "warm-light",
-          "kind": "command",
-          "entity_id": "${entityId(12)}",
-          "operation": "set",
-          "parameters": { "hue": 30, "saturation": 60 }
-        },
-        {
-          "id": "rewind",
-          "kind": "command",
-          "entity_id": "${entityId(601)}",
-          "operation": "seek",
-          "parameters": { "position_seconds": 0 }
-        }
-      ]
-    },
-    {
-      "id": "lamp-on",
-      "kind": "command",
-      "entity_id": "${entityId(14)}",
-      "operation": "set",
-      "parameters": { "value": true }
-    },
-    {
-      "id": "tell",
-      "kind": "notification",
-      "destination_id": "${destinationId}",
-      "title": "Reading corner",
-      "message_expr": "'Reading mode: ' + string(vars.reading)"
     }
   ]
 }`);

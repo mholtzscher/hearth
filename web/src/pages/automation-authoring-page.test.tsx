@@ -7,8 +7,12 @@ import {
   within,
 } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  setAutomationName,
+  stubFlowLayout,
+} from "../features/automations/flow/flow-test-dom";
 import { WorkspaceProvider } from "../features/workspace/workspace";
 import AutomationDetailPage from "./automation-detail-page";
 
@@ -62,10 +66,11 @@ const openEditor = async () => {
   fireEvent.click(
     await screen.findByRole("button", { name: "Edit Automation" })
   );
-  return screen.findByLabelText("Name");
+  await screen.findByRole("region", { name: "Automation canvas" });
 };
 
 describe("automation authoring", () => {
+  beforeEach(stubFlowLayout);
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
@@ -91,9 +96,7 @@ describe("automation authoring", () => {
     });
     mount();
     await openEditor();
-    fireEvent.change(await screen.findByLabelText("Name"), {
-      target: { value: "My retained draft" },
-    });
+    await setAutomationName("My retained draft");
     gone = true;
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     await screen.findByText("automation resource not found");
@@ -138,9 +141,7 @@ describe("automation authoring", () => {
     });
     mount();
     await openEditor();
-    fireEvent.change(await screen.findByLabelText("Name"), {
-      target: { value: "Changed" },
-    });
+    await setAutomationName("Changed");
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() =>
       expect(
@@ -153,10 +154,9 @@ describe("automation authoring", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show Step refresh" }));
     await waitFor(() =>
       expect(
-        (
-          document.activeElement?.closest(
-            "[data-automation-step-id]"
-          ) as HTMLElement | null
+        // Focus lands on the Step's card on the flow.
+        document.activeElement?.querySelector<HTMLElement>(
+          "[data-automation-step-id]"
         )?.dataset.automationStepId
       ).toBe("refresh")
     );

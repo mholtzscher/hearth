@@ -612,7 +612,7 @@ export const unreachedWords = (upcoming: boolean): RunWords => ({
 
 // Start and admission
 
-/** What started a Run, in words; matched Triggers are worded by the graph's start node. */
+/** What started a Run, in words; matched Triggers are worded on the flow's When card. */
 export const causeWords = (
   facts: PlainFacts,
   cause: AutomationAdmissionCause,

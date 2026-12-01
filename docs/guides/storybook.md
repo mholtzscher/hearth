@@ -129,13 +129,13 @@ explicit `title` for the catalog category, independent of the source folder:
 `Components/<Component>` for shared UI and compositions,
 `Components/Cards/<Component>` for cards, `Components/Controls/<Component>` for
 feature controls, `Components/Editors/<Component>` for editors,
-`Components/Automations/<Part>` for the Automation graph and its companions,
+`Components/Automations/<Part>` for the Automation flow and its companions,
 `Pages/<Page>` for routed screens (`Pages/Automations/<Page>` for Automations),
 and `Application/<Journey>` for application scenarios. Keep the story
 colocated with its source owner. When one component's stories outgrow a list
 of about ten, split them into one file per sidebar group, keep `title`,
 `component`, and `tags` literal in each, share setup and play helpers through
-one colocated module (as `graph-story-helpers.tsx` does), and add the groups'
+one colocated module (as `flow-story-helpers.tsx` does), and add the groups'
 order to `storySort` in `.storybook/preview.tsx`. Prefer
 direct component stories for discoverable props, with
 renderer/composition stories for catalog layouts. Add a play function when it

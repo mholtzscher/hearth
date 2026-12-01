@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { expect } from "storybook/test";
 
 import { expectNoHorizontalOverflow } from "../../.storybook/play";
 import { Button } from "./button";
@@ -32,5 +33,20 @@ export const Phone: Story = {
   },
   play: async ({ canvasElement }) => {
     await expectNoHorizontalOverflow(canvasElement);
+  },
+};
+
+/** A short state beside the title, as an Automation's page shows On or Off. */
+export const WithStatus: Story = {
+  args: {
+    title: "Goodnight routine",
+    status: <span className="text-muted-foreground">On · runs by itself</span>,
+    description: undefined,
+  },
+  play: async ({ canvas }) => {
+    await expect(canvas.getByRole("heading", { level: 1 })).toHaveTextContent(
+      "Goodnight routine"
+    );
+    await expect(canvas.getByText("On · runs by itself")).toBeVisible();
   },
 };

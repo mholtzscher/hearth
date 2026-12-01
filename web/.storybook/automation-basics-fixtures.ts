@@ -1,7 +1,6 @@
 import type {
   AutomationCondition,
   AutomationDefinition,
-  AutomationHistoryEntry,
   AutomationStep,
   AutomationTrigger,
 } from "../src/api/types";
@@ -9,15 +8,13 @@ import { readAutomationDocument } from "../src/features/automations/document";
 import type { AutomationDocument } from "../src/features/automations/document";
 import { destinationId } from "./automation-fixtures";
 import { porchOffAutomationId } from "./automation-graph-fixtures";
-import { id, runEntry, Trace } from "./automation-run-fixtures";
 import { entityId } from "./fixtures";
 
 /**
  * The smallest real Automations that each show one control-flow construct, for
- * the graph's Basics stories. They reuse the graph stories' Entities (701 to
- * 715), are validated by `readAutomationDocument` like every fixture, and do
- * not execute. Run fixtures fall on the fixture household's wall clock
- * (America/New_York) before the preview's fixed clock.
+ * the flow layout tests. They reuse the graph stories' Entities (701 to 715),
+ * are validated by `readAutomationDocument` like every fixture, and do not
+ * execute.
  */
 
 // Entities from the graph fixtures, by what they are.
@@ -456,7 +453,7 @@ export const everyStepKind = automation("Every kind of Step", {
   ] as AutomationStep[],
 });
 
-/** Branching basics in one Automation, for the phone story. */
+/** Branching basics in one Automation. */
 export const branchingBasics = automation("Branching basics", {
   steps: [
     darkCheck("dark", [lightOn], [lightOff]),
@@ -474,127 +471,3 @@ export const branchingBasics = automation("Branching basics", {
     ),
   ],
 });
-
-// Runs: every way through each branching construct.
-
-const automationId = id("aut", 40);
-let runNumber = 400;
-const ranOn = (
-  document: AutomationDocument,
-  build: (trace: Trace) => Trace,
-  start = "2026-11-08T23:00:00Z",
-  failure?: string
-): AutomationHistoryEntry => {
-  runNumber += 1;
-  const trace = build(new Trace(start));
-  return runEntry(
-    { id: automationId, snapshot: document.definition },
-    {
-      id: id("arn", runNumber),
-      cause: { kind: "schedule" },
-      matched_trigger_ids: ["evening"],
-      started_at: start,
-      condition_decision: { mode: "not_configured", bypass_requested: false },
-      executions: trace.executions,
-      completed_at: trace.now,
-      ...(failure
-        ? { status: "failed", failure_code: failure }
-        : { status: "succeeded" }),
-    }
-  );
-};
-const dark = (value: number) => [{ id: "is-dark", entity: illuminance, value }];
-const light = (trace: Trace, stepId: string, value: boolean) =>
-  trace.command(stepId, { value });
-
-export const ifWithoutElseYes = ranOn(ifWithoutElse, (trace) =>
-  light(trace.ifStep("dark", "then", dark(4)), "light-on", true).command(
-    "tv-off",
-    { value: false }
-  )
-);
-export const ifWithoutElseNo = ranOn(ifWithoutElse, (trace) =>
-  trace.ifStep("dark", "else", dark(40)).command("tv-off", { value: false })
-);
-export const ifWithElseYes = ranOn(ifWithElse, (trace) =>
-  light(trace.ifStep("dark", "then", dark(4)), "light-on", true).command(
-    "tv-off",
-    { value: false }
-  )
-);
-export const ifWithElseNo = ranOn(ifWithElse, (trace) =>
-  light(trace.ifStep("dark", "else", dark(40)), "light-off", false).command(
-    "tv-off",
-    { value: false }
-  )
-);
-
-const reading = (value: number) => ({
-  freezing: {
-    branch: "very-dark",
-    leaf: { id: "below-two", entity: illuminance, value },
-  },
-  dim: { branch: "dim", leaf: { id: "below-ten", entity: illuminance, value } },
-  dusk: {
-    branch: "dusk",
-    leaf: { id: "below-fifty", entity: illuminance, value },
-  },
-});
-
-export const chooseFirstBranch = ranOn(chooseWithThreeBranches, (trace) =>
-  trace
-    .choose("light", "very-dark", [reading(1).freezing])
-    .command("living-on", { value: true })
-    .command("tv-off", { value: false })
-);
-export const chooseLaterBranch = ranOn(chooseWithThreeBranches, (trace) =>
-  trace
-    .choose("light", "dusk", [
-      reading(30).freezing,
-      reading(30).dim,
-      reading(30).dusk,
-    ])
-    .command("kitchen-on", { value: true })
-    .command("tv-off", { value: false })
-);
-export const chooseDefault = ranOn(chooseWithThreeBranches, (trace) =>
-  trace
-    .choose("light", "default", [
-      reading(80).freezing,
-      reading(80).dim,
-      reading(80).dusk,
-    ])
-    .command("light-off", { value: false })
-    .command("tv-off", { value: false })
-);
-export const chooseNothingMatched = ranOn(chooseWithoutDefault, (trace) =>
-  trace
-    .choose("light", "none", [reading(80).freezing, reading(80).dim])
-    .command("tv-off", { value: false })
-);
-
-const unlocked = (value: string) => [
-  { id: "unlocked", entity: frontDoor, value },
-];
-export const ifInsideIfInnerNo = ranOn(ifInsideIf, (trace) =>
-  trace
-    .ifStep("door", "then", unlocked("unlocked"))
-    .command("lock", { value: "locked" })
-    .ifStep("dark", "else", dark(40))
-    .command("tv-off", { value: false })
-);
-export const ifInsideIfOuterNo = ranOn(ifInsideIf, (trace) =>
-  trace
-    .ifStep("door", "else", unlocked("locked"))
-    .command("tv-off", { value: false })
-);
-/** Outer Yes, and locking failed inside it: the Run stopped inside the outer check's Steps. */
-export const ifInsideIfStoppedInside = ranOn(
-  ifInsideIf,
-  (trace) =>
-    trace
-      .ifStep("door", "then", unlocked("unlocked"))
-      .command("lock", { value: "locked" }, { failed: "entity_unavailable" }),
-  undefined,
-  "entity_unavailable"
-);

@@ -1,0 +1,570 @@
+import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useState } from "react";
+import type { ComponentProps } from "react";
+import { expect, fn, userEvent, waitFor, within } from "storybook/test";
+
+import {
+  goodnightDocument,
+  hallwayDocument,
+  porchDocument,
+} from "../../../../.storybook/automation-graph-fixtures";
+import { readAutomationDocument } from "../document";
+import { AutomationFlow } from "./automation-flow";
+import { cards, flowMeta, node, phone, placed } from "./flow-story-helpers";
+
+const meta = {
+  title: "Components/Automations/Flow/Editing",
+  component: AutomationFlow,
+  tags: ["ai-generated"],
+  decorators: flowMeta.decorators,
+  beforeEach: flowMeta.beforeEach,
+  args: {
+    document: hallwayDocument,
+    variant: "panel",
+    mode: "edit",
+    onChange: fn(),
+    headingLevel: 2,
+    showHeading: true,
+  },
+  parameters: {
+    docs: {
+      description: {
+        component:
+          "Editing on the canvas: + inserts, dragging moves, and the panel beside a card edits it. Every edit is validated.",
+      },
+    },
+  },
+} satisfies Meta<typeof AutomationFlow>;
+export default meta;
+type Story = StoryObj<typeof meta>;
+
+/** A host that renders again on every validity report, with a new callback each time. */
+const RerenderingHost = (props: ComponentProps<typeof AutomationFlow>) => {
+  const [, setReports] = useState(0);
+  return (
+    <AutomationFlow
+      {...props}
+      onValidityChange={(valid) => {
+        props.onValidityChange?.(valid);
+        setReports((count) => count + 1);
+      }}
+    />
+  );
+};
+
+/** Ready to edit: a + on every line, Undo and Redo above. */
+export const Hallway: Story = {
+  play: async ({ canvas, canvasElement }) => {
+    await placed(canvasElement);
+    const pluses = await canvas.findAllByRole("button", {
+      name: "Add a Step here",
+    });
+    await expect(pluses.length).toBeGreaterThan(3);
+    await expect(canvas.getByRole("button", { name: "Undo" })).toBeDisabled();
+  },
+};
+
+/** Press + under the Only if, add a Check, then give it Steps for No. */
+export const InsertACheck: Story = {
+  name: "Insert a check",
+  play: async ({ args, canvas, canvasElement }) => {
+    const body = within(canvasElement.ownerDocument.body);
+    await placed(canvasElement);
+    const before = cards(canvasElement);
+    const [first] = await canvas.findAllByRole("button", {
+      name: "Add a Step here",
+    });
+    await userEvent.click(first);
+    await userEvent.click(await body.findByRole("button", { name: /^Check/u }));
+    await waitFor(() => expect(cards(canvasElement)).toBe(before + 2));
+    await expect(args.onChange).toHaveBeenCalled();
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Add Steps for No" })
+    );
+    await waitFor(() => expect(cards(canvasElement)).toBe(before + 3));
+    await userEvent.click(canvas.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(cards(canvasElement)).toBe(before + 2));
+  },
+};
+
+/** Click the Only if: the condition editor opens beside it; removing it drops the check. */
+export const EditTheOnlyIf: Story = {
+  name: "Edit the Only if",
+  play: async ({ canvas, canvasElement }) => {
+    await placed(canvasElement);
+    const before = cards(canvasElement);
+    await userEvent.click(await canvas.findByLabelText(/^Only if:/u));
+    await expect(await canvas.findByText("Condition type")).toBeVisible();
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Remove Only if" })
+    );
+    await waitFor(() => expect(cards(canvasElement)).toBe(before - 1));
+  },
+};
+
+/** A Wait edits its duration on its own card. */
+export const EditAWaitOnItsCard: Story = {
+  name: "Edit a Wait on its card",
+  play: async ({ canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "settle"));
+    const duration = await within(
+      node(canvasElement, "settle")
+    ).findByLabelText("Duration");
+    await userEvent.clear(duration);
+    await userEvent.type(duration, "5{Enter}");
+    await expect(
+      await canvas.findByRole("article", { name: /^Wait: Wait 5 minutes/u })
+    ).toBeVisible();
+  },
+};
+
+/** Deleting the only Step of a Yes side is refused, with the reason. */
+export const RefusedEdit: Story = {
+  name: "Refused edit",
+  args: { document: porchDocument },
+  play: async ({ canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "motion-alert"));
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Delete" })
+    );
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      "A path needs at least one Step"
+    );
+  },
+};
+
+/** The Continue card on an empty side adds that side's first Step. */
+export const FillAnEmptySide: Story = {
+  name: "Fill an empty side",
+  args: { document: porchDocument },
+  play: async ({ canvas, canvasElement }) => {
+    const body = within(canvasElement.ownerDocument.body);
+    await placed(canvasElement);
+    const before = cards(canvasElement);
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "No: continue. Add Steps" })
+    );
+    await userEvent.click(
+      await body.findByRole("button", { name: /^Message/u })
+    );
+    await waitFor(() => expect(cards(canvasElement)).toBe(before + 1));
+  },
+};
+
+/** On a phone the editor opens as a bottom sheet; Move up stands in for dragging. */
+export const OnAPhone: Story = {
+  name: "On a phone",
+  globals: phone,
+  play: async ({ canvasElement }) => {
+    const body = within(canvasElement.ownerDocument.body);
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "dim"));
+    const sheet = await body.findByRole("dialog");
+    const box = sheet.getBoundingClientRect();
+    await expect(box.bottom).toBeLessThanOrEqual(window.innerHeight + 1);
+    await expect(box.width).toBeLessThanOrEqual(window.innerWidth);
+    await userEvent.click(
+      within(sheet).getByRole("button", { name: "Move up" })
+    );
+    await waitFor(() => {
+      const settle = node(canvasElement, "settle").getBoundingClientRect();
+      const dim = node(canvasElement, "dim").getBoundingClientRect();
+      expect(dim.top).toBeLessThan(settle.top);
+    });
+    await expect(
+      canvasElement.querySelector(".react-flow__node.draggable")
+    ).toBeNull();
+  },
+};
+
+/** On a phone the sheet covers the card, so a Wait's duration is in the sheet. */
+export const EditAWaitOnAPhone: Story = {
+  name: "Edit a Wait on a phone",
+  globals: phone,
+  play: async ({ args, canvasElement }) => {
+    const body = within(canvasElement.ownerDocument.body);
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "settle"));
+    const sheet = await body.findByRole("dialog");
+    const duration = within(sheet).getByLabelText("Duration");
+    await userEvent.clear(duration);
+    await userEvent.type(duration, "5{Enter}");
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: expect.stringMatching(/"duration_ms":\s*300000\b/u),
+        })
+      )
+    );
+  },
+};
+
+/** Text a field can't accept holds Save back once, even when the host renders again. */
+export const InvalidTextReportedOnce: Story = {
+  name: "Invalid text reported once",
+  args: { onValidityChange: fn() },
+  render: (args) => <RerenderingHost {...args} />,
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(await canvas.findByLabelText(/^Only if:/u));
+    const operand = await canvas.findByLabelText(/^Operand/u);
+    await userEvent.clear(operand);
+    await userEvent.type(operand, "{{");
+    await waitFor(() =>
+      expect(args.onValidityChange).toHaveBeenLastCalledWith(false)
+    );
+    await expect(await canvas.findByRole("alert")).toBeVisible();
+    await userEvent.type(operand, "{{");
+    // Valid when the panel opened, then invalid once: no reset on each render.
+    await expect(args.onValidityChange).toHaveBeenCalledTimes(2);
+  },
+};
+
+/** The first choice that matches runs, so choices move up and down. */
+export const ReorderChoices: Story = {
+  name: "Reorder choices",
+  args: { document: goodnightDocument },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "heating"));
+    await expect(
+      await canvas.findByRole("button", { name: "Move up choice 1" })
+    ).toBeDisabled();
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Move down choice 1" })
+    );
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: expect.stringMatching(/"id": "cold"[\s\S]*"id": "freezing"/u),
+        })
+      )
+    );
+  },
+};
+
+const exactDocument = readAutomationDocument(
+  `{"name":"Exact","enabled":false,"triggers":[],"steps":[{"id":"remember","kind":"set_variables","assignments":{"large":9007199254740993}},{"id":"pause","kind":"delay","duration_ms":1000}]}`
+);
+
+/** Editing a Step as JSON keeps numbers exactly as written. */
+export const ExactJson: Story = {
+  name: "Exact JSON",
+  args: { document: exactDocument },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "remember"));
+    await userEvent.click(await canvas.findByText("Edit as JSON"));
+    const editor = canvas.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Edit as JSON",
+    });
+    const source = editor.value;
+    await expect(source).toContain("9007199254740993");
+    await userEvent.clear(editor);
+    await userEvent.click(editor);
+    await userEvent.paste(source.replace('"remember"', '"keep"'));
+    await userEvent.click(canvas.getByRole("button", { name: "Apply" }));
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: expect.stringContaining('"large": 9007199254740993'),
+        })
+      )
+    );
+  },
+};
+
+/** Selecting a low card pans until the panel hanging beside it fits too. */
+export const PanelFitsOnScreen: Story = {
+  name: "Panel fits on screen",
+  play: async ({ canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "tell"));
+    const frame = canvasElement.querySelector(".react-flow");
+    await waitFor(
+      () => {
+        const panel = canvasElement.querySelector(".react-flow__node-toolbar");
+        expect(panel).not.toBeNull();
+        expect(panel?.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+          (frame?.getBoundingClientRect().bottom ?? 0) + 1
+        );
+        // The pan is animated; a busy machine can take longer than the default.
+      },
+      { timeout: 3000 }
+    );
+  },
+};
+
+/** A refused Parameters edit stays on screen and holds Save back until reset. */
+export const RefusedTextHoldsSave: Story = {
+  name: "Refused text holds Save",
+  args: { onValidityChange: fn() },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "dim"));
+    const parameters = await canvas.findByLabelText("Parameters");
+    await userEvent.clear(parameters);
+    await userEvent.type(parameters, "{{{Enter}");
+    await expect(parameters).toHaveAttribute("aria-invalid", "true");
+    await expect(parameters).toHaveValue("{");
+    await waitFor(() =>
+      expect(args.onValidityChange).toHaveBeenLastCalledWith(false)
+    );
+    await userEvent.type(parameters, "{Escape}");
+    await waitFor(() =>
+      expect(args.onValidityChange).toHaveBeenLastCalledWith(true)
+    );
+  },
+};
+
+/** While a field is held back, Triggers can't be added or removed under it. */
+export const NoRemovalWhileInvalid: Story = {
+  name: "No removal while a field is invalid",
+  args: { document: porchDocument },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(await canvas.findByLabelText(/^When:/u));
+    const summary = await canvas.findByText(/observation · motion/u);
+    const trigger = summary.closest("details");
+    if (!trigger?.open) {
+      await userEvent.click(summary);
+    }
+    const operand = await within(trigger ?? canvasElement).findByLabelText(
+      /^Operand/u
+    );
+    await userEvent.clear(operand);
+    await userEvent.type(operand, "{{");
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Remove Trigger" })
+    );
+    await expect(
+      await canvas.findByText(/Fix or reset the highlighted field/u)
+    ).toBeVisible();
+    await expect(args.onChange).not.toHaveBeenCalled();
+  },
+};
+
+/** On a phone a whole check moves with Move up and Move down. */
+export const MoveACheckOnAPhone: Story = {
+  name: "Move a check on a phone",
+  globals: phone,
+  args: { document: goodnightDocument },
+  play: async ({ args, canvasElement }) => {
+    const body = within(canvasElement.ownerDocument.body);
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "lock-check"));
+    const sheet = await body.findByRole("dialog");
+    await userEvent.click(
+      within(sheet).getByRole("button", { name: "Move down" })
+    );
+    await waitFor(() => expect(args.onChange).toHaveBeenCalled());
+  },
+};
+
+const unknownDestination = readAutomationDocument(
+  `{"name":"Lost","enabled":false,"triggers":[],"steps":[{"id":"say","kind":"notification","destination_id":"ndst_01920000-0000-7000-8000-0000000000ff","title":"Hello","message":"Hi"}]}`
+);
+
+/** A Message's destination shows even when it is missing from the list. */
+export const UnknownDestination: Story = {
+  name: "Unknown destination",
+  args: { document: unknownDestination },
+  play: async ({ canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "say"));
+    await expect(await canvas.findByLabelText("Send to")).toHaveValue(
+      "ndst_01920000-0000-7000-8000-0000000000ff"
+    );
+  },
+};
+
+/** Changing what holds a held-back field is refused, so it can't be orphaned. */
+export const NoReplacingAroundAnInvalidField: Story = {
+  name: "No replacing around an invalid field",
+  args: { onValidityChange: fn() },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(await canvas.findByLabelText(/^Only if:/u));
+    const operand = await canvas.findByLabelText(/^Operand/u);
+    await userEvent.clear(operand);
+    await userEvent.type(operand, "{{");
+    await userEvent.selectOptions(
+      canvas.getByLabelText("Condition type"),
+      "all"
+    );
+    await expect(
+      await canvas.findByText(/Fix or reset the highlighted field/u)
+    ).toBeVisible();
+    await expect(canvas.getByLabelText(/^Operand/u)).toHaveValue("{");
+    await expect(args.onChange).not.toHaveBeenCalled();
+  },
+};
+
+/** The Device list names each Entity with its Device, since names repeat. */
+export const DeviceNamesInTheList: Story = {
+  name: "Device names in the list",
+  play: async ({ canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "lamp-on"));
+    const device = await canvas.findByLabelText("Device");
+    await waitFor(() =>
+      expect(
+        (device as HTMLSelectElement).selectedOptions[0]?.textContent
+      ).toMatch(/^.+ \(.+\)$/u)
+    );
+  },
+};
+
+/** A choice holding invalid text can't move, so the text can't land on another. */
+export const NoMovingAChoiceWithAnInvalidField: Story = {
+  name: "No moving a choice with an invalid field",
+  args: { document: goodnightDocument },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "heating"));
+    const [operand] = await canvas.findAllByLabelText(/^Operand/u);
+    if (!operand) {
+      throw new Error("No Operand field");
+    }
+    await userEvent.clear(operand);
+    await userEvent.type(operand, "{{");
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Move down choice 1" })
+    );
+    await expect(
+      await canvas.findByText(/Fix or reset the highlighted field/u)
+    ).toBeVisible();
+    await expect(args.onChange).not.toHaveBeenCalled();
+  },
+};
+
+const variablesDocument = readAutomationDocument(
+  `{"name":"Late lights","enabled":false,"variables":{"late":true},"triggers":[],"steps":[{"id":"pause","kind":"delay","duration_ms":1000}]}`
+);
+
+/** What no form covers, such as starting variables, edits as the whole JSON. */
+export const EditStartingVariables: Story = {
+  name: "Edit starting variables",
+  args: { document: variablesDocument },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(await canvas.findByLabelText(/^When:/u));
+    await userEvent.click(
+      await canvas.findByText("Edit the whole Automation as JSON")
+    );
+    const editor = canvas.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Edit the whole Automation as JSON",
+    });
+    const source = editor.value;
+    // Text it refuses first, then a fix: its own refusal must not block the fix.
+    await userEvent.clear(editor);
+    await userEvent.click(editor);
+    await userEvent.paste("{");
+    await userEvent.click(canvas.getByRole("button", { name: "Apply" }));
+    await expect(await canvas.findByRole("alert")).toBeVisible();
+    await userEvent.clear(editor);
+    await userEvent.click(editor);
+    await userEvent.paste(source.replace('"late": true', '"late": false'));
+    await userEvent.click(canvas.getByRole("button", { name: "Apply" }));
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: expect.stringContaining('"late": false'),
+        })
+      )
+    );
+  },
+};
+
+/** Undo starts the open panel over, so text it held back can't keep Save off. */
+export const UndoDropsHeldText: Story = {
+  name: "Undo drops held text",
+  args: { onValidityChange: fn() },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(await canvas.findByLabelText(/^Only if:/u));
+    await userEvent.selectOptions(
+      await canvas.findByLabelText("Comparison"),
+      "ne"
+    );
+    const operand = canvas.getByLabelText(/^Operand/u);
+    await userEvent.clear(operand);
+    await userEvent.type(operand, "{{");
+    await waitFor(() =>
+      expect(args.onValidityChange).toHaveBeenLastCalledWith(false)
+    );
+    await userEvent.click(canvas.getByRole("button", { name: "Undo" }));
+    await waitFor(() =>
+      expect(args.onValidityChange).toHaveBeenLastCalledWith(true)
+    );
+    await expect(canvas.getByLabelText(/^Operand/u)).not.toHaveAttribute(
+      "aria-invalid",
+      "true"
+    );
+  },
+};
+
+/** Delete on a focused card removes it; Delete on a toolbar button does not. */
+export const DeleteKeyOnlyFromTheCard: Story = {
+  name: "Delete key only from the card",
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    const before = cards(canvasElement);
+    await userEvent.click(node(canvasElement, "dim"));
+    const json = canvas.getByRole("button", { name: "JSON" });
+    json.focus();
+    await userEvent.keyboard("{Delete}");
+    await expect(args.onChange).not.toHaveBeenCalled();
+    await expect(cards(canvasElement)).toBe(before);
+    node(canvasElement, "dim")
+      .closest<HTMLElement>(".react-flow__node")
+      ?.focus();
+    await userEvent.keyboard("{Delete}");
+    await waitFor(() => expect(cards(canvasElement)).toBe(before - 1));
+  },
+};
+
+/** Only Entities with Operations are offered as a Command's target. */
+export const CommandTargetsTakeOperations: Story = {
+  name: "Command targets take Operations",
+  play: async ({ canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "lamp-on"));
+    const device = await canvas.findByLabelText<HTMLSelectElement>("Device");
+    await waitFor(() => expect(device.options.length).toBeGreaterThan(1));
+    const labels = [...device.options].map((option) => option.textContent);
+    await expect(labels.some((label) => label?.startsWith("Illuminance"))).toBe(
+      false
+    );
+    await expect(
+      labels.some((label) => label?.startsWith("Kitchen light"))
+    ).toBe(true);
+  },
+};
+
+/** A canvas too narrow for a card and its panel opens the sheet, even on desktop. */
+export const NarrowCanvasOpensTheSheet: Story = {
+  name: "Narrow canvas opens the sheet",
+  decorators: [
+    (Story) => (
+      <div className="w-[600px]">
+        <Story />
+      </div>
+    ),
+  ],
+  play: async ({ canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "dim"));
+    const sheet = await within(canvasElement.ownerDocument.body).findByRole(
+      "dialog"
+    );
+    await expect(
+      within(sheet).getByRole("button", { name: "Move up" })
+    ).toBeVisible();
+    await expect(
+      canvasElement.querySelector(".react-flow__node-toolbar")
+    ).toBeNull();
+  },
+};

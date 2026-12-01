@@ -12,12 +12,16 @@ import {
 } from "@testing-library/react";
 import { useRef } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AutomationArtifact } from "../../api/agent";
 import { parseAutomationResponse } from "../../api/automation-json";
 import type { Automation } from "../../api/types";
 import { editAutomationDocument } from "../automations/document";
+import {
+  setAutomationName,
+  stubFlowLayout,
+} from "../automations/flow/flow-test-dom";
 import { Canvas } from "../dashboards/canvas";
 import { WorkspaceProvider, useWorkspace } from "./workspace";
 
@@ -197,14 +201,10 @@ const mount = (canvas = false) => {
   render(<RouterProvider router={router} />);
   return router;
 };
-const openProposalWithEdit = () => {
+const openProposalWithEdit = async () => {
   fireEvent.click(screen.getByText("Open proposal"));
-  fireEvent.change(screen.getByLabelText("Name"), {
-    target: { value: "Temporary" },
-  });
-  fireEvent.change(screen.getByLabelText("Name"), {
-    target: { value: "Proposed" },
-  });
+  await setAutomationName("Temporary");
+  await setAutomationName("Proposed");
 };
 const establishSavedControl = (action: string) => {
   if (action === "save") {
@@ -217,13 +217,14 @@ const establishSavedControl = (action: string) => {
 };
 
 describe("automation workspace", () => {
+  beforeEach(stubFlowLayout);
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
     localStorage.clear();
   });
 
-  it("keeps a replacement proposal unsaved after editing and reverting its proposed value", () => {
+  it("keeps a replacement proposal unsaved after editing and reverting its proposed value", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn<(url: unknown, init?: RequestInit) => Promise<Response>>(() =>
@@ -231,7 +232,7 @@ describe("automation workspace", () => {
       )
     );
     mount(true);
-    openProposalWithEdit();
+    await openProposalWithEdit();
     expect(screen.getByText("· Unsaved changes").textContent).toBe(
       "· Unsaved changes"
     );
@@ -247,7 +248,7 @@ describe("automation workspace", () => {
     >(() => Promise.resolve(json({ items: [] })));
     vi.stubGlobal("fetch", fetcher);
     const router = mount(true);
-    openProposalWithEdit();
+    await openProposalWithEdit();
     fireEvent.click(screen.getByText("Close draft"));
     expect(
       screen.getByRole("dialog", { name: "Keep your changes?" }).textContent
@@ -280,7 +281,7 @@ describe("automation workspace", () => {
       );
       vi.stubGlobal("fetch", fetcher);
       mount(true);
-      openProposalWithEdit();
+      await openProposalWithEdit();
       fireEvent.click(establishSavedControl(action));
       await waitFor(() =>
         expect(screen.getByRole("status").textContent).toBe(
@@ -291,12 +292,8 @@ describe("automation workspace", () => {
         ([url]) => url === `/v1/automations/${id}`
       );
       expect(requests).toHaveLength(1);
-      fireEvent.change(screen.getByLabelText("Name"), {
-        target: { value: "Temporary" },
-      });
-      fireEvent.change(screen.getByLabelText("Name"), {
-        target: { value: "Proposed" },
-      });
+      await setAutomationName("Temporary");
+      await setAutomationName("Proposed");
       expect(screen.getByText("· Saved").textContent).toBe("· Saved");
       expect(
         screen.getByRole("button", { name: "Save changes" })
@@ -314,7 +311,7 @@ describe("automation workspace", () => {
     );
     vi.stubGlobal("fetch", fetcher);
     mount(true);
-    openProposalWithEdit();
+    await openProposalWithEdit();
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     await waitFor(() =>
       expect(screen.getByRole("status").textContent).toBe(
@@ -341,15 +338,11 @@ describe("automation workspace", () => {
     fireEvent.click(screen.getByText("Open reference"));
     await screen.findByRole("button", { name: "Edit" });
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    fireEvent.change(screen.getByLabelText("Name"), {
-      target: { value: "Temporary" },
-    });
+    await setAutomationName("Temporary");
     expect(screen.getByText("· Unsaved changes").textContent).toBe(
       "· Unsaved changes"
     );
-    fireEvent.change(screen.getByLabelText("Name"), {
-      target: { value: "Exact" },
-    });
+    await setAutomationName("Exact");
     expect(screen.getByText("· Saved").textContent).toBe("· Saved");
     expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
       "disabled",
@@ -472,34 +465,5 @@ describe("automation workspace", () => {
       await delay(0);
     });
     expect(screen.getByRole("status").textContent).toBe("Manual · 3 · dirty");
-  });
-
-  it("keeps invalid editor text mounted when a selected reference finishes loading", async () => {
-    const { promise: pending, resolve: finish } =
-      Promise.withResolvers<Response>();
-    vi.stubGlobal("fetch", (url: string) =>
-      url === `/v1/automations/${id}`
-        ? pending
-        : Promise.resolve(json({ items: [] }))
-    );
-    mount(true);
-    fireEvent.click(screen.getByText("Open saved"));
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    fireEvent.click(screen.getByText("Open reference"));
-    fireEvent.change(screen.getByLabelText("Wait · milliseconds"), {
-      target: { value: "0" },
-    });
-    await act(async () => {
-      finish(json(saved()));
-      await delay(0);
-    });
-    expect(screen.getByLabelText("Wait · milliseconds")).toHaveProperty(
-      "value",
-      "0"
-    );
-    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
-      "disabled",
-      true
-    );
   });
 });

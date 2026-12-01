@@ -6,10 +6,9 @@ import { Button } from "../../components/button";
 import { Notice, StatusNotice } from "../../components/notice";
 import { pageHeadingClass } from "../../components/page-header";
 import { cn } from "../../lib/utils";
-import { AutomationCard } from "../automations/automation-card";
-import { AutomationEditor } from "../automations/automation-editor";
 import { automationDocumentIssues } from "../automations/document";
 import type { AutomationDraft, DocumentIssue } from "../automations/document";
+import { LazyAutomationFlow } from "../automations/flow/lazy-automation-flow";
 import {
   canvasHeader,
   canvasInner,
@@ -24,7 +23,7 @@ import {
 import { SaveDiagnostics } from "./save-diagnostics";
 import { useWorkspace } from "./workspace";
 
-const saveButtonLabel = (
+export const saveButtonLabel = (
   saving: boolean,
   enabled: boolean,
   hasBase: boolean
@@ -41,26 +40,18 @@ const saveButtonLabel = (
   return "Save Automation";
 };
 
+/**
+ * Focus a Step's card on the canvas's flow, not a conversation preview's;
+ * React Flow pans a focused card into view.
+ */
 const focusAutomationStep = (id: string) => {
   requestAnimationFrame(() => {
     const step = [
-      ...document.querySelectorAll<HTMLElement>("[data-automation-step-id]"),
+      ...document.querySelectorAll<HTMLElement>(
+        '[data-slot="automation-flow-canvas"][data-variant="panel"] [data-automation-step-id]'
+      ),
     ].find((element) => element.dataset.automationStepId === id);
-    if (!step) {
-      return;
-    }
-    for (
-      let element: HTMLElement | null = step;
-      element;
-      element = element.parentElement
-    ) {
-      if (element instanceof HTMLDetailsElement) {
-        element.open = true;
-      }
-    }
-    step
-      .querySelector<HTMLElement>("input, select, textarea, summary")
-      ?.focus();
+    (step?.closest<HTMLElement>(".react-flow__node") ?? step)?.focus();
   });
 };
 
@@ -338,6 +329,81 @@ const CanvasInvalidNotice = ({ issues }: { issues: DocumentIssue[] }) => (
   </StatusNotice>
 );
 
+/** The open Automation draft's state that its header and editor both read. */
+export const useAutomationDraftState = () => {
+  const workspace = useWorkspace();
+  const draft = workspace.automationDraft;
+  if (!draft) {
+    throw new Error("Automation canvas requires a draft");
+  }
+  const issues = automationDocumentIssues(draft.document);
+  return {
+    workspace,
+    draft,
+    issues,
+    invalid: !workspace.editorValid || issues.length > 0,
+    unsaved: draft.mode === "create" || draft.dirty,
+    saving: workspace.saving,
+  };
+};
+
+/**
+ * The open draft's flow and what blocks saving it, without a header: the
+ * workspace canvas puts its own header above, and an Automation's page edits
+ * in place under its page header.
+ */
+export const AutomationDraftEditor = ({
+  editor,
+  onEditStep,
+  className = "h-[min(78dvh,960px)]",
+  headingLevel,
+}: {
+  editor: boolean;
+  /** The flow's own heading level under the host's headings. */
+  headingLevel?: 2 | 3 | 4;
+  /** A save problem's Step was chosen; the host shows the editor. */
+  onEditStep?: () => void;
+  className?: string;
+}) => {
+  const { workspace, draft, issues, invalid, saving } =
+    useAutomationDraftState();
+  return (
+    <>
+      {workspace.error && (
+        <CanvasErrorNotice
+          error={workspace.error}
+          draft={draft}
+          saving={saving}
+          invalid={invalid}
+        />
+      )}
+      <SaveDiagnostics
+        issues={workspace.diagnostics}
+        onSelectStep={(id) => {
+          onEditStep?.();
+          focusAutomationStep(id);
+        }}
+      />
+      {invalid && <CanvasInvalidNotice issues={issues} />}
+      <fieldset
+        className={cn("m-0 min-w-0 border-0 p-0", className)}
+        disabled={saving}
+      >
+        <LazyAutomationFlow
+          key={`${workspace.editorEpoch}:${draft.origin_artifact_id ?? ""}`}
+          document={draft.document}
+          variant="panel"
+          mode={editor ? "edit" : "view"}
+          frozen={saving}
+          {...(headingLevel ? { headingLevel } : {})}
+          onChange={(document) => workspace.editAutomation(document)}
+          onValidityChange={(valid) => workspace.setEditorValid(valid)}
+        />
+      </fieldset>
+    </>
+  );
+};
+
 export const AutomationCanvasBody = ({
   wide,
   expanded,
@@ -353,18 +419,10 @@ export const AutomationCanvasBody = ({
   onClose?: () => void;
   initialEditor?: boolean;
 }) => {
-  const workspace = useWorkspace();
-  const draft = workspace.automationDraft;
-  if (!draft) {
-    throw new Error("Automation canvas requires a draft");
-  }
+  const { draft, invalid, unsaved, saving } = useAutomationDraftState();
   const [editor, setEditor] = useState(
     initialEditor || draft.dirty || draft.mode === "create"
   );
-  const issues = automationDocumentIssues(draft.document);
-  const invalid = !workspace.editorValid || issues.length > 0;
-  const unsaved = draft.mode === "create" || draft.dirty;
-  const { saving } = workspace;
   return (
     <div
       className={cn(
@@ -385,35 +443,9 @@ export const AutomationCanvasBody = ({
         invalid={invalid}
         unsaved={unsaved}
       />
-      {workspace.error && (
-        <CanvasErrorNotice
-          error={workspace.error}
-          draft={draft}
-          saving={saving}
-          invalid={invalid}
-        />
-      )}
-      <SaveDiagnostics
-        issues={workspace.diagnostics}
-        onSelectStep={(id) => {
-          setEditor(true);
-          focusAutomationStep(id);
-        }}
-      />
-      {invalid && <CanvasInvalidNotice issues={issues} />}
-      {editor && (
-        <fieldset className="m-0 mb-5 min-w-0 border-0 p-0" disabled={saving}>
-          <AutomationEditor
-            key={`${workspace.editorEpoch}:${draft.origin_artifact_id ?? ""}`}
-            document={draft.document}
-            onChange={(document) => workspace.editAutomation(document)}
-            onValidityChange={(valid) => workspace.setEditorValid(valid)}
-          />
-        </fieldset>
-      )}
-      <AutomationCard
-        document={draft.document}
-        automationId={draft.base?.automation_id}
+      <AutomationDraftEditor
+        editor={editor}
+        onEditStep={() => setEditor(true)}
       />
       <p className="text-muted-foreground py-10">
         Draft changes do not execute. Run a saved Automation with Run now on its

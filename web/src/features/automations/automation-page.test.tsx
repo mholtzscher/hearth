@@ -16,7 +16,7 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   AUTOMATION_ID,
@@ -31,6 +31,7 @@ import {
 } from "../../pages/automation-fetch-fake.ts";
 import type { AutomationRoute } from "../../pages/automation-fetch-fake.ts";
 import { AutomationPage } from "./automation-page";
+import { stubFlowLayout } from "./flow/flow-test-dom";
 
 const OTHER_ID = "aut_01920000-0000-7000-8000-000000000099";
 const automationPath = `/v1/automations/${AUTOMATION_ID}`;
@@ -109,6 +110,7 @@ const holdRequests = (method: string) => {
 const settle = () => delay(50);
 
 describe("Automation page", () => {
+  beforeEach(stubFlowLayout);
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
@@ -167,7 +169,10 @@ describe("Automation page", () => {
     );
     const { sent, release } = holdRequests("DELETE");
     renderPage();
-    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "More actions" })
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Remove…" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove Automation" }));
     await sent;
     act(() => leave());
@@ -208,16 +213,19 @@ describe("Automation page", () => {
       ])
     );
     renderPage();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "More actions" })
+    );
     const automatic = await screen.findByRole("switch", {
       name: "Automatic Runs",
     });
     fireEvent.click(automatic);
     await waitFor(() => expect(automatic.hasAttribute("disabled")).toBeFalsy());
-    expect(screen.getByText("· runs only by hand")).toBeTruthy();
+    expect(screen.getByText("Off · runs only by hand")).toBeTruthy();
     expect(automatic.getAttribute("aria-checked")).toBe("false");
 
     fireEvent.click(automatic);
-    await screen.findByText("On");
+    await screen.findByText("On · runs by itself");
     const puts = requestsFor(requests, "PUT", automationPath);
     expect(puts).toHaveLength(2);
     expect(puts[1]?.body).toMatchObject({

@@ -42,8 +42,7 @@ const meta = {
 export default meta;
 
 const summaryText = (canvasElement: HTMLElement) =>
-  canvasElement.querySelector('[data-slot="automation-graph-summary"]')
-    ?.textContent;
+  canvasElement.querySelector('[data-slot="flow-run-summary"]')?.textContent;
 const pathOf = ({ loaded }: Pick<ApplicationContext, "loaded">) =>
   `${loaded.router.state.location.pathname}${loaded.router.state.location.search}`;
 
@@ -66,13 +65,92 @@ export const ListToPage: ApplicationStory = {
       })
     ).toBeVisible();
     await expect(
+      canvas.queryByRole("link", { name: "Open in Development" })
+    ).toBeNull();
+    // History waits to be asked for, then sits beside the flow.
+    await userEvent.click(
+      canvas.getByRole("button", { name: "History", expanded: false })
+    );
+    await expect(
       await canvas.findByRole("region", { name: "History" })
     ).toBeVisible();
+  },
+};
+
+/** Edit turns the page's bar to editing and the flow editable, in place. */
+export const EditOnThePage: ApplicationStory = {
+  parameters: { appPath: `/automations/${goodnightAutomationId}` },
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByRole("button", { name: "Edit" }));
     await expect(
-      canvas.getByRole("link", { name: "Open in Development" })
-    ).toHaveAttribute(
-      "href",
-      `/development/automations/${goodnightAutomationId}`
+      await canvas.findByText("Editing · no changes yet")
+    ).toBeVisible();
+    const pluses = await canvas.findAllByRole("button", {
+      name: "Add a Step here",
+    });
+    await expect(pluses.length).toBeGreaterThan(0);
+    await expect(canvas.getByRole("button", { name: "Save" })).toBeDisabled();
+    await expect(canvas.queryByRole("button", { name: "Edit" })).toBeNull();
+    await expect(canvas.queryByRole("button", { name: "History" })).toBeNull();
+    await userEvent.click(canvas.getByRole("button", { name: "Cancel" }));
+    await expect(
+      await canvas.findByRole("button", { name: "Edit" })
+    ).toBeVisible();
+  },
+};
+
+/** Save lands the change, leaves editing, and the page shows the new revision. */
+export const EditAndSave: ApplicationStory = {
+  parameters: { appPath: `/automations/${hallwayAutomationId}` },
+  play: async ({ canvas, canvasElement, userEvent }) => {
+    await userEvent.click(await canvas.findByRole("button", { name: "Edit" }));
+    await canvas.findByText("Editing · no changes yet");
+    const card = await waitFor(() => {
+      const found = canvasElement.querySelector<HTMLElement>(
+        '[data-node-id="settle"]'
+      );
+      if (!found) {
+        throw new Error("No Wait card yet");
+      }
+      return found;
+    });
+    await userEvent.click(card);
+    const duration = await within(card).findByLabelText("Duration");
+    await userEvent.clear(duration);
+    await userEvent.type(duration, "5{Enter}");
+    await expect(
+      await canvas.findByText("Editing · unsaved changes")
+    ).toBeVisible();
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }));
+    await expect(
+      await canvas.findByRole("button", { name: "Edit" })
+    ).toBeVisible();
+    await expect(
+      await canvas.findByRole("article", { name: /^Wait: Wait 5 minutes/u })
+    ).toBeVisible();
+  },
+};
+
+/** Save as a new Automation opens the copy's own page. */
+export const SaveAsNewShowsTheCopy: ApplicationStory = {
+  parameters: { appPath: `/automations/${hallwayAutomationId}` },
+  play: async ({ canvas, canvasElement, loaded, userEvent }) => {
+    await userEvent.click(await canvas.findByRole("button", { name: "Edit" }));
+    await canvas.findByText("Editing · no changes yet");
+    await userEvent.click(canvas.getByRole("button", { name: "More actions" }));
+    await userEvent.click(
+      await within(canvasElement.ownerDocument.body).findByRole("button", {
+        name: "Save as a new Automation",
+      })
+    );
+    await waitFor(() =>
+      expect(pathOf({ loaded })).toMatch(/^\/automations\/aut_01950000-/u)
+    );
+    // The page changes under the same name, so wait for the copy's to settle.
+    await waitFor(() =>
+      expect(
+        canvas.getByRole("heading", { level: 1, name: "Hallway light at dusk" })
+      ).toBeVisible()
     );
   },
 };
@@ -120,10 +198,14 @@ export const RunNowSelectsTheRun: ApplicationStory = {
 /** Turning automatic Runs off and on again, through the definition's revision. */
 export const TurnOffAndOn: ApplicationStory = {
   parameters: { appPath: `/automations/${hallwayAutomationId}` },
-  play: async ({ canvas, userEvent }) => {
-    const toggle = await canvas.findByRole("switch", {
-      name: "Automatic Runs",
-    });
+  play: async ({ canvas, canvasElement, userEvent }) => {
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "More actions" })
+    );
+    const toggle = await within(canvasElement.ownerDocument.body).findByRole(
+      "switch",
+      { name: "Automatic Runs" }
+    );
     await expect(toggle).toBeChecked();
     await userEvent.click(toggle);
     await expect(
@@ -142,12 +224,13 @@ export const RemoveReturnsToTheList: ApplicationStory = {
   parameters: { appPath: `/automations/${hallwayAutomationId}` },
   play: async ({ canvas, canvasElement, loaded, userEvent }) => {
     await userEvent.click(
-      await canvas.findByRole("button", { name: "Remove" })
+      await canvas.findByRole("button", { name: "More actions" })
     );
-    const dialog = within(canvasElement.ownerDocument.body).getByRole(
-      "dialog",
-      { name: "Remove this Automation?" }
-    );
+    const body = within(canvasElement.ownerDocument.body);
+    await userEvent.click(await body.findByRole("button", { name: "Remove…" }));
+    const dialog = body.getByRole("dialog", {
+      name: "Remove this Automation?",
+    });
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Remove Automation" })
     );
@@ -161,7 +244,7 @@ export const RemoveReturnsToTheList: ApplicationStory = {
   },
 };
 
-/** On a phone, History and Graph share the screen through one switch. */
+/** On a phone, History opens as a sheet; choosing a Run closes it and draws it. */
 export const PhoneGraphAndHistory: ApplicationStory = {
   globals: { viewport: { value: "phone", isRotated: false } },
   parameters: { appPath: `/automations/${hallwayAutomationId}` },
@@ -170,7 +253,7 @@ export const PhoneGraphAndHistory: ApplicationStory = {
       await canvas.findByRole("button", { name: "History" })
     );
     const row = await waitFor(() => {
-      const found = canvasElement.querySelector<HTMLElement>(
+      const found = canvasElement.ownerDocument.querySelector<HTMLElement>(
         `[data-entry-id="${hallwayFailedId}"] > button`
       );
       if (!found) {
@@ -179,9 +262,11 @@ export const PhoneGraphAndHistory: ApplicationStory = {
       return found;
     });
     await userEvent.click(row);
-    await expect(
-      canvas.getByRole("button", { name: "Graph", pressed: true })
-    ).toBeVisible();
+    await waitFor(() =>
+      expect(
+        within(canvasElement.ownerDocument.body).queryByRole("dialog")
+      ).toBeNull()
+    );
     await waitFor(() =>
       expect(summaryText(canvasElement)).toMatch(/· Failed at/u)
     );

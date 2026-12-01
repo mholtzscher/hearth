@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
-import { expect, waitFor } from "storybook/test";
+import { expect, waitFor, within } from "storybook/test";
 
 import { automationGraphHandlers } from "../../../.storybook/automation-graph-fixtures";
 import {
@@ -28,7 +28,7 @@ const meta = {
     docs: {
       description: {
         component:
-          "An Automation's household page: Run history beside the graph, with Run now, On and Off, Ask Hearth to change and Remove. It takes no props. Synthetic Core only.",
+          "An Automation's household page: Run history beside the Automation flow, with Run now, On and Off, Edit, Ask Hearth to change and Remove. It takes no props. Synthetic Core only.",
       },
     },
   },
@@ -40,25 +40,30 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 const summaryText = (canvasElement: HTMLElement) =>
-  canvasElement.querySelector('[data-slot="automation-graph-summary"]')
-    ?.textContent;
+  canvasElement.querySelector('[data-slot="flow-run-summary"]')?.textContent;
 
 /** The plan, with the week's history beside it. */
 export const Plan: Story = {
-  play: async ({ canvas, canvasElement }) => {
+  play: async ({ canvas, canvasElement, userEvent }) => {
     await expect(
       await canvas.findByRole("heading", {
         level: 1,
         name: "Goodnight routine",
       })
     ).toBeVisible();
+    await expect(await canvas.findByText("On · runs by itself")).toBeVisible();
     await expect(
-      await canvas.findByRole("switch", { name: "Automatic Runs" })
-    ).toBeChecked();
-    await expect(
-      canvas.getByRole("button", { name: "Summary", pressed: true })
+      await canvas.findByRole("region", { name: "Goodnight routine" })
     ).toBeVisible();
     await expect(summaryText(canvasElement)).toBeUndefined();
+    // History waits to be asked for, and the switch sits behind ⋯.
+    await expect(canvas.queryByRole("region", { name: "History" })).toBeNull();
+    await userEvent.click(canvas.getByRole("button", { name: "More actions" }));
+    await expect(
+      await within(canvasElement.ownerDocument.body).findByRole("switch", {
+        name: "Automatic Runs",
+      })
+    ).toBeChecked();
   },
 };
 
@@ -107,7 +112,10 @@ export const NeverRun: Story = {
       ...householdAutomationHandlers({ history: { [porchAutomationId]: [] } })
     );
   },
-  play: async ({ canvas }) => {
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "History" })
+    );
     await expect(await canvas.findByText("Hasn't run yet")).toBeVisible();
     await expect(
       await canvas.findByRole("region", { name: "Porch light on motion" })
@@ -167,7 +175,7 @@ export const LoadFailed: Story = {
   },
 };
 
-/** A definition this version cannot draw: the graph says so, and Development is a link away. */
+/** A definition this version cannot draw: the page says so. */
 export const CannotDraw: Story = {
   beforeEach({ msw }) {
     msw.use(
@@ -191,22 +199,16 @@ export const CannotDraw: Story = {
     await expect(
       await canvas.findByText(/This Automation cannot be shown/u)
     ).toBeVisible();
-    await expect(
-      canvas.getByRole("link", { name: "Open in Development" })
-    ).toHaveAttribute(
-      "href",
-      `/development/automations/${goodnightAutomationId}`
-    );
   },
 };
 
 export const PhoneGraph: Story = {
   globals: { viewport: { value: "phone", isRotated: false } },
   play: async ({ canvas, canvasElement }) => {
-    await expect(
-      await canvas.findByRole("button", { name: "Graph", pressed: true })
-    ).toBeVisible();
     await canvas.findByRole("region", { name: "Goodnight routine" });
+    await expect(
+      canvas.getByRole("button", { name: "History", expanded: false })
+    ).toBeVisible();
     await expectNoHorizontalOverflow(canvasElement);
   },
 };
@@ -217,8 +219,13 @@ export const PhoneHistory: Story = {
     await userEvent.click(
       await canvas.findByRole("button", { name: "History" })
     );
+    // On a phone History is a bottom sheet over the flow.
+    const sheet = await within(canvasElement.ownerDocument.body).findByRole(
+      "dialog",
+      { name: "History" }
+    );
     await expect(
-      await canvas.findByRole("region", { name: "History" })
+      within(sheet).getByRole("region", { name: "History" })
     ).toBeVisible();
     await expectNoHorizontalOverflow(canvasElement);
   },

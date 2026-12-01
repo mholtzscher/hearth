@@ -7,7 +7,6 @@ import { createApplicationHandlers } from "../../.storybook/application-fixtures
 import {
   automationHandlers,
   automationId,
-  childAutomationId,
 } from "../../.storybook/automation-fixtures";
 import { expectNoHorizontalOverflow } from "../../.storybook/play";
 import App from "../app";
@@ -44,50 +43,31 @@ export const Library: ApplicationStory = {
 };
 
 export const NewDraft: ApplicationStory = {
-  play: async ({ canvas, userEvent }) => {
+  play: async ({ canvas, canvasElement, userEvent }) => {
+    const body = within(canvasElement.ownerDocument.body);
     await canvas.findByRole("link", { name: "Open Hallway light at dusk" });
     await userEvent.click(
       canvas.getByRole("button", { name: "New Automation" })
     );
-    const editor = within(
-      await canvas.findByRole("region", { name: "Automation editor" })
+    const automationCanvas = within(
+      await canvas.findByRole("region", { name: "Automation canvas" })
     );
+    // A new draft opens in the flow's edit mode: add a Message after its Wait.
+    const pluses = await automationCanvas.findAllByRole("button", {
+      name: "Add a Step here",
+    });
+    await userEvent.click(pluses.at(-1) ?? pluses[0]);
+    await userEvent.click(
+      await body.findByRole("button", { name: /^Message/u })
+    );
+    await expect(
+      await automationCanvas.findByRole("article", { name: /^Message:/u })
+    ).toBeInTheDocument();
     await waitFor(() =>
       expect(
-        editor.getByRole("button", { name: "Add admission Condition" })
-      ).toBeEnabled()
+        automationCanvas.getByRole("option", { name: "Household" })
+      ).toBeInTheDocument()
     );
-    await userEvent.click(
-      editor.getByRole("button", { name: "Add admission Condition" })
-    );
-    await expect(
-      await editor.findByRole("option", { name: /Office plug/u })
-    ).toBeInTheDocument();
-    await userEvent.selectOptions(
-      editor.getByLabelText("Add Step"),
-      "sub_automation"
-    );
-    await userEvent.click(editor.getByRole("button", { name: "Add to Steps" }));
-    await expect(
-      editor.getByRole("option", { name: /Settle the hallway/u })
-    ).toBeInTheDocument();
-    await userEvent.selectOptions(
-      editor.getByLabelText("Automation"),
-      childAutomationId
-    );
-    await userEvent.selectOptions(
-      editor.getByLabelText("Add Step"),
-      "notification"
-    );
-    await userEvent.click(editor.getByRole("button", { name: "Add to Steps" }));
-    await expect(
-      editor.getByRole("option", { name: /Household/u })
-    ).toBeInTheDocument();
-    await expect(
-      await canvas.findByRole("button", {
-        name: "Inspect child Settle the hallway",
-      })
-    ).toBeVisible();
     await expect(
       canvas.getByText(
         "Draft changes do not execute. Run a saved Automation with Run now on its page."
