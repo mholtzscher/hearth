@@ -153,16 +153,16 @@ func syntheticInventory(name string) string {
 	)
 }
 
-func TestSensorDescriptorsDeclareUnitsAndKind(t *testing.T) {
+func TestSensorDescriptorsDeclareUnitsKindAndScale(t *testing.T) {
 	t.Parallel()
 	a := newTestAdapter(t, newRecordingSession(), nil)
 	plans, err := a.entities(device{CID: "purifier"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]struct{ unit, kind string }{
-		"pm25":        {"µg/m³", "particulate_matter"},
-		"filter-life": {"%", ""},
+	want := map[string]struct{ unit, kind, scale string }{
+		"pm25":        {"µg/m³", "particulate_matter", "epa_pm25_2024"},
+		"filter-life": {"%", "", ""},
 	}
 	for _, plan := range plans {
 		expected, ok := want[plan.descriptor.Key]
@@ -171,8 +171,11 @@ func TestSensorDescriptorsDeclareUnitsAndKind(t *testing.T) {
 		}
 		var support struct {
 			State struct {
-				Unit string  `json:"unit"`
-				Kind *string `json:"quantity_kind"`
+				Unit  string  `json:"unit"`
+				Kind  *string `json:"quantity_kind"`
+				Scale *struct {
+					Standard string `json:"standard"`
+				} `json:"scale"`
 			} `json:"state"`
 		}
 		if err = json.Unmarshal(plan.descriptor.Support, &support); err != nil {
@@ -181,6 +184,10 @@ func TestSensorDescriptorsDeclareUnitsAndKind(t *testing.T) {
 		if support.State.Unit != expected.unit || (expected.kind == "" && support.State.Kind != nil) ||
 			(expected.kind != "" && (support.State.Kind == nil || *support.State.Kind != expected.kind)) {
 			t.Errorf("%s support = %s", plan.descriptor.Key, plan.descriptor.Support)
+		}
+		if (expected.scale == "" && support.State.Scale != nil) ||
+			(expected.scale != "" && (support.State.Scale == nil || support.State.Scale.Standard != expected.scale)) {
+			t.Errorf("%s scale = %s", plan.descriptor.Key, plan.descriptor.Support)
 		}
 		delete(want, plan.descriptor.Key)
 	}

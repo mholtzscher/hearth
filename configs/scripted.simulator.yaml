@@ -120,7 +120,7 @@ adapters:
           - key: pm25
             name: PM2.5
             type: hearth.numericsensor/v1
-            support: {state: {minimum: 0, maximum: 1000, unit: "µg/m³", quantity_kind: particulate_matter}, operations: {}}
+            support: {state: {minimum: 0, maximum: 1000, unit: "µg/m³", quantity_kind: particulate_matter, scale: {standard: epa_pm25_2024}}, operations: {}}
             initial: 6
             outputs: {interval: 20s, values: [6, 7, 12, 38, 9]}
           - key: filter-life

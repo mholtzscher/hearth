@@ -92,3 +92,29 @@ func TestValidateChecksWrittenOutBandsAgainstTheRange(t *testing.T) {
 		t.Fatalf("standard against a narrower range: %v", err)
 	}
 }
+
+// The standards carry the published breakpoints, so a reading lands in the
+// band the agencies name for it.
+func TestStandardsStartEachBandAtItsPublishedBreakpoint(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		standard, unit string
+		starts         []float64
+	}{
+		{quantityscale.StandardUSAQI, "index", []float64{0, 51, 101, 151, 201, 301}},
+		{quantityscale.StandardEPAPM25, "µg/m³", []float64{0, 9.1, 35.5, 55.5, 125.5, 225.5}},
+		{quantityscale.StandardWHOUVIndex, "index", []float64{0, 3, 6, 8, 11}},
+	} {
+		scale, err := quantityscale.Resolve(json.RawMessage(`{"standard":"`+tc.standard+`"}`), tc.unit)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.standard, err)
+		}
+		starts := make([]float64, 0, len(scale.Bands))
+		for _, band := range scale.Bands {
+			starts = append(starts, band.From)
+		}
+		if !reflect.DeepEqual(starts, tc.starts) {
+			t.Errorf("%s starts = %v, want %v", tc.standard, starts, tc.starts)
+		}
+	}
+}

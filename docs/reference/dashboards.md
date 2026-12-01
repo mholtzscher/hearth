@@ -390,11 +390,13 @@ Entity's Device. A full card uses 7 of the view's 16 references.
 - `layout:"card"` shows Power at the reading scale with a switch, PM2.5 with its
   air category, filter life, a segmented Mode control, a fan-level stepper, and
   Display and Child lock switches. A control appears only when its role is bound
-  and the Entity supports `set`. The air category uses the EPA 2024 PM2.5
-  breakpoints (9.0, 35.4, 55.4, 125.4, and 225.4 µg/m³): Good, Moderate,
+  and the Entity supports `set`. The air category comes from the
+  [scale](../../entitytypes/README.md#scales) the PM2.5 Entity declares; Levoit
+  and ESPHome `pm25` sensors declare `epa_pm25_2024`, EPA's 2024 breakpoints
+  (Good to 9.0, then 35.4, 55.4, 125.4, and 225.4 µg/m³): Good, Moderate,
   Unhealthy for sensitive groups, Unhealthy, Very unhealthy, and Hazardous. They
   are 24-hour outdoor bands applied to an instant indoor reading, which Source
-  states. When `mode` is bound, has a `manual` choice, and shows another mode,
+  states. A PM2.5 Entity without a scale shows no category. When `mode` is bound, has a `manual` choice, and shows another mode,
   the stepper draws the stored manual level hollow; stepping still sends the next
   level, and the card claims nothing about the resulting mode. Filter life at or
   below 10 % adds **Replace the filter soon**.

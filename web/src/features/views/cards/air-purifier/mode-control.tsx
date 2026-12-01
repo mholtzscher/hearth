@@ -3,7 +3,7 @@ import { cn } from "../../../../lib/utils";
 import type { FieldEntity } from "../../bindings/entity";
 import { useRefusal } from "../../controls/command-motion";
 import { useControl } from "../../data/provider";
-import { choiceWords, choicesOf } from "./category";
+import { choiceWords, choicesOf } from "./choices";
 
 export const ModeControl = ({
   entity,

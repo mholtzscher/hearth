@@ -335,7 +335,24 @@ export const createEntities = (): Entity[] => {
       },
     }),
     entity(301, "power", "Purifier power", true, { device: 1, writable: true }),
-    numericEntity(302, "PM2.5", 7, "µg/m³", 500, 1),
+    // The purifier's PM2.5 names EPA's bands, as the Levoit adapter does.
+    entity(302, "numericsensor", "PM2.5", 7, {
+      device: 1,
+      quantity: {
+        ...ranged("µg/m³", 500),
+        scale: {
+          kind: "continuous",
+          standard: "epa_pm25_2024",
+          bands: epaPm25Bands,
+        },
+      },
+      support: {
+        minimum: 0,
+        maximum: 500,
+        unit: "µg/m³",
+        scale: { standard: "epa_pm25_2024" },
+      },
+    }),
     numericEntity(303, "Filter life", 6, "%", 100, 1),
     entity(304, "enumsetting", "Purifier mode", "manual", {
       device: 1,

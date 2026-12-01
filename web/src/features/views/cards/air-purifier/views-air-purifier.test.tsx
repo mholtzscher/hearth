@@ -15,7 +15,6 @@ import { pairedEntityResponse } from "../../../../../.storybook/paired-fixtures"
 import type { FieldEntity } from "../../bindings/entity";
 import { ViewDataProvider } from "../../data/provider";
 import { BoundAirPurifier } from "./air-purifier";
-import { airCategory } from "./category";
 import type { AirPurifierProps } from "./schema";
 
 const at = "2026-11-09T10:00:00Z";
@@ -67,11 +66,30 @@ const entity = (
   support: { state, operations: set ? { set: {} } : {} },
   state: { value, observed_at: at },
 });
+/** EPA's 2024 PM2.5 bands, as Core resolves epa_pm25_2024. */
+const epaPm25 = {
+  kind: "continuous" as const,
+  standard: "epa_pm25_2024",
+  bands: [
+    { from: 0, words: "Good", concern: "normal" as const },
+    { from: 9.1, words: "Moderate", concern: "elevated" as const },
+    {
+      from: 35.5,
+      words: "Unhealthy for sensitive groups",
+      concern: "elevated" as const,
+    },
+    { from: 55.5, words: "Unhealthy", concern: "high" as const },
+    { from: 125.5, words: "Very unhealthy", concern: "high" as const },
+    { from: 225.5, words: "Hazardous", concern: "high" as const },
+  ],
+};
 const numeric = (n: number, value: number, unit: string): Entity => {
+  const pm = unit === "µg/m³";
   const result = entity(n, "hearth.numericsensor/v1", value, {
     minimum: 0,
     maximum: 1000,
     unit,
+    ...(pm ? { scale: { standard: "epa_pm25_2024" } } : {}),
   });
   result.quantities = {
     "": {
@@ -79,6 +97,7 @@ const numeric = (n: number, value: number, unit: string): Entity => {
       label: unit,
       fraction_digits: 0,
       range: { minimum: 0, maximum: 1000 },
+      ...(pm ? { scale: epaPm25 } : {}),
     },
   };
   return result;
@@ -436,15 +455,17 @@ describe("air purifier view", () => {
     ).toContain("Unavailable");
   });
 
-  it.each([
-    [9, "Good"],
-    [9.1, "Moderate"],
-    [35.5, "Unhealthy for sensitive groups"],
-    [55.5, "Unhealthy"],
-    [125.5, "Very unhealthy"],
-    [225.5, "Hazardous"],
-  ])("classifies %s as %s", (value, words) => {
-    expect(airCategory(value).words).toBe(words);
+  it("names no air category when the PM2.5 sensor declares no scale", async () => {
+    const values = fixture();
+    const [, pm] = values;
+    if (pm.quantities?.[""]) {
+      delete pm.quantities[""].scale;
+    }
+    core(values);
+    await mount(<BoundAirPurifier {...props} layout="tile" />);
+    const card = screen.getByRole("article");
+    expect(card.textContent).toContain("PM2.5 7 µg/m³");
+    expect(within(card).queryByText("Good")).toBeNull();
   });
 
   it("renders the quick tile", async () => {

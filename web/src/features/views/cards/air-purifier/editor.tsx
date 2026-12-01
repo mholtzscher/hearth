@@ -3,7 +3,7 @@ import { quantityField, resolveQuantity } from "../../bindings/state-fields";
 import { EditorLabel } from "../../editor/editor-label";
 import { TextField } from "../../editor/text-field";
 import type { SensorChoice } from "../time-series/editor";
-import { choicesOf } from "./category";
+import { choicesOf } from "./choices";
 import { airPurifierSchema } from "./schema";
 import type { AirPurifierProps, AirPurifierRole } from "./schema";
 

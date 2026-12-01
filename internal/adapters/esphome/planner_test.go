@@ -234,12 +234,14 @@ func TestPlanDeviceTypesAirQualityAndGenericSensors(t *testing.T) {
 		unit       string
 		minimum    float64
 		maximum    float64
+		// scale is the standard only a device class that names one declares.
+		scale any
 	}{
-		{"0/sensor/CO2", "carbon_dioxide", "ppm", 0, 40000},
-		{"0/sensor/PM <2.5µm Weight concentration", "particulate_matter", "µg/m³", 0, 1000},
-		{"0/sensor/SEN55 VOC", "air_quality_index", "index", 0, 500},
-		{"0/sensor/PM <4µm Weight concentration", nil, "µg/m³", -1e12, 1e12},
-		{"0/sensor/Ammonia", nil, "ppm", -1e12, 1e12},
+		{"0/sensor/CO2", "carbon_dioxide", "ppm", 0, 40000, nil},
+		{"0/sensor/PM <2.5µm Weight concentration", "particulate_matter", "µg/m³", 0, 1000, "epa_pm25_2024"},
+		{"0/sensor/SEN55 VOC", "air_quality_index", "index", 0, 500, nil},
+		{"0/sensor/PM <4µm Weight concentration", nil, "µg/m³", -1e12, 1e12, nil},
+		{"0/sensor/Ammonia", nil, "ppm", -1e12, 1e12, nil},
 	}
 	for _, test := range cases {
 		descriptor := descriptorByExternalID(t, plan, "02:00:00:00:00:02/"+test.externalID)
@@ -251,6 +253,13 @@ func TestPlanDeviceTypesAirQualityAndGenericSensors(t *testing.T) {
 		if state["quantity_kind"] != test.kind || state["unit"] != test.unit ||
 			state["minimum"] != test.minimum || state["maximum"] != test.maximum {
 			t.Errorf("%s support = %v", test.externalID, state)
+		}
+		var standard any
+		if scale, ok := state["scale"].(map[string]any); ok {
+			standard = scale["standard"]
+		}
+		if standard != test.scale {
+			t.Errorf("%s scale = %v, want %v", test.externalID, state["scale"], test.scale)
 		}
 	}
 	for externalID, wantType := range map[string]string{

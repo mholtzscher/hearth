@@ -35,6 +35,34 @@ describe("scale geometry", () => {
     expect(bandIndex(aqi, 99.9)).toBe(1);
   });
 
+  it.each([
+    [9, "Good"],
+    [9.1, "Moderate"],
+    [35.4, "Moderate"],
+    [35.5, "Unhealthy for sensitive groups"],
+    [55.5, "Unhealthy"],
+    [125.5, "Very unhealthy"],
+    [225.5, "Hazardous"],
+  ])("puts PM2.5 %s µg/m³ in EPA's %s band", (value, words) => {
+    const pm25: Scale = {
+      kind: "continuous",
+      standard: "epa_pm25_2024",
+      bands: [
+        { from: 0, words: "Good", concern: "normal" },
+        { from: 9.1, words: "Moderate", concern: "elevated" },
+        {
+          from: 35.5,
+          words: "Unhealthy for sensitive groups",
+          concern: "elevated",
+        },
+        { from: 55.5, words: "Unhealthy", concern: "high" },
+        { from: 125.5, words: "Very unhealthy", concern: "high" },
+        { from: 225.5, words: "Hazardous", concern: "high" },
+      ],
+    };
+    expect(pm25.bands[bandIndex(pm25, value)].words).toBe(words);
+  });
+
   it("keeps values below the first band in it and above the last in the last", () => {
     expect(bandIndex(aqi, -5)).toBe(0);
     expect(bandIndex(aqi, 900)).toBe(5);
@@ -98,6 +126,9 @@ describe("scale geometry", () => {
     // A band ends one display step below the next band's start.
     expect(extentWords(aqi, 1, whole)).toBe("50–99");
     expect(extentWords(aqi, 5, whole)).toBe("300 and above");
+  });
+
+  it("ends a band one display step below the next band's start", () => {
     const pm25: Scale = {
       kind: "continuous",
       standard: "epa_pm25_2024",

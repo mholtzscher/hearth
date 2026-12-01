@@ -5,6 +5,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mholtzscher/hearth/entitytypes/quantitykind"
+	"github.com/mholtzscher/hearth/entitytypes/quantityscale"
 )
 
 // routeKind is the Hearth Entity type and translation one route provides.
@@ -49,6 +50,9 @@ const (
 	dimensionlessUnit = "1"
 )
 
+// deviceClassPM25 is ESPHome's device class for PM2.5 mass concentration.
+const deviceClassPM25 = "pm25"
+
 // sensorMapping is one catalog row's translation for a sensor.
 type sensorMapping struct {
 	kind       routeKind
@@ -59,6 +63,9 @@ type sensorMapping struct {
 	quantityKind string
 	minimum      float64
 	maximum      float64
+	// scaleStandard names a standard scale when the device class says which
+	// one applies, such as EPA PM2.5 bands for pm25 but not pm10.
+	scaleStandard string
 }
 
 type catalogKey struct {
@@ -92,13 +99,18 @@ var sensorCatalog = func() map[catalogKey]sensorMapping {
 		0,
 		40000, //nolint:mnd // Catalog bounds are defined per quantity and unit.
 	)
-	for _, deviceClass := range []string{"pm1", "pm25", "pm4", "pm10"} {
-		catalog[catalogKey{deviceClass, "µg/m³"}] = numeric(
+	for _, deviceClass := range []string{"pm1", deviceClassPM25, "pm4", "pm10"} {
+		mapping := numeric(
 			"µg/m³",
 			quantitykind.ParticulateMatter,
 			0,
 			1000, //nolint:mnd // Catalog bounds are defined per quantity and unit.
 		)
+		// EPA's bands are for PM2.5 alone.
+		if deviceClass == deviceClassPM25 {
+			mapping.scaleStandard = quantityscale.StandardEPAPM25
+		}
+		catalog[catalogKey{deviceClass, "µg/m³"}] = mapping
 	}
 	catalog[catalogKey{"aqi", ""}] = numeric(
 		"index",

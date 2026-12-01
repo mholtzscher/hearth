@@ -2,14 +2,15 @@ import { Link } from "react-router-dom";
 
 import { entityStateRequest, readEntity } from "../../bindings/entity";
 import type { FieldEntity } from "../../bindings/entity";
+import type { Scale } from "../../bindings/quantity";
 import { useReadings } from "../../bindings/registry";
 import { StatusDot } from "../../controls/status-dot";
 import { useReads } from "../../data/provider";
+import { bandIndex, toneOf } from "../gauge/scale";
 import { rowSources, rowStates } from "../reading-list/reading-rows";
 import type { ReadingRow } from "../reading-list/reading-rows";
 import { statusEntry } from "../status";
 import type { StatusEntry } from "../status";
-import { airCategory } from "./category";
 import { boundRoles } from "./schema";
 import type { AirPurifierProps, AirPurifierRole } from "./schema";
 
@@ -44,22 +45,33 @@ const purifierStatus = (
   return [];
 };
 
+/**
+ * The PM2.5 reading's air category, from the scale its sensor declares (EPA's
+ * PM2.5 bands for Levoit and ESPHome purifiers). A reading without one shows
+ * no category.
+ */
 export const Category = ({
   value,
+  scale,
   dimmed,
 }: {
   value: number;
+  scale?: Scale;
   dimmed: boolean;
 }) => {
-  const category = airCategory(value);
+  if (!scale) {
+    return null;
+  }
+  const band = scale.bands[bandIndex(scale, value)];
+  const tone = toneOf(band);
   return (
     <span
       className="text-label text-gray-9 data-[tone=warn]:text-warning data-[tone=error]:text-destructive data-[dimmed]:text-gray-8 inline-flex items-baseline gap-1.5"
-      data-tone={category.tone}
+      data-tone={tone}
       data-dimmed={dimmed || undefined}
     >
-      <StatusDot tone={dimmed ? "dimmed" : category.tone} />
-      {category.words}
+      <StatusDot tone={dimmed ? "dimmed" : tone} />
+      {band.words}
     </span>
   );
 };
@@ -104,8 +116,9 @@ export const usePurifier = (props: AirPurifierProps) => {
   const sourceExtra = (
     <>
       <p>
-        Air category uses EPA 2024 24-hour outdoor PM2.5 bands; applying them to
-        an instant indoor reading is approximate.
+        Air category uses the bands the PM2.5 sensor declares, usually EPA 2024
+        24-hour outdoor PM2.5 bands; applying them to an instant indoor reading
+        is approximate.
       </p>
       {deviceId && (
         <p>

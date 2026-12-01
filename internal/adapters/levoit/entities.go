@@ -4,6 +4,8 @@ import (
 	"context"
 	"strconv"
 
+	contractnumericsensorv1 "github.com/mholtzscher/hearth/entitytypes/numericsensorv1"
+	"github.com/mholtzscher/hearth/entitytypes/quantityscale"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/enumsettingv1"
 	"github.com/mholtzscher/hearth/sdk/adapter/numericsensorv1"
@@ -69,20 +71,20 @@ func (a *Adapter) entities(d device) ([]entityPlan, error) {
 	}
 	plans = append(plans, mode, level)
 	for _, definition := range []struct {
-		key, name, unit, quantityKind string
-		maximum                       float64
-		read                          func(status) *float64
+		key, name, unit, quantityKind, scale string
+		maximum                              float64
+		read                                 func(status) *float64
 	}{
-		{"pm25", "PM2.5", "µg/m³", "particulate_matter", maximumPM25, func(s status) *float64 { return s.PM25 }},
-		{"filter-life", "Filter life", "%", "", maximumPercent, func(s status) *float64 { return s.FilterLife }},
+		{"pm25", "PM2.5", "µg/m³", "particulate_matter", quantityscale.StandardEPAPM25, maximumPM25,
+			func(s status) *float64 { return s.PM25 }},
+		{"filter-life", "Filter life", "%", "", "", maximumPercent, func(s status) *float64 { return s.FilterLife }},
 	} {
 		plan, planErr := sensorEntity(
 			d,
-			definition.key,
-			definition.name,
-			definition.unit,
-			definition.quantityKind,
-			definition.maximum,
+			sensorDefinition{
+				key: definition.key, name: definition.name, unit: definition.unit,
+				quantityKind: definition.quantityKind, scale: definition.scale, maximum: definition.maximum,
+			},
 			definition.read,
 		)
 		if planErr != nil {
@@ -188,13 +190,24 @@ func predictLevel(value string) (status, error) {
 	return status{ManualLevel: &level, Mode: &mode, Power: &on}, nil
 }
 
-func sensorEntity(d device, key, name, unit, quantityKind string, maximum float64,
-	read func(status) *float64) (entityPlan, error) {
-	support := numericsensorv1.Support{State: numericsensorv1.StateSupport{Minimum: 0, Maximum: maximum, Unit: unit}}
-	if quantityKind != "" {
-		support.State.QuantityKind = &quantityKind
+// sensorDefinition describes a numeric sensor Entity. scale names a standard
+// scale, when one applies.
+type sensorDefinition struct {
+	key, name, unit, quantityKind, scale string
+	maximum                              float64
+}
+
+func sensorEntity(d device, definition sensorDefinition, read func(status) *float64) (entityPlan, error) {
+	support := numericsensorv1.Support{State: numericsensorv1.StateSupport{
+		Minimum: 0, Maximum: definition.maximum, Unit: definition.unit,
+	}}
+	if definition.quantityKind != "" {
+		support.State.QuantityKind = &definition.quantityKind
 	}
-	descriptor, err := numericsensorv1.NewEntityDescriptor(metadata(d, key, name), support)
+	if definition.scale != "" {
+		support.State.Scale = &contractnumericsensorv1.StateSupportScale{Standard: &definition.scale}
+	}
+	descriptor, err := numericsensorv1.NewEntityDescriptor(metadata(d, definition.key, definition.name), support)
 	if err != nil {
 		return entityPlan{}, err
 	}

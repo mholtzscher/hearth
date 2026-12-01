@@ -56,7 +56,7 @@ Each purifier is one Device of kind `air-purifier`, containing these Entities:
 | `fan-level` | Stored manual selection `1`–`4`, as a string | String `set` |
 | `display` | Configured screen enabled flag | Boolean `set` |
 | `child-lock` | Boolean child lock | Boolean `set` |
-| `pm25` | PM2.5 concentration, `µg/m³` | Read-only |
+| `pm25` | PM2.5 concentration, `µg/m³`, with EPA's PM2.5 scale (`epa_pm25_2024`) | Read-only |
 | `filter-life` | Remaining filter life, percent | Read-only |
 
 Use the existing Entity APIs, MCP tools, history, and automations. For example,
