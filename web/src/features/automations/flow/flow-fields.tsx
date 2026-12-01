@@ -70,6 +70,9 @@ const LazyDraft = ({ value, onCommit, ...props }: LazyProps) => {
       } else {
         setDraft(value);
       }
+    } else {
+      // Accepted; a value equal to the saved one ("1.0" for 1) keeps this mounted.
+      settle(false);
     }
   };
   return (

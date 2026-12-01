@@ -61,13 +61,20 @@ const heldInside = (invalid: Record<string, string>, path: JsonPath) =>
     return Array.isArray(held) && within(held as JsonPath, path);
   });
 
+/** The production editors' context, plus the panel's own guarded edits. */
+type EditorContext = Context & {
+  hold: (key: string, held: boolean) => void;
+  /** Commits a change that moves, removes or adds parts; refused while a field is held back. */
+  reshape: Commit;
+};
+
 /** Adapt the canvas's commit to the production editors' context. */
 const useEditorContext = (
   document: AutomationDocument,
   facts: FlowFacts,
   commit: Commit,
   onValidityChange: ((valid: boolean) => void) | undefined
-): Context & { hold: (key: string, held: boolean) => void } => {
+): EditorContext => {
   const [invalidFields, setInvalidFields] = useState<Record<string, string>>(
     {}
   );
@@ -126,6 +133,17 @@ const useEditorContext = (
         return sequenceDocument(doc, path, update);
       });
     },
+    // Moving, removing or adding parts shifts the paths held-back fields are
+    // keyed by, so it waits until every field holds text it can apply.
+    reshape: (update) =>
+      commit((doc) => {
+        if (!valid) {
+          throw new Error(
+            "Fix or reset the highlighted field before moving, adding or removing parts."
+          );
+        }
+        return update(doc);
+      }),
     invalid: invalidFields,
     setInvalid,
     hold,
@@ -489,11 +507,11 @@ const ViewPanel = ({ data, document, refs, run, onClose }: FlowPanelProps) => {
 const StepMoves = ({
   document,
   path,
-  commit,
+  reshape,
 }: {
   document: AutomationDocument;
   path: JsonPath;
-  commit: Commit;
+  reshape: Commit;
 }) => {
   const index = Number(path.at(-1));
   return (
@@ -501,14 +519,14 @@ const StepMoves = ({
       <Button
         variant="outline"
         disabled={index === 0}
-        onClick={() => commit((doc) => moveStep(doc, path, -1))}
+        onClick={() => reshape((doc) => moveStep(doc, path, -1))}
       >
         Move up
       </Button>
       <Button
         variant="outline"
         disabled={index === siblingCount(document, path) - 1}
-        onClick={() => commit((doc) => moveStep(doc, path, 1))}
+        onClick={() => reshape((doc) => moveStep(doc, path, 1))}
       >
         Move down
       </Button>
@@ -547,8 +565,9 @@ const EditPanelBody = ({
   commit,
   onClose,
   ctx,
-}: FlowPanelProps & { ctx: Context }) => {
+}: FlowPanelProps & { ctx: EditorContext }) => {
   const phone = usePhoneLayout();
+  const { reshape } = ctx;
   switch (data.kind) {
     case "start": {
       return (
@@ -578,7 +597,7 @@ const EditPanelBody = ({
             {!document.definition.conditions && editContext.entityId && (
               <Button
                 variant="outline"
-                onClick={() => commit((doc) => addOnlyIf(doc, editContext))}
+                onClick={() => reshape((doc) => addOnlyIf(doc, editContext))}
               >
                 Add an Only if
               </Button>
@@ -602,7 +621,7 @@ const EditPanelBody = ({
             <Button
               variant="destructive"
               onClick={() =>
-                commit((doc) => replaceAt(doc, ["conditions"], undefined)) &&
+                reshape((doc) => replaceAt(doc, ["conditions"], undefined)) &&
                 onClose()
               }
             >
@@ -626,11 +645,11 @@ const EditPanelBody = ({
           </Section>
           <Section>
             <div className="flex flex-wrap gap-2">
-              <StepMoves document={document} path={path} commit={commit} />
+              <StepMoves document={document} path={path} reshape={reshape} />
               <Button
                 variant="destructive"
                 onClick={() =>
-                  commit((doc) => deleteStep(doc, path)) && onClose()
+                  reshape((doc) => deleteStep(doc, path)) && onClose()
                 }
               >
                 Delete
@@ -656,7 +675,7 @@ const EditPanelBody = ({
       const remove = (
         <Button
           variant="destructive"
-          onClick={() => commit((doc) => deleteStep(doc, path)) && onClose()}
+          onClick={() => reshape((doc) => deleteStep(doc, path)) && onClose()}
         >
           Delete with its Steps
         </Button>
@@ -678,7 +697,7 @@ const EditPanelBody = ({
                   <Button
                     variant="outline"
                     onClick={() =>
-                      commit((doc) =>
+                      reshape((doc) =>
                         replaceAt(doc, [...path, "else"], undefined)
                       )
                     }
@@ -689,13 +708,13 @@ const EditPanelBody = ({
                   <Button
                     variant="outline"
                     onClick={() =>
-                      commit((doc) => addSide(doc, path, "else", editContext))
+                      reshape((doc) => addSide(doc, path, "else", editContext))
                     }
                   >
                     Add Steps for No
                   </Button>
                 )}
-                <StepMoves document={document} path={path} commit={commit} />
+                <StepMoves document={document} path={path} reshape={reshape} />
                 {remove}
               </div>
             </Section>
@@ -720,7 +739,7 @@ const EditPanelBody = ({
                     aria-label={`Move up choice ${index + 1}`}
                     disabled={index === 0}
                     onClick={() =>
-                      commit((doc) =>
+                      reshape((doc) =>
                         moveStep(doc, [...path, "branches", index], -1)
                       )
                     }
@@ -732,7 +751,7 @@ const EditPanelBody = ({
                     aria-label={`Move down choice ${index + 1}`}
                     disabled={index === step.branches.length - 1}
                     onClick={() =>
-                      commit((doc) =>
+                      reshape((doc) =>
                         moveStep(doc, [...path, "branches", index], 1)
                       )
                     }
@@ -742,7 +761,7 @@ const EditPanelBody = ({
                   <Button
                     variant="ghost"
                     onClick={() =>
-                      commit((doc) =>
+                      reshape((doc) =>
                         replaceAt(doc, [...path, "branches", index], undefined)
                       )
                     }
@@ -758,7 +777,7 @@ const EditPanelBody = ({
               <Button
                 variant="outline"
                 onClick={() =>
-                  commit((doc) => addSide(doc, path, "branch", editContext))
+                  reshape((doc) => addSide(doc, path, "branch", editContext))
                 }
               >
                 Add choice
@@ -767,7 +786,7 @@ const EditPanelBody = ({
                 <Button
                   variant="outline"
                   onClick={() =>
-                    commit((doc) =>
+                    reshape((doc) =>
                       replaceAt(doc, [...path, "default"], undefined)
                     )
                   }
@@ -778,13 +797,13 @@ const EditPanelBody = ({
                 <Button
                   variant="outline"
                   onClick={() =>
-                    commit((doc) => addSide(doc, path, "default", editContext))
+                    reshape((doc) => addSide(doc, path, "default", editContext))
                   }
                 >
                   Add Otherwise
                 </Button>
               )}
-              <StepMoves document={document} path={path} commit={commit} />
+              <StepMoves document={document} path={path} reshape={reshape} />
               {remove}
             </div>
           </Section>

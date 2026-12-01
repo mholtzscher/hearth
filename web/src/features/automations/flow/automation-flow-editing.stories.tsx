@@ -412,3 +412,26 @@ export const DeviceNamesInTheList: Story = {
     );
   },
 };
+
+/** A choice holding invalid text can't move, so the text can't land on another. */
+export const NoMovingAChoiceWithAnInvalidField: Story = {
+  name: "No moving a choice with an invalid field",
+  args: { document: goodnightDocument },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "heating"));
+    const [operand] = await canvas.findAllByLabelText(/^Operand/u);
+    if (!operand) {
+      throw new Error("No Operand field");
+    }
+    await userEvent.clear(operand);
+    await userEvent.type(operand, "{{");
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Move down choice 1" })
+    );
+    await expect(
+      await canvas.findByText(/Fix or reset the highlighted field/u)
+    ).toBeVisible();
+    await expect(args.onChange).not.toHaveBeenCalled();
+  },
+};
