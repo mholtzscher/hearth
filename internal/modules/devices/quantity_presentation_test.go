@@ -290,6 +290,25 @@ func TestQuantitySingleValueExtentIsOmittedAcrossRepresentations(t *testing.T) {
 	}
 }
 
+func TestQuantitySingleValueExtentKeepsTheDeclaredScale(t *testing.T) {
+	t.Parallel()
+	presenter := devices.NewPresenter(household.UnitSystemMetric, devices.TableConverter{})
+	view := quantityView(
+		devices.EntityTypeNumericsensorV1,
+		`{"state":{"unit":"index","quantity_kind":"air_quality_index","minimum":25,"maximum":25,"scale":{"standard":"us_aqi"}}}`,
+		`25`,
+	)
+	for _, units := range []devices.ReadUnits{"", devices.UnitsCanonical} {
+		_, metadata, err := presenter.Entity(view, units)
+		if err != nil || metadata[""].Range != nil {
+			t.Fatalf("single-value extent: %+v %v", metadata[""], err)
+		}
+		if scale := metadata[""].Scale; scale == nil || scale.Standard != quantityscale.StandardUSAQI {
+			t.Fatalf("scale dropped with a single-value extent: %+v", metadata[""])
+		}
+	}
+}
+
 func TestPresenterCanonicalValueInvertsDisplayConversion(t *testing.T) {
 	t.Parallel()
 	temperature, _ := devices.BuiltinStateField(devices.EntityTypeTemperatureV1, "")

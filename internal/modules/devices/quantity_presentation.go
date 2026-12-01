@@ -85,18 +85,19 @@ func (presenter *Presenter) field(
 	}
 	if field.Range != nil {
 		extent, rangeErr := ResolveRange(field, support)
-		if errors.Is(rangeErr, ErrEmptyQuantityRange) {
-			return fieldPresentation{metadata: meta, conversion: conversion}, nil
-		}
-		if rangeErr != nil {
+		switch {
+		case errors.Is(rangeErr, ErrEmptyQuantityRange):
+			// A one-value extent is not drawable; a declared scale still applies.
+		case rangeErr != nil:
 			return fieldPresentation{}, rangeErr
+		default:
+			minimum, minErr := conversion.Apply(extent.Minimum)
+			maximum, maxErr := conversion.Apply(extent.Maximum)
+			if minErr != nil || maxErr != nil {
+				return fieldPresentation{}, errors.New("invalid projected quantity range")
+			}
+			meta.Range = &QuantityExtent{Minimum: minimum, Maximum: maximum}
 		}
-		minimum, minErr := conversion.Apply(extent.Minimum)
-		maximum, maxErr := conversion.Apply(extent.Maximum)
-		if minErr != nil || maxErr != nil {
-			return fieldPresentation{}, errors.New("invalid projected quantity range")
-		}
-		meta.Range = &QuantityExtent{Minimum: minimum, Maximum: maximum}
 	}
 	if field.Scale != nil {
 		scale, scaleErr := resolveScale(*field.Scale, support, quantity.Unit, conversion)
