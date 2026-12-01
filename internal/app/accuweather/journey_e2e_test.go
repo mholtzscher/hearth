@@ -46,6 +46,13 @@ func TestAllergyCompanionCoreJourney(t *testing.T) {
 	if category.Type != "hearth.textsensor/v1" || category.State.Value != "High" {
 		t.Fatalf("tree category: %+v", category)
 	}
+	// The canonical read keeps plain formatting; display precision is a household-read rule.
+	if count := byName["Tree Pollen Count"]; count.State.Value != 120.0 || count.Quantities[""].Unit != "/m³" {
+		t.Fatalf("tree count: %+v", count)
+	}
+	if _, published := byName["Air Quality Count"]; published {
+		t.Fatal("air quality has a count Entity")
+	}
 	if aq := byName["Air Quality Level"]; aq.State.Value != 1.0 {
 		t.Fatalf("air quality level: %+v", aq)
 	}
@@ -97,7 +104,7 @@ func assertAllergyForecastFunction(t *testing.T, coreURL, adapterID string) {
 	allergyJSON(t, coreURL, http.MethodPost, path+"/invocations",
 		`{"catalog_revision":"`+descriptor.CatalogRevision+`","arguments":{"days":2}}`, &result)
 	if result.Status != "succeeded" ||
-		!strings.Contains(string(result.Result), `"tree_pollen":{"category":"High","level":4}`) {
+		!strings.Contains(string(result.Result), `"tree_pollen":{"category":"High","count":120,"level":4}`) {
 		t.Fatalf("forecast = %+v %s", result, result.Result)
 	}
 	var persisted adaptersapi.InvocationBody
@@ -246,7 +253,7 @@ func waitAllergyEntities(t *testing.T, base string) []devicesapi.EntityBody {
 	}
 	waitAllergyCondition(t, func() bool {
 		allergyJSON(t, base, http.MethodGet, "/v1/entities?units=canonical", "", &page)
-		if len(page.Items) != 10 {
+		if len(page.Items) != 14 {
 			return false
 		}
 		for _, entity := range page.Items {

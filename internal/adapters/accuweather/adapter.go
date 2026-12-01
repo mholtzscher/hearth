@@ -116,31 +116,34 @@ func (a *Adapter) poll(ctx context.Context, ids map[string]string) error {
 	return a.session.ReportEntityAvailability(publication, availability)
 }
 
-// publishLevels publishes each present item and reports every item's availability.
+// publishLevels publishes each present Entity value and reports every Entity's
+// availability. A count is unavailable when its level is, or when the count alone
+// is missing or invalid.
 func (a *Adapter) publishLevels(
 	ctx context.Context,
 	ids map[string]string,
 	levels map[string]Level,
 	received time.Time,
 ) ([]adapter.EntityAvailabilityReport, error) {
-	availability := make([]adapter.EntityAvailabilityReport, 0, len(entitySuffixes())*len(a.items))
+	var availability []adapter.EntityAvailabilityReport
 	for _, i := range a.items {
-		status, reason := adapter.AvailabilityUnavailable, reasonPrefix+reasonLevelUnavailable
+		observations := map[string]adapter.Observation{}
 		if value, present := levels[i.field]; present {
-			observations, err := i.observations(ids, value, received)
-			if err != nil {
+			var err error
+			if observations, err = i.observations(ids, value, received); err != nil {
 				return nil, err
 			}
-			for _, observation := range observations {
-				if _, err = a.session.PublishObservation(ctx, observation); err != nil {
+		}
+		for _, key := range i.entityKeys() {
+			report := adapter.EntityAvailabilityReport{EntityID: ids[key], SourceObservedAt: received,
+				Status: adapter.AvailabilityUnavailable, ReasonCode: reasonPrefix + reasonLevelUnavailable}
+			if observation, present := observations[key]; present {
+				if _, err := a.session.PublishObservation(ctx, observation); err != nil {
 					return nil, err
 				}
+				report.Status, report.ReasonCode = adapter.AvailabilityAvailable, ""
 			}
-			status, reason = adapter.AvailabilityAvailable, ""
-		}
-		for _, suffix := range entitySuffixes() {
-			availability = append(availability, adapter.EntityAvailabilityReport{EntityID: ids[i.key+suffix],
-				SourceObservedAt: received, Status: status, ReasonCode: reason})
+			availability = append(availability, report)
 		}
 	}
 	return availability, nil

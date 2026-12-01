@@ -36,10 +36,12 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// Level is one item's AccuWeather category on a forecast day.
+// Level is one item's AccuWeather category on a forecast day. Count is the
+// provider's particles per cubic metre, absent for air quality or when invalid.
 type Level struct {
 	Level    int    `json:"level"`
 	Category string `json:"category"`
+	Count    *int   `json:"count,omitempty"`
 }
 
 // AllergyDay holds the levels AccuWeather reported for one local calendar day,

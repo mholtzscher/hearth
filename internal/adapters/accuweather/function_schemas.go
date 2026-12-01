@@ -22,21 +22,29 @@ func compileFunctionSchemas() (*functionschema.Schema, *functionschema.Schema, e
 	}
 	levels := map[string]any{}
 	for _, i := range items() {
+		properties := map[string]any{
+			"level": map[string]any{
+				"type": "integer", "minimum": 1, "maximum": i.maximumLevel,
+				"description": "AccuWeather category level; higher is worse.",
+			},
+			"category": map[string]any{
+				"type": "string", "minLength": 1, "maxLength": maxCategoryLength,
+				"description": "AccuWeather category name, such as Low or High.",
+			},
+		}
+		if i.counted {
+			properties["count"] = map[string]any{
+				"type": "integer", "minimum": 0, "maximum": maxCount,
+				"description": "Particles per cubic metre of air. Omitted when unavailable; " +
+					"0 can also mean the location is outside AccuWeather's coverage.",
+			}
+		}
 		levels[i.field] = map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
 			"required":             []string{"level", "category"},
 			"description":          i.name + " for the day. Omitted when unavailable.",
-			"properties": map[string]any{
-				"level": map[string]any{
-					"type": "integer", "minimum": 1, "maximum": i.maximumLevel,
-					"description": "AccuWeather category level; higher is worse.",
-				},
-				"category": map[string]any{
-					"type": "string", "minLength": 1, "maxLength": maxCategoryLength,
-					"description": "AccuWeather category name, such as Low or High.",
-				},
-			},
+			"properties":           properties,
 		}
 	}
 	output := map[string]any{

@@ -81,19 +81,32 @@ func TestDecodeForecastLevels(t *testing.T) {
 	}{
 		"today uses the forecast's local date": {
 			body:  `{"DailyForecasts":[` + day("2026-05-01", tree("4")) + `,` + day("2026-05-02", tree("2")) + `]}`,
-			first: "2026-05-01", startsToday: true, levels: map[string]Level{"tree_pollen": {4, "High"}},
+			first: "2026-05-01", startsToday: true, levels: map[string]Level{"tree_pollen": {Level: 4, Category: "High"}},
 		},
 		"days before today are dropped": {
 			body:  `{"DailyForecasts":[` + day("2026-04-30", tree("2")) + `,` + day("2026-05-01", tree("4")) + `]}`,
-			first: "2026-05-01", startsToday: true, levels: map[string]Level{"tree_pollen": {4, "High"}},
+			first: "2026-05-01", startsToday: true, levels: map[string]Level{"tree_pollen": {Level: 4, Category: "High"}},
 		},
 		"only past days": {
 			body: `{"DailyForecasts":[` + day("2026-04-30", tree("2")) + `]}`, err: errInvalidResponse,
 		},
+		"pollen counts are kept and invalid counts dropped": {
+			body: `{"DailyForecasts":[` + day("2026-05-01", strings.Join([]string{
+				`{"Name":"Tree","Value":120,"Category":"High","CategoryValue":4}`,
+				`{"Name":"Grass","Value":-1,"Category":"Low","CategoryValue":1}`,
+				`{"Name":"Mold","Value":2.5,"Category":"Low","CategoryValue":1}`,
+				`{"Name":"AirQuality","Value":41,"Category":"Good","CategoryValue":1}`,
+			}, ",")) + `]}`,
+			first: "2026-05-01", startsToday: true, levels: map[string]Level{
+				"tree_pollen":  {Level: 4, Category: "High", Count: new(120)},
+				"grass_pollen": {Level: 1, Category: "Low"}, "mold": {Level: 1, Category: "Low"},
+				"air_quality": {Level: 1, Category: "Good"},
+			},
+		},
 		"air quality allows level six": {
 			body: `{"DailyForecasts":[` + day("2026-05-01",
 				`{"Name":"AirQuality","Category":"Hazardous","CategoryValue":6}`) + `]}`,
-			first: "2026-05-01", startsToday: true, levels: map[string]Level{"air_quality": {6, "Hazardous"}},
+			first: "2026-05-01", startsToday: true, levels: map[string]Level{"air_quality": {Level: 6, Category: "Hazardous"}},
 		},
 		"pollen above five, fractions and missing categories are unavailable": {
 			body: `{"DailyForecasts":[` + day("2026-05-01", strings.Join([]string{
@@ -101,11 +114,11 @@ func TestDecodeForecastLevels(t *testing.T) {
 				`{"Name":"Mold","CategoryValue":2}`, `{"Name":"Ragweed","Category":"","CategoryValue":2}`,
 				`{"Name":"AirQuality","Category":"Good","CategoryValue":1}`,
 			}, ",")) + `]}`,
-			first: "2026-05-01", startsToday: true, levels: map[string]Level{"air_quality": {1, "Good"}},
+			first: "2026-05-01", startsToday: true, levels: map[string]Level{"air_quality": {Level: 1, Category: "Good"}},
 		},
 		"no day for today": {
 			body:  `{"DailyForecasts":[` + day("2026-05-03", tree("4")) + `]}`,
-			first: "2026-05-03", levels: map[string]Level{"tree_pollen": {4, "High"}},
+			first: "2026-05-03", levels: map[string]Level{"tree_pollen": {Level: 4, Category: "High"}},
 		},
 		"no levels on any day": {
 			body: `{"DailyForecasts":[` + day("2026-05-01", `{"Name":"UVIndex","Category":"Low","CategoryValue":1}`) + `]}`,
@@ -134,7 +147,8 @@ func TestDecodeForecastLevels(t *testing.T) {
 					result.Days[0].Levels)
 			}
 			for field, want := range test.levels {
-				if result.Days[0].Levels[field] != want {
+				if got := result.Days[0].Levels[field]; got.Level != want.Level || got.Category != want.Category ||
+					(got.Count == nil) != (want.Count == nil) || (got.Count != nil && *got.Count != *want.Count) {
 					t.Errorf("%s = %+v, want %+v", field, result.Days[0].Levels[field], want)
 				}
 			}

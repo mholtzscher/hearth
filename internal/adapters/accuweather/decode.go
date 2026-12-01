@@ -34,6 +34,7 @@ type wireAirAndPollen struct {
 	Name          string   `json:"Name"`
 	Category      *string  `json:"Category"`
 	CategoryValue *float64 `json:"CategoryValue"`
+	Value         *float64 `json:"Value"`
 }
 
 type wireForecast struct {
@@ -90,12 +91,24 @@ func decodeLevels(entries []wireAirAndPollen) map[string]Level {
 				continue
 			}
 			if level, ok := decodeLevel(entry.Category, entry.CategoryValue, i.maximumLevel); ok {
+				if i.counted {
+					level.Count = decodeCount(entry.Value)
+				}
 				levels[i.field] = level
 			}
 			break
 		}
 	}
 	return levels
+}
+
+// decodeCount accepts a whole, nonnegative count up to maxCount.
+func decodeCount(value *float64) *int {
+	if value == nil || *value != math.Trunc(*value) || *value < 0 || *value > maxCount {
+		return nil
+	}
+	count := int(*value)
+	return &count
 }
 
 func decodeLevel(category *string, value *float64, maximum int) (Level, bool) {

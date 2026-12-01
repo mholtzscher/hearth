@@ -63,28 +63,32 @@ location, use a different Adapter ID so histories do not mix.
 ## Entities
 
 One virtual Device of kind `sensor` contains a level and a category Entity for
-each item:
+each item, and a count Entity for each pollen and mold item:
 
-| Item | Level Entity (`numericsensor/v1`) | Category Entity (`textsensor/v1`) |
-| --- | --- | --- |
-| Tree pollen | `tree-pollen-level`, 1–5 | `tree-pollen-category` |
-| Grass pollen | `grass-pollen-level`, 1–5 | `grass-pollen-category` |
-| Ragweed pollen | `ragweed-pollen-level`, 1–5 | `ragweed-pollen-category` |
-| Mold | `mold-level`, 1–5 | `mold-category` |
-| Air quality | `air-quality-level`, 1–6 | `air-quality-category` |
+| Item | Level (`numericsensor/v1`) | Category (`textsensor/v1`) | Count (`numericsensor/v1`) |
+| --- | --- | --- | --- |
+| Tree pollen | `tree-pollen-level`, 1–5 | `tree-pollen-category` | `tree-pollen-count` |
+| Grass pollen | `grass-pollen-level`, 1–5 | `grass-pollen-category` | `grass-pollen-count` |
+| Ragweed pollen | `ragweed-pollen-level`, 1–5 | `ragweed-pollen-category` | `ragweed-pollen-count` |
+| Mold | `mold-level`, 1–5 | `mold-category` | `mold-count` |
+| Air quality | `air-quality-level`, 1–6 | `air-quality-category` | None |
 
 A level is AccuWeather's `CategoryValue`; higher is worse. Every level uses
 quantity kind `category_level` with unit `1`, so it displays as a whole number
 and charts and compares as a plain number in dashboards, history and Automation
 conditions, such as "tree pollen level is at least 4". The category is
 AccuWeather's matching name, such as `Low`, `Moderate`, `High`, `Very High` or
-`Extreme` for pollen, and `Good` through `Hazardous` for air quality. The
-provider's raw `Value` field, a pollen count or an air-quality index, is not
-published.
+`Extreme` for pollen, and `Good` through `Hazardous` for air quality.
+
+A count is AccuWeather's raw `Value`: pollen grains or mold spores per cubic
+metre of air, as a whole number from 0 to 1,000,000. Counts use quantity kind
+`allergen_concentration` with unit `/m³` and display as whole numbers, so you can
+chart them or set your own thresholds, such as "ragweed count above 50". For air
+quality, `Value` is an index rather than a count and is not published.
 
 AccuWeather does not cover every region. Outside its pollen coverage, such as
 Sydney, it reports every item as `Low` with a raw value of `0` on every day, and
-the Adapter publishes that as level 1. This looks the same as a genuinely low
+the Adapter publishes that as level 1 and count 0. This looks the same as a genuinely low
 day, so compare a few days with AccuWeather's website for your location before
 relying on the levels.
 
@@ -92,9 +96,10 @@ Each poll takes the forecast day whose local date at the location is today.
 Observations carry the response receive time and no source time, because
 AccuWeather gives no forecast issue time. Equal levels still produce new
 Observation evidence. A missing, non-integer or out-of-range level, or a
-response with no day for today, publishes nothing for that item and reports both
-of its Entities unavailable with `level_unavailable`; Core retains the last
-State, and the value never becomes zero. There are no Commands.
+response with no day for today, publishes nothing for that item and reports all
+of its Entities unavailable with `level_unavailable`. A valid level with a
+missing, negative or non-integer count reports only the count unavailable. Core
+retains the last State, and a missing value never becomes zero. There are no Commands.
 
 ## Query the allergy outlook
 
@@ -106,14 +111,16 @@ that many days starting today:
   "location_name": "Home Allergy (AccuWeather)",
   "retrieved_at": "2026-05-01T14:00:00Z",
   "days": [
-    {"date": "2026-05-01", "levels": {"tree_pollen": {"level": 4, "category": "High"}}}
+    {"date": "2026-05-01", "levels": {"tree_pollen": {"level": 4, "category": "High", "count": 120}}}
   ]
 }
 ```
 
 `date` is the local calendar date at the location. `levels` uses the keys
 `tree_pollen`, `grass_pollen`, `ragweed_pollen`, `mold` and `air_quality`; an
-unavailable item is omitted. Every invocation makes a fresh provider request and
+unavailable item is omitted. Pollen and mold items also carry `count`, per cubic
+metre, which is omitted when unavailable. Use the Function for the next days'
+counts; only today's values are Entities. Every invocation makes a fresh provider request and
 never changes Entity State. Discover and invoke it through the HTTP or MCP
 interface as described in [Adapter Functions](../reference/adapter-functions.md);
 the agent uses `list_adapter_functions`, `get_adapter_function`, and

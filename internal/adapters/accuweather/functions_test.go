@@ -35,9 +35,14 @@ func TestAllergyForecastFunctionReturnsRequestedDays(t *testing.T) {
 		t.Fatal(err)
 	}
 	if forecast.LocationName != "Home Allergy" || len(forecast.Days) != 2 ||
-		forecast.Days[0].Levels["tree_pollen"] != (Level{4, "High"}) || len(forecast.Days[1].Levels) != 5 {
+		!treeHigh(forecast.Days[0].Levels["tree_pollen"]) || len(forecast.Days[1].Levels) != 5 {
 		t.Fatalf("forecast = %s", succeeded.Result)
 	}
+}
+
+// treeHigh matches the fixture's tree entry: level 4, High, 120 per cubic metre.
+func treeHigh(level Level) bool {
+	return level.Level == 4 && level.Category == "High" && level.Count != nil && *level.Count == 120
 }
 
 func TestAllergyForecastFunctionStartsToday(t *testing.T) {
@@ -58,7 +63,7 @@ func TestAllergyForecastFunctionStartsToday(t *testing.T) {
 	}
 	today := time.Now().In(time.FixedZone("", -5*60*60)).Format(dateLayout)
 	if len(forecast.Days) != 1 || forecast.Days[0].Date != today ||
-		forecast.Days[0].Levels["tree_pollen"] != (Level{4, "High"}) {
+		!treeHigh(forecast.Days[0].Levels["tree_pollen"]) {
 		t.Fatalf("forecast = %s", succeeded.Result)
 	}
 }
