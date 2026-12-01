@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { scaleSchema } from "./scale";
 import type { Entity } from "./types";
 
 const quantity = z.object({
@@ -8,6 +9,7 @@ const quantity = z.object({
   label: z.string(),
   fraction_digits: z.number().int().min(0).max(100),
   range: z.object({ minimum: z.number(), maximum: z.number() }).optional(),
+  scale: scaleSchema.optional(),
 });
 const canonicalQuantity = quantity.pick({ value: true, unit: true });
 export const entityDetailSchema = z

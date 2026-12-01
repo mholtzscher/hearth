@@ -46,6 +46,7 @@ export const pairedQuantityAdapter = (
       observed_at: entity.state.observed_at,
       format: quantityFormat(quantity),
       ...(quantity.range ? { range: quantity.range } : {}),
+      ...(quantity.scale ? { scale: quantity.scale } : {}),
     };
   },
   series(data, source, raw) {

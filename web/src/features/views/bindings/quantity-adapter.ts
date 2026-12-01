@@ -41,6 +41,7 @@ export const quantityAdapter: NumericAdapter = {
       observed_at: data.state.observed_at,
       format: quantityFormat(quantity),
       ...(quantity.range ? { range: quantity.range } : {}),
+      ...(quantity.scale ? { scale: quantity.scale } : {}),
     };
   },
   series(data) {

@@ -1,6 +1,8 @@
 // Typed view of the hearthd v1 HTTP API (see internal/modules/devices/api).
 // Field names match the Go JSON tags exactly.
 
+import type { Scale } from "./scale";
+
 export interface HealthReason {
   code: string;
 }
@@ -62,6 +64,7 @@ export interface Quantity {
   label: string;
   fraction_digits: number;
   range?: { minimum: number; maximum: number };
+  scale?: Scale;
 }
 
 export interface Device {
