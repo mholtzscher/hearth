@@ -80,18 +80,21 @@ const useEditorContext = (
   );
   // Text a field can't accept yet holds Save back; closing the panel drops it.
   const valid = Object.keys(invalidFields).length === 0;
-  const setInvalid = useCallback(
-    (key: string, value: string | null) =>
-      setInvalidFields((previous) => {
-        if (value !== null) {
-          return { ...previous, [key]: value };
-        }
-        return Object.fromEntries(
-          Object.entries(previous).filter(([field]) => field !== key)
-        );
-      }),
-    []
-  );
+  // The guards read the latest map, so a field that releases its own hold and
+  // then applies in the same click is not refused by its stale self.
+  const latest = useRef(invalidFields);
+  const setInvalid = useCallback((key: string, value: string | null) => {
+    const previous = latest.current;
+    const next =
+      value === null
+        ? Object.fromEntries(
+            Object.entries(previous).filter(([field]) => field !== key)
+          )
+        : { ...previous, [key]: value };
+    latest.current = next;
+    setInvalidFields(next);
+  }, []);
+  const settled = () => Object.keys(latest.current).length === 0;
   const hold = useCallback(
     (key: string, held: boolean) => setInvalid(key, held ? "" : null),
     [setInvalid]
@@ -114,7 +117,7 @@ const useEditorContext = (
       commit((doc) => {
         // A field applies its own value at the root; anything narrower replaces
         // a part, and would orphan a held-back field inside it.
-        if (path.length > 0 && heldInside(invalidFields, path)) {
+        if (path.length > 0 && heldInside(latest.current, path)) {
           throw new Error(
             "Fix or reset the highlighted field before changing what holds it."
           );
@@ -125,7 +128,7 @@ const useEditorContext = (
     sequence: (path, update) => {
       commit((doc) => {
         // Keys hold array indices, so a held-back draft could land elsewhere.
-        if (!valid) {
+        if (!settled()) {
           throw new Error(
             "Fix or reset the highlighted field before adding or removing parts."
           );
@@ -137,7 +140,7 @@ const useEditorContext = (
     // keyed by, so it waits until every field holds text it can apply.
     reshape: (update) =>
       commit((doc) => {
-        if (!valid) {
+        if (!settled()) {
           throw new Error(
             "Fix or reset the highlighted field before moving, adding or removing parts."
           );
@@ -602,6 +605,15 @@ const EditPanelBody = ({
                 Add an Only if
               </Button>
             )}
+          </Section>
+          <Section>
+            {/* What no form covers, such as the starting variables, edits here. */}
+            <SourceEditor
+              document={document}
+              path={[]}
+              commit={reshape}
+              label="Edit the whole Automation as JSON"
+            />
           </Section>
         </>
       );

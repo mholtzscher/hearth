@@ -283,13 +283,17 @@ export const PanelFitsOnScreen: Story = {
     await placed(canvasElement);
     await userEvent.click(node(canvasElement, "tell"));
     const frame = canvasElement.querySelector(".react-flow");
-    await waitFor(() => {
-      const panel = canvasElement.querySelector(".react-flow__node-toolbar");
-      expect(panel).not.toBeNull();
-      expect(panel?.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-        (frame?.getBoundingClientRect().bottom ?? 0) + 1
-      );
-    });
+    await waitFor(
+      () => {
+        const panel = canvasElement.querySelector(".react-flow__node-toolbar");
+        expect(panel).not.toBeNull();
+        expect(panel?.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+          (frame?.getBoundingClientRect().bottom ?? 0) + 1
+        );
+        // The pan is animated; a busy machine can take longer than the default.
+      },
+      { timeout: 3000 }
+    );
   },
 };
 
@@ -433,5 +437,43 @@ export const NoMovingAChoiceWithAnInvalidField: Story = {
       await canvas.findByText(/Fix or reset the highlighted field/u)
     ).toBeVisible();
     await expect(args.onChange).not.toHaveBeenCalled();
+  },
+};
+
+const variablesDocument = readAutomationDocument(
+  `{"name":"Late lights","enabled":false,"variables":{"late":true},"triggers":[],"steps":[{"id":"pause","kind":"delay","duration_ms":1000}]}`
+);
+
+/** What no form covers, such as starting variables, edits as the whole JSON. */
+export const EditStartingVariables: Story = {
+  name: "Edit starting variables",
+  args: { document: variablesDocument },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(await canvas.findByLabelText(/^When:/u));
+    await userEvent.click(
+      await canvas.findByText("Edit the whole Automation as JSON")
+    );
+    const editor = canvas.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Edit the whole Automation as JSON",
+    });
+    const source = editor.value;
+    // Text it refuses first, then a fix: its own refusal must not block the fix.
+    await userEvent.clear(editor);
+    await userEvent.click(editor);
+    await userEvent.paste("{");
+    await userEvent.click(canvas.getByRole("button", { name: "Apply" }));
+    await expect(await canvas.findByRole("alert")).toBeVisible();
+    await userEvent.clear(editor);
+    await userEvent.click(editor);
+    await userEvent.paste(source.replace('"late": true', '"late": false'));
+    await userEvent.click(canvas.getByRole("button", { name: "Apply" }));
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: expect.stringContaining('"late": false'),
+        })
+      )
+    );
   },
 };

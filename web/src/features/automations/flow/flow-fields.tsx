@@ -178,7 +178,11 @@ const SourceDraft = ({
           <Button
             variant="outline"
             disabled={draft === current}
-            onClick={() => held.hold(!onApply(draft))}
+            onClick={() => {
+              // Its own earlier refusal must not block this attempt.
+              held.hold(false);
+              held.hold(!onApply(draft));
+            }}
           >
             Apply
           </Button>
