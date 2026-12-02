@@ -41,7 +41,7 @@ func TestRequestsResolveLocationOnceAndKeepKeyOutOfURLs(t *testing.T) {
 	})
 	c := testClient(t, transport)
 	for range 2 {
-		if _, err := c.forecast(t.Context(), maxForecastDays); err != nil {
+		if _, err := c.forecast(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -134,7 +134,7 @@ func TestDecodeForecastLevels(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			result, err := decodeForecast([]byte(test.body), "Home", received, maxForecastDays)
+			result, err := decodeForecast([]byte(test.body), received, maxForecastDays)
 			if !errors.Is(err, test.err) {
 				t.Fatalf("err = %v, want %v", err, test.err)
 			}
@@ -160,7 +160,7 @@ func TestDecodeForecastTruncatesDaysFromToday(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	body := forecastBody(t, now.AddDate(0, 0, -1), nil, allPollen(), allPollen(), allPollen())
-	result, err := decodeForecast([]byte(body), "Home", now, 2)
+	result, err := decodeForecast([]byte(body), now, 2)
 	if err != nil || len(result.Days) != 2 || !result.startsToday {
 		t.Fatalf("days=%+v err=%v", result.Days, err)
 	}
@@ -191,9 +191,9 @@ func TestProviderFailuresHaveSafeReasons(t *testing.T) {
 				}
 				return test.forecast, nil
 			}))
-			_, err := c.forecast(t.Context(), maxForecastDays)
+			_, err := c.forecast(t.Context())
 			failure, ok := errors.AsType[*providerError](err)
-			if !ok || failure.reason != test.reason || !failure.started || strings.Contains(err.Error(), "secret") {
+			if !ok || failure.reason != test.reason || strings.Contains(err.Error(), "secret") {
 				t.Fatalf("err = %#v", err)
 			}
 		})
@@ -211,19 +211,18 @@ func TestThrottlingSkipsRequestsUntilRetryAfter(t *testing.T) {
 	}))
 	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	c.now = func() time.Time { return now }
-	_, err := c.forecast(t.Context(), 1)
-	if failure, ok := errors.AsType[*providerError](err); !ok || failure.reason != reasonProviderThrottled ||
-		!failure.started {
+	_, err := c.forecast(t.Context())
+	if failure, ok := errors.AsType[*providerError](err); !ok || failure.reason != reasonProviderThrottled {
 		t.Fatalf("first err = %#v", err)
 	}
 	now = now.Add(119 * time.Second)
-	_, err = c.forecast(t.Context(), 1)
+	_, err = c.forecast(t.Context())
 	if failure, ok := errors.AsType[*providerError](err); !ok || failure.reason != reasonProviderThrottled ||
-		failure.started || calls.Load() != 1 {
+		calls.Load() != 1 {
 		t.Fatalf("cooling err = %#v calls = %d", err, calls.Load())
 	}
 	now = now.Add(time.Second)
-	_, _ = c.forecast(t.Context(), 1)
+	_, _ = c.forecast(t.Context())
 	if calls.Load() != 2 {
 		t.Fatalf("calls after cooldown = %d", calls.Load())
 	}
@@ -236,7 +235,7 @@ func TestThrottlingWithoutRetryAfterWaitsOneInterval(t *testing.T) {
 	}))
 	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 	c.now = func() time.Time { return now }
-	_, _ = c.forecast(t.Context(), 1)
+	_, _ = c.forecast(t.Context())
 	if !c.throttledUntil.Equal(now.Add(time.Hour)) {
 		t.Fatalf("throttled until %s", c.throttledUntil)
 	}

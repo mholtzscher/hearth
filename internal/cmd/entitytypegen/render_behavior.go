@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -12,7 +13,8 @@ func renderBehavior(model entityTypeModel) output {
 	generatedHeader(&source)
 	fmt.Fprintf(&source, "package %s\n\n", model.Package)
 
-	hasValidation := len(model.StateValidation) > 0 || len(model.SupportValidation) > 0
+	hasValidation := len(model.StateValidation) > 0 || len(model.SupportValidation) > 0 ||
+		model.ValidationPackage != ""
 	for _, operation := range model.Operations {
 		hasValidation = hasValidation || len(operation.ParameterValidation) > 0
 	}
@@ -28,11 +30,13 @@ func renderBehavior(model entityTypeModel) output {
 
 	source.WriteString("func ValidateState(support Support, state State) error {\n")
 	writeValidationRules(&source, model.StateValidation, "\t")
+	writePackageValidation(&source, model.ValidationPackage, "ValidateState(support, state)")
 	source.WriteString("\treturn nil\n}\n\n")
 	source.WriteString("func ValidateSupport(support Support) error {\n")
 	writeValidationRules(&source, model.SupportValidation, "\t")
 	writeQuantityValidation(&source, model.StateFields)
 	writeScaleValidation(&source, model.StateFields)
+	writePackageValidation(&source, model.ValidationPackage, "ValidateSupport(support)")
 	source.WriteString("\treturn nil\n}\n\n")
 	if isComparable {
 		source.WriteString("func EqualState(left, right State) bool { return left == right }\n\n")
@@ -95,6 +99,9 @@ func behaviorImports(model entityTypeModel, hasValidation, isComparable bool) []
 	if hasQuantityScale(model.StateFields) {
 		imports = append(imports, "github.com/mholtzscher/hearth/entitytypes/quantityscale")
 	}
+	if model.ValidationPackage != "" {
+		imports = append(imports, model.ValidationPackage)
+	}
 	if hasValidation {
 		imports = append(imports, "errors")
 	}
@@ -108,6 +115,15 @@ func behaviorImports(model entityTypeModel, hasValidation, isComparable bool) []
 		imports = append(imports, "time")
 	}
 	return imports
+}
+
+// writePackageValidation calls the manifest's validation package after the
+// generated rules, which have already checked everything they can express.
+func writePackageValidation(source *strings.Builder, importPath, call string) {
+	if importPath == "" {
+		return
+	}
+	fmt.Fprintf(source, "\tif err := %s.%s; err != nil { return err }\n", path.Base(importPath), call)
 }
 
 func hasQuantityReference(fields []stateFieldModel) bool {
@@ -236,6 +252,9 @@ func schemaComparable(schema schemaNode) bool {
 	case schemaTypeArray:
 		return false
 	case schemaTypeObject:
+		if _, isMap, _ := mapValueType(schema); isMap {
+			return false
+		}
 		for name, property := range schema.Properties {
 			if !required(schema, name) || !schemaComparable(property) {
 				return false

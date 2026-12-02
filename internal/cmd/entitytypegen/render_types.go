@@ -119,6 +119,14 @@ func (emitter *typeEmitter) define(name string, schema schemaNode) error {
 		}
 		declaration = fmt.Sprintf("type %s []%s\n", name, itemType)
 	case schemaTypeObject:
+		valueType, isMap, mapErr := mapValueType(schema)
+		if mapErr != nil {
+			return mapErr
+		}
+		if isMap {
+			declaration = fmt.Sprintf("type %s map[string]%s\n", name, valueType)
+			break
+		}
 		if err := requireClosedObject(schema); err != nil {
 			return err
 		}
@@ -179,6 +187,31 @@ func (emitter *typeEmitter) add(name, declaration string) error {
 	emitter.declarations[name] = declaration
 	emitter.order = append(emitter.order, name)
 	return nil
+}
+
+// mapValueType reports whether an object schema is a map: no properties, and
+// additionalProperties holding a scalar value schema. Such an object binds to
+// map[string]T, so keys are data, such as the series keys of a daily outlook.
+func mapValueType(schema schemaNode) (string, bool, error) {
+	if len(schema.AdditionalProperties) == 0 {
+		return "", false, nil
+	}
+	var closed bool
+	if json.Unmarshal(schema.AdditionalProperties, &closed) == nil {
+		return "", false, nil
+	}
+	var value schemaNode
+	if err := json.Unmarshal(schema.AdditionalProperties, &value); err != nil {
+		return "", false, fmt.Errorf("decode additionalProperties: %w", err)
+	}
+	if len(schema.Properties) > 0 {
+		return "", false, errors.New("a map object schema cannot also declare properties")
+	}
+	goType := goTypeName(valueKind(value.Type))
+	if goType == "" {
+		return "", false, fmt.Errorf("map values must be scalar, not %q", value.Type)
+	}
+	return goType, true, nil
 }
 
 func requireClosedObject(schema schemaNode) error {

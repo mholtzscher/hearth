@@ -154,6 +154,10 @@ replace it.
 records what the source predicted, not the conditions themselves; a later
 Observation replaces the snapshot.
 
+**Outlook**: A daily Forecast of banded series. Each series declares a scale,
+and each day gives predicted values for any of them. It records predictions, not
+conditions; a later Observation replaces the snapshot.
+
 **Command**: A deadline-bounded request for an Entity Operation. An observed
 Operation is satisfied only by its own matching linked Observation; acceptance
 alone is not satisfaction. A dispatched Operation completes on durable

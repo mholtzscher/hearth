@@ -271,6 +271,49 @@ adapters:
                 - {starts_at: "2099-01-01T06:00:00Z", date: "2099-01-01", condition: rain, temperature_min: -0.6, temperature_max: 4.2, precipitation_probability: 80}
                 - {starts_at: "2099-01-02T06:00:00Z", date: "2099-01-02", condition: partly-cloudy-day, temperature_min: -3.1, temperature_max: 2.0, precipitation_probability: 10}
                 - {starts_at: "2099-01-03T06:00:00Z", date: "2099-01-03", condition: clear-day, temperature_min: -5.4, temperature_max: 0.8, precipitation_probability: 0}
+      # A daily outlook shaped like the AccuWeather allergy outlook. Its days also
+      # start in 2099 so they stay in the future.
+      - binding_key: simulated-allergy-outlook
+        name: Simulated allergy outlook
+        kind: sensor
+        entities:
+          - key: allergy-outlook
+            name: Allergy outlook
+            type: hearth.dailyoutlook/v1
+            support:
+              operations: {}
+              state:
+                series:
+                  - key: grass_pollen
+                    name: Grass
+                    unit: "1"
+                    quantity_kind: category_level
+                    minimum: 1
+                    maximum: 5
+                    scale: {kind: category, bands: [{from: 1, words: Low, concern: normal}, {from: 2, words: Moderate, concern: elevated}, {from: 3, words: High, concern: elevated}, {from: 4, words: Very high, concern: high}, {from: 5, words: Extreme, concern: high}]}
+                    detail: {name: Count, unit: /m³, quantity_kind: allergen_concentration, minimum: 0, maximum: 1000000}
+                  - key: ragweed_pollen
+                    name: Ragweed
+                    unit: "1"
+                    quantity_kind: category_level
+                    minimum: 1
+                    maximum: 5
+                    scale: {kind: category, bands: [{from: 1, words: Low, concern: normal}, {from: 2, words: Moderate, concern: elevated}, {from: 3, words: High, concern: elevated}, {from: 4, words: Very high, concern: high}, {from: 5, words: Extreme, concern: high}]}
+                    detail: {name: Count, unit: /m³, quantity_kind: allergen_concentration, minimum: 0, maximum: 1000000}
+                  - key: air_quality
+                    name: Air quality
+                    unit: "1"
+                    quantity_kind: category_level
+                    minimum: 1
+                    maximum: 6
+                    scale: {kind: category, bands: [{from: 1, words: Good, concern: normal}, {from: 2, words: Moderate, concern: elevated}, {from: 3, words: Unhealthy for sensitive groups, concern: elevated}, {from: 4, words: Unhealthy, concern: high}, {from: 5, words: Very unhealthy, concern: high}, {from: 6, words: Hazardous, concern: high}]}
+            initial:
+              periods:
+                - {date: "2099-01-01", values: {grass_pollen: 2, ragweed_pollen: 3, air_quality: 1}, details: {grass_pollen: 18, ragweed_pollen: 46}}
+                - {date: "2099-01-02", values: {grass_pollen: 3, ragweed_pollen: 4, air_quality: 2}, details: {grass_pollen: 35, ragweed_pollen: 120}}
+                - {date: "2099-01-03", values: {grass_pollen: 4, ragweed_pollen: 5, air_quality: 3}, details: {grass_pollen: 72, ragweed_pollen: 310}}
+                - {date: "2099-01-04", values: {grass_pollen: 3, air_quality: 2}, details: {grass_pollen: 40}}
+                - {date: "2099-01-05", values: {grass_pollen: 2, ragweed_pollen: 2, air_quality: 1}, details: {grass_pollen: 20, ragweed_pollen: 30}}
 
       # Eight comparable temperature series, with different ranges and cadences.
       - binding_key: living-room-sensor

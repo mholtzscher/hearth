@@ -1,8 +1,8 @@
 # AccuWeather allergy Adapter
 
 `hearth-adapter-accuweather` publishes today's AccuWeather pollen, mold and
-air-quality levels for one configured location, and exposes a multi-day allergy
-outlook as an Adapter Function. It runs separately from Core and uses the public
+air-quality levels for one configured location, and an allergy outlook for the
+next days. It runs separately from Core and uses the public
 Hearth Adapter SDK.
 
 The levels are AccuWeather's daily forecast categories, not local measurements.
@@ -20,8 +20,8 @@ your own station.
    Replace the example coordinates. Set `nats_url` to your trusted Hearth NATS
    endpoint and choose a unique stable `adapter_id`.
 3. Supply the API key in `HEARTH_ACCUWEATHER_API_KEY` through your
-   supervisor or secret manager. Do not put it in YAML, shell arguments, source
-   control, or Function arguments.
+   supervisor or secret manager. Do not put it in YAML, shell arguments, or source
+   control.
 4. Start the companion while Core is running:
 
 ```sh
@@ -62,8 +62,9 @@ location, use a different Adapter ID so histories do not mix.
 
 ## Entities
 
-One virtual Device of kind `sensor` contains a level Entity for each item, and
-a count Entity for each pollen and mold item:
+One virtual Device of kind `sensor` contains a level Entity for each item, a
+count Entity for each pollen and mold item, and an outlook Entity for every
+forecast day (see [Allergy outlook](#allergy-outlook)):
 
 | Item | Level (`numericsensor/v1`) | Count (`numericsensor/v1`) |
 | --- | --- | --- |
@@ -107,74 +108,76 @@ the Adapter publishes that as level 1 and count 0. This looks the same as a genu
 day, so compare a few days with AccuWeather's website for your location before
 relying on the levels.
 
-Each poll takes the forecast day whose local date at the location is today.
+Each poll takes the forecast day whose local date at the location is today for
+the level and count Entities.
 Observations carry the response receive time and no source time, because
 AccuWeather gives no forecast issue time. Equal levels still produce new
 Observation evidence. A missing, non-integer or out-of-range level, or a
 response with no day for today, publishes nothing for that item and reports all
 of its Entities unavailable with `level_unavailable`. A valid level with a
 missing, negative or non-integer count reports only the count unavailable. Core
-retains the last State, and a missing value never becomes zero. There are no Commands.
+retains the last State, and a missing value never becomes zero. With no day for
+today, the outlook is still published, starting at the first later day. There
+are no Commands.
 
-## Query the allergy outlook
+## Allergy outlook
 
-`get_allergy_forecast` takes `{"days": n}`, an integer 1–5, and returns up to
-that many days starting today:
+`allergy-outlook` (**Allergy Outlook**) is a `hearth.dailyoutlook/v1` Entity
+holding every day AccuWeather forecasts from today, up to five. Each poll
+publishes it from the same forecast response as today's levels, so it costs no
+extra provider calls. Its support declares one series per item, in the order
+`tree_pollen`, `grass_pollen`, `ragweed_pollen`, `mold`, and `air_quality`, with
+the same 1–5 or 1–6 scale as the item's level Entity. Pollen and mold series also
+declare a `Count` detail in `/m³`.
 
 ```json
-{
-  "location_name": "Home Allergy (AccuWeather)",
-  "retrieved_at": "2026-05-01T14:00:00Z",
-  "days": [
-    {"date": "2026-05-01", "levels": {"tree_pollen": {"level": 4, "category": "High", "count": 120}}}
-  ]
-}
+{"periods": [
+  {"date": "2026-05-01",
+   "values": {"tree_pollen": 4, "grass_pollen": 1, "ragweed_pollen": 1, "mold": 2, "air_quality": 1},
+   "details": {"tree_pollen": 120, "grass_pollen": 3, "ragweed_pollen": 0, "mold": 250}},
+  {"date": "2026-05-02", "values": {"tree_pollen": 3}}
+]}
 ```
 
-`date` is the local calendar date at the location. `levels` uses the keys
-`tree_pollen`, `grass_pollen`, `ragweed_pollen`, `mold` and `air_quality`; an
-unavailable item is omitted. Pollen and mold items also carry `count`, per cubic
-metre, which is omitted when unavailable. Use the Function for the next days'
-counts; only today's values are Entities. Every invocation makes a fresh provider request and
-never changes Entity State. Discover and invoke it through the HTTP or MCP
-interface as described in [Adapter Functions](../reference/adapter-functions.md);
-the agent uses `list_adapter_functions`, `get_adapter_function`, and
-`invoke_adapter_function`.
+`date` is the local calendar date at the location. A missing or invalid level is
+absent from `values`, and a missing or invalid count is absent from `details`;
+neither becomes zero. A day with no valid item stays in the outlook with empty
+`values`. Each value's quantity metadata carries its series scale, which names
+the bands; see [Daily outlooks](../reference/units.md#daily-outlooks). The agent reads the
+outlook with `get_entity`.
 
 ## Quota and failure recovery
 
-Your plan's quota must cover the location lookup at each start, scheduled polls,
-and Function invocations. The levels are daily forecasts, so the hourly default
-is enough. It uses about 750 calls a month, and the Starter plan allows 15,000.
-There is no response cache or automatic retry, so each agent question makes
-another call.
+Your plan's quota must cover the location lookup at each start and the scheduled
+polls. The levels are daily forecasts, so the hourly default is enough. It uses
+about 750 calls a month, and the Starter plan allows 15,000. There is no
+automatic retry.
 
-Each HTTP attempt has a 10-second deadline and a 1 MiB response limit. The
-Function deadline is 25 seconds, which covers a location lookup and the forecast
-request. Requests send the key in the `Authorization: Bearer` header, never in
+Each HTTP attempt has a 10-second deadline and a 1 MiB response limit. Requests send the key in the `Authorization: Bearer` header, never in
 the URL. Redirects are refused.
 
-HTTP 429 starts a cooldown shared by polls and Functions. It honors a bounded
+HTTP 429 starts a cooldown before the next poll. It honors a bounded
 `Retry-After`; otherwise it lasts one poll interval.
 
 | Evidence | Meaning and action |
 | --- | --- |
 | `provider_authentication` | Check `HEARTH_ACCUWEATHER_API_KEY` and that your plan includes daily forecasts; restart after key changes |
-| `provider_throttled` | Wait for the cooldown or quota reset; do not repeatedly invoke the Function |
+| `provider_throttled` | Wait for the cooldown or quota reset |
 | `provider_unavailable` | Network failure, timeout, or any other non-success status; later polls can recover |
 | `invalid_response` | Malformed, oversized, or out-of-order data, or an unusable location key |
 | `allergy_data_missing` | The forecast has no pollen or air-quality levels on any day; check that your plan returns forecast details |
-| `level_unavailable` | Today's level for one item is missing or invalid; its last State remains readable |
+| `level_unavailable` | Today's level for one item is missing or invalid; its last State remains readable. The outlook omits that item for that day. |
 
-Polls alone establish Adapter health and Entity availability. A failed Function
-does not change them. Shutdown cancels outstanding provider reads, joins
-Functions and polling, then releases the Session. No pending poll is replayed.
+Polls establish Adapter health and Entity availability. A failed poll publishes
+nothing, so the outlook and level Entities keep their last State. Shutdown cancels
+outstanding provider reads, joins polling, then releases the Session. No pending
+poll is replayed. The companion registers no Adapter Functions.
 
 ## Verification
 
-Unit tests cover decoding, today selection, partial data, polling, throttling and
-Function results. Synthetic HTTP integration tests cover transport behavior. The
-production-Core journey checks registration, retained State, Function results and
+Unit tests cover decoding, today selection, partial data, polling, throttling, and
+the outlook. Synthetic HTTP integration tests cover transport behavior. The
+production-Core journey checks registration, retained State, the outlook, and
 unavailable items through public boundaries:
 
 ```sh
@@ -184,5 +187,5 @@ GO_PACKAGES='./internal/adapters/accuweather ./internal/app/accuweather ./cmd/he
 The tests use synthetic responses shaped like AccuWeather's documented ones, so
 they do not establish live compatibility. For a live smoke
 test, set an authorized key and location, start the companion, read its
-Entities through `/v1/entities`, invoke `get_allergy_forecast`, and compare the
-levels with AccuWeather's website for the same location.
+Entities through `/v1/entities`, and compare today's levels and the outlook with
+AccuWeather's website for the same location.

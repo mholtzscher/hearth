@@ -38,6 +38,7 @@ var builtinStateFields = map[EntityTypeID][]StateField{
 		{Path: "/position", Presence: "always", Value: NumericField{ValueType: "integer", Unit: FixedUnit{Code: "%"}, Range: &QuantityRange{Minimum: LiteralBound{Value: 0}, Maximum: LiteralBound{Value: 100}}}},
 	},
 	EntityTypeDailyforecastV1: {},
+	EntityTypeDailyoutlookV1:  {},
 	EntityTypeEnumactionV1:    {},
 	EntityTypeEnumeventV1:     {},
 	EntityTypeEnumsettingV1: {

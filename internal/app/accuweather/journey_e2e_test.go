@@ -61,7 +61,8 @@ func TestAllergyCompanionCoreJourney(t *testing.T) {
 	if aq := byName["Air Quality Level"]; aq.State.Value != 1.0 {
 		t.Fatalf("air quality level: %+v", aq)
 	}
-	assertAllergyForecastFunction(t, coreURL, config.AdapterID)
+	assertAllergyOutlook(t, byName["Allergy Outlook"])
+	assertNoAllergyFunctions(t, coreURL, config.AdapterID)
 	stop()
 	join()
 
@@ -97,25 +98,46 @@ func allergyEntitiesByName(t *testing.T, entities []devicesapi.EntityBody) map[s
 	return byName
 }
 
-func assertAllergyForecastFunction(t *testing.T, coreURL, adapterID string) {
+// assertAllergyOutlook reads the outlook as Core serves it: canonical values
+// from today, and per-cell metadata whose values carry the series scale.
+func assertAllergyOutlook(t *testing.T, outlook devicesapi.EntityBody) {
 	t.Helper()
-	path := "/v1/adapters/" + adapterID + "/functions/get_allergy_forecast"
-	var descriptor adaptersapi.FunctionBody
-	allergyJSON(t, coreURL, http.MethodGet, path, "", &descriptor)
-	if !descriptor.Callable {
-		t.Fatal("Function is not callable")
+	if outlook.Type != "hearth.dailyoutlook/v1" || outlook.State == nil {
+		t.Fatalf("outlook: %+v", outlook)
 	}
-	var result adaptersapi.InvocationBody
-	allergyJSON(t, coreURL, http.MethodPost, path+"/invocations",
-		`{"catalog_revision":"`+descriptor.CatalogRevision+`","arguments":{"days":2}}`, &result)
-	if result.Status != "succeeded" ||
-		!strings.Contains(string(result.Result), `"tree_pollen":{"category":"High","count":120,"level":4}`) {
-		t.Fatalf("forecast = %+v %s", result, result.Result)
+	encoded, err := json.Marshal(outlook.State.Value)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var persisted adaptersapi.InvocationBody
-	allergyJSON(t, coreURL, http.MethodGet, "/v1/adapter-function-invocations/"+result.ID, "", &persisted)
-	if persisted.Status != "succeeded" || string(persisted.Result) != string(result.Result) {
-		t.Fatal("forecast result not retained")
+	var state struct {
+		Periods []struct {
+			Values  map[string]float64 `json:"values"`
+			Details map[string]float64 `json:"details"`
+		} `json:"periods"`
+	}
+	if err = json.Unmarshal(encoded, &state); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Periods) == 0 || state.Periods[0].Values["tree_pollen"] != 4 ||
+		state.Periods[0].Details["tree_pollen"] != 120 || state.Periods[0].Values["air_quality"] != 1 {
+		t.Fatalf("outlook State: %s", encoded)
+	}
+	tree := outlook.Quantities["/periods/0/values/tree_pollen"]
+	if tree.Scale == nil || tree.Scale.Bands[3].Words != "Very high" {
+		t.Fatalf("outlook tree metadata: %+v", tree)
+	}
+	if count := outlook.Quantities["/periods/0/details/tree_pollen"]; count.Unit != "/m³" || count.Scale != nil {
+		t.Fatalf("outlook tree count metadata: %+v", count)
+	}
+}
+
+// assertNoAllergyFunctions checks that the companion offers no Adapter Functions.
+func assertNoAllergyFunctions(t *testing.T, coreURL, adapterID string) {
+	t.Helper()
+	var functions adaptersapi.FunctionCollectionBody
+	allergyJSON(t, coreURL, http.MethodGet, "/v1/adapters/"+adapterID+"/functions", "", &functions)
+	if len(functions.Items) != 0 {
+		t.Fatalf("functions = %+v", functions.Items)
 	}
 }
 
@@ -258,7 +280,7 @@ func waitAllergyEntities(t *testing.T, base string) []devicesapi.EntityBody {
 	}
 	waitAllergyCondition(t, func() bool {
 		allergyJSON(t, base, http.MethodGet, "/v1/entities?units=canonical", "", &page)
-		if len(page.Items) != 9 {
+		if len(page.Items) != 10 {
 			return false
 		}
 		for _, entity := range page.Items {

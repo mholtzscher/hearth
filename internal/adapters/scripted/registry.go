@@ -21,6 +21,7 @@ import (
 	contractcolorxyv1 "github.com/mholtzscher/hearth/entitytypes/colorxyv1"
 	contractcoverv1 "github.com/mholtzscher/hearth/entitytypes/coverv1"
 	contractdailyforecastv1 "github.com/mholtzscher/hearth/entitytypes/dailyforecastv1"
+	contractdailyoutlookv1 "github.com/mholtzscher/hearth/entitytypes/dailyoutlookv1"
 	contractenumactionv1 "github.com/mholtzscher/hearth/entitytypes/enumactionv1"
 	contractenumeventv1 "github.com/mholtzscher/hearth/entitytypes/enumeventv1"
 	contractenumsettingv1 "github.com/mholtzscher/hearth/entitytypes/enumsettingv1"
@@ -142,6 +143,9 @@ func buildRegistry() (map[string]*TypeCodecs, error) {
 		{contractdailyforecastv1.TypeID, false,
 			contractdailyforecastv1.StateSchemaID, contractdailyforecastv1.SupportSchemaID,
 			contractdailyforecastv1.SchemaFiles(), contractdailyforecastv1.FS.ReadFile},
+		{contractdailyoutlookv1.TypeID, false,
+			contractdailyoutlookv1.StateSchemaID, contractdailyoutlookv1.SupportSchemaID,
+			contractdailyoutlookv1.SchemaFiles(), contractdailyoutlookv1.FS.ReadFile},
 		{contractcoverv1.TypeID, false,
 			contractcoverv1.StateSchemaID, contractcoverv1.SupportSchemaID,
 			contractcoverv1.SchemaFiles(), contractcoverv1.FS.ReadFile},

@@ -39,25 +39,25 @@ func (c Config) Validate() error {
 // Level is one item's AccuWeather category on a forecast day. Count is the
 // provider's particles per cubic metre, absent for air quality or when invalid.
 type Level struct {
-	Level    int    `json:"level"`
-	Category string `json:"category"`
-	Count    *int   `json:"count,omitempty"`
+	Level    int
+	Category string
+	Count    *int
 }
 
 // AllergyDay holds the levels AccuWeather reported for one local calendar day,
-// keyed by each item's Function field. Unreported items are absent.
+// keyed by each item's field, which is also its outlook series key. Unreported
+// items are absent.
 type AllergyDay struct {
-	Date   string           `json:"date"`
-	Levels map[string]Level `json:"levels"`
+	Date   string
+	Levels map[string]Level
 }
 
 // AllergyForecast is one response's days in date order from today; startsToday
 // is false when the provider has no day for today.
 type AllergyForecast struct {
-	LocationName string       `json:"location_name"`
-	RetrievedAt  time.Time    `json:"retrieved_at"`
-	Days         []AllergyDay `json:"days"`
-	startsToday  bool
+	RetrievedAt time.Time
+	Days        []AllergyDay
+	startsToday bool
 }
 
 // todayLevels returns today's levels, or nil when the forecast has no day for today.

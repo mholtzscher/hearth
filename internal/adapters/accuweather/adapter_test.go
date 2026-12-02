@@ -120,7 +120,7 @@ func TestRegistrationDescribesLevelEntitiesWithTheirScales(t *testing.T) {
 	}
 	registration := session.snapshot().registration
 	if registration.BindingKey != "location" || registration.Device.Name != "Home Allergy" ||
-		registration.Device.Kind != "sensor" || len(registration.Entities) != 9 {
+		registration.Device.Kind != "sensor" || len(registration.Entities) != 10 {
 		t.Fatalf("registration = %+v", registration)
 	}
 	want := map[string]struct{ name, typ, support string }{
@@ -181,7 +181,7 @@ func TestPollingPublishesTodaysLevelsAndRecovers(t *testing.T) {
 		synctest.Wait()
 		recorded := session.snapshot()
 		if len(recorded.health) != 1 || recorded.health[0].Status != adapter.HealthHealthy ||
-			len(recorded.observations) != 9 || len(recorded.availability) != 1 {
+			len(recorded.observations) != 10 || len(recorded.availability) != 1 {
 			t.Fatalf("initial poll: health=%+v observations=%d", recorded.health, len(recorded.observations))
 		}
 		assertTodaysLevels(t, recorded)
@@ -192,7 +192,7 @@ func TestPollingPublishesTodaysLevelsAndRecovers(t *testing.T) {
 		recorded = session.snapshot()
 		if len(recorded.health) != 2 || recorded.health[1].Status != adapter.HealthUnhealthy ||
 			recorded.health[1].ReasonCode != reasonPrefix+reasonProviderUnavailable ||
-			len(recorded.observations) != 9 || len(recorded.availability) != 1 {
+			len(recorded.observations) != 10 || len(recorded.availability) != 1 {
 			t.Fatalf("outage: health=%+v observations=%d", recorded.health, len(recorded.observations))
 		}
 
@@ -201,7 +201,7 @@ func TestPollingPublishesTodaysLevelsAndRecovers(t *testing.T) {
 		synctest.Wait()
 		recorded = session.snapshot()
 		if len(recorded.health) != 3 || recorded.health[2].Status != adapter.HealthHealthy ||
-			len(recorded.observations) != 18 || len(recorded.availability) != 2 || source.locations.Load() != 1 {
+			len(recorded.observations) != 20 || len(recorded.availability) != 2 || source.locations.Load() != 1 {
 			t.Fatalf("recovery: health=%+v observations=%d locations=%d", recorded.health,
 				len(recorded.observations), source.locations.Load())
 		}

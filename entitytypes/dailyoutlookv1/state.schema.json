@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hearth:schema:entity-type:dailyoutlook:v1:state",
+  "title": "Hearth dailyoutlook/v1 State",
+  "description": "One daily outlook snapshot. Periods are local days in strictly increasing order; the first is the earliest day the source still forecasts. Values are modeled predictions, not measurements. An absent value is unknown, never zero.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "periods"
+  ],
+  "properties": {
+    "periods": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "date",
+          "values"
+        ],
+        "properties": {
+          "date": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "description": "Calendar day at the forecast location, YYYY-MM-DD."
+          },
+          "values": {
+            "type": "object",
+            "maxProperties": 8,
+            "propertyNames": {
+              "pattern": "^[a-z][a-z0-9_]{0,31}$"
+            },
+            "additionalProperties": {
+              "type": "number"
+            },
+            "description": "Each series' predicted value in its canonical unit, keyed by series key."
+          },
+          "details": {
+            "type": "object",
+            "maxProperties": 8,
+            "propertyNames": {
+              "pattern": "^[a-z][a-z0-9_]{0,31}$"
+            },
+            "additionalProperties": {
+              "type": "number"
+            },
+            "description": "Each series' predicted detail value in its canonical unit, keyed by series key."
+          }
+        }
+      }
+    }
+  }
+}

@@ -23,8 +23,7 @@ type Session interface {
 	PublishObservation(context.Context, adapter.Observation) (adapter.ObservationID, error)
 }
 
-// Adapter owns one configured allergy location. Run has one lifecycle owner;
-// Functions may execute concurrently and share the throttle and location key.
+// Adapter owns one configured allergy location. Run has one lifecycle owner.
 type Adapter struct {
 	session Session
 	client  *client
@@ -52,8 +51,6 @@ func New(
 	return &Adapter{session: session, client: provider, items: items(),
 		logger: logger.With(slog.String("component", "accuweather"))}, nil
 }
-
-func (a *Adapter) Functions() []adapter.Function { return a.client.functions() }
 
 // Run registers once, polls immediately, then polls again after each completed interval.
 // No missed ticks or failed HTTP attempts are replayed.
@@ -86,7 +83,7 @@ func (a *Adapter) Run(ctx context.Context) error {
 }
 
 func (a *Adapter) poll(ctx context.Context, ids map[string]string) error {
-	forecast, requestErr := a.client.forecast(ctx, maxForecastDays)
+	forecast, requestErr := a.client.forecast(ctx)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -113,7 +110,11 @@ func (a *Adapter) poll(ctx context.Context, ids map[string]string) error {
 	if err != nil {
 		return err
 	}
-	return a.session.ReportEntityAvailability(publication, availability)
+	outlook, err := a.publishOutlook(publication, ids, forecast, received)
+	if err != nil {
+		return err
+	}
+	return a.session.ReportEntityAvailability(publication, append(availability, outlook))
 }
 
 // publishLevels publishes each present Entity value and reports every Entity's
