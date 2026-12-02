@@ -18,7 +18,7 @@
     "title": {"type": "string", "minLength": 1, "maxLength": 80},
     "label": {"type": "string", "minLength": 1, "maxLength": 120},
     "window": {"enum": ["1h", "6h", "24h", "7d"]},
-    "periods": {"type": "integer", "minimum": 3, "maximum": 48, "description": "Hourly: 6–48 (default 24). Daily: 3–8 (default 8)."},
+    "periods": {"type": "integer", "minimum": 3, "maximum": 48, "description": "Hourly forecast: 6–48 (default 24). Daily forecast: 3–8 (default 8). Outlook: 3–8 (default every upcoming day)."},
     "field": {"type": "string", "maxLength": 64, "pattern": "^(?:/[a-z][a-z0-9_]*)*$", "description": "State JSON Pointer, e.g. /position. Omit or use \"\" for a scalar root; not /value unless it is an actual member of the State."},
     "entity_label": {
       "type": "object", "required": ["entity_id"], "additionalProperties": false,
@@ -255,6 +255,16 @@
           "properties": {
             "type": {"const": "Forecast"}, "label": {"$ref": "#/$defs/label"},
             "entity_id": {"$ref": "#/$defs/entity", "description": "An hourly or daily forecast Entity, not a station sensor."}, "periods": {"$ref": "#/$defs/periods"}
+          }
+        },
+        {
+          "type": "object", "required": ["type", "entity_id"], "additionalProperties": false,
+          "description": "Modeled daily bands for readings such as pollen, air quality, or UV, from a hearth.dailyoutlook/v1 Entity; not station readings. Omit series to show all.",
+          "properties": {
+            "type": {"const": "Outlook"}, "label": {"$ref": "#/$defs/label"},
+            "entity_id": {"$ref": "#/$defs/entity", "description": "A daily outlook Entity."},
+            "series": {"type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"}, "description": "Series keys from the Entity's support.state.series to show, in order."},
+            "periods": {"$ref": "#/$defs/periods"}
           }
         },
         {

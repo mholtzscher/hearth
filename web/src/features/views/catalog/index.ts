@@ -7,6 +7,7 @@ import { forecastSchema } from "../cards/forecast/schema";
 import { gaugeListSchema, gaugeSchema } from "../cards/gauge/schema";
 import { mediaPlayerSchema } from "../cards/media-player/schema";
 import { metricSchema } from "../cards/metric/schema";
+import { outlookSchema } from "../cards/outlook/schema";
 import { outsideNowSchema } from "../cards/outside-now/schema";
 import { periodTotalsSchema } from "../cards/period-totals/schema";
 import { pressureSchema } from "../cards/pressure/schema";
@@ -99,6 +100,10 @@ export const elementSchemas = {
     type: z.literal("Forecast"),
     props: forecastSchema,
   }),
+  Outlook: z.strictObject({
+    type: z.literal("Outlook"),
+    props: outlookSchema,
+  }),
   AirPurifier: z.strictObject({
     type: z.literal("AirPurifier"),
     props: airPurifierSchema,
@@ -141,6 +146,7 @@ export const elementSchema = z.discriminatedUnion("type", [
   elementSchemas.Wind,
   elementSchemas.Pressure,
   elementSchemas.Forecast,
+  elementSchemas.Outlook,
   elementSchemas.AirPurifier,
   elementSchemas.Cover,
   elementSchemas.Thermostat,

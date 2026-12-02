@@ -137,7 +137,8 @@ export const entityStateRequest = (source: EntitySource): ReadRequest => ({
         }
         if (
           source.entity_type === "hearth.hourlyforecast/v1" ||
-          source.entity_type === "hearth.dailyforecast/v1"
+          source.entity_type === "hearth.dailyforecast/v1" ||
+          source.entity_type === "hearth.dailyoutlook/v1"
         ) {
           return raw;
         }

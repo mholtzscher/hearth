@@ -209,11 +209,12 @@ const validDevice = (
 
 /** Cards bound to one Entity's whole State. */
 type SingleSourceElement = ElementOf<
-  "Forecast" | "Cover" | "Thermostat" | "MediaPlayer"
+  "Forecast" | "Outlook" | "Cover" | "Thermostat" | "MediaPlayer"
 >;
 
 const isSingleSource = (element: ViewElement): element is SingleSourceElement =>
   element.type === "Forecast" ||
+  element.type === "Outlook" ||
   element.type === "Cover" ||
   element.type === "Thermostat" ||
   element.type === "MediaPlayer";

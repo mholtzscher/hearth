@@ -14,6 +14,8 @@ import { forecastTypes } from "../cards/forecast/schema";
 import { GaugeEditor, GaugeListEditor } from "../cards/gauge/editor";
 import { MediaPlayerEditor } from "../cards/media-player/editor";
 import { MetricEditor } from "../cards/metric/editor";
+import { OutlookEditor } from "../cards/outlook/editor";
+import { outlookType } from "../cards/outlook/schema";
 import { OutsideNowEditor } from "../cards/outside-now/editor";
 import { PeriodTotalsEditor } from "../cards/period-totals/editor";
 import { PressureEditor } from "../cards/pressure/editor";
@@ -64,6 +66,7 @@ const readable = new Set<string>([
   ...fieldTypes,
   forecastTypes.hourly,
   forecastTypes.daily,
+  outlookType,
 ]);
 const EMPTY_CHOICES: SensorChoice[] = [];
 type LayoutElement = Extract<
@@ -357,6 +360,15 @@ const CardElementEditor = ({
         />
       );
     }
+    case "Outlook": {
+      return (
+        <OutlookEditor
+          value={node.props}
+          choices={choices}
+          onChange={(props) => onChange({ ...node, props })}
+        />
+      );
+    }
     case "Forecast": {
       return (
         <ForecastEditor
@@ -485,6 +497,7 @@ export const ViewEditor = ({
       "Wind",
       "Pressure",
       "Forecast",
+      "Outlook",
     ].includes(node.type)
   );
   const choicesKey = `${version}:${deviceNames}`;

@@ -165,6 +165,79 @@ const soilBands = bands([
   [60, "Wet", "neutral"],
 ]);
 
+/**
+ * An allergy-shaped daily outlook: counted series carry details, and the third
+ * day has no ragweed cell. Metadata is per present cell, as Core returns it.
+ */
+const outlook = (number: number): Entity => {
+  const levels = [
+    ["tree_pollen", "Tree Pollen", pollenBands, true],
+    ["grass_pollen", "Grass Pollen", pollenBands, true],
+    ["ragweed_pollen", "Ragweed Pollen", pollenBands, true],
+    ["mold", "Mold", pollenBands, true],
+    ["air_quality", "Air Quality", airQualityBands, false],
+  ] as const;
+  const series = levels.map(([key, name, levelBands, counted]) => ({
+    key,
+    name,
+    unit: "1",
+    quantity_kind: "category_level",
+    minimum: 1,
+    maximum: levelBands.length,
+    scale: { kind: "category", bands: levelBands },
+    ...(counted
+      ? {
+          detail: {
+            name: "Count",
+            unit: "/m³",
+            quantity_kind: "allergen_concentration",
+            minimum: 0,
+            maximum: 1_000_000,
+          },
+        }
+      : {}),
+  }));
+  const quantities: Record<string, Quantity> = {};
+  const periods = Array.from({ length: 5 }, (_, index) => {
+    const date = new Date(fixtureNow);
+    date.setDate(date.getDate() + index);
+    const values: Record<string, number> = {};
+    const details: Record<string, number> = {};
+    for (const [offset, [key, , levelBands, counted]] of levels.entries()) {
+      if (key === "ragweed_pollen" && index === 2) {
+        continue;
+      }
+      const level = ((index + offset) % levelBands.length) + 1;
+      values[key] = level;
+      quantities[`/periods/${index}/values/${key}`] = {
+        ...quantity("1", "", 0, { minimum: 1, maximum: levelBands.length }),
+        scale: { kind: "category", bands: [...levelBands] },
+      };
+      if (counted) {
+        details[key] = level * 24;
+        quantities[`/periods/${index}/details/${key}`] = quantity(
+          "/m³",
+          "/m³",
+          0,
+          { minimum: 0, maximum: 1_000_000 }
+        );
+      }
+    }
+    return {
+      date: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`,
+      values,
+      details,
+    };
+  });
+  return entity(
+    number,
+    "dailyoutlook",
+    "Allergy outlook",
+    { periods },
+    { quantities, support: { series } }
+  );
+};
+
 /** A numeric sensor that declares a scale: the support names it, Core resolves it. */
 const scaledEntity = (
   number: number,
@@ -295,6 +368,7 @@ export const createEntities = (): Entity[] => {
     }),
     forecast(201, false),
     forecast(202, true),
+    outlook(801),
     categoryEntity(701, "Tree pollen", 4, pollenBands),
     categoryEntity(702, "Grass pollen", 2, pollenBands),
     categoryEntity(703, "Ragweed pollen", 1, pollenBands),
@@ -680,6 +754,13 @@ export const catalogExamples = {
       label: "Next 12 hours",
       source: source(201, "hearth.hourlyforecast/v1"),
       periods: 12,
+    },
+  },
+  Outlook: {
+    type: "Outlook",
+    props: {
+      label: "Allergy outlook",
+      source: source(801, "hearth.dailyoutlook/v1"),
     },
   },
   AirPurifier: {

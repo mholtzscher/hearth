@@ -43,6 +43,8 @@ func newComposeProps(kind string) composeProps {
 		return &pressureProps{}
 	case forecastNode:
 		return &forecastProps{}
+	case outlookNode:
+		return &outlookProps{}
 	case "AirPurifier":
 		return &airPurifierProps{}
 	case "Cover":
@@ -615,6 +617,33 @@ func validateForecastPeriods(entityType devices.EntityTypeID, periods int, path 
 		return invalidViewArgument(path, "hourly forecasts show 6 to 48 periods")
 	case entityType == devices.EntityTypeDailyforecastV1 && (periods < 3 || periods > 8):
 		return invalidViewArgument(path, "daily forecasts show 3 to 8 periods")
+	}
+	return nil
+}
+
+type outlookProps struct {
+	labeledEntity
+
+	Series  []string `json:"series"`
+	Periods *int     `json:"periods"`
+}
+
+func (p *outlookProps) compile(c *cardCompiler) cardProps {
+	props := labeledProps(p.Label)
+	props["source"] = c.root(p.EntityID, "/entity_id", devices.EntityTypeDailyoutlookV1)
+	if len(p.Series) > 0 {
+		props["series"] = p.Series
+	}
+	if p.Periods != nil && c.err == nil {
+		c.err = validateOutlookPeriods(*p.Periods, c.path+"/periods")
+		props["periods"] = *p.Periods
+	}
+	return props
+}
+
+func validateOutlookPeriods(periods int, path string) error {
+	if periods < 3 || periods > 8 {
+		return invalidViewArgument(path, "outlooks show 3 to 8 days")
 	}
 	return nil
 }
