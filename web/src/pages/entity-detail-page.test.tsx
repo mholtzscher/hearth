@@ -308,8 +308,9 @@ describe(EntityDetailPage, () => {
     );
     renderEntity(outlook.id);
     await screen.findByRole("heading", { name: "Allergy outlook" });
-    const summary = /^5 days · worst: .+ (?:Extreme|Hazardous), \w{3}/u;
-    await screen.findByRole("cell", { name: summary });
+    await screen.findByRole("cell", {
+      name: "5 days · worst: Ragweed Pollen Extreme, Wed",
+    });
     expect(screen.getByText(/^5 days · worst: .+ obs=/u)).toBeTruthy();
     expect(
       screen.getByText("Forecast snapshots are listed below; no chart.")

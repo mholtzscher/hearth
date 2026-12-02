@@ -1,10 +1,12 @@
 import { z } from "zod";
 
 import { scaleSchema } from "../../api/scale";
-import type { Scale, ScaleConcern } from "../../api/scale";
+import type { Scale } from "../../api/scale";
 import type { Entity } from "../../api/types";
 import { bandIndex } from "../views/cards/gauge/scale";
 import { outlookType } from "../views/cards/outlook/schema";
+import { outranks, severityOf } from "../views/cards/outlook/worst";
+import type { Severity } from "../views/cards/outlook/worst";
 import { localDay } from "./forecast-summary.ts";
 
 const stateSchema = z.object({
@@ -61,26 +63,11 @@ export const historyScales = (
   };
 };
 
-const concernRank: Record<ScaleConcern, number> = {
-  neutral: 0,
-  normal: 1,
-  elevated: 2,
-  high: 3,
-};
-
-interface Worst {
-  concern: number;
-  /** The band's place along its own scale, so scales of different lengths compare. */
-  position: number;
+interface Worst extends Severity {
   name: string;
   words: string;
   day: Date;
 }
-
-const outranks = (a: Worst, b: Worst | undefined): boolean =>
-  !b ||
-  a.concern > b.concern ||
-  (a.concern === b.concern && a.position > b.position);
 
 /**
  * The highest concern, then the highest band position, then the earliest day.
@@ -106,8 +93,7 @@ const worstCell = (
       const at = bandIndex(scale, period.values[key]);
       const band = scale.bands[at];
       const cell: Worst = {
-        concern: concernRank[band.concern],
-        position: (at + 0.5) / scale.bands.length,
+        ...severityOf(scale, at),
         name,
         words: band.words,
         day,

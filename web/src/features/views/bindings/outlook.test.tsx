@@ -60,8 +60,9 @@ describe(useOutlook, () => {
   it("leaves absent cells absent", async () => {
     const { result } = read(fixtureEntity(801));
     await waitFor(() => expect(result.current.status).toBe("ready"));
-    const day = result.current.data?.periods[2];
-    expect(day?.cells).not.toHaveProperty("ragweed_pollen");
+    const day = result.current.data?.periods[3];
+    expect(day?.cells).not.toHaveProperty("mold");
+    expect(day?.cells.ragweed_pollen).not.toHaveProperty("detail");
     expect(Object.keys(day?.cells ?? {})).toHaveLength(4);
   });
 

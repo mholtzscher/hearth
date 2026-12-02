@@ -1420,6 +1420,54 @@ cards that draw sky conditions.
 - An unavailable or disabled forecast keeps its last periods with values, icons,
   and bars in `gray-8`.
 
+#### Outlook
+
+An Outlook shows a daily outlook Entity: several banded series, such as pollen,
+mold, and air quality, over the coming days. It is a day picker with a quiet
+peak. The card opens on today and lists every series for one day; the week's
+worst day is named in one muted line, not a headline. Core supplies each cell's
+bands, words, and concern, and tones follow the Gauge's.
+
+- **Day tabs.** One tab per upcoming day: the day at 14px (**Today** first)
+  and, from a 400px card, its date at 12px, both `gray-8`; the selected tab
+  takes a `gray-2` surface, a 1px `gray-6` border, and `gray-10` for its day.
+  Tabs share the width equally with a 48px minimum, so five days fit a 320px
+  card; days that don't fit scroll sideways inside the tablist, and the
+  selected day scrolls into view.
+- **Underline.** A 2px line across the bottom of a tab marks a day whose worst
+  band is elevated or high, in that band's tone. A day whose worst band is
+  normal or neutral has no line, so a calm week shows none. The tab's tooltip
+  names the worst series and band ("Wednesday, Nov 11 · worst: Ragweed Pollen,
+  Extreme"), and its accessible name ends with the same words ("worst: Ragweed
+  Pollen, Extreme"), so the line is never color alone.
+- **Peak line.** One 14px `gray-8` line between the tabs and the panel:
+  "Peaks Wednesday · Ragweed Pollen Extreme", with only the band words in
+  their tone. It is a button that selects that day. Below 400px the day
+  shortens ("Peaks Wed"), and long band words truncate before the day does.
+  A week with no elevated or high day reads "No elevated days" as plain text,
+  and one where no shown series has a cell reads "No forecast".
+- **Worst.** The underlines and the peak line use one rule: the highest
+  concern, then the highest share of the way up the band's own scale, then the
+  series listed first; across days the earliest wins. Scales are never added
+  together.
+- **Panel.** The selected day's heading ("Wednesday, Nov 11"), then one row per
+  shown series in the configured order. A row is two fixed lines: the name with
+  the band's words and dot opposite, then the Gauge list's 6px bar with the
+  count or value at 12px `gray-8` beside it. Two columns from a 460px card; a
+  lone series keeps the full width.
+- **Reading a row.** Hovering, tapping, or focusing a row names its band, the
+  band's extent, a continuous value, and the detail in a tooltip that floats
+  over the page. The up and down arrow keys step through the rows, and Escape
+  closes the tooltip.
+- **Absent and missing.** A day with no cell for a series draws a dashed bar
+  and reads "No forecast". A configured series the Entity no longer declares
+  keeps its row and reads "Not in this forecast".
+- **Fixed height.** Tabs, the peak line, the heading, and rows have fixed
+  heights. With days to show, the body's height depends only on the card's
+  width and its number of series, not on the selected day or its words.
+- An unavailable or disabled outlook keeps its last days with gray underlines,
+  bars, and words.
+
 ## Do's and Don'ts
 
 ### Do:

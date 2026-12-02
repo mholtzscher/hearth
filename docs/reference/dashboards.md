@@ -376,6 +376,47 @@ forecasts, not station readings:
 - The footer states the forecast's observation time. An unavailable or disabled
   Entity keeps its last forecast, dimmed.
 
+Outlook binds one `source` Entity of type `hearth.dailyoutlook/v1` and reads
+its whole State; there is no `field`. Optional `series` lists series keys from
+the Entity's support to show, in order (1–8 distinct keys; every series in
+support order by default), and optional `periods` is 3–8 upcoming days (every
+upcoming day by default). Core checks on present and save that the Entity has
+that type and that support declares each key. The title defaults to the
+Entity's name. The card shows modeled outlooks, not station readings, as a day
+picker:
+
+- A tab per upcoming day carries the day (**Today** first) and, from a 400px
+  card, its date. The card opens on today. The arrow keys, Home, and End move
+  between days, and selection follows focus. Five days fit a 320px card; days
+  that don't fit scroll inside the tab row.
+- A thin underline marks a day whose worst band is elevated or high, in that
+  band's tone; a day with nothing elevated has none. Each tab's tooltip and
+  accessible name say that day's worst series and band, such as "worst: Ragweed
+  Pollen, Extreme".
+- One muted line names the peak, such as "Peaks Wednesday · Ragweed Pollen
+  Extreme". Activating it selects that day. A week with no elevated or high
+  day reads "No elevated days", and one where no shown series has a value reads
+  "No forecast".
+- "Worst" is the highest concern, then the highest share of the way up the
+  band's own scale, then the series listed first; across days, the earliest.
+  Only the shown series and days count.
+- Below the tabs, each shown series has a row for the selected day: its band
+  words with a tone dot, a bar that fills every band up to the forecast one
+  (with a tick for a continuous value), and its detail, such as a pollen count,
+  or else its value. Hovering, tapping, or focusing a row names the band, its
+  extent, and the detail; the up and down arrow keys step through the rows.
+- A day with no value for a series reads "No forecast". A configured series
+  that support no longer declares keeps its row and reads "Not in this
+  forecast".
+- Core returns each cell in household units with its resolved scale; the card
+  formats those values without conversion. Days before the viewer's local date
+  drop at each minute without a refetch; with none left, the card says the last
+  outlook has passed.
+- The footer states the outlook's observation time. An unavailable or disabled
+  Entity keeps its last outlook, dimmed. With days to show, the body's height
+  depends only on the card's width and its number of series, not on the
+  selected day or its words.
+
 AirPurifier binds each purifier role to an explicit Entity's root: `power`
 (`hearth.power/v1`) and `pm25` (a numeric sensor in `µg/m³`) are required;
 `filter_life` (a numeric sensor in `%`), `mode` and `fan_level`

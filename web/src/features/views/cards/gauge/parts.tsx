@@ -15,11 +15,11 @@ import { DataCard } from "../data-card";
 import type { SourceItem } from "../data-card";
 import type { Arrival } from "../observation";
 import type { DrawnGauge } from "./drawn";
-import { extentWords, position, toneOf } from "./scale";
+import { bandIndex, extentWords, position, toneOf } from "./scale";
 import type { GaugeTone } from "./scale";
 
 /** The solid fill of a reached band. */
-const fill: Record<GaugeTone, string> = {
+export const fill: Record<GaugeTone, string> = {
   ok: "bg-success",
   warn: "bg-warning",
   error: "bg-destructive",
@@ -33,7 +33,7 @@ const tint: Record<GaugeTone, string> = {
   neutral: "bg-gray-4",
 };
 /** Band words: only a concern leaves gray, and a dot always accompanies the words. */
-const wordTone: Record<GaugeTone, string> = {
+export const wordTone: Record<GaugeTone, string> = {
   ok: "text-gray-9",
   warn: "text-warning",
   error: "text-destructive",
@@ -172,15 +172,23 @@ export const BandsBar = ({ drawn }: { drawn: DrawnGauge }) => {
 };
 
 /**
- * A list row's bar. Every band up to and including the current one fills in
- * its own tone and the rest stay gray, so the longest bar is the worst row.
+ * A value against its scale as a row's bar. Every band up to and including
+ * the value's fills in its own tone and the rest stay gray, so the longest bar
+ * is the worst row.
  */
-export const RowBar = ({ drawn }: { drawn: DrawnGauge }) => {
-  const { scale, index, data } = drawn;
-  if (!scale || index === undefined || !data) {
-    return <EmptyBar className="h-2.5" />;
-  }
-  const dimmed = drawn.status.value === "dimmed";
+export const LevelBar = ({
+  scale,
+  value,
+  maximum,
+  dimmed,
+}: {
+  scale: Scale;
+  value: number;
+  /** The reading's declared maximum, which ends a continuous scale's last band. */
+  maximum?: number;
+  dimmed: boolean;
+}) => {
+  const index = bandIndex(scale, value);
   return (
     <span
       data-slot="gauge-bar"
@@ -207,12 +215,28 @@ export const RowBar = ({ drawn }: { drawn: DrawnGauge }) => {
       })}
       {scale.kind === "continuous" && (
         <Tick
-          at={position(scale, data.value, data.range?.maximum)}
+          at={position(scale, value, maximum)}
           dimmed={dimmed}
           className="h-3.5"
         />
       )}
     </span>
+  );
+};
+
+/** A list row's bar; a reading with nothing to draw keeps an empty one. */
+export const RowBar = ({ drawn }: { drawn: DrawnGauge }) => {
+  const { scale, data } = drawn;
+  if (!scale || !data) {
+    return <EmptyBar className="h-2.5" />;
+  }
+  return (
+    <LevelBar
+      scale={scale}
+      value={data.value}
+      maximum={data.range?.maximum}
+      dimmed={drawn.status.value === "dimmed"}
+    />
   );
 };
 
@@ -238,26 +262,40 @@ export const WordsSlot = ({
   </p>
 );
 
+/** Band words with their tone dot on one truncating line. */
+export const ToneWords = ({
+  words,
+  tone,
+  dimmed,
+}: {
+  words: string;
+  tone: GaugeTone;
+  dimmed: boolean;
+}) => (
+  <span
+    data-slot="gauge-band-words"
+    title={words}
+    className={cn(
+      "text-label flex max-w-[60%] min-w-0 items-center gap-1.5",
+      dimmed ? "text-gray-8" : wordTone[tone]
+    )}
+  >
+    <StatusDot tone={dimmed ? "dimmed" : tone} />
+    <span className="truncate">{words}</span>
+  </span>
+);
+
 /** The band words with their tone dot, for a list row's heading line. */
-export const BandWords = ({ drawn }: { drawn: DrawnGauge }) => {
-  const dimmed = drawn.status.value === "dimmed";
-  if (!drawn.words) {
-    return <span className="text-label text-gray-6">—</span>;
-  }
-  return (
-    <span
-      data-slot="gauge-band-words"
-      title={drawn.words}
-      className={cn(
-        "text-label flex max-w-[60%] min-w-0 items-center gap-1.5",
-        dimmed ? "text-gray-8" : wordTone[drawn.tone ?? "neutral"]
-      )}
-    >
-      <StatusDot tone={dimmed ? "dimmed" : (drawn.tone ?? "neutral")} />
-      <span className="truncate">{drawn.words}</span>
-    </span>
+export const BandWords = ({ drawn }: { drawn: DrawnGauge }) =>
+  drawn.words ? (
+    <ToneWords
+      words={drawn.words}
+      tone={drawn.tone ?? "neutral"}
+      dimmed={drawn.status.value === "dimmed"}
+    />
+  ) : (
+    <span className="text-label text-gray-6">—</span>
   );
-};
 
 /**
  * One reserved line that never wraps: the first status in its tone, then the

@@ -135,7 +135,7 @@ export const airQualityBands = bands([
   [5, "Very unhealthy", "high"],
   [6, "Hazardous", "high"],
 ]);
-const usAqiBands = bands([
+export const usAqiBands = bands([
   [0, "Good", "normal"],
   [51, "Moderate", "elevated"],
   [101, "Unhealthy for sensitive groups", "elevated"],
@@ -143,7 +143,7 @@ const usAqiBands = bands([
   [201, "Very unhealthy", "high"],
   [301, "Hazardous", "high"],
 ]);
-const whoUvBands = bands([
+export const whoUvBands = bands([
   [0, "Low", "normal"],
   [3, "Moderate", "elevated"],
   [6, "High", "elevated"],
@@ -165,27 +165,55 @@ const soilBands = bands([
   [60, "Wet", "neutral"],
 ]);
 
+/** One series of a synthetic daily outlook, with a value (and count) per day. */
+export interface OutlookSeriesFixture {
+  key: string;
+  name: string;
+  /** The scale as Core resolves it into each cell's quantity metadata. */
+  scale: NonNullable<Quantity["scale"]>;
+  /** A continuous series' unit label and digits; a category level has neither. */
+  label?: string;
+  fraction?: number;
+  /** A continuous series' declared maximum. */
+  maximum?: number;
+  /** One per day; null leaves the cell absent. */
+  values: (number | null)[];
+  /** One per day; null leaves that day's count absent. */
+  counts?: (number | null)[];
+}
+
 /**
- * An allergy-shaped daily outlook: counted series carry details, and the third
- * day has no ragweed cell. Metadata is per present cell, as Core returns it.
+ * A daily outlook Entity starting on the Storybook clock's local today.
+ * Metadata is per present cell, as Core returns it.
  */
-const outlook = (number: number): Entity => {
-  const levels = [
-    ["tree_pollen", "Tree Pollen", pollenBands, true],
-    ["grass_pollen", "Grass Pollen", pollenBands, true],
-    ["ragweed_pollen", "Ragweed Pollen", pollenBands, true],
-    ["mold", "Mold", pollenBands, true],
-    ["air_quality", "Air Quality", airQualityBands, false],
-  ] as const;
-  const series = levels.map(([key, name, levelBands, counted]) => ({
-    key,
-    name,
-    unit: "1",
-    quantity_kind: "category_level",
-    minimum: 1,
-    maximum: levelBands.length,
-    scale: { kind: "category", bands: levelBands },
-    ...(counted
+export const outlookEntity = (
+  number: number,
+  name: string,
+  items: OutlookSeriesFixture[]
+): Entity => {
+  const ranges = items.map((item) => {
+    const category = item.scale.kind === "category";
+    return {
+      unit: category ? "1" : item.label || "index",
+      minimum: category ? item.scale.bands[0].from : 0,
+      maximum:
+        item.maximum ??
+        item.scale.bands.at(-1)?.from ??
+        item.scale.bands.length,
+    };
+  });
+  const series = items.map((item, index) => ({
+    key: item.key,
+    name: item.name,
+    unit: ranges[index].unit,
+    quantity_kind:
+      item.scale.kind === "category" ? "category_level" : "index_value",
+    minimum: ranges[index].minimum,
+    maximum: ranges[index].maximum,
+    scale: item.scale.standard
+      ? { standard: item.scale.standard }
+      : { kind: item.scale.kind, bands: item.scale.bands },
+    ...(item.counts
       ? {
           detail: {
             name: "Count",
@@ -198,24 +226,29 @@ const outlook = (number: number): Entity => {
       : {}),
   }));
   const quantities: Record<string, Quantity> = {};
-  const periods = Array.from({ length: 5 }, (_, index) => {
+  const length = Math.max(...items.map((item) => item.values.length));
+  const periods = Array.from({ length }, (_, index) => {
     const date = new Date(fixtureNow);
     date.setDate(date.getDate() + index);
     const values: Record<string, number> = {};
     const details: Record<string, number> = {};
-    for (const [offset, [key, , levelBands, counted]] of levels.entries()) {
-      if (key === "ragweed_pollen" && index === 2) {
+    for (const [at, item] of items.entries()) {
+      const value = item.values[index];
+      if (value === null || value === undefined) {
         continue;
       }
-      const level = ((index + offset) % levelBands.length) + 1;
-      values[key] = level;
-      quantities[`/periods/${index}/values/${key}`] = {
-        ...quantity("1", "", 0, { minimum: 1, maximum: levelBands.length }),
-        scale: { kind: "category", bands: [...levelBands] },
+      values[item.key] = value;
+      quantities[`/periods/${index}/values/${item.key}`] = {
+        ...quantity(ranges[at].unit, item.label ?? "", item.fraction ?? 0, {
+          minimum: ranges[at].minimum,
+          maximum: ranges[at].maximum,
+        }),
+        scale: { ...item.scale, bands: [...item.scale.bands] },
       };
-      if (counted) {
-        details[key] = level * 24;
-        quantities[`/periods/${index}/details/${key}`] = quantity(
+      const count = item.counts?.[index];
+      if (count !== null && count !== undefined) {
+        details[item.key] = count;
+        quantities[`/periods/${index}/details/${item.key}`] = quantity(
           "/m³",
           "/m³",
           0,
@@ -232,11 +265,55 @@ const outlook = (number: number): Entity => {
   return entity(
     number,
     "dailyoutlook",
-    "Allergy outlook",
+    name,
     { periods },
-    { quantities, support: { series } }
+    {
+      quantities,
+      support: { series },
+    }
   );
 };
+
+/**
+ * An allergy outlook that peaks on the third day. Mold has no cell on the
+ * fourth day, and that day's ragweed has a level but no count.
+ */
+export const allergyOutlookSeries: OutlookSeriesFixture[] = [
+  {
+    key: "tree_pollen",
+    name: "Tree Pollen",
+    scale: { kind: "category", bands: pollenBands },
+    values: [2, 2, 3, 2, 1],
+    counts: [52, 48, 112, 55, 12],
+  },
+  {
+    key: "grass_pollen",
+    name: "Grass Pollen",
+    scale: { kind: "category", bands: pollenBands },
+    values: [1, 1, 2, 1, 1],
+    counts: [4, 9, 22, 8, 3],
+  },
+  {
+    key: "ragweed_pollen",
+    name: "Ragweed Pollen",
+    scale: { kind: "category", bands: pollenBands },
+    values: [3, 4, 5, 4, 2],
+    counts: [210, 480, 930, null, 95],
+  },
+  {
+    key: "mold",
+    name: "Mold",
+    scale: { kind: "category", bands: pollenBands },
+    values: [2, 3, 3, null, 2],
+    counts: [6100, 9800, 12_400, null, 5200],
+  },
+  {
+    key: "air_quality",
+    name: "Air Quality",
+    scale: { kind: "category", bands: airQualityBands },
+    values: [1, 2, 3, 2, 1],
+  },
+];
 
 /** A numeric sensor that declares a scale: the support names it, Core resolves it. */
 const scaledEntity = (
@@ -368,7 +445,7 @@ export const createEntities = (): Entity[] => {
     }),
     forecast(201, false),
     forecast(202, true),
-    outlook(801),
+    outlookEntity(801, "Allergy outlook", allergyOutlookSeries),
     categoryEntity(701, "Tree pollen", 4, pollenBands),
     categoryEntity(702, "Grass pollen", 2, pollenBands),
     categoryEntity(703, "Ragweed pollen", 1, pollenBands),
