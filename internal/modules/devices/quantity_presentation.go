@@ -126,6 +126,12 @@ func resolveScale(
 	if err != nil {
 		return nil, fmt.Errorf("encode scale: %w", err)
 	}
+	return projectScale(raw, unit, conversion)
+}
+
+// projectScale expands a declared scale and converts its band starts with the
+// same conversion as the value they band.
+func projectScale(raw json.RawMessage, unit string, conversion Affine) (*quantityscale.Scale, error) {
 	scale, err := quantityscale.Resolve(raw, unit)
 	if err != nil {
 		return nil, fmt.Errorf("resolve scale: %w", err)
@@ -231,6 +237,9 @@ func (presenter *Presenter) Entity(
 	metadata := make(map[string]QuantityMetadata)
 	if view.Entity.TypeID == EntityTypeHourlyforecastV1 || view.Entity.TypeID == EntityTypeDailyforecastV1 {
 		return presenter.forecast(view, units)
+	}
+	if view.Entity.TypeID == EntityTypeDailyoutlookV1 {
+		return presenter.outlook(view, units)
 	}
 	for _, field := range BuiltinStateFields(view.Entity.TypeID) {
 		numeric, ok := field.Value.(NumericField)

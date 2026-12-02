@@ -162,6 +162,29 @@ temperature and precipitation-probability metadata recommend zero fraction digit
 for compact card labels without rounding API values. Forecast arrays do not
 become selectable scalar fields or aggregate-history sources.
 
+### Daily outlooks
+
+A `hearth.dailyoutlook/v1` Entity declares its series in support rather than in
+State annotations. Core projects its period cells like forecast cells, taking
+each quantity from support instead of a Core table. Each series
+declares a canonical `unit`, a `quantity_kind`, a `minimum` and `maximum`, and a
+scale. An optional `detail` declares the same quantity facts without a scale.
+
+Each present cell has metadata at a concrete pointer:
+`quantities["/periods/<i>/values/<series key>"]` for a value and
+`quantities["/periods/<i>/details/<series key>"]` for a detail. A value's
+metadata carries its series' range and resolved scale, with band starts converted
+like the value. A detail's metadata carries its range and no scale. Absent cells
+stay absent and have no metadata. Dates, period order, and series keys are
+unchanged. Canonical reads keep canonical values and return the same pointers, and
+a null State has an empty quantities map.
+
+For example, a US detail read of a series in `Cel` returns
+`display.periods[0].values.heat` as `{value: 95, unit: "[degF]", ...}` with its
+scale's band starts in °F. A `category_level` series has unit `1` in every unit
+system. Outlook arrays do not become selectable scalar fields or aggregate-history
+sources.
+
 ## Writes are always canonical
 
 The `units` option controls responses only. Command parameters and Automation

@@ -278,6 +278,8 @@ func typeWords(entityType string) string {
 		return "color temperature"
 	case "dailyforecast":
 		return "daily forecast"
+	case "dailyoutlook":
+		return "daily outlook"
 	case "enumaction":
 		return "action"
 	case "enumevent":

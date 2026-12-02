@@ -1,7 +1,7 @@
 # Daily outlook
 
 - **Status:** Approved 2026-12-02. One open decision (O1, the card's visual layout) blocks only D6.
-- **Checkpoint:** Playbook: spec implementation. Worktree `~/code/worktrees/hearth/feat-entitytypes-daily-outlook`, branch `feat/entitytypes-daily-outlook` from `origin/main` `5603cbf`. Scope now: D1–D5 and D7; D6 waits on O1. Current step: D1. Next: D2.
+- **Checkpoint:** Playbook: spec implementation. Worktree `~/code/worktrees/hearth/feat-entitytypes-daily-outlook`, branch `feat/entitytypes-daily-outlook` from `origin/main` `5603cbf`. Scope now: D1–D5 and D7; D6 waits on O1. Done: D1 (plus scalar-valued map binding in the generator, needed for `values`), D2, D3. Current step: D4. Evidence: focused Go tests for entitytypegen, entitytypes, devices, scripted, simulator, agent; `TestOutlookPresentationThroughCore` e2e passes (2.8 KB detail read for 4 cells).
 - **Type:** Feature plan
 - **Date:** 2026-12-01
 - **Effort:** 5–7 focused engineering days, medium confidence. The main uncertainty is the generator hook (D1) and the card UI, which waits on O1.
