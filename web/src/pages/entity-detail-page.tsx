@@ -36,7 +36,12 @@ import { Textarea } from "../components/textarea.tsx";
 import EntityEventHistory from "../features/entities/entity-event-history.tsx";
 import EntityStateHistory from "../features/entities/entity-state-history.tsx";
 import { stateCellText } from "../features/entities/forecast-summary.ts";
+import {
+  currentScales,
+  outlookSummary,
+} from "../features/entities/outlook-summary.ts";
 import NameEditor from "../features/naming/name-editor.tsx";
+import { outlookType } from "../features/views/cards/outlook/schema";
 
 /** String list from support.state; malformed entries dropped. */
 const stringChoices = (
@@ -394,7 +399,7 @@ const summarizeNumericSetting: StateSummarizer = (value, quantities) => {
   return null;
 };
 
-/** Stateless actions and forecast snapshots never render a State summary. */
+/** Stateless actions, forecast snapshots, and outlooks never render a State summary. */
 const summarizeNever: StateSummarizer = () => null;
 
 const summarizeDefault: StateSummarizer = (value, quantities) =>
@@ -413,6 +418,7 @@ const stateSummarizers = new Map<string, StateSummarizer>([
   ["hearth.enumaction/v1", summarizeNever],
   ["hearth.hourlyforecast/v1", summarizeNever],
   ["hearth.dailyforecast/v1", summarizeNever],
+  [outlookType, summarizeNever],
 ]);
 
 /** Human-readable State summary with units and mode activity.
@@ -745,6 +751,22 @@ const ReadOnlyPanel = ({
   );
 };
 
+/** The facts card's State: a snapshot summary where one exists, with Core's evidence. */
+const stateFact = (data: Entity): string => {
+  const { state } = data;
+  if (!state) {
+    return "null (never observed)";
+  }
+  const text =
+    outlookSummary(
+      data.type,
+      state.value,
+      data.support,
+      currentScales(data.quantities)
+    ) ?? stateCellText(data.type, state.value);
+  return `${text} obs=${state.observation_id} at ${state.observed_at}`;
+};
+
 const EntityFactsCard = ({
   data,
   stateSummary,
@@ -766,12 +788,7 @@ const EntityFactsCard = ({
           "Availability",
           `${data.availability.source} since ${data.availability.since}${data.availability.reason ? ` (${data.availability.reason.code})` : ""}`,
         ],
-        [
-          "State",
-          data.state
-            ? `${stateCellText(data.type, data.state.value)} obs=${data.state.observation_id} at ${data.state.observed_at}`
-            : "null (never observed)",
-        ],
+        ["State", stateFact(data)],
         ...(stateSummary === null
           ? []
           : ([["State summary", stateSummary]] as [string, string][])),
@@ -828,12 +845,14 @@ const EntityHistorySections = ({
   entityId,
   type,
   support,
+  quantities,
   raw,
   eventNames,
 }: {
   entityId: string;
   type: string;
   support: Record<string, unknown>;
+  quantities: Entity["quantities"];
   raw: unknown;
   eventNames: string[];
 }) => {
@@ -865,6 +884,7 @@ const EntityHistorySections = ({
             entityId={entityId}
             entityType={type}
             support={support}
+            quantities={quantities}
           />
         </Section>
       )}
@@ -1077,6 +1097,7 @@ const EntityDetailView = ({
             entityId={entityId}
             type={data.type}
             support={data.support}
+            quantities={data.quantities}
             raw={response?.raw}
             eventNames={eventNames}
           />

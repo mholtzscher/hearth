@@ -8,6 +8,7 @@ import {
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { fixtureEntity } from "../../.storybook/fixtures";
 import { pairedEntityResponse } from "../../.storybook/paired-fixtures";
 import EntityDetailPage from "./entity-detail-page";
 
@@ -268,6 +269,48 @@ describe(EntityDetailPage, () => {
     expect(
       screen.getByText(/^2 daily periods from Mon, Nov 9 obs=obs_daily/u)
     ).toBeTruthy();
+    expect(
+      screen.getByText("Forecast snapshots are listed below; no chart.")
+    ).toBeTruthy();
+    expect(screen.queryByText(/"periods"/u)).toBeNull();
+  });
+
+  it("summarizes a daily outlook in its facts and history", async () => {
+    const outlook = fixtureEntity(801);
+    const state = outlook.state as NonNullable<typeof outlook.state>;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>((input) => {
+        const path = new URL(String(input), "http://localhost").pathname;
+        if (path.endsWith("/state/history")) {
+          return Promise.resolve(
+            Response.json({
+              items: [
+                {
+                  observation_id: state.observation_id,
+                  value: state.value,
+                  disposition: "applied",
+                  observed_at: state.observed_at,
+                  adapter_received_at: state.adapter_received_at,
+                },
+              ],
+            })
+          );
+        }
+        return Promise.resolve(
+          Response.json(
+            path === `/v1/entities/${outlook.id}`
+              ? pairedEntityResponse(outlook, outlook)
+              : { items: [], next_cursor: null }
+          )
+        );
+      })
+    );
+    renderEntity(outlook.id);
+    await screen.findByRole("heading", { name: "Allergy outlook" });
+    const summary = /^5 days · worst: .+ (?:Extreme|Hazardous), \w{3}/u;
+    await screen.findByRole("cell", { name: summary });
+    expect(screen.getByText(/^5 days · worst: .+ obs=/u)).toBeTruthy();
     expect(
       screen.getByText("Forecast snapshots are listed below; no chart.")
     ).toBeTruthy();
