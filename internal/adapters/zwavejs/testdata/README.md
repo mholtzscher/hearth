@@ -20,6 +20,10 @@ tests run against realistic wire input instead of hand-built Go values.
 numeric property name, and a non-candidate property (`duration`), plus
 ineligible nodes (controller, not ready, sleeping, half-interviewed, and
 capability-free). `dimmer-session.jsonl` covers Multilevel Switch derived power,
-labelled endpoints, and a level range that Hearth cannot mirror.
+labelled endpoints, and a level range that Hearth cannot mirror. `scene-session.jsonl` covers a Binary Switch
+node with Central Scene (Command Class 91) values: scenes `001` and `002` with the full `KeyPressed` through
+`KeyPressed5x` states, scene `003` whose only state label is unknown, and the `slowRefresh` configuration value. Its
+event frames are `value notification` taps (a known value, an out-of-map value, an unplanned scene, and a notification
+without a `propertyKey`) followed by a `value added` frame for a new scene.
 
 `loadTranscriptSnapshot` in `testhelp_test.go` is the only reader.

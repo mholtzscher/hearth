@@ -63,6 +63,8 @@ const (
 	entityKindPower entityKind = iota + 1
 	// entityKindBrightness is a hearth.brightness/v1 Entity.
 	entityKindBrightness
+	// entityKindScene is an event-only hearth.enum_event/v1 Entity for one Central Scene value.
+	entityKindScene
 )
 
 // slug is the external-ID path segment, Entity-key suffix, and Device-kind input of one Entity kind. It is empty for an
@@ -73,6 +75,8 @@ func (kind entityKind) slug() string {
 		return "power"
 	case entityKindBrightness:
 		return "brightness"
+	case entityKindScene:
+		return "scene"
 	default:
 		return ""
 	}
@@ -85,6 +89,8 @@ func (kind entityKind) displayName() string {
 		return "Power"
 	case entityKindBrightness:
 		return "Brightness"
+	case entityKindScene:
+		return "Scene"
 	default:
 		return ""
 	}
@@ -110,6 +116,9 @@ type entityPlan struct {
 	CurrentValueID valueID
 	// TargetValueID is the Value ID that receives Command writes.
 	TargetValueID valueID
+	// Scene is the Central Scene event source of an event-only plan. It is nil for every State and Command plan, and
+	// those plans leave CurrentValueID and TargetValueID, Observe, and PrepareSet unset for a scene plan.
+	Scene *sceneSource
 	// Observe translates one current Value directly into a typed Observation.
 	Observe func(entityID string, receivedAt time.Time, current json.RawMessage) (adapter.Observation, error)
 	// PrepareSet validates parameters once and binds the upstream value and matcher.
@@ -167,6 +176,9 @@ type routeSnapshot struct {
 	// node ID is part of the key, so two nodes that report the same Value ID never share routes. A Multilevel Switch
 	// that owns both power and brightness resolves one Value to two routes with power first.
 	ByValueID map[upstreamValueKey][]entityRoute
+	// ByScene resolves one node's Central Scene value to its event-source route. It is separate from ByValueID, so a
+	// keyed scene value can never alias a State or Command route.
+	ByScene map[sceneRouteKey]entityRoute
 }
 
 // routesForValue returns projecting Entities in plan order. The node-scoped key prevents cross-node routing. Target
@@ -393,6 +405,7 @@ func newRouteSnapshot(routes []entityRoute) (routeSnapshot, error) {
 	snapshot := routeSnapshot{
 		ByEntityID: make(map[string]entityRoute, len(routes)),
 		ByValueID:  make(map[upstreamValueKey][]entityRoute, len(routes)),
+		ByScene:    make(map[sceneRouteKey]entityRoute),
 	}
 	for _, route := range routes {
 		if route.EntityID == "" {
@@ -405,6 +418,10 @@ func newRouteSnapshot(routes []entityRoute) (routeSnapshot, error) {
 			return routeSnapshot{}, errors.New("zwavejs: duplicate route for Entity " + route.EntityID)
 		}
 		snapshot.ByEntityID[route.EntityID] = route
+		if route.Plan.Scene != nil {
+			snapshot.ByScene[route.Plan.Scene.routeKey(route.Plan)] = route
+			continue
+		}
 		key := route.Plan.CurrentValueID.routeKey(route.Plan.NodeID)
 		snapshot.ByValueID[key] = append(snapshot.ByValueID[key], route)
 	}
@@ -435,6 +452,9 @@ func validateEntityPlans(plans []entityPlan) error {
 // validateEntityPlan enforces the invariants of one plan. The descriptor must be the sole identity used by registration
 // and routes.
 func validateEntityPlan(plan entityPlan) error {
+	if plan.Kind == entityKindScene {
+		return validateScenePlan(plan)
+	}
 	switch {
 	case plan.Kind != entityKindPower && plan.Kind != entityKindBrightness:
 		return errors.New("zwavejs: Entity plan has no Entity kind")

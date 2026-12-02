@@ -179,7 +179,7 @@ func (coordinator *runtimeCoordinator) submitCommand(event commandSubmitted) {
 		event.result <- event.responder.RejectUnavailable("Z-Wave Entity is unavailable")
 		return
 	}
-	if event.command.OperationName != operationSet {
+	if event.command.OperationName != operationSet || route.Plan.PrepareSet == nil {
 		event.result <- event.responder.Reject("Z-Wave Entity supports only the set operation")
 		return
 	}

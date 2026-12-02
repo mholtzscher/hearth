@@ -47,14 +47,15 @@ const (
 	networkIdentityMismatchReason   = "adapter.hearth-adapter-zwavejs.network_identity_mismatch"
 )
 
-// Session is the minimal SDK seam this Adapter consumes. It has no Entity Event method because v1 plans no event-source
-// Entity.
+// Session is the minimal SDK seam this Adapter consumes. PublishEntityEvent serves the Central Scene event-source
+// Entities; every other Entity is State and Command only.
 type Session interface {
 	ListOwnedMappings(context.Context, adapter.OwnedMappingPageRequest) (adapter.OwnedMappingPage, error)
 	Register(context.Context, adapter.Registration) (adapter.Binding, error)
 	SetHealth(context.Context, adapter.HealthReport) error
 	ReportEntityAvailability(context.Context, []adapter.EntityAvailabilityReport) error
 	PublishObservation(context.Context, adapter.Observation) (adapter.ObservationID, error)
+	PublishEntityEvent(context.Context, adapter.EntityEvent) (adapter.EntityEventID, error)
 }
 
 // Config is the Adapter's own configuration. URL validation beyond presence is owned by the process assembly package.

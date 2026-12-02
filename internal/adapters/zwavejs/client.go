@@ -270,7 +270,12 @@ type valueMetadata struct {
 	Writeable bool     `json:"writeable"`
 	Min       *float64 `json:"min,omitempty"`
 	Max       *float64 `json:"max,omitempty"`
-	Valid     bool
+	// Label is the human-readable Value label, empty when absent. Central Scene Entities derive their names from it.
+	Label string `json:"label,omitempty"`
+	// States maps numeric Value strings to their Z-Wave JS labels, nil when absent. Central Scene Entities derive their
+	// Event names from it.
+	States map[string]string `json:"states,omitempty"`
+	Valid  bool
 }
 
 // UnmarshalJSON marks metadata with mistyped consumed fields invalid without failing the snapshot. Invalid JSON and
@@ -287,6 +292,8 @@ func (metadata *valueMetadata) UnmarshalJSON(data []byte) error {
 		Writeable json.RawMessage `json:"writeable"`
 		Min       json.RawMessage `json:"min"`
 		Max       json.RawMessage `json:"max"`
+		Label     json.RawMessage `json:"label"`
+		States    json.RawMessage `json:"states"`
 	}
 	if err := json.Unmarshal(data, &fields); err != nil {
 		// Metadata that is not a JSON object is unusable, not fatal.
@@ -312,6 +319,14 @@ func (metadata *valueMetadata) UnmarshalJSON(data []byte) error {
 	if len(fields.Max) != 0 && json.Unmarshal(fields.Max, &metadata.Max) != nil {
 		metadata.Valid = false
 		metadata.Max = nil
+	}
+	if len(fields.Label) != 0 && json.Unmarshal(fields.Label, &metadata.Label) != nil {
+		metadata.Valid = false
+		metadata.Label = ""
+	}
+	if len(fields.States) != 0 && json.Unmarshal(fields.States, &metadata.States) != nil {
+		metadata.Valid = false
+		metadata.States = nil
 	}
 	return nil
 }

@@ -175,6 +175,10 @@ func translateNodeValues(
 	observations := make([]entityObservation, 0, len(routes))
 	issues := make([]entityStateIssue, 0)
 	for _, route := range routes {
+		if route.Plan.Scene != nil {
+			// A scene value in a snapshot is the last tap, not an occurrence, so it never becomes an Entity Event.
+			continue
+		}
 		current, present := resolveCurrentValue(values, route.Plan.CurrentValueID)
 		if !present {
 			continue
