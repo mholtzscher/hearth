@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.33.0](https://github.com/mholtzscher/hearth/compare/v0.32.0...v0.33.0) (2026-12-02)
+
+
+### Features
+
+* **accuweather:** add allergy level adapter ([#461](https://github.com/mholtzscher/hearth/issues/461)) ([1d39d18](https://github.com/mholtzscher/hearth/commit/1d39d18957cecdafeb0fbd1c86c6f1babb46c18a))
+* **views:** name reading scales and draw them as gauges ([#464](https://github.com/mholtzscher/hearth/issues/464)) ([3c98856](https://github.com/mholtzscher/hearth/commit/3c98856c1e509984f43cf02d8e9008dbb6d95c28))
+* **zwavejs:** publish Central Scene taps as Entity Events ([#465](https://github.com/mholtzscher/hearth/issues/465)) ([a0b8ec9](https://github.com/mholtzscher/hearth/commit/a0b8ec9b698df33b3c0c1a5dbc984228c4c93565))
+
 ## [0.32.0](https://github.com/mholtzscher/hearth/compare/v0.31.0...v0.32.0) (2026-12-01)
 
 
