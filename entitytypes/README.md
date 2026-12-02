@@ -63,8 +63,12 @@ value as JSON. Generated `ValidateSupport` and `ValidateState` call them after
 the generated rules, so the SDK, Core registration, and Core ingestion reject the
 same values. The named directory must exist and must not be an Entity type. A
 type with a validation package needs `invalid_supports` examples. Use rules and
-annotations wherever they can express a check; `dailyoutlook/v1` is the only
-consumer.
+annotations wherever they can express a check.
+
+An object schema with no properties and a scalar `additionalProperties` schema
+binds to `map[string]T`, so State can key values by data, such as the series
+keys of a daily outlook. Every other object must set `additionalProperties` to
+`false`.
 
 ## Numeric State annotations
 

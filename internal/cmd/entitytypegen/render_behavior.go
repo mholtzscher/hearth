@@ -252,6 +252,9 @@ func schemaComparable(schema schemaNode) bool {
 	case schemaTypeArray:
 		return false
 	case schemaTypeObject:
+		if _, isMap, _ := mapValueType(schema); isMap {
+			return false
+		}
 		for name, property := range schema.Properties {
 			if !required(schema, name) || !schemaComparable(property) {
 				return false
