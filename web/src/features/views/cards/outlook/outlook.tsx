@@ -266,7 +266,10 @@ const SeriesRow = ({
     const rows = [
       ...(event.currentTarget
         .closest('[data-slot="outlook-rows"]')
-        ?.querySelectorAll<HTMLElement>('[data-slot="outlook-row"]') ?? []),
+        ?.querySelectorAll<HTMLElement>(
+          // A missing series is not focusable; step over it.
+          '[data-slot="outlook-row"]:not([data-missing])'
+        ) ?? []),
     ];
     rows[rows.indexOf(event.currentTarget) + step]?.focus();
   };

@@ -195,6 +195,21 @@ export const MissingSeries: Story = {
   },
 };
 
+/** Arrow keys step over a series the Entity no longer declares. */
+export const KeyboardPastMissingSeries: Story = {
+  args: { series: ["tree_pollen", "birch_pollen", "ragweed_pollen"] },
+  play: async ({ canvas, userEvent }) => {
+    const tree = await canvas.findByRole("button", { name: /^Tree Pollen/u });
+    await expect(canvas.getByText("Not in this forecast")).toBeVisible();
+    tree.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    const ragweed = canvas.getByRole("button", { name: /^Ragweed Pollen/u });
+    await expect(ragweed).toHaveFocus();
+    await userEvent.keyboard("{ArrowUp}");
+    await expect(tree).toHaveFocus();
+  },
+};
+
 export const EightByEight: Story = {
   args: { label: "Outdoor outlook" },
   beforeEach: ({ msw }) => {
