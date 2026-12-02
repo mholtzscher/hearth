@@ -472,4 +472,24 @@ func TestProviderSwitchRequiresNewConversation(t *testing.T) {
 	if !errors.As(err, &invalid) {
 		t.Fatalf("reverse switch error=%v", err)
 	}
+	// Fireworks pins its own conversations even though it shares Go's wire format.
+	fireworksService, err := NewService(t.Context(), Config{
+		DB:        service.database,
+		Tools:     service.tools,
+		Model:     ModelConfig{Provider: ProviderFireworks},
+		ChatModel: failingChatModel{err: errors.New("model unavailable")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := mustCreateConversation(t, fireworksService)
+	_, _ = fireworksService.SendMessage(t.Context(), pinned.ID, MessageInput{Text: "First Fireworks turn"})
+	_, err = fireworksService.SendMessage(t.Context(), pinned.ID, MessageInput{Text: "Again"})
+	if errors.As(err, &invalid) && invalid.detail == "agent provider changed; start a new conversation" {
+		t.Fatalf("Fireworks rejected its own conversation: %v", err)
+	}
+	if _, err = goService.SendMessage(t.Context(), pinned.ID, MessageInput{Text: "To Go"}); !errors.As(err, &invalid) ||
+		invalid.detail != "agent provider changed; start a new conversation" {
+		t.Fatalf("Go continued a Fireworks conversation: %v", err)
+	}
 }

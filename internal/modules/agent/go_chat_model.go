@@ -28,20 +28,28 @@ func WithModelConversation(ctx context.Context, conversationID string) context.C
 	return context.WithValue(ctx, modelConversationKey{}, conversationID)
 }
 
-// goChatModel owns Go's DeepSeek Chat Completions boundary. ADK receives text
-// and native tool calls; private reasoning is retained only for continuation.
+// goChatModel owns the DeepSeek Chat Completions boundary that OpenCode Go and
+// Fireworks share. ADK receives text and native tool calls; private reasoning
+// is retained only for continuation.
 type goChatModel struct {
 	client openai.ChatCompletionService
 	config ModelConfig
 	tools  []*schema.ToolInfo
+	// sessionHeader carries the conversation ID under the name the provider
+	// uses to route a conversation's requests to its prompt cache.
+	sessionHeader string
 }
 
 func newGoChatModel(config ModelConfig) *goChatModel {
-	baseURL := config.BaseURL
-	if baseURL == "" {
-		baseURL = DefaultGoBaseURL
+	baseURL, sessionHeader := DefaultGoBaseURL, "X-Opencode-Session"
+	if config.Provider == ProviderFireworks {
+		baseURL, sessionHeader = DefaultFireworksBaseURL, "X-Session-Affinity"
+	}
+	if config.BaseURL != "" {
+		baseURL = config.BaseURL
 	}
 	return &goChatModel{
+		sessionHeader: sessionHeader,
 		client: openai.NewChatCompletionService(
 			option.WithEnvironmentProduction(), option.WithAPIKey(config.APIKey),
 			option.WithBaseURL(baseURL), option.WithMaxRetries(transientStatusRetries),
@@ -79,7 +87,7 @@ func (provider *goChatModel) Generate(
 		Model: provider.config.Model, Messages: input, Tools: tools,
 		ReasoningEffort: shared.ReasoningEffort(provider.config.ReasoningEffort),
 		StreamOptions:   openai.ChatCompletionStreamOptionsParam{IncludeUsage: openai.Bool(true)},
-	}, option.WithHeader("X-Opencode-Session", conversationID))
+	}, option.WithHeader(provider.sessionHeader, conversationID))
 	defer stream.Close()
 	var output goChatAccumulator
 	for stream.Next() {

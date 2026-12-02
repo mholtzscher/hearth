@@ -80,7 +80,7 @@ type Config struct {
 // AgentConfig configures the required household agent without credentials.
 // The model API key is supplied through the selected provider's environment variable.
 type AgentConfig struct {
-	// Provider selects openai (the default) or opencode-go.
+	// Provider selects openai (the default), opencode-go, or fireworks.
 	Provider agent.Provider `yaml:"provider"`
 	// Model names the chat model. Empty selects the provider's Hearth default; a restart
 	// applies a change to later turns.
@@ -191,13 +191,19 @@ func (value Config) EffectiveAutomationHistoryRetention() time.Duration {
 // EffectiveAgentModel returns the configured agent model, or
 // the selected provider's Hearth default when the setting is unset.
 func (value Config) EffectiveAgentModel() string {
-	if value.Agent.Model == "" {
-		if value.Agent.Provider.Effective() == agent.ProviderOpenCodeGo {
-			return agent.DefaultGoModel
-		}
+	if value.Agent.Model != "" {
+		return value.Agent.Model
+	}
+	switch value.Agent.Provider.Effective() {
+	case agent.ProviderOpenCodeGo:
+		return agent.DefaultGoModel
+	case agent.ProviderFireworks:
+		return agent.DefaultFireworksModel
+	case agent.ProviderOpenAI:
+		return DefaultAgentModel
+	default:
 		return DefaultAgentModel
 	}
-	return value.Agent.Model
 }
 
 // EffectiveAgentHistoryRetention returns the configured agent conversation
@@ -241,8 +247,12 @@ func (value Config) LoadAgentAPIKey() (string, error) {
 		return "", err
 	}
 	variable := "HEARTH_OPENAI_API_KEY"
-	if value.Agent.Provider.Effective() == agent.ProviderOpenCodeGo {
+	switch value.Agent.Provider.Effective() {
+	case agent.ProviderOpenCodeGo:
 		variable = "HEARTH_OPENCODE_GO_API_KEY"
+	case agent.ProviderFireworks:
+		variable = "HEARTH_FIREWORKS_API_KEY"
+	case agent.ProviderOpenAI:
 	}
 	apiKey := strings.TrimSpace(os.Getenv(variable))
 	if apiKey == "" {

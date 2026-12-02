@@ -25,7 +25,7 @@ func (service *Service) checkConversationProvider(ctx context.Context, conversat
 		return fmt.Errorf("agent conversation provider: %w", err)
 	}
 	provider := Provider(name)
-	if provider != ProviderOpenAI && provider != ProviderOpenCodeGo {
+	if provider != ProviderOpenAI && provider != ProviderOpenCodeGo && provider != ProviderFireworks {
 		return errors.New("agent conversation has invalid provider metadata")
 	}
 	if provider != service.provider {

@@ -17,8 +17,12 @@ type Provider string
 const (
 	ProviderOpenAI     Provider = "openai"
 	ProviderOpenCodeGo Provider = "opencode-go"
+	ProviderFireworks  Provider = "fireworks"
 	DefaultGoModel              = "deepseek-v4.1-flash"
 	DefaultGoBaseURL            = "https://opencode.ai/inference/go/openai/v1"
+	// DefaultFireworksModel is Fireworks' Ultra-fast route to DeepSeek V4.1 Flash.
+	DefaultFireworksModel   = "accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast"
+	DefaultFireworksBaseURL = "https://api.fireworks.ai/inference/v1"
 )
 
 // transientStatusRetries lets the SDK repeat a request once after a connection
@@ -51,23 +55,32 @@ type ModelConfig struct {
 // when Config.ChatModel is nil; the evaluation worker wraps it to record
 // each request without changing what the provider receives.
 func NewChatModel(config ModelConfig) model.ToolCallingChatModel {
-	if config.Provider.Effective() == ProviderOpenCodeGo {
+	switch config.Provider.Effective() {
+	case ProviderOpenCodeGo, ProviderFireworks:
 		return newGoChatModel(config)
+	case ProviderOpenAI:
+		return newResponsesModel(config)
+	default:
+		// ValidateSettings rejects unknown providers before construction.
+		return newResponsesModel(config)
 	}
-	return newResponsesModel(config)
 }
 
 // ValidateSettings checks non-secret settings without reading credentials.
-// Go currently targets DeepSeek V4.1 Flash's Chat Completions contract.
+// Go and Fireworks currently target DeepSeek V4.1 Flash's Chat Completions
+// contract; only Fireworks accepts none to turn reasoning off.
 func (config ModelConfig) ValidateSettings() error {
 	var efforts []string
+	deepSeekEfforts := []string{"low", "high", "max"}
 	switch config.Provider.Effective() {
 	case ProviderOpenAI:
 		efforts = []string{"none", "minimal", "low", "medium", "high"}
 	case ProviderOpenCodeGo:
-		efforts = []string{"low", "high", "max"}
+		efforts = deepSeekEfforts
+	case ProviderFireworks:
+		efforts = append([]string{"none"}, deepSeekEfforts...)
 	default:
-		return errors.New("agent.provider must be openai or opencode-go")
+		return errors.New("agent.provider must be openai, opencode-go, or fireworks")
 	}
 	if config.BaseURL != "" {
 		parsed, err := url.Parse(config.BaseURL)
