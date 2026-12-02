@@ -26,6 +26,11 @@ func (a *Adapter) register(ctx context.Context) (map[string]string, error) {
 		}
 		registration.Entities = append(registration.Entities, descriptors...)
 	}
+	outlook, err := outlookDescriptor(a.items)
+	if err != nil {
+		return nil, err
+	}
+	registration.Entities = append(registration.Entities, outlook)
 	binding, err := a.session.Register(ctx, registration)
 	if err != nil {
 		return nil, err

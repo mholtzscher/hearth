@@ -8,11 +8,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
-
-	"github.com/mholtzscher/hearth/contracts/functionschema"
 )
 
 const (
@@ -30,11 +27,9 @@ const (
 	reasonLevelUnavailable    = "level_unavailable"
 )
 
-// providerError exposes a safe reason code and tracks whether HTTP started so
-// Functions can distinguish failed attempts from requests that never executed.
+// providerError exposes a safe reason code, which poll publishes as the health reason.
 type providerError struct {
-	reason  string
-	started bool
+	reason string
 }
 
 func (e *providerError) Error() string { return e.reason }
@@ -44,11 +39,8 @@ type client struct {
 	apiKey         string
 	http           *http.Client
 	now            func() time.Time
-	mu             sync.Mutex
 	throttledUntil time.Time
 	locationKey    string
-	forecastInput  *functionschema.Schema
-	forecastOutput *functionschema.Schema
 }
 
 func newClient(config Config, apiKey string, transport http.RoundTripper) (*client, error) {
@@ -66,16 +58,11 @@ func newClient(config Config, apiKey string, transport http.RoundTripper) (*clie
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
-	var err error
-	c.forecastInput, c.forecastOutput, err = compileFunctionSchemas()
-	if err != nil {
-		return nil, err
-	}
 	return c, nil
 }
 
-// forecast requests up to days of allergy levels, starting today.
-func (c *client) forecast(ctx context.Context, days int) (AllergyForecast, error) {
+// forecast requests the five-day forecast and keeps its days from today.
+func (c *client) forecast(ctx context.Context) (AllergyForecast, error) {
 	key, err := c.location(ctx)
 	if err != nil {
 		return AllergyForecast{}, err
@@ -86,24 +73,20 @@ func (c *client) forecast(ctx context.Context, days int) (AllergyForecast, error
 	if err != nil {
 		return AllergyForecast{}, err
 	}
-	result, err := decodeForecast(body, c.config.LocationName, received, days)
+	result, err := decodeForecast(body, received, maxForecastDays)
 	if errors.Is(err, errNoAllergyData) {
-		return AllergyForecast{}, &providerError{reason: reasonAllergyDataMissing, started: true}
+		return AllergyForecast{}, &providerError{reason: reasonAllergyDataMissing}
 	}
 	if err != nil {
-		return AllergyForecast{}, &providerError{reason: reasonInvalidResponse, started: true}
+		return AllergyForecast{}, &providerError{reason: reasonInvalidResponse}
 	}
 	return result, nil
 }
 
-// location resolves the configured coordinates once. Concurrent first callers
-// may each look it up; every lookup returns the same key.
+// location resolves the configured coordinates once and caches the key.
 func (c *client) location(ctx context.Context) (string, error) {
-	c.mu.Lock()
-	key := c.locationKey
-	c.mu.Unlock()
-	if key != "" {
-		return key, nil
+	if c.locationKey != "" {
+		return c.locationKey, nil
 	}
 	coordinates := strconv.FormatFloat(c.config.Latitude, 'f', -1, 64) + "," +
 		strconv.FormatFloat(c.config.Longitude, 'f', -1, 64)
@@ -111,13 +94,11 @@ func (c *client) location(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	key, err = decodeLocationKey(body)
+	key, err := decodeLocationKey(body)
 	if err != nil {
-		return "", &providerError{reason: reasonInvalidResponse, started: true}
+		return "", &providerError{reason: reasonInvalidResponse}
 	}
-	c.mu.Lock()
 	c.locationKey = key
-	c.mu.Unlock()
 	return key, nil
 }
 
@@ -125,10 +106,7 @@ func (c *client) request(ctx context.Context, path string, query url.Values) ([]
 	if ctx.Err() != nil {
 		return nil, time.Time{}, &providerError{reason: reasonCanceled}
 	}
-	c.mu.Lock()
-	cooling := c.now().Before(c.throttledUntil)
-	c.mu.Unlock()
-	if cooling {
+	if c.now().Before(c.throttledUntil) {
 		return nil, time.Time{}, &providerError{reason: reasonProviderThrottled}
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
@@ -141,26 +119,26 @@ func (c *client) request(ctx context.Context, path string, query url.Values) ([]
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, time.Time{}, &providerError{reason: reasonProviderUnavailable, started: true}
+		return nil, time.Time{}, &providerError{reason: reasonProviderUnavailable}
 	}
 	defer resp.Body.Close()
 	now := c.now().UTC()
 	if resp.StatusCode == http.StatusTooManyRequests {
 		c.cooldown(resp.Header, now)
-		return nil, time.Time{}, &providerError{reason: reasonProviderThrottled, started: true}
+		return nil, time.Time{}, &providerError{reason: reasonProviderThrottled}
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, time.Time{}, &providerError{reason: reasonAuthentication, started: true}
+		return nil, time.Time{}, &providerError{reason: reasonAuthentication}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, time.Time{}, &providerError{reason: reasonProviderUnavailable, started: true}
+		return nil, time.Time{}, &providerError{reason: reasonProviderUnavailable}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProviderBody+1))
 	if err != nil {
-		return nil, time.Time{}, &providerError{reason: reasonProviderUnavailable, started: true}
+		return nil, time.Time{}, &providerError{reason: reasonProviderUnavailable}
 	}
 	if len(body) > maxProviderBody {
-		return nil, time.Time{}, &providerError{reason: reasonInvalidResponse, started: true}
+		return nil, time.Time{}, &providerError{reason: reasonInvalidResponse}
 	}
 	return body, c.now().UTC(), nil
 }
@@ -177,9 +155,7 @@ func (c *client) cooldown(headers http.Header, now time.Time) {
 			until = parsed
 		}
 	}
-	c.mu.Lock()
 	if until.After(c.throttledUntil) {
 		c.throttledUntil = until
 	}
-	c.mu.Unlock()
 }

@@ -46,7 +46,7 @@ func TestHTTPRefusesRedirects(t *testing.T) {
 	}))
 	defer server.Close()
 	c := testClient(t, serverTransport(t, server))
-	if _, err := c.forecast(context.Background(), 1); err == nil || err.Error() != reasonProviderUnavailable {
+	if _, err := c.forecast(context.Background()); err == nil || err.Error() != reasonProviderUnavailable {
 		t.Fatalf("redirect: %v", err)
 	}
 	if forwarded.Load() != 0 {
@@ -65,7 +65,7 @@ func TestHTTPRespectsCancellationDuringResponse(t *testing.T) {
 	c := testClient(t, serverTransport(t, server))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { _, err := c.forecast(ctx, 1); done <- err }()
+	go func() { _, err := c.forecast(ctx); done <- err }()
 	<-started
 	cancel()
 	select {

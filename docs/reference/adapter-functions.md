@@ -24,10 +24,6 @@ retrieval time and timezone. These read-only Functions never update Entity State
 the Adapter's separate poll loop owns current-condition Observations. No forecast
 cache or automatic invocation retry is used.
 
-The [AccuWeather Adapter](../guides/accuweather.md) registers `get_allergy_forecast`
-(`days`: 1–5). It requests fresh provider data and returns each day's local date
-and pollen, mold and air-quality levels. It never updates Entity State.
-
 The Zigbee2MQTT Adapter registers `refresh_entity`. It requests the selected
 Entity's readable upstream properties with one QoS 1, non-retained MQTT `/get`.
 Success means PUBACK, not a fresh Hearth State or a physical response. Read-only
@@ -332,7 +328,7 @@ Keep credentials in Adapter-local secret files. Adapters own destination policy,
 configuration sources, validation, persistence, and reload semantics. This
 feature provides no generic URL, topic, path, shell, or configuration editor.
 Function-specific behaviors include Zigbee2MQTT `refresh_entity`, Discord
-`send_message`, Pirate Weather's hourly/daily forecasts, and AccuWeather's allergy outlook.
+`send_message`, and Pirate Weather's hourly/daily forecasts.
 
 HTTP/MCP and NATS keep their existing trusted-household deployment boundary.
 Runtime and catalog IDs are not credentials. Anyone with management API access

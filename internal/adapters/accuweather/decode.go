@@ -47,12 +47,12 @@ type wireForecast struct {
 // decodeForecast drops days before today at the location, then keeps at most
 // count days. It rejects a response with no allergy levels at all, which is what
 // a plan without forecast details returns.
-func decodeForecast(body []byte, name string, received time.Time, count int) (AllergyForecast, error) {
+func decodeForecast(body []byte, received time.Time, count int) (AllergyForecast, error) {
 	var wire wireForecast
 	if json.Unmarshal(body, &wire) != nil {
 		return AllergyForecast{}, errInvalidResponse
 	}
-	result := AllergyForecast{LocationName: name, RetrievedAt: received.UTC()}
+	result := AllergyForecast{RetrievedAt: received.UTC()}
 	previous, reported := "", false
 	for _, wireDay := range wire.DailyForecasts {
 		startsAt, err := time.Parse(time.RFC3339, wireDay.Date)
