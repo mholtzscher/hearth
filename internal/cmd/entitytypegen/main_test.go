@@ -1054,10 +1054,9 @@ func patchManifestTopLevel(t *testing.T, manifestPath, key string, value any) {
 
 func TestCheckInvalidSupportsRequiresPairing(t *testing.T) {
 	t.Parallel()
-	rules := []ruleModel{{Op: "eq"}}
 	t.Run("rules without examples", func(t *testing.T) {
 		t.Parallel()
-		if err := checkInvalidSupports(t.TempDir(), "support.schema.json", rules, examplesFile{}); err == nil ||
+		if err := checkInvalidSupports(t.TempDir(), "support.schema.json", true, examplesFile{}); err == nil ||
 			!strings.Contains(err.Error(), "requires invalid_supports") {
 			t.Fatalf("missing invalid supports error = %v", err)
 		}
@@ -1065,14 +1064,14 @@ func TestCheckInvalidSupportsRequiresPairing(t *testing.T) {
 	t.Run("examples without rules", func(t *testing.T) {
 		t.Parallel()
 		examples := examplesFile{InvalidSupports: []json.RawMessage{json.RawMessage(`{}`)}}
-		if err := checkInvalidSupports(t.TempDir(), "support.schema.json", nil, examples); err == nil ||
+		if err := checkInvalidSupports(t.TempDir(), "support.schema.json", false, examples); err == nil ||
 			!strings.Contains(err.Error(), "requires support validation") {
 			t.Fatalf("unexpected invalid supports error = %v", err)
 		}
 	})
 	t.Run("neither", func(t *testing.T) {
 		t.Parallel()
-		if err := checkInvalidSupports(t.TempDir(), "support.schema.json", nil, examplesFile{}); err != nil {
+		if err := checkInvalidSupports(t.TempDir(), "support.schema.json", false, examplesFile{}); err != nil {
 			t.Fatalf("paired absence error = %v", err)
 		}
 	})
@@ -1082,7 +1081,7 @@ func TestCheckInvalidSupportsRequiresPairing(t *testing.T) {
 		examples := examplesFile{InvalidSupports: []json.RawMessage{
 			json.RawMessage(`{"state":{},"operations":{}}`),
 		}}
-		if err := checkInvalidSupports(directory, "support.schema.json", rules, examples); err != nil {
+		if err := checkInvalidSupports(directory, "support.schema.json", true, examples); err != nil {
 			t.Fatalf("decodable invalid support error = %v", err)
 		}
 	})
@@ -1092,7 +1091,7 @@ func TestCheckInvalidSupportsRequiresPairing(t *testing.T) {
 		examples := examplesFile{InvalidSupports: []json.RawMessage{
 			json.RawMessage(`{"state":[],"operations":{}}`),
 		}}
-		if err := checkInvalidSupports(directory, "support.schema.json", rules, examples); err == nil ||
+		if err := checkInvalidSupports(directory, "support.schema.json", true, examples); err == nil ||
 			!strings.Contains(err.Error(), "must schema-decode") {
 			t.Fatalf("non-decodable invalid support error = %v", err)
 		}

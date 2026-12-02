@@ -36,6 +36,7 @@ type manifest struct {
 	EventSource       bool                         `json:"event_source,omitempty"`
 	StateValidation   []ruleManifest               `json:"state_validation,omitempty"`
 	SupportValidation []ruleManifest               `json:"support_validation,omitempty"`
+	ValidationPackage string                       `json:"validation_package,omitempty"`
 	Operations        map[string]operationManifest `json:"operations"`
 	Examples          string                       `json:"examples"`
 }
@@ -131,9 +132,12 @@ type entityTypeModel struct {
 	EventSupportSchema schemaNode
 	StateValidation    []ruleModel
 	SupportValidation  []ruleModel
-	Operations         []operationModel
-	Examples           examplesFile
-	StateFields        []stateFieldModel
+	// ValidationPackage is the import path of a package whose ValidateSupport and
+	// ValidateState run after the generated rules, or empty.
+	ValidationPackage string
+	Operations        []operationModel
+	Examples          examplesFile
+	StateFields       []stateFieldModel
 }
 
 type output struct {
@@ -435,6 +439,10 @@ func loadModel(path string) (entityTypeModel, error) {
 	if supportValidationErr != nil {
 		return entityTypeModel{}, supportValidationErr
 	}
+	validationPackage, validationPackageErr := resolveValidationPackage(moduleRoot, definition.ValidationPackage)
+	if validationPackageErr != nil {
+		return entityTypeModel{}, validationPackageErr
+	}
 	examplesPath, examplesPathErr := normalizeExamplesPath(directory, definition.Examples)
 	if examplesPathErr != nil {
 		return entityTypeModel{}, fmt.Errorf("examples: %w", examplesPathErr)
@@ -451,7 +459,7 @@ func loadModel(path string) (entityTypeModel, error) {
 	if validationErr := checkInvalidSupports(
 		directory,
 		definition.SupportSchema,
-		supportValidation,
+		len(supportValidation) > 0 || validationPackage != "",
 		examples,
 	); validationErr != nil {
 		return entityTypeModel{}, validationErr
@@ -465,7 +473,8 @@ func loadModel(path string) (entityTypeModel, error) {
 		EventSource:        definition.EventSource,
 		EventSupportSchema: eventSupportSchema,
 		StateValidation:    stateValidation, SupportValidation: supportValidation,
-		Operations: operations, Examples: examples,
+		ValidationPackage: validationPackage,
+		Operations:        operations, Examples: examples,
 		StateFields: fields,
 	}, nil
 }
@@ -622,19 +631,19 @@ func decodeFile(path string, target any, strict bool) error {
 }
 
 // checkInvalidSupports keeps support-validation coverage structural:
-// manifests with support_validation rules must author schema-decodable
-// invalid supports (rejected by the generated catalog conformance test),
-// and manifests without those rules must not carry any.
+// manifests with support_validation rules or a validation_package must author
+// schema-decodable invalid supports (rejected by the generated catalog
+// conformance test), and other manifests must not carry any.
 func checkInvalidSupports(
 	directory, supportSchema string,
-	supportValidation []ruleModel,
+	validatesSupport bool,
 	examples examplesFile,
 ) error {
-	if len(supportValidation) > 0 && len(examples.InvalidSupports) == 0 {
+	if validatesSupport && len(examples.InvalidSupports) == 0 {
 		return errors.New("support validation requires invalid_supports examples")
 	}
-	if len(supportValidation) == 0 && len(examples.InvalidSupports) > 0 {
-		return errors.New("invalid_supports requires support validation rules")
+	if !validatesSupport && len(examples.InvalidSupports) > 0 {
+		return errors.New("invalid_supports requires support validation rules or a validation_package")
 	}
 	if len(examples.InvalidSupports) == 0 {
 		return nil
@@ -654,6 +663,29 @@ func checkInvalidSupports(
 		}
 	}
 	return nil
+}
+
+// resolveValidationPackage returns the import path of a manifest's
+// validation_package, a sibling package under entitytypes/ that is not itself
+// an Entity type. A missing or misnamed package fails generation here rather
+// than compilation of the generated code.
+func resolveValidationPackage(moduleRoot, name string) (string, error) {
+	if name == "" {
+		return "", nil
+	}
+	directory := filepath.Join(moduleRoot, "entitytypes", name)
+	info, err := os.Stat(directory)
+	if err != nil || !info.IsDir() {
+		return "", fmt.Errorf("validation_package %q has no directory entitytypes/%s", name, name)
+	}
+	if _, manifestErr := os.Stat(filepath.Join(directory, "entitytype.json")); manifestErr == nil {
+		return "", fmt.Errorf("validation_package %q is an Entity type, not a validation package", name)
+	}
+	modulePath, err := readModulePath(moduleRoot)
+	if err != nil {
+		return "", err
+	}
+	return modulePath + "/entitytypes/" + name, nil
 }
 
 func readModulePath(root string) (string, error) {

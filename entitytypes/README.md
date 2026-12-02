@@ -52,6 +52,20 @@ State equality is generated schema-structural equality. `type: number` binds to
 Go `float64`; integers through 2^53 are exact, overflow fails decoding, and
 underflow may round to zero.
 
+### Validation packages
+
+`validation_package` names a sibling package under `entitytypes/` for relations
+that rules and annotations cannot express, such as unique keys inside an array
+or values checked against per-item support. The package exports
+`ValidateSupport(support any) error` and `ValidateState(support, state any) error`.
+They take `any` because the generated package imports them, and they decode the
+value as JSON. Generated `ValidateSupport` and `ValidateState` call them after
+the generated rules, so the SDK, Core registration, and Core ingestion reject the
+same values. The named directory must exist and must not be an Entity type. A
+type with a validation package needs `invalid_supports` examples. Use rules and
+annotations wherever they can express a check; `dailyoutlook/v1` is the only
+consumer.
+
 ## Numeric State annotations
 
 Numeric scalar schemas may carry one `hearth` object:
