@@ -111,16 +111,19 @@ func TestSensorDeviceWithOnlyNumericReadingsExposesSupportedOnes(t *testing.T) {
 	device := homekit.Device{ID: "device", Kind: "sensor"}
 	entities := []homekit.Entity{
 		numeric("lux", "illuminance", "lx"), numeric("pressure", "atmospheric_pressure", "hPa"),
+		numeric("co2", "carbon_dioxide", "ppm"),
 	}
 	proposal := homekit.Propose(device, entities, "")
 	assert.Empty(t, proposal.Unresolved)
-	assert.Equal(t, []homekit.RoleAssignment{{EntityID: "lux", Role: "illuminance"}}, proposal.Assigned)
+	assert.Equal(t, []homekit.RoleAssignment{
+		{EntityID: "lux", Role: "illuminance"}, {EntityID: "co2", Role: "carbon_dioxide"},
+	}, proposal.Assigned)
 	assert.Equal(t, []string{"pressure"}, proposal.Unmapped)
 	require.NoError(t, homekit.ValidateExposure(homekit.Exposure{
 		DeviceID: device.ID, Kind: proposal.Kind, Entities: proposal.Assigned,
 	}, inventory(device, entities)))
 
-	proposal = homekit.Propose(device, entities[1:], "")
+	proposal = homekit.Propose(device, entities[1:2], "")
 	assert.Equal(t, []homekit.UnresolvedRole{{Reason: "missing_required"}}, proposal.Unresolved,
 		"a reading HomeKit cannot show leaves nothing to expose")
 }

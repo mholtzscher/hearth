@@ -42,7 +42,7 @@ The process keeps one data directory that only it writes. It holds HAP pairing k
 
 ### V1 includes
 
-- Accessory kinds: Lightbulb, Switch, Outlet, LockMechanism, WindowCovering, Thermostat, AirPurifier (with AirQualitySensor and FilterMaintenance), and sensor accessories with TemperatureSensor, HumiditySensor, LightSensor, ContactSensor, MotionSensor, OccupancySensor and LeakSensor services. Any accessory may add a BatteryService.
+- Accessory kinds: Lightbulb, Switch, Outlet, LockMechanism, WindowCovering, Thermostat, AirPurifier (with AirQualitySensor and FilterMaintenance), and sensor accessories with TemperatureSensor, HumiditySensor, LightSensor, CarbonDioxideSensor, ContactSensor, MotionSensor, OccupancySensor and LeakSensor services. Any accessory may add a BatteryService.
 - One bridge per Adapter instance, at most 149 exposed accessories.
 - Exposure controlled only through Functions. Only Devices that the Agent or an operator explicitly exposes appear in HomeKit.
 - Live State through Device Facts, plus a periodic full HTTP resync for availability, enablement, support and names.
@@ -168,7 +168,7 @@ An exposure maps one Hearth Device to one HomeKit accessory. Each of the Device'
 | `window_covering` | `cover` | **`position`** | `cover/v1` |
 | `thermostat` | `thermostat` | **`thermostat`** | `thermostat/v1` |
 | `air_purifier` | `air-purifier` | **`active`**, `mode`, `speed`, `child_lock`, `pm25`, `filter_life` | `power/v1`, `enumsetting/v1`, `enumsetting/v1`, `power/v1`, `numericsensor/v1` with quantity kind `particulate_matter`, `numericsensor/v1` with unit `%` |
-| `sensor` | `sensor` | at least one of `temperature`, `humidity`, `illuminance`, `contact`, `motion`, `occupancy`, `leak` (each repeatable) | `temperature/v1`, `relativehumidity/v1`, `numericsensor/v1` with quantity kind `illuminance` in `lx`, `binarysensor/v1` for the last four |
+| `sensor` | `sensor` | at least one of `temperature`, `humidity`, `illuminance`, `carbon_dioxide`, `contact`, `motion`, `occupancy`, `leak` (each repeatable) | `temperature/v1`, `relativehumidity/v1`, `numericsensor/v1` with quantity kind `illuminance` in `lx`, `numericsensor/v1` with quantity kind `carbon_dioxide` in `ppm`, `binarysensor/v1` for the last four |
 
 Every kind also accepts one `battery`: `numericsensor/v1` with quantity kind `battery_level` in `%`. It does not count toward a sensor's required role. Inference never assigns a `battery_level` reading to an air purifier's `filter_life`, though an explicit assignment may. When a Device has more than one battery reading, inference lists them as unmapped instead of ambiguous, so the rest of the exposure is not blocked.
 
@@ -263,7 +263,7 @@ If `mode` is not assigned, the target mode reads Manual but is not writable. Thi
 
 ### Sensors
 
-`temperature` gives a `TemperatureSensor` in Celsius. `humidity` gives a `HumiditySensor`. `illuminance` gives a `LightSensor`; lux is clamped to HomeKit's range of 0.0001 to 100000, so darkness reads as 0.0001. `contact`, `motion`, `occupancy` and `leak` give the matching sensor service.
+`temperature` gives a `TemperatureSensor` in Celsius. `humidity` gives a `HumiditySensor`. `illuminance` gives a `LightSensor`; lux is clamped to HomeKit's range of 0.0001 to 100000, so darkness reads as 0.0001. `carbon_dioxide` gives a `CarbonDioxideSensor` with `CarbonDioxideLevel` in ppm, clamped to 0–100000. `CarbonDioxideDetected` is abnormal from 1000 ppm. `contact`, `motion`, `occupancy` and `leak` give the matching sensor service.
 
 `binarysensor/v1` defines true only as the upstream "on" reading, and upstream conventions disagree. An ESPHome door sensor is on when open, while Zigbee2MQTT reports `contact: true` when closed. No Hearth Adapter reports contact sensors yet. Each binary sensor assignment therefore has an optional `inverted` flag, default false:
 

@@ -29,6 +29,12 @@ func mapSensor(b *accessoryBuilder) error {
 		case string(roleIlluminance):
 			sensor := service.NewLightSensor()
 			s, c, read = sensor.S, sensor.CurrentAmbientLightLevel.C, readLightLevel
+		case string(roleCarbonDioxide):
+			sensor := service.NewCarbonDioxideSensor()
+			level := characteristic.NewCarbonDioxideLevel()
+			sensor.AddC(level.C)
+			b.bind(level.C, item.EntityID, readCarbonDioxide, nil)
+			s, c, read = sensor.S, sensor.CarbonDioxideDetected.C, carbonDioxideDetected
 		case "contact":
 			sensor := service.NewContactSensor()
 			s, c = sensor.S, sensor.ContactSensorState.C
@@ -64,6 +70,25 @@ func readLightLevel(e Entity) (any, bool) {
 		return nil, false
 	}
 	return min(max(v, minLightLevel), maxLightLevel), true
+}
+
+func readCarbonDioxide(e Entity) (any, bool) {
+	v, ok := stateValue[float64](e)
+	if !ok || math.IsNaN(v) {
+		return nil, false
+	}
+	return min(max(v, 0), maxCarbonDioxide), true
+}
+
+func carbonDioxideDetected(e Entity) (any, bool) {
+	v, ok := stateValue[float64](e)
+	if !ok || math.IsNaN(v) {
+		return nil, false
+	}
+	if v >= carbonDioxideAbnormal {
+		return characteristic.CarbonDioxideDetectedCO2LevelsAbnormal, true
+	}
+	return characteristic.CarbonDioxideDetectedCO2LevelsNormal, true
 }
 
 func binaryReader(inverted, boolean bool) func(Entity) (any, bool) {

@@ -255,6 +255,8 @@ func TestCharacteristicIIDOffsetsAreAppendOnly(t *testing.T) {
 		characteristic.TypeBatteryLevel:             41,
 		characteristic.TypeChargingState:            42,
 		characteristic.TypeStatusLowBattery:         43,
+		characteristic.TypeCarbonDioxideDetected:    44,
+		characteristic.TypeCarbonDioxideLevel:       45,
 	} {
 		assert.Equal(t, offset, slices.Index(characteristicIDs(), typeID), typeID)
 	}
@@ -293,6 +295,51 @@ func TestHAPLightSensorClampsLuxAndNotifiesChanges(t *testing.T) {
 	require.Len(t, events, 1)
 	assert.InDelta(t, 100000.0, <-events, 0)
 	assertHAPValue(t, level, read, 100000.0)
+}
+
+func TestHAPCarbonDioxideSensorIsAbnormalFromOneThousandPPM(t *testing.T) {
+	t.Parallel()
+	const id = "fixture-co2"
+	entity := Entity{ID: id, DeviceID: "fixture-sensor", Type: "hearth.numericsensor/v1",
+		Enabled: true, Availability: "available", State: &EntityState{Value: json.RawMessage("999.5")}}
+	exposure := Exposure{
+		DeviceID: entity.DeviceID, Kind: KindSensor, Name: "Sensor", AID: 2,
+		Entities: []RoleAssignment{{Role: "carbon_dioxide", EntityID: id}},
+		Slots:    map[string]uint16{"carbon_dioxide/" + id: 1},
+	}
+	built, err := buildAccessory(exposure, Inventory{Entities: map[string]Entity{id: entity}}, "celsius",
+		func(string) Entity { return entity }, func(uint64, writeIntent) int { return 0 })
+	require.NoError(t, err)
+	sensor := built.accessory.Ss[1]
+	require.Equal(t, service.TypeCarbonDioxideSensor, sensor.Type)
+	detected := sensor.C(characteristic.TypeCarbonDioxideDetected)
+	level := sensor.C(characteristic.TypeCarbonDioxideLevel)
+	assert.Equal(t, uint64(100+44+2), detected.Id)
+	assert.Equal(t, uint64(100+45+2), level.Id)
+	read := httptest.NewRequest(http.MethodGet, "/characteristics", http.NoBody)
+	assertHAPValue(t, detected, read, characteristic.CarbonDioxideDetectedCO2LevelsNormal)
+	assertHAPValue(t, level, read, 999.5)
+	events := make(chan any, 1)
+	detected.OnCValueUpdate(func(_ *characteristic.C, next, _ any, _ *http.Request) { events <- next })
+	entity.State = &EntityState{Value: json.RawMessage("1000")}
+	for _, binding := range built.bindings {
+		binding.update(entity)
+	}
+	require.Len(t, events, 1)
+	assert.Equal(t, characteristic.CarbonDioxideDetectedCO2LevelsAbnormal, <-events)
+	assertHAPValue(t, level, read, 1000.0)
+	for _, tc := range []struct {
+		reading  string
+		level    float64
+		detected int
+	}{
+		{"250000", 100000, characteristic.CarbonDioxideDetectedCO2LevelsAbnormal},
+		{"-5", 0, characteristic.CarbonDioxideDetectedCO2LevelsNormal},
+	} {
+		entity.State = &EntityState{Value: json.RawMessage(tc.reading)}
+		assertHAPValue(t, level, read, tc.level)
+		assertHAPValue(t, detected, read, tc.detected)
+	}
 }
 
 func TestHAPBatteryServiceReportsLevelAndLowBatteryBelowTwentyPercent(t *testing.T) {

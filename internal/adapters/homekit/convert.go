@@ -26,6 +26,9 @@ const (
 	tenthsPerCelsius      = 10
 	minLightLevel         = 0.0001
 	maxLightLevel         = 100000
+	maxCarbonDioxide      = 100000
+	// carbonDioxideAbnormal is the ppm at which HomeKit reports abnormal CO2.
+	carbonDioxideAbnormal = 1000
 )
 
 func stateValue[T any](entity Entity) (T, bool) {
