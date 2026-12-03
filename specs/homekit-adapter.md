@@ -161,7 +161,7 @@ An exposure maps one Hearth Device to one HomeKit accessory. Each of the Device'
 
 | Kind | Default for Device kind | Roles (required in bold) | Entity types |
 | --- | --- | --- | --- |
-| `lightbulb` | `light` | **`on`**, `brightness`, `color_temperature`, `color` | `power/v1`, `brightness/v1`, `colortemp/v1`, `colorhs/v1` or `colorrgb/v1` |
+| `lightbulb` | `light` | **`on`**, `brightness`, `color_temperature`, `color` | `power/v1`, `brightness/v1`, `colortemp/v1`, `colorhs/v1`, `colorrgb/v1` or `colorxy/v1` |
 | `switch` | `relay` | **`on`** (one or more) | `power/v1` |
 | `outlet` | none | **`on`** (one or more) | `power/v1` |
 | `lock` | `lock` | **`lock`** | `lock/v1` |
@@ -174,7 +174,7 @@ Compatible kind overrides: any Device with a `power/v1` Entity may use `switch` 
 
 Role inference runs when `expose_device` omits `entities`:
 
-1. For each role, collect the Device's Entities whose type, and for numeric sensors whose quantity kind or unit, match the role. A role that accepts several types collects only its most preferred type present: `color` prefers `colorhs/v1` to `colorrgb/v1`. Explicit assignments may use any accepted type.
+1. For each role, collect the Device's Entities whose type, and for numeric sensors whose quantity kind or unit, match the role. A role that accepts several types collects only its most preferred type present: `color` prefers `colorhs/v1`, then `colorrgb/v1`, then `colorxy/v1`. Explicit assignments may use any accepted type.
 2. A role with exactly one candidate that no other role claims is assigned. Repeatable roles (`on` for switches and outlets, `temperature` and `humidity` for sensors) take every candidate.
 3. Two roles with the same Entity type, such as `active` and `child_lock`, or `mode` and `speed`, are ambiguous. Report them as unresolved.
 4. A `binarysensor/v1` Entity is always unresolved because Hearth does not record its sensor class.
@@ -197,6 +197,7 @@ All conversions use canonical units. Every characteristic is backed by exactly o
 | `ColorTemperature` (mireds) | `colortemp.value` | `set {"value": mireds}`; props `minValue`/`maxValue` from support `minimum`/`maximum` |
 | `Hue` (0 to 360), `Saturation` (0 to 100) | `colorhs.hue`, `colorhs.saturation` | One `set {"hue", "saturation"}` per coalesced batch. A missing half comes from the latest State. Hue 360 becomes 359 |
 | `Hue`, `Saturation` from a `colorrgb` Entity | HSV hue and saturation of `red`, `green`, `blue`, rounded | One `set {"red", "green", "blue"}` per coalesced batch at full value; brightness stays with `brightness`. A missing half comes from the latest State |
+| `Hue`, `Saturation` from a `colorxy` Entity | Hue and saturation of the brightest sRGB (D65) color with chromaticity `x`, `y` (units of 10⁻⁴); out-of-gamut colors clip to the sRGB edge. `y` of 0 reads as unavailable | One `set {"x", "y"}` per coalesced batch. A missing half comes from the latest State |
 
 Writes for one accessory within a 25 ms window form one batch. If the batch sets `On` to false, only `power set false` is sent. Otherwise `power set true` goes first when present, followed by brightness and then the color write. If a batch has both color temperature and hue/saturation, the last one received wins, matching the Home app's single color picker.
 

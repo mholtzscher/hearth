@@ -10,6 +10,7 @@ import (
 	"github.com/mholtzscher/hearth/entitytypes/colorhsv1"
 	"github.com/mholtzscher/hearth/entitytypes/colorrgbv1"
 	"github.com/mholtzscher/hearth/entitytypes/colortempv1"
+	"github.com/mholtzscher/hearth/entitytypes/colorxyv1"
 	"github.com/mholtzscher/hearth/entitytypes/coverv1"
 	"github.com/mholtzscher/hearth/entitytypes/enumsettingv1"
 	"github.com/mholtzscher/hearth/entitytypes/lockv1"
@@ -261,7 +262,7 @@ func roleRules(kind AccessoryKind) []roleRule {
 			{role: roleOn, entityType: powerv1.TypeID, required: true},
 			{role: "brightness", entityType: brightnessv1.TypeID},
 			{role: roleColorTemperature, entityType: colortempv1.TypeID},
-			{role: "color", entityType: colorhsv1.TypeID, fallbackTypes: []string{colorrgbv1.TypeID}},
+			{role: "color", entityType: colorhsv1.TypeID, fallbackTypes: []string{colorrgbv1.TypeID, colorxyv1.TypeID}},
 		}
 	case KindSwitch, KindOutlet:
 		return []roleRule{{role: roleOn, entityType: powerv1.TypeID, required: true, repeatable: true}}
