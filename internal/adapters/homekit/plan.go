@@ -34,6 +34,8 @@ const (
 	roleClass            Role = "binary_sensor"
 	roleIlluminance      Role = "illuminance"
 	roleBattery          Role = "battery"
+
+	quantityBattery = "battery_level"
 )
 
 // Proposal describes assignments that can be inferred without using display names.
@@ -112,7 +114,7 @@ func ValidateExposure(exposure Exposure, inventory Inventory) error {
 			return &PlanError{Reason: "roles_unresolved"}
 		}
 	}
-	if len(used) == count[roleBattery] {
+	if !slices.ContainsFunc(exposure.Entities, isPrimary) {
 		return &PlanError{Reason: "roles_unresolved"}
 	}
 	return nil
@@ -179,7 +181,7 @@ func collectCandidates(rules []roleRule, entities []Entity) (map[Role][]string, 
 	for _, rule := range rules {
 		for _, typeID := range rule.entityTypes() {
 			for _, entity := range entities {
-				if entity.Type == typeID && rule.matches(entity) {
+				if entity.Type == typeID && rule.matches(entity) && !rule.inferenceExcludes(entity) {
 					byRole[rule.role] = append(byRole[rule.role], entity.ID)
 					claims[entity.ID]++
 				}
@@ -204,6 +206,10 @@ func (proposal *Proposal) addProposedRole(rule roleRule, candidates []string, cl
 	case (!rule.repeatable && len(candidates) > 1) || slices.ContainsFunc(candidates, func(id string) bool {
 		return claims[id] != 1
 	}):
+		if rule.skipAmbiguous {
+			proposal.Unmapped = append(proposal.Unmapped, candidates...)
+			return
+		}
 		proposal.Unresolved = append(proposal.Unresolved, UnresolvedRole{
 			Role: rule.role, Reason: "ambiguous", Candidates: candidates,
 		})
@@ -237,6 +243,20 @@ type roleRule struct {
 	repeatable    bool
 	unit          string
 	quantity      string
+	// notInferredFrom is a quantity kind that inference never assigns to the
+	// role; an explicit assignment still matches.
+	notInferredFrom string
+	// skipAmbiguous lists an ambiguous optional role's candidates as unmapped
+	// instead of blocking inference.
+	skipAmbiguous bool
+}
+
+func (rule roleRule) inferenceExcludes(entity Entity) bool {
+	return rule.notInferredFrom != "" && supportValue[struct {
+		State struct {
+			QuantityKind string `json:"quantity_kind"`
+		} `json:"state"`
+	}](entity).State.QuantityKind == rule.notInferredFrom
 }
 
 func (rule roleRule) entityTypes() []string {
@@ -269,7 +289,8 @@ func roleRules(kind AccessoryKind) []roleRule {
 		return nil
 	}
 	return append(rules, roleRule{
-		role: roleBattery, entityType: numericsensorv1.TypeID, unit: "%", quantity: "battery_level",
+		role: roleBattery, entityType: numericsensorv1.TypeID, unit: "%", quantity: quantityBattery,
+		skipAmbiguous: true,
 	})
 }
 
@@ -297,7 +318,7 @@ func kindRoleRules(kind AccessoryKind) []roleRule {
 			{role: roleSpeed, entityType: enumsettingv1.TypeID},
 			{role: roleChildLock, entityType: powerv1.TypeID},
 			{role: rolePM25, entityType: numericsensorv1.TypeID, unit: "µg/m³", quantity: "particulate_matter"},
-			{role: roleFilter, entityType: numericsensorv1.TypeID, unit: "%"},
+			{role: roleFilter, entityType: numericsensorv1.TypeID, unit: "%", notInferredFrom: quantityBattery},
 		}
 	case KindSensor:
 		return []roleRule{

@@ -170,7 +170,7 @@ An exposure maps one Hearth Device to one HomeKit accessory. Each of the Device'
 | `air_purifier` | `air-purifier` | **`active`**, `mode`, `speed`, `child_lock`, `pm25`, `filter_life` | `power/v1`, `enumsetting/v1`, `enumsetting/v1`, `power/v1`, `numericsensor/v1` with quantity kind `particulate_matter`, `numericsensor/v1` with unit `%` |
 | `sensor` | `sensor` | at least one of `temperature`, `humidity`, `illuminance`, `contact`, `motion`, `occupancy`, `leak` (each repeatable) | `temperature/v1`, `relativehumidity/v1`, `numericsensor/v1` with quantity kind `illuminance` in `lx`, `binarysensor/v1` for the last four |
 
-Every kind also accepts one `battery`: `numericsensor/v1` with quantity kind `battery_level` in `%`. It does not count toward a sensor's required role. On an air purifier, a battery reading also matches `filter_life`, so inference reports both roles as ambiguous.
+Every kind also accepts one `battery`: `numericsensor/v1` with quantity kind `battery_level` in `%`. It does not count toward a sensor's required role. Inference never assigns a `battery_level` reading to an air purifier's `filter_life`, though an explicit assignment may. When a Device has more than one battery reading, inference lists them as unmapped instead of ambiguous, so the rest of the exposure is not blocked.
 
 Compatible kind overrides: any Device with a `power/v1` Entity may use `switch` or `outlet`. Every other kind needs a Device of its default kind.
 

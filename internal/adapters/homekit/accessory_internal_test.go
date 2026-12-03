@@ -333,6 +333,10 @@ func TestHAPBatteryServiceReportsLevelAndLowBatteryBelowTwentyPercent(t *testing
 	require.Len(t, events, 1)
 	assert.Equal(t, characteristic.StatusLowBatteryBatteryLevelNormal, <-events)
 	assertHAPValue(t, level, read, 80)
+	entities[batteryID] = Entity{ID: batteryID, DeviceID: "fixture-device", Type: "hearth.numericsensor/v1",
+		Enabled: true, Availability: "available", State: &EntityState{Value: json.RawMessage("19.5")}}
+	assertHAPValue(t, level, read, 20)
+	assertHAPValue(t, low, read, characteristic.StatusLowBatteryBatteryLevelNormal)
 }
 
 func TestHAPLockCurrentAndTargetStayDistinct(t *testing.T) {

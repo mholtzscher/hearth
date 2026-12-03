@@ -94,7 +94,8 @@ reads as fully saturated.
 
 Any accessory also shows its Device's battery level when the Device reports
 one, and Apple Home warns below 20 %. A battery alone does not make a Device
-an accessory.
+an accessory. If a Device reports more than one battery reading, the bridge
+leaves them unmapped; assign one to `battery` yourself.
 
 A bridge upgrade can support Entities that an exposed Device already has. To
 add them, invoke `expose_device` for the Device again with the same `kind`

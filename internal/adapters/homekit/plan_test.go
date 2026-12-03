@@ -130,18 +130,21 @@ func TestEveryAccessoryKindTakesABatteryButNotABatteryAlone(t *testing.T) {
 	battery := numeric("battery", "battery_level", "%")
 	for _, tc := range []struct {
 		deviceKind string
+		kind       homekit.AccessoryKind
 		primary    homekit.Entity
 		role       homekit.Role
 	}{
-		{"lock", entity("lock", "hearth.lock/v1"), "lock"},
-		{"sensor", entity("temp", "hearth.temperature/v1"), "temperature"},
-		{"light", entity("power", "hearth.power/v1"), "on"},
-		{"cover", entity("cover", "hearth.cover/v1"), "position"},
-		{"thermostat", entity("hvac", "hearth.thermostat/v1"), "thermostat"},
+		{"lock", "", entity("lock", "hearth.lock/v1"), "lock"},
+		{"sensor", "", entity("temp", "hearth.temperature/v1"), "temperature"},
+		{"light", "", entity("power", "hearth.power/v1"), "on"},
+		{"cover", "", entity("cover", "hearth.cover/v1"), "position"},
+		{"thermostat", "", entity("hvac", "hearth.thermostat/v1"), "thermostat"},
+		{"relay", "", entity("power", "hearth.power/v1"), "on"},
+		{"relay", homekit.KindOutlet, entity("power", "hearth.power/v1"), "on"},
 	} {
 		device := homekit.Device{ID: "device", Kind: tc.deviceKind}
 		entities := []homekit.Entity{tc.primary, battery}
-		proposal := homekit.Propose(device, entities, "")
+		proposal := homekit.Propose(device, entities, tc.kind)
 		assert.Empty(t, proposal.Unresolved, tc.deviceKind)
 		assert.Equal(t, []homekit.RoleAssignment{
 			{EntityID: tc.primary.ID, Role: tc.role}, {EntityID: "battery", Role: "battery"},
@@ -160,6 +163,31 @@ func TestEveryAccessoryKindTakesABatteryButNotABatteryAlone(t *testing.T) {
 		Entities: []homekit.RoleAssignment{{EntityID: "battery", Role: "battery"}},
 	}, inventory(device, []homekit.Entity{battery})), &planErr)
 	assert.Equal(t, "roles_unresolved", planErr.Reason)
+
+	second := numeric("battery-2", "battery_level", "%")
+	entities := []homekit.Entity{entity("temp", "hearth.temperature/v1"), battery, second}
+	proposal = homekit.Propose(device, entities, "")
+	assert.Empty(t, proposal.Unresolved, "an ambiguous battery does not block the exposure")
+	assert.Equal(t, []homekit.RoleAssignment{{EntityID: "temp", Role: "temperature"}}, proposal.Assigned)
+	assert.ElementsMatch(t, []string{"battery", "battery-2"}, proposal.Unmapped)
+}
+
+func TestPurifierBatteryIsNeverInferredAsFilterLife(t *testing.T) {
+	t.Parallel()
+	device := homekit.Device{ID: "device", Kind: "air-purifier"}
+	battery := numeric("battery", "battery_level", "%")
+	entities := []homekit.Entity{entity("power", "hearth.power/v1"), battery}
+	proposal := homekit.Propose(device, entities, "")
+	assert.Equal(t, []homekit.RoleAssignment{{EntityID: "battery", Role: "battery"}}, proposal.Assigned)
+	for _, unresolved := range proposal.Unresolved {
+		assert.NotEqual(t, homekit.Role("filter_life"), unresolved.Role)
+	}
+	for _, role := range []homekit.Role{"battery", "filter_life"} {
+		require.NoError(t, homekit.ValidateExposure(homekit.Exposure{
+			DeviceID: device.ID, Kind: homekit.KindAirPurifier,
+			Entities: []homekit.RoleAssignment{{EntityID: "power", Role: "active"}, {EntityID: "battery", Role: role}},
+		}, inventory(device, entities)), "an explicit %s assignment stays valid", role)
+	}
 }
 
 func TestBinarySensorRequiresClassAndRejectsAnEntityOnAnotherDevice(t *testing.T) {
