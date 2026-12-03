@@ -20,9 +20,11 @@ automation_history_retention: 720h
 # read once at startup and never logged, persisted, or echoed in diagnostics.
 # Keep credentials out of YAML and CLI flags.
 agent:
-  # openai uses HEARTH_OPENAI_API_KEY; opencode-go uses HEARTH_OPENCODE_GO_API_KEY.
+  # openai uses HEARTH_OPENAI_API_KEY; opencode-go uses HEARTH_OPENCODE_GO_API_KEY;
+  # fireworks uses HEARTH_FIREWORKS_API_KEY.
   provider: openai
-  # Default: gpt-5.6-luna for openai; deepseek-v4.1-flash for opencode-go.
+  # Default: gpt-5.6-luna for openai; deepseek-v4.1-flash for opencode-go;
+  # accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast for fireworks.
   model: gpt-5.6-luna
   # Provider endpoint override; empty uses the provider default. Absolute http or https only.
   base_url: ""
@@ -37,6 +39,7 @@ agent:
   # provider: opencode-go
   # model: deepseek-v4.1-flash
   # reasoning_effort: ""   # provider default; explicit low, high, or max
+  # For Fireworks, the same with provider: fireworks; reasoning_effort also accepts none.
   # Bounds one turn's model-generation cycles; tool execution does not use another cycle (default 10).
   max_iterations: 10
   # Conversation retention window (default 30d, minimum 24h). Applies on the startup prune pass.

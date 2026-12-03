@@ -21,8 +21,8 @@ All commands run from the repository root.
 ## Before you start
 
 - Set the credential for the provider you test, the same variable Core reads:
-  `HEARTH_OPENCODE_GO_API_KEY` or `HEARTH_OPENAI_API_KEY`. It is never written to
-  run output.
+  `HEARTH_OPENCODE_GO_API_KEY`, `HEARTH_FIREWORKS_API_KEY`, or
+  `HEARTH_OPENAI_API_KEY`. It is never written to run output.
 - Both revisions must contain `internal/cmd/agenteval` with the same worker
   protocol. Revisions from before `agenteval` existed cannot be compared.
 - Budget time. A full comparison of 16 scenarios × 10 trials × 2 arms is about

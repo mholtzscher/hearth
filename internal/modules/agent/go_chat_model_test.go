@@ -53,6 +53,39 @@ func TestGoDefaultEndpointAndProviderDefaults(t *testing.T) {
 	}
 }
 
+func TestFireworksDefaultEndpointRoutesSessionForPromptCache(t *testing.T) {
+	t.Parallel()
+	provider := newGoChatModel(ModelConfig{
+		Provider: ProviderFireworks, APIKey: "test-key", Model: DefaultFireworksModel, ReasoningEffort: "none",
+	})
+	provider.client.Options = append(provider.client.Options, option.WithHTTPClient(&http.Client{
+		Transport: responsesRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+			if request.URL.String() != DefaultFireworksBaseURL+"/chat/completions" ||
+				request.Header.Get("Authorization") != "Bearer test-key" ||
+				request.Header.Get("X-Session-Affinity") != "aconv_fixture" ||
+				request.Header.Get("X-Opencode-Session") != "" {
+				t.Error("wrong Fireworks endpoint, credential, or session routing")
+			}
+			var body map[string]any
+			if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body["model"] != DefaultFireworksModel || body["reasoning_effort"] != "none" {
+				t.Fatalf("wrong request: %v", body)
+			}
+			return &http.Response{StatusCode: http.StatusOK,
+				Header: http.Header{"Content-Type": {"text/event-stream"}},
+				Body:   io.NopCloser(strings.NewReader(goChatStream("", "Ready.", "", "stop"))),
+			}, nil
+		}),
+	}))
+	ctx := context.WithValue(t.Context(), modelConversationKey{}, "aconv_fixture")
+	if message, err := provider.Generate(ctx, []*schema.Message{schema.UserMessage("Hello.")}); err != nil ||
+		message.Content != "Ready." {
+		t.Fatalf("message=%+v error=%v", message, err)
+	}
+}
+
 func TestGoToolPreparationPrecedesCompletion(t *testing.T) {
 	t.Parallel()
 	var output goChatAccumulator

@@ -96,7 +96,7 @@ mkdir -p .data
 Edit the private config for your household timezone, trusted HTTP bind address,
 NATS endpoint, SQLite path, and model provider. Supply the selected provider's
 credential before launch: `HEARTH_OPENAI_API_KEY` for the default OpenAI provider,
-or `HEARTH_OPENCODE_GO_API_KEY` for OpenCode Go.
+`HEARTH_OPENCODE_GO_API_KEY` for OpenCode Go, or `HEARTH_FIREWORKS_API_KEY` for Fireworks.
 
 ```sh
 go run ./cmd/hearthd --config configs/hearthd.yaml

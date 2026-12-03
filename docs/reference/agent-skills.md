@@ -65,6 +65,20 @@ field when this integration was developed. Deterministic protocol and restart
 tests are synthetic; they do not establish household-use eligibility or
 physical-device behavior.
 
+### Fireworks
+
+`agent.provider: fireworks` uses the OpenCode Go Chat Completions adapter
+against Fireworks Serverless. Assembly reads only `HEARTH_FIREWORKS_API_KEY`.
+The default API root is `https://api.fireworks.ai/inference/v1` and the default
+model is the Ultra-fast DeepSeek V4.1 Flash route,
+`accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast`. Reasoning
+effort is omitted by default; explicit values are `none`, `low`, `high`, and
+`max`. Hearth sends the conversation ID as `x-session-affinity`, which routes a
+conversation's requests to the replica that holds its prompt cache. Retention
+of `reasoning_content`, retries, and failure handling match OpenCode Go.
+Fireworks conversations pin the `fireworks` provider, so switching to or from
+OpenCode Go requires a new conversation.
+
 ## Starter questions
 
 Core generates the starter questions an empty conversation offers. A scheduler

@@ -47,6 +47,48 @@ func TestGoProviderDefaultsAndReasoning(t *testing.T) {
 	}
 }
 
+func TestFireworksProviderDefaultsAndReasoning(t *testing.T) {
+	t.Parallel()
+	config := validConfig()
+	config.Agent.Provider = agent.ProviderFireworks
+	got := hearthd.NormalizeConfig(config)
+	if got.Agent.Model != agent.DefaultFireworksModel || got.Agent.ReasoningEffort != "" {
+		t.Fatalf("Fireworks defaults: %+v", got.Agent)
+	}
+	for _, effort := range []string{"", "none", "low", "high", "max"} {
+		got.Agent.ReasoningEffort = effort
+		if err := got.Validate(); err != nil {
+			t.Fatalf("Fireworks effort %q: %v", effort, err)
+		}
+	}
+	for _, effort := range []string{"minimal", "medium"} {
+		got.Agent.ReasoningEffort = effort
+		if err := got.Validate(); err == nil {
+			t.Fatalf("Fireworks effort %q accepted", effort)
+		}
+	}
+	got.Agent.ReasoningEffort = ""
+	got.Agent.ServiceTier = "fast"
+	if err := got.Validate(); err == nil {
+		t.Fatal("Fireworks accepted an OpenAI service tier")
+	}
+}
+
+func TestFireworksCredentialSelection(t *testing.T) {
+	t.Setenv("HEARTH_OPENCODE_GO_API_KEY", "other-provider-key")
+	t.Setenv("HEARTH_FIREWORKS_API_KEY", " fireworks-key\n")
+	config := validConfig()
+	config.Agent.Provider = agent.ProviderFireworks
+	if key, err := config.LoadAgentAPIKey(); err != nil || key != "fireworks-key" {
+		t.Fatal("Fireworks credential was not selected and trimmed")
+	}
+	t.Setenv("HEARTH_FIREWORKS_API_KEY", "")
+	if key, err := config.LoadAgentAPIKey(); key != "" || err == nil ||
+		err.Error() != "HEARTH_FIREWORKS_API_KEY is required" {
+		t.Fatal("Fireworks credential fell back to another provider")
+	}
+}
+
 func TestGoCredentialSelectionAndRedaction(t *testing.T) {
 	t.Setenv("HEARTH_OPENAI_API_KEY", "other-provider-key")
 	t.Setenv("HEARTH_OPENCODE_GO_API_KEY", "  go-secret-key\n")
