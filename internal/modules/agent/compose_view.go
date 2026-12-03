@@ -31,7 +31,7 @@ const composeTypeField = "type"
 
 const composeViewDescription = "Present a live dashboard draft without saving or sending Commands. " +
 	"For create, put mode, title, and layout at the top level. Use a nested layout of cards, Stacks, or Grids and bind exact Entity or Device IDs from discovery. " +
-	"Use mode edit only with the current user-selected draft, to change its title, forecast periods, or a chart window. " +
+	"Use mode edit only with the current user-selected draft, to change its title, forecast or outlook days, or a chart window. " +
 	"Other draft edits belong in the dashboard editor. Pass native objects and arrays, not JSON strings. " +
 	"Follow the keys for each card type. Omit unused optional fields; never send null. " +
 	"For AirPurifier, entity_id is its main power Entity. Use fan_mode for named modes and fan_level for numbered speeds. " +
@@ -39,6 +39,7 @@ const composeViewDescription = "Present a live dashboard draft without saving or
 	"Grid requires columns. A card bound to one Entity names it entity_id; TimeSeries lists its Entities in series, and ReadingList, StateTimeline, and ToggleList in rows. An Entity is always a bare ID string. " +
 	"For a numeric question, TimeSeries shows change over time, Ranking compares current readings, WeekGrid shows the usual week, and TimeInRange shows time below, between, and above thresholds in the unit you see for that reading. " +
 	"Gauge draws one reading against the named bands its Entity declares, such as pollen, air quality, or UV; GaugeList does the same for several such readings in one card. Use Metric for readings without a scale. " +
+	"Outlook shows the coming days of a daily outlook Entity, such as an allergy outlook; use it for multi-day questions and Gauge for today's reading. " +
 	"TimeSeries compare typical answers whether today is unusual, and PeriodTotals shows on-time of a yes/no field per hour or day. " +
 	"Each card type's description says when to use it and how to bind it. " +
 	"For a weather station, prefer OutsideNow, Rain, Wind, Pressure, and Forecast over separate Metrics. " +

@@ -18,6 +18,7 @@ import (
 //nolint:gochecknoglobals // Immutable test fixture keyed by Entity type.
 var exampleSupport = map[string]string{
 	"hearth.temperature/v1":      `{"state":{},"operations":{}}`,
+	"hearth.dailyoutlook/v1":     `{"state":{"series":[{"key":"tree_pollen"},{"key":"ragweed_pollen"},{"key":"air_quality"}]},"operations":{}}`,
 	"hearth.relativehumidity/v1": `{"state":{},"operations":{}}`,
 	"hearth.pressure/v1":         `{"state":{},"operations":{}}`,
 	"hearth.speed/v1":            `{"state":{},"operations":{}}`,
@@ -187,6 +188,12 @@ func TestRejectedExamplesNameTheViolatedRule(t *testing.T) {
 		"forecast-daily-too-many":          schema,
 		"forecast-field":                   schema,
 		"forecast-wrong-type":              schema,
+		"outlook-too-few":                  schema,
+		"outlook-too-many":                 schema,
+		"outlook-duplicate-series":         "an Outlook shows each series once",
+		"outlook-bad-series-key":           schema,
+		"outlook-field":                    schema,
+		"outlook-wrong-type":               schema,
 		"outside-now-wrong-type":           schema,
 		"rain-total-field":                 schema,
 		"wind-unknown-slot":                schema,

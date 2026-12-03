@@ -19,6 +19,12 @@ func forecastBindings(raw json.RawMessage) ([]binding, error) {
 }
 
 func validateBindingShape(b binding) error {
+	if b.ValueKind == outlookValueKind {
+		if b.Field != "" || b.EntityType != dailyOutlookType {
+			return invalidDefinition("an Outlook reads a whole daily outlook Entity")
+		}
+		return nil
+	}
 	if b.ValueKind == forecastValueKind {
 		if b.Field != "" || (b.EntityType != hourlyForecastType && b.EntityType != dailyForecastType) {
 			return invalidDefinition("a Forecast reads a whole hourly or daily forecast Entity")

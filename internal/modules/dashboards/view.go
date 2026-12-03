@@ -21,6 +21,7 @@ const (
 	stateTimelineNode = "StateTimeline"
 	toggleListNode    = "ToggleList"
 	forecastNode      = "Forecast"
+	outlookNode       = "Outlook"
 	rowsProperty      = "rows"
 	rankingNode       = "Ranking"
 	gaugeNode         = "Gauge"

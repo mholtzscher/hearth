@@ -12,6 +12,7 @@ import { BoundGauge } from "../cards/gauge/gauge";
 import { BoundGaugeList } from "../cards/gauge/gauge-list";
 import { BoundMediaPlayer } from "../cards/media-player/media-player";
 import { BoundMetric } from "../cards/metric/metric";
+import { BoundOutlook } from "../cards/outlook/outlook";
 import { BoundOutsideNow } from "../cards/outside-now/outside-now";
 import { BoundPeriodTotals } from "../cards/period-totals/period-totals";
 import { BoundPressure } from "../cards/pressure/pressure";
@@ -68,6 +69,7 @@ const cardDefaultTitles = {
   Wind: "Wind",
   Pressure: "Pressure",
   Forecast: "Forecast",
+  Outlook: "Outlook",
 } as const;
 
 /**
@@ -374,6 +376,13 @@ const renderCard = (node: CardElement) => {
       return (
         <CardBoundary resetKey={JSON.stringify(node.props)} title={title}>
           <BoundPressure {...node.props} />
+        </CardBoundary>
+      );
+    }
+    case "Outlook": {
+      return (
+        <CardBoundary resetKey={JSON.stringify(node.props)} title={title}>
+          <BoundOutlook {...node.props} />
         </CardBoundary>
       );
     }

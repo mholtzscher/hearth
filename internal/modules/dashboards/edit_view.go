@@ -117,18 +117,29 @@ func (edit *setForecastPeriods) target() editTarget {
 }
 
 func (edit *setForecastPeriods) apply(_ *Definition, graph *viewGraph, path string) error {
-	return graph.editCard(edit.CardID, []string{forecastNode}, path, func(_ string, props rawViewProps) error {
-		var source struct {
-			EntityType devices.EntityTypeID `json:"entity_type"`
-		}
-		if err := json.Unmarshal(props["source"], &source); err != nil {
-			return err
-		}
-		if err := validateForecastPeriods(source.EntityType, edit.Periods, path+"/periods"); err != nil {
-			return err
-		}
-		return props.set("periods", edit.Periods)
-	})
+	return graph.editCard(
+		edit.CardID,
+		[]string{forecastNode, outlookNode},
+		path,
+		func(kind string, props rawViewProps) error {
+			if kind == outlookNode {
+				if err := validateOutlookPeriods(edit.Periods, path+"/periods"); err != nil {
+					return err
+				}
+				return props.set("periods", edit.Periods)
+			}
+			var source struct {
+				EntityType devices.EntityTypeID `json:"entity_type"`
+			}
+			if err := json.Unmarshal(props["source"], &source); err != nil {
+				return err
+			}
+			if err := validateForecastPeriods(source.EntityType, edit.Periods, path+"/periods"); err != nil {
+				return err
+			}
+			return props.set("periods", edit.Periods)
+		},
+	)
 }
 
 type setChartWindow struct {

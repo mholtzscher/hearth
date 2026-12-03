@@ -236,7 +236,7 @@ func authoringTree(node portableTreeNode) map[string]any {
 	case "ToggleTile":
 		flattenSource(args)
 		flattenMeter(args)
-	case "Pressure", "Forecast", "Cover", "Thermostat", "MediaPlayer":
+	case "Pressure", "Forecast", "Outlook", "Cover", "Thermostat", "MediaPlayer":
 		flattenSource(args)
 	case "ToggleList":
 		for _, row := range args["rows"].([]any) {
@@ -429,6 +429,10 @@ func catalogSupport(id devices.EntityID, typ devices.EntityTypeID) devices.Entit
 	// Only types whose fixtures need nonempty Support are special-cased here.
 	//nolint:exhaustive // Other types use the empty Support fixture.
 	switch typ {
+	case devices.EntityTypeDailyoutlookV1:
+		return devices.EntitySupport(
+			`{"state":{"series":[{"key":"ragweed_pollen"},{"key":"air_quality"}]},"operations":{}}`,
+		)
 	case devices.EntityTypeNumericsensorV1:
 		if suffix == "501" || suffix == "502" || suffix == "503" {
 			return devices.EntitySupport(

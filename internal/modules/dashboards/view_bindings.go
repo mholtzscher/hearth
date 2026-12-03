@@ -40,6 +40,9 @@ type binding struct {
 	UnitReason string `json:"-"`
 	// Choices constrains an enum setting's support.state.choices.
 	Choices choiceRule `json:"-"`
+	// Series names the daily outlook series a card shows, each of which the
+	// Entity's support must declare.
+	Series []string `json:"-"`
 }
 
 const (
@@ -52,6 +55,8 @@ const (
 	powerMetricValueKind = "power-metric"
 	// forecastValueKind reads a whole forecast State, which has no scalar fields.
 	forecastValueKind = "forecast"
+	// outlookValueKind reads a whole daily outlook State and names series of its support.
+	outlookValueKind = "outlook"
 )
 
 // collectBindings runs only after schema and graph validation. Extractors are
@@ -84,6 +89,7 @@ func collectBindings(raw json.RawMessage) ([]binding, error) {
 		"Wind":            windBindings,
 		"Pressure":        pressureBindings,
 		forecastNode:      forecastBindings,
+		outlookNode:       outlookBindings,
 		"AirPurifier":     airPurifierBindings,
 		"Cover":           coverBindings,
 		"Thermostat":      thermostatBindings,
@@ -582,6 +588,9 @@ func bindingUnit(b binding, entity devices.Entity) (string, error) {
 	}
 	if b.ValueKind == forecastValueKind {
 		return "", nil
+	}
+	if b.ValueKind == outlookValueKind {
+		return "", validateOutlookSeries(b.Series, json.RawMessage(entity.Support))
 	}
 	if err := validateChoices(b, json.RawMessage(entity.Support)); err != nil {
 		return "", err

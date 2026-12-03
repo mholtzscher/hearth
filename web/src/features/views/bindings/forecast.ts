@@ -52,7 +52,7 @@ const hourly = z.object({
     .max(48),
 });
 // Core's schema checks only the date's shape, so reject impossible days such as 2026-02-30 here.
-const calendarDate = z
+export const calendarDate = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/u)
   .refine((date) => {

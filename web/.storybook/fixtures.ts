@@ -135,7 +135,7 @@ export const airQualityBands = bands([
   [5, "Very unhealthy", "high"],
   [6, "Hazardous", "high"],
 ]);
-const usAqiBands = bands([
+export const usAqiBands = bands([
   [0, "Good", "normal"],
   [51, "Moderate", "elevated"],
   [101, "Unhealthy for sensitive groups", "elevated"],
@@ -143,7 +143,7 @@ const usAqiBands = bands([
   [201, "Very unhealthy", "high"],
   [301, "Hazardous", "high"],
 ]);
-const whoUvBands = bands([
+export const whoUvBands = bands([
   [0, "Low", "normal"],
   [3, "Moderate", "elevated"],
   [6, "High", "elevated"],
@@ -164,6 +164,156 @@ const soilBands = bands([
   [20, "Moist", "neutral"],
   [60, "Wet", "neutral"],
 ]);
+
+/** One series of a synthetic daily outlook, with a value (and count) per day. */
+export interface OutlookSeriesFixture {
+  key: string;
+  name: string;
+  /** The scale as Core resolves it into each cell's quantity metadata. */
+  scale: NonNullable<Quantity["scale"]>;
+  /** A continuous series' unit label and digits; a category level has neither. */
+  label?: string;
+  fraction?: number;
+  /** A continuous series' declared maximum. */
+  maximum?: number;
+  /** One per day; null leaves the cell absent. */
+  values: (number | null)[];
+  /** One per day; null leaves that day's count absent. */
+  counts?: (number | null)[];
+}
+
+/**
+ * A daily outlook Entity starting on the Storybook clock's local today.
+ * Metadata is per present cell, as Core returns it.
+ */
+export const outlookEntity = (
+  number: number,
+  name: string,
+  items: OutlookSeriesFixture[]
+): Entity => {
+  const ranges = items.map((item) => {
+    const category = item.scale.kind === "category";
+    return {
+      unit: category ? "1" : item.label || "index",
+      minimum: category ? item.scale.bands[0].from : 0,
+      maximum:
+        item.maximum ??
+        item.scale.bands.at(-1)?.from ??
+        item.scale.bands.length,
+    };
+  });
+  const series = items.map((item, index) => ({
+    key: item.key,
+    name: item.name,
+    unit: ranges[index].unit,
+    quantity_kind:
+      item.scale.kind === "category" ? "category_level" : "index_value",
+    minimum: ranges[index].minimum,
+    maximum: ranges[index].maximum,
+    scale: item.scale.standard
+      ? { standard: item.scale.standard }
+      : { kind: item.scale.kind, bands: item.scale.bands },
+    ...(item.counts
+      ? {
+          detail: {
+            name: "Count",
+            unit: "/m³",
+            quantity_kind: "allergen_concentration",
+            minimum: 0,
+            maximum: 1_000_000,
+          },
+        }
+      : {}),
+  }));
+  const quantities: Record<string, Quantity> = {};
+  const length = Math.max(...items.map((item) => item.values.length));
+  const periods = Array.from({ length }, (_, index) => {
+    const date = new Date(fixtureNow);
+    date.setDate(date.getDate() + index);
+    const values: Record<string, number> = {};
+    const details: Record<string, number> = {};
+    for (const [at, item] of items.entries()) {
+      const value = item.values[index];
+      if (value === null || value === undefined) {
+        continue;
+      }
+      values[item.key] = value;
+      quantities[`/periods/${index}/values/${item.key}`] = {
+        ...quantity(ranges[at].unit, item.label ?? "", item.fraction ?? 0, {
+          minimum: ranges[at].minimum,
+          maximum: ranges[at].maximum,
+        }),
+        scale: { ...item.scale, bands: [...item.scale.bands] },
+      };
+      const count = item.counts?.[index];
+      if (count !== null && count !== undefined) {
+        details[item.key] = count;
+        quantities[`/periods/${index}/details/${item.key}`] = quantity(
+          "/m³",
+          "/m³",
+          0,
+          { minimum: 0, maximum: 1_000_000 }
+        );
+      }
+    }
+    return {
+      date: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`,
+      values,
+      details,
+    };
+  });
+  return entity(
+    number,
+    "dailyoutlook",
+    name,
+    { periods },
+    {
+      quantities,
+      support: { series },
+    }
+  );
+};
+
+/**
+ * An allergy outlook that peaks on the third day. Mold has no cell on the
+ * fourth day, and that day's ragweed has a level but no count.
+ */
+export const allergyOutlookSeries: OutlookSeriesFixture[] = [
+  {
+    key: "tree_pollen",
+    name: "Tree Pollen",
+    scale: { kind: "category", bands: pollenBands },
+    values: [2, 2, 3, 2, 1],
+    counts: [52, 48, 112, 55, 12],
+  },
+  {
+    key: "grass_pollen",
+    name: "Grass Pollen",
+    scale: { kind: "category", bands: pollenBands },
+    values: [1, 1, 2, 1, 1],
+    counts: [4, 9, 22, 8, 3],
+  },
+  {
+    key: "ragweed_pollen",
+    name: "Ragweed Pollen",
+    scale: { kind: "category", bands: pollenBands },
+    values: [3, 4, 5, 4, 2],
+    counts: [210, 480, 930, null, 95],
+  },
+  {
+    key: "mold",
+    name: "Mold",
+    scale: { kind: "category", bands: pollenBands },
+    values: [2, 3, 3, null, 2],
+    counts: [6100, 9800, 12_400, null, 5200],
+  },
+  {
+    key: "air_quality",
+    name: "Air Quality",
+    scale: { kind: "category", bands: airQualityBands },
+    values: [1, 2, 3, 2, 1],
+  },
+];
 
 /** A numeric sensor that declares a scale: the support names it, Core resolves it. */
 const scaledEntity = (
@@ -295,6 +445,7 @@ export const createEntities = (): Entity[] => {
     }),
     forecast(201, false),
     forecast(202, true),
+    outlookEntity(801, "Allergy outlook", allergyOutlookSeries),
     categoryEntity(701, "Tree pollen", 4, pollenBands),
     categoryEntity(702, "Grass pollen", 2, pollenBands),
     categoryEntity(703, "Ragweed pollen", 1, pollenBands),
@@ -680,6 +831,13 @@ export const catalogExamples = {
       label: "Next 12 hours",
       source: source(201, "hearth.hourlyforecast/v1"),
       periods: 12,
+    },
+  },
+  Outlook: {
+    type: "Outlook",
+    props: {
+      label: "Allergy outlook",
+      source: source(801, "hearth.dailyoutlook/v1"),
     },
   },
   AirPurifier: {

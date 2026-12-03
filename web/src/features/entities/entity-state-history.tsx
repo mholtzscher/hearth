@@ -3,7 +3,11 @@ import type { ReactNode } from "react";
 
 import { apiFetch, useBaseUrlVersion } from "../../api/client.ts";
 import { useApi } from "../../api/hooks.ts";
-import type { Collection, EntityStateHistoryEntry } from "../../api/types.ts";
+import type {
+  Collection,
+  Entity,
+  EntityStateHistoryEntry,
+} from "../../api/types.ts";
 import { Button } from "../../components/button.tsx";
 import { ErrorBox } from "../../components/error-box.tsx";
 import { MonoId } from "../../components/mono-id.tsx";
@@ -17,7 +21,9 @@ import {
   TableHeader,
   TableRow,
 } from "../../components/table.tsx";
+import { outlookType } from "../views/cards/outlook/schema";
 import { forecastSummary } from "./forecast-summary.ts";
+import { historyScales, outlookSummary } from "./outlook-summary.ts";
 
 const HISTORY_LIMIT = 50;
 
@@ -258,12 +264,28 @@ const formatStructuredHistoryValue = (
   return format ? format(value) : null;
 };
 
+/** An outlook snapshot's one-line summary; null for other types and malformed values. */
+const outlookHistorySummary = (
+  type: string | undefined,
+  value: unknown,
+  support: Record<string, unknown> | undefined,
+  quantities: Entity["quantities"]
+): string | null =>
+  type === outlookType
+    ? outlookSummary(type, value, support, historyScales(support, quantities))
+    : null;
+
 /** Table display value; falls back to raw JSON for unknown types and malformed values. */
 const formatHistoryValue = (
   type: string | undefined,
   value: unknown,
-  support?: Record<string, unknown> | undefined
+  support?: Record<string, unknown> | undefined,
+  quantities?: Entity["quantities"]
 ): string => {
+  const outlook = outlookHistorySummary(type, value, support, quantities);
+  if (outlook !== null) {
+    return outlook;
+  }
   const structured = formatStructuredHistoryValue(type, value);
   if (structured !== null) {
     return structured;
@@ -396,7 +418,8 @@ const historyChartKind = (type: string | undefined): ChartKind => {
       return "stateless";
     }
     case "hearth.hourlyforecast/v1":
-    case "hearth.dailyforecast/v1": {
+    case "hearth.dailyforecast/v1":
+    case outlookType: {
       return "forecast";
     }
     default: {
@@ -669,17 +692,50 @@ const StateHistoryChart = ({
   );
 };
 
+/** A row's value in words, with the raw JSON on hover unless the words are a snapshot summary. */
+const HistoryValueCell = ({
+  type,
+  support,
+  quantities,
+  entry,
+}: {
+  type: string | undefined;
+  support: Record<string, unknown> | undefined;
+  quantities: Entity["quantities"];
+  entry: EntityStateHistoryEntry;
+}) => {
+  const summarized =
+    outlookHistorySummary(type, entry.value, support, quantities) !== null ||
+    forecastSummary(type, entry.value) !== null;
+  return (
+    <TableCell
+      className="text-label font-mono"
+      title={
+        entry.value === undefined || summarized
+          ? undefined
+          : JSON.stringify(entry.value)
+      }
+    >
+      {entry.disposition === "rejected"
+        ? "—"
+        : formatHistoryValue(type, entry.value, support, quantities)}
+    </TableCell>
+  );
+};
+
 /** One Entity/filter/server scope: owns the cursor and the request, so a
     scope change remounts with an empty cursor and no carried-over rows. */
 const HistoryScope = ({
   entityId,
   entityType,
   support,
+  quantities,
   filter,
 }: {
   entityId: string;
   entityType: string | undefined;
   support: Record<string, unknown> | undefined;
+  quantities: Entity["quantities"];
   filter: string;
 }) => {
   const [cursor, setCursor] = useState<string | undefined>(undefined);
@@ -727,23 +783,12 @@ const HistoryScope = ({
                 <TableBody>
                   {data.items.map((entry) => (
                     <TableRow key={entry.observation_id}>
-                      <TableCell
-                        className="text-label font-mono"
-                        title={
-                          entry.value === undefined ||
-                          forecastSummary(entityType, entry.value) !== null
-                            ? undefined
-                            : JSON.stringify(entry.value)
-                        }
-                      >
-                        {entry.disposition === "rejected"
-                          ? "—"
-                          : formatHistoryValue(
-                              entityType,
-                              entry.value,
-                              support
-                            )}
-                      </TableCell>
+                      <HistoryValueCell
+                        type={entityType}
+                        support={support}
+                        quantities={quantities}
+                        entry={entry}
+                      />
                       <TableCell>
                         <span className="flex flex-wrap items-center gap-1.5">
                           <StatusChip status={entry.disposition} />
@@ -795,10 +840,13 @@ const EntityStateHistory = ({
   entityId,
   entityType,
   support,
+  quantities,
 }: {
   entityId: string;
   entityType: string | undefined;
   support: Record<string, unknown> | undefined;
+  /** The current State's metadata, which expands the standard scales support only names. */
+  quantities?: Entity["quantities"];
 }) => {
   const [filter, setFilter] = useState("state-updates");
   const [nonce, setNonce] = useState(0);
@@ -835,6 +883,7 @@ const EntityStateHistory = ({
         entityId={entityId}
         entityType={entityType}
         support={support}
+        quantities={quantities}
         filter={filter}
       />
     </div>

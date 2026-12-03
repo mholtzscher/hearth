@@ -1629,6 +1629,76 @@
                 "properties": {
                   "type": {
                     "type": "string",
+                    "const": "Outlook"
+                  },
+                  "props": {
+                    "type": "object",
+                    "properties": {
+                      "label": {
+                        "type": "string",
+                        "pattern": "^[\\s\\S]{1,120}$"
+                      },
+                      "source": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "const": "entity-state"
+                          },
+                          "entity_id": {
+                            "$ref": "#/$defs/EntityID"
+                          },
+                          "entity_type": {
+                            "type": "string",
+                            "const": "hearth.dailyoutlook/v1"
+                          },
+                          "field": {
+                            "type": "string",
+                            "const": ""
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "entity_id",
+                          "entity_type"
+                        ],
+                        "additionalProperties": false,
+                        "description": "A daily outlook Entity. The card shows each series' band for each upcoming day."
+                      },
+                      "series": {
+                        "minItems": 1,
+                        "maxItems": 8,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9_]{0,31}$"
+                        },
+                        "description": "Series keys to show, in order. Defaults to every series in support order."
+                      },
+                      "periods": {
+                        "type": "integer",
+                        "minimum": 3,
+                        "maximum": 8,
+                        "description": "Days to show. Defaults to every upcoming day."
+                      }
+                    },
+                    "required": [
+                      "source"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "type",
+                  "props"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
                     "const": "AirPurifier"
                   },
                   "props": {

@@ -47,6 +47,7 @@ func TestComposeViewSafeArgumentDiagnostics(t *testing.T) {
 			"Wind",
 			"Pressure",
 			"Forecast",
+			"Outlook",
 			"AirPurifier",
 			"Cover",
 			"Thermostat",

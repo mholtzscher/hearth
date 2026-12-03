@@ -16,7 +16,7 @@ const firstPeriod = (
 };
 
 /** A local calendar day from a YYYY-MM-DD string, without a timezone shift. */
-const localDay = (date: string): Date | null => {
+export const localDay = (date: string): Date | null => {
   const match = /^(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})$/u.exec(date);
   if (!match?.groups) {
     return null;
