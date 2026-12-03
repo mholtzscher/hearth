@@ -117,6 +117,13 @@ func TestXYColorWriteAndRead(t *testing.T) {
 	light.State.Value = json.RawMessage(`{"active":true,"x":0,"y":0}`)
 	_, ok = readHue(light)
 	assert.False(t, ok, "y of 0 has no color")
+
+	// In color-temperature mode the XY State still holds the white point, and a
+	// single-half write takes its missing half from it regardless of active.
+	light.State.Value = json.RawMessage(`{"active":false,"x":3127,"y":3290}`)
+	got, ok = colorParameters(map[string]any{"hue": int64(240)}, light)
+	assert.True(t, ok)
+	assert.Equal(t, map[string]any{"x": int64(3127), "y": int64(3290)}, got)
 }
 
 func TestRGBColorWriteFillsMissingHalfFromState(t *testing.T) {
