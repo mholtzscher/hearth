@@ -77,14 +77,19 @@ in `expose_device`. For example, map the purifier's power and child-lock
 Entities to `active` and `child_lock`, rather than guessing from their names.
 For binary sensors, choose `contact`, `motion`, `occupancy`, or `leak`. Use
 `inverted: true` when the upstream convention is opposite to the normal
-mapping. For a contact that reports true when open, leave it unset.
+mapping. For a contact that reports true when open, leave it unset. Assign a
+PM10 reading to `pm10` yourself; the bridge cannot tell it apart from PM1 or
+PM4. On a sensor, a PM2.5 reading needs the EPA PM2.5 scale and an AQI reading
+needs the US AQI scale. No current Adapter marks a reading as US AQI, so `aqi`
+is not available yet.
 
 The bridge supports lights, switches and outlets, locks, window coverings,
 thermostats, air purifiers, and sensors for temperature, humidity, light level,
-carbon dioxide, contact, motion, occupancy, and leaks. Only supported controls
-are exposed. Without a `mode` assignment, the bridge presents a read-only
-Manual mode. A garage cover uses WindowCovering; the bridge does not report
-obstruction status or certify that the door is physically closed. A switch
+carbon dioxide, air quality, contact, motion, occupancy, and leaks. Only
+supported controls are exposed. Without a `mode` assignment, the bridge
+presents a read-only Manual mode. A garage cover uses WindowCovering; the
+bridge does not report obstruction status or certify that the door is
+physically closed. A switch
 exposed as an outlet derives `OutletInUse` from power state, not measured draw.
 Apple Home reports abnormal CO2 from 1000 ppm.
 

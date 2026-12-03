@@ -55,6 +55,16 @@ func TestMappingConversions(t *testing.T) {
 			t.Errorf("air quality %v: got %d, want %d", tc.pm, got, tc.want)
 		}
 	}
+	for _, tc := range []struct {
+		aqi  float64
+		want int
+	}{
+		{0, 1}, {50, 1}, {51, 2}, {100, 2}, {101, 3}, {150, 3}, {151, 4}, {200, 4}, {201, 5}, {500, 5},
+	} {
+		if got := aqiAirQuality(tc.aqi); got != tc.want {
+			t.Errorf("AQI %v: got %d, want %d", tc.aqi, got, tc.want)
+		}
+	}
 }
 
 func TestMappingWriteValidationAndIntents(t *testing.T) {

@@ -257,6 +257,7 @@ func TestCharacteristicIIDOffsetsAreAppendOnly(t *testing.T) {
 		characteristic.TypeStatusLowBattery:         43,
 		characteristic.TypeCarbonDioxideDetected:    44,
 		characteristic.TypeCarbonDioxideLevel:       45,
+		characteristic.TypePM10Density:              46,
 	} {
 		assert.Equal(t, offset, slices.Index(characteristicIDs(), typeID), typeID)
 	}
@@ -340,6 +341,89 @@ func TestHAPCarbonDioxideSensorIsAbnormalFromOneThousandPPM(t *testing.T) {
 		assertHAPValue(t, level, read, tc.level)
 		assertHAPValue(t, detected, read, tc.detected)
 	}
+}
+
+func TestHAPAirQualitySensorCombinesRolesAndFollowsAQI(t *testing.T) {
+	t.Parallel()
+	reading := func(id, value string) Entity {
+		return Entity{ID: id, DeviceID: "fixture-sensor", Type: "hearth.numericsensor/v1", Enabled: true,
+			Availability: "available", State: &EntityState{Value: json.RawMessage(value)}}
+	}
+	entities := map[string]Entity{"pm25": reading("pm25", "40"), "pm10": reading("pm10", "60"),
+		"aqi": reading("aqi", "30")}
+	exposure := Exposure{
+		DeviceID: "fixture-sensor", Kind: KindSensor, Name: "Sensor", AID: 2,
+		Entities: []RoleAssignment{
+			{Role: "pm25", EntityID: "pm25"}, {Role: "pm10", EntityID: "pm10"}, {Role: "aqi", EntityID: "aqi"},
+		},
+		Slots: map[string]uint16{"pm25/pm25": 2, "pm10/pm10": 3, "aqi/aqi": 4},
+	}
+	built, err := buildAccessory(exposure, Inventory{Entities: entities}, "celsius",
+		func(id string) Entity { return entities[id] }, func(uint64, writeIntent) int { return 0 })
+	require.NoError(t, err)
+	require.Len(t, built.accessory.Ss, 2, "one service for every air quality role")
+	sensor := built.accessory.Ss[1]
+	require.Equal(t, service.TypeAirQualitySensor, sensor.Type)
+	assert.True(t, sensor.Primary)
+	assert.Equal(t, uint64(200), sensor.Id, "the earliest slot")
+	quality := sensor.C(characteristic.TypeAirQuality)
+	read := httptest.NewRequest(http.MethodGet, "/characteristics", http.NoBody)
+	assertHAPValue(t, quality, read, characteristic.AirQualityExcellent)
+	assertHAPValue(t, sensor.C(characteristic.TypePM2_5Density), read, 40.0)
+	pm10 := sensor.C(characteristic.TypePM10Density)
+	assert.Equal(t, uint64(200+46+2), pm10.Id)
+	assertHAPValue(t, pm10, read, 60.0)
+	events := make(chan any, 1)
+	quality.OnCValueUpdate(func(_ *characteristic.C, next, _ any, _ *http.Request) { events <- next })
+	entities["aqi"] = reading("aqi", "160")
+	for _, binding := range built.bindings {
+		binding.update(entities[binding.entity])
+	}
+	require.Len(t, events, 1)
+	assert.Equal(t, characteristic.AirQualityInferior, <-events)
+
+	exposure.Entities = exposure.Entities[:2]
+	built, err = buildAccessory(exposure, Inventory{Entities: entities}, "celsius",
+		func(id string) Entity { return entities[id] }, func(uint64, writeIntent) int { return 0 })
+	require.NoError(t, err)
+	assertHAPValue(t, built.accessory.Ss[1].C(characteristic.TypeAirQuality), read, characteristic.AirQualityFair)
+}
+
+func TestHAPUnscaledIndexLeavesAirQualityToPM25(t *testing.T) {
+	t.Parallel()
+	device := Device{ID: "fixture-sensor", Kind: "sensor"}
+	pm25 := Entity{ID: "pm25", DeviceID: device.ID, Type: "hearth.numericsensor/v1", Enabled: true,
+		Availability: "available", State: &EntityState{Value: json.RawMessage("40")},
+		Support: json.RawMessage(`{"state":{"quantity_kind":"particulate_matter","unit":"µg/m³",
+			"scale":{"standard":"epa_pm25_2024"}}}`)}
+	voc := Entity{ID: "voc", DeviceID: device.ID, Type: "hearth.numericsensor/v1", Enabled: true,
+		Availability: "available", State: &EntityState{Value: json.RawMessage("10")},
+		Support: json.RawMessage(`{"state":{"quantity_kind":"air_quality_index","unit":"index"}}`)}
+	entities := map[string]Entity{"pm25": pm25, "voc": voc}
+	proposal := Propose(device, []Entity{pm25, voc}, "")
+	exposure := Exposure{DeviceID: device.ID, Kind: proposal.Kind, AID: 2, Entities: proposal.Assigned,
+		Slots: map[string]uint16{"pm25/pm25": 1}}
+	built, err := buildAccessory(exposure, Inventory{Entities: entities}, "celsius",
+		func(id string) Entity { return entities[id] }, func(uint64, writeIntent) int { return 0 })
+	require.NoError(t, err)
+	read := httptest.NewRequest(http.MethodGet, "/characteristics", http.NoBody)
+	assertHAPValue(t, built.accessory.Ss[1].C(characteristic.TypeAirQuality), read, characteristic.AirQualityFair)
+}
+
+func TestHAPPM10OnlyAirQualityIsUnknown(t *testing.T) {
+	t.Parallel()
+	pm10 := Entity{ID: "pm10", DeviceID: "fixture-sensor", Type: "hearth.numericsensor/v1", Enabled: true,
+		Availability: "available", State: &EntityState{Value: json.RawMessage("60")}}
+	exposure := Exposure{DeviceID: "fixture-sensor", Kind: KindSensor, AID: 2,
+		Entities: []RoleAssignment{{Role: "pm10", EntityID: "pm10"}}, Slots: map[string]uint16{"pm10/pm10": 1}}
+	built, err := buildAccessory(exposure, Inventory{Entities: map[string]Entity{"pm10": pm10}}, "celsius",
+		func(string) Entity { return pm10 }, func(uint64, writeIntent) int { return 0 })
+	require.NoError(t, err)
+	sensor := built.accessory.Ss[1]
+	read := httptest.NewRequest(http.MethodGet, "/characteristics", http.NoBody)
+	assertHAPValue(t, sensor.C(characteristic.TypeAirQuality), read, characteristic.AirQualityUnknown)
+	assertHAPValue(t, sensor.C(characteristic.TypePM10Density), read, 60.0)
+	assert.Nil(t, sensor.C(characteristic.TypePM2_5Density))
 }
 
 func TestHAPBatteryServiceReportsLevelAndLowBatteryBelowTwentyPercent(t *testing.T) {

@@ -60,7 +60,7 @@ func mapSensor(b *accessoryBuilder) error {
 		}
 		primary = false
 	}
-	return nil
+	return mapAirQuality(b, primary)
 }
 
 // readLightLevel clamps lux to the HomeKit range, which excludes darkness.

@@ -274,5 +274,6 @@ func characteristicIDs() []string {
 		characteristic.TypeStatusLowBattery,
 		characteristic.TypeCarbonDioxideDetected,
 		characteristic.TypeCarbonDioxideLevel,
+		characteristic.TypePM10Density,
 	}
 }

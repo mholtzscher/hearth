@@ -42,7 +42,7 @@ The process keeps one data directory that only it writes. It holds HAP pairing k
 
 ### V1 includes
 
-- Accessory kinds: Lightbulb, Switch, Outlet, LockMechanism, WindowCovering, Thermostat, AirPurifier (with AirQualitySensor and FilterMaintenance), and sensor accessories with TemperatureSensor, HumiditySensor, LightSensor, CarbonDioxideSensor, ContactSensor, MotionSensor, OccupancySensor and LeakSensor services. Any accessory may add a BatteryService.
+- Accessory kinds: Lightbulb, Switch, Outlet, LockMechanism, WindowCovering, Thermostat, AirPurifier (with AirQualitySensor and FilterMaintenance), and sensor accessories with TemperatureSensor, HumiditySensor, LightSensor, CarbonDioxideSensor, AirQualitySensor, ContactSensor, MotionSensor, OccupancySensor and LeakSensor services. Any accessory may add a BatteryService.
 - One bridge per Adapter instance, at most 149 exposed accessories.
 - Exposure controlled only through Functions. Only Devices that the Agent or an operator explicitly exposes appear in HomeKit.
 - Live State through Device Facts, plus a periodic full HTTP resync for availability, enablement, support and names.
@@ -168,7 +168,7 @@ An exposure maps one Hearth Device to one HomeKit accessory. Each of the Device'
 | `window_covering` | `cover` | **`position`** | `cover/v1` |
 | `thermostat` | `thermostat` | **`thermostat`** | `thermostat/v1` |
 | `air_purifier` | `air-purifier` | **`active`**, `mode`, `speed`, `child_lock`, `pm25`, `filter_life` | `power/v1`, `enumsetting/v1`, `enumsetting/v1`, `power/v1`, `numericsensor/v1` with quantity kind `particulate_matter`, `numericsensor/v1` with unit `%` |
-| `sensor` | `sensor` | at least one of `temperature`, `humidity`, `illuminance`, `carbon_dioxide`, `contact`, `motion`, `occupancy`, `leak` (each repeatable) | `temperature/v1`, `relativehumidity/v1`, `numericsensor/v1` with quantity kind `illuminance` in `lx`, `numericsensor/v1` with quantity kind `carbon_dioxide` in `ppm`, `binarysensor/v1` for the last four |
+| `sensor` | `sensor` | at least one of `temperature`, `humidity`, `illuminance`, `carbon_dioxide`, `pm25`, `pm10`, `aqi`, `contact`, `motion`, `occupancy`, `leak` (each repeatable except the three air quality roles) | `temperature/v1`, `relativehumidity/v1`, `numericsensor/v1` with quantity kind `illuminance` in `lx`, `numericsensor/v1` with quantity kind `carbon_dioxide` in `ppm`; `particulate_matter` in `µg/m³` with scale standard `epa_pm25_2024`; `particulate_matter` in `µg/m³` (explicit only); `air_quality_index` in `index` with scale standard `us_aqi`; `binarysensor/v1` for the last four |
 
 Every kind also accepts one `battery`: `numericsensor/v1` with quantity kind `battery_level` in `%`. It does not count toward a sensor's required role. Inference never assigns a `battery_level` reading to an air purifier's `filter_life`, though an explicit assignment may. When a Device has more than one battery reading, inference lists them as unmapped instead of ambiguous, so the rest of the exposure is not blocked.
 
@@ -176,10 +176,10 @@ Compatible kind overrides: any Device with a `power/v1` Entity may use `switch` 
 
 Role inference runs when `expose_device` omits `entities`:
 
-1. For each role, collect the Device's Entities whose type, and for numeric sensors whose quantity kind or unit, match the role. A role that accepts several types collects only its most preferred type present: `color` prefers `colorhs/v1`, then `colorrgb/v1`, then `colorxy/v1`. Explicit assignments may use any accepted type.
-2. A role with exactly one candidate that no other role claims is assigned. Repeatable roles (`on` for switches and outlets, and the numeric, temperature and humidity sensor roles) take every candidate. Binary sensor roles are never inferred (rule 4).
+1. For each role, collect the Device's Entities whose type, and for numeric sensors whose quantity kind, unit or scale standard, match the role. A role that accepts several types collects only its most preferred type present: `color` prefers `colorhs/v1`, then `colorrgb/v1`, then `colorxy/v1`. Explicit assignments may use any accepted type.
+2. A role with exactly one candidate that no other role claims is assigned. Repeatable roles (`on` for switches and outlets, and the numeric, temperature and humidity sensor roles except `pm25`, `pm10` and `aqi`) take every candidate. Binary sensor roles are never inferred (rule 4).
 3. Two roles with the same Entity type, such as `active` and `child_lock`, or `mode` and `speed`, are ambiguous. Report them as unresolved.
-4. A `binarysensor/v1` Entity is always unresolved because Hearth does not record its sensor class.
+4. A `binarysensor/v1` Entity is always unresolved because Hearth does not record its sensor class. The sensor `pm10` role is never inferred: PM1, PM4 and PM10 readings share a quantity kind and unit, so it needs an explicit assignment.
 5. Entities that match no role are listed as unmapped and ignored.
 
 Core's HTTP API does not expose Adapter Entity keys, so names are the only hint for an ambiguous role. The Agent reads the unresolved roles and Entity names from `list_accessories` and calls `expose_device` with explicit `entities`. The bridge never guesses from names.
@@ -263,7 +263,9 @@ If `mode` is not assigned, the target mode reads Manual but is not writable. Thi
 
 ### Sensors
 
-`temperature` gives a `TemperatureSensor` in Celsius. `humidity` gives a `HumiditySensor`. `illuminance` gives a `LightSensor`; lux is clamped to HomeKit's range of 0.0001 to 100000, so darkness reads as 0.0001. `carbon_dioxide` gives a `CarbonDioxideSensor` with `CarbonDioxideLevel` in ppm, clamped to 0–100000. `CarbonDioxideDetected` is abnormal from 1000 ppm. `contact`, `motion`, `occupancy` and `leak` give the matching sensor service.
+`temperature` gives a `TemperatureSensor` in Celsius. `humidity` gives a `HumiditySensor`. `illuminance` gives a `LightSensor`; lux is clamped to HomeKit's range of 0.0001 to 100000, so darkness reads as 0.0001. `carbon_dioxide` gives a `CarbonDioxideSensor` with `CarbonDioxideLevel` in ppm, clamped to 0–100000. `CarbonDioxideDetected` is abnormal from 1000 ppm.
+
+`pm25`, `pm10` and `aqi` share one `AirQualitySensor` with `PM2_5Density` and `PM10Density` for the assigned readings. `AirQuality` uses US AQI bands when `aqi` is assigned: excellent ≤ 50, good ≤ 100, fair ≤ 150, inferior ≤ 200, poor above. Otherwise it uses the air purifier's PM2.5 bands. With only `pm10` it is unknown. `pm25` needs the `epa_pm25_2024` scale standard and `aqi` needs `us_aqi`, both for inference and for explicit assignments, because other indexes such as VOC share the `air_quality_index` quantity kind. No current Adapter marks a reading as US AQI, so `aqi` is not available yet. The service takes the lowest slot among its current assignments. The store keeps slots of removed assignments, so re-adding a role that once had a lower slot, or removing the lowest one, gives the service a new IID. `contact`, `motion`, `occupancy` and `leak` give the matching sensor service.
 
 `binarysensor/v1` defines true only as the upstream "on" reading, and upstream conventions disagree. An ESPHome door sensor is on when open, while Zigbee2MQTT reports `contact: true` when closed. No Hearth Adapter reports contact sensors yet. Each binary sensor assignment therefore has an optional `inverted` flag, default false:
 

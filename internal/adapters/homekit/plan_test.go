@@ -128,6 +128,41 @@ func TestSensorDeviceWithOnlyNumericReadingsExposesSupportedOnes(t *testing.T) {
 		"a reading HomeKit cannot show leaves nothing to expose")
 }
 
+func TestAirQualitySensorInfersScaledPM25AndAQIButNotPM10(t *testing.T) {
+	t.Parallel()
+	device := homekit.Device{ID: "device", Kind: "sensor"}
+	entities := []homekit.Entity{
+		scaled("pm25", "particulate_matter", "µg/m³", "epa_pm25_2024"),
+		numeric("pm10", "particulate_matter", "µg/m³"),
+		scaled("aqi", "air_quality_index", "index", "us_aqi"),
+		numeric("voc", "air_quality_index", "index"),
+	}
+	proposal := homekit.Propose(device, entities, "")
+	assert.Empty(t, proposal.Unresolved)
+	assert.Equal(t, []homekit.RoleAssignment{{EntityID: "pm25", Role: "pm25"}, {EntityID: "aqi", Role: "aqi"}},
+		proposal.Assigned)
+	assert.Equal(t, []string{"pm10", "voc"}, proposal.Unmapped,
+		"PM1, PM4 and PM10 share metadata, and an unscaled index need not be US AQI")
+
+	explicit := []homekit.RoleAssignment{
+		{EntityID: "pm25", Role: "pm25"}, {EntityID: "pm10", Role: "pm10"}, {EntityID: "aqi", Role: "aqi"},
+	}
+	require.NoError(t, homekit.ValidateExposure(homekit.Exposure{
+		DeviceID: device.ID, Kind: homekit.KindSensor, Entities: explicit,
+	}, inventory(device, entities)))
+	var planErr *homekit.PlanError
+	require.ErrorAs(t, homekit.ValidateExposure(homekit.Exposure{
+		DeviceID: device.ID, Kind: homekit.KindSensor,
+		Entities: []homekit.RoleAssignment{{EntityID: "pm10", Role: "pm25"}},
+	}, inventory(device, entities)), &planErr, "PM2.5 needs the EPA PM2.5 scale")
+	assert.Equal(t, "entity_type_mismatch", planErr.Reason)
+	require.ErrorAs(t, homekit.ValidateExposure(homekit.Exposure{
+		DeviceID: device.ID, Kind: homekit.KindSensor,
+		Entities: []homekit.RoleAssignment{{EntityID: "voc", Role: "aqi"}},
+	}, inventory(device, entities)), &planErr, "aqi needs the US AQI scale")
+	assert.Equal(t, "entity_type_mismatch", planErr.Reason)
+}
+
 func TestEveryAccessoryKindTakesABatteryButNotABatteryAlone(t *testing.T) {
 	t.Parallel()
 	battery := numeric("battery", "battery_level", "%")
@@ -238,6 +273,13 @@ func entity(id, typeID string) homekit.Entity {
 func numeric(id, quantity, unit string) homekit.Entity {
 	reading := entity(id, "hearth.numericsensor/v1")
 	reading.Support = json.RawMessage(`{"state":{"quantity_kind":"` + quantity + `","unit":"` + unit + `"}}`)
+	return reading
+}
+
+func scaled(id, quantity, unit, standard string) homekit.Entity {
+	reading := entity(id, "hearth.numericsensor/v1")
+	reading.Support = json.RawMessage(`{"state":{"quantity_kind":"` + quantity + `","unit":"` + unit +
+		`","scale":{"standard":"` + standard + `"}}}`)
 	return reading
 }
 
