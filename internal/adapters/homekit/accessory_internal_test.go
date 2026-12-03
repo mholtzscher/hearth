@@ -252,6 +252,9 @@ func TestCharacteristicIIDOffsetsAreAppendOnly(t *testing.T) {
 		characteristic.TypeOn:                       6,
 		characteristic.TypeLeakDetected:             39,
 		characteristic.TypeCurrentAmbientLightLevel: 40,
+		characteristic.TypeBatteryLevel:             41,
+		characteristic.TypeChargingState:            42,
+		characteristic.TypeStatusLowBattery:         43,
 	} {
 		assert.Equal(t, offset, slices.Index(characteristicIDs(), typeID), typeID)
 	}
@@ -290,6 +293,50 @@ func TestHAPLightSensorClampsLuxAndNotifiesChanges(t *testing.T) {
 	require.Len(t, events, 1)
 	assert.InDelta(t, 100000.0, <-events, 0)
 	assertHAPValue(t, level, read, 100000.0)
+}
+
+func TestHAPBatteryServiceReportsLevelAndLowBatteryBelowTwentyPercent(t *testing.T) {
+	t.Parallel()
+	const lockID, batteryID = "fixture-lock", "fixture-battery"
+	lock := Entity{ID: lockID, DeviceID: "fixture-device", Type: "hearth.lock/v1", Enabled: true,
+		Availability: "available", State: &EntityState{Value: json.RawMessage(`"locked"`)}}
+	battery := Entity{ID: batteryID, DeviceID: "fixture-device", Type: "hearth.numericsensor/v1", Enabled: true,
+		Availability: "available", State: &EntityState{Value: json.RawMessage("19.4")}}
+	entities := map[string]Entity{lockID: lock, batteryID: battery}
+	exposure := Exposure{
+		DeviceID: "fixture-device", Kind: KindLock, Name: "Lock", AID: 2,
+		Entities: []RoleAssignment{{Role: "lock", EntityID: lockID}, {Role: "battery", EntityID: batteryID}},
+		Slots:    map[string]uint16{"lock/" + lockID: 1, "battery/" + batteryID: 2},
+	}
+	built, err := buildAccessory(exposure, Inventory{Entities: entities}, "celsius",
+		func(id string) Entity { return entities[id] }, func(uint64, writeIntent) int { return 0 })
+	require.NoError(t, err)
+	require.Len(t, built.accessory.Ss, 3)
+	batteryService := built.accessory.Ss[2]
+	require.Equal(t, service.TypeBatteryService, batteryService.Type)
+	assert.False(t, batteryService.Primary)
+	level := batteryService.C(characteristic.TypeBatteryLevel)
+	low := batteryService.C(characteristic.TypeStatusLowBattery)
+	assert.Equal(t, uint64(200+41+2), level.Id)
+	read := httptest.NewRequest(http.MethodGet, "/characteristics", http.NoBody)
+	assertHAPValue(t, level, read, 19)
+	assertHAPValue(t, low, read, characteristic.StatusLowBatteryBatteryLevelLow)
+	assertHAPValue(t, batteryService.C(characteristic.TypeChargingState), read,
+		characteristic.ChargingStateNotChargeable)
+	events := make(chan any, 1)
+	low.OnCValueUpdate(func(_ *characteristic.C, next, _ any, _ *http.Request) { events <- next })
+	battery.State = &EntityState{Value: json.RawMessage("80")}
+	entities[batteryID] = battery
+	for _, binding := range built.bindings {
+		binding.update(entities[binding.entity])
+	}
+	require.Len(t, events, 1)
+	assert.Equal(t, characteristic.StatusLowBatteryBatteryLevelNormal, <-events)
+	assertHAPValue(t, level, read, 80)
+	entities[batteryID] = Entity{ID: batteryID, DeviceID: "fixture-device", Type: "hearth.numericsensor/v1",
+		Enabled: true, Availability: "available", State: &EntityState{Value: json.RawMessage("19.5")}}
+	assertHAPValue(t, level, read, 20)
+	assertHAPValue(t, low, read, characteristic.StatusLowBatteryBatteryLevelNormal)
 }
 
 func TestHAPLockCurrentAndTargetStayDistinct(t *testing.T) {

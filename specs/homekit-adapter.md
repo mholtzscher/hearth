@@ -42,7 +42,7 @@ The process keeps one data directory that only it writes. It holds HAP pairing k
 
 ### V1 includes
 
-- Accessory kinds: Lightbulb, Switch, Outlet, LockMechanism, WindowCovering, Thermostat, AirPurifier (with AirQualitySensor and FilterMaintenance), and sensor accessories with TemperatureSensor, HumiditySensor, LightSensor, ContactSensor, MotionSensor, OccupancySensor and LeakSensor services.
+- Accessory kinds: Lightbulb, Switch, Outlet, LockMechanism, WindowCovering, Thermostat, AirPurifier (with AirQualitySensor and FilterMaintenance), and sensor accessories with TemperatureSensor, HumiditySensor, LightSensor, ContactSensor, MotionSensor, OccupancySensor and LeakSensor services. Any accessory may add a BatteryService.
 - One bridge per Adapter instance, at most 149 exposed accessories.
 - Exposure controlled only through Functions. Only Devices that the Agent or an operator explicitly exposes appear in HomeKit.
 - Live State through Device Facts, plus a periodic full HTTP resync for availability, enablement, support and names.
@@ -54,7 +54,7 @@ The process keeps one data directory that only it writes. It holds HAP pairing k
 
 ### V1 defers
 
-- Fans, thermostat fan modes, battery services, cameras, TVs, doorbells, security systems and Adaptive Lighting. Hearth has no fan Entity type.
+- Fans, thermostat fan modes, cameras, TVs, doorbells, security systems and Adaptive Lighting. Hearth has no fan Entity type.
 - GarageDoorOpener. Expose garage covers as WindowCovering while Hearth lacks obstruction evidence.
 - HomeKit Secure Video, HomeKit Bluetooth, Thread and Matter.
 - Several bridges per process, or automatic splitting past 149 accessories. Run a second Adapter instance instead.
@@ -170,6 +170,8 @@ An exposure maps one Hearth Device to one HomeKit accessory. Each of the Device'
 | `air_purifier` | `air-purifier` | **`active`**, `mode`, `speed`, `child_lock`, `pm25`, `filter_life` | `power/v1`, `enumsetting/v1`, `enumsetting/v1`, `power/v1`, `numericsensor/v1` with quantity kind `particulate_matter`, `numericsensor/v1` with unit `%` |
 | `sensor` | `sensor` | at least one of `temperature`, `humidity`, `illuminance`, `contact`, `motion`, `occupancy`, `leak` (each repeatable) | `temperature/v1`, `relativehumidity/v1`, `numericsensor/v1` with quantity kind `illuminance` in `lx`, `binarysensor/v1` for the last four |
 
+Every kind also accepts one `battery`: `numericsensor/v1` with quantity kind `battery_level` in `%`. It does not count toward a sensor's required role. Inference never assigns a `battery_level` reading to an air purifier's `filter_life`, though an explicit assignment may. When a Device has more than one battery reading, inference lists them as unmapped instead of ambiguous, so the rest of the exposure is not blocked.
+
 Compatible kind overrides: any Device with a `power/v1` Entity may use `switch` or `outlet`. Every other kind needs a Device of its default kind.
 
 Role inference runs when `expose_device` omits `entities`:
@@ -271,6 +273,10 @@ If `mode` is not assigned, the target mode reads Manual but is not writable. Thi
 | `motion`, `occupancy`, `leak` | true means detected | true means not detected |
 
 `inverted` is rejected with `entity_type_mismatch` on any role that is not backed by `binarysensor/v1`.
+
+### Battery
+
+`battery` gives a secondary `BatteryService`. `BatteryLevel` is the reading rounded to a whole percent and clamped to 0–100. `StatusLowBattery` is low when that level is below 20. `ChargingState` is always not chargeable because Hearth has no charging evidence.
 
 ## State projection
 

@@ -55,6 +55,9 @@ func buildAccessory(
 	if err := b.addMappedServices(); err != nil {
 		return nil, err
 	}
+	if err := mapBattery(b); err != nil {
+		return nil, err
+	}
 	return b, nil
 }
 
@@ -266,5 +269,8 @@ func characteristicIDs() []string {
 		characteristic.TypeOccupancyDetected,
 		characteristic.TypeLeakDetected,
 		characteristic.TypeCurrentAmbientLightLevel,
+		characteristic.TypeBatteryLevel,
+		characteristic.TypeChargingState,
+		characteristic.TypeStatusLowBattery,
 	}
 }
