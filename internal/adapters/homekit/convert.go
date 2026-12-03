@@ -24,6 +24,8 @@ const (
 	qualityInferior       = 4
 	qualityPoor           = 5
 	tenthsPerCelsius      = 10
+	minLightLevel         = 0.0001
+	maxLightLevel         = 100000
 )
 
 func stateValue[T any](entity Entity) (T, bool) {

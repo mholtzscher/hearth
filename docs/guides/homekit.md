@@ -80,8 +80,9 @@ For binary sensors, choose `contact`, `motion`, `occupancy`, or `leak`. Use
 mapping. For a contact that reports true when open, leave it unset.
 
 The bridge supports lights, switches and outlets, locks, window coverings,
-thermostats, air purifiers, and selected sensors. Only supported controls are
-exposed. Without a `mode` assignment, the bridge presents a read-only Manual
+thermostats, air purifiers, and sensors for temperature, humidity, light level,
+contact, motion, occupancy, and leaks. Only supported controls are exposed.
+Without a `mode` assignment, the bridge presents a read-only Manual
 mode. A garage cover uses WindowCovering; the bridge does not report
 obstruction status or certify that the door is physically closed. A switch
 exposed as an outlet derives `OutletInUse` from power state, not measured draw.

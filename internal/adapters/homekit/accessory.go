@@ -265,5 +265,6 @@ func characteristicIDs() []string {
 		characteristic.TypeMotionDetected,
 		characteristic.TypeOccupancyDetected,
 		characteristic.TypeLeakDetected,
+		characteristic.TypeCurrentAmbientLightLevel,
 	}
 }

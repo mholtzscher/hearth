@@ -1,6 +1,8 @@
 package homekit
 
 import (
+	"math"
+
 	"github.com/brutella/hap/characteristic"
 	"github.com/brutella/hap/service"
 )
@@ -24,6 +26,9 @@ func mapSensor(b *accessoryBuilder) error {
 		case "humidity":
 			sensor := service.NewHumiditySensor()
 			s, c, read = sensor.S, sensor.CurrentRelativeHumidity.C, readNumber
+		case string(roleIlluminance):
+			sensor := service.NewLightSensor()
+			s, c, read = sensor.S, sensor.CurrentAmbientLightLevel.C, readLightLevel
 		case "contact":
 			sensor := service.NewContactSensor()
 			s, c = sensor.S, sensor.ContactSensorState.C
@@ -50,6 +55,15 @@ func mapSensor(b *accessoryBuilder) error {
 		primary = false
 	}
 	return nil
+}
+
+// readLightLevel clamps lux to the HomeKit range, which excludes darkness.
+func readLightLevel(e Entity) (any, bool) {
+	v, ok := stateValue[float64](e)
+	if !ok || math.IsNaN(v) {
+		return nil, false
+	}
+	return min(max(v, minLightLevel), maxLightLevel), true
 }
 
 func binaryReader(inverted, boolean bool) func(Entity) (any, bool) {

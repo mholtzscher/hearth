@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"testing/synctest"
 
@@ -242,6 +243,52 @@ func assertHAPValue(t *testing.T, c *characteristic.C, request *http.Request, ex
 	value, status := c.ValueRequest(request)
 	require.Zero(t, status)
 	assert.Equal(t, expected, value)
+}
+
+// Paired controllers keep characteristic IIDs, so new types only append.
+func TestCharacteristicIIDOffsetsAreAppendOnly(t *testing.T) {
+	t.Parallel()
+	for typeID, offset := range map[string]int{
+		characteristic.TypeOn:                       6,
+		characteristic.TypeLeakDetected:             39,
+		characteristic.TypeCurrentAmbientLightLevel: 40,
+	} {
+		assert.Equal(t, offset, slices.Index(characteristicIDs(), typeID), typeID)
+	}
+}
+
+func TestHAPLightSensorClampsLuxAndNotifiesChanges(t *testing.T) {
+	t.Parallel()
+	const id = "fixture-lux"
+	entity := Entity{ID: id, DeviceID: "fixture-sensor", Type: "hearth.numericsensor/v1",
+		Enabled: true, Availability: "available", State: &EntityState{Value: json.RawMessage("0")}}
+	exposure := Exposure{
+		DeviceID: entity.DeviceID,
+		Kind:     KindSensor,
+		Name:     "Sensor",
+		AID:      2,
+		Entities: []RoleAssignment{
+			{Role: "illuminance", EntityID: id},
+		},
+		Slots: map[string]uint16{"illuminance/" + id: 3},
+	}
+	built, err := buildAccessory(exposure, Inventory{Entities: map[string]Entity{id: entity}}, "celsius",
+		func(string) Entity { return entity }, func(uint64, writeIntent) int { return 0 })
+	require.NoError(t, err)
+	sensor := built.accessory.Ss[1]
+	require.Equal(t, service.TypeLightSensor, sensor.Type)
+	level := sensor.C(characteristic.TypeCurrentAmbientLightLevel)
+	assert.Equal(t, uint64(300+40+2), level.Id, "slot 3 at the appended offset")
+	read := httptest.NewRequest(http.MethodGet, "/characteristics", http.NoBody)
+	assertHAPValue(t, level, read, 0.0001)
+	events := make(chan any, 1)
+	level.OnCValueUpdate(func(_ *characteristic.C, next, _ any, _ *http.Request) { events <- next })
+	entity.State = &EntityState{Value: json.RawMessage("250000")}
+	for _, binding := range built.bindings {
+		binding.update(entity)
+	}
+	require.Len(t, events, 1)
+	assert.InDelta(t, 100000.0, <-events, 0)
 }
 
 func TestHAPLockCurrentAndTargetStayDistinct(t *testing.T) {
