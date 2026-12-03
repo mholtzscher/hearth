@@ -86,6 +86,15 @@ mode. A garage cover uses WindowCovering; the bridge does not report
 obstruction status or certify that the door is physically closed. A switch
 exposed as an outlet derives `OutletInUse` from power state, not measured draw.
 
+A color light uses its hue and saturation Entity, or its RGB Entity when it
+has none. HomeKit sets an RGB color at full value and leaves dimming to the
+brightness Entity.
+
+A bridge upgrade can support Entities that an exposed Device already has. To
+add them, invoke `expose_device` for the Device again, without `entities` or
+with the complete list of assignments. The accessory keeps its identifiers, so
+Apple Home should keep its room, name, and automation assignments.
+
 ## Read faults and keep pairing data
 
 The bridge rejects controls for an unreachable Entity and does not retry

@@ -8,6 +8,8 @@ import (
 	"maps"
 	"sync"
 	"time"
+
+	"github.com/mholtzscher/hearth/entitytypes/colorrgbv1"
 )
 
 const (
@@ -146,7 +148,7 @@ func (r *commandRunner) runBatch(aid uint64, batch *writeBatch, coalesce bool, p
 func (r *commandRunner) executeBatch(intents []writeIntent) bool {
 	for _, intent := range collapseWrites(intents) {
 		entity := r.lookup(intent.EntityID)
-		parameters, ok := completedParameters(intent, entity.State)
+		parameters, ok := completedParameters(intent, entity)
 		if !entity.reachable() || !ok {
 			return true
 		}
@@ -230,7 +232,10 @@ func collapseWrites(intents []writeIntent) []writeIntent {
 	return out
 }
 
-func completedParameters(intent writeIntent, state *EntityState) (map[string]any, bool) {
+func completedParameters(intent writeIntent, entity Entity) (map[string]any, bool) {
+	if intent.Group == groupHSV && entity.Type == colorrgbv1.TypeID {
+		return colorParameters(intent.Parameters, entity)
+	}
 	keys := map[string][]string{groupHSV: {"hue", "saturation"}, groupTemperatureRange: {"low", "high"}}[intent.Group]
 	if len(keys) == 0 {
 		if intent.Parameters == nil {
@@ -246,7 +251,7 @@ func completedParameters(intent writeIntent, state *EntityState) (map[string]any
 		if _, exists := parameters[key]; exists {
 			continue
 		}
-		value, ok := pairedParameter(state, intent.Group, key)
+		value, ok := pairedParameter(entity.State, intent.Group, key)
 		if !ok {
 			return nil, false
 		}

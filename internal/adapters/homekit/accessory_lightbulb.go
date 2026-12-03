@@ -4,7 +4,6 @@ import (
 	"github.com/brutella/hap/characteristic"
 	"github.com/brutella/hap/service"
 
-	"github.com/mholtzscher/hearth/entitytypes/colorhsv1"
 	"github.com/mholtzscher/hearth/entitytypes/colortempv1"
 )
 
@@ -40,14 +39,9 @@ func mapLightbulb(b *accessoryBuilder) error {
 		h, sat := characteristic.NewHue(), characteristic.NewSaturation()
 		s.AddC(h.C)
 		s.AddC(sat.C)
-		bindSet(b, h.C, item.EntityID, func(e Entity) (any, bool) {
-			state, ok := stateValue[colorhsv1.State](e)
-			return float64(state.Hue), ok
-		}, integerWriter(item.EntityID, "hue", groupHSV, "hue", 0, maxHue))
-		bindSet(b, sat.C, item.EntityID, func(e Entity) (any, bool) {
-			state, ok := stateValue[colorhsv1.State](e)
-			return float64(state.Saturation), ok
-		}, integerWriter(item.EntityID, "saturation", groupHSV, "saturation", 0, maxPercent))
+		bindSet(b, h.C, item.EntityID, readHue, integerWriter(item.EntityID, "hue", groupHSV, "hue", 0, maxHue))
+		bindSet(b, sat.C, item.EntityID, readSaturation,
+			integerWriter(item.EntityID, "saturation", groupHSV, "saturation", 0, maxPercent))
 	}
 	return b.addService(slot(on), s.S, true)
 }
