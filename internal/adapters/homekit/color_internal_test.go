@@ -83,4 +83,8 @@ func TestRGBColorReadsAsRoundedHueAndSaturation(t *testing.T) {
 	assert.InDelta(t, 50.0, saturation, 0)
 	_, ok = readHue(Entity{Type: "hearth.colorrgb/v1"})
 	assert.False(t, ok)
+	light.State.Value = json.RawMessage(`{"active":true,"red":255,"green":0,"blue":1}`)
+	hue, ok = readHue(light)
+	assert.True(t, ok)
+	assert.InDelta(t, 0.0, hue, 0, "359.8° rounds to 360, which HomeKit reads as 0")
 }

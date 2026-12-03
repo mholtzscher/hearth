@@ -57,6 +57,46 @@ func TestHAPWriteUsesCanonicalStateAndReturnsLocalRejections(t *testing.T) {
 	assert.Len(t, writes, 2)
 }
 
+func TestHAPRGBLightReadsAndWritesHueAndSaturation(t *testing.T) {
+	t.Parallel()
+	power := Entity{ID: "power", DeviceID: "light", Type: "hearth.power/v1", Enabled: true,
+		Availability: "available", State: &EntityState{Value: json.RawMessage("true")},
+		Support: json.RawMessage(`{"state":{},"operations":{"set":{}}}`)}
+	color := Entity{
+		ID:           "color",
+		DeviceID:     "light",
+		Type:         "hearth.colorrgb/v1",
+		Enabled:      true,
+		Availability: "available",
+		State:        &EntityState{Value: json.RawMessage(`{"active":true,"red":0,"green":0,"blue":255}`)},
+		Support:      json.RawMessage(`{"state":{},"operations":{"set":{}}}`),
+	}
+	entities := map[string]Entity{"power": power, "color": color}
+	exposure := Exposure{
+		DeviceID: "light", Kind: KindLightbulb, Name: "Light", AID: 2,
+		Entities: []RoleAssignment{{Role: "on", EntityID: "power"}, {Role: "color", EntityID: "color"}},
+		Slots:    map[string]uint16{"on/power": 1, "color/color": 2},
+	}
+	var writes []writeIntent
+	built, err := buildAccessory(exposure, Inventory{Entities: entities}, "celsius",
+		func(id string) Entity { return entities[id] }, func(_ uint64, intent writeIntent) int {
+			writes = append(writes, intent)
+			return 0
+		})
+	require.NoError(t, err)
+	light := built.accessory.Ss[1]
+	request := httptest.NewRequest(http.MethodPut, "/characteristics", http.NoBody)
+	assertHAPValue(t, light.C(characteristic.TypeHue), request, 240.0)
+	assertHAPValue(t, light.C(characteristic.TypeSaturation), request, 100.0)
+	_, status := light.C(characteristic.TypeHue).SetValueRequest(float64(120), request)
+	require.Zero(t, status)
+	require.Len(t, writes, 1)
+	write := writes[0]
+	assert.Equal(t, []string{"color", "set", groupHSV, "hue"},
+		[]string{write.EntityID, write.Operation, write.Group, write.Field})
+	assert.Equal(t, map[string]any{"hue": int64(120)}, write.Parameters, "the runner converts the batch to RGB")
+}
+
 func TestHAPCoverTargetRollsBackToObservedPositionOnCoreTimeout(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

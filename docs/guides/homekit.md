@@ -91,9 +91,13 @@ has none. HomeKit sets an RGB color at full value and leaves dimming to the
 brightness Entity.
 
 A bridge upgrade can support Entities that an exposed Device already has. To
-add them, invoke `expose_device` for the Device again, without `entities` or
-with the complete list of assignments. The accessory keeps its identifiers, so
-Apple Home should keep its room, name, and automation assignments.
+add them, invoke `expose_device` for the Device again with the same `kind`
+that `list_accessories` shows, and the same `name` if you set one. Omitting
+`kind` falls back to the default kind, so an outlet becomes a switch, and
+omitting `name` removes your name override. Omitting `entities` infers every
+assignment again, as for a new Device; to keep explicit assignments, pass the
+complete list instead. The accessory keeps its identifiers, so Apple Home should
+keep its room, name, and automation assignments.
 
 ## Read faults and keep pairing data
 
