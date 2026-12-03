@@ -32,6 +32,7 @@ const (
 	rolePM25             Role = "pm25"
 	roleFilter           Role = "filter_life"
 	roleClass            Role = "binary_sensor"
+	roleIlluminance      Role = "illuminance"
 )
 
 // Proposal describes assignments that can be inferred without using display names.
@@ -285,6 +286,10 @@ func roleRules(kind AccessoryKind) []roleRule {
 		return []roleRule{
 			{role: "temperature", entityType: temperaturev1.TypeID, repeatable: true},
 			{role: "humidity", entityType: relativehumidityv1.TypeID, repeatable: true},
+			{
+				role: roleIlluminance, entityType: numericsensorv1.TypeID, repeatable: true,
+				unit: "lx", quantity: "illuminance",
+			},
 			{role: "contact", entityType: binarysensorv1.TypeID, repeatable: true},
 			{role: "motion", entityType: binarysensorv1.TypeID, repeatable: true},
 			{role: "occupancy", entityType: binarysensorv1.TypeID, repeatable: true},

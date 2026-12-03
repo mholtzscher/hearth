@@ -106,6 +106,25 @@ func TestAirPurifierRequiresExplicitControlAssignments(t *testing.T) {
 	}, inventory(device, entities)))
 }
 
+func TestSensorDeviceWithOnlyNumericReadingsExposesSupportedOnes(t *testing.T) {
+	t.Parallel()
+	device := homekit.Device{ID: "device", Kind: "sensor"}
+	entities := []homekit.Entity{
+		numeric("lux", "illuminance", "lx"), numeric("pressure", "atmospheric_pressure", "hPa"),
+	}
+	proposal := homekit.Propose(device, entities, "")
+	assert.Empty(t, proposal.Unresolved)
+	assert.Equal(t, []homekit.RoleAssignment{{EntityID: "lux", Role: "illuminance"}}, proposal.Assigned)
+	assert.Equal(t, []string{"pressure"}, proposal.Unmapped)
+	require.NoError(t, homekit.ValidateExposure(homekit.Exposure{
+		DeviceID: device.ID, Kind: proposal.Kind, Entities: proposal.Assigned,
+	}, inventory(device, entities)))
+
+	proposal = homekit.Propose(device, entities[1:], "")
+	assert.Equal(t, []homekit.UnresolvedRole{{Reason: "missing_required"}}, proposal.Unresolved,
+		"a reading HomeKit cannot show leaves nothing to expose")
+}
+
 func TestBinarySensorRequiresClassAndRejectsAnEntityOnAnotherDevice(t *testing.T) {
 	t.Parallel()
 	device := homekit.Device{ID: "device", Kind: "sensor"}
@@ -146,6 +165,12 @@ func TestGarageCoverDoesNotAdvertiseGarageDoorServiceWithoutObstructionEvidence(
 
 func entity(id, typeID string) homekit.Entity {
 	return homekit.Entity{ID: id, DeviceID: "device", Type: typeID}
+}
+
+func numeric(id, quantity, unit string) homekit.Entity {
+	reading := entity(id, "hearth.numericsensor/v1")
+	reading.Support = json.RawMessage(`{"state":{"quantity_kind":"` + quantity + `","unit":"` + unit + `"}}`)
+	return reading
 }
 
 func inventory(device homekit.Device, entities []homekit.Entity) homekit.Inventory {

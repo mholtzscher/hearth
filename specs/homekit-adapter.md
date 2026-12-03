@@ -42,7 +42,7 @@ The process keeps one data directory that only it writes. It holds HAP pairing k
 
 ### V1 includes
 
-- Accessory kinds: Lightbulb, Switch, Outlet, LockMechanism, WindowCovering, Thermostat, AirPurifier (with AirQualitySensor and FilterMaintenance), and sensor accessories with TemperatureSensor, HumiditySensor, ContactSensor, MotionSensor, OccupancySensor and LeakSensor services.
+- Accessory kinds: Lightbulb, Switch, Outlet, LockMechanism, WindowCovering, Thermostat, AirPurifier (with AirQualitySensor and FilterMaintenance), and sensor accessories with TemperatureSensor, HumiditySensor, LightSensor, ContactSensor, MotionSensor, OccupancySensor and LeakSensor services.
 - One bridge per Adapter instance, at most 149 exposed accessories.
 - Exposure controlled only through Functions. Only Devices that the Agent or an operator explicitly exposes appear in HomeKit.
 - Live State through Device Facts, plus a periodic full HTTP resync for availability, enablement, support and names.
@@ -168,14 +168,14 @@ An exposure maps one Hearth Device to one HomeKit accessory. Each of the Device'
 | `window_covering` | `cover` | **`position`** | `cover/v1` |
 | `thermostat` | `thermostat` | **`thermostat`** | `thermostat/v1` |
 | `air_purifier` | `air-purifier` | **`active`**, `mode`, `speed`, `child_lock`, `pm25`, `filter_life` | `power/v1`, `enumsetting/v1`, `enumsetting/v1`, `power/v1`, `numericsensor/v1` with quantity kind `particulate_matter`, `numericsensor/v1` with unit `%` |
-| `sensor` | `sensor` | at least one of `temperature`, `humidity`, `contact`, `motion`, `occupancy`, `leak` (each repeatable) | `temperature/v1`, `relativehumidity/v1`, `binarysensor/v1` for the last four |
+| `sensor` | `sensor` | at least one of `temperature`, `humidity`, `illuminance`, `contact`, `motion`, `occupancy`, `leak` (each repeatable) | `temperature/v1`, `relativehumidity/v1`, `numericsensor/v1` with quantity kind `illuminance` in `lx`, `binarysensor/v1` for the last four |
 
 Compatible kind overrides: any Device with a `power/v1` Entity may use `switch` or `outlet`. Every other kind needs a Device of its default kind.
 
 Role inference runs when `expose_device` omits `entities`:
 
 1. For each role, collect the Device's Entities whose type, and for numeric sensors whose quantity kind or unit, match the role. A role that accepts several types collects only its most preferred type present: `color` prefers `colorhs/v1`, then `colorrgb/v1`, then `colorxy/v1`. Explicit assignments may use any accepted type.
-2. A role with exactly one candidate that no other role claims is assigned. Repeatable roles (`on` for switches and outlets, `temperature` and `humidity` for sensors) take every candidate.
+2. A role with exactly one candidate that no other role claims is assigned. Repeatable roles (`on` for switches and outlets, and the numeric, temperature and humidity sensor roles) take every candidate. Binary sensor roles are never inferred (rule 4).
 3. Two roles with the same Entity type, such as `active` and `child_lock`, or `mode` and `speed`, are ambiguous. Report them as unresolved.
 4. A `binarysensor/v1` Entity is always unresolved because Hearth does not record its sensor class.
 5. Entities that match no role are listed as unmapped and ignored.
@@ -261,7 +261,7 @@ If `mode` is not assigned, the target mode reads Manual but is not writable. Thi
 
 ### Sensors
 
-`temperature` gives a `TemperatureSensor` in Celsius. `humidity` gives a `HumiditySensor`. `contact`, `motion`, `occupancy` and `leak` give the matching sensor service.
+`temperature` gives a `TemperatureSensor` in Celsius. `humidity` gives a `HumiditySensor`. `illuminance` gives a `LightSensor`; lux is clamped to HomeKit's range of 0.0001 to 100000, so darkness reads as 0.0001. `contact`, `motion`, `occupancy` and `leak` give the matching sensor service.
 
 `binarysensor/v1` defines true only as the upstream "on" reading, and upstream conventions disagree. An ESPHome door sensor is on when open, while Zigbee2MQTT reports `contact: true` when closed. No Hearth Adapter reports contact sensors yet. Each binary sensor assignment therefore has an optional `inverted` flag, default false:
 
