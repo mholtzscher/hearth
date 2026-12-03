@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.34.0](https://github.com/mholtzscher/hearth/compare/v0.33.0...v0.34.0) (2026-12-03)
+
+
+### Features
+
+* **agent:** add Fireworks model provider ([#471](https://github.com/mholtzscher/hearth/issues/471)) ([637c780](https://github.com/mholtzscher/hearth/commit/637c780c98310ba8a137779c9f6a7b97b741ceec))
+* **entitytypes:** add daily outlooks and publish AccuWeather's allergy outlook ([#466](https://github.com/mholtzscher/hearth/issues/466)) ([fedd95a](https://github.com/mholtzscher/hearth/commit/fedd95a67ec0582ad4e9395081d39fcd73842550))
+* **views:** add the Outlook card for daily outlooks ([#467](https://github.com/mholtzscher/hearth/issues/467)) ([bc5adef](https://github.com/mholtzscher/hearth/commit/bc5adef25edbd095efd61e021945bb501be0e43f))
+
 ## [0.33.0](https://github.com/mholtzscher/hearth/compare/v0.32.0...v0.33.0) (2026-12-02)
 
 
