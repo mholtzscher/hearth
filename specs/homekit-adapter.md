@@ -175,7 +175,7 @@ Compatible kind overrides: any Device with a `power/v1` Entity may use `switch` 
 Role inference runs when `expose_device` omits `entities`:
 
 1. For each role, collect the Device's Entities whose type, and for numeric sensors whose quantity kind or unit, match the role. A role that accepts several types collects only its most preferred type present: `color` prefers `colorhs/v1`, then `colorrgb/v1`, then `colorxy/v1`. Explicit assignments may use any accepted type.
-2. A role with exactly one candidate that no other role claims is assigned. Repeatable roles (`on` for switches and outlets, and every sensor role) take every candidate.
+2. A role with exactly one candidate that no other role claims is assigned. Repeatable roles (`on` for switches and outlets, and the numeric, temperature and humidity sensor roles) take every candidate. Binary sensor roles are never inferred (rule 4).
 3. Two roles with the same Entity type, such as `active` and `child_lock`, or `mode` and `speed`, are ambiguous. Report them as unresolved.
 4. A `binarysensor/v1` Entity is always unresolved because Hearth does not record its sensor class.
 5. Entities that match no role are listed as unmapped and ignored.

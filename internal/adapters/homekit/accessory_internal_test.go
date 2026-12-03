@@ -289,6 +289,7 @@ func TestHAPLightSensorClampsLuxAndNotifiesChanges(t *testing.T) {
 	}
 	require.Len(t, events, 1)
 	assert.InDelta(t, 100000.0, <-events, 0)
+	assertHAPValue(t, level, read, 100000.0)
 }
 
 func TestHAPLockCurrentAndTargetStayDistinct(t *testing.T) {
