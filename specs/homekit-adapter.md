@@ -288,7 +288,7 @@ Each `button` gives a `StatelessProgrammableSwitch` whose `ProgrammableSwitchEve
 | `double`, `pressed_2x` | double |
 | `hold`, `held` | long |
 
-Other names, such as `release`, `released` and `pressed_3x`, are ignored. The characteristic's valid values list only the presses the Entity's event names allow. A held Z-Wave paddle repeats `held`. Only the first `held` of a hold is a long press. The hold ends at any other event from that Entity, or when no `held` arrives for 2 seconds by the events' `reported_at`. Several buttons are numbered by their persisted slot order with `ServiceLabelIndex` under one `ServiceLabel` service with arabic numerals. That service uses the reserved slot 65535, which the store never allocates. Event sources have no State, so a button counts as reachable when it is enabled and available.
+Other names, such as `release`, `released` and `pressed_3x`, are ignored. The characteristic's valid values list only the presses the Entity's event names allow. A held Z-Wave paddle repeats `held`. Only the first `held` of a hold is a long press. The hold ends at any other event from that Entity, or when no `held` arrives for 2 seconds by the events' `reported_at`. Several buttons are numbered by their persisted slot order with `ServiceLabelIndex` under one `ServiceLabel` service with arabic numerals. That service uses the reserved slot 65535, which the store never allocates. Event sources have no State, so a button counts as reachable when it is enabled and available. A read of `ProgrammableSwitchEvent` returns null, or `-70402` while the button is unreachable. The bridge drops an Entity Event reported more than 30 seconds before it handles it, comparing the bridge's clock with the event's `reported_at`. Core's Entity Event stream keeps events for 7 days and delivers from its start, so presses queued while Core was down would otherwise replay after a restart.
 
 ### Battery
 
@@ -309,9 +309,9 @@ latest[entity_id] = {value, observation_id, observed_at, availability, enabled}
 - Facts carry no availability or enablement. The resync loop reads them every `resync_interval`.
 - A resync that finds a changed value, availability, enablement, support or Device presence updates the projection. A support change that alters an accessory's characteristics, or a Device or Entity that appears or disappears, triggers a rebuild.
 
-The Fact consumer is an ephemeral, ordered JetStream consumer on `HEARTH_DEVICE_FACTS_V1`. It filters to `hearth.v1.core.fact.entity.*.observation.*` and `hearth.v1.core.fact.entity.*.entity-event.*`, uses `DeliverNewPolicy` and leaves no durable state on the broker. It decodes envelopes with `internal/contracts/v1/natswire` and validates payloads against `contracts/v1` `ObservationFactSchemaID` or `EntityEventFactSchemaID`. After any consumer interruption, the bridge re-creates the consumer and runs a full resync, because Facts published during the gap are lost.
+The Fact consumer is an ephemeral JetStream consumer on `HEARTH_DEVICE_FACTS_V1`. It filters to `hearth.v1.core.fact.entity.*.observation.*` and `hearth.v1.core.fact.entity.*.entity-event.*`, starts at new messages (`DeliverNewPolicy`) and leaves no durable state on the broker. It acknowledges each Fact explicitly after handing it to the coordinator and allows one unacknowledged Fact at a time (`MaxAckPending` 1). It keeps the default ack wait, so a Fact left unacknowledged that long can be redelivered. It decodes envelopes with `internal/contracts/v1/natswire` and validates payloads against `contracts/v1` `ObservationFactSchemaID` or `EntityEventFactSchemaID`. After any consumer interruption, the bridge re-creates the consumer and runs a full resync, because Facts published during the gap are lost.
 
-A characteristic is reachable when its Entity exists, is enabled, has non-null State and has availability `available` or `unknown`. Reads of an unreachable characteristic return HAP status `-70402`. In practice the Home app then shows "No Response" for the accessory.
+A characteristic is reachable when its Entity exists, is enabled, has non-null State and has availability `available` or `unknown`. Event sources have no State, so they need only the other conditions. Reads of an unreachable characteristic return HAP status `-70402`. In practice the Home app then shows "No Response" for the accessory.
 
 ## Writes and Command runner
 
@@ -523,6 +523,9 @@ type coreClient interface {
 }
 
 // internal/adapters/homekit/facts.go
+// Fact is an ObservationFact or an EntityEventFact.
+type Fact interface{ deviceFact() }
+
 type ObservationFact struct {
 	EntityID      string
 	ObservationID string
@@ -530,9 +533,14 @@ type ObservationFact struct {
 	ObservedAt    time.Time
 }
 
+type EntityEventFact struct {
+	EntityID, EventID, Name string
+	ReportedAt              time.Time
+}
+
 type factSource interface {
-	// Run delivers decoded observation Facts in stream order until ctx ends or the consumer fails.
-	Run(ctx context.Context, deliver func(ObservationFact)) error
+	// Run delivers decoded observation and Entity Event Facts in stream order until ctx ends or the consumer fails.
+	Run(ctx context.Context, deliver func(context.Context, Fact) error) error
 }
 
 // internal/adapters/homekit/plan.go
@@ -607,7 +615,7 @@ internal/adapters/homekit/
 ├── store.go                        # new — bridge.json load, atomic save, AID and slot allocation
 ├── setup_code.go                   # new — setup code and ID generation, X-HM:// URI encoding
 ├── core_client.go                  # new — paged inventory reads, Command calls, error mapping
-├── facts.go                        # new — ephemeral ordered consumer, envelope and schema validation
+├── facts.go                        # new — ephemeral consumer, envelope and schema validation
 ├── projection.go                   # new — latest State per Entity, observed_at ordering, reachability
 ├── plan.go                         # new — role inference, kind compatibility, ValidateExposure
 ├── accessory.go                    # new — shared build, IID table, reachability-aware reads

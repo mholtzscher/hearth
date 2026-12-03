@@ -18,7 +18,7 @@ func buttonEntity(id, names string) Entity {
 		Support:      json.RawMessage(`{"state":{},"operations":{},"events":{"names":` + names + `}}`)}
 }
 
-func buildButtons(t *testing.T) *accessoryBuilder {
+func buildButtons(t *testing.T) (*accessoryBuilder, map[string]Entity) {
 	t.Helper()
 	power := Entity{ID: "power", DeviceID: "fixture-switch", Type: "hearth.power/v1", Enabled: true,
 		Availability: "available", State: &EntityState{Value: json.RawMessage("true")}}
@@ -36,12 +36,12 @@ func buildButtons(t *testing.T) *accessoryBuilder {
 	built, err := buildAccessory(exposure, Inventory{Entities: entities}, "celsius",
 		func(id string) Entity { return entities[id] }, func(uint64, writeIntent) int { return 0 })
 	require.NoError(t, err)
-	return built
+	return built, entities
 }
 
 func TestHAPButtonsAreNumberedInSlotOrderUnderOneServiceLabel(t *testing.T) {
 	t.Parallel()
-	built := buildButtons(t)
+	built, _ := buildButtons(t)
 	services := built.accessory.Ss
 	require.Len(t, services, 5)
 	assert.Equal(t, service.TypeSwitch, services[1].Type)
@@ -75,8 +75,10 @@ func TestHAPButtonsAreNumberedInSlotOrderUnderOneServiceLabel(t *testing.T) {
 
 func TestHeldRepeatsBecomeOneLongPressAndRepeatedPressesAllNotify(t *testing.T) {
 	t.Parallel()
-	built := buildButtons(t)
-	r := Runtime{accessors: []*accessoryBuilder{built}}
+	built, _ := buildButtons(t)
+	start := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
+	current := start
+	r := Runtime{accessors: []*accessoryBuilder{built}, presses: pressFilter{now: func() time.Time { return current }}}
 	presses := map[string][]any{}
 	for _, button := range built.accessory.Ss[2:4] {
 		entity := map[uint64]string{200: "up", 300: "down"}[button.Id]
@@ -85,7 +87,6 @@ func TestHeldRepeatsBecomeOneLongPressAndRepeatedPressesAllNotify(t *testing.T) 
 				presses[entity] = append(presses[entity], next)
 			})
 	}
-	start := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
 	for _, event := range []struct {
 		entity, name string
 		after        time.Duration
@@ -102,10 +103,68 @@ func TestHeldRepeatsBecomeOneLongPressAndRepeatedPressesAllNotify(t *testing.T) 
 		{"down", "pressed_3x", 6 * time.Second},
 		{"down", "pressed_2x", 7 * time.Second},
 	} {
-		r.applyFact(EntityEventFact{EntityID: event.entity, Name: event.name, ReportedAt: start.Add(event.after)})
+		current = start.Add(event.after)
+		r.applyFact(EntityEventFact{EntityID: event.entity, Name: event.name, ReportedAt: current})
 	}
 	long, single, double := characteristic.ProgrammableSwitchEventLongPress,
 		characteristic.ProgrammableSwitchEventSinglePress, characteristic.ProgrammableSwitchEventDoublePress
 	assert.Equal(t, []any{long, long, long, double}, presses["down"])
 	assert.Equal(t, []any{single, single}, presses["up"], "the same press notifies again")
+}
+
+func TestStaleEntityEventsDoNotPress(t *testing.T) {
+	t.Parallel()
+	built, _ := buildButtons(t)
+	now := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
+	r := Runtime{accessors: []*accessoryBuilder{built}, presses: pressFilter{now: func() time.Time { return now }}}
+	var presses []any
+	built.accessory.Ss[2].C(characteristic.TypeProgrammableSwitchEvent).OnCValueUpdate(
+		func(_ *characteristic.C, next, _ any, _ *http.Request) { presses = append(presses, next) })
+	r.applyFact(EntityEventFact{EntityID: "up", Name: "pressed", ReportedAt: now.Add(-31 * time.Second)})
+	assert.Empty(t, presses, "a press replayed after a Core restart is dropped")
+	r.applyFact(EntityEventFact{EntityID: "up", Name: "pressed", ReportedAt: now.Add(-29 * time.Second)})
+	assert.Equal(t, []any{characteristic.ProgrammableSwitchEventSinglePress}, presses)
+}
+
+func TestHAPButtonReadReportsNoResponseWhenUnreachable(t *testing.T) {
+	t.Parallel()
+	built, entities := buildButtons(t)
+	event := built.accessory.Ss[2].C(characteristic.TypeProgrammableSwitchEvent)
+	read := func() int {
+		value, status := event.ValueRequest(nil)
+		assert.Nil(t, value)
+		return status
+	}
+	assert.Zero(t, read(), "a reachable button reads null")
+	up := entities["up"]
+	for _, tc := range []struct {
+		name   string
+		entity Entity
+	}{
+		{"disabled", Entity{ID: up.ID, Type: up.Type, Enabled: false, Availability: "available"}},
+		{"unavailable", Entity{ID: up.ID, Type: up.Type, Enabled: true, Availability: "unavailable"}},
+	} {
+		entities["up"] = tc.entity
+		assert.Equal(t, hapCommunicationFailure, read(), tc.name)
+	}
+	delete(entities, "up")
+	assert.Equal(t, hapCommunicationFailure, read(), "absent")
+}
+
+func TestHAPSingleButtonHasNoServiceLabel(t *testing.T) {
+	t.Parallel()
+	entities := map[string]Entity{"action": buttonEntity("action", `["single","double","hold","release"]`)}
+	exposure := Exposure{
+		DeviceID: "fixture-switch", Kind: KindSensor, Name: "Remote", AID: 2,
+		Entities: []RoleAssignment{{Role: "button", EntityID: "action"}},
+		Slots:    map[string]uint16{"button/action": 1},
+	}
+	built, err := buildAccessory(exposure, Inventory{Entities: entities}, "celsius",
+		func(id string) Entity { return entities[id] }, func(uint64, writeIntent) int { return 0 })
+	require.NoError(t, err)
+	require.Len(t, built.accessory.Ss, 2)
+	button := built.accessory.Ss[1]
+	assert.Equal(t, service.TypeStatelessProgrammableSwitch, button.Type)
+	assert.True(t, button.Primary)
+	assert.Nil(t, button.C(characteristic.TypeServiceLabelIndex))
 }

@@ -296,15 +296,12 @@ func (rule roleRule) matches(entity Entity) bool {
 				Standard string `json:"standard"`
 			} `json:"scale"`
 		} `json:"state"`
-		Events struct {
-			Names []string `json:"names"`
-		} `json:"events"`
 	}
 	return json.Unmarshal(entity.Support, &support) == nil &&
 		(rule.unit == "" || rule.unit == support.State.Unit) &&
 		(rule.quantity == "" || rule.quantity == support.State.QuantityKind) &&
 		(rule.scale == "" || rule.scale == support.State.Scale.Standard) &&
-		(len(rule.events) == 0 || slices.ContainsFunc(support.Events.Names, func(name string) bool {
+		(len(rule.events) == 0 || slices.ContainsFunc(eventNames(entity), func(name string) bool {
 			return slices.Contains(rule.events, name)
 		}))
 }

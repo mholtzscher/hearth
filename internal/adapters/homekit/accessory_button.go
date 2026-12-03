@@ -3,6 +3,7 @@ package homekit
 import (
 	"cmp"
 	"maps"
+	"net/http"
 	"slices"
 	"time"
 
@@ -16,7 +17,10 @@ const (
 	serviceLabelSlot = 1<<16 - 1
 	// heldRepeatWindow ends a hold that sends no further held event.
 	heldRepeatWindow = 2 * time.Second
-	eventHeld        = "held"
+	// staleEventAge drops presses replayed late, such as those Core queued
+	// while it was down.
+	staleEventAge = 30 * time.Second
+	eventHeld     = "held"
 )
 
 type buttonBinding struct {
@@ -57,6 +61,7 @@ func mapButtons(b *accessoryBuilder) error {
 	for index, item := range buttons {
 		s := service.NewStatelessProgrammableSwitch()
 		s.ProgrammableSwitchEvent.ValidVals = supportedPresses(b.inventory.Entities[item.EntityID])
+		s.ProgrammableSwitchEvent.ValueRequestFunc = b.buttonRead(item.EntityID)
 		if labeled {
 			label := characteristic.NewServiceLabelIndex()
 			if err := label.SetValue(index + 1); err != nil {
@@ -87,16 +92,22 @@ func mapButtons(b *accessoryBuilder) error {
 	return nil
 }
 
+// buttonRead answers HAP reads of a press with null, as HAP requires, or with
+// No Response while the button is unreachable.
+func (b *accessoryBuilder) buttonRead(entityID string) func(*http.Request) (any, int) {
+	return func(*http.Request) (any, int) {
+		if !b.lookup(entityID).reachable() {
+			return nil, hapCommunicationFailure
+		}
+		return nil, 0
+	}
+}
+
 // supportedPresses lists the presses an event source can send, so Apple Home
 // offers only those.
 func supportedPresses(entity Entity) []int {
-	names := supportValue[struct {
-		Events struct {
-			Names []string `json:"names"`
-		} `json:"events"`
-	}](entity).Events.Names
 	var presses []int
-	for _, name := range names {
+	for _, name := range eventNames(entity) {
 		if press, ok := pressEvents()[name]; ok && !slices.Contains(presses, press) {
 			presses = append(presses, press)
 		}
@@ -107,15 +118,33 @@ func supportedPresses(entity Entity) []int {
 
 func pressEventNames() []string { return slices.Sorted(maps.Keys(pressEvents())) }
 
-// pressFilter turns Entity Events into HomeKit presses. A held Z-Wave paddle
-// repeats held until it is released; only the first held of a hold becomes a
-// long press. A hold ends at released, any other event, or a gap of
-// heldRepeatWindow without held.
+// eventNames lists the Entity Event names an event source declares.
+func eventNames(entity Entity) []string {
+	return supportValue[struct {
+		Events struct {
+			Names []string `json:"names"`
+		} `json:"events"`
+	}](entity).Events.Names
+}
+
+// pressFilter turns Entity Events into HomeKit presses. It drops an event
+// reported more than staleEventAge ago. A held Z-Wave paddle repeats held
+// until it is released; only the first held of a hold becomes a long press. A
+// hold ends at released, any other event, or a gap of heldRepeatWindow without
+// held.
 type pressFilter struct {
 	held map[string]time.Time
+	now  func() time.Time // time.Now when nil
 }
 
 func (f *pressFilter) press(event EntityEventFact) (int, bool) {
+	now := time.Now
+	if f.now != nil {
+		now = f.now
+	}
+	if now().Sub(event.ReportedAt) > staleEventAge {
+		return 0, false
+	}
 	last, holding := f.held[event.EntityID]
 	if event.Name != eventHeld {
 		delete(f.held, event.EntityID)
