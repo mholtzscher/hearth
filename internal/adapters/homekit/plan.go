@@ -8,6 +8,7 @@ import (
 	"github.com/mholtzscher/hearth/entitytypes/binarysensorv1"
 	"github.com/mholtzscher/hearth/entitytypes/brightnessv1"
 	"github.com/mholtzscher/hearth/entitytypes/colorhsv1"
+	"github.com/mholtzscher/hearth/entitytypes/colorrgbv1"
 	"github.com/mholtzscher/hearth/entitytypes/colortempv1"
 	"github.com/mholtzscher/hearth/entitytypes/coverv1"
 	"github.com/mholtzscher/hearth/entitytypes/enumsettingv1"
@@ -169,10 +170,15 @@ func collectCandidates(rules []roleRule, entities []Entity) (map[Role][]string, 
 	byRole := make(map[Role][]string, len(rules))
 	claims := make(map[string]int)
 	for _, rule := range rules {
-		for _, entity := range entities {
-			if rule.matches(entity) {
-				byRole[rule.role] = append(byRole[rule.role], entity.ID)
-				claims[entity.ID]++
+		for _, typeID := range rule.entityTypes() {
+			for _, entity := range entities {
+				if entity.Type == typeID && rule.matches(entity) {
+					byRole[rule.role] = append(byRole[rule.role], entity.ID)
+					claims[entity.ID]++
+				}
+			}
+			if len(byRole[rule.role]) > 0 {
+				break
 			}
 		}
 	}
@@ -217,14 +223,21 @@ func (proposal *Proposal) classifyUnassigned(entities []Entity, claims map[strin
 type roleRule struct {
 	role       Role
 	entityType string
-	required   bool
-	repeatable bool
-	unit       string
-	quantity   string
+	// fallbackTypes also fill the role. Inference uses one only when the Device
+	// has no Entity of entityType or of an earlier fallback.
+	fallbackTypes []string
+	required      bool
+	repeatable    bool
+	unit          string
+	quantity      string
+}
+
+func (rule roleRule) entityTypes() []string {
+	return append([]string{rule.entityType}, rule.fallbackTypes...)
 }
 
 func (rule roleRule) matches(entity Entity) bool {
-	if rule.entityType != entity.Type {
+	if !slices.Contains(rule.entityTypes(), entity.Type) {
 		return false
 	}
 	if rule.unit == "" && rule.quantity == "" {
@@ -248,7 +261,7 @@ func roleRules(kind AccessoryKind) []roleRule {
 			{role: roleOn, entityType: powerv1.TypeID, required: true},
 			{role: "brightness", entityType: brightnessv1.TypeID},
 			{role: roleColorTemperature, entityType: colortempv1.TypeID},
-			{role: "color", entityType: colorhsv1.TypeID},
+			{role: "color", entityType: colorhsv1.TypeID, fallbackTypes: []string{colorrgbv1.TypeID}},
 		}
 	case KindSwitch, KindOutlet:
 		return []roleRule{{role: roleOn, entityType: powerv1.TypeID, required: true, repeatable: true}}
