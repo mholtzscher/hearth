@@ -48,27 +48,34 @@ func TestDefaultAccessoryRolesUseCanonicalEntityTypes(t *testing.T) {
 	}
 }
 
-func TestLightColorRolePrefersHueSaturationOverRGB(t *testing.T) {
+func TestLightColorRolePrefersHueSaturationThenRGBThenXY(t *testing.T) {
 	t.Parallel()
 	device := homekit.Device{ID: "device", Kind: "light"}
-	power, hs, rgb := entity("power", "hearth.power/v1"), entity("hs", "hearth.colorhs/v1"),
-		entity("rgb", "hearth.colorrgb/v1")
+	power, hs, rgb, xy := entity("power", "hearth.power/v1"), entity("hs", "hearth.colorhs/v1"),
+		entity("rgb", "hearth.colorrgb/v1"), entity("xy", "hearth.colorxy/v1")
+	for _, tc := range []struct {
+		name     string
+		color    []homekit.Entity
+		chosen   string
+		unmapped []string
+	}{
+		{"RGB only", []homekit.Entity{rgb}, "rgb", nil},
+		{"XY only", []homekit.Entity{xy}, "xy", nil},
+		{"HS and RGB", []homekit.Entity{hs, rgb}, "hs", []string{"rgb"}},
+		{"HS and XY, as Zigbee2MQTT plans", []homekit.Entity{hs, xy}, "hs", []string{"xy"}},
+		{"RGB and XY", []homekit.Entity{rgb, xy}, "rgb", []string{"xy"}},
+	} {
+		proposal := homekit.Propose(device, append([]homekit.Entity{power}, tc.color...), "")
+		assert.Empty(t, proposal.Unresolved, tc.name)
+		assert.Equal(t, []homekit.RoleAssignment{{EntityID: "power", Role: "on"}, {EntityID: tc.chosen, Role: "color"}},
+			proposal.Assigned, tc.name)
+		assert.Equal(t, tc.unmapped, proposal.Unmapped, tc.name)
+	}
 
-	proposal := homekit.Propose(device, []homekit.Entity{power, rgb}, "")
-	assert.Equal(t, []homekit.RoleAssignment{{EntityID: "power", Role: "on"}, {EntityID: "rgb", Role: "color"}},
-		proposal.Assigned)
-
-	both := []homekit.Entity{power, hs, rgb}
-	proposal = homekit.Propose(device, both, "")
-	assert.Empty(t, proposal.Unresolved)
-	assert.Equal(t, []homekit.RoleAssignment{{EntityID: "power", Role: "on"}, {EntityID: "hs", Role: "color"}},
-		proposal.Assigned)
-	assert.Equal(t, []string{"rgb"}, proposal.Unmapped)
-
-	explicit := []homekit.RoleAssignment{{EntityID: "power", Role: "on"}, {EntityID: "rgb", Role: "color"}}
+	explicit := []homekit.RoleAssignment{{EntityID: "power", Role: "on"}, {EntityID: "xy", Role: "color"}}
 	require.NoError(t, homekit.ValidateExposure(homekit.Exposure{
 		DeviceID: device.ID, Kind: homekit.KindLightbulb, Entities: explicit,
-	}, inventory(device, both)), "an explicit assignment overrides the preference")
+	}, inventory(device, []homekit.Entity{power, hs, rgb, xy})), "an explicit assignment overrides the preference")
 }
 
 func TestAirPurifierRequiresExplicitControlAssignments(t *testing.T) {

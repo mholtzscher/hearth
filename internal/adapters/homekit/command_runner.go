@@ -8,8 +8,6 @@ import (
 	"maps"
 	"sync"
 	"time"
-
-	"github.com/mholtzscher/hearth/entitytypes/colorrgbv1"
 )
 
 const (
@@ -233,7 +231,7 @@ func collapseWrites(intents []writeIntent) []writeIntent {
 }
 
 func completedParameters(intent writeIntent, entity Entity) (map[string]any, bool) {
-	if intent.Group == groupHSV && entity.Type == colorrgbv1.TypeID {
+	if intent.Group == groupHSV && convertsColor(entity) {
 		return colorParameters(intent.Parameters, entity)
 	}
 	keys := map[string][]string{groupHSV: {"hue", "saturation"}, groupTemperatureRange: {"low", "high"}}[intent.Group]

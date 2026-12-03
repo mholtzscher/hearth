@@ -90,6 +90,33 @@ func TestRGBLightBatchSendsOneRGBWriteFromHueAndSaturation(t *testing.T) {
 	})
 }
 
+func TestXYLightBatchSendsOneXYWriteFromHueAndSaturation(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		calls := make(chan executedWrite, 1)
+		runner := newCommandRunner(t.Context(), recordingExecutor{writes: calls},
+			func(string) Entity {
+				return Entity{Type: "hearth.colorxy/v1", Enabled: true, Availability: "available",
+					State: &EntityState{Value: json.RawMessage(`{"active":true,"x":3127,"y":3290}`)}}
+			}, slog.New(slog.DiscardHandler))
+		defer runner.close()
+		hue := integerWriter("color", "hue", groupHSV, "hue", 0, maxHue)
+		saturation := integerWriter("color", "saturation", groupHSV, "saturation", 0, maxPercent)
+		for _, write := range []func() (writeIntent, int){
+			func() (writeIntent, int) { return hue(float64(120)) },
+			func() (writeIntent, int) { return saturation(float64(100)) },
+		} {
+			intent, status := write()
+			require.Zero(t, status)
+			require.Zero(t, runner.submit(2, intent))
+		}
+		time.Sleep(writeBatchWindow)
+		synctest.Wait()
+		require.Len(t, calls, 1)
+		assert.Equal(t, executedWrite{"color", "set", map[string]any{"x": int64(3000), "y": int64(6000)}}, <-calls)
+	})
+}
+
 func TestLightOffSuppressesSiblingWritesAndSignalsFailure(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
