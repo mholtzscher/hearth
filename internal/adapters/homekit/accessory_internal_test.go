@@ -328,6 +328,18 @@ func TestHAPCarbonDioxideSensorIsAbnormalFromOneThousandPPM(t *testing.T) {
 	require.Len(t, events, 1)
 	assert.Equal(t, characteristic.CarbonDioxideDetectedCO2LevelsAbnormal, <-events)
 	assertHAPValue(t, level, read, 1000.0)
+	for _, tc := range []struct {
+		reading  string
+		level    float64
+		detected int
+	}{
+		{"250000", 100000, characteristic.CarbonDioxideDetectedCO2LevelsAbnormal},
+		{"-5", 0, characteristic.CarbonDioxideDetectedCO2LevelsNormal},
+	} {
+		entity.State = &EntityState{Value: json.RawMessage(tc.reading)}
+		assertHAPValue(t, level, read, tc.level)
+		assertHAPValue(t, detected, read, tc.detected)
+	}
 }
 
 func TestHAPBatteryServiceReportsLevelAndLowBatteryBelowTwentyPercent(t *testing.T) {

@@ -86,6 +86,7 @@ are exposed. Without a `mode` assignment, the bridge presents a read-only
 Manual mode. A garage cover uses WindowCovering; the bridge does not report
 obstruction status or certify that the door is physically closed. A switch
 exposed as an outlet derives `OutletInUse` from power state, not measured draw.
+Apple Home reports abnormal CO2 from 1000 ppm.
 
 A color light uses its hue and saturation Entity, or else its RGB Entity, or
 else its XY chromaticity Entity. HomeKit sets an RGB color at full value and
