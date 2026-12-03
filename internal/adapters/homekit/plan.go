@@ -34,6 +34,7 @@ const (
 	roleClass            Role = "binary_sensor"
 	roleIlluminance      Role = "illuminance"
 	roleBattery          Role = "battery"
+	roleCarbonDioxide    Role = "carbon_dioxide"
 
 	quantityBattery = "battery_level"
 )
@@ -327,6 +328,10 @@ func kindRoleRules(kind AccessoryKind) []roleRule {
 			{
 				role: roleIlluminance, entityType: numericsensorv1.TypeID, repeatable: true,
 				unit: "lx", quantity: "illuminance",
+			},
+			{
+				role: roleCarbonDioxide, entityType: numericsensorv1.TypeID, repeatable: true,
+				unit: "ppm", quantity: "carbon_dioxide",
 			},
 			{role: "contact", entityType: binarysensorv1.TypeID, repeatable: true},
 			{role: "motion", entityType: binarysensorv1.TypeID, repeatable: true},
