@@ -258,6 +258,9 @@ func TestCharacteristicIIDOffsetsAreAppendOnly(t *testing.T) {
 		characteristic.TypeCarbonDioxideDetected:    44,
 		characteristic.TypeCarbonDioxideLevel:       45,
 		characteristic.TypePM10Density:              46,
+		characteristic.TypeProgrammableSwitchEvent:  47,
+		characteristic.TypeServiceLabelIndex:        48,
+		characteristic.TypeServiceLabelNamespace:    49,
 	} {
 		assert.Equal(t, offset, slices.Index(characteristicIDs(), typeID), typeID)
 	}

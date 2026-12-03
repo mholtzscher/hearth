@@ -19,6 +19,7 @@ type accessoryBuilder struct {
 	submit      func(uint64, writeIntent) int
 	accessory   *accessory.A
 	bindings    []characteristicBinding
+	buttons     []buttonBinding
 }
 
 type characteristicBinding struct {
@@ -53,6 +54,9 @@ func buildAccessory(
 		accessory:   a,
 	}
 	if err := b.addMappedServices(); err != nil {
+		return nil, err
+	}
+	if err := mapButtons(b); err != nil {
 		return nil, err
 	}
 	if err := mapBattery(b); err != nil {
@@ -275,5 +279,8 @@ func characteristicIDs() []string {
 		characteristic.TypeCarbonDioxideDetected,
 		characteristic.TypeCarbonDioxideLevel,
 		characteristic.TypePM10Density,
+		characteristic.TypeProgrammableSwitchEvent,
+		characteristic.TypeServiceLabelIndex,
+		characteristic.TypeServiceLabelNamespace,
 	}
 }

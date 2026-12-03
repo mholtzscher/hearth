@@ -225,3 +225,14 @@ func TestStoreRejectsCorruptAllocations(t *testing.T) {
 		}
 	}
 }
+
+func TestSlotAllocationNeverReachesTheServiceLabelSlot(t *testing.T) {
+	t.Parallel()
+	exposure := Exposure{
+		Entities: []RoleAssignment{{Role: "button", EntityID: "next"}},
+		Slots:    map[string]uint16{"on/power": serviceLabelSlot - 1},
+	}
+	if allocateSlots(&exposure) == nil || exposure.Slots["button/next"] != 0 {
+		t.Fatalf("allocated a slot past the reserved ServiceLabel slot: %v", exposure.Slots)
+	}
+}

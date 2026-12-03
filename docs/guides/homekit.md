@@ -103,6 +103,11 @@ one, and Apple Home warns below 20 %. A battery alone does not make a Device
 an accessory. If a Device reports more than one battery reading, the bridge
 leaves them unmapped; assign one to `battery` yourself.
 
+Zigbee2MQTT remote actions and Z-Wave Central Scenes become HomeKit buttons on
+switch and sensor accessories. Single, double, and held presses can run Apple
+Home automations; other events, such as triple taps and releases, are ignored.
+A held Z-Wave paddle sends one long press per hold.
+
 A bridge upgrade can support Entities that an exposed Device already has. To
 add them, invoke `expose_device` for the Device again with the same `kind`
 that `list_accessories` shows, and the same `name` if you set one. Omitting

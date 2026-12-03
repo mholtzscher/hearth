@@ -37,3 +37,15 @@ func TestInventoryFactDoesNotReplaceNewerStateOrReadMetadata(t *testing.T) {
 	assert.False(t, inventory.applyFact(fact), "repeat Observation ID")
 	assert.JSONEq(t, "false", string(inventory.Entities[entityID].State.Value))
 }
+
+func TestEventSourceIsReachableWithoutState(t *testing.T) {
+	t.Parallel()
+	button := Entity{Type: "hearth.enumevent/v1", Enabled: true, Availability: "available"}
+	assert.True(t, button.reachable())
+	button.Availability = "unavailable"
+	assert.False(t, button.reachable())
+	button.Availability, button.Enabled = "available", false
+	assert.False(t, button.reachable())
+	power := Entity{Type: "hearth.power/v1", Enabled: true, Availability: "available"}
+	assert.False(t, power.reachable(), "an Entity with State waits for it")
+}
