@@ -1,7 +1,6 @@
 package homekit
 
 import (
-	"math"
 	"slices"
 
 	"github.com/brutella/hap/characteristic"
@@ -34,13 +33,7 @@ func mapAirPurifier(b *accessoryBuilder) error {
 		density.Unit = characteristic.UnitMicrogramsPerCubicMeter
 		quality.AddC(density.C)
 		b.bind(density.C, pm.EntityID, readNumber, nil)
-		b.bind(quality.AirQuality.C, pm.EntityID, func(e Entity) (any, bool) {
-			v, ok := stateValue[float64](e)
-			if !ok || math.IsNaN(v) {
-				return nil, false
-			}
-			return airQuality(v), true
-		}, nil)
+		b.bind(quality.AirQuality.C, pm.EntityID, readPMAirQuality, nil)
 		if err := b.addService(slot(pm), quality.S, false); err != nil {
 			return err
 		}

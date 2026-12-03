@@ -23,6 +23,10 @@ const (
 	qualityFair           = 3
 	qualityInferior       = 4
 	qualityPoor           = 5
+	aqiGood               = 50
+	aqiModerate           = 100
+	aqiSensitive          = 150
+	aqiUnhealthy          = 200
 	tenthsPerCelsius      = 10
 	minLightLevel         = 0.0001
 	maxLightLevel         = 100000
@@ -94,6 +98,23 @@ func airQuality(pm float64) int {
 	case pm <= pmFair:
 		return qualityFair
 	case pm <= pmInferior:
+		return qualityInferior
+	default:
+		return qualityPoor
+	}
+}
+
+// aqiAirQuality maps US AQI categories to HomeKit: good is excellent, moderate
+// good, unhealthy for sensitive groups fair, unhealthy inferior, and worse poor.
+func aqiAirQuality(aqi float64) int {
+	switch {
+	case aqi <= aqiGood:
+		return qualityExcellent
+	case aqi <= aqiModerate:
+		return qualityGood
+	case aqi <= aqiSensitive:
+		return qualityFair
+	case aqi <= aqiUnhealthy:
 		return qualityInferior
 	default:
 		return qualityPoor

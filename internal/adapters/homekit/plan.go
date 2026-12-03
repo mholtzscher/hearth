@@ -16,6 +16,8 @@ import (
 	"github.com/mholtzscher/hearth/entitytypes/lockv1"
 	"github.com/mholtzscher/hearth/entitytypes/numericsensorv1"
 	"github.com/mholtzscher/hearth/entitytypes/powerv1"
+	"github.com/mholtzscher/hearth/entitytypes/quantitykind"
+	"github.com/mholtzscher/hearth/entitytypes/quantityscale"
 	"github.com/mholtzscher/hearth/entitytypes/relativehumidityv1"
 	"github.com/mholtzscher/hearth/entitytypes/temperaturev1"
 	"github.com/mholtzscher/hearth/entitytypes/thermostatv1"
@@ -35,8 +37,11 @@ const (
 	roleIlluminance      Role = "illuminance"
 	roleBattery          Role = "battery"
 	roleCarbonDioxide    Role = "carbon_dioxide"
+	rolePM10             Role = "pm10"
+	roleAQI              Role = "aqi"
 
-	quantityBattery = "battery_level"
+	quantityBattery         = "battery_level"
+	microgramsPerCubicMeter = "µg/m³"
 )
 
 // Proposal describes assignments that can be inferred without using display names.
@@ -180,6 +185,9 @@ func collectCandidates(rules []roleRule, entities []Entity) (map[Role][]string, 
 	byRole := make(map[Role][]string, len(rules))
 	claims := make(map[string]int)
 	for _, rule := range rules {
+		if rule.explicit {
+			continue
+		}
 		for _, typeID := range rule.entityTypes() {
 			for _, entity := range entities {
 				if entity.Type == typeID && rule.matches(entity) && !rule.inferenceExcludes(entity) {
@@ -242,8 +250,13 @@ type roleRule struct {
 	fallbackTypes []string
 	required      bool
 	repeatable    bool
-	unit          string
-	quantity      string
+	// explicit roles are filled only by an operator's assignment, because no
+	// Entity metadata identifies them.
+	explicit bool
+	unit     string
+	quantity string
+	// scale is the numericsensor/v1 scale standard a matching Entity declares.
+	scale string
 	// notInferredFrom is a quantity kind that inference never assigns to the
 	// role; an explicit assignment still matches.
 	notInferredFrom string
@@ -268,18 +281,22 @@ func (rule roleRule) matches(entity Entity) bool {
 	if !slices.Contains(rule.entityTypes(), entity.Type) {
 		return false
 	}
-	if rule.unit == "" && rule.quantity == "" {
+	if rule.unit == "" && rule.quantity == "" && rule.scale == "" {
 		return true
 	}
 	var support struct {
 		State struct {
 			Unit         string `json:"unit"`
 			QuantityKind string `json:"quantity_kind"`
+			Scale        struct {
+				Standard string `json:"standard"`
+			} `json:"scale"`
 		} `json:"state"`
 	}
 	return json.Unmarshal(entity.Support, &support) == nil &&
 		(rule.unit == "" || rule.unit == support.State.Unit) &&
-		(rule.quantity == "" || rule.quantity == support.State.QuantityKind)
+		(rule.quantity == "" || rule.quantity == support.State.QuantityKind) &&
+		(rule.scale == "" || rule.scale == support.State.Scale.Standard)
 }
 
 // roleRules lists the roles of an accessory kind, including the battery role
@@ -318,7 +335,12 @@ func kindRoleRules(kind AccessoryKind) []roleRule {
 			{role: roleMode, entityType: enumsettingv1.TypeID},
 			{role: roleSpeed, entityType: enumsettingv1.TypeID},
 			{role: roleChildLock, entityType: powerv1.TypeID},
-			{role: rolePM25, entityType: numericsensorv1.TypeID, unit: "µg/m³", quantity: "particulate_matter"},
+			{
+				role:       rolePM25,
+				entityType: numericsensorv1.TypeID,
+				unit:       microgramsPerCubicMeter,
+				quantity:   quantitykind.ParticulateMatter,
+			},
 			{role: roleFilter, entityType: numericsensorv1.TypeID, unit: "%", notInferredFrom: quantityBattery},
 		}
 	case KindSensor:
@@ -333,6 +355,18 @@ func kindRoleRules(kind AccessoryKind) []roleRule {
 				role: roleCarbonDioxide, entityType: numericsensorv1.TypeID, repeatable: true,
 				unit: "ppm", quantity: "carbon_dioxide",
 			},
+			{
+				role:       rolePM25,
+				entityType: numericsensorv1.TypeID,
+				unit:       microgramsPerCubicMeter,
+				quantity:   quantitykind.ParticulateMatter,
+				scale:      quantityscale.StandardEPAPM25,
+			},
+			{
+				role: rolePM10, entityType: numericsensorv1.TypeID, explicit: true,
+				unit: microgramsPerCubicMeter, quantity: quantitykind.ParticulateMatter,
+			},
+			{role: roleAQI, entityType: numericsensorv1.TypeID, unit: "index", quantity: "air_quality_index"},
 			{role: "contact", entityType: binarysensorv1.TypeID, repeatable: true},
 			{role: "motion", entityType: binarysensorv1.TypeID, repeatable: true},
 			{role: "occupancy", entityType: binarysensorv1.TypeID, repeatable: true},

@@ -128,6 +128,35 @@ func TestSensorDeviceWithOnlyNumericReadingsExposesSupportedOnes(t *testing.T) {
 		"a reading HomeKit cannot show leaves nothing to expose")
 }
 
+func TestAirQualitySensorInfersPM25AndAQIButNotPM10(t *testing.T) {
+	t.Parallel()
+	device := homekit.Device{ID: "device", Kind: "sensor"}
+	pm25 := numeric("pm25", "particulate_matter", "µg/m³")
+	pm25.Support = json.RawMessage(`{"state":{"quantity_kind":"particulate_matter","unit":"µg/m³",
+		"scale":{"standard":"epa_pm25_2024"}}}`)
+	entities := []homekit.Entity{
+		pm25, numeric("pm10", "particulate_matter", "µg/m³"), numeric("aqi", "air_quality_index", "index"),
+	}
+	proposal := homekit.Propose(device, entities, "")
+	assert.Empty(t, proposal.Unresolved)
+	assert.Equal(t, []homekit.RoleAssignment{{EntityID: "pm25", Role: "pm25"}, {EntityID: "aqi", Role: "aqi"}},
+		proposal.Assigned)
+	assert.Equal(t, []string{"pm10"}, proposal.Unmapped, "PM1, PM4 and PM10 share metadata, so PM10 is explicit")
+
+	explicit := []homekit.RoleAssignment{
+		{EntityID: "pm25", Role: "pm25"}, {EntityID: "pm10", Role: "pm10"}, {EntityID: "aqi", Role: "aqi"},
+	}
+	require.NoError(t, homekit.ValidateExposure(homekit.Exposure{
+		DeviceID: device.ID, Kind: homekit.KindSensor, Entities: explicit,
+	}, inventory(device, entities)))
+	var planErr *homekit.PlanError
+	require.ErrorAs(t, homekit.ValidateExposure(homekit.Exposure{
+		DeviceID: device.ID, Kind: homekit.KindSensor,
+		Entities: []homekit.RoleAssignment{{EntityID: "pm10", Role: "pm25"}},
+	}, inventory(device, entities)), &planErr, "PM2.5 needs the EPA PM2.5 scale")
+	assert.Equal(t, "entity_type_mismatch", planErr.Reason)
+}
+
 func TestEveryAccessoryKindTakesABatteryButNotABatteryAlone(t *testing.T) {
 	t.Parallel()
 	battery := numeric("battery", "battery_level", "%")
