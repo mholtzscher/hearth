@@ -17,8 +17,13 @@ import (
 const (
 	deviceFactStream      = "HEARTH_DEVICE_FACTS_V1"
 	observationFactFilter = "hearth.v1.core.fact.entity.*.observation.*"
+	entityEventFactFilter = "hearth.v1.core.fact.entity.*.entity-event.*"
 	factInactiveThreshold = 2 * time.Minute
 )
+
+// Fact is a validated Device Fact delivery: an ObservationFact or an
+// EntityEventFact.
+type Fact interface{ deviceFact() }
 
 // ObservationFact is a validated Observation delivery. The HTTP read remains
 // authoritative for inventory and availability.
@@ -28,6 +33,17 @@ type ObservationFact struct {
 	Value         json.RawMessage
 	ObservedAt    time.Time
 }
+
+// EntityEventFact is a validated Entity Event delivery, such as a button press.
+type EntityEventFact struct {
+	EntityID   string
+	EventID    string
+	Name       string
+	ReportedAt time.Time
+}
+
+func (ObservationFact) deviceFact() {}
+func (EntityEventFact) deviceFact() {}
 
 // FactSource opens an ephemeral stream reader for each reconciliation generation.
 type FactSource struct {
@@ -59,11 +75,11 @@ func (source *FactSource) Open(ctx context.Context) (*FactFeed, error) {
 		DeliverPolicy:     jetstream.DeliverNewPolicy,
 		AckPolicy:         jetstream.AckExplicitPolicy,
 		MaxAckPending:     1,
-		FilterSubject:     observationFactFilter,
+		FilterSubjects:    []string{observationFactFilter, entityEventFactFilter},
 		InactiveThreshold: factInactiveThreshold,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("create Observation Fact consumer: %w", err)
+		return nil, fmt.Errorf("create Device Fact consumer: %w", err)
 	}
 	return &FactFeed{source: source, stream: stream, consumer: consumer}, nil
 }
@@ -77,18 +93,18 @@ type FactFeed struct {
 
 // Run delivers matching Facts in broker order. A broken consumer ends the
 // generation so the runtime can open a new feed and reload HTTP inventory.
-func (feed *FactFeed) Run(ctx context.Context, deliver func(context.Context, ObservationFact) error) error {
+func (feed *FactFeed) Run(ctx context.Context, deliver func(context.Context, Fact) error) error {
 	reader, err := feed.consumer.Messages(
 		jetstream.PullMaxMessages(1), jetstream.WithMessagesErrOnMissingHeartbeat(true),
 	)
 	if err != nil {
-		return fmt.Errorf("open Observation Fact iterator: %w", err)
+		return fmt.Errorf("open Device Fact iterator: %w", err)
 	}
 	defer reader.Stop()
 	for {
 		message, nextErr := reader.Next(jetstream.NextContext(ctx))
 		if nextErr != nil {
-			return fmt.Errorf("receive Observation Fact: %w", nextErr)
+			return fmt.Errorf("receive Device Fact: %w", nextErr)
 		}
 		if applyErr := feed.apply(ctx, message, deliver); applyErr != nil {
 			return applyErr
@@ -100,27 +116,38 @@ func (feed *FactFeed) Run(ctx context.Context, deliver func(context.Context, Obs
 func (feed *FactFeed) Close(ctx context.Context) error {
 	err := feed.stream.DeleteConsumer(ctx, feed.consumer.CachedInfo().Name)
 	if err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
-		return fmt.Errorf("delete Observation Fact consumer: %w", err)
+		return fmt.Errorf("delete Device Fact consumer: %w", err)
 	}
 	return nil
 }
 
 func (feed *FactFeed) apply(
-	ctx context.Context, message jetstream.Msg, deliver func(context.Context, ObservationFact) error,
+	ctx context.Context, message jetstream.Msg, deliver func(context.Context, Fact) error,
 ) error {
-	fact, err := decodeObservationFact(
+	fact, err := decodeFact(
 		feed.source.validator, message.Subject(), message.Headers().Get(jetstream.MsgIDHeader), message.Data(),
 	)
 	if err != nil {
-		feed.source.logger.WarnContext(ctx, "Observation Fact discarded",
+		feed.source.logger.WarnContext(ctx, "Device Fact discarded",
 			slog.String("event", "homekit.fact_discarded"), slog.String("error_code", "invalid_fact"))
 	} else if err = deliver(ctx, fact); err != nil {
 		return err
 	}
 	if err = message.Ack(); err != nil {
-		return fmt.Errorf("acknowledge Observation Fact: %w", err)
+		return fmt.Errorf("acknowledge Device Fact: %w", err)
 	}
 	return nil
+}
+
+func decodeFact(validator *contractsv1.Validator, subject, messageID string, payload []byte) (Fact, error) {
+	route, err := natswire.ParseDeviceFactSubject(subject)
+	if err != nil {
+		return nil, errors.New("expected a Device Fact subject")
+	}
+	if route.Family == natswire.DeviceFactFamilyEntityEvent {
+		return decodeEntityEventFact(validator, route, messageID, payload)
+	}
+	return decodeObservationFact(validator, route, messageID, payload)
 }
 
 type observationFactData struct {
@@ -132,12 +159,8 @@ type observationFactData struct {
 }
 
 func decodeObservationFact(
-	validator *contractsv1.Validator, subject, messageID string, payload []byte,
+	validator *contractsv1.Validator, route natswire.DeviceFactRoute, messageID string, payload []byte,
 ) (ObservationFact, error) {
-	route, err := natswire.ParseDeviceFactSubject(subject)
-	if err != nil || route.Family != natswire.DeviceFactFamilyObservation {
-		return ObservationFact{}, errors.New("expected an Observation Fact subject")
-	}
 	envelope, err := natswire.Decode[observationFactData](validator, contractsv1.ObservationFactSchemaID, payload)
 	if err != nil {
 		return ObservationFact{}, errors.New("invalid Observation Fact envelope")
@@ -149,5 +172,29 @@ func decodeObservationFact(
 	}
 	return ObservationFact{
 		EntityID: data.EntityID, ObservationID: data.ObservationID, Value: data.Value, ObservedAt: data.ObservedAt,
+	}, nil
+}
+
+type entityEventFactData struct {
+	EventID    string    `json:"event_id"`
+	EntityID   string    `json:"entity_id"`
+	Name       string    `json:"name"`
+	ReportedAt time.Time `json:"reported_at"`
+}
+
+func decodeEntityEventFact(
+	validator *contractsv1.Validator, route natswire.DeviceFactRoute, messageID string, payload []byte,
+) (EntityEventFact, error) {
+	envelope, err := natswire.Decode[entityEventFactData](validator, contractsv1.EntityEventFactSchemaID, payload)
+	if err != nil {
+		return EntityEventFact{}, errors.New("invalid Entity Event Fact envelope")
+	}
+	data := envelope.Data
+	if route.EntityID != data.EntityID || route.Variant != data.Name || messageID != envelope.ID ||
+		envelope.CausationID == nil || *envelope.CausationID != data.EventID {
+		return EntityEventFact{}, errors.New("mismatched Entity Event Fact routing or evidence")
+	}
+	return EntityEventFact{
+		EntityID: data.EntityID, EventID: data.EventID, Name: data.Name, ReportedAt: data.ReportedAt,
 	}, nil
 }

@@ -30,11 +30,11 @@ iPhone / Apple home hub
     <-- HAP over TCP + mDNS -->  hearth-adapter-homekit
         --> Adapter SDK Session (claim, heartbeat, health, Functions) --> Core NATS --> hearthd
         --> Core HTTP /v1 (Devices, Entities, Commands) ------------------------------> hearthd
-        <-- Device Fact stream HEARTH_DEVICE_FACTS_V1 (observation family) <---------- hearthd
+        <-- Device Fact stream HEARTH_DEVICE_FACTS_V1 (observation and entity-event) <-- hearthd
 ```
 
 1. **Adapter Session.** It claims an Adapter instance, reports Adapter health, and registers five Functions: `list_accessories`, `expose_device`, `unexpose_device`, `pairing_info` and `reset_pairing`. It registers no Devices or Entities.
-2. **Core client.** It reads Devices and Entities over HTTP with canonical units. It applies live State from an ephemeral JetStream consumer on observation Facts. It sends iPhone writes as Commands over HTTP.
+2. **Core client.** It reads Devices and Entities over HTTP with canonical units. It applies live State and button presses from an ephemeral JetStream consumer on observation and Entity Event Facts. It sends iPhone writes as Commands over HTTP.
 
 Use [`github.com/brutella/hap`](https://github.com/brutella/hap) v0.0.35 (Apache-2.0). Its last commit was October 2024, and it has open reports about bridged state synchronization and pairing listing. If the implementation or real-device acceptance hits a library defect, copy the library into `internal/third_party/hap` with its license and notice, rewrite the imports, and fix it there. The household expects this to happen.
 
@@ -42,7 +42,7 @@ The process keeps one data directory that only it writes. It holds HAP pairing k
 
 ### V1 includes
 
-- Accessory kinds: Lightbulb, Switch, Outlet, LockMechanism, WindowCovering, Thermostat, AirPurifier (with AirQualitySensor and FilterMaintenance), and sensor accessories with TemperatureSensor, HumiditySensor, LightSensor, CarbonDioxideSensor, AirQualitySensor, ContactSensor, MotionSensor, OccupancySensor and LeakSensor services. Any accessory may add a BatteryService.
+- Accessory kinds: Lightbulb, Switch, Outlet, LockMechanism, WindowCovering, Thermostat, AirPurifier (with AirQualitySensor and FilterMaintenance), and sensor accessories with TemperatureSensor, HumiditySensor, LightSensor, CarbonDioxideSensor, AirQualitySensor, ContactSensor, MotionSensor, OccupancySensor and LeakSensor services. Any accessory may add a BatteryService. Switch and sensor accessories may add StatelessProgrammableSwitch buttons.
 - One bridge per Adapter instance, at most 149 exposed accessories.
 - Exposure controlled only through Functions. Only Devices that the Agent or an operator explicitly exposes appear in HomeKit.
 - Live State through Device Facts, plus a periodic full HTTP resync for availability, enablement, support and names.
@@ -150,7 +150,7 @@ Identifier rules:
 
 - The bridge accessory has AID 1. Exposed Devices receive AIDs from a counter starting at 2. The counter only increases, and AIDs are never reused.
 - `unexpose_device` moves the exposure's AID and service slots into a `retired` map. Exposing the same Device again restores them, so Home can reattach its room and scene assignments.
-- Each service in an accessory has a persisted slot keyed by `role/entity_id`. The service IID is `slot * 100`, and each characteristic IID is the service IID plus a fixed offset from a per-characteristic table in code. AccessoryInformation always uses slot 0. The offset table is append-only.
+- Each service in an accessory has a persisted slot keyed by `role/entity_id`. The service IID is `slot * 100`, and each characteristic IID is the service IID plus a fixed offset from a per-characteristic table in code. AccessoryInformation always uses slot 0, and the ServiceLabel of a multi-button accessory uses the reserved slot 65535. The offset table is append-only.
 - A Device's canonical ID is the accessory serial number. The Device display name or the exposure's `name` override is the initial accessory name. After pairing, Home keeps its own names, so a later Hearth rename does not rename the accessory in Home.
 
 `reset_pairing` stops the current HAP server and atomically persists a new pairing generation, setup code, and setup ID. The new server uses a new private directory (`hap-1/`, `hap-2/`, and so on); older generations are retired and removed. Exposures and identifier allocations stay in `bridge.json`. If the file rename has happened but directory sync fails, the Function returns an uncertain outcome rather than claiming rollback.
@@ -162,13 +162,15 @@ An exposure maps one Hearth Device to one HomeKit accessory. Each of the Device'
 | Kind | Default for Device kind | Roles (required in bold) | Entity types |
 | --- | --- | --- | --- |
 | `lightbulb` | `light` | **`on`**, `brightness`, `color_temperature`, `color` | `power/v1`, `brightness/v1`, `colortemp/v1`, `colorhs/v1`, `colorrgb/v1` or `colorxy/v1` |
-| `switch` | `relay` | **`on`** (one or more) | `power/v1` |
+| `switch` | `relay` | **`on`** (one or more), `button` (repeatable) | `power/v1`, `enumevent/v1` |
 | `outlet` | none | **`on`** (one or more) | `power/v1` |
 | `lock` | `lock` | **`lock`** | `lock/v1` |
 | `window_covering` | `cover` | **`position`** | `cover/v1` |
 | `thermostat` | `thermostat` | **`thermostat`** | `thermostat/v1` |
 | `air_purifier` | `air-purifier` | **`active`**, `mode`, `speed`, `child_lock`, `pm25`, `filter_life` | `power/v1`, `enumsetting/v1`, `enumsetting/v1`, `power/v1`, `numericsensor/v1` with quantity kind `particulate_matter`, `numericsensor/v1` with unit `%` |
-| `sensor` | `sensor` | at least one of `temperature`, `humidity`, `illuminance`, `carbon_dioxide`, `pm25`, `pm10`, `aqi`, `contact`, `motion`, `occupancy`, `leak` (each repeatable except the three air quality roles) | `temperature/v1`, `relativehumidity/v1`, `numericsensor/v1` with quantity kind `illuminance` in `lx`, `numericsensor/v1` with quantity kind `carbon_dioxide` in `ppm`; `particulate_matter` in `µg/m³` with scale standard `epa_pm25_2024`; `particulate_matter` in `µg/m³` (explicit only); `air_quality_index` in `index` with scale standard `us_aqi`; `binarysensor/v1` for the last four |
+| `sensor` | `sensor` | at least one of `temperature`, `humidity`, `illuminance`, `carbon_dioxide`, `pm25`, `pm10`, `aqi`, `button`, `contact`, `motion`, `occupancy`, `leak` (each repeatable except the three air quality roles) | `temperature/v1`, `relativehumidity/v1`, `numericsensor/v1` with quantity kind `illuminance` in `lx`, `numericsensor/v1` with quantity kind `carbon_dioxide` in `ppm`; `particulate_matter` in `µg/m³` with scale standard `epa_pm25_2024`; `particulate_matter` in `µg/m³` (explicit only); `air_quality_index` in `index` with scale standard `us_aqi`; `enumevent/v1`; `binarysensor/v1` for the last four |
+
+A `button` Entity must list at least one event name that HomeKit can show (see [Buttons](#buttons)).
 
 Every kind also accepts one `battery`: `numericsensor/v1` with quantity kind `battery_level` in `%`. It does not count toward a sensor's required role. Inference never assigns a `battery_level` reading to an air purifier's `filter_life`, though an explicit assignment may. When a Device has more than one battery reading, inference lists them as unmapped instead of ambiguous, so the rest of the exposure is not blocked.
 
@@ -276,6 +278,18 @@ If `mode` is not assigned, the target mode reads Manual but is not writable. Thi
 
 `inverted` is rejected with `entity_type_mismatch` on any role that is not backed by `binarysensor/v1`.
 
+### Buttons
+
+Each `button` gives a `StatelessProgrammableSwitch` whose `ProgrammableSwitchEvent` follows the Entity's Entity Events:
+
+| Entity Event | HomeKit press |
+| --- | --- |
+| `single`, `pressed` | single |
+| `double`, `pressed_2x` | double |
+| `hold`, `held` | long |
+
+Other names, such as `release`, `released` and `pressed_3x`, are ignored. The characteristic's valid values list only the presses the Entity's event names allow. A held Z-Wave paddle repeats `held`. Only the first `held` of a hold is a long press. The hold ends at any other event from that Entity, or when no `held` arrives for 2 seconds by the events' `reported_at`. Several buttons are numbered by their persisted slot order with `ServiceLabelIndex` under one `ServiceLabel` service with arabic numerals. That service uses the reserved slot 65535, which the store never allocates. Event sources have no State, so a button counts as reachable when it is enabled and available. A read of `ProgrammableSwitchEvent` returns null, or `-70402` while the button is unreachable. The bridge drops an Entity Event reported more than 30 seconds before it handles it, comparing the bridge's clock with the event's `reported_at`. Core's Entity Event stream keeps events for 7 days and delivers from its start, so presses queued while Core was down would otherwise replay after a restart.
+
 ### Battery
 
 `battery` gives a secondary `BatteryService`. `BatteryLevel` is the reading rounded to a whole percent and clamped to 0–100. `StatusLowBattery` is low when that level is below 20. `ChargingState` is always not chargeable because Hearth has no charging evidence.
@@ -291,12 +305,13 @@ latest[entity_id] = {value, observation_id, observed_at, availability, enabled}
 - The inventory read sets every field.
 - An observation Fact sets `value`, `observation_id` and `observed_at` when the Fact's `observed_at` is not earlier than the stored one. Core assigns `observed_at` on receipt, so it agrees with Core receive order except across clock adjustments (`docs/reference/state-changes.md:20`). An earlier Fact is dropped.
 - A Fact for an Entity that no exposure backs is ignored.
+- An Entity Event Fact changes no State. It presses the buttons that the Entity backs, as described in [Buttons](#buttons).
 - Facts carry no availability or enablement. The resync loop reads them every `resync_interval`.
 - A resync that finds a changed value, availability, enablement, support or Device presence updates the projection. A support change that alters an accessory's characteristics, or a Device or Entity that appears or disappears, triggers a rebuild.
 
-The Fact consumer is an ephemeral, ordered JetStream consumer on `HEARTH_DEVICE_FACTS_V1`. It filters to `hearth.v1.core.fact.entity.*.observation.*`, uses `DeliverNewPolicy` and leaves no durable state on the broker. It decodes envelopes with `internal/contracts/v1/natswire` and validates payloads against `contracts/v1` `ObservationFactSchemaID`. After any consumer interruption, the bridge re-creates the consumer and runs a full resync, because Facts published during the gap are lost.
+The Fact consumer is an ephemeral JetStream consumer on `HEARTH_DEVICE_FACTS_V1`. It filters to `hearth.v1.core.fact.entity.*.observation.*` and `hearth.v1.core.fact.entity.*.entity-event.*`, starts at new messages (`DeliverNewPolicy`) and leaves no durable state on the broker. It acknowledges each Fact explicitly after handing it to the coordinator and allows one unacknowledged Fact at a time (`MaxAckPending` 1). It keeps the default ack wait, so a Fact left unacknowledged that long can be redelivered. It decodes envelopes with `internal/contracts/v1/natswire` and validates payloads against `contracts/v1` `ObservationFactSchemaID` or `EntityEventFactSchemaID`. After any consumer interruption, the bridge re-creates the consumer and runs a full resync, because Facts published during the gap are lost.
 
-A characteristic is reachable when its Entity exists, is enabled, has non-null State and has availability `available` or `unknown`. Reads of an unreachable characteristic return HAP status `-70402`. In practice the Home app then shows "No Response" for the accessory.
+A characteristic is reachable when its Entity exists, is enabled, has non-null State and has availability `available` or `unknown`. Event sources have no State, so they need only the other conditions. Reads of an unreachable characteristic return HAP status `-70402`. In practice the Home app then shows "No Response" for the accessory.
 
 ## Writes and Command runner
 
@@ -508,6 +523,9 @@ type coreClient interface {
 }
 
 // internal/adapters/homekit/facts.go
+// Fact is an ObservationFact or an EntityEventFact.
+type Fact interface{ deviceFact() }
+
 type ObservationFact struct {
 	EntityID      string
 	ObservationID string
@@ -515,9 +533,14 @@ type ObservationFact struct {
 	ObservedAt    time.Time
 }
 
+type EntityEventFact struct {
+	EntityID, EventID, Name string
+	ReportedAt              time.Time
+}
+
 type factSource interface {
-	// Run delivers decoded observation Facts in stream order until ctx ends or the consumer fails.
-	Run(ctx context.Context, deliver func(ObservationFact)) error
+	// Run delivers decoded observation and Entity Event Facts in stream order until ctx ends or the consumer fails.
+	Run(ctx context.Context, deliver func(context.Context, Fact) error) error
 }
 
 // internal/adapters/homekit/plan.go
@@ -592,7 +615,7 @@ internal/adapters/homekit/
 ├── store.go                        # new — bridge.json load, atomic save, AID and slot allocation
 ├── setup_code.go                   # new — setup code and ID generation, X-HM:// URI encoding
 ├── core_client.go                  # new — paged inventory reads, Command calls, error mapping
-├── facts.go                        # new — ephemeral ordered consumer, envelope and schema validation
+├── facts.go                        # new — ephemeral consumer, envelope and schema validation
 ├── projection.go                   # new — latest State per Entity, observed_at ordering, reachability
 ├── plan.go                         # new — role inference, kind compatibility, ValidateExposure
 ├── accessory.go                    # new — shared build, IID table, reachability-aware reads

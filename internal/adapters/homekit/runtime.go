@@ -55,6 +55,7 @@ type Runtime struct {
 	hap       *runningHAP // retains the last published pairing store between listeners
 	runner    *commandRunner
 	accessors []*accessoryBuilder
+	presses   pressFilter // coordinator only
 	mutations chan bridgeMutation
 	stopping  <-chan struct{} // set before publishing the Function server
 }
@@ -140,7 +141,7 @@ type liveFactFeed struct {
 	feed   *FactFeed
 	cancel context.CancelFunc
 	done   chan struct{}
-	facts  chan ObservationFact
+	facts  chan Fact
 }
 
 func (r *Runtime) openFeed(ctx context.Context) (*liveFactFeed, error) {
@@ -149,10 +150,10 @@ func (r *Runtime) openFeed(ctx context.Context) (*liveFactFeed, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	live := &liveFactFeed{feed: feed, cancel: cancel, done: make(chan struct{}), facts: make(chan ObservationFact)}
+	live := &liveFactFeed{feed: feed, cancel: cancel, done: make(chan struct{}), facts: make(chan Fact)}
 	go func() {
 		defer close(live.done)
-		_ = feed.Run(ctx, func(ctx context.Context, fact ObservationFact) error {
+		_ = feed.Run(ctx, func(ctx context.Context, fact Fact) error {
 			select {
 			case live.facts <- fact:
 				return nil
@@ -243,7 +244,26 @@ func topologyChanged(exposures map[string]Exposure, before, after Inventory) boo
 	return false
 }
 
-func (r *Runtime) applyFact(fact ObservationFact) {
+func (r *Runtime) applyFact(fact Fact) {
+	switch fact := fact.(type) {
+	case ObservationFact:
+		r.applyObservation(fact)
+	case EntityEventFact:
+		press, ok := r.presses.press(fact)
+		if !ok {
+			return
+		}
+		for _, item := range r.accessors {
+			for _, button := range item.buttons {
+				if button.entity == fact.EntityID {
+					button.press(press)
+				}
+			}
+		}
+	}
+}
+
+func (r *Runtime) applyObservation(fact ObservationFact) {
 	var bindings []characteristicBinding
 	for _, item := range r.accessors {
 		for _, binding := range item.bindings {

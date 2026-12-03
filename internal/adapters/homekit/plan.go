@@ -12,6 +12,7 @@ import (
 	"github.com/mholtzscher/hearth/entitytypes/colortempv1"
 	"github.com/mholtzscher/hearth/entitytypes/colorxyv1"
 	"github.com/mholtzscher/hearth/entitytypes/coverv1"
+	"github.com/mholtzscher/hearth/entitytypes/enumeventv1"
 	"github.com/mholtzscher/hearth/entitytypes/enumsettingv1"
 	"github.com/mholtzscher/hearth/entitytypes/lockv1"
 	"github.com/mholtzscher/hearth/entitytypes/numericsensorv1"
@@ -39,6 +40,7 @@ const (
 	roleCarbonDioxide    Role = "carbon_dioxide"
 	rolePM10             Role = "pm10"
 	roleAQI              Role = "aqi"
+	roleButton           Role = "button"
 
 	quantityBattery         = "battery_level"
 	microgramsPerCubicMeter = "µg/m³"
@@ -263,6 +265,8 @@ type roleRule struct {
 	// skipAmbiguous lists an ambiguous optional role's candidates as unmapped
 	// instead of blocking inference.
 	skipAmbiguous bool
+	// events lists Entity Event names; a matching Entity supports at least one.
+	events []string
 }
 
 func (rule roleRule) inferenceExcludes(entity Entity) bool {
@@ -281,7 +285,7 @@ func (rule roleRule) matches(entity Entity) bool {
 	if !slices.Contains(rule.entityTypes(), entity.Type) {
 		return false
 	}
-	if rule.unit == "" && rule.quantity == "" && rule.scale == "" {
+	if rule.unit == "" && rule.quantity == "" && rule.scale == "" && len(rule.events) == 0 {
 		return true
 	}
 	var support struct {
@@ -296,7 +300,10 @@ func (rule roleRule) matches(entity Entity) bool {
 	return json.Unmarshal(entity.Support, &support) == nil &&
 		(rule.unit == "" || rule.unit == support.State.Unit) &&
 		(rule.quantity == "" || rule.quantity == support.State.QuantityKind) &&
-		(rule.scale == "" || rule.scale == support.State.Scale.Standard)
+		(rule.scale == "" || rule.scale == support.State.Scale.Standard) &&
+		(len(rule.events) == 0 || slices.ContainsFunc(eventNames(entity), func(name string) bool {
+			return slices.Contains(rule.events, name)
+		}))
 }
 
 // roleRules lists the roles of an accessory kind, including the battery role
@@ -312,6 +319,11 @@ func roleRules(kind AccessoryKind) []roleRule {
 	})
 }
 
+// buttonRule takes event sources that send at least one press HomeKit shows.
+func buttonRule() roleRule {
+	return roleRule{role: roleButton, entityType: enumeventv1.TypeID, repeatable: true, events: pressEventNames()}
+}
+
 func kindRoleRules(kind AccessoryKind) []roleRule {
 	switch kind {
 	case KindLightbulb:
@@ -321,7 +333,12 @@ func kindRoleRules(kind AccessoryKind) []roleRule {
 			{role: roleColorTemperature, entityType: colortempv1.TypeID},
 			{role: "color", entityType: colorhsv1.TypeID, fallbackTypes: []string{colorrgbv1.TypeID, colorxyv1.TypeID}},
 		}
-	case KindSwitch, KindOutlet:
+	case KindSwitch:
+		return []roleRule{
+			{role: roleOn, entityType: powerv1.TypeID, required: true, repeatable: true},
+			buttonRule(),
+		}
+	case KindOutlet:
 		return []roleRule{{role: roleOn, entityType: powerv1.TypeID, required: true, repeatable: true}}
 	case KindLock:
 		return []roleRule{{role: "lock", entityType: lockv1.TypeID, required: true}}
@@ -370,6 +387,7 @@ func kindRoleRules(kind AccessoryKind) []roleRule {
 				role: roleAQI, entityType: numericsensorv1.TypeID,
 				unit: "index", quantity: quantitykind.AirQualityIndex, scale: quantityscale.StandardUSAQI,
 			},
+			buttonRule(),
 			{role: "contact", entityType: binarysensorv1.TypeID, repeatable: true},
 			{role: "motion", entityType: binarysensorv1.TypeID, repeatable: true},
 			{role: "occupancy", entityType: binarysensorv1.TypeID, repeatable: true},

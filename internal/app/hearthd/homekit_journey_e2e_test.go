@@ -188,12 +188,12 @@ func assertHomeKitReconcilesAfterFactConsumerLoss(
 	consumers := stream.ListConsumers(t.Context())
 	var homekitConsumer string
 	for info := range consumers.Info() {
-		if info.Config.FilterSubject == "hearth.v1.core.fact.entity.*.observation.*" {
+		if slices.Contains(info.Config.FilterSubjects, "hearth.v1.core.fact.entity.*.observation.*") {
 			homekitConsumer = info.Name
 		}
 	}
 	if err = consumers.Err(); err != nil || homekitConsumer == "" {
-		t.Fatalf("find HomeKit's Observation consumer: %v", err)
+		t.Fatalf("find HomeKit's Device Fact consumer: %v", err)
 	}
 	before := homekitJourneyInvoke(t, client, core, revision, "list_accessories", `{}`, "succeeded", "")
 	var previous homekitJourneyList

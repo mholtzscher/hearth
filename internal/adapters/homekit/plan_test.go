@@ -163,6 +163,46 @@ func TestAirQualitySensorInfersScaledPM25AndAQIButNotPM10(t *testing.T) {
 	assert.Equal(t, "entity_type_mismatch", planErr.Reason)
 }
 
+func TestButtonsComeFromEventSourcesThatSendHomeKitPresses(t *testing.T) {
+	t.Parallel()
+	events := func(id, names string) homekit.Entity {
+		source := entity(id, "hearth.enumevent/v1")
+		source.Support = json.RawMessage(`{"state":{},"operations":{},"events":{"names":` + names + `}}`)
+		return source
+	}
+	remote := homekit.Device{ID: "device", Kind: "sensor"}
+	action, arrows := events("action", `["single","double","hold","release"]`),
+		events("arrows", `["arrow_left_click","arrow_right_click"]`)
+	entities := []homekit.Entity{action, arrows, numeric("battery", "battery_level", "%")}
+	proposal := homekit.Propose(remote, entities, "")
+	assert.Empty(t, proposal.Unresolved)
+	assert.Equal(t, []homekit.RoleAssignment{
+		{EntityID: "action", Role: "button"}, {EntityID: "battery", Role: "battery"},
+	}, proposal.Assigned, "a remote is a sensor Device")
+	assert.Equal(t, []string{"arrows"}, proposal.Unmapped)
+	var planErr *homekit.PlanError
+	require.ErrorAs(t, homekit.ValidateExposure(homekit.Exposure{
+		DeviceID: remote.ID, Kind: homekit.KindSensor,
+		Entities: []homekit.RoleAssignment{{EntityID: "arrows", Role: "button"}},
+	}, inventory(remote, entities)), &planErr)
+	assert.Equal(t, "entity_type_mismatch", planErr.Reason)
+
+	wallSwitch := homekit.Device{ID: "device", Kind: "relay"}
+	entities = []homekit.Entity{
+		entity("power", "hearth.power/v1"),
+		events("scene-1", `["pressed","released","held","pressed_2x"]`),
+		events("scene-2", `["pressed","released","held","pressed_2x"]`),
+	}
+	proposal = homekit.Propose(wallSwitch, entities, "")
+	assert.Empty(t, proposal.Unresolved)
+	assert.Equal(t, []homekit.RoleAssignment{
+		{EntityID: "power", Role: "on"}, {EntityID: "scene-1", Role: "button"}, {EntityID: "scene-2", Role: "button"},
+	}, proposal.Assigned)
+	require.NoError(t, homekit.ValidateExposure(homekit.Exposure{
+		DeviceID: wallSwitch.ID, Kind: proposal.Kind, Entities: proposal.Assigned,
+	}, inventory(wallSwitch, entities)))
+}
+
 func TestEveryAccessoryKindTakesABatteryButNotABatteryAlone(t *testing.T) {
 	t.Parallel()
 	battery := numeric("battery", "battery_level", "%")

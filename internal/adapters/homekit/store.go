@@ -269,7 +269,7 @@ func allocateSlots(exposure *Exposure) error {
 		}
 		seen[key] = true
 		if exposure.Slots[key] == 0 {
-			if maxSlot == math.MaxUint16 {
+			if maxSlot >= serviceLabelSlot-1 {
 				return errors.New("bridge slot space exhausted")
 			}
 			maxSlot++

@@ -27,7 +27,7 @@ type pendingMutation struct {
 type reconciler struct {
 	r           *Runtime
 	live        **liveFactFeed
-	fact        <-chan ObservationFact
+	fact        <-chan Fact
 	factDone    <-chan struct{}
 	reload      <-chan time.Time
 	reloadTimer *time.Timer
