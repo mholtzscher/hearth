@@ -366,7 +366,10 @@ func kindRoleRules(kind AccessoryKind) []roleRule {
 				role: rolePM10, entityType: numericsensorv1.TypeID, explicit: true,
 				unit: microgramsPerCubicMeter, quantity: quantitykind.ParticulateMatter,
 			},
-			{role: roleAQI, entityType: numericsensorv1.TypeID, unit: "index", quantity: "air_quality_index"},
+			{
+				role: roleAQI, entityType: numericsensorv1.TypeID,
+				unit: "index", quantity: quantitykind.AirQualityIndex, scale: quantityscale.StandardUSAQI,
+			},
 			{role: "contact", entityType: binarysensorv1.TypeID, repeatable: true},
 			{role: "motion", entityType: binarysensorv1.TypeID, repeatable: true},
 			{role: "occupancy", entityType: binarysensorv1.TypeID, repeatable: true},

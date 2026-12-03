@@ -29,11 +29,8 @@ func mapAirPurifier(b *accessoryBuilder) error {
 	}
 	if pm, exists := assignment(b.exposure, rolePM25); exists {
 		quality := service.NewAirQualitySensor()
-		density := characteristic.NewPM2_5Density()
-		density.Unit = characteristic.UnitMicrogramsPerCubicMeter
-		quality.AddC(density.C)
-		b.bind(density.C, pm.EntityID, readNumber, nil)
-		b.bind(quality.AirQuality.C, pm.EntityID, readPMAirQuality, nil)
+		addPM25Density(b, quality.S, pm.EntityID)
+		b.bind(quality.AirQuality.C, pm.EntityID, airQualityReader(airQuality), nil)
 		if err := b.addService(slot(pm), quality.S, false); err != nil {
 			return err
 		}

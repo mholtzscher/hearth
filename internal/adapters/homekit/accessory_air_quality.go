@@ -17,8 +17,8 @@ func mapAirQuality(b *accessoryBuilder, primary bool) error {
 		role    Role
 		quality func(Entity) (any, bool)
 	}{
-		{roleAQI, readAQIAirQuality},
-		{rolePM25, readPMAirQuality},
+		{roleAQI, airQualityReader(aqiAirQuality)},
+		{rolePM25, airQualityReader(airQuality)},
 		{rolePM10, func(Entity) (any, bool) { return characteristic.AirQualityUnknown, true }},
 	} {
 		if item, exists := assignment(b.exposure, source.role); exists {
@@ -34,10 +34,7 @@ func mapAirQuality(b *accessoryBuilder, primary bool) error {
 	s := service.NewAirQualitySensor()
 	b.bind(s.AirQuality.C, items[0].EntityID, quality, nil)
 	if pm, exists := assignment(b.exposure, rolePM25); exists {
-		density := characteristic.NewPM2_5Density()
-		density.Unit = characteristic.UnitMicrogramsPerCubicMeter
-		s.AddC(density.C)
-		b.bind(density.C, pm.EntityID, readNumber, nil)
+		addPM25Density(b, s.S, pm.EntityID)
 	}
 	if pm, exists := assignment(b.exposure, rolePM10); exists {
 		density := characteristic.NewPM10Density()
@@ -45,7 +42,7 @@ func mapAirQuality(b *accessoryBuilder, primary bool) error {
 		s.AddC(density.C)
 		b.bind(density.C, pm.EntityID, readNumber, nil)
 	}
-	// The earliest slot stays stable when the operator later adds a role.
+	// Use the earliest slot among the current assignments.
 	first := items[0]
 	for _, item := range items[1:] {
 		if b.exposure.Slots[slot(item)] < b.exposure.Slots[slot(first)] {
@@ -55,18 +52,20 @@ func mapAirQuality(b *accessoryBuilder, primary bool) error {
 	return b.addService(slot(first), s.S, primary)
 }
 
-func readPMAirQuality(e Entity) (any, bool) {
-	v, ok := stateValue[float64](e)
-	if !ok || math.IsNaN(v) {
-		return nil, false
-	}
-	return airQuality(v), true
+func addPM25Density(b *accessoryBuilder, s *service.S, entityID string) {
+	density := characteristic.NewPM2_5Density()
+	density.Unit = characteristic.UnitMicrogramsPerCubicMeter
+	s.AddC(density.C)
+	b.bind(density.C, entityID, readNumber, nil)
 }
 
-func readAQIAirQuality(e Entity) (any, bool) {
-	v, ok := stateValue[float64](e)
-	if !ok || math.IsNaN(v) {
-		return nil, false
+// airQualityReader reads a numeric Entity as a HomeKit AirQuality category.
+func airQualityReader(category func(float64) int) func(Entity) (any, bool) {
+	return func(e Entity) (any, bool) {
+		v, ok := stateValue[float64](e)
+		if !ok || math.IsNaN(v) {
+			return nil, false
+		}
+		return category(v), true
 	}
-	return aqiAirQuality(v), true
 }

@@ -389,6 +389,43 @@ func TestHAPAirQualitySensorCombinesRolesAndFollowsAQI(t *testing.T) {
 	assertHAPValue(t, built.accessory.Ss[1].C(characteristic.TypeAirQuality), read, characteristic.AirQualityFair)
 }
 
+func TestHAPUnscaledIndexLeavesAirQualityToPM25(t *testing.T) {
+	t.Parallel()
+	device := Device{ID: "fixture-sensor", Kind: "sensor"}
+	pm25 := Entity{ID: "pm25", DeviceID: device.ID, Type: "hearth.numericsensor/v1", Enabled: true,
+		Availability: "available", State: &EntityState{Value: json.RawMessage("40")},
+		Support: json.RawMessage(`{"state":{"quantity_kind":"particulate_matter","unit":"µg/m³",
+			"scale":{"standard":"epa_pm25_2024"}}}`)}
+	voc := Entity{ID: "voc", DeviceID: device.ID, Type: "hearth.numericsensor/v1", Enabled: true,
+		Availability: "available", State: &EntityState{Value: json.RawMessage("10")},
+		Support: json.RawMessage(`{"state":{"quantity_kind":"air_quality_index","unit":"index"}}`)}
+	entities := map[string]Entity{"pm25": pm25, "voc": voc}
+	proposal := Propose(device, []Entity{pm25, voc}, "")
+	exposure := Exposure{DeviceID: device.ID, Kind: proposal.Kind, AID: 2, Entities: proposal.Assigned,
+		Slots: map[string]uint16{"pm25/pm25": 1}}
+	built, err := buildAccessory(exposure, Inventory{Entities: entities}, "celsius",
+		func(id string) Entity { return entities[id] }, func(uint64, writeIntent) int { return 0 })
+	require.NoError(t, err)
+	read := httptest.NewRequest(http.MethodGet, "/characteristics", http.NoBody)
+	assertHAPValue(t, built.accessory.Ss[1].C(characteristic.TypeAirQuality), read, characteristic.AirQualityFair)
+}
+
+func TestHAPPM10OnlyAirQualityIsUnknown(t *testing.T) {
+	t.Parallel()
+	pm10 := Entity{ID: "pm10", DeviceID: "fixture-sensor", Type: "hearth.numericsensor/v1", Enabled: true,
+		Availability: "available", State: &EntityState{Value: json.RawMessage("60")}}
+	exposure := Exposure{DeviceID: "fixture-sensor", Kind: KindSensor, AID: 2,
+		Entities: []RoleAssignment{{Role: "pm10", EntityID: "pm10"}}, Slots: map[string]uint16{"pm10/pm10": 1}}
+	built, err := buildAccessory(exposure, Inventory{Entities: map[string]Entity{"pm10": pm10}}, "celsius",
+		func(string) Entity { return pm10 }, func(uint64, writeIntent) int { return 0 })
+	require.NoError(t, err)
+	sensor := built.accessory.Ss[1]
+	read := httptest.NewRequest(http.MethodGet, "/characteristics", http.NoBody)
+	assertHAPValue(t, sensor.C(characteristic.TypeAirQuality), read, characteristic.AirQualityUnknown)
+	assertHAPValue(t, sensor.C(characteristic.TypePM10Density), read, 60.0)
+	assert.Nil(t, sensor.C(characteristic.TypePM2_5Density))
+}
+
 func TestHAPBatteryServiceReportsLevelAndLowBatteryBelowTwentyPercent(t *testing.T) {
 	t.Parallel()
 	const lockID, batteryID = "fixture-lock", "fixture-battery"
