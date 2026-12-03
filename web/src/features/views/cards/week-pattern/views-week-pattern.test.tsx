@@ -56,6 +56,7 @@ describe("Week pattern cards", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it("draws seven days with five levels and future cells", () => {
@@ -358,6 +359,10 @@ describe("Week pattern cards", () => {
       .mockImplementation((url, init) =>
         Promise.resolve(respond(String(url), init))
       );
+    // History reads refetch at each UTC minute boundary (data/cache.ts), so pin
+    // the clock mid-minute; a run that crossed one would fetch twice more.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-09T10:00:30Z"));
     render(
       <ViewDataProvider>
         <ViewRenderer definition={definition} headingLevel={3} />
