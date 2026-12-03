@@ -33,6 +33,7 @@ const (
 	roleFilter           Role = "filter_life"
 	roleClass            Role = "binary_sensor"
 	roleIlluminance      Role = "illuminance"
+	roleBattery          Role = "battery"
 )
 
 // Proposal describes assignments that can be inferred without using display names.
@@ -73,7 +74,7 @@ func Propose(device Device, entities []Entity, kind AccessoryKind) Proposal {
 		proposal.addProposedRole(rule, byRole[rule.role], claims)
 	}
 	proposal.classifyUnassigned(entities, claims)
-	if kind == KindSensor && len(proposal.Assigned) == 0 && len(proposal.Unresolved) == 0 {
+	if kind == KindSensor && !slices.ContainsFunc(proposal.Assigned, isPrimary) && len(proposal.Unresolved) == 0 {
 		proposal.Unresolved = append(proposal.Unresolved, UnresolvedRole{Reason: "missing_required"})
 	}
 	return proposal
@@ -111,11 +112,15 @@ func ValidateExposure(exposure Exposure, inventory Inventory) error {
 			return &PlanError{Reason: "roles_unresolved"}
 		}
 	}
-	if len(used) == 0 {
+	if len(used) == count[roleBattery] {
 		return &PlanError{Reason: "roles_unresolved"}
 	}
 	return nil
 }
+
+// isPrimary reports whether an assignment can carry an accessory by itself. A
+// battery alone is not worth an accessory.
+func isPrimary(assignment RoleAssignment) bool { return assignment.Role != roleBattery }
 
 func defaultAccessoryKind(deviceKind string) AccessoryKind {
 	switch deviceKind {
@@ -256,7 +261,19 @@ func (rule roleRule) matches(entity Entity) bool {
 		(rule.quantity == "" || rule.quantity == support.State.QuantityKind)
 }
 
+// roleRules lists the roles of an accessory kind, including the battery role
+// that every kind accepts.
 func roleRules(kind AccessoryKind) []roleRule {
+	rules := kindRoleRules(kind)
+	if rules == nil {
+		return nil
+	}
+	return append(rules, roleRule{
+		role: roleBattery, entityType: numericsensorv1.TypeID, unit: "%", quantity: "battery_level",
+	})
+}
+
+func kindRoleRules(kind AccessoryKind) []roleRule {
 	switch kind {
 	case KindLightbulb:
 		return []roleRule{

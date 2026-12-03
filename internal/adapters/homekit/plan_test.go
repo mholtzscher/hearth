@@ -125,6 +125,43 @@ func TestSensorDeviceWithOnlyNumericReadingsExposesSupportedOnes(t *testing.T) {
 		"a reading HomeKit cannot show leaves nothing to expose")
 }
 
+func TestEveryAccessoryKindTakesABatteryButNotABatteryAlone(t *testing.T) {
+	t.Parallel()
+	battery := numeric("battery", "battery_level", "%")
+	for _, tc := range []struct {
+		deviceKind string
+		primary    homekit.Entity
+		role       homekit.Role
+	}{
+		{"lock", entity("lock", "hearth.lock/v1"), "lock"},
+		{"sensor", entity("temp", "hearth.temperature/v1"), "temperature"},
+		{"light", entity("power", "hearth.power/v1"), "on"},
+		{"cover", entity("cover", "hearth.cover/v1"), "position"},
+		{"thermostat", entity("hvac", "hearth.thermostat/v1"), "thermostat"},
+	} {
+		device := homekit.Device{ID: "device", Kind: tc.deviceKind}
+		entities := []homekit.Entity{tc.primary, battery}
+		proposal := homekit.Propose(device, entities, "")
+		assert.Empty(t, proposal.Unresolved, tc.deviceKind)
+		assert.Equal(t, []homekit.RoleAssignment{
+			{EntityID: tc.primary.ID, Role: tc.role}, {EntityID: "battery", Role: "battery"},
+		}, proposal.Assigned, tc.deviceKind)
+		require.NoError(t, homekit.ValidateExposure(homekit.Exposure{
+			DeviceID: device.ID, Kind: proposal.Kind, Entities: proposal.Assigned,
+		}, inventory(device, entities)), tc.deviceKind)
+	}
+
+	device := homekit.Device{ID: "device", Kind: "sensor"}
+	proposal := homekit.Propose(device, []homekit.Entity{battery}, "")
+	assert.Contains(t, proposal.Unresolved, homekit.UnresolvedRole{Reason: "missing_required"})
+	var planErr *homekit.PlanError
+	require.ErrorAs(t, homekit.ValidateExposure(homekit.Exposure{
+		DeviceID: device.ID, Kind: homekit.KindSensor,
+		Entities: []homekit.RoleAssignment{{EntityID: "battery", Role: "battery"}},
+	}, inventory(device, []homekit.Entity{battery})), &planErr)
+	assert.Equal(t, "roles_unresolved", planErr.Reason)
+}
+
 func TestBinarySensorRequiresClassAndRejectsAnEntityOnAnotherDevice(t *testing.T) {
 	t.Parallel()
 	device := homekit.Device{ID: "device", Kind: "sensor"}
