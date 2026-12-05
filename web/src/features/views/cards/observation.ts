@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 
-import { motionMilliseconds, prefersReducedMotion } from "../../../lib/motion";
-
-/** How long a card's top edge glows after its displayed reading changes. */
-export const ARRIVAL_GLOW_MS = 10_000;
+/** How long the afterglow dot stays lit; matches --animate-arrival in index.css. */
+export const ARRIVAL_DOT_MS = 2400;
+/** A displayed change is news only after its reading held still this long (longer than the 60s chart refresh). */
+export const ARRIVAL_QUIET_MS = 120_000;
 
 const ageParts = (minutes: number) => {
   if (minutes < 60) {
@@ -51,17 +51,55 @@ export interface Arrival {
   eligible?: boolean;
 }
 
+interface SeenReading {
+  at: number;
+  shown: string;
+  /** Observation time of the last newer change to what the card shows. */
+  changedAt: number;
+}
+
+const firstSeen = (item: Arrival): SeenReading => {
+  const at = Date.parse(item.updatedAt);
+  return { at, shown: item.shown, changedAt: at };
+};
+
+/** Records newer evidence for one reading and says whether it is news. */
+const advance = (
+  previous: SeenReading | undefined,
+  item: Arrival
+): { next: SeenReading; news: boolean } => {
+  if (!previous) {
+    return { next: firstSeen(item), news: false };
+  }
+  const at = Date.parse(item.updatedAt);
+  if (at < previous.at) {
+    return { next: previous, news: false };
+  }
+  // Newer data that changes the display; a unit switch at the same time is not a change.
+  const changed = at > previous.at && item.shown !== previous.shown;
+  return {
+    next: {
+      at,
+      shown: item.shown,
+      changedAt: changed ? at : previous.changedAt,
+    },
+    news:
+      changed &&
+      item.eligible !== false &&
+      at - previous.changedAt >= ARRIVAL_QUIET_MS,
+  };
+};
+
 interface ArrivalTrack {
   identity: string;
-  seen: Map<string, { at: number; shown: string }>;
-  sequence: number;
+  seen: Map<string, SeenReading>;
 }
 
 /** Compare each Entity independently: an older row can change while a newer row stays still. */
 export const useArrivals = (
   arrivals: (Arrival & { key: string })[]
-): number | undefined => {
-  const [glowing, setGlowing] = useState<number>();
+): boolean => {
+  const [lit, setLit] = useState(false);
   const observed = arrivals.filter((item) =>
     Number.isFinite(Date.parse(item.updatedAt))
   );
@@ -69,62 +107,46 @@ export const useArrivals = (
   const identity = JSON.stringify(observed);
   const [tracked, setTracked] = useState<ArrivalTrack>(() => ({
     identity,
-    seen: new Map(
-      observed.map((item) => [
-        item.key,
-        { at: Date.parse(item.updatedAt), shown: item.shown },
-      ])
-    ),
-    sequence: 0,
+    seen: new Map(observed.map((item) => [item.key, firstSeen(item)])),
   }));
   // Record each Entity's evidence while rendering the reading that carries it.
-  // A displayed change starts one glow, and ineligible readings still advance
-  // the record so recovery cannot replay a change that was already shown.
+  // A change after a quiet spell is news and lights the dot unless it is already
+  // lit. Ineligible readings still advance the record, so recovery cannot replay
+  // a change and the quiet window restarts from it.
   if (tracked.identity !== identity) {
     const seen = new Map(tracked.seen);
-    let changed = false;
+    let news = false;
     for (const item of observed) {
-      const at = Date.parse(item.updatedAt);
-      const previous = seen.get(item.key);
-      if (
-        item.eligible !== false &&
-        previous !== undefined &&
-        at > previous.at &&
-        item.shown !== previous.shown
-      ) {
-        changed = true;
+      const result = advance(seen.get(item.key), item);
+      if (result.news) {
+        news = true;
       }
-      if (!previous || at >= previous.at) {
-        seen.set(item.key, { at, shown: item.shown });
-      }
+      seen.set(item.key, result.next);
     }
-    const sequence = changed ? tracked.sequence + 1 : tracked.sequence;
-    setTracked({ identity, seen, sequence });
+    setTracked({ identity, seen });
+    // A lit dot is never restarted: lighting it again changes nothing.
     if (eligible.length === 0) {
-      setGlowing(undefined);
-    } else if (changed) {
-      setGlowing(sequence);
+      setLit(false);
+    } else if (news) {
+      setLit(true);
     }
   }
   useEffect(() => {
-    if (glowing === undefined) {
+    if (!lit) {
       return;
     }
-    const ignition = prefersReducedMotion() ? 0 : motionMilliseconds("layout");
-    const timer = setTimeout(
-      () => setGlowing(undefined),
-      ARRIVAL_GLOW_MS + ignition
-    );
+    const timer = setTimeout(() => setLit(false), ARRIVAL_DOT_MS);
     return () => clearTimeout(timer);
-  }, [glowing]);
-  return eligible.length ? glowing : undefined;
+  }, [lit]);
+  return eligible.length > 0 && lit;
 };
 
 /**
- * Returns a key while a changed reading is glowing, and undefined otherwise.
- * A reading glows when newer data changes what the card shows, so a
- * sensor re-reporting the same value stays dark. The first reading a card
- * shows is not an arrival: opening a view never lights every card at once.
+ * Returns true while the afterglow dot is lit.
+ * A change is news when newer data changes what the card shows after the
+ * reading held still for ARRIVAL_QUIET_MS of observation time, so same-value
+ * re-reports and chatty sensors stay dark. A lit dot is not restarted. The
+ * first reading a card shows is never news: opening a view lights nothing.
  */
-export const useArrival = (arrival: Arrival | undefined): number | undefined =>
+export const useArrival = (arrival: Arrival | undefined): boolean =>
   useArrivals(arrival ? [{ ...arrival, key: "reading" }] : []);

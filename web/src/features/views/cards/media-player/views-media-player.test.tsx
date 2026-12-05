@@ -85,8 +85,10 @@ describe("MediaPlayer card", () => {
     expect(slot("card-arrival")).toBeNull();
   });
 
-  it("glows for a newer track title but not for a corrected anchor", async () => {
+  it("lights for a newer track title but not for a corrected anchor", async () => {
     const { core } = await mount();
+    // The title has held still long enough that changing it is news.
+    await tick(180_000);
     core.state = {
       ...playingTrack,
       position_seconds: 40,

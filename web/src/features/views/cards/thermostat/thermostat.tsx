@@ -40,7 +40,7 @@ const readingText = (
     ? undefined
     : value.toFixed(quantity.fraction_digits);
 
-/** Only the readings light the card's edge; targets and modes come from Commands. */
+/** Only the readings light the afterglow; targets and modes come from Commands. */
 const readingArrivals = ({
   observed,
   quantities,
@@ -73,7 +73,7 @@ const readingArrivals = ({
       : [{ key, shown, updatedAt: observedAt, eligible: glows }]
   );
 
-/** A compact reading row that glows when its own displayed value changes. */
+/** A compact reading row with an afterglow for its own displayed value. */
 const Row = ({
   name,
   value,

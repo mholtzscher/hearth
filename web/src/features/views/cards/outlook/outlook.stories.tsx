@@ -453,7 +453,9 @@ const AfterglowSample = () => {
             },
             data: readingOf(
               items,
-              new Date(Date.parse(observedAt) + sample * 1000).toISOString()
+              new Date(
+                Date.parse(observedAt) + sample * 3 * 60_000
+              ).toISOString()
             ),
           }}
         />
@@ -465,7 +467,7 @@ const AfterglowSample = () => {
   );
 };
 
-/** A refresh that changes a shown band lights the top edge. */
+/** A refresh that changes a shown band after the whole outlook held still for two minutes lights the afterglow dot. */
 export const MotionAfterglow: Story = {
   name: "Motion · Afterglow",
   tags: ["motion"],

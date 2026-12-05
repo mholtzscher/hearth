@@ -180,8 +180,9 @@ distinct facts, not interchangeable status labels.
 
 - True black ground with a numbered, neutral gray ramp.
 - Violet for Hearth's voice; orange for the primary action and arrival signals.
-- A changed reading arrives as an afterglow: the card's top edge lights orange
-  and fades over ten seconds. Text states each reading's age and availability.
+- A reading that changes after holding still arrives as an afterglow: a small
+  orange dot beside the card's age lights, then fades within a few seconds. Text
+  states each reading's age and availability.
 - A shared reading scale with a narrow-card step; compact diagnostics share the
   same tokens.
 - One card frame and one state table for every data card in a view.
@@ -198,7 +199,7 @@ The palette is a neutral night ground with sparing, purposeful color.
   selected view and unsaved state. **Soft violet** (`violet-soft`, violet at 16%
   alpha) backs selected segments and small selected-view marks.
 - **Action orange** (`orange`, and its alias `primary`) fills Save dashboard,
-  Send, a Development page's primary action, and the afterglow on a changed
+  Send, a Development page's primary action, and the afterglow dot on a changed
   reading. It also draws the path a Run took on an Automation flow. Hover uses
   the lighter `orange-hover`, and text on orange uses the dark `on-orange`.
 
@@ -250,17 +251,17 @@ alias resolves to one token above:
 ### Named Rules
 
 **The One Action Rule.** Reserve orange for the primary action, the afterglow
-on a changed reading, and the path a Run took on an Automation flow. The flow
-contains no primary action, and a host never shows an orange primary action
+dot on a changed reading, and the path a Run took on an Automation flow. The
+flow contains no primary action, and a host never shows an orange primary action
 beside a drawn path, so orange still means one thing on screen. Charts and
 trends draw no now marker: the time axis ends at the window's end. Use outline
 controls for filters, pagination, and secondary actions. Disabled primary
 actions become gray, not dimmed orange.
 
-**The Evidence Rule.** The afterglow marks newer data that changed what a card
-shows. It says nothing about a reading's age, Entity availability, or Command
-outcome; text states those. Never rely on brand color alone to communicate
-status.
+**The Evidence Rule.** The afterglow marks newer data that changes a displayed
+reading after that reading has held still. It says nothing about a reading's
+age, Entity availability, or Command outcome; text states those. Never rely on
+brand color alone to communicate status.
 
 **The Color Math Rule.** Measure a new or changed color in OKLCH, OKLab
 distance, and WCAG 2 contrast before adding it. Gray ramp steps are untinted
@@ -438,12 +439,13 @@ part uses; a new motion picks the closest pattern instead of its own timing.
 | `duration-layout` | 240ms | A change of size or position within one surface |
 | `duration-travel` | 360ms | An element moving between surfaces or becoming another element |
 
-Two fixed timings sit outside the scale: the afterglow fades over 10 seconds,
-and the pending pulse breathes on a 1.6-second cycle.
+Two fixed timings sit outside the scale: the afterglow dot holds for about a
+second and fades linearly, gone by 2.4 seconds, and the pending pulse breathes
+on a 1.6-second cycle.
 
 - Every transition uses `ease-out-expo`. Only the pending pulse uses
-  `ease-pulse`, and a turning Pending icon turns at a constant rate. Nothing
-  bounces or overshoots.
+  `ease-pulse`, and a turning Pending icon turns at a constant rate. The
+  afterglow dot fades linearly. Nothing bounces or overshoots.
 - An exit takes the next shorter duration than its entrance.
 - Motion uses opacity, transform, clip-path, color, and blur of at most 3px. The
   only height that animates is a disclosure opening, through grid rows or
@@ -464,7 +466,7 @@ and the pending pulse breathes on a 1.6-second cycle.
 | Pending | While an outcome is awaited, a dot or icon breathes between full and 40% opacity, or a dashed icon turns once every 8 seconds | 1.6s cycle | None |
 | Confirm | An icon swap: the old icon shrinks to 50% and fades, and the new icon grows from 50% and a 2px blur, or a check draws its stroke | feedback | Fade |
 | Roll | A single changed digit rolls inside a fixed line, up for a rise and down for a fall; a change to more than one digit, or to the value's length, replaces the value at once | layout | None |
-| Ignite | A line spreads from its center to full width | layout | None |
+| Ember | A 6px dot holds at full strength for about a second, then fades out by 2.4 seconds | fixed 2.4s | Static, then removed |
 | Spread | A selected surface spreads from the press point, or from the center for a keyboard press; deselection fades | travel, state to deselect | Fade |
 | Shift | One surface slides from the selected option to the newly selected sibling; a first selection fades in where it lands, and clearing the selection fades it out | layout, state to appear, feedback to clear | Fade |
 | Give | A whole-card press target shrinks to 98.5% while pressed | feedback | None |
@@ -983,7 +985,7 @@ The frame is the card surface (`gray-1`, a 1px `gray-3` border, 12px corners,
 | Body | A reading with its unit, or a chart's legend, notes, and plot. | See Typography and Charts |
 | Time | Compact age: `Observed just now`, `Observed 2m ago`, `Observed 3h ago`, or `Observed 2d ago`. Multi-reading cards say `Oldest 2m ago`, with "Oldest reading" in the accessible label. | 14px `gray-8`, tabular figures |
 | Source | An action named **Source** opens reading details in a desktop popover or a phone bottom sheet, outside the grid flow. It links each Entity to its detail page and shows its ID; a chart adds its interval and method. | 14px `gray-8`, 44px target on phones and coarse pointers |
-| Afterglow | A 2px orange top edge when newer data changes what the card shows while it is on screen. | See Afterglow |
+| Afterglow | A 6px orange dot after the footer's age, or at the footer's start when the card states no age, when a reading that had held still changes while the card is on screen. | See Afterglow |
 
 Time and Source share one non-wrapping footer row on the card's bottom edge.
 When a grid row stretches a card, the spare height falls between the body and
@@ -1024,11 +1026,11 @@ State, and Entity availability are separate facts (see GLOSSARY.md).
 | Request error | Couldn't load this reading, with the error | error | `—` | none |
 | Unavailable | Unavailable | warn | last value in `gray-8` | none |
 | Disabled | Disabled | neutral | last value in `gray-8` | none |
-| Refresh failed | Couldn't refresh. Showing the last reading. | warn | last value | on arrival |
+| Refresh failed | Couldn't refresh. Showing the last reading. | warn | last value | on news |
 | Availability unknown | Availability unknown | neutral | last value | none |
 | Never observed | Never observed | neutral | `—` | none |
 | Absent | No value. The field isn't in the current State. | neutral | `—` | none |
-| Ready and available | none | — | value in `gray-10` | on arrival |
+| Ready and available | none | — | value in `gray-10` | on news |
 
 Tones map to tokens: error to `error`, warn to `warn`, neutral to `gray-7`.
 Every entry carries words; color is never the only signal. In a chart, entries
@@ -1049,25 +1051,34 @@ dashed mean line at 60% opacity without its band.
 
 #### Afterglow
 
-When newer data changes what a card shows while the card is on screen, a 2px
-orange line spreads from the center of the card's top edge to its full width
-(Ignite, see Motion), then fades out over 10 seconds with an exponential
-ease-out. Each later change restarts it. Under reduced motion, the line lights at
-full width, stays lit for those 10 seconds without fading, then disappears.
+When newer data changes what a card shows while the card is on screen, and that
+reading had held still for at least two minutes, a 6px orange dot lights after
+the footer's age (Ember, see Motion). Such a change is *news*. The dot holds for
+about a second and is gone by 2.4 seconds. A lit dot is never restarted: news
+that arrives while it is lit does not extend or replay it. A reading that keeps
+changing less than two minutes apart, as power, CO2 or air quality often do,
+never lights it, and neither does a chart whose latest value changes at every
+60-second history refresh; the value and "Observed just now" already show that
+the reading is live. Under reduced motion the dot is drawn without fading and
+removed after 2.4 seconds. The dot carries no words and never sits in a status
+list; status tone dots always pair with words.
 
 - A Metric compares the formatted value and unit of successive observations.
 - A chart compares the latest plotted value of each live series when its history
   interval refreshes; State refreshes alone never trigger it.
-- A sensor re-reporting the same displayed value stays dark, and same-value
-  reports do not extend an existing glow. A unit-system change without newer
-  data does not glow.
-- Opening a view lights nothing: the first reading a card shows is not an
-  arrival.
-- Only ready data from an available, enabled Entity glows.
+- A sensor re-reporting the same displayed value stays dark. A unit-system
+  change without newer data does not light the dot, nor does it restart the
+  two-minute quiet period.
+- Opening a view lights nothing: the first reading a card shows is not news.
+- Only ready data from an available, enabled Entity lights the dot. A change
+  while the reading is unavailable or disabled stays dark and restarts the quiet
+  period.
+- In a card with reading rows or switch rows, a row with news lights its own dot
+  just before its value, as well as the card's.
 
-The afterglow needs no key, because the card lights as its value changes. Age is
+The afterglow needs no key, because the dot lights as a value changes. Age is
 stated in compact text that advances each minute, including day-old readings;
-the exact date and time live in Source. Neither age nor the absence of glow
+the exact date and time live in Source. Neither age nor the absence of the dot
 implies that an Entity is unavailable or that a sensor is stale: some sensors
 report on change or at long intervals.
 
@@ -1171,10 +1182,10 @@ band's concern. Concern maps to tone: normal is `ok`, elevated `warn`, high
 #### ReadingList and Device
 
 Rows use the compact reading with 14px labels and units. Each row carries its
-own statuses, and a changed row lights its bottom rule orange with the card's
-afterglow. The footer states the oldest displayed reading. A light composite
-shows the On/Off reading, brightness, and a swatch of its active color; Off
-draws a hollow swatch.
+own statuses, and a changed row shows the afterglow dot just before its value,
+alongside the card's. The footer states the oldest displayed reading. A light
+composite shows the On/Off reading, brightness, and a swatch of its active
+color; Off draws a hollow swatch.
 
 #### ToggleTile and ToggleList
 

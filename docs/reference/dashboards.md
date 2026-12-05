@@ -170,17 +170,19 @@ known absence reads "No value". The "since"
 time appears only when the timeline's last value matches current State. The feed
 folds more than three changes of one row in one part of the day into one line
 with a count and pulse strip, shows 12 entries, and reveals 12 more per
-**Show earlier changes**. A card glows when a row's latest value changes on a
-history refresh.
+**Show earlier changes**. A card lights its afterglow dot when a history refresh
+changes a row's latest value after it held still for two minutes (see
+[DESIGN.md](../../DESIGN.md), Afterglow; the same rule applies to every card).
 
-WeekPattern binds one yes/no field with an optional label and words. It shades
-7 local days by 24 hours at five levels (0, 1–5, 6–15, 16–30 and over 30
-minutes true) and states each day's changes into true and time true. Future
-hours are outlined; hours without a known value are dashed. It glows when a
-history refresh changes a shaded level or a daily total. Each one-hour bucket
-counts toward the local hour it starts in: a one-hour daylight-saving shift
-merges or empties one cell, and a half-hour shift (as on Lord Howe Island)
-attributes the rest of that week's hours half an hour late.
+WeekPattern binds one yes/no field with an optional label and words. It shades 7
+local days by 24 hours at five levels (0, 1–5, 6–15, 16–30 and over 30 minutes
+true) and states each day's changes into true and time true. Future hours are
+outlined; hours without a known value are dashed. Its afterglow dot lights when
+a history refresh changes a shaded level or a daily total after all of them have
+held still for two minutes. Each one-hour bucket counts toward the local hour it
+starts in: a one-hour daylight-saving shift merges or empties one cell, and a
+half-hour shift (as on Lord Howe Island) attributes the rest of that week's
+hours half an hour late.
 
 TimeSeries charts 1–8 series over one window. Series share one canonical unit;
 they may differ in Entity type and field, and one Entity may appear twice with
@@ -479,8 +481,9 @@ closing. Core checks the Entity's type on presentation and save.
   whose later timeout would otherwise read as a failure.
 - While a cover moves or has a Command pending, its State is re-read every
   second instead of every 10 seconds, so the drawing and percentage follow the
-  travel. A changed displayed position or motion lights the afterglow; identical
-  reports stay dark.
+  travel. A change to a displayed position or motion that had held still lights
+  the afterglow; the changes that follow during travel, and identical reports,
+  stay dark.
 
 Thermostat binds one `hearth.thermostat/v1` Entity's root and reads its whole
 State and support. Core checks the Entity's type through the required `mode`
@@ -502,7 +505,7 @@ field on presentation and save. The card has no layout prop.
 - A line names the mode and activity, such as **Heat & cool · Heating**.
   Activity `off` beside another mode reads **Not running**. Inside temperature
   and humidity follow as reading rows; only those rows light the afterglow, so
-  a target set by a Command never glows.
+  a target set by a Command never lights it.
 - Mode is a segmented control for up to four advertised modes and a select for
   more. Fan is a select of the exact advertised choices. Each control appears
   only when the Entity supports its Operation.
@@ -607,8 +610,9 @@ control's pending words, or its failure prefixed by the control's name, such as
 **Fan level: Rejected.** A failure returns the control to observed State and
 shows a short message on the reserved line until the next request. Screen
 readers and the tooltip get the full sentence, including whether the change
-may still apply after a timeout or a lost connection. A changed reading glows
-regardless of cause, except for AirPurifier's power and settings readings.
+may still apply after a timeout or a lost connection. A change to a
+reading that had held still lights the afterglow regardless of cause, except for
+AirPurifier's power and settings readings.
 
 Moving the brightness slider while a light is off sends only `brightness.set`.
 Zigbee2MQTT and Z-Wave lights normally turn on as a result; a device that

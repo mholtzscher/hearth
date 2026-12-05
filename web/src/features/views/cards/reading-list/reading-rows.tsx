@@ -44,7 +44,7 @@ export const oldestObservation = (
   return times.toSorted((a, b) => Date.parse(a) - Date.parse(b))[0];
 };
 
-/** A list glows when any eligible row changes what it shows. */
+/** Each row's evidence: news from any eligible row lights the list's afterglow. */
 export const listArrivals = (
   rows: { key: string; status: CardStatus; data?: Reading }[]
 ): (Arrival & { key: string })[] =>
@@ -82,7 +82,7 @@ export const rowSources = (rows: ReadingRow[]): SourceItem[] => {
 
 const Row = ({ row }: { row: ReturnType<typeof rowStates>[number] }) => {
   const { data, status } = row;
-  // The rule beneath a changed row lights with the card's edge, naming which reading changed.
+  // A changed row lights its own dot beside the card's, naming which reading changed.
   const glow = useArrival(
     data
       ? {

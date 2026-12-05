@@ -424,22 +424,22 @@ describe("air purifier view", () => {
     ).toBeUndefined();
   });
 
-  it("glows only for a newer changed air or filter reading on the card", async () => {
+  it("lights only for a newer changed air or filter reading on the card", async () => {
     const values = fixture();
     core(values);
     await mount(<BoundAirPurifier {...props} />);
     expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
-    values[0].state = { value: false, observed_at: "2026-11-09T10:00:01Z" };
+    values[0].state = { value: false, observed_at: "2026-11-09T10:05:00Z" };
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
-    values[1].state = { value: 15, observed_at: "2026-11-09T10:00:02Z" };
+    values[1].state = { value: 15, observed_at: "2026-11-09T10:05:01Z" };
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(document.querySelector('[data-slot="card-arrival"]')).toBeTruthy();
     expect(
       screen
         .getByText("PM2.5")
         .closest("li")
-        ?.querySelector(':scope > span[aria-hidden="true"]')
+        ?.querySelector('[data-slot="reading-arrival"]')
     ).toBeTruthy();
   });
 
@@ -510,14 +510,14 @@ describe("air purifier view", () => {
     ).not.toMatch(/d ago/u);
   });
 
-  it("lights the tile's edge for a changed PM2.5 reading but not for a power change", async () => {
+  it("lights the tile's dot for a changed PM2.5 reading but not for a power change", async () => {
     const values = fixture();
     core(values);
     await mount(<BoundAirPurifier {...props} layout="tile" />);
-    values[0].state = { value: false, observed_at: "2026-11-09T10:00:01Z" };
+    values[0].state = { value: false, observed_at: "2026-11-09T10:05:00Z" };
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
-    values[1].state = { value: 15, observed_at: "2026-11-09T10:00:02Z" };
+    values[1].state = { value: 15, observed_at: "2026-11-09T10:05:01Z" };
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(document.querySelector('[data-slot="card-arrival"]')).toBeTruthy();
   });

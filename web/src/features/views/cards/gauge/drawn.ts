@@ -82,7 +82,7 @@ export const drawGauge = (reading: GaugeReading): DrawnGauge => {
   };
 };
 
-/** A new reading or band is an arrival; the glow waits for an eligible Entity. */
+/** A new reading or band is an arrival; the afterglow waits for an eligible Entity. */
 export const arrivalOf = (drawn: DrawnGauge): Arrival | undefined =>
   drawn.data
     ? {

@@ -80,7 +80,7 @@ const AfterglowSample = () => {
   const [sample, setSample] = useState(0);
   const value = (21.5 + sample / 10).toFixed(1);
   const updatedAt = new Date(
-    Date.parse(observedAt) + sample * 1000
+    Date.parse(observedAt) + sample * 3 * 60_000
   ).toISOString();
   return (
     <div className="grid gap-3">

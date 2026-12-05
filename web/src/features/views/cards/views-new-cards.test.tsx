@@ -652,7 +652,7 @@ describe("views new cards", () => {
     });
     const changed = {
       ...ready,
-      data: { text: "Open", observed_at: "2026-11-06T10:01:00Z" },
+      data: { text: "Open", observed_at: "2026-11-06T10:05:00Z" },
     };
     view.rerender(
       <StateCard

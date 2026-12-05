@@ -27,6 +27,7 @@ import {
   TableHeader,
   TableRow,
 } from "../components/table";
+import { ArrivalDot } from "../features/views/cards/data-card";
 import { runTravel, TravelingView } from "../lib/canvas-travel";
 import { prefersReducedMotion } from "../lib/motion";
 import { TokenValue, useLiveStyle } from "./live-style";
@@ -511,24 +512,23 @@ export const Confirm: Story = {
   },
 };
 
-/** A line spreads from its center to full width; the afterglow then fades it over 10 seconds. */
-export const Ignite: Story = {
+/** A 6px dot holds at full strength for about a second, then fades out by 2.4 seconds. */
+export const Ember: Story = {
   tags: ["motion"],
   render: () => (
-    <Replay pattern="Ignite">
+    <Replay pattern="Ember">
       {() => (
-        <Card className="relative overflow-hidden">
-          <span
-            aria-hidden="true"
-            className="animate-arrival bg-orange pointer-events-none absolute inset-x-0 top-0 h-0.5"
-          />
-          A changed reading lights the top edge
+        <Card>
+          <p className="m-0 flex items-center gap-1.5">
+            A change after a quiet spell lights a dot
+            <ArrivalDot lit slot="card-arrival" />
+          </p>
         </Card>
       )}
     </Replay>
   ),
   play: ({ canvasElement }) =>
-    expectReplayRuns(canvasElement, "Ignite", "motion-ignite"),
+    expectReplayRuns(canvasElement, "Ember", "view-arrival"),
 };
 
 /**

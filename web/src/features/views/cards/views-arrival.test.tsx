@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { MetricData, Resolved, SeriesData } from "../bindings/types";
 import { Metric } from "./metric/metric";
-import { ARRIVAL_GLOW_MS } from "./observation";
+import { ARRIVAL_DOT_MS } from "./observation";
 import { TimeSeries } from "./time-series/time-series";
 
 const metadata = (availability: string) => ({
@@ -26,7 +26,7 @@ const reading = (
     format: { unit_label: "°C", fraction_digits: 1 },
   },
 });
-const glowing = () => document.querySelector('[data-slot="card-arrival"]');
+const arrivalDot = () => document.querySelector('[data-slot="card-arrival"]');
 const historyWithLatestValue = (
   to: string,
   mean = 21.5
@@ -86,25 +86,42 @@ const historyWithAvailability = (
   },
 });
 
+const secondsLater = (second: number) =>
+  new Date(Date.parse("2026-11-05T22:00:00Z") + second * 1000).toISOString();
+const refreshedChart = (minute: number) => (
+  <TimeSeries
+    title="Power"
+    series={[
+      {
+        resource: historyWithAvailability(
+          `2026-11-05T22:0${minute}:00Z`,
+          20 + minute,
+          "available"
+        ),
+      },
+    ]}
+  />
+);
+
 describe("card arrivals", () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
   });
 
-  it("glows a reading's top edge when a newer observation changes its value, then clears", () => {
+  it("lights the card dot when a newer observation changes a still value, then clears", () => {
     vi.useFakeTimers();
     const { rerender } = render(
       <Metric label="Living room" resource={reading("2026-11-05T22:00:00Z")} />,
       { wrapper: MemoryRouter }
     );
     // Opening a view shows the current reading without lighting it.
-    expect(glowing()).toBeNull();
+    expect(arrivalDot()).toBeNull();
     // A re-report of the same value stays dark.
     rerender(
       <Metric label="Living room" resource={reading("2026-11-05T22:00:30Z")} />
     );
-    expect(glowing()).toBeNull();
+    expect(arrivalDot()).toBeNull();
     // A raw change below the card's precision still displays 21.5 and stays dark.
     rerender(
       <Metric
@@ -112,31 +129,31 @@ describe("card arrivals", () => {
         resource={reading("2026-11-05T22:00:45Z", "available", 21.54)}
       />
     );
-    expect(glowing()).toBeNull();
+    expect(arrivalDot()).toBeNull();
     rerender(
       <Metric
         label="Living room"
-        resource={reading("2026-11-05T22:01:00Z", "available", 21.6)}
+        resource={reading("2026-11-05T22:02:00Z", "available", 21.6)}
       />
     );
-    expect(glowing()).not.toBeNull();
+    expect(arrivalDot()).not.toBeNull();
     act(() => {
-      vi.advanceTimersByTime(ARRIVAL_GLOW_MS / 2);
+      vi.advanceTimersByTime(ARRIVAL_DOT_MS / 2);
     });
-    // Re-reporting the changed value does not extend the existing glow.
+    // Re-reporting the changed value does not extend the lit dot.
     rerender(
       <Metric
         label="Living room"
-        resource={reading("2026-11-05T22:01:05Z", "available", 21.6)}
+        resource={reading("2026-11-05T22:02:01Z", "available", 21.6)}
       />
     );
     act(() => {
-      vi.advanceTimersByTime(ARRIVAL_GLOW_MS / 2);
+      vi.advanceTimersByTime(ARRIVAL_DOT_MS / 2);
     });
-    expect(glowing()).toBeNull();
+    expect(arrivalDot()).toBeNull();
   });
 
-  it("never glows for an unavailable Entity", () => {
+  it("never lights for an unavailable Entity", () => {
     const { rerender } = render(
       <Metric
         label="Garage"
@@ -147,13 +164,13 @@ describe("card arrivals", () => {
     rerender(
       <Metric
         label="Garage"
-        resource={reading("2026-11-05T22:00:30Z", "unavailable", 22)}
+        resource={reading("2026-11-05T22:03:00Z", "unavailable", 22)}
       />
     );
-    expect(glowing()).toBeNull();
+    expect(arrivalDot()).toBeNull();
   });
 
-  it("glows a chart when refreshed history changes a series' latest displayed value", () => {
+  it("lights a chart when refreshed history changes a series' latest value after it held still", () => {
     const { rerender } = render(
       <TimeSeries
         title="Temperature"
@@ -161,14 +178,14 @@ describe("card arrivals", () => {
       />,
       { wrapper: MemoryRouter }
     );
-    expect(glowing()).toBeNull();
+    expect(arrivalDot()).toBeNull();
     rerender(
       <TimeSeries
         title="Temperature"
         series={[{ resource: historyWithLatestValue("2026-11-05T21:59:30Z") }]}
       />
     );
-    expect(glowing()).toBeNull();
+    expect(arrivalDot()).toBeNull();
     rerender(
       <TimeSeries
         title="Temperature"
@@ -177,12 +194,12 @@ describe("card arrivals", () => {
         ]}
       />
     );
-    expect(glowing()).toBeNull();
+    expect(arrivalDot()).toBeNull();
     rerender(
       <TimeSeries
         title="Temperature"
         series={[
-          { resource: historyWithLatestValue("2026-11-05T22:00:00Z", 21.8) },
+          { resource: historyWithLatestValue("2026-11-05T22:01:00Z", 21.8) },
         ]}
       />
     );
@@ -193,8 +210,8 @@ describe("card arrivals", () => {
     ).not.toBeNull();
   });
 
-  it("waits for a coherent chart refresh before glowing for a changed sibling series", () => {
-    const next = "2026-11-05T22:00:00Z";
+  it("waits for a coherent chart refresh before lighting for a changed sibling series", () => {
+    const next = "2026-11-05T22:01:00Z";
     const old = "2026-11-05T21:59:00Z";
     const { rerender } = render(
       <TimeSeries
@@ -215,7 +232,7 @@ describe("card arrivals", () => {
         ]}
       />
     );
-    expect(glowing()).toBeNull();
+    expect(arrivalDot()).toBeNull();
     expect(
       screen.getByText(
         "Showing the last synchronized interval while readings refresh."
@@ -230,20 +247,20 @@ describe("card arrivals", () => {
         ]}
       />
     );
-    expect(glowing()).not.toBeNull();
+    expect(arrivalDot()).not.toBeNull();
   });
 
   it.each(["unavailable", "disabled"] as const)(
-    "ends an active Metric glow immediately when its Entity becomes %s",
+    "ends a lit Metric dot immediately when its Entity becomes %s",
     (state) => {
       vi.useFakeTimers();
       const first = reading("2026-11-05T22:00:00Z");
-      const changed = reading("2026-11-05T22:01:00Z", "available", 21.6);
+      const changed = reading("2026-11-05T22:02:00Z", "available", 21.6);
       const { rerender } = render(<Metric resource={first} />, {
         wrapper: MemoryRouter,
       });
       rerender(<Metric resource={changed} />);
-      expect(glowing()).not.toBeNull();
+      expect(arrivalDot()).not.toBeNull();
       if (!changed.metadata) {
         throw new Error("Expected reading metadata");
       }
@@ -256,16 +273,16 @@ describe("card arrivals", () => {
         },
       };
       rerender(<Metric resource={ineligible} />);
-      expect(glowing()).toBeNull();
+      expect(arrivalDot()).toBeNull();
       expect(
         screen.getByText(state === "disabled" ? "Disabled" : "Unavailable")
       ).toBeTruthy();
       rerender(<Metric resource={changed} />);
-      expect(glowing()).toBeNull();
+      expect(arrivalDot()).toBeNull();
       rerender(
-        <Metric resource={reading("2026-11-05T22:02:00Z", "available", 21.7)} />
+        <Metric resource={reading("2026-11-05T22:04:00Z", "available", 21.7)} />
       );
-      expect(glowing()).not.toBeNull();
+      expect(arrivalDot()).not.toBeNull();
     }
   );
 
@@ -291,7 +308,7 @@ describe("card arrivals", () => {
         series={[
           {
             resource: historyWithAvailability(
-              "2026-11-05T22:01:00Z",
+              "2026-11-05T22:03:00Z",
               22,
               "unavailable"
             ),
@@ -299,14 +316,14 @@ describe("card arrivals", () => {
         ]}
       />
     );
-    expect(glowing()).toBeNull();
+    expect(arrivalDot()).toBeNull();
     rerender(
       <TimeSeries
         title="Temperature"
         series={[
           {
             resource: historyWithAvailability(
-              "2026-11-05T22:01:00Z",
+              "2026-11-05T22:03:00Z",
               22,
               "available"
             ),
@@ -314,6 +331,31 @@ describe("card arrivals", () => {
         ]}
       />
     );
-    expect(glowing()).toBeNull();
+    expect(arrivalDot()).toBeNull();
+  });
+
+  it("stays dark for a Metric that changes every 10 seconds", () => {
+    const { rerender } = render(
+      <Metric resource={reading(secondsLater(0))} />,
+      {
+        wrapper: MemoryRouter,
+      }
+    );
+    for (let step = 1; step <= 18; step += 1) {
+      rerender(
+        <Metric
+          resource={reading(secondsLater(step * 10), "available", 21.5 + step)}
+        />
+      );
+      expect(arrivalDot()).toBeNull();
+    }
+  });
+
+  it("stays dark for a chart whose latest value changes at every 60-second refresh", () => {
+    const { rerender } = render(refreshedChart(0), { wrapper: MemoryRouter });
+    for (let minute = 1; minute <= 5; minute += 1) {
+      rerender(refreshedChart(minute));
+      expect(arrivalDot()).toBeNull();
+    }
   });
 });

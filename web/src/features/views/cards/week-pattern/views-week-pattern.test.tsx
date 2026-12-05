@@ -134,7 +134,7 @@ describe("Week pattern cards", () => {
     }
   );
 
-  it("glows only when a newer summary changes displayed cells or daily totals", () => {
+  it("lights only when a newer summary changes displayed cells or daily totals", () => {
     const view = render(
       <WeekPattern label="Door" entityId={id} resource={ready} />,
       { wrapper: MemoryRouter }
@@ -146,7 +146,7 @@ describe("Week pattern cards", () => {
         ...data,
         current: {
           text: "Open",
-          observed_at: new Date(to + 1000).toISOString(),
+          observed_at: new Date(to + 180_000).toISOString(),
         },
       },
     };
@@ -156,7 +156,7 @@ describe("Week pattern cards", () => {
     expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
     const later = {
       ...week,
-      to: to + 60_000,
+      to: to + 180_000,
       days: week.days.map((day, i) =>
         i === 0
           ? {
@@ -181,14 +181,14 @@ describe("Week pattern cards", () => {
     expect(document.querySelector('[data-slot="card-arrival"]')).toBeTruthy();
   });
 
-  it("does not glow when a newer summary leaves shading and formatted totals unchanged", () => {
+  it("stays dark when a newer summary leaves shading and formatted totals unchanged", () => {
     const view = render(
       <WeekPattern label="Door" entityId={id} resource={ready} />,
       { wrapper: MemoryRouter }
     );
     const sameDisplay = {
       ...week,
-      to: to + 60_000,
+      to: to + 180_000,
       days: week.days.map((day, i) =>
         i === 0
           ? {
@@ -210,14 +210,14 @@ describe("Week pattern cards", () => {
     expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
   });
 
-  it("does not glow for unavailable changes or replay them on recovery", () => {
+  it("does not light for unavailable changes or replay them on recovery", () => {
     const view = render(
       <WeekPattern label="Door" entityId={id} resource={ready} />,
       { wrapper: MemoryRouter }
     );
     const later = {
       ...week,
-      to: to + 60_000,
+      to: to + 180_000,
       days: week.days.map((day, i) =>
         i === 0
           ? {

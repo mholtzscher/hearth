@@ -243,7 +243,7 @@ describe("State timeline card", () => {
     expect(screen.getByText("No changes in the last 24 hours")).toBeTruthy();
   });
 
-  it("glows only when a newer timeline changes the latest words", () => {
+  it("lights only when a newer timeline changes the latest words", () => {
     const view = render(
       <StateTimeline title="Doors" window="1h" style={ledger} rows={[row()]} />,
       { wrapper: MemoryRouter }
@@ -254,7 +254,7 @@ describe("State timeline card", () => {
         ...ready.data,
         current: {
           text: "Open",
-          observed_at: new Date(end + 1000).toISOString(),
+          observed_at: new Date(end + 180_000).toISOString(),
         },
       },
     };
@@ -269,13 +269,13 @@ describe("State timeline card", () => {
     expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
     const newer = {
       ...timeline,
-      to: end + 60_000,
+      to: end + 180_000,
       intervals: [
         ...timeline.intervals.slice(0, -1),
         {
           kind: "value" as const,
           from: start + 1_800_000,
-          to: end + 60_000,
+          to: end + 180_000,
           text: "Open",
           truthy: true,
         },
@@ -346,13 +346,13 @@ describe("State timeline card", () => {
     );
     const newer = {
       ...timeline,
-      to: end + 60_000,
+      to: end + 180_000,
       intervals: [
         ...timeline.intervals.slice(0, -1),
         {
           kind: "value" as const,
           from: start + 1_800_000,
-          to: end + 60_000,
+          to: end + 180_000,
           text: "Open",
           truthy: true,
         },

@@ -243,7 +243,7 @@ const SeriesMethod = ({
 );
 
 // History and current State refresh independently. Compare the displayed
-// history interval, not State's timestamp, so only a changed plot glows.
+// history interval, not State's timestamp, so only a changed plot counts.
 const seriesArrivals = (items: SeriesItem[], aligned: boolean): Arrival[] =>
   items.flatMap((item, index) => {
     if (!item.data) {

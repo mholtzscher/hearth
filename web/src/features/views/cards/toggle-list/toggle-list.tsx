@@ -8,7 +8,7 @@ import { ControlStatus } from "../../controls/control-status";
 import { PowerSwitch } from "../../controls/power-switch";
 import { supportsOperation } from "../../controls/support";
 import { useControls } from "../../data/provider";
-import { DataCard, StatusList } from "../data-card";
+import { ArrivalDot, DataCard, StatusList } from "../data-card";
 import { useArrival } from "../observation";
 import {
   listArrivals,
@@ -67,14 +67,7 @@ const SwitchRow = ({
   );
   const canSet = !!power.entity && supportsOperation(power.entity, "set");
   return (
-    <li className="not-first:border-border relative grid grid-cols-[minmax(0,1fr)_auto_44px] items-center gap-3 py-3 not-first:border-t">
-      {glow !== undefined && (
-        <span
-          key={glow}
-          className="animate-arrival bg-orange pointer-events-none absolute inset-x-0 -bottom-px z-[1] h-0.5"
-          aria-hidden="true"
-        />
-      )}
+    <li className="not-first:border-border grid grid-cols-[minmax(0,1fr)_auto_44px] items-center gap-3 py-3 not-first:border-t">
       <div className="text-label text-gray-9 min-w-0 [overflow-wrap:anywhere]">
         <span>{label}</span>
         <StatusList entries={status.entries} />
@@ -95,9 +88,14 @@ const SwitchRow = ({
         )}
       </div>
       <span
-        className="text-compact-reading text-foreground data-[value=dimmed]:text-gray-8 data-[value=empty]:text-gray-6 ms-auto max-w-full flex-none text-right [overflow-wrap:break-word] whitespace-nowrap"
+        className="text-compact-reading text-foreground data-[value=dimmed]:text-gray-8 data-[value=empty]:text-gray-6 relative ms-auto max-w-full flex-none text-right [overflow-wrap:break-word] whitespace-nowrap"
         data-value={status.value}
       >
+        <ArrivalDot
+          lit={glow}
+          slot="reading-arrival"
+          className="absolute inset-y-0 end-full my-auto me-1.5"
+        />
         {readingText(data)}
       </span>
       {canSet && power.entity ? (

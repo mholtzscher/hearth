@@ -25,7 +25,7 @@ export interface CardStatus {
   /** Ordered by precedence; empty when the card is ready and its Entity is available. */
   entries: StatusEntry[];
   value: ValueTreatment;
-  /** Only ready data from an available, enabled Entity glows when a new observation arrives. */
+  /** Only ready data from an available, enabled Entity can light the afterglow. */
   glows: boolean;
 }
 

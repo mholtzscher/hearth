@@ -123,10 +123,8 @@
   /* A bare transition-* utility acknowledges at feedback speed on the one curve. */
   --default-transition-duration: var(--transition-duration-feedback);
   --default-transition-timing-function: var(--ease-out-expo);
-  --animate-arrival:
-    motion-ignite var(--transition-duration-layout) var(--ease-out-expo) both,
-    view-arrival 10s var(--ease-out-expo) var(--transition-duration-layout)
-      forwards;
+  /* Ember (DESIGN.md, Motion): full for about a second, gone by 2.4s; ARRIVAL_DOT_MS matches. */
+  --animate-arrival: view-arrival 2.4s linear both;
   --animate-pending: view-pending 1.6s var(--ease-pulse) infinite;
   --animate-canvas-in: canvas-in var(--transition-duration-layout)
     var(--ease-out-expo);
@@ -138,8 +136,6 @@
   --animate-fade-out: motion-fade-out var(--transition-duration-feedback)
     var(--ease-out-expo) both;
   --animate-resolve: motion-resolve var(--transition-duration-layout)
-    var(--ease-out-expo) both;
-  --animate-ignite: motion-ignite var(--transition-duration-layout)
     var(--ease-out-expo) both;
   --animate-refuse: motion-refuse var(--transition-duration-layout)
     var(--ease-out-expo);
@@ -410,11 +406,6 @@ html:active-view-transition-type(hearth-morph)::view-transition-new(root) {
     filter: blur(3px);
   }
 }
-@keyframes motion-ignite {
-  from {
-    scale: 0 1;
-  }
-}
 @keyframes motion-roll {
   from {
     translate: 0 var(--roll-distance);
@@ -457,6 +448,9 @@ html:active-view-transition-type(hearth-morph)::view-transition-new(root) {
   }
 }
 @keyframes view-arrival {
+  40% {
+    opacity: 1;
+  }
   to {
     opacity: 0;
   }

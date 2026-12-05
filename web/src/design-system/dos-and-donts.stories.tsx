@@ -375,18 +375,18 @@ export const SharedFrame: Story = {
 };
 
 const LitCard = ({ children }: { children: ReactNode }) => (
-  <Card size="compact" className="relative min-w-40 overflow-hidden">
-    <span
-      aria-hidden="true"
-      className="bg-orange absolute inset-x-0 top-0 h-0.5"
-    />
+  <Card size="compact" className="min-w-40">
     {children}
+    <p className="text-label text-muted-foreground m-0 flex items-center gap-1.5">
+      Observed just now
+      <span aria-hidden="true" className="bg-orange size-1.5 rounded-full" />
+    </p>
   </Card>
 );
 
 const AfterglowForChangesPair = () => (
   <Pair
-    doRule="Light the afterglow only when a reading changes."
+    doRule="Light the afterglow only when a reading changes after holding still."
     doExample={<LitCard>Living room · 21.6 °C</LitCard>}
     dontRule="Use it for age, availability, or a successful Command."
     dontExample={<LitCard>Hall light · Turned on</LitCard>}

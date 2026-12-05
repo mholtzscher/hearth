@@ -80,8 +80,9 @@ const SLOTS = [
   },
   {
     name: "Afterglow",
-    selector: '[data-slot="card"]',
-    read: () => "orange top edge on a changed reading",
+    // The dot is dark at rest, so its place is measured from the age it trails.
+    selector: '[data-slot="card-footer"] time',
+    read: () => "6px orange dot after the age, on news",
   },
 ] as const;
 
@@ -114,13 +115,16 @@ const FrameAnatomyFigure = () => {
           }
           const rect = element.getBoundingClientRect();
           const afterglow = name === "Afterglow";
+          // The 6px dot sits 6px after the age, centered on it.
+          const top = afterglow ? rect.top + rect.height / 2 - 3 : rect.top;
+          const left = afterglow ? rect.right + 6 : rect.left;
           return [
             {
               name,
-              top: rect.top - origin.top,
-              left: rect.left - origin.left,
-              width: rect.width,
-              height: afterglow ? 2 : rect.height,
+              top: top - origin.top,
+              left: left - origin.left,
+              width: afterglow ? 6 : rect.width,
+              height: afterglow ? 6 : rect.height,
               value: read(getComputedStyle(element)),
             },
           ];
@@ -269,7 +273,7 @@ const STATES: {
     status: ["refresh-failed"],
     value: "live",
     observed: true,
-    afterglow: "on arrival",
+    afterglow: "on news",
   },
   {
     name: "Availability unknown",
@@ -297,7 +301,7 @@ const STATES: {
     status: [],
     value: "live",
     observed: true,
-    afterglow: "on arrival",
+    afterglow: "on news",
   },
 ];
 
@@ -367,27 +371,30 @@ const readAfterglow = (card: HTMLElement): string | undefined => {
   }
   const style = getComputedStyle(glow);
   return style.animationName === "none"
-    ? "none: lit without fading"
+    ? "none: dot shown without fading"
     : `${style.animationName} · ${style.animationDuration} · ${style.animationTimingFunction}`;
 };
 
 const AfterglowDemo = () => {
   const [reading, setReading] = useState(() => ({
-    count: 0,
     value: 21.5,
-    start: Date.now(),
+    observedAt: Date.now(),
   }));
+  // Each button reports one newer observation, a stated time after the last.
+  const report = (seconds: number, change: number) =>
+    setReading((previous) => ({
+      value: Math.round((previous.value + change) * 10) / 10,
+      observedAt: previous.observedAt + seconds * 1000,
+    }));
   const card = useRef<HTMLDivElement>(null);
   const [animation, setAnimation] = useState<string>();
   const reduced = useSyncExternalStore(
     subscribeReducedMotion,
     prefersReducedMotion
   );
-  const updatedAt = new Date(
-    reading.start + reading.count * 1000
-  ).toISOString();
+  const updatedAt = new Date(reading.observedAt).toISOString();
   const shown = reading.value.toFixed(1);
-  // DataCard mounts a new afterglow element for each arrival and removes it when the glow ends.
+  // DataCard mounts a new dot for each arrival and removes it when the afterglow ends.
   useEffect(() => {
     const root = card.current;
     if (!root) {
@@ -420,26 +427,18 @@ const AfterglowDemo = () => {
           <Button
             variant="outline"
             size="touch"
-            onClick={() =>
-              setReading((previous) => ({
-                ...previous,
-                count: previous.count + 1,
-                value: Math.round((previous.value + 0.1) * 10) / 10,
-              }))
-            }
+            onClick={() => report(180, 0.1)}
           >
-            New reading
+            Change 3 minutes later
           </Button>
           <Button
             variant="outline"
             size="touch"
-            onClick={() =>
-              setReading((previous) => ({
-                ...previous,
-                count: previous.count + 1,
-              }))
-            }
+            onClick={() => report(10, 0.1)}
           >
+            Change 10 seconds later
+          </Button>
+          <Button variant="outline" size="touch" onClick={() => report(10, 0)}>
             Same value again
           </Button>
         </div>
@@ -460,19 +459,25 @@ export const Afterglow: Story = {
   play: async ({ canvas, canvasElement, userEvent }) => {
     const glow = () =>
       canvasElement.querySelector<HTMLElement>('[data-slot="card-arrival"]');
-    // Opening a view lights nothing, and the same value reported again stays dark.
+    // Opening a view lights nothing; a re-report and a change 10 seconds later stay dark.
     await expect(glow()).toBeNull();
     await userEvent.click(
       canvas.getByRole("button", { name: "Same value again" })
     );
     await expect(glow()).toBeNull();
-    await userEvent.click(canvas.getByRole("button", { name: "New reading" }));
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Change 10 seconds later" })
+    );
+    await expect(glow()).toBeNull();
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Change 3 minutes later" })
+    );
     await waitFor(() => expect(glow()).not.toBeNull());
     const reduced = window.matchMedia(
       "(prefers-reduced-motion: reduce)"
     ).matches;
     await expect(getComputedStyle(glow() as HTMLElement).animationName).toBe(
-      reduced ? "none" : "motion-ignite, view-arrival"
+      reduced ? "none" : "view-arrival"
     );
     await expect(
       canvasElement.querySelector('[data-token="afterglow"]')
