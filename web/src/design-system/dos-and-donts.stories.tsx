@@ -378,8 +378,8 @@ const LitCard = ({ children }: { children: ReactNode }) => (
   <Card size="compact" className="min-w-40">
     {children}
     <p className="text-label text-muted-foreground m-0 flex items-center gap-1.5">
-      Observed just now
       <span aria-hidden="true" className="bg-orange size-1.5 rounded-full" />
+      Observed just now
     </p>
   </Card>
 );

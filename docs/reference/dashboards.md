@@ -171,7 +171,9 @@ time appears only when the timeline's last value matches current State. The feed
 folds more than three changes of one row in one part of the day into one line
 with a count and pulse strip, shows 12 entries, and reveals 12 more per
 **Show earlier changes**. A card lights its afterglow dot when a history refresh
-changes a row's latest value after it held still for two minutes (see
+changes a row's latest value after it held still for two minutes. The dot always
+sits just before what it marks: the age, the footer's first item when the card
+states no age, or a row's value (see
 [DESIGN.md](../../DESIGN.md), Afterglow; the same rule applies to every card).
 
 WeekPattern binds one yes/no field with an optional label and words. It shades 7

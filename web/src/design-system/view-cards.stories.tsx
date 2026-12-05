@@ -80,9 +80,9 @@ const SLOTS = [
   },
   {
     name: "Afterglow",
-    // The dot is dark at rest, so its place is measured from the age it trails.
+    // The dot is dark at rest, so its place is measured from the age it precedes.
     selector: '[data-slot="card-footer"] time',
-    read: () => "6px orange dot after the age, on news",
+    read: () => "6px orange dot before the age, on news",
   },
 ] as const;
 
@@ -115,9 +115,9 @@ const FrameAnatomyFigure = () => {
           }
           const rect = element.getBoundingClientRect();
           const afterglow = name === "Afterglow";
-          // The 6px dot sits 6px after the age, centered on it.
+          // The 6px dot sits 6px before the age, centered on it.
           const top = afterglow ? rect.top + rect.height / 2 - 3 : rect.top;
-          const left = afterglow ? rect.right + 6 : rect.left;
+          const left = afterglow ? rect.left - 12 : rect.left;
           return [
             {
               name,

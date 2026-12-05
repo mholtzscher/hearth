@@ -32,7 +32,7 @@ A bound Metric keeps its last value, dimmed, beside Unavailable.
 
 ## Afterglow
 
-A reading that changes after holding still for at least two minutes lights a 6px `orange` dot after the card's age. It holds for about a second and fades linearly, gone by 2.4 seconds. The same value reported again, and a reading that changes more often, stay dark. Under reduced motion the dot is drawn without fading and removed after 2.4 seconds.
+A reading that changes after holding still for at least two minutes lights a 6px `orange` dot. The dot always sits just before what it marks: the card's age, the footer's first item when the card states no age, or a row's value. It holds for about a second and fades linearly, gone by 2.4 seconds. The same value reported again, and a reading that changes more often, stay dark. Under reduced motion the dot is drawn without fading and removed after 2.4 seconds.
 
 <Canvas of={ViewCards.Afterglow} sourceState="none" />
 

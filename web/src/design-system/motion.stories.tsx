@@ -520,8 +520,8 @@ export const Ember: Story = {
       {() => (
         <Card>
           <p className="m-0 flex items-center gap-1.5">
-            A change after a quiet spell lights a dot
             <ArrivalDot lit slot="card-arrival" />
+            A change after a quiet spell lights a dot
           </p>
         </Card>
       )}

@@ -120,7 +120,8 @@ export interface DataCardProps {
 
 /**
  * Compact age and Source details; a card without either draws no footer. The
- * afterglow dot trails the age, or leads the footer when no age is stated.
+ * afterglow dot sits just before the age, or leads the footer when no age is
+ * stated.
  */
 const DataCardFooter = ({
   arrival,
@@ -162,6 +163,12 @@ const DataCardFooter = ({
     >
       {observedAt ? (
         <span className="relative flex min-w-0 items-center">
+          {/* Out of flow in the card padding, so lighting never shifts the age. */}
+          <ArrivalDot
+            lit={arrival}
+            slot="card-arrival"
+            className="absolute inset-y-0 end-full my-auto me-1.5"
+          />
           {age ? (
             <time
               className="min-w-0 whitespace-nowrap"
@@ -185,12 +192,6 @@ const DataCardFooter = ({
           ) : (
             <span>Observation time unavailable</span>
           )}
-          {/* Out of flow in the footer gap, so lighting never squeezes a narrow card. */}
-          <ArrivalDot
-            lit={arrival}
-            slot="card-arrival"
-            className="absolute inset-y-0 start-full my-auto ms-1.5"
-          />
         </span>
       ) : (
         <ArrivalDot lit={arrival} slot="card-arrival" />

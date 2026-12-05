@@ -181,8 +181,8 @@ distinct facts, not interchangeable status labels.
 - True black ground with a numbered, neutral gray ramp.
 - Violet for Hearth's voice; orange for the primary action and arrival signals.
 - A reading that changes after holding still arrives as an afterglow: a small
-  orange dot beside the card's age lights, then fades within a few seconds. Text
-  states each reading's age and availability.
+  orange dot just before the card's age lights, then fades within a few seconds.
+  Text states each reading's age and availability.
 - A shared reading scale with a narrow-card step; compact diagnostics share the
   same tokens.
 - One card frame and one state table for every data card in a view.
@@ -985,7 +985,7 @@ The frame is the card surface (`gray-1`, a 1px `gray-3` border, 12px corners,
 | Body | A reading with its unit, or a chart's legend, notes, and plot. | See Typography and Charts |
 | Time | Compact age: `Observed just now`, `Observed 2m ago`, `Observed 3h ago`, or `Observed 2d ago`. Multi-reading cards say `Oldest 2m ago`, with "Oldest reading" in the accessible label. | 14px `gray-8`, tabular figures |
 | Source | An action named **Source** opens reading details in a desktop popover or a phone bottom sheet, outside the grid flow. It links each Entity to its detail page and shows its ID; a chart adds its interval and method. | 14px `gray-8`, 44px target on phones and coarse pointers |
-| Afterglow | A 6px orange dot after the footer's age, or at the footer's start when the card states no age, when a reading that had held still changes while the card is on screen. | See Afterglow |
+| Afterglow | A 6px orange dot just before what it marks (the footer's age, the footer's first item when the card states no age, or a row's value), when a reading that had held still changes while the card is on screen. | See Afterglow |
 
 Time and Source share one non-wrapping footer row on the card's bottom edge.
 When a grid row stretches a card, the spare height falls between the body and
@@ -1052,16 +1052,18 @@ dashed mean line at 60% opacity without its band.
 #### Afterglow
 
 When newer data changes what a card shows while the card is on screen, and that
-reading had held still for at least two minutes, a 6px orange dot lights after
-the footer's age (Ember, see Motion). Such a change is *news*. The dot holds for
-about a second and is gone by 2.4 seconds. A lit dot is never restarted: news
-that arrives while it is lit does not extend or replay it. A reading that keeps
-changing less than two minutes apart, as power, CO2 or air quality often do,
-never lights it, and neither does a chart whose latest value changes at every
-60-second history refresh; the value and "Observed just now" already show that
-the reading is live. Under reduced motion the dot is drawn without fading and
-removed after 2.4 seconds. The dot carries no words and never sits in a status
-list; status tone dots always pair with words.
+reading had held still for at least two minutes, a 6px orange dot lights (Ember,
+see Motion). It always sits just before what it marks: the footer's age, the
+footer's first item when the card states no age, or a row's value. Such a change
+is *news*. The dot holds for about a second and is gone by 2.4 seconds. A lit
+dot is never restarted: news that arrives while it is lit does not extend or
+replay it. A reading that keeps changing less than two minutes apart, as power,
+CO2 or air quality often do, never lights it, and neither does a chart whose
+latest value changes at every 60-second history refresh; the value and
+"Observed just now" already show that the reading is live. Under reduced motion
+the dot is drawn without fading and removed after 2.4 seconds. The dot carries
+no words and never sits in a status list; status tone dots always pair with
+words.
 
 - A Metric compares the formatted value and unit of successive observations.
 - A chart compares the latest plotted value of each live series when its history

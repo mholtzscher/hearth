@@ -136,7 +136,10 @@ describe("card arrivals", () => {
         resource={reading("2026-11-05T22:02:00Z", "available", 21.6)}
       />
     );
-    expect(arrivalDot()).not.toBeNull();
+    // The dot sits just before the age it marks.
+    expect(arrivalDot()?.nextElementSibling).toBe(
+      document.querySelector('[data-slot="card-footer"] time')
+    );
     act(() => {
       vi.advanceTimersByTime(ARRIVAL_DOT_MS / 2);
     });
