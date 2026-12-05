@@ -123,7 +123,10 @@ func TestSafeFailures(t *testing.T) {
 func TestVMBudgetAndSafeRuntimeFailure(t *testing.T) {
 	t.Parallel()
 	schema := map[string]any{"items": []any{}, "value": any(nil)}
-	program, err := exprvalue.Compile(`all(items, {all(items, {len([1,2,3]) > 0})})`, schema)
+	program, err := exprvalue.Compile(
+		`all(items, {all(items, {len([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]) > 0})})`,
+		schema,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

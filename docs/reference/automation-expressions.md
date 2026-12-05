@@ -135,10 +135,12 @@ own the current source, tree, value, container, and context bounds. HTTP request
 envelope limits are owned by [Automation HTTP create](../../internal/modules/automations/httpapi/create_automation.go).
 Data Steps share the effect/data leaf bound with effect Steps. Each evaluation
 uses a fresh VM with a limited allocation budget.
-This is not a byte budget or a full memory sandbox: not every intermediate
-allocation (notably strings) is charged. Input, candidate context and final output
-checks remain separate. Constant folding is disabled so constructions occur in
-the VM rather than during compilation.
+Container allocations and intermediate string construction (concatenation and
+string-producing builtins) are charged against that shared budget. This is not an
+exact byte budget or a full memory sandbox: not every allocation is charged.
+Input, candidate context and final output checks remain separate. Constant
+folding is disabled so constructions occur in the VM rather than during
+compilation.
 
 Copying bounds traversal, container sizes and aggregate raw string bytes before
 serialization. The actual JSON encoding is then checked against the value or

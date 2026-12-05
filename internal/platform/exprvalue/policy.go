@@ -7,6 +7,6 @@ const (
 	valueDepth        = 16
 	valueNodes        = 8192
 	valueBytes        = 65536
-	vmAllocationUnits = 32768
+	vmAllocationUnits = 131072
 	evaluationCode    = "expression_evaluation"
 )

@@ -249,7 +249,9 @@ func TestEnvironmentAndVMBounds(t *testing.T) {
 	_, err = exprvalue.Evaluate(program, exprvalue.Environment{Vars: vars})
 	failureCode(t, err, "expression_limit")
 	// VM allocation accounting is additional to individual intermediate bounds.
-	program, err = exprvalue.Compile(`all(vars.items, {all(vars.items, {len([1,2,3]) > 0})})`)
+	program, err = exprvalue.Compile(
+		`all(vars.items, {all(vars.items, {len([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]) > 0})})`,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
