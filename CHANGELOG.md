@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.35.0](https://github.com/mholtzscher/hearth/compare/v0.34.0...v0.35.0) (2026-12-05)
+
+
+### Features
+
+* **homekit:** expose air quality sensors ([#477](https://github.com/mholtzscher/hearth/issues/477)) ([8dabf98](https://github.com/mholtzscher/hearth/commit/8dabf98f8726636bc3f71e07b0941bdba3f02f20))
+* **homekit:** expose battery levels on every accessory ([#475](https://github.com/mholtzscher/hearth/issues/475)) ([39a3a66](https://github.com/mholtzscher/hearth/commit/39a3a6634151199219a549f3357d30a05ea19bbd))
+* **homekit:** expose buttons from Entity Events ([#478](https://github.com/mholtzscher/hearth/issues/478)) ([1e14fc3](https://github.com/mholtzscher/hearth/commit/1e14fc328f40e2f33892ced0680e7170ac05cbb9))
+* **homekit:** expose carbon dioxide sensors ([#476](https://github.com/mholtzscher/hearth/issues/476)) ([9fa5fc0](https://github.com/mholtzscher/hearth/commit/9fa5fc0a52fae462c9fc2d54338526f13814e1cb))
+* **homekit:** expose light level sensors ([#474](https://github.com/mholtzscher/hearth/issues/474)) ([750fc46](https://github.com/mholtzscher/hearth/commit/750fc4666b6100f5b19659340c10f200d4dfe92c))
+* **homekit:** expose RGB color lights ([#472](https://github.com/mholtzscher/hearth/issues/472)) ([f049f51](https://github.com/mholtzscher/hearth/commit/f049f51267cbc85fade157b97d1d7e4918b62de4))
+* **homekit:** expose XY color lights ([#473](https://github.com/mholtzscher/hearth/issues/473)) ([a66847e](https://github.com/mholtzscher/hearth/commit/a66847e488e472a44f28ef6b2fff572153fda56e))
+* **web:** remove the afterglow ([#481](https://github.com/mholtzscher/hearth/issues/481)) ([908b68d](https://github.com/mholtzscher/hearth/commit/908b68dbc8bec301114d861f532e8787dc5f370e))
+
+
+### Bug Fixes
+
+* **deps:** bump expr to 1.18.1 and raise the expression budget ([#482](https://github.com/mholtzscher/hearth/issues/482)) ([1e0b71e](https://github.com/mholtzscher/hearth/commit/1e0b71e595fa51d7a407ce563bedcad73f5cb2f9))
+
 ## [0.34.0](https://github.com/mholtzscher/hearth/compare/v0.33.0...v0.34.0) (2026-12-03)
 
 
