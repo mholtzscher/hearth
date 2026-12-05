@@ -23,7 +23,6 @@ import { useRead } from "../../data/provider";
 import { DataCard, StatusList } from "../data-card";
 import { Reading, ReadingUnit } from "../reading";
 import {
-  listArrivals,
   oldestObservation,
   ReadingRows,
   rowSources,
@@ -33,7 +32,6 @@ import type { ReadingRow } from "../reading-list/reading-rows";
 import { statusEntry } from "../status";
 
 type CardRows = ReturnType<typeof rowStates>;
-type CardArrivals = ReturnType<typeof listArrivals>;
 
 const requiredCompositeRow = (rows: CardRows, key: string) => {
   const row = rows.find((candidate) => candidate.key === key);
@@ -350,55 +348,10 @@ const deviceRows = (device: FieldDevice | undefined): ReadingRow[] =>
     return { key: entity.id, name: entity.name, resource: reading };
   }) ?? [];
 
-const lightColorArrivals = (
-  device: FieldDevice,
-  light: LightReading,
-  used: Set<string>,
-  compositeStates: CardRows,
-  arrivals: CardArrivals
-): CardArrivals => {
-  if (!(light.color && light.colorText)) {
-    return arrivals;
-  }
-  const colorStatus = compositeStates.find(
-    (row) => row.key === light.color?.id
-  )?.status;
-  const modeStatus = compositeStates.find(
-    (row) => row.key === light.mode?.id
-  )?.status;
-  const next = [...arrivals];
-  // Mode and active flags can change the displayed color without a new value
-  // from the selected Entity. Compare the visible result on each input's clock,
-  // so an inactive color changing without a visible change stays dark.
-  for (const input of device.entities.filter(
-    (entity) =>
-      used.has(entity.id) &&
-      entity !== light.power &&
-      entity !== light.brightness
-  )) {
-    if (!input.state) {
-      continue;
-    }
-    next.push({
-      key: `light-color:${input.id}`,
-      updatedAt: input.state.observed_at,
-      shown: `${light.colorText}:${light.swatch ?? ""}`,
-      eligible:
-        !!colorStatus?.glows &&
-        input.enabled &&
-        input.availability.status === "available" &&
-        (!light.mode || !!modeStatus?.glows),
-    });
-  }
-  return next;
-};
-
 const cardDisplayRows = (
   allRows: ReadingRow[],
   states: CardRows,
-  light: LightReading | undefined,
-  device: FieldDevice | undefined,
-  used: Set<string>
+  light: LightReading | undefined
 ) => {
   const composite = allRows.filter(
     (row) =>
@@ -417,14 +370,7 @@ const cardDisplayRows = (
         ...states,
       ]
     : states;
-  const baseArrivals = listArrivals(displayed).filter(
-    (item) => item.key !== light?.color?.id
-  );
-  const arrivals =
-    device && light && powerShown
-      ? lightColorArrivals(device, light, used, compositeStates, baseArrivals)
-      : baseArrivals;
-  return { compositeStates, displayed, arrivals };
+  return { compositeStates, displayed };
 };
 
 const readingStatusKey = (status: Resolved<FieldDevice>["status"]) => {
@@ -500,12 +446,10 @@ export const DeviceCard = ({
   const additional = allRows.filter((row) => !used.has(row.key));
   const shown = additional.slice(0, MAX_DEVICE_ROWS);
   const states = rowStates(shown);
-  const { compositeStates, displayed, arrivals } = cardDisplayRows(
+  const { compositeStates, displayed } = cardDisplayRows(
     allRows,
     states,
-    light,
-    device,
-    used
+    light
   );
   const title = label ?? device?.name ?? "Device";
   const status = deviceCardStatus(device, resource, canonicalError);
@@ -515,7 +459,6 @@ export const DeviceCard = ({
       status={status}
       observedAt={oldestObservation(displayed)}
       observedLabel="Oldest reading"
-      arrivals={arrivals}
       sources={rowSources(allRows)}
       sourceExtra={
         <p>

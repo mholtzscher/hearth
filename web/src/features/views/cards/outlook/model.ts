@@ -227,17 +227,3 @@ export const drawOutlook = (
   );
   return { days, rows, dayWorst, worst: worstOf(dayWorst) };
 };
-
-/** Every band and detail the card can show, so a refresh that changes one glows. */
-export const shownOutlook = (drawn: DrawnOutlook): string =>
-  JSON.stringify(
-    drawn.rows.map((row) => [
-      row.name,
-      row.points?.map((point) => [
-        point.day.date,
-        point.words,
-        point.band?.valueText,
-        point.band?.detailValue,
-      ]),
-    ])
-  );

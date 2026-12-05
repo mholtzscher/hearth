@@ -3,7 +3,6 @@ import type { z } from "zod";
 import type { MetricData, Resolved, SeriesData } from "../../bindings/types";
 import { DataCard, StatusList } from "../data-card";
 import {
-  listArrivals,
   oldestObservation,
   ReadingRows,
   rowSources,
@@ -299,7 +298,6 @@ export const BoundOutsideNow = (props: Props) => {
       status={status.entries}
       observedAt={oldestObservation(displayed)}
       observedLabel={all.length > 1 ? "Oldest reading" : "Observed"}
-      arrivals={listArrivals(displayed)}
       sources={rowSources(all)}
       sourceExtra={<OutsideSource history={history} />}
     >

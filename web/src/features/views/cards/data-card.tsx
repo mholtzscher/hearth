@@ -6,8 +6,7 @@ import { cn } from "../../../lib/utils";
 import { StatusDot } from "../controls/status-dot";
 import { CardSource } from "./card-source";
 import type { SourceItem } from "./card-source";
-import { observationAge, useArrivals, useMinuteClock } from "./observation";
-import type { Arrival } from "./observation";
+import { observationAge, useMinuteClock } from "./observation";
 import type { StatusEntry } from "./status";
 
 export type { SourceItem } from "./card-source";
@@ -82,9 +81,6 @@ export interface DataCardProps {
   observedLabel?: string;
   /** Narrow single-reading and toggle cards may hide the visual prefix, preserving the full accessible label. */
   compactTimeLabel?: boolean;
-  /** Displayed reading; eligible defaults to true. Availability and enablement determine eligibility. */
-  arrival?: Arrival;
-  arrivals?: (Arrival & { key: string })[];
   sources: SourceItem[];
   sourceExtra?: ReactNode;
   className?: string;
@@ -178,7 +174,6 @@ const DataCardFooter = ({
  * The one frame every data card uses (DESIGN.md, View cards), drawn on the shared
  * Card surface: a header with the title and status, the body, and a footer with
  * compact age and Source details.
- * Newer changed readings light the top edge and fade over ten seconds.
  */
 export const DataCard = ({
   title,
@@ -187,8 +182,6 @@ export const DataCard = ({
   observedAt,
   observedLabel = "Observed",
   compactTimeLabel = false,
-  arrival,
-  arrivals,
   sources,
   sourceExtra,
   className,
@@ -201,9 +194,6 @@ export const DataCard = ({
   const level = useContext(HeadingLevel) + 1;
   const Title = `h${level}` as "h4";
   const titleId = useId();
-  const glow = useArrivals(
-    arrivals ?? (arrival ? [{ ...arrival, key: "reading" }] : [])
-  );
   return (
     <Card
       asChild
@@ -215,15 +205,6 @@ export const DataCard = ({
         aria-labelledby={titleId}
         onClickCapture={onClickCapture}
       >
-        {/* A new key restarts the fade for each arrival. */}
-        {glow !== undefined && (
-          <span
-            key={glow}
-            data-slot="card-arrival"
-            className="animate-arrival bg-orange pointer-events-none absolute inset-x-0 top-0 h-0.5"
-            aria-hidden="true"
-          />
-        )}
         <header
           data-slot="card-header"
           className="flex flex-wrap items-baseline gap-x-2 gap-y-1"

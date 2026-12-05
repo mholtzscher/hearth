@@ -77,15 +77,14 @@ describe("MediaPlayer card", () => {
     vi.useRealTimers();
   });
 
-  it("ticks without afterglow", async () => {
+  it("advances the playhead each second", async () => {
     await mount();
     expect(slot("media-elapsed")?.textContent).toBe("2:28");
     await tick(1000);
     expect(slot("media-elapsed")?.textContent).toBe("2:29");
-    expect(slot("card-arrival")).toBeNull();
   });
 
-  it("glows for a newer track title but not for a corrected anchor", async () => {
+  it("follows a corrected anchor and a newer track title", async () => {
     const { core } = await mount();
     core.state = {
       ...playingTrack,
@@ -95,13 +94,11 @@ describe("MediaPlayer card", () => {
     core.observedAt = core.state.position_anchored_at;
     await tick(10_000);
     expect(slot("media-elapsed")?.textContent).toBe("0:50");
-    expect(slot("card-arrival")).toBeNull();
 
     core.state = { ...core.state, title: "New track" };
     core.observedAt = new Date().toISOString();
     await tick(10_000);
     expect(slot("media-title")?.textContent).toBe("New track");
-    expect(slot("card-arrival")).not.toBeNull();
   });
 
   it("loads artwork from the configured Core and falls back when it fails", async () => {

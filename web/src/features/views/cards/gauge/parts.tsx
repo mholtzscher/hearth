@@ -13,7 +13,6 @@ import type { NumericFormat } from "../../bindings/types";
 import { StatusDot } from "../../controls/status-dot";
 import { DataCard } from "../data-card";
 import type { SourceItem } from "../data-card";
-import type { Arrival } from "../observation";
 import type { DrawnGauge } from "./drawn";
 import { bandIndex, extentWords, position, toneOf } from "./scale";
 import type { GaugeTone } from "./scale";
@@ -50,8 +49,6 @@ export const GaugeFrame = ({
   title,
   observedAt,
   observedLabel,
-  arrival,
-  arrivals,
   sources,
   className,
   children,
@@ -59,8 +56,6 @@ export const GaugeFrame = ({
   title: string;
   observedAt?: string;
   observedLabel?: string;
-  arrival?: Arrival;
-  arrivals?: (Arrival & { key: string })[];
   sources: SourceItem[];
   className?: string;
   children: ReactNode;
@@ -81,8 +76,6 @@ export const GaugeFrame = ({
     observedAt={observedAt}
     observedLabel={observedLabel}
     compactTimeLabel
-    arrival={arrival}
-    arrivals={arrivals}
     sources={sources}
   >
     {children}

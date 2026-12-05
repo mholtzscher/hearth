@@ -163,7 +163,7 @@ export const SlotStatus = ({
   );
 };
 
-/** A row for each bound slot, in order, so the footer, afterglow, and Source cover every reading the card uses. */
+/** A row for each bound slot, in order, so the footer and Source cover every reading the card uses. */
 export const slotRows = (
   slots: [string, string, Resolved<MetricData> | undefined][]
 ): ReadingRow[] =>

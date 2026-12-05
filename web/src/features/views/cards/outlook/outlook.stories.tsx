@@ -1,12 +1,9 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useState } from "react";
 import { expect, waitFor } from "storybook/test";
 
 import {
   allergyOutlookSeries,
   entityId,
-  fixtureNow,
-  observedAt,
   outlookEntity,
   usAqiBands,
   whoUvBands,
@@ -20,10 +17,7 @@ import {
   expectNoHorizontalOverflow,
   watchHeight,
 } from "../../../../../.storybook/play";
-import { Button } from "../../../../components/button";
-import type { OutlookReading } from "../../bindings/outlook";
-import { localDate } from "../forecast/upcoming";
-import { BoundOutlook, Outlook } from "./outlook";
+import { BoundOutlook } from "./outlook";
 
 const airSeries: OutlookSeriesFixture[] = [
   {
@@ -372,116 +366,6 @@ export const JumpToPeak: Story = {
       await userEvent.click(canvas.getByRole("tab", { name: /^Thu/u }));
       await expect(
         canvas.getByRole("button", { name: /^Mold ?, Thursday: No forecast/u })
-      ).toBeVisible();
-    });
-  },
-};
-
-/** The fixture series as the reading `useOutlook` returns. */
-const readingOf = (
-  items: OutlookSeriesFixture[],
-  observed_at: string
-): OutlookReading => ({
-  series: items.map((item) => ({
-    key: item.key,
-    name: item.name,
-    ...(item.counts ? { detailName: "Count" } : {}),
-  })),
-  periods: Array.from({ length: 5 }, (_, index) => {
-    const date = new Date(fixtureNow);
-    date.setDate(date.getDate() + index);
-    return {
-      date: localDate(date.getTime()),
-      cells: Object.fromEntries(
-        items.flatMap((item) => {
-          const value = item.values[index];
-          const count = item.counts?.[index];
-          return value === null || value === undefined
-            ? []
-            : [
-                [
-                  item.key,
-                  {
-                    value,
-                    quantity: {
-                      unit: "1",
-                      label: "",
-                      fraction_digits: 0,
-                      scale: item.scale,
-                    },
-                    ...(count === null || count === undefined
-                      ? {}
-                      : {
-                          detail: {
-                            value: count,
-                            quantity: {
-                              unit: "/m³",
-                              label: "/m³",
-                              fraction_digits: 0,
-                            },
-                          },
-                        }),
-                  },
-                ],
-              ];
-        })
-      ),
-    };
-  }),
-  observed_at,
-});
-
-const AfterglowSample = () => {
-  const [sample, setSample] = useState(0);
-  const items = allergyOutlookSeries.map((series) =>
-    series.key === "grass_pollen" && sample > 0
-      ? { ...series, values: [3, 1, 2, 1, 1] }
-      : series
-  );
-  return (
-    <div className="grid justify-items-start gap-3">
-      <div className="w-full">
-        <Outlook
-          label="Allergy outlook"
-          resource={{
-            status: "ready",
-            metadata: {
-              id: entityId(801),
-              label: "Allergy outlook",
-              availability: "available",
-              enabled: true,
-            },
-            data: readingOf(
-              items,
-              new Date(Date.parse(observedAt) + sample * 1000).toISOString()
-            ),
-          }}
-        />
-      </div>
-      <Button variant="outline" onClick={() => setSample(1)}>
-        New outlook
-      </Button>
-    </div>
-  );
-};
-
-/** A refresh that changes a shown band lights the top edge. */
-export const MotionAfterglow: Story = {
-  name: "Motion · Afterglow",
-  tags: ["motion"],
-  render: () => <AfterglowSample />,
-  play: async ({ canvas, userEvent }) => {
-    const card = canvas.getByRole("article", { name: "Allergy outlook" });
-    await expect(card.querySelector('[data-slot="card-arrival"]')).toBeNull();
-    await watchHeight(card, async () => {
-      await userEvent.click(
-        canvas.getByRole("button", { name: "New outlook" })
-      );
-      await expect(
-        card.querySelector('[data-slot="card-arrival"]')
-      ).toBeInTheDocument();
-      await expect(
-        canvas.getByRole("button", { name: /^Grass Pollen ?, Today: High/u })
       ).toBeVisible();
     });
   },

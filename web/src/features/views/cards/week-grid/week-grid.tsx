@@ -65,17 +65,6 @@ const GridCell = ({
   </span>
 );
 
-const blockSignature = (
-  block: GridBlock,
-  shade: (value: number) => number,
-  digits: number
-): string => {
-  if (block.value !== null) {
-    return `${shade(block.value)}:${block.value.toFixed(digits)}`;
-  }
-  return block.future ? "future" : "none";
-};
-
 const dayName = (day: GridDay, index: number): string =>
   index === 6
     ? "Today"
@@ -181,13 +170,6 @@ export const WeekGrid = ({
       ? "No history in the last 7 days"
       : `average this week · ${highWord} around ${hourWord(blockMiddleHour(peak.block))}`;
   const shade = view ? shadeScale(view.days) : () => 0;
-  const signature =
-    view &&
-    JSON.stringify(
-      view.days.map((day) =>
-        day.blocks.map((block) => blockSignature(block, shade, view.digits))
-      )
-    );
   return (
     <DataCard
       className="@container"
@@ -202,18 +184,6 @@ export const WeekGrid = ({
           availability: metadata?.availability,
         },
       ]}
-      arrivals={
-        data && signature
-          ? [
-              {
-                key: entityId,
-                updatedAt: new Date(data.to).toISOString(),
-                shown: signature,
-                eligible: status.glows,
-              },
-            ]
-          : []
-      }
       sourceExtra={
         <>
           <p>

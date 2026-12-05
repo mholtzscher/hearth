@@ -44,13 +44,6 @@ export const CoverCard = ({ props }: { props: CoverProps }) => {
       className="@container"
       status={status.entries}
       observedAt={data?.observed_at}
-      arrival={
-        data && {
-          updatedAt: data.observed_at,
-          shown: `${word}|${data.position}`,
-          eligible: status.glows,
-        }
-      }
       sources={cover.sources}
       sourceExtra={coverSourceNote}
     >

@@ -13,15 +13,6 @@ import { MetricNumber } from "./metric-roll";
 import { RangeTrack } from "./range-track";
 import { Trend, trendMethod } from "./trend";
 
-const metricArrival = (data: MetricData | undefined, eligible: boolean) =>
-  data
-    ? {
-        updatedAt: data.observed_at,
-        shown: `${data.value.toFixed(data.format.fraction_digits)} ${data.format.unit_label}`,
-        eligible,
-      }
-    : undefined;
-
 export const Metric = ({
   label,
   resource,
@@ -51,7 +42,6 @@ export const Metric = ({
       status={status.entries}
       observedAt={data?.observed_at}
       compactTimeLabel
-      arrival={metricArrival(data, status.glows)}
       sources={
         resource.metadata
           ? [
@@ -70,7 +60,7 @@ export const Metric = ({
       <Reading value={status.value} className="[overflow-wrap:anywhere]">
         <MetricNumber
           reading={data}
-          eligible={status.glows}
+          eligible={status.animates}
           source={resource.metadata?.id}
         />
         {data?.format.unit_label && (

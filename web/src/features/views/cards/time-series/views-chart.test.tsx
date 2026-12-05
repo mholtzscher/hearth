@@ -70,6 +70,20 @@ const roomSeries = () => {
   }));
 };
 
+const twoRooms = (one: SeriesData, two: SeriesData) => (
+  <TimeSeries
+    title="Rooms"
+    series={[
+      { label: "One", resource: { status: "ready", data: one } },
+      { label: "Two", resource: { status: "ready", data: two } },
+    ]}
+  />
+);
+const synchronizedNote = () =>
+  screen.queryByText(
+    "Showing the last synchronized interval while readings refresh."
+  );
+
 describe("Chart cards", () => {
   afterEach(cleanup);
 
@@ -186,6 +200,15 @@ describe("Chart cards", () => {
         (node) => node.textContent
       )
     ).toStrictEqual(ticks);
+  });
+
+  it("keeps the last synchronized interval until every series has advanced", () => {
+    const { rerender } = render(twoRooms(data(4, 65), data(4, 75)));
+    expect(synchronizedNote()).toBeNull();
+    rerender(twoRooms(data(5, 66), data(4, 75)));
+    expect(synchronizedNote()).toBeTruthy();
+    rerender(twoRooms(data(5, 66), data(5, 76)));
+    expect(synchronizedNote()).toBeNull();
   });
 
   it("breaks sample-mean paths at null buckets, including refreshed gaps", async () => {

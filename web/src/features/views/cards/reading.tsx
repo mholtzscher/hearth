@@ -48,7 +48,6 @@ export interface ReadingRowProps {
   name: ReactNode;
   nameValue?: ValueTreatment;
   value?: ValueTreatment;
-  arrival?: number;
   status?: StatusEntry[];
   /** Additional classes on the row itself. */
   className?: string;
@@ -59,12 +58,11 @@ export interface ReadingRowProps {
   children: ReactNode;
 }
 
-/** A compact reading row carries its own status and afterglow. */
+/** A compact reading row carries its own status. */
 export const ReadingRow = ({
   name,
   nameValue,
   value,
-  arrival,
   status = emptyStatus,
   className,
   beforeValue,
@@ -75,18 +73,10 @@ export const ReadingRow = ({
   <li
     data-slot="reading-row"
     className={cn(
-      "group/reading-row not-first:border-border relative flex flex-wrap items-baseline gap-x-4 gap-y-0.5 py-2.5 not-first:border-t",
+      "not-first:border-border flex flex-wrap items-baseline gap-x-4 gap-y-0.5 py-2.5 not-first:border-t",
       className
     )}
   >
-    {arrival !== undefined && (
-      <span
-        key={arrival}
-        data-slot="reading-arrival"
-        className="animate-arrival bg-orange pointer-events-none absolute inset-x-0 -bottom-px z-[1] h-0.5 group-last/reading-row:bottom-0"
-        aria-hidden="true"
-      />
-    )}
     <span
       data-slot="reading-name"
       className="text-label text-gray-9 data-[value=dimmed]:text-gray-8 min-w-0 flex-[1_1_9em] [overflow-wrap:anywhere]"

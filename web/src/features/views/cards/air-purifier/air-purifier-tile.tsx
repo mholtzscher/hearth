@@ -6,7 +6,7 @@ import { supportsOperation } from "../../controls/support";
 import { useControl } from "../../data/provider";
 import { StatusList } from "../data-card";
 import { Reading } from "../reading";
-import { listArrivals, oldestObservation } from "../reading-list/reading-rows";
+import { oldestObservation } from "../reading-list/reading-rows";
 import { TileFrame, tileActionClass } from "../tile-frame";
 import { choiceWords } from "./choices";
 import { Category, usePurifier } from "./data";
@@ -198,7 +198,6 @@ export const AirPurifierTile = ({
       status={status}
       observedAt={oldestObservation(displayed)}
       observedLabel="Oldest reading"
-      arrivals={listArrivals([pm])}
       sources={sources}
       sourceExtra={sourceExtra}
     >

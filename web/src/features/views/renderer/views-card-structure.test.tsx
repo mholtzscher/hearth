@@ -117,7 +117,6 @@ describe("view card structure", () => {
     const status = await within(card).findByText("Unavailable");
     expect(status.closest("li")?.dataset.tone).toBe("warn");
     expect(within(card).getByText("20.0").dataset.value).toBe("dimmed");
-    expect(card.querySelector('[data-slot="card-arrival"]')).toBeNull();
   });
 
   it("links Source to the Entity while expanded", async () => {

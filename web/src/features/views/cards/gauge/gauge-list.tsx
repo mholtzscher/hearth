@@ -4,7 +4,7 @@ import { cn } from "../../../../lib/utils";
 import { useNumericReads } from "../../bindings/registry";
 import type { MetricData, Resolved, SeriesData } from "../../bindings/types";
 import { oldestObservation, rowSources } from "../reading-list/reading-rows";
-import { arrivalOf, drawGauge } from "./drawn";
+import { drawGauge } from "./drawn";
 import type { GaugeReading } from "./drawn";
 import { BandWords, GaugeFrame, MetaLine, Probe, RowBar } from "./parts";
 import type { gaugeListSchema } from "./schema";
@@ -27,10 +27,6 @@ export const GaugeList = ({
       title={title}
       observedAt={oldestObservation(drawn)}
       observedLabel="Oldest reading"
-      arrivals={drawn.flatMap((row) => {
-        const arrival = arrivalOf(row);
-        return arrival ? [{ ...arrival, key: row.key }] : [];
-      })}
       sources={rowSources(
         rows.map((row) => ({
           key: row.key,

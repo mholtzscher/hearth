@@ -1,16 +1,9 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { expect, waitFor } from "storybook/test";
 
 import { entityId, observedAt } from "../../.storybook/fixtures";
 import { expectNoHorizontalOverflow } from "../../.storybook/play";
-import { Button } from "../components/button";
 import { Card } from "../components/card";
 import { Switch } from "../components/switch";
 import { DataCard } from "../features/views/cards/data-card";
@@ -78,11 +71,6 @@ const SLOTS = [
     read: (style: CSSStyleDeclaration) =>
       `${style.fontSize} · ${colorToHex(style.color)}`,
   },
-  {
-    name: "Afterglow",
-    selector: '[data-slot="card"]',
-    read: () => "orange top edge on a changed reading",
-  },
 ] as const;
 
 interface Marker {
@@ -113,14 +101,13 @@ const FrameAnatomyFigure = () => {
             return [];
           }
           const rect = element.getBoundingClientRect();
-          const afterglow = name === "Afterglow";
           return [
             {
               name,
               top: rect.top - origin.top,
               left: rect.left - origin.left,
               width: rect.width,
-              height: afterglow ? 2 : rect.height,
+              height: rect.height,
               value: read(getComputedStyle(element)),
             },
           ];
@@ -227,77 +214,66 @@ const STATES: {
   status: StatusKey[];
   value: ValueTreatment;
   observed: boolean;
-  afterglow: string;
 }[] = [
   {
     name: "Loading",
     status: ["loading"],
     value: "empty",
     observed: false,
-    afterglow: "none",
   },
   {
     name: "Missing",
     status: ["missing"],
     value: "empty",
     observed: false,
-    afterglow: "none",
   },
   {
     name: "Request error",
     status: ["error"],
     value: "empty",
     observed: false,
-    afterglow: "none",
   },
   {
     name: "Unavailable",
     status: ["unavailable"],
     value: "dimmed",
     observed: true,
-    afterglow: "none",
   },
   {
     name: "Disabled",
     status: ["disabled"],
     value: "dimmed",
     observed: true,
-    afterglow: "none",
   },
   {
     name: "Refresh failed",
     status: ["refresh-failed"],
     value: "live",
     observed: true,
-    afterglow: "on arrival",
   },
   {
     name: "Availability unknown",
     status: ["availability-unknown"],
     value: "live",
     observed: true,
-    afterglow: "none",
   },
   {
     name: "Never observed",
     status: ["unobserved"],
     value: "empty",
     observed: false,
-    afterglow: "none",
   },
   {
     name: "Absent",
     status: ["absent"],
     value: "empty",
     observed: true,
-    afterglow: "none",
   },
   {
     name: "Ready and available",
     status: [],
     value: "live",
     observed: true,
-    afterglow: "on arrival",
   },
 ];
 
@@ -307,7 +283,6 @@ const CardStateGrid = () => (
       <li key={state.name} className="grid content-start gap-2">
         <p className="text-label text-muted-foreground m-0">
           <span className="text-foreground font-medium">{state.name}</span>
-          {" · "}afterglow {state.afterglow}
         </p>
         <DataCard
           title="Living room"
@@ -348,135 +323,6 @@ export const CardStates: Story = {
     await expect(statuses).toContain(
       "Entity not found It may have been removed."
     );
-  },
-};
-
-const reducedMotion = "(prefers-reduced-motion: reduce)";
-const subscribeReducedMotion = (change: () => void) => {
-  const media = window.matchMedia(reducedMotion);
-  media.addEventListener("change", change);
-  return () => media.removeEventListener("change", change);
-};
-const prefersReducedMotion = () => window.matchMedia(reducedMotion).matches;
-
-/** The live animation on the card's afterglow, or undefined while it is dark. */
-const readAfterglow = (card: HTMLElement): string | undefined => {
-  const glow = card.querySelector<HTMLElement>('[data-slot="card-arrival"]');
-  if (!glow) {
-    return undefined;
-  }
-  const style = getComputedStyle(glow);
-  return style.animationName === "none"
-    ? "none: lit without fading"
-    : `${style.animationName} · ${style.animationDuration} · ${style.animationTimingFunction}`;
-};
-
-const AfterglowDemo = () => {
-  const [reading, setReading] = useState(() => ({
-    count: 0,
-    value: 21.5,
-    start: Date.now(),
-  }));
-  const card = useRef<HTMLDivElement>(null);
-  const [animation, setAnimation] = useState<string>();
-  const reduced = useSyncExternalStore(
-    subscribeReducedMotion,
-    prefersReducedMotion
-  );
-  const updatedAt = new Date(
-    reading.start + reading.count * 1000
-  ).toISOString();
-  const shown = reading.value.toFixed(1);
-  // DataCard mounts a new afterglow element for each arrival and removes it when the glow ends.
-  useEffect(() => {
-    const root = card.current;
-    if (!root) {
-      return;
-    }
-    const observer = new MutationObserver(() =>
-      setAnimation(readAfterglow(root))
-    );
-    observer.observe(root, { childList: true, subtree: true });
-    return () => observer.disconnect();
-  }, []);
-  return (
-    <div className="desktop:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] grid items-start gap-6">
-      <div ref={card}>
-        <DataCard
-          title="Living room"
-          status={[]}
-          observedAt={updatedAt}
-          arrival={{ updatedAt, shown }}
-          sources={sources}
-        >
-          <Reading>
-            {shown}
-            <ReadingUnit>°C</ReadingUnit>
-          </Reading>
-        </DataCard>
-      </div>
-      <div className="grid gap-3">
-        <div className="flex flex-wrap gap-2">
-          <Button
-            variant="outline"
-            size="touch"
-            onClick={() =>
-              setReading((previous) => ({
-                ...previous,
-                count: previous.count + 1,
-                value: Math.round((previous.value + 0.1) * 10) / 10,
-              }))
-            }
-          >
-            New reading
-          </Button>
-          <Button
-            variant="outline"
-            size="touch"
-            onClick={() =>
-              setReading((previous) => ({
-                ...previous,
-                count: previous.count + 1,
-              }))
-            }
-          >
-            Same value again
-          </Button>
-        </div>
-        <p aria-live="polite" className="text-label text-muted-foreground m-0">
-          Afterglow:{" "}
-          <TokenValue value={animation ?? "dark"} token="afterglow" />
-        </p>
-        <p className="text-label text-muted-foreground m-0">
-          Reduced motion is {reduced ? "on" : "off"} here.
-        </p>
-      </div>
-    </div>
-  );
-};
-
-export const Afterglow: Story = {
-  render: () => <AfterglowDemo />,
-  play: async ({ canvas, canvasElement, userEvent }) => {
-    const glow = () =>
-      canvasElement.querySelector<HTMLElement>('[data-slot="card-arrival"]');
-    // Opening a view lights nothing, and the same value reported again stays dark.
-    await expect(glow()).toBeNull();
-    await userEvent.click(
-      canvas.getByRole("button", { name: "Same value again" })
-    );
-    await expect(glow()).toBeNull();
-    await userEvent.click(canvas.getByRole("button", { name: "New reading" }));
-    await waitFor(() => expect(glow()).not.toBeNull());
-    const reduced = window.matchMedia(
-      "(prefers-reduced-motion: reduce)"
-    ).matches;
-    await expect(getComputedStyle(glow() as HTMLElement).animationName).toBe(
-      reduced ? "none" : "motion-ignite, view-arrival"
-    );
-    await expect(
-      canvasElement.querySelector('[data-token="afterglow"]')
-    ).not.toHaveTextContent("dark");
   },
 };
 

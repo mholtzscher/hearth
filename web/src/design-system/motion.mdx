@@ -9,7 +9,7 @@ import * as Motion from "./motion.stories";
 
 # Motion
 
-Motion explains a change: it acknowledges an input, shows where something went, reports an outcome, or marks newer data. Every motion uses one of the patterns below with the shared timing tokens. `DESIGN.md` (Motion) holds the full rules.
+Motion explains a change: it acknowledges an input, shows where something went, reports an outcome, or shows a changed reading. Every motion uses one of the patterns below with the shared timing tokens. `DESIGN.md` (Motion) holds the full rules.
 
 Stories that show motion in a component or layout are tagged `motion` and named `Motion · <what moves>`. Filter the sidebar by the `motion` tag to see them all, or use [Where it moves](#where-it-moves).
 
@@ -77,12 +77,6 @@ When exactly one digit changes, the incoming digit rolls the direction of the re
 
 <Canvas of={Metric.MotionRoll} sourceState="none" />
 
-### Ignite
-
-A line spreads from its center to full width at `duration-layout`. The afterglow then fades it over 10 seconds. Reduced motion: none; the afterglow lights at full width.
-
-<Canvas of={Motion.Ignite} sourceState="none" />
-
 ### Spread
 
 When an observed State turns the tile on, its tint spreads from the press point at `duration-travel`. The request alone does not change the tint. Turn the tile off and back on to replay. Reduced motion: color change only.
@@ -126,8 +120,6 @@ Each component and layout story that shows a pattern in place, by component or l
 - **Conversation layout** (Morph): [Motion · View ready](?path=/story/components-conversationthread--motion-view-ready) and [Motion · Two views with a reused call ID](?path=/story/components-conversationthread--motion-reused-view-call). Each placeholder becomes its committed view’s first cards.
 - **Workspace layout** (Travel): [Motion · Canvas travel](?path=/story/application-canvas--motion-canvas-travel). Use **Open in canvas** and **Close view** to replay. [Motion · Phone canvas without travel](?path=/story/application-canvas--motion-phone-canvas) shows the phone behavior.
 - **Workspace drawers** (Slide): [Motion · Tablet Recent drawer](?path=/story/application-navigation--motion-tablet-drawer); [Motion · Phone navigation drawer](?path=/story/application-navigation--motion-phone-drawer).
-- **DataCard** (Ignite): [Motion · Afterglow](?path=/story/components-cards-datacard--motion-afterglow). The glow spreads only when the observation changes.
-- **Outlook** (Ignite): [Motion · Afterglow](?path=/story/components-cards-outlook--motion-afterglow). It glows when what the card shows changes.
 - **Metric** (Roll): [Motion · Single-digit roll](?path=/story/components-cards-metric--motion-roll); [Motion · Multi-digit change](?path=/story/components-cards-metric--motion-atomic-value).
 - **SegmentedControl** (Shift): [Motion · Selection shifts](?path=/story/components-segmentedcontrol--motion-selection-shift). The selection fades in on the first choice, then slides to each later one.
 - **Tile layouts** (Give, Spread): ToggleTile [Motion · Press and observe](?path=/story/components-cards-toggletile--motion-observed-spread) and [Motion · Keyboard press](?path=/story/components-cards-toggletile--motion-keyboard-spread); Cover [Motion · Tile opens](?path=/story/components-cards-cover--motion-cover-tile); AirPurifier [Motion · Tile powers on](?path=/story/components-cards-airpurifier--motion-purifier-tile).

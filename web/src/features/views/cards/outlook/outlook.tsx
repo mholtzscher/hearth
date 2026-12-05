@@ -12,13 +12,7 @@ import { fill, LevelBar, ToneWords, wordTone } from "../gauge/parts";
 import { useMinuteClock } from "../observation";
 import { Reading } from "../reading";
 import { cardStatus } from "../status";
-import {
-  concerning,
-  drawOutlook,
-  peakOf,
-  shownOutlook,
-  worstText,
-} from "./model";
+import { concerning, drawOutlook, peakOf, worstText } from "./model";
 import type {
   DrawnOutlook,
   OutlookBand,
@@ -480,15 +474,6 @@ export const Outlook = ({
       title={title}
       status={status.entries}
       observedAt={data?.observed_at}
-      arrival={
-        data && drawn
-          ? {
-              updatedAt: data.observed_at,
-              shown: shownOutlook(drawn),
-              eligible: status.glows,
-            }
-          : undefined
-      }
       sources={
         metadata
           ? [

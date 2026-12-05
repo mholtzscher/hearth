@@ -123,10 +123,6 @@
   /* A bare transition-* utility acknowledges at feedback speed on the one curve. */
   --default-transition-duration: var(--transition-duration-feedback);
   --default-transition-timing-function: var(--ease-out-expo);
-  --animate-arrival:
-    motion-ignite var(--transition-duration-layout) var(--ease-out-expo) both,
-    view-arrival 10s var(--ease-out-expo) var(--transition-duration-layout)
-      forwards;
   --animate-pending: view-pending 1.6s var(--ease-pulse) infinite;
   --animate-canvas-in: canvas-in var(--transition-duration-layout)
     var(--ease-out-expo);
@@ -138,8 +134,6 @@
   --animate-fade-out: motion-fade-out var(--transition-duration-feedback)
     var(--ease-out-expo) both;
   --animate-resolve: motion-resolve var(--transition-duration-layout)
-    var(--ease-out-expo) both;
-  --animate-ignite: motion-ignite var(--transition-duration-layout)
     var(--ease-out-expo) both;
   --animate-refuse: motion-refuse var(--transition-duration-layout)
     var(--ease-out-expo);
@@ -158,10 +152,10 @@
 }
 
 /*
- * Afterglow: Hearth is dark-only on true black. Surfaces, borders, and text
- * use the numbered untinted gray ramp. Violet is Hearth's own voice (agent,
- * selection, focus, links); orange is the one action to take. Status colors
- * never reuse the brand hues. See DESIGN.md.
+ * The Quiet Workspace: Hearth is dark-only on true black. Surfaces, borders,
+ * and text use the numbered untinted gray ramp. Violet is Hearth's own voice
+ * (agent, selection, focus, links); orange is the one action to take. Status
+ * colors never reuse the brand hues. See DESIGN.md.
  */
 :root {
   color-scheme: dark;
@@ -410,11 +404,6 @@ html:active-view-transition-type(hearth-morph)::view-transition-new(root) {
     filter: blur(3px);
   }
 }
-@keyframes motion-ignite {
-  from {
-    scale: 0 1;
-  }
-}
 @keyframes motion-roll {
   from {
     translate: 0 var(--roll-distance);
@@ -454,11 +443,6 @@ html:active-view-transition-type(hearth-morph)::view-transition-new(root) {
 @keyframes motion-turn {
   to {
     rotate: 1turn;
-  }
-}
-@keyframes view-arrival {
-  to {
-    opacity: 0;
   }
 }
 

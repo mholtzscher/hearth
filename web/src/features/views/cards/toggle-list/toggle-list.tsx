@@ -9,9 +9,7 @@ import { PowerSwitch } from "../../controls/power-switch";
 import { supportsOperation } from "../../controls/support";
 import { useControls } from "../../data/provider";
 import { DataCard, StatusList } from "../data-card";
-import { useArrival } from "../observation";
 import {
-  listArrivals,
   oldestObservation,
   rowSources,
   rowStates,
@@ -56,25 +54,9 @@ const SwitchRow = ({
 }) => {
   const status = cardStatus(power.resource);
   const data = status.value === "empty" ? undefined : power.resource.data;
-  const glow = useArrival(
-    data
-      ? {
-          updatedAt: data.observed_at,
-          shown: String(data.on),
-          eligible: status.glows,
-        }
-      : undefined
-  );
   const canSet = !!power.entity && supportsOperation(power.entity, "set");
   return (
-    <li className="not-first:border-border relative grid grid-cols-[minmax(0,1fr)_auto_44px] items-center gap-3 py-3 not-first:border-t">
-      {glow !== undefined && (
-        <span
-          key={glow}
-          className="animate-arrival bg-orange pointer-events-none absolute inset-x-0 -bottom-px z-[1] h-0.5"
-          aria-hidden="true"
-        />
-      )}
+    <li className="not-first:border-border grid grid-cols-[minmax(0,1fr)_auto_44px] items-center gap-3 py-3 not-first:border-t">
       <div className="text-label text-gray-9 min-w-0 [overflow-wrap:anywhere]">
         <span>{label}</span>
         <StatusList entries={status.entries} />
@@ -185,7 +167,6 @@ export const BoundToggleList = ({
       title={title}
       status={[]}
       sources={sources}
-      arrivals={listArrivals(displayed)}
       observedAt={oldestObservation(displayed)}
       observedLabel="Oldest reading"
       sourceExtra={

@@ -35,15 +35,6 @@ export const StateCard = ({
       title={label ?? resource.metadata?.label ?? "State"}
       status={status.entries}
       observedAt={data?.observed_at}
-      arrival={
-        data
-          ? {
-              updatedAt: data.observed_at,
-              shown: data.text,
-              eligible: status.glows,
-            }
-          : undefined
-      }
       sources={
         resource.metadata
           ? [

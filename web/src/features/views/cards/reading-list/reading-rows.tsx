@@ -4,8 +4,6 @@ import { cn } from "../../../../lib/utils";
 import type { Reading } from "../../bindings/registry";
 import type { Resolved } from "../../bindings/types";
 import type { SourceItem } from "../data-card";
-import type { Arrival } from "../observation";
-import { useArrival } from "../observation";
 import { ReadingRow as SharedReadingRow, ReadingUnit } from "../reading";
 import { cardStatus } from "../status";
 import type { CardStatus } from "../status";
@@ -16,12 +14,6 @@ export interface ReadingRow {
   nameTreatment?: "live" | "dimmed";
   resource: Resolved<Reading>;
 }
-
-/** What a row shows, for comparing successive readings. */
-export const shownReading = (data: Reading): string =>
-  "text" in data
-    ? data.text
-    : `${data.value.toFixed(data.format.fraction_digits)} ${data.format.unit_label}`;
 
 /** Each row's status and the reading it shows: dimmed or empty treatments follow the card state table. */
 export const rowStates = (
@@ -44,23 +36,6 @@ export const oldestObservation = (
   return times.toSorted((a, b) => Date.parse(a) - Date.parse(b))[0];
 };
 
-/** A list glows when any eligible row changes what it shows. */
-export const listArrivals = (
-  rows: { key: string; status: CardStatus; data?: Reading }[]
-): (Arrival & { key: string })[] =>
-  rows.flatMap((row) =>
-    row.data
-      ? [
-          {
-            key: row.key,
-            updatedAt: row.data.observed_at,
-            shown: shownReading(row.data),
-            eligible: row.status.glows,
-          },
-        ]
-      : []
-  );
-
 export const rowSources = (rows: ReadingRow[]): SourceItem[] => {
   const sources = new Map<string, SourceItem>();
   for (const row of rows) {
@@ -82,16 +57,6 @@ export const rowSources = (rows: ReadingRow[]): SourceItem[] => {
 
 const Row = ({ row }: { row: ReturnType<typeof rowStates>[number] }) => {
   const { data, status } = row;
-  // The rule beneath a changed row lights with the card's edge, naming which reading changed.
-  const glow = useArrival(
-    data
-      ? {
-          updatedAt: data.observed_at,
-          shown: shownReading(data),
-          eligible: status.glows,
-        }
-      : undefined
-  );
   let shown: ReactNode;
   if (!data) {
     shown = "—";
@@ -114,7 +79,6 @@ const Row = ({ row }: { row: ReturnType<typeof rowStates>[number] }) => {
       name={row.name}
       nameValue={row.nameTreatment}
       value={status.value}
-      arrival={glow}
       status={status.entries}
     >
       {shown}

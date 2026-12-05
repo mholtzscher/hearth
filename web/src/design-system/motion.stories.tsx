@@ -511,26 +511,6 @@ export const Confirm: Story = {
   },
 };
 
-/** A line spreads from its center to full width; the afterglow then fades it over 10 seconds. */
-export const Ignite: Story = {
-  tags: ["motion"],
-  render: () => (
-    <Replay pattern="Ignite">
-      {() => (
-        <Card className="relative overflow-hidden">
-          <span
-            aria-hidden="true"
-            className="animate-arrival bg-orange pointer-events-none absolute inset-x-0 top-0 h-0.5"
-          />
-          A changed reading lights the top edge
-        </Card>
-      )}
-    </Replay>
-  ),
-  play: ({ canvasElement }) =>
-    expectReplayRuns(canvasElement, "Ignite", "motion-ignite"),
-};
-
 /**
  * A whole-card press target shrinks to 98.5% while pressed. Synthetic pointer
  * events do not set :active, so press it by hand.

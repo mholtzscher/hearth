@@ -282,17 +282,3 @@ export const pressTarget = (
   }
   return can.play ? "playing" : undefined;
 };
-
-/** What the afterglow compares: the playhead and artwork move without new data. */
-export const arrivalSignature = (player: MediaPlayer) => {
-  const state = player.observed;
-  return state
-    ? [
-        state.playback,
-        state.title,
-        state.artist,
-        state.volume_percent,
-        state.muted,
-      ].join("|")
-    : "";
-};

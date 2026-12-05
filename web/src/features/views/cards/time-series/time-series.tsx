@@ -53,13 +53,6 @@ interface SeriesItem {
   steps?: ReturnType<typeof stepValues>;
 }
 
-interface Arrival {
-  key: string;
-  updatedAt: string;
-  shown: string;
-  eligible: boolean;
-}
-
 const windowWords = (data: SeriesData): string => {
   const hours = Math.round(
     (Date.parse(data.to) - Date.parse(data.from)) / 3_600_000
@@ -242,30 +235,6 @@ const SeriesMethod = ({
   </>
 );
 
-// History and current State refresh independently. Compare the displayed
-// history interval, not State's timestamp, so only a changed plot glows.
-const seriesArrivals = (items: SeriesItem[], aligned: boolean): Arrival[] =>
-  items.flatMap((item, index) => {
-    if (!item.data) {
-      return [];
-    }
-    const { data } = item;
-    const lastMean = data.buckets.findLast(
-      (bucket) => bucket.mean !== null
-    )?.mean;
-    return [
-      {
-        key: String(index),
-        updatedAt: data.to,
-        shown:
-          lastMean === undefined || lastMean === null
-            ? "no samples"
-            : `${lastMean.toFixed(data.format.fraction_digits)} ${data.format.unit_label}`,
-        eligible: aligned && item.status.glows,
-      },
-    ];
-  });
-
 const seriesSources = (items: SeriesItem[], series: TimeSeriesInput[]) => {
   const sources = new Map<string, SourceItem>();
   for (const [i, item] of items.entries()) {
@@ -431,7 +400,6 @@ export const TimeSeries = ({
     ? (to - from) / first.buckets.length / 60_000
     : null;
   const unitLabel = first?.format.unit_label;
-  const arrivals = seriesArrivals(items, aligned);
   const sources = seriesSources(items, series);
   const method =
     bucketMinutes === null ? undefined : (
@@ -448,7 +416,6 @@ export const TimeSeries = ({
       title={title}
       unit={unitLabel}
       status={[]}
-      arrivals={arrivals}
       sources={[...sources.values()]}
       sourceExtra={method}
     >

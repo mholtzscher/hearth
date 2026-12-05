@@ -329,26 +329,12 @@ export const Ranking = ({
   const shared = niceTicks(Math.min(...values), Math.max(...values), 6);
   const answer = answerOf(rows, format, unit);
   const plotted = rangePlot && values.length > 0;
-  const arrivals = inputs.flatMap((input, index) => {
-    const current = currentOf(input.current);
-    return current
-      ? [
-          {
-            key: `${index}:${input.current.metadata?.id ?? ""}`,
-            updatedAt: current.observed_at,
-            shown: `${current.value} ${current.format.unit_label}`,
-            eligible: cardStatus(input.current).glows,
-          },
-        ]
-      : [];
-  });
   return (
     <DataCard
       className="@container"
       title={title}
       unit={mixed ? undefined : unit || undefined}
       status={mixed ? [statusEntry("error", incompatibleUnits)] : []}
-      arrivals={mixed ? [] : arrivals}
       sources={sourcesOf(inputs)}
       sourceExtra={<p>{methodWords(rangePlot, range)}</p>}
     >

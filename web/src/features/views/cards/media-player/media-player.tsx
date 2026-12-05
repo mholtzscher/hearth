@@ -4,7 +4,7 @@ import { SharedControlStatus } from "../../controls/shared-control-status";
 import { DataCard } from "../data-card";
 import { MediaArtwork, PlaybackBars } from "./artwork";
 import { TimelineRow, TransportRow, VolumeRow } from "./controls";
-import { arrivalSignature, artworkKey, useMediaPlayer } from "./data";
+import { artworkKey, useMediaPlayer } from "./data";
 import type { MediaPlayer, MediaPlayerState } from "./data";
 import { MediaPlayerTile } from "./media-player-tile";
 import { usePlayhead } from "./playhead";
@@ -100,15 +100,6 @@ export const MediaPlayerCard = ({ props }: { props: MediaPlayerProps }) => {
       classNames={{ body: "grid grid-cols-1 gap-3" }}
       status={status.entries}
       observedAt={player.observedAt}
-      arrival={
-        player.observedAt
-          ? {
-              updatedAt: player.observedAt,
-              shown: arrivalSignature(player),
-              eligible: status.glows,
-            }
-          : undefined
-      }
       sources={player.sources}
     >
       <TrackHeader player={player} />

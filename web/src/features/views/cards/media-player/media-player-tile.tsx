@@ -1,7 +1,7 @@
 import { SharedControlStatus } from "../../controls/shared-control-status";
 import { Reading } from "../reading";
 import { TileFrame, tileActionClass } from "../tile-frame";
-import { arrivalSignature, pressTarget, useMediaPlayer } from "./data";
+import { pressTarget, useMediaPlayer } from "./data";
 import type { MediaPlayer } from "./data";
 import type { MediaPlayerProps } from "./schema";
 import { playbackWords } from "./words";
@@ -61,15 +61,6 @@ export const MediaPlayerTile = ({ props }: { props: MediaPlayerProps }) => {
       interactive={target !== undefined}
       status={status.entries}
       observedAt={player.observedAt}
-      arrival={
-        player.observedAt
-          ? {
-              updatedAt: player.observedAt,
-              shown: arrivalSignature(player),
-              eligible: status.glows,
-            }
-          : undefined
-      }
       sources={player.sources}
     >
       {target ? (

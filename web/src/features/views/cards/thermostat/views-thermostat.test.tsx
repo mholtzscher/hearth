@@ -106,8 +106,6 @@ const targets = () =>
 const detail = () =>
   document.querySelector('[data-slot="thermostat-detail"]')?.textContent;
 const button = (name: RegExp) => screen.getByRole("button", { name });
-const glowing = () =>
-  document.querySelector('[data-slot="card-arrival"]') !== null;
 const disabled = (name: RegExp) => button(name).hasAttribute("disabled");
 const reading = (label: string) =>
   [...document.querySelectorAll('[data-slot="thermostat-target"]')]
@@ -190,18 +188,6 @@ describe(BoundThermostat, () => {
       low: 21_667,
       high: 24_444,
     });
-  });
-
-  it("lights the card's edge for a changed reading but not for a changed target", async () => {
-    const api = core({ state: heatCool });
-    await mount();
-    expect(glowing()).toBeFalsy();
-    api.report({ target_temperature_high: 25_000 });
-    await act(() => vi.advanceTimersByTimeAsync(10_000));
-    expect(glowing()).toBeFalsy();
-    api.report({ current_temperature: 20_500 });
-    await act(() => vi.advanceTimersByTimeAsync(10_000));
-    expect(glowing()).toBeTruthy();
   });
 
   it("returns a rejected target to observed State and says why", async () => {
