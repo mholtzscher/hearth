@@ -134,13 +134,6 @@ export const PeriodTotals = ({
 }) => {
   const status = cardStatus(resource);
   const { data, metadata } = resource;
-  const signature =
-    data &&
-    JSON.stringify(
-      data.periods.map((period) =>
-        period.seconds === null ? null : durationWords(period.seconds)
-      )
-    );
   return (
     <DataCard
       className="@container"
@@ -155,18 +148,6 @@ export const PeriodTotals = ({
           availability: metadata?.availability,
         },
       ]}
-      arrivals={
-        data && signature
-          ? [
-              {
-                key: entityId,
-                updatedAt: new Date(data.to).toISOString(),
-                shown: signature,
-                eligible: status.glows,
-              },
-            ]
-          : []
-      }
       sourceExtra={
         <>
           <p>{methodWords[kind]}</p>

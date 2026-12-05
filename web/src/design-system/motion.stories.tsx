@@ -27,7 +27,6 @@ import {
   TableHeader,
   TableRow,
 } from "../components/table";
-import { ArrivalDot } from "../features/views/cards/data-card";
 import { runTravel, TravelingView } from "../lib/canvas-travel";
 import { prefersReducedMotion } from "../lib/motion";
 import { TokenValue, useLiveStyle } from "./live-style";
@@ -510,25 +509,6 @@ export const Confirm: Story = {
       canvas.getByRole("button", { name: "Response copied" })
     ).toHaveTextContent("Copied");
   },
-};
-
-/** A 6px dot holds at full strength for about a second, then fades out by 2.4 seconds. */
-export const Ember: Story = {
-  tags: ["motion"],
-  render: () => (
-    <Replay pattern="Ember">
-      {() => (
-        <Card>
-          <p className="m-0 flex items-center gap-1.5">
-            <ArrivalDot lit slot="card-arrival" />
-            A change after a quiet spell lights a dot
-          </p>
-        </Card>
-      )}
-    </Replay>
-  ),
-  play: ({ canvasElement }) =>
-    expectReplayRuns(canvasElement, "Ember", "view-arrival"),
 };
 
 /**

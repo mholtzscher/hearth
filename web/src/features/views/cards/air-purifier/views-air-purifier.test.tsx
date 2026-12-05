@@ -424,25 +424,6 @@ describe("air purifier view", () => {
     ).toBeUndefined();
   });
 
-  it("lights only for a newer changed air or filter reading on the card", async () => {
-    const values = fixture();
-    core(values);
-    await mount(<BoundAirPurifier {...props} />);
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
-    values[0].state = { value: false, observed_at: "2026-11-09T10:05:00Z" };
-    await act(() => vi.advanceTimersByTimeAsync(10_000));
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
-    values[1].state = { value: 15, observed_at: "2026-11-09T10:05:01Z" };
-    await act(() => vi.advanceTimersByTimeAsync(10_000));
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeTruthy();
-    expect(
-      screen
-        .getByText("PM2.5")
-        .closest("li")
-        ?.querySelector('[data-slot="reading-arrival"]')
-    ).toBeTruthy();
-  });
-
   it("shows all-unavailable at card level", async () => {
     const values = fixture();
     for (const value of values) {
@@ -508,17 +489,5 @@ describe("air purifier view", () => {
     expect(
       screen.getByRole("article").querySelector("time")?.textContent
     ).not.toMatch(/d ago/u);
-  });
-
-  it("lights the tile's dot for a changed PM2.5 reading but not for a power change", async () => {
-    const values = fixture();
-    core(values);
-    await mount(<BoundAirPurifier {...props} layout="tile" />);
-    values[0].state = { value: false, observed_at: "2026-11-09T10:05:00Z" };
-    await act(() => vi.advanceTimersByTimeAsync(10_000));
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
-    values[1].state = { value: 15, observed_at: "2026-11-09T10:05:01Z" };
-    await act(() => vi.advanceTimersByTimeAsync(10_000));
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeTruthy();
   });
 });

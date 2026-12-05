@@ -1,5 +1,4 @@
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -35,11 +34,11 @@ const ready: Resolved<TextData> = {
   metadata: readyMetadata,
   data: { text: "Closed", observed_at: at },
 };
-const rows = (first: string, second: string, text = "Closed") => [
+const rows = (first: string, second: string) => [
   {
     key: "one",
     name: "Door",
-    resource: { ...ready, data: { text, observed_at: first } },
+    resource: { ...ready, data: { text: "Closed", observed_at: first } },
   },
   {
     key: "two",
@@ -115,6 +114,9 @@ const swatch = () =>
   document.querySelector<HTMLElement>('[data-slot="light-swatch"]')?.style
     .backgroundColor;
 
+const lightDetail = () =>
+  document.querySelector('[data-slot="light-detail"]')?.textContent;
+
 describe("views new cards", () => {
   afterEach(() => {
     cleanup();
@@ -127,7 +129,6 @@ describe("views new cards", () => {
       wrapper: MemoryRouter,
     });
     expect(screen.getByText("Closed").dataset.value).toBe("live");
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
   });
 
   it.each([
@@ -190,7 +191,6 @@ describe("views new cards", () => {
       });
       expect(screen.getByText(text).dataset.value).toBe(treatment);
       expect(screen.getByText(status)).toBeTruthy();
-      expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
     }
   );
 
@@ -227,29 +227,13 @@ describe("views new cards", () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
-  it("lists state the oldest reading and light a changed older row independently", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date(at));
-    const changed = "2026-11-06T08:30:00Z";
+  it("lists state the oldest reading", () => {
     const newer = "2026-11-06T09:00:00Z";
     const old = "2026-11-06T08:00:00Z";
-    const view = render(<ReadingList title="Doors" rows={rows(old, newer)} />, {
+    render(<ReadingList title="Doors" rows={rows(old, newer)} />, {
       wrapper: MemoryRouter,
     });
     expect(document.querySelector("time")?.getAttribute("datetime")).toBe(old);
-    view.rerender(
-      <ReadingList title="Doors" rows={rows(changed, newer, "Open")} />
-    );
-    expect(
-      document.querySelectorAll('[data-slot="card-arrival"]')
-    ).toHaveLength(1);
-    expect(
-      document.querySelectorAll('[data-slot="reading-arrival"]')
-    ).toHaveLength(1);
-    await act(() => {
-      vi.advanceTimersByTime(60_001);
-    });
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
   });
 
   it("shows pinned ranges in words and keeps gaps in a trend", () => {
@@ -646,28 +630,7 @@ describe("views new cards", () => {
     ).toBeNull();
   });
 
-  it("does not replay a displayed unavailable change when availability returns", () => {
-    const view = render(<StateCard resource={ready} />, {
-      wrapper: MemoryRouter,
-    });
-    const changed = {
-      ...ready,
-      data: { text: "Open", observed_at: "2026-11-06T10:05:00Z" },
-    };
-    view.rerender(
-      <StateCard
-        resource={{
-          ...changed,
-          metadata: { ...readyMetadata, availability: "unavailable" },
-        }}
-      />
-    );
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
-    view.rerender(<StateCard resource={changed} />);
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
-  });
-
-  it("does not use a hidden inactive color for the Device footer or afterglow", () => {
+  it("does not use a hidden inactive color for the Device footer", () => {
     const entities = [
       entity("power", true),
       entity("brightness", 64, 2),
@@ -689,27 +652,6 @@ describe("views new cards", () => {
       { wrapper: MemoryRouter }
     );
     expect(document.querySelector("time")?.getAttribute("datetime")).toBe(at);
-    const updated = {
-      ...data,
-      entities: data.entities.map((e) =>
-        e.type === "hearth.colorxy/v1"
-          ? {
-              ...e,
-              state: {
-                value: { active: false, x: 0.5, y: 0.4 },
-                observed_at: "2026-11-06T10:02:00Z",
-              },
-            }
-          : e
-      ),
-    };
-    view.rerender(
-      <DeviceCard
-        deviceId={deviceId}
-        resource={{ status: "ready", data: updated }}
-      />
-    );
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
     const unavailable = {
       ...data,
       entities: data.entities.map((e) =>
@@ -771,7 +713,7 @@ describe("views new cards", () => {
     ).toBeTruthy();
   });
 
-  it("observes color-mode changes that select a new light color and reports selector availability", () => {
+  it("reports selector availability after a color-mode change selects a new light color", () => {
     const entities = [
       entity("power", true),
       entity("brightness", 64, 2),
@@ -793,6 +735,7 @@ describe("views new cards", () => {
       <DeviceCard deviceId={deviceId} resource={{ status: "ready", data }} />,
       { wrapper: MemoryRouter }
     );
+    expect(lightDetail()).toBe("Hue 20 ° · Saturation 64 %");
     const updated = {
       ...data,
       entities: data.entities.map((e) =>
@@ -810,7 +753,7 @@ describe("views new cards", () => {
         resource={{ status: "ready", data: updated }}
       />
     );
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeTruthy();
+    expect(lightDetail()).toBe("X 0.4000 · Y 0.4000");
     const unavailable = {
       ...updated,
       entities: updated.entities.map((e) =>

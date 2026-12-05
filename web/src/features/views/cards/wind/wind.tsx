@@ -5,7 +5,6 @@ import type { MetricData, Resolved } from "../../bindings/types";
 import { DataCard } from "../data-card";
 import { Trend, trendMethod } from "../metric/trend";
 import {
-  listArrivals,
   oldestObservation,
   ReadingRows,
   rowSources,
@@ -281,7 +280,6 @@ export const BoundWind = ({
       status={status.entries}
       observedAt={oldestObservation(displayed)}
       observedLabel={all.length > 1 ? "Oldest reading" : "Observed"}
-      arrivals={listArrivals(displayed)}
       sources={rowSources(all)}
       sourceExtra={<WindSource trend={trend} />}
     >

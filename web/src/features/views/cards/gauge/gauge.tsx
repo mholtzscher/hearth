@@ -2,7 +2,7 @@ import type { z } from "zod";
 
 import { useNumericReads } from "../../bindings/registry";
 import type { MetricData, Resolved } from "../../bindings/types";
-import { arrivalOf, drawGauge } from "./drawn";
+import { drawGauge } from "./drawn";
 import { BandsBar, GaugeFrame, MetaLine, Probe, WordsSlot } from "./parts";
 import type { gaugeSchema } from "./schema";
 
@@ -28,7 +28,6 @@ export const Gauge = ({
     <GaugeFrame
       title={name}
       observedAt={drawn.data?.observed_at}
-      arrival={arrivalOf(drawn)}
       sources={
         resource.metadata
           ? [

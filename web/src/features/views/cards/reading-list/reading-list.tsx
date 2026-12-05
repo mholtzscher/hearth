@@ -2,7 +2,6 @@ import { useReadings } from "../../bindings/registry";
 import type { EntitySource, Words } from "../../bindings/types";
 import { DataCard } from "../data-card";
 import {
-  listArrivals,
   oldestObservation,
   ReadingRows,
   rowSources,
@@ -29,7 +28,6 @@ export const ReadingList = ({
       status={[]}
       observedAt={oldestObservation(states)}
       observedLabel="Oldest reading"
-      arrivals={listArrivals(states)}
       sources={rowSources(rows)}
     >
       <ReadingRows rows={states} />

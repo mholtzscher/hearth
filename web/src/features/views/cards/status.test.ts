@@ -96,13 +96,13 @@ describe("cardStatus follows the View cards state table", () => {
     ],
   ];
 
-  it.each(rows)("%s", (_, resource, entries, value, glows) => {
+  it.each(rows)("%s", (_, resource, entries, value, animates) => {
     const status = cardStatus(resource);
     expect(
       status.entries.map((entry) => `${entry.key}:${entry.tone}`)
     ).toStrictEqual(entries);
     expect(status.value).toBe(value);
-    expect(status.glows).toBe(glows);
+    expect(status.animates).toBe(animates);
   });
 
   it("keeps the request error as the entry's detail", () => {
@@ -124,6 +124,6 @@ describe("cardStatus follows the View cards state table", () => {
       "refresh-failed",
     ]);
     expect(status.value).toBe("dimmed");
-    expect(status.glows).toBeFalsy();
+    expect(status.animates).toBeFalsy();
   });
 });

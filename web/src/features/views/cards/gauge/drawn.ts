@@ -1,6 +1,5 @@
 import type { Scale } from "../../bindings/quantity";
 import type { MetricData, Resolved } from "../../bindings/types";
-import type { Arrival } from "../observation";
 import { cardStatus } from "../status";
 import type { CardStatus, StatusEntry } from "../status";
 import { bandIndex, numberWords, toneOf, valueWords } from "./scale";
@@ -81,15 +80,3 @@ export const drawGauge = (reading: GaugeReading): DrawnGauge => {
     sentence: heard(`${band.words}, ${valueText}`),
   };
 };
-
-/** A new reading or band is an arrival; the afterglow waits for an eligible Entity. */
-export const arrivalOf = (drawn: DrawnGauge): Arrival | undefined =>
-  drawn.data
-    ? {
-        updatedAt: drawn.data.observed_at,
-        shown: drawn.scale
-          ? `${drawn.words ?? ""} ${drawn.valueText ?? ""}`
-          : (drawn.words ?? ""),
-        eligible: drawn.status.glows,
-      }
-    : undefined;

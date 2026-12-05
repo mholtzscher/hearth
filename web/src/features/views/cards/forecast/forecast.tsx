@@ -165,20 +165,6 @@ const Daily = ({ periods, now }: { periods: DailyPeriod[]; now: number }) => {
   );
 };
 
-const hourlyLabel = (p: HourlyPeriod, index: number): string =>
-  [
-    index === 0 ? "Now" : hour(new Date(p.starts_at)),
-    p.condition && conditionWords[p.condition],
-    temperature(p.temperature, p.quantities.temperature),
-    chance(
-      p.precipitation_probability,
-      p.quantities.precipitation_probability
-    ) &&
-      `${chance(p.precipitation_probability, p.quantities.precipitation_probability)} chance of precipitation`,
-  ]
-    .filter(Boolean)
-    .join(", ");
-
 /** The plot's measured width, so the chart is drawn at its rendered size rather than scaled with it. */
 const useMeasuredWidth = () => {
   const ref = useRef<HTMLElement>(null);
@@ -417,17 +403,6 @@ const forecastDays = (
 ): DailyPeriod[] =>
   data?.kind === "daily" ? upcomingDays(data.periods, now, count) : [];
 
-// Words merge day and night variants, so the afterglow also compares each drawn condition icon.
-const shownForecast = (
-  data: ForecastData | undefined,
-  hours: HourlyPeriod[],
-  days: DailyPeriod[],
-  now: number
-): (string | undefined)[][] =>
-  data?.kind === "hourly"
-    ? hours.map((p, i) => [hourlyLabel(p, i), p.condition])
-    : days.map((p) => [dailyLabel(p, now), p.condition]);
-
 const partialForecast = (
   data: ForecastData | undefined,
   days: DailyPeriod[],
@@ -494,7 +469,6 @@ export const BoundForecast = ({ label, source, periods }: Props) => {
   const data = status.value === "empty" ? undefined : resource.data;
   const hours = forecastHours(data, now, count);
   const days = forecastDays(data, now, count);
-  const shown = shownForecast(data, hours, days, now);
   const title = forecastTitle(label, count, source);
   const { metadata } = resource;
   const partial = partialForecast(data, days, now, metadata);
@@ -503,15 +477,6 @@ export const BoundForecast = ({ label, source, periods }: Props) => {
       title={title}
       status={status.entries}
       observedAt={data?.observed_at}
-      arrival={
-        data
-          ? {
-              updatedAt: data.observed_at,
-              shown: JSON.stringify(shown),
-              eligible: status.glows,
-            }
-          : undefined
-      }
       sources={
         metadata
           ? [

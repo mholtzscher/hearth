@@ -6,8 +6,7 @@ import { cn } from "../../../lib/utils";
 import { StatusDot } from "../controls/status-dot";
 import { CardSource } from "./card-source";
 import type { SourceItem } from "./card-source";
-import { observationAge, useArrivals, useMinuteClock } from "./observation";
-import type { Arrival } from "./observation";
+import { observationAge, useMinuteClock } from "./observation";
 import type { StatusEntry } from "./status";
 
 export type { SourceItem } from "./card-source";
@@ -64,27 +63,6 @@ export const StatusList = ({
   );
 };
 
-/** The afterglow dot; draws nothing while dark. */
-export const ArrivalDot = ({
-  lit,
-  slot,
-  className,
-}: {
-  lit: boolean;
-  slot: "card-arrival" | "reading-arrival";
-  className?: string;
-}) =>
-  lit ? (
-    <span
-      data-slot={slot}
-      aria-hidden="true"
-      className={cn(
-        "animate-arrival bg-orange size-1.5 shrink-0 rounded-full",
-        className
-      )}
-    />
-  ) : null;
-
 /** The parts of a card that a caller may adjust. */
 export type CardSlot =
   | "title"
@@ -103,9 +81,6 @@ export interface DataCardProps {
   observedLabel?: string;
   /** Narrow single-reading and toggle cards may hide the visual prefix, preserving the full accessible label. */
   compactTimeLabel?: boolean;
-  /** Displayed reading; eligible defaults to true. Availability and enablement determine eligibility. */
-  arrival?: Arrival;
-  arrivals?: (Arrival & { key: string })[];
   sources: SourceItem[];
   sourceExtra?: ReactNode;
   className?: string;
@@ -118,13 +93,8 @@ export interface DataCardProps {
   children: ReactNode;
 }
 
-/**
- * Compact age and Source details; a card without either draws no footer. The
- * afterglow dot sits just before the age, or leads the footer when no age is
- * stated.
- */
+/** Compact age and Source details; a card without either draws no footer. */
 const DataCardFooter = ({
-  arrival,
   classNames,
   compactTimeLabel,
   observedAt,
@@ -133,7 +103,6 @@ const DataCardFooter = ({
   sourceExtra,
   title,
 }: {
-  arrival: boolean;
   classNames?: Partial<Record<CardSlot, string>>;
   compactTimeLabel: boolean;
   observedAt?: string;
@@ -161,41 +130,30 @@ const DataCardFooter = ({
         classNames?.footer
       )}
     >
-      {observedAt ? (
-        <span className="relative flex min-w-0 items-center">
-          {/* Out of flow in the card padding, so lighting never shifts the age. */}
-          <ArrivalDot
-            lit={arrival}
-            slot="card-arrival"
-            className="absolute inset-y-0 end-full my-auto me-1.5"
-          />
-          {age ? (
-            <time
-              className="min-w-0 whitespace-nowrap"
-              dateTime={observedAt}
-              aria-label={`${observedLabel} ${ageWords}`}
-            >
-              {compactTimeLabel ? (
-                <>
-                  <span
-                    data-slot="card-time-label"
-                    className={classNames?.timeLabel}
-                  >
-                    {shortLabel}{" "}
-                  </span>
-                  {age}
-                </>
-              ) : (
-                `${shortLabel} ${age}`
-              )}
-            </time>
-          ) : (
-            <span>Observation time unavailable</span>
-          )}
-        </span>
-      ) : (
-        <ArrivalDot lit={arrival} slot="card-arrival" />
-      )}
+      {observedAt &&
+        (age ? (
+          <time
+            className="min-w-0 whitespace-nowrap"
+            dateTime={observedAt}
+            aria-label={`${observedLabel} ${ageWords}`}
+          >
+            {compactTimeLabel ? (
+              <>
+                <span
+                  data-slot="card-time-label"
+                  className={classNames?.timeLabel}
+                >
+                  {shortLabel}{" "}
+                </span>
+                {age}
+              </>
+            ) : (
+              `${shortLabel} ${age}`
+            )}
+          </time>
+        ) : (
+          <span>Observation time unavailable</span>
+        ))}
       {hasSource && (
         <CardSource
           title={title}
@@ -216,7 +174,6 @@ const DataCardFooter = ({
  * The one frame every data card uses (DESIGN.md, View cards), drawn on the shared
  * Card surface: a header with the title and status, the body, and a footer with
  * compact age and Source details.
- * News about a reading that had held still lights the afterglow dot in the footer.
  */
 export const DataCard = ({
   title,
@@ -225,8 +182,6 @@ export const DataCard = ({
   observedAt,
   observedLabel = "Observed",
   compactTimeLabel = false,
-  arrival,
-  arrivals,
   sources,
   sourceExtra,
   className,
@@ -239,9 +194,6 @@ export const DataCard = ({
   const level = useContext(HeadingLevel) + 1;
   const Title = `h${level}` as "h4";
   const titleId = useId();
-  const glow = useArrivals(
-    arrivals ?? (arrival ? [{ ...arrival, key: "reading" }] : [])
-  );
   return (
     <Card
       asChild
@@ -281,7 +233,6 @@ export const DataCard = ({
           {children}
         </div>
         <DataCardFooter
-          arrival={glow}
           classNames={classNames}
           compactTimeLabel={compactTimeLabel}
           observedAt={observedAt}

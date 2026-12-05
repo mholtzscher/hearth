@@ -165,11 +165,12 @@ components:
 
 ## Overview
 
-**Creative North Star: "Afterglow"**
+**Creative North Star: "The Quiet Workspace"**
 
 Hearth is a quiet, dark-only household workspace: true black ground, untinted
-gray structure, and small deliberate signals of voice, action, and freshness.
-Readings and their evidence lead; ornament stays subordinate to the work.
+gray structure, and small deliberate signals of voice and action. Words state
+how fresh a reading is. Readings and their evidence lead; ornament stays
+subordinate to the work.
 
 The household workspace is spacious enough to read at a glance. Development
 pages use the same tokens and controls at a higher information density. Follow
@@ -179,10 +180,8 @@ distinct facts, not interchangeable status labels.
 **Key Characteristics:**
 
 - True black ground with a numbered, neutral gray ramp.
-- Violet for Hearth's voice; orange for the primary action and arrival signals.
-- A reading that changes after holding still arrives as an afterglow: a small
-  orange dot just before the card's age lights, then fades within a few seconds.
-  Text states each reading's age and availability.
+- Violet for Hearth's voice; orange for the primary action.
+- Text states each reading's age and availability.
 - A shared reading scale with a narrow-card step; compact diagnostics share the
   same tokens.
 - One card frame and one state table for every data card in a view.
@@ -199,9 +198,9 @@ The palette is a neutral night ground with sparing, purposeful color.
   selected view and unsaved state. **Soft violet** (`violet-soft`, violet at 16%
   alpha) backs selected segments and small selected-view marks.
 - **Action orange** (`orange`, and its alias `primary`) fills Save dashboard,
-  Send, a Development page's primary action, and the afterglow dot on a changed
-  reading. It also draws the path a Run took on an Automation flow. Hover uses
-  the lighter `orange-hover`, and text on orange uses the dark `on-orange`.
+  Send, and a Development page's primary action. It also draws the path a Run
+  took on an Automation flow. Hover uses the lighter `orange-hover`, and text on
+  orange uses the dark `on-orange`.
 
 ### Secondary
 
@@ -250,17 +249,15 @@ alias resolves to one token above:
 
 ### Named Rules
 
-**The One Action Rule.** Reserve orange for the primary action, the afterglow
-dot on a changed reading, and the path a Run took on an Automation flow. The
-flow contains no primary action, and a host never shows an orange primary action
-beside a drawn path, so orange still means one thing on screen. Charts and
-trends draw no now marker: the time axis ends at the window's end. Use outline
-controls for filters, pagination, and secondary actions. Disabled primary
-actions become gray, not dimmed orange.
+**The One Action Rule.** Reserve orange for the primary action and the path a
+Run took on an Automation flow. The flow contains no primary action, and a host
+never shows an orange primary action beside a drawn path, so orange still means
+one thing on screen. Charts and trends draw no now marker: the time axis ends at
+the window's end. Use outline controls for filters, pagination, and secondary
+actions. Disabled primary actions become gray, not dimmed orange.
 
-**The Evidence Rule.** The afterglow marks newer data that changes a displayed
-reading after that reading has held still. It says nothing about a reading's
-age, Entity availability, or Command outcome; text states those. Never rely on
+**The Evidence Rule.** Text states a reading's age, Entity availability, and
+Command outcome. Color and motion never stand in for those words. Never rely on
 brand color alone to communicate status.
 
 **The Color Math Rule.** Measure a new or changed color in OKLCH, OKLab
@@ -426,9 +423,10 @@ hierarchy against black.
 ### Motion
 
 Motion explains a change: it acknowledges an input, shows where something went,
-reports an outcome, or marks newer data. Every motion uses one of the patterns
-below with the shared timing tokens. Component sections name the pattern each
-part uses; a new motion picks the closest pattern instead of its own timing.
+reports an outcome, or shows a changed reading. Every motion uses one of the
+patterns below with the shared timing tokens. Component sections name the
+pattern each part uses; a new motion picks the closest pattern instead of its
+own timing.
 
 #### Timing
 
@@ -439,13 +437,12 @@ part uses; a new motion picks the closest pattern instead of its own timing.
 | `duration-layout` | 240ms | A change of size or position within one surface |
 | `duration-travel` | 360ms | An element moving between surfaces or becoming another element |
 
-Two fixed timings sit outside the scale: the afterglow dot holds for about a
-second and fades linearly, gone by 2.4 seconds, and the pending pulse breathes
-on a 1.6-second cycle.
+One fixed timing sits outside the scale: the pending pulse breathes on a
+1.6-second cycle.
 
 - Every transition uses `ease-out-expo`. Only the pending pulse uses
-  `ease-pulse`, and a turning Pending icon turns at a constant rate. The
-  afterglow dot fades linearly. Nothing bounces or overshoots.
+  `ease-pulse`, and a turning Pending icon turns at a constant rate. Nothing
+  bounces or overshoots.
 - An exit takes the next shorter duration than its entrance.
 - Motion uses opacity, transform, clip-path, color, and blur of at most 3px. The
   only height that animates is a disclosure opening, through grid rows or
@@ -466,7 +463,6 @@ on a 1.6-second cycle.
 | Pending | While an outcome is awaited, a dot or icon breathes between full and 40% opacity, or a dashed icon turns once every 8 seconds | 1.6s cycle | None |
 | Confirm | An icon swap: the old icon shrinks to 50% and fades, and the new icon grows from 50% and a 2px blur, or a check draws its stroke | feedback | Fade |
 | Roll | A single changed digit rolls inside a fixed line, up for a rise and down for a fall; a change to more than one digit, or to the value's length, replaces the value at once | layout | None |
-| Ember | A 6px dot holds at full strength for about a second, then fades out by 2.4 seconds | fixed 2.4s | Static, then removed |
 | Spread | A selected surface spreads from the press point, or from the center for a keyboard press; deselection fades | travel, state to deselect | Fade |
 | Shift | One surface slides from the selected option to the newly selected sibling; a first selection fades in where it lands, and clearing the selection fades it out | layout, state to appear, feedback to clear | Fade |
 | Give | A whole-card press target shrinks to 98.5% while pressed | feedback | None |
@@ -985,7 +981,6 @@ The frame is the card surface (`gray-1`, a 1px `gray-3` border, 12px corners,
 | Body | A reading with its unit, or a chart's legend, notes, and plot. | See Typography and Charts |
 | Time | Compact age: `Observed just now`, `Observed 2m ago`, `Observed 3h ago`, or `Observed 2d ago`. Multi-reading cards say `Oldest 2m ago`, with "Oldest reading" in the accessible label. | 14px `gray-8`, tabular figures |
 | Source | An action named **Source** opens reading details in a desktop popover or a phone bottom sheet, outside the grid flow. It links each Entity to its detail page and shows its ID; a chart adds its interval and method. | 14px `gray-8`, 44px target on phones and coarse pointers |
-| Afterglow | A 6px orange dot just before what it marks (the footer's age, the footer's first item when the card states no age, or a row's value), when a reading that had held still changes while the card is on screen. | See Afterglow |
 
 Time and Source share one non-wrapping footer row on the card's bottom edge.
 When a grid row stretches a card, the spare height falls between the body and
@@ -1019,18 +1014,18 @@ evidence.
 A card shows every state that applies, in this order of precedence. Status,
 State, and Entity availability are separate facts (see GLOSSARY.md).
 
-| State | Status entry | Tone | Value | Afterglow |
-|---|---|---|---|---|
-| Loading | Loading… | neutral | `—` in `gray-6` | none |
-| Missing | Entity not found. It may have been removed. | error | `—` | none |
-| Request error | Couldn't load this reading, with the error | error | `—` | none |
-| Unavailable | Unavailable | warn | last value in `gray-8` | none |
-| Disabled | Disabled | neutral | last value in `gray-8` | none |
-| Refresh failed | Couldn't refresh. Showing the last reading. | warn | last value | on news |
-| Availability unknown | Availability unknown | neutral | last value | none |
-| Never observed | Never observed | neutral | `—` | none |
-| Absent | No value. The field isn't in the current State. | neutral | `—` | none |
-| Ready and available | none | — | value in `gray-10` | on news |
+| State | Status entry | Tone | Value |
+|---|---|---|---|
+| Loading | Loading… | neutral | `—` in `gray-6` |
+| Missing | Entity not found. It may have been removed. | error | `—` |
+| Request error | Couldn't load this reading, with the error | error | `—` |
+| Unavailable | Unavailable | warn | last value in `gray-8` |
+| Disabled | Disabled | neutral | last value in `gray-8` |
+| Refresh failed | Couldn't refresh. Showing the last reading. | warn | last value |
+| Availability unknown | Availability unknown | neutral | last value |
+| Never observed | Never observed | neutral | `—` |
+| Absent | No value. The field isn't in the current State. | neutral | `—` |
+| Ready and available | none | — | value in `gray-10` |
 
 Tones map to tokens: error to `error`, warn to `warn`, neutral to `gray-7`.
 Every entry carries words; color is never the only signal. In a chart, entries
@@ -1049,40 +1044,12 @@ dashed mean line at 60% opacity without its band.
 - A **loading placeholder** has the card surface, border, and the height of a
   ready reading card.
 
-#### Afterglow
+#### Age
 
-When newer data changes what a card shows while the card is on screen, and that
-reading had held still for at least two minutes, a 6px orange dot lights (Ember,
-see Motion). It always sits just before what it marks: the footer's age, the
-footer's first item when the card states no age, or a row's value. Such a change
-is *news*. The dot holds for about a second and is gone by 2.4 seconds. A lit
-dot is never restarted: news that arrives while it is lit does not extend or
-replay it. A reading that keeps changing less than two minutes apart, as power,
-CO2 or air quality often do, never lights it, and neither does a chart whose
-latest value changes at every 60-second history refresh; the value and
-"Observed just now" already show that the reading is live. Under reduced motion
-the dot is drawn without fading and removed after 2.4 seconds. The dot carries
-no words and never sits in a status list; status tone dots always pair with
-words.
-
-- A Metric compares the formatted value and unit of successive observations.
-- A chart compares the latest plotted value of each live series when its history
-  interval refreshes; State refreshes alone never trigger it.
-- A sensor re-reporting the same displayed value stays dark. A unit-system
-  change without newer data does not light the dot, nor does it restart the
-  two-minute quiet period.
-- Opening a view lights nothing: the first reading a card shows is not news.
-- Only ready data from an available, enabled Entity lights the dot. A change
-  while the reading is unavailable or disabled stays dark and restarts the quiet
-  period.
-- In a card with reading rows or switch rows, a row with news lights its own dot
-  just before its value, as well as the card's.
-
-The afterglow needs no key, because the dot lights as a value changes. Age is
-stated in compact text that advances each minute, including day-old readings;
-the exact date and time live in Source. Neither age nor the absence of the dot
-implies that an Entity is unavailable or that a sensor is stale: some sensors
-report on change or at long intervals.
+Age is stated in compact text that advances each minute, including day-old
+readings; the exact date and time live in Source. Age alone never implies that
+an Entity is unavailable or that a sensor is stale: some sensors report on
+change or at long intervals.
 
 #### Controls
 
@@ -1133,7 +1100,8 @@ a power switch at the end of the reading row and a brightness slider below it.
 State cards show boolean and text fields in words at the reading scale. Long
 words wrap rather than shrinking the reading.
 
-A Metric's changed reading rolls (Roll, see Motion).
+A Metric's changed reading rolls (Roll, see Motion) only for ready data from an
+available, enabled Entity.
 
 A Metric trend is 44px tall, with a neutral mean line, a faint min–max band, and
 preserved gaps. Its range sentence is the text equivalent, and the drawing is
@@ -1184,10 +1152,9 @@ band's concern. Concern maps to tone: normal is `ok`, elevated `warn`, high
 #### ReadingList and Device
 
 Rows use the compact reading with 14px labels and units. Each row carries its
-own statuses, and a changed row shows the afterglow dot just before its value,
-alongside the card's. The footer states the oldest displayed reading. A light
-composite shows the On/Off reading, brightness, and a swatch of its active
-color; Off draws a hollow swatch.
+own statuses. The footer states the oldest displayed reading. A light composite
+shows the On/Off reading, brightness, and a swatch of its active color; Off
+draws a hollow swatch.
 
 #### ToggleTile and ToggleList
 
@@ -1277,8 +1244,7 @@ target in this mode.** in 14px `muted-foreground`.
 - The line under the block names the mode and activity in 14px `gray-9`:
   **Heat & cool · Heating**. Where the mode leads the block, it names the
   activity alone.
-- Inside temperature and humidity follow as compact reading rows. Only they
-  light the afterglow.
+- Inside temperature and humidity follow as compact reading rows.
 - Mode is a touch segmented control for up to four modes and a touch select for
   more; Fan is a touch select. One shared reserved line follows.
 
@@ -1290,8 +1256,8 @@ while playing and not muted. The title and credits each truncate to one line.
 Grouped speakers carry a Grouped label beside playback.
 
 - Elapsed and total time keep their place above the transport buttons, even
-  when unavailable. The playhead ticks locally while Playing without lighting
-  the afterglow. A native range allows seeking when supported.
+  when unavailable. The playhead ticks locally while Playing. A native range
+  allows seeking when supported.
 - Transport uses 44px controls. Play or Pause sits between the icon buttons.
   When all four controls are present at the narrow width, the main button
   shows just its icon. Stop can appear separately alongside Pause. Volume and
@@ -1487,9 +1453,8 @@ bands, words, and concern, and tones follow the Gauge's.
 
 - **Do** use the neutral gray ramp for surfaces and preserve true black as the
   ground.
-- **Do** pair arrival, status, and availability signals with explicit text.
-- **Do** use violet for Hearth's voice and orange for the main action and
-  arrival signals.
+- **Do** pair status and availability signals with explicit text.
+- **Do** use violet for Hearth's voice and orange for the main action.
 - **Do** use the defined reading scales and outline buttons for filters and
   paging.
 - **Do** use glossary terms precisely when presenting State, availability, and
@@ -1503,10 +1468,10 @@ bands, words, and concern, and tones follow the Gauge's.
 
 - **Don't** turn orange into a series color or a disabled brown primary button.
 - **Don't** tint the neutral gray ramp or replace status colors with brand hues.
-- **Don't** use the afterglow for anything but a changed reading: not age,
-  availability, or successful Commands. A Run's path on an Automation flow is
-  the one other use of orange, and each node keeps its outcome in words: on
-  the card when the plan does not say it, else in its accessible name.
+- **Don't** use orange to mark age, availability, a changed reading, or a
+  successful Command. A Run's path on an Automation flow is its one use besides
+  the primary action, and each node keeps its outcome in words: on the card when
+  the plan does not say it, else in its accessible name.
 - **Don't** use broad decorative gradients or depend on color alone for meaning.
 - **Don't** draw a radial gauge or a now marker.
 - **Don't** restyle the focus ring.

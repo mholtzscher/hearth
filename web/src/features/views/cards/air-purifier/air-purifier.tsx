@@ -6,13 +6,8 @@ import type { StatusControl } from "../../controls/shared-control-status";
 import { supportsOperation } from "../../controls/support";
 import { useControls } from "../../data/provider";
 import { DataCard, StatusList } from "../data-card";
-import { useArrival } from "../observation";
 import { Reading, ReadingRow, ReadingUnit } from "../reading";
-import {
-  listArrivals,
-  oldestObservation,
-  shownReading,
-} from "../reading-list/reading-rows";
+import { oldestObservation } from "../reading-list/reading-rows";
 import type { StatusEntry } from "../status";
 import { AirPurifierTile } from "./air-purifier-tile";
 import { choiceWords, choicesOf } from "./choices";
@@ -232,20 +227,10 @@ const NumericRow = ({
   hideUnavailable: boolean;
 }) => {
   const data = row.data && "value" in row.data ? row.data : undefined;
-  const glow = useArrival(
-    data
-      ? {
-          updatedAt: data.observed_at,
-          shown: shownReading(data),
-          eligible: row.status.glows,
-        }
-      : undefined
-  );
   return (
     <ReadingRow
       name={row.name}
       value={row.status.value}
-      arrival={glow}
       className="border-border border-t"
       beforeValue={
         row.key === "pm25" &&
@@ -347,7 +332,6 @@ export const AirPurifierCard = ({
       status={status}
       observedAt={oldestObservation(shown)}
       observedLabel="Oldest reading"
-      arrivals={listArrivals(numeric)}
       sources={sources}
       sourceExtra={sourceExtra}
     >

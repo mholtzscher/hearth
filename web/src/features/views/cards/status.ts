@@ -25,8 +25,8 @@ export interface CardStatus {
   /** Ordered by precedence; empty when the card is ready and its Entity is available. */
   entries: StatusEntry[];
   value: ValueTreatment;
-  /** Only ready data from an available, enabled Entity can light the afterglow. */
-  glows: boolean;
+  /** Only ready data from an available, enabled Entity animates a changed value (the Metric digit roll). */
+  animates: boolean;
 }
 
 const entries: Record<StatusKey, StatusEntry> = {
@@ -127,7 +127,7 @@ export const cardStatus = (resource: Resolved<unknown>): CardStatus => {
   return {
     entries: result,
     value,
-    glows:
+    animates:
       hasData &&
       resource.metadata?.availability === "available" &&
       resource.metadata.enabled,

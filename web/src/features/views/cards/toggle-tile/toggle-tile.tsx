@@ -15,7 +15,6 @@ import { StatusList } from "../data-card";
 import { Trend, trendMethod } from "../metric/trend";
 import { Reading } from "../reading";
 import {
-  listArrivals,
   oldestObservation,
   ReadingRows,
   rowSources,
@@ -410,7 +409,6 @@ export const BoundToggleTile = ({ source, label, metric }: ToggleTileProps) => {
       status={status.entries}
       observedAt={oldestObservation(displayed)}
       observedLabel={metric ? "Oldest reading" : "Observed"}
-      arrivals={listArrivals(displayed)}
       sources={sources}
       sourceExtra={renderSourceExtra({ power, metric, reading })}
     >

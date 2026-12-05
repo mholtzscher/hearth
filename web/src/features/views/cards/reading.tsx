@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import { cn } from "../../../lib/utils";
-import { ArrivalDot, StatusList } from "./data-card";
+import { StatusList } from "./data-card";
 import type { ValueTreatment, StatusEntry } from "./status";
 
 export interface ReadingProps {
@@ -48,7 +48,6 @@ export interface ReadingRowProps {
   name: ReactNode;
   nameValue?: ValueTreatment;
   value?: ValueTreatment;
-  arrival?: boolean;
   status?: StatusEntry[];
   /** Additional classes on the row itself. */
   className?: string;
@@ -59,12 +58,11 @@ export interface ReadingRowProps {
   children: ReactNode;
 }
 
-/** A compact reading row carries its own status and afterglow. */
+/** A compact reading row carries its own status. */
 export const ReadingRow = ({
   name,
   nameValue,
   value,
-  arrival = false,
   status = emptyStatus,
   className,
   beforeValue,
@@ -89,15 +87,9 @@ export const ReadingRow = ({
     {beforeValue}
     <span
       data-slot="reading-value"
-      className="text-compact-reading text-foreground data-[value=dimmed]:text-gray-8 data-[value=empty]:text-gray-6 relative ms-auto max-w-full flex-none text-right [overflow-wrap:break-word]"
+      className="text-compact-reading text-foreground data-[value=dimmed]:text-gray-8 data-[value=empty]:text-gray-6 ms-auto max-w-full flex-none text-right [overflow-wrap:break-word]"
       data-value={value}
     >
-      {/* Out of flow, so lighting never moves or wraps the value. */}
-      <ArrivalDot
-        lit={arrival}
-        slot="reading-arrival"
-        className="absolute inset-y-0 end-full my-auto me-1.5"
-      />
       {children}
     </span>
     {afterValue}

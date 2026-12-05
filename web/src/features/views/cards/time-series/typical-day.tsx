@@ -317,18 +317,6 @@ export const TypicalDay = ({
       title={title}
       unit={data?.format.unit_label}
       status={entries}
-      arrivals={
-        latest
-          ? [
-              {
-                key: entityId,
-                updatedAt: new Date(latest.time).toISOString(),
-                shown: format(latest.value),
-                eligible: status.glows,
-              },
-            ]
-          : []
-      }
       sources={[
         {
           entityId,

@@ -869,40 +869,6 @@ describe("Forecast card", () => {
     ).toBeTruthy();
   });
 
-  it("lights for changed display but not identical republications", async () => {
-    const api = core(entity("daily", daily));
-    await mount(<BoundForecast source={source("daily")} />);
-    const same = entity("daily", daily);
-    same.state.observed_at = "2026-11-09T10:03:00Z";
-    api.set(same);
-    await act(() => vi.advanceTimersByTimeAsync(10_000));
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
-    const changed = entity("daily", {
-      periods: [{ ...daily.periods[0], temperature_max: 20 }],
-    });
-    changed.state.observed_at = "2026-11-09T10:05:00Z";
-    api.set(changed);
-    await act(() => vi.advanceTimersByTimeAsync(10_000));
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeTruthy();
-    await act(() => vi.advanceTimersByTimeAsync(10_000));
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
-  });
-
-  it("lights when only a day or night condition variant changes", async () => {
-    const clear = {
-      periods: [{ ...daily.periods[0], condition: "clear-day" }],
-    };
-    const api = core(entity("daily", clear));
-    await mount(<BoundForecast source={source("daily")} />);
-    const night = entity("daily", {
-      periods: [{ ...clear.periods[0], condition: "clear-night" }],
-    });
-    night.state.observed_at = "2026-11-09T10:03:00Z";
-    api.set(night);
-    await act(() => vi.advanceTimersByTimeAsync(10_000));
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeTruthy();
-  });
-
   it("keeps the chart summary within the 10% precipitation threshold", async () => {
     const dry = {
       periods: hourly.periods.map((p) => ({

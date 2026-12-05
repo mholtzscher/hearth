@@ -144,7 +144,6 @@ describe("State timeline card", () => {
         .querySelector('[data-slot="timeline-track"]')
         ?.getAttribute("aria-hidden")
     ).toBe("true");
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
   });
 
   it("ledger omits since when current State disagrees with history", () => {
@@ -243,60 +242,6 @@ describe("State timeline card", () => {
     expect(screen.getByText("No changes in the last 24 hours")).toBeTruthy();
   });
 
-  it("lights only when a newer timeline changes the latest words", () => {
-    const view = render(
-      <StateTimeline title="Doors" window="1h" style={ledger} rows={[row()]} />,
-      { wrapper: MemoryRouter }
-    );
-    const changedState = {
-      ...ready,
-      data: {
-        ...ready.data,
-        current: {
-          text: "Open",
-          observed_at: new Date(end + 180_000).toISOString(),
-        },
-      },
-    };
-    view.rerender(
-      <StateTimeline
-        title="Doors"
-        window="1h"
-        style={ledger}
-        rows={[row(changedState)]}
-      />
-    );
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
-    const newer = {
-      ...timeline,
-      to: end + 180_000,
-      intervals: [
-        ...timeline.intervals.slice(0, -1),
-        {
-          kind: "value" as const,
-          from: start + 1_800_000,
-          to: end + 180_000,
-          text: "Open",
-          truthy: true,
-        },
-      ],
-    };
-    view.rerender(
-      <StateTimeline
-        title="Doors"
-        window="1h"
-        style={ledger}
-        rows={[
-          row({
-            ...changedState,
-            data: { ...changedState.data, timeline: newer },
-          }),
-        ]}
-      />
-    );
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeTruthy();
-  });
-
   it("draws an unavailable row's known spans hollow and keeps unknown spans dashed", () => {
     render(
       <StateTimeline
@@ -337,48 +282,6 @@ describe("State timeline card", () => {
     expect(
       document.querySelector('[data-slot="timeline-segment"][data-hollow]')
     ).toBeNull();
-  });
-
-  it("does not replay a history change seen while an Entity was disabled", () => {
-    const view = render(
-      <StateTimeline title="Doors" window="1h" style={lanes} rows={[row()]} />,
-      { wrapper: MemoryRouter }
-    );
-    const newer = {
-      ...timeline,
-      to: end + 180_000,
-      intervals: [
-        ...timeline.intervals.slice(0, -1),
-        {
-          kind: "value" as const,
-          from: start + 1_800_000,
-          to: end + 180_000,
-          text: "Open",
-          truthy: true,
-        },
-      ],
-    };
-    const changed = { ...ready, data: { ...ready.data, timeline: newer } };
-    view.rerender(
-      <StateTimeline
-        title="Doors"
-        window="1h"
-        style={lanes}
-        rows={[
-          row({ ...changed, metadata: { ...ready.metadata, enabled: false } }),
-        ]}
-      />
-    );
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
-    view.rerender(
-      <StateTimeline
-        title="Doors"
-        window="1h"
-        style={lanes}
-        rows={[row(changed)]}
-      />
-    );
-    expect(document.querySelector('[data-slot="card-arrival"]')).toBeNull();
   });
 
   it("surfaces a query-limit refusal from the real binding", async () => {

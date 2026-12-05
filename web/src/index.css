@@ -123,8 +123,6 @@
   /* A bare transition-* utility acknowledges at feedback speed on the one curve. */
   --default-transition-duration: var(--transition-duration-feedback);
   --default-transition-timing-function: var(--ease-out-expo);
-  /* Ember (DESIGN.md, Motion): full for about a second, gone by 2.4s; ARRIVAL_DOT_MS matches. */
-  --animate-arrival: view-arrival 2.4s linear both;
   --animate-pending: view-pending 1.6s var(--ease-pulse) infinite;
   --animate-canvas-in: canvas-in var(--transition-duration-layout)
     var(--ease-out-expo);
@@ -154,10 +152,10 @@
 }
 
 /*
- * Afterglow: Hearth is dark-only on true black. Surfaces, borders, and text
- * use the numbered untinted gray ramp. Violet is Hearth's own voice (agent,
- * selection, focus, links); orange is the one action to take. Status colors
- * never reuse the brand hues. See DESIGN.md.
+ * The Quiet Workspace: Hearth is dark-only on true black. Surfaces, borders,
+ * and text use the numbered untinted gray ramp. Violet is Hearth's own voice
+ * (agent, selection, focus, links); orange is the one action to take. Status
+ * colors never reuse the brand hues. See DESIGN.md.
  */
 :root {
   color-scheme: dark;
@@ -445,14 +443,6 @@ html:active-view-transition-type(hearth-morph)::view-transition-new(root) {
 @keyframes motion-turn {
   to {
     rotate: 1turn;
-  }
-}
-@keyframes view-arrival {
-  40% {
-    opacity: 1;
-  }
-  to {
-    opacity: 0;
   }
 }
 

@@ -99,13 +99,6 @@ export const CoverTile = ({ props }: { props: CoverProps }) => {
       stateObservedAt={data?.observed_at}
       status={status.entries}
       observedAt={data?.observed_at}
-      arrival={
-        data && {
-          updatedAt: data.observed_at,
-          shown: `${word}|${data.position}`,
-          eligible: status.glows,
-        }
-      }
       sources={cover.sources}
       sourceExtra={coverSourceNote}
     >

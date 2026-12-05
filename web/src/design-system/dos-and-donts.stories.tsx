@@ -155,7 +155,7 @@ export const NeutralSurfaces: Story = {
 
 const SignalsWithTextPair = () => (
   <Pair
-    doRule="Pair arrival, status, and availability signals with explicit text."
+    doRule="Pair status and availability signals with explicit text."
     doExample={
       <>
         <StatusList entries={[statusEntry("unavailable")]} />
@@ -374,31 +374,6 @@ export const SharedFrame: Story = {
   render: () => <SharedFramePair />,
 };
 
-const LitCard = ({ children }: { children: ReactNode }) => (
-  <Card size="compact" className="min-w-40">
-    {children}
-    <p className="text-label text-muted-foreground m-0 flex items-center gap-1.5">
-      <span aria-hidden="true" className="bg-orange size-1.5 rounded-full" />
-      Observed just now
-    </p>
-  </Card>
-);
-
-const AfterglowForChangesPair = () => (
-  <Pair
-    doRule="Light the afterglow only when a reading changes after holding still."
-    doExample={<LitCard>Living room · 21.6 °C</LitCard>}
-    dontRule="Use it for age, availability, or a successful Command."
-    dontExample={<LitCard>Hall light · Turned on</LitCard>}
-  />
-);
-
-/** The Evidence Rule. */
-export const AfterglowForChanges: Story = {
-  name: "Afterglow for changes",
-  render: () => <AfterglowForChangesPair />,
-};
-
 const RangesAndGradientsPair = () => (
   <Pair
     doRule="Show a range on a thin neutral track with words."
@@ -489,7 +464,6 @@ export const Phone: Story = {
       <ReserveStatusLinePair />
       <TouchTargetsPair />
       <SharedFramePair />
-      <AfterglowForChangesPair />
       <RangesAndGradientsPair />
       <FocusRingPair />
     </div>

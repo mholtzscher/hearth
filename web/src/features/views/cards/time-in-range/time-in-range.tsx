@@ -208,18 +208,6 @@ export const TimeInRange = ({
       title={title}
       unit={`${windowWords[window][0].toUpperCase()}${windowWords[window].slice(1)}`}
       status={status.entries}
-      arrivals={
-        canonical.data && summary
-          ? [
-              {
-                key: entityId,
-                updatedAt: canonical.data.to,
-                shown: summary.rows.map((row) => row.count).join("/"),
-                eligible: status.glows,
-              },
-            ]
-          : []
-      }
       sources={
         metadata
           ? [

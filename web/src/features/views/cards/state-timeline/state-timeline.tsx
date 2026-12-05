@@ -66,7 +66,7 @@ export const StateTimeline = ({
 }) => {
   const sources = new Map<string, SourceItem>();
   const header = new Map<StatusEntry["key"], StatusEntry>();
-  const arrivals = rows.flatMap((row) => {
+  for (const row of rows) {
     const status = cardStatus(row.resource);
     const { metadata } = row.resource;
     if (!sources.has(row.entityId)) {
@@ -87,20 +87,7 @@ export const StateTimeline = ({
         });
       }
     }
-    const timeline = row.resource.data?.timeline;
-    const last = timeline?.intervals.at(-1);
-    if (!timeline || !last) {
-      return [];
-    }
-    return [
-      {
-        key: row.key,
-        updatedAt: new Date(timeline.to).toISOString(),
-        shown: last.kind === "value" ? last.text : last.kind,
-        eligible: status.glows,
-      },
-    ];
-  });
+  }
   const first = rows.find((row) => row.resource.data?.timeline)?.resource.data
     ?.timeline;
   const method = (
@@ -121,7 +108,6 @@ export const StateTimeline = ({
       title={title}
       unit={`Last ${words}`}
       status={[...header.values()]}
-      arrivals={arrivals}
       sources={[...sources.values()]}
       sourceExtra={method}
     >

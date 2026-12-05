@@ -7,12 +7,11 @@ import type { Quantity } from "../../bindings/quantity";
 import { useRefusal } from "../../controls/command-motion";
 import { SharedControlStatus } from "../../controls/shared-control-status";
 import { DataCard } from "../data-card";
-import { useArrival } from "../observation";
 import { ReadingRow, ReadingUnit } from "../reading";
 import type { ValueTreatment } from "../status";
 import { useThermostat } from "./data";
 import type { ThermostatProps } from "./schema";
-import type { ThermostatMode, ThermostatValues } from "./state";
+import type { ThermostatMode } from "./state";
 import { TargetBlock } from "./target-block";
 import { modeWords } from "./words";
 
@@ -40,66 +39,23 @@ const readingText = (
     ? undefined
     : value.toFixed(quantity.fraction_digits);
 
-/** Only the readings light the afterglow; targets and modes come from Commands. */
-const readingArrivals = ({
-  observed,
-  quantities,
-  observedAt,
-  glows,
-}: {
-  observed: ThermostatValues | undefined;
-  quantities: Record<string, Quantity> | undefined;
-  observedAt: string | undefined;
-  glows: boolean;
-}) =>
-  [
-    {
-      key: "inside",
-      shown: readingText(
-        observed?.current_temperature,
-        quantities?.["/current_temperature"]
-      ),
-    },
-    {
-      key: "humidity",
-      shown: readingText(
-        observed?.current_humidity,
-        quantities?.["/current_humidity"]
-      ),
-    },
-  ].flatMap(({ key, shown }) =>
-    shown === undefined || !observedAt
-      ? []
-      : [{ key, shown, updatedAt: observedAt, eligible: glows }]
-  );
-
-/** A compact reading row with an afterglow for its own displayed value. */
+/** A compact reading row for one thermostat reading. */
 const Row = ({
   name,
   value,
   quantity,
-  observedAt,
   treatment,
-  glows,
 }: {
   name: string;
   value: number | undefined;
   quantity: Quantity | undefined;
-  observedAt: string | undefined;
   treatment: ValueTreatment;
-  glows: boolean;
 }) => {
   const text = readingText(value, quantity);
-  const arrival = useArrival(
-    text === undefined || !observedAt
-      ? undefined
-      : { updatedAt: observedAt, shown: text, eligible: glows }
-  );
   return (
     <ReadingRow
       name={name}
       value={text === undefined ? "empty" : treatment}
-      arrival={arrival}
       className="border-border border-t"
     >
       {text ?? "—"}
@@ -218,19 +174,12 @@ export const BoundThermostat = (props: ThermostatProps) => {
   const { value } = status;
   const { enabled } = thermostat;
   const observedAt = thermostat.resource.data?.observed_at;
-  const arrivals = readingArrivals({
-    observed,
-    quantities: entity?.quantities,
-    observedAt,
-    glows: status.glows,
-  });
   return (
     <DataCard
       title={thermostat.title}
       className="@container"
       status={status.entries}
       observedAt={observedAt}
-      arrivals={arrivals}
       sources={thermostat.sources}
     >
       <div className="grid gap-1 pb-3">
@@ -261,18 +210,14 @@ export const BoundThermostat = (props: ThermostatProps) => {
           name="Inside"
           value={observed?.current_temperature}
           quantity={entity?.quantities?.["/current_temperature"]}
-          observedAt={observedAt}
           treatment={value}
-          glows={status.glows}
         />
         {observed?.current_humidity !== undefined && (
           <Row
             name="Humidity"
             value={observed.current_humidity}
             quantity={entity?.quantities?.["/current_humidity"]}
-            observedAt={observedAt}
             treatment={value}
-            glows={status.glows}
           />
         )}
       </ul>

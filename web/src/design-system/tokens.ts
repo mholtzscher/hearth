@@ -34,7 +34,7 @@ export const BRAND = [
   { token: "violet", use: "Focus, selection, the agent" },
   { token: "violet-text", use: "Links, selected view" },
   { token: "violet-soft", use: "Selected segments" },
-  { token: "orange", use: "Primary action, afterglow" },
+  { token: "orange", use: "Primary action, Run path" },
   { token: "orange-hover", use: "Primary hover" },
   { token: "on-orange", use: "Text on orange" },
 ] as const;

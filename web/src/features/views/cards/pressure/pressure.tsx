@@ -121,15 +121,6 @@ export const BoundPressure = ({ label, source, trend }: Props) => {
       title={label ?? "Pressure"}
       status={status.entries}
       observedAt={data?.observed_at}
-      arrival={
-        data
-          ? {
-              updatedAt: data.observed_at,
-              shown: `${data.value.toFixed(data.format.fraction_digits)} ${data.format.unit_label}`,
-              eligible: status.glows,
-            }
-          : undefined
-      }
       sources={
         metadata
           ? [

@@ -167,7 +167,7 @@ contracts; do not use styling classes as test selectors. For example, use
 ## Show motion in a story
 
 When a component adopts a motion pattern from DESIGN.md (Motion), add a story
-that triggers it. Name it `Motion · <what moves>`, such as `Motion · Afterglow`,
+that triggers it. Name it `Motion · <what moves>`, such as `Motion · Single-digit roll`,
 and add the `motion` tag so the sidebar's tag filter finds it. Its play
 function triggers the change and asserts the settled result; a card story wraps
 the interaction in `watchHeight`. Add a row for the story to the Where it moves

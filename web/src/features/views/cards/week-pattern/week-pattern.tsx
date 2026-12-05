@@ -52,20 +52,6 @@ export const WeekPattern = ({
   const status = cardStatus(resource);
   const week = resource.data?.week;
   const { metadata } = resource;
-  const signature =
-    week &&
-    JSON.stringify(
-      week.days.map((day) => {
-        const total = dayTotals(day);
-        return {
-          cells: day.hours.map((cell) =>
-            cell.future ? "future" : level(cell.seconds)
-          ),
-          count: total.known ? total.count : null,
-          total: total.known ? durationWords(total.seconds) : "No history",
-        };
-      })
-    );
   return (
     <DataCard
       className="@container"
@@ -80,18 +66,6 @@ export const WeekPattern = ({
           availability: metadata?.availability,
         },
       ]}
-      arrivals={
-        week && signature
-          ? [
-              {
-                key: entityId,
-                updatedAt: new Date(week.to).toISOString(),
-                shown: signature,
-                eligible: status.glows,
-              },
-            ]
-          : []
-      }
       sourceExtra={
         <>
           <p>{intervalMethod}</p>
