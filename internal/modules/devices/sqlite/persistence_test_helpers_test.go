@@ -4,6 +4,7 @@ package sqlite //nolint:testpackage // Shared fixtures for the package-private S
 
 import (
 	"context"
+	"database/sql"
 	"sync"
 	"testing"
 	"time"
@@ -143,4 +144,24 @@ func adapterModelReason(code string) *adapters.HealthReason {
 		return nil
 	}
 	return &adapters.HealthReason{Code: code}
+}
+
+// addHistoricalRetiredAt gives a pre-35 fixture the retirement marker that
+// current claim code reads. Call dropHistoricalRetiredAt before the test applies
+// migration 35 itself.
+func addHistoricalRetiredAt(t *testing.T, database *sql.DB) {
+	t.Helper()
+	if _, err := database.ExecContext(
+		t.Context(),
+		"ALTER TABLE adapter_instances ADD COLUMN retired_at TEXT",
+	); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func dropHistoricalRetiredAt(t *testing.T, database *sql.DB) {
+	t.Helper()
+	if _, err := database.ExecContext(t.Context(), "ALTER TABLE adapter_instances DROP COLUMN retired_at"); err != nil {
+		t.Fatal(err)
+	}
 }

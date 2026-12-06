@@ -63,6 +63,7 @@ func TestRegisterIncludesCompleteCatalogWithoutOutputSchemas(t *testing.T) {
 		"list_adapter_functions",
 		"list_adapter_health_history",
 		"list_adapters",
+		"retire_adapter",
 	}
 	var names []string
 	for _, tool := range tools.Tools {
@@ -85,6 +86,9 @@ func TestManagementRejectsInvalidInputsBeforeService(t *testing.T) {
 		{"get_adapter", `{"adapter_id":"demo","extra":true}`},
 		{"list_adapters", `{"limit":0}`}, {"list_adapters", `{"limit":201}`}, {"list_adapters", `{"limit":null}`},
 		{"list_adapters", `{"limit":"50"}`}, {"list_adapters", `{"cursor":"malformed"}`},
+		{"list_adapters", `{"include_retired":"yes"}`}, {"list_adapters", `{"include_retired":null}`},
+		{"retire_adapter", `{"adapter_id":null}`}, {"retire_adapter", `{"adapter_id":"Bad.Adapter"}`},
+		{"retire_adapter", `{}`}, {"retire_adapter", `{"adapter_id":"demo","extra":true}`},
 		{"list_adapter_health_history", `{"adapter_id":"demo","cursor":"malformed"}`},
 	} {
 		result, err := session.CallTool(
@@ -95,6 +99,18 @@ func TestManagementRejectsInvalidInputsBeforeService(t *testing.T) {
 			t.Fatalf("%s %s: result=%+v err=%v", test.tool, test.arguments, result, err)
 		}
 	}
+}
+
+func TestListAdaptersRejectsNullIncludeRetired(t *testing.T) {
+	t.Parallel()
+	session := mcpSession(t, &stubAdapters{})
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "list_adapters", Arguments: json.RawMessage(`{"include_retired":null}`),
+	})
+	if err != nil || !result.IsError {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	assertToolErrorCode(t, result, "invalid_arguments")
 }
 
 func TestInvokeReturnsCompactSuccessAndFailureWithoutOutputSchema(t *testing.T) {

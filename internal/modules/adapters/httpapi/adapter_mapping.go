@@ -30,7 +30,12 @@ func adapterBody(instance adapters.AdapterInstance) AdapterBody {
 			health.Runtime.LastHeartbeatAt = &value
 		}
 	}
-	return AdapterBody{ID: instance.ID, Health: health}
+	body := AdapterBody{ID: instance.ID, Health: health}
+	if instance.RetiredAt != nil {
+		value := formatTime(*instance.RetiredAt)
+		body.RetiredAt = &value
+	}
+	return body
 }
 
 func healthReasonBody(reason *adapters.HealthReason) *AdapterHealthReasonBody {

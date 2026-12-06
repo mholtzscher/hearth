@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -156,6 +157,10 @@ func (*stubDevices) ListAdapters(
 
 func (*stubDevices) GetAdapter(context.Context, string) (adapters.AdapterInstance, error) {
 	panic("unexpected GetAdapter call")
+}
+
+func (*stubDevices) RetireAdapter(context.Context, string) (time.Time, error) {
+	panic("unexpected RetireAdapter call")
 }
 
 func (*stubDevices) ListAdapterHealthHistory(
@@ -439,9 +444,17 @@ func TestRuntimeOpenAPIContract(t *testing.T) {
 		"422",
 		"500",
 	)
-	if document.Paths["/v1/adapters/{adapter_id}"].Delete != nil {
-		t.Fatal("OpenAPI still exposes Adapter removal")
-	}
+	assertRuntimeOpenAPIOperation(
+		t,
+		document.Paths["/v1/adapters/{adapter_id}"].Delete,
+		"retire-adapter",
+		"204",
+		"400",
+		"404",
+		"409",
+		"422",
+		"500",
+	)
 	assertRuntimeOpenAPIOperation(
 		t,
 		document.Paths["/v1/adapters/{adapter_id}/health/history"].Get,
@@ -879,8 +892,7 @@ func assertRuntimeOpenAPIOperation(
 			}
 			continue
 		}
-		if status == "409" && strings.HasSuffix(operationID, "-label") {
-			assertLabelConflictResponse(t, operationID, response)
+		if status == "409" && assertCodedConflictResponse(t, operationID, response) {
 			continue
 		}
 		if status != "200" && status != "201" && status != "204" &&
@@ -900,6 +912,31 @@ func appRequest(handler http.Handler, path string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
+}
+
+// assertCodedConflictResponse checks the operations whose 409 is a coded problem
+// rather than Huma's ErrorModel, and reports whether it handled operationID.
+func assertCodedConflictResponse(t *testing.T, operationID string, response json.RawMessage) bool {
+	t.Helper()
+	switch {
+	case operationID == "retire-adapter":
+		assertAdapterRetireConflictResponse(t, response)
+	case strings.HasSuffix(operationID, "-label"):
+		assertLabelConflictResponse(t, operationID, response)
+	default:
+		return false
+	}
+	return true
+}
+
+func assertAdapterRetireConflictResponse(t *testing.T, response json.RawMessage) {
+	t.Helper()
+	if !strings.Contains(string(response), "application/problem+json") ||
+		!strings.Contains(string(response), "adapter_online") ||
+		!strings.Contains(string(response), "adapter_owns_devices") ||
+		!strings.Contains(string(response), "adapter_function_running") {
+		t.Errorf("OpenAPI operation \"retire-adapter\" response 409 is not the coded problem: %s", response)
+	}
 }
 
 func assertLabelConflictResponse(t *testing.T, operationID string, response json.RawMessage) {

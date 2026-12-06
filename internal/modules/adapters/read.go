@@ -62,6 +62,10 @@ func copyHealthTransitionPage(page Page[HealthTransition]) Page[HealthTransition
 
 func copyAdapterInstance(instance AdapterInstance) AdapterInstance {
 	cloned := instance
+	if instance.RetiredAt != nil {
+		retiredAt := *instance.RetiredAt
+		cloned.RetiredAt = &retiredAt
+	}
 	cloned.Health.Reason = CopyHealthReason(instance.Health.Reason)
 	if instance.Health.SourceObservedAt != nil {
 		sourceObservedAt := *instance.Health.SourceObservedAt

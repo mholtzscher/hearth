@@ -82,6 +82,7 @@ type AdapterInstance struct {
 	HealthSince            string
 	HealthEvidenceAt       string
 	HealthSourceObservedAt sql.NullString
+	RetiredAt              sql.NullString
 }
 
 type AdapterRuntime struct {

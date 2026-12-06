@@ -2,6 +2,7 @@ package mcpapi //nolint:testpackage // Shared transport fixtures exercise the mo
 
 import (
 	"context"
+	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 )
@@ -9,6 +10,7 @@ import (
 type stubAdapters struct {
 	listAdapters             func(context.Context, adapters.ListAdaptersParams) (adapters.Page[adapters.AdapterInstance], error)
 	getAdapter               func(context.Context, string) (adapters.AdapterInstance, error)
+	retireAdapter            func(context.Context, string) (time.Time, error)
 	listAdapterHealthHistory func(context.Context, adapters.ListAdapterHealthParams) (adapters.Page[adapters.HealthTransition], error)
 }
 
@@ -27,6 +29,13 @@ func (stub *stubAdapters) GetAdapter(ctx context.Context, id string) (adapters.A
 		panic("unexpected GetAdapter call")
 	}
 	return stub.getAdapter(ctx, id)
+}
+
+func (stub *stubAdapters) RetireAdapter(ctx context.Context, id string) (time.Time, error) {
+	if stub.retireAdapter == nil {
+		panic("unexpected RetireAdapter call")
+	}
+	return stub.retireAdapter(ctx, id)
 }
 
 func (stub *stubAdapters) ListAdapterHealthHistory(

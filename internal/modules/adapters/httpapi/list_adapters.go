@@ -21,8 +21,9 @@ func registerListAdapters(api huma.API, handler *handler) {
 }
 
 type ListAdaptersInput struct {
-	Limit  int    `query:"limit"  default:"50" minimum:"1" maximum:"200"`
-	Cursor string `query:"cursor"`
+	Limit          int    `query:"limit"           default:"50"    minimum:"1" maximum:"200"`
+	Cursor         string `query:"cursor"`
+	IncludeRetired bool   `query:"include_retired" default:"false"                           doc:"Include retired Adapters"`
 }
 
 type ListAdaptersOutput struct {
@@ -33,7 +34,7 @@ func (handler *handler) listAdapters(
 	ctx context.Context,
 	input *ListAdaptersInput,
 ) (*ListAdaptersOutput, error) {
-	params := adapters.ListAdaptersParams{Limit: input.Limit}
+	params := adapters.ListAdaptersParams{Limit: input.Limit, IncludeRetired: input.IncludeRetired}
 	if input.Cursor != "" {
 		afterID, err := apicursor.DecodeAdapters(input.Cursor)
 		if err != nil {

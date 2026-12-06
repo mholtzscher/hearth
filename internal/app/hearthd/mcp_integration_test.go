@@ -42,6 +42,7 @@ func mcpCatalogToolNames() []string {
 		"list_commands",
 		"list_adapters",
 		"get_adapter",
+		"retire_adapter",
 		"list_adapter_health_history",
 		"list_adapter_functions",
 		"get_adapter_function",

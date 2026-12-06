@@ -10,6 +10,28 @@ import (
 	"database/sql"
 )
 
+const countAdapterOwnership = `-- name: CountAdapterOwnership :one
+SELECT
+    (SELECT COUNT(*) FROM adapter_bindings AS ab WHERE ab.adapter_id = ?1) AS binding_count,
+    (SELECT COUNT(*) FROM adapter_entity_mappings AS aem WHERE aem.adapter_id = ?1) AS mapping_count
+`
+
+type CountAdapterOwnershipParams struct {
+	AdapterID string
+}
+
+type CountAdapterOwnershipRow struct {
+	BindingCount int64
+	MappingCount int64
+}
+
+func (q *Queries) CountAdapterOwnership(ctx context.Context, arg CountAdapterOwnershipParams) (CountAdapterOwnershipRow, error) {
+	row := q.db.QueryRowContext(ctx, countAdapterOwnership, arg.AdapterID)
+	var i CountAdapterOwnershipRow
+	err := row.Scan(&i.BindingCount, &i.MappingCount)
+	return i, err
+}
+
 const createBinding = `-- name: CreateBinding :exec
 INSERT INTO adapter_bindings (
     adapter_id, binding_key, device_id, external_device_id, created_at, updated_at

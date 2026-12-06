@@ -8,7 +8,11 @@ import (
 	mcptools "github.com/mholtzscher/hearth/internal/platform/mcpapi"
 )
 
-type ListAdaptersInput struct{ PageInput }
+type ListAdaptersInput struct {
+	PageInput
+
+	IncludeRetired bool `json:"include_retired,omitempty" doc:"include retired Adapters"`
+}
 type AdapterPage struct {
 	Items      []AdapterSummary `json:"items"`
 	NextCursor string           `json:"next_cursor,omitempty"`
@@ -23,7 +27,7 @@ func registerListAdapters(server *mcptools.Server, h *handler) {
 }
 
 func (h *handler) listAdapters(ctx context.Context, in ListAdaptersInput) (AdapterPage, error) {
-	params := adapters.ListAdaptersParams{Limit: pageSize(in.Limit)}
+	params := adapters.ListAdaptersParams{Limit: pageSize(in.Limit), IncludeRetired: in.IncludeRetired}
 	if in.Cursor != "" {
 		position, err := apicursor.DecodeAdapters(in.Cursor)
 		if err != nil {
@@ -37,7 +41,9 @@ func (h *handler) listAdapters(ctx context.Context, in ListAdaptersInput) (Adapt
 	}
 	result := AdapterPage{Items: make([]AdapterSummary, len(page.Items))}
 	for i, item := range page.Items {
-		result.Items[i] = AdapterSummary{AdapterID: item.ID, Health: healthSummary(item.Health)}
+		result.Items[i] = AdapterSummary{
+			AdapterID: item.ID, Health: healthSummary(item.Health), RetiredAt: retiredAtText(item.RetiredAt),
+		}
 	}
 	if page.HasMore && len(page.Items) > 0 {
 		result.NextCursor, err = apicursor.EncodeAdapters(page.Items[len(page.Items)-1].ID)
@@ -51,4 +57,5 @@ func (h *handler) listAdapters(ctx context.Context, in ListAdaptersInput) (Adapt
 type AdapterSummary struct {
 	AdapterID string        `json:"adapter_id"`
 	Health    HealthSummary `json:"health"`
+	RetiredAt *string       `json:"retired_at,omitempty" nullable:"true"`
 }

@@ -89,7 +89,7 @@ func (q *Queries) InsertHealthUpdate(ctx context.Context, arg InsertHealthUpdate
 
 const listAdapterInstances = `-- name: ListAdapterInstances :many
 SELECT adapter_id, active_runtime_id, health_runtime_id, health_status, health_reason_code,
-health_source, health_since, health_evidence_at, health_source_observed_at
+health_source, health_since, health_evidence_at, health_source_observed_at, retired_at
 FROM adapter_instances ORDER BY adapter_id
 `
 
@@ -112,6 +112,7 @@ func (q *Queries) ListAdapterInstances(ctx context.Context) ([]AdapterInstance, 
 			&i.HealthSince,
 			&i.HealthEvidenceAt,
 			&i.HealthSourceObservedAt,
+			&i.RetiredAt,
 		); err != nil {
 			return nil, err
 		}

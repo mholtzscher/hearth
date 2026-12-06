@@ -72,6 +72,15 @@ identity nor an authentication credential. Fencing terminates the SDK Session.
 The SDK can read only its Adapter's persisted mappings in non-snapshot keyset
 pages, not other Adapter metadata or State.
 
+Adapter retirement hides an offline Adapter instance that owns nothing by setting
+`retired_at`. Adapters checks runtimes and running Function invocations in one
+transaction; Devices owns the Binding and mapping counts and `hearthd` supplies
+them to Adapters as a port, so neither module imports the other. Retirement
+deletes no evidence, changes no health, and the next claim of the same Adapter
+ID clears it. The ownership count is read before that transaction, so a rare
+claim and Binding registration in between can hide an owning Adapter until its
+next claim. See [Adapters](../reference/adapters.md).
+
 The SDK owns Session claim, heartbeat, transient registration retry and release.
 It provides typed registration, reporting and Command handling without owning
 durable state, a local outbox, or availability and mapping caches. A successful

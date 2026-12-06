@@ -146,6 +146,13 @@ Do not translate between these protocols by guessing from error text:
 | Label name conflict or catalog bound | 409 problem with `code: label_name_conflict` or `label_limit_reached` | `label_name_conflict` or `label_limit_reached` |
 | Unknown Label in a metadata patch or selector | 400 native problem | `label_not_found` |
 
+`retire_adapter` reports `adapter_not_found`, `adapter_online`, `adapter_owns_devices`
+and `adapter_function_running`; HTTP returns 404 or a 409 problem with the same
+`code`. `list_adapters` takes an optional boolean `include_retired`. Omitting it
+or passing `false` hides retired Adapters, so it is a behavior switch rather than
+a filter whose omission lists everything; explicit null is rejected with
+`invalid_arguments`. See [Adapters](adapters.md).
+
 Function reads use `adapter_not_found`, `function_not_found`, and
 `invocation_not_found` (HTTP 404). Invocation rejection uses `invalid_input`
 (422), `catalog_changed` or `catalog_conflict` (409), and `adapter_unavailable`

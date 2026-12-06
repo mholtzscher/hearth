@@ -70,7 +70,7 @@ func TestHTTPTransportContractSnapshot(t *testing.T) {
 	// Includes paths, wire schemas, component names, references and publication
 	// metadata. Intentional API extensions update this digest alongside contract tests.
 	got := fmt.Sprintf("%x", sha256.Sum256(response.Body.Bytes()))
-	const want = "a63131646ed50c2fa47fd8d6308d31ad5d69c166cd23ec3a82785e4c8ea26148"
+	const want = "b6b268c6ae3162e8ffadaf237697f0ea7053255a9aea7db441267297416ef80e"
 	if got != want {
 		t.Fatalf("HTTP/OpenAPI contract changed: SHA-256 = %s, want %s", got, want)
 	}

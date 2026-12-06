@@ -11,6 +11,7 @@ import (
 
 var (
 	_ adapters.RuntimeRepository      = (*AdapterRepository)(nil)
+	_ adapters.RetirementRepository   = (*AdapterRepository)(nil)
 	_ adapters.ReadRepository         = (*AdapterRepository)(nil)
 	_ adapters.HealthPublicationStore = (*AdapterRepository)(nil)
 	_ adapters.FunctionRepository     = (*AdapterRepository)(nil)
@@ -26,7 +27,7 @@ func NewAdapterRepository(database *sql.DB) *AdapterRepository {
 }
 
 func AdapterStores(repository *AdapterRepository) adapters.Stores {
-	return adapters.Stores{Runtimes: repository, Reads: repository}
+	return adapters.Stores{Runtimes: repository, Retirement: repository, Reads: repository}
 }
 
 func (repository *AdapterRepository) functionTransaction(ctx context.Context, work func(*dbsqlc.Queries) error) error {

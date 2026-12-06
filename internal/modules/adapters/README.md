@@ -8,7 +8,7 @@ remain in `internal/adapters`; the SDK remains independent of Core modules.
 | Package | Responsibility |
 | --- | --- |
 | `adapters` | Runtime service, separate Function service, domain values, pure preparation, repository ports |
-| `adapters/sqlite` | Adapter-only transactions, health heads/outbox, immutable catalogs and invocation evidence, own queries and generated rows |
+| `adapters/sqlite` | Adapter-only transactions, retirement, health heads/outbox, immutable catalogs and invocation evidence, own queries and generated rows |
 | `adapters/nats` | Session/catalog ingress, one-shot Function invocation, health stream and relay |
 | `adapters/httpapi` | Adapter and Function HTTP operations, HTTP DTOs, and Huma registration |
 | `adapters/mcpapi` | Independent Adapter and Function tools, MCP DTOs, Huma-authored schemas, and MCP error mapping |
@@ -31,6 +31,13 @@ The relay retries oldest-first and deletes only after a PubAck for the health
 stream. Poison evidence stays durable and faults delivery. Transient failures
 retry with bounded backoff. Its lifecycle uses `lifecycle.WorkerHandle`; drain
 retains one publisher and callers join actual completion before dependencies close.
+
+Adapter retirement sets `retired_at` in one Adapters transaction that also checks
+runtimes and running Function invocations; a claim of the same Adapter ID clears
+it. Devices owns the Binding and mapping tables, so `Service.RetireAdapter` asks an
+`AdapterOwnershipReader` for their counts. `hearthd` supplies the Devices
+repository as that reader. The count is read outside the retire transaction; see
+[Adapters](../../../docs/reference/adapters.md) for the accepted race.
 
 Adapters never writes Devices tables and never imports Devices. Devices imports
 Adapter-owned domain values, consumes health snapshots through its own durable,

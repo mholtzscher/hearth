@@ -10,6 +10,35 @@ import (
 	"database/sql"
 )
 
+const clearAdapterRetirement = `-- name: ClearAdapterRetirement :exec
+UPDATE adapter_instances SET retired_at = NULL
+WHERE adapter_id = ? AND retired_at IS NOT NULL
+`
+
+type ClearAdapterRetirementParams struct {
+	AdapterID string
+}
+
+func (q *Queries) ClearAdapterRetirement(ctx context.Context, arg ClearAdapterRetirementParams) error {
+	_, err := q.db.ExecContext(ctx, clearAdapterRetirement, arg.AdapterID)
+	return err
+}
+
+const countUnendedAdapterRuntimes = `-- name: CountUnendedAdapterRuntimes :one
+SELECT count(*) FROM adapter_runtimes WHERE adapter_id = ? AND ended_at IS NULL
+`
+
+type CountUnendedAdapterRuntimesParams struct {
+	AdapterID string
+}
+
+func (q *Queries) CountUnendedAdapterRuntimes(ctx context.Context, arg CountUnendedAdapterRuntimesParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countUnendedAdapterRuntimes, arg.AdapterID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createAdapterInstance = `-- name: CreateAdapterInstance :exec
 INSERT INTO adapter_instances (
     adapter_id, health_status, health_reason_code, health_source,
@@ -67,7 +96,7 @@ func (q *Queries) EndRuntime(ctx context.Context, arg EndRuntimeParams) (int64, 
 const getAdapterInstance = `-- name: GetAdapterInstance :one
 SELECT adapter_id, active_runtime_id, health_runtime_id,
        health_status, health_reason_code, health_source, health_since,
-       health_evidence_at, health_source_observed_at
+       health_evidence_at, health_source_observed_at, retired_at
 FROM adapter_instances
 WHERE adapter_id = ?
 `
@@ -89,6 +118,7 @@ func (q *Queries) GetAdapterInstance(ctx context.Context, arg GetAdapterInstance
 		&i.HealthSince,
 		&i.HealthEvidenceAt,
 		&i.HealthSourceObservedAt,
+		&i.RetiredAt,
 	)
 	return i, err
 }
@@ -102,6 +132,7 @@ SELECT
     ai.health_since,
     ai.health_evidence_at,
     ai.health_source_observed_at,
+    ai.retired_at,
     ar.runtime_id,
     ar.software_name,
     ar.software_version,
@@ -126,6 +157,7 @@ type GetAdapterViewRow struct {
 	HealthSince            string
 	HealthEvidenceAt       string
 	HealthSourceObservedAt sql.NullString
+	RetiredAt              sql.NullString
 	RuntimeID              sql.NullString
 	SoftwareName           sql.NullString
 	SoftwareVersion        sql.NullString
@@ -146,6 +178,7 @@ func (q *Queries) GetAdapterView(ctx context.Context, arg GetAdapterViewParams) 
 		&i.HealthSince,
 		&i.HealthEvidenceAt,
 		&i.HealthSourceObservedAt,
+		&i.RetiredAt,
 		&i.RuntimeID,
 		&i.SoftwareName,
 		&i.SoftwareVersion,
@@ -394,6 +427,7 @@ SELECT
     ai.health_since,
     ai.health_evidence_at,
     ai.health_source_observed_at,
+    ai.retired_at,
     ar.runtime_id,
     ar.software_name,
     ar.software_version,
@@ -403,12 +437,14 @@ SELECT
     ar.ended_at
 FROM adapter_instances AS ai
 LEFT JOIN adapter_runtimes AS ar ON ar.runtime_id = ai.health_runtime_id
-WHERE ai.adapter_id > ?1
+WHERE (CAST(?1 AS INTEGER) = 1 OR ai.retired_at IS NULL)
+  AND ai.adapter_id > ?2
 ORDER BY ai.adapter_id
-LIMIT ?2
+LIMIT ?3
 `
 
 type ListAdapterViewsAfterParams struct {
+	IncludeRetired int64
 	AfterAdapterID string
 	PageLimit      int64
 }
@@ -421,6 +457,7 @@ type ListAdapterViewsAfterRow struct {
 	HealthSince            string
 	HealthEvidenceAt       string
 	HealthSourceObservedAt sql.NullString
+	RetiredAt              sql.NullString
 	RuntimeID              sql.NullString
 	SoftwareName           sql.NullString
 	SoftwareVersion        sql.NullString
@@ -431,7 +468,7 @@ type ListAdapterViewsAfterRow struct {
 }
 
 func (q *Queries) ListAdapterViewsAfter(ctx context.Context, arg ListAdapterViewsAfterParams) ([]ListAdapterViewsAfterRow, error) {
-	rows, err := q.db.QueryContext(ctx, listAdapterViewsAfter, arg.AfterAdapterID, arg.PageLimit)
+	rows, err := q.db.QueryContext(ctx, listAdapterViewsAfter, arg.IncludeRetired, arg.AfterAdapterID, arg.PageLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -447,6 +484,7 @@ func (q *Queries) ListAdapterViewsAfter(ctx context.Context, arg ListAdapterView
 			&i.HealthSince,
 			&i.HealthEvidenceAt,
 			&i.HealthSourceObservedAt,
+			&i.RetiredAt,
 			&i.RuntimeID,
 			&i.SoftwareName,
 			&i.SoftwareVersion,
@@ -477,6 +515,7 @@ SELECT
     ai.health_since,
     ai.health_evidence_at,
     ai.health_source_observed_at,
+    ai.retired_at,
     ar.runtime_id,
     ar.software_name,
     ar.software_version,
@@ -486,12 +525,14 @@ SELECT
     ar.ended_at
 FROM adapter_instances AS ai
 LEFT JOIN adapter_runtimes AS ar ON ar.runtime_id = ai.health_runtime_id
+WHERE (CAST(?1 AS INTEGER) = 1 OR ai.retired_at IS NULL)
 ORDER BY ai.adapter_id
-LIMIT ?1
+LIMIT ?2
 `
 
 type ListAdapterViewsFirstPageParams struct {
-	PageLimit int64
+	IncludeRetired int64
+	PageLimit      int64
 }
 
 type ListAdapterViewsFirstPageRow struct {
@@ -502,6 +543,7 @@ type ListAdapterViewsFirstPageRow struct {
 	HealthSince            string
 	HealthEvidenceAt       string
 	HealthSourceObservedAt sql.NullString
+	RetiredAt              sql.NullString
 	RuntimeID              sql.NullString
 	SoftwareName           sql.NullString
 	SoftwareVersion        sql.NullString
@@ -512,7 +554,7 @@ type ListAdapterViewsFirstPageRow struct {
 }
 
 func (q *Queries) ListAdapterViewsFirstPage(ctx context.Context, arg ListAdapterViewsFirstPageParams) ([]ListAdapterViewsFirstPageRow, error) {
-	rows, err := q.db.QueryContext(ctx, listAdapterViewsFirstPage, arg.PageLimit)
+	rows, err := q.db.QueryContext(ctx, listAdapterViewsFirstPage, arg.IncludeRetired, arg.PageLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -528,6 +570,7 @@ func (q *Queries) ListAdapterViewsFirstPage(ctx context.Context, arg ListAdapter
 			&i.HealthSince,
 			&i.HealthEvidenceAt,
 			&i.HealthSourceObservedAt,
+			&i.RetiredAt,
 			&i.RuntimeID,
 			&i.SoftwareName,
 			&i.SoftwareVersion,
@@ -593,6 +636,24 @@ func (q *Queries) ListExpiredRuntimes(ctx context.Context, arg ListExpiredRuntim
 		return nil, err
 	}
 	return items, nil
+}
+
+const retireAdapterInstance = `-- name: RetireAdapterInstance :execrows
+UPDATE adapter_instances SET retired_at = ?1
+WHERE adapter_id = ?2 AND retired_at IS NULL
+`
+
+type RetireAdapterInstanceParams struct {
+	RetiredAt sql.NullString
+	AdapterID string
+}
+
+func (q *Queries) RetireAdapterInstance(ctx context.Context, arg RetireAdapterInstanceParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, retireAdapterInstance, arg.RetiredAt, arg.AdapterID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const updateAdapterCurrentHealth = `-- name: UpdateAdapterCurrentHealth :exec

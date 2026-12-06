@@ -139,6 +139,7 @@ func TestStateChangeBackfillMatchesIngest(t *testing.T) {
 	ctx := context.Background()
 	// Exercise migration 31 without crossing migration 32's backup-only rollback.
 	database := dbtest.OpenAtVersion(t, filepath.Join(t.TempDir(), "hearth.db"), 31)
+	addHistoricalRetiredAt(t, database)
 	claimRegistrationAdapters(t, database)
 	service := openHistoryService(t, database)
 	entities := registerRollupEntities(t, service)
@@ -165,6 +166,7 @@ func TestStateChangeBackfillMatchesIngest(t *testing.T) {
 		table != 0 {
 		t.Fatalf("Down kept the state_changes table: %d, %v", table, err)
 	}
+	dropHistoricalRetiredAt(t, database)
 	if err = platformdb.Migrate(ctx, database); err != nil {
 		t.Fatal(err)
 	}
@@ -274,6 +276,7 @@ func TestStateChangeBackfillSeedsFromARetainedUnchangedReport(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := dbtest.OpenAtVersion(t, filepath.Join(t.TempDir(), "hearth.db"), 31)
+	addHistoricalRetiredAt(t, database)
 	claimRegistrationAdapters(t, database)
 	service := openHistoryService(t, database)
 	entities := registerRollupEntities(t, service)
@@ -294,6 +297,7 @@ func TestStateChangeBackfillSeedsFromARetainedUnchangedReport(t *testing.T) {
 		entities.power); err != nil {
 		t.Fatal(err)
 	}
+	dropHistoricalRetiredAt(t, database)
 	if err = platformdb.Migrate(ctx, database); err != nil {
 		t.Fatal(err)
 	}

@@ -77,8 +77,9 @@ type AdapterHealth struct {
 }
 
 type AdapterInstance struct {
-	ID     string
-	Health AdapterHealth
+	ID        string
+	Health    AdapterHealth
+	RetiredAt *time.Time
 }
 
 type HealthTransition struct {
@@ -139,8 +140,9 @@ type ExpireLeasesWrite struct {
 }
 
 type ListAdaptersParams struct {
-	AfterID *string
-	Limit   int
+	AfterID        *string
+	IncludeRetired bool
+	Limit          int
 }
 
 type ListAdapterHealthParams struct {

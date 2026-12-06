@@ -247,3 +247,90 @@ func TestHealthHistoryRoutesMapEvidenceAndScopedCursors(t *testing.T) {
 		t.Fatalf("cross-route cursor status = %d, body = %s", wrongRoute.Code, wrongRoute.Body.String())
 	}
 }
+
+func TestListAdaptersForwardsIncludeRetiredAndExposesRetiredAt(t *testing.T) {
+	t.Parallel()
+	healthAt := time.Date(2026, 8, 29, 16, 0, 0, 0, time.UTC)
+	retiredAt := time.Date(2026, 12, 5, 9, 30, 0, 123, time.UTC)
+	health := adapters.AdapterHealth{
+		Status: adapters.AdapterHealthUnhealthy, Source: "core", Since: healthAt, EvidenceAt: healthAt,
+		Reason: &adapters.HealthReason{Code: "hearth.heartbeat_expired"},
+	}
+	var forwarded []bool
+	stub := &stubAdapters{listAdapters: func(
+		_ context.Context,
+		params adapters.ListAdaptersParams,
+	) (adapters.Page[adapters.AdapterInstance], error) {
+		forwarded = append(forwarded, params.IncludeRetired)
+		items := []adapters.AdapterInstance{{ID: "active", Health: health}}
+		if params.IncludeRetired {
+			items = append(items, adapters.AdapterInstance{ID: "retired", Health: health, RetiredAt: &retiredAt})
+		}
+		return adapters.Page[adapters.AdapterInstance]{Items: items}, nil
+	}}
+	router, openapi := testAPI(t, stub)
+
+	defaultList := performRequest(router, "/v1/adapters")
+	if defaultList.Code != http.StatusOK || strings.Contains(defaultList.Body.String(), "retired_at") {
+		t.Fatalf("default list status = %d, body = %s", defaultList.Code, defaultList.Body.String())
+	}
+	included := performRequest(router, "/v1/adapters?include_retired=true")
+	if included.Code != http.StatusOK {
+		t.Fatalf("include_retired list status = %d, body = %s", included.Code, included.Body.String())
+	}
+	var body AdapterCollectionBody
+	if err := json.Unmarshal(included.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Items) != 2 || body.Items[0].RetiredAt != nil || body.Items[1].RetiredAt == nil ||
+		*body.Items[1].RetiredAt != "2026-12-05T09:30:00.000000123Z" {
+		t.Fatalf("included items = %#v", body.Items)
+	}
+	if len(forwarded) != 2 || forwarded[0] || !forwarded[1] {
+		t.Fatalf("forwarded include_retired = %v, want [false true]", forwarded)
+	}
+	if invalid := performRequest(
+		router,
+		"/v1/adapters?include_retired=maybe",
+	); invalid.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid include_retired status = %d, body = %s", invalid.Code, invalid.Body.String())
+	}
+	var published *huma.Param
+	for _, parameter := range openapi.OpenAPI().Paths["/v1/adapters"].Get.Parameters {
+		if parameter.Name == "include_retired" {
+			published = parameter
+		}
+	}
+	if published == nil || published.In != "query" || published.Required {
+		t.Fatalf("include_retired parameter = %#v", published)
+	}
+}
+
+func TestGetAdapterExposesRetiredAt(t *testing.T) {
+	t.Parallel()
+	healthAt := time.Date(2026, 8, 29, 16, 0, 0, 0, time.UTC)
+	retiredAt := time.Date(2026, 12, 5, 9, 30, 0, 0, time.UTC)
+	stub := &stubAdapters{getAdapter: func(_ context.Context, adapterID string) (adapters.AdapterInstance, error) {
+		instance := adapters.AdapterInstance{ID: adapterID, Health: adapters.AdapterHealth{
+			Status: adapters.AdapterHealthUnknown, Source: "core", Since: healthAt, EvidenceAt: healthAt,
+		}}
+		if adapterID == "retired" {
+			instance.RetiredAt = &retiredAt
+		}
+		return instance, nil
+	}}
+	router, _ := testAPI(t, stub)
+
+	retired := performRequest(router, "/v1/adapters/retired")
+	var body AdapterBody
+	if err := json.Unmarshal(retired.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if retired.Code != http.StatusOK || body.RetiredAt == nil || *body.RetiredAt != "2026-12-05T09:30:00Z" {
+		t.Fatalf("retired detail status = %d, body = %s", retired.Code, retired.Body.String())
+	}
+	active := performRequest(router, "/v1/adapters/active")
+	if active.Code != http.StatusOK || strings.Contains(active.Body.String(), "retired_at") {
+		t.Fatalf("unretired detail status = %d, body = %s", active.Code, active.Body.String())
+	}
+}

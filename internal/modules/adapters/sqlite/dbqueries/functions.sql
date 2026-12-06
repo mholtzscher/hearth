@@ -48,3 +48,6 @@ DELETE FROM adapter_function_invocations WHERE id IN (
     SELECT history.id FROM adapter_function_invocations AS history
     WHERE history.status!='running' AND history.completed_at < ? ORDER BY history.completed_at,history.id LIMIT ?
 );
+
+-- name: CountRunningFunctionInvocations :one
+SELECT count(*) FROM adapter_function_invocations WHERE adapter_id = ? AND status = 'running';

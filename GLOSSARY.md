@@ -53,6 +53,11 @@ identified by a stable household-scoped slug.
 process that can use its configured external system: `unknown` without current
 evidence, `healthy` when both are usable, and `unhealthy` when either is not.
 
+**Adapter retirement**: Hiding an offline Adapter instance that owns no Devices
+by setting its `retired_at`. It deletes no runtime, health, Function catalog or
+invocation evidence, and a later claim of the same Adapter ID clears it. See
+[Adapters](docs/reference/adapters.md).
+
 **Binding**: The durable association between an Adapter's external object and
 its canonical Hearth Device and Entities. An Adapter-scoped stable key preserves
 the association across external ID changes; ambiguous conflicts require explicit

@@ -3,6 +3,7 @@ package adapters
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 var (
@@ -15,6 +16,8 @@ var (
 	ErrInvalidPage             = errors.New("invalid page")
 	ErrCorruptHealthEvidence   = errors.New("corrupt adapter health evidence")
 	ErrHealthRevisionOverflow  = errors.New("adapter health revision overflow")
+	ErrAdapterOwnsDevices      = errors.New("adapter owns devices")
+	ErrAdapterFunctionRunning  = errors.New("adapter function invocation is running")
 )
 
 type Page[T any] struct {
@@ -29,6 +32,11 @@ type RuntimeRepository interface {
 	RecordAdapterHeartbeat(context.Context, HeartbeatWrite) (HeartbeatResult, error)
 	ReleaseAdapterRuntime(context.Context, ReleaseRuntimeWrite) error
 	ExpireAdapterLeases(context.Context, ExpireLeasesWrite) error
+}
+
+type RetirementRepository interface {
+	// RetireAdapter returns the effective retired_at: the original one when already retired.
+	RetireAdapter(context.Context, RetireAdapterWrite) (time.Time, error)
 }
 
 type ReadRepository interface {

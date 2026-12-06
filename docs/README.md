@@ -35,6 +35,7 @@ work or proposals awaiting an owner decision.
 
 ## Reference
 
+- [Adapters](reference/adapters.md): for API and MCP clients. How do I list, retire and revive an Adapter, and what does retirement leave unchanged?
 - [Agent skills and provider continuation](reference/agent-skills.md): for agent maintainers. How do draft authorization, provider protocols, conversation continuation and starter questions work?
 - [Adapter Functions](reference/adapter-functions.md): for Adapter developers and API clients. What do discovery, invocation and retained evidence guarantee?
 - [Automation Conditions](reference/automation-conditions.md): for Automation authors. When are Conditions evaluated, and what do three-valued results mean?
