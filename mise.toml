@@ -113,6 +113,39 @@ run = '''mise daemons stop zwave-adapter'''
 [tasks."generate"]
 description = "Regenerate checked-in code"
 depends = ["web-install"]
+# Skipped while no input changed since the last successful run (mise compares mtimes).
+# Each command's inputs and its own outputs are listed, so hand-edited generated files regenerate.
+sources = [
+  "mise.toml",
+  "mise.lock",
+  "go.mod",
+  "go.sum",
+  # entitytypegen reads every entitytypes/*/entitytype.json plus its schemas, and writes
+  # zz_generated_* files into entitytypes/, sdk/adapter/, internal/modules/devices/ and contracts/.
+  "entitytypes/**/*",
+  "internal/cmd/entitytypegen/**/*",
+  "sdk/adapter/*/zz_generated_*.go",
+  "internal/modules/devices/zz_generated_entitytypes*.go",
+  "contracts/state-fields/**/*",
+  "contracts/operation-parameters/**/*",
+  "contracts/readings/**/*",
+  "contracts/views/**/*",
+  # buf
+  "internal/adapters/esphome/nativeapi/proto/**/*",
+  "internal/adapters/esphome/nativeapi/apipb/**/*",
+  # sqlc
+  "sqlc.yaml",
+  "internal/platform/db/migrations/**/*",
+  "internal/modules/*/sqlite/dbqueries/**/*",
+  "internal/modules/*/sqlite/dbsqlc/**/*",
+  # generate-view-schema.ts and its import closure
+  "web/package.json",
+  "web/pnpm-lock.yaml",
+  "web/tsconfig.json",
+  "web/scripts/generate-view-schema.ts",
+  "web/src/api/**/*",
+  "web/src/features/views/**/*",
+]
 run = '''
 go generate ./entitytypes
 buf generate --template internal/adapters/esphome/nativeapi/proto/buf.gen.yaml internal/adapters/esphome/nativeapi/proto
@@ -123,6 +156,15 @@ pnpm --dir web exec tsx scripts/generate-view-schema.ts
 [tasks."format"]
 description = "Format Go files"
 depends = ["generate"]
+# Skipped while no Go file or formatter config changed since the last successful run.
+sources = [
+  "**/*.go",
+  "!web/node_modules/**",
+  ".golangci.yml",
+  "go.mod",
+  "mise.toml",
+  "mise.lock",
+]
 run = '''golangci-lint fmt'''
 
 [tasks."tidy"]
@@ -290,6 +332,33 @@ depends = [
 description = "Check the pinned HomeKit protocol compatibility copy"
 run = '''GO_PACKAGES='github.com/brutella/hap/...' mise run --skip-deps test -- -tags=integration'''
 
+[tasks."validate-web"]
+description = "Run every web check; skipped while no web input changed (validate uses this; CI runs the tasks directly)"
+# Runs after generate so a regenerated contracts/views/v1/view.schema.json is read by the checks
+# and cannot be newer than the freshness record this task writes.
+depends = ["generate", "web-install"]
+# Everything the web checks read: tracked web/ files, shared contracts, DESIGN.md, and the schema the
+# automation editor imports from outside web/ (see web/Dockerfile for the same list).
+sources = [
+  "mise.toml",
+  "mise.lock",
+  "web/**/*",
+  # The glob above does not descend into dot-directories or match dotfiles.
+  "web/.storybook/**/*",
+  "web/.*",
+  "!web/node_modules/**",
+  "!web/dist/**",
+  "!web/storybook-static/**",
+  "!web/test-results/**",
+  "!web/.storybook/.cache/**",
+  "!web/.data/**",
+  "!web/src/**/__screenshots__/**",
+  "contracts/**/*",
+  "DESIGN.md",
+  "internal/modules/automations/automation-definition.schema.json",
+]
+run = [{ tasks = ["web-check", "web-test", "web-build", "storybook-test", "storybook-build", "storybook-start-test"] }]
+
 [tasks."validate"]
-description = "Run all validation"
-depends = ["validate-backend", "web-check", "web-test", "web-build", "storybook-test", "storybook-build", "storybook-start-test"]
+description = "Run all validation (reuses results for unchanged inputs; `mise run --force validate` reruns everything)"
+depends = ["validate-backend", "validate-web"]

@@ -165,7 +165,11 @@ fixture execution, vet, frontend tests/build, and Storybook tests/build. Browser
 fixtures cover pending `compose_view` calls and new and legacy view history;
 they do not establish backend authoring or provider continuation. Install
 the Storybook browser before this gate. Local Go tests are non-race; CI enables
-race detection.
+race detection. Locally, `validate` skips `generate`, `format`, and the web checks
+(`validate-web`) when their input files are unchanged since their last successful
+run in this checkout (mise compares file modification times), and prints
+`sources up-to-date, skipping` for each; CI always runs everything. Run
+`mise run --force validate` to rerun every task regardless.
 
 Review the final diff, including generated/formatting/module changes. Revalidate
 later edits at the affected scope and rerun the full gate after final integration.
