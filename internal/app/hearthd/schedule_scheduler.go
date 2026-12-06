@@ -2,12 +2,23 @@ package hearthd
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/platform/lifecycle"
 )
+
+// scheduleAdmissionDeadlineGrace bounds how long consecutive ticks may miss the
+// admission budget before Core fails the stage. Retrying is safe because Run
+// and Skip rows commit with the schedule watermark in one transaction that
+// rolls back on any error, and its in-transaction watermark check refuses a
+// second admission of the minute. Admission only inspects the current minute,
+// so the grace must stay below one minute: otherwise a minute could pass with
+// every tick missing and no stage failure.
+const scheduleAdmissionDeadlineGrace = 30 * time.Second
 
 type scheduleProcessor interface {
 	InitializeSchedules(context.Context, time.Time) error
@@ -41,14 +52,20 @@ func startScheduleScheduling(
 			return ticker.C, ticker.Stop
 		}
 	}
-	scheduler := scheduleScheduler{logger: logger, processor: processor, tickSource: tickSource}
+	scheduler := scheduleScheduler{
+		logger: logger, processor: processor, now: now, tickSource: tickSource,
+	}
 	return lifecycle.StartWorker(ctx, scheduler.run), nil
 }
 
 type scheduleScheduler struct {
 	logger     *slog.Logger
 	processor  scheduleProcessor
+	now        func() time.Time
 	tickSource scheduleTickSource
+	// deadlineMissedSince is when the current run of consecutive
+	// budget-expired ticks began; zero when the last tick did not expire.
+	deadlineMissedSince time.Time
 }
 
 func (scheduler *scheduleScheduler) run(ctx context.Context) error {
@@ -70,9 +87,36 @@ func (scheduler *scheduleScheduler) run(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil
 			}
-			return scheduler.fail(ctx, err)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				return scheduler.fail(ctx, err)
+			}
+			if err = scheduler.retryAfterDeadline(ctx, err); err != nil {
+				return err
+			}
+			continue
 		}
+		scheduler.deadlineMissedSince = time.Time{}
 	}
+}
+
+// retryAfterDeadline absorbs a tick whose admission budget expired; the next
+// tick processes the schedules again.
+func (scheduler *scheduleScheduler) retryAfterDeadline(ctx context.Context, err error) error {
+	at := scheduler.now()
+	if scheduler.deadlineMissedSince.IsZero() {
+		scheduler.deadlineMissedSince = at
+	}
+	if at.Sub(scheduler.deadlineMissedSince) >= scheduleAdmissionDeadlineGrace {
+		return scheduler.fail(ctx, fmt.Errorf(
+			"automation schedule worker missed its admission deadline for %s: %w",
+			scheduleAdmissionDeadlineGrace, err,
+		))
+	}
+	scheduler.logger.WarnContext(ctx, "automation schedule tick missed its admission deadline; retrying",
+		slog.String("event", "core.automation_schedule_deadline_missed"),
+		slog.String("error_code", "automation_schedule_deadline_missed"),
+	)
+	return nil
 }
 
 func (scheduler *scheduleScheduler) fail(ctx context.Context, err error) error {
