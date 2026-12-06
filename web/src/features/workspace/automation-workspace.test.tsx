@@ -12,13 +12,22 @@ import {
 } from "@testing-library/react";
 import { useRef } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import type { AutomationArtifact } from "../../api/agent";
 import { parseAutomationResponse } from "../../api/automation-json";
 import type { Automation } from "../../api/types";
 import { editAutomationDocument } from "../automations/document";
 import {
+  preloadFlow,
   setAutomationName,
   stubFlowLayout,
 } from "../automations/flow/flow-test-dom";
@@ -217,6 +226,7 @@ const establishSavedControl = (action: string) => {
 };
 
 describe("automation workspace", () => {
+  beforeAll(preloadFlow);
   beforeEach(stubFlowLayout);
   afterEach(() => {
     cleanup();

@@ -23,6 +23,13 @@ export const stubFlowLayout = () => {
 };
 
 /**
+ * Import the flow module that LazyAutomationFlow loads on first use. Awaiting
+ * it in a hook keeps the cold module load, which can take seconds on a starved
+ * CPU, out of the 1 s findBy/waitFor window of the first test that renders it.
+ */
+export const preloadFlow = () => import("./automation-flow");
+
+/**
  * Wait for the flow, which loads on first use, open the When card's panel if
  * needed, then commit a new name as a blur does.
  */
