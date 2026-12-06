@@ -164,19 +164,6 @@ func TestCorruptObservationBlocksItsPendingSlotWithoutFailingRuntimeReadiness(t 
 		t.Fatalf("processing fault unexpectedly failed runtime readiness: %v", err)
 	}
 	assertCorruptionObservationCount(t, f, 0)
-	// Readiness and the pending-slot contract above were checked against the
-	// production consumer. The broker evaluates AckWait at redelivery time, so
-	// shortening it on this isolated durable now makes the same unacknowledged
-	// delivery expire in seconds instead of the production 30.
-	const redeliveryWait = 2 * time.Second
-	shortened := info.Config
-	if shortened.AckWait != devicesnats.ObservationAckWait {
-		t.Fatalf("observation consumer AckWait = %v, want %v", shortened.AckWait, devicesnats.ObservationAckWait)
-	}
-	shortened.AckWait = redeliveryWait
-	if _, err = f.jetstream.UpdateConsumer(t.Context(), devicesnats.ObservationStreamName, shortened); err != nil {
-		t.Fatal(err)
-	}
 	// Repair only this isolated fixture, not production data. The original bytes
 	// must redeliver after the AckWait, before the queued message.
 	if _, err = f.database.ExecContext(
@@ -185,6 +172,20 @@ func TestCorruptObservationBlocksItsPendingSlotWithoutFailingRuntimeReadiness(t 
 		`{"state":{},"operations":{"set":{}}}`,
 		string(f.entity),
 	); err != nil {
+		t.Fatal(err)
+	}
+	// Readiness and the pending-slot contract above were checked against the
+	// production consumer. The broker evaluates AckWait at redelivery time, so
+	// shortening it on this isolated durable makes the same unacknowledged
+	// delivery expire in seconds instead of the production 30. The fixture is
+	// repaired first because the shortened wait may already have elapsed.
+	const redeliveryWait = 2 * time.Second
+	shortened := info.Config
+	if shortened.AckWait != devicesnats.ObservationAckWait {
+		t.Fatalf("observation consumer AckWait = %v, want %v", shortened.AckWait, devicesnats.ObservationAckWait)
+	}
+	shortened.AckWait = redeliveryWait
+	if _, err = f.jetstream.UpdateConsumer(t.Context(), devicesnats.ObservationStreamName, shortened); err != nil {
 		t.Fatal(err)
 	}
 	replay := nextCorruptionProjection(t, projector.results, redeliveryWait+10*time.Second)
