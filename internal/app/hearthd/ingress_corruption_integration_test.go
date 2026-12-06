@@ -164,8 +164,21 @@ func TestCorruptObservationBlocksItsPendingSlotWithoutFailingRuntimeReadiness(t 
 		t.Fatalf("processing fault unexpectedly failed runtime readiness: %v", err)
 	}
 	assertCorruptionObservationCount(t, f, 0)
+	// Readiness and the pending-slot contract above were checked against the
+	// production consumer. The broker evaluates AckWait at redelivery time, so
+	// shortening it on this isolated durable now makes the same unacknowledged
+	// delivery expire in seconds instead of the production 30.
+	const redeliveryWait = 2 * time.Second
+	shortened := info.Config
+	if shortened.AckWait != devicesnats.ObservationAckWait {
+		t.Fatalf("observation consumer AckWait = %v, want %v", shortened.AckWait, devicesnats.ObservationAckWait)
+	}
+	shortened.AckWait = redeliveryWait
+	if _, err = f.jetstream.UpdateConsumer(t.Context(), devicesnats.ObservationStreamName, shortened); err != nil {
+		t.Fatal(err)
+	}
 	// Repair only this isolated fixture, not production data. The original bytes
-	// must redeliver after the unchanged real AckWait, before the queued message.
+	// must redeliver after the AckWait, before the queued message.
 	if _, err = f.database.ExecContext(
 		t.Context(),
 		`UPDATE entities SET support_json=? WHERE id=?`,
@@ -174,7 +187,7 @@ func TestCorruptObservationBlocksItsPendingSlotWithoutFailingRuntimeReadiness(t 
 	); err != nil {
 		t.Fatal(err)
 	}
-	replay := nextCorruptionProjection(t, projector.results, devicesnats.ObservationAckWait+10*time.Second)
+	replay := nextCorruptionProjection(t, projector.results, redeliveryWait+10*time.Second)
 	if string(replay.id) != first || replay.err != nil || replay.disposition != devices.DispositionApplied {
 		t.Fatalf("same-ID replay after fixture repair failed: %+v", replay)
 	}
@@ -187,6 +200,10 @@ func TestCorruptObservationBlocksItsPendingSlotWithoutFailingRuntimeReadiness(t 
 		return readErr == nil && current.NumAckPending == 0 && current.AckFloor.Stream == 2, readErr
 	})
 	assertCorruptionObservationCount(t, f, 2)
+	shortened.AckWait = devicesnats.ObservationAckWait
+	if _, err = f.jetstream.UpdateConsumer(t.Context(), devicesnats.ObservationStreamName, shortened); err != nil {
+		t.Fatal(err)
+	}
 	if err = f.readiness.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
