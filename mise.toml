@@ -165,7 +165,18 @@ sources = [
   "mise.toml",
   "mise.lock",
 ]
-run = '''golangci-lint fmt'''
+# golangci-lint fmt does per-file work on one thread, so format every tracked or new unignored
+# Go file in parallel batches; xargs exits non-zero if any batch fails. Files deleted from the
+# working tree are still listed by Git, so they are filtered out.
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+git ls-files -z --cached --others --exclude-standard -- '*.go' |
+  while IFS= read -r -d '' file; do
+    if [ -e "$file" ]; then printf '%s\0' "$file"; fi
+  done |
+  xargs -0 -n 100 -P "$(nproc)" golangci-lint fmt
+'''
 
 [tasks."tidy"]
 description = "Tidy module metadata"
