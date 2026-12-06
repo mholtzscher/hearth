@@ -17,7 +17,7 @@ jobs:
   # go-test shards below cover. generate, format and tidy run as lint's dependencies.
   go-checks:
     runs-on: ubuntu-latest
-    # Go tests and homekit-hap-test run under the same limits as the shards.
+    # lint, vet and homekit-hap-test keep the limits they had in the single backend job.
     env:
       GOMAXPROCS: "2"
       GOFLAGS: "-p=1"

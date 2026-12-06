@@ -141,6 +141,8 @@ sources = [
   # generate-view-schema.ts and its import closure
   "web/package.json",
   "web/pnpm-lock.yaml",
+  "web/pnpm-workspace.yaml",
+  "web/.pnpmfile.cjs",
   "web/tsconfig.json",
   "web/scripts/generate-view-schema.ts",
   "web/src/api/**/*",
@@ -166,12 +168,13 @@ sources = [
   "mise.lock",
 ]
 # golangci-lint fmt does per-file work on one thread, so format every tracked or new unignored
-# Go file in parallel batches; xargs exits non-zero if any batch fails. Files deleted from the
-# working tree are still listed by Git, so they are filtered out.
+# Go file in parallel batches; xargs exits non-zero if any batch fails. testdata is excluded
+# because the tool's own tree walk skips it, and files deleted from the working tree are
+# filtered out because Git still lists them.
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
-git ls-files -z --cached --others --exclude-standard -- '*.go' |
+git ls-files -z --cached --others --exclude-standard -- '*.go' ':(exclude,glob)**/testdata/**' |
   while IFS= read -r -d '' file; do
     if [ -e "$file" ]; then printf '%s\0' "$file"; fi
   done |
@@ -236,8 +239,9 @@ GORACE="${GORACE:-} atexit_sleep_ms=0" go test -race="$race" -tags="$tags" $pack
 
 [tasks."test-shard"]
 description = "Run one CI Go test shard: agenteval-references, agenteval-rest, hearthd, rest-1, rest-2 or rest-3 (extra arguments go to go test)"
-# The shard table below is the only list of shards; the rest shards are every other package, split by a
-# hash of its path so a new package lands in exactly one shard without editing this table.
+# The case table defines what each shard runs; every shard name must also be in the go-test matrix and
+# in retain-go-caches in .github/workflows/mise.yml. The rest shards are every other package, split by
+# a hash of its path so a new package lands in exactly one shard without editing this table.
 run = '''
 #!/usr/bin/env bash
 set -ef

@@ -128,15 +128,14 @@ joins exactly one shard automatically. Run a shard locally with
 Every Go job restores the dependency cache and its own build cache; `go-checks`
 also restores the golangci-lint cache and is the only job that saves the dependency
 cache. Only successful `main` pushes save caches. PRs restore main's snapshots
-without saving large merge-ref caches that siblings cannot use, and fall back to the
-old shared `go-build-v2` snapshot until main has saved the per-job caches;
-PR-specific compiled changes may rebuild on each push. The
+without saving large merge-ref caches that siblings cannot use; PR-specific
+compiled changes may rebuild on each push. The
 [CI workflow](../../.github/workflows/mise.yml) owns cache keys, retention (every
 saved cache prefix needs an entry in `retain-go-caches`), race detection, and
 concurrency settings. Cache reuse does not replace any check.
 Each Go job first gives tracked files and directories content-derived mtimes
 (`scripts/stamp-mtimes.py`), so cached test results for unchanged packages are
-reused across checkouts; results recorded before that step existed are not reusable.
+reused across checkouts.
 
 ## Repository PR reviews
 
