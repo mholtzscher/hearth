@@ -193,6 +193,8 @@ func runWithOptions(
 	adapterRepository := adapterssqlite.NewAdapterRepository(database)
 	adapterService := adapters.NewService(adapterssqlite.AdapterStores(adapterRepository), adapters.Dependencies{
 		Logger: logger.With(slog.String("component", "adapters")),
+		// Retirement's ownership count reads Devices-owned tables through Devices' repository.
+		Ownership: repository,
 	})
 	startupTime := time.Now().UTC()
 	// Interrupted records are committed before either transport opens; their

@@ -7,13 +7,15 @@ import (
 )
 
 type Stores struct {
-	Runtimes RuntimeRepository
-	Reads    ReadRepository
+	Runtimes   RuntimeRepository
+	Retirement RetirementRepository
+	Reads      ReadRepository
 }
 
 type Dependencies struct {
-	Logger *slog.Logger
-	Now    func() time.Time
+	Logger    *slog.Logger
+	Now       func() time.Time
+	Ownership AdapterOwnershipReader
 }
 
 type Service struct {

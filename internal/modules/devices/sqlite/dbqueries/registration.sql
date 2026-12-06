@@ -98,3 +98,8 @@ INSERT INTO adapter_entity_mappings (
 UPDATE adapter_entity_mappings
 SET external_entity_id = ?, updated_at = ?
 WHERE adapter_id = ? AND binding_key = ? AND entity_key = ?;
+
+-- name: CountAdapterOwnership :one
+SELECT
+    (SELECT COUNT(*) FROM adapter_bindings AS ab WHERE ab.adapter_id = sqlc.arg(adapter_id)) AS binding_count,
+    (SELECT COUNT(*) FROM adapter_entity_mappings AS aem WHERE aem.adapter_id = sqlc.arg(adapter_id)) AS mapping_count;

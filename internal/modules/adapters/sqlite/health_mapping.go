@@ -30,6 +30,7 @@ type sqliteAdapterView struct {
 	lastHeartbeatAt        sql.NullString
 	leaseExpiresAt         sql.NullString
 	endedAt                sql.NullString
+	retiredAt              sql.NullString
 }
 
 func adapterViewFromRow(row dbsqlc.GetAdapterViewRow) sqliteAdapterView {
@@ -40,6 +41,7 @@ func adapterViewFromRow(row dbsqlc.GetAdapterViewRow) sqliteAdapterView {
 		healthSourceObservedAt: row.HealthSourceObservedAt, runtimeID: row.RuntimeID,
 		softwareName: row.SoftwareName, softwareVersion: row.SoftwareVersion, claimedAt: row.ClaimedAt,
 		lastHeartbeatAt: row.LastHeartbeatAt, leaseExpiresAt: row.LeaseExpiresAt, endedAt: row.EndedAt,
+		retiredAt: row.RetiredAt,
 	}
 }
 
@@ -56,7 +58,11 @@ func adapterInstanceFromView(view sqliteAdapterView) (adapters.AdapterInstance, 
 	if err != nil {
 		return adapters.AdapterInstance{}, fmt.Errorf("parse Adapter health source observation time: %w", err)
 	}
-	instance := adapters.AdapterInstance{ID: view.adapterID, Health: adapters.AdapterHealth{
+	retiredAt, err := parseOptionalTime(view.retiredAt)
+	if err != nil {
+		return adapters.AdapterInstance{}, fmt.Errorf("parse Adapter retired_at: %w", err)
+	}
+	instance := adapters.AdapterInstance{ID: view.adapterID, RetiredAt: retiredAt, Health: adapters.AdapterHealth{
 		Status: adapters.AdapterHealthStatus(view.healthStatus), Source: view.healthSource,
 		Since: since, EvidenceAt: evidenceAt, SourceObservedAt: sourceObservedAt,
 		Reason: healthReasonFromNull(view.healthReasonCode),

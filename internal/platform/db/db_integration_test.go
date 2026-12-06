@@ -68,15 +68,7 @@ func TestMigrateEmptySQLiteDatabase(t *testing.T) {
 			t.Fatalf("%s still contains availability_epoch", table)
 		}
 	}
-	var archivedColumns int
-	if err := database.QueryRowContext(ctx,
-		"SELECT count(*) FROM pragma_table_info('adapter_instances') WHERE name = 'archived_at'",
-	).Scan(&archivedColumns); err != nil {
-		t.Fatal(err)
-	}
-	if archivedColumns != 0 {
-		t.Fatal("adapter_instances still contains archived_at")
-	}
+	assertAdapterRetiredAtColumn(t, database)
 
 	assertIndexColumns(t, database, "entities_device_id_idx", "device_id,id")
 	assertIndexColumns(t, database, "commands_entity_requested_idx", "entity_id,requested_at,id")
@@ -262,5 +254,18 @@ func assertWriteRejected(t *testing.T, database *sql.DB, query string) {
 	t.Helper()
 	if _, err := database.ExecContext(context.Background(), query); err == nil {
 		t.Fatalf("write unexpectedly passed: %s", query)
+	}
+}
+
+func assertAdapterRetiredAtColumn(t *testing.T, database *sql.DB) {
+	t.Helper()
+	var retiredType string
+	var retiredNotNull int
+	if err := database.QueryRowContext(t.Context(), `SELECT type, "notnull" FROM pragma_table_info('adapter_instances') WHERE name = 'retired_at'`).
+		Scan(&retiredType, &retiredNotNull); err != nil {
+		t.Fatalf("adapter_instances.retired_at: %v", err)
+	}
+	if retiredType != "TEXT" || retiredNotNull != 0 {
+		t.Fatalf("adapter_instances.retired_at = %s notnull=%d, want nullable TEXT", retiredType, retiredNotNull)
 	}
 }

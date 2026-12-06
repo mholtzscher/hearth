@@ -408,8 +408,9 @@ func TestNameOverrideMigrationDownUpPreservesAdapterMetadata(t *testing.T) {
 	}
 	// Current projection code also records yes/no State changes, a table that
 	// migration 31 adds, and current reads attach Labels, which migration 34
-	// adds; create both so this version-20 fixture can project and read.
-	for _, later := range []string{"00031_state_changes.sql", "00034_labels.sql"} {
+	// adds; claims read the retirement marker migration 35 adds; create all so
+	// this version-20 fixture can project and read.
+	for _, later := range []string{"00031_state_changes.sql", "00034_labels.sql", "00035_adapter_retirement.sql"} {
 		changes, readErr := os.ReadFile("../../../platform/db/migrations/" + later)
 		if readErr != nil {
 			t.Fatal(readErr)

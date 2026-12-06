@@ -19,6 +19,15 @@ func managementFailure(err error) error {
 	switch {
 	case errors.Is(err, adapters.ErrAdapterNotFound):
 		return &mcptools.ToolError{Code: "adapter_not_found", Message: "adapter not found"}
+	case errors.Is(err, adapters.ErrAdapterActive):
+		return &mcptools.ToolError{Code: "adapter_online", Message: "adapter has an active runtime"}
+	case errors.Is(err, adapters.ErrAdapterOwnsDevices):
+		return &mcptools.ToolError{Code: "adapter_owns_devices", Message: "adapter still owns devices"}
+	case errors.Is(err, adapters.ErrAdapterFunctionRunning):
+		return &mcptools.ToolError{
+			Code:    "adapter_function_running",
+			Message: "adapter has a running function invocation",
+		}
 	case errors.Is(err, adapters.ErrInvalidPage):
 		return invalidRequest("invalid page")
 	default:

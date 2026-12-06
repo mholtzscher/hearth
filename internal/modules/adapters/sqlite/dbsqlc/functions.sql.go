@@ -37,6 +37,21 @@ func (q *Queries) CompleteFunctionInvocation(ctx context.Context, arg CompleteFu
 	return result.RowsAffected()
 }
 
+const countRunningFunctionInvocations = `-- name: CountRunningFunctionInvocations :one
+SELECT count(*) FROM adapter_function_invocations WHERE adapter_id = ? AND status = 'running'
+`
+
+type CountRunningFunctionInvocationsParams struct {
+	AdapterID string
+}
+
+func (q *Queries) CountRunningFunctionInvocations(ctx context.Context, arg CountRunningFunctionInvocationsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countRunningFunctionInvocations, arg.AdapterID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteFunctionHistoryBefore = `-- name: DeleteFunctionHistoryBefore :execrows
 DELETE FROM adapter_function_invocations WHERE id IN (
     SELECT history.id FROM adapter_function_invocations AS history

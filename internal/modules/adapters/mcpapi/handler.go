@@ -2,6 +2,7 @@ package mcpapi
 
 import (
 	"context"
+	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 )
@@ -10,6 +11,7 @@ import (
 type Adapters interface {
 	ListAdapters(context.Context, adapters.ListAdaptersParams) (adapters.Page[adapters.AdapterInstance], error)
 	GetAdapter(context.Context, string) (adapters.AdapterInstance, error)
+	RetireAdapter(context.Context, string) (time.Time, error)
 	ListAdapterHealthHistory(
 		context.Context,
 		adapters.ListAdapterHealthParams,

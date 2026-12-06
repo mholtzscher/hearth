@@ -229,6 +229,7 @@ func TestObservationRollupBackfillMatchesIngest(t *testing.T) {
 	ctx := context.Background()
 	// Exercise the rollup backfill without crossing migration 32's rollback guard.
 	database := dbtest.OpenAtVersion(t, filepath.Join(t.TempDir(), "hearth.db"), 31)
+	addHistoricalRetiredAt(t, database)
 	claimRegistrationAdapters(t, database)
 	service := openHistoryService(t, database)
 	entities := registerRollupEntities(t, service)
@@ -251,6 +252,7 @@ func TestObservationRollupBackfillMatchesIngest(t *testing.T) {
 		WHERE name = 'observations_entity_observed_history_idx'`).Scan(&index); err != nil || index != 1 {
 		t.Fatalf("Down did not restore the history index: %d, %v", index, err)
 	}
+	dropHistoricalRetiredAt(t, database)
 	if err = platformdb.Migrate(ctx, database); err != nil {
 		t.Fatal(err)
 	}
@@ -439,6 +441,7 @@ func TestHistoryExactRollupsSurviveOverflowCancellationAndBackfill(t *testing.T)
 	t.Parallel()
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	database := dbtest.OpenAtVersion(t, filepath.Join(t.TempDir(), "hearth.db"), 31)
+	addHistoricalRetiredAt(t, database)
 	claimRegistrationAdapters(t, database)
 	catalog := firstLightCatalog(t)
 	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{
@@ -485,6 +488,7 @@ func TestHistoryExactRollupsSurviveOverflowCancellationAndBackfill(t *testing.T)
 	if _, err = provider.DownTo(t.Context(), 29); err != nil {
 		t.Fatal(err)
 	}
+	dropHistoricalRetiredAt(t, database)
 	if err = platformdb.Migrate(t.Context(), database); err != nil {
 		t.Fatal(err)
 	}

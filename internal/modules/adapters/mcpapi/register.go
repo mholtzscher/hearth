@@ -7,6 +7,7 @@ func Register(server *mcptools.Server, management Adapters, functions Functions)
 	h := &handler{adapters: management, functions: functions}
 	registerListAdapters(server, h)
 	registerGetAdapter(server, h)
+	registerRetireAdapter(server, h)
 	registerListAdapterHealthHistory(server, h)
 	registerListAdapterFunctions(server, h)
 	registerGetAdapterFunction(server, h)

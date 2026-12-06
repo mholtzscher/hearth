@@ -42,7 +42,7 @@ func (repository *AdapterRepository) ListAdapters(
 	var views []sqliteAdapterView
 	if params.AfterID == nil {
 		rows, err := queries.ListAdapterViewsFirstPage(ctx, dbsqlc.ListAdapterViewsFirstPageParams{
-			PageLimit: limit,
+			IncludeRetired: boolToInt64(params.IncludeRetired), PageLimit: limit,
 		})
 		if err != nil {
 			return adapters.Page[adapters.AdapterInstance]{}, fmt.Errorf("list Adapters: %w", err)
@@ -53,7 +53,7 @@ func (repository *AdapterRepository) ListAdapters(
 		}
 	} else {
 		rows, err := queries.ListAdapterViewsAfter(ctx, dbsqlc.ListAdapterViewsAfterParams{
-			AfterAdapterID: *params.AfterID, PageLimit: limit,
+			IncludeRetired: boolToInt64(params.IncludeRetired), AfterAdapterID: *params.AfterID, PageLimit: limit,
 		})
 		if err != nil {
 			return adapters.Page[adapters.AdapterInstance]{}, fmt.Errorf("list Adapters after cursor: %w", err)
@@ -151,4 +151,11 @@ func listAdapterTransitionsBefore(
 		)
 	}
 	return healthTransitionsFromValues(values)
+}
+
+func boolToInt64(value bool) int64 {
+	if value {
+		return 1
+	}
+	return 0
 }

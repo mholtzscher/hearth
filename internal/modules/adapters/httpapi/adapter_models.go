@@ -5,8 +5,9 @@ type AdapterHealthReasonBody struct {
 }
 
 type AdapterBody struct {
-	ID     string            `json:"id"`
-	Health AdapterHealthBody `json:"health"`
+	ID        string            `json:"id"`
+	Health    AdapterHealthBody `json:"health"`
+	RetiredAt *string           `json:"retired_at,omitempty"`
 }
 
 type AdapterHealthBody struct {

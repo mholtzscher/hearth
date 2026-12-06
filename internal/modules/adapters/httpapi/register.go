@@ -14,6 +14,7 @@ func Register(api huma.API, management Adapters, functions Functions, logger *sl
 	h := &handler{adapters: management, functions: functions, logger: logger}
 	registerListAdapters(api, h)
 	registerGetAdapter(api, h)
+	registerRetireAdapter(api, h)
 	registerListAdapterHealthHistory(api, h)
 	registerListAdapterFunctions(api, h)
 	registerGetAdapterFunction(api, h)

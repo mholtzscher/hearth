@@ -78,6 +78,16 @@ stream, corrupt outbox row, or stopped health consumer can fail public readiness
 without preventing canonical lease expiry. Readiness does not promise convergence.
 A terminated consumer requires Core restart; reconnect does not restart it.
 
+## Retired Adapters
+
+Retiring an Adapter sets `retired_at` on its instance and leaves health alone. A
+retired Adapter keeps its health head, history and last runtime evidence, the
+supervisor and outbox treat it as before, and Devices projects the same
+availability. Only the default Adapter list hides it. A retirement needs an
+offline Adapter, so no lease is left to expire. A later claim clears
+`retired_at` and resumes revisions where they stopped. See
+[Adapters](../reference/adapters.md).
+
 ## Recovery
 
 Every Core startup queues a fresh notification of each immutable current head

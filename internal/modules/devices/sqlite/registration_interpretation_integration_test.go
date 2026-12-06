@@ -20,6 +20,7 @@ func TestParticulateMatterMigrationPreservesRegistrationIdentity(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := dbtest.OpenAtVersion(t, filepath.Join(t.TempDir(), "hearth.db"), 32)
+	addHistoricalRetiredAt(t, database)
 	claimRegistrationAdapters(t, database)
 	catalog := firstLightCatalog(t)
 	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
@@ -32,6 +33,7 @@ func TestParticulateMatterMigrationPreservesRegistrationIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dropHistoricalRetiredAt(t, database)
 	if err = db.Migrate(ctx, database); err != nil {
 		t.Fatal(err)
 	}

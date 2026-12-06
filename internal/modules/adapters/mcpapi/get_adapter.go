@@ -15,6 +15,7 @@ type GetAdapterInput struct {
 type AdapterDetail struct {
 	AdapterID string       `json:"adapter_id"`
 	Health    HealthDetail `json:"health"`
+	RetiredAt *string      `json:"retired_at,omitempty" nullable:"true"`
 }
 type HealthDetail struct {
 	HealthSummary
@@ -71,5 +72,5 @@ func (h *handler) getAdapter(ctx context.Context, in GetAdapterInput) (AdapterDe
 			health.Runtime.LastHeartbeatAt = &value
 		}
 	}
-	return AdapterDetail{AdapterID: item.ID, Health: health}, nil
+	return AdapterDetail{AdapterID: item.ID, Health: health, RetiredAt: retiredAtText(item.RetiredAt)}, nil
 }

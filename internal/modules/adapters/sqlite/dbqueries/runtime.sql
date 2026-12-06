@@ -1,7 +1,7 @@
 -- name: GetAdapterInstance :one
 SELECT adapter_id, active_runtime_id, health_runtime_id,
        health_status, health_reason_code, health_source, health_since,
-       health_evidence_at, health_source_observed_at
+       health_evidence_at, health_source_observed_at, retired_at
 FROM adapter_instances
 WHERE adapter_id = ?;
 
@@ -77,6 +77,7 @@ SELECT
     ai.health_since,
     ai.health_evidence_at,
     ai.health_source_observed_at,
+    ai.retired_at,
     ar.runtime_id,
     ar.software_name,
     ar.software_version,
@@ -97,6 +98,7 @@ SELECT
     ai.health_since,
     ai.health_evidence_at,
     ai.health_source_observed_at,
+    ai.retired_at,
     ar.runtime_id,
     ar.software_name,
     ar.software_version,
@@ -106,6 +108,7 @@ SELECT
     ar.ended_at
 FROM adapter_instances AS ai
 LEFT JOIN adapter_runtimes AS ar ON ar.runtime_id = ai.health_runtime_id
+WHERE (CAST(sqlc.arg(include_retired) AS INTEGER) = 1 OR ai.retired_at IS NULL)
 ORDER BY ai.adapter_id
 LIMIT sqlc.arg(page_limit);
 
@@ -118,6 +121,7 @@ SELECT
     ai.health_since,
     ai.health_evidence_at,
     ai.health_source_observed_at,
+    ai.retired_at,
     ar.runtime_id,
     ar.software_name,
     ar.software_version,
@@ -127,9 +131,21 @@ SELECT
     ar.ended_at
 FROM adapter_instances AS ai
 LEFT JOIN adapter_runtimes AS ar ON ar.runtime_id = ai.health_runtime_id
-WHERE ai.adapter_id > sqlc.arg(after_adapter_id)
+WHERE (CAST(sqlc.arg(include_retired) AS INTEGER) = 1 OR ai.retired_at IS NULL)
+  AND ai.adapter_id > sqlc.arg(after_adapter_id)
 ORDER BY ai.adapter_id
 LIMIT sqlc.arg(page_limit);
+
+-- name: RetireAdapterInstance :execrows
+UPDATE adapter_instances SET retired_at = sqlc.arg(retired_at)
+WHERE adapter_id = sqlc.arg(adapter_id) AND retired_at IS NULL;
+
+-- name: ClearAdapterRetirement :exec
+UPDATE adapter_instances SET retired_at = NULL
+WHERE adapter_id = ? AND retired_at IS NOT NULL;
+
+-- name: CountUnendedAdapterRuntimes :one
+SELECT count(*) FROM adapter_runtimes WHERE adapter_id = ? AND ended_at IS NULL;
 
 -- name: ListAdapterHealthHistoryFirstPage :many
 SELECT receive_order, status, source, reason_code, source_observed_at, observed_at

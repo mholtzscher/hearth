@@ -21,11 +21,23 @@ type GetAdapterInstanceParams struct {
 	AdapterID string
 }
 
+type GetAdapterInstanceRow struct {
+	AdapterID              string
+	ActiveRuntimeID        sql.NullString
+	HealthRuntimeID        sql.NullString
+	HealthStatus           string
+	HealthReasonCode       sql.NullString
+	HealthSource           string
+	HealthSince            string
+	HealthEvidenceAt       string
+	HealthSourceObservedAt sql.NullString
+}
+
 // Devices retains authoritative reads for transaction-local fencing and control,
 // never canonical Adapter writes or availability overlays.
-func (q *Queries) GetAdapterInstance(ctx context.Context, arg GetAdapterInstanceParams) (AdapterInstance, error) {
+func (q *Queries) GetAdapterInstance(ctx context.Context, arg GetAdapterInstanceParams) (GetAdapterInstanceRow, error) {
 	row := q.db.QueryRowContext(ctx, getAdapterInstance, arg.AdapterID)
-	var i AdapterInstance
+	var i GetAdapterInstanceRow
 	err := row.Scan(
 		&i.AdapterID,
 		&i.ActiveRuntimeID,

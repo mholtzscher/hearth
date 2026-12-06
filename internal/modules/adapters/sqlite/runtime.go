@@ -112,6 +112,15 @@ func claimAdapterInstance(
 ) (dbsqlc.AdapterInstance, error) {
 	instance, err := queries.GetAdapterInstance(ctx, dbsqlc.GetAdapterInstanceParams{AdapterID: write.AdapterID})
 	if err == nil {
+		if instance.RetiredAt.Valid {
+			if clearErr := queries.ClearAdapterRetirement(
+				ctx,
+				dbsqlc.ClearAdapterRetirementParams{AdapterID: write.AdapterID},
+			); clearErr != nil {
+				return dbsqlc.AdapterInstance{}, fmt.Errorf("clear Adapter retirement: %w", clearErr)
+			}
+			instance.RetiredAt = sql.NullString{}
+		}
 		return instance, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
