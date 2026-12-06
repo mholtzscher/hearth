@@ -240,8 +240,10 @@ describe(NameEditor, () => {
       })
     );
     render(
-      <MemoryRouter>
-        <DevicesPage />
+      <MemoryRouter initialEntries={["/devices"]}>
+        <Routes>
+          <Route path="/devices/:deviceId?" element={<DevicesPage />} />
+        </Routes>
       </MemoryRouter>
     );
     fireEvent.click(
@@ -322,8 +324,10 @@ describe(NameEditor, () => {
       })
     );
     render(
-      <MemoryRouter>
-        <DevicesPage />
+      <MemoryRouter initialEntries={["/devices"]}>
+        <Routes>
+          <Route path="/devices/:deviceId?" element={<DevicesPage />} />
+        </Routes>
       </MemoryRouter>
     );
     fireEvent.click(
