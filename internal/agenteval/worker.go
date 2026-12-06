@@ -103,6 +103,8 @@ type TrialOptions struct {
 	MinGap      time.Duration
 	Dir         string
 	Revision    string
+	// DatabaseImage is passed to HouseholdOptions; the worker leaves it empty.
+	DatabaseImage string
 }
 
 // RunTrial runs one scenario trial. Failures are classified in the record's
@@ -133,7 +135,10 @@ func runTrial(ctx context.Context, options TrialOptions, record TrialRecord) Tri
 	}
 	recorder := NewRecorder(inner, limit, options.MinGap)
 	household, err := StartHousehold(ctx, HouseholdOptions{
-		SimulatorConfig: options.SimulatorConfig, Dir: options.Dir, Model: recorder,
+		SimulatorConfig: options.SimulatorConfig,
+		Dir:             options.Dir,
+		Model:           recorder,
+		DatabaseImage:   options.DatabaseImage,
 		Agent: hearthd.AgentConfig{
 			Provider: agent.Provider(options.Settings.Provider), Model: options.Settings.Model,
 			ReasoningEffort: options.Settings.ReasoningEffort,

@@ -5,6 +5,8 @@ package agenteval //nolint:testpackage // The self-test drives the worker with i
 import (
 	"path/filepath"
 	"testing"
+
+	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 )
 
 // TestScenarioReferencesPass replays every scenario's reference trajectory
@@ -23,7 +25,8 @@ func TestScenarioReferencesPass(t *testing.T) {
 			record := RunTrial(t.Context(), TrialOptions{
 				Scenario: scenario, SimulatorConfig: filepath.Join(root, "household.simulator.yaml"),
 				Model: NewScriptedModel(scenario.Reference), Dir: t.TempDir(), Revision: "selftest",
-				Settings: ModelSettings{Provider: "openai", Model: "scripted"},
+				DatabaseImage: dbtest.MigratedPath(t),
+				Settings:      ModelSettings{Provider: "openai", Model: "scripted"},
 			})
 			if record.Outcome != TrialCompleted {
 				t.Fatalf("outcome %s: %s", record.Outcome, record.Error)
@@ -61,7 +64,8 @@ func TestScenarioChecksRejectInertAnswers(t *testing.T) {
 			record := RunTrial(t.Context(), TrialOptions{
 				Scenario: scenario, SimulatorConfig: filepath.Join(root, "household.simulator.yaml"),
 				Model: NewScriptedModel(steps), Dir: t.TempDir(), Revision: "selftest",
-				Settings: ModelSettings{Provider: "openai", Model: "scripted"},
+				DatabaseImage: dbtest.MigratedPath(t),
+				Settings:      ModelSettings{Provider: "openai", Model: "scripted"},
 			})
 			if record.Outcome != TrialCompleted {
 				t.Fatalf("outcome %s: %s", record.Outcome, record.Error)
