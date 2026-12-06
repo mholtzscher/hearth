@@ -214,7 +214,9 @@ export const MotionReplyContinuity: ApplicationStory = {
     await sendAndWaitForHistory(context, () => askTemperature(context));
     const prompt = canvas.getByRole("textbox", { name: "Ask Hearth" });
     await waitFor(() => expect(prompt).toBeEnabled());
-    await expect(await canvas.findByText(sentReply)).toBeVisible();
+    // The reply fades in; findByText resolves while its wrapper is still at
+    // opacity 0, so poll for visibility instead of asserting at that instant.
+    await waitFor(() => expect(canvas.getByText(sentReply)).toBeVisible());
 
     const [summary] = canvas
       .getAllByText("Used 1 tool", { exact: true })
@@ -230,7 +232,9 @@ export const MotionReplyContinuity: ApplicationStory = {
       );
     });
     await waitFor(() => expect(prompt).toBeEnabled());
-    await expect(canvas.getByText("Check the hallway too.")).toBeVisible();
+    await waitFor(() =>
+      expect(canvas.getByText("Check the hallway too.")).toBeVisible()
+    );
     await expect(disclosure).toBeInTheDocument();
     await expect(disclosure).toHaveAttribute("open");
   },
