@@ -3,6 +3,7 @@ package hearthd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -13,6 +14,10 @@ import (
 const (
 	heldStateScheduleInterval = time.Second
 	heldStateBatchLimit       = 100
+	// heldStateAdmissionDeadlineGrace bounds how long consecutive ticks may
+	// miss the admission budget before Core fails the stage; brief CPU
+	// starvation is retried, a sustained one is a fault.
+	heldStateAdmissionDeadlineGrace = 30 * time.Second
 )
 
 type heldStateProcessor interface {
@@ -53,6 +58,9 @@ type heldStateScheduler struct {
 	processor  heldStateProcessor
 	now        func() time.Time
 	tickSource heldStateTickSource
+	// deadlineMissedSince is when the current run of consecutive
+	// budget-expired ticks began; zero when the last tick did not expire.
+	deadlineMissedSince time.Time
 }
 
 func (scheduler *heldStateScheduler) run(ctx context.Context) error {
@@ -74,9 +82,38 @@ func (scheduler *heldStateScheduler) run(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil
 			}
-			return scheduler.fail(ctx, err)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				return scheduler.fail(ctx, err)
+			}
+			if err = scheduler.retryAfterDeadline(ctx, err); err != nil {
+				return err
+			}
+			continue
 		}
+		// ErrAdmissionUnavailable also lands here: nothing was attempted, so
+		// no admission deadline is being missed.
+		scheduler.deadlineMissedSince = time.Time{}
 	}
+}
+
+// retryAfterDeadline absorbs a tick whose admission budget expired. The
+// transaction rolled back, so the next tick re-reads the same due holds.
+func (scheduler *heldStateScheduler) retryAfterDeadline(ctx context.Context, err error) error {
+	at := scheduler.now()
+	if scheduler.deadlineMissedSince.IsZero() {
+		scheduler.deadlineMissedSince = at
+	}
+	if at.Sub(scheduler.deadlineMissedSince) >= heldStateAdmissionDeadlineGrace {
+		return scheduler.fail(ctx, fmt.Errorf(
+			"held-state scheduler missed its admission deadline for %s: %w",
+			heldStateAdmissionDeadlineGrace, err,
+		))
+	}
+	scheduler.logger.WarnContext(ctx, "held-state scheduler tick missed its admission deadline; retrying",
+		slog.String("event", "core.held_state_scheduler_deadline_missed"),
+		slog.String("error_code", "held_state_scheduler_deadline_missed"),
+	)
+	return nil
 }
 
 func (scheduler *heldStateScheduler) processDueBatches(ctx context.Context) error {

@@ -2,13 +2,18 @@
 package hearthd
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
+	"github.com/mholtzscher/hearth/internal/platform/lifecycle"
 )
 
 type heldStateProcessorStub struct {
@@ -147,5 +152,179 @@ func TestHeldStateSchedulerWaitsWhenAdmissionIsUnavailable(t *testing.T) {
 	case <-processor.stopped:
 		t.Fatal("scheduler closed an already-unavailable admission gate")
 	default:
+	}
+}
+
+type heldStateHarness struct {
+	t         *testing.T
+	clock     time.Time
+	ticks     chan time.Time
+	processor *heldStateProcessorStub
+	worker    *lifecycle.WorkerHandle
+	logs      *bytes.Buffer
+}
+
+func startHeldStateHarness(ctx context.Context, t *testing.T) *heldStateHarness {
+	t.Helper()
+	harness := &heldStateHarness{
+		t:     t,
+		clock: time.Date(2026, time.September, 23, 12, 0, 0, 0, time.UTC),
+		ticks: make(chan time.Time),
+		processor: &heldStateProcessorStub{
+			results: make(chan heldStateProcessResult, 1),
+			calls:   make(chan heldStateProcessCall, 1),
+			stopped: make(chan struct{}),
+		},
+		logs: &bytes.Buffer{},
+	}
+	harness.worker = startHeldStateScheduling(
+		ctx, slog.New(slog.NewJSONHandler(harness.logs, nil)), harness.processor,
+		func() time.Time { return harness.clock },
+		func() (<-chan time.Time, func()) { return harness.ticks, func() {} },
+	)
+	t.Cleanup(func() { _ = harness.worker.Stop(context.Background()) })
+	return harness
+}
+
+// tick delivers one tick at the given offset from the start. The scheduler
+// reads the clock only after the result is released, so moving it while the
+// processor call is pending is race-free.
+func (harness *heldStateHarness) tick(offset time.Duration, result heldStateProcessResult) {
+	harness.t.Helper()
+	select {
+	case harness.ticks <- time.Time{}:
+	case <-time.After(time.Second):
+		harness.t.Fatal("scheduler did not accept the tick")
+	}
+	select {
+	case <-harness.processor.calls:
+	case <-time.After(time.Second):
+		harness.t.Fatal("scheduler did not process the tick")
+	}
+	harness.clock = harness.clock.Add(offset)
+	harness.processor.results <- result
+}
+
+// assertRunning proves the scheduler survived the previous tick: it only
+// accepts another tick after finishing the last one.
+func (harness *heldStateHarness) assertRunning() {
+	harness.t.Helper()
+	select {
+	case harness.ticks <- time.Time{}:
+	case <-harness.worker.Closed():
+		harness.t.Fatalf("scheduler terminated: %v", harness.worker.Wait(context.Background()))
+	case <-time.After(time.Second):
+		harness.t.Fatal("scheduler did not accept a tick")
+	}
+	<-harness.processor.calls
+	harness.processor.results <- heldStateProcessResult{}
+	select {
+	case <-harness.processor.stopped:
+		harness.t.Fatal("scheduler closed admission")
+	default:
+	}
+}
+
+func (harness *heldStateHarness) waitForFailure() error {
+	harness.t.Helper()
+	select {
+	case <-harness.processor.stopped:
+	case <-time.After(time.Second):
+		harness.t.Fatal("scheduler failure did not close admission")
+	}
+	return harness.worker.Wait(context.Background())
+}
+
+func budgetExpiry() heldStateProcessResult {
+	return heldStateProcessResult{err: fmt.Errorf("automation transaction begin: %w", context.DeadlineExceeded)}
+}
+
+func TestHeldStateSchedulerOneBudgetExpiryDoesNotFailTheStageAndProcessesTheNextTick(t *testing.T) {
+	t.Parallel()
+	harness := startHeldStateHarness(context.Background(), t)
+	harness.tick(0, budgetExpiry())
+	harness.assertRunning()
+	if err := harness.worker.Stop(context.Background()); err != nil {
+		t.Fatalf("worker Stop() error = %v", err)
+	}
+}
+
+func TestHeldStateSchedulerSuccessfulTickResetsTheBudgetExpiryCount(t *testing.T) {
+	t.Parallel()
+	harness := startHeldStateHarness(context.Background(), t)
+	step := heldStateAdmissionDeadlineGrace * 5 / 6
+	harness.tick(0, budgetExpiry())
+	harness.tick(step, heldStateProcessResult{processed: 1})
+	harness.tick(0, budgetExpiry())
+	harness.tick(step, budgetExpiry())
+	harness.tick(step, heldStateProcessResult{err: automations.ErrAdmissionUnavailable})
+	harness.tick(0, budgetExpiry())
+	harness.tick(step, budgetExpiry())
+	harness.assertRunning()
+}
+
+func TestHeldStateSchedulerSustainedBudgetExpiriesFailTheStageNamingTheDeadline(t *testing.T) {
+	t.Parallel()
+	harness := startHeldStateHarness(context.Background(), t)
+	harness.tick(0, budgetExpiry())
+	harness.tick(heldStateAdmissionDeadlineGrace-time.Second, budgetExpiry())
+	harness.tick(time.Second, budgetExpiry())
+
+	err := harness.waitForFailure()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("worker Wait() error = %v, want it to wrap context.DeadlineExceeded", err)
+	}
+	for _, want := range []string{"held-state scheduler", "admission deadline", heldStateAdmissionDeadlineGrace.String()} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("worker Wait() error = %q, want it to contain %q", err, want)
+		}
+	}
+}
+
+func TestHeldStateSchedulerNonDeadlineErrorStillFailsAtOnce(t *testing.T) {
+	t.Parallel()
+	harness := startHeldStateHarness(context.Background(), t)
+	wantErr := errors.New("storage failed")
+	harness.tick(0, heldStateProcessResult{err: wantErr})
+	if err := harness.waitForFailure(); !errors.Is(err, wantErr) {
+		t.Fatalf("worker Wait() error = %v, want %v", err, wantErr)
+	}
+}
+
+func TestHeldStateSchedulerCancellationDuringBudgetExpiryStaysClean(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	harness := startHeldStateHarness(ctx, t)
+	harness.tick(0, budgetExpiry())
+	harness.assertRunning()
+	harness.ticks <- time.Time{}
+	<-harness.processor.calls
+	cancel()
+	harness.processor.results <- budgetExpiry()
+	if err := harness.worker.Wait(context.Background()); err != nil {
+		t.Fatalf("worker Wait() error = %v, want nil on shutdown", err)
+	}
+	select {
+	case <-harness.processor.stopped:
+		t.Fatal("clean shutdown closed admission through the failure path")
+	default:
+	}
+}
+
+func TestHeldStateSchedulerLogsBudgetExpiryWithItsEventCode(t *testing.T) {
+	t.Parallel()
+	harness := startHeldStateHarness(context.Background(), t)
+	harness.tick(0, budgetExpiry())
+	harness.assertRunning()
+	if err := harness.worker.Stop(context.Background()); err != nil {
+		t.Fatalf("worker Stop() error = %v", err)
+	}
+	var entry map[string]any
+	if err := json.Unmarshal(bytes.SplitN(harness.logs.Bytes(), []byte("\n"), 2)[0], &entry); err != nil {
+		t.Fatalf("decode log line %q: %v", harness.logs, err)
+	}
+	if entry["level"] != "WARN" || entry["event"] != "core.held_state_scheduler_deadline_missed" ||
+		entry["error_code"] != "held_state_scheduler_deadline_missed" {
+		t.Fatalf("log entry = %v", entry)
 	}
 }
