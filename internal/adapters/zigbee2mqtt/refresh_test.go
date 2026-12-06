@@ -112,18 +112,23 @@ func TestRefreshInvalidationDoesNotWaitForPublishOrReplay(t *testing.T) {
 // A deadline bounds the reply even when MQTT ignores cancellation.
 func TestRefreshDeadlineBoundsReplyForBlockedPublish(t *testing.T) {
 	t.Parallel()
-	fixture := newRefreshFixture(t)
-	started, release := make(chan struct{}), make(chan struct{})
-	fixture.connection.onPublish = func(context.Context, *fakeConnection, string, []byte) error { close(started); <-release; return nil }
-	results := make(chan adapter.FunctionResult, 1)
-	go func() {
-		results <- invokeRefresh(fixture.z2m, fixture.temperature, time.Now().Add(50*time.Millisecond))
-	}()
-	<-started
-	if result := awaitRefresh(t, results); result != (adapter.FunctionUnknown{ReasonCode: "refresh_outcome_unknown"}) {
-		t.Errorf("deadline result = %#v", result)
-	}
-	close(release)
+	// A fake clock keeps the deadline from expiring before the publication
+	// starts on a starved machine, which would never reach the blocked publish.
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newRefreshFixture(t)
+		started, release := make(chan struct{}), make(chan struct{})
+		fixture.connection.onPublish = func(context.Context, *fakeConnection, string, []byte) error { close(started); <-release; return nil }
+		results := make(chan adapter.FunctionResult, 1)
+		go func() {
+			results <- invokeRefresh(fixture.z2m, fixture.temperature, time.Now().Add(50*time.Millisecond))
+		}()
+		<-started
+		time.Sleep(50 * time.Millisecond)
+		if result := <-results; result != (adapter.FunctionUnknown{ReasonCode: "refresh_outcome_unknown"}) {
+			t.Errorf("deadline result = %#v", result)
+		}
+		close(release)
+	})
 }
 
 func TestRefreshPublishFailureIsUnknownAndExpiredWorkNeverPublishes(t *testing.T) {
