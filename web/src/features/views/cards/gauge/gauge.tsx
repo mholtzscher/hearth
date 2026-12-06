@@ -35,6 +35,7 @@ export const Gauge = ({
                 entityId: resource.metadata.id,
                 label: resource.metadata.label,
                 availability: resource.metadata.availability,
+                deviceId: resource.metadata.deviceId,
                 enabled: resource.metadata.enabled,
               },
             ]

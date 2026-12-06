@@ -275,6 +275,7 @@ export const useCover = (props: CoverProps) => {
       entityId,
       label: resource.metadata?.label ?? title,
       availability: resource.metadata?.availability,
+      deviceId: resource.metadata?.deviceId,
       enabled: resource.metadata?.enabled,
     },
   ];

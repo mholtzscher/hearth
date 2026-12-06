@@ -15,6 +15,7 @@ import type { FieldEntity } from "../bindings/entity";
 import type { Resolved, TextData, SeriesData } from "../bindings/types";
 import { parseDefinition } from "../catalog/compatibility";
 import { ViewDataProvider } from "../data/provider";
+import { resetDeviceNames } from "./device-name";
 import { DeviceCard, BoundDevice } from "./device/device";
 import { BoundMetric, Metric } from "./metric/metric";
 import { ReadingList } from "./reading-list/reading-list";
@@ -298,13 +299,9 @@ describe("views new cards", () => {
     const light = lightReading(device.entities);
     expect(light?.on).toBeTruthy();
     expect(light?.swatch).toBeUndefined();
-    render(
-      <DeviceCard
-        deviceId={deviceId}
-        resource={{ status: "ready", data: device }}
-      />,
-      { wrapper: MemoryRouter }
-    );
+    render(<DeviceCard resource={{ status: "ready", data: device }} />, {
+      wrapper: MemoryRouter,
+    });
     expect(screen.getByText("Never observed")).toBeTruthy();
     expect(() =>
       parseDevice(
@@ -332,10 +329,9 @@ describe("views new cards", () => {
       },
       deviceId
     );
-    render(
-      <DeviceCard deviceId={deviceId} resource={{ status: "ready", data }} />,
-      { wrapper: MemoryRouter }
-    );
+    render(<DeviceCard resource={{ status: "ready", data }} />, {
+      wrapper: MemoryRouter,
+    });
     expect(
       document.querySelector<HTMLElement>('[data-slot="light-swatch"]')?.style
         .backgroundColor
@@ -367,19 +363,40 @@ describe("views new cards", () => {
       },
       deviceId
     );
-    render(
-      <DeviceCard
-        deviceId={deviceId}
-        resource={{ status: "ready", data: device }}
-      />,
-      { wrapper: MemoryRouter }
-    );
+    render(<DeviceCard resource={{ status: "ready", data: device }} />, {
+      wrapper: MemoryRouter,
+    });
     expect(document.querySelectorAll('[data-slot="reading-row"]')).toHaveLength(
       12
     );
     expect(screen.getByText(/Showing 12 of 14/u)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Source" }));
-    expect(screen.getAllByRole("link")).toHaveLength(15);
+    expect(screen.getAllByRole("link")).toHaveLength(14);
+  });
+
+  it("Device card lists its Device once, in the shared Source row", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json({
+        id: deviceId,
+        name: "Hall lamp",
+      })
+    );
+    resetDeviceNames();
+    const data = parseDevice(
+      {
+        id: deviceId,
+        name: "Lamp",
+        entities: [{ ...entity("power", true), device_id: deviceId }],
+      },
+      deviceId
+    );
+    render(<DeviceCard resource={{ status: "ready", data }} />, {
+      wrapper: MemoryRouter,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    const link = await screen.findByRole("link", { name: "Hall lamp" });
+    expect(link.getAttribute("href")).toBe(`/devices/${deviceId}`);
+    expect(screen.queryByRole("link", { name: "Device details" })).toBeNull();
   });
 
   it("Device follows paginated membership and names a missing Device", async () => {
@@ -504,7 +521,6 @@ describe("views new cards", () => {
     );
     const card = (data: typeof canonical, error?: string) => (
       <DeviceCard
-        deviceId={deviceId}
         resource={{ status: "ready", data: device }}
         canonical={data}
         canonicalError={error}
@@ -566,7 +582,6 @@ describe("views new cards", () => {
     );
     const card = (data: typeof canonical, error?: string) => (
       <DeviceCard
-        deviceId={deviceId}
         resource={{ status: "ready", data: device }}
         canonical={data}
         canonicalError={error}
@@ -647,10 +662,9 @@ describe("views new cards", () => {
       { id: deviceId, name: "Lamp", entities },
       deviceId
     );
-    const view = render(
-      <DeviceCard deviceId={deviceId} resource={{ status: "ready", data }} />,
-      { wrapper: MemoryRouter }
-    );
+    const view = render(<DeviceCard resource={{ status: "ready", data }} />, {
+      wrapper: MemoryRouter,
+    });
     expect(document.querySelector("time")?.getAttribute("datetime")).toBe(at);
     const unavailable = {
       ...data,
@@ -661,10 +675,7 @@ describe("views new cards", () => {
       ),
     };
     view.rerender(
-      <DeviceCard
-        deviceId={deviceId}
-        resource={{ status: "ready", data: unavailable }}
-      />
+      <DeviceCard resource={{ status: "ready", data: unavailable }} />
     );
     expect(
       document.querySelector<HTMLElement>('[data-slot="light-swatch"]')?.dataset
@@ -678,7 +689,6 @@ describe("views new cards", () => {
   it("names a refresh failure even with an empty Device or an empty history interval", () => {
     render(
       <DeviceCard
-        deviceId={deviceId}
         resource={{
           status: "ready",
           refreshFailed: true,
@@ -731,10 +741,9 @@ describe("views new cards", () => {
       { id: deviceId, name: "Lamp", entities },
       deviceId
     );
-    const view = render(
-      <DeviceCard deviceId={deviceId} resource={{ status: "ready", data }} />,
-      { wrapper: MemoryRouter }
-    );
+    const view = render(<DeviceCard resource={{ status: "ready", data }} />, {
+      wrapper: MemoryRouter,
+    });
     expect(lightDetail()).toBe("Hue 20 ° · Saturation 64 %");
     const updated = {
       ...data,
@@ -747,12 +756,7 @@ describe("views new cards", () => {
           : e
       ),
     };
-    view.rerender(
-      <DeviceCard
-        deviceId={deviceId}
-        resource={{ status: "ready", data: updated }}
-      />
-    );
+    view.rerender(<DeviceCard resource={{ status: "ready", data: updated }} />);
     expect(lightDetail()).toBe("X 0.4000 · Y 0.4000");
     const unavailable = {
       ...updated,
@@ -763,10 +767,7 @@ describe("views new cards", () => {
       ),
     };
     view.rerender(
-      <DeviceCard
-        deviceId={deviceId}
-        resource={{ status: "ready", data: unavailable }}
-      />
+      <DeviceCard resource={{ status: "ready", data: unavailable }} />
     );
     expect(screen.getByText("Unavailable")).toBeTruthy();
     expect(
@@ -789,10 +790,9 @@ describe("views new cards", () => {
       },
       deviceId
     );
-    render(
-      <DeviceCard deviceId={deviceId} resource={{ status: "ready", data }} />,
-      { wrapper: MemoryRouter }
-    );
+    render(<DeviceCard resource={{ status: "ready", data }} />, {
+      wrapper: MemoryRouter,
+    });
     expect(
       Object.hasOwn(screen.getByText("Brightness 64 %").dataset, "dimmed")
     ).toBeTruthy();

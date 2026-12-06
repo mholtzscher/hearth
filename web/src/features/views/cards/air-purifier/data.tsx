@@ -1,5 +1,3 @@
-import { Link } from "react-router-dom";
-
 import { entityStateRequest, readEntity } from "../../bindings/entity";
 import type { FieldEntity } from "../../bindings/entity";
 import type { Scale } from "../../bindings/quantity";
@@ -112,28 +110,12 @@ export const usePurifier = (props: AirPurifierProps) => {
     );
   const allLoading = states.every((row) => row.resource.status === "loading");
   const status = purifierStatus(allUnavailable, allLoading);
-  const deviceId = entities.power?.device_id;
   const sourceExtra = (
-    <>
-      <p>
-        Air category uses the bands the PM2.5 sensor declares, usually EPA 2024
-        24-hour outdoor PM2.5 bands; applying them to an instant indoor reading
-        is approximate.
-      </p>
-      {deviceId && (
-        <p>
-          <Link
-            className="text-link focus-visible:outline-ring underline underline-offset-[3px] focus-visible:outline-2 focus-visible:outline-offset-3"
-            to={`/devices/${deviceId}`}
-          >
-            Device details
-          </Link>{" "}
-          <code className="text-label text-muted-foreground mt-1 block">
-            {deviceId}
-          </code>
-        </p>
-      )}
-    </>
+    <p>
+      Air category uses the bands the PM2.5 sensor declares, usually EPA 2024
+      24-hour outdoor PM2.5 bands; applying them to an instant indoor reading is
+      approximate.
+    </p>
   );
   return {
     rows: states,

@@ -216,6 +216,7 @@ export const TimeInRange = ({
                 label: metadata.label,
                 enabled: metadata.enabled,
                 availability: metadata.availability,
+                deviceId: metadata.deviceId,
               },
             ]
           : []

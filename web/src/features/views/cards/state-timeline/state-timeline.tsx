@@ -74,6 +74,7 @@ export const StateTimeline = ({
         entityId: row.entityId,
         label: metadata?.label ?? row.label,
         availability: metadata?.availability,
+        deviceId: metadata?.deviceId,
         enabled: metadata?.enabled,
       });
     }

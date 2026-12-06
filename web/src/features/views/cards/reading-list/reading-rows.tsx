@@ -48,6 +48,7 @@ export const rowSources = (rows: ReadingRow[]): SourceItem[] => {
             ? row.name
             : `${row.name} · ${metadata.label}`,
         availability: metadata.availability,
+        deviceId: metadata.deviceId,
         enabled: metadata.enabled,
       });
     }

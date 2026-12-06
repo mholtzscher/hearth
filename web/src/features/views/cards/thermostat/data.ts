@@ -245,6 +245,7 @@ const sourcesOf = (
     entityId,
     label: metadata?.label ?? title,
     availability: metadata?.availability,
+    deviceId: metadata?.deviceId,
     enabled: metadata?.enabled,
   },
 ];

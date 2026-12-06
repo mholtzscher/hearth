@@ -261,8 +261,8 @@ sources and unknown types. Each State-bearing Entity contributes its primary
 reading, with qualifiers such as color `active` flags omitted. Numeric settings
 show their value or choice according to mode. A Device with exactly one power
 and one brightness Entity uses a light composite, retaining per-Entity statuses.
-Other readings become rows, at most 12; truncation is stated and Source links
-every readable Entity plus Device details. View writes validate Device existence.
+Other readings become rows, at most 12; truncation is stated and Source lists
+every readable Entity, each with its Device link. View writes validate Device existence.
 The [binding validator](../../internal/modules/dashboards/view_bindings.go) owns the
 combined limit on distinct Entity and Device references per view.
 

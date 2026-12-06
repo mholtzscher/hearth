@@ -6,7 +6,7 @@ import {
 } from "../../bindings/entity";
 import type { FieldEntity } from "../../bindings/entity";
 import { readErrorMessage } from "../../bindings/history";
-import type { Resolved } from "../../bindings/types";
+import type { ResourceMetadata, Resolved } from "../../bindings/types";
 import type { ControlState, ControlTarget } from "../../controls/queue";
 import type { StatusControl } from "../../controls/shared-control-status";
 import { supportsOperation } from "../../controls/support";
@@ -195,6 +195,18 @@ const mediaStatusControls = (entityId: string): StatusControl[] => [
   },
 ];
 
+const mediaSource = (
+  entityId: string,
+  title: string,
+  metadata: ResourceMetadata | undefined
+): SourceItem => ({
+  entityId,
+  label: metadata?.label ?? title,
+  availability: metadata?.availability,
+  deviceId: metadata?.deviceId,
+  enabled: metadata?.enabled,
+});
+
 /**
  * Reads one speaker and drives its controls. Controls show what was requested
  * while a Command is in flight; readings keep observed State.
@@ -223,14 +235,7 @@ export const useMediaPlayer = (props: MediaPlayerProps) => {
   const { metadata } = resource;
 
   const title = props.label ?? metadata?.label ?? "Media player";
-  const sources: SourceItem[] = [
-    {
-      entityId,
-      label: metadata?.label ?? title,
-      availability: metadata?.availability,
-      enabled: metadata?.enabled,
-    },
-  ];
+  const sources = [mediaSource(entityId, title, metadata)];
   const statusControls = mediaStatusControls(entityId);
 
   return {

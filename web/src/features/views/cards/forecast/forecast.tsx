@@ -484,6 +484,7 @@ export const BoundForecast = ({ label, source, periods }: Props) => {
                 entityId: metadata.id,
                 label: metadata.label,
                 availability: metadata.availability,
+                deviceId: metadata.deviceId,
                 enabled: metadata.enabled,
               },
             ]
