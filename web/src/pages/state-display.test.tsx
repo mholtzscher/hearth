@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import DevicesPage from "./devices-page";
@@ -47,7 +47,13 @@ describe("state display", () => {
     ).resolves.toBeTruthy();
     expect(document.querySelector("safe")).toBeNull();
     cleanup();
-    render(<DevicesPage />, { wrapper: MemoryRouter });
+    render(
+      <MemoryRouter initialEntries={["/devices"]}>
+        <Routes>
+          <Route path="/devices/:deviceId?" element={<DevicesPage />} />
+        </Routes>
+      </MemoryRouter>
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Sensor" }));
     await expect(
       screen.findByRole("cell", { name: "Good <safe>" })

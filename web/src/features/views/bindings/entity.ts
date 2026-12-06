@@ -120,6 +120,7 @@ export const entityMetadata = (
   label: data.name + (source.field ? ` · ${source.field}` : ""),
   enabled: data.enabled,
   availability: data.availability.status,
+  deviceId: data.device_id,
 });
 
 /** One shared current-State read per Entity, whichever field a card selects. */

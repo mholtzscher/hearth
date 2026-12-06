@@ -54,6 +54,7 @@ export const appRoutes: RouteObject[] = [
       { path: "entities", element: <EntitiesPage /> },
       { path: "entities/:entityId", element: <EntityDetailPage /> },
       { path: "devices", element: <DevicesPage /> },
+      { path: "devices/:deviceId", element: <DevicesPage /> },
       { path: "adapters", element: <AdaptersPage /> },
       { path: "automations", element: <AutomationLibrary /> },
       { path: "automations/:automationId", element: <AutomationPage /> },

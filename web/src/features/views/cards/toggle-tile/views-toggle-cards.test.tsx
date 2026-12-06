@@ -665,7 +665,7 @@ describe("ToggleTile and ToggleList", () => {
     ).toBe(energyObservedAt);
     expect(document.querySelectorAll('[data-slot="trend"]')).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Source" }));
-    expect(screen.getAllByRole("link")).toHaveLength(3);
+    expect(screen.getAllByRole("link")).toHaveLength(6);
     expect(api.posts).toHaveLength(0);
   });
 

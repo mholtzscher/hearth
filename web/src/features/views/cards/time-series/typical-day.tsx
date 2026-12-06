@@ -322,6 +322,7 @@ export const TypicalDay = ({
           entityId,
           label: today.metadata?.label ?? label ?? title,
           availability: today.metadata?.availability,
+          deviceId: today.metadata?.deviceId,
           enabled: today.metadata?.enabled,
         },
       ]}

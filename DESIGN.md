@@ -1004,8 +1004,12 @@ increasing the card height.
 
 The details show the local observation date and time (with seconds and
 timezone), its age in full words, and Entity availability and enablement when
-known. The time element's `datetime` attribute keeps the full timestamp.
-Multiple sources carry those Entity facts beside their own links. Charts do not
+known. When the Entity belongs to a Device, they also show a Device fact: a link
+to the Device page (`/devices/:deviceId`) by the Device's name, with its ID
+beneath. The name is read only once the details open; the link reads "Device
+details" until it loads or if it cannot. The time element's `datetime`
+attribute keeps the full timestamp. Multiple sources carry that Device fact
+with their other Entity facts beside their own links. Charts do not
 invent a card-level observation time: their interval and method are the timing
 evidence.
 

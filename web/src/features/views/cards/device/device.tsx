@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
 
 import { ApiError } from "../../../../api/client";
 import {
@@ -421,13 +420,11 @@ const DeviceReadingNotice = ({
 };
 
 export const DeviceCard = ({
-  deviceId,
   label,
   resource,
   canonical,
   canonicalError,
 }: {
-  deviceId: string;
   label?: string;
   resource: Resolved<FieldDevice>;
   canonical?: FieldDevice;
@@ -460,19 +457,6 @@ export const DeviceCard = ({
       observedAt={oldestObservation(displayed)}
       observedLabel="Oldest reading"
       sources={rowSources(allRows)}
-      sourceExtra={
-        <p>
-          <Link
-            className="text-link focus-visible:outline-ring underline underline-offset-[3px] focus-visible:outline-2 focus-visible:outline-offset-3"
-            to={`/devices/${deviceId}`}
-          >
-            Device details
-          </Link>{" "}
-          <code className="text-label text-muted-foreground mt-1 block">
-            {deviceId}
-          </code>
-        </p>
-      }
     >
       {light && device && (
         <Light
@@ -534,7 +518,6 @@ export const BoundDevice = ({
     snapshot.error instanceof ApiError && snapshot.error.status === 404;
   return (
     <DeviceCard
-      deviceId={device.device_id}
       label={label}
       canonical={canonical.data as FieldDevice | undefined}
       canonicalError={canonical.error?.message}

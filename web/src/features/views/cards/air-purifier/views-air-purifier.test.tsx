@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pairedEntityResponse } from "../../../../../.storybook/paired-fixtures";
 import type { FieldEntity } from "../../bindings/entity";
 import { ViewDataProvider } from "../../data/provider";
+import { resetDeviceNames } from "../device-name";
 import { BoundAirPurifier } from "./air-purifier";
 import type { AirPurifierProps } from "./schema";
 
@@ -149,6 +150,9 @@ const core = (values: Entity[]) => {
     const url = String(input);
     const entityId =
       new URL(url, "http://hearth.test").pathname.split("/").at(3) ?? "";
+    if (url.includes("/v1/devices/")) {
+      return Promise.resolve(response({ id: entityId, name: "Purifier unit" }));
+    }
     if (url.endsWith("/commands")) {
       const answer = Promise.withResolvers<Response>();
       posts.push({
@@ -235,13 +239,15 @@ describe("air purifier view", () => {
   });
 
   it("reveals independent Source links", async () => {
+    resetDeviceNames();
     core(fixture());
     await mount(<BoundAirPurifier {...props} />);
     fireEvent.click(screen.getByRole("button", { name: "Source" }));
-    expect(
-      screen.getByRole("link", { name: "Device details" }).getAttribute("href")
-    ).toBe(`/devices/${device}`);
-    expect(screen.getAllByRole("link")).toHaveLength(8);
+    await flush();
+    const deviceLinks = screen.getAllByRole("link", { name: "Purifier unit" });
+    expect(deviceLinks).toHaveLength(7);
+    expect(deviceLinks[0].getAttribute("href")).toBe(`/devices/${device}`);
+    expect(screen.getAllByRole("link")).toHaveLength(14);
   });
 
   it("omits unbound roles and does not offer controls without set support", async () => {
@@ -268,7 +274,7 @@ describe("air purifier view", () => {
     expect(screen.queryByRole("group", { name: "Mode" })).toBeNull();
     expect(screen.queryByRole("group", { name: "Fan level" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Source" }));
-    expect(screen.getAllByRole("link")).toHaveLength(8);
+    expect(screen.getAllByRole("link")).toHaveLength(14);
   });
 
   it("sends a mode string and shows the requested mode without changing the observed reading", async () => {

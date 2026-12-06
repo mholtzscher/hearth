@@ -128,6 +128,7 @@ export const BoundPressure = ({ label, source, trend }: Props) => {
                 entityId: metadata.id,
                 label: metadata.label,
                 availability: metadata.availability,
+                deviceId: metadata.deviceId,
                 enabled: metadata.enabled,
               },
             ]

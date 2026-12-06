@@ -182,6 +182,7 @@ export const WeekGrid = ({
           label: metadata?.label ?? label,
           enabled: metadata?.enabled,
           availability: metadata?.availability,
+          deviceId: metadata?.deviceId,
         },
       ]}
       sourceExtra={

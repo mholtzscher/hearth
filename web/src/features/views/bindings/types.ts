@@ -50,6 +50,7 @@ export interface ResourceMetadata {
   label: string;
   enabled: boolean;
   availability: string;
+  deviceId?: string;
 }
 /** One Entity State field. A numeric source selects a quantity field. */
 export interface EntitySource {

@@ -9,6 +9,7 @@ import {
 } from "../../../components/details-surface";
 import { cn } from "../../../lib/utils";
 import type { ResourceMetadata } from "../bindings/types";
+import { useDeviceName } from "./device-name";
 import { observationAge } from "./observation";
 
 export interface SourceItem {
@@ -16,6 +17,7 @@ export interface SourceItem {
   label: string;
   availability?: ResourceMetadata["availability"];
   enabled?: boolean;
+  deviceId?: string;
 }
 
 const availabilityLabel = (
@@ -33,7 +35,39 @@ const availabilityLabel = (
 const singleSource = (sources: SourceItem[]) =>
   sources.length === 1 ? sources[0] : undefined;
 
-const EntityFacts = ({ source }: { source: SourceItem }) => (
+const linkClass =
+  "text-link focus-visible:outline-ring max-tablet:min-h-11 inline-flex min-h-7 items-center underline underline-offset-[3px] focus-visible:outline-2 focus-visible:outline-offset-3";
+
+const DeviceFact = ({
+  deviceId,
+  open,
+}: {
+  deviceId: string;
+  open: boolean;
+}) => {
+  const name = useDeviceName(deviceId, open);
+  return (
+    <div className="grid gap-[3px]">
+      <dt className="text-label text-muted-foreground">Device</dt>
+      <dd>
+        <Link className={linkClass} to={`/devices/${deviceId}`}>
+          {name ?? "Device details"}
+        </Link>
+        <code className="text-label text-muted-foreground mt-1 block">
+          {deviceId}
+        </code>
+      </dd>
+    </div>
+  );
+};
+
+const EntityFacts = ({
+  source,
+  open,
+}: {
+  source: SourceItem;
+  open: boolean;
+}) => (
   <>
     {source.availability !== undefined && (
       <div className="grid gap-[3px]">
@@ -49,6 +83,7 @@ const EntityFacts = ({ source }: { source: SourceItem }) => (
         <dd>{source.enabled ? "Enabled" : "Disabled"}</dd>
       </div>
     )}
+    {source.deviceId && <DeviceFact deviceId={source.deviceId} open={open} />}
   </>
 );
 
@@ -97,7 +132,8 @@ export const CardSource = ({
     >
       {(observedAt ||
         single?.availability !== undefined ||
-        single?.enabled !== undefined) && (
+        single?.enabled !== undefined ||
+        single?.deviceId !== undefined) && (
         <dl className="m-0 grid gap-4">
           {observedAt && (
             <div className="grid gap-[3px]">
@@ -123,7 +159,7 @@ export const CardSource = ({
               <dd>{age}</dd>
             </div>
           )}
-          {single && <EntityFacts source={single} />}
+          {single && <EntityFacts source={single} open={open} />}
         </dl>
       )}
       {sources.length > 0 && (
@@ -134,10 +170,7 @@ export const CardSource = ({
           <ul className="mt-2.5 grid list-none gap-4 p-0">
             {sources.map((source) => (
               <li key={source.entityId}>
-                <Link
-                  className="text-link focus-visible:outline-ring max-tablet:min-h-11 inline-flex min-h-7 items-center underline underline-offset-[3px] focus-visible:outline-2 focus-visible:outline-offset-3"
-                  to={`/entities/${source.entityId}`}
-                >
+                <Link className={linkClass} to={`/entities/${source.entityId}`}>
                   {source.label}
                 </Link>
                 <code className="text-label text-muted-foreground mt-1 block">
@@ -145,9 +178,10 @@ export const CardSource = ({
                 </code>
                 {!single &&
                   (source.availability !== undefined ||
-                    source.enabled !== undefined) && (
+                    source.enabled !== undefined ||
+                    source.deviceId !== undefined) && (
                     <dl className="mt-2 grid gap-2">
-                      <EntityFacts source={source} />
+                      <EntityFacts source={source} open={open} />
                     </dl>
                   )}
               </li>

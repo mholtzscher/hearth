@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, within } from "storybook/test";
 
 import {
+  deviceId,
   entityId,
   fixtureNow,
   observedAt,
@@ -24,6 +25,7 @@ const meta = {
         label: "Living room",
         availability: "available",
         enabled: true,
+        deviceId: deviceId(2),
       },
     ],
   },
@@ -52,6 +54,41 @@ export const SingleSource: Story = {
     await expect(body.getByText("Available")).toBeVisible();
   },
 };
+/** The Device's name is read once the sheet opens and links to the Device page. */
+export const WithDeviceName: Story = {
+  play: async ({ canvas, canvasElement, userEvent }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Source" }));
+    const body = within(canvasElement.ownerDocument.body);
+    await expect(
+      await body.findByRole("link", { name: "Hallway lamp" })
+    ).toHaveAttribute("href", `/devices/${deviceId(2)}`);
+    await expect(body.getByText(deviceId(2))).toBeVisible();
+  },
+};
+/** An Entity without a Device shows no Device row. */
+export const WithoutDevice: Story = {
+  args: {
+    sources: [
+      {
+        entityId: entityId(15),
+        label: "Living room",
+        availability: "available",
+        enabled: true,
+      },
+    ],
+  },
+  play: async ({ canvas, canvasElement, userEvent }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "Source" }));
+    const body = within(canvasElement.ownerDocument.body);
+    await expect(
+      await body.findByRole("heading", { name: "Reading details" })
+    ).toBeVisible();
+    await expect(body.queryByText("Device")).not.toBeInTheDocument();
+    await expect(
+      body.queryByRole("link", { name: /Hallway lamp|Device details/u })
+    ).not.toBeInTheDocument();
+  },
+};
 /** Each source of a multi-reading card states its own availability and enablement. */
 export const SeveralSources: Story = {
   args: {
@@ -63,12 +100,14 @@ export const SeveralSources: Story = {
         label: "Living room",
         availability: "available",
         enabled: true,
+        deviceId: deviceId(2),
       },
       {
         entityId: entityId(114),
         label: "Bedroom temperature",
         availability: "unavailable",
         enabled: false,
+        deviceId: deviceId(3),
       },
     ],
   },
@@ -80,6 +119,12 @@ export const SeveralSources: Story = {
     ).toBeVisible();
     await expect(body.getByText("Unavailable")).toBeVisible();
     await expect(body.getByText("Disabled")).toBeVisible();
+    await expect(
+      await body.findByRole("link", { name: "Hallway lamp" })
+    ).toBeVisible();
+    await expect(
+      await body.findByRole("link", { name: "Weather station" })
+    ).toBeVisible();
   },
 };
 export const NeverObserved: Story = {
@@ -100,6 +145,9 @@ export const PhoneSheet: Story = {
     const body = within(canvasElement.ownerDocument.body);
     await expect(
       await body.findByRole("dialog", { name: "Reading details" })
+    ).toBeVisible();
+    await expect(
+      await body.findByRole("link", { name: "Hallway lamp" })
     ).toBeVisible();
     await expectNoHorizontalOverflow(canvasElement);
     await userEvent.click(body.getByRole("button", { name: "Close details" }));

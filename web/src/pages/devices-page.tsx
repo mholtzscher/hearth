@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link as RouterLink } from "react-router-dom";
+import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
 
 import { apiFetch, useBaseUrlVersion } from "../api/client.ts";
 import { formatEntityState } from "../api/entity-state";
@@ -41,12 +41,16 @@ export default function DevicesPage() {
         `/v1/devices?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`
       )
   );
-  const [selected, setSelected] = useState<string | null>(null);
+  const { deviceId } = useParams();
+  const navigate = useNavigate();
+  const selected = deviceId ?? null;
   const detail = useApi<DeviceDetail | null>(
     `device-${selected ?? "none"}`,
     () =>
       selected
-        ? apiFetch<DeviceDetail>(`/v1/devices/${selected}?entity_limit=200`)
+        ? apiFetch<DeviceDetail>(
+            `/v1/devices/${encodeURIComponent(selected)}?entity_limit=200`
+          )
         : Promise.resolve(null)
   );
 
@@ -87,7 +91,9 @@ export default function DevicesPage() {
                   key={d.id}
                   className="cursor-pointer"
                   data-state={d.id === selected ? "selected" : undefined}
-                  onClick={() => setSelected(d.id)}
+                  onClick={() =>
+                    navigate(`/devices/${encodeURIComponent(d.id)}`)
+                  }
                 >
                   <TableCell className="font-medium">
                     <button type="button" className={linkClass}>

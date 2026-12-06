@@ -11,9 +11,25 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DataCard, StatusList } from "./data-card";
+import { resetDeviceNames } from "./device-name";
 
 const observedAt = "2026-11-04T19:40:00Z";
 const sources = [{ entityId: "ent-temperature", label: "Temperature" }];
+
+const respond = (names: Record<string, unknown>) =>
+  vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+    const id = String(input).split("/").at(-1)?.split("?")[0] ?? "";
+    const name = names[id];
+    return Promise.resolve(
+      name === undefined
+        ? Response.json({ detail: "gone" }, { status: 404 })
+        : Response.json({ id, name })
+    );
+  });
+const open = async () => {
+  fireEvent.click(screen.getByRole("button", { name: "Source" }));
+  await screen.findByRole("dialog");
+};
 
 const mount = (
   extra: Partial<Parameters<typeof DataCard>[0]> = {},
@@ -42,6 +58,93 @@ describe("card source", () => {
     cleanup();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    resetDeviceNames();
+  });
+
+  describe("Device row", () => {
+    const withDevice = [
+      { entityId: "ent-temperature", label: "Temperature", deviceId: "dev-a" },
+    ];
+
+    it("links the fetched Device name to the Device page without reading before the sheet opens", async () => {
+      const fetch = respond({ "dev-a": "Hallway lamp" });
+      mount({ sources: withDevice });
+      expect(fetch).not.toHaveBeenCalled();
+      await open();
+      const link = await screen.findByRole("link", { name: "Hallway lamp" });
+      expect(link.getAttribute("href")).toBe("/devices/dev-a");
+      expect(screen.getByText("dev-a")).toBeTruthy();
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(String(fetch.mock.calls[0][0])).toBe(
+        "/v1/devices/dev-a?entity_limit=1"
+      );
+    });
+
+    it("falls back to Device details when the read fails or the name is empty", async () => {
+      // A sibling Device whose name does load shows both reads have settled.
+      const settled = {
+        entityId: "ent-power",
+        label: "Power",
+        deviceId: "dev-b",
+      };
+      respond({ "dev-a": "  ", "dev-b": "Plug" });
+      mount({ sources: [...withDevice, settled] });
+      await open();
+      await screen.findByRole("link", { name: "Plug" });
+      const link = screen.getByRole("link", { name: "Device details" });
+      expect(link.getAttribute("href")).toBe("/devices/dev-a");
+      cleanup();
+      resetDeviceNames();
+      respond({ "dev-b": "Plug" });
+      mount({ sources: [...withDevice, settled] });
+      await open();
+      await screen.findByRole("link", { name: "Plug" });
+      expect(screen.getByRole("link", { name: "Device details" })).toBeTruthy();
+    });
+
+    it("shows no Device row for an Entity without a Device", async () => {
+      const fetch = respond({});
+      mount();
+      await open();
+      expect(screen.queryByText("Device")).toBeNull();
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it("shows the row on each source and reads a shared Device once", async () => {
+      const fetch = respond({ "dev-a": "Hallway lamp", "dev-b": "Plug" });
+      mount({
+        sources: [
+          ...withDevice,
+          { entityId: "ent-humidity", label: "Humidity", deviceId: "dev-a" },
+          { entityId: "ent-power", label: "Power", deviceId: "dev-b" },
+          { entityId: "ent-other", label: "Other" },
+        ],
+      });
+      await open();
+      await waitFor(() =>
+        expect(
+          screen.getAllByRole("link", { name: "Hallway lamp" })
+        ).toHaveLength(2)
+      );
+      await screen.findByRole("link", { name: "Plug" });
+      expect(screen.getAllByRole("link", { name: "Plug" })).toHaveLength(1);
+      expect(screen.getAllByText("Device")).toHaveLength(3);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not read again when the sheet reopens", async () => {
+      const fetch = respond({ "dev-a": "Hallway lamp" });
+      mount({ sources: withDevice });
+      await open();
+      await screen.findByRole("link", { name: "Hallway lamp" });
+      fireEvent.click(screen.getByRole("button", { name: "Close details" }));
+      await open();
+      await expect(
+        screen.findByRole("link", { name: "Hallway lamp" })
+      ).resolves.toBeTruthy();
+      expect(fetch).toHaveBeenCalledOnce();
+    });
   });
 
   it("shows only compact recency on the card", () => {

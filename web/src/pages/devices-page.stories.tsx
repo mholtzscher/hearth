@@ -9,7 +9,7 @@ const meta = {
   component: DevicesPage,
   tags: ["ai-generated"],
   parameters: {
-    route: { path: "/devices", entry: "/devices" },
+    route: { path: "/devices/:deviceId?", entry: "/devices" },
     docs: {
       description: {
         component:
