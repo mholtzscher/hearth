@@ -120,9 +120,10 @@ Replace the pseudo-version with a tagged release once it includes that fix.
 
 CI splits Go validation into a `go-checks` job (generate, format, tidy, lint, vet,
 HomeKit protocol check) and a `go-test` matrix of shards that `mise run test-shard`
-defines: `agenteval-references`, `agenteval-rest`, `hearthd`, and `rest-1` to
-`rest-3`, which split every other package by a hash of its path so a new package
-joins exactly one shard automatically. Run a shard locally with
+defines: `agenteval-references`, `agenteval-rest`, `hearthd-core`,
+`hearthd-rest`, and `rest-1` to `rest-3`, which split every other package by a
+hash of its path so a new package joins exactly one shard automatically. Run a
+shard locally with
 `CI=true mise run test-shard -- rest-1`; extra arguments go to `go test`.
 
 Every Go job restores the dependency cache and its own build cache; `go-checks`

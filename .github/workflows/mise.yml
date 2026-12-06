@@ -109,7 +109,8 @@ jobs:
         shard:
           - agenteval-references
           - agenteval-rest
-          - hearthd
+          - hearthd-core
+          - hearthd-rest
           - rest-1
           - rest-2
           - rest-3
@@ -187,8 +188,8 @@ jobs:
           for entry in \
             go-modules-v2-:2 golangci-lint-v1-:2 go-build-v2-:1 \
             go-build-v3-checks-:1 go-build-v3-agenteval-references-:1 \
-            go-build-v3-agenteval-rest-:1 go-build-v3-hearthd-:1 \
-            go-build-v3-rest-1-:1 go-build-v3-rest-2-:1 go-build-v3-rest-3-:1; do
+            go-build-v3-agenteval-rest-:1 go-build-v3-hearthd-core-:1 \
+            go-build-v3-hearthd-rest-:1 go-build-v3-rest-1-:1 go-build-v3-rest-2-:1 go-build-v3-rest-3-:1; do
             prefix=${entry%:*}
             keep=${entry##*:}
             ids=$(gh api --paginate --slurp \
@@ -217,22 +218,7 @@ jobs:
         run: mise run --skip-deps storybook-start-test
       - name: Build dashboard image
         run: docker build -f web/Dockerfile . --tag hearth-web:ci
-      - name: Verify clean working tree
-        run: |
-          git diff --exit-code
-          test -z "$(git ls-files --others --exclude-standard)"
-
-  storybook:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: jdx/mise-action@v5
-        with:
-          cache: true
-      - name: Install Storybook browser
-        run: mise run storybook-browser-install -- --with-deps
-      - name: Run story interaction and accessibility checks
-        run: mise run --skip-deps storybook-test
+      # Built here, not behind the story tests, because this job finishes well before them.
       - name: Build Storybook
         run: mise run --skip-deps storybook-build
       - name: Upload Storybook
@@ -241,6 +227,32 @@ jobs:
           name: storybook
           path: web/storybook-static/
           retention-days: 14
+      - name: Verify clean working tree
+        run: |
+          git diff --exit-code
+          test -z "$(git ls-files --others --exclude-standard)"
+
+  # One job per story project, run side by side. Every Vitest project that selects
+  # stories (`storybook` and `storybook-application` in web/vitest.config.ts) needs a
+  # matrix entry here; `mise run storybook-test` runs them all and is not used in CI.
+  storybook:
+    name: storybook (${{ matrix.project }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        project:
+          - storybook
+          - storybook-application
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          cache: true
+      - name: Install Storybook browser
+        run: mise run storybook-browser-install -- --with-deps
+      - name: Run story interaction and accessibility checks
+        run: mise run --skip-deps storybook-test-project ${{ matrix.project }}
       - name: Verify clean working tree
         run: |
           git diff --exit-code

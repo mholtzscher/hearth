@@ -284,10 +284,12 @@ to finish well inside it. Accessibility violations fail by default. Fix in-scope
 defects; discuss unrelated accessibility debt rather than disabling rules or
 changing the global failure policy.
 
-The CI `storybook` job installs Chromium with system dependencies, tests the
-stories, and builds an artifact named `storybook` retained for 14 days. Download
-it to inspect the static build locally; it is not a hosted preview and has no MCP
-server. No paid visual regression service is configured.
+CI runs the two story projects as parallel `storybook` jobs (each installs
+Chromium with system dependencies and runs one project through
+`mise run storybook-test-project <project>`), and the `web-unit` job builds an
+artifact named `storybook` retained for 14 days. Download it to inspect the
+static build locally; it is not a hosted preview and has no MCP server. No paid
+visual regression service is configured.
 
 The Storybook build also checks the generated agent manifest for missing props,
 docgen errors, empty snippets, and extraction errors. A rendered story can pass while its agent

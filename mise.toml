@@ -238,7 +238,7 @@ GORACE="${GORACE:-} atexit_sleep_ms=0" go test -race="$race" -tags="$tags" $pack
 '''
 
 [tasks."test-shard"]
-description = "Run one CI Go test shard: agenteval-references, agenteval-rest, hearthd, rest-1, rest-2 or rest-3 (extra arguments go to go test)"
+description = "Run one CI Go test shard: agenteval-references, agenteval-rest, hearthd-core, hearthd-rest, rest-1, rest-2 or rest-3 (extra arguments go to go test)"
 # The case table defines what each shard runs; every shard name must also be in the go-test matrix and
 # in retain-go-caches in .github/workflows/mise.yml. The rest shards are every other package, split by
 # a hash of its path so a new package lands in exactly one shard without editing this table.
@@ -253,7 +253,9 @@ filter=()
 case "$shard" in
   agenteval-references) pkgs=$module/internal/agenteval; filter=(-run '^TestScenarioReferencesPass$') ;;
   agenteval-rest)       pkgs=$module/internal/agenteval; filter=(-skip '^TestScenarioReferencesPass$') ;;
-  hearthd)              pkgs=$module/internal/app/hearthd ;;
+  # The hearthd regex balances the two halves by test time under CI's limits; each half is the other's complement.
+  hearthd-core)         pkgs=$module/internal/app/hearthd; filter=(-run '^Test(Core|Home|Simulator|Function)') ;;
+  hearthd-rest)         pkgs=$module/internal/app/hearthd; filter=(-skip '^Test(Core|Home|Simulator|Function)') ;;
   rest-[123])
     dedicated="$module/internal/agenteval $module/internal/app/hearthd"
     pkgs=
@@ -347,6 +349,18 @@ run = '''pnpm --dir web run build-storybook'''
 description = "Run dashboard stories in Chromium with interaction and accessibility checks"
 depends = ["web-install"]
 run = '''pnpm --dir web run test-storybook'''
+
+[tasks."storybook-test-project"]
+description = "Run one story project (storybook or storybook-application) as CI does; extra arguments go to vitest"
+depends = ["web-install"]
+# Vitest exits non-zero for an unknown project and for a project whose selection has no files.
+run = '''
+#!/usr/bin/env bash
+set -e
+project=${1:?usage: storybook-test-project <project> [vitest args]}
+shift
+pnpm --dir web exec vitest run --project "$project" "$@"
+'''
 
 [tasks."storybook-browser-install"]
 description = "Install Chromium for Storybook tests (CI also passes --with-deps)"
