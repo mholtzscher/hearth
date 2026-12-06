@@ -5,7 +5,7 @@ package homekit //nolint:testpackage // Exercises the coordinator with a real HA
 import (
 	"encoding/json"
 	"log/slog"
-	"net"
+	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -20,16 +20,15 @@ import (
 
 func TestRebuildPublishesTwoExposureChangesInOneHAPGeneration(t *testing.T) {
 	t.Parallel()
-	socket, err := net.ListenTCP("tcp", &net.TCPAddr{})
-	require.NoError(t, err)
-	addr := socket.Addr().(*net.TCPAddr)
-	require.NoError(t, socket.Close())
 	dir := filepath.Join(t.TempDir(), "bridge")
 	disk, err := openStore(dir)
 	require.NoError(t, err)
 	r := &Runtime{
 		config: RuntimeConfig{
-			DataDir: dir, BridgeName: "Hearth Reload " + strconv.Itoa(addr.Port), ListenPort: addr.Port,
+			// The process ID keeps the advertised name unique among test processes on one machine.
+			DataDir: dir, BridgeName: "Hearth Reload " + strconv.Itoa(os.Getpid()),
+			// Port 0 lets the HAP server bind an OS-assigned port itself; probing and releasing one races other processes.
+			ListenPort: 0,
 			Interfaces: []string{"lo"}, ResyncInterval: time.Minute,
 		},
 		disk: disk, logger: slog.New(slog.DiscardHandler),

@@ -180,15 +180,12 @@ func startAllergyCore(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	address := listener.Addr().String()
-	if err = listener.Close(); err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	databasePath := dbtest.MigratedPath(t)
 	go func() {
-		done <- hearthd.Run(ctx, hearthd.Config{HouseholdTimezone: "UTC", HTTPAddr: address,
-			NATSURL: broker.ClientURL(), SQLitePath: databasePath}, slog.New(slog.DiscardHandler))
+		done <- hearthd.RunOnListener(ctx, hearthd.Config{HouseholdTimezone: "UTC", HTTPAddr: address,
+			NATSURL: broker.ClientURL(), SQLitePath: databasePath}, slog.New(slog.DiscardHandler), listener)
 	}()
 	t.Cleanup(func() {
 		cancel()
