@@ -123,6 +123,9 @@ jobs save them. PRs restore main's snapshots without saving large merge-ref
 caches that siblings cannot use; PR-specific compiled changes may rebuild on each
 push. The [CI workflow](../../.github/workflows/mise.yml) owns cache keys, retention,
 race detection, and concurrency settings. Cache reuse does not replace any check.
+The backend job first gives tracked files and directories content-derived mtimes
+(`scripts/stamp-mtimes.py`), so cached test results for unchanged packages are
+reused across checkouts; results recorded before that step existed are not reusable.
 
 ## Repository PR reviews
 
