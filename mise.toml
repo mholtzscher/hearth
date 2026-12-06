@@ -223,6 +223,37 @@ set -x
 GORACE="${GORACE:-} atexit_sleep_ms=0" go test -race="$race" -tags="$tags" $packages "$@"
 '''
 
+[tasks."test-shard"]
+description = "Run one CI Go test shard: agenteval-references, agenteval-rest, hearthd, rest-1, rest-2 or rest-3 (extra arguments go to go test)"
+# The shard table below is the only list of shards; the rest shards are every other package, split by a
+# hash of its path so a new package lands in exactly one shard without editing this table.
+run = '''
+#!/usr/bin/env bash
+set -ef
+shard=${1:-}
+[ $# -eq 0 ] || shift
+tags=integration,e2e
+module=$(go list -m)
+filter=()
+case "$shard" in
+  agenteval-references) pkgs=$module/internal/agenteval; filter=(-run '^TestScenarioReferencesPass$') ;;
+  agenteval-rest)       pkgs=$module/internal/agenteval; filter=(-skip '^TestScenarioReferencesPass$') ;;
+  hearthd)              pkgs=$module/internal/app/hearthd ;;
+  rest-[123])
+    dedicated="$module/internal/agenteval $module/internal/app/hearthd"
+    pkgs=
+    for pkg in $(go list -tags="$tags" ./...); do
+      case " $dedicated " in *" $pkg "*) continue ;; esac
+      hash=$(printf '%s\n' "${pkg#"$module"/}" | sha1sum | cut -c1-8)
+      [ $((16#$hash % 3 + 1)) = "${shard#rest-}" ] && pkgs="$pkgs $pkg"
+    done
+    ;;
+  *) echo "test-shard: unknown shard '$shard'" >&2; exit 1 ;;
+esac
+if [ -z "${pkgs// /}" ]; then echo "test-shard: shard '$shard' selects no packages" >&2; exit 1; fi
+GO_PACKAGES=$pkgs exec mise run --skip-deps test -- -tags="$tags" "${filter[@]}" "$@"
+'''
+
 [tasks."test-profile"]
 description = "Profile one Go test package (TEST_PACKAGE and PROFILE_DIR override defaults)"
 wait_for = ["tidy"]

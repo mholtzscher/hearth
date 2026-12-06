@@ -118,12 +118,23 @@ Replace the pseudo-version with a tagged release once it includes that fix.
 
 ## CI Go caches
 
-CI restores separate dependency, build, and golangci-lint caches. Only successful `main` backend
-jobs save them. PRs restore main's snapshots without saving large merge-ref
-caches that siblings cannot use; PR-specific compiled changes may rebuild on each
-push. The [CI workflow](../../.github/workflows/mise.yml) owns cache keys, retention,
-race detection, and concurrency settings. Cache reuse does not replace any check.
-The backend job first gives tracked files and directories content-derived mtimes
+CI splits Go validation into a `go-checks` job (generate, format, tidy, lint, vet,
+HomeKit protocol check) and a `go-test` matrix of shards that `mise run test-shard`
+defines: `agenteval-references`, `agenteval-rest`, `hearthd`, and `rest-1` to
+`rest-3`, which split every other package by a hash of its path so a new package
+joins exactly one shard automatically. Run a shard locally with
+`CI=true mise run test-shard -- rest-1`; extra arguments go to `go test`.
+
+Every Go job restores the dependency cache and its own build cache; `go-checks`
+also restores the golangci-lint cache and is the only job that saves the dependency
+cache. Only successful `main` pushes save caches. PRs restore main's snapshots
+without saving large merge-ref caches that siblings cannot use, and fall back to the
+old shared `go-build-v2` snapshot until main has saved the per-job caches;
+PR-specific compiled changes may rebuild on each push. The
+[CI workflow](../../.github/workflows/mise.yml) owns cache keys, retention (every
+saved cache prefix needs an entry in `retain-go-caches`), race detection, and
+concurrency settings. Cache reuse does not replace any check.
+Each Go job first gives tracked files and directories content-derived mtimes
 (`scripts/stamp-mtimes.py`), so cached test results for unchanged packages are
 reused across checkouts; results recorded before that step existed are not reusable.
 
