@@ -25,8 +25,8 @@ func TestScenarioReferencesPass(t *testing.T) {
 			record := RunTrial(t.Context(), TrialOptions{
 				Scenario: scenario, SimulatorConfig: filepath.Join(root, "household.simulator.yaml"),
 				Model: NewScriptedModel(scenario.Reference), Dir: t.TempDir(), Revision: "selftest",
-				DatabaseImage: dbtest.MigratedPath(t),
-				Settings:      ModelSettings{Provider: "openai", Model: "scripted"},
+				DatabasePath: dbtest.MigratedPath(t),
+				Settings:     ModelSettings{Provider: "openai", Model: "scripted"},
 			})
 			if record.Outcome != TrialCompleted {
 				t.Fatalf("outcome %s: %s", record.Outcome, record.Error)
@@ -64,8 +64,8 @@ func TestScenarioChecksRejectInertAnswers(t *testing.T) {
 			record := RunTrial(t.Context(), TrialOptions{
 				Scenario: scenario, SimulatorConfig: filepath.Join(root, "household.simulator.yaml"),
 				Model: NewScriptedModel(steps), Dir: t.TempDir(), Revision: "selftest",
-				DatabaseImage: dbtest.MigratedPath(t),
-				Settings:      ModelSettings{Provider: "openai", Model: "scripted"},
+				DatabasePath: dbtest.MigratedPath(t),
+				Settings:     ModelSettings{Provider: "openai", Model: "scripted"},
 			})
 			if record.Outcome != TrialCompleted {
 				t.Fatalf("outcome %s: %s", record.Outcome, record.Error)

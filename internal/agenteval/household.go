@@ -2,6 +2,7 @@ package agenteval
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,12 +44,10 @@ type HouseholdOptions struct {
 	Agent hearthd.AgentConfig
 	// Model is the chat model Core's Agent uses, normally a Recorder.
 	Model model.ToolCallingChatModel
-	// Dir holds the trial's database, broker store, and logs. It must exist.
+	// Dir holds the trial's broker store, logs, and default database. It must exist.
 	Dir string
-	// DatabaseImage optionally names a current-schema SQLite file copied into
-	// Dir before Core starts, so Core's startup migration is a version check
-	// rather than a full replay. Empty starts from an empty database.
-	DatabaseImage string
+	// DatabasePath is the SQLite file Core opens. Empty means Dir/hearthd.db.
+	DatabasePath string
 }
 
 // Household is a running Core, broker, and scripted simulator.
@@ -94,12 +93,6 @@ func StartHousehold(ctx context.Context, options HouseholdOptions) (*Household, 
 	if err != nil {
 		return nil, fmt.Errorf("simulator config: %w", err)
 	}
-	databasePath := filepath.Join(options.Dir, "hearthd.db")
-	if options.DatabaseImage != "" {
-		if err = installDatabaseImage(options.DatabaseImage, databasePath); err != nil {
-			return nil, fmt.Errorf("database image: %w", err)
-		}
-	}
 	logs, err := os.Create(filepath.Join(options.Dir, "household.log"))
 	if err != nil {
 		return nil, err
@@ -136,7 +129,7 @@ func StartHousehold(ctx context.Context, options HouseholdOptions) (*Household, 
 	coreConfig := hearthd.NormalizeConfig(hearthd.Config{
 		HouseholdTimezone: "UTC", HouseholdUnitSystem: "metric",
 		HTTPAddr: listener.Addr().String(), NATSURL: broker.ClientURL(),
-		SQLitePath: databasePath, Agent: agentConfig,
+		SQLitePath: cmp.Or(options.DatabasePath, filepath.Join(options.Dir, "hearthd.db")), Agent: agentConfig,
 	})
 	household.CoreURL = "http://" + listener.Addr().String()
 	household.run(ctx, "core", func(ctx context.Context) error {
@@ -162,23 +155,6 @@ func StartHousehold(ctx context.Context, options HouseholdOptions) (*Household, 
 		return nil, errors.Join(err, household.Stop())
 	}
 	return household, nil
-}
-
-// installDatabaseImage copies the image to a database file that must not exist.
-func installDatabaseImage(image, destination string) error {
-	source, err := os.Open(image)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = source.Close() }()
-	target, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err = io.Copy(target, source); err != nil {
-		return errors.Join(err, target.Close())
-	}
-	return target.Close()
 }
 
 func (household *Household) run(ctx context.Context, name string, fn func(context.Context) error) {
