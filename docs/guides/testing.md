@@ -119,11 +119,10 @@ Replace the pseudo-version with a tagged release once it includes that fix.
 ## CI Go caches
 
 CI splits Go validation into a `go-checks` job (generate, format, tidy, lint, vet,
-HomeKit protocol check) and a `go-test` matrix of shards that `mise run test-shard`
-defines: `agenteval-references`, `agenteval-rest`, `hearthd-core`,
-`hearthd-rest`, and `rest-1` to `rest-3`, which split every other package by a
-hash of its path so a new package joins exactly one shard automatically. Run a
-shard locally with
+HomeKit protocol check) and a `go-test` matrix of the shards that
+`mise run test-shard` defines. Two packages are split by test name; every other
+package is assigned by a hash of its path, so a new package joins exactly one
+shard automatically. Run a shard locally with
 `CI=true mise run test-shard -- rest-1`; extra arguments go to `go test`.
 
 Every Go job restores the dependency cache and its own build cache; `go-checks`
@@ -134,9 +133,9 @@ compiled changes may rebuild on each push. The
 [CI workflow](../../.github/workflows/mise.yml) owns cache keys, retention (every
 saved cache prefix needs an entry in `retain-go-caches`), race detection, and
 concurrency settings. Cache reuse does not replace any check.
-Each Go job first gives tracked files and directories content-derived mtimes
-(`scripts/stamp-mtimes.py`), so cached test results for unchanged packages are
-reused across checkouts.
+Each Go test shard first gives tracked files and directories content-derived
+mtimes (`scripts/stamp-mtimes.py`), so cached test results for unchanged packages
+are reused across checkouts.
 
 ## Repository PR reviews
 
@@ -179,7 +178,7 @@ fixture execution, vet, frontend tests/build, and Storybook tests/build. Browser
 fixtures cover pending `compose_view` calls and new and legacy view history;
 they do not establish backend authoring or provider continuation. Install
 the Storybook browser before this gate. Local Go tests are non-race; CI enables
-race detection. Locally, `validate` skips `generate`, `format`, and the web checks
+race detection. Locally, `validate` skips `generate` and the web checks
 (`validate-web`) when their input files are unchanged since their last successful
 run in this checkout (mise compares file modification times), and prints
 `sources up-to-date, skipping` for each; CI always runs everything. Run

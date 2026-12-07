@@ -157,14 +157,6 @@ pnpm --dir web exec tsx scripts/generate-view-schema.ts
 [tasks."format"]
 description = "Format Go files"
 depends = ["generate"]
-# Skipped while no Go file or formatter config changed since the last successful run.
-sources = [
-  "**/*.go",
-  "!web/node_modules/**",
-  ".golangci.yml",
-  "go.mod",
-  "mise.lock",
-]
 # golangci-lint fmt does per-file work on one thread, so format every tracked or new unignored
 # Go file in parallel batches; xargs exits non-zero if any batch fails. testdata is excluded
 # because the tool's own tree walk skips it, and files deleted from the working tree are
