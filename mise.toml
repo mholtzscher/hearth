@@ -116,7 +116,6 @@ depends = ["web-install"]
 # Skipped while no input changed since the last successful run (mise compares mtimes).
 # Each command's inputs and its own outputs are listed, so hand-edited generated files regenerate.
 sources = [
-  "mise.toml",
   "mise.lock",
   "go.mod",
   "go.sum",
@@ -164,7 +163,6 @@ sources = [
   "!web/node_modules/**",
   ".golangci.yml",
   "go.mod",
-  "mise.toml",
   "mise.lock",
 ]
 # golangci-lint fmt does per-file work on one thread, so format every tracked or new unignored
@@ -397,22 +395,17 @@ description = "Run every web check; skipped while no web input changed (validate
 # Runs after generate so a regenerated contracts/views/v1/view.schema.json is read by the checks
 # and cannot be newer than the freshness record this task writes.
 depends = ["generate", "web-install"]
-# Everything the web checks read: tracked web/ files, shared contracts, DESIGN.md, and the schema the
-# automation editor imports from outside web/ (see web/Dockerfile for the same list).
+# Everything the web checks read: web/ files Git does not ignore, plus web/.env (Vite reads it), shared
+# contracts, DESIGN.md, and the schema the automation editor imports from outside web/ (web/Dockerfile
+# copies contracts and that schema too).
 sources = [
-  "mise.toml",
   "mise.lock",
+  # Matches dotfiles and dot-directories such as web/.storybook too.
   "web/**/*",
-  # The glob above does not descend into dot-directories or match dotfiles.
-  "web/.storybook/**/*",
-  "web/.*",
   "!web/node_modules/**",
-  "!web/dist/**",
-  "!web/storybook-static/**",
-  "!web/test-results/**",
-  "!web/.storybook/.cache/**",
-  "!web/.data/**",
-  "!web/src/**/__screenshots__/**",
+  # Applies to the entries above it only, so web/.env is listed again after it.
+  "!@gitignore",
+  "web/.env",
   "contracts/**/*",
   "DESIGN.md",
   "internal/modules/automations/automation-definition.schema.json",
