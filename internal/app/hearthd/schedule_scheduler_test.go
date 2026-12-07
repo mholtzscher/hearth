@@ -126,10 +126,11 @@ func TestScheduleWorkerUnavailableAdmissionIsUnexpectedFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ticks := make(chan time.Time, 1)
 		ticks <- time.Now()
-		stopped := false
+		stopped, calls := false, 0
 		processor := scheduleProcessorStub{
 			initialize: func(context.Context, time.Time) error { return nil },
 			process: func(context.Context) (automations.AdmissionOutcome, error) {
+				calls++
 				return automations.AdmissionOutcome{}, automations.ErrAdmissionUnavailable
 			},
 			stop: func() { stopped = true },
@@ -144,6 +145,9 @@ func TestScheduleWorkerUnavailableAdmissionIsUnexpectedFailure(t *testing.T) {
 		); !errors.Is(workerErr, automations.ErrAdmissionUnavailable) ||
 			!stopped {
 			t.Fatalf("unavailable admission = %v, stopped = %v", workerErr, stopped)
+		}
+		if calls != 1 {
+			t.Fatalf("calls = %d, want failure on the first error", calls)
 		}
 	})
 }
@@ -265,16 +269,6 @@ func scheduleBudgetExpiry() error {
 	return fmt.Errorf("automation transaction begin: %w", context.DeadlineExceeded)
 }
 
-func TestScheduleWorkerOneBudgetExpiryDoesNotFailTheStageAndProcessesTheNextTick(t *testing.T) {
-	t.Parallel()
-	harness := startScheduleHarness(context.Background(), t)
-	harness.tick(0, scheduleBudgetExpiry())
-	harness.assertRunning()
-	if err := harness.worker.Stop(context.Background()); err != nil {
-		t.Fatalf("worker Stop() error = %v", err)
-	}
-}
-
 func TestScheduleWorkerSuccessfulTickResetsTheBudgetExpiryCount(t *testing.T) {
 	t.Parallel()
 	harness := startScheduleHarness(context.Background(), t)
@@ -307,16 +301,6 @@ func TestScheduleWorkerSustainedBudgetExpiriesFailTheStageNamingTheDeadline(t *t
 	}
 }
 
-func TestScheduleWorkerNonDeadlineErrorStillFailsAtOnce(t *testing.T) {
-	t.Parallel()
-	harness := startScheduleHarness(context.Background(), t)
-	wantErr := errors.New("storage failed")
-	harness.tick(0, wantErr)
-	if err := harness.waitForFailure(); !errors.Is(err, wantErr) {
-		t.Fatalf("worker Wait() error = %v, want %v", err, wantErr)
-	}
-}
-
 func TestScheduleWorkerCancellationDuringBudgetExpiryStaysClean(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -337,7 +321,7 @@ func TestScheduleWorkerCancellationDuringBudgetExpiryStaysClean(t *testing.T) {
 	}
 }
 
-func TestScheduleWorkerLogsBudgetExpiryWithItsEventCode(t *testing.T) {
+func TestScheduleWorkerOneBudgetExpiryIsLoggedAndProcessesTheNextTick(t *testing.T) {
 	t.Parallel()
 	harness := startScheduleHarness(context.Background(), t)
 	harness.tick(0, scheduleBudgetExpiry())
