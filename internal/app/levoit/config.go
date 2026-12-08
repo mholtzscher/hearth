@@ -10,7 +10,7 @@ import (
 	"time"
 
 	purifier "github.com/mholtzscher/hearth/internal/adapters/levoit"
-	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
 )
 
 type Config struct {

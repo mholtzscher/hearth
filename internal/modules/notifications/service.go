@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mholtzscher/hearth/internal/platform/lifecycle"
+	"github.com/mholtzscher/hearth/internal/processkit/lifecycle"
 )
 
 // Repository owns atomic runtime checks, route snapshots and immutable evidence.

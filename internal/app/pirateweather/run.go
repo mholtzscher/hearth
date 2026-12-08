@@ -7,7 +7,7 @@ import (
 	"net/http"
 
 	weather "github.com/mholtzscher/hearth/internal/adapters/pirateweather"
-	"github.com/mholtzscher/hearth/internal/platform/lifecycle"
+	"github.com/mholtzscher/hearth/internal/processkit/lifecycle"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 

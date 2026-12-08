@@ -7,7 +7,7 @@ import (
 	"net/http"
 
 	purifier "github.com/mholtzscher/hearth/internal/adapters/levoit"
-	"github.com/mholtzscher/hearth/internal/platform/lifecycle"
+	"github.com/mholtzscher/hearth/internal/processkit/lifecycle"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 

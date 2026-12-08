@@ -19,6 +19,7 @@ require (
 	github.com/go-chi/chi v1.5.4 // indirect
 	github.com/google/go-tpm v0.9.8 // indirect
 	github.com/klauspost/compress v1.20.4 // indirect
+	github.com/mholtzscher/hearth/internal/processkit v0.0.0
 	github.com/miekg/dns v1.1.74 // indirect
 	github.com/minio/highwayhash v1.0.4 // indirect
 	github.com/nats-io/jwt/v2 v2.8.3 // indirect
@@ -43,3 +44,5 @@ require (
 replace github.com/brutella/hap => ./third_party/hap
 
 replace github.com/mholtzscher/hearth/sdk => ../../sdk
+
+replace github.com/mholtzscher/hearth/internal/processkit => ../../internal/processkit

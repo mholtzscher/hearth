@@ -12,8 +12,8 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/mholtzscher/hearth/internal/app/musicassistant"
-	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
-	"github.com/mholtzscher/hearth/internal/platform/logging"
+	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
+	"github.com/mholtzscher/hearth/internal/processkit/logging"
 )
 
 const executable = "hearth-adapter-music-assistant"

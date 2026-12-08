@@ -12,6 +12,7 @@ require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/klauspost/compress v1.20.4 // indirect
+	github.com/mholtzscher/hearth/internal/processkit v0.0.0
 	github.com/nats-io/nats.go v1.56.0 // indirect
 	github.com/nats-io/nkeys v0.4.17 // indirect
 	github.com/nats-io/nuid v1.0.1 // indirect
@@ -24,3 +25,5 @@ require (
 )
 
 replace github.com/mholtzscher/hearth/sdk => ../../sdk
+
+replace github.com/mholtzscher/hearth/internal/processkit => ../../internal/processkit

@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
-	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
 	"github.com/mholtzscher/hearth/sdk/entitytypes/lockv1"
 )
 

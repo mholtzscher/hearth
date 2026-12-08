@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 
 	whatsappadapter "github.com/mholtzscher/hearth/internal/adapters/whatsapp"
-	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
 )
 
 type DestinationConfig struct {

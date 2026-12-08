@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	appzigbee2mqtt "github.com/mholtzscher/hearth/internal/app/zigbee2mqtt"
-	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
 )
 
 func TestLoadExampleConfig(t *testing.T) {

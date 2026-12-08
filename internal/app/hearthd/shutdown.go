@@ -21,7 +21,7 @@ import (
 	devicesnats "github.com/mholtzscher/hearth/internal/modules/devices/nats"
 	"github.com/mholtzscher/hearth/internal/modules/notifications"
 	notificationsnats "github.com/mholtzscher/hearth/internal/modules/notifications/nats"
-	"github.com/mholtzscher/hearth/internal/platform/lifecycle"
+	"github.com/mholtzscher/hearth/internal/processkit/lifecycle"
 	platformnats "github.com/mholtzscher/hearth/internal/platform/nats"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 )

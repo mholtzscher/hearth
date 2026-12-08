@@ -10,7 +10,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
 )
 
 const (

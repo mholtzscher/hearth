@@ -78,6 +78,7 @@ require (
 	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/mfridman/interpolate v0.2.0 // indirect
+	github.com/mholtzscher/hearth/internal/processkit v0.0.0
 	github.com/minio/highwayhash v1.0.4 // indirect
 	github.com/moby/docker-image-spec v1.3.1 // indirect
 	github.com/moby/go-archive v0.3.3 // indirect
@@ -141,3 +142,5 @@ require (
 tool google.golang.org/protobuf/cmd/protoc-gen-go
 
 replace github.com/mholtzscher/hearth/sdk => ./sdk
+
+replace github.com/mholtzscher/hearth/internal/processkit => ./internal/processkit

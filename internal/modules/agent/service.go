@@ -23,7 +23,7 @@ import (
 	"github.com/openai/openai-go/v3/packages/ssestream"
 
 	"github.com/mholtzscher/hearth/internal/modules/agent/sqlite/dbsqlc"
-	"github.com/mholtzscher/hearth/internal/platform/lifecycle"
+	"github.com/mholtzscher/hearth/internal/processkit/lifecycle"
 )
 
 // conversationIDPrefix follows the house dev_/ent_/cmd_ ID style.

@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 
 	weather "github.com/mholtzscher/hearth/internal/adapters/pirateweather"
-	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
 )
 
 type LocationConfig struct {

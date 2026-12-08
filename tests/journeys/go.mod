@@ -45,6 +45,7 @@ require (
 	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/mfridman/interpolate v0.2.0 // indirect
+	github.com/mholtzscher/hearth/internal/processkit v0.0.0
 	github.com/miekg/dns v1.1.74 // indirect
 	github.com/minio/highwayhash v1.0.4 // indirect
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
@@ -107,3 +108,5 @@ replace github.com/brutella/hap => ../../adapters/homekit/third_party/hap
 replace github.com/mholtzscher/hearth/sdk => ../../sdk
 
 replace github.com/mholtzscher/hearth/adapters/accuweather => ../../adapters/accuweather
+
+replace github.com/mholtzscher/hearth/internal/processkit => ../../internal/processkit

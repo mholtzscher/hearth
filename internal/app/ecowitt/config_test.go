@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	appecowitt "github.com/mholtzscher/hearth/internal/app/ecowitt"
-	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
 )
 
 // validPasskeyHex is the sanitized fixture PASSKEY. It is not a real secret.

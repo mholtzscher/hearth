@@ -3,7 +3,7 @@ package config_test
 import (
 	"testing"
 
-	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
 )
 
 func TestValidators(t *testing.T) {
