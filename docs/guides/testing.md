@@ -30,6 +30,7 @@ Tests that assert what Core and an adapter do together live in the separate
 `tests/journeys` module. Keep root tests runnable without those directories.
 Run all journey levels with
 `GO_PACKAGES='./tests/journeys/...' mise run test -- -tags=integration,e2e`.
+`GO_PACKAGES='./tests/journeys/...' mise run test -- -tags=integration,e2e`.
 
 ## Files and helpers
 

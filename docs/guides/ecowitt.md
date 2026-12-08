@@ -24,9 +24,9 @@ configuration. The configured topic has exactly two segments. The example
 topic and its address are placeholders.
 
 The Adapter targets a `GW2000`-prefixed station and a WS90 array. The
-[sanitized captured report](../../internal/adapters/ecowitt/testdata/gw2000-ws90-report.txt)
+[sanitized captured report](../../adapters/ecowitt/provider/testdata/gw2000-ws90-report.txt)
 preserves representative field names and shapes from a GW2000B V3.3.2 report;
-the [parser test](../../internal/adapters/ecowitt/report_test.go) identifies
+the [parser test](../../adapters/ecowitt/provider/report_test.go) identifies
 its captured firmware provenance. Other firmware is compatible only if its
 reports retain the required field semantics. A captured report is not proof
 that every firmware or sensor works.
@@ -60,7 +60,7 @@ that every firmware or sensor works.
 
    ```sh
    go run ./cmd/hearthd --config configs/hearthd.yaml
-   go run ./cmd/hearth-adapter-ecowitt --config configs/ecowitt.yaml
+   go run ./adapters/ecowitt/cmd/hearth-adapter-ecowitt --config configs/ecowitt.yaml
    ```
 
    Flags and `HEARTH_ADAPTER_ECOWITT_` environment settings override YAML;

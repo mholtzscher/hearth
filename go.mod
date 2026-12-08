@@ -6,7 +6,6 @@ require (
 	github.com/cloudwego/eino v0.9.23
 	github.com/coder/websocket v1.8.15
 	github.com/danielgtaylor/huma/v2 v2.41.0
-	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/eino-contrib/jsonschema v1.0.3
 	github.com/expr-lang/expr v1.18.1
 	github.com/flynn/noise v1.1.0
@@ -67,7 +66,6 @@ require (
 	github.com/google/go-tpm v0.9.8 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/goph/emperror v0.17.2 // indirect
-	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/klauspost/compress v1.20.4 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.2 // indirect

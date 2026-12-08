@@ -8,11 +8,11 @@ exposes normally needs a captured regression fixture, not a new mapping.
 
 | Change | Location |
 | --- | --- |
-| Read-only ambient numeric capability | `ambientNumericSensors` in `internal/adapters/zigbee2mqtt/capability_catalog.go` |
+| Read-only ambient numeric capability | `ambientNumericSensors` in `adapters/zigbee2mqtt/provider/capability_catalog.go` |
 | Read-only smart-plug electrical capability | `smartPlugElectricalSensors` in the same file |
-| Read-only binary capability | `binarySensorMappings` in `internal/adapters/zigbee2mqtt/capability_catalog.go` |
+| Read-only binary capability | `binarySensorMappings` in `adapters/zigbee2mqtt/provider/capability_catalog.go` |
 | Observable relay numeric setting | `smartPlugNumericSettings` in the same file |
-| Read-only `action` Event source | `planActionEvent` in `internal/adapters/zigbee2mqtt/entity_event.go` |
+| Read-only `action` Event source | `planActionEvent` in `adapters/zigbee2mqtt/provider/entity_event.go` |
 | Light/color composition or dependency | `planner_light.go` |
 | Relay family gating | `planner_relay.go` |
 | New State/Command conversion | The relevant `entity_*.go` constructor |
@@ -124,8 +124,8 @@ leak, or smoke capability is one more record plus captured contract tests, not
 new translation code; none of those capabilities is implemented yet, and
 discovery does not support an expose without a matching record.
 
-Evidence: [`bridge-devices-3rsnl02043z.json`](../../internal/adapters/zigbee2mqtt/testdata/bridge-devices-3rsnl02043z.json) and
-[`state-3rsnl02043z.json`](../../internal/adapters/zigbee2mqtt/testdata/state-3rsnl02043z.json) are handcrafted minimal sanitized shapes of a
+Evidence: [`bridge-devices-3rsnl02043z.json`](../../adapters/zigbee2mqtt/provider/testdata/bridge-devices-3rsnl02043z.json) and
+[`state-3rsnl02043z.json`](../../adapters/zigbee2mqtt/provider/testdata/state-3rsnl02043z.json) are handcrafted minimal sanitized shapes of a
 2026-09-11 passive capture from the Third Reality `3RSNL02043Z` night light on
 host Wanda (`software_build_id` `v1.00.86`). Sanitization changed only the IEEE
 address, friendly name, and description; model, vendor, build, expose nesting,
@@ -181,7 +181,7 @@ is queued as its own occurrence, in arrival order, and replayed exactly once
 when routes activate; it is never coalesced with a sibling action report, and a
 later battery-only report on the same topic cannot erase it. Queued occurrences
 live only in that connection's memory: the pending queue is bounded by
-[`connection.go`](../../internal/adapters/zigbee2mqtt/connection.go), with ordinary
+[`connection.go`](../../adapters/zigbee2mqtt/provider/connection.go), with ordinary
 topics coalesced per topic, so it is a short-lived
 pre-activation buffer, not a durable outbox. If admitting a message would exceed
 the bound, the adapter never drops a chosen occurrence silently; it ends the MQTT
@@ -193,7 +193,7 @@ version caches actions again, later non-retained State reports could repeat a
 stale action; update the compatibility evidence before claiming support for
 that version.
 
-Evidence: [`bridge-devices-3rsb22bz.json`](../../internal/adapters/zigbee2mqtt/testdata/bridge-devices-3rsb22bz.json) is a sanitized model of the
+Evidence: [`bridge-devices-3rsb22bz.json`](../../adapters/zigbee2mqtt/provider/testdata/bridge-devices-3rsb22bz.json) is a sanitized model of the
 2026-09-10 Third Reality `3RSB22BZ` capture (Zigbee2MQTT 2.14.1,
 `software_build_id` `v1.00.35`): identity fields are sanitized, while model,
 vendor, build, expose shape, and values are retained. It exposes `action` with
