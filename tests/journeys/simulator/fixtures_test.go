@@ -11,13 +11,11 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
-	"gopkg.in/yaml.v3"
 
 	"github.com/mholtzscher/hearth/internal/app/hearthd"
 	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
@@ -208,27 +206,6 @@ func freeLoopbackAddr(t *testing.T) string {
 		t.Fatal(closeErr)
 	}
 	return address
-}
-
-// loadValidationSimulatorExample loads the checked-in multi-Adapter validation
-// configuration with transport overrides for the test broker and control port.
-func loadValidationSimulatorExample(t *testing.T) simulatorapp.Config {
-	t.Helper()
-	path := filepath.Join("..", "..", "..", "configs", "scripted.simulator.yaml")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var config simulatorapp.Config
-	if err = yaml.Unmarshal(data, &config); err != nil {
-		t.Fatal(err)
-	}
-	config.NATSURL = "nats://127.0.0.1:4222"
-	config.ControlAddr = "127.0.0.1:8181"
-	if err = config.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	return config
 }
 
 // scriptedConfig builds one scripted power Device for app lifecycle journeys.
