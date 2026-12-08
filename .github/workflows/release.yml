@@ -61,7 +61,7 @@ jobs:
             ./adapters/august/cmd/hearth-adapter-august \
             ./adapters/homekit/cmd/hearth-adapter-homekit \
             ./adapters/musicassistant/cmd/hearth-adapter-music-assistant \
-            ./cmd/hearth-simulator
+            ./simulator/cmd/hearth-simulator
       - name: Log in to GHCR
         uses: docker/login-action@v4
         with:

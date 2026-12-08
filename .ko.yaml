@@ -14,7 +14,7 @@ builds:
   - id: hearth-adapter-esphome
     main: ./adapters/esphome/cmd/hearth-adapter-esphome
   - id: hearth-simulator
-    main: ./cmd/hearth-simulator
+    main: ./simulator/cmd/hearth-simulator
   - id: hearth-adapter-discord
     main: ./adapters/discord/cmd/hearth-adapter-discord
   - id: hearth-adapter-whatsapp

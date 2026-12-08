@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+
+	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
 type DestinationID string
@@ -90,16 +92,14 @@ func NewAttemptID() (AttemptID, error) {
 	return AttemptID("ntf_" + id.String()), err
 }
 func ValidateID(value, prefix string) error {
-	id, err := uuid.Parse(strings.TrimPrefix(value, prefix))
-	if !strings.HasPrefix(value, prefix) || err != nil || id.Version() != 7 || id.Variant() != uuid.RFC4122 ||
-		value != prefix+id.String() {
+	if err := adapter.ValidatePrefixedIdentity(value, prefix); err != nil {
 		return fmt.Errorf("%w: invalid %s identity", ErrInvalidInput, prefix)
 	}
 	return nil
 }
 func PrepareRegistration(r Registration) (Registration, error) {
 	name, err := PrepareDestinationDescriptor(r.Key, r.Name)
-	if err != nil || !validSlug(r.AdapterID) || len(r.AdapterID) > 63 ||
+	if err != nil || adapter.ValidateSlug("adapter_id", r.AdapterID) != nil ||
 		ValidateID(r.RuntimeID, "run_") != nil {
 		return Registration{}, fmt.Errorf("%w: invalid registration", ErrInvalidInput)
 	}
@@ -110,8 +110,8 @@ func PrepareRegistration(r Registration) (Registration, error) {
 // PrepareDestinationDescriptor validates static destination metadata without a
 // connected Adapter runtime. Registration and scripted config share these bounds.
 func PrepareDestinationDescriptor(key, name string) (string, error) {
-	name, err := PrepareDestinationName(name)
-	if !validSlug(key) || len(key) > 63 || err != nil {
+	name, err := adapter.PrepareNotificationDestination(key, name)
+	if err != nil {
 		return "", fmt.Errorf("%w: invalid destination descriptor", ErrInvalidInput)
 	}
 	return name, nil
@@ -119,8 +119,8 @@ func PrepareDestinationDescriptor(key, name string) (string, error) {
 
 // PrepareDestinationName validates display metadata independently of routing.
 func PrepareDestinationName(name string) (string, error) {
-	name = strings.TrimSpace(name)
-	if !utf8.ValidString(name) || utf8.RuneCountInString(name) < 1 || utf8.RuneCountInString(name) > 200 {
+	name, err := adapter.PrepareNotificationName(name)
+	if err != nil {
 		return "", fmt.Errorf("%w: invalid destination name", ErrInvalidInput)
 	}
 	return name, nil
@@ -142,36 +142,7 @@ func ValidateMessage(message Message) error {
 	return nil
 }
 func ValidateEvidence(e Evidence) error {
-	if e.Outcome == Accepted {
-		if e.ReasonCode != "" || !utf8.ValidString(e.Receipt) || utf8.RuneCountInString(e.Receipt) > 256 {
-			return ErrInvalidInput
-		}
-		return nil
-	}
-	if (e.Outcome != Rejected && e.Outcome != NotSent && e.Outcome != Unknown) || !validSlug(e.ReasonCode) ||
-		len(e.ReasonCode) > 64 ||
-		e.Receipt != "" {
-		return ErrInvalidInput
-	}
-	var allowed bool
-	switch e.Outcome {
-	case Accepted:
-		return ErrInvalidInput // Accepted evidence was handled above.
-	case Rejected:
-		allowed = e.ReasonCode == "destination_unknown" || e.ReasonCode == "invalid_message" ||
-			e.ReasonCode == "provider_forbidden" ||
-			e.ReasonCode == "provider_rate_limited" ||
-			e.ReasonCode == "provider_rejected"
-	case NotSent:
-		allowed = e.ReasonCode == "destination_unavailable" || e.ReasonCode == "adapter_busy" ||
-			e.ReasonCode == "deadline_expired"
-	case Unknown:
-		allowed = e.ReasonCode == "outcome_timeout" || e.ReasonCode == "invalid_response" ||
-			e.ReasonCode == "transport_error" ||
-			e.ReasonCode == "core_restarted" ||
-			e.ReasonCode == "provider_error"
-	}
-	if !allowed {
+	if err := adapter.ValidateNotificationEvidence(string(e.Outcome), e.ReasonCode, e.Receipt); err != nil {
 		return ErrInvalidInput
 	}
 	return nil
@@ -184,19 +155,4 @@ func PageLimit(limit int) (int, error) {
 		return 0, ErrInvalidInput
 	}
 	return limit, nil
-}
-func validSlug(value string) bool {
-	if len(value) == 0 || len(value) > 64 {
-		return false
-	}
-	for i, c := range value {
-		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
-			continue
-		}
-		if i > 0 && (c == '_' || c == '-') {
-			continue
-		}
-		return false
-	}
-	return true
 }

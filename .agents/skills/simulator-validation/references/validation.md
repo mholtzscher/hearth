@@ -1,7 +1,7 @@
 # Scripted scenarios and validation
 
 Resolve repository paths from the worktree root. For implementation details,
-consult `internal/adapters/scripted/{spec,runtime,registry}.go` and the
+consult `sdk/adapter/adaptertest/scripted/{spec,runtime,registry}.go` and the
 authoritative `entitytypes` schemas.
 
 ## Choose Device definitions
@@ -22,7 +22,7 @@ and separate fault Adapters. For a custom scenario:
 
    ```toml
    [daemons.simulator]
-   run = "exec go run ./cmd/hearth-simulator -config .data/simulator-stack/custom.simulator.yaml -nats-url nats://127.0.0.1:$SIM_NATS_PORT -control-addr 127.0.0.1:$SIMULATOR_PORT"
+   run = "exec go run ./simulator/cmd/hearth-simulator -config .data/simulator-stack/custom.simulator.yaml -nats-url nats://127.0.0.1:$SIM_NATS_PORT -control-addr 127.0.0.1:$SIMULATOR_PORT"
    port = { auto = true, base = 8181, stride = 10 }
    proxy = false
    depends = ["sim-core"]

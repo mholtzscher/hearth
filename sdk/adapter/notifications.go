@@ -344,7 +344,7 @@ func (server *NotificationServer) receive(message *natsgo.Msg) {
 			traceCtx,
 			message,
 			request,
-			NotificationOutcome{Outcome: notificationNotSent, ReasonCode: "deadline_expired"},
+			NotificationOutcome{Outcome: notificationNotSent, ReasonCode: notificationDeadlineExpired},
 		)
 		return
 	}
@@ -360,7 +360,7 @@ func (server *NotificationServer) receive(message *natsgo.Msg) {
 			traceCtx,
 			message,
 			request,
-			NotificationOutcome{Outcome: "rejected", ReasonCode: "destination_unknown"},
+			NotificationOutcome{Outcome: notificationRejected, ReasonCode: "destination_unknown"},
 		)
 		return
 	}
@@ -398,7 +398,7 @@ func (server *NotificationServer) handle(
 	if ctx.Err() != nil {
 		reason := "destination_unavailable"
 		if !time.Now().Before(deadline) {
-			reason = "deadline_expired"
+			reason = notificationDeadlineExpired
 		}
 		server.respond(
 			parent,
@@ -424,7 +424,7 @@ func (server *NotificationServer) respond(
 ) {
 	// Invalid handler evidence is never promoted to acceptance or non-delivery.
 	if !utf8.ValidString(outcome.Receipt) {
-		outcome = NotificationOutcome{Outcome: "unknown", ReasonCode: "invalid_response"}
+		outcome = NotificationOutcome{Outcome: notificationUnknown, ReasonCode: notificationInvalidResponse}
 	}
 	id, err := newID("rep")
 	if err != nil {
@@ -447,8 +447,8 @@ func (server *NotificationServer) respond(
 	if err != nil {
 		envelope.Data = notificationSendResponse{
 			AttemptID:  request.Data.AttemptID,
-			Outcome:    "unknown",
-			ReasonCode: "invalid_response",
+			Outcome:    notificationUnknown,
+			ReasonCode: notificationInvalidResponse,
 		}
 		payload, err = natswire.Encode(server.session.validator, contractsv1.NotificationSendResponseSchemaID, envelope)
 		if err != nil {

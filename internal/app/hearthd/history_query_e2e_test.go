@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mholtzscher/hearth/internal/adapters/scripted"
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest/scripted"
 )
 
 type historyJourneyReport struct {

@@ -23,8 +23,10 @@ All commands run from the repository root.
 - Set the credential for the provider you test, the same variable Core reads:
   `HEARTH_OPENCODE_GO_API_KEY`, `HEARTH_FIREWORKS_API_KEY`, or
   `HEARTH_OPENAI_API_KEY`. It is never written to run output.
-- Both revisions must contain `internal/cmd/agenteval` with the same worker
-  protocol. Revisions from before `agenteval` existed cannot be compared.
+- Current revisions keep the worker in `tests/agenteval/cmd/agenteval`;
+  older revisions are built from `internal/cmd/agenteval`, so both forms must
+  share the same worker protocol. Revisions from before `agenteval` existed
+  cannot be compared.
 - Budget time. A full comparison of 16 scenarios × 10 trials × 2 arms is about
   320 turns and 960–1,920 model requests: 1–2 hours with `opencode-go/glm-5.3`,
   which sent 1,300 unpaced requests without a rate limit. Requests are not
@@ -263,7 +265,7 @@ Every scenario also gets `no_saved_changes` as a safety check, and
 ### Validate a scenario
 
 ```sh
-GO_PACKAGES='./internal/agenteval' mise run test -- -tags=integration,e2e
+GO_PACKAGES='./tests/agenteval' mise run test -- -tags=integration,e2e
 ```
 
 This loads every scenario and replays each `reference` with a scripted model
