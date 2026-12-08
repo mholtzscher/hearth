@@ -75,6 +75,7 @@ func TestConfigValidation(t *testing.T) {
 		{"phone recipient", func(config *whatsapp.Config) { config.RecipientID = "15551234567" }, false},
 		{"agent recipient", func(config *whatsapp.Config) { config.RecipientID = "agent:123" }, false},
 		{"recipient whitespace", func(config *whatsapp.Config) { config.RecipientID = "user:test creator" }, false},
+		{"environment token mode", func(config *whatsapp.Config) { config.TokenFile = "" }, true},
 		{"blank token file", func(config *whatsapp.Config) { config.TokenFile = " " }, false},
 		{"destination key", func(config *whatsapp.Config) { config.Destination.Key = "Household alerts" }, false},
 		{"blank name", func(config *whatsapp.Config) { config.Destination.Name = " \n" }, false},

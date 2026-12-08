@@ -397,3 +397,26 @@ func TestInvalidConfigAndSecretsFailBeforeClaim(t *testing.T) {
 		t.Fatalf("invalid startup registered a destination: %+v %v", page, err)
 	}
 }
+
+func TestEnvironmentTokenSource(t *testing.T) {
+	for _, value := range []string{"", "bad token", "padded\n", strings.Repeat("x", 4097)} {
+		t.Setenv("WHATSAPP_AGENT_TOKEN", value)
+		if _, err := readToken(""); !errors.Is(err, ErrTokenUnavailable) {
+			t.Fatal("expected safe credential failure")
+		}
+	}
+	t.Setenv("WHATSAPP_AGENT_TOKEN", "env-fixture")
+	if got, err := readToken(""); err != nil || got != "env-fixture" {
+		t.Fatal("omitted token_file did not select environment token")
+	}
+	path := filepath.Join(t.TempDir(), "token")
+	if _, err := readToken(path); !errors.Is(err, ErrTokenUnavailable) {
+		t.Fatal("missing explicit file fell back to environment")
+	}
+	if err := os.WriteFile(path, []byte("file-fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readToken(path); err != nil || got != "file-fixture" {
+		t.Fatal("explicit file did not select file token")
+	}
+}

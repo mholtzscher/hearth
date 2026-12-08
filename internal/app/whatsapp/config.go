@@ -42,8 +42,8 @@ func (config Config) Validate() error {
 	if !whatsappadapter.ValidRecipientID(config.RecipientID) {
 		return errors.New("recipient_id must be one complete opaque user:<id> creator ID")
 	}
-	if strings.TrimSpace(config.TokenFile) == "" {
-		return errors.New("token_file is required")
+	if config.TokenFile != "" && strings.TrimSpace(config.TokenFile) == "" {
+		return errors.New("token_file must not be blank")
 	}
 	if err := platformconfig.ValidateSlug("destination key", config.Destination.Key); err != nil {
 		return err
@@ -56,6 +56,15 @@ func (config Config) Validate() error {
 }
 
 func readToken(path string) (string, error) {
+	// An explicit file selects file mode. Never fall back to an ambient token
+	// when that file is missing or invalid.
+	if path == "" {
+		token := os.Getenv("WHATSAPP_AGENT_TOKEN")
+		if !whatsappadapter.ValidToken(token) {
+			return "", ErrTokenUnavailable
+		}
+		return token, nil
+	}
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return "", ErrTokenUnavailable

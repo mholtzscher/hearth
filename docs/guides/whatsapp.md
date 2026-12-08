@@ -66,8 +66,12 @@ ignored `configs/whatsapp.yaml` for the default path, or pass another file with
 `--config`. Keep the file private. Configure:
 
 - `recipient_id`: the complete opaque `user:<id>` value from the setup lookup.
-- `token_file`: a separate regular file containing the agent token, with an
-  optional trailing newline.
+- Choose one token source: set `token_file` to a separate regular file (an
+  optional trailing newline is allowed), or omit `token_file` and inject
+  `WHATSAPP_AGENT_TOKEN` into the process environment from your secret manager.
+  An explicit file takes precedence and never falls back to the environment,
+  even if unreadable. An empty or malformed environment token fails startup.
+  Do not put the token value in YAML, command arguments, or logs.
 - `destination.key` and `destination.name`: the stable local key and display
   name that Core receives.
 
@@ -89,9 +93,9 @@ defaults. Flags are `--config`, `--adapter-id`, `--nats-url`, `--log-level`,
 `LOG_LEVEL`, `LOG_FORMAT`. The default `configs/whatsapp.yaml` is used only when
 neither `--config` nor `HEARTH_ADAPTER_WHATSAPP_CONFIG` is set, and it must
 exist. NATS defaults to `nats://127.0.0.1:4222`; logging defaults to info/text
-and is not YAML configuration. The recipient, token file, and destination are
-YAML-only, so the token cannot arrive through a command argument.
-Configuration and the token file are validated before a Session is claimed.
+and is not YAML configuration. The recipient, token-file path, and destination are
+YAML-only. There is no token command-line flag.
+Configuration and the selected credential are validated before a Session is claimed.
 Serving starts before registration and healthy reporting. Healthy means ready
 to serve, not a WhatsApp connectivity probe.
 
@@ -126,7 +130,7 @@ control characters, and within Core's 256-character receipt limit. Malformed or
 over-limit success is `unknown`/`invalid_response`. This receipt proves provider
 acceptance, not delivery to, or display on, the handset.
 
-A missing or malformed token file, or a token containing whitespace or control
+An unavailable token source, or a token containing whitespace or control
 characters, stops startup before the Session is claimed and logs the fixed
 `token_unavailable` diagnostic. It does not log the token, path, recipient, or
 raw error. A provider authentication refusal instead rejects that send and
@@ -165,7 +169,10 @@ Copy [the config example](../../configs/whatsapp.example.yaml) to an
 operator-managed `whatsapp.yaml`. Set `nats_url` to a reachable trusted-private
 address: container localhost does not point at the host. Mount the config
 read-only at `/etc/hearth/whatsapp.yaml` and pass
-`--config /etc/hearth/whatsapp.yaml`. Mount the agent token read-only at its
+`--config /etc/hearth/whatsapp.yaml`. For environment-based deployments, omit `token_file` and inject
+`WHATSAPP_AGENT_TOKEN` only into the adapter container. Treat access to
+container environment inspection as access to the secret. Recreate the
+container after rotating it. For file-based deployments, mount the token read-only at its
 configured `token_file`, such as `/run/secrets/whatsapp-agent-token`, with
 permissions that keep it readable by the process user. Neither private file
 belongs in Git.
