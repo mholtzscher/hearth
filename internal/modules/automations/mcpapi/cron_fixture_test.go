@@ -10,7 +10,7 @@ func assertInvalidCronNoWrite(
 	t *testing.T,
 	session *mcp.ClientSession,
 	definition map[string]any,
-	id, baseline string,
+	id, baseline, want string,
 ) {
 	t.Helper()
 	for _, tool := range []string{"create_automation", "replace_automation"} {
@@ -18,7 +18,12 @@ func assertInvalidCronNoWrite(
 		if tool == "replace_automation" {
 			args["automation_id"], args["expected_revision"] = id, 1
 		}
-		assertCronMCPValidationError(t, callAutomationTool(t, session, tool, args), definition)
+		result := callAutomationTool(t, session, tool, args)
+		text := toolErrorText(t, result)
+		structured := canonicalJSON(t, decodeStructuredInto[map[string]any](t, result))
+		if structured != want || canonicalJSON(t, exactJSONObject(t, text)) != want {
+			t.Fatalf("%s error = %s (text %s), want %s", tool, structured, text, want)
+		}
 	}
 	read := exactToolBody(t, callAutomationTool(t, session, "get_automation", map[string]any{"automation_id": id}))
 	if canonicalJSON(t, read) != baseline {

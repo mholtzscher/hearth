@@ -4,7 +4,6 @@ package mcpapi_test
 
 import (
 	"context"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -92,45 +91,32 @@ func TestCronInvalidDefinitionsDoNotWrite(t *testing.T) {
 		t,
 		exactToolBody(t, callAutomationTool(t, session, "get_automation", map[string]any{"automation_id": id})),
 	)
+	// The codec tests own the rejection matrix. These rows cover the two tool
+	// result shapes: a parser rejection and a located document rejection.
 	cases := []struct {
 		name       string
 		expression any
+		want       string
 	}{
-		{"empty", ""}, {"null", nil}, {"number", 7}, {"byte limit", strings.Repeat(" ", 513)},
-		{"UTF-8 byte limit before normalization", strings.Repeat("\u2003", 170) + "0 7 * * *"},
-		{"calendar date", "0 7 1 * *"}, {"calendar step", "0 7 * */1 *"},
-		{"seconds", "0 0 7 * * *"}, {"year", "0 0 7 * * * 2026"}, {"too few fields", "0 7 * *"},
-		{"descriptor", "@daily"}, {"interval", "@every 1h"}, {"timezone", "TZ=UTC 0 7 * * *"},
-		{"cron timezone", "CRON_TZ=UTC 0 7 * * *"}, {"question", "0 7 * * ?"},
-		{"last", "0 7 * * L"}, {"weekday extension", "0 7 * * 1W"}, {"nth weekday", "0 7 * * MON#2"},
-		{"minute bound", "60 7 * * *"}, {"hour bound", "0 24 * * *"}, {"Sunday seven", "0 7 * * 7"},
-		{"zero step", "*/0 7 * * *"}, {"wrapping range", "0 7 * * FRI-MON"},
-		{"empty comma item", "0, 7 * * *"}, {"bare step", "/15 7 * * *"},
+		{
+			name:       "calendar date",
+			expression: "0 7 1 * *",
+			want:       `{"failure_code":"invalid_automation","message":"invalid automation request"}`,
+		},
+		{
+			name:       "number",
+			expression: 7,
+			want: `{"diagnostics":[{"code":"invalid_definition","path":"/definition/triggers/0/expression"}],` +
+				`"failure_code":"invalid_automation","message":"invalid automation request",` +
+				`"path":"/triggers/0/expression"}`,
+		},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			definition["triggers"] = []any{map[string]any{"id": "daily", "kind": "cron", "expression": test.expression}}
-			assertInvalidCronNoWrite(t, session, definition, id, baseline)
+			assertInvalidCronNoWrite(t, session, definition, id, baseline, test.want)
 		})
 	}
-	for _, field := range []string{"entity_id", "for_seconds", "comparisons", "local_time", "weekdays", "hours", "minutes", "seconds", "dispositions"} {
-		t.Run("other family "+field, func(t *testing.T) {
-			definition["triggers"] = []any{
-				map[string]any{"id": "daily", "kind": "cron", "expression": "0 7 * * *", field: nil},
-			}
-			assertInvalidCronNoWrite(t, session, definition, id, baseline)
-		})
-	}
-	for _, kind := range []string{"clock_time", "time_pattern"} {
-		t.Run("unimplemented "+kind, func(t *testing.T) {
-			definition["triggers"] = []any{map[string]any{"id": "daily", "kind": kind, "expression": "0 7 * * *"}}
-			assertInvalidCronNoWrite(t, session, definition, id, baseline)
-		})
-	}
-	t.Run("missing expression", func(t *testing.T) {
-		definition["triggers"] = []any{map[string]any{"id": "daily", "kind": "cron"}}
-		assertInvalidCronNoWrite(t, session, definition, id, baseline)
-	})
 }
 
 func assertCronHistory(t *testing.T, session *mcp.ClientSession, id string) {
