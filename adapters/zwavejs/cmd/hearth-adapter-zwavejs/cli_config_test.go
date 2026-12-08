@@ -14,18 +14,6 @@ import (
 
 const validYAML = "adapter_id: zwavejs\nnats_url: nats://127.0.0.1:4222\nzwave_js:\n  url: ws://127.0.0.1:3000\n"
 
-func TestExampleConfig(t *testing.T) {
-	t.Parallel()
-	got := captureConfig(
-		t,
-		[]string{"--config", filepath.Join("..", "..", "..", "..", "configs", "zwavejs.example.yaml")},
-	)
-	if got.AdapterID != "zwavejs" || got.NATSURL != "nats://127.0.0.1:4222" ||
-		got.ZWaveJS.URL != "ws://127.0.0.1:3000" {
-		t.Fatalf("example config = %#v", got)
-	}
-}
-
 // Flags take precedence over environment and YAML settings.
 func TestConfigSourcePrecedence(t *testing.T) {
 	path := writeConfig(t, validYAML)

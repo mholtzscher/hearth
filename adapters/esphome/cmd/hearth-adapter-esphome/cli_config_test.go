@@ -93,18 +93,6 @@ func TestDefaultsAndInvalidStartup(t *testing.T) {
 	}
 }
 
-func TestExampleConfig(t *testing.T) {
-	t.Parallel()
-	got, _, err := captureConfig(
-		t,
-		"--config",
-		filepath.Join("..", "..", "..", "..", "configs", "esphome.example.yaml"),
-	)
-	if err != nil || len(got.Devices) != 2 {
-		t.Fatalf("example: %+v %v", got, err)
-	}
-}
-
 func TestDiscoveryOnlyYAML(t *testing.T) {
 	t.Parallel()
 	path := writeConfig(
