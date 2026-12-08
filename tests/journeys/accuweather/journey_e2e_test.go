@@ -135,10 +135,10 @@ func journeyConfig(t *testing.T, brokerURL string) accuweatherapp.Config {
 		t.Fatal(err)
 	}
 	var cfg accuweatherapp.Config
-	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+	if err = yaml.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := cfg.Validate(); err != nil {
+	if err = cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	cfg.NATSURL = brokerURL
