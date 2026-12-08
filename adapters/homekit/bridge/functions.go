@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mholtzscher/hearth/contracts/functionschema"
-	"github.com/mholtzscher/hearth/entitytypes/powerv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/contracts/functionschema"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/powerv1"
 )
 
 var (

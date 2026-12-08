@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mholtzscher/hearth/entitytypes"
+	"github.com/mholtzscher/hearth/sdk/entitytypes"
 )
 
 // TestCommandParametersErrorsLocateRejectedFields covers the model failure

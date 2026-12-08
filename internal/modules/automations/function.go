@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"regexp"
 
-	"github.com/mholtzscher/hearth/contracts/functionschema"
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
+	"github.com/mholtzscher/hearth/sdk/contracts/functionschema"
 )
 
 var functionFingerprintPattern = regexp.MustCompile(`^sha256-v1:[0-9a-f]{64}$`)

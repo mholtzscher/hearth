@@ -36,27 +36,29 @@ func writeFixtureModule(t *testing.T, root, temporary string) {
 	t.Helper()
 	goVersion := readGoVersion(t, root)
 	writeFile(t, filepath.Join(temporary, "go.mod"), fmt.Sprintf(
-		"module %s\n\ngo %s\n\nrequire github.com/mholtzscher/hearth v0.0.0\n\nreplace github.com/mholtzscher/hearth => %s\n",
+		"module %s\n\ngo %s\n\nrequire github.com/mholtzscher/hearth/sdk v0.0.0\n\nreplace github.com/mholtzscher/hearth/sdk => %s\n",
 		fixtureModule,
 		goVersion,
-		root,
+		filepath.Join(root, "sdk"),
 	))
 	copyDir(
 		t,
 		filepath.Join(root, "internal", "cmd", "entitytypegen", "testdata", "fixtures"),
-		filepath.Join(temporary, "entitytypes"),
+		filepath.Join(temporary, "sdk", "entitytypes"),
 	)
 	copyFile(
 		t,
-		filepath.Join(root, "entitytypes", "entitytype-manifest.schema.json"),
-		filepath.Join(temporary, "entitytypes", "entitytype-manifest.schema.json"),
+		filepath.Join(root, "sdk", "entitytypes", "entitytype-manifest.schema.json"),
+		filepath.Join(temporary, "sdk", "entitytypes", "entitytype-manifest.schema.json"),
+	)
+	// Generated codecs and catalog State fields validate against the authored
+	// annotation schema, so the fixture module carries the SDK copy.
+	copyFile(
+		t,
+		filepath.Join(root, "sdk", "entitytypes", "state-field-annotations.schema.json"),
+		filepath.Join(temporary, "sdk", "entitytypes", "state-field-annotations.schema.json"),
 	)
 	// Catalog behavior is a runtime copy of production code, so fixture
-	copyFile(
-		t,
-		filepath.Join(root, "entitytypes", "state-field-annotations.schema.json"),
-		filepath.Join(temporary, "entitytypes", "state-field-annotations.schema.json"),
-	)
 	// execution tracks it exactly; only the plain model types are scaffolded.
 	copyFile(
 		t,
@@ -73,13 +75,20 @@ func writeFixtureModule(t *testing.T, root, temporary string) {
 		filepath.Join(root, "internal", "cmd", "entitytypegen", "testdata", "fixturemodule", "devices_model.go"),
 		filepath.Join(temporary, "internal", "modules", "devices", "model.go"),
 	)
-	// Generated contract tests import the shared handwritten runner, so the
-	// fixture module carries it along. It depends only on the standard
+	// Generated entity-type contract tests import the SDK-internal runner,
+	// while generated facade and Core catalog tests import the public helper.
+	// The fixture module carries both copies so it exercises the rendered
+	// imports exactly as the real module does. Both depend only on the standard
 	// library, keeping offline module preparation intact.
 	copyDir(
 		t,
-		filepath.Join(root, "internal", "entitytypetest"),
-		filepath.Join(temporary, "internal", "entitytypetest"),
+		filepath.Join(root, "sdk", "internal", "entitytypetest"),
+		filepath.Join(temporary, "sdk", "internal", "entitytypetest"),
+	)
+	copyDir(
+		t,
+		filepath.Join(root, "sdk", "entitytypetest"),
+		filepath.Join(temporary, "sdk", "entitytypetest"),
 	)
 	// Generated facade tests also import sdk/adapter/adaptertest, which the
 	// replace directive resolves to this repository like sdk/adapter itself.
@@ -121,8 +130,8 @@ func runFixtureTests(t *testing.T, temporary string) {
 		"test",
 		"-count=1",
 		"-timeout=90s",
-		"./entitytypes/...",
-		"./sdk/...",
+		"./sdk/entitytypes/...",
+		"./sdk/adapter/...",
 		"./internal/modules/devices/...",
 	)
 	command.Dir = temporary

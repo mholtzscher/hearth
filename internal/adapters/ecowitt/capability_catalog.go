@@ -1,8 +1,8 @@
 package ecowitt
 
 import (
-	"github.com/mholtzscher/hearth/entitytypes/quantitykind"
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/quantitykind"
 )
 
 // deviceSlot is one configured Device slot. V1 models slots rather than

@@ -138,7 +138,7 @@ func TestInterpretationReferenceRolesCannotConflictAcrossFields(t *testing.T) {
 func TestStateFieldsDeriveRequiredAndOptionalInterpretation(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"numericsensor", "numericsetting", "brightness"} {
-		model, err := loadModel(filepath.Join(repoRoot(t), "entitytypes", name+"v1", "entitytype.json"))
+		model, err := loadModel(filepath.Join(repoRoot(t), "sdk", "entitytypes", name+"v1", "entitytype.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -239,7 +239,7 @@ func TestStateFieldsJSONIsOwnedAndChecked(t *testing.T) {
 
 func TestStateFieldsCatalogQuantityKindNames(t *testing.T) {
 	t.Parallel()
-	model, err := loadModel(filepath.Join(repoRoot(t), "entitytypes", "numericsensorv1", "entitytype.json"))
+	model, err := loadModel(filepath.Join(repoRoot(t), "sdk", "entitytypes", "numericsensorv1", "entitytype.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

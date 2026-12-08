@@ -10,8 +10,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/mholtzscher/hearth/entitytypes/lockv1"
 	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/lockv1"
 )
 
 const (

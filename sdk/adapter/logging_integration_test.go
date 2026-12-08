@@ -22,9 +22,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"go.opentelemetry.io/otel/trace"
 
-	contractsv1 "github.com/mholtzscher/hearth/contracts/v1"
-	"github.com/mholtzscher/hearth/internal/contracts/v1/natswire"
-	"github.com/mholtzscher/hearth/internal/platform/logging"
+	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
+	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
 
 type lockedWriter struct {
@@ -46,13 +45,8 @@ func (writer *lockedWriter) snapshot() string {
 
 func recordingLogger(t *testing.T, writer *lockedWriter) *slog.Logger {
 	t.Helper()
-	logger, err := logging.NewApplicationLogger(writer, "hearth-simulator", logging.LogOptions{
-		Level: "debug", Format: "json",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return logger
+	handler := slog.NewJSONHandler(writer, &slog.HandlerOptions{Level: slog.LevelDebug})
+	return slog.New(handler).With("app", "hearth-simulator", "pid", os.Getpid())
 }
 
 func parseLogRecords(t *testing.T, output string) []map[string]any {
@@ -522,12 +516,7 @@ func TestLoggingCommandProgressWithBlockedOptionalEvents(t *testing.T) {
 	server := startServer(t, -1, t.TempDir())
 	core := connectNATS(t, server.ClientURL())
 	writer := &lockedWriter{}
-	base, err := logging.NewApplicationLogger(writer, "hearth-simulator", logging.LogOptions{
-		Level: "debug", Format: "json",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	base := recordingLogger(t, writer)
 	blockContext, cancelBlock := context.WithCancel(context.Background())
 	defer cancelBlock()
 	blockingLogger := slog.New(&blockingOptionalCommandLogHandler{base: base.Handler(), blockOn: blockContext})
@@ -666,12 +655,7 @@ func TestConnectHeartbeatStartsBeforeClaimAnnouncement(t *testing.T) {
 	}
 
 	writer := &lockedWriter{}
-	base, err := logging.NewApplicationLogger(writer, "hearth-simulator", logging.LogOptions{
-		Level: "debug", Format: "json",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	base := recordingLogger(t, writer)
 	gate := &claimGateLogHandler{
 		base: base.Handler(), entered: make(chan struct{}), release: make(chan struct{}), once: &sync.Once{},
 	}
@@ -787,12 +771,7 @@ func TestLoggingObservationPublishedCarriesRestoredCommandSpan(t *testing.T) {
 	t.Parallel()
 	server := startServer(t, -1, t.TempDir())
 	writer := &lockedWriter{}
-	base, err := logging.NewApplicationLogger(writer, "hearth-simulator", logging.LogOptions{
-		Level: "debug", Format: "json",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	base := recordingLogger(t, writer)
 	capture := &spanCapturingLogHandler{base: base.Handler(), shared: &spanCaptureShared{}}
 	capturingLogger := slog.New(capture)
 	session := connectSessionWithLogger(t, server.ClientURL(), capturingLogger)

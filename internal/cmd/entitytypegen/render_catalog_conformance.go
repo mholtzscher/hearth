@@ -422,10 +422,10 @@ func renderCatalogConformanceTest(models []entityTypeModel, modulePath, moduleRo
 	generatedHeader(&source)
 	source.WriteString("package devices\n\n")
 	// The import block is declared in full and pruned by formatting, so the
-	// catalog test never maintains a conditional import list by hand, and it
-	// stays free of any sdk/adapter dependency.
+	// catalog test never maintains a conditional import list by hand. Core may
+	// import the public SDK test helper but never sdk/internal.
 	source.WriteString("import (\n\t\"testing\"\n\t\"time\"\n\n")
-	fmt.Fprintf(&source, "\t%s\n", strconv.Quote(modulePath+"/internal/entitytypetest"))
+	fmt.Fprintf(&source, "\t%s\n", strconv.Quote(modulePath+"/sdk/entitytypetest"))
 	source.WriteString(")\n\n")
 	source.WriteString("func TestGeneratedBuiltinCatalogWiring(t *testing.T) {\n")
 	source.WriteString("\tcatalog, err := NewBuiltinTypeCatalog()\n\tif err != nil { t.Fatal(err) }\n")

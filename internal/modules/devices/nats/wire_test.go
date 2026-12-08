@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	contractsv1 "github.com/mholtzscher/hearth/contracts/v1"
 	sdkadapter "github.com/mholtzscher/hearth/sdk/adapter"
+	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 )
 
 func TestCrossBinaryFixtures(t *testing.T) {

@@ -3,10 +3,10 @@ package esphome
 import (
 	"math"
 
-	contractcolorrgbv1 "github.com/mholtzscher/hearth/entitytypes/colorrgbv1"
 	"github.com/mholtzscher/hearth/internal/adapters/esphome/nativeapi"
 	sdkcolorrgbv1 "github.com/mholtzscher/hearth/sdk/adapter/colorrgbv1"
 	sdkenumsettingv1 "github.com/mholtzscher/hearth/sdk/adapter/enumsettingv1"
+	contractcolorrgbv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colorrgbv1"
 )
 
 const rgbChannelMaximum = 255

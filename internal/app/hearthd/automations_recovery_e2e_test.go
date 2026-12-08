@@ -13,12 +13,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
-	contractsv1 "github.com/mholtzscher/hearth/contracts/v1"
-	"github.com/mholtzscher/hearth/internal/contracts/v1/natswire"
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	automationsnats "github.com/mholtzscher/hearth/internal/modules/automations/nats"
 	devicesnats "github.com/mholtzscher/hearth/internal/modules/devices/nats"
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
+	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
+	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
 
 // Fixed canonical identities for the two recovery facts. They are distinct fact

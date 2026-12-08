@@ -21,9 +21,9 @@ import (
 	"github.com/mholtzscher/hearth/internal/adapters/esphome/nativeapi/apipb"
 	"github.com/mholtzscher/hearth/internal/adapters/esphome/nativeapi/nativeapitest"
 	esphomeapp "github.com/mholtzscher/hearth/internal/app/esphome"
-	"github.com/mholtzscher/hearth/internal/contracts/v1/natswire"
 	"github.com/mholtzscher/hearth/internal/modules/devices/httpapi"
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
+	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
 
 // This synthetic API 1.19 peer models the cached 2026.10.2 capabilities; it

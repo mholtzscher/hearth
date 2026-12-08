@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	contractcolorhsv1 "github.com/mholtzscher/hearth/entitytypes/colorhsv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/typed"
+	contractcolorhsv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colorhsv1"
 )
 
 type Support = contractcolorhsv1.Support

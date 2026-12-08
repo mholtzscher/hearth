@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	contractenumsettingv1 "github.com/mholtzscher/hearth/entitytypes/enumsettingv1"
-	contractnumericsettingv1 "github.com/mholtzscher/hearth/entitytypes/numericsettingv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	contractenumsettingv1 "github.com/mholtzscher/hearth/sdk/entitytypes/enumsettingv1"
+	contractnumericsettingv1 "github.com/mholtzscher/hearth/sdk/entitytypes/numericsettingv1"
 )
 
 func mustStartupState(t *testing.T, mode string, value *float64, choice *string) contractnumericsettingv1.State {

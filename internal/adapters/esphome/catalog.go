@@ -4,8 +4,8 @@ import (
 	"math"
 	"unicode/utf8"
 
-	"github.com/mholtzscher/hearth/entitytypes/quantitykind"
-	"github.com/mholtzscher/hearth/entitytypes/quantityscale"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/quantitykind"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/quantityscale"
 )
 
 // routeKind is the Hearth Entity type and translation one route provides.

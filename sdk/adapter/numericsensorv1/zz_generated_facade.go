@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	contractnumericsensorv1 "github.com/mholtzscher/hearth/entitytypes/numericsensorv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/typed"
+	contractnumericsensorv1 "github.com/mholtzscher/hearth/sdk/entitytypes/numericsensorv1"
 )
 
 type Support = contractnumericsensorv1.Support

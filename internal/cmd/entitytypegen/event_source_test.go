@@ -22,7 +22,7 @@ func writeEventSourceFixture(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	writeManifestSchema(t, root)
-	directory := filepath.Join(root, "entitytypes", "fixtureeventv1")
+	directory := filepath.Join(root, "sdk", "entitytypes", "fixtureeventv1")
 	if err := os.MkdirAll(directory, 0o755); err != nil {
 		t.Fatal(err)
 	}

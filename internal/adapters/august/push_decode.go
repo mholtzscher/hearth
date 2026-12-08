@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/mholtzscher/hearth/entitytypes/lockv1"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/lockv1"
 )
 
 // The pinned august-yale subscriber passes top-level status/doorState through;

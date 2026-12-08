@@ -14,7 +14,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
-	"github.com/mholtzscher/hearth/entitytypes/quantitykind"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/quantitykind"
 )
 
 var fieldTokenPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
@@ -154,7 +154,7 @@ func validateInterpretationRoles(fields []stateFieldModel) error {
 }
 
 func compileAnnotationSchema(root string) (*jsonschema.Schema, error) {
-	raw, err := os.ReadFile(filepath.Join(root, "entitytypes", "state-field-annotations.schema.json"))
+	raw, err := os.ReadFile(filepath.Join(root, "sdk", "entitytypes", "state-field-annotations.schema.json"))
 	if err != nil {
 		return nil, fmt.Errorf("read hearth annotation schema: %w", err)
 	}

@@ -233,7 +233,7 @@ func renderCodecs(model entityTypeModel) output {
 	generatedHeader(&source)
 	fmt.Fprintf(&source, "package %s\n\n", model.Package)
 	source.WriteString(
-		"import (\n\t\"embed\"\n\t\"encoding/json\"\n\t\"fmt\"\n\t\"sync\"\n\n\t\"github.com/mholtzscher/hearth/entitytypes\"\n)\n\n",
+		"import (\n\t\"embed\"\n\t\"encoding/json\"\n\t\"fmt\"\n\t\"sync\"\n\n\t\"github.com/mholtzscher/hearth/sdk/entitytypes\"\n)\n\n",
 	)
 	source.WriteString("const (\n")
 	fmt.Fprintf(&source, "\tStateSchemaID = %s\n", strconv.Quote(model.StateSchema.ID))

@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"time"
 
-	contractcolorxyv1 "github.com/mholtzscher/hearth/entitytypes/colorxyv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdkcolorxyv1 "github.com/mholtzscher/hearth/sdk/adapter/colorxyv1"
 	"github.com/mholtzscher/hearth/sdk/adapter/typed"
+	contractcolorxyv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colorxyv1"
 )
 
 // newColorXYPlan builds the native XY chromaticity translation for one color

@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"sync"
 
-	contractenumactionv1 "github.com/mholtzscher/hearth/entitytypes/enumactionv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/typed"
+	contractenumactionv1 "github.com/mholtzscher/hearth/sdk/entitytypes/enumactionv1"
 )
 
 type Support = contractenumactionv1.Support

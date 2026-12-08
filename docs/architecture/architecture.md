@@ -46,7 +46,10 @@ language-neutral. JSON Schemas and Entity-type manifests are
 authoritative for support, State, parameters, operation deadlines and outcome
 rules. The build derives the Core catalog, scalar State fields, and typed Go SDK
 facades from those definitions; concrete Entity types are not handwritten Go.
-See [Entity types](../../entitytypes/) and [wire schemas](../../contracts/v1/).
+The [Go SDK](../../sdk/go.mod) can build and test on its own; Core and Go adapters
+consume it, not the reverse. Regeneration runs at the repository root because
+one set of manifests produces both SDK code and the Core catalog.
+See [Entity types](../../sdk/entitytypes/) and [wire schemas](../../sdk/contracts/v1/).
 
 ### Identity and Adapter Sessions
 

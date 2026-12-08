@@ -16,10 +16,10 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	contractsv1 "github.com/mholtzscher/hearth/contracts/v1"
-	"github.com/mholtzscher/hearth/internal/contracts/v1/natswire"
 	"github.com/mholtzscher/hearth/internal/modules/notifications"
 	notificationnats "github.com/mholtzscher/hearth/internal/modules/notifications/nats"
+	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
+	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
 
 func TestRegistrationFaultDiagnosticsPreserveNoReplyAndPrivacy(t *testing.T) {

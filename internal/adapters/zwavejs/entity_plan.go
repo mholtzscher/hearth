@@ -10,11 +10,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	contractbrightnessv1 "github.com/mholtzscher/hearth/entitytypes/brightnessv1"
-	contractpowerv1 "github.com/mholtzscher/hearth/entitytypes/powerv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdkbrightnessv1 "github.com/mholtzscher/hearth/sdk/adapter/brightnessv1"
 	sdkpowerv1 "github.com/mholtzscher/hearth/sdk/adapter/powerv1"
+	contractbrightnessv1 "github.com/mholtzscher/hearth/sdk/entitytypes/brightnessv1"
+	contractpowerv1 "github.com/mholtzscher/hearth/sdk/entitytypes/powerv1"
 )
 
 const (

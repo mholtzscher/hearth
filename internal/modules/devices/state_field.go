@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/mholtzscher/hearth/entitytypes/quantitykind"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/quantitykind"
 )
 
 // ErrEntityInterpretationImmutable rejects changes that would reinterpret retained State.

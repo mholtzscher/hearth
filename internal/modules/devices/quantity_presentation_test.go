@@ -6,9 +6,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/mholtzscher/hearth/entitytypes/quantityscale"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	"github.com/mholtzscher/hearth/internal/modules/household"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/quantityscale"
 )
 
 func quantityView(id devices.EntityTypeID, support, value string) devices.EntityWithState {

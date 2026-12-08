@@ -7,10 +7,10 @@ import (
 	"sync"
 	"time"
 
-	contractenumsettingv1 "github.com/mholtzscher/hearth/entitytypes/enumsettingv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdkenumsettingv1 "github.com/mholtzscher/hearth/sdk/adapter/enumsettingv1"
 	"github.com/mholtzscher/hearth/sdk/adapter/typed"
+	contractenumsettingv1 "github.com/mholtzscher/hearth/sdk/entitytypes/enumsettingv1"
 )
 
 const powerOnBehaviorExposeName = "power_on_behavior"

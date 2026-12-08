@@ -94,10 +94,10 @@ func renderBehavior(model entityTypeModel) output {
 func behaviorImports(model entityTypeModel, hasValidation, isComparable bool) []string {
 	var imports []string
 	if hasQuantityReference(model.StateFields) {
-		imports = append(imports, "github.com/mholtzscher/hearth/entitytypes/quantitykind")
+		imports = append(imports, "github.com/mholtzscher/hearth/sdk/entitytypes/quantitykind")
 	}
 	if hasQuantityScale(model.StateFields) {
-		imports = append(imports, "github.com/mholtzscher/hearth/entitytypes/quantityscale")
+		imports = append(imports, "github.com/mholtzscher/hearth/sdk/entitytypes/quantityscale")
 	}
 	if model.ValidationPackage != "" {
 		imports = append(imports, model.ValidationPackage)

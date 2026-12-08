@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mholtzscher/hearth/internal/contracts/v1/natswire"
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
 
 const (

@@ -6,15 +6,6 @@ import (
 	"math"
 	"time"
 
-	contractbinarysensorv1 "github.com/mholtzscher/hearth/entitytypes/binarysensorv1"
-	contractbrightnessv1 "github.com/mholtzscher/hearth/entitytypes/brightnessv1"
-	contractcolorrgbv1 "github.com/mholtzscher/hearth/entitytypes/colorrgbv1"
-	contractcoverv1 "github.com/mholtzscher/hearth/entitytypes/coverv1"
-	contractnumericsettingv1 "github.com/mholtzscher/hearth/entitytypes/numericsettingv1"
-	contractpowerv1 "github.com/mholtzscher/hearth/entitytypes/powerv1"
-	contractpressurev1 "github.com/mholtzscher/hearth/entitytypes/pressurev1"
-	contractrelativehumidityv1 "github.com/mholtzscher/hearth/entitytypes/relativehumidityv1"
-	contracttemperaturev1 "github.com/mholtzscher/hearth/entitytypes/temperaturev1"
 	"github.com/mholtzscher/hearth/internal/adapters/esphome/nativeapi"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdkbinarysensorv1 "github.com/mholtzscher/hearth/sdk/adapter/binarysensorv1"
@@ -31,6 +22,15 @@ import (
 	sdktemperaturev1 "github.com/mholtzscher/hearth/sdk/adapter/temperaturev1"
 	sdktextsensorv1 "github.com/mholtzscher/hearth/sdk/adapter/textsensorv1"
 	sdkthermostatv1 "github.com/mholtzscher/hearth/sdk/adapter/thermostatv1"
+	contractbinarysensorv1 "github.com/mholtzscher/hearth/sdk/entitytypes/binarysensorv1"
+	contractbrightnessv1 "github.com/mholtzscher/hearth/sdk/entitytypes/brightnessv1"
+	contractcolorrgbv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colorrgbv1"
+	contractcoverv1 "github.com/mholtzscher/hearth/sdk/entitytypes/coverv1"
+	contractnumericsettingv1 "github.com/mholtzscher/hearth/sdk/entitytypes/numericsettingv1"
+	contractpowerv1 "github.com/mholtzscher/hearth/sdk/entitytypes/powerv1"
+	contractpressurev1 "github.com/mholtzscher/hearth/sdk/entitytypes/pressurev1"
+	contractrelativehumidityv1 "github.com/mholtzscher/hearth/sdk/entitytypes/relativehumidityv1"
+	contracttemperaturev1 "github.com/mholtzscher/hearth/sdk/entitytypes/temperaturev1"
 )
 
 // errUnprojectable reports a state the route's Entity type cannot carry, such as an out-of-range value.

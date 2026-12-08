@@ -7,9 +7,9 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	contractsv1 "github.com/mholtzscher/hearth/contracts/v1"
 	automationsnats "github.com/mholtzscher/hearth/internal/modules/automations/nats"
 	platformnats "github.com/mholtzscher/hearth/internal/platform/nats"
+	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 )
 
 // automationActivity gives readiness a read-only view of Device Fact consumption.

@@ -7,9 +7,9 @@ import (
 	"io"
 	"time"
 
-	"github.com/mholtzscher/hearth/contracts/functionschema"
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/adapters/sqlite/dbsqlc"
+	"github.com/mholtzscher/hearth/sdk/contracts/functionschema"
 )
 
 func decodeFunctionJSON(raw string, target any) error {

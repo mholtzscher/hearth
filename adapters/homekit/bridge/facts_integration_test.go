@@ -15,9 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mholtzscher/hearth/adapters/homekit/bridge"
-	"github.com/mholtzscher/hearth/internal/contracts/v1/natswire"
 	devicesnats "github.com/mholtzscher/hearth/internal/modules/devices/nats"
 	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
+	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
 
 func TestFactFeedDeliversEntityEventsInOrderWithObservations(t *testing.T) {

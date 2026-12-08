@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/mholtzscher/hearth/entitytypes"
+	"github.com/mholtzscher/hearth/sdk/entitytypes"
 )
 
 var operationNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)

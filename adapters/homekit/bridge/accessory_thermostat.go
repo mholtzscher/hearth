@@ -7,7 +7,7 @@ import (
 	"github.com/brutella/hap/characteristic"
 	"github.com/brutella/hap/service"
 
-	"github.com/mholtzscher/hearth/entitytypes/thermostatv1"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/thermostatv1"
 )
 
 func mapThermostat(b *accessoryBuilder) error {

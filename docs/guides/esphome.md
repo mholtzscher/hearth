@@ -93,7 +93,7 @@ Identity uses MAC, platform, and upstream entity name. Address changes preserve
 identity, but a firmware entity rename creates a new Entity and leaves the old
 one unavailable. Retarget dashboards and Automations after a rename. Overrides
 cannot enable unsupported types. See [architecture](../architecture/architecture.md),
-the [Entity schemas](../../entitytypes/), and
+the [Entity schemas](../../sdk/entitytypes/), and
 [ESPHome thermostats](esphome-thermostat.md) for capabilities and operation
 details.
 

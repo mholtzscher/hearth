@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mholtzscher/hearth/internal/entitytypetest"
+	"github.com/mholtzscher/hearth/sdk/entitytypetest"
 )
 
 func TestGeneratedBuiltinCatalogWiring(t *testing.T) {

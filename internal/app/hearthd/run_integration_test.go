@@ -14,8 +14,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	contractsv1 "github.com/mholtzscher/hearth/contracts/v1"
-	contractpowerv1 "github.com/mholtzscher/hearth/entitytypes/powerv1"
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	adaptersnats "github.com/mholtzscher/hearth/internal/modules/adapters/nats"
 	automationsnats "github.com/mholtzscher/hearth/internal/modules/automations/nats"
@@ -27,6 +25,8 @@ import (
 	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdkpowerv1 "github.com/mholtzscher/hearth/sdk/adapter/powerv1"
+	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
+	contractpowerv1 "github.com/mholtzscher/hearth/sdk/entitytypes/powerv1"
 )
 
 //nolint:gocognit,gocyclo,cyclop // The durable transport lifecycle is clearer as one integration test.

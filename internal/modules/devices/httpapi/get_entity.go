@@ -9,8 +9,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/mholtzscher/hearth/entitytypes/quantityscale"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/quantityscale"
 )
 
 func registerGetEntity(api huma.API, handler *handler) {

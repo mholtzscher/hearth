@@ -8,10 +8,10 @@ import (
 	"math"
 	"time"
 
-	contractcolortempv1 "github.com/mholtzscher/hearth/entitytypes/colortempv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdkcolortempv1 "github.com/mholtzscher/hearth/sdk/adapter/colortempv1"
 	"github.com/mholtzscher/hearth/sdk/adapter/typed"
+	contractcolortempv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colortempv1"
 )
 
 const (

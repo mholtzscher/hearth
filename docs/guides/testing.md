@@ -89,12 +89,12 @@ Use existing mise tasks, selecting owning packages and affected consumers.
 Shared schema, codec, SDK, and module-contract changes require consumer checks.
 
 ```sh
-GO_PACKAGES='./contracts/functionschema' mise run test
-GO_PACKAGES='./entitytypes' mise run test -- -run '^TestJSONCodec' -count=1
+GO_PACKAGES='./sdk/contracts/functionschema' mise run test
+GO_PACKAGES='./sdk/entitytypes' mise run test -- -run '^TestJSONCodec' -count=1
 GO_PACKAGES='./internal/modules/automations' mise run test -- -tags=integration
 GO_PACKAGES='./internal/app/hearthd' mise run test -- -tags=integration,e2e
-GO_PACKAGES='./contracts/functionschema' mise run --skip-deps lint
-GO_PACKAGES='./contracts/functionschema' mise run --skip-deps vet
+GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps lint
+GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps vet
 ```
 
 - Local `test` defaults to untagged units, without race instrumentation or

@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	contractsv1 "github.com/mholtzscher/hearth/contracts/v1"
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 )
 
 func TestCommandSenderDispatchesValidatedCorrelatedRequests(t *testing.T) {

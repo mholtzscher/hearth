@@ -21,7 +21,7 @@ func renderCatalog(models []entityTypeModel, modulePath string, moduleRoot strin
 			&source,
 			"\tcontract%s %s\n",
 			model.Package,
-			strconv.Quote(modulePath+"/entitytypes/"+model.Package),
+			strconv.Quote(modulePath+"/sdk/entitytypes/"+model.Package),
 		)
 	}
 	source.WriteString(")\n\n")

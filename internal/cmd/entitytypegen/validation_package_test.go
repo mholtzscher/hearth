@@ -40,12 +40,12 @@ func TestValidationPackageRunsAfterGeneratedRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if model.ValidationPackage != "example.test/entitytypes/examplecheck" {
+	if model.ValidationPackage != "example.test/sdk/entitytypes/examplecheck" {
 		t.Fatalf("validation package = %q", model.ValidationPackage)
 	}
 	text := string(renderBehavior(model).content)
 	for _, want := range []string{
-		`"example.test/entitytypes/examplecheck"`,
+		`"example.test/sdk/entitytypes/examplecheck"`,
 		"if err := examplecheck.ValidateState(support, state); err != nil { return err }\n\treturn nil\n}",
 		"if err := examplecheck.ValidateSupport(support); err != nil { return err }\n\treturn nil\n}",
 	} {
@@ -68,7 +68,7 @@ func TestValidationPackageRejectsAuthoringMistakes(t *testing.T) {
 				t.Helper()
 				patchManifestTopLevel(t, manifestPath, "validation_package", "nowhere")
 			},
-			wantErr: `validation_package "nowhere" has no directory entitytypes/nowhere`,
+			wantErr: `validation_package "nowhere" has no directory sdk/entitytypes/nowhere`,
 		},
 		{
 			name: "package is an Entity type",

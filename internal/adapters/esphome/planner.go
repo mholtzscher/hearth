@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 
-	contractnumericsensorv1 "github.com/mholtzscher/hearth/entitytypes/numericsensorv1"
 	"github.com/mholtzscher/hearth/internal/adapters/esphome/nativeapi"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdkbinarysensorv1 "github.com/mholtzscher/hearth/sdk/adapter/binarysensorv1"
@@ -21,6 +20,7 @@ import (
 	sdktemperaturev1 "github.com/mholtzscher/hearth/sdk/adapter/temperaturev1"
 	sdktextsensorv1 "github.com/mholtzscher/hearth/sdk/adapter/textsensorv1"
 	sdkthermostatv1 "github.com/mholtzscher/hearth/sdk/adapter/thermostatv1"
+	contractnumericsensorv1 "github.com/mholtzscher/hearth/sdk/entitytypes/numericsensorv1"
 )
 
 const (

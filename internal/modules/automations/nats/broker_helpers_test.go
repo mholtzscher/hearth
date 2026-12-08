@@ -10,9 +10,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/mholtzscher/hearth/internal/contracts/v1/natswire"
 	platformnats "github.com/mholtzscher/hearth/internal/platform/nats"
 	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
+	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
 
 // publishDeviceFact includes Nats-Msg-Id and returns the broker's duplicate indication.

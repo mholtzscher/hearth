@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	contractenumsettingv1 "github.com/mholtzscher/hearth/entitytypes/enumsettingv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/typed"
+	contractenumsettingv1 "github.com/mholtzscher/hearth/sdk/entitytypes/enumsettingv1"
 )
 
 type Support = contractenumsettingv1.Support

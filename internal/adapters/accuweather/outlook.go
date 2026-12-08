@@ -4,10 +4,10 @@ import (
 	"context"
 	"time"
 
-	contractdailyoutlookv1 "github.com/mholtzscher/hearth/entitytypes/dailyoutlookv1"
-	"github.com/mholtzscher/hearth/entitytypes/quantitykind"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/dailyoutlookv1"
+	contractdailyoutlookv1 "github.com/mholtzscher/hearth/sdk/entitytypes/dailyoutlookv1"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/quantitykind"
 )
 
 const outlookKey = "allergy-outlook"

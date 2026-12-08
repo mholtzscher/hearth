@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 
-	contractlockv1 "github.com/mholtzscher/hearth/entitytypes/lockv1"
 	"github.com/mholtzscher/hearth/internal/adapters/esphome/nativeapi"
 	sdklockv1 "github.com/mholtzscher/hearth/sdk/adapter/lockv1"
+	contractlockv1 "github.com/mholtzscher/hearth/sdk/entitytypes/lockv1"
 )
 
 func lockSupport(control bool) sdklockv1.Support {

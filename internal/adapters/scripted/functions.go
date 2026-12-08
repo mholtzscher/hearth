@@ -11,9 +11,9 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/mholtzscher/hearth/contracts/functionschema"
 	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/contracts/functionschema"
 )
 
 const (

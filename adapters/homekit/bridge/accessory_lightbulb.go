@@ -4,7 +4,7 @@ import (
 	"github.com/brutella/hap/characteristic"
 	"github.com/brutella/hap/service"
 
-	"github.com/mholtzscher/hearth/entitytypes/colortempv1"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/colortempv1"
 )
 
 func mapLightbulb(b *accessoryBuilder) error {

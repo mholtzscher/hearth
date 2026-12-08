@@ -9,8 +9,8 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	contractsv1 "github.com/mholtzscher/hearth/contracts/v1"
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
+	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 )
 
 // Only persistence outcomes are simulated; delivery and PubAck use JetStream.

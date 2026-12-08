@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	contractcolorhsv1 "github.com/mholtzscher/hearth/entitytypes/colorhsv1"
-	contractcolortempv1 "github.com/mholtzscher/hearth/entitytypes/colortempv1"
-	contractcolorxyv1 "github.com/mholtzscher/hearth/entitytypes/colorxyv1"
-	contractnumericsettingv1 "github.com/mholtzscher/hearth/entitytypes/numericsettingv1"
+	contractcolorhsv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colorhsv1"
+	contractcolortempv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colortempv1"
+	contractcolorxyv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colorxyv1"
+	contractnumericsettingv1 "github.com/mholtzscher/hearth/sdk/entitytypes/numericsettingv1"
 )
 
 // contractContributions uses production discovery, including family merge

@@ -10,11 +10,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/mholtzscher/hearth/entitytypes"
-	contractthermostatv1 "github.com/mholtzscher/hearth/entitytypes/thermostatv1"
 	"github.com/mholtzscher/hearth/internal/adapters/esphome/nativeapi"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdkthermostatv1 "github.com/mholtzscher/hearth/sdk/adapter/thermostatv1"
+	"github.com/mholtzscher/hearth/sdk/entitytypes"
+	contractthermostatv1 "github.com/mholtzscher/hearth/sdk/entitytypes/thermostatv1"
 )
 
 const (

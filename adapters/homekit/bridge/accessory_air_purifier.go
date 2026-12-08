@@ -6,7 +6,7 @@ import (
 	"github.com/brutella/hap/characteristic"
 	"github.com/brutella/hap/service"
 
-	"github.com/mholtzscher/hearth/entitytypes/enumsettingv1"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/enumsettingv1"
 )
 
 func mapAirPurifier(b *accessoryBuilder) error {

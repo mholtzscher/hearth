@@ -3,11 +3,11 @@ package accuweather
 import (
 	"time"
 
-	contractnumericsensorv1 "github.com/mholtzscher/hearth/entitytypes/numericsensorv1"
-	"github.com/mholtzscher/hearth/entitytypes/quantitykind"
-	"github.com/mholtzscher/hearth/entitytypes/quantityscale"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/numericsensorv1"
+	contractnumericsensorv1 "github.com/mholtzscher/hearth/sdk/entitytypes/numericsensorv1"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/quantitykind"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/quantityscale"
 )
 
 const (

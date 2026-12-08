@@ -393,7 +393,7 @@ when registration's reply was ambiguous.
 
 ## Schema and size limits
 
-Both Core and SDK use `contracts/functionschema` and `jsonschema/v6`. Values have
+Both Core and SDK use `sdk/contracts/functionschema` and `jsonschema/v6`. Values have
 object roots. The boundary rejects duplicate keys, invalid UTF-8, trailing JSON,
 unsupported schemas, and invalid values without coercion. Normalization sorts
 keys, removes insignificant whitespace, and preserves number literals.
@@ -404,20 +404,20 @@ bytes, including integers above 2^53 and tiny values that underflow float64.
 For example, `9007199254740993` and `1e-10000` are supported; `1e400` is not.
 
 Current schema and value bounds live in
-[`contracts/functionschema`](../../contracts/functionschema/schema.go), with
+[`sdk/contracts/functionschema`](../../sdk/contracts/functionschema/schema.go), with
 catalog and envelope bounds in the
 [SDK Function contract](../../sdk/adapter/functions.go) and
 [HTTP invocation handler](../../internal/modules/adapters/httpapi/invoke_adapter_function.go).
 
 The root schema must declare `type: "object"`; nested types may include `null`.
-The [schema profile](../../contracts/functionschema/schema.go) defines the supported
+The [schema profile](../../sdk/contracts/functionschema/schema.go) defines the supported
 keywords.
 
 The optional `$schema` must identify draft 2020-12. References, definitions,
 composition, patterns, custom formats, defaults, and network/file loading are
 unsupported. Unknown keywords reject at schema positions; property names and
 literal `const`/`enum` objects remain data. The strict wire envelopes live in
-`contracts/v1/adapter-function-*.schema.json`; `contracts/functionschema` owns
+`sdk/contracts/v1/adapter-function-*.schema.json`; `sdk/contracts/functionschema` owns
 the compilation, normalization, and value limits shared by Core and the SDK.
 
 ## Upgrade and rollback

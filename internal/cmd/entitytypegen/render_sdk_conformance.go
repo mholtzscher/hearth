@@ -28,7 +28,7 @@ func renderFacadeConformanceTest(model entityTypeModel, modulePath string) outpu
 	source.WriteString("\t\"time\"\n\n")
 	source.WriteString("\t\"github.com/mholtzscher/hearth/sdk/adapter\"\n")
 	source.WriteString("\t\"github.com/mholtzscher/hearth/sdk/adapter/adaptertest\"\n")
-	fmt.Fprintf(&source, "\t%s\n", strconv.Quote(modulePath+"/internal/entitytypetest"))
+	fmt.Fprintf(&source, "\t%s\n", strconv.Quote(modulePath+"/sdk/entitytypetest"))
 	source.WriteString(")\n\n")
 	if model.Stateless {
 		writeStatelessOmissionTest(&source, model)

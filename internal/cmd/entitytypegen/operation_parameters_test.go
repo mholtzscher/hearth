@@ -151,7 +151,7 @@ func copyOperationFixture(t *testing.T) string {
 		t.Fatal(err)
 	}
 	writeManifestSchema(t, root)
-	dir := filepath.Join(root, "entitytypes", "fixturemultiv1")
+	dir := filepath.Join(root, "sdk", "entitytypes", "fixturemultiv1")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

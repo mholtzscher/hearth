@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	contractpressurev1 "github.com/mholtzscher/hearth/entitytypes/pressurev1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/typed"
+	contractpressurev1 "github.com/mholtzscher/hearth/sdk/entitytypes/pressurev1"
 )
 
 type Support = contractpressurev1.Support

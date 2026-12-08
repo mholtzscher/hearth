@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/mholtzscher/hearth/entitytypes"
-	thermostat "github.com/mholtzscher/hearth/entitytypes/thermostatv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/entitytypes"
+	thermostat "github.com/mholtzscher/hearth/sdk/entitytypes/thermostatv1"
 )
 
 func validateEntityCommand(entity *scriptedEntity, command adapter.Command) error {

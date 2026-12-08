@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/mholtzscher/hearth/contracts/functionschema"
+	"github.com/mholtzscher/hearth/sdk/contracts/functionschema"
 )
 
 var functionReasonPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,127}$`)

@@ -80,7 +80,7 @@ and charts and compares as a plain number in dashboards, history and Automation
 conditions, such as "tree pollen level is at least 4".
 
 Each level's support declares a category
-[scale](../../entitytypes/README.md#scales) that names every level, so
+[scale](../../sdk/entitytypes/README.md#scales) that names every level, so
 dashboards and the agent show words rather than a bare number:
 
 | Level | Pollen and mold | Air quality |

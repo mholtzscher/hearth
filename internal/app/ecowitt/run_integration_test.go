@@ -23,7 +23,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	contractsv1 "github.com/mholtzscher/hearth/contracts/v1"
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	adaptersnats "github.com/mholtzscher/hearth/internal/modules/adapters/nats"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
@@ -32,6 +31,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 	"github.com/mholtzscher/hearth/internal/platform/mosquitto/mosquittotest"
 	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
+	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 )
 
 // Constants shared with the sanitized real capture and the example config.

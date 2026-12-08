@@ -4,12 +4,12 @@ import (
 	"context"
 	"strconv"
 
-	contractnumericsensorv1 "github.com/mholtzscher/hearth/entitytypes/numericsensorv1"
-	"github.com/mholtzscher/hearth/entitytypes/quantityscale"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/enumsettingv1"
 	"github.com/mholtzscher/hearth/sdk/adapter/numericsensorv1"
 	"github.com/mholtzscher/hearth/sdk/adapter/powerv1"
+	contractnumericsensorv1 "github.com/mholtzscher/hearth/sdk/entitytypes/numericsensorv1"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/quantityscale"
 )
 
 // An entityPlan keeps each capability's descriptor, report and typed route together.

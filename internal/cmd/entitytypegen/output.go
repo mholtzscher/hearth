@@ -74,7 +74,7 @@ func applyOutputs(root string, outputs []output, check bool) error {
 			continue
 		}
 		if check {
-			return fmt.Errorf("generated file %s is orphaned; run go generate ./entitytypes", path)
+			return fmt.Errorf("generated file %s is orphaned; run mise run --skip-deps generate", path)
 		}
 		if err := os.Remove(path); err != nil {
 			return err
@@ -91,7 +91,7 @@ func applyOutputs(root string, outputs []output, check bool) error {
 //nolint:gocognit // Ownership discovery checks Go markers and the explicit JSON output paths together.
 func ownedGeneratedFiles(root string) ([]string, error) {
 	patterns := []string{
-		filepath.Join(root, "entitytypes", "*", "zz_generated_*.go"),
+		filepath.Join(root, "sdk", "entitytypes", "*", "zz_generated_*.go"),
 		filepath.Join(root, "sdk", "adapter", "*", "zz_generated_*.go"),
 		filepath.Join(root, "internal", "modules", "devices", "zz_generated_entitytypes*.go"),
 	}

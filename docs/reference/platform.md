@@ -14,7 +14,7 @@ which owner to start from.
 | Serve plain Core NATS request/reply | [`nats.RequestReplyServer`](../../internal/platform/nats/requestreply.go) | [Adapters session endpoints](../../internal/modules/adapters/nats/session.go), [notification registration](../../internal/modules/notifications/nats/registration.go) |
 | Manage a provisioned JetStream consumer | [`nats.Consumer`](../../internal/platform/nats/managed_consumer.go) | [Entity Event ingestion](../../internal/modules/devices/nats/entity_event.go) |
 | Publish durable module-owned outbox work | [`outbox.Relay`](../../internal/platform/outbox/relay.go) | [Device Facts](../../internal/modules/devices/nats/device_fact_relay.go), [Adapter health](../../internal/modules/adapters/nats/health_relay.go) |
-| Encode Hearth envelopes, parse subjects, or propagate tracing | [`natswire`](../../internal/contracts/v1/natswire) | The module NATS transports above |
+| Encode Hearth envelopes, parse subjects, or propagate tracing | [`natswire`](../../sdk/contracts/v1/natswire) | The module NATS transports above |
 
 ## Joining and cancellation are different
 

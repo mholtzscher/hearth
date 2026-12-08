@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	contractenumeventv1 "github.com/mholtzscher/hearth/entitytypes/enumeventv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	contractenumeventv1 "github.com/mholtzscher/hearth/sdk/entitytypes/enumeventv1"
 )
 
 const (

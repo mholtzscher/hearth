@@ -16,7 +16,7 @@ with `GET /v1/entities/{entity_id}` or `get_entity`. Check its `support.operatio
 for `set` and confirm that the Operation accepts the example's boolean `value`.
 Replace the example's Entity ID with the discovered ID. See the
 [README](../../README.md) for setup and the
-[Entity-type contracts](../../entitytypes/README.md) for operation parameter schemas.
+[Entity-type contracts](../../sdk/entitytypes/README.md) for operation parameter schemas.
 
 ```json
 {

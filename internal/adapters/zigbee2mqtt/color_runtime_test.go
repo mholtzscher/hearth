@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	contractcolorhsv1 "github.com/mholtzscher/hearth/entitytypes/colorhsv1"
-	contractcolortempv1 "github.com/mholtzscher/hearth/entitytypes/colortempv1"
-	contractcolorxyv1 "github.com/mholtzscher/hearth/entitytypes/colorxyv1"
+	contractcolorhsv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colorhsv1"
+	contractcolortempv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colortempv1"
+	contractcolorxyv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colorxyv1"
 )
 
 func entityByKey(device runtimeDevice, key string) runtimeEntity {

@@ -7,9 +7,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/mholtzscher/hearth/entitytypes"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	mcptools "github.com/mholtzscher/hearth/internal/platform/mcpapi"
+	"github.com/mholtzscher/hearth/sdk/entitytypes"
 )
 
 func TestCommandReceiptsKeepTerminalAlternativesAndExactEvidence(t *testing.T) {

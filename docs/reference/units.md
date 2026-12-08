@@ -58,7 +58,7 @@ These pointer-keyed quantities apply to collection, embedded Device, and PATCH
 responses. Entity-detail and aggregate-history responses use the inline paired
 shape below. Null metrics remain gaps, never zero.
 
-A numeric field whose Entity declares a [scale](../../entitytypes/README.md#scales)
+A numeric field whose Entity declares a [scale](../../sdk/entitytypes/README.md#scales)
 also carries `scale`, already resolved: a standard is expanded to its bands, and
 each band's `from` uses the same unit as the reading, like `range`:
 
@@ -207,7 +207,7 @@ describes meaning rather than just dimension: precipitation rate displays in
 inches/hour while speed displays in miles/hour for US households.
 
 Hearth validates the bounded kind vocabulary and compatible canonical unit codes
-against the [quantity-kind catalog](../../entitytypes/quantitykind/quantitykind.go).
+against the [quantity-kind catalog](../../sdk/entitytypes/quantitykind/quantitykind.go).
 Kinds describe meaning rather than identifying a particular field: particle
 size or chromaticity axis, for example, is identified by the Entity name or field
 pointer. Unknown generic measurements may remain unclassified; Core does not

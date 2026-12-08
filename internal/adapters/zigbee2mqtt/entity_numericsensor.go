@@ -5,9 +5,9 @@ import (
 	"sync"
 	"time"
 
-	contractnumericsensorv1 "github.com/mholtzscher/hearth/entitytypes/numericsensorv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdknumericsensorv1 "github.com/mholtzscher/hearth/sdk/adapter/numericsensorv1"
+	contractnumericsensorv1 "github.com/mholtzscher/hearth/sdk/entitytypes/numericsensorv1"
 )
 
 //nolint:gochecknoglobals // Lazy, concurrency-safe cache of authoritative codecs.

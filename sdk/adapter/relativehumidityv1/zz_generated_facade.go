@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	contractrelativehumidityv1 "github.com/mholtzscher/hearth/entitytypes/relativehumidityv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/typed"
+	contractrelativehumidityv1 "github.com/mholtzscher/hearth/sdk/entitytypes/relativehumidityv1"
 )
 
 type Support = contractrelativehumidityv1.Support
