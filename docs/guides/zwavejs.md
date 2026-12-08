@@ -129,7 +129,7 @@ curl -fsS 'http://127.0.0.1:<SIM_CORE_PORT>/v1/entities/<entity_id>'
 
 Read-only discovery and State projection have been smoke-tested against a live
 Home Assistant Z-Wave JS app. Physical Commands remain unvalidated; the
-[wire fixtures](../../internal/adapters/zwavejs/testdata/README.md) are
+[wire fixtures](../../adapters/zwavejs/provider/testdata/README.md) are
 synthetic and do not prove physical compatibility. The
 [open hardware acceptance spec](../../specs/zwave-js-adapter.md#acceptance-criteria)
 describes the missing sanitized evidence and explicitly approved switch and

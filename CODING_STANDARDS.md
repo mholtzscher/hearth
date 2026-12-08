@@ -326,7 +326,7 @@ unbounded buffers are migration candidates, not scope for unrelated edits.
 Ending a generation makes loss visible but cannot guarantee recovery of ephemeral
 input. Examples include
 [Zigbee2MQTT's pending queue](adapters/zigbee2mqtt/provider/connection.go),
-[Z-Wave JS's reconciliation buffer](internal/adapters/zwavejs/adapter.go), and
+[Z-Wave JS's reconciliation buffer](adapters/zwavejs/provider/adapter.go), and
 [Ecowitt's pending work](adapters/ecowitt/provider/runtime_work.go).
 **Source:** observed + stated.
 

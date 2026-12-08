@@ -58,9 +58,9 @@ retry = 0
 ready_cmd = { run = "node web/scripts/storybook-server.ts ready", timeout = "45s" }
 
 [daemons.zwave-adapter]
-run = "mkdir -p .data/simulator-stack && sed 's|^nats_url:.*$|nats_url: nats://127.0.0.1:'\"$SIM_NATS_PORT\"'|' configs/zwavejs.yaml > .data/simulator-stack/zwavejs.yaml && exec go run ./cmd/hearth-adapter-zwavejs -config .data/simulator-stack/zwavejs.yaml"
+run = "mkdir -p .data/simulator-stack && sed 's|^nats_url:.*$|nats_url: nats://127.0.0.1:'\"$SIM_NATS_PORT\"'|' configs/zwavejs.yaml > .data/simulator-stack/zwavejs.yaml && exec go run ./adapters/zwavejs/cmd/hearth-adapter-zwavejs -config .data/simulator-stack/zwavejs.yaml"
 depends = ["sim-core"]
-ready_cmd = "bash cmd/hearth-adapter-zwavejs/ready.sh"
+ready_cmd = "bash adapters/zwavejs/cmd/hearth-adapter-zwavejs/ready.sh"
 
 [tasks."simulator-start"]
 description = "Start worktree-local NATS, Core, the multi-Adapter simulator, and dashboard"
@@ -72,9 +72,9 @@ mise daemons start simulator-stack
 '''
 
 [daemons.esphome-adapter]
-run = "mkdir -p .data/simulator-stack && sed 's|^nats_url:.*$|nats_url: nats://127.0.0.1:'\"$SIM_NATS_PORT\"'|' configs/esphome.yaml > .data/simulator-stack/esphome.yaml && exec go run ./cmd/hearth-adapter-esphome --config .data/simulator-stack/esphome.yaml"
+run = "mkdir -p .data/simulator-stack && sed 's|^nats_url:.*$|nats_url: nats://127.0.0.1:'\"$SIM_NATS_PORT\"'|' configs/esphome.yaml > .data/simulator-stack/esphome.yaml && exec go run ./adapters/esphome/cmd/hearth-adapter-esphome --config .data/simulator-stack/esphome.yaml"
 depends = ["sim-core"]
-ready_cmd = "bash cmd/hearth-adapter-esphome/ready.sh"
+ready_cmd = "bash adapters/esphome/cmd/hearth-adapter-esphome/ready.sh"
 
 [tasks."esphome-start"]
 description = "Start the optional ESPHome adapter alongside the simulator stack"
@@ -115,7 +115,7 @@ description = "Regenerate checked-in code"
 depends = ["web-install"]
 run = '''
 go run ./internal/cmd/entitytypegen -root .
-buf generate --template internal/adapters/esphome/nativeapi/proto/buf.gen.yaml internal/adapters/esphome/nativeapi/proto
+buf generate --template adapters/esphome/provider/nativeapi/proto/buf.gen.yaml adapters/esphome/provider/nativeapi/proto
 sqlc generate
 pnpm --dir web exec tsx scripts/generate-view-schema.ts
 '''
@@ -138,8 +138,8 @@ depends = ["tidy"]
 run = '''
 KO_DOCKER_REPO=example.invalid/hearth ko build --base-import-paths --tags validation --push=false \
   ./cmd/hearthd ./adapters/zigbee2mqtt/cmd/hearth-adapter-zigbee2mqtt \
-  ./adapters/ecowitt/cmd/hearth-adapter-ecowitt ./cmd/hearth-adapter-zwavejs ./cmd/hearth-simulator ./adapters/discord/cmd/hearth-adapter-discord \
-  ./adapters/pirateweather/cmd/hearth-adapter-pirateweather ./adapters/levoit/cmd/hearth-adapter-levoit ./adapters/august/cmd/hearth-adapter-august ./cmd/hearth-adapter-esphome \
+  ./adapters/ecowitt/cmd/hearth-adapter-ecowitt ./adapters/zwavejs/cmd/hearth-adapter-zwavejs ./cmd/hearth-simulator ./adapters/discord/cmd/hearth-adapter-discord \
+  ./adapters/pirateweather/cmd/hearth-adapter-pirateweather ./adapters/levoit/cmd/hearth-adapter-levoit ./adapters/august/cmd/hearth-adapter-august ./adapters/esphome/cmd/hearth-adapter-esphome \
   ./adapters/whatsapp/cmd/hearth-adapter-whatsapp \
   ./adapters/homekit/cmd/hearth-adapter-homekit ./adapters/musicassistant/cmd/hearth-adapter-music-assistant ./adapters/accuweather/cmd/hearth-adapter-accuweather
 '''
