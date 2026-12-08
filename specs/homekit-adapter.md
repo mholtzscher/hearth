@@ -421,7 +421,7 @@ The package is flat, following `internal/adapters/zigbee2mqtt`. File prefixes gr
 ### Types
 
 ```go
-// internal/adapters/homekit/model.go
+// adapters/homekit/bridge/model.go
 package homekit
 
 type AccessoryKind string
@@ -460,7 +460,7 @@ type Exposure struct {
 ```
 
 ```go
-// internal/adapters/homekit/store.go
+// adapters/homekit/bridge/store.go
 type storeFile struct {
 	Version   int                         `json:"version"` // 1
 	Setup     SetupIdentity               `json:"setup"`
@@ -481,7 +481,7 @@ type RetiredAllocation struct {
 ```
 
 ```go
-// internal/adapters/homekit/core_client.go
+// adapters/homekit/bridge/core_client.go
 type Device struct{ ID, Name, Kind string }
 
 type Entity struct {
@@ -514,7 +514,7 @@ type CommandError struct {
 ### Interfaces
 
 ```go
-// internal/adapters/homekit/core_client.go
+// adapters/homekit/bridge/core_client.go
 type coreClient interface {
 	// ReadInventory pages GET /v1/devices and GET /v1/entities?units=canonical to completion.
 	ReadInventory(ctx context.Context) (Inventory, error)
@@ -522,7 +522,7 @@ type coreClient interface {
 	ExecuteCommand(ctx context.Context, entityID, operation string, parameters any) error // *CommandError
 }
 
-// internal/adapters/homekit/facts.go
+// adapters/homekit/bridge/facts.go
 // Fact is an ObservationFact or an EntityEventFact.
 type Fact interface{ deviceFact() }
 
@@ -543,7 +543,7 @@ type factSource interface {
 	Run(ctx context.Context, deliver func(context.Context, Fact) error) error
 }
 
-// internal/adapters/homekit/plan.go
+// adapters/homekit/bridge/plan.go
 type Proposal struct {
 	Kind       AccessoryKind
 	Assigned   []RoleAssignment
@@ -560,7 +560,7 @@ type UnresolvedRole struct {
 func Propose(device Device, entities []Entity, kind AccessoryKind) Proposal
 func ValidateExposure(exposure Exposure, inventory Inventory) error // *PlanError with a Function reason code
 
-// internal/adapters/homekit/accessory.go
+// adapters/homekit/bridge/accessory.go
 type commandSink interface {
 	// Submit admits a write into the accessory's batch. It returns a HAP status error only for local rejection.
 	Submit(write Write) error
@@ -581,7 +581,7 @@ type builtAccessory struct {
 
 func buildAccessory(spec accessorySpec, sink commandSink) (builtAccessory, error)
 
-// internal/adapters/homekit/runtime.go
+// adapters/homekit/bridge/runtime.go
 type Deps struct {
 	Session *adapter.Session
 	Core    coreClient
@@ -596,21 +596,20 @@ func (runtime *Runtime) Run(ctx context.Context) error
 func (runtime *Runtime) Functions() []adapter.Function
 ```
 
-`Runtime` is the only type `internal/app/homekit` uses. Everything else is unexported, apart from the types the Function schemas and tests need.
+`Runtime` is the only type `adapters/homekit/app` uses. Everything else is unexported, apart from the types the Function schemas and tests need.
 
 ## Project layout
 
 ```text
-cmd/hearth-adapter-homekit/
+adapters/homekit/cmd/hearth-adapter-homekit/
 ├── main.go                         # new — signal-aware entry point
 ├── cli_config.go                   # new — flags, HEARTH_ADAPTER_HOMEKIT_* env, YAML resolution
 └── cli_config_test.go              # new
-internal/app/homekit/
+adapters/homekit/app/
 ├── config.go                       # new — Config, Validate
 ├── config_test.go                  # new
-├── run.go                          # new — Connect, Store, Core client, Fact source, Runtime, Function server, joins
-└── journey_e2e_test.go             # new — hearthd + simulator + adapter through Functions and HTTP
-internal/adapters/homekit/
+└── run.go                          # new — Connect, Store, Core client, Fact source, Runtime, Function server, joins
+adapters/homekit/bridge/
 ├── model.go                        # new — kinds, roles, Exposure
 ├── store.go                        # new — bridge.json load, atomic save, AID and slot allocation
 ├── setup_code.go                   # new — setup code and ID generation, X-HM:// URI encoding
@@ -634,6 +633,9 @@ internal/adapters/homekit/
 ├── function_schemas.go             # new — input and output schemas
 ├── runtime.go                      # new — startup order, resync loop, rebuild debounce
 └── *_test.go                       # new — per-file behavior tests
+internal/app/hearthd/
+├── homekit_health_e2e_test.go      # existing — startup health through production Core
+└── homekit_journey_e2e_test.go     # existing — hearthd + simulator + adapter through Functions and HTTP
 configs/homekit.example.yaml        # new
 docs/adr/0028-allow-a-stateful-homekit-bridge-adapter.md  # new
 docs/guides/homekit.md              # new — pairing, Docker, network checks, mappings, limits, backup
@@ -654,13 +656,13 @@ go.mod, go.sum                      # modify — github.com/brutella/hap v0.0.35
 | ID | Outcome | Effort | Owning paths | Depends on | Acceptance |
 | --- | --- | --- | --- | --- | --- |
 | D1 | ADR 0028 and architecture entry record the stateful exception, the Core-client role and the trust boundary | S | `docs/adr/0028-…`, `docs/architecture/architecture.md` | - | A16 |
-| D2 | Binary, CLI, config validation and build wiring; process connects, claims and releases a Session | M | `cmd/hearth-adapter-homekit/`, `internal/app/homekit/config.go`, `run.go`, `configs/homekit.example.yaml`, `mise.toml`, `.ko.yaml`, `release.yml`, `go.mod` | - | A1 |
+| D2 | Binary, CLI, config validation and build wiring; process connects, claims and releases a Session | M | `adapters/homekit/cmd/hearth-adapter-homekit/`, `adapters/homekit/app/config.go`, `run.go`, `configs/homekit.example.yaml`, `mise.toml`, `.ko.yaml`, `release.yml`, `go.mod` | - | A1 |
 | D3 | Core client and Fact source with projection ordering and resync | M | `core_client.go`, `facts.go`, `projection.go` | D2 | A2, A3 |
 | D4 | Store with atomic writes, AID and slot allocation, setup identity and URI | M | `store.go`, `setup_code.go`, `model.go` | D2 | A4, A5 |
 | D5 | Planner: inference, compatibility and validation | M | `plan.go` | D3, D4 | A6 |
 | D6 | Lightbulb, switch, outlet, lock, and window covering accessories, with the Command runner | L | `accessory.go`, `accessory_lightbulb.go`, `accessory_switch.go`, `accessory_lock.go`, `accessory_cover.go`, `command_runner.go`, `convert.go` | D5 | A7, A8, A9 |
 | D7 | Thermostat, air purifier and sensor accessories | L | `accessory_thermostat.go`, `accessory_air_purifier.go`, `accessory_sensor.go`, `convert.go` | D6 | A10, A11 |
-| D8 | HAP server lifecycle, reloads, reachability-aware reads, health and startup order | M | `hap_server.go`, `health.go`, `runtime.go`, `internal/app/homekit/run.go` | D6 | A12, A13 |
+| D8 | HAP server lifecycle, reloads, reachability-aware reads, health and startup order | M | `hap_server.go`, `health.go`, `runtime.go`, `adapters/homekit/app/run.go` | D6 | A12, A13 |
 | D9 | Five Functions with schemas and reason codes | M | `functions.go`, `function_schemas.go` | D5, D8 | A14, A15 |
 | D10 | Guide, Function reference, README and docs index | M | `docs/guides/homekit.md`, `docs/reference/adapter-functions.md`, `README.md`, `docs/README.md` | D9 | A16 |
 | D11 | Real-device acceptance on the household iPhone and home hub, with evidence attached to the PR | M | none in the tree | D9 | A17 |
@@ -690,14 +692,14 @@ go.mod, go.sum                      # modify — github.com/brutella/hap v0.0.35
 
 | Acceptance | Check | Expected result | How to run | Prerequisites |
 | --- | --- | --- | --- | --- |
-| A1 | CLI and config tests; e2e start and stop against hearthd | Validation messages; Session claimed and released | `GO_PACKAGES='./cmd/hearth-adapter-homekit ./internal/app/homekit' mise run --skip-deps test`; e2e with `-- -tags=integration,e2e` | NATS from `mise run simulator-start` for e2e |
-| A2 | Core client against a real hearthd with more than 200 simulated Entities | All pages read; error mapping per status | Integration test in `internal/app/homekit` with `-- -tags=integration` | Simulator stack |
-| A3 | Projection unit tests; Fact source integration against real JetStream | Earlier Fact dropped; resync after consumer deletion | `GO_PACKAGES='./internal/adapters/homekit' mise run --skip-deps test`, plus `-- -tags=integration` | Simulator stack for integration |
-| A4, A5 | Store and setup-code unit tests; subprocess killed at the pre-rename boundary | Previous content intact; no AID reuse; URI round-trip | `GO_PACKAGES='./internal/adapters/homekit' mise run --skip-deps test -- -tags=integration` | None |
+| A1 | CLI/config unit tests (`adapters/homekit/cmd/hearth-adapter-homekit/cli_config_test.go`); executable startup cancellation (`cmd/homekitadaptertest/main_integration_test.go`); Session claim/release (`adapters/homekit/app/session_integration_test.go`); journey start/stop (`internal/app/hearthd/homekit_journey_e2e_test.go`) | Validation messages; Session claimed, visible in Adapter health, and released on interrupt with exit 0 | `GO_PACKAGES='./adapters/homekit/cmd/hearth-adapter-homekit ./adapters/homekit/app ./cmd/homekitadaptertest' mise run --skip-deps test -- -tags=integration`; `GO_PACKAGES='./internal/app/hearthd' mise run --skip-deps test -- -tags=e2e` | Loopback network; isolated test NATS |
+| A2 | Local HTTP integration (`adapters/homekit/bridge/core_client_integration_test.go`) covers pagination, canonical units and status/receipt mapping against `httptest`; production 201-Entity read (`internal/app/hearthd/homekit_journey_e2e_test.go:241–267`) uses a real hearthd | All pages read; error mapping per status; all 201 production Core Entities read | `GO_PACKAGES='./adapters/homekit/bridge' mise run --skip-deps test -- -tags=integration`; `GO_PACKAGES='./internal/app/hearthd' mise run --skip-deps test -- -tags=e2e` | Loopback network; isolated test NATS |
+| A3 | Projection unit tests; Fact source integration against real JetStream | Earlier Fact dropped; resync after consumer deletion | `GO_PACKAGES='./adapters/homekit/bridge' mise run --skip-deps test`, plus `-- -tags=integration` | Simulator stack for integration |
+| A4, A5 | Store and setup-code unit tests; subprocess killed at the pre-rename boundary | Previous content intact; no AID reuse; URI round-trip | `GO_PACKAGES='./adapters/homekit/bridge' mise run --skip-deps test -- -tags=integration` | None |
 | A6 | Table tests with Entity fixtures shaped like the simulator and Levoit Devices | Expected Proposal per Device | Same as above | None |
 | A7 to A11 | Accessory and runner tests through the built `accessory.A` values and a fake `coreClient` | Specified Commands, order and characteristic values | Same as above | None |
-| A12, A13 | Coordinator test with a real HAP server; startup and running fault tests through production Core | One published generation serves two exposure changes; Core records health and recovery | `GO_PACKAGES='./internal/adapters/homekit ./internal/app/hearthd' mise run --skip-deps test -- -tags=integration,e2e` | Loopback network and isolated test brokers |
-| A14, A15 | Production Core HTTP and MCP discovery, admission, invocation, and history | Documented outputs and reason codes; successful calls retained for all five Functions | `GO_PACKAGES='./internal/adapters/homekit ./internal/app/hearthd' mise run --skip-deps test -- -tags=integration,e2e` | Loopback network and isolated test broker |
+| A12, A13 | Coordinator test with a real HAP server; startup and running fault tests through production Core | One published generation serves two exposure changes; Core records health and recovery | `GO_PACKAGES='./adapters/homekit/bridge ./internal/app/hearthd' mise run --skip-deps test -- -tags=integration,e2e` | Loopback network and isolated test brokers |
+| A14, A15 | Production Core HTTP and MCP discovery, admission, invocation, and history | Documented outputs and reason codes; successful calls retained for all five Functions | `GO_PACKAGES='./adapters/homekit/bridge ./internal/app/hearthd' mise run --skip-deps test -- -tags=integration,e2e` | Loopback network and isolated test broker |
 | A16 | Docs review against the implemented behavior | No contradiction | Manual review in the PR | None |
 | A17 | Manual checklist on real hardware; screenshots and notes attached to the PR, not committed | Every listed behavior observed | Run the adapter with host networking; pair from the Home app; follow `docs/guides/homekit.md` | Household iPhone, second household member, Apple home hub, trusted LAN |
 

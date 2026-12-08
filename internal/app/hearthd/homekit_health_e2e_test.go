@@ -20,8 +20,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	homekitbridge "github.com/mholtzscher/hearth/internal/adapters/homekit"
-	homekitapp "github.com/mholtzscher/hearth/internal/app/homekit"
+	homekitapp "github.com/mholtzscher/hearth/adapters/homekit/app"
+	homekitbridge "github.com/mholtzscher/hearth/adapters/homekit/bridge"
 	adaptersapi "github.com/mholtzscher/hearth/internal/modules/adapters/httpapi"
 	devicesnats "github.com/mholtzscher/hearth/internal/modules/devices/nats"
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"

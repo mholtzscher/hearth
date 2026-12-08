@@ -8,7 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	bridge "github.com/mholtzscher/hearth/internal/adapters/homekit"
+	bridge "github.com/mholtzscher/hearth/adapters/homekit/bridge"
 	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
 )
 
