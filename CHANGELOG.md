@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.36.0](https://github.com/mholtzscher/hearth/compare/v0.35.0...v0.36.0) (2026-12-08)
+
+
+### Features
+
+* **adapters:** retire offline adapters ([#484](https://github.com/mholtzscher/hearth/issues/484)) ([1e867c3](https://github.com/mholtzscher/hearth/commit/1e867c3d53e156ef84e182014d9c258af86cecc1))
+* **web:** show the Device on Source details ([#486](https://github.com/mholtzscher/hearth/issues/486)) ([eb3e499](https://github.com/mholtzscher/hearth/commit/eb3e4991d5843172a303a77d40dbefb6d8fc56d5))
+* **whatsapp:** add personal notification adapter ([#491](https://github.com/mholtzscher/hearth/issues/491)) ([15d7b47](https://github.com/mholtzscher/hearth/commit/15d7b47fea1afdeb59be593cc9876fbbd2d3b25d))
+
+
+### Bug Fixes
+
+* **hearthd:** retry scheduler ticks that miss the admission deadline ([#488](https://github.com/mholtzscher/hearth/issues/488)) ([176e5f8](https://github.com/mholtzscher/hearth/commit/176e5f89bdaf99c858552c760eb00e8a22fef114))
+
 ## [0.35.0](https://github.com/mholtzscher/hearth/compare/v0.34.0...v0.35.0) (2026-12-05)
 
 
