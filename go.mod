@@ -12,6 +12,7 @@ require (
 	github.com/flynn/noise v1.1.0
 	github.com/google/uuid v1.6.0
 	github.com/labstack/echo/v5 v5.4.7
+	github.com/mholtzscher/hearth/internal/processkit v0.0.0
 	github.com/mholtzscher/hearth/sdk v0.0.0
 	github.com/miekg/dns v1.1.74
 	github.com/moby/moby/api v1.57.0
@@ -78,7 +79,6 @@ require (
 	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/mfridman/interpolate v0.2.0 // indirect
-	github.com/mholtzscher/hearth/internal/processkit v0.0.0
 	github.com/minio/highwayhash v1.0.4 // indirect
 	github.com/moby/docker-image-spec v1.3.1 // indirect
 	github.com/moby/go-archive v0.3.3 // indirect
