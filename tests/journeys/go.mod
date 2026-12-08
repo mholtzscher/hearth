@@ -5,7 +5,10 @@ go 1.27.3
 require (
 	github.com/mholtzscher/hearth v0.0.0
 	github.com/mholtzscher/hearth/adapters/accuweather v0.0.0
+	github.com/mholtzscher/hearth/adapters/august v0.0.0
 	github.com/mholtzscher/hearth/adapters/homekit v0.0.0
+	github.com/mholtzscher/hearth/adapters/levoit v0.0.0
+	github.com/mholtzscher/hearth/adapters/pirateweather v0.0.0
 	github.com/mholtzscher/hearth/sdk v0.0.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/nats-io/nats-server/v2 v2.15.3
@@ -108,5 +111,11 @@ replace github.com/brutella/hap => ../../adapters/homekit/third_party/hap
 replace github.com/mholtzscher/hearth/sdk => ../../sdk
 
 replace github.com/mholtzscher/hearth/adapters/accuweather => ../../adapters/accuweather
+
+replace github.com/mholtzscher/hearth/adapters/august => ../../adapters/august
+
+replace github.com/mholtzscher/hearth/adapters/levoit => ../../adapters/levoit
+
+replace github.com/mholtzscher/hearth/adapters/pirateweather => ../../adapters/pirateweather
 
 replace github.com/mholtzscher/hearth/internal/processkit => ../../internal/processkit

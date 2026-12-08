@@ -21,7 +21,7 @@ publish Entity State; the polled forecast Entities do.
 4. Start the companion while Core is running:
 
 ```sh
-go run ./cmd/hearth-adapter-pirateweather --config /path/to/pirateweather.yaml --log-format json
+go run ./adapters/pirateweather/cmd/hearth-adapter-pirateweather --config /path/to/pirateweather.yaml --log-format json
 ```
 
 The release image is `ghcr.io/mholtzscher/hearth/hearth-adapter-pirateweather`.
@@ -108,7 +108,7 @@ policy. Storage depends on payloads, the configured polling interval, and the
 [history retention configuration](../../configs/hearthd.example.yaml). A full
 48-hour and 8-day forecast encodes to about 17 KB of Observation JSON per poll,
 as `TestFullForecastObservationSize` in
-[`forecast_test.go`](../../internal/adapters/pirateweather/forecast_test.go)
+[`forecast_test.go`](../../adapters/pirateweather/provider/forecast_test.go)
 reports for a synthetic response. At the 15-minute default that is about 1.6 MB
 per day, or 49 MB per 30-day window, before database row and index overhead.
 
@@ -215,7 +215,7 @@ discovery and results, shutdown, stable identity, and preserved enablement throu
 public boundaries:
 
 ```sh
-GO_PACKAGES='./internal/adapters/pirateweather ./internal/app/pirateweather ./cmd/hearth-adapter-pirateweather' mise run test -- -tags=integration,e2e
+GO_PACKAGES='./adapters/pirateweather/... ./tests/journeys/pirateweather' mise run test -- -tags=integration,e2e
 ```
 
 Synthetic tests do not establish live Pirate Weather compatibility. For a live

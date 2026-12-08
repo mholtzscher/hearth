@@ -34,7 +34,7 @@ unverified; see [Limits of the evidence](#limits-of-the-evidence).
    limited to 16 KiB, and password whitespace is preserved. Never put the
    password or verification code in flags or environment variables.
 4. Explicitly run `hearth-adapter-august authorize --config /path/to/august.yaml`.
-   From a source checkout, run `go run ./cmd/hearth-adapter-august` in place of
+   From a source checkout, run `go run ./adapters/august/cmd/hearth-adapter-august` in place of
    `hearth-adapter-august`; the release image is
    `ghcr.io/mholtzscher/hearth/hearth-adapter-august`.
    If the installation is not already validated, this sends at most one email
