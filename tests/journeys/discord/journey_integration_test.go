@@ -1,14 +1,19 @@
 //go:build integration
 
-package discord //nolint:testpackage // Injects the HTTP transport at application assembly, not via operator config.
+package discord_test
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,7 +25,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	discordadapter "github.com/mholtzscher/hearth/internal/adapters/discord"
+	discordapp "github.com/mholtzscher/hearth/adapters/discord/app"
+	discordprovider "github.com/mholtzscher/hearth/adapters/discord/provider"
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	adaptersnats "github.com/mholtzscher/hearth/internal/modules/adapters/nats"
 	adapterssqlite "github.com/mholtzscher/hearth/internal/modules/adapters/sqlite"
@@ -39,6 +45,41 @@ const integrationWebhook = "https://discord.com/api/webhooks/123/not-real-creden
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (fn roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return fn(request) }
+
+// installProviderTransport routes production HTTPS requests to a local TLS
+// server. The adapter constructor clones [http.DefaultTransport], so replacing it
+// before Run injects the synthetic provider without widening the production API.
+//
+//nolint:reassign // Routes the process default transport for this journey.
+func installProviderTransport(t *testing.T, handler http.HandlerFunc) {
+	t.Helper()
+	server := httptest.NewTLSServer(handler)
+	t.Cleanup(server.Close)
+	previous := http.DefaultTransport
+	base, ok := previous.(*http.Transport)
+	if !ok {
+		t.Fatal("default HTTP transport is not an *http.Transport")
+	}
+	configured := base.Clone()
+	configured.Proxy = nil
+	configured.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	if configured.TLSClientConfig == nil {
+		configured.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	} else {
+		configured.TLSClientConfig = configured.TLSClientConfig.Clone()
+	}
+	configured.TLSClientConfig.RootCAs = roots
+	configured.TLSClientConfig.ServerName = "example.com"
+	http.DefaultTransport = configured
+	t.Cleanup(func() {
+		http.DefaultTransport = previous
+		configured.CloseIdleConnections()
+	})
+}
 
 type coreFixture struct {
 	connection    *natsgo.Conn
@@ -106,16 +147,20 @@ func startCore(t *testing.T) coreFixture {
 	}
 }
 
-func processConfig(t *testing.T, natsURL string) Config {
+func processConfig(t *testing.T, natsURL string) discordapp.Config {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "webhook")
 	if err := os.WriteFile(path, []byte(integrationWebhook+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return Config{AdapterID: "discord-main", NATSURL: natsURL, Destinations: map[string]DestinationConfig{
-		"household": {Name: " Household alerts ", WebhookURLFile: path},
-		"old-route": {Name: "Old route", WebhookURLFile: path},
-	}}
+	return discordapp.Config{
+		AdapterID: "discord-main",
+		NATSURL:   natsURL,
+		Destinations: map[string]discordapp.DestinationConfig{
+			"household": {Name: " Household alerts ", WebhookURLFile: path},
+			"old-route": {Name: "Old route", WebhookURLFile: path},
+		},
+	}
 }
 
 func waitReady(t *testing.T, core coreFixture, count int) []notifications.Destination {
@@ -179,8 +224,11 @@ func destinationNamed(t *testing.T, destinations []notifications.Destination, na
 
 // A3 protects assembled startup ordering, credential-free registration, durable receipts,
 // provider isolation, shutdown cancellation and stable additive registration across restart.
-func TestProcessRegistersSendsJoinsAndRestarts(t *testing.T) {
-	t.Parallel()
+//
+//nolint:paralleltest // Installs the process-wide default transport for the journey.
+func TestProcessRegistersSendsJoinsAndRestarts(
+	t *testing.T,
+) {
 	core := startCore(t)
 	config := processConfig(t, core.url)
 	registrations := make(chan []byte, 4)
@@ -197,32 +245,24 @@ func TestProcessRegistersSendsJoinsAndRestarts(t *testing.T) {
 	}
 	var calls atomic.Int32
 	blocked := make(chan struct{})
-	returned := make(chan struct{})
-	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	release := make(chan struct{})
+	installProviderTransport(t, func(writer http.ResponseWriter, _ *http.Request) {
 		switch calls.Add(1) {
 		case 1:
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader(`{"id":"12345"}`)),
-				Header:     make(http.Header),
-			}, nil
+			writer.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(writer, `{"id":"12345"}`)
 		case 2:
-			return &http.Response{
-				StatusCode: http.StatusInternalServerError,
-				Body:       io.NopCloser(strings.NewReader(integrationWebhook)),
-				Header:     make(http.Header),
-			}, nil
+			writer.WriteHeader(http.StatusInternalServerError)
+			_, _ = fmt.Fprint(writer, integrationWebhook)
 		default:
 			close(blocked)
-			<-request.Context().Done()
-			close(returned)
-			return nil, request.Context().Err()
+			<-release
 		}
 	})
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	result := make(chan error, 1)
-	go func() { result <- run(ctx, config, slog.New(slog.DiscardHandler), transport) }()
+	go func() { result <- discordapp.Run(ctx, config, slog.New(slog.DiscardHandler)) }()
 	destinations := waitReady(t, core, 2)
 	home := destinationNamed(t, destinations, "Household alerts")
 	assertRegistrations(t, registrations)
@@ -247,12 +287,15 @@ func TestProcessRegistersSendsJoinsAndRestarts(t *testing.T) {
 	}
 	stop()
 	awaitRun(t, result)
+	// The client-side request returns on cancellation; the synthetic server
+	// handler is released separately because HTTP/1 does not signal that
+	// cancellation to a handler blocked on a nonempty, non-replayable POST.
+	close(release)
 	select {
-	case <-returned:
-	default:
-		t.Fatal("runtime released before HTTP returned")
+	case <-requestDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("notification handler did not join after shutdown")
 	}
-	<-requestDone
 	instance, err := core.runtimes.GetAdapter(t.Context(), "discord-main")
 	if err != nil || instance.Health.Runtime.Status != "offline" {
 		t.Fatalf("release=%+v %v", instance, err)
@@ -260,7 +303,7 @@ func TestProcessRegistersSendsJoinsAndRestarts(t *testing.T) {
 	delete(config.Destinations, "old-route")
 	restartCtx, stopRestart := context.WithCancel(t.Context())
 	defer stopRestart()
-	go func() { result <- run(restartCtx, config, slog.New(slog.DiscardHandler), transport) }()
+	go func() { result <- discordapp.Run(restartCtx, config, slog.New(slog.DiscardHandler)) }()
 	destinations = waitReady(t, core, 2)
 	if got := destinationNamed(t, destinations, "Household alerts"); got.ID != home.ID || !got.Available {
 		t.Fatalf("restart identity=%+v", got)
@@ -300,7 +343,7 @@ func TestNATSAdmissionGuardsAndConcurrentFencing(t *testing.T) {
 	started := make(chan struct{})
 	finish := make(chan struct{})
 	finishHandler := sync.OnceFunc(func() { close(finish) })
-	client, err := discordadapter.New(
+	client, err := discordprovider.New(
 		map[string]string{"household": integrationWebhook},
 		roundTripFunc(func(*http.Request) (*http.Response, error) {
 			calls.Add(1)
@@ -489,23 +532,22 @@ func notificationPayload(t *testing.T, key string, deadline time.Time) []byte {
 	return payload
 }
 
-func TestFunctionSendMessageRoundTrip(t *testing.T) {
-	t.Parallel()
+//nolint:paralleltest // Installs the process-wide default transport for the journey.
+func TestFunctionSendMessageRoundTrip(
+	t *testing.T,
+) {
 	core := startCore(t)
 	config := processConfig(t, core.url)
 	var calls atomic.Int32
-	transport := roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+	installProviderTransport(t, func(writer http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader(`{"id":"777"}`)),
-			Header:     make(http.Header),
-		}, nil
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(writer, `{"id":"777"}`)
 	})
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	result := make(chan error, 1)
-	go func() { result <- run(ctx, config, slog.New(slog.DiscardHandler), transport) }()
+	go func() { result <- discordapp.Run(ctx, config, slog.New(slog.DiscardHandler)) }()
 	_ = waitReady(t, core, 2)
 	function, err := core.functions.GetFunction(t.Context(), "discord-main", "send_message")
 	if err != nil {
@@ -582,14 +624,14 @@ func TestInvalidConfigAndSecretsFailBeforeClaim(t *testing.T) {
 		if err = os.WriteFile(config.Destinations["household"].WebhookURLFile, []byte(value), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		runErr := Run(t.Context(), config, slog.New(slog.DiscardHandler))
+		runErr := discordapp.Run(t.Context(), config, slog.New(slog.DiscardHandler))
 		if runErr == nil || value != "" && strings.Contains(runErr.Error(), value) {
 			t.Fatalf("invalid secret result=%v", runErr)
 		}
 	}
 	config := processConfig(t, core.url)
 	config.Destinations = nil
-	if err = Run(t.Context(), config, nil); err == nil {
+	if err = discordapp.Run(t.Context(), config, nil); err == nil {
 		t.Fatal("empty routes accepted")
 	}
 	if claims.Load() != 0 {

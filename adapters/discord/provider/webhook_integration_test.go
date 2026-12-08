@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mholtzscher/hearth/internal/adapters/discord"
+	"github.com/mholtzscher/hearth/adapters/discord/provider"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 

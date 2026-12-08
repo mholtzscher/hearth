@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mholtzscher/hearth/internal/app/discord"
+	"github.com/mholtzscher/hearth/adapters/discord/app"
 )
 
 func TestDestinationConfigBounds(t *testing.T) {

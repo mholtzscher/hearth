@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mholtzscher/hearth/internal/adapters/discord"
+	"github.com/mholtzscher/hearth/adapters/discord/provider"
 )
 
 const testWebhook = "https://discord.com/api/webhooks/123/not-a-real-secret"

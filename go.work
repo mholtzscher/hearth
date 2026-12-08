@@ -4,10 +4,12 @@ use (
 	.
 	./adapters/accuweather
 	./adapters/august
+	./adapters/discord
 	./adapters/homekit
 	./adapters/levoit
 	./adapters/musicassistant
 	./adapters/pirateweather
+	./adapters/whatsapp
 	./internal/processkit
 	./sdk
 	./tests/journeys
