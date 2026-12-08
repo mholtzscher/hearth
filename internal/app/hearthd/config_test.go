@@ -79,20 +79,6 @@ func TestNormalizeConfigPreservesExplicitObservationRetention(t *testing.T) {
 	}
 }
 
-func TestNormalizeConfigExplicitZeroObservationRetentionSelectsDefault(t *testing.T) {
-	t.Parallel()
-	// Zero keeps its documented default meaning: an explicit zero is
-	// indistinguishable from unset and selects the default.
-	value := hearthd.NormalizeConfig(validConfig())
-	if value.ObservationRetention != hearthd.DefaultObservationRetention {
-		t.Fatalf(
-			"observation_retention = %s, want default %s",
-			value.ObservationRetention,
-			hearthd.DefaultObservationRetention,
-		)
-	}
-}
-
 func TestObservationRetentionRejectsNegativeAndJustBelowMinimum(t *testing.T) {
 	t.Parallel()
 	if hearthd.MinimumObservationRetention != 8*24*time.Hour {

@@ -28,7 +28,10 @@ import (
 //nolint:gocognit // The required-dependency matrix is clearer as one table of subtests.
 func TestRuntimeReadinessChecksEveryRequiredDependency(t *testing.T) {
 	t.Parallel()
-	t.Run("ready", func(t *testing.T) {
+	// The fact path needs no external subscriber and no received publication:
+	// the connected shared NATS connection, provisioned fact stream and active
+	// relay suffice, alongside Core's own required dependencies.
+	t.Run("ready without an external fact subscriber", func(t *testing.T) {
 		t.Parallel()
 		fixture := newReadinessFixture(t)
 		if err := fixture.readiness.Check(context.Background()); err != nil {
@@ -186,18 +189,6 @@ func TestRuntimeReadinessChecksEveryRequiredDependency(t *testing.T) {
 			t.Fatal("readiness passed with a mismatched automation device fact consumer")
 		}
 	})
-}
-
-// TestRuntimeReadinessDoesNotRequireASubscriber proves the fact path needs no
-// subscriber, no Core-owned consumer and no received publication: one connected
-// shared NATS connection, the provisioned fact stream and an active relay are
-// the whole requirement.
-func TestRuntimeReadinessDoesNotRequireASubscriber(t *testing.T) {
-	t.Parallel()
-	fixture := newReadinessFixture(t)
-	if err := fixture.readiness.Check(context.Background()); err != nil {
-		t.Fatalf("readiness without any fact subscriber = %v", err)
-	}
 }
 
 type discardObservationProjector struct{}
