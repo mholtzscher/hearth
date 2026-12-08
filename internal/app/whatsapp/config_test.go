@@ -75,6 +75,7 @@ func TestConfigValidation(t *testing.T) {
 		{"phone recipient", func(config *whatsapp.Config) { config.RecipientID = "15551234567" }, false},
 		{"agent recipient", func(config *whatsapp.Config) { config.RecipientID = "agent:123" }, false},
 		{"recipient whitespace", func(config *whatsapp.Config) { config.RecipientID = "user:test creator" }, false},
+		{"environment token mode", func(config *whatsapp.Config) { config.TokenFile = "" }, true},
 		{"blank token file", func(config *whatsapp.Config) { config.TokenFile = " " }, false},
 		{"destination key", func(config *whatsapp.Config) { config.Destination.Key = "Household alerts" }, false},
 		{"blank name", func(config *whatsapp.Config) { config.Destination.Name = " \n" }, false},
@@ -90,5 +91,28 @@ func TestConfigValidation(t *testing.T) {
 				t.Fatalf("valid=%t err=%v", test.valid, err)
 			}
 		})
+	}
+}
+
+func TestEnvironmentTokenSource(t *testing.T) {
+	for _, value := range []string{"", "bad token", "padded\n", strings.Repeat("x", 4097)} {
+		t.Setenv("WHATSAPP_AGENT_TOKEN", value)
+		if _, err := whatsapp.ReadToken(""); !errors.Is(err, whatsapp.ErrTokenUnavailable) {
+			t.Fatal("expected safe credential failure")
+		}
+	}
+	t.Setenv("WHATSAPP_AGENT_TOKEN", "env-fixture")
+	if got, err := whatsapp.ReadToken(""); err != nil || got != "env-fixture" {
+		t.Fatal("omitted token_file did not select environment token")
+	}
+	path := filepath.Join(t.TempDir(), "token")
+	if _, err := whatsapp.ReadToken(path); !errors.Is(err, whatsapp.ErrTokenUnavailable) {
+		t.Fatal("missing explicit file fell back to environment")
+	}
+	if err := os.WriteFile(path, []byte("file-fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := whatsapp.ReadToken(path); err != nil || got != "file-fixture" {
+		t.Fatal("explicit file did not select file token")
 	}
 }
