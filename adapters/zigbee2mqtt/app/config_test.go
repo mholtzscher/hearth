@@ -10,24 +10,6 @@ import (
 	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
 )
 
-func TestLoadExampleConfig(t *testing.T) {
-	t.Parallel()
-
-	value, err := loadConfig(filepath.Join("..", "..", "..", "configs", "zigbee2mqtt.example.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if value.AdapterID != "zigbee2mqtt" {
-		t.Fatalf("adapter_id = %q, want zigbee2mqtt", value.AdapterID)
-	}
-	if value.MQTT.URL != "tcp://127.0.0.1:1883" {
-		t.Fatalf("mqtt.url = %q, want tcp://127.0.0.1:1883", value.MQTT.URL)
-	}
-	if value.MQTT.BaseTopic != "zigbee2mqtt" {
-		t.Fatalf("mqtt.base_topic = %q, want zigbee2mqtt", value.MQTT.BaseTopic)
-	}
-}
-
 // This test protects route-safe adapter and base-topic names and fails if either
 // field stops using the shared Hearth slug validator.
 func TestConfigValidateRequiresSlugs(t *testing.T) {

@@ -14,6 +14,7 @@ require (
 	github.com/mholtzscher/hearth/adapters/pirateweather v0.0.0
 	github.com/mholtzscher/hearth/adapters/whatsapp v0.0.0
 	github.com/mholtzscher/hearth/adapters/zigbee2mqtt v0.0.0
+	github.com/mholtzscher/hearth/internal/processkit v0.0.0
 	github.com/mholtzscher/hearth/sdk v0.0.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/nats-io/nats-server/v2 v2.15.3
@@ -73,7 +74,6 @@ require (
 	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/mfridman/interpolate v0.2.0 // indirect
-	github.com/mholtzscher/hearth/internal/processkit v0.0.0 // indirect
 	github.com/miekg/dns v1.1.74 // indirect
 	github.com/minio/highwayhash v1.0.4 // indirect
 	github.com/moby/docker-image-spec v1.3.1 // indirect
