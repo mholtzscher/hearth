@@ -230,8 +230,9 @@ notification authoring remains API/MCP-only. Attempt links open independent
 notification history. A missing/pruned attempt returns 404 and does **not** turn
 a retained accepted Step into a failure. Unknown means submission may have
 occurred, not proof of non-delivery. Provider setup is documented in the
-[Discord adapter guide](../guides/discord.md); real Discord smoke verification remains an
-explicit operator-only check requiring credentials.
+[Discord](../guides/discord.md) and [WhatsApp](../guides/whatsapp.md) adapter
+guides; real provider smoke verification remains an explicit operator-only check
+requiring credentials.
 
 Migration 00012 is additive. Its Down removes notification identities and evidence;
 binary rollback requires a pre-feature database backup.

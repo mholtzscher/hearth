@@ -383,6 +383,11 @@ allows an exception for bridge-owned configuration and pairing state.
 - [Discord](../guides/discord.md) owns its webhook credential and one bounded
   POST per invocation. Its health describes local readiness, not a provider
   probe.
+- [WhatsApp](../guides/whatsapp.md) is a personal outbound-only companion for one
+  agent and one opaque creator recipient. Availability is limited by country and
+  account, chats are not end-to-end encrypted, and health describes local
+  readiness rather than a provider probe. It sends one bounded POST per
+  invocation and never polls at runtime.
 - [HomeKit](../guides/homekit.md) registers management Functions but no Devices.
   It uses HTTP to read Core inventory and execute Commands, and consumes
   Observation Facts for prompt State updates. It stores only HomeKit pairing
