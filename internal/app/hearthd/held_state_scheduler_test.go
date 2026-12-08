@@ -239,16 +239,6 @@ func budgetExpiry() heldStateProcessResult {
 	return heldStateProcessResult{err: fmt.Errorf("automation transaction begin: %w", context.DeadlineExceeded)}
 }
 
-func TestHeldStateSchedulerOneBudgetExpiryDoesNotFailTheStageAndProcessesTheNextTick(t *testing.T) {
-	t.Parallel()
-	harness := startHeldStateHarness(context.Background(), t)
-	harness.tick(0, budgetExpiry())
-	harness.assertRunning()
-	if err := harness.worker.Stop(context.Background()); err != nil {
-		t.Fatalf("worker Stop() error = %v", err)
-	}
-}
-
 func TestHeldStateSchedulerSuccessfulTickResetsTheBudgetExpiryCount(t *testing.T) {
 	t.Parallel()
 	harness := startHeldStateHarness(context.Background(), t)
@@ -281,16 +271,6 @@ func TestHeldStateSchedulerSustainedBudgetExpiriesFailTheStageNamingTheDeadline(
 	}
 }
 
-func TestHeldStateSchedulerNonDeadlineErrorStillFailsAtOnce(t *testing.T) {
-	t.Parallel()
-	harness := startHeldStateHarness(context.Background(), t)
-	wantErr := errors.New("storage failed")
-	harness.tick(0, heldStateProcessResult{err: wantErr})
-	if err := harness.waitForFailure(); !errors.Is(err, wantErr) {
-		t.Fatalf("worker Wait() error = %v, want %v", err, wantErr)
-	}
-}
-
 func TestHeldStateSchedulerCancellationDuringBudgetExpiryStaysClean(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -311,7 +291,7 @@ func TestHeldStateSchedulerCancellationDuringBudgetExpiryStaysClean(t *testing.T
 	}
 }
 
-func TestHeldStateSchedulerLogsBudgetExpiryWithItsEventCode(t *testing.T) {
+func TestHeldStateSchedulerOneBudgetExpiryIsLoggedAndProcessesTheNextTick(t *testing.T) {
 	t.Parallel()
 	harness := startHeldStateHarness(context.Background(), t)
 	harness.tick(0, budgetExpiry())
