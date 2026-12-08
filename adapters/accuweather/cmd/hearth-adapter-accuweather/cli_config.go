@@ -8,15 +8,13 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/mholtzscher/hearth/internal/app/accuweather"
-	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
-	"github.com/mholtzscher/hearth/internal/platform/logging"
+	"github.com/mholtzscher/hearth/adapters/accuweather/app"
 )
 
 var errAdapterFailed = errors.New("hearth-adapter-accuweather failed")
 
 func newCommand(run func(context.Context, accuweather.Config, *slog.Logger) error, stderr io.Writer) *cli.Command {
-	return &cli.Command{Name: "hearth-adapter-accuweather", Writer: stderr, ErrWriter: stderr, Flags: []cli.Flag{
+	return &cli.Command{Name: accuweather.SoftwareName, Writer: stderr, ErrWriter: stderr, Flags: []cli.Flag{
 		&cli.StringFlag{
 			Name:    "config",
 			Value:   "configs/accuweather.yaml",
@@ -41,8 +39,8 @@ func newCommand(run func(context.Context, accuweather.Config, *slog.Logger) erro
 			Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTH_ADAPTER_ACCUWEATHER_LOG_FORMAT")),
 		},
 	}, Action: func(ctx context.Context, cmd *cli.Command) error {
-		logger, err := logging.NewApplicationLogger(stderr, "hearth-adapter-accuweather",
-			logging.LogOptions{Level: cmd.String("log-level"), Format: cmd.String("log-format")})
+		logger, err := newApplicationLogger(stderr,
+			logOptions{Level: cmd.String("log-level"), Format: cmd.String("log-format")})
 		if err != nil {
 			return err
 		}
@@ -66,7 +64,7 @@ func newCommand(run func(context.Context, accuweather.Config, *slog.Logger) erro
 }
 
 func resolvedConfig(cmd *cli.Command) (accuweather.Config, error) {
-	config, err := platformconfig.LoadYAML[accuweather.Config](cmd.String("config"), cmd.IsSet("config"))
+	config, err := loadConfigFile(cmd.String("config"), cmd.IsSet("config"))
 	if err != nil {
 		return config, err
 	}
@@ -80,7 +78,7 @@ func resolvedConfig(cmd *cli.Command) (accuweather.Config, error) {
 		config.NATSURL = "nats://127.0.0.1:4222"
 	}
 	if err = config.Validate(); err != nil {
-		return accuweather.Config{}, platformconfig.Invalid("", err)
+		return accuweather.Config{}, invalidConfig("", err)
 	}
 	return config, nil
 }

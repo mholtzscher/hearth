@@ -1,20 +1,25 @@
 //go:build e2e
 
-package accuweather //nolint:testpackage // Injects the provider transport into real companion assembly.
+package accuweather_test
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
+	accuweatherapp "github.com/mholtzscher/hearth/adapters/accuweather/app"
 	"github.com/mholtzscher/hearth/internal/app/hearthd"
 	adaptersapi "github.com/mholtzscher/hearth/internal/modules/adapters/httpapi"
 	devicesapi "github.com/mholtzscher/hearth/internal/modules/devices/httpapi"
@@ -22,21 +27,57 @@ import (
 	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 )
 
-type syntheticTransport func(*http.Request) (*http.Response, error)
+const (
+	syntheticAPIKey = "synthetic-allergy-key"
+	providerHost    = "dataservice.accuweather.com"
+)
 
-func (f syntheticTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// journeyTransport sends the vendor calls to the synthetic provider and keeps
+// Core's loopback traffic on the process transport. Anything else is refused so
+// a mistaken destination cannot reach an external service.
+type journeyTransport struct {
+	previous http.RoundTripper
+	provider http.RoundTripper
+}
+
+func (t journeyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Scheme == "https" && r.URL.Host == providerHost {
+		return t.provider.RoundTrip(r)
+	}
+	switch r.URL.Hostname() {
+	case "127.0.0.1", "localhost", "::1":
+		return t.previous.RoundTrip(r)
+	default:
+		return nil, fmt.Errorf("journey blocked external request to %s", r.URL.Redacted())
+	}
+}
+
+// installProviderTransport replaces the default transport because the exported
+// adapter Run constructs its vendor client without a transport parameter. It is
+// installed before Core starts and restored after Core and the companion stop.
+//
+//nolint:reassign // Temporarily replaces the process-wide transport for this journey.
+func installProviderTransport(t *testing.T, provider http.RoundTripper) {
+	t.Helper()
+	previous := http.DefaultTransport
+	http.DefaultTransport = journeyTransport{previous: previous, provider: provider}
+	t.Cleanup(func() { http.DefaultTransport = previous })
+}
 
 // This is a public production-Core journey, not a hand-assembled module fixture.
 func TestAllergyCompanionCoreJourney(t *testing.T) {
 	t.Setenv("HEARTH_OPENAI_API_KEY", "synthetic-unused-model-key")
-	coreURL, brokerURL := startAllergyCore(t)
-	t.Setenv(APIKeyVariable, "synthetic-allergy-key")
-	config := validConfig()
-	config.NATSURL = brokerURL
+	t.Setenv(accuweatherapp.APIKeyVariable, syntheticAPIKey)
 	var withoutMold atomic.Bool
-	transport := allergyProviderFixture(&withoutMold)
+	installProviderTransport(t, allergyProviderFixture(t, &withoutMold))
+	coreURL, brokerURL := startAllergyCore(t)
+	config := journeyConfig(t, brokerURL)
 
-	stop, join := startAllergyCompanion(t, config, transport)
+	stop, join := startAllergyCompanion(t, config)
 	byName := allergyEntitiesByName(t, waitAllergyEntities(t, coreURL))
 	level := byName["Tree Pollen Level"]
 	if level.Type != "hearth.numericsensor/v1" || level.State.Value != 4.0 ||
@@ -69,7 +110,7 @@ func TestAllergyCompanionCoreJourney(t *testing.T) {
 	// A missing level reports unavailable and keeps the last State instead of zero.
 	mold := byName["Mold Level"]
 	withoutMold.Store(true)
-	stopAgain, joinAgain := startAllergyCompanion(t, config, transport)
+	stopAgain, joinAgain := startAllergyCompanion(t, config)
 	// Stopping the first companion also makes Entities unavailable through Adapter
 	// health, so wait for the restarted companion's own report.
 	const missing = "adapter.hearth-adapter-accuweather.level_unavailable"
@@ -84,6 +125,73 @@ func TestAllergyCompanionCoreJourney(t *testing.T) {
 	}
 	stopAgain()
 	joinAgain()
+}
+
+func journeyConfig(t *testing.T, brokerURL string) accuweatherapp.Config {
+	t.Helper()
+	// Exercise the shipped example before substituting the isolated test broker.
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "configs", "accuweather.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg accuweatherapp.Config
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.NATSURL = brokerURL
+	return cfg
+}
+
+// allergyProviderFixture follows the documented shapes of the geoposition
+// search and 5-day daily forecast with details=true. It also asserts the
+// production vendor entry: host, credential header, and request paths.
+func allergyProviderFixture(t *testing.T, withoutMold *atomic.Bool) http.RoundTripper {
+	t.Helper()
+	return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Scheme != "https" || r.URL.Host != providerHost {
+			return nil, fmt.Errorf("vendor request reached %s", r.URL.Redacted())
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer "+syntheticAPIKey {
+			return nil, fmt.Errorf("vendor credential = %q", got)
+		}
+		if got := r.Header.Get("Accept"); got != "application/json" {
+			return nil, fmt.Errorf("vendor Accept = %q", got)
+		}
+		if strings.HasPrefix(r.URL.Path, "/locations/") {
+			if got := r.URL.Query().Get("q"); got != "45.42,-75.69" {
+				return nil, fmt.Errorf("vendor location query = %q", got)
+			}
+			return allergyResponse(http.StatusOK, `{"Key":"55487","LocalizedName":"Ottawa"}`), nil
+		}
+		if r.URL.Path != "/forecasts/v1/daily/5day/55487" {
+			return nil, fmt.Errorf("vendor forecast path = %q", r.URL.Path)
+		}
+		if got := r.URL.Query().Get("details"); got != "true" {
+			return nil, fmt.Errorf("vendor details = %q", got)
+		}
+		if got := r.URL.Query().Get("language"); got != "en-us" {
+			return nil, fmt.Errorf("vendor language = %q", got)
+		}
+		entries := []string{
+			`{"Name":"AirQuality","Value":41,"Category":"Good","CategoryValue":1,"Type":"Ozone"}`,
+			`{"Name":"Grass","Value":3,"Category":"Low","CategoryValue":1}`,
+			`{"Name":"Ragweed","Value":0,"Category":"Low","CategoryValue":1}`,
+			`{"Name":"Tree","Value":120,"Category":"High","CategoryValue":4}`,
+		}
+		if !withoutMold.Load() {
+			entries = append(entries, `{"Name":"Mold","Value":250,"Category":"Moderate","CategoryValue":2}`)
+		}
+		today := time.Now().UTC()
+		day := func(at time.Time) string {
+			return `{"Date":"` + at.Format("2006-01-02") + `T07:00:00+00:00","AirAndPollen":[` +
+				strings.Join(entries, ",") + `]}`
+		}
+		return allergyResponse(http.StatusOK,
+			`{"DailyForecasts":[`+day(today)+`,`+day(today.AddDate(0, 0, 1))+`]}`), nil
+	})
 }
 
 func allergyEntitiesByName(t *testing.T, entities []devicesapi.EntityBody) map[string]devicesapi.EntityBody {
@@ -145,33 +253,6 @@ func allergyResponse(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
 }
 
-func allergyProviderFixture(withoutMold *atomic.Bool) syntheticTransport {
-	return func(r *http.Request) (*http.Response, error) {
-		if r.Header.Get("Authorization") != "Bearer synthetic-allergy-key" {
-			return nil, errors.New("missing test credential")
-		}
-		if strings.HasPrefix(r.URL.Path, "/locations/") {
-			return allergyResponse(http.StatusOK, `{"Key":"55487","LocalizedName":"Ottawa"}`), nil
-		}
-		entries := []string{
-			`{"Name":"AirQuality","Value":41,"Category":"Good","CategoryValue":1,"Type":"Ozone"}`,
-			`{"Name":"Grass","Value":3,"Category":"Low","CategoryValue":1}`,
-			`{"Name":"Ragweed","Value":0,"Category":"Low","CategoryValue":1}`,
-			`{"Name":"Tree","Value":120,"Category":"High","CategoryValue":4}`,
-		}
-		if !withoutMold.Load() {
-			entries = append(entries, `{"Name":"Mold","Value":250,"Category":"Moderate","CategoryValue":2}`)
-		}
-		today := time.Now().UTC()
-		day := func(at time.Time) string {
-			return `{"Date":"` + at.Format("2006-01-02") + `T07:00:00+00:00","AirAndPollen":[` +
-				strings.Join(entries, ",") + `]}`
-		}
-		return allergyResponse(http.StatusOK,
-			`{"DailyForecasts":[`+day(today)+`,`+day(today.AddDate(0, 0, 1))+`]}`), nil
-	}
-}
-
 func startAllergyCore(t *testing.T) (string, string) {
 	t.Helper()
 	broker := natstest.StartServer(t)
@@ -209,12 +290,15 @@ func startAllergyCore(t *testing.T) (string, string) {
 	return base, broker.ClientURL()
 }
 
-func startAllergyCompanion(t *testing.T, config Config, transport http.RoundTripper) (context.CancelFunc, func()) {
+func startAllergyCompanion(t *testing.T, config accuweatherapp.Config) (context.CancelFunc, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	var result error
-	go func() { result = run(ctx, config, slog.New(slog.DiscardHandler), transport); close(done) }()
+	go func() {
+		result = accuweatherapp.Run(ctx, config, slog.New(slog.DiscardHandler))
+		close(done)
+	}()
 	join := func() {
 		t.Helper()
 		select {

@@ -22,7 +22,7 @@ builds:
   - id: hearth-adapter-pirateweather
     main: ./cmd/hearth-adapter-pirateweather
   - id: hearth-adapter-accuweather
-    main: ./cmd/hearth-adapter-accuweather
+    main: ./adapters/accuweather/cmd/hearth-adapter-accuweather
   - id: hearth-adapter-homekit
     main: ./adapters/homekit/cmd/hearth-adapter-homekit
   - id: hearth-adapter-music-assistant

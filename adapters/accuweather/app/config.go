@@ -3,14 +3,19 @@ package accuweather
 
 import (
 	"errors"
+	"fmt"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	allergy "github.com/mholtzscher/hearth/internal/adapters/accuweather"
-	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
+	allergy "github.com/mholtzscher/hearth/adapters/accuweather/provider"
 )
+
+// SoftwareName identifies the executable in Adapter Session and process records.
+const SoftwareName = "hearth-adapter-accuweather"
 
 type LocationConfig struct {
 	Name      string   `yaml:"name"`
@@ -31,14 +36,33 @@ const (
 )
 
 func (c Config) Validate() error {
-	if err := platformconfig.ValidateSlug("adapter_id", c.AdapterID); err != nil {
+	if err := validateAdapterID(c.AdapterID); err != nil {
 		return err
 	}
-	if err := platformconfig.ValidateNATSURL(c.NATSURL); err != nil {
+	if err := validateNATSURL(c.NATSURL); err != nil {
 		return err
 	}
 	_, err := c.runtimeConfig()
 	return err
+}
+
+func validateAdapterID(value string) error {
+	pattern := regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+	if !pattern.MatchString(value) {
+		return fmt.Errorf("adapter_id must match %s", pattern.String())
+	}
+	return nil
+}
+
+func validateNATSURL(value string) error {
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return errors.New("nats_url must be a valid absolute nats:// URL")
+	}
+	if parsed.Scheme != "nats" || parsed.Host == "" {
+		return errors.New("nats_url must be an absolute nats:// URL")
+	}
+	return nil
 }
 
 func (c Config) runtimeConfig() (allergy.Config, error) {

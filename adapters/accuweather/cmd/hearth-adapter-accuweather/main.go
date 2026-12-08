@@ -8,7 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/mholtzscher/hearth/internal/app/accuweather"
+	"github.com/mholtzscher/hearth/adapters/accuweather/app"
 )
 
 func main() { os.Exit(run()) }
