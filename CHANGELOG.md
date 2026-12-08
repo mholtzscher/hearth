@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.37.0](https://github.com/mholtzscher/hearth/compare/v0.36.0...v0.37.0) (2026-12-08)
+
+
+### Features
+
+* **whatsapp:** accept the agent token from the environment ([#494](https://github.com/mholtzscher/hearth/issues/494)) ([b1052df](https://github.com/mholtzscher/hearth/commit/b1052df3757bb525fc6e5b27a84925f5710ec3ea))
+
 ## [0.36.0](https://github.com/mholtzscher/hearth/compare/v0.35.0...v0.36.0) (2026-12-08)
 
 
