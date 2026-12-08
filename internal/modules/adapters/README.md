@@ -2,9 +2,9 @@
 
 Adapters owns configured Adapter runtime identity, lease and current-health
 writes, Adapter health history, management reads, Function catalogs, and invocation
-evidence. Vendor implementations remain in `internal/adapters`, except the
-stateful HomeKit bridge in top-level `adapters/homekit`; the SDK remains
-independent of Core modules.
+evidence. Each vendor implementation lives in its own top-level `adapters/<name>`
+module. The simulator owns its scripted Adapter; neither it nor the vendor
+modules depend on Core.
 
 | Package | Responsibility |
 | --- | --- |
