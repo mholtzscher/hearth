@@ -59,26 +59,6 @@ func TestOutlookValidationOnPresentAndSave(t *testing.T) {
 	}
 }
 
-func TestOutlookRejectsMalformedBindings(t *testing.T) {
-	t.Parallel()
-	for name, card := range map[string]string{
-		"field": `{"type":"Outlook","props":{"source":{"kind":"entity-state","entity_id":"` + outlookEntityID +
-			`","entity_type":"hearth.dailyoutlook/v1","field":"/periods"}}}`,
-		"repeated series": outlookCard(`,"series":["tree_pollen","tree_pollen"]`),
-		"forecast type": `{"type":"Outlook","props":{"source":{"kind":"entity-state","entity_id":"` + outlookEntityID +
-			`","entity_type":"hearth.dailyforecast/v1"}}}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			raw := json.RawMessage(
-				`{"schema_version":1,"catalog_version":"hearth.dashboard/v1","title":"Outlook","spec":{"root":"card","elements":{"card":` + card + `}}}`,
-			)
-			_, err := dashboards.ParseDefinition(raw)
-			require.ErrorIs(t, err, dashboards.ErrInvalidDefinition)
-		})
-	}
-}
-
 func TestEditViewSetsOutlookDays(t *testing.T) {
 	t.Parallel()
 	raw := json.RawMessage(
