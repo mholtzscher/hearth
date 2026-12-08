@@ -121,6 +121,7 @@ Choose the setup guide for your companion:
 | Levoit | [VeSync air purifiers and optimistic Command evidence](docs/guides/levoit.md) |
 | HomeKit | [Selected Devices in Apple Home and Siri](docs/guides/homekit.md) |
 | Discord | [Notification destinations and one-shot sends](docs/guides/discord.md) |
+| WhatsApp | [One personal agent and creator recipient](docs/guides/whatsapp.md) |
 | Music Assistant | [Discover players and library media, or play a track](docs/reference/adapter-functions.md#music-assistant-discovery-and-playback) |
 | August | [Read-only lock monitoring; controls remain blocked](docs/guides/august.md) |
 

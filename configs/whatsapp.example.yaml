@@ -1,0 +1,7 @@
+adapter_id: whatsapp-main
+nats_url: nats://127.0.0.1:4222
+recipient_id: user:example-creator
+token_file: /run/secrets/whatsapp-agent-token
+destination:
+  key: household
+  name: Household alerts

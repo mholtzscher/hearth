@@ -29,6 +29,7 @@ work or proposals awaiting an owner decision.
 - [Reusable Automations](guides/reusable-automations.md): for household operators. How do I define, call and diagnose a reusable sequence?
 - [Storybook development](guides/storybook.md): for dashboard contributors. How do I run and verify component stories without Core?
 - [Testing and validation](guides/testing.md): for contributors. How do I choose focused checks and complete validation?
+- [WhatsApp notifications](guides/whatsapp.md): for operators. How do I set up one agent and creator recipient, then prove one send without replay?
 - [Zigbee2MQTT setup](guides/zigbee2mqtt.md): for operators. How do I connect an existing Zigbee2MQTT service and verify discovery without device Commands?
 - [Extend Zigbee2MQTT capabilities](guides/zigbee2mqtt-capabilities.md): for Adapter contributors. How do I add and prove a capability from captured evidence?
 - [Z-Wave JS setup](guides/zwavejs.md): for operators. How do I connect an existing server while preserving network identity and physical-acceptance limits?
