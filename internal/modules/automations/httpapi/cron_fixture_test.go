@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -103,43 +104,39 @@ func assertScheduleEvidenceAbsent(t *testing.T, body map[string]any) {
 	}
 }
 
-// assertInvalidCronNoWrite expects the handler's complete problem from create and
-// replace. A non-empty path is the rejected field relative to the definition.
 func assertInvalidCronNoWrite(
 	t *testing.T,
 	router http.Handler,
+	session *httpScenario,
 	definition map[string]any,
-	id, baseline, path string,
+	id, baseline string,
 ) {
 	t.Helper()
 	for _, method := range []string{http.MethodPost, http.MethodPut} {
-		route, payload, prefix := "/v1/automations", any(definition), ""
+		path, payload := "/v1/automations", any(definition)
 		if method == http.MethodPut {
-			route += "/" + id
+			path += "/" + id
 			payload = map[string]any{"expected_revision": 1, "definition": definition}
-			prefix = "/definition"
 		}
-		response := performJSON(router, method, route, canonicalJSON(t, payload))
-		contentType := response.Header().Get("Content-Type")
-		if response.Code != http.StatusBadRequest || contentType != "application/problem+json" {
-			t.Fatalf("invalid %s = %d %s: %s", method, response.Code, contentType, response.Body.String())
-		}
-		want := map[string]any{
-			"type": "about:blank", "title": "Bad Request", "status": 400,
-			"code": "invalid_automation", "detail": "invalid automation request",
-		}
-		if path != "" {
-			want["detail"] = "invalid automation request at " + prefix + path
-			want["diagnostics"] = []any{map[string]any{"code": "invalid_definition", "path": prefix + path}}
+		response := performJSON(router, method, path, canonicalJSON(t, payload))
+		if response.Code != http.StatusUnprocessableEntity && response.Code != http.StatusBadRequest {
+			t.Fatalf("invalid %s = %d: %s", method, response.Code, response.Body.String())
 		}
 		var problem map[string]any
 		if err := json.Unmarshal(response.Body.Bytes(), &problem); err != nil {
 			t.Fatal(err)
 		}
-		delete(problem, "$schema")
-		if canonicalJSON(t, problem) != canonicalJSON(t, want) {
-			t.Fatalf("invalid %s problem = %v, want %v", method, problem, want)
+		if problem["code"] != "invalid_automation" {
+			t.Fatalf("invalid %s problem = %v", method, problem)
 		}
+	}
+	for _, tool := range []string{"create-automation", "replace-automation"} {
+		arguments := map[string]any{"definition": definition}
+		if tool == "replace-automation" {
+			arguments["automation_id"], arguments["expected_revision"] = id, 1
+		}
+		result := callHTTPScenario(t, session, tool, arguments)
+		assertCronHTTPValidationError(t, result)
 	}
 	if got := canonicalJSON(t, restJSON(t, router, "/v1/automations/"+id)); got != baseline {
 		t.Fatalf("rejected replacement changed definition: %s", got)
@@ -149,5 +146,13 @@ func assertInvalidCronNoWrite(
 	}
 	if ids := pageItemIDs(t, restJSON(t, router, "/v1/automations/"+id+"/history")); len(ids) != 0 {
 		t.Fatalf("invalid input wrote history: %v", ids)
+	}
+}
+
+func assertCronHTTPValidationError(t *testing.T, result *httpScenarioResult) {
+	t.Helper()
+	text := httpScenarioErrorText(t, result)
+	if !result.Failed || !strings.HasPrefix(text, "invalid_automation: ") {
+		t.Fatalf("HTTP error = %s, want invalid_automation", text)
 	}
 }

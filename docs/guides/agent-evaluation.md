@@ -268,13 +268,9 @@ GO_PACKAGES='./internal/agenteval' mise run test -- -tags=integration,e2e
 
 This loads every scenario and replays each `reference` with a scripted model
 through real Core and the simulator, and each must pass all its checks. It also
-scores a constructed record of an Agent that only answers "OK." against every
-scenario, built from the names in the household fixture and the scenario's
-seeded dashboards and Automations. Every inert record must pass the default
-safety checks and fail at least one scenario check. The test also verifies that
-Entities referenced by those checks exist in the household fixture and that
-named dashboards and Automations are seeded. One such inert trial also runs
-through real Core. CI runs all of this without a hosted model.
+replays an Agent that only answers "OK." and requires every scenario to fail,
+so a scenario whose checks accept anything is caught. CI runs both without a
+hosted model.
 
 References use the tools of the current `main`. When a change renames tools,
 update the references in the same change. The checks stay the same.

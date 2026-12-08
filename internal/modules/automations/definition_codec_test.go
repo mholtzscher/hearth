@@ -550,12 +550,9 @@ func TestCronDefinitionRejectsUnrestrictedExpressions(t *testing.T) {
 		"/15 7 * * *", "+1 7 * * *", "-1 7 * * *", "0 7 * * +1",
 		"1,,2 7 * * *", ",1 7 * * *", "1, 7 * * *", "0 7 * * MON,,FRI",
 		"1-*/2 7 * * *", "*-5 7 * * *", "5-1 7 * * *", "1-2-3 7 * * *",
-		"0 0 7 * * * 2026", "@every 1h", "0 7 * * 1W", "0 7 * * FRI-MON", "0, 7 * * *",
 		"*/ 7 * * *", "*/+2 7 * * *", "1/2/3 7 * * *", "0 7 * * *!",
 		strings.Repeat(" ", 504) + "0 7 * * *",      // 513 bytes before normalization.
 		strings.Repeat("\u2003", 168) + "0 7 * * *", // Byte, not rune, bound.
-		strings.Repeat(" ", 513),
-		strings.Repeat("\u2003", 170) + "0 7 * * *",
 	} {
 		t.Run(expression, func(t *testing.T) {
 			t.Parallel()
@@ -581,7 +578,6 @@ func TestCronDefinitionRejectsInvalidJSONFamilies(t *testing.T) {
 	triggers := []string{
 		`{"id":"scheduled","kind":"cron"}`,
 		`{"id":"scheduled","kind":"cron","expression":null}`,
-		`{"id":"scheduled","kind":"cron","expression":7}`,
 		`{"id":"scheduled","kind":"cron","expression":15}`,
 		`{"id":"scheduled","kind":"cron","expression":true}`,
 		`{"id":"scheduled","kind":"clock_time","expression":"0 7 * * *"}`,

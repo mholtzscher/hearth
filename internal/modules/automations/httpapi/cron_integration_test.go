@@ -5,6 +5,7 @@ package httpapi_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -134,7 +135,8 @@ func TestCronHTTPRoundTripsAndScheduleHistory(t *testing.T) {
 //nolint:paralleltest,tparallel // Subtests deliberately share one revisioned definition and assert no writes between requests.
 func TestCronInvalidDefinitionsHTTPDoNotWrite(t *testing.T) {
 	t.Parallel()
-	router, _ := newAutomationHTTP(t, newAPIDevices())
+	router, service := newAutomationHTTP(t, newAPIDevices())
+	session := newHTTPScenario(t, service)
 	definition := definitionArguments(t, definitionDocument(t, 1))
 	definition["triggers"] = []any{map[string]any{"id": "daily", "kind": "cron", "expression": "0 7 * * *"}}
 	response := performJSON(router, http.MethodPost, "/v1/automations", canonicalJSON(t, definition))
@@ -144,20 +146,43 @@ func TestCronInvalidDefinitionsHTTPDoNotWrite(t *testing.T) {
 	id := decodeAutomation(t, response).ID
 	path := "/v1/automations/" + id
 	baseline := canonicalJSON(t, restJSON(t, router, path))
-	// The codec tests own the rejection matrix. These rows cover the two problem
-	// shapes: a parser rejection and a located document rejection.
 	cases := []struct {
 		name       string
 		expression any
-		path       string
 	}{
-		{name: "calendar date", expression: "0 7 1 * *"},
-		{name: "number", expression: 7, path: "/triggers/0/expression"},
+		{"empty", ""}, {"null", nil}, {"number", 7}, {"byte limit", strings.Repeat(" ", 513)},
+		{"UTF-8 byte limit before normalization", strings.Repeat("\u2003", 170) + "0 7 * * *"},
+		{"calendar date", "0 7 1 * *"}, {"calendar step", "0 7 * */1 *"},
+		{"seconds", "0 0 7 * * *"}, {"year", "0 0 7 * * * 2026"}, {"too few fields", "0 7 * *"},
+		{"descriptor", "@daily"}, {"interval", "@every 1h"}, {"timezone", "TZ=UTC 0 7 * * *"},
+		{"cron timezone", "CRON_TZ=UTC 0 7 * * *"}, {"question", "0 7 * * ?"},
+		{"last", "0 7 * * L"}, {"weekday extension", "0 7 * * 1W"}, {"nth weekday", "0 7 * * MON#2"},
+		{"minute bound", "60 7 * * *"}, {"hour bound", "0 24 * * *"}, {"Sunday seven", "0 7 * * 7"},
+		{"zero step", "*/0 7 * * *"}, {"wrapping range", "0 7 * * FRI-MON"},
+		{"empty comma item", "0, 7 * * *"}, {"bare step", "/15 7 * * *"},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			definition["triggers"] = []any{map[string]any{"id": "daily", "kind": "cron", "expression": test.expression}}
-			assertInvalidCronNoWrite(t, router, definition, id, baseline, test.path)
+			assertInvalidCronNoWrite(t, router, session, definition, id, baseline)
 		})
 	}
+	for _, field := range []string{"entity_id", "for_seconds", "comparisons", "local_time", "weekdays", "hours", "minutes", "seconds", "dispositions"} {
+		t.Run("other family "+field, func(t *testing.T) {
+			definition["triggers"] = []any{
+				map[string]any{"id": "daily", "kind": "cron", "expression": "0 7 * * *", field: nil},
+			}
+			assertInvalidCronNoWrite(t, router, session, definition, id, baseline)
+		})
+	}
+	for _, kind := range []string{"clock_time", "time_pattern"} {
+		t.Run("unimplemented "+kind, func(t *testing.T) {
+			definition["triggers"] = []any{map[string]any{"id": "daily", "kind": kind, "expression": "0 7 * * *"}}
+			assertInvalidCronNoWrite(t, router, session, definition, id, baseline)
+		})
+	}
+	t.Run("missing expression", func(t *testing.T) {
+		definition["triggers"] = []any{map[string]any{"id": "daily", "kind": "cron"}}
+		assertInvalidCronNoWrite(t, router, session, definition, id, baseline)
+	})
 }
