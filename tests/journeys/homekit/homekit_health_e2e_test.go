@@ -1,6 +1,6 @@
 //go:build e2e
 
-package hearthd //nolint:testpackage // Exercises the bridge's startup health through production Core.
+package homekit_test
 
 import (
 	"context"
@@ -22,6 +22,7 @@ import (
 
 	homekitapp "github.com/mholtzscher/hearth/adapters/homekit/app"
 	homekitbridge "github.com/mholtzscher/hearth/adapters/homekit/bridge"
+	"github.com/mholtzscher/hearth/internal/app/hearthd"
 	adaptersapi "github.com/mholtzscher/hearth/internal/modules/adapters/httpapi"
 	devicesnats "github.com/mholtzscher/hearth/internal/modules/devices/nats"
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
@@ -34,7 +35,7 @@ func TestHomeKitStartupReportsFaultsWithoutReportingHealthy(t *testing.T) {
 	t.Parallel()
 	broker := startLifecycleNATSServer(t)
 	natsURL := broker.ClientURL()
-	core := startFunctionCore(t, Config{
+	core := startFunctionCore(t, hearthd.Config{
 		HouseholdTimezone: "UTC", NATSURL: natsURL,
 		SQLitePath: dbtest.MigratedPath(t), Agent: requiredAgentConfig(t),
 	})
@@ -116,7 +117,7 @@ func TestHomeKitRunningHealthTracksFactLossAndStaleInventory(t *testing.T) {
 	t.Parallel()
 	broker := startLifecycleNATSServer(t)
 	natsURL := broker.ClientURL()
-	core := startFunctionCore(t, Config{HouseholdTimezone: "UTC", NATSURL: natsURL,
+	core := startFunctionCore(t, hearthd.Config{HouseholdTimezone: "UTC", NATSURL: natsURL,
 		SQLitePath: dbtest.MigratedPath(t), Agent: requiredAgentConfig(t)})
 	target := &url.URL{Scheme: "http", Host: core.address}
 	relay := httputil.NewSingleHostReverseProxy(target)

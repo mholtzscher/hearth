@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/mholtzscher/hearth/cmd/internal/cmdtest"
+	"github.com/mholtzscher/hearth/internal/cmdtest"
 )
 
 // This test protects executable bootstrap and fails if invalid logging flags do
