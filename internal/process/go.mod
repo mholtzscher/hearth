@@ -1,4 +1,4 @@
-module github.com/mholtzscher/hearth/internal/processkit
+module github.com/mholtzscher/hearth/internal/process
 
 go 1.27.3
 

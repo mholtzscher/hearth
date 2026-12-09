@@ -14,7 +14,7 @@ use (
 	./adapters/whatsapp
 	./adapters/zigbee2mqtt
 	./adapters/zwavejs
-	./internal/processkit
+	./internal/process
 	./sdk
 	./simulator
 	./tests/agenteval

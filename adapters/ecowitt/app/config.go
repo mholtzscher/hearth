@@ -16,7 +16,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 )
 
 // Client ID prefix and hashed suffix length. The derived client ID is exactly

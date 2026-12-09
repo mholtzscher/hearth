@@ -5,7 +5,7 @@ go 1.27.3
 require (
 	github.com/brutella/hap v0.0.35
 	github.com/google/uuid v1.6.0
-	github.com/mholtzscher/hearth/internal/processkit v0.0.0
+	github.com/mholtzscher/hearth/internal/process v0.0.0
 	github.com/mholtzscher/hearth/sdk v0.0.0
 	github.com/nats-io/nats-server/v2 v2.15.3
 	github.com/nats-io/nats.go v1.56.0
@@ -45,4 +45,4 @@ replace github.com/brutella/hap => ./third_party/hap
 
 replace github.com/mholtzscher/hearth/sdk => ../../sdk
 
-replace github.com/mholtzscher/hearth/internal/processkit => ../../internal/processkit
+replace github.com/mholtzscher/hearth/internal/process => ../../internal/process

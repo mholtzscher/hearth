@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/mholtzscher/hearth/internal/processkit/lifecycle"
+	"github.com/mholtzscher/hearth/internal/process/lifecycle"
 )
 
 func TestWorkerHandlePublishesResultAfterCleanup(t *testing.T) {

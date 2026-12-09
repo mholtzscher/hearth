@@ -5,7 +5,7 @@ go 1.27.3
 require (
 	github.com/cloudwego/eino v0.9.23
 	github.com/mholtzscher/hearth v0.0.0
-	github.com/mholtzscher/hearth/internal/processkit v0.0.0
+	github.com/mholtzscher/hearth/internal/process v0.0.0
 	github.com/mholtzscher/hearth/simulator v0.0.0
 	github.com/nats-io/nats-server/v2 v2.15.3
 	github.com/openai/openai-go/v3 v3.111.0
@@ -93,7 +93,7 @@ require (
 
 replace (
 	github.com/mholtzscher/hearth => ../..
-	github.com/mholtzscher/hearth/internal/processkit => ../../internal/processkit
+	github.com/mholtzscher/hearth/internal/process => ../../internal/process
 	github.com/mholtzscher/hearth/sdk => ../../sdk
 	github.com/mholtzscher/hearth/simulator => ../../simulator
 )

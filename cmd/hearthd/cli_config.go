@@ -10,8 +10,8 @@ import (
 
 	"github.com/mholtzscher/hearth/internal/app/hearthd"
 	"github.com/mholtzscher/hearth/internal/modules/agent"
-	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
-	"github.com/mholtzscher/hearth/internal/processkit/logging"
+	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
+	"github.com/mholtzscher/hearth/internal/process/logging"
 )
 
 const defaultHearthdConfigPath = "configs/hearthd.yaml"

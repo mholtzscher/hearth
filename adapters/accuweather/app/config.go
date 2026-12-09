@@ -9,7 +9,7 @@ import (
 	"unicode/utf8"
 
 	allergy "github.com/mholtzscher/hearth/adapters/accuweather/provider"
-	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 )
 
 // SoftwareName identifies the executable in Adapter Session and process records.

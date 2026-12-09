@@ -9,8 +9,8 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/mholtzscher/hearth/adapters/pirateweather/app"
-	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
-	"github.com/mholtzscher/hearth/internal/processkit/logging"
+	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
+	"github.com/mholtzscher/hearth/internal/process/logging"
 )
 
 var errAdapterFailed = errors.New("hearth-adapter-pirateweather failed")

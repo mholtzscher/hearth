@@ -128,7 +128,7 @@ Choose the setup guide for your companion:
 ## Development
 
 The [Go workspace](go.work) lists the first-party modules checked together.
-The SDK owns the adapter protocol; [processkit](internal/processkit/go.mod)
+The SDK owns the adapter protocol; [process](internal/process/go.mod)
 owns first-party CLI configuration, logging, and shutdown helpers. Core and
 adapter commands can use both without depending on each other's implementation.
 

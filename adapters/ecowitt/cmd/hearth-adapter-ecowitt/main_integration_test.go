@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/mholtzscher/hearth/internal/processkit/cmdtest"
+	"github.com/mholtzscher/hearth/internal/process/cmdtest"
 )
 
 // This test protects executable bootstrap and fails if invalid logging flags do

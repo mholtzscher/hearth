@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 )
 
 type DestinationConfig struct {

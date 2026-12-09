@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/mholtzscher/hearth/internal/processkit/cmdtest"
+	"github.com/mholtzscher/hearth/internal/process/cmdtest"
 )
 
 func TestHomeKitExecutableCancelsDuringStartup(t *testing.T) {

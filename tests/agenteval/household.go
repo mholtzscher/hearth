@@ -21,7 +21,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
 	"github.com/mholtzscher/hearth/internal/app/hearthd"
-	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 	"github.com/mholtzscher/hearth/simulator/app"
 )
 

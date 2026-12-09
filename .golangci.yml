@@ -450,7 +450,7 @@ linters:
       # gomoddirectives reports paths relative to each module. Allow only the
       # local first-party workspace modules and the pinned HAP fork.
       - path: '(^|/)go\.mod$'
-        text: '^local replacement are not allowed: github\.com/(mholtzscher/hearth(/adapters/[a-z0-9-]+|/internal/processkit|/simulator|/sdk)?|brutella/hap)$'
+        text: '^local replacement are not allowed: github\.com/(mholtzscher/hearth(/adapters/[a-z0-9-]+|/internal/process|/simulator|/sdk)?|brutella/hap)$'
         linters: [ gomoddirectives ]
       - source: 'TODO'
         linters: [ godot ]

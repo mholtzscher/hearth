@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 )
 
 // A validation failure keeps its path for direct callers while exposing a

@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/eclipse/paho.mqtt.golang v1.5.2
-	github.com/mholtzscher/hearth/internal/processkit v0.0.0
+	github.com/mholtzscher/hearth/internal/process v0.0.0
 	github.com/mholtzscher/hearth/sdk v0.0.0
 	github.com/moby/moby/api v1.57.0
 	github.com/testcontainers/testcontainers-go v0.45.1-0.20261109125418-f31e98d4ee9b
@@ -80,4 +80,4 @@ require (
 
 replace github.com/mholtzscher/hearth/sdk => ../../sdk
 
-replace github.com/mholtzscher/hearth/internal/processkit => ../../internal/processkit
+replace github.com/mholtzscher/hearth/internal/process => ../../internal/process

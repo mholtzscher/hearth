@@ -17,7 +17,7 @@ require (
 	github.com/mholtzscher/hearth/adapters/whatsapp v0.0.0
 	github.com/mholtzscher/hearth/adapters/zigbee2mqtt v0.0.0
 	github.com/mholtzscher/hearth/adapters/zwavejs v0.0.0
-	github.com/mholtzscher/hearth/internal/processkit v0.0.0
+	github.com/mholtzscher/hearth/internal/process v0.0.0
 	github.com/mholtzscher/hearth/sdk v0.0.0
 	github.com/mholtzscher/hearth/simulator v0.0.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
@@ -178,7 +178,7 @@ replace github.com/mholtzscher/hearth/adapters/pirateweather => ../../adapters/p
 
 replace github.com/mholtzscher/hearth/adapters/whatsapp => ../../adapters/whatsapp
 
-replace github.com/mholtzscher/hearth/internal/processkit => ../../internal/processkit
+replace github.com/mholtzscher/hearth/internal/process => ../../internal/process
 
 replace github.com/mholtzscher/hearth/adapters/ecowitt => ../../adapters/ecowitt
 

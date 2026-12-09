@@ -267,7 +267,7 @@ policy unless that contract assigns them to the shared package. Identical code
 alone does not justify extracting owner-specific policy.
 
 The [platform guide](docs/reference/platform.md) assigns cancellation and joining
-to [`WorkerHandle`](internal/processkit/lifecycle/worker_handle.go), while
+to [`WorkerHandle`](internal/process/lifecycle/worker_handle.go), while
 [history pruning](internal/app/hearthd/history_pruning.go) owns its schedule and
 failure policy. Reconnect jitter remains Adapter-owned in
 [Ecowitt](adapters/ecowitt/provider/connection.go) and
@@ -306,8 +306,8 @@ before reporting completion. Treat a timed-out wait as an unfinished join: keep
 dependencies alive until tracked work finishes.
 
 Cancellation and joining are distinct even when one method requests both.
-[`AdmissionGroup.Wait`](internal/processkit/lifecycle/admission_group.go) does not
-cancel admitted work; [`WorkerHandle.Stop`](internal/processkit/lifecycle/worker_handle.go)
+[`AdmissionGroup.Wait`](internal/process/lifecycle/admission_group.go) does not
+cancel admitted work; [`WorkerHandle.Stop`](internal/process/lifecycle/worker_handle.go)
 requests cancellation but signals completion only after the worker returns.
 [Core shutdown](internal/app/hearthd/shutdown.go) joins work in dependency order;
 see the [platform guide](docs/reference/platform.md#joining-and-cancellation-are-different).

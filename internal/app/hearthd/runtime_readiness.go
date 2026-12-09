@@ -11,7 +11,7 @@ import (
 	automationsnats "github.com/mholtzscher/hearth/internal/modules/automations/nats"
 	devicesnats "github.com/mholtzscher/hearth/internal/modules/devices/nats"
 	platformnats "github.com/mholtzscher/hearth/internal/platform/nats"
-	"github.com/mholtzscher/hearth/internal/processkit/lifecycle"
+	"github.com/mholtzscher/hearth/internal/process/lifecycle"
 )
 
 // ReadinessChecker reports whether the Core runtime can currently serve work.

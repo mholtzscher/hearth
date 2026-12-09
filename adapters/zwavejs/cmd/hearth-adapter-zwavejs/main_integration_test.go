@@ -5,7 +5,7 @@ package main
 import (
 	"testing"
 
-	"github.com/mholtzscher/hearth/internal/processkit/cmdtest"
+	"github.com/mholtzscher/hearth/internal/process/cmdtest"
 )
 
 // Invalid logging flags must fail before configuration loads. Errors must not echo rejected values and must identify

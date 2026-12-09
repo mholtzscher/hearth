@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 )
 
 func TestLoadYAML(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mholtzscher/hearth/internal/processkit/logging"
+	"github.com/mholtzscher/hearth/internal/process/logging"
 )
 
 // This test protects the log level contract (debug off by default, each level
