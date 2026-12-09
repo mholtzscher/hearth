@@ -25,6 +25,13 @@ prove; use service doubles for transport validation independent of persistence.
 Before moving or removing tests, identify the surviving assertions, including
 independent entry-point safety and error contracts.
 
+HomeKit executable and bridge tests live in the HomeKit module. Scenarios
+that assert how production Core and HomeKit behave together live in
+`tests/journeys/homekit`, a separate workspace module that depends on both.
+Keep the root module's tests runnable without either directory. To run just
+the shared journeys, use
+`GO_PACKAGES='./tests/journeys/homekit' mise run test -- -tags=e2e`.
+
 ## Files and helpers
 
 | File kind | Build constraint | Filename |

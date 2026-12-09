@@ -5,7 +5,7 @@ package main
 import (
 	"testing"
 
-	"github.com/mholtzscher/hearth/cmd/internal/cmdtest"
+	"github.com/mholtzscher/hearth/internal/cmdtest"
 )
 
 // Invalid logging flags must fail before configuration loads. Errors must not echo rejected values and must identify

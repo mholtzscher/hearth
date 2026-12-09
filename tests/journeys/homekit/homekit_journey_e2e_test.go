@@ -1,6 +1,6 @@
 //go:build e2e
 
-package hearthd //nolint:testpackage // Exercises production Core and the HomeKit app over public transports.
+package homekit_test
 
 import (
 	"bytes"
@@ -26,6 +26,7 @@ import (
 	homekitapp "github.com/mholtzscher/hearth/adapters/homekit/app"
 	homekitbridge "github.com/mholtzscher/hearth/adapters/homekit/bridge"
 	"github.com/mholtzscher/hearth/internal/adapters/scripted"
+	"github.com/mholtzscher/hearth/internal/app/hearthd"
 	adaptersapi "github.com/mholtzscher/hearth/internal/modules/adapters/httpapi"
 	adaptersmcp "github.com/mholtzscher/hearth/internal/modules/adapters/mcpapi"
 	devicesnats "github.com/mholtzscher/hearth/internal/modules/devices/nats"
@@ -61,7 +62,7 @@ type homekitJourneyList struct {
 func TestHomeKitFunctionsThroughProductionCore(t *testing.T) {
 	t.Parallel()
 	broker := startLifecycleNATSServer(t)
-	core := startFunctionCore(t, Config{
+	core := startFunctionCore(t, hearthd.Config{
 		HouseholdTimezone: "UTC", NATSURL: broker.ClientURL(),
 		SQLitePath: dbtest.MigratedPath(t), Agent: requiredAgentConfig(t),
 	})

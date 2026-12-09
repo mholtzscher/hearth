@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mholtzscher/hearth/cmd/internal/cmdtest"
+	"github.com/mholtzscher/hearth/internal/cmdtest"
 )
 
 func TestMainLoggingAndStartup(t *testing.T) {
