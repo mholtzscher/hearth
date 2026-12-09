@@ -36,7 +36,7 @@ iPhone / Apple home hub
 1. **Adapter Session.** It claims an Adapter instance, reports Adapter health, and registers five Functions: `list_accessories`, `expose_device`, `unexpose_device`, `pairing_info` and `reset_pairing`. It registers no Devices or Entities.
 2. **Core client.** It reads Devices and Entities over HTTP with canonical units. It applies live State and button presses from an ephemeral JetStream consumer on observation and Entity Event Facts. It sends iPhone writes as Commands over HTTP.
 
-Use [`github.com/brutella/hap`](https://github.com/brutella/hap) v0.0.35 (Apache-2.0). Its last commit was October 2024, and it has open reports about bridged state synchronization and pairing listing. If the implementation or real-device acceptance hits a library defect, copy the library into `internal/third_party/hap` with its license and notice, rewrite the imports, and fix it there. The household expects this to happen.
+Use [`github.com/brutella/hap`](https://github.com/brutella/hap) v0.0.35 (Apache-2.0). Its last commit was October 2024, and it has open reports about bridged state synchronization and pairing listing. If the implementation or real-device acceptance hits a library defect, copy the library into `adapters/homekit/third_party/hap` with its license and notice, rewrite the imports, and fix it there. The household expects this to happen.
 
 The process keeps one data directory that only it writes. It holds HAP pairing keys, the setup code, the exposure list, and accessory and service identifier allocations. Back up the directory with Hearth. This is an explicit exception to the stateless-companion rule, recorded in a new ADR (D1).
 
@@ -309,7 +309,7 @@ latest[entity_id] = {value, observation_id, observed_at, availability, enabled}
 - Facts carry no availability or enablement. The resync loop reads them every `resync_interval`.
 - A resync that finds a changed value, availability, enablement, support or Device presence updates the projection. A support change that alters an accessory's characteristics, or a Device or Entity that appears or disappears, triggers a rebuild.
 
-The Fact consumer is an ephemeral JetStream consumer on `HEARTH_DEVICE_FACTS_V1`. It filters to `hearth.v1.core.fact.entity.*.observation.*` and `hearth.v1.core.fact.entity.*.entity-event.*`, starts at new messages (`DeliverNewPolicy`) and leaves no durable state on the broker. It acknowledges each Fact explicitly after handing it to the coordinator and allows one unacknowledged Fact at a time (`MaxAckPending` 1). It keeps the default ack wait, so a Fact left unacknowledged that long can be redelivered. It decodes envelopes with `internal/contracts/v1/natswire` and validates payloads against `contracts/v1` `ObservationFactSchemaID` or `EntityEventFactSchemaID`. After any consumer interruption, the bridge re-creates the consumer and runs a full resync, because Facts published during the gap are lost.
+The Fact consumer is an ephemeral JetStream consumer on `HEARTH_DEVICE_FACTS_V1`. It filters to `hearth.v1.core.fact.entity.*.observation.*` and `hearth.v1.core.fact.entity.*.entity-event.*`, starts at new messages (`DeliverNewPolicy`) and leaves no durable state on the broker. It acknowledges each Fact explicitly after handing it to the coordinator and allows one unacknowledged Fact at a time (`MaxAckPending` 1). It keeps the default ack wait, so a Fact left unacknowledged that long can be redelivered. It decodes envelopes with `sdk/contracts/v1/natswire` and validates payloads against `sdk/contracts/v1` `ObservationFactSchemaID` or `EntityEventFactSchemaID`. After any consumer interruption, the bridge re-creates the consumer and runs a full resync, because Facts published during the gap are lost.
 
 A characteristic is reachable when its Entity exists, is enabled, has non-null State and has availability `available` or `unknown`. Event sources have no State, so they need only the other conditions. Reads of an unreachable characteristic return HAP status `-70402`. In practice the Home app then shows "No Response" for the accessory.
 
@@ -666,7 +666,7 @@ go.mod, go.sum                      # modify — github.com/brutella/hap v0.0.35
 | D9 | Five Functions with schemas and reason codes | M | `functions.go`, `function_schemas.go` | D5, D8 | A14, A15 |
 | D10 | Guide, Function reference, README and docs index | M | `docs/guides/homekit.md`, `docs/reference/adapter-functions.md`, `README.md`, `docs/README.md` | D9 | A16 |
 | D11 | Real-device acceptance on the household iPhone and home hub, with evidence attached to the PR | M | none in the tree | D9 | A17 |
-| D12 | Copy `brutella/hap` into `internal/third_party/hap` and fix defects, only if D6 to D11 find a library defect | M to L | `internal/third_party/hap/` | finding | A17 |
+| D12 | Copy `brutella/hap` into `adapters/homekit/third_party/hap` and fix defects, only if D6 to D11 find a library defect | M to L | `adapters/homekit/third_party/hap/` | finding | A17 |
 
 ## Acceptance criteria
 

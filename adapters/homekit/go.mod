@@ -5,12 +5,12 @@ go 1.27.3
 require (
 	github.com/brutella/hap v0.0.35
 	github.com/google/uuid v1.6.0
-	github.com/mholtzscher/hearth v0.0.0
 	github.com/mholtzscher/hearth/sdk v0.0.0
 	github.com/nats-io/nats-server/v2 v2.15.3
 	github.com/nats-io/nats.go v1.56.0
 	github.com/stretchr/testify v1.12.1
 	github.com/urfave/cli/v3 v3.14.0
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
@@ -38,11 +38,8 @@ require (
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	gopkg.in/Regis24GmbH/go-diacritics.v2 v2.0.3 // indirect
-	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
-replace github.com/mholtzscher/hearth => ../..
-
-replace github.com/brutella/hap => ../../internal/third_party/hap
+replace github.com/brutella/hap => ./third_party/hap
 
 replace github.com/mholtzscher/hearth/sdk => ../../sdk

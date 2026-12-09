@@ -101,6 +101,6 @@ replace github.com/mholtzscher/hearth => ../..
 
 replace github.com/mholtzscher/hearth/adapters/homekit => ../../adapters/homekit
 
-replace github.com/brutella/hap => ../../internal/third_party/hap
+replace github.com/brutella/hap => ../../adapters/homekit/third_party/hap
 
 replace github.com/mholtzscher/hearth/sdk => ../../sdk

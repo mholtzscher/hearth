@@ -9,8 +9,6 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/mholtzscher/hearth/adapters/homekit/app"
-	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
-	"github.com/mholtzscher/hearth/internal/platform/logging"
 )
 
 var errAdapterFailed = errors.New("hearth-adapter-homekit failed")
@@ -20,8 +18,8 @@ func newCommand(run func(context.Context, homekit.Config, *slog.Logger) error, s
 	return &cli.Command{
 		Name: software, Writer: stderr, ErrWriter: stderr, Flags: configFlags(),
 		Action: func(ctx context.Context, cmd *cli.Command) error {
-			logger, err := logging.NewApplicationLogger(stderr, software,
-				logging.LogOptions{Level: cmd.String("log-level"), Format: cmd.String("log-format")})
+			logger, err := newApplicationLogger(stderr,
+				logOptions{Level: cmd.String("log-level"), Format: cmd.String("log-format")})
 			if err != nil {
 				return err
 			}
@@ -31,7 +29,7 @@ func newCommand(run func(context.Context, homekit.Config, *slog.Logger) error, s
 			if err != nil {
 				process.ErrorContext(ctx, "HomeKit Adapter configuration failed",
 					slog.String("event", "process.failed"), slog.String("stage", "load_config"),
-					slog.String("error_code", "config_invalid"), slog.String("error", platformconfig.Reason(err)))
+					slog.String("error_code", "config_invalid"), slog.String("error", configFailureReason(err)))
 				return errAdapterFailed
 			}
 			process.InfoContext(
@@ -64,7 +62,7 @@ func configFlags() []cli.Flag {
 		&cli.DurationFlag{Name: "resync-interval", Sources: env("RESYNC_INTERVAL")},
 		&cli.StringFlag{Name: "temperature-display-unit", Sources: env("TEMPERATURE_DISPLAY_UNIT")},
 		&cli.StringFlag{Name: "log-level", Value: "info", Sources: env("LOG_LEVEL")},
-		&cli.StringFlag{Name: "log-format", Value: "text", Sources: env("LOG_FORMAT")},
+		&cli.StringFlag{Name: "log-format", Value: textLogFormat, Sources: env("LOG_FORMAT")},
 	}
 }
 
@@ -73,14 +71,14 @@ func env(name string) cli.ValueSourceChain {
 }
 
 func resolvedConfig(cmd *cli.Command) (homekit.Config, error) {
-	config, err := platformconfig.LoadYAML[homekit.Config](cmd.String("config"), cmd.IsSet("config"))
+	config, err := loadConfigFile(cmd.String("config"), cmd.IsSet("config"))
 	if err != nil {
 		return homekit.Config{}, err
 	}
 	applyConfigFlags(cmd, &config)
 	config, err = config.Resolve()
 	if err != nil {
-		return homekit.Config{}, platformconfig.Invalid("", err)
+		return homekit.Config{}, invalidConfig("", err)
 	}
 	return config, nil
 }
