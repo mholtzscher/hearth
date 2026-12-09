@@ -184,6 +184,31 @@ set -x
 GORACE="${GORACE:-} atexit_sleep_ms=0" go test -race="$race" -tags="$tags" $packages "$@"
 '''
 
+[tasks."test-module"]
+description = "Test one workspace module by name (e.g. ecowitt, core, or journeys)"
+run = '''
+#!/usr/bin/env bash
+set -eu
+if [[ $# == 0 ]]; then
+  echo "usage: mise run test-module NAME [-- GO_TEST_FLAGS...]" >&2
+  exit 2
+fi
+name=$1
+shift
+if [[ ${1:-} == -- ]]; then shift; fi
+modules=$(go work edit -json | jq -er '.Use[].DiskPath')
+while IFS= read -r module; do
+  short=${module##*/}
+  if [[ $module == . ]]; then short=core; fi
+  if [[ $short == "$name" ]]; then
+    export GO_PACKAGES="$module/..."
+    exec mise run --skip-deps test -- "$@"
+  fi
+done <<< "$modules"
+echo "Unknown workspace module: $name (see go.work; use core for the root)" >&2
+exit 2
+'''
+
 [tasks."test-profile"]
 description = "Profile one Go test package (TEST_PACKAGE and PROFILE_DIR override defaults)"
 wait_for = ["tidy"]
