@@ -9,10 +9,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	contractsv1 "github.com/mholtzscher/hearth/contracts/v1"
-	"github.com/mholtzscher/hearth/internal/contracts/v1/natswire"
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	platformnats "github.com/mholtzscher/hearth/internal/platform/nats"
+	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
+	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
 
 // Shared log field keys; event values remain searchable literals at each log site.

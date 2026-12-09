@@ -13,7 +13,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	contractsv1 "github.com/mholtzscher/hearth/contracts/v1"
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	adaptersnats "github.com/mholtzscher/hearth/internal/modules/adapters/nats"
 	"github.com/mholtzscher/hearth/internal/modules/agent"
@@ -24,6 +23,7 @@ import (
 	notificationsnats "github.com/mholtzscher/hearth/internal/modules/notifications/nats"
 	"github.com/mholtzscher/hearth/internal/platform/lifecycle"
 	platformnats "github.com/mholtzscher/hearth/internal/platform/nats"
+	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 )
 
 // registeredDrain is one started request/reply transport paired with the

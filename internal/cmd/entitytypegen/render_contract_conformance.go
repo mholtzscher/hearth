@@ -25,7 +25,7 @@ func renderConformanceTest(model entityTypeModel, modulePath string) output {
 		source.WriteString("\t\"errors\"\n")
 	}
 	source.WriteString("\t\"testing\"\n\n")
-	fmt.Fprintf(&source, "\t\"%s/internal/entitytypetest\"\n", modulePath)
+	fmt.Fprintf(&source, "\t\"%s/sdk/internal/entitytypetest\"\n", modulePath)
 	source.WriteString(")\n\n")
 	fmt.Fprintf(&source, "//go:embed %s\nvar examplesJSON []byte\n\n", strconv.Quote(model.ExamplesFile))
 	source.WriteString("func TestGeneratedConformance(t *testing.T) {\n")

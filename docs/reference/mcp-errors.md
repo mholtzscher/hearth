@@ -95,7 +95,7 @@ HTTP 413 before tool dispatch. The
 limit. There are no per-tool argument-envelope byte caps. Automation definitions
 and Function arguments retain their domain-owned limits, defined by the
 [Automation validator](../../internal/modules/automations/definition_validation.go)
-and [Function JSON contract](../../contracts/functionschema/json.go).
+and [Function JSON contract](../../sdk/contracts/functionschema/json.go).
 The built-in Agent bypasses HTTP but uses the same domain validation. Outer JSON
 whitespace does not count toward normalized domain values. REST body limits
 remain protocol-local.

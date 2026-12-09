@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	contractcolormodev1 "github.com/mholtzscher/hearth/entitytypes/colormodev1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdkcolormodev1 "github.com/mholtzscher/hearth/sdk/adapter/colormodev1"
+	contractcolormodev1 "github.com/mholtzscher/hearth/sdk/entitytypes/colormodev1"
 )
 
 // Reported color-control modes. Unknown values are invalid observations, not

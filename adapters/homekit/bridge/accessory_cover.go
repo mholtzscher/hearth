@@ -6,7 +6,7 @@ import (
 	"github.com/brutella/hap/characteristic"
 	"github.com/brutella/hap/service"
 
-	"github.com/mholtzscher/hearth/entitytypes/coverv1"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/coverv1"
 )
 
 func mapCover(b *accessoryBuilder) error {

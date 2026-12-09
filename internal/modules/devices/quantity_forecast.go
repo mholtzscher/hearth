@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/mholtzscher/hearth/entitytypes/quantitykind"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/quantitykind"
 )
 
 const forecastTemperatureField = "temperature"

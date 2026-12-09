@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mholtzscher/hearth/contracts/functionschema"
-	dailytype "github.com/mholtzscher/hearth/entitytypes/dailyforecastv1"
-	hourlytype "github.com/mholtzscher/hearth/entitytypes/hourlyforecastv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/dailyforecastv1"
 	"github.com/mholtzscher/hearth/sdk/adapter/hourlyforecastv1"
+	"github.com/mholtzscher/hearth/sdk/contracts/functionschema"
+	dailytype "github.com/mholtzscher/hearth/sdk/entitytypes/dailyforecastv1"
+	hourlytype "github.com/mholtzscher/hearth/sdk/entitytypes/hourlyforecastv1"
 )
 
 func TestForecastConditionVocabulary(t *testing.T) {

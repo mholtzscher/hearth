@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mholtzscher/hearth/entitytypes/lockv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/lockv1"
 )
 
 func TestMonitoringRegistersOnlyConfiguredLockWithThreeStableEntities(t *testing.T) {

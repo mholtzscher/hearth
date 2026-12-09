@@ -11,10 +11,10 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
-	"github.com/mholtzscher/hearth/internal/contracts/v1/natswire"
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
 
 func TestRunListsOwnedMappingsAndDrainsEndpoint(t *testing.T) { //nolint:paralleltest // Runs a complete Core process.

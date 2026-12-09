@@ -8,11 +8,11 @@ import (
 	"math"
 	"time"
 
-	contractnumericsettingv1 "github.com/mholtzscher/hearth/entitytypes/numericsettingv1"
-	"github.com/mholtzscher/hearth/entitytypes/quantitykind"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdknumericsettingv1 "github.com/mholtzscher/hearth/sdk/adapter/numericsettingv1"
 	"github.com/mholtzscher/hearth/sdk/adapter/typed"
+	contractnumericsettingv1 "github.com/mholtzscher/hearth/sdk/entitytypes/numericsettingv1"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/quantitykind"
 )
 
 const (

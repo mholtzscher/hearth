@@ -8,12 +8,12 @@ import (
 	"strconv"
 	"time"
 
-	contractenumsettingv1 "github.com/mholtzscher/hearth/entitytypes/enumsettingv1"
-	contractnumericsettingv1 "github.com/mholtzscher/hearth/entitytypes/numericsettingv1"
 	"github.com/mholtzscher/hearth/internal/adapters/esphome/nativeapi"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdkenumsettingv1 "github.com/mholtzscher/hearth/sdk/adapter/enumsettingv1"
 	sdknumericsettingv1 "github.com/mholtzscher/hearth/sdk/adapter/numericsettingv1"
+	contractenumsettingv1 "github.com/mholtzscher/hearth/sdk/entitytypes/enumsettingv1"
+	contractnumericsettingv1 "github.com/mholtzscher/hearth/sdk/entitytypes/numericsettingv1"
 )
 
 func (planner *entityPlanner) planSetting(

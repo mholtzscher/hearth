@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mholtzscher/hearth/internal/entitytypetest"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
+	"github.com/mholtzscher/hearth/sdk/entitytypetest"
 )
 
 func TestGeneratedStatelessOmitsObservation(t *testing.T) {

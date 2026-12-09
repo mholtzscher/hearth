@@ -13,8 +13,6 @@ import (
 	"github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
-	contractsv1 "github.com/mholtzscher/hearth/contracts/v1"
-	"github.com/mholtzscher/hearth/internal/contracts/v1/natswire"
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	adaptersnats "github.com/mholtzscher/hearth/internal/modules/adapters/nats"
 	adapterssqlite "github.com/mholtzscher/hearth/internal/modules/adapters/sqlite"
@@ -23,6 +21,8 @@ import (
 	notificationsqlite "github.com/mholtzscher/hearth/internal/modules/notifications/sqlite"
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
+	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
 
 type sdkFixture struct {

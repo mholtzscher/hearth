@@ -1,6 +1,6 @@
 package zigbee2mqtt
 
-import "github.com/mholtzscher/hearth/entitytypes/quantitykind"
+import "github.com/mholtzscher/hearth/sdk/entitytypes/quantitykind"
 
 // numericSensorMapping maps one exact Zigbee2MQTT numeric expose to a
 // read-only Hearth Entity. Upstream units must match exactly; an empty unit

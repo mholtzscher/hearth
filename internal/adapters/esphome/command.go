@@ -10,12 +10,12 @@ import (
 	"errors"
 	"time"
 
-	contractbrightnessv1 "github.com/mholtzscher/hearth/entitytypes/brightnessv1"
-	contractcolorrgbv1 "github.com/mholtzscher/hearth/entitytypes/colorrgbv1"
-	contractenumsettingv1 "github.com/mholtzscher/hearth/entitytypes/enumsettingv1"
-	contractpowerv1 "github.com/mholtzscher/hearth/entitytypes/powerv1"
 	"github.com/mholtzscher/hearth/internal/adapters/esphome/nativeapi"
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	contractbrightnessv1 "github.com/mholtzscher/hearth/sdk/entitytypes/brightnessv1"
+	contractcolorrgbv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colorrgbv1"
+	contractenumsettingv1 "github.com/mholtzscher/hearth/sdk/entitytypes/enumsettingv1"
+	contractpowerv1 "github.com/mholtzscher/hearth/sdk/entitytypes/powerv1"
 )
 
 const (

@@ -7,9 +7,9 @@ import (
 	"math/big"
 	"time"
 
-	contracttemperaturev1 "github.com/mholtzscher/hearth/entitytypes/temperaturev1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdktemperaturev1 "github.com/mholtzscher/hearth/sdk/adapter/temperaturev1"
+	contracttemperaturev1 "github.com/mholtzscher/hearth/sdk/entitytypes/temperaturev1"
 )
 
 const (

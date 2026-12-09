@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"sync"
 
-	contractenumeventv1 "github.com/mholtzscher/hearth/entitytypes/enumeventv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/typed"
+	contractenumeventv1 "github.com/mholtzscher/hearth/sdk/entitytypes/enumeventv1"
 )
 
 type Support = contractenumeventv1.Support

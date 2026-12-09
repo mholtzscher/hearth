@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	contractthermostatv1 "github.com/mholtzscher/hearth/entitytypes/thermostatv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/typed"
+	contractthermostatv1 "github.com/mholtzscher/hearth/sdk/entitytypes/thermostatv1"
 )
 
 type Support = contractthermostatv1.Support

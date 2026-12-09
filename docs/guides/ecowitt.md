@@ -91,7 +91,7 @@ Identity belongs to the configured slot, not replaceable radio hardware.
 Replacing hardware in a slot preserves canonical IDs and therefore asserts
 that it represents the same household station. Use a different `adapter_id`
 for a separately meaningful station. See [architecture](../architecture/architecture.md)
-and the [Entity schemas](../../entitytypes/) for measurements and units.
+and the [Entity schemas](../../sdk/entitytypes/) for measurements and units.
 
 ## Troubleshoot
 

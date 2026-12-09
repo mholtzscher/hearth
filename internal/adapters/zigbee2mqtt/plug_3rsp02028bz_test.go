@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	contractnumericsettingv1 "github.com/mholtzscher/hearth/entitytypes/numericsettingv1"
+	contractnumericsettingv1 "github.com/mholtzscher/hearth/sdk/entitytypes/numericsettingv1"
 )
 
 func mustPlugDevice(testingT interface {

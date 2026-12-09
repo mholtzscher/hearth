@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/mholtzscher/hearth/contracts/functionschema"
+	"github.com/mholtzscher/hearth/sdk/contracts/functionschema"
 )
 
 //nolint:mnd,goconst,funlen // Schema literals describe the published contract.

@@ -13,7 +13,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	contractsv1 "github.com/mholtzscher/hearth/contracts/v1"
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	automationsnats "github.com/mholtzscher/hearth/internal/modules/automations/nats"
@@ -23,6 +22,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 	platformnats "github.com/mholtzscher/hearth/internal/platform/nats"
 	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
+	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 )
 
 //nolint:gocognit // The required-dependency matrix is clearer as one table of subtests.

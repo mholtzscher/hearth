@@ -152,7 +152,7 @@ extractor if it declares reads. Run `mise run generate` and update shared exampl
 To expose a scalar field, declare it in the State schema; numeric fields are
 automatically eligible. Add a `hearth` annotation when the field has a unit,
 then run `mise run generate`; no dashboard allowlist changes.
-See [State annotations](../../entitytypes/README.md) for supported schema forms.
+See [State annotations](../../sdk/entitytypes/README.md) for supported schema forms.
 Boolean/string fields use State cards or ReadingList rows. State accepts optional
 `words:{true,false}` for booleans only. Without custom words power and binary
 sensors read On/Off; `/active` flags read Active/Inactive. Color modes use readable
@@ -430,7 +430,7 @@ Entity's Device. A full card uses 7 of the view's 16 references.
   air category, filter life, a segmented Mode control, a fan-level stepper, and
   Display and Child lock switches. A control appears only when its role is bound
   and the Entity supports `set`. The air category comes from the
-  [scale](../../entitytypes/README.md#scales) the PM2.5 Entity declares; Levoit
+  [scale](../../sdk/entitytypes/README.md#scales) the PM2.5 Entity declares; Levoit
   and ESPHome `pm25` sensors declare `epa_pm25_2024`, EPA's 2024 breakpoints
   (Good to 9.0, then 35.4, 55.4, 125.4, and 225.4 µg/m³): Good, Moderate,
   Unhealthy for sensitive groups, Unhealthy, Very unhealthy, and Hazardous. They

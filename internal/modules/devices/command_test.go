@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	contractpowerv1 "github.com/mholtzscher/hearth/entitytypes/powerv1"
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
+	contractpowerv1 "github.com/mholtzscher/hearth/sdk/entitytypes/powerv1"
 )
 
 const (

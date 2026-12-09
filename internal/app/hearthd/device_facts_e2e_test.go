@@ -16,15 +16,15 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
-	contractenumeventv1 "github.com/mholtzscher/hearth/entitytypes/enumeventv1"
-	contractpowerv1 "github.com/mholtzscher/hearth/entitytypes/powerv1"
-	"github.com/mholtzscher/hearth/internal/contracts/v1/natswire"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	platformdb "github.com/mholtzscher/hearth/internal/platform/db"
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdkadapterenumeventv1 "github.com/mholtzscher/hearth/sdk/adapter/enumeventv1"
 	sdkpowerv1 "github.com/mholtzscher/hearth/sdk/adapter/powerv1"
+	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
+	contractenumeventv1 "github.com/mholtzscher/hearth/sdk/entitytypes/enumeventv1"
+	contractpowerv1 "github.com/mholtzscher/hearth/sdk/entitytypes/powerv1"
 )
 
 // factsTraceContext returns a context carrying the fixed sampled span whose

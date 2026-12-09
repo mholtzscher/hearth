@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	contractthermostatv1 "github.com/mholtzscher/hearth/entitytypes/thermostatv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	contractthermostatv1 "github.com/mholtzscher/hearth/sdk/entitytypes/thermostatv1"
 )
 
 // availabilityBatchLimit mirrors the SDK's maximum reports per

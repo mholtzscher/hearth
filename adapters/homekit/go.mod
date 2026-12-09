@@ -6,6 +6,7 @@ require (
 	github.com/brutella/hap v0.0.35
 	github.com/google/uuid v1.6.0
 	github.com/mholtzscher/hearth v0.0.0
+	github.com/mholtzscher/hearth/sdk v0.0.0
 	github.com/nats-io/nats.go v1.56.0
 	github.com/stretchr/testify v1.12.1
 	github.com/urfave/cli/v3 v3.14.0
@@ -55,3 +56,5 @@ require (
 replace github.com/mholtzscher/hearth => ../..
 
 replace github.com/brutella/hap => ../../internal/third_party/hap
+
+replace github.com/mholtzscher/hearth/sdk => ../../sdk

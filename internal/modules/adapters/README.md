@@ -62,8 +62,8 @@ Handwritten row decoders and column encoders follow the
 registration, revision-pinned invocation, recovery, retention, and admission.
 They have separate repository interfaces and lifetimes within one product module.
 The SDK owns its equivalent public types without importing Core modules.
-`contracts/functionschema` owns shared bounded dynamic-schema compilation and
-normalization; `contracts/v1` owns strict wire envelopes.
+`sdk/contracts/functionschema` owns shared bounded dynamic-schema compilation and
+normalization; `sdk/contracts/v1` owns strict wire envelopes.
 
 Function admission commits a route/descriptor/argument snapshot before one NATS
 request. Completion is a separate immutable write. Caller cancellation cannot

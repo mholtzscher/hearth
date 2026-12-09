@@ -6,10 +6,10 @@ import (
 	"math"
 	"time"
 
-	contractcoverv1 "github.com/mholtzscher/hearth/entitytypes/coverv1"
 	"github.com/mholtzscher/hearth/internal/adapters/esphome/nativeapi"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdkcoverv1 "github.com/mholtzscher/hearth/sdk/adapter/coverv1"
+	contractcoverv1 "github.com/mholtzscher/hearth/sdk/entitytypes/coverv1"
 )
 
 const coverPercentMaximum = 100

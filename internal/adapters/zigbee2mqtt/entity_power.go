@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"time"
 
-	contractpowerv1 "github.com/mholtzscher/hearth/entitytypes/powerv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdkpowerv1 "github.com/mholtzscher/hearth/sdk/adapter/powerv1"
 	"github.com/mholtzscher/hearth/sdk/adapter/typed"
+	contractpowerv1 "github.com/mholtzscher/hearth/sdk/entitytypes/powerv1"
 )
 
 // newPowerPlan builds the complete power translation for one State property.

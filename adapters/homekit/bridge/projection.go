@@ -1,6 +1,6 @@
 package homekit
 
-import "github.com/mholtzscher/hearth/entitytypes/enumeventv1"
+import "github.com/mholtzscher/hearth/sdk/entitytypes/enumeventv1"
 
 // applyFact advances the State of a known Entity and leaves all HTTP-owned
 // metadata intact. The runtime serializes changes and filters by exposure.

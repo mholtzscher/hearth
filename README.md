@@ -131,7 +131,7 @@ Choose focused checks using the [testing guide](docs/guides/testing.md), then
 run the completion gate with `GO_PACKAGES` unset:
 
 ```sh
-GO_PACKAGES='./contracts/functionschema' mise run test
+GO_PACKAGES='./sdk/contracts/functionschema' mise run test
 mise run validate
 ```
 
@@ -141,7 +141,7 @@ browser stories/builds. Real-Mosquitto tests need Docker; browser checks need
 the platform-specific setup in the [Storybook guide](docs/guides/storybook.md).
 
 - [Coding standards](CODING_STANDARDS.md) govern changes.
-- [Entity-type authoring](entitytypes/README.md) covers schemas and generated behavior.
+- [Entity-type authoring](sdk/entitytypes/README.md) covers schemas and generated behavior.
 - [Application logging](docs/guides/logging.md) covers safe diagnostics and evidence.
 - [Verification recipes](.agents/skills/verify-hearth/features/README.md) cover
   bounded simulator journeys, including Core-only recovery.

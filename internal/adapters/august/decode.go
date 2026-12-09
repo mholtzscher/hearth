@@ -8,7 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/mholtzscher/hearth/entitytypes/lockv1"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/lockv1"
 )
 
 // Inventory must be complete and unambiguous before an omission can remove a route.

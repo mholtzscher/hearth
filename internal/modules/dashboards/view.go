@@ -7,7 +7,7 @@ import (
 	"sync"
 
 	viewsv1 "github.com/mholtzscher/hearth/contracts/views/v1"
-	"github.com/mholtzscher/hearth/entitytypes"
+	"github.com/mholtzscher/hearth/sdk/entitytypes"
 )
 
 const (

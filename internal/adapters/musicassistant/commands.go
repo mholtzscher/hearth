@@ -8,9 +8,9 @@ import (
 	"slices"
 	"time"
 
-	contract "github.com/mholtzscher/hearth/entitytypes/mediaplayerv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/mediaplayerv1"
+	contract "github.com/mholtzscher/hearth/sdk/entitytypes/mediaplayerv1"
 )
 
 const commandSetVolume = "players/cmd/volume_set"

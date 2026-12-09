@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mholtzscher/hearth/entitytypes"
+	"github.com/mholtzscher/hearth/sdk/entitytypes"
 )
 
 //nolint:gocognit // The type-erasure contract is clearer as one end-to-end test.
@@ -321,7 +321,7 @@ func loadEntityTypeInventory(t *testing.T) map[EntityTypeID]map[OperationName]st
 		t.Fatal("locate catalog test")
 	}
 	root := filepath.Clean(filepath.Join(filepath.Dir(filename), "..", "..", ".."))
-	matches, err := filepath.Glob(filepath.Join(root, "entitytypes", "*", "entitytype.json"))
+	matches, err := filepath.Glob(filepath.Join(root, "sdk", "entitytypes", "*", "entitytype.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

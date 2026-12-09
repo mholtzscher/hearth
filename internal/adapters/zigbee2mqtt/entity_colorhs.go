@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"time"
 
-	contractcolorhsv1 "github.com/mholtzscher/hearth/entitytypes/colorhsv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdkcolorhsv1 "github.com/mholtzscher/hearth/sdk/adapter/colorhsv1"
 	"github.com/mholtzscher/hearth/sdk/adapter/typed"
+	contractcolorhsv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colorhsv1"
 )
 
 // newColorHSPlan builds the native hue/saturation translation for one color

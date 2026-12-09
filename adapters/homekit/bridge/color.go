@@ -3,9 +3,9 @@ package homekit
 import (
 	"math"
 
-	"github.com/mholtzscher/hearth/entitytypes/colorhsv1"
-	"github.com/mholtzscher/hearth/entitytypes/colorrgbv1"
-	"github.com/mholtzscher/hearth/entitytypes/colorxyv1"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/colorhsv1"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/colorrgbv1"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/colorxyv1"
 )
 
 // HSV places hues on a hexagon of six 60° sectors.

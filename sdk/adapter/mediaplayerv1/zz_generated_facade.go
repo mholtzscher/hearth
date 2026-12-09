@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	contractmediaplayerv1 "github.com/mholtzscher/hearth/entitytypes/mediaplayerv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/typed"
+	contractmediaplayerv1 "github.com/mholtzscher/hearth/sdk/entitytypes/mediaplayerv1"
 )
 
 type Support = contractmediaplayerv1.Support

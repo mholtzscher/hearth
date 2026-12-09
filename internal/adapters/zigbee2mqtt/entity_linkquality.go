@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"time"
 
-	contractnumericsensorv1 "github.com/mholtzscher/hearth/entitytypes/numericsensorv1"
-	"github.com/mholtzscher/hearth/entitytypes/quantitykind"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdknumericsensorv1 "github.com/mholtzscher/hearth/sdk/adapter/numericsensorv1"
+	contractnumericsensorv1 "github.com/mholtzscher/hearth/sdk/entitytypes/numericsensorv1"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/quantitykind"
 )
 
 const (

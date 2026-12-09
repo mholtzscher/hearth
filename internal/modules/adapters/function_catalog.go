@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/mholtzscher/hearth/contracts/functionschema"
+	"github.com/mholtzscher/hearth/sdk/contracts/functionschema"
 )
 
 // PrepareCatalog validates freely constructed descriptors and owns their bytes.

@@ -4,13 +4,13 @@ import (
 	"errors"
 	"math"
 
-	"github.com/mholtzscher/hearth/entitytypes/quantitykind"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/numericsensorv1"
 	"github.com/mholtzscher/hearth/sdk/adapter/pressurev1"
 	"github.com/mholtzscher/hearth/sdk/adapter/relativehumidityv1"
 	"github.com/mholtzscher/hearth/sdk/adapter/speedv1"
 	"github.com/mholtzscher/hearth/sdk/adapter/temperaturev1"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/quantitykind"
 )
 
 type quantity uint8

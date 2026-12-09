@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/mholtzscher/hearth/entitytypes/quantitykind"
-	"github.com/mholtzscher/hearth/entitytypes/quantityscale"
 	"github.com/mholtzscher/hearth/internal/modules/household"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/quantitykind"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/quantityscale"
 )
 
 // ReadUnits selects a response representation, never write-input interpretation.

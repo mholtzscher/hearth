@@ -12,6 +12,7 @@ require (
 	github.com/flynn/noise v1.1.0
 	github.com/google/uuid v1.6.0
 	github.com/labstack/echo/v5 v5.4.7
+	github.com/mholtzscher/hearth/sdk v0.0.0
 	github.com/miekg/dns v1.1.74
 	github.com/moby/moby/api v1.57.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
@@ -138,3 +139,5 @@ require (
 )
 
 tool google.golang.org/protobuf/cmd/protoc-gen-go
+
+replace github.com/mholtzscher/hearth/sdk => ./sdk

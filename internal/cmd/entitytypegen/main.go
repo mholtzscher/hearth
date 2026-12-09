@@ -163,7 +163,7 @@ func generateRoot(root string, check bool) error {
 	if absoluteRootErr != nil {
 		return absoluteRootErr
 	}
-	manifests, globErr := filepath.Glob(filepath.Join(absoluteRoot, "entitytypes", "*", "entitytype.json"))
+	manifests, globErr := filepath.Glob(filepath.Join(absoluteRoot, "sdk", "entitytypes", "*", "entitytype.json"))
 	if globErr != nil {
 		return globErr
 	}
@@ -233,7 +233,7 @@ func generateRoot(root string, check bool) error {
 //nolint:gocognit,gocyclo,cyclop,funlen // Model loading validates the manifest in document order in one linear pass.
 func loadModel(path string) (entityTypeModel, error) {
 	directory := filepath.Dir(path)
-	moduleRoot, moduleRootErr := findModuleRoot(directory)
+	moduleRoot, moduleRootErr := findRepositoryRoot(directory)
 	if moduleRootErr != nil {
 		return entityTypeModel{}, moduleRootErr
 	}
@@ -481,7 +481,7 @@ func loadModel(path string) (entityTypeModel, error) {
 
 func validateManifest(moduleRoot, path string) error {
 	const schemaID = "urn:hearth:schema:entity-type-manifest:v1"
-	schemaPath := filepath.Join(moduleRoot, "entitytypes", "entitytype-manifest.schema.json")
+	schemaPath := filepath.Join(moduleRoot, "sdk", "entitytypes", "entitytype-manifest.schema.json")
 	rawSchema, readErr := os.ReadFile(schemaPath)
 	if readErr != nil {
 		return fmt.Errorf("read manifest schema: %w", readErr)
@@ -666,17 +666,17 @@ func checkInvalidSupports(
 }
 
 // resolveValidationPackage returns the import path of a manifest's
-// validation_package, a sibling package under entitytypes/ that is not itself
-// an Entity type. A missing or misnamed package fails generation here rather
-// than compilation of the generated code.
+// validation_package, a sibling package under sdk/entitytypes/ that is not
+// itself an Entity type. A missing or misnamed package fails generation here
+// rather than compilation of the generated code.
 func resolveValidationPackage(moduleRoot, name string) (string, error) {
 	if name == "" {
 		return "", nil
 	}
-	directory := filepath.Join(moduleRoot, "entitytypes", name)
+	directory := filepath.Join(moduleRoot, "sdk", "entitytypes", name)
 	info, err := os.Stat(directory)
 	if err != nil || !info.IsDir() {
-		return "", fmt.Errorf("validation_package %q has no directory entitytypes/%s", name, name)
+		return "", fmt.Errorf("validation_package %q has no directory sdk/entitytypes/%s", name, name)
 	}
 	if _, manifestErr := os.Stat(filepath.Join(directory, "entitytype.json")); manifestErr == nil {
 		return "", fmt.Errorf("validation_package %q is an Entity type, not a validation package", name)
@@ -685,7 +685,7 @@ func resolveValidationPackage(moduleRoot, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return modulePath + "/entitytypes/" + name, nil
+	return modulePath + "/sdk/entitytypes/" + name, nil
 }
 
 func readModulePath(root string) (string, error) {
@@ -702,18 +702,27 @@ func readModulePath(root string) (string, error) {
 	return "", errors.New("go.mod has no module directive")
 }
 
-func findModuleRoot(start string) (string, error) {
+// findRepositoryRoot returns the outermost module root enclosing start. The
+// SDK is its own module under sdk/, so the nearest go.mod is sdk/go.mod rather
+// than the repository root that owns generation outputs, the manifest schema,
+// and the root module path used in generated imports.
+func findRepositoryRoot(start string) (string, error) {
 	current := start
+	root := ""
 	for {
 		if _, err := os.Stat(filepath.Join(current, "go.mod")); err == nil {
-			return current, nil
+			root = current
 		}
 		parent := filepath.Dir(current)
 		if parent == current {
-			return "", errors.New("could not find go.mod")
+			break
 		}
 		current = parent
 	}
+	if root == "" {
+		return "", errors.New("could not find go.mod")
+	}
+	return root, nil
 }
 
 func generatedHeader(source *strings.Builder) {
@@ -727,9 +736,9 @@ func applyOutput(generated output, check bool) error {
 	}
 	if check {
 		if errors.Is(readErr, os.ErrNotExist) {
-			return fmt.Errorf("generated file %s is missing; run go generate ./entitytypes", generated.path)
+			return fmt.Errorf("generated file %s is missing; run mise run --skip-deps generate", generated.path)
 		}
-		return fmt.Errorf("generated file %s is stale; run go generate ./entitytypes", generated.path)
+		return fmt.Errorf("generated file %s is stale; run mise run --skip-deps generate", generated.path)
 	}
 	//nolint:gosec // Generated source directories use conventional repository permissions.
 	if err := os.MkdirAll(filepath.Dir(generated.path), 0o755); err != nil {

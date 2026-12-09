@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"time"
 
-	contractnumericsettingv1 "github.com/mholtzscher/hearth/entitytypes/numericsettingv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdknumericsettingv1 "github.com/mholtzscher/hearth/sdk/adapter/numericsettingv1"
 	"github.com/mholtzscher/hearth/sdk/adapter/typed"
+	contractnumericsettingv1 "github.com/mholtzscher/hearth/sdk/entitytypes/numericsettingv1"
 )
 
 // newNumericSettingPlan builds the complete observable numeric-setting

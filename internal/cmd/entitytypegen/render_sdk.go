@@ -35,7 +35,7 @@ func renderFacade(model entityTypeModel, modulePath string) output {
 		&source,
 		"\tcontract%s %s\n",
 		model.Package,
-		strconv.Quote(modulePath+"/entitytypes/"+model.Package),
+		strconv.Quote(modulePath+"/sdk/entitytypes/"+model.Package),
 	)
 	source.WriteString(
 		"\t\"github.com/mholtzscher/hearth/sdk/adapter\"\n\t\"github.com/mholtzscher/hearth/sdk/adapter/typed\"\n)\n\n",

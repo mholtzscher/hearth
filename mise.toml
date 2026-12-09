@@ -114,7 +114,7 @@ run = '''mise daemons stop zwave-adapter'''
 description = "Regenerate checked-in code"
 depends = ["web-install"]
 run = '''
-go generate ./entitytypes
+go run ./internal/cmd/entitytypegen -root .
 buf generate --template internal/adapters/esphome/nativeapi/proto/buf.gen.yaml internal/adapters/esphome/nativeapi/proto
 sqlc generate
 pnpm --dir web exec tsx scripts/generate-view-schema.ts
@@ -123,12 +123,12 @@ pnpm --dir web exec tsx scripts/generate-view-schema.ts
 [tasks."format"]
 description = "Format Go files"
 depends = ["generate"]
-run = '''golangci-lint fmt ./... ./adapters/homekit/... ./tests/journeys/...'''
+run = '''golangci-lint fmt ./... ./sdk/... ./adapters/homekit/... ./tests/journeys/...'''
 
 [tasks."tidy"]
 description = "Tidy module metadata"
 depends = ["format"]
-run = '''go mod tidy && (cd adapters/homekit && go mod tidy) && (cd tests/journeys && go mod tidy)'''
+run = '''go mod tidy && (cd sdk && go mod tidy) && (cd adapters/homekit && go mod tidy) && (cd tests/journeys && go mod tidy)'''
 
 [tasks."ko-build"]
 description = "Build container images locally"
@@ -152,7 +152,7 @@ depends = ["tidy"]
 run = '''
 set -ef
 go run ./internal/cmd/testboundarylint
-golangci-lint run --build-tags=integration,e2e ${GO_PACKAGES:-./... ./adapters/homekit/... ./tests/journeys/...}
+golangci-lint run --build-tags=integration,e2e ${GO_PACKAGES:-./... ./sdk/... ./adapters/homekit/... ./tests/journeys/...}
 '''
 
 [tasks."test"]
@@ -175,7 +175,7 @@ for arg in "$@"; do
 done
 packages=${GO_PACKAGES:-}
 if [ -z "$packages" ]; then
-  packages=$(go list -tags="$tags" ./... ./adapters/homekit/... ./tests/journeys/...)
+  packages=$(go list -tags="$tags" ./... ./sdk/... ./adapters/homekit/... ./tests/journeys/...)
 fi
 # Show the actual command after CI defaults and any extra flags are resolved.
 set -x
@@ -201,7 +201,7 @@ go tool pprof -top -nodecount=20 "$profile_dir/tests.test" "$profile_dir/cpu.ppr
 [tasks."vet"]
 description = "Vet (GO_PACKAGES selects space-separated packages; defaults to all workspace modules)"
 depends = ["tidy"]
-run = '''set -f; go vet -tags=integration,e2e ${GO_PACKAGES:-./... ./adapters/homekit/... ./tests/journeys/...}'''
+run = '''set -f; go vet -tags=integration,e2e ${GO_PACKAGES:-./... ./sdk/... ./adapters/homekit/... ./tests/journeys/...}'''
 
 [tasks."web-install"]
 description = "Install dashboard dependencies"

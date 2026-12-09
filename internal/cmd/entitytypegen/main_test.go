@@ -24,7 +24,7 @@ func TestLoadModelRequiresManifestOperationsToMatchSupport(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeManifestSchema(t, root)
-	directory := filepath.Join(root, "entitytypes", "examplev1")
+	directory := filepath.Join(root, "sdk", "entitytypes", "examplev1")
 	if err := os.MkdirAll(directory, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestLoadModelEnforcesAuthoritativeManifestSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeManifestSchema(t, root)
-	directory := filepath.Join(root, "entitytypes", "examplev1")
+	directory := filepath.Join(root, "sdk", "entitytypes", "examplev1")
 	if err := os.MkdirAll(directory, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -503,7 +503,7 @@ func TestRenderedConformanceEmbedsExactExamplesPath(t *testing.T) {
 	text := string(source.content)
 	for _, required := range []string{
 		`//go:embed "examples.json"`,
-		`"example.test/internal/entitytypetest"`,
+		`"example.test/sdk/internal/entitytypetest"`,
 		`"activate":`,
 		"ValidateActivateParameters",
 		"ActivateSatisfied",
@@ -511,6 +511,9 @@ func TestRenderedConformanceEmbedsExactExamplesPath(t *testing.T) {
 		if !strings.Contains(text, required) {
 			t.Errorf("generated conformance test does not contain %q", required)
 		}
+	}
+	if strings.Contains(text, `"example.test/sdk/entitytypetest"`) {
+		t.Errorf("generated conformance test imports the public helper instead of the SDK-internal runner:\n%s", text)
 	}
 }
 
@@ -541,7 +544,7 @@ func writeOptionalOperationFixture(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	writeManifestSchema(t, root)
-	directory := filepath.Join(root, "entitytypes", "examplev1")
+	directory := filepath.Join(root, "sdk", "entitytypes", "examplev1")
 	if err := os.MkdirAll(directory, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -644,7 +647,7 @@ func writeMinimalEntityTypeFixture(t *testing.T, packageName string) (string, st
 		t.Fatal(err)
 	}
 	writeManifestSchema(t, root)
-	directory := filepath.Join(root, "entitytypes", packageName)
+	directory := filepath.Join(root, "sdk", "entitytypes", packageName)
 	if err := os.MkdirAll(directory, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -703,12 +706,12 @@ func writeManifestSchema(t *testing.T, root string) {
 	}
 	for _, name := range []string{"entitytype-manifest.schema.json", "state-field-annotations.schema.json"} {
 		raw, readErr := os.ReadFile(
-			filepath.Join(filepath.Dir(filename), "../../../entitytypes", name),
+			filepath.Join(filepath.Dir(filename), "../../../sdk/entitytypes", name),
 		)
 		if readErr != nil {
 			t.Fatal(readErr)
 		}
-		path := filepath.Join(root, "entitytypes", name)
+		path := filepath.Join(root, "sdk", "entitytypes", name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -829,6 +832,12 @@ func TestCatalogProbeOmitsMissingSupportLevelRejections(t *testing.T) {
 	}
 	if !strings.Contains(text, "catalog equal State") {
 		t.Errorf("rendered catalog wiring omits the equal-State probe")
+	}
+	if !strings.Contains(text, `"example.test/sdk/entitytypetest"`) {
+		t.Errorf("rendered catalog wiring omits the public test helper:\n%s", text)
+	}
+	if strings.Contains(text, `"example.test/sdk/internal/entitytypetest"`) {
+		t.Errorf("rendered catalog wiring imports the SDK-internal helper:\n%s", text)
 	}
 }
 
@@ -1307,6 +1316,12 @@ func TestStatelessFacadeTestOmitsObservation(t *testing.T) {
 		if strings.Contains(text, forbidden) {
 			t.Errorf("stateless facade test contains %q", forbidden)
 		}
+	}
+	if !strings.Contains(text, `"example.test/sdk/entitytypetest"`) {
+		t.Errorf("stateless facade test omits the public test helper:\n%s", text)
+	}
+	if strings.Contains(text, `"example.test/sdk/internal/entitytypetest"`) {
+		t.Errorf("stateless facade test imports the SDK-internal helper:\n%s", text)
 	}
 	if !strings.Contains(text, "TestGeneratedStatelessOmitsObservation") {
 		t.Errorf("stateless facade test omits the omission marker")

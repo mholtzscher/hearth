@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	contractdailyforecastv1 "github.com/mholtzscher/hearth/entitytypes/dailyforecastv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/typed"
+	contractdailyforecastv1 "github.com/mholtzscher/hearth/sdk/entitytypes/dailyforecastv1"
 )
 
 type Support = contractdailyforecastv1.Support

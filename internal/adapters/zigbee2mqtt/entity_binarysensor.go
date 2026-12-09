@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	contractbinarysensorv1 "github.com/mholtzscher/hearth/entitytypes/binarysensorv1"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdkbinarysensorv1 "github.com/mholtzscher/hearth/sdk/adapter/binarysensorv1"
+	contractbinarysensorv1 "github.com/mholtzscher/hearth/sdk/entitytypes/binarysensorv1"
 )
 
 // newBinarySensorPlan builds the complete read-only boolean translation for
