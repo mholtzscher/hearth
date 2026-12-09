@@ -151,6 +151,7 @@ func TestHomeKitFunctionsThroughProductionCore(t *testing.T) {
 		homekitJourneyDecode(t, raw, &status)
 		return status.Health.Status == "healthy", nil
 	})
+	runtimeID := assertHomeKitRuntimeOnline(t, client, core)
 	info := assertHomeKitInventoryJourney(t, client, core, revision, binding, powerID)
 	assertHomeKitFunctionAdmission(t, client, core, revision)
 	reset := homekitJourneyInvoke(t, client, core, revision, "reset_pairing",
@@ -164,8 +165,52 @@ func TestHomeKitFunctionsThroughProductionCore(t *testing.T) {
 	assertHomeKitListThroughMCP(t, core, revision, binding.DeviceID)
 	assertHomeKitReconcilesAfterFactConsumerLoss(t, client, core, broker.ClientURL(), revision, powerID)
 	stop()
+	assertHomeKitRuntimeOffline(t, client, core, runtimeID)
 	if completed && (hasHomeKitCredential(logs.String(), info) || hasHomeKitCredential(logs.String(), replacement)) {
 		t.Error("HomeKit process logs contain a pairing credential")
+	}
+}
+
+// assertHomeKitRuntimeOnline proves production Core records the running HomeKit
+// process with its executable identity and returns the runtime identity later
+// observed offline.
+func assertHomeKitRuntimeOnline(t *testing.T, client *http.Client, core *functionCoreRun) string {
+	t.Helper()
+	var runtime *adaptersapi.AdapterRuntimeEvidenceBody
+	waitForMatrixCondition(t, 5*time.Second, func() (bool, error) {
+		raw := homekitJourneyRequest(t, client, core, http.MethodGet, "/v1/adapters/"+homekitJourneyAdapter, "")
+		var body adaptersapi.AdapterBody
+		homekitJourneyDecode(t, raw, &body)
+		runtime = body.Health.Runtime
+		return runtime != nil && runtime.Status == "online", nil
+	})
+	if runtime.ID == "" {
+		t.Fatal("Core reported no Adapter runtime identity")
+	}
+	if runtime.SoftwareName != homekitapp.SoftwareName || runtime.SoftwareVersion != "0.1.0" {
+		t.Fatalf("Core reported runtime software %q %q, want %q 0.1.0",
+			runtime.SoftwareName, runtime.SoftwareVersion, homekitapp.SoftwareName)
+	}
+	return runtime.ID
+}
+
+// assertHomeKitRuntimeOffline proves the released Session ends the same runtime
+// it claimed, rather than leaving an online identity behind.
+func assertHomeKitRuntimeOffline(
+	t *testing.T, client *http.Client, core *functionCoreRun, runtimeID string,
+) {
+	t.Helper()
+	var runtime *adaptersapi.AdapterRuntimeEvidenceBody
+	waitForMatrixCondition(t, 5*time.Second, func() (bool, error) {
+		raw := homekitJourneyRequest(t, client, core, http.MethodGet, "/v1/adapters/"+homekitJourneyAdapter, "")
+		var body adaptersapi.AdapterBody
+		homekitJourneyDecode(t, raw, &body)
+		runtime = body.Health.Runtime
+		return runtime != nil && runtime.Status == "offline" && runtime.ID == runtimeID, nil
+	})
+	if runtime.SoftwareName != homekitapp.SoftwareName || runtime.SoftwareVersion != "0.1.0" {
+		t.Fatalf("released runtime software = %q %q, want %q 0.1.0",
+			runtime.SoftwareName, runtime.SoftwareVersion, homekitapp.SoftwareName)
 	}
 }
 

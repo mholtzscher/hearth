@@ -15,8 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mholtzscher/hearth/adapters/homekit/bridge"
-	devicesnats "github.com/mholtzscher/hearth/internal/modules/devices/nats"
-	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/natsfixture"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
 
@@ -24,13 +23,13 @@ func TestFactFeedDeliversEntityEventsInOrderWithObservations(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	broker := natstest.StartServer(t)
+	broker := natsfixture.StartServer(t)
 	conn, err := natsgo.Connect(broker.ClientURL())
 	require.NoError(t, err)
 	defer conn.Close()
 	js, err := jetstream.New(conn)
 	require.NoError(t, err)
-	require.NoError(t, devicesnats.ProvisionDeviceFactStream(ctx, js))
+	createFactStream(ctx, t, js)
 	source, err := homekit.NewFactSource(js, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	feed, err := source.Open(ctx)
@@ -74,15 +73,13 @@ func TestFactFeedStartsAtTailFiltersAndSurfacesConsumerDeletion(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	broker := natstest.StartServer(t)
+	broker := natsfixture.StartServer(t)
 	conn, err := natsgo.Connect(broker.ClientURL())
 	require.NoError(t, err)
 	defer conn.Close()
 	js, err := jetstream.New(conn)
 	require.NoError(t, err)
-	require.NoError(t, devicesnats.ProvisionDeviceFactStream(ctx, js))
-	stream, err := js.Stream(ctx, devicesnats.DeviceFactStreamName)
-	require.NoError(t, err)
+	stream := createFactStream(ctx, t, js)
 
 	publishFact(ctx, t, js, testEntityID, 1)
 	source, err := homekit.NewFactSource(js, slog.New(slog.DiscardHandler))
