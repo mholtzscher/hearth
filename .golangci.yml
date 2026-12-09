@@ -448,8 +448,15 @@ linters:
     # Excluding configuration per-path, per-linter, per-text and per-source.
     rules:
       # The pinned HomeKit dependency has a checked-in protocol compatibility patch.
-      - path: '^go\.mod$'
+      - path: '^(adapters/homekit/)?go\.mod$'
         text: '^local replacement are not allowed: github\.com/brutella/hap$'
+        linters: [ gomoddirectives ]
+      # Both first-party modules resolve one another from this checkout for tidy.
+      - path: '^go\.mod$'
+        text: '^local replacement are not allowed: github\.com/mholtzscher/hearth/adapters/homekit$'
+        linters: [ gomoddirectives ]
+      - path: '^adapters/homekit/go\.mod$'
+        text: '^local replacement are not allowed: github\.com/mholtzscher/hearth$'
         linters: [ gomoddirectives ]
       - source: 'TODO'
         linters: [ godot ]

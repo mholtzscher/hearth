@@ -3,7 +3,6 @@ module github.com/mholtzscher/hearth
 go 1.27.3
 
 require (
-	github.com/brutella/hap v0.0.35
 	github.com/cloudwego/eino v0.9.23
 	github.com/coder/websocket v1.8.15
 	github.com/danielgtaylor/huma/v2 v2.41.0
@@ -13,6 +12,7 @@ require (
 	github.com/flynn/noise v1.1.0
 	github.com/google/uuid v1.6.0
 	github.com/labstack/echo/v5 v5.4.7
+	github.com/mholtzscher/hearth/adapters/homekit v0.0.0
 	github.com/miekg/dns v1.1.74
 	github.com/moby/moby/api v1.57.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
@@ -35,8 +35,6 @@ require (
 	modernc.org/sqlite v1.64.0
 )
 
-replace github.com/brutella/hap => ./internal/third_party/hap
-
 require (
 	dario.cat/mergo v1.0.2 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20261013165250-51075c6ea6bc // indirect
@@ -44,6 +42,7 @@ require (
 	github.com/antithesishq/antithesis-sdk-go v0.9.0-default-no-op // indirect
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
 	github.com/bmatcuk/doublestar/v4 v4.10.0 // indirect
+	github.com/brutella/hap v0.0.35 // indirect
 	github.com/buger/jsonparser v1.6.1 // indirect
 	github.com/bytedance/gopkg v0.1.4 // indirect
 	github.com/bytedance/sonic v1.15.5 // indirect
@@ -146,4 +145,8 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 )
 
+replace github.com/brutella/hap => ./internal/third_party/hap
+
 tool google.golang.org/protobuf/cmd/protoc-gen-go
+
+replace github.com/mholtzscher/hearth/adapters/homekit => ./adapters/homekit
