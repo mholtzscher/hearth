@@ -13,7 +13,25 @@ env:
   MISE_JOBS: 1
 
 jobs:
-  backend:
+  matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      groups: ${{ steps.groups.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Discover workspace modules
+        id: groups
+        run: |
+          set -o pipefail
+          matrix=$(go work edit -json | jq -ce -f .github/scripts/go-ci-matrix.jq)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  go:
+    needs: matrix
+    name: Go / ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.matrix.outputs.groups) }}
     runs-on: ubuntu-latest
     # Race-enabled Core tests build the full MCP catalog on every startup.
     # Bound competing startups instead of exhausting lifecycle test deadlines.
@@ -54,24 +72,48 @@ jobs:
           restore-keys: |
             go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache-paths.outputs.version }}-${{ hashFiles('go.work*', '**/go.sum') }}-
             go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache-paths.outputs.version }}-
-      - name: Run checks
-        run: mise run validate-backend
+      - name: Check generated code, formatting, module metadata, lint, and vet
+        if: matrix.shard == 'workspace'
+        run: |
+          mise run lint ::: vet
+      - name: Build and test module group
+        if: matrix.shard != 'workspace'
+        env:
+          GO_PACKAGES: ${{ matrix.packages }}
+        run: |
+          read -ra packages <<< "${GO_PACKAGES:?empty module group}"
+          go build "${packages[@]}"
+          mise run --skip-deps test -- -tags=integration,e2e
+      - name: Check pinned HomeKit protocol fork
+        if: matrix.shard == 'adapters/homekit'
+        run: mise run homekit-hap-test
       - name: Verify clean working tree
         run: |
           git diff --exit-code
           test -z "$(git ls-files --others --exclude-standard)"
       - name: Save Go dependencies on main
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-module-cache.outputs.cache-hit != 'true'
+        if: matrix.shard == 'workspace' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-module-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ steps.go-cache-paths.outputs.modules }}
           key: ${{ steps.go-module-cache.outputs.cache-primary-key }}
       - name: Save Go build artifacts on main
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        if: matrix.shard == 'workspace' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ steps.go-cache-paths.outputs.build }}
           key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
+
+  # Stable required check: a failed or cancelled shard must not turn into a skip.
+  backend:
+    needs: go
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all Go checks to pass
+        env:
+          RESULT: ${{ needs.go.result }}
+        run: test "$RESULT" = success
 
   # Keep cache deletion permission out of jobs that execute PR code. Limit both
   # namespaces across toolchain/dependency revisions, not just the current key.
