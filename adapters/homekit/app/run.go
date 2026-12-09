@@ -10,7 +10,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	bridge "github.com/mholtzscher/hearth/internal/adapters/homekit"
+	bridge "github.com/mholtzscher/hearth/adapters/homekit/bridge"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 

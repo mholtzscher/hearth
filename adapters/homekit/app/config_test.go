@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/mholtzscher/hearth/internal/app/homekit"
+	"github.com/mholtzscher/hearth/adapters/homekit/app"
 )
 
 func TestConfigRejectsInvalidSettings(t *testing.T) {

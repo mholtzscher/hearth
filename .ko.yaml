@@ -24,6 +24,6 @@ builds:
   - id: hearth-adapter-accuweather
     main: ./cmd/hearth-adapter-accuweather
   - id: hearth-adapter-homekit
-    main: ./cmd/hearth-adapter-homekit
+    main: ./adapters/homekit/cmd/hearth-adapter-homekit
   - id: hearth-adapter-music-assistant
     main: ./cmd/hearth-adapter-music-assistant

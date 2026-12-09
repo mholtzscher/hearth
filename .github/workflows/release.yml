@@ -59,7 +59,7 @@ jobs:
             ./cmd/hearth-adapter-accuweather \
             ./cmd/hearth-adapter-levoit \
             ./cmd/hearth-adapter-august \
-            ./cmd/hearth-adapter-homekit \
+            ./adapters/homekit/cmd/hearth-adapter-homekit \
             ./cmd/hearth-adapter-music-assistant \
             ./cmd/hearth-simulator
       - name: Log in to GHCR

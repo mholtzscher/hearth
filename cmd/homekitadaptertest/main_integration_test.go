@@ -1,6 +1,6 @@
 //go:build integration
 
-package main
+package homekitadaptertest_test
 
 import (
 	"fmt"
@@ -11,7 +11,7 @@ import (
 
 func TestHomeKitExecutableCancelsDuringStartup(t *testing.T) {
 	t.Parallel()
-	binary := cmdtest.Build(t, ".")
+	binary := cmdtest.Build(t, "../../adapters/homekit/cmd/hearth-adapter-homekit")
 	natsURL := cmdtest.StartProcessNATS(t)
 	config := fmt.Sprintf("adapter_id: homekit-test\nnats_url: %q\ncore_url: %q\ndata_dir: %q\n",
 		natsURL, "http://127.0.0.1:"+cmdtest.FreeLoopbackPort(t), t.TempDir())

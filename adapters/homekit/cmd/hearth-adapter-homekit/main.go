@@ -8,7 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/mholtzscher/hearth/internal/app/homekit"
+	"github.com/mholtzscher/hearth/adapters/homekit/app"
 )
 
 func main() { os.Exit(run()) }

@@ -8,7 +8,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/mholtzscher/hearth/internal/app/homekit"
+	"github.com/mholtzscher/hearth/adapters/homekit/app"
 	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
 	"github.com/mholtzscher/hearth/internal/platform/logging"
 )
