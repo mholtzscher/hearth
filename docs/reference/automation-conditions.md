@@ -194,8 +194,8 @@ is from 2 to 10, and `for_seconds` is from 1 second to 30 days:
 field path such as `/temperature`. The threshold is
 `Center + Deviations * Spread` for `above` and
 `Center - Deviations * Spread` for `below`. A Baseline needs at least ten
-earlier local days at that hour and a nonzero spread; a missing Baseline is a
-non-match.
+earlier local days at that hour and a nonzero spread; a missing Baseline does
+not match.
 
 A fresh matching Observation starts a hold under the Held-State freshness,
 definition-update and startup rules. A value inside the threshold, or a missing
@@ -204,7 +204,7 @@ admission transaction and compares it with the Baseline of the expiry hour. A
 Run or Skip records `cause.kind: "held_baseline"` with the reading, threshold and
 Baseline used at expiry. `run_source` and `skip_source` remain `held_state`
 for every hold kind. Use [Trigger previews](automation-trigger-previews.md) to
-estimate any hold before saving it, or to choose its number by match count.
+estimate any hold before saving it, or to choose its threshold by match count.
 
 Top-level `conditions` is one optional admission root node, not an array. Every
 node has an author-supplied `id` that is unique across the whole tree, uses the

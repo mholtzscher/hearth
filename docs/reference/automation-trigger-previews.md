@@ -5,11 +5,11 @@ over retained history. A threshold proposal previews a fixed ladder of candidate
 values and chooses one by match count. Both are read-only: they save no
 definition, start no Run, and send no notification.
 
-Use them before presenting a detection, so the household sees what number it is
-choosing and how often that number would have fired. Preview is an estimate from
+Use them before presenting a detection, so the person sees which threshold they
+are choosing and how often it would have fired. Preview is an estimate from
 retained evidence, not a replay of admission. It uses minute cells and State
 change intervals, and it ignores Fact age, restarts, enablement, Conditions and
-the busy rule. In particular, a preview over a range that contains a baseline
+the busy rule. In particular, a preview over a range that contains a Baseline
 hold can report a match that live admission would not have admitted because a
 different Run was active or a Condition was false.
 
@@ -165,7 +165,7 @@ field.
 ```
 
 `ladder` is ordered least strict first. The chosen Trigger is the first rung whose
-match count is at most `max_matches`. When no rung meets the bound, the strictest
+match count is at most `max_matches`. When no rung meets `max_matches`, the strictest
 rung is returned with its preview; callers should show the count and let the
 person choose a longer duration or stricter operand.
 

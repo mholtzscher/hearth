@@ -343,8 +343,8 @@ evidence without executing SQL.
 - `httpapi/conditions.go` maps Conditions; `httpapi/start_automation_run.go`
   decodes manual HTTP requests. `mcpapi/automation_arguments.go` owns MCP scalar
   arguments. `sqlite/held_state.go` persists holds and due outcomes, and
-   `sqlite/hold_evidence_mapping.go` owns kind-specific hold evidence, while
-   `sqlite/execution.go` owns Run completion and one unified
+  `sqlite/hold_evidence_mapping.go` owns kind-specific hold evidence, while
+  `sqlite/execution.go` owns Run completion and one unified
    child-before-parent interruption transaction. A Run scope preserves terminal
   parents and sibling evidence; startup recovery interrupts all running rows.
 

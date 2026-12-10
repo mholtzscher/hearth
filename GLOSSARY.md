@@ -173,10 +173,10 @@ still attempted.
 
 **Device Fact**: A Core statement queued atomically with a first-seen accepted
 Observation, Entity Event or effective Entity availability change and published
-at least once to a bounded stream. An availability Fact is queued only when the
-effective status changes, because holds compare status and expiry reads the
-reason code from current effective availability; a reason-code-only change
-records history without a Fact. Consumers must tolerate duplicates and
+at least once to a bounded stream. An Availability Fact is queued only when the
+effective status changes. A reason-code-only change records history without a
+Fact: holds compare status, and expiry reads the reason code from current
+effective availability. Consumers must tolerate duplicates and
 eviction. A Fact records Core evidence, not physical truth; Command lifecycle has
 no Fact and remains authoritative in durable Command history. See
 [outbox relays](docs/architecture/outbox-relays.md).
@@ -215,7 +215,8 @@ preceding State. An `unchanged` Observation can match.
 **Held-State Trigger**: A Trigger requesting one admission decision when accepted
 State satisfies a predicate for a duration. It tracks a **Hold**, not a queued
 Run. Facts can lag. A restart keeps a pending hold whose deadline is in the
-future and returns a missed hold to idle; an admission decision consumes a hold
+future and returns a hold whose deadline passed during downtime to idle; an
+admission decision consumes a hold
 even when it produces a Skip. See
 [Held-State Triggers](docs/reference/automation-conditions.md#held-state-triggers) for the hold and
 re-arming rules.

@@ -162,8 +162,9 @@ whose status changed. A reason-code-only or source-only availability change
 records its transition but creates no Fact. Rejections, duplicates, identity
 conflicts and Command status transitions create no Fact. Availability Facts carry
 `previous_status`, the effective `source` and reason code, and a
-`hlt_<receive_order>` causation identity naming the retained health transition. A linked Observation that satisfies
-a Command still creates its own Observation Fact. The outbox relay publishes
+`hlt_<receive_order>` causation identity naming the retained health transition.
+A linked Observation that satisfies a Command still creates its own Observation
+Fact. The outbox relay publishes
 in enqueue order with stable identity and deletes only after the expected broker
 acknowledgement. Publication is at-least-once, and broker deduplication is
 bounded to two hours, so consumers must be idempotent. The Fact stream retains
@@ -269,7 +270,7 @@ definitions. There is no execution retry or crash replay. See
 
 Holds are transient admission state, not queued Runs. Core keeps a pending hold
 whose deadline is after startup and returns a hold that came due during downtime
-to idle without history. Expiry rechecks current State, availability or Baseline
+to idle without recording history. Expiry rechecks current State, availability or Baseline
 under the same admission rules. A hold consumed by a Run or Skip stays consumed
 until a later nonmatch. Availability and Baseline Triggers reuse this hold
 lifecycle with their own evidence. See
