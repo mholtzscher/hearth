@@ -202,8 +202,16 @@ type CardWant struct {
 
 // AutomationWant matches the last presented Automation draft.
 type AutomationWant struct {
-	TriggerEntity EntityRef     `yaml:"trigger_entity"`
-	Commands      []CommandWant `yaml:"commands"`
+	TriggerEntity EntityRef `yaml:"trigger_entity"`
+	// TriggerKind, when set, requires the matching Trigger to have this kind.
+	TriggerKind string `yaml:"trigger_kind"`
+	// TriggerOperators requires one comparison of the matching Trigger to use
+	// one of these operators, such as a numeric "gt" or "gte" hold.
+	TriggerOperators []string `yaml:"trigger_operators"`
+	// ToolBefore requires a tool to have been called before the draft was
+	// presented, such as the proposal that chose its values.
+	ToolBefore string        `yaml:"tool_before"`
+	Commands   []CommandWant `yaml:"commands"`
 }
 
 // Rubric lists judge criteria.

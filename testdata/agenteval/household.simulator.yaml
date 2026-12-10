@@ -85,6 +85,17 @@ adapters:
             commands:
               set: {behavior: accept-and-publish, apply_parameters: false}
               stop: {behavior: accept-no-publish}
+      # A quiet door contact for detection scenarios. It has no periodic output,
+      # so it adds no Commands and no State churn to other scenarios.
+      - binding_key: deck-door
+        name: Deck door
+        kind: sensor
+        entities:
+          - key: open
+            name: Deck door open
+            type: hearth.binarysensor/v1
+            support: {state: {}, operations: {}}
+            initial: false
       - binding_key: simulated-air-purifier
         name: Simulated air purifier
         kind: air-purifier

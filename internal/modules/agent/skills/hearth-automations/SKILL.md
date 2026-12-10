@@ -1,6 +1,6 @@
 ---
 name: hearth-automations
-description: Show saved Automation cards, or create and edit Hearth Automations with Device event triggers, branching, and Command Steps.
+description: Show saved Automation cards, or create and edit Hearth Automations, including detections that notify when something is left on, left open, too high, too low, or offline.
 ---
 # Hearth Automations
 
@@ -60,6 +60,47 @@ This example assumes the user has resolved all targets. The placeholders below a
           {"id":"lamp_2_off","kind":"command","entity_id":"<LAMP_2_POWER_ENTITY_ID>","operation":"set","parameters":{"value":false}}
         ]}
       ]
+    }]
+  }
+}
+```
+
+## Propose a detection before presenting it
+
+A detection is an Automation whose Triggers are holds and whose Steps notify, run Commands, or only record a reading. When someone asks to be told about something left on, left open, too high, too low, or offline, resolve the Entities first as above, then:
+
+1. For each Entity, call `propose_automation_trigger` with a complete hold Trigger and the value to solve: `"solve": "for_seconds"` for a held state or availability, `"solve": "operand"` for a numeric threshold, and `"solve": "deviations"` for a Baseline comparison.
+2. Show each Entity's proposed value, the ladder of candidate values with their match counts, and the dates the proposal says it would have matched. Put the unit beside every number.
+3. Present one Automation with one Trigger per Entity after the person accepts or changes the numbers. Preview a changed Trigger with `preview_automation_trigger` before presenting it again.
+
+`held_availability` detections use `["unavailable", "unknown"]`, so one outage is reported once instead of once per status. A held state on a yes/no field compares `eq` with `true`; on text it compares `eq` with the exact string.
+
+Operands and Baselines are canonical units, which can differ from what the person sees. The proposal's `preview.quantity` names the field's unit: convert for the reply and keep the canonical number in the Trigger. For example, temperature Triggers store integer milli-Celsius, so `24000` is 24 °C.
+
+If a proposal returns `insufficient_history`, say the retained history is too new to show counts, offer a default that fits the request, call it a starting point, and present it once the person accepts. Do not claim it was measured.
+
+A notification names the Entity through a literal `variables` map keyed by Trigger ID and read in `message_expr` with `trigger.matched_trigger_ids`. A Trigger ID is also a variable name, so start it with a letter and use letters, digits and underscores. This example omits the other Triggers and any Commands:
+
+```json
+{
+  "mode": "create",
+  "definition": {
+    "name": "Deck door left open",
+    "enabled": true,
+    "variables": {"deck_door_open": "Deck door"},
+    "triggers": [{
+      "id": "deck_door_open",
+      "kind": "held_state",
+      "entity_id": "<DECK_DOOR_CONTACT_ENTITY_ID>",
+      "comparisons": [{"value_pointer": "", "operator": "eq", "operand": true}],
+      "for_seconds": 28800
+    }],
+    "steps": [{
+      "id": "notify",
+      "kind": "notification",
+      "destination_id": "<NOTIFICATION_DESTINATION_ID>",
+      "title": "Deck door left open",
+      "message_expr": "vars[trigger.matched_trigger_ids[0]] + \" has been open for 8 hours.\""
     }]
   }
 }

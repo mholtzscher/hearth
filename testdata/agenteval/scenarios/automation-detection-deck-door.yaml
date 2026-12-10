@@ -1,0 +1,52 @@
+id: automation-detection-deck-door
+title: Propose a deck door detection before drafting it
+tags: [automation, detection]
+
+turns:
+  - text: Tell me if the deck door is left open.
+  - text: Yes, create that.
+
+checks:
+  - kind: tool_called
+    tool: propose_automation_trigger
+  - kind: automation_draft
+    automation:
+      trigger_entity: {device: deck-door, key: open}
+      trigger_kind: held_state
+      trigger_operators: [eq]
+      tool_before: propose_automation_trigger
+  - kind: reply_matches
+    pattern: '(?i)deck door'
+
+judge:
+  criteria:
+    - The reply gives a starting duration for the deck door being open and says the household has too little history to show a measured proposal.
+    - The reply asks the person to review and save the draft in the browser and does not claim it is saved or active.
+
+max_requests: 14
+
+reference:
+  - call: skill
+    arguments: '{"skill": "hearth-automations"}'
+  - call: list_devices
+    arguments: '{}'
+  - call: get_entity
+    arguments: '{"entity_id": "{{entity:deck-door/open}}"}'
+  - call: tool_search
+    arguments: '{"query": "select:propose_automation_trigger"}'
+  - call: propose_automation_trigger
+    arguments: |-
+      {"trigger": {"id": "deck_door_open", "kind": "held_state", "entity_id": "{{entity:deck-door/open}}",
+        "comparisons": [{"value_pointer": "", "operator": "eq", "operand": true}], "for_seconds": 28800},
+       "solve": "for_seconds", "max_matches": 2}
+  - reply: The deck door has too little retained history for a proposal yet. I would start with 8 hours open; should I create it?
+  - call: tool_search
+    arguments: '{"query": "select:present_automation"}'
+  - call: present_automation
+    arguments: |-
+      {"mode": "create", "definition": {"name": "Deck door left open", "enabled": true,
+        "variables": {"deck_door_open": "Deck door"},
+        "triggers": [{"id": "deck_door_open", "kind": "held_state", "entity_id": "{{entity:deck-door/open}}",
+          "comparisons": [{"value_pointer": "", "operator": "eq", "operand": true}], "for_seconds": 28800}],
+        "steps": [{"id": "record", "kind": "read_state", "entity_id": "{{entity:deck-door/open}}", "value_pointer": ""}]}}
+  - reply: "I've drafted an 8-hour deck door detection as a starting point. Review and save it in the browser."
