@@ -6,9 +6,9 @@ builds:
   - id: hearthd
     main: ./cmd/hearthd
   - id: hearth-adapter-zigbee2mqtt
-    main: ./cmd/hearth-adapter-zigbee2mqtt
+    main: ./adapters/zigbee2mqtt/cmd/hearth-adapter-zigbee2mqtt
   - id: hearth-adapter-ecowitt
-    main: ./cmd/hearth-adapter-ecowitt
+    main: ./adapters/ecowitt/cmd/hearth-adapter-ecowitt
   - id: hearth-adapter-zwavejs
     main: ./cmd/hearth-adapter-zwavejs
   - id: hearth-adapter-esphome

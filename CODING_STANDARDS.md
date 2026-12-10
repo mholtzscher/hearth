@@ -270,8 +270,8 @@ The [platform guide](docs/reference/platform.md) assigns cancellation and joinin
 to [`WorkerHandle`](internal/processkit/lifecycle/worker_handle.go), while
 [history pruning](internal/app/hearthd/history_pruning.go) owns its schedule and
 failure policy. Reconnect jitter remains Adapter-owned in
-[Ecowitt](internal/adapters/ecowitt/connection.go) and
-[Zigbee2MQTT](internal/adapters/zigbee2mqtt/connection.go).
+[Ecowitt](adapters/ecowitt/provider/connection.go) and
+[Zigbee2MQTT](adapters/zigbee2mqtt/provider/connection.go).
 The [outbox relay contract](docs/architecture/outbox-relays.md) standardizes
 delivery retry, polling, poison handling, and delivery faults across Device Facts
 and Adapter health. Storage, wire mapping, domain-error classification, and
@@ -325,9 +325,9 @@ SDK request concurrency and durable queues follow their own contracts. Existing
 unbounded buffers are migration candidates, not scope for unrelated edits.
 Ending a generation makes loss visible but cannot guarantee recovery of ephemeral
 input. Examples include
-[Zigbee2MQTT's pending queue](internal/adapters/zigbee2mqtt/connection.go),
+[Zigbee2MQTT's pending queue](adapters/zigbee2mqtt/provider/connection.go),
 [Z-Wave JS's reconciliation buffer](internal/adapters/zwavejs/adapter.go), and
-[Ecowitt's pending work](internal/adapters/ecowitt/runtime_work.go).
+[Ecowitt's pending work](adapters/ecowitt/provider/runtime_work.go).
 **Source:** observed + stated.
 
 ## Dashboard design system

@@ -416,7 +416,7 @@ Input `{"confirm": "reset_all_homekit_pairings"}`, a required constant. Removes 
 
 ## Module interfaces and implementation shape
 
-The package is flat, following `internal/adapters/zigbee2mqtt`. File prefixes group responsibilities, and no subpackage boundary exists without a dependency reason. Only files prefixed `accessory_` and `hap_` import `brutella/hap`, so copying the library into the repository changes only their imports.
+The package is flat, following `adapters/zigbee2mqtt/provider`. File prefixes group responsibilities, and no subpackage boundary exists without a dependency reason. Only files prefixed `accessory_` and `hap_` import `brutella/hap`, so copying the library into the repository changes only their imports.
 
 ### Types
 

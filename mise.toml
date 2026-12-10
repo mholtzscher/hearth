@@ -137,8 +137,8 @@ description = "Build container images locally"
 depends = ["tidy"]
 run = '''
 KO_DOCKER_REPO=example.invalid/hearth ko build --base-import-paths --tags validation --push=false \
-  ./cmd/hearthd ./cmd/hearth-adapter-zigbee2mqtt \
-  ./cmd/hearth-adapter-ecowitt ./cmd/hearth-adapter-zwavejs ./cmd/hearth-simulator ./adapters/discord/cmd/hearth-adapter-discord \
+  ./cmd/hearthd ./adapters/zigbee2mqtt/cmd/hearth-adapter-zigbee2mqtt \
+  ./adapters/ecowitt/cmd/hearth-adapter-ecowitt ./cmd/hearth-adapter-zwavejs ./cmd/hearth-simulator ./adapters/discord/cmd/hearth-adapter-discord \
   ./adapters/pirateweather/cmd/hearth-adapter-pirateweather ./adapters/levoit/cmd/hearth-adapter-levoit ./adapters/august/cmd/hearth-adapter-august ./cmd/hearth-adapter-esphome \
   ./adapters/whatsapp/cmd/hearth-adapter-whatsapp \
   ./adapters/homekit/cmd/hearth-adapter-homekit ./adapters/musicassistant/cmd/hearth-adapter-music-assistant ./adapters/accuweather/cmd/hearth-adapter-accuweather

@@ -33,8 +33,8 @@ Each device `friendly_name` must be one valid UTF-8 MQTT topic level of
 non-ASCII characters are allowed. Use the Zigbee2MQTT `description` for a
 different display name. The Adapter's `mqtt.base_topic` must be a subject-safe
 slug, not a multi-level topic. See the
-[friendly-name validator](../../internal/adapters/zigbee2mqtt/discovery.go)
-and [configuration validation](../../internal/app/zigbee2mqtt/config.go).
+[friendly-name validator](../../adapters/zigbee2mqtt/provider/discovery.go)
+and [configuration validation](../../adapters/zigbee2mqtt/app/config.go).
 
 ## Configure and start
 
@@ -57,7 +57,7 @@ and [configuration validation](../../internal/app/zigbee2mqtt/config.go).
 
    ```sh
    go run ./cmd/hearthd --config configs/hearthd.yaml
-   go run ./cmd/hearth-adapter-zigbee2mqtt --config configs/zigbee2mqtt.yaml
+   go run ./adapters/zigbee2mqtt/cmd/hearth-adapter-zigbee2mqtt --config configs/zigbee2mqtt.yaml
    ```
 
    Settings also accept flags and `HEARTH_ADAPTER_ZIGBEE2MQTT_` environment

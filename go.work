@@ -5,11 +5,13 @@ use (
 	./adapters/accuweather
 	./adapters/august
 	./adapters/discord
+	./adapters/ecowitt
 	./adapters/homekit
 	./adapters/levoit
 	./adapters/musicassistant
 	./adapters/pirateweather
 	./adapters/whatsapp
+	./adapters/zigbee2mqtt
 	./internal/processkit
 	./sdk
 	./tests/journeys
