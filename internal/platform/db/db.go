@@ -8,7 +8,9 @@ import (
 	"io/fs"
 	"strings"
 
+	"github.com/XSAM/otelsql"
 	"github.com/pressly/goose/v3"
+	"go.opentelemetry.io/otel/attribute"
 	_ "modernc.org/sqlite" // Register the SQLite database/sql driver.
 )
 
@@ -27,6 +29,13 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("open SQLite: %w", err)
 	}
 	database.SetMaxOpenConns(1)
+	// Pool metrics show time spent waiting for the single connection. They
+	// read the global MeterProvider and cost nothing while metrics are off.
+	if _, metricsErr := otelsql.RegisterDBStatsMetrics(database,
+		otelsql.WithAttributes(attribute.String("db.system.name", "sqlite"))); metricsErr != nil {
+		_ = database.Close()
+		return nil, fmt.Errorf("register SQLite metrics: %w", metricsErr)
+	}
 	if pingErr := database.PingContext(ctx); pingErr != nil {
 		_ = database.Close()
 		return nil, fmt.Errorf("ping SQLite: %w", pingErr)

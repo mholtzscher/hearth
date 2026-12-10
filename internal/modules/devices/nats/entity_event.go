@@ -187,6 +187,7 @@ func handleEntityEventMessage(
 	}
 	// A slow diagnostic sink must not delay acknowledgement of committed input.
 	ackErr := message.Ack()
+	recordIngestLag(ctx, route.AdapterID, "entity_event", emittedAt, metadata.Timestamp)
 	if emittedAt.After(metadata.Timestamp.Add(observationFutureClockThreshold)) {
 		// Backlog is consumed: skew is diagnostic only and never a rejection
 		// reason, an ordering rule, or a recording gate.

@@ -2,9 +2,12 @@ package automations
 
 import (
 	"context"
+	"sync"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -38,15 +41,28 @@ func startStepSpan(ctx context.Context, step Step) (context.Context, trace.Span)
 	))
 }
 
-// recordRunOutcome adds the terminal Run status to the Run span carried by
-// ctx. A nested Sub-Automation Run carries its own span.
+// recordRunOutcome counts a terminal Run and adds its status to the Run span
+// carried by ctx. A nested Sub-Automation Run carries its own span.
 func recordRunOutcome(ctx context.Context, outcome RunOutcome) {
-	span, ok := ctx.Value(runSpanKey{}).(trace.Span)
-	if !ok {
-		return
+	status := string(RunOutcomeStatus(outcome))
+	runCounter().Add(context.Background(), 1, metric.WithAttributes(attribute.String("hearth.outcome", status)))
+	if span, ok := ctx.Value(runSpanKey{}).(trace.Span); ok {
+		span.SetAttributes(attribute.String("hearth.outcome", status))
 	}
-	span.SetAttributes(attribute.String("hearth.outcome", string(RunOutcomeStatus(outcome))))
 }
+
+// runCounter counts terminal Runs by outcome. The instrument is built once on
+// the global MeterProvider.
+//
+//nolint:gochecknoglobals // Built once on the global MeterProvider, which is itself process-wide.
+var runCounter = sync.OnceValue(func() metric.Int64Counter {
+	counter, err := otel.Meter(tracerName).Int64Counter("hearth.automation.runs",
+		metric.WithDescription("Terminal Automation Runs by outcome."), metric.WithUnit("{run}"))
+	if err != nil {
+		return noop.Int64Counter{}
+	}
+	return counter
+})
 
 func stepKindOf(body StepBody) StepKind {
 	switch body.(type) {

@@ -71,46 +71,46 @@ func (readiness sourceReadiness) Check(ctx context.Context) error {
 func (readiness *RuntimeReadiness) check(ctx context.Context, delivery bool) error {
 	if readiness == nil || readiness.database == nil || readiness.connection == nil ||
 		readiness.jetstream == nil || readiness.relay == nil || readiness.automationConsumer == nil {
-		return errors.New("runtime dependencies are not initialized")
+		return readinessError{code: "dependencies_uninitialized"}
 	}
 	for _, worker := range readiness.automationWorkers {
 		if worker == nil {
-			return errors.New("automation scheduler is not initialized")
+			return readinessError{code: "automation_scheduler_uninitialized"}
 		}
 		select {
 		case <-worker.Closed():
-			return errors.New("automation scheduler is inactive")
+			return readinessError{code: "automation_scheduler_inactive"}
 		default:
 		}
 	}
 	if err := readiness.database.PingContext(ctx); err != nil {
-		return errors.New("SQLite is unavailable")
+		return readinessError{code: "sqlite_unavailable"}
 	}
 	if !readiness.connection.IsConnected() {
-		return errors.New("NATS is disconnected")
+		return readinessError{code: "nats_disconnected"}
 	}
 	// Stream compatibility is independent of backlog or subscribers. Only public
 	// readiness considers the relay's current delivery/lifecycle state.
 	if err := devicesnats.ValidateDeviceFactStream(ctx, readiness.jetstream); err != nil {
-		return err
+		return readinessError{code: "device_fact_stream_invalid", err: err}
 	}
 	if delivery && (!readiness.relay.Active() || readiness.relay.Fault() != nil) {
-		return errors.New("device fact relay is unavailable")
+		return readinessError{code: "device_fact_relay_unavailable"}
 	}
 	if err := devicesnats.ValidateObservationResources(ctx, readiness.jetstream); err != nil {
-		return err
+		return readinessError{code: "observation_resources_invalid", err: err}
 	}
 	// Entity Event resources are validated for configuration compatibility and
 	// current consumption, never for backlog: an empty page of unread history
 	// is not a readiness failure and readiness never gates ingestion.
 	if err := devicesnats.ValidateEntityEventResources(ctx, readiness.jetstream); err != nil {
-		return err
+		return readinessError{code: "entity_event_resources_invalid", err: err}
 	}
 	if !readiness.observationConsumer.Active() {
-		return errors.New("observation consumer is inactive")
+		return readinessError{code: "observation_consumer_inactive"}
 	}
 	if !readiness.entityEventConsumer.Active() {
-		return errors.New("entity event consumer is inactive")
+		return readinessError{code: "entity_event_consumer_inactive"}
 	}
 	// The automations-owned Device Fact consumer is validated against its exact
 	// broker configuration and live consumption. Its backlog is never a
@@ -118,10 +118,33 @@ func (readiness *RuntimeReadiness) check(ctx context.Context, delivery bool) err
 	if err := automationsnats.ValidateDeviceFactConsumer(
 		ctx, readiness.jetstream, devicesnats.DeviceFactStreamName,
 	); err != nil {
-		return err
+		return readinessError{code: "automation_consumer_invalid", err: err}
 	}
 	if !readiness.automationConsumer.Active() {
-		return errors.New("automation device fact consumer is inactive")
+		return readinessError{code: "automation_consumer_inactive"}
 	}
 	return nil
+}
+
+// readinessError names why Core is not ready with a fixed code, so readiness
+// metrics can say which dependency failed without exposing error text. The
+// wrapped cause, when present, stays private.
+type readinessError struct {
+	code string
+	err  error
+}
+
+func (fault readinessError) Error() string {
+	return "core not ready: " + fault.code
+}
+
+func (fault readinessError) Unwrap() error { return fault.err }
+
+// readinessReason returns the fixed code of a readiness failure, or
+// "unknown" for an error the check did not classify.
+func readinessReason(err error) string {
+	if fault, ok := errors.AsType[readinessError](err); ok {
+		return fault.code
+	}
+	return "unknown"
 }

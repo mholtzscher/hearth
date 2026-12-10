@@ -13,6 +13,8 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
@@ -27,7 +29,11 @@ func restoreGlobals(t *testing.T) {
 	provider := otel.GetTracerProvider()
 	propagator := otel.GetTextMapPropagator()
 	logProvider := otel.GetLoggerProvider()
+	meterProvider := otel.GetMeterProvider()
 	t.Cleanup(func() {
+		if otel.GetMeterProvider() != meterProvider {
+			otel.SetMeterProvider(meterProvider)
+		}
 		if otel.GetLoggerProvider() != logProvider {
 			otel.SetLoggerProvider(logProvider)
 		}
@@ -129,7 +135,12 @@ func TestInstallSetsServiceName(t *testing.T) {
 			restoreGlobals(t)
 			t.Setenv("OTEL_SERVICE_NAME", test.override)
 			exporter := &retainingExporter{}
-			shutdown, err := install(context.Background(), "hearth-adapter-august", slog.Default(), exporter, nil)
+			shutdown, err := install(
+				context.Background(),
+				"hearth-adapter-august",
+				slog.Default(),
+				exporters{traces: exporter},
+			)
 			if err != nil {
 				t.Fatalf("install() error = %v", err)
 			}
@@ -163,7 +174,12 @@ func TestInstallWarnsOnceOnSDKErrorsWithoutText(t *testing.T) {
 	restoreGlobals(t)
 	var output bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&output, nil))
-	shutdown, err := install(context.Background(), "hearthd", logger, tracetest.NewInMemoryExporter(), nil)
+	shutdown, err := install(
+		context.Background(),
+		"hearthd",
+		logger,
+		exporters{traces: tracetest.NewInMemoryExporter()},
+	)
 	if err != nil {
 		t.Fatalf("install() error = %v", err)
 	}
@@ -270,7 +286,12 @@ func (*retainingLogExporter) ForceFlush(context.Context) error { return nil }
 func TestInstallExportsApplicationLogsWithTraceContext(t *testing.T) {
 	restoreGlobals(t)
 	logs := &retainingLogExporter{}
-	shutdown, err := install(context.Background(), "hearthd", slog.New(slog.DiscardHandler), &retainingExporter{}, logs)
+	shutdown, err := install(
+		context.Background(),
+		"hearthd",
+		slog.New(slog.DiscardHandler),
+		exporters{traces: &retainingExporter{}, logs: logs},
+	)
 	if err != nil {
 		t.Fatalf("install() error = %v", err)
 	}
@@ -325,5 +346,80 @@ func TestStartSkipsLogsWhenLogsExporterIsNone(t *testing.T) {
 	}
 	if otel.GetLoggerProvider() != before {
 		t.Fatal("Start() installed a LoggerProvider with OTEL_LOGS_EXPORTER=none")
+	}
+}
+
+// retainingMetricExporter keeps exported metric names for assertions.
+type retainingMetricExporter struct {
+	mu    sync.Mutex
+	names map[string]bool
+}
+
+func (*retainingMetricExporter) Temporality(kind sdkmetric.InstrumentKind) metricdata.Temporality {
+	return sdkmetric.DefaultTemporalitySelector(kind)
+}
+
+func (*retainingMetricExporter) Aggregation(kind sdkmetric.InstrumentKind) sdkmetric.Aggregation {
+	return sdkmetric.DefaultAggregationSelector(kind)
+}
+
+func (exporter *retainingMetricExporter) Export(_ context.Context, data *metricdata.ResourceMetrics) error {
+	exporter.mu.Lock()
+	defer exporter.mu.Unlock()
+	if exporter.names == nil {
+		exporter.names = map[string]bool{}
+	}
+	for _, scope := range data.ScopeMetrics {
+		for _, m := range scope.Metrics {
+			exporter.names[m.Name] = true
+		}
+	}
+	return nil
+}
+
+func (*retainingMetricExporter) ForceFlush(context.Context) error { return nil }
+func (*retainingMetricExporter) Shutdown(context.Context) error   { return nil }
+
+// This test protects the metrics pipeline: an installed MeterProvider exports
+// Go runtime metrics and counts SDK failures, so backlog, memory, and a dead
+// pipeline have a time series.
+//
+//nolint:paralleltest // Replaces the process-wide providers.
+func TestInstallExportsRuntimeAndFailureMetrics(t *testing.T) {
+	restoreGlobals(t)
+	metrics := &retainingMetricExporter{}
+	shutdown, err := install(context.Background(), "hearthd", slog.New(slog.DiscardHandler),
+		exporters{traces: &retainingExporter{}, metrics: metrics})
+	if err != nil {
+		t.Fatalf("install() error = %v", err)
+	}
+	otel.Handle(errors.New("export refused"))
+	if shutdownErr := shutdown(context.Background()); shutdownErr != nil {
+		t.Fatalf("shutdown() error = %v", shutdownErr)
+	}
+	for _, name := range []string{"hearth.telemetry.export.failures", "go.goroutine.count"} {
+		if !metrics.names[name] {
+			t.Errorf("metric %q was not exported; got %v", name, metrics.names)
+		}
+	}
+}
+
+// This test protects the metrics opt-out: OTEL_METRICS_EXPORTER=none keeps
+// traces on and leaves the global MeterProvider untouched.
+func TestStartSkipsMetricsWhenMetricsExporterIsNone(t *testing.T) {
+	restoreGlobals(t)
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
+	t.Setenv("OTEL_SDK_DISABLED", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
+	t.Setenv("OTEL_LOGS_EXPORTER", "none")
+	t.Setenv("OTEL_METRICS_EXPORTER", "none")
+	before := otel.GetMeterProvider()
+	shutdown, err := Start(context.Background(), "hearthd", slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+	if otel.GetMeterProvider() != before {
+		t.Fatal("Start() installed a MeterProvider with OTEL_METRICS_EXPORTER=none")
 	}
 }

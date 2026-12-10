@@ -9,6 +9,7 @@ import (
 
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	"github.com/mholtzscher/hearth/internal/modules/devices/sqlite/dbsqlc"
+	"github.com/mholtzscher/hearth/internal/platform/outbox"
 )
 
 // ListPendingDeviceFacts returns one bounded, oldest-first slice of the
@@ -171,4 +172,22 @@ func (repository *DeviceRepository) mintDeviceFactID() (devices.DeviceFactID, er
 		return "", fmt.Errorf("mint device fact ID: %w", parseErr)
 	}
 	return factID, nil
+}
+
+// DeviceFactBacklog reports how many Device Facts await publication and when
+// the oldest was committed.
+func (repository *DeviceRepository) DeviceFactBacklog(ctx context.Context) (outbox.Backlog, error) {
+	row, err := repository.queries.DeviceFactBacklog(ctx)
+	if err != nil {
+		return outbox.Backlog{}, fmt.Errorf("read Device Fact backlog: %w", err)
+	}
+	backlog := outbox.Backlog{Pending: row.Pending}
+	if row.OldestCreatedAt != "" {
+		oldest, parseErr := parseTime(row.OldestCreatedAt)
+		if parseErr != nil {
+			return outbox.Backlog{}, fmt.Errorf("parse Device Fact backlog time: %w", parseErr)
+		}
+		backlog.OldestAt = &oldest
+	}
+	return backlog, nil
 }

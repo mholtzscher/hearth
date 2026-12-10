@@ -1,8 +1,8 @@
 # Telemetry
 
-**Traces show where an operation spent its time across Core, NATS, SQLite, and Adapters; the logs written inside it sit beside them.**
+**Traces show where an operation spent its time across Core, NATS, SQLite, and Adapters; the logs written inside it sit beside them, and metrics show the state the system is in.**
 
-Every Hearth executable can export OpenTelemetry traces and logs over OTLP. The
+Every Hearth executable can export OpenTelemetry traces, logs, and metrics over OTLP. The
 household deployment sends both to ClickStack, and coding agents query them
 through ClickStack's MCP endpoint. Hearth itself stores no telemetry. For why,
 see [ADR 0030](../adr/0030-export-telemetry-to-an-external-otlp-backend.md).
@@ -21,6 +21,8 @@ simulator, and each Adapter, then restart them:
 | `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | Full logs URL, used as given. Without it or the base endpoint, logs go to `localhost:4318`, so set it whenever you set only the traces endpoint. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | Request headers, such as `authorization=<ingestion key>` for ClickStack. |
 | `OTEL_LOGS_EXPORTER=none` | Keeps traces on but stops log export. |
+| `OTEL_METRICS_EXPORTER=none` | Keeps traces on but stops metric export. |
+| `OTEL_METRIC_EXPORT_INTERVAL` | Milliseconds between metric exports. The default is 60000. |
 | `OTEL_SDK_DISABLED=true` | Turns telemetry off even when an endpoint is set. |
 | `OTEL_SERVICE_NAME` | Overrides `service.name`, which defaults to the binary name, such as `hearthd` or `hearth-adapter-august`. |
 | `OTEL_RESOURCE_ATTRIBUTES` | Adds or overrides resource attributes, such as `deployment.environment=wanda` or `service.version=v0.38.0`. |
@@ -127,6 +129,30 @@ Some work is not traced, to keep traces useful:
 - Outbox relays, schedulers, history pruning, and starter-question passes.
 - Upstream calls inside MQTT (Zigbee2MQTT, Ecowitt), Z-Wave JS, ESPHome, and
   HomeKit. These Adapters show only their SDK spans.
+
+## Metrics
+
+Metrics answer questions about state that no single trace can: whether a queue
+is backing up, whether SQLite has been contended all day, or when an Adapter
+went unhealthy. Request rates and latencies come from spans instead, so there
+are no duplicate request histograms.
+
+| Metric | Process | Shows |
+| --- | --- | --- |
+| `go.*` (for example `go.goroutine.count`, `go.memory.used`) | All | Go runtime state. |
+| `hearth.telemetry.export.failures` | All | Failed OpenTelemetry exports. |
+| `db.sql.connection.*` | Core | SQLite pool state, including time spent waiting for the single connection. |
+| `hearth.outbox.pending`, `hearth.outbox.oldest_age` | Core | Unpublished Device Facts and Adapter health updates (`hearth.outbox`), and the age of the oldest. |
+| `hearth.nats.consumer.pending`, `.ack_pending`, `.redelivered` | Core | Depth of each durable consumer (`messaging.consumer.group.name`). |
+| `hearth.ingest.lag` | Core | Seconds from an Adapter receiving a report to JetStream storing it, by `hearth.adapter.id` and `hearth.fact.family`. |
+| `hearth.adapter.health` | Core | 1 for each Adapter's current `hearth.adapter.health.status`, 0 for the others. |
+| `hearth.adapter.lease.remaining` | Core | Seconds until each Adapter's runtime lease expires. |
+| `hearth.core.ready` | Core | 1 while runtime dependencies are ready, otherwise 0 with `hearth.readiness.reason`, such as `nats_disconnected`. |
+| `hearth.commands`, `hearth.automation.runs`, `hearth.agent.turns` | Core | Finished operations by `hearth.outcome` or `error.type`. |
+| `gen_ai.client.token.usage` | Core | Tokens per Agent model response by `gen_ai.token.type`. |
+
+Core reads the backlog, consumer, Adapter health, and readiness gauges from
+SQLite and JetStream once per export interval, with a two-second limit.
 
 ## Telemetry safety
 

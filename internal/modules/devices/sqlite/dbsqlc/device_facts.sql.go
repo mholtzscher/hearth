@@ -24,6 +24,23 @@ func (q *Queries) DeleteDeviceFact(ctx context.Context, arg DeleteDeviceFactPara
 	return err
 }
 
+const deviceFactBacklog = `-- name: DeviceFactBacklog :one
+SELECT COUNT(*) AS pending, CAST(COALESCE(MIN(created_at), '') AS TEXT) AS oldest_created_at
+FROM device_facts_outbox
+`
+
+type DeviceFactBacklogRow struct {
+	Pending         int64
+	OldestCreatedAt string
+}
+
+func (q *Queries) DeviceFactBacklog(ctx context.Context) (DeviceFactBacklogRow, error) {
+	row := q.db.QueryRowContext(ctx, deviceFactBacklog)
+	var i DeviceFactBacklogRow
+	err := row.Scan(&i.Pending, &i.OldestCreatedAt)
+	return i, err
+}
+
 const insertEntityEventDeviceFact = `-- name: InsertEntityEventDeviceFact :exec
 INSERT INTO device_facts_outbox (
     fact_id, family, entity_id, variant, source_id, correlation_id, created_at,
