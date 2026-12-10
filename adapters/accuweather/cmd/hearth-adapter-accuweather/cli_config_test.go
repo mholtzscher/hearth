@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mholtzscher/hearth/internal/app/accuweather"
+	"github.com/mholtzscher/hearth/adapters/accuweather/app"
 )
 
 func TestCLIConfigOverridesAndSafeFailures(t *testing.T) {

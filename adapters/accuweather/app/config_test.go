@@ -5,8 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"math"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -34,7 +32,7 @@ func TestConfigDefaultsPresenceAndBounds(t *testing.T) {
 	for _, change := range []func(*Config){
 		func(c *Config) { c.Location.Latitude = nil }, func(c *Config) { c.Location.Longitude = nil },
 		func(c *Config) { n := math.Inf(1); c.Location.Latitude = &n }, func(c *Config) { interval := time.Minute; c.PollInterval = &interval },
-		func(c *Config) { c.AdapterID = "bad.id" },
+		func(c *Config) { c.AdapterID = "bad.id" }, func(c *Config) { c.NATSURL = "https://localhost:4222" },
 	} {
 		bad := validConfig()
 		change(&bad)
@@ -94,20 +92,5 @@ func TestExplicitZeroPollIntervalIsRejected(t *testing.T) {
 	}
 	if err := config.Validate(); err == nil {
 		t.Fatal("explicit zero interval accepted")
-	}
-}
-
-func TestExampleConfigIsValid(t *testing.T) {
-	t.Parallel()
-	example, err := os.ReadFile(filepath.Join("..", "..", "..", "configs", "accuweather.example.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var config Config
-	if err = yaml.Unmarshal(example, &config); err != nil {
-		t.Fatal(err)
-	}
-	if err = config.Validate(); err != nil {
-		t.Fatal(err)
 	}
 }

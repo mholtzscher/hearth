@@ -25,7 +25,7 @@ your own station.
 4. Start the companion while Core is running:
 
 ```sh
-go run ./cmd/hearth-adapter-accuweather --config /path/to/accuweather.yaml --log-format json
+go run ./adapters/accuweather/cmd/hearth-adapter-accuweather --config /path/to/accuweather.yaml --log-format json
 ```
 
 The release image is `ghcr.io/mholtzscher/hearth/hearth-adapter-accuweather`.
@@ -181,7 +181,7 @@ production-Core journey checks registration, retained State, the outlook, and
 unavailable items through public boundaries:
 
 ```sh
-GO_PACKAGES='./internal/adapters/accuweather ./internal/app/accuweather ./cmd/hearth-adapter-accuweather' mise run test -- -tags=integration,e2e
+GO_PACKAGES='./adapters/accuweather/... ./tests/journeys/accuweather' mise run test -- -tags=integration,e2e
 ```
 
 The tests use synthetic responses shaped like AccuWeather's documented ones, so

@@ -56,7 +56,7 @@ jobs:
             ./cmd/hearth-adapter-discord \
             ./cmd/hearth-adapter-whatsapp \
             ./cmd/hearth-adapter-pirateweather \
-            ./cmd/hearth-adapter-accuweather \
+            ./adapters/accuweather/cmd/hearth-adapter-accuweather \
             ./cmd/hearth-adapter-levoit \
             ./cmd/hearth-adapter-august \
             ./adapters/homekit/cmd/hearth-adapter-homekit \

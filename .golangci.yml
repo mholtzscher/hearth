@@ -450,7 +450,7 @@ linters:
       # gomoddirectives reports paths relative to each module. Allow only the
       # local SDK, HomeKit adapter and pinned HAP fork used by this workspace.
       - path: '(^|/)go\.mod$'
-        text: '^local replacement are not allowed: github\.com/(mholtzscher/hearth(/adapters/homekit|/sdk)?|brutella/hap)$'
+        text: '^local replacement are not allowed: github\.com/(mholtzscher/hearth(/adapters/(accuweather|homekit)|/sdk)?|brutella/hap)$'
         linters: [ gomoddirectives ]
       - source: 'TODO'
         linters: [ godot ]
