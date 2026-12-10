@@ -56,6 +56,8 @@ func factFromRow(row historySummaryRow) (automations.DeviceFact, error) {
 			EventID: devices.EntityEventID(row.FactCausationID.String),
 			Name:    devices.EntityEventName(row.FactVariant.String), EmittedAt: emittedAt,
 		}
+	case automations.DeviceFactAvailability:
+		return nil, storedDataErrorf("stored Fact has an availability family")
 	default:
 		return nil, storedDataErrorf("stored Fact has unknown family")
 	}
@@ -84,7 +86,7 @@ func storedFactColumns(cause automations.AdmissionCause) storedFact {
 	case automations.DeviceFactCause:
 		fact = cause.Fact
 	case automations.ManualCause, automations.HeldStateCause, automations.HeldBaselineCause,
-		automations.ScheduleCause, automations.InvocationCause:
+		automations.HeldAvailabilityCause, automations.ScheduleCause, automations.InvocationCause:
 		return storedFact{}
 	default:
 		return storedFact{}
@@ -107,6 +109,8 @@ func storedFactColumns(cause automations.AdmissionCause) storedFact {
 		stored.entityID = sql.NullString{String: string(fact.EntityID), Valid: true}
 		stored.variant = sql.NullString{String: string(fact.Name), Valid: true}
 		stored.causationID = sql.NullString{String: string(fact.EventID), Valid: true}
+	case automations.AvailabilityFact:
+		return storedFact{}
 	default:
 		return storedFact{}
 	}

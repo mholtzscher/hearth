@@ -43,13 +43,18 @@ type HeldBaselineCauseBody struct {
 	Kind     string                   `json:"kind"     enum:"held_baseline"`
 	Evidence HeldBaselineEvidenceBody `json:"evidence"`
 }
+type HeldAvailabilityCauseBody struct {
+	Kind     string                       `json:"kind"     enum:"held_availability"`
+	Evidence HeldAvailabilityEvidenceBody `json:"evidence"`
+}
 
-func (ManualCauseBody) isAdmissionCauseBody()       {}
-func (ScheduleCauseBody) isAdmissionCauseBody()     {}
-func (InvocationCauseBody) isAdmissionCauseBody()   {}
-func (DeviceFactCauseBody) isAdmissionCauseBody()   {}
-func (HeldStateCauseBody) isAdmissionCauseBody()    {}
-func (HeldBaselineCauseBody) isAdmissionCauseBody() {}
+func (ManualCauseBody) isAdmissionCauseBody()           {}
+func (ScheduleCauseBody) isAdmissionCauseBody()         {}
+func (InvocationCauseBody) isAdmissionCauseBody()       {}
+func (DeviceFactCauseBody) isAdmissionCauseBody()       {}
+func (HeldStateCauseBody) isAdmissionCauseBody()        {}
+func (HeldBaselineCauseBody) isAdmissionCauseBody()     {}
+func (HeldAvailabilityCauseBody) isAdmissionCauseBody() {}
 
 // DeviceFactBody retains the family-specific identity and complete evidence.
 type DeviceFactBody struct{ Variant DeviceFactVariant }
@@ -104,6 +109,12 @@ func admissionCauseBody(cause automations.AdmissionCause) AdmissionCauseBody {
 				Kind: "held_baseline", Evidence: heldBaselineEvidenceBody(cause.Evidence),
 			},
 		}
+	case automations.HeldAvailabilityCause:
+		return AdmissionCauseBody{
+			Variant: HeldAvailabilityCauseBody{
+				Kind: "held_availability", Evidence: heldAvailabilityEvidenceBody(cause.Evidence),
+			},
+		}
 	default:
 		panic("invalid retained admission cause")
 	}
@@ -126,6 +137,8 @@ func deviceFactBody(fact automations.DeviceFact) DeviceFactBody {
 				fact.Value...),
 			PreviousValue: append(json.RawMessage(nil), fact.PreviousValue...),
 		}}
+	case automations.AvailabilityFact:
+		panic("availability facts are not immediate admission causes")
 	case automations.EntityEventFact:
 		return DeviceFactBody{Variant: EntityEventFactBody{
 			FactID: string(
@@ -150,6 +163,7 @@ func (AdmissionCauseBody) Schema(registry huma.Registry) *huma.Schema {
 		registry.Schema(reflect.TypeFor[DeviceFactCauseBody](), true, ""),
 		registry.Schema(reflect.TypeFor[HeldStateCauseBody](), true, ""),
 		registry.Schema(reflect.TypeFor[HeldBaselineCauseBody](), true, ""),
+		registry.Schema(reflect.TypeFor[HeldAvailabilityCauseBody](), true, ""),
 	}}
 }
 
@@ -163,7 +177,7 @@ func (DeviceFactBody) Schema(registry huma.Registry) *huma.Schema {
 func (body AdmissionCauseBody) MarshalJSON() ([]byte, error) {
 	switch body.Variant.(type) {
 	case ManualCauseBody, ScheduleCauseBody, InvocationCauseBody, DeviceFactCauseBody,
-		HeldStateCauseBody, HeldBaselineCauseBody:
+		HeldStateCauseBody, HeldBaselineCauseBody, HeldAvailabilityCauseBody:
 		return json.Marshal(body.Variant)
 	default:
 		return nil, fmt.Errorf("invalid Cause DTO %T", body.Variant)
@@ -210,6 +224,25 @@ type BaselineEvidenceBody struct {
 	Spread    float64   `json:"spread"`
 	Samples   int       `json:"samples"`
 	From      time.Time `json:"from"`
+}
+
+// HeldAvailabilityEvidenceBody records the hold window and the effective status
+// read at expiry.
+type HeldAvailabilityEvidenceBody struct {
+	TriggerID  string    `json:"trigger_id"`
+	StartedAt  time.Time `json:"started_at"`
+	DueAt      time.Time `json:"due_at"`
+	Status     string    `json:"status"`
+	ReasonCode string    `json:"reason_code"`
+}
+
+func heldAvailabilityEvidenceBody(
+	evidence automations.HeldAvailabilityEvidence,
+) HeldAvailabilityEvidenceBody {
+	return HeldAvailabilityEvidenceBody{
+		TriggerID: string(evidence.TriggerID), StartedAt: evidence.StartedAt, DueAt: evidence.DueAt,
+		Status: string(evidence.Status), ReasonCode: evidence.ReasonCode,
+	}
 }
 
 func heldBaselineEvidenceBody(evidence automations.HeldBaselineEvidence) HeldBaselineEvidenceBody {

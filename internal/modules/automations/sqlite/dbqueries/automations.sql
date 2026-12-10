@@ -101,6 +101,9 @@ ORDER BY due_at, automation_id, trigger_id LIMIT ?;
 -- name: GetHeldStateEntityState :one
 SELECT value_json, receive_order FROM entity_states WHERE entity_id = ?;
 
+-- name: GetHeldAvailabilityEffective :one
+SELECT status, COALESCE(reason_code, '') FROM entity_availability_effective WHERE entity_id = ?;
+
 -- name: ConsumeDueHeldState :exec
 UPDATE automation_holds SET phase = 'consumed', started_at = NULL, due_at = NULL,
     last_receive_order = MAX(last_receive_order, ?)

@@ -254,7 +254,8 @@ func assertTriggerInputConstraints(t *testing.T, name string, triggers map[strin
 	t.Helper()
 	items := schemaObject(t, name+" triggers items", triggers["items"])
 	branches := schemaArray(t, name+" triggers oneOf", items["oneOf"])
-	observation, entityEvent, heldState, heldBaseline, cron := false, false, false, false, false
+	observation, entityEvent, heldState, heldBaseline, heldAvailability, cron :=
+		false, false, false, false, false, false
 	for _, branch := range branches {
 		object := schemaObject(t, name+" trigger branch", branch)
 		branchProperties := schemaObject(
@@ -291,14 +292,18 @@ func assertTriggerInputConstraints(t *testing.T, name string, triggers map[strin
 			case "held_baseline":
 				heldBaseline = true
 				assertHeldBaselineInputConstraints(t, name, branchProperties)
+			case "held_availability":
+				heldAvailability = true
+				assertHeldAvailabilityInputConstraints(t, name, branchProperties)
 			default:
 				t.Fatalf("%s held Trigger kind = %#v", name, kind)
 			}
 		}
 	}
-	if !observation || !entityEvent || !heldState || !heldBaseline || !cron || len(branches) != 5 {
+	if !observation || !entityEvent || !heldState || !heldBaseline || !heldAvailability ||
+		!cron || len(branches) != 6 {
 		t.Fatalf(
-			"%s triggers schema branches = %#v, want Observation, Entity Event, held state, held baseline, and cron",
+			"%s triggers schema branches = %#v, want Observation, Entity Event, held state, held baseline, held availability, and cron",
 			name,
 			branches,
 		)
@@ -314,6 +319,31 @@ func assertHeldStateInputConstraints(t *testing.T, name string, properties map[s
 	kind := schemaObject(t, name+" held kind", properties["kind"])
 	if kind["const"] != "held_state" {
 		t.Fatalf("%s held kind schema = %#v", name, kind)
+	}
+}
+
+func assertHeldAvailabilityInputConstraints(t *testing.T, name string, properties map[string]any) {
+	t.Helper()
+	forSeconds := schemaObject(t, name+" availability for_seconds", properties["for_seconds"])
+	if forSeconds["minimum"] != float64(1) || forSeconds["maximum"] != float64(2592000) {
+		t.Fatalf("%s held availability duration schema = %#v", name, forSeconds)
+	}
+	kind := schemaObject(t, name+" availability kind", properties["kind"])
+	if kind["const"] != "held_availability" {
+		t.Fatalf("%s held availability kind schema = %#v", name, kind)
+	}
+	statuses := schemaObject(t, name+" availability statuses", properties["statuses"])
+	if statuses["minItems"] != float64(1) || statuses["maxItems"] != float64(2) {
+		t.Fatalf("%s held availability statuses schema = %#v", name, statuses)
+	}
+	enum := schemaStringSet(
+		t, name+" availability enum",
+		schemaObject(t, name+" availability statuses items", statuses["items"])["enum"],
+	)
+	for _, status := range []string{"available", "unavailable", "unknown"} {
+		if !enum[status] {
+			t.Fatalf("%s held availability status enum = %#v", name, enum)
+		}
 	}
 }
 

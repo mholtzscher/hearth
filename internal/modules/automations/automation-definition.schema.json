@@ -116,6 +116,24 @@
           {
             "type": "object",
             "additionalProperties": false,
+            "required": ["id", "kind", "entity_id", "statuses", "for_seconds"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$" },
+              "kind": { "const": "held_availability" },
+              "entity_id": { "type": "string", "minLength": 1 },
+              "statuses": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 2,
+                "uniqueItems": true,
+                "items": { "enum": ["available", "unavailable", "unknown"] }
+              },
+              "for_seconds": { "type": "integer", "minimum": 1, "maximum": 2592000 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
             "required": ["id", "kind", "entity_id", "value_pointer", "direction", "deviations", "for_seconds"],
             "properties": {
               "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$" },

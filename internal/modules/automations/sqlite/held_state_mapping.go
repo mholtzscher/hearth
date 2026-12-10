@@ -35,6 +35,13 @@ func storedCauseHeldStateColumns(cause automations.AdmissionCause) storedHeldSta
 			DueAt:     cause.Evidence.DueAt,
 		}
 		return storedHeldStateColumns(&window)
+	case automations.HeldAvailabilityCause:
+		window := automations.HeldStateEvidence{
+			TriggerID: cause.Evidence.TriggerID,
+			StartedAt: cause.Evidence.StartedAt,
+			DueAt:     cause.Evidence.DueAt,
+		}
+		return storedHeldStateColumns(&window)
 	case automations.ManualCause, automations.DeviceFactCause, automations.ScheduleCause, automations.InvocationCause:
 		return storedHeldState{}
 	default:

@@ -256,6 +256,12 @@ func deviceFactAttributes(fact automations.DeviceFact) []slog.Attr {
 			slog.String("family", string(automations.DeviceFactEntityEvent)),
 			slog.String("variant", string(fact.Name)),
 		}
+	case automations.AvailabilityFact:
+		return []slog.Attr{
+			slog.String("fact_id", string(fact.FactID)),
+			slog.String("family", string(automations.DeviceFactAvailability)),
+			slog.String("variant", string(fact.Status)),
+		}
 	default:
 		return nil
 	}

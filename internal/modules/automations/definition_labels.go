@@ -37,6 +37,8 @@ func (trigger Trigger) Kind() TriggerKind {
 		return TriggerKindHeldState
 	case HeldBaselineTrigger:
 		return TriggerKindHeldBaseline
+	case HeldAvailabilityTrigger:
+		return TriggerKindHeldAvailability
 	case CronTrigger:
 		return TriggerKindCron
 	default:

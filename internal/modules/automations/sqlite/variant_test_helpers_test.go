@@ -27,7 +27,7 @@ func causeFact(cause automations.AdmissionCause) automations.DeviceFact {
 	case automations.DeviceFactCause:
 		return cause.Fact
 	case automations.ManualCause, automations.HeldStateCause, automations.HeldBaselineCause,
-		automations.ScheduleCause, automations.InvocationCause:
+		automations.HeldAvailabilityCause, automations.ScheduleCause, automations.InvocationCause:
 		return nil
 	default:
 		return nil
@@ -39,7 +39,7 @@ func heldEvidence(cause automations.AdmissionCause) *automations.HeldStateEviden
 	case automations.HeldStateCause:
 		return &cause.Evidence
 	case automations.ManualCause, automations.DeviceFactCause, automations.HeldBaselineCause,
-		automations.ScheduleCause, automations.InvocationCause:
+		automations.HeldAvailabilityCause, automations.ScheduleCause, automations.InvocationCause:
 		return nil
 	default:
 		return nil

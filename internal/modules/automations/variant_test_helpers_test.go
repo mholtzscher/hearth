@@ -25,7 +25,7 @@ func causeFact(cause automations.AdmissionCause) automations.DeviceFact {
 	case automations.DeviceFactCause:
 		return cause.Fact
 	case automations.ManualCause, automations.HeldStateCause, automations.HeldBaselineCause,
-		automations.ScheduleCause, automations.InvocationCause:
+		automations.HeldAvailabilityCause, automations.ScheduleCause, automations.InvocationCause:
 		return nil
 	default:
 		return nil

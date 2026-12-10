@@ -27,6 +27,8 @@ func TestHistorySchemaEvidenceVariants(t *testing.T) {
 		{"not configured", "conditionDecision", `{"mode":"not_configured","bypass_requested":false}`, true},
 		{"contradictory bypass", "conditionDecision", `{"mode":"not_configured","bypass_requested":true}`, false},
 		{"manual cause", "cause", `{"kind":"manual"}`, true},
+		{"availability cause", "cause", `{"kind":"held_availability","evidence":{"trigger_id":"held","started_at":"2026-10-04T10:00:00Z","due_at":"2026-10-04T10:01:00Z","status":"unavailable","reason_code":"adapter.unreachable"}}`, true},
+		{"availability bad status", "cause", `{"kind":"held_availability","evidence":{"trigger_id":"held","started_at":"2026-10-04T10:00:00Z","due_at":"2026-10-04T10:01:00Z","status":"offline","reason_code":""}}`, false},
 		{"baseline cause", "cause", `{"kind":"held_baseline","evidence":{"trigger_id":"held","started_at":"2026-10-04T10:00:00Z","due_at":"2026-10-04T10:01:00Z","value":15,"threshold":12,"baseline":{"hour_start":"2026-10-04T10:00:00Z","center":10,"spread":1,"samples":20,"from":"2026-09-04T10:00:00Z"}}}`, true},
 		{"baseline zero spread", "cause", `{"kind":"held_baseline","evidence":{"trigger_id":"held","started_at":"2026-10-04T10:00:00Z","due_at":"2026-10-04T10:01:00Z","value":15,"threshold":12,"baseline":{"hour_start":"2026-10-04T10:00:00Z","center":10,"spread":0,"samples":20,"from":"2026-09-04T10:00:00Z"}}}`, false},
 		{"baseline nine samples", "cause", `{"kind":"held_baseline","evidence":{"trigger_id":"held","started_at":"2026-10-04T10:00:00Z","due_at":"2026-10-04T10:01:00Z","value":15,"threshold":12,"baseline":{"hour_start":"2026-10-04T10:00:00Z","center":10,"spread":1,"samples":9,"from":"2026-09-04T10:00:00Z"}}}`, false},

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
+	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
 // heldBaselineHoldEvidenceJSON is the stored cause payload for one Baseline hold.
@@ -26,25 +27,49 @@ type baselineJSON struct {
 	From      string  `json:"from"`
 }
 
+// heldAvailabilityHoldEvidenceJSON is the stored cause payload for one
+// availability hold. The status and reason code are the evidence read at expiry.
+type heldAvailabilityHoldEvidenceJSON struct {
+	Kind       automations.TriggerKind          `json:"kind"`
+	Status     devices.EntityAvailabilityStatus `json:"status"`
+	ReasonCode string                           `json:"reason_code"`
+}
+
+type holdEvidenceLabel struct {
+	Kind automations.TriggerKind `json:"kind"`
+}
+
 // storedHoldEvidenceColumns encodes evidence beyond the shared hold window;
 // other causes leave the column NULL.
 func storedHoldEvidenceColumns(cause automations.AdmissionCause) (sql.NullString, error) {
-	evidence, ok := cause.(automations.HeldBaselineCause)
-	if !ok {
+	var payload any
+	switch cause := cause.(type) {
+	case automations.HeldBaselineCause:
+		payload = heldBaselineHoldEvidenceJSON{
+			Kind:      automations.TriggerKindHeldBaseline,
+			Value:     cause.Evidence.Value,
+			Threshold: cause.Evidence.Threshold,
+			Baseline: baselineJSON{
+				HourStart: encodeAutomationTimestamp(cause.Evidence.Baseline.HourStart),
+				Center:    cause.Evidence.Baseline.Center,
+				Spread:    cause.Evidence.Baseline.Spread,
+				Samples:   cause.Evidence.Baseline.Samples,
+				From:      encodeAutomationTimestamp(cause.Evidence.Baseline.From),
+			},
+		}
+	case automations.HeldAvailabilityCause:
+		payload = heldAvailabilityHoldEvidenceJSON{
+			Kind:       automations.TriggerKindHeldAvailability,
+			Status:     cause.Evidence.Status,
+			ReasonCode: cause.Evidence.ReasonCode,
+		}
+	case automations.DeviceFactCause, automations.HeldStateCause, automations.InvocationCause,
+		automations.ManualCause, automations.ScheduleCause:
+		return sql.NullString{}, nil
+	default:
 		return sql.NullString{}, nil
 	}
-	raw, err := json.Marshal(heldBaselineHoldEvidenceJSON{
-		Kind:      automations.TriggerKindHeldBaseline,
-		Value:     evidence.Evidence.Value,
-		Threshold: evidence.Evidence.Threshold,
-		Baseline: baselineJSON{
-			HourStart: encodeAutomationTimestamp(evidence.Evidence.Baseline.HourStart),
-			Center:    evidence.Evidence.Baseline.Center,
-			Spread:    evidence.Evidence.Baseline.Spread,
-			Samples:   evidence.Evidence.Baseline.Samples,
-			From:      encodeAutomationTimestamp(evidence.Evidence.Baseline.From),
-		},
-	})
+	raw, err := json.Marshal(payload)
 	if err != nil {
 		return sql.NullString{}, err
 	}
@@ -60,14 +85,30 @@ func holdCauseFromRow(
 	if !row.HoldEvidenceJson.Valid {
 		return automations.HeldStateCause{Evidence: window}, nil
 	}
-	var stored heldBaselineHoldEvidenceJSON
-	decoder := json.NewDecoder(bytes.NewReader([]byte(row.HoldEvidenceJson.String)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&stored); err != nil {
+	var label holdEvidenceLabel
+	if err := json.Unmarshal([]byte(row.HoldEvidenceJson.String), &label); err != nil {
 		return nil, storedDataErrorf("stored history %q hold evidence: %w", row.ID, err)
 	}
-	if stored.Kind != automations.TriggerKindHeldBaseline {
+	switch label.Kind {
+	case automations.TriggerKindHeldBaseline:
+		return heldBaselineCauseFromRow(row, window)
+	case automations.TriggerKindHeldAvailability:
+		return heldAvailabilityCauseFromRow(row, window)
+	case automations.TriggerKindObservation, automations.TriggerKindEntityEvent,
+		automations.TriggerKindHeldState, automations.TriggerKindCron:
 		return nil, storedDataErrorf("stored history %q has unknown hold evidence kind", row.ID)
+	default:
+		return nil, storedDataErrorf("stored history %q has unknown hold evidence kind", row.ID)
+	}
+}
+
+func heldBaselineCauseFromRow(
+	row historySummaryRow,
+	window automations.HeldStateEvidence,
+) (automations.AdmissionCause, error) {
+	var stored heldBaselineHoldEvidenceJSON
+	if err := decodeStoredHoldEvidence(row.HoldEvidenceJson.String, &stored); err != nil {
+		return nil, storedDataErrorf("stored history %q hold evidence: %w", row.ID, err)
 	}
 	hourStart, err := decodeAutomationTimestamp(stored.Baseline.HourStart)
 	if err != nil {
@@ -91,4 +132,24 @@ func holdCauseFromRow(
 			From:      from,
 		},
 	}}, nil
+}
+
+func heldAvailabilityCauseFromRow(
+	row historySummaryRow,
+	window automations.HeldStateEvidence,
+) (automations.AdmissionCause, error) {
+	var stored heldAvailabilityHoldEvidenceJSON
+	if err := decodeStoredHoldEvidence(row.HoldEvidenceJson.String, &stored); err != nil {
+		return nil, storedDataErrorf("stored history %q hold evidence: %w", row.ID, err)
+	}
+	return automations.HeldAvailabilityCause{Evidence: automations.HeldAvailabilityEvidence{
+		TriggerID: window.TriggerID, StartedAt: window.StartedAt, DueAt: window.DueAt,
+		Status: stored.Status, ReasonCode: stored.ReasonCode,
+	}}, nil
+}
+
+func decodeStoredHoldEvidence(raw string, value any) error {
+	decoder := json.NewDecoder(bytes.NewReader([]byte(raw)))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(value)
 }

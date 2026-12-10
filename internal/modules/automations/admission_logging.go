@@ -52,7 +52,8 @@ func causeFactLogAttributes(cause AdmissionCause, includeID bool) []slog.Attr {
 	switch cause := cause.(type) {
 	case DeviceFactCause:
 		fact = cause.Fact
-	case ManualCause, HeldStateCause, HeldBaselineCause, ScheduleCause, InvocationCause:
+	case ManualCause, HeldStateCause, HeldBaselineCause, HeldAvailabilityCause, ScheduleCause,
+		InvocationCause:
 		return nil
 	default:
 		return nil
@@ -63,6 +64,8 @@ func causeFactLogAttributes(cause AdmissionCause, includeID bool) []slog.Attr {
 		variant = string(fact.Disposition)
 	case EntityEventFact:
 		variant = string(fact.Name)
+	case AvailabilityFact:
+		variant = string(fact.Status)
 	default:
 		return nil
 	}

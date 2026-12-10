@@ -17,6 +17,9 @@ type HeldStateCause struct{ Evidence HeldStateEvidence }
 // HeldBaselineCause retains the window, reading, and Baseline its matched Trigger compared.
 type HeldBaselineCause struct{ Evidence HeldBaselineEvidence }
 
+// HeldAvailabilityCause retains the window and the status found at expiry.
+type HeldAvailabilityCause struct{ Evidence HeldAvailabilityEvidence }
+
 // ScheduleCause identifies a sampled household-local schedule match.
 type ScheduleCause struct{}
 
@@ -27,9 +30,10 @@ type InvocationCause struct {
 	ParentStepID       StepID
 }
 
-func (ManualCause) isAdmissionCause()       {}
-func (DeviceFactCause) isAdmissionCause()   {}
-func (HeldStateCause) isAdmissionCause()    {}
-func (HeldBaselineCause) isAdmissionCause() {}
-func (ScheduleCause) isAdmissionCause()     {}
-func (InvocationCause) isAdmissionCause()   {}
+func (ManualCause) isAdmissionCause()           {}
+func (DeviceFactCause) isAdmissionCause()       {}
+func (HeldStateCause) isAdmissionCause()        {}
+func (HeldBaselineCause) isAdmissionCause()     {}
+func (HeldAvailabilityCause) isAdmissionCause() {}
+func (ScheduleCause) isAdmissionCause()         {}
+func (InvocationCause) isAdmissionCause()       {}

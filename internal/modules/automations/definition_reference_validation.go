@@ -255,6 +255,19 @@ func validateAutomationTriggerReference(
 		if err := automationDevices.ValidateObservationTrigger(ctx, body.EntityID, pointers); err != nil {
 			return fmt.Errorf("trigger %q: %w", trigger.ID, deviceReferenceError(err))
 		}
+	case HeldAvailabilityTrigger:
+		snapshot, err := automationDevices.GetEntityStateSnapshot(
+			ctx, []devices.EntityID{body.EntityID},
+		)
+		if err != nil {
+			return err
+		}
+		entry, covered := snapshot.Entries[body.EntityID]
+		if !covered || !entry.Exists {
+			return fmt.Errorf(
+				"%w: trigger %q Entity does not exist", ErrInvalidAutomation, trigger.ID,
+			)
+		}
 	case HeldBaselineTrigger:
 		if err := automationDevices.ValidateObservationTrigger(
 			ctx, body.EntityID, []string{body.Pointer},

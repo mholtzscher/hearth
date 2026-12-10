@@ -56,9 +56,10 @@ func (repo *AutomationRepository) updateHeldStateFacts(
 
 // holdTrigger is the kind-erased view of one Trigger backed by automation_holds.
 type holdTrigger struct {
-	id       automations.TriggerID
-	state    *automations.HeldStateTrigger
-	baseline *automations.HeldBaselineTrigger
+	id           automations.TriggerID
+	state        *automations.HeldStateTrigger
+	baseline     *automations.HeldBaselineTrigger
+	availability *automations.HeldAvailabilityTrigger
 }
 
 func (trigger holdTrigger) entityID() devices.EntityID {
@@ -67,6 +68,9 @@ func (trigger holdTrigger) entityID() devices.EntityID {
 	}
 	if trigger.baseline != nil {
 		return trigger.baseline.EntityID
+	}
+	if trigger.availability != nil {
+		return trigger.availability.EntityID
 	}
 	return ""
 }
@@ -77,6 +81,9 @@ func (trigger holdTrigger) forSeconds() int64 {
 	}
 	if trigger.baseline != nil {
 		return trigger.baseline.ForSeconds
+	}
+	if trigger.availability != nil {
+		return trigger.availability.ForSeconds
 	}
 	return 0
 }
@@ -92,6 +99,10 @@ func holdTriggersForEntity(triggers []automations.Trigger, entityID devices.Enti
 		case automations.HeldBaselineTrigger:
 			if body.EntityID == entityID {
 				matching = append(matching, holdTrigger{id: trigger.ID, baseline: &body})
+			}
+		case automations.HeldAvailabilityTrigger:
+			if body.EntityID == entityID {
+				matching = append(matching, holdTrigger{id: trigger.ID, availability: &body})
 			}
 		case automations.ObservationTrigger, automations.EntityEventTrigger, automations.CronTrigger:
 		default:
@@ -111,6 +122,8 @@ func holdTriggerFromDefinition(definition automations.Definition, id automations
 			return holdTrigger{id: trigger.ID, state: &body}, true
 		case automations.HeldBaselineTrigger:
 			return holdTrigger{id: trigger.ID, baseline: &body}, true
+		case automations.HeldAvailabilityTrigger:
+			return holdTrigger{id: trigger.ID, availability: &body}, true
 		case automations.ObservationTrigger, automations.EntityEventTrigger, automations.CronTrigger:
 			return holdTrigger{}, false
 		default:
@@ -137,6 +150,51 @@ func (repo *AutomationRepository) updateHeldStateFact(
 	}
 	eligible := matched && admittedAt.Sub(fact.EmittedAt) <= automations.FactMaximumAge &&
 		fact.EmittedAt.After(record.UpdatedAt) && fact.EmittedAt.After(startupAt)
+	return repo.recordHeldFactOutcome(
+		ctx, queries, record, trigger, matched, eligible, fact.EmittedAt, receiveOrder,
+	)
+}
+
+// updateHeldAvailabilityFacts advances hold cursors from one Availability Fact
+// and applies its status to every held_availability Trigger on the same Entity.
+func (repo *AutomationRepository) updateHeldAvailabilityFacts(
+	ctx context.Context,
+	queries *dbsqlc.Queries,
+	record automations.Record,
+	fact *automations.AvailabilityFact,
+	admittedAt time.Time,
+	startupAt time.Time,
+) error {
+	if fact == nil {
+		return nil
+	}
+	for _, trigger := range holdTriggersForEntity(record.Definition.Triggers, fact.EntityID) {
+		if trigger.availability == nil {
+			continue
+		}
+		matched := automations.MatchHeldAvailability(*trigger.availability, fact.Status)
+		eligible := matched && admittedAt.Sub(fact.EmittedAt) <= automations.FactMaximumAge &&
+			fact.EmittedAt.After(record.UpdatedAt) && fact.EmittedAt.After(startupAt)
+		if err := repo.recordHeldFactOutcome(
+			ctx, queries, record, trigger, matched, eligible, fact.EmittedAt, fact.ReceiveOrder,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// recordHeldFactOutcome applies one hold decision in the Fact transaction.
+func (repo *AutomationRepository) recordHeldFactOutcome(
+	ctx context.Context,
+	queries *dbsqlc.Queries,
+	record automations.Record,
+	trigger holdTrigger,
+	matched bool,
+	eligible bool,
+	startedAt time.Time,
+	receiveOrder int64,
+) error {
 	if !matched {
 		return queries.CancelHeldStateFact(ctx, dbsqlc.CancelHeldStateFactParams{
 			AutomationID: string(record.ID), Revision: record.Revision,
@@ -156,8 +214,8 @@ func (repo *AutomationRepository) updateHeldStateFact(
 	return queries.StartHeldStateFact(ctx, dbsqlc.StartHeldStateFactParams{
 		AutomationID: string(record.ID), Revision: record.Revision,
 		TriggerID: string(trigger.id), LastReceiveOrder: receiveOrder,
-		StartedAt: sql.NullString{String: encodeAutomationTimestamp(fact.EmittedAt), Valid: true},
-		DueAt:     sql.NullString{String: encodeAutomationTimestamp(fact.EmittedAt.Add(duration)), Valid: true},
+		StartedAt: sql.NullString{String: encodeAutomationTimestamp(startedAt), Valid: true},
+		DueAt:     sql.NullString{String: encodeAutomationTimestamp(startedAt.Add(duration)), Valid: true},
 	})
 }
 
@@ -358,17 +416,8 @@ func (repo *AutomationRepository) admitDueHeldState(
 	if record.Revision != hold.Revision || !record.Definition.Enabled || !found {
 		return deleteHeldState(ctx, queries, hold)
 	}
-	state, err := queries.GetHeldStateEntityState(ctx, dbsqlc.GetHeldStateEntityStateParams{
-		EntityID: string(trigger.entityID()),
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return cancelHeldState(ctx, queries, hold, nil)
-	}
-	if err != nil {
-		return err
-	}
-	cause, matched, prepared, err := repo.dueHeldCause(
-		trigger, hold, devices.Value(state.ValueJson), baselines, evaluatedAt, missing,
+	cause, matched, prepared, cursor, err := repo.dueHeldCause(
+		ctx, queries, trigger, hold, baselines, evaluatedAt, missing,
 	)
 	if err != nil {
 		return err
@@ -377,7 +426,7 @@ func (repo *AutomationRepository) admitDueHeldState(
 		return nil
 	}
 	if !matched {
-		return cancelHeldState(ctx, queries, hold, &state.ReceiveOrder)
+		return cancelHeldStateAt(ctx, queries, hold, cursor)
 	}
 	running, err := queries.CountRunningRuns(ctx, dbsqlc.CountRunningRunsParams{AutomationID: hold.AutomationID})
 	if err != nil {
@@ -394,59 +443,100 @@ func (repo *AutomationRepository) admitDueHeldState(
 	}
 	result.Outcome.MatchedAutomations++
 	return queries.ConsumeDueHeldState(ctx, dbsqlc.ConsumeDueHeldStateParams{
-		MAX: state.ReceiveOrder, AutomationID: hold.AutomationID,
+		MAX: cursor, AutomationID: hold.AutomationID,
 		TriggerID: hold.TriggerID, Revision: hold.Revision,
 		DueAt: sql.NullString{String: encodeAutomationTimestamp(dueCutoff), Valid: true},
 	})
 }
 
-// dueHeldCause evaluates one due hold against current evidence. An unprepared
-// Baseline key records the key and reports prepared false so the transaction can
+// dueHeldCause evaluates one due hold against current evidence. The cursor is
+// the receive order a cancel or consume advances; -1 means no stronger evidence
+// exists. An unprepared Baseline key reports prepared false so the transaction can
 // roll back and the Service can retry.
 func (repo *AutomationRepository) dueHeldCause(
+	ctx context.Context,
+	queries *dbsqlc.Queries,
 	trigger holdTrigger,
 	hold dbsqlc.AutomationHold,
-	value devices.Value,
 	baselines automations.Baselines,
 	evaluatedAt time.Time,
 	missing map[automations.BaselineKey]struct{},
-) (automations.AdmissionCause, bool, bool, error) {
+) (automations.AdmissionCause, bool, bool, int64, error) {
 	window, err := heldStateEvidenceFromHoldRow(hold)
 	if err != nil {
-		return nil, false, false, err
+		return nil, false, false, 0, err
 	}
+	if trigger.availability != nil {
+		return repo.dueHeldAvailabilityCause(ctx, queries, trigger, hold, window)
+	}
+	state, err := queries.GetHeldStateEntityState(ctx, dbsqlc.GetHeldStateEntityStateParams{
+		EntityID: string(trigger.entityID()),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, true, -1, nil
+	}
+	if err != nil {
+		return nil, false, false, 0, err
+	}
+	value := devices.Value(state.ValueJson)
 	switch {
 	case trigger.state != nil:
 		matched, matchErr := automations.MatchHeldState(*trigger.state, value)
 		if matchErr != nil {
-			return nil, false, false, matchErr
+			return nil, false, false, 0, matchErr
 		}
-		return automations.HeldStateCause{Evidence: window}, matched, true, nil
+		return automations.HeldStateCause{Evidence: window}, matched, true, state.ReceiveOrder, nil
 	case trigger.baseline != nil:
 		evidence, key, baselineErr := repo.preparedBaseline(*trigger.baseline, evaluatedAt, baselines)
 		if baselineErr != nil {
 			if errors.Is(baselineErr, automations.ErrBaselineRequired) {
 				missing[key] = struct{}{}
-				return nil, false, false, nil
+				return nil, false, false, 0, nil
 			}
-			return nil, false, false, baselineErr
+			return nil, false, false, 0, baselineErr
 		}
 		match, matchErr := automations.MatchHeldBaseline(
 			*trigger.baseline, value, evidence.Baseline, evidence.Exists,
 		)
 		if matchErr != nil {
-			return nil, false, true, matchErr
+			return nil, false, true, state.ReceiveOrder, matchErr
 		}
 		if !match.Matched {
-			return nil, false, true, nil
+			return nil, false, true, state.ReceiveOrder, nil
 		}
 		return automations.HeldBaselineCause{Evidence: automations.HeldBaselineEvidence{
 			TriggerID: window.TriggerID, StartedAt: window.StartedAt, DueAt: window.DueAt,
 			Value: match.Reading, Threshold: match.Threshold, Baseline: evidence.Baseline,
-		}}, true, true, nil
+		}}, true, true, state.ReceiveOrder, nil
 	default:
-		return nil, false, false, errors.New("automation hold Trigger has no supported kind")
+		return nil, false, false, 0, errors.New("automation hold Trigger has no supported kind")
 	}
+}
+
+func (repo *AutomationRepository) dueHeldAvailabilityCause(
+	ctx context.Context,
+	queries *dbsqlc.Queries,
+	trigger holdTrigger,
+	hold dbsqlc.AutomationHold,
+	window automations.HeldStateEvidence,
+) (automations.AdmissionCause, bool, bool, int64, error) {
+	row, err := queries.GetHeldAvailabilityEffective(
+		ctx, dbsqlc.GetHeldAvailabilityEffectiveParams{EntityID: string(trigger.entityID())},
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, true, hold.LastReceiveOrder, nil
+	}
+	if err != nil {
+		return nil, false, false, 0, err
+	}
+	status := devices.EntityAvailabilityStatus(row.Status)
+	if !automations.MatchHeldAvailability(*trigger.availability, status) {
+		return nil, false, true, hold.LastReceiveOrder, nil
+	}
+	return automations.HeldAvailabilityCause{Evidence: automations.HeldAvailabilityEvidence{
+		TriggerID: window.TriggerID, StartedAt: window.StartedAt, DueAt: window.DueAt,
+		Status: status, ReasonCode: row.ReasonCode,
+	}}, true, true, hold.LastReceiveOrder, nil
 }
 
 func (repo *AutomationRepository) persistDueHeldStateOutcome(
@@ -514,6 +604,19 @@ func cancelHeldState(
 	return queries.CancelHeldStateWithReceiveOrder(ctx, dbsqlc.CancelHeldStateWithReceiveOrderParams{
 		MAX: *receiveOrder, AutomationID: hold.AutomationID, TriggerID: hold.TriggerID,
 	})
+}
+
+// cancelHeldStateAt advances the hold to idle, optionally carrying new evidence.
+func cancelHeldStateAt(
+	ctx context.Context,
+	queries *dbsqlc.Queries,
+	hold dbsqlc.AutomationHold,
+	cursor int64,
+) error {
+	if cursor < 0 {
+		return cancelHeldState(ctx, queries, hold, nil)
+	}
+	return cancelHeldState(ctx, queries, hold, &cursor)
 }
 
 func deleteHeldState(ctx context.Context, queries *dbsqlc.Queries, hold dbsqlc.AutomationHold) error {

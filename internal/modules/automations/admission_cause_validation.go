@@ -27,6 +27,8 @@ func ValidateAdmissionCause(cause AdmissionCause, matched []Trigger) error {
 		return validateHeldCauseMatches(cause.Evidence, matched)
 	case HeldBaselineCause:
 		return validateHeldBaselineCauseMatches(cause.Evidence, matched)
+	case HeldAvailabilityCause:
+		return validateHeldAvailabilityCauseMatches(cause.Evidence, matched)
 	case ScheduleCause:
 		if len(matched) == 0 {
 			return invalid("schedule admission lacks matched Triggers")
@@ -34,7 +36,8 @@ func ValidateAdmissionCause(cause AdmissionCause, matched []Trigger) error {
 		for _, trigger := range matched {
 			switch trigger.Body.(type) {
 			case CronTrigger:
-			case ObservationTrigger, EntityEventTrigger, HeldStateTrigger, HeldBaselineTrigger:
+			case ObservationTrigger, EntityEventTrigger, HeldStateTrigger, HeldBaselineTrigger,
+				HeldAvailabilityTrigger:
 				return invalid("schedule admission matched non-Cron Trigger")
 			default:
 				return invalid("unsupported matched Trigger")
@@ -80,8 +83,28 @@ func validateFactCauseTrigger(fact DeviceFact, trigger Trigger) error {
 		if !ok || body.EntityID != fact.EntityID || body.EventName != fact.Name {
 			return invalid("Entity Event Fact matched wrong Trigger family or Entity")
 		}
+	case AvailabilityFact:
+		return invalid("Availability Fact carries no immediate admission cause")
 	default:
 		return invalid("unsupported retained Fact")
+	}
+	return nil
+}
+
+func validateHeldAvailabilityCauseMatches(evidence HeldAvailabilityEvidence, matched []Trigger) error {
+	if len(matched) != 1 || matched[0].ID != evidence.TriggerID {
+		return invalid("held-availability evidence disagrees with matched Trigger")
+	}
+	body, ok := matched[0].Body.(HeldAvailabilityTrigger)
+	if !ok || evidence.StartedAt.IsZero() || evidence.DueAt.IsZero() {
+		return invalid("invalid held-availability evidence")
+	}
+	duration, err := HeldStateDuration(body.ForSeconds)
+	if err != nil || !evidence.DueAt.Equal(evidence.StartedAt.Add(duration)) {
+		return invalid("held-availability window disagrees with Trigger duration")
+	}
+	if !MatchHeldAvailability(body, evidence.Status) {
+		return invalid("held-availability status disagrees with its Trigger")
 	}
 	return nil
 }

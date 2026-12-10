@@ -13,6 +13,8 @@ func FactID(fact DeviceFact) devices.DeviceFactID {
 		return fact.FactID
 	case EntityEventFact:
 		return fact.FactID
+	case AvailabilityFact:
+		return fact.FactID
 	default:
 		return ""
 	}
@@ -25,6 +27,8 @@ func FactFamily(fact DeviceFact) DeviceFactFamily {
 		return DeviceFactObservation
 	case EntityEventFact:
 		return DeviceFactEntityEvent
+	case AvailabilityFact:
+		return DeviceFactAvailability
 	default:
 		return ""
 	}
@@ -36,6 +40,8 @@ func FactEmittedAt(fact DeviceFact) time.Time {
 	case ObservationFact:
 		return fact.EmittedAt
 	case EntityEventFact:
+		return fact.EmittedAt
+	case AvailabilityFact:
 		return fact.EmittedAt
 	default:
 		return time.Time{}
@@ -51,7 +57,7 @@ func CauseSource(cause AdmissionCause) RunSource {
 		return RunSourceInvocation
 	case DeviceFactCause:
 		return RunSourceDeviceFact
-	case HeldStateCause, HeldBaselineCause:
+	case HeldStateCause, HeldBaselineCause, HeldAvailabilityCause:
 		return RunSourceHeldState
 	case ScheduleCause:
 		return RunSourceSchedule

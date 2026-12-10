@@ -58,6 +58,7 @@ func (notConditionJSON) isConditionJSONBody()     {}
 
 func (value automationConditionJSON) MarshalJSON() ([]byte, error) { return json.Marshal(value.body) }
 
+//nolint:dupl // The closed Trigger and Condition discriminators stay explicit.
 func (value *automationConditionJSON) UnmarshalJSON(raw []byte) error {
 	var label struct {
 		Kind ConditionKind `json:"kind"`

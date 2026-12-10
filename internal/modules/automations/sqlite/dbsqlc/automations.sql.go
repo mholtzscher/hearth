@@ -522,6 +522,26 @@ func (q *Queries) GetDefinitionRevision(ctx context.Context, arg GetDefinitionRe
 	return definition_json, err
 }
 
+const getHeldAvailabilityEffective = `-- name: GetHeldAvailabilityEffective :one
+SELECT status, COALESCE(reason_code, '') FROM entity_availability_effective WHERE entity_id = ?
+`
+
+type GetHeldAvailabilityEffectiveParams struct {
+	EntityID string
+}
+
+type GetHeldAvailabilityEffectiveRow struct {
+	Status     string
+	ReasonCode string
+}
+
+func (q *Queries) GetHeldAvailabilityEffective(ctx context.Context, arg GetHeldAvailabilityEffectiveParams) (GetHeldAvailabilityEffectiveRow, error) {
+	row := q.db.QueryRowContext(ctx, getHeldAvailabilityEffective, arg.EntityID)
+	var i GetHeldAvailabilityEffectiveRow
+	err := row.Scan(&i.Status, &i.ReasonCode)
+	return i, err
+}
+
 const getHeldStateEntityState = `-- name: GetHeldStateEntityState :one
 SELECT value_json, receive_order FROM entity_states WHERE entity_id = ?
 `

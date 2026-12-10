@@ -77,7 +77,7 @@ func defaultObservationFactInput() observationFactInput {
 		disposition:     string(devices.DispositionApplied),
 		subjectVariant:  string(devices.DispositionApplied),
 		value:           `{"on":true,"level":42}`,
-		emittedAt:       mustTestTime(testEmittedAtString),
+		emittedAt:       mustTestTime(),
 		correlationID:   testCorrelationID,
 		messageID:       testFactOneID,
 	}
@@ -107,14 +107,14 @@ func defaultEntityEventFactInput() entityEventFactInput {
 		payloadEntityID: testEntityAID,
 		name:            testEventName,
 		subjectVariant:  testEventName,
-		emittedAt:       mustTestTime(testEmittedAtString),
+		emittedAt:       mustTestTime(),
 		correlationID:   testCorrelationID,
 		messageID:       testFactTwoID,
 	}
 }
 
-func mustTestTime(value string) time.Time {
-	parsed, err := time.Parse(time.RFC3339Nano, value)
+func mustTestTime() time.Time {
+	parsed, err := time.Parse(time.RFC3339Nano, testEmittedAtString)
 	if err != nil {
 		panic(err)
 	}

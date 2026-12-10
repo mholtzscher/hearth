@@ -217,6 +217,23 @@ type BaselineEvidence struct {
 	From      time.Time `json:"from"`
 }
 
+type HeldAvailabilityEvidence struct {
+	TriggerID  string    `json:"trigger_id"`
+	StartedAt  time.Time `json:"started_at"`
+	DueAt      time.Time `json:"due_at"`
+	Status     string    `json:"status"`
+	ReasonCode string    `json:"reason_code"`
+}
+
+func heldAvailabilityEvidence(
+	value automations.HeldAvailabilityEvidence,
+) HeldAvailabilityEvidence {
+	return HeldAvailabilityEvidence{
+		TriggerID: string(value.TriggerID), StartedAt: value.StartedAt, DueAt: value.DueAt,
+		Status: string(value.Status), ReasonCode: value.ReasonCode,
+	}
+}
+
 func heldBaselineEvidence(value automations.HeldBaselineEvidence) HeldBaselineEvidence {
 	return HeldBaselineEvidence{
 		TriggerID: string(value.TriggerID),
@@ -241,7 +258,8 @@ func (value AdmissionCauseEvidence) MarshalJSON() ([]byte, error) {
 		InvocationCauseEvidence,
 		DeviceFactCauseEvidence,
 		HeldStateCauseEvidence,
-		HeldBaselineCauseEvidence:
+		HeldBaselineCauseEvidence,
+		HeldAvailabilityCauseEvidence:
 		return json.Marshal(value.Variant)
 	default:
 		return nil, fmt.Errorf("invalid retained cause %T", value.Variant)
@@ -295,6 +313,11 @@ type HeldBaselineCauseEvidence struct {
 	Evidence HeldBaselineEvidence `json:"evidence"`
 }
 
+type HeldAvailabilityCauseEvidence struct {
+	Kind     string                   `json:"kind"     enum:"held_availability"`
+	Evidence HeldAvailabilityEvidence `json:"evidence"`
+}
+
 func (ManualCauseEvidence) isAdmissionCauseEvidence() {}
 
 func (ScheduleCauseEvidence) isAdmissionCauseEvidence() {}
@@ -306,6 +329,8 @@ func (DeviceFactCauseEvidence) isAdmissionCauseEvidence() {}
 func (HeldStateCauseEvidence) isAdmissionCauseEvidence() {}
 
 func (HeldBaselineCauseEvidence) isAdmissionCauseEvidence() {}
+
+func (HeldAvailabilityCauseEvidence) isAdmissionCauseEvidence() {}
 
 // DeviceFactEvidence retains the family-specific identity and complete evidence.
 type DeviceFactEvidence struct{ Variant DeviceFactVariant }
@@ -364,6 +389,12 @@ func admissionCauseEvidence(cause automations.AdmissionCause) AdmissionCauseEvid
 				Kind: "held_baseline", Evidence: heldBaselineEvidence(cause.Evidence),
 			},
 		}
+	case automations.HeldAvailabilityCause:
+		return AdmissionCauseEvidence{
+			Variant: HeldAvailabilityCauseEvidence{
+				Kind: "held_availability", Evidence: heldAvailabilityEvidence(cause.Evidence),
+			},
+		}
 	default:
 		panic("invalid retained admission cause")
 	}
@@ -386,6 +417,8 @@ func deviceFactEvidence(fact automations.DeviceFact) DeviceFactEvidence {
 				fact.Value...),
 			PreviousValue: append(json.RawMessage(nil), fact.PreviousValue...),
 		}}
+	case automations.AvailabilityFact:
+		panic("availability facts are not immediate admission causes")
 	case automations.EntityEventFact:
 		return DeviceFactEvidence{Variant: EntityEventFactEvidence{
 			FactID: string(

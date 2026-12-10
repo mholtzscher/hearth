@@ -92,9 +92,10 @@ func TestAutomationConsumerRecoversFreshFactAndSkipsStaleFactAcrossRestart(t *te
 		t.Fatal("durable consumer has no creation time")
 	}
 	automationID := createObservationAutomation(ctx, t, firstAddress, adapter.powerEntityID)
-	// The adapter's initialization Observation is admitted and acknowledged
-	// before the crash window opens, so the only pending facts afterwards are the
-	// two this test publishes.
+	// The adapter's initialization Observation and every availability Fact it
+	// caused are published and acknowledged before the crash window opens, so the
+	// only pending facts afterwards are the two this test publishes.
+	waitForDeviceFactOutboxEmpty(ctx, t, databasePath)
 	waitForDeviceFactConsumerIdle(ctx, t, consumer)
 	stopDeviceFactsCore(t, stopFirst, firstErrors)
 
@@ -253,9 +254,10 @@ func waitForDeviceFactConsumerIdle(
 	})
 }
 
-// waitForDeviceFactConsumerPending blocks until exactly the supplied number of
+// waitForDeviceFactConsumerPending blocks until at least the supplied number of
 // facts wait undelivered on the durable consumer, which proves the facts were
-// stored across the crash window and are recoverable rather than lost.
+// stored across the crash window and are recoverable rather than lost. Adapter
+// startup health may also publish Availability Facts into the same stream.
 func waitForDeviceFactConsumerPending(
 	ctx context.Context,
 	t *testing.T,
@@ -268,7 +270,7 @@ func waitForDeviceFactConsumerPending(
 		if err != nil {
 			return false, err
 		}
-		return info.NumPending == pending && info.NumAckPending == 0, nil
+		return info.NumPending >= pending && info.NumAckPending == 0, nil
 	})
 }
 

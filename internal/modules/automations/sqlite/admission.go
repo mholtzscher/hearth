@@ -206,12 +206,20 @@ func (repo *AutomationRepository) planAutomationOutcome(
 	if err != nil {
 		return nil, err
 	}
-	if observation, ok := fact.(automations.ObservationFact); ok {
+	switch fact := fact.(type) {
+	case automations.ObservationFact:
 		if updateErr := repo.updateHeldStateFacts(
-			ctx, queries, record, &observation, baselines, admittedAt, startupAt,
+			ctx, queries, record, &fact, baselines, admittedAt, startupAt,
 		); updateErr != nil {
 			return nil, updateErr
 		}
+	case automations.AvailabilityFact:
+		if updateErr := repo.updateHeldAvailabilityFacts(
+			ctx, queries, record, &fact, admittedAt, startupAt,
+		); updateErr != nil {
+			return nil, updateErr
+		}
+	case automations.EntityEventFact:
 	}
 	matched, err := automations.MatchTriggers(fact, record.Definition)
 	if err != nil {

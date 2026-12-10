@@ -379,6 +379,13 @@ type heldStateTriggerJSON struct {
 	Comparisons []observationComparisonJSON `json:"comparisons"`
 	ForSeconds  int64                       `json:"for_seconds"`
 }
+type heldAvailabilityTriggerJSON struct {
+	ID         TriggerID                          `json:"id"`
+	Kind       TriggerKind                        `json:"kind"`
+	EntityID   devices.EntityID                   `json:"entity_id"`
+	Statuses   []devices.EntityAvailabilityStatus `json:"statuses"`
+	ForSeconds int64                              `json:"for_seconds"`
+}
 type heldBaselineTriggerJSON struct {
 	ID         TriggerID         `json:"id"`
 	Kind       TriggerKind       `json:"kind"`
@@ -394,13 +401,16 @@ type cronTriggerJSON struct {
 	Expression string      `json:"expression"`
 }
 
-func (observationTriggerJSON) isTriggerJSONBody()                {}
-func (entityEventTriggerJSON) isTriggerJSONBody()                {}
-func (heldStateTriggerJSON) isTriggerJSONBody()                  {}
-func (heldBaselineTriggerJSON) isTriggerJSONBody()               {}
-func (cronTriggerJSON) isTriggerJSONBody()                       {}
+func (observationTriggerJSON) isTriggerJSONBody()      {}
+func (entityEventTriggerJSON) isTriggerJSONBody()      {}
+func (heldStateTriggerJSON) isTriggerJSONBody()        {}
+func (heldAvailabilityTriggerJSON) isTriggerJSONBody() {}
+func (heldBaselineTriggerJSON) isTriggerJSONBody()     {}
+func (cronTriggerJSON) isTriggerJSONBody()             {}
+
 func (value automationTriggerJSON) MarshalJSON() ([]byte, error) { return json.Marshal(value.body) }
 
+//nolint:dupl // The closed Trigger and Condition discriminators stay explicit.
 func (value *automationTriggerJSON) UnmarshalJSON(raw []byte) error {
 	var label struct {
 		Kind TriggerKind `json:"kind"`
@@ -423,6 +433,12 @@ func (value *automationTriggerJSON) UnmarshalJSON(raw []byte) error {
 		value.body = body
 	case TriggerKindHeldState:
 		var body heldStateTriggerJSON
+		if err := decodeStrictDTO(raw, &body); err != nil {
+			return err
+		}
+		value.body = body
+	case TriggerKindHeldAvailability:
+		var body heldAvailabilityTriggerJSON
 		if err := decodeStrictDTO(raw, &body); err != nil {
 			return err
 		}
@@ -504,6 +520,16 @@ func encodeAutomationTrigger(trigger Trigger) automationTriggerJSON {
 				ForSeconds:  body.ForSeconds,
 			},
 		}
+	case HeldAvailabilityTrigger:
+		return automationTriggerJSON{
+			body: heldAvailabilityTriggerJSON{
+				ID:         trigger.ID,
+				Kind:       TriggerKindHeldAvailability,
+				EntityID:   body.EntityID,
+				Statuses:   body.Statuses,
+				ForSeconds: body.ForSeconds,
+			},
+		}
 	case HeldBaselineTrigger:
 		return automationTriggerJSON{
 			body: heldBaselineTriggerJSON{
@@ -545,6 +571,15 @@ func automationTriggerFromJSON(value automationTriggerJSON) Trigger {
 				EntityID:    body.EntityID,
 				Comparisons: decodeComparisons(body.Comparisons),
 				ForSeconds:  body.ForSeconds,
+			},
+		}
+	case heldAvailabilityTriggerJSON:
+		return Trigger{
+			ID: body.ID,
+			Body: HeldAvailabilityTrigger{
+				EntityID:   body.EntityID,
+				Statuses:   body.Statuses,
+				ForSeconds: body.ForSeconds,
 			},
 		}
 	case heldBaselineTriggerJSON:
