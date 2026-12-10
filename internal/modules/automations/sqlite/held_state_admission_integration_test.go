@@ -713,3 +713,53 @@ func seedHeldStateEntity(
 		t.Fatal(execErr)
 	}
 }
+
+// An Observation Fact must admit normally when the same Entity also owns an
+// enabled held_availability Trigger. Availability holds consume only
+// Availability Facts, never Observation Facts.
+func TestObservationFactAdmitsAlongsideAvailabilityHold(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openAutomationDatabase(t)
+	installHeldStateAdmissionSchema(t, database)
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	repository := automationssqlite.NewAutomationRepository(
+		database,
+		automations.Dependencies{Now: func() time.Time { return at }, HouseholdLocation: time.UTC},
+	)
+	entityID := newEntityID(t)
+	definition := validDomainDefinition(t)
+	definition.Triggers = []automations.Trigger{
+		{ID: "offline", Body: automations.HeldAvailabilityTrigger{
+			EntityID: entityID, Statuses: []devices.EntityAvailabilityStatus{
+				devices.EntityAvailabilityUnavailable,
+			}, ForSeconds: 10,
+		}},
+		{ID: "held", Body: automations.HeldStateTrigger{
+			EntityID: entityID, ForSeconds: 10,
+			Comparisons: []automations.ObservationComparison{{
+				Operator: automations.ComparisonEqual, Operand: json.RawMessage("true"),
+			}},
+		}},
+		{ID: "observe", Body: automations.ObservationTrigger{
+			EntityID: entityID, Dispositions: []devices.ObservationDisposition{devices.DispositionApplied},
+			Comparisons: []automations.ObservationComparison{{
+				Operator: automations.ComparisonEqual, Operand: json.RawMessage("true"),
+			}},
+		}},
+	}
+	if _, err := repository.CreateAutomation(ctx, definition); err != nil {
+		t.Fatal(err)
+	}
+	fact, _ := heldObservationFact(t, entityID, at.Add(time.Second), "true", 1)
+	seedHeldStateEntity(t, database, entityID, fact, 1)
+	result, err := repository.AdmitDeviceFact(
+		ctx, fact, stateSnapshotWith(), nil, at.Add(2*time.Second), at,
+	)
+	if err != nil {
+		t.Fatalf("Observation Fact beside availability hold = %v", err)
+	}
+	if result.Outcome.StartedRuns != 1 {
+		t.Fatalf("admitted Runs = %d, want the Observation Run", result.Outcome.StartedRuns)
+	}
+}

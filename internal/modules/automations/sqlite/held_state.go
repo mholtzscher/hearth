@@ -14,8 +14,9 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-// updateHeldStateFacts advances receive-order cursors and updates matching holds in the Fact transaction.
-func (repo *AutomationRepository) updateHeldStateFacts(
+// updateObservationHoldFacts advances Observation receive-order cursors and
+// updates matching State and Baseline holds in the Fact transaction.
+func (repo *AutomationRepository) updateObservationHoldFacts(
 	ctx context.Context,
 	queries *dbsqlc.Queries,
 	record automations.Record,
@@ -27,7 +28,7 @@ func (repo *AutomationRepository) updateHeldStateFacts(
 	if fact == nil {
 		return nil
 	}
-	triggers := holdTriggersForEntity(record.Definition.Triggers, fact.EntityID)
+	triggers := observationHoldTriggersForEntity(record.Definition.Triggers, fact.EntityID)
 	if len(triggers) == 0 {
 		return nil
 	}
@@ -88,7 +89,11 @@ func (trigger holdTrigger) forSeconds() int64 {
 	return 0
 }
 
-func holdTriggersForEntity(triggers []automations.Trigger, entityID devices.EntityID) []holdTrigger {
+// observationHoldTriggersForEntity selects only holds driven by an Observation.
+func observationHoldTriggersForEntity(
+	triggers []automations.Trigger,
+	entityID devices.EntityID,
+) []holdTrigger {
 	matching := make([]holdTrigger, 0, len(triggers))
 	for _, trigger := range triggers {
 		switch body := trigger.Body.(type) {
@@ -100,11 +105,29 @@ func holdTriggersForEntity(triggers []automations.Trigger, entityID devices.Enti
 			if body.EntityID == entityID {
 				matching = append(matching, holdTrigger{id: trigger.ID, baseline: &body})
 			}
+		case automations.HeldAvailabilityTrigger, automations.ObservationTrigger,
+			automations.EntityEventTrigger, automations.CronTrigger:
+		default:
+			panic("invalid normalized Trigger body")
+		}
+	}
+	return matching
+}
+
+// availabilityHoldTriggersForEntity selects only holds driven by availability.
+func availabilityHoldTriggersForEntity(
+	triggers []automations.Trigger,
+	entityID devices.EntityID,
+) []holdTrigger {
+	matching := make([]holdTrigger, 0, len(triggers))
+	for _, trigger := range triggers {
+		switch body := trigger.Body.(type) {
 		case automations.HeldAvailabilityTrigger:
 			if body.EntityID == entityID {
 				matching = append(matching, holdTrigger{id: trigger.ID, availability: &body})
 			}
-		case automations.ObservationTrigger, automations.EntityEventTrigger, automations.CronTrigger:
+		case automations.HeldStateTrigger, automations.HeldBaselineTrigger,
+			automations.ObservationTrigger, automations.EntityEventTrigger, automations.CronTrigger:
 		default:
 			panic("invalid normalized Trigger body")
 		}
@@ -168,10 +191,9 @@ func (repo *AutomationRepository) updateHeldAvailabilityFacts(
 	if fact == nil {
 		return nil
 	}
-	for _, trigger := range holdTriggersForEntity(record.Definition.Triggers, fact.EntityID) {
-		if trigger.availability == nil {
-			continue
-		}
+	for _, trigger := range availabilityHoldTriggersForEntity(
+		record.Definition.Triggers, fact.EntityID,
+	) {
 		matched := automations.MatchHeldAvailability(*trigger.availability, fact.Status)
 		eligible := matched && admittedAt.Sub(fact.EmittedAt) <= automations.FactMaximumAge &&
 			fact.EmittedAt.After(record.UpdatedAt) && fact.EmittedAt.After(startupAt)
@@ -239,7 +261,7 @@ func (repo *AutomationRepository) matchHeldTrigger(
 		match, err := automations.MatchHeldBaseline(*trigger.baseline, value, evidence.Baseline, evidence.Exists)
 		return match.Matched, err
 	default:
-		return false, errors.New("automation hold Trigger has no supported kind")
+		return false, errors.New("automation Observation hold Trigger has no supported kind")
 	}
 }
 

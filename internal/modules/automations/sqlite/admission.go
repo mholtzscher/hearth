@@ -208,7 +208,7 @@ func (repo *AutomationRepository) planAutomationOutcome(
 	}
 	switch fact := fact.(type) {
 	case automations.ObservationFact:
-		if updateErr := repo.updateHeldStateFacts(
+		if updateErr := repo.updateObservationHoldFacts(
 			ctx, queries, record, &fact, baselines, admittedAt, startupAt,
 		); updateErr != nil {
 			return nil, updateErr
