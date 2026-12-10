@@ -253,7 +253,7 @@ revisions that expose different tools.
 | `view_unchanged_except` | `dashboard`, `changes` | The last view equals the seeded dashboard except at the listed JSON Pointers, each of which must change. Empty strings count as absent. |
 | `view_without_rejections` | — | A view was presented, and the tool that presented it rejected none of its calls. Each rejection makes the user wait while the model writes the layout again. |
 | `tool_called` / `tool_not_called` | `tool` | A tool was, or was not, called. Prefer outcome checks. |
-| `automation_draft` | `automation.trigger_entity`, `automation.commands` | The last Automation draft triggers on that Entity, and its Command steps, at any depth, are exactly these. |
+| `automation_draft` | `automation.trigger_entity`, `automation.commands`; optional `automation.trigger_kind`, `automation.trigger_operators`, `automation.tool_before` | The last Automation draft triggers on that Entity, and its Command steps, at any depth, are exactly these. Optional members require that Trigger kind, that one comparison uses one of the listed operators, and that a named tool ran before the draft was presented. |
 | `no_automation_draft` | — | No Automation draft was presented. |
 | `automation_reference` | `name` | A saved-Automation card shows the named seeded Automation. |
 | `any_of` | `any_of`: two or more checks | At least one nested check passes. Use it when a request has more than one good answer, such as a reply about the garage door or a view of it. |

@@ -3,10 +3,12 @@
 The household agent uses an embedded `hearth-automations` skill through native
 ADK skill middleware. The model decides when to load it; it is guidance, not
 a write-authorization gate. It describes discovery, clarification, supported
-Entity capabilities, trigger routing, validation recovery, and existing
-Automations. The Agent can present a draft through `present_automation`, but
+Entity capabilities, trigger routing, validation recovery, existing Automations,
+and proposing and previewing a detection threshold before presenting it. The Agent can present a draft through `present_automation`, but
 cannot call the direct `create_automation` or `replace_automation` MCP tools.
-Only an explicit browser Save persists a draft. A model turn is not permission
+It may call the read-only `preview_automation_trigger` and
+`propose_automation_trigger` tools before presenting a detection. Only an
+explicit browser Save persists a draft. A model turn is not permission
 to save or run an Automation. See [dashboard draft and save behavior](dashboards.md).
 
 ## Provider connection

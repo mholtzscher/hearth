@@ -1,6 +1,7 @@
 # Durable outbox relays
 
-Device Facts and Adapter health use one
+Device Facts cover Observations, Entity Events and effective availability
+changes. Device Facts and Adapter health use one
 [`outbox.Relay`](../../internal/platform/outbox/relay.go) implementation with separate
 instances for their existing JetStream streams. Each instance has one worker and
 its own delivery fault. Failure in one stream does not block the other publisher.

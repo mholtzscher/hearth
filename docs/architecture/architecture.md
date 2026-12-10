@@ -157,8 +157,11 @@ and the [Event implementation](../../internal/modules/devices/entity_events.go).
 ### Device Fact delivery and recovery
 
 The Devices module atomically queues a Device Fact with each first-seen accepted
-Observation or Entity Event. Rejections, duplicates, identity conflicts and
-Command status transitions create no Fact. A linked Observation that satisfies
+Observation or Entity Event, and with each effective Entity availability change
+whose status or reason code changed. Rejections, duplicates, identity conflicts
+and Command status transitions create no Fact. Availability Facts carry
+`previous_status`, the effective `source` and reason code, and a
+`hlt_<receive_order>` causation identity naming the retained health transition. A linked Observation that satisfies
 a Command still creates its own Observation Fact. The outbox relay publishes
 in enqueue order with stable identity and deletes only after the expected broker
 acknowledgement. Publication is at-least-once, and broker deduplication is
@@ -253,14 +256,23 @@ permanently close module admission or fail readiness until restart. See
 ### Automation and Agent
 
 Automations consume Device Facts through their own durable consumer, rather
-than reading Adapter input or Devices tables. On first creation the consumer
-starts at the stream tail; later it resumes its acknowledgement floor. Matching
+than reading Adapter input or Devices tables. The consumer decodes Observation,
+Entity Event and Availability families. On first creation the consumer starts at
+the stream tail; later it resumes its acknowledgement floor. Matching
 receipts and Run-or-Skip admission commit atomically, with idempotence per Fact
 and Automation. Facts older than the admission freshness limit produce a
 `stale_fact` Skip rather than a delayed household action. An Automation has at
 most one active Run; manual and SubAutomation invocation can admit disabled
 definitions. There is no execution retry or crash replay. See
 [ADR 0021](../adr/0021-drive-automations-from-device-facts.md).
+
+Holds are transient admission state, not queued Runs. Core keeps a pending hold
+whose deadline is after startup and returns a hold that came due during downtime
+to idle without history. Expiry rechecks current State, availability or Baseline
+under the same admission rules. A hold consumed by a Run or Skip stays consumed
+until a later nonmatch. Availability and Baseline Triggers reuse this hold
+lifecycle with their own evidence. See
+[Conditions](../reference/automation-conditions.md#held-availability-triggers).
 
 Runs execute immutable definition snapshots. Admission Conditions use coherent
 current State and three-valued logic. Reached branches evaluate fresh State and
