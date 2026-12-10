@@ -52,9 +52,8 @@ ready_cmd = "curl -fsS http://127.0.0.1:$PORT/ >/dev/null && curl -fsS http://12
 
 # Worktree-local ClickStack in Docker: UI, API, and MCP on $PORT, OTLP/HTTP on $PORT+1.
 # The container is disposable; `mise run clickstack-start` registers its account on every start.
-# Set CLICKSTACK_FRONTEND_URL when the UI is reached through another URL, such as an HTTPS proxy.
 [daemons.sim-clickstack]
-run = "docker rm -f hearth-clickstack-$PORT >/dev/null 2>&1; exec docker run --rm --name hearth-clickstack-$PORT -e FRONTEND_URL=$(cat .data/clickstack-frontend-url 2>/dev/null || echo http://localhost:$PORT) -p 127.0.0.1:$PORT:8080 -p 127.0.0.1:$(($PORT + 1)):4318 clickhouse/clickstack-all-in-one:2.48.0@sha256:9487af29c5efc3f0aa4de735ff68b321b7e459b1650499305b52c1f6493e568f"
+run = "docker rm -f hearth-clickstack-$PORT >/dev/null 2>&1; exec docker run --rm --name hearth-clickstack-$PORT -e FRONTEND_URL=http://localhost:$PORT -p 127.0.0.1:$PORT:8080 -p 127.0.0.1:$(($PORT + 1)):4318 clickhouse/clickstack-all-in-one:2.48.0@sha256:9487af29c5efc3f0aa4de735ff68b321b7e459b1650499305b52c1f6493e568f"
 port = { auto = true, base = 18080, stride = 10 }
 proxy = false
 ready_cmd = { run = "curl -fsS http://localhost:$PORT/api/ready >/dev/null", timeout = "180s" }
@@ -103,13 +102,6 @@ run = '''mise daemons stop esphome-adapter'''
 [tasks."clickstack-start"]
 description = "Start this worktree's ClickStack and register its MCP endpoint as hearth-clickstack"
 run = '''
-# The daemon cannot see this shell's environment, so pass the UI URL through a file.
-mkdir -p .data
-if [ -n "${CLICKSTACK_FRONTEND_URL:-}" ]; then
-  printf '%s' "$CLICKSTACK_FRONTEND_URL" > .data/clickstack-frontend-url
-else
-  rm -f .data/clickstack-frontend-url
-fi
 mise daemons start sim-clickstack
 port=$(mise daemons ls --json | jq -er '.[] | select(.name == "sim-clickstack") | .port')
 node web/scripts/clickstack-dev.ts bootstrap "$port"
@@ -122,7 +114,6 @@ port=$(mise daemons ls --json | jq -er '.[] | select(.name == "sim-clickstack") 
 mise daemons stop sim-clickstack
 # Stopping the daemon ends the docker CLI but not always its container.
 docker rm -f "hearth-clickstack-$port" >/dev/null 2>&1 || true
-rm -f .data/clickstack-frontend-url
 node web/scripts/clickstack-dev.ts teardown
 '''
 

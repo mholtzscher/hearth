@@ -29,13 +29,8 @@ const sessionCookie = (response: Response): string => {
   return cookie.split(";")[0] ?? cookie;
 };
 
-// ClickStack marks its session cookie Secure when its frontend URL is HTTPS,
-// such as behind an HTTPS proxy, and sends it only to requests that arrived
-// over HTTPS. Declaring the forwarded protocol keeps loopback logins working.
-const forwardedHTTPS = { "X-Forwarded-Proto": "https" };
-
 const readJSON = async <T>(url: string, cookie: string): Promise<T> => {
-  const response = await fetch(url, { headers: { ...forwardedHTTPS, cookie } });
+  const response = await fetch(url, { headers: { cookie } });
   if (!response.ok) {
     throw new Error(`${url} returned ${response.status}.`);
   }
@@ -49,7 +44,7 @@ export const bootstrap = async (port: number) => {
     ...localAccount,
     confirmPassword: localAccount.password,
   });
-  const headers = { ...forwardedHTTPS, "Content-Type": "application/json" };
+  const headers = { "Content-Type": "application/json" };
   const registered = await fetch(`${base}/register/password`, {
     body,
     headers,
