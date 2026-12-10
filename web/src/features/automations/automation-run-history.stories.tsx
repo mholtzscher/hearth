@@ -168,7 +168,12 @@ export const Goodnight: Story = {
 
 /** A detection's holds are unusual starts, so each row says which one began it. */
 export const DetectionCauses: Story = {
-  args: { summaries: [...hallwayWeek, ...detectionSummaries] },
+  args: {
+    // History arrives newest first, so the merged fixtures are sorted the same way.
+    summaries: [...hallwayWeek, ...detectionSummaries].toSorted((a, b) =>
+      b.recorded_at.localeCompare(a.recorded_at)
+    ),
+  },
   play: async ({ canvas, canvasElement }) => {
     await rowsReady(canvasElement);
     await expect(
