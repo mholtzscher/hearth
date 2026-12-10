@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -42,6 +43,8 @@ func previewBody(t *testing.T) []byte {
 }
 
 const previewEntityID = "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab"
+
+const triggerPreviewRequestLimitForTest = 131073
 
 func TestHTTPPreviewTriggerContract(t *testing.T) {
 	t.Parallel()
@@ -123,6 +126,10 @@ func TestHTTPPreviewTriggerProblems(t *testing.T) {
 	}{
 		{"malformed shape", `{"trigger":{},"extra":true}`, nil, http.StatusBadRequest, "invalid_query"},
 		{"malformed JSON", `{"trigger":`, nil, http.StatusBadRequest, "invalid_query"},
+		{"trailing data", string(previewBody(t)) + `{}`, nil, http.StatusBadRequest, "invalid_query"},
+		{"one-sided range", strings.TrimSuffix(string(previewBody(t)), "}") +
+			`,"range":{"from":"2026-12-01T00:00:00Z"}}`, nil,
+			http.StatusUnprocessableEntity, "invalid_range"},
 		{"invalid trigger", `{"trigger":{"kind":"held_state"}}`, nil, http.StatusUnprocessableEntity, "invalid_trigger"},
 		{"non-hold", string(previewBody(t)), automations.ErrPreviewUnsupportedTriggerKind,
 			http.StatusUnprocessableEntity, "unsupported_trigger_kind"},
@@ -136,6 +143,8 @@ func TestHTTPPreviewTriggerProblems(t *testing.T) {
 			http.StatusUnprocessableEntity, "query_limit"},
 		{"missing entity", string(previewBody(t)), devices.ErrEntityNotFound,
 			http.StatusNotFound, "entity_not_found"},
+		{"unexpected failure", string(previewBody(t)), errors.New("boom"),
+			http.StatusInternalServerError, "internal_error"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -152,5 +161,22 @@ func TestHTTPPreviewTriggerProblems(t *testing.T) {
 				t.Fatalf("problem = %s, want code %q", response.Body.String(), test.code)
 			}
 		})
+	}
+}
+
+func TestHTTPPreviewAndProposalRejectOversizeBodies(t *testing.T) {
+	t.Parallel()
+	scenario := newHTTPScenario(t, previewHTTPAutomations{})
+	body := strings.Repeat(" ", triggerPreviewRequestLimitForTest)
+	for _, path := range []string{
+		"/v1/automations/trigger-previews", "/v1/automations/trigger-proposals",
+	} {
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		scenario.router.ServeHTTP(response, request)
+		if response.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("%s status = %d, want 413", path, response.Code)
+		}
 	}
 }

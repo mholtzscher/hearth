@@ -5,8 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
-	"reflect"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -26,7 +26,7 @@ const (
 //nolint:goconst // Operation metadata stays literal at registration.
 func registerPreviewTrigger(api huma.API, handler *handler) {
 	responses := problemResponses(api, http.StatusBadRequest, http.StatusUnprocessableEntity,
-		http.StatusInternalServerError)
+		http.StatusRequestEntityTooLarge, http.StatusInternalServerError)
 	responses["404"] = previewNotFoundResponse(api)
 	huma.Register(api, huma.Operation{
 		OperationID:      "preview-automation-trigger",
@@ -44,39 +44,6 @@ func registerPreviewTrigger(api huma.API, handler *handler) {
 	}, handler.previewTrigger)
 }
 
-// previewNotFoundResponse publishes the domain 404 beside Huma's standard body
-// for this operation only, without widening other operations' 404 schema.
-func previewNotFoundResponse(api huma.API) *huma.Response {
-	registry := api.OpenAPI().Components.Schemas
-	domain := registry.Schema(reflect.TypeFor[automationProblemError](), false, "")
-	framework := registry.Schema(reflect.TypeFor[huma.ErrorModel](), true, "")
-	return &huma.Response{
-		Description: http.StatusText(http.StatusNotFound),
-		Content: map[string]*huma.MediaType{problemContentType: {
-			Schema: &huma.Schema{AnyOf: []*huma.Schema{domain, framework}},
-		}},
-	}
-}
-
-// triggerRequestSchema publishes the request wrapper used by preview and
-// proposal. The Trigger member refs the canonical Trigger component.
-func triggerRequestSchema() *huma.Schema {
-	return &huma.Schema{
-		Type: huma.TypeObject, AdditionalProperties: false, Required: []string{triggerMemberKey},
-		Properties: map[string]*huma.Schema{
-			triggerMemberKey: {Ref: "#/components/schemas/AutomationTrigger"},
-			"range": {
-				Type: huma.TypeObject, AdditionalProperties: false,
-				Required: []string{"from", "to"},
-				Properties: map[string]*huma.Schema{
-					"from": {Type: huma.TypeString, Format: dateTimeSchemaFormat},
-					"to":   {Type: huma.TypeString, Format: dateTimeSchemaFormat},
-				},
-			},
-		},
-	}
-}
-
 // PreviewTriggerInput owns bounded raw-body decoding so malformed JSON is a
 // 400 invalid_query rather than a framework validation problem.
 type PreviewTriggerInput struct {
@@ -88,6 +55,9 @@ func (handler *handler) previewTrigger(
 	input *PreviewTriggerInput,
 ) (*TriggerPreviewOutput, error) {
 	request, err := decodePreviewRequest(input.RawBody)
+	if errors.Is(err, errOneSidedRange) {
+		return nil, newProblem(http.StatusUnprocessableEntity, "invalid_range", "trigger preview range is invalid")
+	}
 	if err != nil {
 		return nil, newProblem(http.StatusBadRequest, "invalid_query", "invalid trigger preview request")
 	}
@@ -103,7 +73,10 @@ func (handler *handler) previewTrigger(
 		Trigger: trigger, Range: window,
 	})
 	if err != nil {
-		return nil, previewHTTPError(err)
+		if problem := previewHTTPError(err); problem != nil {
+			return nil, problem
+		}
+		return nil, handler.mapError(ctx, "preview-automation-trigger", err)
 	}
 	return &TriggerPreviewOutput{Body: newTriggerPreviewBody(preview)}, nil
 }
@@ -125,10 +98,31 @@ func decodePreviewRequest(raw []byte) (previewRequest, error) {
 	if err := decoder.Decode(&request); err != nil {
 		return previewRequest{}, err
 	}
+	if err := requireJSONEOF(decoder); err != nil {
+		return previewRequest{}, err
+	}
 	if len(request.Trigger) == 0 {
 		return previewRequest{}, errors.New("trigger is required")
 	}
+	if request.Range != nil && request.Range.From.IsZero() != request.Range.To.IsZero() {
+		return previewRequest{}, errOneSidedRange
+	}
 	return request, nil
+}
+
+var errOneSidedRange = errors.New("range needs both from and to")
+
+// requireJSONEOF rejects trailing bytes after the one request document.
+func requireJSONEOF(decoder *json.Decoder) error {
+	var trailing any
+	err := decoder.Decode(&trailing)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	if err == nil {
+		return errors.New("trailing JSON document")
+	}
+	return err
 }
 
 // TriggerPreviewOutput carries one snake_case preview response.
@@ -181,46 +175,4 @@ func evidenceFrom(at time.Time) *time.Time {
 		return nil
 	}
 	return &at
-}
-
-func previewHTTPError(err error) error {
-	switch {
-	case errors.Is(err, automations.ErrPreviewInvalidQuery):
-		return newProblem(http.StatusBadRequest, "invalid_query", "invalid trigger preview request")
-	case errors.Is(err, devices.ErrEntityNotFound):
-		return newProblem(http.StatusNotFound, "entity_not_found", "Entity not found")
-	case errors.Is(err, automations.ErrPreviewInvalidTrigger),
-		errors.Is(err, automations.ErrInvalidAutomation):
-		return newProblem(http.StatusUnprocessableEntity, "invalid_trigger", "invalid preview Trigger")
-	case errors.Is(err, automations.ErrPreviewUnsupportedTriggerKind):
-		return newProblem(
-			http.StatusUnprocessableEntity,
-			"unsupported_trigger_kind",
-			"only hold Triggers can be previewed",
-		)
-	case errors.Is(err, automations.ErrPreviewUnsupportedField):
-		return newProblem(http.StatusUnprocessableEntity, "unsupported_field", "Trigger field is not supported")
-	case errors.Is(err, automations.ErrPreviewUnsupportedComparison):
-		return newProblem(
-			http.StatusUnprocessableEntity,
-			"unsupported_comparison",
-			"Trigger comparison is not supported",
-		)
-	case errors.Is(err, automations.ErrPreviewInvalidRange):
-		return newProblem(http.StatusUnprocessableEntity, "invalid_range", "trigger preview range is invalid")
-	case errors.Is(err, automations.ErrPreviewQueryLimit):
-		return newProblem(
-			http.StatusUnprocessableEntity,
-			"query_limit",
-			"trigger preview evidence exceeds its row bound",
-		)
-	case errors.Is(err, automations.ErrPreviewInsufficientHistory):
-		return newProblem(
-			http.StatusUnprocessableEntity,
-			"insufficient_history",
-			"history is insufficient for a proposal",
-		)
-	default:
-		return newProblem(http.StatusInternalServerError, "internal_error", "internal error")
-	}
 }

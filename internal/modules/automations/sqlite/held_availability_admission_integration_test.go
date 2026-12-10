@@ -316,3 +316,54 @@ func setEffectiveAvailability(
 		t.Fatal(err)
 	}
 }
+
+// A non-matching availability status returns a consumed hold to idle.
+func TestHeldAvailabilityNonMatchReturnsConsumedHoldToIdle(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openAutomationDatabase(t)
+	installHeldStateAdmissionSchema(t, database)
+	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	repository := automationssqlite.NewAutomationRepository(
+		database,
+		automations.Dependencies{Now: func() time.Time { return at }, HouseholdLocation: time.UTC},
+	)
+	entityID := newEntityID(t)
+	if _, err := repository.CreateAutomation(ctx, heldAvailabilityDefinition(
+		t, entityID, []devices.EntityAvailabilityStatus{devices.EntityAvailabilityUnavailable}, 60,
+	)); err != nil {
+		t.Fatal(err)
+	}
+	start, err := heldAvailabilityFact(
+		t, entityID, at.Add(time.Minute), devices.EntityAvailabilityUnavailable,
+		devices.EntityAvailabilityAvailable, "adapter.offline", 1,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedHeldStateEntity(t, database, entityID, heldObservationFactFrom(t, start), 1)
+	setEffectiveAvailability(t, database, entityID, start.Status, start.ReasonCode, start.EmittedAt)
+	if _, err = repository.AdmitDeviceFact(
+		ctx, start, stateSnapshotWith(), nil, start.EmittedAt.Add(time.Second), at,
+	); err != nil {
+		t.Fatal(err)
+	}
+	due := start.EmittedAt.Add(time.Minute)
+	setEffectiveAvailability(t, database, entityID, start.Status, start.ReasonCode, due)
+	if result, _, expireErr := repository.AdmitDueHeldStates(
+		ctx, stateSnapshotWith(), nil, due, due, 10,
+	); expireErr != nil || result.Outcome.StartedRuns != 1 {
+		t.Fatalf("availability expiry = %#v, %v", result.Outcome, expireErr)
+	}
+	assertHeldState(t, database, "consumed", 1, "", "")
+	available := availabilityFactAt(
+		t, entityID, at.Add(2*time.Minute), devices.EntityAvailabilityAvailable,
+		devices.EntityAvailabilityUnavailable, "", 2,
+	)
+	if _, admitErr := repository.AdmitDeviceFact(
+		ctx, available, stateSnapshotWith(), nil, available.EmittedAt.Add(time.Second), at,
+	); admitErr != nil {
+		t.Fatal(admitErr)
+	}
+	assertHeldState(t, database, "idle", 2, "", "")
+}

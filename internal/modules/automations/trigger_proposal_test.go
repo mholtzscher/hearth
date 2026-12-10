@@ -269,7 +269,6 @@ func TestProposeDeviationsLadder(t *testing.T) {
 			Deviations: 3, ForSeconds: 60,
 		}},
 		Solve: automations.SolveDeviations, MaxMatches: 5,
-		Range: devices.HistoryRange{From: start, To: end},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -337,5 +336,60 @@ func TestProposeRejectsUnsupportedSolve(t *testing.T) {
 		automations.ErrPreviewInvalidQuery,
 	) {
 		t.Fatalf("MaxMatches error = %v", err)
+	}
+
+	empty := previewService(t, &previewHistory{}, previewFields{
+		kinds: map[string]devices.StateFieldKind{"": devices.StateFieldNumeric},
+	}, now)
+	bogus := base
+	bogus.Solve = "bogus"
+	if _, err := empty.ProposeTrigger(context.Background(), bogus); !errors.Is(
+		err, automations.ErrPreviewInvalidQuery,
+	) {
+		t.Fatalf("bogus solve error = %v", err)
+	}
+}
+
+// A fourteen-day deviations proposal reads its Baseline history in bounded
+// hourly chunks without exceeding the Devices bucket bound.
+func TestProposeDeviationsFourteenDays(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(14 * 24 * time.Hour)
+	var hourly []devices.HistorySummaryBucket
+	for at := start.Add(-31 * 24 * time.Hour); at.Before(end.Add(24 * time.Hour)); at = at.Add(time.Hour) {
+		value := "9"
+		if (at.Unix()/86400)%2 == 0 {
+			value = "11"
+		}
+		hourly = append(hourly, devices.HistorySummaryBucket{
+			Range:   devices.HistoryRange{From: at, To: at.Add(time.Hour)},
+			Metrics: devices.HistoryMetricValues{"sample_mean": json.RawMessage(value)},
+		})
+	}
+	var cells []devices.FieldMinuteExtreme
+	for index := range 5 {
+		at := start.Add(time.Duration(index*10) * time.Minute)
+		cells = append(cells,
+			devices.FieldMinuteExtreme{Start: at, Min: json.RawMessage("16"), Max: json.RawMessage("16")},
+			devices.FieldMinuteExtreme{
+				Start: at.Add(2 * time.Minute),
+				Min:   json.RawMessage("10"), Max: json.RawMessage("10"),
+			},
+		)
+	}
+	history := &previewHistory{minutes: map[string][]devices.FieldMinuteExtreme{"": cells}, hourly: hourly}
+	service := previewService(t, history, previewFields{
+		kinds: map[string]devices.StateFieldKind{"": devices.StateFieldNumeric},
+	}, end)
+	if _, err := service.ProposeTrigger(context.Background(), automations.TriggerProposalInput{
+		Trigger: automations.Trigger{ID: "baseline", Body: automations.HeldBaselineTrigger{
+			EntityID: previewEntity, Pointer: "", Direction: automations.BaselineAbove,
+			Deviations: 3, ForSeconds: 60,
+		}},
+		Solve: automations.SolveDeviations, MaxMatches: 5,
+		Range: devices.HistoryRange{From: start, To: end},
+	}); err != nil {
+		t.Fatalf("fourteen-day deviations proposal: %v", err)
 	}
 }

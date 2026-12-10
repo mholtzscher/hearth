@@ -86,6 +86,11 @@ func TestHTTPProposalProblems(t *testing.T) {
 		code   string
 	}{
 		{"malformed body", `{"trigger":`, nil, http.StatusBadRequest, "invalid_query"},
+		{"trailing data", string(proposalRequest(t)) + `{}`, nil,
+			http.StatusBadRequest, "invalid_query"},
+		{"one-sided range", strings.TrimSuffix(string(proposalRequest(t)), "}") +
+			`,"range":{"to":"2026-12-01T00:00:00Z"}}`, nil,
+			http.StatusUnprocessableEntity, "invalid_range"},
 		{"short history", string(proposalRequest(t)), automations.ErrPreviewInsufficientHistory,
 			http.StatusUnprocessableEntity, "insufficient_history"},
 		{"unsupported solve", string(proposalRequest(t)), automations.ErrPreviewUnsupportedField,

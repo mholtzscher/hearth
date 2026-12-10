@@ -17,6 +17,9 @@ const TriggerPreviewMaxMatches = 100
 const (
 	previewReasonCodeKey = "reason_code"
 	previewValueKey      = "value"
+	// previewDefaultMaximumDays caps a default range at the minute-extremes bound.
+	previewDefaultMaximumDays = 30
+	previewHoursPerDay        = 24
 )
 
 // TriggerPreviewInput asks what one unsaved hold Trigger would have done.
@@ -94,12 +97,17 @@ func (service *Service) previewRange(requested devices.HistoryRange) (devices.Hi
 		return devices.HistoryRange{}, errors.New("automation Observation retention is not configured")
 	}
 	now := service.dependencies.Now().UTC()
-	if requested.From.IsZero() || requested.To.IsZero() {
+	if requested.From.IsZero() && requested.To.IsZero() {
 		to := now.Truncate(time.Minute)
-		return devices.HistoryRange{From: to.Add(-retention), To: to}, nil
+		window := retention
+		if maximum := previewDefaultMaximumDays * previewHoursPerDay * time.Hour; window > maximum {
+			window = maximum
+		}
+		return devices.HistoryRange{From: to.Add(-window), To: to}, nil
 	}
 	from, to := requested.From.UTC(), requested.To.UTC()
-	if !from.Before(to) || to.After(now) || from.Before(now.Add(-retention)) {
+	earliest := now.Add(-retention).Truncate(time.Minute)
+	if !from.Before(to) || to.After(now) || from.Before(earliest) {
 		return devices.HistoryRange{}, ErrPreviewInvalidRange
 	}
 	return devices.HistoryRange{From: from, To: to}, nil
@@ -362,24 +370,34 @@ func (service *Service) previewBaselines(
 	if earliest.IsZero() || !earliest.Before(lastHour) {
 		return map[time.Time]Baseline{}, nil
 	}
-	result, err := service.history.QueryHistory(windows.ctx, devices.HistoryQuery{
-		EntityID: windows.deviceID,
-		Range:    devices.HistoryRange{From: earliest, To: lastHour},
-		Field:    pointer,
-		Metrics:  map[string]devices.HistoryMetric{"sample_mean": devices.HistorySampleMean{}},
-		Bucket:   &devices.HistoryBucket{Duration: time.Hour, Alignment: "range_start"},
-	})
-	if err != nil {
-		return nil, previewDeviceError(err)
-	}
-	bucketed, ok := result.Data.(devices.HistoryBucketedSummaryResult)
-	if !ok {
-		return nil, errors.New("preview Baseline history returned a summary instead of hourly buckets")
+	buckets := make([]devices.HistorySummaryBucket, 0, devices.HistoryMaxBuckets)
+	chunk := time.Duration(devices.HistoryMaxBuckets) * time.Hour
+	for from := earliest; from.Before(lastHour); {
+		to := from.Add(chunk)
+		if to.After(lastHour) {
+			to = lastHour
+		}
+		result, err := service.history.QueryHistory(windows.ctx, devices.HistoryQuery{
+			EntityID: windows.deviceID,
+			Range:    devices.HistoryRange{From: from, To: to},
+			Field:    pointer,
+			Metrics:  map[string]devices.HistoryMetric{"sample_mean": devices.HistorySampleMean{}},
+			Bucket:   &devices.HistoryBucket{Duration: time.Hour, Alignment: "range_start"},
+		})
+		if err != nil {
+			return nil, previewDeviceError(err)
+		}
+		bucketed, ok := result.Data.(devices.HistoryBucketedSummaryResult)
+		if !ok {
+			return nil, errors.New("preview Baseline history returned a summary instead of hourly buckets")
+		}
+		buckets = append(buckets, bucketed.Buckets...)
+		from = to
 	}
 	baselines := make(map[time.Time]Baseline)
 	for hour := firstHour; !hour.After(lastHour); hour = hour.Add(time.Hour) {
 		key := BaselineKey{EntityID: windows.deviceID, Pointer: pointer, HourStart: hour}
-		baseline, exists, baselineErr := baselineFromBuckets(key, bucketed.Buckets, location)
+		baseline, exists, baselineErr := baselineFromBuckets(key, buckets, location)
 		if baselineErr != nil {
 			return nil, baselineErr
 		}
@@ -424,7 +442,7 @@ func evaluatePreview(
 				}
 			}
 			if source.baseline != nil {
-				for hour := BaselineHourStart(window.From, source.location); !hour.After(window.To); hour = hour.Add(time.Hour) {
+				for hour := BaselineHourStart(window.From, source.location); hour.Before(window.To); hour = hour.Add(time.Hour) {
 					boundaries[hour] = struct{}{}
 				}
 			}

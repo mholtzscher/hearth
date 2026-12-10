@@ -3,7 +3,6 @@ package mcpapi
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
@@ -100,28 +99,4 @@ func evidenceFrom(at time.Time) *time.Time {
 		return nil
 	}
 	return &at
-}
-
-func previewToolError(err error) *mcptools.ToolError {
-	switch {
-	case errors.Is(err, automations.ErrPreviewInvalidQuery):
-		return &mcptools.ToolError{Code: failureInvalidQuery, Message: "trigger preview request is invalid"}
-	case errors.Is(err, devices.ErrEntityNotFound):
-		return &mcptools.ToolError{Code: "entity_not_found", Message: "Entity not found"}
-	case errors.Is(err, automations.ErrPreviewInvalidTrigger),
-		errors.Is(err, automations.ErrInvalidAutomation):
-		return &mcptools.ToolError{Code: failureInvalidTrigger, Message: "invalid preview Trigger"}
-	case errors.Is(err, automations.ErrPreviewUnsupportedTriggerKind):
-		return &mcptools.ToolError{Code: "unsupported_trigger_kind", Message: "only hold Triggers can be previewed"}
-	case errors.Is(err, automations.ErrPreviewUnsupportedField):
-		return &mcptools.ToolError{Code: "unsupported_field", Message: "Trigger field is not supported"}
-	case errors.Is(err, automations.ErrPreviewUnsupportedComparison):
-		return &mcptools.ToolError{Code: "unsupported_comparison", Message: "Trigger comparison is not supported"}
-	case errors.Is(err, automations.ErrPreviewInvalidRange):
-		return &mcptools.ToolError{Code: "invalid_range", Message: "trigger preview range is invalid"}
-	case errors.Is(err, automations.ErrPreviewQueryLimit):
-		return &mcptools.ToolError{Code: "query_limit", Message: "trigger preview evidence exceeds its row bound"}
-	default:
-		return mcptools.InternalToolError(err)
-	}
 }

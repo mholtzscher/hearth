@@ -22,6 +22,13 @@ type previewHistory struct {
 func (history *previewHistory) QueryHistory(
 	_ context.Context, query devices.HistoryQuery,
 ) (devices.HistoryQueryResult, error) {
+	if query.Bucket != nil &&
+		query.Range.To.Sub(query.Range.From) >
+			time.Duration(devices.HistoryMaxBuckets)*query.Bucket.Duration {
+		return devices.HistoryQueryResult{}, &devices.HistoryQueryError{
+			Code: "query_limit", Field: "result.bucket",
+		}
+	}
 	return devices.HistoryQueryResult{
 		EntityID: query.EntityID, Range: query.Range,
 		Data: devices.HistoryBucketedSummaryResult{Bucket: *query.Bucket, Buckets: history.hourly},
@@ -216,6 +223,15 @@ func TestPreviewDefaultRangeUsesObservationRetention(t *testing.T) {
 		preview.Range.To.Sub(preview.Range.From) != 30*24*time.Hour {
 		t.Fatalf("default range = %#v", preview.Range)
 	}
+	replayed, replayErr := service.PreviewTrigger(context.Background(), automations.TriggerPreviewInput{
+		Trigger: previewStateTrigger(), Range: preview.Range,
+	})
+	if replayErr != nil {
+		t.Fatalf("replay returned default range: %v", replayErr)
+	}
+	if !replayed.Range.From.Equal(preview.Range.From) {
+		t.Fatalf("replayed range = %#v", replayed.Range)
+	}
 }
 
 func TestPreviewTriggerErrorsAndTruncation(t *testing.T) {
@@ -256,6 +272,17 @@ func TestPreviewTriggerErrorsAndTruncation(t *testing.T) {
 	})
 	if !errors.Is(err, automations.ErrPreviewInvalidRange) {
 		t.Fatalf("invalid range error = %v", err)
+	}
+	for _, oneSided := range []devices.HistoryRange{
+		{From: start},
+		{To: start.Add(time.Hour)},
+	} {
+		_, oneSidedErr := service.PreviewTrigger(context.Background(), automations.TriggerPreviewInput{
+			Trigger: previewStateTrigger(), Range: oneSided,
+		})
+		if !errors.Is(oneSidedErr, automations.ErrPreviewInvalidRange) {
+			t.Fatalf("one-sided range error = %v", oneSidedErr)
+		}
 	}
 }
 
@@ -436,5 +463,64 @@ func TestPreviewHeldBaselineUsesHourlyBaseline(t *testing.T) {
 	if evidence.Value != 11 || evidence.Baseline.Center != 10 ||
 		evidence.Threshold <= evidence.Baseline.Center {
 		t.Fatalf("baseline evidence = %s", preview.Matches[0].Evidence)
+	}
+}
+
+// A default range never exceeds the minute-extremes read bound, even when the
+// configured Observation retention is longer.
+func TestPreviewDefaultRangeCapsAtThirtyDays(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 7, 12, 34, 56, 0, time.UTC)
+	history := &previewHistory{stateChanges: map[string][]devices.StateChangeInterval{}}
+	service := automations.NewService(nil, previewFields{
+		kinds: map[string]devices.StateFieldKind{"": devices.StateFieldBoolean},
+	}, automations.Dependencies{
+		History: history, ObservationRetention: 60 * 24 * time.Hour,
+		HouseholdLocation: time.UTC, Now: func() time.Time { return now },
+	})
+	preview, err := service.PreviewTrigger(context.Background(), automations.TriggerPreviewInput{
+		Trigger: previewStateTrigger(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.Range.To.Sub(preview.Range.From) != 30*24*time.Hour {
+		t.Fatalf("capped default range = %#v", preview.Range)
+	}
+}
+
+// A Baseline match that still holds exactly at Range.To has no EndedAt, even
+// when To is an hour boundary with no Baseline of its own yet.
+func TestPreviewBaselineHeldAtRangeEndHasNoEndedAt(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 11, 6, 10, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	var hourly []devices.HistorySummaryBucket
+	for offset := 1; offset <= 20; offset++ {
+		at := start.AddDate(0, 0, -offset)
+		hourly = append(hourly, devices.HistorySummaryBucket{
+			Range:   devices.HistoryRange{From: at, To: at.Add(time.Hour)},
+			Metrics: devices.HistoryMetricValues{"sample_mean": json.RawMessage("10")},
+		})
+	}
+	cells := []devices.FieldMinuteExtreme{{
+		Start: start.Add(30 * time.Minute), Min: json.RawMessage("11"), Max: json.RawMessage("11"),
+	}}
+	history := &previewHistory{minutes: map[string][]devices.FieldMinuteExtreme{"": cells}, hourly: hourly}
+	service := previewService(t, history, previewFields{
+		kinds: map[string]devices.StateFieldKind{"": devices.StateFieldNumeric},
+	}, end)
+	preview, err := service.PreviewTrigger(context.Background(), automations.TriggerPreviewInput{
+		Trigger: automations.Trigger{ID: "baseline", Body: automations.HeldBaselineTrigger{
+			EntityID: previewEntity, Pointer: "", Direction: automations.BaselineAbove,
+			Deviations: 2, ForSeconds: 60,
+		}},
+		Range: devices.HistoryRange{From: start, To: end},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.MatchCount != 1 || preview.Matches[0].EndedAt != nil {
+		t.Fatalf("range-end baseline match = %#v", preview.Matches)
 	}
 }

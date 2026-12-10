@@ -21,7 +21,7 @@ const proposalMaxMatchesBound = 20
 //nolint:goconst // Operation metadata stays literal at registration.
 func registerProposeTrigger(api huma.API, handler *handler) {
 	responses := problemResponses(api, http.StatusBadRequest, http.StatusUnprocessableEntity,
-		http.StatusInternalServerError)
+		http.StatusRequestEntityTooLarge, http.StatusInternalServerError)
 	responses["404"] = previewNotFoundResponse(api)
 	huma.Register(api, huma.Operation{
 		OperationID:      "propose-automation-trigger",
@@ -50,6 +50,9 @@ func (handler *handler) proposeTrigger(
 	input *ProposeTriggerInput,
 ) (*TriggerProposalOutput, error) {
 	request, err := decodeProposalRequest(input.RawBody)
+	if errors.Is(err, errOneSidedRange) {
+		return nil, newProblem(http.StatusUnprocessableEntity, "invalid_range", "trigger proposal range is invalid")
+	}
 	if err != nil {
 		return nil, newProblem(http.StatusBadRequest, "invalid_query", "invalid trigger proposal request")
 	}
@@ -66,7 +69,10 @@ func (handler *handler) proposeTrigger(
 		MaxMatches: request.MaxMatches, Range: window,
 	})
 	if err != nil {
-		return nil, previewHTTPError(err)
+		if problem := previewHTTPError(err); problem != nil {
+			return nil, problem
+		}
+		return nil, handler.mapError(ctx, "propose-automation-trigger", err)
 	}
 	body, err := proposalBody(proposal)
 	if err != nil {
@@ -89,8 +95,14 @@ func decodeProposalRequest(raw []byte) (proposalRequest, error) {
 	if err := decoder.Decode(&request); err != nil {
 		return proposalRequest{}, err
 	}
+	if err := requireJSONEOF(decoder); err != nil {
+		return proposalRequest{}, err
+	}
 	if len(request.Trigger) == 0 || request.Solve == "" {
 		return proposalRequest{}, errors.New("trigger and solve are required")
+	}
+	if request.Range != nil && request.Range.From.IsZero() != request.Range.To.IsZero() {
+		return proposalRequest{}, errOneSidedRange
 	}
 	return request, nil
 }

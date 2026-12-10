@@ -49,7 +49,8 @@ curl http://127.0.0.1:8080/v1/entities/ent_...
 
 The `trigger` member is one canonical definition Trigger object. `range` is
 optional; when omitted it defaults to the Observation retention window ending
-now. `from` and `to` must be UTC RFC 3339 timestamps, `from` must be before
+now, capped at 30 days so numeric previews stay inside the one-minute evidence
+bound. `from` and `to` must be UTC RFC 3339 timestamps, `from` must be before
 `to`, `to` must not be in the future, and `from` must not precede the retention
 window.
 
@@ -208,7 +209,10 @@ default retention window therefore has no usable proposal.
 
 Both routes and tools share these failures. HTTP uses RFC 9457 problems with a
 machine-readable `code`; MCP returns a tool failure with the same code as
-`failure_code`.
+`failure_code`. The MCP platform rejects malformed tool arguments with
+`invalid_arguments` before the handler runs, so a malformed `trigger`, missing
+`solve`, or wrong argument type may report that platform code instead of
+`invalid_query`.
 
 | Status | Code | Condition |
 | --- | --- | --- |

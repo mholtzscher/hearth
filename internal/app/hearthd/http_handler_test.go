@@ -308,9 +308,9 @@ func TestRuntimeOpenAPIContract(t *testing.T) {
 		t.Fatalf("OpenAPI paths = %v", document.Paths)
 	}
 	assertRuntimeOpenAPIOperation(t, document.Paths["/v1/automations/trigger-previews"].Post,
-		"preview-automation-trigger", "200", "400", "404", "422", "500")
+		"preview-automation-trigger", "200", "400", "404", "413", "422", "500")
 	assertRuntimeOpenAPIOperation(t, document.Paths["/v1/automations/trigger-proposals"].Post,
-		"propose-automation-trigger", "200", "400", "404", "422", "500")
+		"propose-automation-trigger", "200", "400", "404", "413", "422", "500")
 	assertRuntimeOpenAPIOperation(t, document.Paths["/v1/household"].Get, "get-household", "200", "500")
 	assertRuntimeOpenAPIOperation(t, document.Paths["/v1/labels"].Get, "list-labels", "200", "500")
 	assertRuntimeOpenAPIOperation(t, document.Paths["/v1/labels"].Post,

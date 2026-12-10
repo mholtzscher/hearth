@@ -80,6 +80,12 @@ func (service *Service) ProposeTrigger(
 	if err != nil {
 		return TriggerProposal{}, err
 	}
+	solve := input.Solve
+	switch solve {
+	case SolveForSeconds, SolveOperand, SolveDeviations:
+	default:
+		return TriggerProposal{}, ErrPreviewInvalidQuery
+	}
 	evidence, err := service.loadPreviewEvidence(ctx, trigger, window)
 	if err != nil {
 		return TriggerProposal{}, err
@@ -91,12 +97,6 @@ func (service *Service) ProposeTrigger(
 	if initial.EvidenceFrom.IsZero() ||
 		window.To.Sub(initial.EvidenceFrom) < ProposalMinimumDays*24*time.Hour {
 		return TriggerProposal{}, ErrPreviewInsufficientHistory
-	}
-	solve := input.Solve
-	switch solve {
-	case SolveForSeconds, SolveOperand, SolveDeviations:
-	default:
-		return TriggerProposal{}, ErrPreviewInvalidQuery
 	}
 	candidates, err := proposalCandidates(trigger, evidence, solve)
 	if err != nil {
