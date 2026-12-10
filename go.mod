@@ -4,16 +4,13 @@ go 1.27.3
 
 require (
 	github.com/cloudwego/eino v0.9.23
-	github.com/coder/websocket v1.8.15
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/eino-contrib/jsonschema v1.0.3
 	github.com/expr-lang/expr v1.18.1
-	github.com/flynn/noise v1.1.0
 	github.com/google/uuid v1.6.0
 	github.com/labstack/echo/v5 v5.4.7
 	github.com/mholtzscher/hearth/internal/processkit v0.0.0
 	github.com/mholtzscher/hearth/sdk v0.0.0
-	github.com/miekg/dns v1.1.74
 	github.com/moby/moby/api v1.57.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/nats-io/nats-server/v2 v2.15.3
@@ -28,9 +25,7 @@ require (
 	github.com/urfave/cli/v3 v3.14.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
-	golang.org/x/net v0.63.0
 	golang.org/x/tools v0.53.0
-	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.64.0
 )
@@ -49,6 +44,7 @@ require (
 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cloudwego/base64x v0.1.7 // indirect
+	github.com/coder/websocket v1.8.15 // indirect
 	github.com/containerd/errdefs v1.0.0 // indirect
 	github.com/containerd/errdefs/pkg v0.3.0 // indirect
 	github.com/containerd/log v0.2.0 // indirect
@@ -127,11 +123,13 @@ require (
 	golang.org/x/crypto v0.59.0 // indirect
 	golang.org/x/exp v0.0.0-20261109185158-a52e3aef5920 // indirect
 	golang.org/x/mod v0.43.0 // indirect
+	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/oauth2 v0.37.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
+	google.golang.org/protobuf v1.36.12 // indirect
 	modernc.org/libc v1.80.2 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect

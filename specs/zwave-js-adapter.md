@@ -78,7 +78,7 @@ The trade-off is that the embedded server has no authentication or TLS. V1 accep
 
 ## Operator and configuration contract
 
-Owner: `internal/app/zwavejs/config.go`.
+Owner: `adapters/zwavejs/app/config.go`.
 
 ```go
 type Config struct {
@@ -115,7 +115,7 @@ Disabling optimistic value updates in Z-Wave JS UI is recommended to reduce tran
 
 ## Upstream protocol contract
 
-All DTOs are private to `internal/adapters/zwavejs`. JSON decoding ignores unknown fields but strictly validates every consumed field. The WebSocket read limit is 16 MiB; an oversized frame terminates that connection generation and reports the Adapter unhealthy.
+All DTOs are private to `adapters/zwavejs/provider`. JSON decoding ignores unknown fields but strictly validates every consumed field. The WebSocket read limit is 16 MiB; an oversized frame terminates that connection generation and reports the Adapter unhealthy.
 
 ### Handshake and result envelope
 
@@ -455,7 +455,7 @@ A route change, WebSocket loss, or shutdown rejects only attempts not yet accept
 
 ### Adapter module
 
-Owner: `internal/adapters/zwavejs/adapter.go`.
+Owner: `adapters/zwavejs/provider/adapter.go`.
 
 ```go
 type Session interface {
@@ -480,7 +480,7 @@ func (zwave *Adapter) HandleCommand(context.Context, adapter.Command, adapter.Re
 
 ### Private WebSocket seam
 
-Owner: `internal/adapters/zwavejs/client.go`.
+Owner: `adapters/zwavejs/provider/client.go`.
 
 ```go
 type zwaveDialer interface {
@@ -515,7 +515,7 @@ The concrete implementation uses the existing `github.com/coder/websocket` depen
 
 ### Typed Entity plans
 
-Owner: `internal/adapters/zwavejs/entity_plan.go`.
+Owner: `adapters/zwavejs/provider/entity_plan.go`.
 
 ```go
 type entityPlan struct {
@@ -540,53 +540,63 @@ Concrete plan construction uses generated `sdk/adapter/powerv1` and `sdk/adapter
 ## Project layout
 
 ```text
-cmd/
-└── hearth-adapter-zwavejs/
-    ├── main.go                         # new — process flags, logging, signals, config load, app run
-    └── main_test.go                    # new — executable smoke and invalid-log-flag tests
+adapters/
+└── zwavejs/
+    ├── app/
+    │   ├── config.go                   # strict YAML and trusted ws:// validation
+    │   ├── config_test.go              # config validation table
+    │   ├── run.go                      # SDK and Adapter assembly/supervision
+    │   ├── run_test.go                 # cancellation and reject-before-connect tests (external test package)
+    │   └── run_supervision_test.go     # sibling cancellation and terminal-error tests
+    ├── cmd/
+    │   └── hearth-adapter-zwavejs/
+    │       ├── main.go                 # process flags, logging, signals, config load, app run
+    │       ├── cli_config.go           # YAML, environment, and flag precedence
+    │       ├── cli_config_test.go
+    │       ├── main_integration_test.go
+    │       ├── ready.sh                # simulator readiness probe
+    │       └── ready_integration_test.go
+    ├── provider/
+    │   ├── adapter.go                  # Adapter lifecycle, SDK seam, reconnect policy
+    │   ├── availability.go             # node status and reconciliation reports
+    │   ├── client.go                   # correlated schema-29 WebSocket client
+    │   ├── client_test.go              # handshake, routing, limits, malformed frames, disconnects
+    │   ├── command.go                  # typed command translation and poll evidence
+    │   ├── command_test.go             # set status, FIFO, poll matching, deadlines, route invalidation
+    │   ├── discovery.go                # snapshot/node planning, identity, mapping reconciliation
+    │   ├── discovery_test.go           # nodes, endpoints, ambiguity, removals, names, network identity
+    │   ├── entity_plan.go              # private plans and immutable route snapshots
+    │   ├── logging.go                  # safe event/error classifications
+    │   ├── observation.go              # current-value translation and typed Observations
+    │   ├── scene.go                    # Central Scene event Entities, notification decoding, Entity Event publication
+    │   ├── observation_test.go         # binary, 0–99, invalid values, derived power
+    │   ├── publication.go              # bounded generation-scoped Observation FIFO worker
+    │   ├── publication_test.go         # overflow cancellation and fresh-snapshot recovery
+    │   ├── runtime.go                  # generations, routes, per-node queues, event/poll coordination
+    │   ├── runtime_regression_test.go  # deadline and generation-boundary regressions
+    │   ├── runtime_test.go             # reconnect and concurrency state-machine tests
+    │   ├── testhelp_test.go            # fake Session, connection, and clock
+    │   └── testdata/
+    │       ├── switch-session.jsonl    # sanitized server transcript
+    │       └── dimmer-session.jsonl    # sanitized server transcript
+    ├── go.mod
+    └── go.sum
 configs/
-└── zwavejs.example.yaml                # new — loopback-only example
-internal/
-├── adapters/
-│   └── zwavejs/
-│       ├── adapter.go                  # new — Adapter lifecycle, SDK seam, reconnect policy
-│       ├── availability.go             # new — node status and reconciliation reports
-│       ├── client.go                   # new — correlated schema-29 WebSocket client
-│       ├── client_test.go              # new — handshake, routing, limits, malformed frames, disconnects
-│       ├── command.go                  # new — typed command translation and poll evidence
-│       ├── command_test.go             # new — set status, FIFO, poll matching, deadlines, route invalidation
-│       ├── discovery.go                # new — snapshot/node planning, identity, mapping reconciliation
-│       ├── discovery_test.go           # new — nodes, endpoints, ambiguity, removals, names, network identity
-│       ├── entity_plan.go              # new — private plans and immutable route snapshots
-│       ├── logging.go                  # new — safe event/error classifications
-│       ├── observation.go              # new — current-value translation and typed Observations
-│       ├── scene.go                    # new — Central Scene event Entities, notification decoding, Entity Event publication
-│       ├── observation_test.go         # new — binary, 0–99, invalid values, derived power
-│       ├── publication.go              # bounded generation-scoped Observation FIFO worker
-│       ├── publication_test.go         # overflow cancellation and fresh-snapshot recovery
-│       ├── runtime.go                  # new — generations, routes, per-node queues, event/poll coordination
-│       ├── runtime_regression_test.go  # new — deadline and generation-boundary regressions
-│       ├── runtime_test.go             # new — reconnect and concurrency state-machine tests
-│       ├── testhelp_test.go            # new — fake Session, connection, and clock
-│       ├── fuzz_test.go                # new — bounded snapshot and Event decoder fuzz targets
-│       └── testdata/
-│           ├── switch-session.jsonl    # new — sanitized server transcript
-│           └── dimmer-session.jsonl    # new — sanitized server transcript
-└── app/
+└── zwavejs.example.yaml                # loopback-only example
+tests/
+└── journeys/
     └── zwavejs/
-        ├── config.go                   # new — strict YAML and trusted ws:// validation
-        ├── config_test.go              # new — config validation table
-        ├── run.go                      # new — SDK and Adapter assembly/supervision
-        ├── run_test.go                 # new — cancellation and reject-before-connect tests (external test package)
-        └── run_integration_test.go     # new — scripted WS + real NATS/Core public-boundary test
+        ├── doc.go
+        ├── adapter_services_helpers_integration_test.go
+        └── run_integration_test.go     # scripted WS + real NATS/Core public-boundary test
 docs/
-└── architecture.md                     # modify after approval — accepted Z-Wave JS Adapter constraint
+└── architecture.md                     # accepted Z-Wave JS Adapter constraint
 specs/
-└── zwave-js-adapter.md                 # new — implementation contract
-README.md                               # modify — setup, safety boundary, supported capabilities, diagnostics
-.ko.yaml                                # modify — release image build
-.github/workflows/release.yml           # modify — publish adapter image
-mise.toml                               # modify — local ko build and bounded Z-Wave parser fuzz tasks
+└── zwave-js-adapter.md                 # implementation contract
+README.md                               # setup, safety boundary, supported capabilities, diagnostics
+.ko.yaml                                # release image build
+.github/workflows/release.yml           # publish adapter image
+mise.toml                               # local ko build and simulator adapter tasks
 ```
 
 No changes are expected in `contracts/v1`, `entitytypes`, `sdk/adapter`, `internal/modules/devices`, database migrations, `docker-compose.yml`, or `web`.
@@ -595,12 +605,12 @@ No changes are expected in `contracts/v1`, `entitytypes`, `sdk/adapter`, `intern
 
 | ID | Outcome | Effort | Owning paths | Depends on | Acceptance |
 |---|---|---:|---|---|---|
-| D1 | Schema-29 client and strict config can connect, negotiate, atomically receive a snapshot, route concurrent results, and fail safely | L | `internal/adapters/zwavejs/client.go`, `internal/app/zwavejs/config.go`, tests | — | A1, A2 |
+| D1 | Schema-29 client and strict config can connect, negotiate, atomically receive a snapshot, route concurrent results, and fail safely | L | `adapters/zwavejs/provider/client.go`, `adapters/zwavejs/app/config.go`, tests | — | A1, A2 |
 | D2 | Complete snapshot planning preserves network/node/endpoint identity and registers all valid power/brightness Entities | L | `discovery.go`, `entity_plan.go`, `observation.go`, tests/fixtures | D1 | A3, A4, A5 |
 | D3 | Snapshot-based reconciliation, health, availability, reconnect, and topology changes preserve owned mappings without stale routes | L | `adapter.go`, `availability.go`, `runtime.go`, tests | D1, D2 | A6, A7, A8 |
 | D4 | Per-node serialized power/brightness Commands use correlated SetValue plus fresh poll evidence under deadline and disconnect races | XL | `command.go`, `runtime.go`, tests | D2, D3 | A9, A10, A11 |
-| D5 | Process assembly, packaging, operator documentation, and repository tasks ship the Adapter consistently | M | `cmd/hearth-adapter-zwavejs`, `internal/app/zwavejs`, config, README, `.ko.yaml`, release workflow, `mise.toml` | D1–D4 | A12, A13 |
-| D6 | Sanitized real network evidence verifies snapshot/event shapes and one approved switch and dimmer round trip without modifying network membership | M | `internal/adapters/zwavejs/testdata`, spec evidence section | D1–D5 | A14, A15 |
+| D5 | Process assembly, packaging, operator documentation, and repository tasks ship the Adapter consistently | M | `adapters/zwavejs/cmd/hearth-adapter-zwavejs`, `adapters/zwavejs/app`, config, README, `.ko.yaml`, release workflow, `mise.toml` | D1–D4 | A12, A13 |
+| D6 | Sanitized real network evidence verifies snapshot/event shapes and one approved switch and dimmer round trip without modifying network membership | M | `adapters/zwavejs/provider/testdata`, spec evidence section | D1–D5 | A14, A15 |
 
 ## Acceptance criteria
 
@@ -686,11 +696,11 @@ Proved by reading tagged upstream sources at `zwave-js-server@3.10.1` and its `z
 | Controller `node added` and `node removed` put the node dump in `event.node` and send no top-level `nodeId`; schema-29 `node removed` sends `reason`, not `replaced` | `src/lib/forward.ts` |
 | `nodeState` carries `nodeId`, numeric `status`, string `interviewStage`, `isControllerNode`, `isListening`, `endpoints[].endpointLabel`, and `values[]` with `metadata` | `src/lib/state.ts` `dumpNode`/`dumpEndpoint`/`dumpValue` |
 
-Not proved, and not claimed: the target household's Z-Wave JS UI version, bundled server version, actual switch and dimmer models, endpoint layout, snapshot size, real Home ID, and real capture of SetValue status or poll results (A14), and any physical actuation (A15). Those remain D6 obligations. The checked-in `internal/adapters/zwavejs/testdata` JSONL files are sanitized fixtures, not captured household traffic.
+Not proved, and not claimed: the target household's Z-Wave JS UI version, bundled server version, actual switch and dimmer models, endpoint layout, snapshot size, real Home ID, and real capture of SetValue status or poll results (A14), and any physical actuation (A15). Those remain D6 obligations. The checked-in `adapters/zwavejs/provider/testdata` JSONL files are sanitized fixtures, not captured household traffic.
 
 ## Deliverable status
 
-D1 through D5 are implemented. A12 is proved by `TestRunAssemblesProcessAcrossScriptedServerAndCore` in `internal/app/zwavejs/run_integration_test.go`, which crosses a scripted WebSocket server, the Adapter, an SDK Session over embedded JetStream NATS, Core registration, Observation, and Command transports, and SQLite-backed reads for one Binary Switch and one Multilevel Switch. No acceptance criterion is marked complete here: A1-A13 require a full `mise run validate` pass on the integrated tree, and A14-A15 require D6 real-network evidence that has not been collected.
+D1 through D5 are implemented. A12 is proved by `TestRunAssemblesProcessAcrossScriptedServerAndCore` in `tests/journeys/zwavejs/run_integration_test.go`, which crosses a scripted WebSocket server, the Adapter, an SDK Session over embedded JetStream NATS, Core registration, Observation, and Command transports, and SQLite-backed reads for one Binary Switch and one Multilevel Switch. No acceptance criterion is marked complete here: A1-A13 require a full `mise run validate` pass on the integrated tree, and A14-A15 require D6 real-network evidence that has not been collected.
 
 ## Open questions before implementation
 

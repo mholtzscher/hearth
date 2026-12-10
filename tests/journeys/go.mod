@@ -3,22 +3,27 @@ module github.com/mholtzscher/hearth/tests/journeys
 go 1.27.3
 
 require (
+	github.com/coder/websocket v1.8.15
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/mholtzscher/hearth v0.0.0
 	github.com/mholtzscher/hearth/adapters/accuweather v0.0.0
 	github.com/mholtzscher/hearth/adapters/august v0.0.0
 	github.com/mholtzscher/hearth/adapters/discord v0.0.0
 	github.com/mholtzscher/hearth/adapters/ecowitt v0.0.0
+	github.com/mholtzscher/hearth/adapters/esphome v0.0.0
 	github.com/mholtzscher/hearth/adapters/homekit v0.0.0
 	github.com/mholtzscher/hearth/adapters/levoit v0.0.0
 	github.com/mholtzscher/hearth/adapters/pirateweather v0.0.0
 	github.com/mholtzscher/hearth/adapters/whatsapp v0.0.0
 	github.com/mholtzscher/hearth/adapters/zigbee2mqtt v0.0.0
+	github.com/mholtzscher/hearth/adapters/zwavejs v0.0.0
 	github.com/mholtzscher/hearth/internal/processkit v0.0.0
 	github.com/mholtzscher/hearth/sdk v0.0.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/nats-io/nats-server/v2 v2.15.3
 	github.com/nats-io/nats.go v1.56.0
+	github.com/stretchr/testify v1.12.1
+	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
 )
 
@@ -38,7 +43,6 @@ require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cloudwego/base64x v0.1.7 // indirect
 	github.com/cloudwego/eino v0.9.23 // indirect
-	github.com/coder/websocket v1.8.15 // indirect
 	github.com/containerd/errdefs v1.0.0 // indirect
 	github.com/containerd/errdefs/pkg v0.3.0 // indirect
 	github.com/containerd/log v0.2.0 // indirect
@@ -53,6 +57,7 @@ require (
 	github.com/eino-contrib/jsonschema v1.0.3 // indirect
 	github.com/expr-lang/expr v1.18.1 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
+	github.com/flynn/noise v1.1.0 // indirect
 	github.com/go-chi/chi v1.5.4 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
@@ -107,7 +112,6 @@ require (
 	github.com/shirou/gopsutil/v4 v4.26.10 // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect
 	github.com/slongfield/pyfmt v0.0.0-20220222012616-ea85ff4c361f // indirect
-	github.com/stretchr/testify v1.12.1 // indirect
 	github.com/tadglines/go-pkgs v0.0.0-20210623144937-b983b20f54f9 // indirect
 	github.com/testcontainers/testcontainers-go v0.45.1-0.20261109125418-f31e98d4ee9b // indirect
 	github.com/testcontainers/testcontainers-go/modules/mosquitto v0.45.0 // indirect
@@ -176,3 +180,7 @@ replace github.com/mholtzscher/hearth/internal/processkit => ../../internal/proc
 replace github.com/mholtzscher/hearth/adapters/ecowitt => ../../adapters/ecowitt
 
 replace github.com/mholtzscher/hearth/adapters/zigbee2mqtt => ../../adapters/zigbee2mqtt
+
+replace github.com/mholtzscher/hearth/adapters/esphome => ../../adapters/esphome
+
+replace github.com/mholtzscher/hearth/adapters/zwavejs => ../../adapters/zwavejs

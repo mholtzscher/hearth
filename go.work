@@ -6,12 +6,14 @@ use (
 	./adapters/august
 	./adapters/discord
 	./adapters/ecowitt
+	./adapters/esphome
 	./adapters/homekit
 	./adapters/levoit
 	./adapters/musicassistant
 	./adapters/pirateweather
 	./adapters/whatsapp
 	./adapters/zigbee2mqtt
+	./adapters/zwavejs
 	./internal/processkit
 	./sdk
 	./tests/journeys
