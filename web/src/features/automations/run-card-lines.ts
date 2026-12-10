@@ -365,12 +365,20 @@ export const startCardLine = (
         ],
       };
     }
-    case "held_state": {
-      return triggers.some(
-        (trigger) => trigger.id === cause.evidence.trigger_id
-      )
-        ? undefined
-        : line("neutral", "Started after a held State");
+    case "held_state":
+    case "held_availability":
+    case "held_baseline": {
+      if (
+        triggers.some((trigger) => trigger.id === cause.evidence.trigger_id)
+      ) {
+        return undefined;
+      }
+      const words: Record<typeof cause.kind, string> = {
+        held_state: "Started after a held State",
+        held_availability: "Started after a held availability",
+        held_baseline: "Started after a held Baseline",
+      };
+      return line("neutral", words[cause.kind]);
     }
     case "device_fact":
     case "schedule": {

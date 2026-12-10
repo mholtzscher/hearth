@@ -204,6 +204,24 @@ export const TriggerText = ({
         </>
       );
     }
+    case "held_availability": {
+      return (
+        <>
+          <EntityRef ctx={ctx} id={trigger.entity_id} /> is{" "}
+          {trigger.statuses.join(" or ")} for {trigger.for_seconds} seconds
+        </>
+      );
+    }
+    case "held_baseline": {
+      return (
+        <>
+          <EntityRef ctx={ctx} id={trigger.entity_id} />{" "}
+          {trigger.value_pointer || "value"} is more than {trigger.deviations}{" "}
+          deviations {trigger.direction} its Baseline for {trigger.for_seconds}{" "}
+          seconds
+        </>
+      );
+    }
     case "observation": {
       const current =
         trigger.comparisons?.map((value, index) =>

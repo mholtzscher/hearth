@@ -136,6 +136,12 @@ export const TriggerEditor = ({ ctx }: { ctx: Context }) => {
       )}
       {triggers.map((trigger, index) => {
         const path: JsonPath = ["triggers", index];
+        // Every kind this form owns; another build's kind stays read-only.
+        const formEditable =
+          trigger.kind === "cron" ||
+          trigger.kind === "observation" ||
+          trigger.kind === "entity_event" ||
+          trigger.kind === "held_state";
         return (
           <details
             className="border-border border-t py-1"
@@ -146,7 +152,13 @@ export const TriggerEditor = ({ ctx }: { ctx: Context }) => {
               {trigger.kind.replaceAll("_", " ")} · {trigger.id}
             </summary>
             <div className={fields}>
-              {trigger.kind !== "cron" && (
+              {!formEditable && (
+                <p className={paragraph}>
+                  This Trigger kind is read-only here. Edit it in the whole
+                  Automation JSON.
+                </p>
+              )}
+              {formEditable && trigger.kind !== "cron" && (
                 <Select
                   ctx={ctx}
                   path={[...path, "entity_id"]}

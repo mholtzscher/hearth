@@ -166,7 +166,9 @@ export const automationEntityIds = (
     switch (trigger.kind) {
       case "observation":
       case "entity_event":
-      case "held_state": {
+      case "held_state":
+      case "held_availability":
+      case "held_baseline": {
         ids.add(trigger.entity_id);
         break;
       }

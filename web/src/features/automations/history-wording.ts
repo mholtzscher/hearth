@@ -4,6 +4,7 @@ import type {
   AutomationSkipReason,
 } from "../../api/types";
 import { shiftDay, zonedDay, zonedDayName } from "../../lib/zoned-time";
+import { assertNever } from "./definition-tree";
 import { clockTime, skipOutcome } from "./plain-run-wording";
 import type { RunTone } from "./plain-run-wording";
 
@@ -49,7 +50,7 @@ export const startSignature = (cause: AutomationAdmissionCause): string =>
 
 /**
  * The start most entries share among those a Trigger began: a schedule, a
- * held State, or one Entity's reports. Manual and parent starts never count.
+ * hold, or one Entity's reports. Manual and parent starts never count.
  */
 export const usualStart = (
   summaries: readonly AutomationHistorySummary[]
@@ -96,8 +97,17 @@ const startNote = (
     case "held_state": {
       return "started after a held State";
     }
-    default: {
+    case "held_availability": {
+      return "started after a held availability";
+    }
+    case "held_baseline": {
+      return "started after a held Baseline";
+    }
+    case "device_fact": {
       return `started by ${entityLabel(cause.fact.entity_id) ?? "a device report"}`;
+    }
+    default: {
+      return assertNever(cause);
     }
   }
 };

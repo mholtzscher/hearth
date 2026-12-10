@@ -1,7 +1,16 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
-import { expect, waitFor, within } from "storybook/test";
+import { expect, fireEvent, waitFor, within } from "storybook/test";
 
+import {
+  availabilitySkip,
+  availabilitySkipId,
+  baselineRun,
+  baselineRunId,
+  detectionAutomationId,
+  detectionAutomationName,
+  detectionHandlers,
+} from "../../../.storybook/automation-detection-fixtures";
 import { automationGraphHandlers } from "../../../.storybook/automation-graph-fixtures";
 import {
   goodnightLockFailedId,
@@ -135,6 +144,84 @@ export const RunNoLongerKept: Story = {
     await expect(
       await canvas.findByText("That Run is no longer kept. Showing the plan.")
     ).toBeVisible();
+  },
+};
+
+/**
+ * A held availability started it: the When card words both detection Triggers,
+ * and the start's details say what availability and reason the hold ended with.
+ */
+export const HeldAvailabilityDetection: Story = {
+  globals: { viewport: { value: "desktop", isRotated: false } },
+  parameters: {
+    route: {
+      path: "/automations/:automationId",
+      entry: `/automations/${detectionAutomationId}?history_id=${availabilitySkipId}`,
+    },
+  },
+  beforeEach({ msw }) {
+    msw.use(...detectionHandlers(availabilitySkip));
+  },
+  play: async ({ canvas, canvasElement }) => {
+    await canvas.findByRole("region", { name: detectionAutomationName });
+    await expect(
+      await canvas.findByText(/has been unavailable or unknown for 1 hour/u)
+    ).toBeVisible();
+    await expect(
+      await canvas.findByText(
+        /has stayed more than 3.5 deviations above its Baseline for 30 minutes/u
+      )
+    ).toBeVisible();
+    fireEvent.click(canvas.getByRole("article", { name: /^When:/u }));
+    const details = await waitFor(() => {
+      const found = canvasElement.ownerDocument.querySelector(
+        '[data-slot="run-details"]'
+      );
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    await expect(details).toHaveTextContent(
+      /office air sensor .* has been unavailable or unknown for 1 hour/iu
+    );
+    await expect(details).toHaveTextContent(
+      /unavailable \(device_unreachable\) at 3:00\sAM, held since 2:00\sAM/u
+    );
+  },
+};
+
+/**
+ * A held Baseline started it: the Run's details give the reading, threshold
+ * and Baseline that the decision used.
+ */
+export const HeldBaselineDetection: Story = {
+  globals: { viewport: { value: "desktop", isRotated: false } },
+  parameters: {
+    route: {
+      path: "/automations/:automationId",
+      entry: `/automations/${detectionAutomationId}?history_id=${baselineRunId}`,
+    },
+  },
+  beforeEach({ msw }) {
+    msw.use(...detectionHandlers(baselineRun));
+  },
+  play: async ({ canvas, canvasElement }) => {
+    await canvas.findByRole("region", { name: detectionAutomationName });
+    await expect(
+      await canvas.findByText(
+        /has stayed more than 3.5 deviations above its Baseline for 30 minutes/u
+      )
+    ).toBeVisible();
+    fireEvent.click(canvas.getByRole("article", { name: /^When:/u }));
+    const details = await waitFor(() => {
+      const found = canvasElement.ownerDocument.querySelector(
+        '[data-slot="run-details"]'
+      );
+      expect(found).not.toBeNull();
+      return found as HTMLElement;
+    });
+    await expect(details).toHaveTextContent(
+      /reading 2,104 ppm against a threshold of 1,561 ppm \(baseline 1,198 ± 104 ppm from 12 earlier days\)/iu
+    );
   },
 };
 

@@ -122,6 +122,23 @@ const triggerDescription = (trigger: AutomationTrigger): ReactNode => {
         </>
       );
     }
+    case "held_availability": {
+      return (
+        <>
+          statuses {trigger.statuses.join(", ")} · held for{" "}
+          <span>{trigger.for_seconds} seconds</span>
+        </>
+      );
+    }
+    case "held_baseline": {
+      return (
+        <>
+          {trigger.value_pointer || "value"} {trigger.direction}{" "}
+          {trigger.deviations} deviations · held for{" "}
+          <span>{trigger.for_seconds} seconds</span>
+        </>
+      );
+    }
     case "observation": {
       return (
         <>
@@ -692,6 +709,30 @@ const causeRows = (
         ["Held trigger", cause.evidence.trigger_id],
         ["Hold started", cause.evidence.started_at],
         ["Hold due", cause.evidence.due_at],
+      ];
+    }
+    case "held_availability": {
+      return [
+        ["Held trigger", cause.evidence.trigger_id],
+        ["Hold started", cause.evidence.started_at],
+        ["Hold due", cause.evidence.due_at],
+        ["Availability", cause.evidence.status],
+        ["Availability reason", cause.evidence.reason_code ?? "—"],
+      ];
+    }
+    case "held_baseline": {
+      const { baseline } = cause.evidence;
+      return [
+        ["Held trigger", cause.evidence.trigger_id],
+        ["Hold started", cause.evidence.started_at],
+        ["Hold due", cause.evidence.due_at],
+        ["Reading", cause.evidence.value],
+        ["Threshold", cause.evidence.threshold],
+        ["Baseline center", baseline.center],
+        ["Baseline spread", baseline.spread],
+        ["Baseline samples", baseline.samples],
+        ["Baseline hour start", baseline.hour_start],
+        ["Baseline from", baseline.from],
       ];
     }
     default: {

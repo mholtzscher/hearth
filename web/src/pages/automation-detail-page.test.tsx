@@ -2681,6 +2681,170 @@ describe("Automation detail page", () => {
       }).toStrictEqual({ factId: null, dispositions: null });
     });
 
+    it("shows held-availability statuses and cause evidence", async () => {
+      const availabilityTrigger = {
+        id: "air-offline",
+        kind: "held_availability" as const,
+        entity_id: ENTITY_ID,
+        statuses: ["unavailable" as const, "unknown" as const],
+        for_seconds: 3600,
+      };
+      installAutomationFetch(
+        detailRoutes([
+          {
+            method: "GET",
+            path: DEFINITION_PATH,
+            respond: () => ({
+              body: automationFixture({
+                definition: {
+                  ...automationFixture().definition,
+                  triggers: [availabilityTrigger],
+                },
+              }),
+            }),
+          },
+          {
+            method: "GET",
+            path: HISTORY_PATH,
+            respond: () => ({ body: { items: [skipSummary()] } }),
+          },
+          {
+            method: "GET",
+            path: HISTORY_ENTRY_PATTERN,
+            respond: () => ({
+              body: {
+                kind: "skip",
+                skip: skipFixture({
+                  matched_triggers: [availabilityTrigger],
+                  cause: {
+                    kind: "held_availability",
+                    evidence: {
+                      trigger_id: "air-offline",
+                      started_at: "2026-02-01T10:04:00Z",
+                      due_at: "2026-02-01T11:04:00Z",
+                      status: "unavailable",
+                      reason_code: "device_unreachable",
+                    },
+                  },
+                }),
+              },
+            }),
+          },
+        ])
+      );
+      renderDetailPage();
+
+      await expect(screen.findByText("3600 seconds")).resolves.not.toBeNull();
+      fireEvent.click(await screen.findByRole("button", { name: SKIP_ID }));
+      await screen.findByText("Matched Triggers");
+      expect(screen.getAllByText("3600 seconds")).toHaveLength(2);
+      expect({
+        heldTrigger:
+          screen.getByText("Held trigger").nextElementSibling?.textContent,
+        holdStarted:
+          screen.getByText("Hold started").nextElementSibling?.textContent,
+        holdDue: screen.getByText("Hold due").nextElementSibling?.textContent,
+        availability:
+          screen.getByText("Availability").nextElementSibling?.textContent,
+        reason: screen.getByText("Availability reason").nextElementSibling
+          ?.textContent,
+      }).toStrictEqual({
+        heldTrigger: "air-offline",
+        holdStarted: "2026-02-01T10:04:00Z",
+        holdDue: "2026-02-01T11:04:00Z",
+        availability: "unavailable",
+        reason: "device_unreachable",
+      });
+    });
+
+    it("shows a held Baseline's reading and the Baseline used", async () => {
+      const baselineTrigger = {
+        id: "co2-unusual",
+        kind: "held_baseline" as const,
+        entity_id: ENTITY_ID,
+        value_pointer: "",
+        direction: "above" as const,
+        deviations: 3.5,
+        for_seconds: 1800,
+      };
+      installAutomationFetch(
+        detailRoutes([
+          {
+            method: "GET",
+            path: DEFINITION_PATH,
+            respond: () => ({
+              body: automationFixture({
+                definition: {
+                  ...automationFixture().definition,
+                  triggers: [baselineTrigger],
+                },
+              }),
+            }),
+          },
+          {
+            method: "GET",
+            path: HISTORY_PATH,
+            respond: () => ({ body: { items: [skipSummary()] } }),
+          },
+          {
+            method: "GET",
+            path: HISTORY_ENTRY_PATTERN,
+            respond: () => ({
+              body: {
+                kind: "skip",
+                skip: skipFixture({
+                  matched_triggers: [baselineTrigger],
+                  cause: {
+                    kind: "held_baseline",
+                    evidence: {
+                      trigger_id: "co2-unusual",
+                      started_at: "2026-02-01T10:04:00Z",
+                      due_at: "2026-02-01T10:34:00Z",
+                      value: 2104,
+                      threshold: 1561,
+                      baseline: {
+                        hour_start: "2026-02-01T10:00:00Z",
+                        center: 1198,
+                        spread: 104,
+                        samples: 12,
+                        from: "2026-01-20T10:00:00Z",
+                      },
+                    },
+                  },
+                }),
+              },
+            }),
+          },
+        ])
+      );
+      renderDetailPage();
+
+      await expect(screen.findByText("1800 seconds")).resolves.not.toBeNull();
+      fireEvent.click(await screen.findByRole("button", { name: SKIP_ID }));
+      await screen.findByText("Matched Triggers");
+      expect(screen.getAllByText("1800 seconds")).toHaveLength(2);
+      expect({
+        heldTrigger:
+          screen.getByText("Held trigger").nextElementSibling?.textContent,
+        reading: screen.getByText("Reading").nextElementSibling?.textContent,
+        threshold:
+          screen.getByText("Threshold").nextElementSibling?.textContent,
+        center:
+          screen.getByText("Baseline center").nextElementSibling?.textContent,
+        spread:
+          screen.getByText("Baseline spread").nextElementSibling?.textContent,
+        samples:
+          screen.getByText("Baseline samples").nextElementSibling?.textContent,
+      }).toStrictEqual({
+        heldTrigger: "co2-unusual",
+        reading: "2104",
+        threshold: "1561",
+        center: "1198",
+        spread: "104",
+        samples: "12",
+      });
+    });
+
     it("pages with an encoded cursor and loads a selected Run's executions", async () => {
       const requests = installAutomationFetch(
         detailRoutes([
