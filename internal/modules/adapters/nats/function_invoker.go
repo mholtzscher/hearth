@@ -97,8 +97,16 @@ func (invoker *FunctionInvoker) Invoke(ctx context.Context, invocation adapters.
 		return adapters.NotExecuted{ReasonCode: "adapter_unavailable"}
 	}
 	message := &natsgo.Msg{Subject: subject, Header: make(natsgo.Header), Data: payload}
-	bounded, span := natswire.StartClientSpan(bounded, "nats.function.request", message.Header,
-		attribute.String("invocation_id", id), attribute.String("adapter_id", invocation.Route.AdapterID))
+	bounded, span := natswire.StartClientSpan(
+		bounded,
+		"nats.function.request",
+		message.Header,
+		attribute.String(
+			"hearth.function.invocation.id",
+			id,
+		),
+		attribute.String("hearth.adapter.id", invocation.Route.AdapterID),
+	)
 	defer span.End()
 	response, err := invoker.connection.RequestMsgWithContext(bounded, message)
 	if errors.Is(err, natsgo.ErrNoResponders) {

@@ -32,10 +32,10 @@ Pick the entry point of the slow or failing operation:
 | Operation | Trace filter (Lucene) |
 | --- | --- |
 | HTTP or dashboard request | `ServiceName:"hearthd" AND SpanName:"<METHOD> <route>"` |
-| Command | `SpanName:"devices.execute_command" AND SpanAttributes.command_id:"cmd_…"` |
-| Automation Run | `SpanName:"automations.run" AND SpanAttributes.run_id:"arn_…"` |
+| Command | `SpanName:"devices.execute_command" AND SpanAttributes.hearth.command.id:"cmd_…"` |
+| Automation Run | `SpanName:"automations.run" AND SpanAttributes.hearth.automation.run.id:"arn_…"` |
 | MCP tool call | `SpanName:"tools/call <tool>"`, such as `tools/call execute_entity_command` |
-| Agent turn | `SpanName:"agent.turn" AND SpanAttributes.conversation_id:"…"` |
+| Agent turn | `SpanName:"agent.turn" AND SpanAttributes.hearth.agent.conversation.id:"…"` |
 | Adapter upstream | `ServiceName:"hearth-adapter-…" AND SpanName:"HTTP GET"` |
 | Error log line | search the Logs source, then use the row's `TraceId` |
 
@@ -66,7 +66,7 @@ Read the spans with these meanings:
   prompt size.
 - **A trace that ends at `adapter.observation.publish`:** Core ingests the
   Observation in a separate trace. Search for `devices.observation.ingest`
-  around the same time with the same `entity_id`.
+  around the same time with the same `hearth.entity.id`.
 
 Done when one span, or one repeated pattern, accounts for most of the slow
 duration or carries the failure, and you can name its owner from the guide's

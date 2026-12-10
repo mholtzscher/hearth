@@ -74,8 +74,16 @@ func (s *Sender) Send(ctx context.Context, a notifications.Attempt) notification
 		return notifications.Evidence{Outcome: notifications.NotSent, ReasonCode: "deadline_expired"}
 	}
 	request := &natsgo.Msg{Subject: subject, Header: make(natsgo.Header), Data: payload}
-	bounded, span := natswire.StartClientSpan(bounded, "nats.notification.request", request.Header,
-		attribute.String("attempt_id", id), attribute.String("adapter_id", a.Route.AdapterID))
+	bounded, span := natswire.StartClientSpan(
+		bounded,
+		"nats.notification.request",
+		request.Header,
+		attribute.String(
+			"hearth.notification.attempt.id",
+			id,
+		),
+		attribute.String("hearth.adapter.id", a.Route.AdapterID),
+	)
 	defer span.End()
 	response, err := s.connection.RequestMsgWithContext(bounded, request)
 	if errors.Is(err, natsgo.ErrNoResponders) {

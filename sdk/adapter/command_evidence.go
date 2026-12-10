@@ -119,9 +119,9 @@ func (session *Session) publishObservation(
 	}
 	headers := make(natsgo.Header)
 	headers.Set(natsgo.MsgIdHdr, generated)
-	spanAttributes := []attribute.KeyValue{attribute.String("entity_id", observation.EntityID)}
+	spanAttributes := []attribute.KeyValue{attribute.String("hearth.entity.id", observation.EntityID)}
 	if link != nil {
-		spanAttributes = append(spanAttributes, attribute.String("command_id", link.commandID))
+		spanAttributes = append(spanAttributes, attribute.String("hearth.command.id", link.commandID))
 	}
 	publicationContext, span := natswire.StartProducerSpan(
 		publicationContext, "adapter.observation.publish", headers, spanAttributes...,

@@ -35,23 +35,23 @@ func endCommandSpan(span trace.Span, input CommandInput, result CommandResult, e
 	}
 	if commandID != "" {
 		span.SetAttributes(
-			attribute.String("command_id", string(commandID)),
-			attribute.String("entity_id", string(input.EntityID)),
-			attribute.String("operation", string(input.OperationName)),
+			attribute.String("hearth.command.id", string(commandID)),
+			attribute.String("hearth.entity.id", string(input.EntityID)),
+			attribute.String("hearth.command.operation", string(input.OperationName)),
 		)
 	}
 	if err == nil {
-		span.SetAttributes(attribute.String("outcome", string(result.Outcome)))
+		span.SetAttributes(attribute.String("hearth.outcome", string(result.Outcome)))
 		span.End()
 		return
 	}
 	code := commandErrorCode(err)
-	span.SetAttributes(attribute.String("error_code", code))
-	if code == "caller_cancelled" {
-		span.End()
-		return
+	span.SetAttributes(attribute.String("error.type", code))
+	// Rejections and an early caller exit are expected outcomes; only an
+	// unexpected failure is a fault for the operator.
+	if code == "command_failed" {
+		span.SetStatus(codes.Error, code)
 	}
-	span.SetStatus(codes.Error, code)
 	span.End()
 }
 

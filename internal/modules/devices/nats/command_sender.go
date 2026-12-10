@@ -54,7 +54,7 @@ func (sender *CommandSender) Send(
 	}
 	message := &natsgo.Msg{Subject: subject, Header: make(natsgo.Header), Data: payload}
 	ctx, span := natswire.StartClientSpan(ctx, "nats.command.request", message.Header,
-		attribute.String("command_id", string(request.ID)), attribute.String("adapter_id", adapterID))
+		attribute.String("hearth.command.id", string(request.ID)), attribute.String("hearth.adapter.id", adapterID))
 	defer span.End()
 	reply, err := sender.connection.RequestMsgWithContext(ctx, message)
 	if err != nil {

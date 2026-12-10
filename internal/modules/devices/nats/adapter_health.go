@@ -106,7 +106,7 @@ func handleAdapterHealth(
 		terminate("invalid_metadata")
 		return
 	}
-	span.SetAttributes(attribute.String("adapter_id", route.AdapterID))
+	span.SetAttributes(attribute.String("hearth.adapter.id", route.AdapterID))
 	update, err := mapAdapterHealth(envelope)
 	if err != nil {
 		terminate("invalid_snapshot")

@@ -85,12 +85,28 @@ Runs started by a Device Fact appear under `automations.device_fact.consume`.
 | Core | `devices.observation.ingest`, `devices.entity_event.ingest`, `devices.adapter_health.ingest` | One JetStream message, as a linked root. |
 | Core | `automations.device_fact.consume` | One Device Fact admission, as a linked root. |
 | Core | `automations.run`, `automations.step` | One Run and each of its Steps. |
-| Core | `tools/call <tool>`, such as `tools/call list_entities` | One MCP tool call, from the `/mcp` endpoint or the Agent. Records the tool name, `outcome`, and a modeled `failure_code`. |
+| Core | `tools/call <tool>`, such as `tools/call list_entities` | One MCP tool call, under `POST /mcp` or the Agent's `agent.tool`. Records the tool name and `hearth.outcome`. |
 | Core | `agent.turn`, `agent.model.generate`, `agent.tool` | One Agent turn, each provider call, and each bridged MCP tool call. |
 | Adapter | `adapter.command.handle`, `adapter.function.handle`, `adapter.notification.handle` | The Adapter handling one request from Core. |
 | Adapter | `adapter.observation.publish`, `adapter.entity_event.publish` | One JetStream publish, including retries. |
 | Adapter | `adapter.<kind>.request`, such as `adapter.claim.request` | The Adapter waiting for Core. |
 | Adapter | `HTTP <METHOD>` | One upstream HTTP call. Records the method, host, and status. |
+
+## Attributes and failures
+
+Hearth's own span attributes use the `hearth.` namespace, such as
+`hearth.entity.id`, `hearth.command.id`, `hearth.adapter.id`,
+`hearth.automation.run.id`, and `hearth.outcome`. Standard OpenTelemetry keys
+keep their names, such as `http.route`, `db.query.summary` (the sqlc query
+name), `messaging.system`, and `gen_ai.usage.input_tokens`. Log records keep
+the field names in the [logging guide](logging.md), such as `entity_id`.
+
+Every failed operation sets `error.type` to a fixed code, so
+`SpanAttributes.error.type:*` finds all failures. Only faults the operator must
+act on also set the span's Error status: HTTP 5xx, transport failures, and
+internal errors. An HTTP 4xx sets `error.type` to the status code, and a
+modeled MCP failure, such as an unknown ID, sets it to the tool's failure
+code, without failing the span.
 
 Some work is not traced, to keep traces useful:
 
@@ -107,7 +123,7 @@ Span attributes carry canonical IDs, fixed codes, counts, route templates,
 query names, and hosts. Request input is recorded only after validation. Spans
 never carry SQL text or arguments, State, Command parameters, full NATS
 subjects, URL paths or queries, headers, message content, or error text. A
-failed span records a fixed `error_code` as its status. Exported logs are the
+failed span records a fixed `error.type`. Exported logs are the
 same records as stderr, so the same rules already cover them. Keep the
 ClickStack UI and MCP endpoint on the trusted network, as with Core's HTTP API.
 

@@ -338,7 +338,7 @@ func (server *NotificationServer) receive(message *natsgo.Msg) {
 		return
 	}
 	traceCtx, span := natswire.StartServerSpan(server.parent, "adapter.notification.handle", message.Header,
-		attribute.String("attempt_id", request.Data.AttemptID))
+		attribute.String("hearth.notification.attempt.id", request.Data.AttemptID))
 	handedOff := false
 	defer func() {
 		if !handedOff {
@@ -469,9 +469,9 @@ func (server *NotificationServer) respond(
 		}
 	}
 	span := trace.SpanFromContext(ctx)
-	span.SetAttributes(attribute.String("outcome", envelope.Data.Outcome))
+	span.SetAttributes(attribute.String("hearth.outcome", envelope.Data.Outcome))
 	if envelope.Data.ReasonCode != "" {
-		span.SetAttributes(attribute.String("reason_code", envelope.Data.ReasonCode))
+		span.SetAttributes(attribute.String("error.type", envelope.Data.ReasonCode))
 	}
 	reply := &natsgo.Msg{Subject: message.Reply, Header: make(natsgo.Header), Data: payload}
 	natswire.InjectTrace(ctx, reply.Header)

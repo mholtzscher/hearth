@@ -107,6 +107,6 @@ func acknowledgeInvalidInput(
 
 // markSpanFailed records a fixed failure code as the consumer span's status.
 func markSpanFailed(span trace.Span, errorCode string) {
-	span.SetAttributes(attribute.String("error_code", errorCode))
+	span.SetAttributes(attribute.String("error.type", errorCode))
 	span.SetStatus(codes.Error, errorCode)
 }

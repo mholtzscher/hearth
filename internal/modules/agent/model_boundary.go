@@ -41,9 +41,9 @@ func (boundary turnModel) Generate(
 	}
 	if meta := response.ResponseMeta; meta != nil && meta.Usage != nil {
 		span.SetAttributes(
-			attribute.Int("input_tokens", meta.Usage.PromptTokens),
-			attribute.Int("cached_input_tokens", meta.Usage.PromptTokenDetails.CachedTokens),
-			attribute.Int("output_tokens", meta.Usage.CompletionTokens),
+			attribute.Int("gen_ai.usage.input_tokens", meta.Usage.PromptTokens),
+			attribute.Int("gen_ai.usage.cache_read.input_tokens", meta.Usage.PromptTokenDetails.CachedTokens),
+			attribute.Int("gen_ai.usage.output_tokens", meta.Usage.CompletionTokens),
 		)
 		boundary.trace.service.logger.LogAttrs(ctx, slog.LevelDebug, "agent model usage",
 			slog.String("event", "agent.model_usage"),

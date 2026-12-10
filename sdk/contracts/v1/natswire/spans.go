@@ -93,7 +93,7 @@ func StartConsumerSpan(
 // it. The status carries only the fixed code, never error text.
 func EndSpan(span trace.Span, errorCode string) {
 	if errorCode != "" {
-		span.SetAttributes(attribute.String("error_code", errorCode))
+		span.SetAttributes(attribute.String("error.type", errorCode))
 		span.SetStatus(codes.Error, errorCode)
 	}
 	span.End()

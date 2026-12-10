@@ -516,13 +516,12 @@ func sendPrepared[Resp any](
 	request preparedRequest,
 ) (natswire.Envelope[Resp], error) {
 	message := &natsgo.Msg{Subject: request.subject, Header: make(natsgo.Header), Data: request.payload}
-	if strings.HasPrefix(request.id, "hbt_") {
-		// Heartbeats repeat every lease interval and would only add noise to traces.
-		natswire.InjectTrace(ctx, message.Header)
-	} else {
+	// Heartbeats repeat every lease interval, so they carry no trace context
+	// and start no span.
+	if !strings.HasPrefix(request.id, "hbt_") {
 		var span trace.Span
 		ctx, span = natswire.StartClientSpan(ctx, requestSpanName(request.kind), message.Header,
-			attribute.String("adapter_id", session.adapterID))
+			attribute.String("hearth.adapter.id", session.adapterID))
 		defer span.End()
 	}
 	reply, err := session.connection.RequestMsgWithContext(ctx, message)

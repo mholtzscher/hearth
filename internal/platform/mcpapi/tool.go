@@ -50,7 +50,7 @@ func Register[I, O any](server *Server, tool Tool[I, O]) {
 		Name: tool.Name, Description: tool.Description,
 		InputSchema: input.advertised,
 	}, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		ctx, span := startToolSpan(ctx, tool.Name)
+		ctx, span := startToolSpan(traceFromMeta(ctx, request.Params.Meta), tool.Name)
 		encoded, callErr := call(ctx, request)
 		endToolSpan(span, callErr)
 		if callErr != nil {

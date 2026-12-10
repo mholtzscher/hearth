@@ -36,7 +36,7 @@ func openTraced(dsn string) (*sql.DB, error) {
 			_ context.Context, _ otelsql.Method, query string, _ []driver.NamedValue,
 		) []attribute.KeyValue {
 			if name := sqlcQueryName(query); name != "" {
-				return []attribute.KeyValue{attribute.String("db.operation.name", name)}
+				return []attribute.KeyValue{attribute.String("db.query.summary", name)}
 			}
 			return nil
 		}),

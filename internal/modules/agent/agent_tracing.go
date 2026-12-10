@@ -26,7 +26,7 @@ func startTurnSpan(ctx context.Context) (context.Context, trace.Span) {
 // recordTurnConversation adds the conversation ID to the turn span once the
 // conversation is known to exist, so raw request path text never reaches it.
 func recordTurnConversation(ctx context.Context, conversationID string) {
-	trace.SpanFromContext(ctx).SetAttributes(attribute.String("conversation_id", conversationID))
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("hearth.agent.conversation.id", conversationID))
 }
 
 // endTurnSpan records the turn outcome as a fixed code and ends the span.
@@ -34,11 +34,11 @@ func endTurnSpan(span trace.Span, err error) {
 	var deadline turnDeadlineError
 	switch {
 	case err == nil:
-		span.SetAttributes(attribute.String("outcome", "completed"))
+		span.SetAttributes(attribute.String("hearth.outcome", "completed"))
 	case errors.As(err, &deadline):
 		failSpan(span, "turn_deadline_exceeded")
 	case errors.Is(err, context.Canceled):
-		span.SetAttributes(attribute.String("outcome", "cancelled"))
+		span.SetAttributes(attribute.String("hearth.outcome", "cancelled"))
 	default:
 		failSpan(span, "turn_failed")
 	}
@@ -65,6 +65,6 @@ func startToolSpan(ctx context.Context, name string) (context.Context, trace.Spa
 }
 
 func failSpan(span trace.Span, code string) {
-	span.SetAttributes(attribute.String("error_code", code))
+	span.SetAttributes(attribute.String("error.type", code))
 	span.SetStatus(codes.Error, code)
 }

@@ -18,8 +18,8 @@ const tracerName = "github.com/mholtzscher/hearth/internal/modules/automations"
 //nolint:spancheck // The caller ends the returned span.
 func startRunSpan(ctx context.Context, run Run) (context.Context, trace.Span) {
 	ctx, span := otel.Tracer(tracerName).Start(ctx, "automations.run", trace.WithAttributes(
-		attribute.String("automation_id", string(run.AutomationID)),
-		attribute.String("run_id", string(run.ID)),
+		attribute.String("hearth.automation.id", string(run.AutomationID)),
+		attribute.String("hearth.automation.run.id", string(run.ID)),
 	))
 	return context.WithValue(ctx, runSpanKey{}, span), span
 }
@@ -33,8 +33,8 @@ type runSpanKey struct{}
 //nolint:spancheck // The caller ends the returned span.
 func startStepSpan(ctx context.Context, step Step) (context.Context, trace.Span) {
 	return otel.Tracer(tracerName).Start(ctx, "automations.step", trace.WithAttributes(
-		attribute.String("step_id", string(step.ID)),
-		attribute.String("step_kind", string(stepKindOf(step.Body))),
+		attribute.String("hearth.automation.step.id", string(step.ID)),
+		attribute.String("hearth.automation.step.kind", string(stepKindOf(step.Body))),
 	))
 }
 
@@ -45,7 +45,7 @@ func recordRunOutcome(ctx context.Context, outcome RunOutcome) {
 	if !ok {
 		return
 	}
-	span.SetAttributes(attribute.String("outcome", string(RunOutcomeStatus(outcome))))
+	span.SetAttributes(attribute.String("hearth.outcome", string(RunOutcomeStatus(outcome))))
 }
 
 func stepKindOf(body StepBody) StepKind {

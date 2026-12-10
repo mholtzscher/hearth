@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"net/http"
+	"strconv"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -25,7 +26,8 @@ func WithPropagation() TransportOption {
 // HTTPTransport wraps base, or [http.DefaultTransport] when base is nil, so each
 // request creates a client span named "HTTP <METHOD>". The span records only
 // http.request.method, server.address (the host, without port, path, or
-// query), and http.response.status_code, because upstream URLs can carry
+// query), http.response.status_code, and error.type for a 4xx, 5xx, or failed
+// request, because upstream URLs can carry
 // credentials. It does not inject trace headers unless WithPropagation is
 // given, so trace IDs never reach third-party APIs. The span ends when the
 // response headers arrive.
@@ -67,12 +69,18 @@ func (transport *tracingTransport) RoundTrip(request *http.Request) (*http.Respo
 	}
 	response, err := transport.base.RoundTrip(request)
 	if err != nil {
-		span.SetStatus(codes.Error, "http_request_failed")
+		span.SetAttributes(attribute.String("error.type", "request_failed"))
+		span.SetStatus(codes.Error, "request_failed")
 		return nil, err
 	}
 	span.SetAttributes(attribute.Int("http.response.status_code", response.StatusCode))
+	// The adapter decides what a 4xx means, so it names the failure without
+	// failing the span; a 5xx fails it.
+	if response.StatusCode >= http.StatusBadRequest {
+		span.SetAttributes(attribute.String("error.type", strconv.Itoa(response.StatusCode)))
+	}
 	if response.StatusCode >= http.StatusInternalServerError {
-		span.SetStatus(codes.Error, "http_server_error")
+		span.SetStatus(codes.Error, strconv.Itoa(response.StatusCode))
 	}
 	return response, nil
 }

@@ -116,7 +116,7 @@ func handleObservationMessage(
 		opened.reject("observation_entity_mismatch", envelope.ID)
 		return
 	}
-	opened.span.SetAttributes(attribute.String("entity_id", route.EntityID))
+	opened.span.SetAttributes(attribute.String("hearth.entity.id", route.EntityID))
 	if message.Headers().Get(natsgo.MsgIdHdr) != envelope.ID {
 		opened.reject("observation_msg_id_mismatch", envelope.ID)
 		return

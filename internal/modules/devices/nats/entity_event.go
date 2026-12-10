@@ -142,7 +142,7 @@ func handleEntityEventMessage(
 		permanentFailure("entity_event_entity_mismatch", envelope.ID)
 		return
 	}
-	opened.span.SetAttributes(attribute.String("entity_id", route.EntityID))
+	opened.span.SetAttributes(attribute.String("hearth.entity.id", route.EntityID))
 	if message.Headers().Get(natsgo.MsgIdHdr) != envelope.ID {
 		permanentFailure("entity_event_msg_id_mismatch", envelope.ID)
 		return

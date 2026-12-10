@@ -57,7 +57,7 @@ func TestToolCallsRecordNamedSpans(t *testing.T) {
 	}{
 		"tools/call greet_ok":         {status: codes.Unset},
 		"tools/call greet_missing":    {failureCode: "entity_not_found", status: codes.Unset},
-		"tools/call greet_unexpected": {status: codes.Error},
+		"tools/call greet_unexpected": {failureCode: "unexpected_error", status: codes.Error},
 	}
 	seen := 0
 	for _, span := range recorder.Ended() {
@@ -73,15 +73,68 @@ func TestToolCallsRecordNamedSpans(t *testing.T) {
 				t.Fatalf("span %q recorded request or error text", span.Name())
 			}
 		}
-		if attrs["failure_code"] != expected.failureCode || span.Status().Code != expected.status {
-			t.Fatalf("span %q attrs = %v status = %v, want failure_code %q status %v",
+		if attrs["error.type"] != expected.failureCode || span.Status().Code != expected.status {
+			t.Fatalf("span %q attrs = %v status = %v, want error.type %q status %v",
 				span.Name(), attrs, span.Status().Code, expected.failureCode, expected.status)
 		}
-		if attrs["mcp.method.name"] != "tools/call" || attrs["gen_ai.tool.name"] == "" {
+		if attrs["mcp.method.name"] != "tools/call" || attrs["gen_ai.tool.name"] == "" ||
+			attrs["hearth.outcome"] == "" {
 			t.Fatalf("span %q attrs = %v, want MCP method and tool name", span.Name(), attrs)
 		}
 	}
 	if seen != len(want) {
 		t.Fatalf("saw %d tool spans, want %d", seen, len(want))
 	}
+}
+
+// This test protects the household agent's traces: its bridge reaches the
+// catalog over an in-memory transport with no headers, so a tool call must
+// continue the trace carried in _meta and appear under the caller's span.
+//
+//nolint:paralleltest // Replaces the process-wide TracerProvider.
+func TestInMemoryToolCallContinuesCallerTraceFromMeta(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+
+	server := mcpapi.New(mcpapi.Config{Name: "hearth", Version: "1.0.0", Logger: discardLogger()})
+	mcpapi.Register(server, mcpapi.Tool[greetInput, greetOutput]{
+		Name: "greet", Description: "Greet one person",
+		Handler: func(context.Context, greetInput) (greetOutput, error) {
+			return greetOutput{Greeting: "hello"}, nil
+		},
+	})
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Raw().Connect(t.Context(), serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = serverSession.Close() })
+	client := mcp.NewClient(&mcp.Implementation{Name: "bridge"}, nil)
+	session, err := client.Connect(t.Context(), clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+
+	ctx, caller := provider.Tracer("test").Start(t.Context(), "agent.tool")
+	if _, err = session.CallTool(ctx, &mcp.CallToolParams{
+		Meta: mcpapi.InjectTraceMeta(ctx, nil), Name: "greet", Arguments: map[string]any{"name": "world"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	caller.End()
+	for _, span := range recorder.Ended() {
+		if span.Name() != "tools/call greet" {
+			continue
+		}
+		if span.Parent().SpanID() != caller.SpanContext().SpanID() {
+			t.Fatalf("tools/call greet parent = %s, want the caller span %s",
+				span.Parent().SpanID(), caller.SpanContext().SpanID())
+		}
+		return
+	}
+	t.Fatal("no tools/call greet span was recorded")
 }

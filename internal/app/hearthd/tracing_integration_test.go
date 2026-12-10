@@ -98,7 +98,7 @@ func assertCommandTrace(t *testing.T, spans []sdktrace.ReadOnlySpan) sdktrace.Re
 	if !hasDescendantWithPrefix(spans, execute, "sqlite ") {
 		t.Fatalf("no sqlite span under devices.execute_command in %v", spanNames(spans))
 	}
-	if got := spanAttribute(handle, "outcome"); got != "accepted" {
+	if got := spanAttribute(handle, "hearth.outcome"); got != "accepted" {
 		t.Fatalf("adapter.command.handle outcome = %q, want accepted", got)
 	}
 	return route

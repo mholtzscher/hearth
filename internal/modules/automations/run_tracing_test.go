@@ -28,7 +28,7 @@ func TestRunOutcomeRecordedFromStepLandsOnRunSpan(t *testing.T) {
 	for _, span := range recorder.Ended() {
 		var outcome string
 		for _, attr := range span.Attributes() {
-			if attr.Key == "outcome" {
+			if attr.Key == "hearth.outcome" {
 				outcome = attr.Value.String()
 			}
 		}

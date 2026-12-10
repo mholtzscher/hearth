@@ -29,29 +29,26 @@ func startToolSpan(ctx context.Context, name string) (context.Context, trace.Spa
 	))
 }
 
-// endToolSpan records the call outcome and ends the span. A modeled failure,
-// such as an unknown ID, records its stable failure code without failing the
-// span; hidden internal and unexpected failures mark it failed. Messages and
+// endToolSpan records the call outcome and ends the span. Every failure sets
+// error.type to a fixed code. A modeled failure, such as an unknown ID, uses
+// its stable failure code without failing the span; hidden internal,
+// protocol, and unexpected failures also mark the span failed. Messages and
 // causes are never recorded.
 func endToolSpan(span trace.Span, err error) {
 	defer span.End()
 	if err == nil {
-		span.SetAttributes(attribute.String("outcome", "succeeded"))
+		span.SetAttributes(attribute.String("hearth.outcome", "succeeded"))
 		return
 	}
-	span.SetAttributes(attribute.String("outcome", "failed"))
-	modeled, isModeled := errors.AsType[*ToolError](err)
-	switch {
-	case isModeled && modeled.Code != CodeInternalError:
-		span.SetAttributes(attribute.String("failure_code", modeled.Code))
-	case isModeled:
-		span.SetAttributes(attribute.String("failure_code", CodeInternalError))
-		span.SetStatus(codes.Error, CodeInternalError)
-	default:
-		if _, isProtocol := errors.AsType[*jsonrpc.Error](err); isProtocol {
-			span.SetStatus(codes.Error, "protocol_error")
-			return
-		}
-		span.SetStatus(codes.Error, "unexpected_error")
+	span.SetAttributes(attribute.String("hearth.outcome", "failed"))
+	code := "unexpected_error"
+	if modeled, isModeled := errors.AsType[*ToolError](err); isModeled {
+		code = modeled.Code
+	} else if _, isProtocol := errors.AsType[*jsonrpc.Error](err); isProtocol {
+		code = "protocol_error"
+	}
+	span.SetAttributes(attribute.String("error.type", code))
+	if code == CodeInternalError || code == "unexpected_error" || code == "protocol_error" {
+		span.SetStatus(codes.Error, code)
 	}
 }

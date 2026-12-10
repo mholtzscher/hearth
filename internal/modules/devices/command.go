@@ -440,7 +440,9 @@ func (service *Service) failCommand(
 		service.logCommandExecutionFailed(ctx, command)
 		return commandOutcome{err: commandExecutionError(command.ID, err)}
 	}
-	writeContext, cancel := persistenceContext(context.Background())
+	// persistenceContext drops the caller's cancellation and deadline but keeps
+	// the trace, so the terminal write stays visible in the Command's trace.
+	writeContext, cancel := persistenceContext(ctx)
 	err = service.stores.Commands.CompleteCommand(writeContext, CommandCompletion{
 		ID: command.ID, Status: status, CompletedAt: completedAt, FailureCode: failureCode,
 	})

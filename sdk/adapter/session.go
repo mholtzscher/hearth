@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
@@ -512,7 +513,10 @@ func (session *Session) handleCommand(parent context.Context, message *natsgo.Ms
 	}
 	command := request.Data
 	command.ID = request.ID
-	span.SetAttributes(attribute.String("command_id", request.ID), attribute.String("entity_id", command.EntityID))
+	span.SetAttributes(
+		attribute.String("hearth.command.id", request.ID),
+		attribute.String("hearth.entity.id", command.EntityID),
+	)
 	command.CorrelationID = request.CorrelationID
 	responder := &commandResponder{
 		context:       ctx,
@@ -531,11 +535,7 @@ func (session *Session) handleCommand(parent context.Context, message *natsgo.Ms
 	// Observation that never publishes) would otherwise vanish after acceptance,
 	// so it emits a safe Error diagnostic unless the command context ended.
 	handlerErr := handler(ctx, command, responder)
-	if responder.didAccept() {
-		span.SetAttributes(attribute.String("outcome", "accepted"))
-	} else if responder.didRespond() {
-		span.SetAttributes(attribute.String("outcome", "rejected"))
-	}
+	recordCommandOutcome(span, responder)
 	if !responder.didRespond() {
 		session.log().ErrorContext(ctx, "command discarded",
 			slog.String("event", "command.discarded"),
@@ -559,6 +559,16 @@ func (session *Session) handleCommand(parent context.Context, message *natsgo.Ms
 		slog.String("event", "command.handler_failed"),
 		slog.String("error_code", "handler_failed"),
 	)
+}
+
+// recordCommandOutcome adds the Command's response to its handle span.
+func recordCommandOutcome(span trace.Span, responder *commandResponder) {
+	switch {
+	case responder.didAccept():
+		span.SetAttributes(attribute.String("hearth.outcome", "accepted"))
+	case responder.didRespond():
+		span.SetAttributes(attribute.String("hearth.outcome", "rejected"))
+	}
 }
 
 type commandResponder struct {

@@ -81,7 +81,7 @@ func (session *Session) PublishEntityEvent(
 	headers := make(natsgo.Header)
 	headers.Set(natsgo.MsgIdHdr, generated)
 	publicationContext, span := natswire.StartProducerSpan(publicationContext, "adapter.entity_event.publish", headers,
-		attribute.String("entity_id", event.EntityID))
+		attribute.String("hearth.entity.id", event.EntityID))
 	defer span.End()
 
 	//nolint:dupl // One encoded report stays one report across every transient retry.

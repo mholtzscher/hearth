@@ -202,7 +202,6 @@ func (supervisor *deviceSupervisor) reportSkipped(mac MAC, reason string) error 
 		supervisor.skipped[mac] = reason
 	}
 	supervisor.adapter.logger.WarnContext(supervisor.ctx, "discovered device skipped",
-		slog.String("event", "discovery.device_skipped"), slog.String("binding_key", mac.BindingKey()),
-		slog.String("reason_code", reason))
+		slog.String("event", "discovery.device_skipped"), slog.String("reason_code", reason))
 	return reportUnavailable(supervisor.ctx, supervisor.adapter.session, supervisor.owned[mac.BindingKey()], reason)
 }
