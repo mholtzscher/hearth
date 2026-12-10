@@ -138,7 +138,7 @@ type deviceFactEnvelope struct {
 }
 
 // checkDeviceFactEnvelope verifies the agreement and shared identity fields
-// common to both Device Fact families.
+// common to every supported Device Fact family.
 func checkDeviceFactEnvelope(
 	fields deviceFactEnvelope,
 ) (devices.DeviceFactID, devices.EntityID, time.Time, error) {

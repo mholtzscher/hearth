@@ -44,8 +44,7 @@ type AutomationDevices interface {
 	GetCommand(context.Context, devices.CommandID) (devices.CommandRecord, error)
 }
 
-// AutomationHistory reads the retained evidence Baselines need. Later Trigger
-// preview support extends this capability with its other evidence reads.
+// AutomationHistory reads the retained evidence Baselines and Trigger previews need.
 type AutomationHistory interface {
 	QueryHistory(context.Context, devices.HistoryQuery) (devices.HistoryQueryResult, error)
 	QueryStateChanges(context.Context, devices.StateChangeQuery) (devices.StateChangeQueryResult, error)

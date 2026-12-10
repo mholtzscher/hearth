@@ -148,11 +148,9 @@ func adapterModelReason(code string) *adapters.HealthReason {
 	return &adapters.HealthReason{Code: code}
 }
 
-// applyAvailabilityFactsMigration applies migration 36's Up SQL to a historical
-// database, because current projection code queues availability facts and an
-// older fixture schema cannot store them. The test's own migration journey still
-// runs the migration again when it reaches that version, which rebuilds the
-// same table shape from the retained rows.
+// applyAvailabilityFactsMigration applies migration 36's Up SQL to a fixture
+// that starts below that version, because current projection code queues
+// availability facts and the older outbox schema cannot store them.
 func applyAvailabilityFactsMigration(t *testing.T, database *sql.DB) {
 	t.Helper()
 	changes, err := os.ReadFile("../../../platform/db/migrations/00036_availability_facts.sql")

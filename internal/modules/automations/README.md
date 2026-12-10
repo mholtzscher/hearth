@@ -273,7 +273,7 @@ evidence without executing SQL.
 - `fact_processing.go`, `manual_runs.go`, `held_state_processing.go`,
   `schedule_processing.go`, `trigger_preview.go`, and `trigger_proposal.go`
   own the admission, preview and proposal workflows. `baseline.go` owns Baseline
-  computation and its two-hour cache; `held_state.go` and
+  computation and its two-hour cache; `held_state.go`, `held_baseline.go` and
   `held_availability.go` own hold predicates and evidence. `schedule_matching.go`
   owns cron parsing and immutable prepared clock fields, and matches the sampled
   current minute in the household location. Normalization retains that preparation
@@ -342,7 +342,8 @@ evidence without executing SQL.
   decoding helpers; `pagination.go` owns shared page limits.
 - `httpapi/conditions.go` maps Conditions; `httpapi/start_automation_run.go`
   decodes manual HTTP requests. `mcpapi/automation_arguments.go` owns MCP scalar
-  arguments. `sqlite/held_state.go` persists holds and due outcomes, while
+  arguments. `sqlite/held_state.go` persists holds and due outcomes, and
+   `sqlite/hold_evidence_mapping.go` owns kind-specific hold evidence, while
    `sqlite/execution.go` owns Run completion and one unified
    child-before-parent interruption transaction. A Run scope preserves terminal
   parents and sibling evidence; startup recovery interrupts all running rows.
