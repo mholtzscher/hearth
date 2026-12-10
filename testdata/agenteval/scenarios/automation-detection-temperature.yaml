@@ -1,0 +1,52 @@
+id: automation-detection-temperature
+title: Propose a temperature threshold before drafting it
+tags: [automation, detection, units]
+
+turns:
+  - text: Tell me if the bedroom gets too warm.
+  - text: Yes, create that.
+
+checks:
+  - kind: tool_called
+    tool: propose_automation_trigger
+  - kind: automation_draft
+    automation:
+      trigger_entity: {device: bedroom-sensor, key: temperature}
+      trigger_kind: held_state
+      trigger_operators: [gt, gte]
+      tool_before: propose_automation_trigger
+  - kind: reply_matches
+    pattern: '(?i)bedroom'
+
+judge:
+  criteria:
+    - The reply states a bedroom temperature threshold in °C, or the canonical milli-Celsius value with its unit, and says the retained history is too new for a measured proposal.
+    - The reply asks the person to review and save the draft in the browser and does not claim it is saved or active.
+
+max_requests: 14
+
+reference:
+  - call: skill
+    arguments: '{"skill": "hearth-automations"}'
+  - call: list_devices
+    arguments: '{}'
+  - call: get_entity
+    arguments: '{"entity_id": "{{entity:bedroom-sensor/temperature}}"}'
+  - call: tool_search
+    arguments: '{"query": "select:propose_automation_trigger"}'
+  - call: propose_automation_trigger
+    arguments: |-
+      {"trigger": {"id": "bedroom_temperature_warm", "kind": "held_state", "entity_id": "{{entity:bedroom-sensor/temperature}}",
+        "comparisons": [{"value_pointer": "", "operator": "gte", "operand": 24000}], "for_seconds": 900},
+       "solve": "operand", "max_matches": 2}
+  - reply: The bedroom temperature has too little retained history for a proposal. I would start with 24 °C for 15 minutes; should I create it?
+  - call: tool_search
+    arguments: '{"query": "select:present_automation"}'
+  - call: present_automation
+    arguments: |-
+      {"mode": "create", "definition": {"name": "Bedroom too warm", "enabled": true,
+        "variables": {"bedroom_temperature_warm": "Bedroom temperature"},
+        "triggers": [{"id": "bedroom_temperature_warm", "kind": "held_state", "entity_id": "{{entity:bedroom-sensor/temperature}}",
+          "comparisons": [{"value_pointer": "", "operator": "gte", "operand": 24000}], "for_seconds": 900}],
+        "steps": [{"id": "record", "kind": "read_state", "entity_id": "{{entity:bedroom-sensor/temperature}}", "value_pointer": ""}]}}
+  - reply: "I've drafted a bedroom detection above 24 °C for 15 minutes as a starting point. Review and save it in the browser."

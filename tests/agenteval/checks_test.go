@@ -81,6 +81,9 @@ const view = `{"kind":"hearth.view","artifact_id":"v1","definition":{"title":"Te
 const draft = `{"kind":"hearth.automation","mode":"create","definition_json":` +
 	`"{\"triggers\":[{\"entity_id\":\"ent_button\"}],\"steps\":[{\"kind\":\"choose\",\"branches\":[{\"steps\":[{\"kind\":\"command\",\"entity_id\":\"ent_lamp\",\"operation\":\"set\",\"parameters\":{\"value\":true}}]}]}]}"}`
 
+const detectionDraft = `{"kind":"hearth.automation","mode":"create","definition_json":` +
+	`"{\"triggers\":[{\"id\":\"sensor_high\",\"kind\":\"held_state\",\"entity_id\":\"ent_temp\",\"comparisons\":[{\"value_pointer\":\"\",\"operator\":\"gte\",\"operand\":24000}],\"for_seconds\":900}],\"steps\":[{\"kind\":\"notification\"}]}"}`
+
 func viewCheck(window string, layout string) Check {
 	return Check{Kind: CheckView, View: &ViewWant{Layout: layout, Cards: []CardWant{
 		{Type: "Metric", Bindings: map[string]EntityRef{"source": ref("sensor", "temp")}},
@@ -251,6 +254,59 @@ func TestChecksPassAndFail(t *testing.T) {
 			},
 			trialSpec{artifacts: []string{strings.Replace(draft, "ent_button", "ent_temp", 1)}},
 			"no trigger",
+		},
+		{
+			"detection draft after its proposal",
+			Check{Kind: CheckAutomationDraft, Automation: &AutomationWant{
+				TriggerEntity:    ref("sensor", "temp"),
+				TriggerKind:      "held_state",
+				TriggerOperators: []string{"gt", "gte"},
+				ToolBefore:       "propose_automation_trigger",
+			}},
+			trialSpec{
+				artifacts: []string{detectionDraft},
+				tools:     []string{"propose_automation_trigger", "present_automation"},
+			},
+			trialSpec{
+				artifacts: []string{detectionDraft},
+				tools:     []string{"present_automation", "propose_automation_trigger"},
+			},
+			"was called after the draft was presented",
+		},
+		{
+			"detection draft needs its Trigger kind",
+			Check{Kind: CheckAutomationDraft, Automation: &AutomationWant{
+				TriggerEntity: ref("sensor", "temp"),
+				TriggerKind:   "held_state",
+			}},
+			trialSpec{artifacts: []string{detectionDraft}},
+			trialSpec{artifacts: []string{strings.Replace(detectionDraft, "held_state", "entity_event", 1)}},
+			"no held_state trigger",
+		},
+		{
+			"detection draft needs its proposal",
+			Check{Kind: CheckAutomationDraft, Automation: &AutomationWant{
+				TriggerEntity: ref("sensor", "temp"),
+				ToolBefore:    "propose_automation_trigger",
+			}},
+			trialSpec{
+				artifacts: []string{detectionDraft},
+				tools:     []string{"propose_automation_trigger", "present_automation"},
+			},
+			trialSpec{artifacts: []string{detectionDraft}},
+			"propose_automation_trigger was not called before the draft",
+		},
+		{
+			"detection draft needs the comparison direction",
+			Check{Kind: CheckAutomationDraft, Automation: &AutomationWant{
+				TriggerEntity:    ref("sensor", "temp"),
+				TriggerOperators: []string{"gt", "gte"},
+			}},
+			trialSpec{artifacts: []string{detectionDraft}},
+			trialSpec{artifacts: []string{
+				strings.Replace(detectionDraft, "gte", "lt", 1),
+			}},
+			"no trigger on",
 		},
 		{
 			"unchanged except treats an empty field as absent",
