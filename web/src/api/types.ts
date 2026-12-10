@@ -518,13 +518,13 @@ export interface HeldStateEvidence {
   due_at: string;
 }
 
-/** The availability found at expiry; the reason code is absent when there is none. */
+/** The availability found at expiry; the reason code is empty when there is none. */
 export interface HeldAvailabilityEvidence {
   trigger_id: string;
   started_at: string;
   due_at: string;
   status: AutomationAvailabilityStatus;
-  reason_code?: string;
+  reason_code: string;
 }
 
 /** The reading and the Baseline it was compared with, in the field's canonical unit. */

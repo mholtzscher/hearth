@@ -64,6 +64,12 @@ const entities = [
   entity("outside", "temperature", "Outdoor temperature", {
     "": { unit: "Cel", label: "°C", fraction_digits: 1 },
   }),
+  entity("us-outside", "temperature", "Porch temperature", {
+    "": { unit: "[degF]", label: "°F", fraction_digits: 1 },
+  }),
+  entity("attic", "temperature", "Attic temperature", {
+    "": { unit: "K", label: "K", fraction_digits: 1 },
+  }),
   entity("button", "enumevent", "Button"),
   entity("air", "binarysensor", "Office air sensor"),
   entity(
@@ -706,6 +712,24 @@ describe(causeWords, () => {
       deviations: 3.5,
       for_seconds: 1800,
     },
+    {
+      id: "porch-cold",
+      kind: "held_baseline" as const,
+      entity_id: "us-outside",
+      value_pointer: "",
+      direction: "below" as const,
+      deviations: 3,
+      for_seconds: 1800,
+    },
+    {
+      id: "attic-cold",
+      kind: "held_baseline" as const,
+      entity_id: "attic",
+      value_pointer: "",
+      direction: "below" as const,
+      deviations: 3,
+      for_seconds: 1800,
+    },
   ];
   const availabilityCause: Parameters<typeof causeWords>[1] = {
     kind: "held_availability",
@@ -792,7 +816,7 @@ describe(causeWords, () => {
       "Started: Office air sensor has been unavailable or unknown for 1 hour; unavailable (device_unreachable)",
     ],
     [
-      "a held availability with no reason code",
+      "a held availability with an empty reason code",
       {
         kind: "held_availability",
         evidence: {
@@ -800,6 +824,7 @@ describe(causeWords, () => {
           started_at: started,
           due_at: finished,
           status: "unknown",
+          reason_code: "",
         },
       },
       "Started: Office air sensor has been unavailable or unknown for 1 hour; unknown",
@@ -824,6 +849,48 @@ describe(causeWords, () => {
         },
       },
       "Started: Bedroom CO2 has stayed more than 3.5 deviations above its Baseline for 30 minutes. Reading 2,104 ppm against a threshold of 1,561 ppm (Baseline 1,198 ± 104 ppm from 12 earlier days)",
+    ],
+    [
+      "a held Baseline in the household's Fahrenheit",
+      {
+        kind: "held_baseline",
+        evidence: {
+          trigger_id: "porch-cold",
+          started_at: started,
+          due_at: finished,
+          value: 21_500,
+          threshold: 24_000,
+          baseline: {
+            hour_start: started,
+            center: 20_000,
+            spread: 5000,
+            samples: 12,
+            from: "2026-10-28T10:00:00Z",
+          },
+        },
+      },
+      "Started: Porch temperature has stayed more than 3 deviations below its Baseline for 30 minutes. Reading 70.7 °F against a threshold of 75.2 °F (Baseline 68 ± 9 °F from 12 earlier days)",
+    ],
+    [
+      "a held Baseline with no display conversion",
+      {
+        kind: "held_baseline",
+        evidence: {
+          trigger_id: "attic-cold",
+          started_at: started,
+          due_at: finished,
+          value: 21_500,
+          threshold: 24_000,
+          baseline: {
+            hour_start: started,
+            center: 20_000,
+            spread: 5000,
+            samples: 12,
+            from: "2026-10-28T10:00:00Z",
+          },
+        },
+      },
+      "Started: Attic temperature has stayed more than 3 deviations below its Baseline for 30 minutes. Reading 21,500 mCel against a threshold of 24,000 mCel (Baseline 20,000 ± 5,000 mCel from 12 earlier days)",
     ],
     [
       "a held Baseline whose Trigger is no longer listed",
@@ -859,6 +926,22 @@ describe(causeWords, () => {
       )
     ).toBe(
       "Started: Office air sensor has been unavailable or unknown for 1 hour; unavailable (device_unreachable) at 5:00 AM, held since 4:00 AM"
+    );
+  });
+
+  it("dates a multi-day hold's two ends on their household days", () => {
+    const cause: Parameters<typeof causeWords>[1] = {
+      kind: "held_availability",
+      evidence: {
+        trigger_id: "air-offline",
+        started_at: "2026-11-07T22:00:00Z",
+        due_at: "2026-11-09T10:00:00Z",
+        status: "unavailable",
+        reason_code: "device_unreachable",
+      },
+    };
+    expect(text(causeWords(facts, cause, causeTriggers, { zone }))).toMatch(
+      /unavailable \(device_unreachable\) at Nov\s9,\s5:00\sAM, held since Nov\s7,\s5:00\sPM$/u
     );
   });
 });

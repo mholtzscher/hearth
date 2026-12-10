@@ -10,6 +10,7 @@ import {
   startDeviceFactLive,
 } from "../api/device-facts.ts";
 import type {
+  AvailabilityFactData,
   DeviceFact,
   DeviceFactFamily,
   DeviceFactLive,
@@ -75,6 +76,7 @@ const FAMILY_OPTIONS: { value: FamilyFilter; label: string }[] = [
   { value: "all", label: "All" },
   { value: "observation", label: "Observations" },
   { value: "entity-event", label: "Entity events" },
+  { value: "availability", label: "Availability" },
 ];
 
 const DISPOSITION_OPTIONS: { value: DispositionFilter; label: string }[] = [
@@ -289,10 +291,87 @@ const entityUnit = (entity: Entity): string | undefined => {
   return typeof unit === "string" && unit.length > 0 ? unit : undefined;
 };
 
-const sourceTimeOf = (fact: DeviceFact): string =>
-  fact.family === "observation"
-    ? (fact.data as ObservationFactData).adapter_received_at
-    : (fact.data as EntityEventFactData).reported_at;
+const sourceTimeOf = (fact: DeviceFact): string => {
+  switch (fact.family) {
+    case "observation": {
+      return (fact.data as ObservationFactData).adapter_received_at;
+    }
+    case "entity-event": {
+      return (fact.data as EntityEventFactData).reported_at;
+    }
+    case "availability": {
+      return (fact.data as AvailabilityFactData).observed_at;
+    }
+    default: {
+      return "";
+    }
+  }
+};
+
+/** "was available": the status an Availability Fact moved away from. */
+const availabilityValueText = (data: AvailabilityFactData): string =>
+  data.previous_status ? `was ${data.previous_status}` : "no previous status";
+
+/** A row's Value cell for the family it holds; only Observations carry a value. */
+const factValueText = (
+  fact: DeviceFact,
+  enrichment: EntityEnrichment | null
+): string => {
+  switch (fact.family) {
+    case "observation": {
+      return renderObservationValue(
+        (fact.data as ObservationFactData).value,
+        enrichment?.type,
+        enrichment?.unit
+      );
+    }
+    case "availability": {
+      return availabilityValueText(fact.data as AvailabilityFactData);
+    }
+    default: {
+      return "—";
+    }
+  }
+};
+
+const factValueTitle = (fact: DeviceFact): string => {
+  switch (fact.family) {
+    case "observation": {
+      return compactJson((fact.data as ObservationFactData).value);
+    }
+    case "availability": {
+      const data = fact.data as AvailabilityFactData;
+      return `${data.status} since ${data.observed_at}; Availability Facts carry no State value`;
+    }
+    default: {
+      return "Entity Events carry no value";
+    }
+  }
+};
+
+/** The Outcome / event cell: a disposition, an availability status, or an event name. */
+const FactOutcome = ({ fact }: { fact: DeviceFact }) => {
+  switch (fact.family) {
+    case "observation": {
+      return (
+        <StatusChip
+          status={(fact.data as ObservationFactData).disposition}
+          tone={dispositionTone(fact.data as ObservationFactData)}
+        />
+      );
+    }
+    case "availability": {
+      return <StatusChip status={(fact.data as AvailabilityFactData).status} />;
+    }
+    default: {
+      return (
+        <span className="font-medium">
+          {(fact.data as EntityEventFactData).name}
+        </span>
+      );
+    }
+  }
+};
 
 const snapshotChipText = (
   state: SnapshotState,
@@ -394,7 +473,25 @@ const originTone = (row: FactRow): StatusTone =>
   row.fromLive ? "success" : "default";
 
 const familyTone = (family: DeviceFactFamily): StatusTone =>
-  family === "entity-event" ? "info" : "default";
+  family === "observation" ? "default" : "info";
+
+/** The durable record a Fact's causation id points at. */
+const causationTargetOf = (family: DeviceFactFamily): string => {
+  switch (family) {
+    case "observation": {
+      return "Observation";
+    }
+    case "entity-event": {
+      return "Entity Event";
+    }
+    case "availability": {
+      return "health transition";
+    }
+    default: {
+      return "record";
+    }
+  }
+};
 
 const dispositionTone = (data: ObservationFactData): StatusTone =>
   data.disposition === "applied" ? "success" : "default";
@@ -671,19 +768,9 @@ const FactRowView = ({
   const enrichment = enrichmentFor(fact.entityId);
   const isGridEntry =
     selectedIndex === -1 ? index === 0 : index === selectedIndex;
-  const value =
-    fact.family === "observation"
-      ? renderObservationValue(
-          (fact.data as ObservationFactData).value,
-          enrichment?.type,
-          enrichment?.unit
-        )
-      : "—";
+  const value = factValueText(fact, enrichment);
   const source = sourceTimeOf(fact);
-  const valueTitle =
-    fact.family === "observation"
-      ? compactJson((fact.data as ObservationFactData).value)
-      : "Entity Events carry no value";
+  const valueTitle = factValueTitle(fact);
   return (
     <TableRow
       data-fact-id={fact.id}
@@ -701,16 +788,7 @@ const FactRowView = ({
         <StatusChip status={fact.family} tone={familyTone(fact.family)} />
       </TableCell>
       <TableCell>
-        {fact.family === "observation" ? (
-          <StatusChip
-            status={(fact.data as ObservationFactData).disposition}
-            tone={dispositionTone(fact.data as ObservationFactData)}
-          />
-        ) : (
-          <span className="font-medium">
-            {(fact.data as EntityEventFactData).name}
-          </span>
-        )}
+        <FactOutcome fact={fact} />
       </TableCell>
       <TableCell className="whitespace-normal">
         <span className="block truncate" title={fact.entityId}>
@@ -952,6 +1030,23 @@ const EntityEventTiming = ({
   </Section>
 );
 
+const AvailabilityTiming = ({
+  data,
+  emittedAt,
+}: {
+  data: AvailabilityFactData;
+  emittedAt: string;
+}) => (
+  <Section title="Source timing">
+    <Facts
+      rows={[
+        ["observed_at", `${data.observed_at} (availability evidence time)`],
+        ["observed → emitted", deltaLabel(data.observed_at, emittedAt)],
+      ]}
+    />
+  </Section>
+);
+
 const ObservationValueSection = ({
   data,
   enrichment,
@@ -1001,9 +1096,34 @@ const EntityEventSection = ({
   </Section>
 );
 
+const AvailabilitySection = ({
+  data,
+  enrichment,
+}: {
+  data: AvailabilityFactData;
+  enrichment: EntityEnrichment | null;
+}) => (
+  <Section title="Availability">
+    <Facts
+      rows={[
+        [
+          "Status",
+          `${data.status} (effective Entity availability after this change)`,
+        ],
+        ["Previous status", data.previous_status ?? "absent on this fact"],
+        ["Source", data.source],
+        ["Reason code", data.reason_code || "none"],
+        ["Receive order", String(data.receive_order)],
+        ["Observed at", data.observed_at],
+        ["Entity type", enrichment?.type ?? "unknown (no enrichment)"],
+        ["Entity id", data.entity_id],
+      ]}
+    />
+  </Section>
+);
+
 const EnvelopeSection = ({ fact }: { fact: DeviceFact }) => {
-  const causationTarget =
-    fact.family === "observation" ? "Observation" : "Entity Event";
+  const causationTarget = causationTargetOf(fact.family);
   return (
     <Section title="Envelope">
       <Facts
@@ -1044,6 +1164,78 @@ const RawFactSection = ({ row }: { row: FactRow }) => (
     <RawJson value={row} title="Raw delivery record JSON" />
   </Section>
 );
+
+/** The family's source timing section. */
+const FactTiming = ({ fact }: { fact: DeviceFact }) => {
+  switch (fact.family) {
+    case "observation": {
+      return (
+        <ObservationTiming
+          data={fact.data as ObservationFactData}
+          emittedAt={fact.envelope.emitted_at}
+        />
+      );
+    }
+    case "entity-event": {
+      return (
+        <EntityEventTiming
+          data={fact.data as EntityEventFactData}
+          emittedAt={fact.envelope.emitted_at}
+        />
+      );
+    }
+    case "availability": {
+      return (
+        <AvailabilityTiming
+          data={fact.data as AvailabilityFactData}
+          emittedAt={fact.envelope.emitted_at}
+        />
+      );
+    }
+    default: {
+      return null;
+    }
+  }
+};
+
+/** The family's normalized payload section. */
+const FactPayloadSection = ({
+  fact,
+  enrichment,
+}: {
+  fact: DeviceFact;
+  enrichment: EntityEnrichment | null;
+}) => {
+  switch (fact.family) {
+    case "observation": {
+      return (
+        <ObservationValueSection
+          data={fact.data as ObservationFactData}
+          enrichment={enrichment}
+        />
+      );
+    }
+    case "entity-event": {
+      return (
+        <EntityEventSection
+          data={fact.data as EntityEventFactData}
+          enrichment={enrichment}
+        />
+      );
+    }
+    case "availability": {
+      return (
+        <AvailabilitySection
+          data={fact.data as AvailabilityFactData}
+          enrichment={enrichment}
+        />
+      );
+    }
+    default: {
+      return null;
+    }
+  }
+};
 
 const FactDetail = ({
   row,
@@ -1104,29 +1296,8 @@ const FactDetail = ({
 
       <EnvelopeSection fact={fact} />
 
-      {fact.family === "observation" ? (
-        <ObservationTiming
-          data={fact.data as ObservationFactData}
-          emittedAt={fact.envelope.emitted_at}
-        />
-      ) : (
-        <EntityEventTiming
-          data={fact.data as EntityEventFactData}
-          emittedAt={fact.envelope.emitted_at}
-        />
-      )}
-
-      {fact.family === "observation" ? (
-        <ObservationValueSection
-          data={fact.data as ObservationFactData}
-          enrichment={enrichment}
-        />
-      ) : (
-        <EntityEventSection
-          data={fact.data as EntityEventFactData}
-          enrichment={enrichment}
-        />
-      )}
+      <FactTiming fact={fact} />
+      <FactPayloadSection fact={fact} enrichment={enrichment} />
 
       <MetadataSection rows={metadataRows} />
       <RawFactSection row={row} />
@@ -1347,10 +1518,7 @@ export default function DeviceFactsPage() {
     const needle = textFilter.trim().toLowerCase();
     return rows.filter((row) => {
       const { fact } = row;
-      if (familyFilter === "observation" && fact.family !== "observation") {
-        return false;
-      }
-      if (familyFilter === "entity-event" && fact.family !== "entity-event") {
+      if (familyFilter !== "all" && fact.family !== familyFilter) {
         return false;
       }
       if (dispositionFilter !== "all") {
@@ -1367,6 +1535,10 @@ export default function DeviceFactsPage() {
         return true;
       }
       const enrichment = enrichmentFor(fact.entityId);
+      const availability =
+        fact.family === "availability"
+          ? (fact.data as AvailabilityFactData)
+          : undefined;
       const haystack = [
         enrichment?.name ?? "",
         enrichment?.deviceName ?? "",
@@ -1379,6 +1551,14 @@ export default function DeviceFactsPage() {
         fact.family === "entity-event"
           ? (fact.data as EntityEventFactData).name
           : "",
+        ...(availability
+          ? [
+              availability.status,
+              availability.previous_status ?? "",
+              availability.source,
+              availability.reason_code ?? "",
+            ]
+          : []),
         fact.subject,
       ]
         .join(" ")
@@ -1399,7 +1579,8 @@ export default function DeviceFactsPage() {
     familyFilter !== "all" ||
     dispositionFilter !== "all" ||
     textFilter.trim() !== "";
-  const dispositionDisabled = familyFilter === "entity-event";
+  const dispositionDisabled =
+    familyFilter !== "all" && familyFilter !== "observation";
   const liveEnabled = liveState === "connecting" || liveState === "live";
 
   const clearFilters = () => {
@@ -1410,8 +1591,8 @@ export default function DeviceFactsPage() {
 
   const selectFamily = (value: FamilyFilter) => {
     setFamilyFilter(value);
-    // Entity Events carry no disposition; keep the control honest.
-    if (value === "entity-event") {
+    // Only Observations carry a disposition; keep the control honest.
+    if (value !== "observation" && value !== "all") {
       setDispositionFilter("all");
     }
   };

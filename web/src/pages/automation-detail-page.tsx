@@ -717,7 +717,7 @@ const causeRows = (
         ["Hold started", cause.evidence.started_at],
         ["Hold due", cause.evidence.due_at],
         ["Availability", cause.evidence.status],
-        ["Availability reason", cause.evidence.reason_code ?? "—"],
+        ["Availability reason", cause.evidence.reason_code || "—"],
       ];
     }
     case "held_baseline": {
