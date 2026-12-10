@@ -119,7 +119,8 @@ func matchPreparedScheduledTriggers(
 				return nil, invalid("trigger %q schedule must be normalized before matching", trigger.ID)
 			}
 			schedule = body.schedule
-		case ObservationTrigger, EntityEventTrigger, HeldStateTrigger:
+		case ObservationTrigger, EntityEventTrigger, HeldStateTrigger, HeldBaselineTrigger,
+			HeldAvailabilityTrigger:
 			continue
 		default:
 			return nil, invalid("trigger %q has unsupported body", trigger.ID)

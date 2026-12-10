@@ -35,6 +35,14 @@ Effective availability uses only that Devices projection and eligible reports:
 | Projected healthy, report ahead of projection | `unknown / hearth.awaiting_adapter_projection` |
 | Projected healthy, no eligible report | `unknown / hearth.awaiting_entity_report` |
 
+The projection transaction records one effective-availability transition when
+the effective status or reason code changes, and queues one Availability Device
+Fact only when the effective status itself changes. A reason-code-only or
+source-only change is history, not a Fact: holds compare status, and expiry reads
+the reason code from current effective availability. A recomputation that leaves
+status, source and reason unchanged does neither. See
+[ADR 0030](../adr/0030-publish-availability-changes-as-device-facts.md).
+
 A pre-loss report cannot become eligible under a later healthy revision.
 Revisions are Adapter-scoped ordering tokens, not credentials. They continue
 across runtime replacement and Core restart. Heartbeat refreshes do not advance

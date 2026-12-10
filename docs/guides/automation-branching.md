@@ -118,7 +118,7 @@ A `trigger` leaf is true when any configured `trigger_ids` ID belongs to the
 immutable Run match set. Its nonempty list contains unique IDs referencing Triggers
 in the same definition. Use `all` over separate leaves to require multiple
 matches, or `not` to negate a match. This leaf never returns unknown. It works
-with Observation, Entity Event, held-state, and scheduled admission alike,
+with Observation, Entity Event, hold, and scheduled admission alike,
 including multiple matched scheduled IDs. Trigger leaves are invalid anywhere
 in top-level admission `conditions`.
 
@@ -273,8 +273,9 @@ schema downgrade. Never truncate parameters or delete retained records to fit.
 
 History uses `urn:hearth:schema:automation-history:v1`. Run, Skip, and summary
 responses require `cause`: `manual`, `schedule`, `device_fact` with a `fact`,
-`held_state` with `evidence`, or `invocation` with parent Automation, Run, and
-Step IDs. Observation Facts expose `observation_id`,
+`held_state`, `held_availability` or `held_baseline` with `evidence`, or
+`invocation` with parent Automation, Run, and Step IDs. Every hold kind keeps
+`run_source` and `skip_source` as `held_state`. Observation Facts expose `observation_id`,
 `disposition`, `value`, and optional `previous_value`; Entity Event Facts expose
 `event_id` and `name`. An absent previous value differs from JSON null. State
 leaf evidence has `kind: "entity_state"`. Condition decisions require a

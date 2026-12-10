@@ -59,7 +59,7 @@ func assertStoredObservationTransition(
 	fact := observationFactFor(t, definition.Triggers[0].Body.(automations.ObservationTrigger).EntityID, admissionNow)
 	fact.PreviousValue = append(devices.Value(nil), previousValue...)
 	snapshot := transitionHistorySnapshot(t, definition, condition)
-	admitted, err := repository.AdmitDeviceFact(ctx, fact, snapshot, admissionNow, admissionNow.Add(-1))
+	admitted, err := repository.AdmitDeviceFact(ctx, fact, snapshot, nil, admissionNow, admissionNow.Add(-1))
 	if err != nil {
 		t.Fatal(err)
 	}

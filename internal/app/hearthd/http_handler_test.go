@@ -304,9 +304,13 @@ func TestRuntimeOpenAPIContract(t *testing.T) {
 	if document.OpenAPI != "3.1.0" || document.Info.Title != "Hearth" || document.Info.Version != "1.0.0" {
 		t.Fatalf("OpenAPI metadata = %#v", document)
 	}
-	if len(document.Paths) != 39 {
+	if len(document.Paths) != 41 {
 		t.Fatalf("OpenAPI paths = %v", document.Paths)
 	}
+	assertRuntimeOpenAPIOperation(t, document.Paths["/v1/automations/trigger-previews"].Post,
+		"preview-automation-trigger", "200", "400", "404", "413", "422", "500")
+	assertRuntimeOpenAPIOperation(t, document.Paths["/v1/automations/trigger-proposals"].Post,
+		"propose-automation-trigger", "200", "400", "404", "413", "422", "500")
 	assertRuntimeOpenAPIOperation(t, document.Paths["/v1/household"].Get, "get-household", "200", "500")
 	assertRuntimeOpenAPIOperation(t, document.Paths["/v1/labels"].Get, "list-labels", "200", "500")
 	assertRuntimeOpenAPIOperation(t, document.Paths["/v1/labels"].Post,

@@ -84,6 +84,10 @@ func TestEmbeddedAutomationSkillGuidesCreation(t *testing.T) {
 		"Never use `/state/value`",
 		"only the user's explicit browser Save",
 		"inspect the Automation's history",
+		"call `propose_automation_trigger`",
+		"use `[\"unavailable\", \"unknown\"]`",
+		"canonical units",
+		"trigger.matched_trigger_ids",
 	} {
 		if !strings.Contains(loaded.Content, guidance) {
 			t.Fatalf("automation skill does not contain %q", guidance)

@@ -18,6 +18,7 @@ const AdmissionTimeout = 2 * time.Second
 type Service struct {
 	repository   Repository
 	devices      AutomationDevices
+	history      AutomationHistory
 	dependencies Dependencies
 
 	// admission tracks both admission transactions and Run workers for Drain.
@@ -27,6 +28,10 @@ type Service struct {
 
 	// Function reservation commits and execution closure share one cutoff.
 	functionReservationMutex sync.Mutex
+
+	// baselineMutex guards the per-key Baseline cache.
+	baselineMutex sync.Mutex
+	baselineCache map[BaselineKey]baselineCacheEntry
 
 	heldStateStartupAt time.Time
 }
@@ -47,10 +52,12 @@ func NewService(
 	service := &Service{
 		repository:         repository,
 		devices:            automationDevices,
+		history:            dependencies.History,
 		dependencies:       dependencies,
 		admission:          lifecycle.NewAdmissionGroup(),
 		executionStop:      executionStop,
 		cancelExecution:    cancelExecution,
+		baselineCache:      make(map[BaselineKey]baselineCacheEntry),
 		heldStateStartupAt: startupAt.UTC(),
 	}
 	return service
@@ -88,11 +95,6 @@ func (service *Service) AdmissionOpen() bool {
 func (service *Service) Drain(ctx context.Context) error {
 	service.StopAdmission()
 	return service.admission.Wait(ctx)
-}
-
-// ResetPendingHeldStates discards pre-restart elapsed time while preserving hold cursors.
-func (service *Service) ResetPendingHeldStates(ctx context.Context) error {
-	return service.repository.ResetPendingHeldStates(ctx)
 }
 
 // InterruptActiveRuns marks running Runs and Steps interrupted on restart.

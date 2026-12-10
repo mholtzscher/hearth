@@ -28,6 +28,14 @@ type Automations interface {
 		context.Context,
 		automations.ListHistoryParams,
 	) (automations.Page[automations.HistorySummary], error)
+	PreviewTrigger(
+		context.Context,
+		automations.TriggerPreviewInput,
+	) (automations.TriggerPreview, error)
+	ProposeTrigger(
+		context.Context,
+		automations.TriggerProposalInput,
+	) (automations.TriggerProposal, error)
 }
 
 // handler owns the Automation MCP operations.

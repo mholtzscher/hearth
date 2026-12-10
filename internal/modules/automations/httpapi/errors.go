@@ -39,6 +39,60 @@ func (automationProblemError) Schema(registry huma.Registry) *huma.Schema {
 	return schema
 }
 
+// previewNotFoundResponse publishes the domain 404 beside Huma's standard body
+// for preview and proposal only, without widening other operations' 404 schema.
+func previewNotFoundResponse(api huma.API) *huma.Response {
+	registry := api.OpenAPI().Components.Schemas
+	domain := registry.Schema(reflect.TypeFor[automationProblemError](), false, "")
+	framework := registry.Schema(reflect.TypeFor[huma.ErrorModel](), true, "")
+	return &huma.Response{
+		Description: http.StatusText(http.StatusNotFound),
+		Content: map[string]*huma.MediaType{problemContentType: {
+			Schema: &huma.Schema{AnyOf: []*huma.Schema{domain, framework}},
+		}},
+	}
+}
+
+// previewHTTPError maps a preview or proposal domain failure; nil means the
+// caller's ordinary mapError owns the unexpected failure and its diagnostic.
+func previewHTTPError(err error) error {
+	switch {
+	case errors.Is(err, automations.ErrPreviewInvalidQuery):
+		return newProblem(http.StatusBadRequest, "invalid_query", "invalid trigger request")
+	case errors.Is(err, devices.ErrEntityNotFound):
+		return newProblem(http.StatusNotFound, "entity_not_found", "Entity not found")
+	case errors.Is(err, automations.ErrPreviewInvalidTrigger),
+		errors.Is(err, automations.ErrInvalidAutomation):
+		return newProblem(http.StatusUnprocessableEntity, "invalid_trigger", "invalid preview Trigger")
+	case errors.Is(err, automations.ErrPreviewUnsupportedTriggerKind):
+		return newProblem(
+			http.StatusUnprocessableEntity,
+			"unsupported_trigger_kind",
+			"only hold Triggers can be previewed",
+		)
+	case errors.Is(err, automations.ErrPreviewUnsupportedField):
+		return newProblem(http.StatusUnprocessableEntity, "unsupported_field", "Trigger field is not supported")
+	case errors.Is(err, automations.ErrPreviewUnsupportedComparison):
+		return newProblem(
+			http.StatusUnprocessableEntity,
+			"unsupported_comparison",
+			"Trigger comparison is not supported",
+		)
+	case errors.Is(err, automations.ErrPreviewInvalidRange):
+		return newProblem(http.StatusUnprocessableEntity, "invalid_range", "trigger range is invalid")
+	case errors.Is(err, automations.ErrPreviewQueryLimit):
+		return newProblem(http.StatusUnprocessableEntity, "query_limit", "trigger evidence exceeds its row bound")
+	case errors.Is(err, automations.ErrPreviewInsufficientHistory):
+		return newProblem(
+			http.StatusUnprocessableEntity,
+			"insufficient_history",
+			"history is insufficient for a proposal",
+		)
+	default:
+		return nil
+	}
+}
+
 func (handler *handler) mapError(ctx context.Context, operation string, err error) error {
 	prefix := ""
 	if operation == "replace-automation" {

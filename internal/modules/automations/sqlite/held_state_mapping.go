@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"database/sql"
+	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/modules/automations/sqlite/dbsqlc"
@@ -24,10 +25,25 @@ func storedHeldStateColumns(evidence *automations.HeldStateEvidence) storedHeldS
 	}
 }
 
+// heldStateWindow drops a kind-specific cause to its shared hold window.
+func heldStateWindow(
+	triggerID automations.TriggerID,
+	startedAt time.Time,
+	dueAt time.Time,
+) automations.HeldStateEvidence {
+	return automations.HeldStateEvidence{TriggerID: triggerID, StartedAt: startedAt, DueAt: dueAt}
+}
+
 func storedCauseHeldStateColumns(cause automations.AdmissionCause) storedHeldState {
 	switch cause := cause.(type) {
 	case automations.HeldStateCause:
 		return storedHeldStateColumns(&cause.Evidence)
+	case automations.HeldBaselineCause:
+		window := heldStateWindow(cause.Evidence.TriggerID, cause.Evidence.StartedAt, cause.Evidence.DueAt)
+		return storedHeldStateColumns(&window)
+	case automations.HeldAvailabilityCause:
+		window := heldStateWindow(cause.Evidence.TriggerID, cause.Evidence.StartedAt, cause.Evidence.DueAt)
+		return storedHeldStateColumns(&window)
 	case automations.ManualCause, automations.DeviceFactCause, automations.ScheduleCause, automations.InvocationCause:
 		return storedHeldState{}
 	default:

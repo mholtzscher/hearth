@@ -255,6 +255,30 @@ func validateAutomationTriggerReference(
 		if err := automationDevices.ValidateObservationTrigger(ctx, body.EntityID, pointers); err != nil {
 			return fmt.Errorf("trigger %q: %w", trigger.ID, deviceReferenceError(err))
 		}
+	case HeldAvailabilityTrigger:
+		snapshot, err := automationDevices.GetEntityStateSnapshot(
+			ctx, []devices.EntityID{body.EntityID},
+		)
+		if err != nil {
+			return err
+		}
+		entry, covered := snapshot.Entries[body.EntityID]
+		if !covered || !entry.Exists {
+			return fmt.Errorf(
+				"%w: trigger %q Entity does not exist", ErrInvalidAutomation, trigger.ID,
+			)
+		}
+	case HeldBaselineTrigger:
+		if err := automationDevices.ValidateObservationTrigger(
+			ctx, body.EntityID, []string{body.Pointer},
+		); err != nil {
+			return fmt.Errorf("trigger %q: %w", trigger.ID, deviceReferenceError(err))
+		}
+		if err := automationDevices.ValidateNumericHistoryField(
+			ctx, body.EntityID, body.Pointer,
+		); err != nil {
+			return fmt.Errorf("trigger %q: %w", trigger.ID, deviceReferenceError(err))
+		}
 	default:
 		return fmt.Errorf("%w: trigger %q has unknown kind %q", ErrInvalidAutomation, trigger.ID, trigger.Kind())
 	}

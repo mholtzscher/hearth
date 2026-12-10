@@ -10,10 +10,34 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
+// A Baseline pointer must select a catalogued numeric State field at save time,
+// even when the Entity has no current State to inspect.
+func TestHeldBaselineReferenceRequiresNumericPointer(t *testing.T) {
+	t.Parallel()
+	definition := validDomainDefinition(t)
+	definition.Triggers[0].Body = automations.HeldBaselineTrigger{
+		EntityID: newEntityID(t), Pointer: "/temperature", Direction: automations.BaselineAbove,
+		Deviations: 3, ForSeconds: 60,
+	}
+	if _, err := automations.ValidateDefinition(
+		t.Context(),
+		&stubAutomationDevices{numericHistoryError: devices.ErrAutomationTriggerSource},
+		definition,
+	); !errors.Is(err, automations.ErrInvalidAutomation) {
+		t.Fatalf("non-numeric Baseline pointer error = %v", err)
+	}
+	if _, err := automations.ValidateDefinition(
+		t.Context(), &stubAutomationDevices{}, definition,
+	); err != nil {
+		t.Fatalf("numeric Baseline pointer rejected: %v", err)
+	}
+}
+
 func TestDefinitionReferenceFailureClassification(t *testing.T) {
 	t.Parallel()
 	for _, reference := range []string{
-		"observation", "held_state", "entity_event", "literal_command", "expression_command", "condition", "read_state",
+		"observation", "held_state", "held_baseline", "entity_event", "literal_command",
+		"expression_command", "condition", "read_state",
 	} {
 		for _, failure := range []struct {
 			name    string
@@ -101,6 +125,12 @@ func failingReferenceDefinition(
 			Comparisons: []automations.ObservationComparison{
 				{Operator: automations.ComparisonEqual, Operand: []byte("true")},
 			},
+		}
+		stub.observationError = cause
+	case "held_baseline":
+		definition.Triggers[0].Body = automations.HeldBaselineTrigger{
+			EntityID: entityID, Pointer: "", Direction: automations.BaselineAbove,
+			Deviations: 3, ForSeconds: 1,
 		}
 		stub.observationError = cause
 	case "entity_event":

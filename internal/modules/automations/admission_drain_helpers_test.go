@@ -43,10 +43,11 @@ func (repository *blockingAdmissionRepository) AdmitDeviceFact(
 	ctx context.Context,
 	fact automations.DeviceFact,
 	snapshot devices.EntityStateSnapshot,
+	baselines automations.Baselines,
 	now time.Time,
 	startupAt time.Time,
 ) (automations.AdmissionResult, error) {
 	repository.enteredOnce.Do(func() { close(repository.entered) })
 	<-repository.release
-	return repository.Repository.AdmitDeviceFact(ctx, fact, snapshot, now, startupAt)
+	return repository.Repository.AdmitDeviceFact(ctx, fact, snapshot, baselines, now, startupAt)
 }

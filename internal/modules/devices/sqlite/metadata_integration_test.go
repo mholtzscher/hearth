@@ -410,7 +410,10 @@ func TestNameOverrideMigrationDownUpPreservesAdapterMetadata(t *testing.T) {
 	// migration 31 adds, and current reads attach Labels, which migration 34
 	// adds; claims read the retirement marker migration 35 adds; create all so
 	// this version-20 fixture can project and read.
-	for _, later := range []string{"00031_state_changes.sql", "00034_labels.sql", "00035_adapter_retirement.sql"} {
+	for _, later := range []string{
+		"00031_state_changes.sql", "00034_labels.sql", "00035_adapter_retirement.sql",
+		"00036_availability_facts.sql",
+	} {
 		changes, readErr := os.ReadFile("../../../platform/db/migrations/" + later)
 		if readErr != nil {
 			t.Fatal(readErr)
@@ -433,6 +436,7 @@ func TestNameOverrideMigrationDownUpPreservesAdapterMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := binding.Entities[0].EntityID
+	clearDeviceFactOutbox(t, database)
 	if _, err = service.ProjectObservation(
 		ctx,
 		"simulator",

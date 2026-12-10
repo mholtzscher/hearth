@@ -121,3 +121,22 @@ func publishOutputSchemas(api huma.API) {
 		components[component] = &huma.Schema{Extensions: document}
 	}
 }
+
+// triggerRequestSchema publishes the request wrapper used by preview and
+// proposal. The Trigger member refs the canonical Trigger component.
+func triggerRequestSchema() *huma.Schema {
+	return &huma.Schema{
+		Type: huma.TypeObject, AdditionalProperties: false, Required: []string{triggerMemberKey},
+		Properties: map[string]*huma.Schema{
+			triggerMemberKey: {Ref: "#/components/schemas/AutomationTrigger"},
+			"range": {
+				Type: huma.TypeObject, AdditionalProperties: false,
+				Required: []string{"from", "to"},
+				Properties: map[string]*huma.Schema{
+					"from": {Type: huma.TypeString, Format: dateTimeSchemaFormat},
+					"to":   {Type: huma.TypeString, Format: dateTimeSchemaFormat},
+				},
+			},
+		},
+	}
+}

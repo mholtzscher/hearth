@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { ComponentProps } from "react";
 import { expect, fn, userEvent, waitFor } from "storybook/test";
 
+import { detectionSummaries } from "../../../.storybook/automation-detection-fixtures";
 import {
   goodnightLockFailedId as lockFailedId,
   goodnightWeek,
@@ -161,6 +162,25 @@ export const Goodnight: Story = {
     ).toBeVisible();
     await expect(
       canvas.getByText(/started by hand, check bypassed/u)
+    ).toBeVisible();
+  },
+};
+
+/** A detection's holds are unusual starts, so each row says which one began it. */
+export const DetectionCauses: Story = {
+  args: {
+    // History arrives newest first, so the merged fixtures are sorted the same way.
+    summaries: [...hallwayWeek, ...detectionSummaries].toSorted((a, b) =>
+      b.recorded_at.localeCompare(a.recorded_at)
+    ),
+  },
+  play: async ({ canvas, canvasElement }) => {
+    await rowsReady(canvasElement);
+    await expect(
+      canvas.getByText(/started after a held availability/u)
+    ).toBeVisible();
+    await expect(
+      canvas.getByText(/started after a held Baseline/u)
     ).toBeVisible();
   },
 };

@@ -40,6 +40,26 @@ func newRunValues(run Run) (*runValues, error) {
 			"due_at":     cause.Evidence.DueAt,
 		}
 		trigger["evidence"] = detail
+	case HeldBaselineCause:
+		detail = map[string]any{
+			"trigger_id": cause.Evidence.TriggerID,
+			"started_at": cause.Evidence.StartedAt,
+			"due_at":     cause.Evidence.DueAt,
+			"value":      cause.Evidence.Value,
+			"threshold":  cause.Evidence.Threshold,
+		}
+		trigger["kind"] = string(TriggerKindHeldBaseline)
+		trigger["evidence"] = detail
+	case HeldAvailabilityCause:
+		detail = map[string]any{
+			"trigger_id":  cause.Evidence.TriggerID,
+			"started_at":  cause.Evidence.StartedAt,
+			"due_at":      cause.Evidence.DueAt,
+			"status":      string(cause.Evidence.Status),
+			"reason_code": cause.Evidence.ReasonCode,
+		}
+		trigger["kind"] = string(TriggerKindHeldAvailability)
+		trigger["evidence"] = detail
 	case DeviceFactCause:
 		switch fact := cause.Fact.(type) {
 		case ObservationFact:
@@ -59,6 +79,8 @@ func newRunValues(run Run) (*runValues, error) {
 		case EntityEventFact:
 			detail = map[string]any{"fact_id": fact.FactID, "family": "entity_event", "entity_id": fact.EntityID,
 				"emitted_at": fact.EmittedAt, "event_id": fact.EventID, "name": fact.Name}
+		case AvailabilityFact:
+			return nil, &exprvalue.Failure{Code: "expression_value_invalid"}
 		}
 		trigger["fact"] = detail
 	default:

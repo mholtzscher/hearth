@@ -34,7 +34,8 @@ const entity = (
   id: string,
   type: string,
   name: string,
-  quantities?: Entity["quantities"]
+  quantities?: Entity["quantities"],
+  support: Record<string, unknown> = {}
 ): Entity => ({
   id,
   device_id: "dev_test",
@@ -50,7 +51,7 @@ const entity = (
     since: "2026-11-09T10:00:00Z",
     evidence_at: "2026-11-09T10:00:00Z",
   },
-  support: { state: {}, operations: {} },
+  support: { state: support, operations: {} },
   quantities,
   state: null,
 });
@@ -63,7 +64,21 @@ const entities = [
   entity("outside", "temperature", "Outdoor temperature", {
     "": { unit: "Cel", label: "°C", fraction_digits: 1 },
   }),
+  entity("us-outside", "temperature", "Porch temperature", {
+    "": { unit: "[degF]", label: "°F", fraction_digits: 1 },
+  }),
+  entity("attic", "temperature", "Attic temperature", {
+    "": { unit: "K", label: "K", fraction_digits: 1 },
+  }),
   entity("button", "enumevent", "Button"),
+  entity("air", "binarysensor", "Office air sensor"),
+  entity(
+    "co2",
+    "numericsensor",
+    "Bedroom CO2",
+    { "": { unit: "ppm", label: "ppm", fraction_digits: 0 } },
+    { unit: "ppm" }
+  ),
 ];
 const facts: PlainFacts = {
   entity: (id) => entities.find((item) => item.id === id),
@@ -671,6 +686,62 @@ describe(readingsPhrase, () => {
 });
 
 describe(causeWords, () => {
+  const causeTriggers = [
+    {
+      id: "held",
+      kind: "held_state" as const,
+      entity_id: "lock",
+      comparisons: [
+        { value_pointer: "", operator: "eq" as const, operand: "unlocked" },
+      ],
+      for_seconds: 300,
+    },
+    {
+      id: "air-offline",
+      kind: "held_availability" as const,
+      entity_id: "air",
+      statuses: ["unavailable" as const, "unknown" as const],
+      for_seconds: 3600,
+    },
+    {
+      id: "co2-unusual",
+      kind: "held_baseline" as const,
+      entity_id: "co2",
+      value_pointer: "",
+      direction: "above" as const,
+      deviations: 3.5,
+      for_seconds: 1800,
+    },
+    {
+      id: "porch-cold",
+      kind: "held_baseline" as const,
+      entity_id: "us-outside",
+      value_pointer: "",
+      direction: "below" as const,
+      deviations: 3,
+      for_seconds: 1800,
+    },
+    {
+      id: "attic-cold",
+      kind: "held_baseline" as const,
+      entity_id: "attic",
+      value_pointer: "",
+      direction: "below" as const,
+      deviations: 3,
+      for_seconds: 1800,
+    },
+  ];
+  const availabilityCause: Parameters<typeof causeWords>[1] = {
+    kind: "held_availability",
+    evidence: {
+      trigger_id: "air-offline",
+      started_at: "2026-11-09T09:00:00Z",
+      due_at: "2026-11-09T10:00:00Z",
+      status: "unavailable",
+      reason_code: "device_unreachable",
+    },
+  };
+
   it.each<[string, Parameters<typeof causeWords>[1], string]>([
     ["a schedule", { kind: "schedule" }, "Started by its schedule"],
     ["a manual start", { kind: "manual" }, "Started by hand"],
@@ -739,22 +810,151 @@ describe(causeWords, () => {
       },
       "Started: Lock has been unlocked for 5 minutes",
     ],
+    [
+      "a held availability",
+      availabilityCause,
+      "Started: Office air sensor has been unavailable or unknown for 1 hour; unavailable (device_unreachable)",
+    ],
+    [
+      "a held availability with an empty reason code",
+      {
+        kind: "held_availability",
+        evidence: {
+          trigger_id: "air-offline",
+          started_at: started,
+          due_at: finished,
+          status: "unknown",
+          reason_code: "",
+        },
+      },
+      "Started: Office air sensor has been unavailable or unknown for 1 hour; unknown",
+    ],
+    [
+      "a held availability whose Trigger is no longer listed",
+      {
+        kind: "held_availability",
+        evidence: {
+          trigger_id: "gone",
+          started_at: started,
+          due_at: finished,
+          status: "unknown",
+          reason_code: "",
+        },
+      },
+      "Started after a held availability: unknown",
+    ],
+    [
+      "a held Baseline",
+      {
+        kind: "held_baseline",
+        evidence: {
+          trigger_id: "co2-unusual",
+          started_at: started,
+          due_at: finished,
+          value: 2104,
+          threshold: 1561,
+          baseline: {
+            hour_start: started,
+            center: 1198,
+            spread: 104,
+            samples: 12,
+            from: "2026-10-28T10:00:00Z",
+          },
+        },
+      },
+      "Started: Bedroom CO2 has stayed more than 3.5 deviations above its Baseline for 30 minutes. Reading 2,104 ppm against a threshold of 1,561 ppm (Baseline 1,198 ± 104 ppm from 12 earlier days)",
+    ],
+    [
+      "a held Baseline in the household's Fahrenheit",
+      {
+        kind: "held_baseline",
+        evidence: {
+          trigger_id: "porch-cold",
+          started_at: started,
+          due_at: finished,
+          value: 21_500,
+          threshold: 24_000,
+          baseline: {
+            hour_start: started,
+            center: 20_000,
+            spread: 5000,
+            samples: 12,
+            from: "2026-10-28T10:00:00Z",
+          },
+        },
+      },
+      "Started: Porch temperature has stayed more than 3 deviations below its Baseline for 30 minutes. Reading 70.7 °F against a threshold of 75.2 °F (Baseline 68 ± 9 °F from 12 earlier days)",
+    ],
+    [
+      "a held Baseline with no display conversion",
+      {
+        kind: "held_baseline",
+        evidence: {
+          trigger_id: "attic-cold",
+          started_at: started,
+          due_at: finished,
+          value: 21_500,
+          threshold: 24_000,
+          baseline: {
+            hour_start: started,
+            center: 20_000,
+            spread: 5000,
+            samples: 12,
+            from: "2026-10-28T10:00:00Z",
+          },
+        },
+      },
+      "Started: Attic temperature has stayed more than 3 deviations below its Baseline for 30 minutes. Reading 21,500 mCel against a threshold of 24,000 mCel (Baseline 20,000 ± 5,000 mCel from 12 earlier days)",
+    ],
+    [
+      "a held Baseline whose Trigger is no longer listed",
+      {
+        kind: "held_baseline",
+        evidence: {
+          trigger_id: "gone",
+          started_at: started,
+          due_at: finished,
+          value: 2104,
+          threshold: 1561,
+          baseline: {
+            hour_start: started,
+            center: 1198,
+            spread: 104,
+            samples: 12,
+            from: "2026-10-28T10:00:00Z",
+          },
+        },
+      },
+      "Started after a held Baseline. Reading 2,104 against a threshold of 1,561 (Baseline 1,198 ± 104 from 12 earlier days)",
+    ],
   ])("words %s", (_, cause, expected) => {
+    expect(text(causeWords(facts, cause, causeTriggers))).toBe(expected);
+  });
+
+  it("places a held availability's evidence in household time", () => {
     expect(
       text(
-        causeWords(facts, cause, [
-          {
-            id: "held",
-            kind: "held_state",
-            entity_id: "lock",
-            comparisons: [
-              { value_pointer: "", operator: "eq", operand: "unlocked" },
-            ],
-            for_seconds: 300,
-          },
-        ])
+        causeWords(facts, availabilityCause, causeTriggers, "America/New_York")
       )
-    ).toBe(expected);
+    ).toBe(
+      "Started: Office air sensor has been unavailable or unknown for 1 hour; unavailable (device_unreachable) at 5:00 AM, held since 4:00 AM"
+    );
+  });
+
+  it("dates a multi-day hold's two ends on their household days", () => {
+    const cause: Parameters<typeof causeWords>[1] = {
+      kind: "held_availability",
+      evidence: {
+        trigger_id: "air-offline",
+        started_at: "2026-11-07T22:00:00Z",
+        due_at: "2026-11-09T10:00:00Z",
+        status: "unavailable",
+        reason_code: "device_unreachable",
+      },
+    };
+    expect(text(causeWords(facts, cause, causeTriggers, zone))).toMatch(
+      /unavailable \(device_unreachable\) at Nov\s9,\s5:00\sAM, held since Nov\s7,\s5:00\sPM$/u
+    );
   });
 });
 

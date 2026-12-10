@@ -28,6 +28,16 @@ func (seam *blockingAutomationDevices) ValidateObservationTrigger(context.Contex
 	return nil
 }
 
+func (seam *blockingAutomationDevices) ValidateNumericHistoryField(context.Context, devices.EntityID, string) error {
+	return nil
+}
+
+func (seam *blockingAutomationDevices) HistoryFieldInfo(
+	context.Context, devices.EntityID, string,
+) (devices.HistoryFieldInfo, error) {
+	return devices.HistoryFieldInfo{Kind: devices.StateFieldNumeric}, nil
+}
+
 func (seam *blockingAutomationDevices) ValidateConditionEntity(context.Context, devices.EntityID) error {
 	return nil
 }

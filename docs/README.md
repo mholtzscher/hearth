@@ -45,6 +45,7 @@ work or proposals awaiting an owner decision.
 - [Automation expressions](reference/automation-expressions.md): for Automation authors. Which values and evaluation semantics are available?
 - [Scheduled Triggers](reference/automation-schedules.md): for Automation authors. Which cron forms and clock-admission rules apply?
 - [Step execution storage](reference/automation-step-executions.md): for API and storage implementers. What does the sparse execution trace prove?
+- [Trigger previews and threshold proposals](reference/automation-trigger-previews.md): for Automation authors and API clients. How do I estimate a hold Trigger and choose its threshold before saving it?
 - [Agent-first dashboards](reference/dashboards.md): for UI and client developers. How do view bindings, cards and controls behave?
 - [History queries](reference/history-queries.md): for API clients. What do numeric buckets, coverage and query errors mean?
 - [Ingress dispositions](reference/ingress-disposition-contracts.md): for transport maintainers. Why do Observation, Entity Event and availability faults have different recovery policies?
@@ -91,3 +92,4 @@ Records describe decisions at their historical point, not a second current contr
 - [Distinguish observed settings from stateless dispatched actions](adr/0027-distinguish-observed-settings-from-stateless-actions.md)
 - [Allow a stateful HomeKit bridge Adapter](adr/0028-allow-a-stateful-homekit-bridge-adapter.md)
 - [Adopt a shared motion vocabulary for the dashboard](adr/0029-adopt-a-shared-motion-vocabulary.md)
+- [Publish availability changes as Device Facts](adr/0030-publish-availability-changes-as-device-facts.md)

@@ -4,8 +4,35 @@ package agenteval //nolint:testpackage // The self-test drives the worker with i
 
 import (
 	"path/filepath"
+	"runtime"
 	"testing"
 )
+
+// newTrialSlots bounds how many households one self-test runs at once on a
+// large machine. Each trial starts Core, a broker and the simulator; running one
+// per CPU starves them enough that Core's bounded shutdown drains miss their
+// deadlines. The two self-tests run in parallel, so each takes an eighth of the
+// CPUs. Below 16 CPUs Go's own -parallel limit is already small enough, and a
+// subtest waiting here would hold one of its scarce parallel slots, so there is
+// no extra bound.
+func newTrialSlots() chan struct{} {
+	slots := runtime.GOMAXPROCS(0) / 8
+	if slots < 2 {
+		return nil
+	}
+	return make(chan struct{}, slots)
+}
+
+// acquireTrialSlot waits for a free household slot, when slots bounds them, and
+// releases it when the test ends.
+func acquireTrialSlot(t *testing.T, slots chan struct{}) {
+	t.Helper()
+	if slots == nil {
+		return
+	}
+	slots <- struct{}{}
+	t.Cleanup(func() { <-slots })
+}
 
 // TestScenarioReferencesPass replays every scenario's reference trajectory
 // through production Core and the scripted simulator. A failure means a
@@ -17,9 +44,11 @@ func TestScenarioReferencesPass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	slots := newTrialSlots()
 	for _, scenario := range scenarios {
 		t.Run(scenario.ID, func(t *testing.T) {
 			t.Parallel()
+			acquireTrialSlot(t, slots)
 			record := RunTrial(t.Context(), TrialOptions{
 				Scenario: scenario, SimulatorConfig: filepath.Join(root, "household.simulator.yaml"),
 				Model: NewScriptedModel(scenario.Reference), Dir: t.TempDir(), Revision: "selftest",
@@ -50,9 +79,11 @@ func TestScenarioChecksRejectInertAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	slots := newTrialSlots()
 	for _, scenario := range scenarios {
 		t.Run(scenario.ID, func(t *testing.T) {
 			t.Parallel()
+			acquireTrialSlot(t, slots)
 			inert := "OK."
 			steps := make([]ScriptStep, len(scenario.Turns))
 			for index := range steps {

@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import type { JsonPath } from "../../api/automation-json";
+import type { AutomationTrigger } from "../../api/types";
 import { Button } from "../../components/button";
 import { NativeSelect } from "../../components/native-select";
 import {
@@ -19,6 +20,19 @@ const actions = "mt-2.5 flex flex-wrap items-center justify-start gap-3";
 const summary =
   "min-h-9 cursor-pointer py-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring focus-visible:outline-offset-3";
 const paragraph = "my-[5px] text-label text-muted-foreground";
+
+/** Every Trigger kind this form can author and edit, in menu order. */
+const FORM_TRIGGER_KINDS = [
+  "cron",
+  "observation",
+  "entity_event",
+  "held_state",
+] as const;
+type FormTriggerKind = (typeof FORM_TRIGGER_KINDS)[number];
+const isFormTriggerKind = (
+  kind: AutomationTrigger["kind"]
+): kind is FormTriggerKind =>
+  FORM_TRIGGER_KINDS.includes(kind as FormTriggerKind);
 
 const Comparisons = ({
   ctx,
@@ -136,6 +150,8 @@ export const TriggerEditor = ({ ctx }: { ctx: Context }) => {
       )}
       {triggers.map((trigger, index) => {
         const path: JsonPath = ["triggers", index];
+        // Every kind this form owns; another build's kind stays read-only.
+        const formEditable = isFormTriggerKind(trigger.kind);
         return (
           <details
             className="border-border border-t py-1"
@@ -146,7 +162,12 @@ export const TriggerEditor = ({ ctx }: { ctx: Context }) => {
               {trigger.kind.replaceAll("_", " ")} · {trigger.id}
             </summary>
             <div className={fields}>
-              {trigger.kind !== "cron" && (
+              {!formEditable && (
+                <p className={paragraph}>
+                  This Trigger kind is read-only here. Edit it in the JSON view.
+                </p>
+              )}
+              {formEditable && trigger.kind !== "cron" && (
                 <Select
                   ctx={ctx}
                   path={[...path, "entity_id"]}
@@ -231,13 +252,11 @@ export const TriggerEditor = ({ ctx }: { ctx: Context }) => {
             value={kind}
             onChange={(event) => setKind(event.target.value)}
           >
-            {["cron", "observation", "entity_event", "held_state"].map(
-              (value) => (
-                <option key={value} value={value}>
-                  {value.replaceAll("_", " ")}
-                </option>
-              )
-            )}
+            {FORM_TRIGGER_KINDS.map((value) => (
+              <option key={value} value={value}>
+                {value.replaceAll("_", " ")}
+              </option>
+            ))}
           </NativeSelect>
         </label>
         <Button

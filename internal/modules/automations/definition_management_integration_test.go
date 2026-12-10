@@ -22,7 +22,8 @@ type definitionTestRepository struct {
 var _ automations.Repository = (*definitionTestRepository)(nil)
 
 func (*definitionTestRepository) AdmitDeviceFact(
-	context.Context, automations.DeviceFact, devices.EntityStateSnapshot, time.Time, time.Time,
+	context.Context, automations.DeviceFact, devices.EntityStateSnapshot, automations.Baselines,
+	time.Time, time.Time,
 ) (automations.AdmissionResult, error) {
 	return automations.AdmissionResult{}, errRuntimePersistenceUnavailable
 }

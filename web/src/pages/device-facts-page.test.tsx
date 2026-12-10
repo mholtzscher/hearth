@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { StrictMode } from "react";
@@ -15,6 +16,7 @@ import {
   pagedCollection,
 } from "../api/collection-fetch-fake.ts";
 import type {
+  AvailabilityFactData,
   DeviceFact,
   DeviceFactSnapshot,
   ObservationFactData,
@@ -131,6 +133,52 @@ vi.mock(import("../api/device-facts.ts"), async (importOriginal) => {
   };
 });
 
+const availabilityFact = (): DeviceFact => {
+  const factId = "fct_ecowitt_availability_unavailable";
+  const data: AvailabilityFactData = {
+    entity_id: fixtures.targetEntityId,
+    status: "unavailable",
+    previous_status: "available",
+    source: "adapter_health",
+    reason_code: "device_unreachable",
+    receive_order: 3,
+    observed_at: SEEN_AT,
+  };
+  return {
+    id: factId,
+    family: "availability",
+    variant: "unavailable",
+    subject: `hearth.v1.core.fact.entity.${fixtures.targetEntityId}.availability.unavailable`,
+    entityId: fixtures.targetEntityId,
+    envelope: {
+      id: factId,
+      schema: "urn:hearth:schema:availability-fact:v1",
+      emitted_at: "2026-02-01T10:15:30.000Z",
+      correlation_id: "cor_ecowitt_weather_station",
+      causation_id: "hlt_3",
+      data,
+    },
+    data,
+    rawPayload: {
+      id: factId,
+      schema: "urn:hearth:schema:availability-fact:v1",
+      emitted_at: "2026-02-01T10:15:30.000Z",
+      correlation_id: "cor_ecowitt_weather_station",
+      causation_id: "hlt_3",
+      data,
+    },
+    streamSequence: 13,
+    brokerStoredAt: "2026-02-01T10:15:30.050Z",
+    consumer: "hearth-device-facts-snapshot-test",
+    deliveryCount: 1,
+    deliveredBy: "snapshot",
+    deliveredAt: "2026-02-01T10:15:31.000Z",
+    headers: { "Nats-Msg-Id": [factId] },
+    msgIdHeader: factId,
+    warnings: [],
+  };
+};
+
 /** Collection reads the fake served for one path, in order. */
 const requestsForPath = (requests: string[], path: string): string[] =>
   requests.filter((url) => url.startsWith(`${path}?`));
@@ -202,6 +250,29 @@ const buildDeviceFixtures = (): Device[] => {
     name_override: null,
   };
   return devices;
+};
+
+/** Render one observation and one availability fact, filtered to availability. */
+const renderAvailabilityRow = async (): Promise<HTMLTableRowElement> => {
+  installCollectionFetch({
+    "/v1/entities": pagedCollection(buildEntityFixtures(), PAGE_SIZE),
+    "/v1/devices": pagedCollection(buildDeviceFixtures(), PAGE_SIZE),
+  });
+  vi.mocked(readDeviceFactSnapshot).mockResolvedValueOnce({
+    ...fixtures.snapshot,
+    facts: [availabilityFact(), ...fixtures.snapshot.facts],
+  });
+  render(<DeviceFactsPage />);
+  const family = screen.getByRole("group", { name: "Family" });
+  fireEvent.click(within(family).getByRole("button", { name: "Availability" }));
+  await waitFor(() =>
+    expect(screen.getAllByText(fixtures.targetEntityName)).toHaveLength(1)
+  );
+  const row = screen.getByText(fixtures.targetEntityName).closest("tr");
+  if (!row) {
+    throw new Error("the availability fact row did not render");
+  }
+  return row;
 };
 
 describe("DeviceFactsPage entity and device enrichment", () => {
@@ -283,6 +354,71 @@ describe("DeviceFactsPage entity and device enrichment", () => {
       (screen.getByRole("combobox", { name: "Row cap" }) as HTMLSelectElement)
         .value
     ).toBe("25");
+  });
+
+  it("renders and filters an availability fact", async () => {
+    installCollectionFetch({
+      "/v1/entities": pagedCollection(buildEntityFixtures(), PAGE_SIZE),
+      "/v1/devices": pagedCollection(buildDeviceFixtures(), PAGE_SIZE),
+    });
+    vi.mocked(readDeviceFactSnapshot).mockResolvedValueOnce({
+      ...fixtures.snapshot,
+      facts: [availabilityFact(), ...fixtures.snapshot.facts],
+    });
+
+    render(<DeviceFactsPage />);
+
+    const family = screen.getByRole("group", { name: "Family" });
+    expect(
+      within(family).getByRole("button", { name: "Availability" })
+    ).not.toBeNull();
+    await waitFor(() =>
+      expect(screen.getAllByText(fixtures.targetEntityName)).toHaveLength(2)
+    );
+
+    fireEvent.click(
+      within(family).getByRole("button", { name: "Availability" })
+    );
+    await waitFor(() =>
+      expect(screen.getAllByText(fixtures.targetEntityName)).toHaveLength(1)
+    );
+    expect(
+      within(
+        screen.getByRole("group", { name: "Disposition (observations only)" })
+      )
+        .getAllByRole("button")
+        .every((button) => (button as HTMLButtonElement).disabled)
+    ).toBeTruthy();
+
+    const row = screen.getByText(fixtures.targetEntityName).closest("tr");
+    expect({
+      family: row?.textContent?.includes("availability"),
+      status: row?.textContent?.includes("unavailable"),
+      previous: row?.textContent?.includes("was available"),
+    }).toStrictEqual({ family: true, status: true, previous: true });
+  });
+
+  it("shows an availability fact's status evidence", async () => {
+    const row = await renderAvailabilityRow();
+    fireEvent.click(row);
+
+    expect({
+      status: screen.getByText("Status").nextElementSibling?.textContent,
+      previous:
+        screen.getByText("Previous status").nextElementSibling?.textContent,
+      source: screen.getByText("Source").nextElementSibling?.textContent,
+      reason: screen.getByText("Reason code").nextElementSibling?.textContent,
+      observed: screen.getByText("Observed at").nextElementSibling?.textContent,
+      causation:
+        screen.getByText("Causation id").nextElementSibling?.textContent,
+    }).toStrictEqual({
+      status: "unavailable (effective Entity availability after this change)",
+      previous: "available",
+      source: "adapter_health",
+      reason: "device_unreachable",
+      observed: SEEN_AT,
+      causation: "hlt_3 (durable health transition)",
+    });
   });
 
   it("names an entity and device that only appear on a later collection page", async () => {

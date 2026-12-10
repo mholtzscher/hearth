@@ -115,13 +115,14 @@ func (repository *replacingAdmissionRepository) AdmitDeviceFact(
 	ctx context.Context,
 	fact automations.DeviceFact,
 	snapshot devices.EntityStateSnapshot,
+	baselines automations.Baselines,
 	now time.Time,
 	startupAt time.Time,
 ) (automations.AdmissionResult, error) {
 	if repository.attempts.Add(1) == 1 && repository.replace != nil {
 		repository.replace()
 	}
-	return repository.Repository.AdmitDeviceFact(ctx, fact, snapshot, now, startupAt)
+	return repository.Repository.AdmitDeviceFact(ctx, fact, snapshot, baselines, now, startupAt)
 }
 
 // DecideConditions maps a true, false, or unknown evaluation to the admission

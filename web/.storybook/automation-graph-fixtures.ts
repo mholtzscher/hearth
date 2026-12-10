@@ -134,6 +134,19 @@ const graphEntities: Entity[] = [
   graphEntity(713, 713, "Away mode", "power", false),
   graphEntity(714, 713, "Guest mode", "power", false),
   graphEntity(715, 712, "Contact", "binarysensor", true),
+  graphEntity(716, 710, "Office air sensor", "binarysensor", true),
+  graphEntity(
+    717,
+    710,
+    "Bedroom CO2",
+    "numericsensor",
+    2104,
+    {},
+    {
+      state: { unit: "ppm" },
+      quantities: { "": { unit: "ppm", label: "ppm", fraction_digits: 0 } },
+    }
+  ),
 ];
 
 /** A cron Trigger, one admission Condition and a straight line of Steps. */

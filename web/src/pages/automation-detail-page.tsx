@@ -122,6 +122,23 @@ const triggerDescription = (trigger: AutomationTrigger): ReactNode => {
         </>
       );
     }
+    case "held_availability": {
+      return (
+        <>
+          statuses {trigger.statuses.join(", ")} · held for{" "}
+          <span>{trigger.for_seconds} seconds</span>
+        </>
+      );
+    }
+    case "held_baseline": {
+      return (
+        <>
+          {trigger.value_pointer || "value"} {trigger.direction}{" "}
+          {trigger.deviations} deviations · held for{" "}
+          <span>{trigger.for_seconds} seconds</span>
+        </>
+      );
+    }
     case "observation": {
       return (
         <>
@@ -644,6 +661,17 @@ const deviceFactRows = (
   }
 };
 
+/** The rows every hold cause records: which Trigger held, and its window. */
+const holdRows = (evidence: {
+  trigger_id: string;
+  started_at: string;
+  due_at: string;
+}): [string, ReactNode][] => [
+  ["Held trigger", evidence.trigger_id],
+  ["Hold started", evidence.started_at],
+  ["Hold due", evidence.due_at],
+];
+
 const causeRows = (
   cause: AutomationAdmissionCause,
   labels: ReadonlyMap<string, string>
@@ -688,10 +716,26 @@ const causeRows = (
       return deviceFactRows(cause.fact, labels);
     }
     case "held_state": {
+      return holdRows(cause.evidence);
+    }
+    case "held_availability": {
       return [
-        ["Held trigger", cause.evidence.trigger_id],
-        ["Hold started", cause.evidence.started_at],
-        ["Hold due", cause.evidence.due_at],
+        ...holdRows(cause.evidence),
+        ["Availability", cause.evidence.status],
+        ["Availability reason", cause.evidence.reason_code || "—"],
+      ];
+    }
+    case "held_baseline": {
+      const { baseline } = cause.evidence;
+      return [
+        ...holdRows(cause.evidence),
+        ["Reading", cause.evidence.value],
+        ["Threshold", cause.evidence.threshold],
+        ["Baseline center", baseline.center],
+        ["Baseline spread", baseline.spread],
+        ["Baseline samples", baseline.samples],
+        ["Baseline hour start", baseline.hour_start],
+        ["Baseline from", baseline.from],
       ];
     }
     default: {

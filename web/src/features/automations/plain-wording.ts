@@ -5,8 +5,10 @@ import type {
   AutomationStep,
   AutomationTrigger,
   Entity,
+  HeldBaselineEvidence,
 } from "../../api/types";
 import { stateField, resolveQuantity } from "../views/bindings/state-fields";
+import { unitConversion } from "../views/bindings/unit-conversion";
 import { stateWords } from "../views/bindings/words";
 import { playbackWords } from "../views/cards/media-player/words";
 import { activityWords, modeWords } from "../views/cards/thermostat/words";
@@ -44,6 +46,8 @@ export interface PlainFacts {
 
 /** Keeps a number and its unit on one line, as "40 %". */
 const nbsp = "\u00A0";
+/** Fraction digits for a canonical value whose displayed unit has no conversion. */
+const UNSCALED_FRACTION_DIGITS = 6;
 const lowerFirst = (text: string) =>
   /^[A-Z][a-z]/u.test(text) ? text[0].toLowerCase() + text.slice(1) : text;
 const list = (items: string[], conjunction: "and" | "or") =>
@@ -240,16 +244,21 @@ const valueWords = (
   return words === undefined ? undefined : lowerFirst(words);
 };
 
+interface QuantityParts {
+  value: number;
+  label: string | undefined;
+}
+
 /**
- * A canonical operand in the Entity's household unit. Definitions hold
- * canonical numbers; the shown unit is used only when it is the canonical unit
- * or an exact metric rescaling of it (milli-Celsius to Celsius).
+ * A canonical number in the Entity's household unit, when the shown unit is
+ * the canonical unit or an exact metric rescaling of it (milli-Celsius to
+ * Celsius). Definitions hold canonical numbers.
  */
-export const quantityWords = (
+const quantityParts = (
   entity: Entity,
   pointer: string,
   operand: unknown
-): string | undefined => {
+): QuantityParts | undefined => {
   const field = stateField(sourceOf(entity, pointer));
   if (
     !field ||
@@ -276,7 +285,156 @@ export const quantityWords = (
   } else {
     return undefined;
   }
-  return shown.label ? `${value}${nbsp}${shown.label}` : String(value);
+  return {
+    value,
+    label: shown.label || undefined,
+  };
+};
+
+/** A number at its household precision, grouped as the household writes it. */
+const groupedValue = (value: number, digits: number): string =>
+  new Intl.NumberFormat(undefined, {
+    maximumFractionDigits: digits,
+    minimumFractionDigits: 0,
+  }).format(value);
+/** A number this build cannot place in a unit, still grouped as the household writes it. */
+const groupedNumber = (value: number): string =>
+  groupedValue(value, UNSCALED_FRACTION_DIGITS);
+
+interface EvidenceQuantity {
+  /** The absolute value in the household's displayed unit. */
+  absolute: number;
+  /** The shown unit's scale, for a difference such as a Baseline spread. */
+  scale: number;
+  label: string;
+  digits: number;
+}
+
+/**
+ * A canonical evidence number in the household's displayed unit, using the
+ * dashboard's own Core conversions. Without a conversion, the number keeps its
+ * canonical unit code rather than appearing unitless.
+ */
+const evidenceQuantity = (
+  entity: Entity,
+  pointer: string,
+  value: number
+): EvidenceQuantity | undefined => {
+  const field = stateField(sourceOf(entity, pointer));
+  if (
+    !field ||
+    (field.value_type !== "number" && field.value_type !== "integer")
+  ) {
+    return undefined;
+  }
+  let canonical: string;
+  try {
+    canonical = resolveQuantity(field, entity.support).unit;
+  } catch {
+    return undefined;
+  }
+  const shown = entity.quantities?.[pointer];
+  if (!shown) {
+    return undefined;
+  }
+  const affine = unitConversion(canonical, shown.unit);
+  if (!affine) {
+    return {
+      absolute: value,
+      scale: 1,
+      label: canonical,
+      digits: UNSCALED_FRACTION_DIGITS,
+    };
+  }
+  return {
+    absolute: affine.scale * value + affine.offset,
+    scale: affine.scale,
+    label: shown.label || shown.unit,
+    digits: shown.fraction_digits,
+  };
+};
+
+/** A canonical operand in words, as "20 °C". */
+export const quantityWords = (
+  entity: Entity,
+  pointer: string,
+  operand: unknown
+): string | undefined => {
+  const parts = quantityParts(entity, pointer, operand);
+  return (
+    parts &&
+    (parts.label ? `${parts.value}${nbsp}${parts.label}` : String(parts.value))
+  );
+};
+
+/**
+ * A canonical reading in words at its household precision, as "2,104 ppm".
+ * Evidence uses the household's grouping, unlike a comparison operand.
+ */
+export const quantityReadingWords = (
+  entity: Entity,
+  pointer: string,
+  value: unknown
+): string | undefined => {
+  if (typeof value !== "number") {
+    return undefined;
+  }
+  const parts = evidenceQuantity(entity, pointer, value);
+  return (
+    parts &&
+    `${groupedValue(parts.absolute, parts.digits)}${nbsp}${parts.label}`
+  );
+};
+
+/** A Baseline's center and spread share one unit, as "1,198 ± 104 ppm". */
+const baselineSpreadWords = (
+  facts: PlainFacts,
+  entityId: string | undefined,
+  pointer: string,
+  center: number,
+  spread: number
+): string => {
+  const entity = entityId ? facts.entity(entityId) : undefined;
+  const middle = entity ? evidenceQuantity(entity, pointer, center) : undefined;
+  const width = entity ? evidenceQuantity(entity, pointer, spread) : undefined;
+  if (middle && width && middle.label === width.label) {
+    // The center is absolute (unit offset applies); the spread is a difference.
+    const pair = `${groupedValue(middle.absolute, middle.digits)} ± ${groupedValue(
+      width.scale * spread,
+      width.digits
+    )}`;
+    return `${pair}${nbsp}${middle.label}`;
+  }
+  return `${groupedNumber(center)} ± ${groupedNumber(spread)}`;
+};
+
+/**
+ * The reading, threshold and Baseline a Baseline Trigger decided with, in the
+ * field's household unit, as "Reading 2,104 ppm against a threshold of 1,561
+ * ppm (Baseline 1,198 ± 104 from 12 earlier days)".
+ */
+export const baselineEvidenceWords = (
+  facts: PlainFacts,
+  entityId: string | undefined,
+  pointer: string,
+  evidence: HeldBaselineEvidence
+): string => {
+  const entity = entityId ? facts.entity(entityId) : undefined;
+  const reading = (value: number) =>
+    (entity && quantityReadingWords(entity, pointer, value)) ??
+    groupedNumber(value);
+  const { baseline } = evidence;
+  return `Reading ${reading(evidence.value)} against a threshold of ${reading(
+    evidence.threshold
+  )} (Baseline ${baselineSpreadWords(
+    facts,
+    entityId,
+    pointer,
+    baseline.center,
+    baseline.spread
+  )} from ${baseline.samples} earlier ${
+    baseline.samples === 1 ? "day" : "days"
+  })`;
 };
 
 const numericWords: Partial<
@@ -541,6 +699,41 @@ export const plainTrigger = (
           recognised.map((predicate) => predicate.words),
           "and"
         )} for ${automationDurationText(trigger.for_seconds * 1000)}`,
+      ];
+    }
+    case "held_availability": {
+      const entity = facts.entity(trigger.entity_id);
+      if (!entity || trigger.statuses.length === 0) {
+        return undefined;
+      }
+      return [
+        { entity: trigger.entity_id },
+        ` has been ${list(trigger.statuses, "or")} for ${automationDurationText(
+          trigger.for_seconds * 1000
+        )}`,
+      ];
+    }
+    case "held_baseline": {
+      const entity = facts.entity(trigger.entity_id);
+      if (!entity) {
+        return undefined;
+      }
+      const field = stateField(sourceOf(entity, trigger.value_pointer));
+      if (
+        !field ||
+        (field.value_type !== "number" && field.value_type !== "integer")
+      ) {
+        return undefined;
+      }
+      const name = trigger.value_pointer
+        ? fieldWords(trigger.value_pointer)
+        : undefined;
+      return [
+        { entity: trigger.entity_id },
+        ...(name ? [` ${name}`] : []),
+        ` has stayed more than ${trigger.deviations} deviations ${
+          trigger.direction === "above" ? "above" : "below"
+        } its Baseline for ${automationDurationText(trigger.for_seconds * 1000)}`,
       ];
     }
     case "observation": {

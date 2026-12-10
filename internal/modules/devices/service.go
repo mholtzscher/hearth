@@ -30,21 +30,23 @@ type Dependencies struct {
 
 // Stores groups persistence capabilities consumed by Service.
 type Stores struct {
-	Registration        RegistrationRepository
-	OwnedMappings       OwnedMappingRepository
-	AdapterReads        AdapterReader
-	AvailabilityHistory AvailabilityHistoryRepository
-	HealthProjection    HealthProjectionRepository
-	Availability        AvailabilityRepository
-	Reads               ReadRepository
-	HistoryRollups      HistoryRollupReader
-	StateChanges        StateChangeReader
-	Enablement          EnablementRepository
-	Metadata            MetadataRepository
-	Labels              LabelRepository
-	Commands            CommandLedger
-	Observations        ObservationRepository
-	EntityEvents        EntityEventRepository
+	Registration         RegistrationRepository
+	OwnedMappings        OwnedMappingRepository
+	AdapterReads         AdapterReader
+	AvailabilityHistory  AvailabilityHistoryRepository
+	HealthProjection     HealthProjectionRepository
+	Availability         AvailabilityRepository
+	Reads                ReadRepository
+	HistoryRollups       HistoryRollupReader
+	StateChanges         StateChangeReader
+	FieldMinuteExtremes  FieldMinuteExtremesReader
+	AvailabilityTimeline AvailabilityTimelineReader
+	Enablement           EnablementRepository
+	Metadata             MetadataRepository
+	Labels               LabelRepository
+	Commands             CommandLedger
+	Observations         ObservationRepository
+	EntityEvents         EntityEventRepository
 }
 
 type Service struct {

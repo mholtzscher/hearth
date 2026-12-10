@@ -15,16 +15,17 @@ var _ automations.AutomationDevices = (*devices.Service)(nil)
 var errRuntimePersistenceUnavailable = errors.New("automation runtime persistence is not available in D1 tests")
 
 type stubAutomationDevices struct {
-	observationError  error
-	conditionError    error
-	entityEventError  error
-	commandError      error
-	normalizedCommand devices.CommandParameters
-	observationCalls  []devices.EntityID
-	conditionCalls    []devices.EntityID
-	entityEventCalls  []string
-	commandCalls      []devices.CommandInput
-	observationValue  devices.Value
+	observationError    error
+	conditionError      error
+	entityEventError    error
+	commandError        error
+	normalizedCommand   devices.CommandParameters
+	observationCalls    []devices.EntityID
+	conditionCalls      []devices.EntityID
+	entityEventCalls    []string
+	commandCalls        []devices.CommandInput
+	observationValue    devices.Value
+	numericHistoryError error
 }
 
 func (stub *stubAutomationDevices) ValidateObservationTrigger(
@@ -66,6 +67,20 @@ func (stub *stubAutomationDevices) GetEntityStateSnapshot(
 		}
 	}
 	return devices.EntityStateSnapshot{Entries: entries}, nil
+}
+
+func (stub *stubAutomationDevices) ValidateNumericHistoryField(
+	_ context.Context, _ devices.EntityID, _ string,
+) error {
+	return stub.numericHistoryError
+}
+
+func (stub *stubAutomationDevices) HistoryFieldInfo(
+	context.Context,
+	devices.EntityID,
+	string,
+) (devices.HistoryFieldInfo, error) {
+	return devices.HistoryFieldInfo{Kind: devices.StateFieldNumeric}, nil
 }
 
 func (stub *stubAutomationDevices) ValidateEntityEventTrigger(

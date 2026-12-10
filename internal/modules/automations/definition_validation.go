@@ -185,10 +185,37 @@ func normalizeAutomationTriggerValue(trigger Trigger) (Trigger, error) {
 			EntityID: heldState.EntityID, Comparisons: cloneObservationComparisons(heldState.Comparisons),
 			ForSeconds: heldState.ForSeconds,
 		}
+	case HeldAvailabilityTrigger:
+		heldAvailability := body
+		normalized.Body = HeldAvailabilityTrigger{
+			EntityID:   heldAvailability.EntityID,
+			Statuses:   canonicalAvailabilityStatuses(heldAvailability.Statuses),
+			ForSeconds: heldAvailability.ForSeconds,
+		}
+	case HeldBaselineTrigger:
+		heldBaseline := body
+		normalized.Body = HeldBaselineTrigger{
+			EntityID:   heldBaseline.EntityID,
+			Pointer:    heldBaseline.Pointer,
+			Direction:  heldBaseline.Direction,
+			Deviations: heldBaseline.Deviations,
+			ForSeconds: heldBaseline.ForSeconds,
+		}
 	default:
 		return Trigger{}, invalid("unsupported Trigger body")
 	}
 	return normalized, nil
+}
+
+// canonicalAvailabilityStatuses copies a valid status set into canonical order.
+func canonicalAvailabilityStatuses(
+	statuses []devices.EntityAvailabilityStatus,
+) []devices.EntityAvailabilityStatus {
+	canonical := append([]devices.EntityAvailabilityStatus(nil), statuses...)
+	if len(canonical) > 1 {
+		slices.Sort(canonical)
+	}
+	return canonical
 }
 
 // canonicalDispositions copies a valid disposition set into canonical order.

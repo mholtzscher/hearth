@@ -24,7 +24,8 @@ func causeFact(cause automations.AdmissionCause) automations.DeviceFact {
 	switch cause := cause.(type) {
 	case automations.DeviceFactCause:
 		return cause.Fact
-	case automations.ManualCause, automations.HeldStateCause, automations.ScheduleCause, automations.InvocationCause:
+	case automations.ManualCause, automations.HeldStateCause, automations.HeldBaselineCause,
+		automations.HeldAvailabilityCause, automations.ScheduleCause, automations.InvocationCause:
 		return nil
 	default:
 		return nil

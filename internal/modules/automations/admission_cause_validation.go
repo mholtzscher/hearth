@@ -25,6 +25,10 @@ func ValidateAdmissionCause(cause AdmissionCause, matched []Trigger) error {
 		return validateFactCauseMatches(cause.Fact, matched)
 	case HeldStateCause:
 		return validateHeldCauseMatches(cause.Evidence, matched)
+	case HeldBaselineCause:
+		return validateHeldBaselineCauseMatches(cause.Evidence, matched)
+	case HeldAvailabilityCause:
+		return validateHeldAvailabilityCauseMatches(cause.Evidence, matched)
 	case ScheduleCause:
 		if len(matched) == 0 {
 			return invalid("schedule admission lacks matched Triggers")
@@ -32,7 +36,8 @@ func ValidateAdmissionCause(cause AdmissionCause, matched []Trigger) error {
 		for _, trigger := range matched {
 			switch trigger.Body.(type) {
 			case CronTrigger:
-			case ObservationTrigger, EntityEventTrigger, HeldStateTrigger:
+			case ObservationTrigger, EntityEventTrigger, HeldStateTrigger, HeldBaselineTrigger,
+				HeldAvailabilityTrigger:
 				return invalid("schedule admission matched non-Cron Trigger")
 			default:
 				return invalid("unsupported matched Trigger")
@@ -78,8 +83,54 @@ func validateFactCauseTrigger(fact DeviceFact, trigger Trigger) error {
 		if !ok || body.EntityID != fact.EntityID || body.EventName != fact.Name {
 			return invalid("Entity Event Fact matched wrong Trigger family or Entity")
 		}
+	case AvailabilityFact:
+		return invalid("Availability Fact carries no immediate admission cause")
 	default:
 		return invalid("unsupported retained Fact")
+	}
+	return nil
+}
+
+func validateHeldAvailabilityCauseMatches(evidence HeldAvailabilityEvidence, matched []Trigger) error {
+	if len(matched) != 1 || matched[0].ID != evidence.TriggerID {
+		return invalid("held-availability evidence disagrees with matched Trigger")
+	}
+	body, ok := matched[0].Body.(HeldAvailabilityTrigger)
+	if !ok || evidence.StartedAt.IsZero() || evidence.DueAt.IsZero() {
+		return invalid("invalid held-availability evidence")
+	}
+	duration, err := HeldStateDuration(body.ForSeconds)
+	if err != nil || !evidence.DueAt.Equal(evidence.StartedAt.Add(duration)) {
+		return invalid("held-availability window disagrees with Trigger duration")
+	}
+	if !MatchHeldAvailability(body, evidence.Status) {
+		return invalid("held-availability status disagrees with its Trigger")
+	}
+	return nil
+}
+
+func validateHeldBaselineCauseMatches(evidence HeldBaselineEvidence, matched []Trigger) error {
+	if len(matched) != 1 || matched[0].ID != evidence.TriggerID {
+		return invalid("held-baseline evidence disagrees with matched Trigger")
+	}
+	body, ok := matched[0].Body.(HeldBaselineTrigger)
+	if !ok || evidence.StartedAt.IsZero() || evidence.DueAt.IsZero() {
+		return invalid("invalid held-baseline evidence")
+	}
+	duration, err := HeldStateDuration(body.ForSeconds)
+	if err != nil || !evidence.DueAt.Equal(evidence.StartedAt.Add(duration)) {
+		return invalid("held-baseline window disagrees with Trigger duration")
+	}
+	if !isFinite(evidence.Value) || !isFinite(evidence.Threshold) ||
+		!isFinite(evidence.Baseline.Center) || !isFinite(evidence.Baseline.Spread) ||
+		evidence.Baseline.Samples < BaselineMinimumSamples || evidence.Baseline.Spread <= 0 ||
+		evidence.Baseline.HourStart.IsZero() || evidence.Baseline.From.IsZero() ||
+		evidence.Baseline.From.After(evidence.Baseline.HourStart) {
+		return invalid("invalid held-baseline Baseline or reading")
+	}
+	threshold := heldBaselineThreshold(body, evidence.Baseline)
+	if threshold != evidence.Threshold {
+		return invalid("held-baseline threshold disagrees with its Baseline")
 	}
 	return nil
 }

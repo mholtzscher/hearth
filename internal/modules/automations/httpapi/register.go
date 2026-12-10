@@ -25,4 +25,6 @@ func Register(api huma.API, service Automations, logger *slog.Logger) {
 	registerStartAutomationRun(api, handler)
 	registerListHistory(api, handler)
 	registerGetHistoryEntry(api, handler)
+	registerPreviewTrigger(api, handler)
+	registerProposeTrigger(api, handler)
 }

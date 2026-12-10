@@ -38,7 +38,44 @@ var (
 	// ErrAutomationConditionsBlocked reports that manual admission committed a
 	// Condition Skip instead of a Run.
 	ErrAutomationConditionsBlocked = errors.New("automation conditions prevented manual admission")
+	// ErrBaselineRequired reports Baseline keys the Service did not prepare before
+	// an admission transaction that needs them.
+	ErrBaselineRequired = errors.New("automation Baseline evidence is required")
+	// ErrPreviewInvalidQuery reports a malformed Trigger preview request.
+	ErrPreviewInvalidQuery = errors.New("automation trigger preview query is invalid")
+	// ErrPreviewInvalidTrigger reports a preview Trigger that fails definition validation.
+	ErrPreviewInvalidTrigger = errors.New("automation preview Trigger is invalid")
+	// ErrPreviewUnsupportedTriggerKind reports a preview Trigger that is not a hold.
+	ErrPreviewUnsupportedTriggerKind = errors.New("automation preview Trigger kind is unsupported")
+	// ErrPreviewUnsupportedField reports a value pointer whose catalogued type
+	// does not fit the comparison.
+	ErrPreviewUnsupportedField = errors.New("automation preview field is unsupported")
+	// ErrPreviewUnsupportedComparison reports eq or ne on a numeric field.
+	ErrPreviewUnsupportedComparison = errors.New("automation preview comparison is unsupported")
+	// ErrPreviewInvalidRange reports a range outside the retained observation window.
+	ErrPreviewInvalidRange = errors.New("automation preview range is invalid")
+	// ErrPreviewQueryLimit reports evidence wider than its row bound.
+	ErrPreviewQueryLimit = errors.New("automation preview evidence exceeds its row bound")
+	// ErrPreviewInsufficientHistory reports too little evidence to propose a value.
+	ErrPreviewInsufficientHistory = errors.New("automation proposal history is insufficient")
 )
+
+// BaselineRequiredError reports a definition-edit race between the Service's
+// Baseline pre-read and the admission transaction. Keys carries the
+// transaction's complete missing set.
+type BaselineRequiredError struct {
+	Keys []BaselineKey
+}
+
+// Error reports the fixed class message without echoing Baseline identities.
+func (*BaselineRequiredError) Error() string {
+	return "automation Baseline evidence is required"
+}
+
+// Is matches [ErrBaselineRequired] for [errors.Is].
+func (*BaselineRequiredError) Is(target error) bool {
+	return target == ErrBaselineRequired
+}
 
 // ConditionSnapshotRequiredError reports a definition-edit race between the
 // Service's State pre-read and the admission transaction. RequiredEntityIDs

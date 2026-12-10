@@ -50,6 +50,7 @@ func TestOpenAPIPublishesStrictCronDefinitionAndScheduleSources(t *testing.T) {
 		for _, raw := range []string{
 			`{"kind":"manual"}`, `{"kind":"schedule"}`,
 			`{"kind":"held_state","evidence":{"trigger_id":"held","started_at":"2026-10-04T10:00:00Z","due_at":"2026-10-04T10:01:00Z"}}`,
+			`{"kind":"held_baseline","evidence":{"trigger_id":"held","started_at":"2026-10-04T10:00:00Z","due_at":"2026-10-04T10:01:00Z","value":15,"threshold":12,"baseline":{"hour_start":"2026-10-04T10:00:00Z","center":10,"spread":1,"samples":20,"from":"2026-09-04T10:00:00Z"}}}`,
 			`{"kind":"device_fact","fact":{"family":"entity_event","fact_id":"fact","entity_id":"entity","emitted_at":"2026-10-04T10:00:00Z","event_id":"event","name":"pressed"}}`,
 		} {
 			if err := cause.Validate(exactJSONObject(t, raw)); err != nil {

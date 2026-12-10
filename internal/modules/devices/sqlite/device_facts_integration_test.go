@@ -46,6 +46,9 @@ func TestAcceptedObservationCommitsExactlyOnePendingDeviceFact(t *testing.T) {
 		t.Fatal(err)
 	}
 	entityID := binding.Entities[0].EntityID
+	// Registration establishes the effective availability baseline; only the
+	// family under test is asserted below.
+	clearDeviceFactOutbox(t, database)
 	correlationID, err := devices.NewCorrelationID()
 	if err != nil {
 		t.Fatal(err)
@@ -184,6 +187,7 @@ func TestAcceptedEntityEventCommitsExactlyOnePendingDeviceFact(t *testing.T) {
 		Now:         func() time.Time { return recordedAt },
 	})
 	entityID := registerEntityEventEntity(t, service)
+	clearDeviceFactOutbox(t, database)
 	emittedAt := recordedAt.Add(-time.Minute)
 	event := newEntityEvent(t, entityID, "single_press", emittedAt)
 	event.Trace = devices.DeviceFactTraceContext{Traceparent: factSQLiteTraceparent, Tracestate: factSQLiteTracestate}
@@ -284,6 +288,7 @@ func TestPendingDeviceFactsKeepOneEnqueueOrderAcrossFamilies(t *testing.T) {
 	}
 	powerEntityID := binding.Entities[0].EntityID
 	eventEntityID := registerEntityEventEntity(t, service)
+	clearDeviceFactOutbox(t, database)
 
 	traces := []devices.DeviceFactTraceContext{
 		{Traceparent: factSQLiteTraceparent},
@@ -525,7 +530,7 @@ func TestDeviceFactIdentityFailureRollsBackEvidence(t *testing.T) {
 			t.Parallel()
 			database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 			catalog := firstLightCatalog(t)
-			repository := newDeviceRepository(database, catalog, test.generator)
+			repository := NewDeviceRepository(database, catalog)
 			notifier := &recordingDeviceFactNotifier{}
 			service := newTestService(repository, nil, catalog, devices.Dependencies{
 				DeviceFacts: notifier,
@@ -536,6 +541,11 @@ func TestDeviceFactIdentityFailureRollsBackEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			entityID := binding.Entities[0].EntityID
+			eventEntityID := registerEntityEventEntity(t, service)
+			clearDeviceFactOutbox(t, database)
+			// Only the eligible fact under test must fail; setup already committed
+			// its own baseline facts.
+			repository.deviceFactID = test.generator
 			observation := newFactObservationWithTrace(
 				t, entityID, `true`, commandTestCorrelationID, observedAt, nil, devices.DeviceFactTraceContext{},
 			)
@@ -551,7 +561,6 @@ func TestDeviceFactIdentityFailureRollsBackEvidence(t *testing.T) {
 				t.Fatalf("entity state rows = %d, want the failed transaction rolled back", got)
 			}
 
-			eventEntityID := registerEntityEventEntity(t, service)
 			event := newEntityEvent(t, eventEntityID, "single_press", observedAt.Add(-time.Minute))
 			if _, eventErr := service.RecordEntityEvent(
 				ctx, entityEventTestAdapter, testRuntimeID, event, observedAt,
@@ -574,15 +583,17 @@ func TestDeviceFactIdentityFailureRollsBackEvidence(t *testing.T) {
 		t.Parallel()
 		database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 		catalog := firstLightCatalog(t)
-		repository := newDeviceRepository(database, catalog, func() (devices.DeviceFactID, error) {
-			return "", mintErr
-		})
+		repository := NewDeviceRepository(database, catalog)
 		service := newTestService(repository, nil, catalog, devices.Dependencies{
 			Now: func() time.Time { return observedAt },
 		})
 		binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
 		if err != nil {
 			t.Fatal(err)
+		}
+		clearDeviceFactOutbox(t, database)
+		repository.deviceFactID = func() (devices.DeviceFactID, error) {
+			return "", mintErr
 		}
 		observation := newFactObservationWithTrace(
 			t, binding.Entities[0].EntityID, `true`, commandTestCorrelationID, observedAt, nil,
@@ -617,6 +628,7 @@ func TestCommandLifecycleQueuesNoDeviceFact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	clearDeviceFactOutbox(t, database)
 	_, err = service.ExecuteCommand(ctx, devices.CommandInput{
 		EntityID: binding.Entities[0].EntityID, OperationName: devices.OperationNameSet,
 		Parameters: devices.CommandParameters(`{"value":true}`),

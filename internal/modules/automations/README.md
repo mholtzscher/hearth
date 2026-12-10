@@ -52,11 +52,14 @@ Before changing schedule repository capabilities or worker ownership, read the
 
 The devices-facing `AutomationDevices` seam stays in the domain. SQLite never
 executes device Commands, publishes NATS messages, or starts Run workers.
-Conditions read a coherent State snapshot through that seam. Held-state admission
-is the narrow exception: its repository reads device-owned `observations` for
-Observation identity and `receive_order` during Fact processing, and
-`entity_states` for current State at expiry, inside the shared SQLite transaction.
-It does not write device tables or maintain a second State projection.
+Conditions read a coherent State snapshot through that seam. Hold admission is
+the narrow exception: its repository reads device-owned `observations` for
+Observation identity and `receive_order` during Fact processing,
+`entity_states` for current State at expiry, and
+`entity_availability_effective` for availability at expiry inside the shared
+SQLite transaction. Baseline preview and admission read retained history through
+the consumer-owned `AutomationHistory` seam. It does not write device tables or
+maintain a second State projection.
 
 ## Validation boundaries
 
@@ -267,8 +270,11 @@ evidence without executing SQL.
    Step reservations, atomic terminal Step/Run transitions, and row decoding.
   Adapters independently owns Invocation identity, routing, evidence, and pruning;
   Automation history never joins or writes Adapter-owned invocation records.
-- `fact_processing.go`, `manual_runs.go`, `held_state_processing.go`, and
-  `schedule_processing.go` own the admission workflows. `schedule_matching.go`
+- `fact_processing.go`, `manual_runs.go`, `held_state_processing.go`,
+  `schedule_processing.go`, `trigger_preview.go`, and `trigger_proposal.go`
+  own the admission, preview and proposal workflows. `baseline.go` owns Baseline
+  computation and its two-hour cache; `held_state.go`, `held_baseline.go` and
+  `held_availability.go` own hold predicates and evidence. `schedule_matching.go`
   owns cron parsing and immutable prepared clock fields, and matches the sampled
   current minute in the household location. Normalization retains that preparation
   privately on `CronTrigger`; changing its expression requires normalization again.
@@ -278,13 +284,15 @@ evidence without executing SQL.
   and evaluation models used by both admission and branching. Branch selection
   remains in `branch_evaluation.go` and the branch decision files.
 - `repository.go` defines persistence contracts; `dependencies.go` defines the
-  Devices, Notifications, and Functions seams and service configuration. `notification.go`
+  Devices, history, Notifications, and Functions seams and service configuration. `notification.go`
   prepares static notification Steps using Notifications-owned message validation.
   `admission_results.go` carries outcomes.
-- `fact.go` owns the concrete Observation and Entity Event Fact values and their
-  validation. `admission_cause.go` carries owned manual, invocation, Fact, held-state, or
-  schedule provenance; `admission_cause_validation.go` checks retained provenance
-  against matched Trigger snapshots without applying live Fact freshness limits.
+- `fact.go` owns the concrete Observation, Entity Event and Availability Fact
+  values and their validation. `admission_cause.go` carries owned manual,
+  invocation, Fact, held-state, held-baseline, held-availability or schedule
+  provenance; `admission_cause_validation.go` checks retained provenance against
+  matched Trigger snapshots without applying live Fact freshness limits. Hold
+  evidence beyond the shared window is stored in `hold_evidence_json`.
   `fact_labels.go` derives existing receipt, SQL, and log labels.
 - `run.go` owns Run types, outcomes, lifecycle states, completion validation,
   snapshot construction, and derived labels.
@@ -334,8 +342,9 @@ evidence without executing SQL.
   decoding helpers; `pagination.go` owns shared page limits.
 - `httpapi/conditions.go` maps Conditions; `httpapi/start_automation_run.go`
   decodes manual HTTP requests. `mcpapi/automation_arguments.go` owns MCP scalar
-  arguments. `sqlite/held_state.go` persists holds and due outcomes, while
-   `sqlite/execution.go` owns Run completion and one unified
+  arguments. `sqlite/held_state.go` persists holds and due outcomes, and
+  `sqlite/hold_evidence_mapping.go` owns kind-specific hold evidence, while
+  `sqlite/execution.go` owns Run completion and one unified
    child-before-parent interruption transaction. A Run scope preserves terminal
   parents and sibling evidence; startup recovery interrupts all running rows.
 
@@ -538,12 +547,14 @@ File boundaries organize related code; they do not divide existing transactions.
   only for enabled matching definitions with Conditions. A definition edit that
   makes the supplied snapshot incomplete writes nothing and returns a coverage
   error; the Service does not retry the admission.
-- Held-state Fact processing advances each hold's Observation receive-order
-  cursor in the admission transaction. At expiry, the transaction rechecks the
-  hold, definition, and current State before committing one Run or Skip and
-  consuming the hold. If Condition snapshot coverage is incomplete, the Service
-  rereads the candidates and evidence and retries within its two-second admission
-  bound. Ordinary Fact and manual coverage errors are returned without retry.
+- Hold Fact processing advances each hold's receive-order cursor in the admission
+  transaction. Observation holds use the Observation order; availability holds use
+  the health-transition order carried by the Availability Fact. At expiry, the
+  transaction rechecks the hold, definition, and current State, availability or
+  Baseline before committing one Run or Skip and consuming the hold. If Condition
+  or Baseline evidence coverage is incomplete, the Service rereads the candidates
+  and evidence and retries within its two-second admission bound. Ordinary Fact
+  and manual coverage errors are returned without retry.
 - Manual admission checks the current definition and active Run before recording
   one immutable Run snapshot, its Condition decision, and its initial Steps.
   Disabled Automations still permit manual invocation.
@@ -554,7 +565,7 @@ File boundaries organize related code; they do not divide existing transactions.
   Condition snapshot coverage retries preparation within the two-second admission
   bound. `sqlite/schedule.go` owns the atomic tick and watermark.
 - Definition replacement and deletion enforce the expected revision atomically.
-  They also remove that Automation's held-state rows.
+  They also remove that Automation's hold rows.
 - Step and Run writes preserve terminal-outcome checks. Startup interruption
   records interruption; it does not replay execution or infer Command success.
 - Branch decision writes validate the running parent and immutable snapshot, then

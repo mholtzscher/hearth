@@ -274,7 +274,7 @@ func evaluators() map[CheckKind]func(Check, facts, Inventory) string {
 			if draft == nil {
 				return "no Automation draft was presented"
 			}
-			return matchAutomation(*check.Automation, draft, inventory)
+			return matchAutomation(*check.Automation, draft, inventory, f.toolCalls)
 		},
 		CheckNoAutomationDraft: func(_ Check, f facts, _ Inventory) string {
 			return failIf(
@@ -762,19 +762,31 @@ func lastAutomation(artifacts []map[string]any, modes ...string) map[string]any 
 	return nil
 }
 
-func matchAutomation(want AutomationWant, artifact map[string]any, inventory Inventory) string {
+func matchAutomation(want AutomationWant, artifact map[string]any, inventory Inventory, toolCalls []string) string {
 	text, _ := artifact["definition_json"].(string)
 	var definition map[string]any
 	if err := json.Unmarshal([]byte(text), &definition); err != nil {
 		return "Automation draft definition is unreadable"
 	}
 	triggers, _ := definition["triggers"].([]any)
-	trigger := inventory.EntityID(want.TriggerEntity)
-	if !slices.ContainsFunc(triggers, func(item any) bool {
+	entity := inventory.EntityID(want.TriggerEntity)
+	matched := slices.ContainsFunc(triggers, func(item any) bool {
 		object, _ := item.(map[string]any)
-		return object["entity_id"] == trigger
-	}) {
-		return "no trigger on " + want.TriggerEntity.InventoryKey()
+		if object["entity_id"] != entity {
+			return false
+		}
+		if want.TriggerKind != "" && object["kind"] != want.TriggerKind {
+			return false
+		}
+		return triggerHasOperator(object, want.TriggerOperators)
+	})
+	if !matched {
+		return "no " + automationWantLabel(want) + " on " + want.TriggerEntity.InventoryKey()
+	}
+	if want.ToolBefore != "" {
+		if reason := toolCalledBefore(toolCalls, want.ToolBefore); reason != "" {
+			return reason
+		}
 	}
 	var commands []map[string]any
 	collectCommandSteps(definition["steps"], &commands)
@@ -782,6 +794,46 @@ func matchAutomation(want AutomationWant, artifact map[string]any, inventory Inv
 		return ""
 	}
 	return matchCommands(want.Commands, commands, inventory)
+}
+
+func automationWantLabel(want AutomationWant) string {
+	if want.TriggerKind == "" {
+		return "trigger"
+	}
+	return want.TriggerKind + " trigger"
+}
+
+// triggerHasOperator reports whether any comparison of the Trigger uses one of
+// the wanted operators. An empty list accepts any comparison, or none.
+func triggerHasOperator(trigger map[string]any, operators []string) bool {
+	if len(operators) == 0 {
+		return true
+	}
+	comparisons, _ := trigger["comparisons"].([]any)
+	return slices.ContainsFunc(comparisons, func(item any) bool {
+		comparison, _ := item.(map[string]any)
+		return slices.Contains(operators, fmt.Sprint(comparison["operator"]))
+	})
+}
+
+// toolCalledBefore returns why the tool was not called before the last presented
+// Automation draft, or an empty string when it was.
+func toolCalledBefore(toolCalls []string, tool string) string {
+	called := slices.Index(toolCalls, tool)
+	if called < 0 {
+		return tool + " was not called before the draft"
+	}
+	presented := -1
+	for index, call := range slices.Backward(toolCalls) {
+		if call == "present_automation" {
+			presented = index
+			break
+		}
+	}
+	if presented < 0 || called > presented {
+		return tool + " was called after the draft was presented"
+	}
+	return ""
 }
 
 func collectCommandSteps(value any, out *[]map[string]any) {

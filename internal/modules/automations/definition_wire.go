@@ -379,18 +379,38 @@ type heldStateTriggerJSON struct {
 	Comparisons []observationComparisonJSON `json:"comparisons"`
 	ForSeconds  int64                       `json:"for_seconds"`
 }
+type heldAvailabilityTriggerJSON struct {
+	ID         TriggerID                          `json:"id"`
+	Kind       TriggerKind                        `json:"kind"`
+	EntityID   devices.EntityID                   `json:"entity_id"`
+	Statuses   []devices.EntityAvailabilityStatus `json:"statuses"`
+	ForSeconds int64                              `json:"for_seconds"`
+}
+type heldBaselineTriggerJSON struct {
+	ID         TriggerID         `json:"id"`
+	Kind       TriggerKind       `json:"kind"`
+	EntityID   devices.EntityID  `json:"entity_id"`
+	Pointer    string            `json:"value_pointer"`
+	Direction  BaselineDirection `json:"direction"`
+	Deviations float64           `json:"deviations"`
+	ForSeconds int64             `json:"for_seconds"`
+}
 type cronTriggerJSON struct {
 	ID         TriggerID   `json:"id"`
 	Kind       TriggerKind `json:"kind"`
 	Expression string      `json:"expression"`
 }
 
-func (observationTriggerJSON) isTriggerJSONBody()                {}
-func (entityEventTriggerJSON) isTriggerJSONBody()                {}
-func (heldStateTriggerJSON) isTriggerJSONBody()                  {}
-func (cronTriggerJSON) isTriggerJSONBody()                       {}
+func (observationTriggerJSON) isTriggerJSONBody()      {}
+func (entityEventTriggerJSON) isTriggerJSONBody()      {}
+func (heldStateTriggerJSON) isTriggerJSONBody()        {}
+func (heldAvailabilityTriggerJSON) isTriggerJSONBody() {}
+func (heldBaselineTriggerJSON) isTriggerJSONBody()     {}
+func (cronTriggerJSON) isTriggerJSONBody()             {}
+
 func (value automationTriggerJSON) MarshalJSON() ([]byte, error) { return json.Marshal(value.body) }
 
+//nolint:dupl // The closed Trigger and Condition discriminators stay explicit.
 func (value *automationTriggerJSON) UnmarshalJSON(raw []byte) error {
 	var label struct {
 		Kind TriggerKind `json:"kind"`
@@ -413,6 +433,18 @@ func (value *automationTriggerJSON) UnmarshalJSON(raw []byte) error {
 		value.body = body
 	case TriggerKindHeldState:
 		var body heldStateTriggerJSON
+		if err := decodeStrictDTO(raw, &body); err != nil {
+			return err
+		}
+		value.body = body
+	case TriggerKindHeldAvailability:
+		var body heldAvailabilityTriggerJSON
+		if err := decodeStrictDTO(raw, &body); err != nil {
+			return err
+		}
+		value.body = body
+	case TriggerKindHeldBaseline:
+		var body heldBaselineTriggerJSON
 		if err := decodeStrictDTO(raw, &body); err != nil {
 			return err
 		}
@@ -488,6 +520,28 @@ func encodeAutomationTrigger(trigger Trigger) automationTriggerJSON {
 				ForSeconds:  body.ForSeconds,
 			},
 		}
+	case HeldAvailabilityTrigger:
+		return automationTriggerJSON{
+			body: heldAvailabilityTriggerJSON{
+				ID:         trigger.ID,
+				Kind:       TriggerKindHeldAvailability,
+				EntityID:   body.EntityID,
+				Statuses:   body.Statuses,
+				ForSeconds: body.ForSeconds,
+			},
+		}
+	case HeldBaselineTrigger:
+		return automationTriggerJSON{
+			body: heldBaselineTriggerJSON{
+				ID:         trigger.ID,
+				Kind:       TriggerKindHeldBaseline,
+				EntityID:   body.EntityID,
+				Pointer:    body.Pointer,
+				Direction:  body.Direction,
+				Deviations: body.Deviations,
+				ForSeconds: body.ForSeconds,
+			},
+		}
 	case CronTrigger:
 		return automationTriggerJSON{
 			body: cronTriggerJSON{ID: trigger.ID, Kind: TriggerKindCron, Expression: body.Expression},
@@ -517,6 +571,26 @@ func automationTriggerFromJSON(value automationTriggerJSON) Trigger {
 				EntityID:    body.EntityID,
 				Comparisons: decodeComparisons(body.Comparisons),
 				ForSeconds:  body.ForSeconds,
+			},
+		}
+	case heldAvailabilityTriggerJSON:
+		return Trigger{
+			ID: body.ID,
+			Body: HeldAvailabilityTrigger{
+				EntityID:   body.EntityID,
+				Statuses:   body.Statuses,
+				ForSeconds: body.ForSeconds,
+			},
+		}
+	case heldBaselineTriggerJSON:
+		return Trigger{
+			ID: body.ID,
+			Body: HeldBaselineTrigger{
+				EntityID:   body.EntityID,
+				Pointer:    body.Pointer,
+				Direction:  body.Direction,
+				Deviations: body.Deviations,
+				ForSeconds: body.ForSeconds,
 			},
 		}
 	case cronTriggerJSON:

@@ -204,14 +204,21 @@ func runWithOptions(
 		return failStage("interrupt_commands", fmt.Errorf("interrupt active commands: %w", err))
 	}
 	logStartupStage(ctx, coreLogger, "active_commands_interrupted")
-	// Interrupt Automation Runs before opening transports, so stale Runs cannot
-	// advance. The service is constructed later; recovery needs only the repository.
+	// Interrupt Automation Runs and drop missed holds before opening transports, so
+	// stale Runs cannot advance and a hold whose deadline passed during downtime
+	// is idle before any ingress could admit it late. The service is constructed
+	// later; recovery needs only the repository.
 	automationRepository := automationssqlite.NewAutomationRepository(
 		database, automations.Dependencies{},
 	)
-	if err := automationRepository.ResetPendingHeldStates(ctx); err != nil {
-		return failStage("reset_held_states", fmt.Errorf("reset pending held states: %w", err))
+	droppedHolds, dropErr := automationRepository.DropMissedHeldStates(ctx, startupTime)
+	if dropErr != nil {
+		return failStage("drop_missed_held_states", fmt.Errorf("drop missed held states: %w", dropErr))
 	}
+	automationsLogger.InfoContext(ctx, "missed held states dropped",
+		slog.String("event", "automation.held_states_dropped"),
+		slog.Int64("count", droppedHolds),
+	)
 	if err := automationRepository.InterruptActiveRuns(
 		ctx, startupTime, automations.FailureCoreRestarted,
 	); err != nil {
@@ -325,12 +332,14 @@ func runWithOptions(
 		automationRepository,
 		service,
 		automations.Dependencies{
-			Functions:          functionService,
-			Notifications:      notificationService,
-			Logger:             automationsLogger,
-			HistoryRetention:   config.EffectiveAutomationHistoryRetention(),
-			HeldStateStartupAt: startupTime,
-			HouseholdLocation:  householdLocation,
+			Functions:            functionService,
+			History:              service,
+			Notifications:        notificationService,
+			Logger:               automationsLogger,
+			HistoryRetention:     config.EffectiveAutomationHistoryRetention(),
+			ObservationRetention: config.EffectiveObservationRetention(),
+			HeldStateStartupAt:   startupTime,
+			HouseholdLocation:    householdLocation,
 		},
 	)
 	shutdown.automationService = automationService

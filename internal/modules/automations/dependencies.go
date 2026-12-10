@@ -27,6 +27,12 @@ type AutomationDevices interface {
 	// ValidateEntityEventTrigger reports whether the Entity currently exists and
 	// supports the exact Entity Event name.
 	ValidateEntityEventTrigger(context.Context, devices.EntityID, devices.EntityEventName) error
+	// ValidateNumericHistoryField reports whether the Entity exists and the pointer
+	// is one of its catalogued numeric State fields.
+	ValidateNumericHistoryField(context.Context, devices.EntityID, string) error
+	// HistoryFieldInfo reports the kind and canonical quantity of one catalogued
+	// State field ahead of a retained-history read.
+	HistoryFieldInfo(context.Context, devices.EntityID, string) (devices.HistoryFieldInfo, error)
 	// ValidateCommand validates current Operation support and returns the
 	// normalized static parameters.
 	ValidateCommand(context.Context, devices.CommandInput) (devices.CommandParameters, error)
@@ -36,6 +42,20 @@ type AutomationDevices interface {
 	ExecuteCommand(context.Context, devices.CommandInput) (devices.CommandResult, error)
 	// GetCommand reads one Command for ownership verification.
 	GetCommand(context.Context, devices.CommandID) (devices.CommandRecord, error)
+}
+
+// AutomationHistory reads the retained evidence Baselines and Trigger previews need.
+type AutomationHistory interface {
+	QueryHistory(context.Context, devices.HistoryQuery) (devices.HistoryQueryResult, error)
+	QueryStateChanges(context.Context, devices.StateChangeQuery) (devices.StateChangeQueryResult, error)
+	ReadFieldMinuteExtremes(
+		context.Context,
+		devices.FieldMinuteExtremesQuery,
+	) ([]devices.FieldMinuteExtreme, error)
+	ReadAvailabilityTimeline(
+		context.Context,
+		devices.AvailabilityTimelineQuery,
+	) ([]devices.AvailabilityInterval, error)
 }
 
 // AutomationNotifications validates destinations and sends/verifies notification attempts.
@@ -54,10 +74,13 @@ type AutomationFunctions interface {
 }
 
 // Dependencies supplies logging, time, and identity constructors; zero-valued
-// fields use production defaults except Functions, Notifications, HistoryRetention and HouseholdLocation.
+// fields use production defaults except Functions, History, Notifications,
+// HistoryRetention and HouseholdLocation.
 type Dependencies struct {
 	Functions       AutomationFunctions
 	NewInvocationID func() (adapters.InvocationID, error)
+	// History is used by Baseline evaluation and Trigger previews/proposals.
+	History AutomationHistory
 	// Notifications is required when saving or executing notification Steps.
 	Notifications            AutomationNotifications
 	NewNotificationAttemptID func() (notifications.AttemptID, error)
@@ -78,11 +101,16 @@ type Dependencies struct {
 	// MinimumAutomationHistoryRetention; zero is unconfigured and fails safely
 	// at prune time, never at construction.
 	HistoryRetention time.Duration
+	// ObservationRetention is the retained Observation window a Trigger preview
+	// uses when its request omits a range. Zero is unconfigured and fails at
+	// preview time.
+	ObservationRetention time.Duration
 }
 
 // WithDefaults returns a copy with every zero-valued collaborator replaced by
-// its production default. Functions, Notifications, HistoryRetention and HouseholdLocation remain
-// unconfigured so their workflows fail explicitly rather than invent defaults.
+// its production default. Functions, History, Notifications, HistoryRetention
+// and HouseholdLocation remain unconfigured so their workflows fail explicitly
+// rather than invent defaults.
 func (dependencies Dependencies) WithDefaults() Dependencies {
 	if dependencies.NewInvocationID == nil {
 		dependencies.NewInvocationID = adapters.NewInvocationID

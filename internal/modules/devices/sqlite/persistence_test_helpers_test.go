@@ -5,6 +5,8 @@ package sqlite //nolint:testpackage // Shared fixtures for the package-private S
 import (
 	"context"
 	"database/sql"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -144,6 +146,30 @@ func adapterModelReason(code string) *adapters.HealthReason {
 		return nil
 	}
 	return &adapters.HealthReason{Code: code}
+}
+
+// applyAvailabilityFactsMigration applies migration 36's Up SQL to a fixture
+// that starts below that version, because current projection code queues
+// availability facts and the older outbox schema cannot store them.
+func applyAvailabilityFactsMigration(t *testing.T, database *sql.DB) {
+	t.Helper()
+	changes, err := os.ReadFile("../../../platform/db/migrations/00036_availability_facts.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	up, _, _ := strings.Cut(string(changes), "-- +goose Down")
+	if _, err = database.ExecContext(t.Context(), up); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// clearDeviceFactOutbox discards pending facts a fixture setup committed, so a
+// test can assert the facts its own action queued.
+func clearDeviceFactOutbox(t *testing.T, database *sql.DB) {
+	t.Helper()
+	if _, err := database.ExecContext(t.Context(), "DELETE FROM device_facts_outbox"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // addHistoricalRetiredAt gives a pre-35 fixture the retirement marker that

@@ -115,7 +115,7 @@ func (repository *DeviceRepository) ReadHistoryRollupBuckets(
 		return nil, fmt.Errorf("classify history entity: %w", err)
 	}
 	if stateless {
-		return nil, &devices.HistoryQueryError{Code: "unsupported_source"}
+		return nil, &devices.HistoryQueryError{Code: historyUnsupportedSource}
 	}
 	if !slices.Contains(devices.HistoryRollupFields(devices.EntityTypeID(typeID)), request.Field) {
 		return nil, &devices.HistoryQueryError{Code: historyInvalidQuery, Field: historySelectField}

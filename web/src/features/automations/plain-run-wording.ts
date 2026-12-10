@@ -9,10 +9,16 @@ import type {
   AutomationStep,
   AutomationStepExecution,
   AutomationTrigger,
+  HeldAvailabilityEvidence,
+  HeldBaselineEvidence,
 } from "../../api/types";
 import { sameZonedDay, zonedClock, zonedDateTime } from "../../lib/zoned-time";
 import { assertNever, automationDurationText } from "./definition-tree";
-import { plainTrigger, readingPhrase } from "./plain-wording";
+import {
+  baselineEvidenceWords,
+  plainTrigger,
+  readingPhrase,
+} from "./plain-wording";
 import type { Phrase, PlainFacts, PlainPart } from "./plain-wording";
 import { delayDueAt, skipReasonNote, valueFailureLabel } from "./run-evidence";
 
@@ -612,12 +618,48 @@ export const unreachedWords = (upcoming: boolean): RunWords => ({
 
 // Start and admission
 
+/** The status found at expiry, with the hold's window when its zone is known. */
+const availableEvidenceWords = (
+  evidence: HeldAvailabilityEvidence,
+  zone: string | undefined
+): string => {
+  const status = evidence.reason_code
+    ? `${evidence.status} (${evidence.reason_code})`
+    : evidence.status;
+  if (!zone) {
+    return status;
+  }
+  // A hold can last days, so its two ends need their dates when they fall on
+  // different household days.
+  const format = sameZonedDay(evidence.started_at, evidence.due_at, zone)
+    ? clockTime
+    : zonedDateTime;
+  return `${status} at ${format(evidence.due_at, zone)}, held since ${format(evidence.started_at, zone)}`;
+};
+
+/** The reading that crossed a Baseline, with the Baseline it was compared with. */
+const baselineCauseWords = (
+  facts: PlainFacts,
+  trigger: AutomationTrigger | undefined,
+  evidence: HeldBaselineEvidence
+): string =>
+  baselineEvidenceWords(
+    facts,
+    trigger && trigger.kind !== "cron" ? trigger.entity_id : undefined,
+    trigger?.kind === "held_baseline" ? trigger.value_pointer : "",
+    evidence
+  );
+
 /** What started a Run, in words; matched Triggers are worded on the flow's When card. */
 export const causeWords = (
   facts: PlainFacts,
   cause: AutomationAdmissionCause,
-  triggers: readonly AutomationTrigger[]
+  triggers: readonly AutomationTrigger[],
+  /** The household's IANA zone; when omitted, evidence stays untimed. */
+  zone?: string
 ): Phrase => {
+  const triggerOf = (id: string) =>
+    triggers.find((candidate) => candidate.id === id);
   switch (cause.kind) {
     case "manual": {
       return ["Started by hand"];
@@ -638,11 +680,25 @@ export const causeWords = (
       ];
     }
     case "held_state": {
-      const trigger = triggers.find(
-        (candidate) => candidate.id === cause.evidence.trigger_id
-      );
+      const trigger = triggerOf(cause.evidence.trigger_id);
       const phrase = trigger && plainTrigger(facts, trigger);
       return phrase ? ["Started: ", ...phrase] : ["Started after a held State"];
+    }
+    case "held_availability": {
+      const trigger = triggerOf(cause.evidence.trigger_id);
+      const phrase = trigger && plainTrigger(facts, trigger);
+      const evidence = availableEvidenceWords(cause.evidence, zone);
+      return phrase
+        ? ["Started: ", ...phrase, `; ${evidence}`]
+        : ["Started after a held availability: ", evidence];
+    }
+    case "held_baseline": {
+      const trigger = triggerOf(cause.evidence.trigger_id);
+      const phrase = trigger && plainTrigger(facts, trigger);
+      const reading = baselineCauseWords(facts, trigger, cause.evidence);
+      return phrase
+        ? ["Started: ", ...phrase, ". ", reading]
+        : ["Started after a held Baseline. ", reading];
     }
     case "device_fact": {
       const { fact } = cause;

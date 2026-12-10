@@ -8,7 +8,7 @@ Each Run retains its own cause, matched Trigger IDs, admission evaluation, and
 Step evidence. Reads assemble the full snapshot and Condition decision from the
 referenced revision, never from the current head or live source history.
 
-Deleting an Automation removes its head and held-state rows, not historical
+Deleting an Automation removes its head and hold rows, not historical
 artifacts or active Runs. History maintenance removes unreferenced revisions in
 bounded batches after pruning terminal history. Current heads and all retained
 Runs, including active Runs, protect their artifacts. There is no new timer,

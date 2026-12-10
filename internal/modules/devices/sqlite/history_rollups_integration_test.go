@@ -148,6 +148,7 @@ func TestObservationRollupsTrackAcceptedReports(t *testing.T) {
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	service := openHistoryService(t, database)
 	entities := registerRollupEntities(t, service)
+	clearDeviceFactOutbox(t, database)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	seedRollupReports(t, service, entities, base)
 	cell := base.Unix()
@@ -231,8 +232,10 @@ func TestObservationRollupBackfillMatchesIngest(t *testing.T) {
 	database := dbtest.OpenAtVersion(t, filepath.Join(t.TempDir(), "hearth.db"), 31)
 	addHistoricalRetiredAt(t, database)
 	claimRegistrationAdapters(t, database)
+	applyAvailabilityFactsMigration(t, database)
 	service := openHistoryService(t, database)
 	entities := registerRollupEntities(t, service)
+	clearDeviceFactOutbox(t, database)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	seedRollupReports(t, service, entities, base)
 	ingested := storedRollupCells(t, database)
@@ -271,6 +274,7 @@ func TestReadHistoryRollupBucketsGroupsCells(t *testing.T) {
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	service := openHistoryService(t, database)
 	entities := registerRollupEntities(t, service)
+	clearDeviceFactOutbox(t, database)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	seedRollupReports(t, service, entities, base)
 	repository := NewDeviceRepository(database, firstLightCatalog(t))
@@ -443,6 +447,7 @@ func TestHistoryExactRollupsSurviveOverflowCancellationAndBackfill(t *testing.T)
 	database := dbtest.OpenAtVersion(t, filepath.Join(t.TempDir(), "hearth.db"), 31)
 	addHistoricalRetiredAt(t, database)
 	claimRegistrationAdapters(t, database)
+	applyAvailabilityFactsMigration(t, database)
 	catalog := firstLightCatalog(t)
 	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{
 		Now: func() time.Time { return base.Add(time.Hour) },
@@ -457,6 +462,7 @@ func TestHistoryExactRollupsSurviveOverflowCancellationAndBackfill(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	clearDeviceFactOutbox(t, database)
 	entity := binding.Entities[0].EntityID
 	for i, value := range []string{"10000000000000000", "0.1", "-10000000000000000", "1e308", "1e308", "-1e308"} {
 		offset := time.Duration(i%3)*time.Second + time.Duration(i/3)*time.Minute

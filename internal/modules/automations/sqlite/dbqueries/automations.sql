@@ -101,6 +101,9 @@ ORDER BY due_at, automation_id, trigger_id LIMIT ?;
 -- name: GetHeldStateEntityState :one
 SELECT value_json, receive_order FROM entity_states WHERE entity_id = ?;
 
+-- name: GetHeldAvailabilityEffective :one
+SELECT status, COALESCE(reason_code, '') FROM entity_availability_effective WHERE entity_id = ?;
+
 -- name: ConsumeDueHeldState :exec
 UPDATE automation_holds SET phase = 'consumed', started_at = NULL, due_at = NULL,
     last_receive_order = MAX(last_receive_order, ?)
@@ -119,9 +122,9 @@ WHERE automation_id = ? AND trigger_id = ?;
 -- name: DeleteHeldState :exec
 DELETE FROM automation_holds WHERE automation_id = ? AND trigger_id = ?;
 
--- name: ResetPendingHeldStates :exec
+-- name: DropMissedHeldStates :execrows
 UPDATE automation_holds SET phase = 'idle', started_at = NULL, due_at = NULL
-WHERE phase = 'pending';
+WHERE phase = 'pending' AND due_at <= ?;
 
 -- name: DeleteAutomation :execrows
 DELETE FROM automations
@@ -149,22 +152,22 @@ INSERT INTO automation_history (
     id, automation_id, automation_name, kind, revision, recorded_at,
     fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
     fact_value_json, fact_previous_value_json, fact_emitted_at,
-    hold_trigger_id, hold_started_at, hold_due_at,
+    hold_trigger_id, hold_started_at, hold_due_at, hold_evidence_json,
     definition_revision, run_source, run_status, run_started_at,
     run_matched_trigger_ids_json,
     condition_mode, condition_bypassed, condition_result, condition_decision_json, data_evidence,
     parent_automation_id, parent_run_id, parent_step_id
-) VALUES (?, ?, ?, 'run', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?);
+) VALUES (?, ?, ?, 'run', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?);
 
 -- name: CreateHistorySkip :exec
 INSERT INTO automation_history (
     id, automation_id, automation_name, kind, revision, recorded_at,
     fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
     fact_value_json, fact_previous_value_json, fact_emitted_at, skip_matched_triggers_json, skip_reason,
-    skip_source, hold_trigger_id, hold_started_at, hold_due_at,
+    skip_source, hold_trigger_id, hold_started_at, hold_due_at, hold_evidence_json,
     condition_mode, condition_bypassed, condition_result, condition_decision_json,
     parent_automation_id, parent_run_id, parent_step_id
-) VALUES (?, ?, ?, 'skip', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+) VALUES (?, ?, ?, 'skip', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: CreateFactReceipt :exec
 INSERT INTO automation_fact_receipts (fact_id, automation_id)
@@ -185,7 +188,7 @@ SELECT id, automation_id, automation_name, kind, revision, recorded_at,
     run_status, run_source, skip_reason, skip_source,
     fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
     fact_value_json, fact_previous_value_json, fact_emitted_at,
-    hold_trigger_id, hold_started_at, hold_due_at,
+    hold_trigger_id, hold_started_at, hold_due_at, hold_evidence_json,
     condition_mode, condition_result, condition_bypassed, parent_automation_id, parent_run_id, parent_step_id
 FROM automation_history
 WHERE automation_id = ?
@@ -197,7 +200,7 @@ SELECT id, automation_id, automation_name, kind, revision, recorded_at,
     run_status, run_source, skip_reason, skip_source,
     fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
     fact_value_json, fact_previous_value_json, fact_emitted_at,
-    hold_trigger_id, hold_started_at, hold_due_at,
+    hold_trigger_id, hold_started_at, hold_due_at, hold_evidence_json,
     condition_mode, condition_result, condition_bypassed, parent_automation_id, parent_run_id, parent_step_id
 FROM automation_history
 WHERE automation_id = sqlc.arg(automation_id)

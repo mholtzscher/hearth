@@ -94,7 +94,7 @@ func (repository *DeviceRepository) ApplyAdapterHealth(
 		if _, parseErr := devices.ParseEntityID(entityID); parseErr != nil {
 			return devices.HealthProjectionResult{}, corruptProjection("entity identity")
 		}
-		if err = recomputeEffectiveAvailability(
+		if err = repository.recomputeEffectiveAvailability(
 			ctx,
 			queries,
 			snapshot.AdapterID,
@@ -201,7 +201,7 @@ func effectiveFromEvidence(
 		if hasReport && report.HealthRevision == int64(snapshot.Revision) &&
 			report.RuntimeID == string(*snapshot.RuntimeID) {
 			value.status = devices.EntityAvailabilityStatus(report.Status)
-			value.source = "entity_report"
+			value.source = availabilitySourceEntityReport
 			value.reason = report.ReasonCode
 			value.sourceAt = nullableText(report.SourceObservedAt)
 			value.evidenceAt, _ = parseTime(report.EvidenceAt) // Retained report was validated above.
@@ -236,7 +236,7 @@ func validateRetainedAvailabilityReport(report dbsqlc.GetEntityAvailabilityCurre
 	return nil
 }
 
-func recomputeEffectiveAvailability(
+func (repository *DeviceRepository) recomputeEffectiveAvailability(
 	ctx context.Context,
 	queries *dbsqlc.Queries,
 	adapterID string,
@@ -276,6 +276,16 @@ func recomputeEffectiveAvailability(
 		}
 		history.order = sql.NullInt64{Int64: order, Valid: true}
 	}
+	if history.statusChanged {
+		if !history.order.Valid {
+			return errors.New("availability status change has no transition receive order")
+		}
+		if queueErr := repository.queueAvailabilityDeviceFact(
+			ctx, queries, entityID, value, history.previousStatus, history.order.Int64, appliedAt,
+		); queueErr != nil {
+			return queueErr
+		}
+	}
 	if err = queries.UpsertEffectiveAvailability(ctx, dbsqlc.UpsertEffectiveAvailabilityParams{
 		EntityID:   string(entityID),
 		Status:     string(value.status),
@@ -294,9 +304,16 @@ func recomputeEffectiveAvailability(
 }
 
 type effectiveHistory struct {
-	since   time.Time
-	order   sql.NullInt64
+	since          time.Time
+	order          sql.NullInt64
+	previousStatus devices.EntityAvailabilityStatus
+	// changed reports that status or reason changed, so the effective history
+	// keeps one transition per effective change.
 	changed bool
+	// statusChanged reports that the effective status itself changed. Only a
+	// status change is published as an Availability Fact: a reason-code-only or
+	// source-only change is history, but carries no value to a hold.
+	statusChanged bool
 }
 
 func effectiveHistoryPosition(
@@ -310,12 +327,16 @@ func effectiveHistoryPosition(
 		ctx,
 		dbsqlc.GetEffectiveAvailabilityParams{EntityID: string(entityID)},
 	)
-	next := effectiveHistory{since: appliedAt, changed: true}
+	// An Entity with no retained effective status is a first status, which is
+	// published.
+	next := effectiveHistory{since: appliedAt, changed: true, statusChanged: true}
 	if err == nil {
 		if err = validateEffectiveAvailability(current); err != nil {
 			return effectiveHistory{}, err
 		}
 		if current.Status != string(value.status) || current.ReasonCode != value.reason {
+			next.previousStatus = devices.EntityAvailabilityStatus(current.Status)
+			next.statusChanged = current.Status != string(value.status)
 			return next, nil
 		}
 		since, _ := parseTime(current.CurrentSince)
@@ -325,6 +346,7 @@ func effectiveHistoryPosition(
 				Int64: current.LatestTransitionReceiveOrder,
 				Valid: current.LatestTransitionReceiveOrder > 0,
 			},
+			previousStatus: devices.EntityAvailabilityStatus(current.Status),
 		}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -342,13 +364,19 @@ func effectiveHistoryPosition(
 		return effectiveHistory{}, fmt.Errorf("read availability bootstrap history: %w", err)
 	}
 	if latest.Status != string(value.status) || latest.ReasonCode != value.reason {
+		next.previousStatus = devices.EntityAvailabilityStatus(latest.Status)
+		next.statusChanged = latest.Status != string(value.status)
 		return next, nil
 	}
 	since, err := parseTime(latest.ObservedAt)
 	if err != nil || !validProjectionTime(since) {
 		return effectiveHistory{}, corruptProjection("retained transition time")
 	}
-	return effectiveHistory{since: since, order: sql.NullInt64{Int64: latest.ReceiveOrder, Valid: true}}, nil
+	return effectiveHistory{
+		since:          since,
+		order:          sql.NullInt64{Int64: latest.ReceiveOrder, Valid: true},
+		previousStatus: devices.EntityAvailabilityStatus(latest.Status),
+	}, nil
 }
 
 func validateEffectiveAvailability(value dbsqlc.GetEffectiveAvailabilityRow) error {

@@ -61,6 +61,11 @@ func clonePreparedTrigger(trigger Trigger) (Trigger, error) {
 	case HeldStateTrigger:
 		body.Comparisons = cloneObservationComparisons(body.Comparisons)
 		trigger.Body = body
+	case HeldBaselineTrigger:
+		trigger.Body = body
+	case HeldAvailabilityTrigger:
+		body.Statuses = slices.Clone(body.Statuses)
+		trigger.Body = body
 	case CronTrigger:
 		trigger.Body = body
 	default:
@@ -75,7 +80,7 @@ func matchAutomationTrigger(fact DeviceFact, trigger Trigger) (bool, error) {
 		switch fact := fact.(type) {
 		case ObservationFact:
 			return matchObservationTrigger(&fact, &body)
-		case EntityEventFact:
+		case EntityEventFact, AvailabilityFact:
 			return false, nil
 		default:
 			return false, invalidFact("unsupported Fact payload")
@@ -84,12 +89,12 @@ func matchAutomationTrigger(fact DeviceFact, trigger Trigger) (bool, error) {
 		switch fact := fact.(type) {
 		case EntityEventFact:
 			return fact.EntityID == body.EntityID && fact.Name == body.EventName, nil
-		case ObservationFact:
+		case ObservationFact, AvailabilityFact:
 			return false, nil
 		default:
 			return false, invalidFact("unsupported Fact payload")
 		}
-	case HeldStateTrigger, CronTrigger:
+	case HeldStateTrigger, HeldBaselineTrigger, HeldAvailabilityTrigger, CronTrigger:
 		// Temporal Triggers are evaluated by their workers, never by immediate
 		// Device Fact admission.
 		return false, nil

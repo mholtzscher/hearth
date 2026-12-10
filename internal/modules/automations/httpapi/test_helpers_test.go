@@ -36,6 +36,16 @@ func (*apiDevices) ValidateObservationTrigger(context.Context, devices.EntityID,
 	return nil
 }
 
+func (*apiDevices) ValidateNumericHistoryField(context.Context, devices.EntityID, string) error {
+	return nil
+}
+
+func (*apiDevices) HistoryFieldInfo(
+	context.Context, devices.EntityID, string,
+) (devices.HistoryFieldInfo, error) {
+	return devices.HistoryFieldInfo{Kind: devices.StateFieldNumeric}, nil
+}
+
 func (*apiDevices) ValidateConditionEntity(context.Context, devices.EntityID) error { return nil }
 
 // GetEntityStateSnapshot serves the scripted snapshot or error and records every

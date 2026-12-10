@@ -172,10 +172,14 @@ unhealthy owner prevents dispatch; an unavailable Entity with a healthy owner is
 still attempted.
 
 **Device Fact**: A Core statement queued atomically with a first-seen accepted
-Observation or Entity Event and published at least once to a bounded stream.
-Consumers must tolerate duplicates and eviction. A Fact records Core evidence,
-not physical truth; Command lifecycle has no Fact and remains authoritative in
-durable Command history. See [outbox relays](docs/architecture/outbox-relays.md).
+Observation, Entity Event or effective Entity availability change and published
+at least once to a bounded stream. An Availability Fact is queued only when the
+effective status changes. A reason-code-only change records history without a
+Fact: holds compare status, and expiry reads the reason code from current
+effective availability. Consumers must tolerate duplicates and
+eviction. A Fact records Core evidence, not physical truth; Command lifecycle has
+no Fact and remains authoritative in durable Command history. See
+[outbox relays](docs/architecture/outbox-relays.md).
 
 **Automation**: A named definition with zero or more alternative Triggers,
 optional Conditions and an ordered Step sequence. An empty Trigger list permits
@@ -183,7 +187,7 @@ explicit invocation only. Disablement prevents automatic execution, not manual
 or Step invocation.
 
 **Trigger**: An identified reason for automatic Automation admission: a matching
-Device Fact, a completed held-State requirement or a scheduled occurrence.
+Device Fact, a completed hold or a scheduled occurrence.
 Manual invocation does not have a Trigger. The Entity Operation named `trigger`
 is separate.
 
@@ -210,10 +214,38 @@ preceding State. An `unchanged` Observation can match.
 
 **Held-State Trigger**: A Trigger requesting one admission decision when accepted
 State satisfies a predicate for a duration. It tracks a **Hold**, not a queued
-Run. Facts can lag, restart resets pending holds, and an admission decision
-consumes a hold even when it produces a Skip. See
+Run. Facts can lag. A restart keeps a pending hold whose deadline is in the
+future and returns a hold whose deadline passed during downtime to idle; an
+admission decision consumes a hold
+even when it produces a Skip. See
 [Held-State Triggers](docs/reference/automation-conditions.md#held-state-triggers) for the hold and
 re-arming rules.
+
+**Held-Availability Trigger**: A Trigger requesting one admission decision when an
+Entity's effective availability status stays among one or two configured statuses
+for a duration. Only an effective availability change starts a hold; an Entity
+that was already unavailable when the Automation was saved starts none until its
+status next changes.
+
+**Baseline**: The usual level of one numeric State field for one household-local
+hour, derived from the median and spread of that hour's mean on earlier retained
+days. It needs at least ten earlier days and a nonzero spread. See
+[Baseline Triggers](docs/reference/automation-conditions.md#baseline-triggers).
+
+**Baseline Trigger**: A Trigger requesting one admission decision when a numeric
+reading stays beyond its Baseline threshold for a duration. The Run records the
+reading, threshold and Baseline used at expiry.
+
+**Trigger preview**: A read-only estimate of when one unsaved hold Trigger would
+have completed over retained history. It evaluates minute cells and intervals
+rather than replaying admission, so it ignores Fact age, restarts, enablement,
+Conditions and the busy rule. See
+[Trigger previews](docs/reference/automation-trigger-previews.md).
+
+**Threshold proposal**: A preview over a fixed ladder of candidate values that
+returns the least strict value whose matches do not exceed a requested count, or
+the strictest value when none does. See
+[Trigger proposals](docs/reference/automation-trigger-previews.md#threshold-proposals).
 
 **Scheduled Trigger**: A Trigger requesting automatic admission for an eligible
 household-local clock occurrence. A **Cron Trigger** matches minute, hour and

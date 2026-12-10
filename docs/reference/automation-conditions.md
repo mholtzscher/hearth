@@ -126,16 +126,85 @@ matching Fact cannot start one. If the Observation history has already been
 pruned, the cursor cannot advance, but ordinary immediate Fact admission still
 proceeds.
 
-Holds are intentionally limited. Before Fact producers start, Core restart
-clears pending deadlines while retaining receive-order cursors. A subsequent
-eligible matching Observation, including `unchanged`, must begin a full new
-hold; consumed holds remain consumed until a later nonmatch. Facts emitted before
-startup cannot start a replacement hold. Definition replacement, including a
-Step-only edit or
+Holds are intentionally limited. Before Fact producers start, Core restart keeps
+every pending hold whose deadline is in the future with its original deadline,
+and returns a hold whose deadline passed during downtime to idle. A dropped hold
+writes no Run and no Skip; receive-order cursors and consumed holds are
+unchanged. Facts emitted before startup cannot start a replacement hold. A
+subsequent eligible matching Observation, including `unchanged`, can begin a
+full new hold from idle. Definition replacement, including a Step-only edit or
 enablement change, clears that Automation's holds. The expiry check verifies
 current State, not every Observation since the hold began, so a brief
-nonmatching value hidden by Fact-delivery backlog can be missed. Availability or
-enablement changes alone neither cancel a hold nor remove retained State.
+nonmatching value hidden by Fact-delivery backlog can be missed. A surviving
+hold can also admit on stale State when its Adapter does not republish State on
+reconnect; only Adapters that publish a fresh snapshot correct it before expiry.
+Availability or enablement changes alone neither cancel a State hold nor remove
+retained State.
+
+### Held-Availability Triggers
+
+A `held_availability` Trigger starts a hold when an Entity's effective
+availability status is one of up to two configured statuses. It uses a
+`for_seconds` duration from 1 second to 30 days:
+
+```json
+{
+  "id": "air-sensor-offline",
+  "kind": "held_availability",
+  "entity_id": "ent_01950000-0000-7000-8000-000000000001",
+  "statuses": ["unavailable", "unknown"],
+  "for_seconds": 3600
+}
+```
+
+A matching Availability Fact starts a hold only when the Fact is at most 30
+seconds old and its Core `emitted_at` is later than both the definition's update
+time and Core's startup time. Matching Facts do not restart a pending hold. An
+effective availability Fact whose status is outside `statuses` ends a pending
+hold and returns a consumed hold to idle. A hold starts only at an availability
+change: an Entity that was already unavailable when the Automation was saved
+starts none until its status next changes.
+
+At expiry the worker reads the current effective availability in the admission
+transaction. A status outside `statuses`, or no effective availability, ends
+the hold without a Run or a Skip. Otherwise admission proceeds like a Held-State
+Trigger, and the Run or Skip records `cause.kind: "held_availability"` with the
+status and reason code read at expiry. Availability Facts do not match
+Observation or Entity Event Triggers and never change State.
+
+### Baseline Triggers
+
+A `held_baseline` Trigger compares one numeric State field with the Baseline for
+its household-local hour. `direction` is `above` or `below`, `deviations`
+is from 2 to 10, and `for_seconds` is from 1 second to 30 days:
+
+```json
+{
+  "id": "co2-unusual",
+  "kind": "held_baseline",
+  "entity_id": "ent_01950000-0000-7000-8000-000000000002",
+  "value_pointer": "",
+  "direction": "above",
+  "deviations": 3.5,
+  "for_seconds": 1800
+}
+```
+
+`value_pointer` is an empty string for a scalar value or a catalogued numeric
+field path such as `/temperature`. The threshold is
+`Center + Deviations * Spread` for `above` and
+`Center - Deviations * Spread` for `below`. A Baseline needs at least ten
+earlier local days at that hour and a nonzero spread; a missing Baseline does
+not match.
+
+A fresh matching Observation starts a hold under the Held-State freshness,
+definition-update and startup rules. A value inside the threshold, or a missing
+Baseline, ends a pending hold. At expiry the worker reads current State in the
+admission transaction and compares it with the Baseline of the expiry hour. A
+Run or Skip records `cause.kind: "held_baseline"` with the reading, threshold and
+Baseline used at expiry. `run_source` and `skip_source` remain `held_state`
+for every hold kind. Use [Trigger previews](automation-trigger-previews.md) to
+estimate any hold before saving it, or to choose its threshold by match count.
 
 Top-level `conditions` is one optional admission root node, not an array. Every
 node has an author-supplied `id` that is unique across the whole tree, uses the
@@ -164,6 +233,13 @@ more than 8 levels of depth, more than 256 Condition nodes across admission and
 all branch roots, and normalized definitions over 131,072 bytes. Trigger leaves are
 invalid anywhere inside admission Conditions. Each `entity_state` node is
 compared independently; there is no shared intermediate value.
+
+### Rollback
+
+A database written with a new Trigger kind cannot be read by an older binary.
+Take a backup before saving the first `held_availability` or `held_baseline`
+definition, as for Cron Triggers. Definition replacement, history, holds and
+Baselines are otherwise retained across an upgrade.
 
 ## A complete create request
 

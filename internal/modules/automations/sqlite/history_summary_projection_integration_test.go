@@ -35,7 +35,7 @@ func TestHistoryListingProjectsOnlySummaryColumns(t *testing.T) {
 			"run_status", "run_source", "skip_reason", "skip_source",
 			"fact_id", "fact_family", "fact_entity_id", "fact_variant", "fact_causation_id",
 			"fact_value_json", "fact_previous_value_json", "fact_emitted_at",
-			"hold_trigger_id", "hold_started_at", "hold_due_at",
+			"hold_trigger_id", "hold_started_at", "hold_due_at", "hold_evidence_json",
 			"condition_mode", "condition_result", "condition_bypassed",
 			"parent_automation_id", "parent_run_id", "parent_step_id",
 		}
@@ -273,10 +273,9 @@ func assertMalformedHistoryDetail(t *testing.T, kind, assignment string) {
 		admitted, admitErr := repository.AdmitDeviceFact(
 			t.Context(),
 			observationFactFor(t, entity, admissionNow),
-			devices.EntityStateSnapshot{},
+			devices.EntityStateSnapshot{}, nil,
 			admissionNow,
-			admissionNow.Add(-time.Minute),
-		)
+			admissionNow.Add(-time.Minute))
 		if admitErr != nil {
 			t.Fatal(admitErr)
 		}

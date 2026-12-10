@@ -42,20 +42,23 @@ type Repository interface {
 	// supplied snapshot must cover every Entity the transaction's current eligible
 	// Conditions require.
 	AdmitDeviceFact(
-		context.Context, DeviceFact, devices.EntityStateSnapshot, time.Time, time.Time,
+		context.Context, DeviceFact, devices.EntityStateSnapshot, Baselines, time.Time, time.Time,
 	) (AdmissionResult, error)
 	// ListDueHeldStates returns at most limit pending holds ordered by deadline and identity.
 	ListDueHeldStates(context.Context, time.Time, int) ([]HeldStateCandidate, error)
-	// AdmitDueHeldStates uses due cutoff for selection and evaluatedAt for Conditions and outcomes.
+	// AdmitDueHeldStates uses due cutoff for selection and evaluatedAt for Conditions,
+	// Baseline selection, and outcomes.
 	AdmitDueHeldStates(
 		context.Context,
 		devices.EntityStateSnapshot,
+		Baselines,
 		time.Time,
 		time.Time,
 		int,
 	) (AdmissionResult, int, error)
-	// ResetPendingHeldStates clears pending deadlines while retaining receive-order watermarks.
-	ResetPendingHeldStates(context.Context) error
+	// DropMissedHeldStates returns pending holds due at or before startupAt to idle and
+	// reports how many. Holds due later stay pending. Watermarks and consumed holds are kept.
+	DropMissedHeldStates(ctx context.Context, startupAt time.Time) (int64, error)
 	// AdmitManualRun starts one Run, or commits one Condition Skip, from the
 	// current definition snapshot even when the Automation is disabled.
 	AdmitManualRun(

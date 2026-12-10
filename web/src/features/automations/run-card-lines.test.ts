@@ -470,6 +470,22 @@ describe(startCardLine, () => {
     ],
     for_seconds: 60,
   };
+  const availability = {
+    id: "air-offline",
+    kind: "held_availability" as const,
+    entity_id: "lamp",
+    statuses: ["unavailable" as const],
+    for_seconds: 3600,
+  };
+  const baseline = {
+    id: "co2-unusual",
+    kind: "held_baseline" as const,
+    entity_id: "outside",
+    value_pointer: "",
+    direction: "above" as const,
+    deviations: 3.5,
+    for_seconds: 1800,
+  };
 
   it.each<[string, Parameters<typeof startCardLine>, string[] | undefined]>([
     [
@@ -527,6 +543,92 @@ describe(startCardLine, () => {
         undefined,
       ],
       ["neutral", "Started after a held State"],
+    ],
+    [
+      "a listed held availability",
+      [
+        {
+          kind: "held_availability",
+          evidence: {
+            trigger_id: "air-offline",
+            started_at: started,
+            due_at: finished,
+            status: "unavailable",
+            reason_code: "",
+          },
+        },
+        [availability],
+        undefined,
+      ],
+      undefined,
+    ],
+    [
+      "a held availability the card does not list",
+      [
+        {
+          kind: "held_availability",
+          evidence: {
+            trigger_id: "gone",
+            started_at: started,
+            due_at: finished,
+            status: "unknown",
+            reason_code: "",
+          },
+        },
+        [availability],
+        undefined,
+      ],
+      ["neutral", "Started after a held availability"],
+    ],
+    [
+      "a listed held Baseline",
+      [
+        {
+          kind: "held_baseline",
+          evidence: {
+            trigger_id: "co2-unusual",
+            started_at: started,
+            due_at: finished,
+            value: 2104,
+            threshold: 1561,
+            baseline: {
+              hour_start: started,
+              center: 1198,
+              spread: 104,
+              samples: 12,
+              from: "2026-10-28T10:00:00Z",
+            },
+          },
+        },
+        [baseline],
+        undefined,
+      ],
+      undefined,
+    ],
+    [
+      "a held Baseline the card does not list",
+      [
+        {
+          kind: "held_baseline",
+          evidence: {
+            trigger_id: "gone",
+            started_at: started,
+            due_at: finished,
+            value: 2104,
+            threshold: 1561,
+            baseline: {
+              hour_start: started,
+              center: 1198,
+              spread: 104,
+              samples: 12,
+              from: "2026-10-28T10:00:00Z",
+            },
+          },
+        },
+        [baseline],
+        undefined,
+      ],
+      ["neutral", "Started after a held Baseline"],
     ],
     [
       "a manual start",

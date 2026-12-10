@@ -25,6 +25,17 @@ type observationFactData struct {
 	ObservedAt        string          `json:"observed_at"`
 }
 
+// availabilityFactData is the strict external Availability Fact payload.
+type availabilityFactData struct {
+	EntityID       string `json:"entity_id"`
+	Status         string `json:"status"`
+	PreviousStatus string `json:"previous_status,omitempty"`
+	Source         string `json:"source"`
+	ReasonCode     string `json:"reason_code,omitempty"`
+	ReceiveOrder   int64  `json:"receive_order"`
+	ObservedAt     string `json:"observed_at"`
+}
+
 // entityEventFactData is the strict external Entity Event Fact payload.
 type entityEventFactData struct {
 	EventID    string `json:"event_id"`
@@ -103,6 +114,8 @@ func mapDeviceFactMessage(
 		return mapObservationDeviceFact(validator, wire, route)
 	case natswire.DeviceFactFamilyEntityEvent:
 		return mapEntityEventDeviceFact(validator, wire, route)
+	case natswire.DeviceFactFamilyAvailability:
+		return mapAvailabilityDeviceFact(validator, wire, route)
 	default:
 		return nil, reject(
 			wireCodeFamilyInvalid, errors.New("device fact subject carries an unsupported family"),
@@ -125,7 +138,7 @@ type deviceFactEnvelope struct {
 }
 
 // checkDeviceFactEnvelope verifies the agreement and shared identity fields
-// common to both Device Fact families.
+// common to every supported Device Fact family.
 func checkDeviceFactEnvelope(
 	fields deviceFactEnvelope,
 ) (devices.DeviceFactID, devices.EntityID, time.Time, error) {
@@ -194,6 +207,48 @@ func mapObservationDeviceFact(
 		Value:         append(devices.Value(nil), envelope.Data.Value...),
 		PreviousValue: append(devices.Value(nil), envelope.Data.PreviousValue...),
 		EmittedAt:     emittedAt,
+	}
+	if validationErr := automations.ValidateDeviceFact(fact); validationErr != nil {
+		return nil, reject(wireCodeFactInvalid, validationErr)
+	}
+	return fact, nil
+}
+
+// mapAvailabilityDeviceFact decodes against the route's strict Availability schema.
+func mapAvailabilityDeviceFact(
+	validator *contractsv1.Validator,
+	wire deviceFactWireMessage,
+	route natswire.DeviceFactRoute,
+) (automations.DeviceFact, error) {
+	envelope, decodeErr := natswire.Decode[availabilityFactData](
+		validator, contractsv1.AvailabilityFactSchemaID, wire.payload,
+	)
+	if decodeErr != nil {
+		return nil, reject(wireCodeDecodeFailed, decodeErr)
+	}
+	factID, entityID, emittedAt, err := checkDeviceFactEnvelope(deviceFactEnvelope{
+		messageID:        wire.messageID,
+		envelopeID:       envelope.ID,
+		causationID:      envelope.CausationID,
+		correlationID:    envelope.CorrelationID,
+		emittedAt:        envelope.EmittedAt,
+		route:            route,
+		payloadEntityID:  envelope.Data.EntityID,
+		payloadVariant:   envelope.Data.Status,
+		causationTarget:  devices.AvailabilityFactCausationID(envelope.Data.ReceiveOrder),
+		causationMessage: "availability fact causation does not name its health transition",
+	})
+	if err != nil {
+		return nil, err
+	}
+	fact := automations.AvailabilityFact{
+		FactID:         factID,
+		EntityID:       entityID,
+		Status:         devices.EntityAvailabilityStatus(envelope.Data.Status),
+		PreviousStatus: devices.EntityAvailabilityStatus(envelope.Data.PreviousStatus),
+		ReasonCode:     envelope.Data.ReasonCode,
+		ReceiveOrder:   envelope.Data.ReceiveOrder,
+		EmittedAt:      emittedAt,
 	}
 	if validationErr := automations.ValidateDeviceFact(fact); validationErr != nil {
 		return nil, reject(wireCodeFactInvalid, validationErr)

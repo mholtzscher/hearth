@@ -16,6 +16,8 @@ const (
 	DeviceFactObservation DeviceFactFamily = "observation"
 	// DeviceFactEntityEvent identifies an Entity Event Fact.
 	DeviceFactEntityEvent DeviceFactFamily = "entity_event"
+	// DeviceFactAvailability identifies an effective Entity availability change.
+	DeviceFactAvailability DeviceFactFamily = "availability"
 )
 
 // ObservationFact reports a committed, applied or unchanged Observation.
@@ -40,13 +42,26 @@ type EntityEventFact struct {
 	EmittedAt time.Time
 }
 
+// AvailabilityFact reports one committed effective availability change.
+// EmittedAt is the Fact envelope time, not the Devices application time.
+type AvailabilityFact struct {
+	FactID         devices.DeviceFactID
+	EntityID       devices.EntityID
+	Status         devices.EntityAvailabilityStatus
+	PreviousStatus devices.EntityAvailabilityStatus // empty when absent
+	ReasonCode     string
+	ReceiveOrder   int64
+	EmittedAt      time.Time
+}
+
 // DeviceFact is exactly one typed Device Fact family payload.
 //
 //sumtype:decl
 type DeviceFact interface{ isDeviceFact() }
 
-func (ObservationFact) isDeviceFact() {}
-func (EntityEventFact) isDeviceFact() {}
+func (ObservationFact) isDeviceFact()  {}
+func (EntityEventFact) isDeviceFact()  {}
+func (AvailabilityFact) isDeviceFact() {}
 
 // ValidateDeviceFact rejects a Device Fact whose family payload is missing, contradictory, malformed, or unidentifiable.
 func ValidateDeviceFact(fact DeviceFact) error {
@@ -55,6 +70,8 @@ func ValidateDeviceFact(fact DeviceFact) error {
 		return validateObservationFact(fact)
 	case EntityEventFact:
 		return validateEntityEventFact(fact)
+	case AvailabilityFact:
+		return validateAvailabilityFact(fact)
 	default:
 		return invalidFact("unknown family")
 	}
@@ -108,6 +125,31 @@ func validateEntityEventFact(fact EntityEventFact) error {
 	}
 	return nil
 }
+
+func validateAvailabilityFact(fact AvailabilityFact) error {
+	if _, err := devices.ParseDeviceFactID(string(fact.FactID)); err != nil {
+		return invalidFact(err.Error())
+	}
+	if _, err := devices.ParseEntityID(string(fact.EntityID)); err != nil {
+		return invalidFact(err.Error())
+	}
+	if _, err := devices.ParseEntityAvailabilityStatus(string(fact.Status)); err != nil {
+		return invalidFact(err.Error())
+	}
+	if fact.PreviousStatus != "" {
+		if _, err := devices.ParseEntityAvailabilityStatus(string(fact.PreviousStatus)); err != nil {
+			return invalidFact("previous status: " + err.Error())
+		}
+	}
+	if fact.ReceiveOrder < 1 {
+		return invalidFact("availability receive order is not positive")
+	}
+	if fact.EmittedAt.IsZero() {
+		return invalidFact("emit time is required")
+	}
+	return nil
+}
+
 func invalidFact(message string) error {
 	return fmt.Errorf("%w: %s", ErrInvalidDeviceFact, message)
 }
@@ -134,6 +176,8 @@ func CloneDeviceFact(fact DeviceFact) DeviceFact {
 		fact.PreviousValue = append(devices.Value(nil), fact.PreviousValue...)
 		return fact
 	case EntityEventFact:
+		return fact
+	case AvailabilityFact:
 		return fact
 	default:
 		return nil

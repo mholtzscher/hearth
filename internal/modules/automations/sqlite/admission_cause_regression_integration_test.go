@@ -61,8 +61,7 @@ func assertContradictoryObservationHistory(t *testing.T, skip bool, column, valu
 		admittedAt = admissionNow.Add(automations.FactMaximumAge + time.Second)
 	}
 	admitted, err := repository.AdmitDeviceFact(
-		t.Context(), fact, devices.EntityStateSnapshot{}, admittedAt, admissionNow.Add(-time.Second),
-	)
+		t.Context(), fact, devices.EntityStateSnapshot{}, nil, admittedAt, admissionNow.Add(-time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}

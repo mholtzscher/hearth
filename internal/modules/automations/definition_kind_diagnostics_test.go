@@ -115,9 +115,11 @@ func TestDefinitionKindDiagnosticsExplainRejectedTriggers(t *testing.T) {
 			`{"id":"wait","kind":"delay","duration_ms":1}`),
 		[]automations.DefinitionIssue{
 			{
-				Path:    "/triggers/0/kind",
-				Code:    "unknown_kind",
-				Allowed: []string{"observation", "entity_event", "held_state", "cron"},
+				Path: "/triggers/0/kind",
+				Code: "unknown_kind",
+				Allowed: []string{
+					"observation", "entity_event", "held_state", "held_availability", "held_baseline", "cron",
+				},
 			},
 		},
 	)

@@ -335,13 +335,43 @@
         "trigger_id": {"$ref": "#/$defs/slug"}, "started_at": {"$ref": "#/$defs/time"}, "due_at": {"$ref": "#/$defs/time"}
       }
     },
+    "baselineEvidence": {
+      "type": "object", "additionalProperties": false,
+      "required": ["hour_start", "center", "spread", "samples", "from"],
+      "properties": {
+        "hour_start": {"$ref": "#/$defs/time"}, "center": {"type": "number"},
+        "spread": {"type": "number", "exclusiveMinimum": 0}, "samples": {"type": "integer", "minimum": 10},
+        "from": {"$ref": "#/$defs/time"}
+      }
+    },
+    "heldBaselineEvidence": {
+      "type": "object", "additionalProperties": false,
+      "required": ["trigger_id", "started_at", "due_at", "value", "threshold", "baseline"],
+      "properties": {
+        "trigger_id": {"$ref": "#/$defs/slug"}, "started_at": {"$ref": "#/$defs/time"},
+        "due_at": {"$ref": "#/$defs/time"}, "value": {"type": "number"},
+        "threshold": {"type": "number"}, "baseline": {"$ref": "#/$defs/baselineEvidence"}
+      }
+    },
+    "heldAvailabilityEvidence": {
+      "type": "object", "additionalProperties": false,
+      "required": ["trigger_id", "started_at", "due_at", "status", "reason_code"],
+      "properties": {
+        "trigger_id": {"$ref": "#/$defs/slug"}, "started_at": {"$ref": "#/$defs/time"},
+        "due_at": {"$ref": "#/$defs/time"},
+        "status": {"enum": ["available", "unavailable", "unknown"]},
+        "reason_code": {"type": "string"}
+      }
+    },
     "cause": {
       "oneOf": [
         {"type": "object", "additionalProperties": false, "required": ["kind"], "properties": {"kind": {"const": "manual"}}},
         {"type": "object", "additionalProperties": false, "required": ["kind"], "properties": {"kind": {"const": "schedule"}}},
         {"type": "object", "additionalProperties": false, "required": ["kind", "parent_automation_id", "parent_run_id", "parent_step_id"], "properties": {"kind": {"const": "invocation"}, "parent_automation_id": {"type":"string", "pattern":"^aut_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}, "parent_run_id": {"type":"string", "pattern":"^arn_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}, "parent_step_id": {"$ref":"#/$defs/slug"}}},
         {"type": "object", "additionalProperties": false, "required": ["kind", "fact"], "properties": {"kind": {"const": "device_fact"}, "fact": {"$ref": "#/$defs/fact"}}},
-        {"type": "object", "additionalProperties": false, "required": ["kind", "evidence"], "properties": {"kind": {"const": "held_state"}, "evidence": {"$ref": "#/$defs/heldStateEvidence"}}}
+        {"type": "object", "additionalProperties": false, "required": ["kind", "evidence"], "properties": {"kind": {"const": "held_state"}, "evidence": {"$ref": "#/$defs/heldStateEvidence"}}},
+        {"type": "object", "additionalProperties": false, "required": ["kind", "evidence"], "properties": {"kind": {"const": "held_baseline"}, "evidence": {"$ref": "#/$defs/heldBaselineEvidence"}}},
+        {"type": "object", "additionalProperties": false, "required": ["kind", "evidence"], "properties": {"kind": {"const": "held_availability"}, "evidence": {"$ref": "#/$defs/heldAvailabilityEvidence"}}}
       ]
     },
     "conditionNode": {
