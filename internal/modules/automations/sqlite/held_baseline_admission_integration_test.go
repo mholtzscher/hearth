@@ -23,7 +23,9 @@ func TestHeldBaselineHoldStartEndAndAdmissionEvidence(t *testing.T) {
 	ctx := context.Background()
 	database := openAutomationDatabase(t)
 	installHeldStateAdmissionSchema(t, database)
-	at := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	// Anchor the fixture inside one hour so every step shares one prepared
+	// Baseline hour regardless of when the test runs.
+	at := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour).Add(5 * time.Minute)
 	repository := automationssqlite.NewAutomationRepository(
 		database,
 		automations.Dependencies{Now: func() time.Time { return at }, HouseholdLocation: time.UTC},
