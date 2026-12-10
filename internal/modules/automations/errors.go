@@ -56,6 +56,8 @@ var (
 	ErrPreviewInvalidRange = errors.New("automation preview range is invalid")
 	// ErrPreviewQueryLimit reports evidence wider than its row bound.
 	ErrPreviewQueryLimit = errors.New("automation preview evidence exceeds its row bound")
+	// ErrPreviewInsufficientHistory reports too little evidence to propose a value.
+	ErrPreviewInsufficientHistory = errors.New("automation proposal history is insufficient")
 )
 
 // BaselineRequiredError reports a definition-edit race between the Service's
