@@ -119,9 +119,9 @@ WHERE automation_id = ? AND trigger_id = ?;
 -- name: DeleteHeldState :exec
 DELETE FROM automation_holds WHERE automation_id = ? AND trigger_id = ?;
 
--- name: ResetPendingHeldStates :exec
+-- name: DropMissedHeldStates :execrows
 UPDATE automation_holds SET phase = 'idle', started_at = NULL, due_at = NULL
-WHERE phase = 'pending';
+WHERE phase = 'pending' AND due_at <= ?;
 
 -- name: DeleteAutomation :execrows
 DELETE FROM automations

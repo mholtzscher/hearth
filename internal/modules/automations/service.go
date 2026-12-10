@@ -90,11 +90,6 @@ func (service *Service) Drain(ctx context.Context) error {
 	return service.admission.Wait(ctx)
 }
 
-// ResetPendingHeldStates discards pre-restart elapsed time while preserving hold cursors.
-func (service *Service) ResetPendingHeldStates(ctx context.Context) error {
-	return service.repository.ResetPendingHeldStates(ctx)
-}
-
 // InterruptActiveRuns marks running Runs and Steps interrupted on restart.
 func (service *Service) InterruptActiveRuns(ctx context.Context, at time.Time) error {
 	if err := service.repository.InterruptActiveRuns(ctx, at, FailureCoreRestarted); err != nil {

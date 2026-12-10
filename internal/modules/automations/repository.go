@@ -54,8 +54,9 @@ type Repository interface {
 		time.Time,
 		int,
 	) (AdmissionResult, int, error)
-	// ResetPendingHeldStates clears pending deadlines while retaining receive-order watermarks.
-	ResetPendingHeldStates(context.Context) error
+	// DropMissedHeldStates returns pending holds due at or before startupAt to idle and
+	// reports how many. Holds due later stay pending. Watermarks and consumed holds are kept.
+	DropMissedHeldStates(ctx context.Context, startupAt time.Time) (int64, error)
 	// AdmitManualRun starts one Run, or commits one Condition Skip, from the
 	// current definition snapshot even when the Automation is disabled.
 	AdmitManualRun(

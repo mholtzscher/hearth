@@ -375,10 +375,10 @@ func assertDueHeldStateConditionSkip(t *testing.T, test dueHeldStateConditionCas
 	}
 }
 
-// This test protects restart semantics; it fails if startup preserves a pending
-// deadline or clears a consumed hold, or if a post-start matching report does not
-// begin a fresh full-duration hold.
-func TestResetPendingHeldStatesPreservesConsumedAndRestartsPendingDuration(t *testing.T) {
+// This test protects the missed-hold boundary: a pending hold whose deadline is
+// at or before the startup time returns to idle without writing history, while
+// its receive-order watermark survives so a later report can start a fresh hold.
+func TestDropMissedHeldStatesDropsHoldDueAtStartup(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openAutomationDatabase(t)
@@ -389,40 +389,114 @@ func TestResetPendingHeldStatesPreservesConsumedAndRestartsPendingDuration(t *te
 		automations.Dependencies{Now: func() time.Time { return at }},
 	)
 	entityID := newEntityID(t)
-	definition := heldStateDefinition(t, entityID, nil)
-	if _, err := repository.CreateAutomation(ctx, definition); err != nil {
+	record, err := repository.CreateAutomation(ctx, heldStateDefinition(t, entityID, nil))
+	if err != nil {
 		t.Fatal(err)
 	}
 	firstAt := at.Add(time.Second)
 	fact, _ := heldObservationFact(t, entityID, firstAt, `true`, 1)
 	seedHeldStateEntity(t, database, entityID, fact, 1)
-	if _, err := repository.AdmitDeviceFact(
+	if _, err = repository.AdmitDeviceFact(
 		ctx, fact, stateSnapshotWith(), firstAt.Add(time.Second), at.Add(-time.Minute),
 	); err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.ResetPendingHeldStates(ctx); err != nil {
+	assertHeldState(t, database, "pending", 1, encodeStoredTimestamp(firstAt),
+		encodeStoredTimestamp(firstAt.Add(10*time.Second)))
+
+	dueAt := firstAt.Add(10 * time.Second)
+	dropped, err := repository.DropMissedHeldStates(ctx, dueAt)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if dropped != 1 {
+		t.Fatalf("dropped holds at the due boundary = %d, want one", dropped)
+	}
 	assertHeldState(t, database, "idle", 1, "", "")
+	assertHeldStateHistoryEmpty(t, repository, record.ID)
 
-	postStartup := at.Add(20 * time.Second)
-	unchanged, _ := heldObservationFact(t, entityID, postStartup, `true`, 2)
-	seedHeldStateEntity(t, database, entityID, unchanged, 2)
-	if _, err := repository.AdmitDeviceFact(
-		ctx, unchanged, stateSnapshotWith(), postStartup, at.Add(10*time.Second),
+	dropped, err = repository.DropMissedHeldStates(ctx, dueAt.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dropped != 0 {
+		t.Fatalf("repeated drop = %d, want none", dropped)
+	}
+}
+
+// This test protects hold survival: a pending hold due after startup stays
+// pending with its original deadline, admits once due, and is never rewritten by
+// a later startup drop.
+func TestDropMissedHeldStatesKeepsLaterHoldAndItStillAdmits(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openAutomationDatabase(t)
+	installHeldStateAdmissionSchema(t, database)
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	repository := automationssqlite.NewAutomationRepository(
+		database,
+		automations.Dependencies{Now: func() time.Time { return at }},
+	)
+	entityID := newEntityID(t)
+	record, err := repository.CreateAutomation(ctx, heldStateDefinition(t, entityID, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstAt := at.Add(time.Second)
+	fact, _ := heldObservationFact(t, entityID, firstAt, `true`, 1)
+	seedHeldStateEntity(t, database, entityID, fact, 1)
+	if _, err = repository.AdmitDeviceFact(
+		ctx, fact, stateSnapshotWith(), firstAt.Add(time.Second), at.Add(-time.Minute),
 	); err != nil {
 		t.Fatal(err)
 	}
-	due := postStartup.Add(10 * time.Second)
-	assertHeldState(t, database, "pending", 2, encodeStoredTimestamp(postStartup), encodeStoredTimestamp(due))
-	if _, _, err := repository.AdmitDueHeldStates(ctx, stateSnapshotWith(), due, due, 10); err != nil {
+	dueAt := firstAt.Add(10 * time.Second)
+	startupAt := fact.EmittedAt.Add(5 * time.Second)
+	dropped, err := repository.DropMissedHeldStates(ctx, startupAt)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.ResetPendingHeldStates(ctx); err != nil {
+	if dropped != 0 {
+		t.Fatalf("dropped holds due after startup = %d, want none", dropped)
+	}
+	assertHeldState(t, database, "pending", 1, encodeStoredTimestamp(firstAt),
+		encodeStoredTimestamp(dueAt))
+	assertHeldStateHistoryEmpty(t, repository, record.ID)
+
+	result, processed, err := repository.AdmitDueHeldStates(ctx, stateSnapshotWith(), dueAt, dueAt, 10)
+	if err != nil {
 		t.Fatal(err)
 	}
-	assertHeldState(t, database, "consumed", 2, "", "")
+	if processed != 1 || result.Outcome.StartedRuns != 1 {
+		t.Fatalf("surviving hold admission processed=%d outcome=%#v", processed, result.Outcome)
+	}
+	assertHeldState(t, database, "consumed", 1, "", "")
+
+	dropped, err = repository.DropMissedHeldStates(ctx, dueAt.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dropped != 0 {
+		t.Fatalf("drop after admission = %d, want none", dropped)
+	}
+	assertHeldState(t, database, "consumed", 1, "", "")
+}
+
+func assertHeldStateHistoryEmpty(
+	t *testing.T,
+	repository *automationssqlite.AutomationRepository,
+	automationID automations.AutomationID,
+) {
+	t.Helper()
+	page, err := repository.ListHistory(context.Background(), automations.ListHistoryParams{
+		AutomationID: automationID, Limit: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 0 {
+		t.Fatalf("history after hold recovery = %#v, want none", page.Items)
+	}
 }
 
 func heldStateDefinition(

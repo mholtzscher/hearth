@@ -209,9 +209,14 @@ func runWithOptions(
 	automationRepository := automationssqlite.NewAutomationRepository(
 		database, automations.Dependencies{},
 	)
-	if err := automationRepository.ResetPendingHeldStates(ctx); err != nil {
-		return failStage("reset_held_states", fmt.Errorf("reset pending held states: %w", err))
+	droppedHolds, dropErr := automationRepository.DropMissedHeldStates(ctx, startupTime)
+	if dropErr != nil {
+		return failStage("drop_missed_held_states", fmt.Errorf("drop missed held states: %w", dropErr))
 	}
+	automationsLogger.InfoContext(ctx, "missed held states dropped",
+		slog.String("event", "automation.held_states_dropped"),
+		slog.Int64("count", droppedHolds),
+	)
 	if err := automationRepository.InterruptActiveRuns(
 		ctx, startupTime, automations.FailureCoreRestarted,
 	); err != nil {

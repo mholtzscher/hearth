@@ -461,6 +461,23 @@ func (q *Queries) DeleteUnreferencedDefinitionRevisions(ctx context.Context, arg
 	return err
 }
 
+const dropMissedHeldStates = `-- name: DropMissedHeldStates :execrows
+UPDATE automation_holds SET phase = 'idle', started_at = NULL, due_at = NULL
+WHERE phase = 'pending' AND due_at <= ?
+`
+
+type DropMissedHeldStatesParams struct {
+	DueAt sql.NullString
+}
+
+func (q *Queries) DropMissedHeldStates(ctx context.Context, arg DropMissedHeldStatesParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, dropMissedHeldStates, arg.DueAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const getAutomation = `-- name: GetAutomation :one
 SELECT id, revision, definition_json, created_at, updated_at
 FROM automation_definitions
@@ -1053,16 +1070,6 @@ type ReplaceAutomationParams struct {
 
 func (q *Queries) ReplaceAutomation(ctx context.Context, arg ReplaceAutomationParams) error {
 	_, err := q.db.ExecContext(ctx, replaceAutomation, arg.UpdatedAt, arg.ID, arg.Revision)
-	return err
-}
-
-const resetPendingHeldStates = `-- name: ResetPendingHeldStates :exec
-UPDATE automation_holds SET phase = 'idle', started_at = NULL, due_at = NULL
-WHERE phase = 'pending'
-`
-
-func (q *Queries) ResetPendingHeldStates(ctx context.Context) error {
-	_, err := q.db.ExecContext(ctx, resetPendingHeldStates)
 	return err
 }
 

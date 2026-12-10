@@ -345,7 +345,16 @@ func deleteHeldState(ctx context.Context, queries *dbsqlc.Queries, hold dbsqlc.A
 	})
 }
 
-// ResetPendingHeldStates clears deadlines after restart while preserving cursor watermarks and consumed holds.
-func (repo *AutomationRepository) ResetPendingHeldStates(ctx context.Context) error {
-	return repo.queries.ResetPendingHeldStates(ctx)
+// DropMissedHeldStates returns pending holds due at or before startupAt to idle while
+// preserving cursor watermarks and consumed holds. Holds due later stay pending.
+func (repo *AutomationRepository) DropMissedHeldStates(
+	ctx context.Context,
+	startupAt time.Time,
+) (int64, error) {
+	if startupAt.IsZero() {
+		return 0, errors.New("automation hold startup time is required")
+	}
+	return repo.queries.DropMissedHeldStates(ctx, dbsqlc.DropMissedHeldStatesParams{
+		DueAt: sql.NullString{String: encodeAutomationTimestamp(startupAt), Valid: true},
+	})
 }
