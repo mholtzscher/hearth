@@ -15,6 +15,13 @@ const (
 	availabilitySourceEntityReport  = "entity_report"
 )
 
+// History query error codes the SQLite readers share with the domain.
+const (
+	historyUnsupportedSource = "unsupported_source"
+	historyQueryLimit        = "query_limit"
+	historyRangeField        = "range"
+)
+
 type sqliteTransition struct {
 	receiveOrder     int64
 	status           string
