@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -153,27 +154,65 @@ func TestInstallSetsServiceName(t *testing.T) {
 	}
 }
 
-// This test protects log safety: SDK error text can carry the endpoint URL, so
-// only the fixed event and code may reach the log, and only at Debug.
+// This test protects backend-down visibility: the first SDK error logs at
+// Warn without its text, which can carry the endpoint URL, and repeated
+// failures do not repeat the Warn.
 //
 //nolint:paralleltest // Replaces the process-wide TracerProvider and error handler.
-func TestInstallLogsSDKErrorsAtDebugWithoutText(t *testing.T) {
+func TestInstallWarnsOnceOnSDKErrorsWithoutText(t *testing.T) {
 	restoreGlobals(t)
 	var output bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	logger := slog.New(slog.NewJSONHandler(&output, nil))
 	shutdown, err := install(context.Background(), "hearthd", logger, tracetest.NewInMemoryExporter(), nil)
 	if err != nil {
 		t.Fatalf("install() error = %v", err)
 	}
 	defer func() { _ = shutdown(context.Background()) }()
 	otel.Handle(errors.New("post http://secret-host:4318/v1/traces: refused"))
+	otel.Handle(errors.New("post http://secret-host:4318/v1/traces: refused"))
 	record := output.String()
-	if !strings.Contains(record, `"event":"telemetry.export_failed"`) || !strings.Contains(record, `"level":"DEBUG"`) {
-		t.Fatalf("log = %s, want a Debug telemetry.export_failed record", record)
+	if strings.Count(record, `"event":"telemetry.export_failed"`) != 1 || !strings.Contains(record, `"level":"WARN"`) {
+		t.Fatalf("log = %s, want one Warn telemetry.export_failed record", record)
 	}
 	if strings.Contains(record, "secret-host") {
 		t.Fatalf("log leaked the error text: %s", record)
 	}
+}
+
+// This test protects failure summaries: continuing failures are counted and
+// reported once per interval, so a dead pipeline stays visible.
+func TestFailureReporterSummarizesContinuingFailures(t *testing.T) {
+	t.Parallel()
+	var output lockedBuffer
+	reporter := newFailureReporter(slog.New(slog.NewJSONHandler(&output, nil)), 10*time.Millisecond)
+	reporter.Handle(errors.New("first"))
+	reporter.Handle(errors.New("second"))
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(output.String(), `"event":"telemetry.export_failures"`) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	reporter.Close()
+	if !strings.Contains(output.String(), `"failures":2`) {
+		t.Fatalf("log = %s, want a summary counting 2 failures", output.String())
+	}
+}
+
+// lockedBuffer serializes writes from the summary goroutine and reads from the test.
+type lockedBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.String()
 }
 
 // This test protects exit behavior: a failed final flush is reported with a
@@ -243,14 +282,21 @@ func TestInstallExportsApplicationLogsWithTraceContext(t *testing.T) {
 	ctx, span := otel.Tracer("test").Start(context.Background(), "probe")
 	logger.InfoContext(ctx, "probe recorded", slog.String("event", "probe.recorded"))
 	logger.DebugContext(ctx, "below the stderr level")
+	logger.WarnContext(ctx, "telemetry export failing", slog.String("event", "telemetry.export_failed"))
 	span.End()
 	if shutdownErr := shutdown(context.Background()); shutdownErr != nil {
 		t.Fatalf("shutdown() error = %v", shutdownErr)
 	}
 	if len(logs.records) != 1 {
-		t.Fatalf("exported %d records, want 1 (Info only)", len(logs.records))
+		t.Fatalf("exported %d records, want 1 (Info only, telemetry diagnostics stay on stderr)", len(logs.records))
 	}
 	record := logs.records[0]
+	if record.EventName() != "probe.recorded" {
+		t.Fatalf("exported event name = %q, want probe.recorded from the event field", record.EventName())
+	}
+	if !strings.Contains(stderr.String(), "telemetry.export_failed") {
+		t.Fatal("telemetry diagnostics must still reach stderr")
+	}
 	if record.Body().AsString() != "probe recorded" || record.TraceID() != span.SpanContext().TraceID() {
 		t.Fatalf("exported body %q trace %s, want probe recorded with trace %s",
 			record.Body().AsString(), record.TraceID(), span.SpanContext().TraceID())

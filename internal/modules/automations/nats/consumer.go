@@ -80,11 +80,12 @@ func StartDeviceFactConsumer(
 			handleDeviceFactMessage(baseContext, message, validator, receiver, logger)
 		},
 		platformnats.ConsumerOptions{
-			OnConsumeError: func(_ error) {
-				logger.ErrorContext(baseContext, "automation device fact consume error",
+			OnConsumeError: func(consumeErr error) {
+				code, level := platformnats.ClassifyConsumeError(consumeErr)
+				logger.LogAttrs(baseContext, level, "automation device fact consume error",
 					slog.String(transportEventKey, "automation.fact_processing_failed"),
 					slog.String("stage", transportStageConsume),
-					slog.String(transportErrorCodeKey, transportCodeConsumerError),
+					slog.String(transportErrorCodeKey, code),
 				)
 			},
 			// Close admission before diagnostics can block fault reporting.

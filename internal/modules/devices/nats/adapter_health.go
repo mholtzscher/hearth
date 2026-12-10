@@ -53,14 +53,12 @@ func StartAdapterHealthConsumer(
 	}
 	return platformnats.StartConsumer(consumer, func(message jetstream.Msg) {
 		handleAdapterHealth(ctx, message, validator, applier, logger)
-	}, platformnats.ConsumerOptions{OnConsumeError: func(_ error) {
-		logger.ErrorContext(
-			ctx,
-			"health consumer failure",
-			"event",
-			"adapter_health.consumer_failed",
-			"error_code",
-			"consume_failed",
+	}, platformnats.ConsumerOptions{OnConsumeError: func(consumeErr error) {
+		code, level := platformnats.ClassifyConsumeError(consumeErr)
+		logger.LogAttrs(ctx, level, "health consumer failure",
+			slog.String("event", "adapter_health.consumer_failed"),
+			slog.String("stage", "consume"),
+			slog.String("error_code", code),
 		)
 	}})
 }
@@ -77,9 +75,10 @@ func handleAdapterHealth(
 	terminate := func(code string) {
 		markSpanFailed(span, code)
 		err := message.Term()
-		logger.WarnContext(ctx, "terminate health update", "event", "adapter_health.invalid", "error_code", code)
+		logger.WarnContext(ctx, "terminate health update",
+			slog.String("event", "adapter_health.invalid"), slog.String("error_code", code))
 		if err != nil {
-			logger.ErrorContext(ctx, "health termination failed", "error_code", "term_failed")
+			logger.ErrorContext(ctx, "health termination failed", slog.String("error_code", "term_failed"))
 		}
 	}
 	// Match the producer's complete encoded NATS message bound, including headers.
@@ -126,23 +125,19 @@ func handleAdapterHealth(
 			terminate("corrupt_projection")
 			return
 		}
-		logger.WarnContext(
-			ctx,
-			"health projection retry",
-			"event",
-			"adapter_health.retry",
-			"error_code",
-			"projection_failed",
+		logger.WarnContext(ctx, "health projection retry",
+			slog.String("event", "adapter_health.retry"),
+			slog.String("error_code", "projection_failed"),
 		)
 		if nakErr := message.NakWithDelay(time.Second); nakErr != nil {
-			logger.ErrorContext(ctx, "health negative acknowledgement failed", "error_code", "nak_failed")
+			logger.ErrorContext(ctx, "health negative acknowledgement failed", slog.String("error_code", "nak_failed"))
 		}
 		return
 	}
 	// All successful dispositions represent a committed operation, including
 	// duplicate and obsolete. No acknowledgement precedes the domain call.
 	if ackErr := message.Ack(); ackErr != nil {
-		logger.ErrorContext(ctx, "health acknowledgement failed", "error_code", "ack_failed")
+		logger.ErrorContext(ctx, "health acknowledgement failed", slog.String("error_code", "ack_failed"))
 	}
 }
 

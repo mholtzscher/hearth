@@ -27,7 +27,6 @@ func newCommand(run func(context.Context, homekit.Config, *slog.Logger) error, s
 				return err
 			}
 			process := logger.With(slog.String("component", "process"))
-			process.InfoContext(ctx, "HomeKit Adapter starting", slog.String("event", "process.starting"))
 			shutdownTelemetry, err := telemetry.Start(ctx, homekit.SoftwareName, process)
 			if err != nil {
 				process.ErrorContext(ctx, "telemetry failed", slog.String("event", "process.failed"),
@@ -35,6 +34,7 @@ func newCommand(run func(context.Context, homekit.Config, *slog.Logger) error, s
 				return errAdapterFailed
 			}
 			defer telemetry.Flush(process, shutdownTelemetry)
+			process.InfoContext(ctx, "HomeKit Adapter starting", slog.String("event", "process.starting"))
 			config, err := resolvedConfig(cmd)
 			if err != nil {
 				process.ErrorContext(ctx, "HomeKit Adapter configuration failed",

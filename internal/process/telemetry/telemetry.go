@@ -26,6 +26,9 @@ import (
 // flushTimeout bounds the final export at process exit.
 const flushTimeout = 5 * time.Second
 
+// logFlushShare divides the flush budget: logs get 1/logFlushShare of it first.
+const logFlushShare = 2
+
 // Shutdown flushes buffered spans and stops the exporter. Call it once. The
 // Shutdown returned while tracing is off does nothing and returns nil.
 type Shutdown func(context.Context) error
@@ -41,9 +44,11 @@ type Shutdown func(context.Context) error
 // the environment. Its resource carries service.name=app, which
 // OTEL_SERVICE_NAME overrides, and a random service.instance.id. Sampling
 // defaults to parent-based always-on, and OTEL_TRACES_SAMPLER overrides it.
-// SDK errors, which are almost always failed exports, go to logger at Debug
-// without their text. Start returns an error only when the exporter or
-// resource cannot be built; the message names no endpoint.
+// The first SDK error, which is almost always a failed export, logs at Warn,
+// and continuing failures are summarized once a minute, without their text.
+// Start logs telemetry.enabled at Info once installed. It returns an error
+// only when an exporter or the resource cannot be built; the message names no
+// endpoint.
 func Start(ctx context.Context, app string, logger *slog.Logger) (Shutdown, error) {
 	if !enabled() {
 		return func(context.Context) error { return nil }, nil
@@ -59,7 +64,15 @@ func Start(ctx context.Context, app string, logger *slog.Logger) (Shutdown, erro
 			return nil, errors.New("telemetry: cannot create the OTLP log exporter")
 		}
 	}
-	return install(ctx, app, logger, exporter, logExporter)
+	shutdown, err := install(ctx, app, logger, exporter, logExporter)
+	if err != nil {
+		return nil, err
+	}
+	logger.InfoContext(ctx, "telemetry enabled",
+		slog.String("event", "telemetry.enabled"),
+		slog.Bool("logs_exported", logExporter != nil),
+	)
+	return shutdown, nil
 }
 
 // install builds the providers around the exporters and makes them global. A
@@ -80,7 +93,12 @@ func install(
 	// OTEL_RESOURCE_ATTRIBUTES override them.
 	res, err := resource.New(ctx,
 		resource.WithTelemetrySDK(),
-		resource.WithAttributes(semconv.ServiceName(app), semconv.ServiceInstanceID(instanceID)),
+		resource.WithHost(),
+		resource.WithAttributes(
+			semconv.ServiceName(app),
+			semconv.ServiceInstanceID(instanceID),
+			semconv.ServiceVersion(serviceVersion()),
+		),
 		resource.WithFromEnv(),
 	)
 	if err != nil {
@@ -92,24 +110,37 @@ func install(
 	)
 	otel.SetTracerProvider(provider)
 	otel.SetTextMapPropagator(propagation.TraceContext{})
-	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(error) {
-		// The error text can carry the endpoint URL, so only a fixed code is logged.
-		logger.DebugContext(context.Background(), "telemetry export failed",
-			slog.String("event", "telemetry.export_failed"),
-			slog.String("error_code", "otlp_export_failed"),
-		)
-	}))
+	reporter := newFailureReporter(logger, failureSummaryInterval)
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(reporter.Handle))
 	if logExporter == nil {
-		return provider.Shutdown, nil
+		return func(ctx context.Context) error {
+			defer reporter.Close()
+			return provider.Shutdown(ctx)
+		}, nil
 	}
 	logProvider := sdklog.NewLoggerProvider(
+		sdklog.WithProcessor(eventNameProcessor{}),
 		sdklog.WithProcessor(sdklog.NewBatchProcessor(logExporter)),
 		sdklog.WithResource(res),
 	)
 	otel.SetLoggerProvider(logProvider)
 	return func(ctx context.Context) error {
-		return errors.Join(provider.Shutdown(ctx), logProvider.Shutdown(ctx))
+		defer reporter.Close()
+		// Logs flush first with half the budget, so the last records, often
+		// the shutdown diagnostics, are not lost to a slow trace flush.
+		logContext, cancel := halfBudget(ctx)
+		defer cancel()
+		return errors.Join(logProvider.Shutdown(logContext), provider.Shutdown(ctx))
 	}, nil
+}
+
+// halfBudget returns a context with half of ctx's remaining time.
+func halfBudget(ctx context.Context) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, time.Until(deadline)/logFlushShare)
 }
 
 // Flush calls shutdown with a fresh bounded context, because the run context is

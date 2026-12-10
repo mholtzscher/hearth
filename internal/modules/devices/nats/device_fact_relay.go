@@ -112,9 +112,11 @@ func (source *deviceFactSource) report(ctx context.Context, failure outbox.Deliv
 	if failure.Item != nil {
 		switch fact := failure.Item.Fact.(type) {
 		case devices.ObservationFact:
+			ctx = withDeviceFactTrace(ctx, fact.Trace)
 			attributes = append(attributes, slog.String("family", string(fact.DeviceFactFamily())),
 				slog.String("observation_id", string(fact.ObservationID)))
 		case devices.EntityEventFact:
+			ctx = withDeviceFactTrace(ctx, fact.Trace)
 			attributes = append(attributes, slog.String("family", string(fact.DeviceFactFamily())),
 				slog.String("event_id", string(fact.EventID)))
 		}

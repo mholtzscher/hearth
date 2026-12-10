@@ -18,21 +18,33 @@ simulator, and each Adapter, then restart them:
 | --- | --- |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Base OTLP/HTTP URL, such as `http://clickstack:4318`. Traces go to `/v1/traces` and logs to `/v1/logs` under it. |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Full traces URL, used as given. Either endpoint variable turns telemetry on. |
+| `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | Full logs URL, used as given. Without it or the base endpoint, logs go to `localhost:4318`, so set it whenever you set only the traces endpoint. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | Request headers, such as `authorization=<ingestion key>` for ClickStack. |
 | `OTEL_LOGS_EXPORTER=none` | Keeps traces on but stops log export. |
 | `OTEL_SDK_DISABLED=true` | Turns telemetry off even when an endpoint is set. |
 | `OTEL_SERVICE_NAME` | Overrides `service.name`, which defaults to the binary name, such as `hearthd` or `hearth-adapter-august`. |
-| `OTEL_RESOURCE_ATTRIBUTES` | Adds resource attributes, such as `deployment.environment=wanda`. |
+| `OTEL_RESOURCE_ATTRIBUTES` | Adds or overrides resource attributes, such as `deployment.environment=wanda` or `service.version=v0.38.0`. |
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Override sampling. The default records every trace (`parentbased_always_on`). |
 
-Hearth adds no YAML keys or flags for telemetry. If the backend is unreachable,
-the process keeps running and logs `telemetry.export_failed` only at Debug, so an
-empty backend is the visible sign. At exit, buffered spans and logs get five
-seconds to flush.
+Hearth adds no YAML keys or flags for telemetry. Each process logs
+`telemetry.enabled` at Info once export is installed. If the backend is
+unreachable, the process keeps running, logs `telemetry.export_failed` at Warn on
+the first failure, and logs `telemetry.export_failures` with a count once a
+minute while failures continue. These records stay on stderr and are never
+exported, and they carry no endpoint or error text. At exit, logs and then
+traces get five seconds in total to flush.
 
-Exported logs are the stderr records at the `--log-level` threshold. Records
-written before telemetry starts, such as `process.starting`, stay on stderr
-only. Stderr remains the source of truth for supervisors.
+Every span and log carries `service.name` (the binary name),
+`service.instance.id` (new on each start), `service.version`, and `host.name`.
+`service.version` is the module version of a tagged build, otherwise the VCS
+revision the binary was built from. A deployment that pins release tags can set
+it explicitly with `OTEL_RESOURCE_ATTRIBUTES`.
+
+Exported logs are the stderr records at the `--log-level` threshold, starting
+with `process.starting`. Each record's `event` field also becomes its OTel event
+name, so ClickStack's EventName column filters on Hearth's event taxonomy.
+Only a telemetry startup failure, which prevents export entirely, stays on
+stderr alone. Stderr remains the source of truth for supervisors.
 
 ## Run a local ClickStack
 

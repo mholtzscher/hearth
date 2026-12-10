@@ -94,12 +94,12 @@ func newHearthdCommand(
 				return err
 			}
 			processLogger := logger.With(slog.String("component", "process"))
-			processLogger.InfoContext(ctx, "hearthd starting", slog.String("event", "process.starting"))
 			shutdownTelemetry, err := startTelemetry(ctx, processLogger)
 			if err != nil {
 				return err
 			}
 			defer telemetry.Flush(processLogger, shutdownTelemetry)
+			processLogger.InfoContext(ctx, "hearthd starting", slog.String("event", "process.starting"))
 			config, err := resolvedHearthdConfig(cmd)
 			if err != nil {
 				processLogger.ErrorContext(ctx, "hearthd configuration failed",

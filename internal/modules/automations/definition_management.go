@@ -3,6 +3,7 @@ package automations
 import (
 	"context"
 	"log/slog"
+	"time"
 )
 
 // CreateAutomation validates every current reference and persists one new definition.
@@ -97,6 +98,6 @@ func (service *Service) logDefinition(ctx context.Context, event string, record 
 		slog.String("event", event),
 		slog.String("automation_id", string(record.ID)),
 		slog.Int64("revision", record.Revision),
-		slog.Time("updated_at", record.UpdatedAt),
+		slog.String("updated_at", record.UpdatedAt.UTC().Format(time.RFC3339Nano)),
 	)
 }
