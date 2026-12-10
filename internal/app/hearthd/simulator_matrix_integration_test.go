@@ -25,8 +25,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/mholtzscher/hearth/internal/adapters/scripted"
-	simulatorapp "github.com/mholtzscher/hearth/internal/app/simulator"
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	adaptersnats "github.com/mholtzscher/hearth/internal/modules/adapters/nats"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
@@ -39,6 +37,7 @@ import (
 	platformnats "github.com/mholtzscher/hearth/internal/platform/nats"
 	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest/scripted"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
@@ -266,10 +265,7 @@ func newSimulatorMatrixHarness(
 			harness.simulatorErrors <- harness.runObservationFaultAdapter(ctx, options.observationFault, logger)
 			return
 		}
-		harness.simulatorErrors <- simulatorapp.Run(ctx, simulatorapp.Config{
-			NATSURL:  harness.server.ClientURL(),
-			Adapters: []simulatorapp.ScriptedAdapterConfig{{AdapterID: simulatorMatrixAdapterID, Devices: matrixDevices}},
-		}, logger)
+		harness.simulatorErrors <- harness.runScriptedDevices(ctx, matrixDevices, logger)
 	}()
 
 	waitForMatrixCondition(t, 5*time.Second, func() (bool, error) {
@@ -373,6 +369,55 @@ func (harness *simulatorMatrixHarness) Close() {
 			harness.server.WaitForShutdown()
 		}
 	})
+}
+
+// runScriptedDevices runs the neutral scripted Device runtime for the matrix's
+// normal path. It preserves the simulator app's startup order for the part the
+// matrix exercises: connect, register, attach, initialize health/availability
+// and first values, start script tickers, then serve Commands until ctx ends.
+// Notifications and Functions are not part of the matrix surface.
+func (harness *simulatorMatrixHarness) runScriptedDevices(
+	ctx context.Context,
+	devices []scripted.DeviceSpec,
+	logger *slog.Logger,
+) error {
+	session, err := adapter.Connect(ctx, adapter.Config{
+		AdapterID: simulatorMatrixAdapterID, SoftwareName: "hearth-simulator",
+		SoftwareVersion: "0.1.0", NATSURL: harness.server.ClientURL(), Logger: logger,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = session.Close() }()
+	simulated, err := scripted.New(session, devices)
+	if err != nil {
+		return err
+	}
+	bindings := make([]adapter.Binding, 0, len(devices))
+	for _, registration := range simulated.Registrations() {
+		binding, registrationErr := session.Register(ctx, registration)
+		if registrationErr != nil {
+			return registrationErr
+		}
+		bindings = append(bindings, binding)
+	}
+	if attachErr := simulated.Attach(bindings); attachErr != nil {
+		return attachErr
+	}
+	if initializeErr := simulated.Initialize(ctx); initializeErr != nil {
+		return fmt.Errorf("initialize scripted health, availability, and first values: %w", initializeErr)
+	}
+	workerCtx, stopWorkers := context.WithCancel(ctx)
+	joinScripts := simulated.StartScripts(workerCtx, logger)
+	defer func() {
+		stopWorkers()
+		joinScripts()
+	}()
+	serveErr := session.ServeCommands(workerCtx, simulated.CommandHandler())
+	if serveErr != nil && !errors.Is(serveErr, context.Canceled) && !errors.Is(serveErr, adapter.ErrClosed) {
+		return serveErr
+	}
+	return nil
 }
 
 // runObservationFaultAdapter runs the raw-wire fault Adapters: it registers the

@@ -28,7 +28,7 @@ start the simulator. Stop it with Ctrl+C when collection is complete.
 
 ```sh
 log_dir=/tmp/hearth-logs.REPLACE
-go run ./cmd/hearth-simulator --config configs/simulator.yaml --log-format json 2>"$log_dir/simulator.log"
+go run ./simulator/cmd/hearth-simulator --config configs/simulator.yaml --log-format json 2>"$log_dir/simulator.log"
 ```
 
 `--log-level` accepts `debug`, `info` (default), `warn`, or `error`. `--log-format` accepts `text` (default) or `json`. Values are case-sensitive. Invalid logging options fail before configuration is read or connections open. YAML configuration is unchanged.

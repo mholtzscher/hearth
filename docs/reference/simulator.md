@@ -28,8 +28,8 @@ Each Adapter has an independent SDK Session and health state.
 
 Each Device declares `binding_key`, `name`, `kind`, and `entities`.
 Supported kinds and the current Entity catalog are validated by
-[`DeviceSpec.Validate`](../../internal/adapters/scripted/spec.go) and the
-[type registry](../../internal/adapters/scripted/registry.go).
+[`DeviceSpec.Validate`](../../sdk/adapter/adaptertest/scripted/spec.go) and the
+[type registry](../../sdk/adapter/adaptertest/scripted/registry.go).
 
 Each Entity declares a unique local `key`, `name`, built-in `type`, and `support`.
 State and support schemas validate configured values before connecting to NATS;
@@ -90,7 +90,7 @@ Outcome/reason combinations use the [notification evidence rules](notifications.
 A held request snapshots behavior at admission. Later behavior updates affect
 future requests only; release replies to the same request and never resends.
 Captures are bounded in memory per Adapter and reset on restart. The
-[notification capture implementation](../../internal/adapters/scripted/notifications.go)
+[notification capture implementation](../../simulator/scripted/notifications.go)
 owns the current cap.
 Finished entries are evicted first. If all entries are pending, new work returns
 `not_sent/adapter_busy` without a capture.
@@ -114,7 +114,7 @@ Each entry under `functions` declares:
   Non-success outcomes permit neither.
 - `hold: true`: wait for release, handler cancellation, or simulator shutdown.
 
-The [Function specification](../../internal/adapters/scripted/functions.go) and
+The [Function specification](../../simulator/scripted/functions.go) and
 [shared Function contract](adapter-functions.md#schema-and-size-limits) own
 current bounds and validation. Each Adapter registers an immutable Session catalog.
 Independent held invocations can overlap. Release allows a held handler to

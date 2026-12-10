@@ -21,6 +21,7 @@ const (
 	functionOutcomeUnknown  = "unknown"
 	functionDeadlineExpired = "deadline_expired"
 	functionInvalidResponse = "invalid_response"
+	functionOutcomeTimeout  = "outcome_timeout"
 )
 
 type functionInvokeRequest struct {
@@ -238,11 +239,11 @@ func (server *FunctionServer) runHandler(
 	case result := <-completed:
 		response := normalizeFunctionResult(function, result)
 		if response.Status != functionNotExecuted && !time.Now().Before(deadline) {
-			response = functionInvokeResponse{Status: functionOutcomeUnknown, ReasonCode: "outcome_timeout"}
+			response = functionInvokeResponse{Status: functionOutcomeUnknown, ReasonCode: functionOutcomeTimeout}
 		}
 		server.respond(ctx, message, request, response)
 	case <-ctx.Done():
-		reason := "outcome_timeout"
+		reason := functionOutcomeTimeout
 		if time.Now().Before(deadline) {
 			reason = "transport_error"
 		}

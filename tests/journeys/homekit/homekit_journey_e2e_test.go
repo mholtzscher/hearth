@@ -25,13 +25,13 @@ import (
 
 	homekitapp "github.com/mholtzscher/hearth/adapters/homekit/app"
 	homekitbridge "github.com/mholtzscher/hearth/adapters/homekit/bridge"
-	"github.com/mholtzscher/hearth/internal/adapters/scripted"
 	"github.com/mholtzscher/hearth/internal/app/hearthd"
 	adaptersapi "github.com/mholtzscher/hearth/internal/modules/adapters/httpapi"
 	adaptersmcp "github.com/mholtzscher/hearth/internal/modules/adapters/mcpapi"
 	devicesnats "github.com/mholtzscher/hearth/internal/modules/devices/nats"
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest/scripted"
 )
 
 const homekitJourneyAdapter = "homekit-journey"

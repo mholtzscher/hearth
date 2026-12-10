@@ -19,6 +19,7 @@ require (
 	github.com/mholtzscher/hearth/adapters/zwavejs v0.0.0
 	github.com/mholtzscher/hearth/internal/processkit v0.0.0
 	github.com/mholtzscher/hearth/sdk v0.0.0
+	github.com/mholtzscher/hearth/simulator v0.0.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/nats-io/nats-server/v2 v2.15.3
 	github.com/nats-io/nats.go v1.56.0
@@ -162,6 +163,8 @@ replace github.com/mholtzscher/hearth/adapters/homekit => ../../adapters/homekit
 replace github.com/brutella/hap => ../../adapters/homekit/third_party/hap
 
 replace github.com/mholtzscher/hearth/sdk => ../../sdk
+
+replace github.com/mholtzscher/hearth/simulator => ../../simulator
 
 replace github.com/mholtzscher/hearth/adapters/accuweather => ../../adapters/accuweather
 

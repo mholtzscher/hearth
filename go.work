@@ -16,5 +16,7 @@ use (
 	./adapters/zwavejs
 	./internal/processkit
 	./sdk
+	./simulator
+	./tests/agenteval
 	./tests/journeys
 )
