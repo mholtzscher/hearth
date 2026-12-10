@@ -34,6 +34,7 @@ Pick the entry point of the slow or failing operation:
 | HTTP or dashboard request | `ServiceName:"hearthd" AND SpanName:"<METHOD> <route>"` |
 | Command | `SpanName:"devices.execute_command" AND SpanAttributes.command_id:"cmd_…"` |
 | Automation Run | `SpanName:"automations.run" AND SpanAttributes.run_id:"arn_…"` |
+| MCP tool call | `SpanName:"tools/call <tool>"`, such as `tools/call execute_entity_command` |
 | Agent turn | `SpanName:"agent.turn" AND SpanAttributes.conversation_id:"…"` |
 | Adapter upstream | `ServiceName:"hearth-adapter-…" AND SpanName:"HTTP GET"` |
 | Error log line | search the Logs source, then use the row's `TraceId` |

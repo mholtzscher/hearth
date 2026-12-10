@@ -85,6 +85,7 @@ Runs started by a Device Fact appear under `automations.device_fact.consume`.
 | Core | `devices.observation.ingest`, `devices.entity_event.ingest`, `devices.adapter_health.ingest` | One JetStream message, as a linked root. |
 | Core | `automations.device_fact.consume` | One Device Fact admission, as a linked root. |
 | Core | `automations.run`, `automations.step` | One Run and each of its Steps. |
+| Core | `tools/call <tool>`, such as `tools/call list_entities` | One MCP tool call, from the `/mcp` endpoint or the Agent. Records the tool name, `outcome`, and a modeled `failure_code`. |
 | Core | `agent.turn`, `agent.model.generate`, `agent.tool` | One Agent turn, each provider call, and each bridged MCP tool call. |
 | Adapter | `adapter.command.handle`, `adapter.function.handle`, `adapter.notification.handle` | The Adapter handling one request from Core. |
 | Adapter | `adapter.observation.publish`, `adapter.entity_event.publish` | One JetStream publish, including retries. |

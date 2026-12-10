@@ -2,6 +2,7 @@ package mcpapi
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -30,21 +31,30 @@ func Register[I, O any](server *Server, tool Tool[I, O]) {
 	if preparationErr != nil {
 		panic(preparationErr)
 	}
+	call := func(ctx context.Context, request *mcp.CallToolRequest) (json.RawMessage, error) {
+		decoded, inputErr := input.Decode(request.Params.Arguments)
+		if inputErr != nil {
+			return nil, inputErr
+		}
+		output, handlerErr := tool.Handler(ctx, decoded)
+		if handlerErr != nil {
+			return nil, handlerErr
+		}
+		encoded, validationErr := encodeValidatedOutput(output, validator)
+		if validationErr != nil {
+			return nil, InternalToolError(validationErr)
+		}
+		return encoded, nil
+	}
 	server.server.AddTool(&mcp.Tool{
 		Name: tool.Name, Description: tool.Description,
 		InputSchema: input.advertised,
 	}, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		decoded, inputErr := input.Decode(request.Params.Arguments)
-		if inputErr != nil {
-			return renderToolFailure(inputErr)
-		}
-		output, handlerErr := tool.Handler(ctx, decoded)
-		if handlerErr != nil {
-			return renderToolFailure(handlerErr)
-		}
-		encoded, validationErr := encodeValidatedOutput(output, validator)
-		if validationErr != nil {
-			return renderToolFailure(InternalToolError(validationErr))
+		ctx, span := startToolSpan(ctx, tool.Name)
+		encoded, callErr := call(ctx, request)
+		endToolSpan(span, callErr)
+		if callErr != nil {
+			return renderToolFailure(callErr)
 		}
 		return &mcp.CallToolResult{
 			StructuredContent: encoded,
