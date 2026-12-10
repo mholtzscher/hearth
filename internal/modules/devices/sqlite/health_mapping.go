@@ -12,6 +12,14 @@ import (
 const (
 	healthSourceCore                = "core"
 	availabilitySourceAdapterHealth = "adapter_health"
+	availabilitySourceEntityReport  = "entity_report"
+)
+
+// History query error codes the SQLite readers share with the domain.
+const (
+	historyUnsupportedSource = "unsupported_source"
+	historyQueryLimit        = "query_limit"
+	historyRangeField        = "range"
 )
 
 type sqliteTransition struct {

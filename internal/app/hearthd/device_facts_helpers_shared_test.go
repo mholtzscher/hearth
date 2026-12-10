@@ -182,6 +182,8 @@ func (subscriber *deviceFactSubscriber) assertVariantAgrees(
 		field = "disposition"
 	case natswire.DeviceFactFamilyEntityEvent:
 		field = "name"
+	case natswire.DeviceFactFamilyAvailability:
+		field = "status"
 	}
 	var value string
 	if err := json.Unmarshal(data[field], &value); err != nil {
@@ -199,6 +201,8 @@ func factSchemaIDForFamily(t *testing.T, family natswire.DeviceFactFamily) strin
 		return contractsv1.ObservationFactSchemaID
 	case natswire.DeviceFactFamilyEntityEvent:
 		return contractsv1.EntityEventFactSchemaID
+	case natswire.DeviceFactFamilyAvailability:
+		return contractsv1.AvailabilityFactSchemaID
 	}
 	t.Fatalf("unknown Device Fact family %q", family)
 	return ""

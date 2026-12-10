@@ -37,6 +37,10 @@ type DeviceRepository struct {
 	// inside the transaction that commits the fact's evidence, so a mint failure
 	// rolls the evidence back and inbound redelivery can retry both together.
 	deviceFactID func() (devices.DeviceFactID, error)
+	// correlationID mints the correlation identity of one availability fact,
+	// which has no inbound correlation to continue. It shares the fact's
+	// transaction for the same reason as deviceFactID.
+	correlationID func() (devices.CorrelationID, error)
 }
 
 // NewDeviceRepository binds device persistence to a migrated database and the
@@ -58,29 +62,32 @@ func newDeviceRepository(
 		deviceFactID = devices.NewDeviceFactID
 	}
 	return &DeviceRepository{
-		database:     database,
-		queries:      dbsqlc.New(database),
-		catalog:      catalog,
-		deviceFactID: deviceFactID,
+		database:      database,
+		queries:       dbsqlc.New(database),
+		catalog:       catalog,
+		deviceFactID:  deviceFactID,
+		correlationID: devices.NewCorrelationID,
 	}
 }
 
 // DeviceStores exposes one SQLite repository through each Service capability.
 func DeviceStores(repository *DeviceRepository) devices.Stores {
 	return devices.Stores{
-		Registration:        repository,
-		OwnedMappings:       repository,
-		AvailabilityHistory: repository,
-		HealthProjection:    repository,
-		Availability:        repository,
-		Reads:               repository,
-		HistoryRollups:      repository,
-		StateChanges:        repository,
-		Enablement:          repository,
-		Metadata:            repository,
-		Labels:              repository,
-		Commands:            repository,
-		Observations:        repository,
-		EntityEvents:        repository,
+		Registration:         repository,
+		OwnedMappings:        repository,
+		AvailabilityHistory:  repository,
+		HealthProjection:     repository,
+		Availability:         repository,
+		Reads:                repository,
+		HistoryRollups:       repository,
+		StateChanges:         repository,
+		FieldMinuteExtremes:  repository,
+		AvailabilityTimeline: repository,
+		Enablement:           repository,
+		Metadata:             repository,
+		Labels:               repository,
+		Commands:             repository,
+		Observations:         repository,
+		EntityEvents:         repository,
 	}
 }

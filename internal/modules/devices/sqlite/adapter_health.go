@@ -94,7 +94,7 @@ func (repository *DeviceRepository) ApplyAdapterHealth(
 		if _, parseErr := devices.ParseEntityID(entityID); parseErr != nil {
 			return devices.HealthProjectionResult{}, corruptProjection("entity identity")
 		}
-		if err = recomputeEffectiveAvailability(
+		if err = repository.recomputeEffectiveAvailability(
 			ctx,
 			queries,
 			snapshot.AdapterID,
@@ -201,7 +201,7 @@ func effectiveFromEvidence(
 		if hasReport && report.HealthRevision == int64(snapshot.Revision) &&
 			report.RuntimeID == string(*snapshot.RuntimeID) {
 			value.status = devices.EntityAvailabilityStatus(report.Status)
-			value.source = "entity_report"
+			value.source = availabilitySourceEntityReport
 			value.reason = report.ReasonCode
 			value.sourceAt = nullableText(report.SourceObservedAt)
 			value.evidenceAt, _ = parseTime(report.EvidenceAt) // Retained report was validated above.
@@ -236,7 +236,7 @@ func validateRetainedAvailabilityReport(report dbsqlc.GetEntityAvailabilityCurre
 	return nil
 }
 
-func recomputeEffectiveAvailability(
+func (repository *DeviceRepository) recomputeEffectiveAvailability(
 	ctx context.Context,
 	queries *dbsqlc.Queries,
 	adapterID string,
@@ -275,6 +275,11 @@ func recomputeEffectiveAvailability(
 			return fmt.Errorf("insert effective availability history: %w", writeErr)
 		}
 		history.order = sql.NullInt64{Int64: order, Valid: true}
+		if queueErr := repository.queueAvailabilityDeviceFact(
+			ctx, queries, entityID, value, history.previousStatus, order, appliedAt,
+		); queueErr != nil {
+			return queueErr
+		}
 	}
 	if err = queries.UpsertEffectiveAvailability(ctx, dbsqlc.UpsertEffectiveAvailabilityParams{
 		EntityID:   string(entityID),
@@ -294,9 +299,10 @@ func recomputeEffectiveAvailability(
 }
 
 type effectiveHistory struct {
-	since   time.Time
-	order   sql.NullInt64
-	changed bool
+	since          time.Time
+	order          sql.NullInt64
+	previousStatus devices.EntityAvailabilityStatus
+	changed        bool
 }
 
 func effectiveHistoryPosition(
@@ -316,6 +322,7 @@ func effectiveHistoryPosition(
 			return effectiveHistory{}, err
 		}
 		if current.Status != string(value.status) || current.ReasonCode != value.reason {
+			next.previousStatus = devices.EntityAvailabilityStatus(current.Status)
 			return next, nil
 		}
 		since, _ := parseTime(current.CurrentSince)
@@ -325,6 +332,7 @@ func effectiveHistoryPosition(
 				Int64: current.LatestTransitionReceiveOrder,
 				Valid: current.LatestTransitionReceiveOrder > 0,
 			},
+			previousStatus: devices.EntityAvailabilityStatus(current.Status),
 		}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -342,13 +350,18 @@ func effectiveHistoryPosition(
 		return effectiveHistory{}, fmt.Errorf("read availability bootstrap history: %w", err)
 	}
 	if latest.Status != string(value.status) || latest.ReasonCode != value.reason {
+		next.previousStatus = devices.EntityAvailabilityStatus(latest.Status)
 		return next, nil
 	}
 	since, err := parseTime(latest.ObservedAt)
 	if err != nil || !validProjectionTime(since) {
 		return effectiveHistory{}, corruptProjection("retained transition time")
 	}
-	return effectiveHistory{since: since, order: sql.NullInt64{Int64: latest.ReceiveOrder, Valid: true}}, nil
+	return effectiveHistory{
+		since:          since,
+		order:          sql.NullInt64{Int64: latest.ReceiveOrder, Valid: true},
+		previousStatus: devices.EntityAvailabilityStatus(latest.Status),
+	}, nil
 }
 
 func validateEffectiveAvailability(value dbsqlc.GetEffectiveAvailabilityRow) error {

@@ -64,6 +64,7 @@ func TestStateChangesRecordOnlyChangedYesNoAndTextFields(t *testing.T) {
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	service := openHistoryService(t, database)
 	entities := registerRollupEntities(t, service)
+	clearDeviceFactOutbox(t, database)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	seedRollupReports(t, service, entities, base)
 	// A brightness-only style change: power stays true, so nothing is recorded.
@@ -105,6 +106,7 @@ func TestStateChangeFailureRollsBackProjection(t *testing.T) {
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	service := openHistoryService(t, database)
 	entities := registerRollupEntities(t, service)
+	clearDeviceFactOutbox(t, database)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	projectRollupReport(t, service, entities.power, `true`, base)
 	counts := func() string {
@@ -141,8 +143,10 @@ func TestStateChangeBackfillMatchesIngest(t *testing.T) {
 	database := dbtest.OpenAtVersion(t, filepath.Join(t.TempDir(), "hearth.db"), 31)
 	addHistoricalRetiredAt(t, database)
 	claimRegistrationAdapters(t, database)
+	applyAvailabilityFactsMigration(t, database)
 	service := openHistoryService(t, database)
 	entities := registerRollupEntities(t, service)
+	clearDeviceFactOutbox(t, database)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	seedRollupReports(t, service, entities, base)
 	for i, value := range []string{`false`, `false`, `true`, `"on"`, `true`, `false`} {
@@ -220,6 +224,7 @@ func TestReadStateChangesRejectsUnsupportedReads(t *testing.T) {
 	repository := NewDeviceRepository(database, firstLightCatalog(t))
 	service := openHistoryService(t, database)
 	entities := registerRollupEntities(t, service)
+	clearDeviceFactOutbox(t, database)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	for i, value := range []string{`true`, `false`, `true`} {
 		projectRollupReport(t, service, entities.power, value, base.Add(time.Duration(i)*time.Minute))
@@ -278,8 +283,10 @@ func TestStateChangeBackfillSeedsFromARetainedUnchangedReport(t *testing.T) {
 	database := dbtest.OpenAtVersion(t, filepath.Join(t.TempDir(), "hearth.db"), 31)
 	addHistoricalRetiredAt(t, database)
 	claimRegistrationAdapters(t, database)
+	applyAvailabilityFactsMigration(t, database)
 	service := openHistoryService(t, database)
 	entities := registerRollupEntities(t, service)
+	clearDeviceFactOutbox(t, database)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	applied := projectRollupReport(t, service, entities.power, `true`, base)
 	unchanged := projectRollupReport(t, service, entities.power, `true`, base.Add(time.Hour))

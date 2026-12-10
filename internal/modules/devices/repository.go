@@ -141,7 +141,8 @@ type EntityEventRepository interface {
 // DeviceFactOutbox is the durable pending set of Device Facts the relay drains.
 // Publication never stores a fact: a row exists only between the commit that
 // accepted its evidence and the publication that consumed it, so
-// ListPendingDeviceFacts returns exactly the unpublished work.
+// ListPendingDeviceFacts returns exactly the unpublished work. The pending set
+// carries Observation, Entity Event and effective availability evidence.
 type DeviceFactOutbox interface {
 	// ListPendingDeviceFacts returns up to limit pending facts in enqueue order,
 	// oldest first, so a relay that deletes what it publishes makes progress

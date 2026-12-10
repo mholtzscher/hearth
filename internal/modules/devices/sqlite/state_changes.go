@@ -117,7 +117,7 @@ func (repository *DeviceRepository) ReadStateChanges(
 		return devices.StateChangeRows{}, fmt.Errorf("read state changes: %w", err)
 	}
 	if len(rows) > read.Limit {
-		return devices.StateChangeRows{}, &devices.HistoryQueryError{Code: "query_limit", Field: "range"}
+		return devices.StateChangeRows{}, &devices.HistoryQueryError{Code: historyQueryLimit, Field: historyRangeField}
 	}
 	result.Rows = make([]devices.StateChangeRow, 0, len(rows))
 	for _, stored := range rows {
@@ -151,7 +151,7 @@ func (repository *DeviceRepository) checkStateChangeSource(
 		return fmt.Errorf("classify state change entity: %w", err)
 	}
 	if stateless {
-		return &devices.HistoryQueryError{Code: "unsupported_source"}
+		return &devices.HistoryQueryError{Code: historyUnsupportedSource}
 	}
 	if !slices.Contains(devices.HistoryChangeFields(entityType), read.Field) {
 		return &devices.HistoryQueryError{Code: historyInvalidQuery, Field: historySelectField}

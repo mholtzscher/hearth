@@ -74,7 +74,7 @@ func (repository *DeviceRepository) ReportEntityAvailability(
 		if persistErr := persistEntityAvailability(ctx, queries, write, report, revision); persistErr != nil {
 			return time.Time{}, persistErr
 		}
-		if err = recomputeEffectiveAvailability(
+		if err = repository.recomputeEffectiveAvailability(
 			ctx,
 			queries,
 			write.AdapterID,

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hearth:schema:availability-fact:v1",
+  "title": "Hearth v1 availability fact",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "schema", "emitted_at", "correlation_id", "causation_id", "data"],
+  "properties": {
+    "id": { "$ref": "urn:hearth:schema:common:v1#/$defs/fct_id" },
+    "schema": { "const": "urn:hearth:schema:availability-fact:v1" },
+    "emitted_at": { "$ref": "urn:hearth:schema:common:v1#/$defs/utc_timestamp" },
+    "correlation_id": { "$ref": "urn:hearth:schema:common:v1#/$defs/cor_id" },
+    "causation_id": {
+      "type": "string",
+      "pattern": "^hlt_[1-9][0-9]*$"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entity_id", "status", "source", "receive_order", "observed_at"],
+      "properties": {
+        "entity_id": { "$ref": "urn:hearth:schema:common:v1#/$defs/ent_id" },
+        "status": { "enum": ["available", "unavailable", "unknown"] },
+        "previous_status": { "enum": ["available", "unavailable", "unknown"] },
+        "source": { "enum": ["core", "entity_report", "adapter_health"] },
+        "reason_code": { "$ref": "urn:hearth:schema:common:v1#/$defs/reason_code" },
+        "receive_order": { "type": "integer", "minimum": 1 },
+        "observed_at": { "$ref": "urn:hearth:schema:common:v1#/$defs/utc_timestamp" }
+      }
+    }
+  }
+}

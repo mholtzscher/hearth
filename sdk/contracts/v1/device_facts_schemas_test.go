@@ -19,8 +19,9 @@ func TestDeviceFactSchemasAreRegistered(t *testing.T) {
 	t.Parallel()
 	files := contractsv1.SchemaFiles()
 	registered := map[string]string{
-		contractsv1.ObservationFactSchemaID: "observation-fact.schema.json",
-		contractsv1.EntityEventFactSchemaID: "entity-event-fact.schema.json",
+		contractsv1.ObservationFactSchemaID:  "observation-fact.schema.json",
+		contractsv1.EntityEventFactSchemaID:  "entity-event-fact.schema.json",
+		contractsv1.AvailabilityFactSchemaID: "availability-fact.schema.json",
 	}
 	for schemaID, file := range registered {
 		if files[schemaID] != file {
@@ -169,6 +170,102 @@ func TestEntityEventFactSchemaFixtures(t *testing.T) {
 			validateDeviceFact(t, validator, contractsv1.EntityEventFactSchemaID, payload, test.wantValid)
 		})
 	}
+}
+
+// TestAvailabilityFactSchemaFixtures covers the accepted availability wire
+// contract: an effective status, an optional predecessor, an optional reason and
+// a positive transition receive order.
+func TestAvailabilityFactSchemaFixtures(t *testing.T) {
+	t.Parallel()
+	validator := newDeviceFactValidator(t)
+	tests := []struct {
+		name      string
+		mutate    func(payload map[string]any)
+		wantValid bool
+	}{
+		{name: "unavailable with a predecessor and reason", wantValid: true},
+		{
+			name: "first available status omits the predecessor",
+			mutate: func(payload map[string]any) {
+				deleteDataField(payload, "previous_status")
+				deleteDataField(payload, "reason_code")
+				setDataField(payload, "status", "available")
+				setDataField(payload, "source", "core")
+			},
+			wantValid: true,
+		},
+		{
+			name:      "unknown status",
+			mutate:    func(payload map[string]any) { setDataField(payload, "status", "unknown") },
+			wantValid: true,
+		},
+		{
+			name:   "unrecognized status",
+			mutate: func(payload map[string]any) { setDataField(payload, "status", "offline") },
+		},
+		{
+			name:   "status is not a disposition",
+			mutate: func(payload map[string]any) { setDataField(payload, "status", "applied") },
+		},
+		{
+			name:   "previous status uses the same vocabulary",
+			mutate: func(payload map[string]any) { setDataField(payload, "previous_status", "applied") },
+		},
+		{
+			name:   "source is closed",
+			mutate: func(payload map[string]any) { setDataField(payload, "source", "polling") },
+		},
+		{
+			name:   "receive order is required",
+			mutate: func(payload map[string]any) { deleteDataField(payload, "receive_order") },
+		},
+		{
+			name:   "receive order is positive",
+			mutate: func(payload map[string]any) { setDataField(payload, "receive_order", 0) },
+		},
+		{
+			name:   "reason code must use a namespace",
+			mutate: func(payload map[string]any) { setDataField(payload, "reason_code", "offline") },
+		},
+		{
+			name:   "causation must be a health transition",
+			mutate: func(payload map[string]any) { payload["causation_id"] = factObsID },
+		},
+		{
+			name:   "observed_at is required",
+			mutate: func(payload map[string]any) { deleteDataField(payload, "observed_at") },
+		},
+		{
+			name:   "observed_at must be UTC",
+			mutate: func(payload map[string]any) { setDataField(payload, "observed_at", "2026-08-20T12:34:56+00:00") },
+		},
+		{
+			name:   "unknown data property is rejected",
+			mutate: func(payload map[string]any) { setDataField(payload, "adapter_id", "simulator") },
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			payload := availabilityFactPayload()
+			if test.mutate != nil {
+				test.mutate(payload)
+			}
+			validateDeviceFact(t, validator, contractsv1.AvailabilityFactSchemaID, payload, test.wantValid)
+		})
+	}
+}
+
+func availabilityFactPayload() map[string]any {
+	return factEnvelope(contractsv1.AvailabilityFactSchemaID, "hlt_42", map[string]any{
+		"entity_id":       factEntityID,
+		"status":          "unavailable",
+		"previous_status": "available",
+		"source":          "adapter_health",
+		"reason_code":     "adapter.simulator.offline",
+		"receive_order":   42,
+		"observed_at":     "2026-08-20T12:34:56Z",
+	})
 }
 
 func newDeviceFactValidator(t *testing.T) *contractsv1.Validator {

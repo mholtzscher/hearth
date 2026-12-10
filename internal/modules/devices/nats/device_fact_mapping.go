@@ -54,6 +54,18 @@ type observationFactData struct {
 	ObservedAt        string          `json:"observed_at"`
 }
 
+// availabilityFactData is the strict external Availability fact payload. It
+// carries the effective status after the change, not a disposition.
+type availabilityFactData struct {
+	EntityID       string `json:"entity_id"`
+	Status         string `json:"status"`
+	PreviousStatus string `json:"previous_status,omitempty"`
+	Source         string `json:"source"`
+	ReasonCode     string `json:"reason_code,omitempty"`
+	ReceiveOrder   int64  `json:"receive_order"`
+	ObservedAt     string `json:"observed_at"`
+}
+
 // entityEventFactData is the strict external Entity Event fact payload.
 type entityEventFactData struct {
 	EventID    string `json:"event_id"`
@@ -179,6 +191,8 @@ func mapPendingDeviceFact(
 		return mapObservationDeviceFact(validator, fact)
 	case devices.EntityEventFact:
 		return mapEntityEventDeviceFact(validator, fact)
+	case devices.AvailabilityFact:
+		return mapAvailabilityDeviceFact(validator, fact)
 	default:
 		return deviceFactMessage{}, &deviceFactPoisonError{
 			stage: deviceFactStageMap,
@@ -282,6 +296,88 @@ func mapEntityEventDeviceFact(
 	}
 	message.payload = payload
 	return message, nil
+}
+
+func mapAvailabilityDeviceFact(
+	validator *contractsv1.Validator,
+	fact devices.AvailabilityFact,
+) (deviceFactMessage, error) {
+	message := deviceFactMessage{
+		factID:   fact.ID,
+		family:   devices.DeviceFactFamilyAvailability,
+		sourceID: devices.AvailabilityFactCausationID(fact.ReceiveOrder),
+	}
+	if invalidErr := invalidAvailabilityDeviceFact(fact); invalidErr != nil {
+		return deviceFactMessage{}, message.poison(deviceFactStageMap, deviceFactCodeFactInvalid, invalidErr)
+	}
+	subject, subjectErr := natswire.AvailabilityFactSubject(string(fact.EntityID), string(fact.Status))
+	if subjectErr != nil {
+		return deviceFactMessage{}, message.poison(deviceFactStageMap, deviceFactCodeSubjectInvalid, subjectErr)
+	}
+	message.subject = subject
+	payload, encodeErr := natswire.Encode(
+		validator,
+		contractsv1.AvailabilityFactSchemaID,
+		natswire.Envelope[availabilityFactData]{
+			ID:            string(fact.ID),
+			Schema:        contractsv1.AvailabilityFactSchemaID,
+			EmittedAt:     formatFactTime(fact.CreatedAt),
+			CorrelationID: string(fact.CorrelationID),
+			CausationID:   new(devices.AvailabilityFactCausationID(fact.ReceiveOrder)),
+			Data: availabilityFactData{
+				EntityID:       string(fact.EntityID),
+				Status:         string(fact.Status),
+				PreviousStatus: string(fact.PreviousStatus),
+				Source:         fact.Source,
+				ReasonCode:     fact.ReasonCode,
+				ReceiveOrder:   fact.ReceiveOrder,
+				ObservedAt:     formatFactTime(fact.ObservedAt),
+			},
+		},
+	)
+	if encodeErr != nil {
+		return deviceFactMessage{}, message.poison(deviceFactStageEncode, deviceFactCodeEncodeFailed, encodeErr)
+	}
+	message.payload = payload
+	return message, nil
+}
+
+// invalidAvailabilityDeviceFact rejects the missing or zero stored fields that
+// would otherwise silently publish a fact claiming absent evidence.
+func invalidAvailabilityDeviceFact(fact devices.AvailabilityFact) error {
+	if _, err := devices.ParseEntityAvailabilityStatus(string(fact.Status)); err != nil {
+		return err
+	}
+	if fact.PreviousStatus != "" {
+		if _, err := devices.ParseEntityAvailabilityStatus(string(fact.PreviousStatus)); err != nil {
+			return fmt.Errorf("previous status: %w", err)
+		}
+	}
+	switch {
+	case fact.ID == "":
+		return errors.New("device fact identity is empty")
+	case fact.EntityID == "":
+		return errors.New("availability fact entity identity is empty")
+	case fact.CreatedAt.IsZero():
+		return errors.New("device fact commit time is zero")
+	case fact.ObservedAt.IsZero():
+		return errors.New("availability observation time is zero")
+	case fact.ReceiveOrder < 1:
+		return errors.New("availability transition receive order is not positive")
+	case !validAvailabilityFactSource(fact.Source):
+		return fmt.Errorf("availability fact source %q is not canonical", fact.Source)
+	case fact.CorrelationID == "":
+		return errors.New("availability fact correlation identity is empty")
+	}
+	return nil
+}
+
+func validAvailabilityFactSource(source string) bool {
+	switch source {
+	case "core", "entity_report", "adapter_health":
+		return true
+	}
+	return false
 }
 
 // invalidObservationDeviceFact rejects the missing or zero stored fields that
