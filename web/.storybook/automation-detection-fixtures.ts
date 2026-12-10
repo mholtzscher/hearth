@@ -2,32 +2,32 @@ import { http, HttpResponse } from "msw";
 
 import type {
   Automation,
-  AutomationDefinition,
   AutomationHistoryEntry,
   AutomationHistorySummary,
   AutomationRun,
+  AutomationStepExecution,
   AutomationTrigger,
 } from "../src/api/types";
+import { readAutomationDocument } from "../src/features/automations/document";
 import { summaryOf } from "./automation-history-fixtures";
 import { entityId } from "./fixtures";
 
 /**
  * Synthetic detections for the household Automation page: a held-availability
  * Trigger and a held-Baseline Trigger, with the retained evidence each cause
- * records. They do not execute. The availability definition is built directly
- * rather than through `readAutomationDocument` because this build's checked-in
- * Core schema predates that kind; Core will validate it once D3 lands.
+ * records. They do not execute, and both definitions go through the same
+ * `readAutomationDocument` validation as every other fixture.
  */
 
 export const detectionAutomationId = "aut_01920000-0000-7000-8000-000000000031";
 export const detectionAutomationName = "Air quality check";
-export const availabilitySkipId = "ask_01920000-0000-7000-8000-000000000032";
+export const availabilityRunId = "arn_01920000-0000-7000-8000-000000000032";
 export const baselineRunId = "arn_01920000-0000-7000-8000-000000000033";
 
 /** Office air sensor: an availability status with no numeric State. */
-export const availabilityEntity = 716;
+const availabilityEntity = 716;
 /** Bedroom CO2: a numeric State in ppm, for the Baseline Trigger. */
-export const co2Entity = 717;
+const co2Entity = 717;
 
 export const heldAvailabilityTrigger: AutomationTrigger = {
   id: "air-offline",
@@ -53,21 +53,39 @@ const wait = {
   duration_ms: 60_000,
 };
 
-/** The saved definition read on the page: both detection Triggers. */
-export const detectionDefinition: AutomationDefinition = {
-  name: detectionAutomationName,
-  enabled: true,
-  triggers: [heldAvailabilityTrigger, heldBaselineTrigger],
-  steps: [wait],
-};
+const settledDelay = (
+  startedAt: string,
+  completedAt: string
+): AutomationStepExecution => ({
+  step_id: wait.id,
+  sequence: 0,
+  kind: "delay",
+  phase: "succeeded",
+  started_at: startedAt,
+  completed_at: completedAt,
+  evidence: {},
+});
 
-/** A Run's own snapshot may hold only the Baseline Trigger the run matched. */
-const baselineDefinition: AutomationDefinition = {
-  name: detectionAutomationName,
-  enabled: true,
-  triggers: [heldBaselineTrigger],
-  steps: [wait],
-};
+/** The saved definition read on the page: both detection Triggers. */
+const savedDocument = readAutomationDocument(
+  JSON.stringify({
+    name: detectionAutomationName,
+    enabled: true,
+    triggers: [heldAvailabilityTrigger, heldBaselineTrigger],
+    steps: [wait],
+  })
+);
+export const detectionDefinition = savedDocument.definition;
+
+/** A Run's own snapshot may hold only the Trigger that Run matched. */
+const baselineDocument = readAutomationDocument(
+  JSON.stringify({
+    name: detectionAutomationName,
+    enabled: true,
+    triggers: [heldBaselineTrigger],
+    steps: [wait],
+  })
+);
 
 export const detectionAutomation: Automation = {
   id: detectionAutomationId,
@@ -106,23 +124,25 @@ const baselineCause = {
   },
 };
 
-/**
- * The air sensor's hold matched while the automation already carried newer
- * Triggers, so the Skip retains both matched definitions for the read view.
- */
-export const availabilitySkip: AutomationHistoryEntry = {
-  kind: "skip",
-  skip: {
-    id: availabilitySkipId,
+/** The air sensor's hold ended and the Run read the saved definition it matched. */
+export const availabilityRun: AutomationHistoryEntry = {
+  kind: "run",
+  run: {
+    id: availabilityRunId,
     automation_id: detectionAutomationId,
     automation_name: detectionAutomationName,
-    revision: 1,
+    revision: 2,
     cause: availabilityCause,
+    matched_trigger_ids: ["air-offline"],
+    started_at: "2026-11-09T08:00:00Z",
+    snapshot: detectionDefinition,
+    executions: [settledDelay("2026-11-09T08:00:00Z", "2026-11-09T08:01:00Z")],
+    data_evidence: "recorded",
+    value_initialization: null,
     condition_decision: { mode: "not_configured", bypass_requested: false },
-    matched_triggers: [heldAvailabilityTrigger, heldBaselineTrigger],
-    reason: "conditions_false",
-    skipped_at: "2026-11-09T08:00:00Z",
-  },
+    status: "succeeded",
+    completed_at: "2026-11-09T08:01:00Z",
+  } satisfies AutomationRun,
 };
 
 export const baselineRun: AutomationHistoryEntry = {
@@ -135,18 +155,8 @@ export const baselineRun: AutomationHistoryEntry = {
     cause: baselineCause,
     matched_trigger_ids: ["co2-unusual"],
     started_at: "2026-11-09T08:30:00Z",
-    snapshot: baselineDefinition,
-    executions: [
-      {
-        step_id: "settle",
-        sequence: 0,
-        kind: "delay",
-        phase: "succeeded",
-        started_at: "2026-11-09T08:30:00Z",
-        completed_at: "2026-11-09T08:31:00Z",
-        evidence: {},
-      },
-    ],
+    snapshot: baselineDocument.definition,
+    executions: [settledDelay("2026-11-09T08:30:00Z", "2026-11-09T08:31:00Z")],
     data_evidence: "recorded",
     value_initialization: null,
     condition_decision: { mode: "not_configured", bypass_requested: false },
@@ -155,7 +165,7 @@ export const baselineRun: AutomationHistoryEntry = {
   } satisfies AutomationRun,
 };
 
-export const detectionEntries = [baselineRun, availabilitySkip] as const;
+export const detectionEntries = [availabilityRun, baselineRun] as const;
 
 export const detectionSummaries: AutomationHistorySummary[] =
   detectionEntries.map(summaryOf);

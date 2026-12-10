@@ -3,8 +3,8 @@ import { http, HttpResponse } from "msw";
 import { expect, fireEvent, waitFor, within } from "storybook/test";
 
 import {
-  availabilitySkip,
-  availabilitySkipId,
+  availabilityRun,
+  availabilityRunId,
   baselineRun,
   baselineRunId,
   detectionAutomationId,
@@ -156,11 +156,11 @@ export const HeldAvailabilityDetection: Story = {
   parameters: {
     route: {
       path: "/automations/:automationId",
-      entry: `/automations/${detectionAutomationId}?history_id=${availabilitySkipId}`,
+      entry: `/automations/${detectionAutomationId}?history_id=${availabilityRunId}`,
     },
   },
   beforeEach({ msw }) {
-    msw.use(...detectionHandlers(availabilitySkip));
+    msw.use(...detectionHandlers(availabilityRun));
   },
   play: async ({ canvas, canvasElement }) => {
     await canvas.findByRole("region", { name: detectionAutomationName });
