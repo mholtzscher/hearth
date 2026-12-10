@@ -661,6 +661,17 @@ const deviceFactRows = (
   }
 };
 
+/** The rows every hold cause records: which Trigger held, and its window. */
+const holdRows = (evidence: {
+  trigger_id: string;
+  started_at: string;
+  due_at: string;
+}): [string, ReactNode][] => [
+  ["Held trigger", evidence.trigger_id],
+  ["Hold started", evidence.started_at],
+  ["Hold due", evidence.due_at],
+];
+
 const causeRows = (
   cause: AutomationAdmissionCause,
   labels: ReadonlyMap<string, string>
@@ -705,17 +716,11 @@ const causeRows = (
       return deviceFactRows(cause.fact, labels);
     }
     case "held_state": {
-      return [
-        ["Held trigger", cause.evidence.trigger_id],
-        ["Hold started", cause.evidence.started_at],
-        ["Hold due", cause.evidence.due_at],
-      ];
+      return holdRows(cause.evidence);
     }
     case "held_availability": {
       return [
-        ["Held trigger", cause.evidence.trigger_id],
-        ["Hold started", cause.evidence.started_at],
-        ["Hold due", cause.evidence.due_at],
+        ...holdRows(cause.evidence),
         ["Availability", cause.evidence.status],
         ["Availability reason", cause.evidence.reason_code || "—"],
       ];
@@ -723,9 +728,7 @@ const causeRows = (
     case "held_baseline": {
       const { baseline } = cause.evidence;
       return [
-        ["Held trigger", cause.evidence.trigger_id],
-        ["Hold started", cause.evidence.started_at],
-        ["Hold due", cause.evidence.due_at],
+        ...holdRows(cause.evidence),
         ["Reading", cause.evidence.value],
         ["Threshold", cause.evidence.threshold],
         ["Baseline center", baseline.center],

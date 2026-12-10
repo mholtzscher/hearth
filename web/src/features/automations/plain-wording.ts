@@ -46,6 +46,8 @@ export interface PlainFacts {
 
 /** Keeps a number and its unit on one line, as "40 %". */
 const nbsp = "\u00A0";
+/** Fraction digits for a canonical value whose displayed unit has no conversion. */
+const UNSCALED_FRACTION_DIGITS = 6;
 const lowerFirst = (text: string) =>
   /^[A-Z][a-z]/u.test(text) ? text[0].toLowerCase() + text.slice(1) : text;
 const list = (items: string[], conjunction: "and" | "or") =>
@@ -245,7 +247,6 @@ const valueWords = (
 interface QuantityParts {
   value: number;
   label: string | undefined;
-  digits: number;
 }
 
 /**
@@ -287,7 +288,6 @@ const quantityParts = (
   return {
     value,
     label: shown.label || undefined,
-    digits: shown.fraction_digits,
   };
 };
 
@@ -298,7 +298,8 @@ const groupedValue = (value: number, digits: number): string =>
     minimumFractionDigits: 0,
   }).format(value);
 /** A number this build cannot place in a unit, still grouped as the household writes it. */
-const groupedNumber = (value: number): string => groupedValue(value, 6);
+const groupedNumber = (value: number): string =>
+  groupedValue(value, UNSCALED_FRACTION_DIGITS);
 
 interface EvidenceQuantity {
   /** The absolute value in the household's displayed unit. */
@@ -342,7 +343,7 @@ const evidenceQuantity = (
       absolute: value,
       scale: 1,
       label: canonical,
-      digits: 6,
+      digits: UNSCALED_FRACTION_DIGITS,
     };
   }
   return {

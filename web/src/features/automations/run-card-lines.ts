@@ -332,8 +332,8 @@ export const admissionCardLine = (
 
 /**
  * The start node's line, only when nothing on the card says how the entry
- * began: a manual or parent start, an unlisted held State, or a Skip that never
- * reached the admission check.
+ * began: a manual or parent start, a hold whose Trigger the card does not
+ * list, or a Skip that never reached the admission check.
  */
 export const startCardLine = (
   cause: AutomationAdmissionCause,
@@ -365,20 +365,26 @@ export const startCardLine = (
         ],
       };
     }
-    case "held_state":
-    case "held_availability":
+    case "held_state": {
+      return triggers.some(
+        (trigger) => trigger.id === cause.evidence.trigger_id
+      )
+        ? undefined
+        : line("neutral", "Started after a held State");
+    }
+    case "held_availability": {
+      return triggers.some(
+        (trigger) => trigger.id === cause.evidence.trigger_id
+      )
+        ? undefined
+        : line("neutral", "Started after a held availability");
+    }
     case "held_baseline": {
-      if (
-        triggers.some((trigger) => trigger.id === cause.evidence.trigger_id)
-      ) {
-        return undefined;
-      }
-      const words: Record<typeof cause.kind, string> = {
-        held_state: "Started after a held State",
-        held_availability: "Started after a held availability",
-        held_baseline: "Started after a held Baseline",
-      };
-      return line("neutral", words[cause.kind]);
+      return triggers.some(
+        (trigger) => trigger.id === cause.evidence.trigger_id
+      )
+        ? undefined
+        : line("neutral", "Started after a held Baseline");
     }
     case "device_fact":
     case "schedule": {

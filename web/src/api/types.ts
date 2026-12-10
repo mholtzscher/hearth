@@ -183,14 +183,11 @@ export interface AutomationHeldAvailabilityTrigger {
   id: string;
   kind: "held_availability";
   entity_id: string;
-  statuses: AutomationAvailabilityStatus[];
+  statuses: AvailabilityStatus[];
   for_seconds: number;
 }
 
-export type AutomationAvailabilityStatus =
-  | "available"
-  | "unavailable"
-  | "unknown";
+export type AvailabilityStatus = "available" | "unavailable" | "unknown";
 
 export interface AutomationHeldBaselineTrigger {
   id: string;
@@ -523,7 +520,7 @@ export interface HeldAvailabilityEvidence {
   trigger_id: string;
   started_at: string;
   due_at: string;
-  status: AutomationAvailabilityStatus;
+  status: AvailabilityStatus;
   reason_code: string;
 }
 
