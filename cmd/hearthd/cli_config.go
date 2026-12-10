@@ -23,67 +23,7 @@ func newHearthdCommand(
 	run func(context.Context, hearthd.Config, *slog.Logger) error,
 	stderr io.Writer,
 ) *cli.Command {
-	flags := []cli.Flag{
-		&cli.StringFlag{
-			Name: "config", Value: defaultHearthdConfigPath,
-			Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTHD_CONFIG")),
-		},
-		hearthdEnvFlag("household-timezone", "HEARTHD_HOUSEHOLD_TIMEZONE"),
-		hearthdEnvFlag("household-unit-system", "HEARTHD_HOUSEHOLD_UNIT_SYSTEM"),
-		hearthdEnvFlag("http-addr", "HEARTHD_HTTP_ADDR"),
-		hearthdEnvFlag("nats-url", "HEARTHD_NATS_URL"),
-		hearthdEnvFlag("sqlite-path", "HEARTHD_SQLITE_PATH"),
-		&cli.DurationFlag{
-			Name: "observation-retention",
-			Sources: cli.NewValueSourceChain(
-				cli.EnvVar("HEARTHD_OBSERVATION_RETENTION"),
-			),
-		},
-		&cli.DurationFlag{
-			Name: "automation-history-retention",
-			Sources: cli.NewValueSourceChain(
-				cli.EnvVar("HEARTHD_AUTOMATION_HISTORY_RETENTION"),
-			),
-		},
-		hearthdEnvFlag("agent-provider", "HEARTHD_AGENT_PROVIDER"),
-		hearthdEnvFlag("agent-model", "HEARTHD_AGENT_MODEL"),
-		hearthdEnvFlag("agent-base-url", "HEARTHD_AGENT_BASE_URL"),
-		hearthdEnvFlag("agent-reasoning-effort", "HEARTHD_AGENT_REASONING_EFFORT"),
-		hearthdEnvFlag("agent-service-tier", "HEARTHD_AGENT_SERVICE_TIER"),
-		&cli.IntFlag{
-			Name: "agent-max-iterations", Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTHD_AGENT_MAX_ITERATIONS")),
-		},
-		&cli.DurationFlag{
-			Name: "agent-history-retention",
-			Sources: cli.NewValueSourceChain(
-				cli.EnvVar("HEARTHD_AGENT_HISTORY_RETENTION"),
-			),
-		},
-		&cli.BoolFlag{
-			Name: "agent-starter-questions",
-			Sources: cli.NewValueSourceChain(
-				cli.EnvVar("HEARTHD_AGENT_STARTER_QUESTIONS"),
-			),
-		},
-		&cli.DurationFlag{
-			Name: "agent-starter-question-refresh-interval",
-			Sources: cli.NewValueSourceChain(
-				cli.EnvVar("HEARTHD_AGENT_STARTER_QUESTION_REFRESH_INTERVAL"),
-			),
-		},
-		&cli.DurationFlag{
-			Name:    "agent-turn-timeout",
-			Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTHD_AGENT_TURN_TIMEOUT")),
-		},
-		&cli.StringFlag{
-			Name: "log-level", Value: "info", Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTHD_LOG_LEVEL")),
-			Usage: "log level: debug, info, warn, or error",
-		},
-		&cli.StringFlag{
-			Name: "log-format", Value: "text", Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTHD_LOG_FORMAT")),
-			Usage: "log format: text or json",
-		},
-	}
+	flags := hearthdFlags()
 	return &cli.Command{
 		Name: "hearthd", Usage: "run Hearth Core", Flags: flags, Writer: stderr, ErrWriter: stderr,
 		Action: func(ctx context.Context, cmd *cli.Command) error {
@@ -94,7 +34,10 @@ func newHearthdCommand(
 				return err
 			}
 			processLogger := logger.With(slog.String("component", "process"))
-			shutdownTelemetry, err := startTelemetry(ctx, processLogger)
+			// Telemetry starts before configuration loads, so the sampler begins at
+			// its default ratio and takes the configured one below.
+			factSampler := hearthd.NewUnmatchedFactSampler()
+			shutdownTelemetry, err := startTelemetry(ctx, processLogger, factSampler)
 			if err != nil {
 				return err
 			}
@@ -110,6 +53,7 @@ func newHearthdCommand(
 			processLogger.InfoContext(
 				ctx, "hearthd configuration loaded", slog.String("event", "process.config_loaded"),
 			)
+			factSampler.SetRatio(config.EffectiveUnmatchedFactSampleRatio())
 			if runErr := run(ctx, config, logger); runErr != nil && !errors.Is(runErr, context.Canceled) {
 				processLogger.ErrorContext(ctx, "hearthd failed", slog.String("event", "process.failed"),
 					slog.String("error_code", "run_failed"), slog.String("stage", hearthd.ErrorStage(runErr)))
@@ -123,8 +67,10 @@ func newHearthdCommand(
 
 // startTelemetry installs tracing from the OTEL_* environment and reports a
 // failure as a process failure.
-func startTelemetry(ctx context.Context, processLogger *slog.Logger) (telemetry.Shutdown, error) {
-	shutdown, err := telemetry.Start(ctx, "hearthd", processLogger)
+func startTelemetry(
+	ctx context.Context, processLogger *slog.Logger, factSampler *hearthd.UnmatchedFactSampler,
+) (telemetry.Shutdown, error) {
+	shutdown, err := telemetry.Start(ctx, "hearthd", processLogger, telemetry.WithRootSpanFilter(factSampler.Filter()))
 	if err != nil {
 		processLogger.ErrorContext(ctx, "telemetry failed", slog.String("event", "process.failed"),
 			slog.String("stage", "telemetry"), slog.String("error_code", "telemetry_invalid"))
@@ -191,6 +137,10 @@ func resolvedHearthdConfig(cmd *cli.Command) (hearthd.Config, error) {
 	if cmd.IsSet("agent-starter-question-refresh-interval") {
 		config.Agent.StarterQuestions.RefreshInterval = cmd.Duration("agent-starter-question-refresh-interval")
 	}
+	if cmd.IsSet("telemetry-unmatched-fact-sample-ratio") {
+		ratio := cmd.Float("telemetry-unmatched-fact-sample-ratio")
+		config.Telemetry.UnmatchedFactSampleRatio = &ratio
+	}
 	if cmd.IsSet("agent-turn-timeout") {
 		config.Agent.TurnTimeout = cmd.Duration("agent-turn-timeout")
 	}
@@ -199,4 +149,75 @@ func resolvedHearthdConfig(cmd *cli.Command) (hearthd.Config, error) {
 		return hearthd.Config{}, platformconfig.Invalid("", validationErr)
 	}
 	return config, nil
+}
+
+// hearthdFlags declares every Core flag; each also reads its HEARTHD_* variable.
+func hearthdFlags() []cli.Flag {
+	return []cli.Flag{
+		&cli.StringFlag{
+			Name: "config", Value: defaultHearthdConfigPath,
+			Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTHD_CONFIG")),
+		},
+		hearthdEnvFlag("household-timezone", "HEARTHD_HOUSEHOLD_TIMEZONE"),
+		hearthdEnvFlag("household-unit-system", "HEARTHD_HOUSEHOLD_UNIT_SYSTEM"),
+		hearthdEnvFlag("http-addr", "HEARTHD_HTTP_ADDR"),
+		hearthdEnvFlag("nats-url", "HEARTHD_NATS_URL"),
+		hearthdEnvFlag("sqlite-path", "HEARTHD_SQLITE_PATH"),
+		&cli.DurationFlag{
+			Name: "observation-retention",
+			Sources: cli.NewValueSourceChain(
+				cli.EnvVar("HEARTHD_OBSERVATION_RETENTION"),
+			),
+		},
+		&cli.DurationFlag{
+			Name: "automation-history-retention",
+			Sources: cli.NewValueSourceChain(
+				cli.EnvVar("HEARTHD_AUTOMATION_HISTORY_RETENTION"),
+			),
+		},
+		hearthdEnvFlag("agent-provider", "HEARTHD_AGENT_PROVIDER"),
+		hearthdEnvFlag("agent-model", "HEARTHD_AGENT_MODEL"),
+		hearthdEnvFlag("agent-base-url", "HEARTHD_AGENT_BASE_URL"),
+		hearthdEnvFlag("agent-reasoning-effort", "HEARTHD_AGENT_REASONING_EFFORT"),
+		hearthdEnvFlag("agent-service-tier", "HEARTHD_AGENT_SERVICE_TIER"),
+		&cli.IntFlag{
+			Name: "agent-max-iterations", Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTHD_AGENT_MAX_ITERATIONS")),
+		},
+		&cli.DurationFlag{
+			Name: "agent-history-retention",
+			Sources: cli.NewValueSourceChain(
+				cli.EnvVar("HEARTHD_AGENT_HISTORY_RETENTION"),
+			),
+		},
+		&cli.BoolFlag{
+			Name: "agent-starter-questions",
+			Sources: cli.NewValueSourceChain(
+				cli.EnvVar("HEARTHD_AGENT_STARTER_QUESTIONS"),
+			),
+		},
+		&cli.DurationFlag{
+			Name: "agent-starter-question-refresh-interval",
+			Sources: cli.NewValueSourceChain(
+				cli.EnvVar("HEARTHD_AGENT_STARTER_QUESTION_REFRESH_INTERVAL"),
+			),
+		},
+		&cli.DurationFlag{
+			Name:    "agent-turn-timeout",
+			Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTHD_AGENT_TURN_TIMEOUT")),
+		},
+		&cli.FloatFlag{
+			Name: "telemetry-unmatched-fact-sample-ratio",
+			Sources: cli.NewValueSourceChain(
+				cli.EnvVar("HEARTHD_TELEMETRY_UNMATCHED_FACT_SAMPLE_RATIO"),
+			),
+		},
+		&cli.StringFlag{
+			Name: "log-level", Value: "info", Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTHD_LOG_LEVEL")),
+			Usage: "log level: debug, info, warn, or error",
+		},
+		&cli.StringFlag{
+			Name: "log-format", Value: "text", Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTHD_LOG_FORMAT")),
+			Usage: "log format: text or json",
+		},
+	}
 }

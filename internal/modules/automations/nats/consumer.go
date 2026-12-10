@@ -8,6 +8,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	platformnats "github.com/mholtzscher/hearth/internal/platform/nats"
@@ -107,6 +108,14 @@ func StartDeviceFactConsumer(
 	return managed, nil
 }
 
+// DeviceFactConsumeSpan names the root span of each Device Fact admission
+// trace, which Core's trace sampler keys on.
+const DeviceFactConsumeSpan = "automations.device_fact.consume"
+
+// MatchedAutomationsAttribute counts the Automations a Device Fact matched on
+// its consume span.
+const MatchedAutomationsAttribute = "hearth.automation.matched"
+
 // handleDeviceFactMessage maps and admits exactly one received Device Fact,
 // terminating deterministic malformed input and negatively acknowledging transient failures.
 func handleDeviceFactMessage(
@@ -119,7 +128,7 @@ func handleDeviceFactMessage(
 	// Start the consumer span before mapping so every diagnostic and the
 	// admission call itself belong to it. The span links to the ingest trace
 	// that produced the Fact rather than extending it.
-	ctx, span := natswire.StartConsumerSpan(baseContext, "automations.device_fact.consume", message.Headers())
+	ctx, span := natswire.StartConsumerSpan(baseContext, DeviceFactConsumeSpan, message.Headers())
 	defer span.End()
 	metadata, metadataErr := message.Metadata()
 	if metadataErr != nil {
@@ -144,7 +153,12 @@ func handleDeviceFactMessage(
 	}
 	admissionContext, cancelAdmission := context.WithTimeout(ctx, DeviceFactAdmissionTimeout)
 	defer cancelAdmission()
-	_, admissionErr := receiver.ReceiveDeviceFact(admissionContext, fact)
+	span.SetAttributes(deviceFactSpanAttributes(fact)...)
+	outcome, admissionErr := receiver.ReceiveDeviceFact(admissionContext, fact)
+	span.SetAttributes(
+		attribute.Int(MatchedAutomationsAttribute, outcome.MatchedAutomations),
+		attribute.Int("hearth.automation.runs_started", outcome.StartedRuns),
+	)
 	if admissionErr != nil {
 		resolveDeviceFactAdmissionFailure(
 			ctx, message, logger, metadata.Sequence.Stream, fact, admissionErr,
@@ -270,4 +284,24 @@ func defaultLogger(logger *slog.Logger) *slog.Logger {
 		return slog.Default().With(slog.String("component", "automations.nats"))
 	}
 	return logger
+}
+
+// deviceFactSpanAttributes identifies a Fact on its consume span.
+func deviceFactSpanAttributes(fact automations.DeviceFact) []attribute.KeyValue {
+	switch fact := fact.(type) {
+	case automations.ObservationFact:
+		return []attribute.KeyValue{
+			attribute.String("hearth.fact.id", string(fact.FactID)),
+			attribute.String("hearth.fact.family", string(automations.DeviceFactObservation)),
+			attribute.String("hearth.entity.id", string(fact.EntityID)),
+		}
+	case automations.EntityEventFact:
+		return []attribute.KeyValue{
+			attribute.String("hearth.fact.id", string(fact.FactID)),
+			attribute.String("hearth.fact.family", string(automations.DeviceFactEntityEvent)),
+			attribute.String("hearth.entity.id", string(fact.EntityID)),
+		}
+	default:
+		return nil
+	}
 }
