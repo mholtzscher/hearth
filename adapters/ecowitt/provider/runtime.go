@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
@@ -175,6 +177,13 @@ type workChain struct {
 	// being dispatched while one is already in flight.
 	pendingStage chainStage
 
+	// ctx carries the chain's poll span to every Session call it makes, so one
+	// accepted report's publication work joins one trace. span is nil for
+	// stale-availability work, which publishes no Observation.
+	ctx         context.Context
+	span        trace.Span
+	failureCode string
+
 	availabilityBatches [][]adapter.EntityAvailabilityReport
 	availabilityBatch   int
 	availableIndices    []int
@@ -308,6 +317,9 @@ func (c *runtimeCoordinator) shutdown() {
 	c.stopReportTimer()
 	c.stopMeasurementTimer()
 	c.effects.Wait()
+	if c.activeWork != nil {
+		c.endChainSpan(c.activeWork)
+	}
 	close(c.done)
 }
 
@@ -604,6 +616,9 @@ func (c *runtimeCoordinator) pumpHealth() {
 func (c *runtimeCoordinator) handleHealthFinished(event healthFinished) error {
 	c.healthInFlight = false
 	if err := c.terminalError(event.err); err != nil {
+		if c.activeWork != nil && c.activeWork.sequence == event.sequence {
+			c.activeWork.failureCode = sessionOperationErrorCode
+		}
 		return err
 	}
 	chain := c.activeWork

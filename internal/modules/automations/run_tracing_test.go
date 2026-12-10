@@ -5,12 +5,16 @@ import (
 	"testing"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 // This test protects Run outcome attribution: a terminal outcome recorded from
-// inside a Step, as Command failures are, belongs on the Run span.
+// inside a Step, as Command failures are, lands on the Run span and on the
+// Step that ended the Run, with its failure code and no Error status, because
+// a failed Command is a modeled outcome.
 //
 //nolint:paralleltest // Replaces the process-wide TracerProvider.
 func TestRunOutcomeRecordedFromStepLandsOnRunSpan(t *testing.T) {
@@ -22,25 +26,25 @@ func TestRunOutcomeRecordedFromStepLandsOnRunSpan(t *testing.T) {
 	runContext, runSpan := startRunSpan(context.Background(), Run{ID: "arn_test", AutomationID: "aut_test"})
 	stepContext, stepSpan := startStepSpan(runContext, Step{ID: "step", Body: CommandStep{}})
 	recordRunOutcome(stepContext, FailedRun{FailureCode: "command_rejected"})
-	stepSpan.End()
+	endStepSpan(stepSpan, false)
 	runSpan.End()
 
 	for _, span := range recorder.Ended() {
-		var outcome string
+		attrs := map[attribute.Key]string{}
 		for _, attr := range span.Attributes() {
-			if attr.Key == "hearth.outcome" {
-				outcome = attr.Value.String()
-			}
+			attrs[attr.Key] = attr.Value.String()
 		}
-		switch span.Name() {
-		case "automations.run":
-			if outcome != string(RunOutcomeStatus(FailedRun{})) {
-				t.Fatalf("Run span outcome = %q, want failed", outcome)
-			}
-		case "automations.step":
-			if outcome != "" {
-				t.Fatalf("Step span outcome = %q, want none", outcome)
-			}
+		if attrs["hearth.outcome"] != string(RunOutcomeStatus(FailedRun{})) ||
+			attrs["error.type"] != "command_rejected" || span.Status().Code != codes.Unset {
+			t.Fatalf(
+				"%s attrs = %v, status = %v; want failed command_rejected, Unset",
+				span.Name(),
+				attrs,
+				span.Status(),
+			)
+		}
+		if span.Name() == "automations.step" && attrs["hearth.automation.step.continued"] != "false" {
+			t.Fatalf("Step continued = %q, want false", attrs["hearth.automation.step.continued"])
 		}
 	}
 }

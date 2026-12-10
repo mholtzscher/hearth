@@ -27,6 +27,26 @@ func startCommandSpan(ctx context.Context) (context.Context, trace.Span) {
 	return otel.Tracer(tracerName).Start(ctx, "devices.execute_command")
 }
 
+// startAwaitObservationSpan starts the span covering an accepted Command's
+// wait for the Observation that completes it. The Observation is committed by
+// a separate ingest trace; the span records its ID so that trace can be found
+// by hearth.observation.id.
+//
+//nolint:spancheck // The caller ends the returned span.
+func startAwaitObservationSpan(ctx context.Context, commandID CommandID) trace.Span {
+	_, span := otel.Tracer(tracerName).Start(ctx, "devices.command.await_observation",
+		trace.WithAttributes(attribute.String("hearth.command.id", string(commandID))))
+	return span
+}
+
+// recordObservationArrived records the Observation that completed a Command.
+func recordObservationArrived(span trace.Span, result CommandResult) {
+	span.SetAttributes(attribute.String("hearth.outcome", string(result.Outcome)))
+	if result.ObservationID != nil {
+		span.SetAttributes(attribute.String("hearth.observation.id", string(*result.ObservationID)))
+	}
+}
+
 // endCommandSpan records the Command ID, the outcome, or a fixed failure code,
 // and ends the span. The Entity ID and Operation name are recorded only once a
 // Command record exists, because until validation they are raw request input.

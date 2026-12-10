@@ -156,7 +156,7 @@ func (a *Adapter) applyDevicePush(ctx context.Context, runtime *deviceRuntime, i
 	if needsRecovery(runtime) {
 		if !runtime.pushRecoveryUsed {
 			runtime.pushRecoveryUsed = true
-			if err := a.refreshDetail(ctx, runtime); err != nil {
+			if _, _, err := a.refreshDetail(ctx, runtime); err != nil {
 				return err
 			}
 		}
@@ -174,7 +174,8 @@ func (a *Adapter) applyDevicePush(ctx context.Context, runtime *deviceRuntime, i
 	if len(keys) == 0 {
 		return nil
 	}
-	return a.publish(ctx, runtime, input.Report, keys)
+	_, err := a.publish(ctx, runtime, input.Report, keys)
+	return err
 }
 
 type monitorLoop struct {
@@ -197,7 +198,7 @@ func (a *Adapter) Run(ctx context.Context) error {
 	if err := a.loadMappings(ctx); err != nil {
 		return err
 	}
-	if _, err := a.cycle(ctx, true); err != nil && a.acquisitionFailed(ctx, err) {
+	if _, err := a.cycle(ctx, pollTriggerInitial, true); err != nil && a.acquisitionFailed(ctx, err) {
 		return err
 	}
 	loop := monitorLoop{a: a, generation: a.startPush(ctx, a.pushTargets()), poll: time.NewTimer(a.config.PollInterval),
@@ -276,9 +277,13 @@ func (loop *monitorLoop) subscriptionEnded(ctx context.Context) error {
 func (loop *monitorLoop) startAcquisition(ctx context.Context, reconnect bool) {
 	loop.reconnecting = reconnect
 	loop.complete = false
+	trigger := pollTriggerSchedule
+	if reconnect {
+		trigger = pollTriggerRefresh
+	}
 	loop.acquisition = lifecycle.StartWorker(ctx, func(ctx context.Context) error {
 		var err error
-		loop.complete, err = loop.a.cycle(ctx, reconnect)
+		loop.complete, err = loop.a.cycle(ctx, trigger, reconnect)
 		return err
 	})
 }

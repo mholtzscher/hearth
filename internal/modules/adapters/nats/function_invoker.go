@@ -9,6 +9,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/sdk/contracts/functionschema"
@@ -37,6 +39,13 @@ type FunctionInvoker struct {
 
 const functionInvalidResponse = "invalid_response"
 
+// Reason codes Core assigns when the Adapter's reply cannot be trusted.
+const (
+	functionTransportError     = "transport_error"
+	functionAdapterUnavailable = "adapter_unavailable"
+	functionOutcomeTimeout     = "outcome_timeout"
+)
+
 func NewFunctionInvoker(connection *natsgo.Conn, validator *contractsv1.Validator) *FunctionInvoker {
 	return &FunctionInvoker{connection: connection, validator: validator}
 }
@@ -51,7 +60,7 @@ func (invoker *FunctionInvoker) Invoke(ctx context.Context, invocation adapters.
 	}
 	subject, err := natswire.FunctionInvokeSubject(invocation.Route.AdapterID, string(invocation.Route.RuntimeID))
 	if err != nil || invoker.connection == nil || invoker.validator == nil {
-		return adapters.Unknown{ReasonCode: "transport_error"}
+		return adapters.Unknown{ReasonCode: functionTransportError}
 	}
 	if _, err = adapters.ParseInvocationID(string(invocation.ID)); err != nil {
 		return adapters.Unknown{ReasonCode: functionInvalidResponse}
@@ -94,7 +103,7 @@ func (invoker *FunctionInvoker) Invoke(ctx context.Context, invocation adapters.
 		return adapters.NotExecuted{ReasonCode: "deadline_expired"}
 	}
 	if !invoker.connection.IsConnected() {
-		return adapters.NotExecuted{ReasonCode: "adapter_unavailable"}
+		return adapters.NotExecuted{ReasonCode: functionAdapterUnavailable}
 	}
 	message := &natsgo.Msg{Subject: subject, Header: make(natsgo.Header), Data: payload}
 	bounded, span := natswire.StartClientSpan(
@@ -108,14 +117,27 @@ func (invoker *FunctionInvoker) Invoke(ctx context.Context, invocation adapters.
 		attribute.String("hearth.adapter.id", invocation.Route.AdapterID),
 	)
 	defer span.End()
+	evidence := invoker.exchange(bounded, invocation, output, correlation, message)
+	recordFunctionOutcome(span, evidence)
+	return evidence
+}
+
+// exchange sends one request and maps its reply to Evidence.
+func (invoker *FunctionInvoker) exchange(
+	bounded context.Context,
+	invocation adapters.Invocation,
+	output *functionschema.Schema,
+	correlation string,
+	message *natsgo.Msg,
+) adapters.Evidence {
 	response, err := invoker.connection.RequestMsgWithContext(bounded, message)
 	if errors.Is(err, natsgo.ErrNoResponders) {
-		return adapters.NotExecuted{ReasonCode: "adapter_unavailable"}
+		return adapters.NotExecuted{ReasonCode: functionAdapterUnavailable}
 	}
 	if err != nil {
-		reason := "transport_error"
+		reason := functionTransportError
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, natsgo.ErrTimeout) {
-			reason = "outcome_timeout"
+			reason = functionOutcomeTimeout
 		}
 		return adapters.Unknown{ReasonCode: reason}
 	}
@@ -142,7 +164,7 @@ func (invoker *FunctionInvoker) responseEvidence(
 	}
 	evidence := mapFunctionResponse(wire.Data)
 	if _, notExecuted := evidence.(adapters.NotExecuted); !notExecuted && !at.Before(invocation.Deadline) {
-		return adapters.Unknown{ReasonCode: "outcome_timeout"}
+		return adapters.Unknown{ReasonCode: functionOutcomeTimeout}
 	}
 	evidence, err = adapters.PrepareFunctionEvidence(evidence, output, invocation.Deadline, at)
 	if err != nil {
@@ -163,5 +185,30 @@ func mapFunctionResponse(response functionInvokeResponse) adapters.Evidence {
 		return adapters.Unknown{ReasonCode: response.ReasonCode}
 	default:
 		return adapters.Unknown{ReasonCode: functionInvalidResponse}
+	}
+}
+
+// recordFunctionOutcome adds the Evidence outcome to the request span. A
+// failure's reason code sets error.type; transport faults, where Core cannot
+// trust any reply, also fail the span.
+func recordFunctionOutcome(span trace.Span, evidence adapters.Evidence) {
+	var outcome, reasonCode string
+	switch evidence := evidence.(type) {
+	case adapters.Succeeded:
+		span.SetAttributes(attribute.String("hearth.outcome", "succeeded"))
+		return
+	case adapters.Failed:
+		outcome, reasonCode = "failed", evidence.ReasonCode
+	case adapters.NotExecuted:
+		outcome, reasonCode = "not_executed", evidence.ReasonCode
+	case adapters.Unknown:
+		outcome, reasonCode = "unknown", evidence.ReasonCode
+	default:
+		return
+	}
+	span.SetAttributes(attribute.String("hearth.outcome", outcome), attribute.String("error.type", reasonCode))
+	switch reasonCode {
+	case functionTransportError, functionOutcomeTimeout, functionInvalidResponse, functionAdapterUnavailable:
+		span.SetStatus(codes.Error, reasonCode)
 	}
 }

@@ -86,9 +86,11 @@ contains Core's dispatch, the Adapter's handler, and the SQLite statements of
 both. A JetStream hop starts a new trace with a span link back to the
 producer. The Observation an Adapter publishes for a Command therefore appears
 in the Command's trace as `adapter.observation.publish`, while Core's
-`devices.observation.ingest` is the root of a separate, linked trace. Each
-top-level Automation Run is also its own trace, linked to the span that admitted
-it, such as `automations.device_fact.consume`. A Sub-Automation Run stays inside
+`devices.observation.ingest` is the root of a separate, linked trace. An
+Adapter-initiated poll starts its own trace at `adapter.poll`, so the upstream
+HTTP calls and Observation publications it makes are children instead of orphan
+root traces. Each top-level Automation Run is also its own trace, linked to the
+span that admitted it, such as `automations.device_fact.consume`. A Sub-Automation Run stays inside
 its parent Run's trace.
 
 Most Device Facts match no Automation, so Core exports only a share of the
@@ -105,16 +107,26 @@ the share; 1 exports every trace. The consume span records
 | Core | `<METHOD> <route>`, such as `POST /v1/entities/:entity_id/commands` | One HTTP request. Records the method, route template, and status. |
 | Core | `sqlite <QueryName>` | One sqlc statement, named by its query. Other SQL uses the `database/sql` method, such as `sqlite sql.tx.commit`. |
 | Core | `devices.execute_command` | Command validation, persistence, and the caller's wait. |
+| Core | `devices.command.await_observation` | An accepted Command's wait for its Observation. Records `hearth.observation.id`, which finds the `devices.observation.ingest` trace that completed it. |
 | Core | `nats.command.request`, `nats.function.request`, `nats.notification.request` | Core waiting for an Adapter's reply. |
 | Core | `nats.<kind>.handle`, such as `nats.registration.handle` | Core serving an Adapter's request. |
-| Core | `devices.observation.ingest`, `devices.entity_event.ingest`, `devices.adapter_health.ingest` | One JetStream message, as a linked root. |
-| Core | `automations.device_fact.consume` | One Device Fact admission, as a linked root. |
-| Core | `automations.run`, `automations.step` | One Run, as a linked root, and each of its Steps. |
+| Core | `devices.observation.ingest`, `devices.entity_event.ingest`, `devices.adapter_health.ingest` | One JetStream message, as a linked root. Records `messaging.message.delivery_attempt` and the acknowledgement decision as `hearth.messaging.settlement` (`ack`, `nak`, or `term`). |
+| Core | `automations.device_fact.consume` | One Device Fact admission, as a linked root, with the same delivery attributes. |
+| Core | `automations.run`, `automations.step` | One Run, as a linked root, and each of its Steps. The Step that ended a Run carries its outcome and failure code; every Step records `hearth.automation.step.continued`. |
 | Core | `tools/call <tool>`, such as `tools/call list_entities` | One MCP tool call, under `POST /mcp` or the Agent's `agent.tool`. Records the tool name and `hearth.outcome`. |
-| Core | `agent.turn`, `agent.model.generate`, `agent.tool` | One Agent turn, each provider call, and each bridged MCP tool call. |
-| Adapter | `adapter.command.handle`, `adapter.function.handle`, `adapter.notification.handle` | The Adapter handling one request from Core. |
+| Core | `agent.turn`, `agent.turn.queue`, `agent.model.generate`, `agent.tool` | One Agent turn, its wait for the conversation, each provider call, and each tool call, native or bridged from MCP. |
+| Core | `agent.starter_questions.refresh` | One starter-question pass, with its `agent.model.generate` call. |
+| Core | `core.history.prune`, `core.history.prune.module` | One history pruning pass and each module's share of it. |
+| Core | `core.startup`, `core.shutdown` | Startup until Core serves HTTP, and shutdown. Each finished stage is a span event with `hearth.stage`. |
+| Adapter | `adapter.command.handle`, `adapter.function.handle`, `adapter.notification.handle` | The Adapter handling one request from Core. A rejected Command sets `error.type` to its rejection code without failing the span. |
 | Adapter | `adapter.observation.publish`, `adapter.entity_event.publish` | One JetStream publish, including retries. |
 | Adapter | `adapter.<kind>.request`, such as `adapter.claim.request` | The Adapter waiting for Core. |
+| Adapter | `adapter.poll` | One poll, refresh, or pushed batch whose Observations are published together (PirateWeather, AccuWeather, Levoit, August, Music Assistant, Ecowitt). Records `hearth.poll.trigger` (`initial`, `schedule`, `refresh`, or `push`) and, for polls, `hearth.poll.observations`. Its upstream calls and Session requests are children. |
+| Adapter | `adapter.connect` | Establishing one upstream connection (Zigbee2MQTT, Ecowitt, Z-Wave JS, ESPHome). It ends once connected, so work during the connection starts its own traces. Records `hearth.connection.generation` where the Adapter counts generations, and `hearth.device.id` for a connected ESPHome device. |
+| Adapter | `adapter.reconcile` | Registering discovered devices (Zigbee2MQTT, Z-Wave JS). Records `hearth.reconcile.discovered`, `hearth.reconcile.registered`, and `hearth.reconcile.rejected` or `hearth.reconcile.isolated`. |
+| Adapter | `adapter.discover` | One scheduled ESPHome mDNS browse pass. Records `hearth.discover.found`. |
+| Adapter | `adapter.command.write` | One upstream Command write (Zigbee2MQTT, Z-Wave JS, ESPHome), under `adapter.command.handle`. Records `hearth.command.queued_ms`, the wait in the device's Command queue. |
+| Adapter | `adapter.homekit.fact.apply`, `adapter.homekit.hap.write`, `adapter.homekit.reload` | The HomeKit bridge applying one Device Fact (a linked root), one batch of HomeKit writes sent to Core as Commands, and one accessory rebuild. |
 | Adapter | `HTTP <METHOD>` | One upstream HTTP call. Records the method, host, and status. |
 
 ## Attributes and failures
@@ -131,16 +143,19 @@ Every failed operation sets `error.type` to a fixed code, so
 act on also set the span's Error status: HTTP 5xx, transport failures, and
 internal errors. An HTTP 4xx sets `error.type` to the status code, and a
 modeled MCP failure, such as an unknown ID, sets it to the tool's failure
-code, without failing the span.
+code, without failing the span. A failed SQLite statement sets `error.type`
+to `sqlite_busy`, `sqlite_constraint`, or `sqlite_error` without failing its
+span, because its caller's span already reports the fault.
 
 Some work is not traced, to keep traces useful:
 
 - Lease heartbeats, which repeat every lease interval.
 - SQLite statements outside a trace, such as outbox relay and scheduler polls,
   and transaction begins, which take microseconds.
-- Outbox relays, schedulers, history pruning, and starter-question passes.
-- Upstream calls inside MQTT (Zigbee2MQTT, Ecowitt), Z-Wave JS, ESPHome, and
-  HomeKit. These Adapters show only their SDK spans.
+- Outbox relays and schedulers.
+- Individual MQTT messages, Z-Wave JS and ESPHome frames, and HomeKit
+  accessory traffic. Their connection, reconcile, and Command-write cycles are
+  traced instead.
 
 ## Metrics
 

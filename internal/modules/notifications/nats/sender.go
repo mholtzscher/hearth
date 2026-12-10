@@ -9,6 +9,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mholtzscher/hearth/internal/modules/notifications"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
@@ -33,7 +35,12 @@ type Sender struct {
 	validator  *contractsv1.Validator
 }
 
-const invalidResponse = "invalid_response"
+// Reason codes Core assigns when the Adapter's reply cannot be trusted.
+const (
+	invalidResponse = "invalid_response"
+	transportError  = "transport_error"
+	outcomeTimeout  = "outcome_timeout"
+)
 
 func NewSender(connection *natsgo.Conn, validator *contractsv1.Validator) *Sender {
 	return &Sender{connection: connection, validator: validator}
@@ -47,7 +54,7 @@ func (s *Sender) Send(ctx context.Context, a notifications.Attempt) notification
 	}
 	subject, err := natswire.NotificationSendSubject(a.Route.AdapterID, a.Route.RuntimeID)
 	if err != nil {
-		return notifications.Evidence{Outcome: notifications.Unknown, ReasonCode: "transport_error"}
+		return notifications.Evidence{Outcome: notifications.Unknown, ReasonCode: transportError}
 	}
 	id := string(a.ID)
 	correlationID := "cor_" + strings.TrimPrefix(id, "ntf_")
@@ -85,19 +92,28 @@ func (s *Sender) Send(ctx context.Context, a notifications.Attempt) notification
 		attribute.String("hearth.adapter.id", a.Route.AdapterID),
 	)
 	defer span.End()
+	evidence := s.exchange(bounded, request, a, id, correlationID)
+	recordClientOutcome(span, string(evidence.Outcome), evidence.Outcome != notifications.Accepted, evidence.ReasonCode)
+	return evidence
+}
+
+// exchange sends one request and maps its reply to Evidence.
+func (s *Sender) exchange(
+	bounded context.Context, request *natsgo.Msg, a notifications.Attempt, id, correlationID string,
+) notifications.Evidence {
 	response, err := s.connection.RequestMsgWithContext(bounded, request)
 	if errors.Is(err, natsgo.ErrNoResponders) {
 		return notifications.Evidence{Outcome: notifications.NotSent, ReasonCode: "destination_unavailable"}
 	}
 	if err != nil {
-		reason := "transport_error"
+		reason := transportError
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, natsgo.ErrTimeout) {
-			reason = "outcome_timeout"
+			reason = outcomeTimeout
 		}
 		return notifications.Evidence{Outcome: notifications.Unknown, ReasonCode: reason}
 	}
 	if !time.Now().Before(a.Deadline) {
-		return notifications.Evidence{Outcome: notifications.Unknown, ReasonCode: "outcome_timeout"}
+		return notifications.Evidence{Outcome: notifications.Unknown, ReasonCode: outcomeTimeout}
 	}
 	wire, err := natswire.Decode[sendResponse](s.validator, contractsv1.NotificationSendResponseSchemaID, response.Data)
 	if err != nil || wire.CorrelationID != correlationID || wire.CausationID == nil || *wire.CausationID != id ||
@@ -113,4 +129,19 @@ func (s *Sender) Send(ctx context.Context, a notifications.Attempt) notification
 		return notifications.Evidence{Outcome: notifications.Unknown, ReasonCode: invalidResponse}
 	}
 	return e
+}
+
+// recordClientOutcome adds the Evidence outcome to the request span. A
+// failure's reason code sets error.type; transport faults, where Core cannot
+// trust any reply, also fail the span.
+func recordClientOutcome(span trace.Span, outcome string, failed bool, reasonCode string) {
+	span.SetAttributes(attribute.String("hearth.outcome", outcome))
+	if !failed || reasonCode == "" {
+		return
+	}
+	span.SetAttributes(attribute.String("error.type", reasonCode))
+	switch reasonCode {
+	case transportError, outcomeTimeout, invalidResponse, "destination_unavailable":
+		span.SetStatus(codes.Error, reasonCode)
+	}
 }

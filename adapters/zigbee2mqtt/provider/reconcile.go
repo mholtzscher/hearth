@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
@@ -35,10 +37,22 @@ func (z2m *Adapter) reconcile(
 	connection mqttConnection,
 	disconnect context.CancelCauseFunc,
 	state *connectionSync,
-) error {
+) (err error) {
 	if state.inventory == nil {
 		return nil
 	}
+
+	ctx, span := adapter.StartCycle(ctx, "adapter.reconcile")
+	discovered := len(state.inventory.Devices) + len(state.inventory.Rejections)
+	registered := 0
+	defer func() {
+		span.SetAttributes(
+			attribute.Int("hearth.reconcile.discovered", discovered),
+			attribute.Int("hearth.reconcile.registered", registered),
+			attribute.Int("hearth.reconcile.rejected", discovered-registered),
+		)
+		adapter.EndCycle(span, cycleErrorCode(err))
+	}()
 
 	snapshot, err := z2m.buildRouteSnapshot(ctx, generation, *state.inventory)
 	if err != nil {
@@ -50,6 +64,7 @@ func (z2m *Adapter) reconcile(
 	}
 	state.snapshot = snapshot
 	state.routeRevision = revision
+	registered = len(snapshot.devices)
 	if err = z2m.session.SetHealth(ctx, adapter.HealthReport{
 		Status: adapter.HealthHealthy, SourceObservedAt: time.Now().UTC(),
 	}); err != nil {
@@ -67,8 +82,7 @@ func (z2m *Adapter) reconcile(
 	if err = z2m.requestCurrentState(ctx, connection, *state.inventory, snapshot); err != nil {
 		return err
 	}
-	isolated := len(state.inventory.Rejections) + (len(state.inventory.Devices) - len(snapshot.devices))
-	z2m.logReconcileCompleted(ctx, snapshot, isolated)
+	z2m.logReconcileCompleted(ctx, snapshot, discovered-registered)
 	return nil
 }
 

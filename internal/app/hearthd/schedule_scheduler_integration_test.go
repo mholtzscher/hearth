@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/trace/noop"
+
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/process/lifecycle"
 )
@@ -55,7 +57,7 @@ func TestScheduleWorkerFailureClosesAdmissionAndFailsReadiness(t *testing.T) {
 	}
 	shutdown := &coreShutdown{heldStateWorker: held, scheduleWorker: worker}
 	serveErr := serveHTTP(context.Background(), Config{HTTPAddr: "127.0.0.1:0"}, shutdown,
-		http.NewServeMux(), slog.New(slog.DiscardHandler), nil)
+		http.NewServeMux(), slog.New(slog.DiscardHandler), nil, noop.Span{})
 	t.Cleanup(func() { _ = shutdown.server.Close() })
 	if ErrorStage(serveErr) != "automation_schedule" || !errors.Is(serveErr, wantErr) {
 		t.Fatalf("HTTP worker-death path = %v", serveErr)

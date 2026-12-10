@@ -8,6 +8,8 @@ import (
 	"maps"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/mholtzscher/hearth/adapters/esphome/provider/nativeapi"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
@@ -170,8 +172,19 @@ func (w *worker) connect(ctx context.Context) (connectResult, bool) {
 	}
 }
 
-// attempt dials, verifies identity, plans, and registers. It touches no worker state.
+// attempt dials, verifies identity, plans, and registers as one traced connection cycle. It touches no worker state.
 func (w *worker) attempt(ctx context.Context) connectResult {
+	parent := ctx
+	ctx, span := adapter.StartCycle(ctx, "adapter.connect")
+	// A worker cancellation is an expected outcome, not a connection fault.
+	fail := func(err error) connectResult {
+		errorCode := ""
+		if parent.Err() == nil {
+			errorCode = connectErrorCode(err)
+		}
+		adapter.EndCycle(span, errorCode)
+		return connectResult{err: err}
+	}
 	deviceContext, cancel := context.WithTimeout(ctx, w.adapter.timing.connectTimeout)
 	defer cancel()
 	conn, err := w.adapter.dialer.Dial(deviceContext, nativeapi.DialConfig{
@@ -180,15 +193,27 @@ func (w *worker) attempt(ctx context.Context) connectResult {
 		InsecurePlaintext: w.device.Transport.mode == transportPlaintext,
 	})
 	if err != nil {
-		return connectResult{err: err}
+		return fail(err)
 	}
 	result := w.discover(deviceContext, ctx, conn)
 	if result.err != nil {
 		_ = conn.Close()
-		return connectResult{err: result.err}
+		return fail(result.err)
 	}
 	result.conn = conn
+	if result.binding.DeviceID != "" {
+		span.SetAttributes(attribute.String("hearth.device.id", result.binding.DeviceID))
+	}
+	adapter.EndCycle(span, "")
 	return result
+}
+
+// connectErrorCode maps a failed attempt to an existing fixed reason code.
+func connectErrorCode(err error) string {
+	if _, session := errors.AsType[*sessionError](err); session {
+		return "session_operation_failed"
+	}
+	return connectionReason(err)
 }
 
 func (w *worker) discover(deviceContext, ctx context.Context, conn nativeapi.Conn) connectResult {

@@ -10,6 +10,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
@@ -99,6 +100,7 @@ func handleObservationMessage(
 	if !ok {
 		return
 	}
+	message = opened.message
 	defer opened.span.End()
 	ctx := opened.operation
 	metadata := opened.metadata
@@ -117,7 +119,7 @@ func handleObservationMessage(
 		opened.reject("observation_entity_mismatch", envelope.ID)
 		return
 	}
-	opened.span.SetAttributes(attribute.String("hearth.entity.id", route.EntityID))
+	recordObservationIdentity(opened.span, route.EntityID, envelope.ID, envelope.Data.RefreshForCommand)
 	if message.Headers().Get(natsgo.MsgIdHdr) != envelope.ID {
 		opened.reject("observation_msg_id_mismatch", envelope.ID)
 		return
@@ -270,5 +272,17 @@ func observeObservationTiming(
 			slog.String("adapter_received_at", adapterReceivedAt.UTC().Format(time.RFC3339Nano)),
 			slog.String("observed_at", storedAt.UTC().Format(time.RFC3339Nano)),
 		)
+	}
+}
+
+// recordObservationIdentity identifies an Observation on its ingest span,
+// including the Command it answers, so a Command's await span leads here.
+func recordObservationIdentity(span trace.Span, entityID, observationID string, commandID *string) {
+	span.SetAttributes(
+		attribute.String("hearth.entity.id", entityID),
+		attribute.String("hearth.observation.id", observationID),
+	)
+	if commandID != nil {
+		span.SetAttributes(attribute.String("hearth.command.id", *commandID))
 	}
 }

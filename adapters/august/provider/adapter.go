@@ -9,11 +9,19 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/mholtzscher/hearth/internal/process/lifecycle"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
-const reasonPrefix = "adapter.hearth-adapter-august."
+const (
+	reasonPrefix        = "adapter.hearth-adapter-august."
+	pollTriggerInitial  = "initial"
+	pollTriggerSchedule = "schedule"
+	pollTriggerRefresh  = "refresh"
+	sdkFailureCode      = "sdk_failed"
+)
 
 // Session is the registration and evidence capability consumed by this Adapter.
 type Session interface {
@@ -115,60 +123,81 @@ func (a *Adapter) CloseCommands(ctx context.Context) error {
 }
 
 // cycle runs one acquisition without catch-up. Failed inventory is never omission evidence.
-func (a *Adapter) cycle(ctx context.Context, refresh bool) (bool, error) {
+func (a *Adapter) cycle(ctx context.Context, trigger string, refresh bool) (bool, error) {
+	ctx, span := adapter.StartCycle(ctx, "adapter.poll", attribute.String("hearth.poll.trigger", trigger))
+	var published atomic.Int64
+	failure := ""
+	defer func() {
+		span.SetAttributes(attribute.Int("hearth.poll.observations", int(published.Load())))
+		adapter.FinishCycle(ctx, span, failure)
+	}()
 	refresh = a.forceInventory.Swap(false) || refresh
 	if refresh || a.lastInventory.IsZero() || time.Since(a.lastInventory) >= a.config.InventoryInterval {
-		complete, err := a.refreshInventory(ctx)
+		complete, code, err := a.refreshInventory(ctx)
 		if !complete || err != nil {
+			failure = code
 			return complete, err
 		}
 		refresh = true
 	}
+	type deviceOutcome struct {
+		published int
+		failure   string
+		err       error
+	}
 	var workers sync.WaitGroup
-	errorsOut := make(chan error, len(a.devices))
+	outcomes := make(chan deviceOutcome, len(a.devices))
 	for _, runtime := range a.devices {
 		workers.Go(func() {
-			if err := a.pollDevice(ctx, runtime, refresh); err != nil {
-				errorsOut <- err
-			}
+			count, code, err := a.pollDevice(ctx, runtime, refresh)
+			outcomes <- deviceOutcome{published: count, failure: code, err: err}
 		})
 	}
 	workers.Wait()
-	close(errorsOut)
+	close(outcomes)
 	var result error
-	for err := range errorsOut {
-		result = errors.Join(result, err)
+	for outcome := range outcomes {
+		published.Add(int64(outcome.published))
+		if failure == "" {
+			failure = outcome.failure
+		}
+		if outcome.err != nil {
+			result = errors.Join(result, outcome.err)
+		}
+	}
+	if failure == "" && result != nil {
+		failure = sdkFailureCode
 	}
 	return true, result
 }
 
-func (a *Adapter) refreshInventory(ctx context.Context) (bool, error) {
+func (a *Adapter) refreshInventory(ctx context.Context) (bool, string, error) {
 	healthEpoch := a.healthFailures.Load()
 	entries, err := a.client.inventory(ctx)
 	if err != nil {
 		a.forceInventory.Store(true)
 		if ctx.Err() != nil {
-			return false, ctx.Err()
+			return false, "", ctx.Err()
 		}
 		a.providerFailure(ctx, "inventory", err)
-		return false, a.accountUnavailable(ctx, failureCode(err))
+		return false, failureCode(err), a.accountUnavailable(ctx, failureCode(err))
 	}
 	if err = a.reconcileMembership(ctx, entries); err != nil {
-		return false, err
+		return false, sdkFailureCode, err
 	}
 	a.lastInventory = time.Now()
 	if healthy, healthErr := a.healthyInventory(ctx, healthEpoch); !healthy || healthErr != nil {
-		return false, healthErr
+		return false, sdkFailureCode, healthErr
 	}
 	if assessment := a.needsAssessment.Load(); assessment != 0 {
 		if err = a.assessOwned(ctx); err != nil {
-			return false, err
+			return false, sdkFailureCode, err
 		}
 		if !a.needsAssessment.CompareAndSwap(assessment, 0) {
-			return false, nil
+			return false, "", nil
 		}
 	}
-	return true, nil
+	return true, "", nil
 }
 
 func (a *Adapter) reconcileMembership(ctx context.Context, entries []inventoryEntry) error {
@@ -192,38 +221,48 @@ func (a *Adapter) reconcileMembership(ctx context.Context, entries []inventoryEn
 	return nil
 }
 
-func (a *Adapter) pollDevice(ctx context.Context, runtime *deviceRuntime, refresh bool) error {
+func (a *Adapter) pollDevice(ctx context.Context, runtime *deviceRuntime, refresh bool) (int, string, error) {
 	if err := acquire(ctx, runtime.gate); err != nil {
-		return err
+		return 0, "", err
 	}
 	defer func() { runtime.updatePushTarget(); <-runtime.gate }()
 	runtime.pushRecoveryUsed = false
 	if runtime.entry == nil {
-		return a.unavailable(ctx, runtime, "device_missing")
+		return 0, "", a.unavailable(ctx, runtime, "device_missing")
 	}
 	if runtime.entry.UserType != roleSuperuser {
-		return a.unavailable(ctx, runtime, "unsupported_role")
+		return 0, "", a.unavailable(ctx, runtime, "unsupported_role")
 	}
+	published := 0
 	if refresh || needsRecovery(runtime) {
-		if err := a.refreshDetail(ctx, runtime); err != nil {
-			return err
+		count, code, err := a.refreshDetail(ctx, runtime)
+		published += count
+		if err != nil {
+			return published, code, err
 		}
 	}
 	if !runtime.online {
-		return nil
+		return published, "", nil
 	}
 	report, err := a.client.status(ctx, runtime.entry.ID)
 	if err != nil {
-		return a.targetFailure(ctx, runtime, "status", err)
+		var code string
+		code, err = a.targetFailure(ctx, runtime, "status", err)
+		return published, code, err
 	}
 	if report.Online != nil && !*report.Online {
-		return a.unavailable(ctx, runtime, "device_offline")
+		return published, "", a.unavailable(ctx, runtime, "device_offline")
 	}
 	keys := []string{keyLock, keyDoorOpen}
 	if report.BatteryPresent {
 		keys = append(keys, keyBattery)
 	}
-	return a.publish(ctx, runtime, report, keys)
+	count, err := a.publish(ctx, runtime, report, keys)
+	published += count
+	if err != nil {
+		return published, sdkFailureCode, err
+	}
+	return published, "", nil
 }
 
 func needsRecovery(runtime *deviceRuntime) bool {
@@ -238,42 +277,54 @@ func needsRecovery(runtime *deviceRuntime) bool {
 	return false
 }
 
-func (a *Adapter) refreshDetail(ctx context.Context, runtime *deviceRuntime) error {
+func (a *Adapter) refreshDetail(ctx context.Context, runtime *deviceRuntime) (int, string, error) {
 	detail, err := a.client.detail(ctx, *runtime.entry)
 	if err != nil {
-		return a.targetFailure(ctx, runtime, "detail", err)
+		var code string
+		code, err = a.targetFailure(ctx, runtime, "detail", err)
+		return 0, code, err
 	}
 	if detail.Device.Model != supportedModel {
-		return a.unavailable(ctx, runtime, "unsupported_model")
+		return 0, "", a.unavailable(ctx, runtime, "unsupported_model")
 	}
 	if err = a.register(ctx, runtime, detail.Device); err != nil {
-		return err
+		return 0, sdkFailureCode, err
 	}
 	runtime.channel = detail.Channel
 	if detail.Report.Online == nil || !*detail.Report.Online {
-		return a.unavailable(ctx, runtime, "device_offline")
+		return 0, "", a.unavailable(ctx, runtime, "device_offline")
 	}
 	runtime.online = true
-	return a.publish(ctx, runtime, detail.Report, []string{keyLock, keyDoorOpen, keyBattery})
+	count, err := a.publish(ctx, runtime, detail.Report, []string{keyLock, keyDoorOpen, keyBattery})
+	if err != nil {
+		return count, sdkFailureCode, err
+	}
+	return count, "", nil
 }
 
-func (a *Adapter) targetFailure(ctx context.Context, runtime *deviceRuntime, operation string, err error) error {
+func (a *Adapter) targetFailure(
+	ctx context.Context,
+	runtime *deviceRuntime,
+	operation string,
+	err error,
+) (string, error) {
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return "", ctx.Err()
 	}
 	a.providerFailure(ctx, operation, err)
-	switch failureCode(err) {
+	code := failureCode(err)
+	switch code {
 	case codeAuthRejected, codeValidation, codeExpired:
 		a.forceInventory.Store(true)
 		a.needsAssessment.Add(1)
 		invalidateRuntime(runtime)
 		runtime.updatePushTarget()
-		if healthErr := a.unhealthyAccount(ctx, failureCode(err)); healthErr != nil {
-			return healthErr
+		if healthErr := a.unhealthyAccount(ctx, code); healthErr != nil {
+			return code, healthErr
 		}
-		return nil // Core derives unavailability from health and rejects explicit reports while unhealthy.
+		return code, nil // Core derives unavailability from health and rejects explicit reports while unhealthy.
 	}
-	return a.unavailable(ctx, runtime, failureCode(err))
+	return code, a.unavailable(ctx, runtime, code)
 }
 
 func (a *Adapter) accountUnavailable(ctx context.Context, reason string) error {

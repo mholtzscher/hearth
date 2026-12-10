@@ -11,6 +11,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type executedWrite struct {
@@ -231,6 +236,61 @@ func TestUngroupedWriteSeparatesCoalescingBatches(t *testing.T) {
 		assert.Equal(t, executedWrite{"thermostat", "set_mode", mode}, <-calls)
 		assert.Equal(t, executedWrite{"thermostat", "set_range", later}, <-calls)
 	})
+}
+
+// This test protects the HAP write span boundary: one coalesced batch is one
+// span, with the batch size, and the Core Command request joins its trace.
+//
+//nolint:paralleltest // Replaces the process-wide TracerProvider.
+func TestExecuteBatchStartsHAPWriteSpanForCoreCall(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
+	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+
+	contexts := make(chan trace.SpanContext, 2)
+	runner := newCommandRunner(t.Context(), spanCapturingExecutor{contexts: contexts}, func(string) Entity {
+		return Entity{Enabled: true, Availability: "available", State: &EntityState{Value: json.RawMessage("true")}}
+	}, slog.New(slog.DiscardHandler))
+	defer runner.close()
+	failed := runner.executeBatch([]writeIntent{
+		{EntityID: "power", Operation: "set", Group: "on", Parameters: map[string]any{"value": true}},
+		{EntityID: "level", Operation: "set", Group: "brightness", Parameters: map[string]any{"value": 40}},
+	})
+	require.False(t, failed)
+
+	spans := recorder.Ended()
+	require.Len(t, spans, 1)
+	write := spans[0]
+	assert.Equal(t, "adapter.homekit.hap.write", write.Name())
+	assert.Equal(t, int64(2), spanAttribute(write, "hearth.homekit.batch_size").AsInt64())
+	assert.Equal(t, "succeeded", spanAttribute(write, "hearth.outcome").AsString())
+	require.Len(t, contexts, 2)
+	for range 2 {
+		call := <-contexts
+		assert.Equal(t, write.SpanContext().TraceID(), call.TraceID())
+		assert.Equal(t, write.SpanContext().SpanID(), call.SpanID())
+	}
+}
+
+// spanAttribute returns the recorded value for key, or an invalid value.
+func spanAttribute(span sdktrace.ReadOnlySpan, key attribute.Key) attribute.Value {
+	for _, current := range span.Attributes() {
+		if current.Key == key {
+			return current.Value
+		}
+	}
+	return attribute.Value{}
+}
+
+type spanCapturingExecutor struct {
+	contexts chan trace.SpanContext
+	err      error
+}
+
+func (executor spanCapturingExecutor) ExecuteCommand(ctx context.Context, _, _ string, _ any) error {
+	executor.contexts <- trace.SpanContextFromContext(ctx)
+	return executor.err
 }
 
 func (e blockedPowerExecutor) ExecuteCommand(ctx context.Context, id, operation string, parameters any) error {

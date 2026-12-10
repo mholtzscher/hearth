@@ -593,7 +593,9 @@ func (service *Service) runTurn(
 	// Serialize turns within one conversation: two clients submitting at once
 	// would otherwise rebuild the same history snapshot and interleave their
 	// user, tool, and assistant rows.
-	releaseTurn, gateErr := service.acquireConversationTurn(turnCtx, conversationID)
+	queueContext, queueSpan := startQueueSpan(turnCtx)
+	releaseTurn, gateErr := service.acquireConversationTurn(queueContext, conversationID)
+	queueSpan.End()
 	if gateErr != nil {
 		return fail(turnStageQueue, gateErr)
 	}

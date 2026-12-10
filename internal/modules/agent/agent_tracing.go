@@ -101,13 +101,44 @@ func startModelSpan(ctx context.Context, provider Provider) (context.Context, tr
 	)
 }
 
-// startToolSpan starts the span covering one bridged MCP tool call.
+// startToolSpan starts the span covering one tool call, native or bridged
+// from MCP.
 //
 //nolint:spancheck // The caller ends the returned span.
 func startToolSpan(ctx context.Context, name string) (context.Context, trace.Span) {
 	return otel.Tracer(tracerName).Start(ctx, "agent.tool", trace.WithAttributes(
 		attribute.String("gen_ai.tool.name", name),
 	))
+}
+
+// endToolSpan records a tool call's outcome and ends its span. A modeled
+// failure, such as an unknown ID, is an answer the model can act on, so it
+// sets error.type without failing the span.
+func endToolSpan(span trace.Span, err error, modeledFailure bool) {
+	switch {
+	case err != nil:
+		failSpan(span, "tool_call_failed")
+	case modeledFailure:
+		span.SetAttributes(attribute.String("hearth.outcome", "failed"), attribute.String("error.type", "tool_failed"))
+	default:
+		span.SetAttributes(attribute.String("hearth.outcome", "succeeded"))
+	}
+	span.End()
+}
+
+// startQueueSpan starts the span covering a turn's wait for its conversation,
+// which another turn may hold.
+//
+//nolint:spancheck // The caller ends the returned span.
+func startQueueSpan(ctx context.Context) (context.Context, trace.Span) {
+	return otel.Tracer(tracerName).Start(ctx, "agent.turn.queue")
+}
+
+// startStarterQuestionsSpan starts the root span of one starter-question pass.
+//
+//nolint:spancheck // The caller ends the returned span.
+func startStarterQuestionsSpan(ctx context.Context) (context.Context, trace.Span) {
+	return otel.Tracer(tracerName).Start(ctx, "agent.starter_questions.refresh")
 }
 
 func failSpan(span trace.Span, code string) {

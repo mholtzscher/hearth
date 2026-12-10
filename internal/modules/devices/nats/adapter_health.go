@@ -72,6 +72,7 @@ func handleAdapterHealth(
 ) {
 	ctx, span := natswire.StartConsumerSpan(ctx, "devices.adapter_health.ingest", message.Headers())
 	defer span.End()
+	message = natswire.TraceSettlement(span, message)
 	terminate := func(code string) {
 		markSpanFailed(span, code)
 		err := message.Term()
@@ -125,6 +126,7 @@ func handleAdapterHealth(
 			terminate("corrupt_projection")
 			return
 		}
+		markSpanFailed(span, "projection_failed")
 		logger.WarnContext(ctx, "health projection retry",
 			slog.String("event", "adapter_health.retry"),
 			slog.String("error_code", "projection_failed"),

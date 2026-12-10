@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel/attribute"
 
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
@@ -124,19 +125,42 @@ func (feed *FactFeed) Close(ctx context.Context) error {
 func (feed *FactFeed) apply(
 	ctx context.Context, message jetstream.Msg, deliver func(context.Context, Fact) error,
 ) error {
+	ctx, span := natswire.StartConsumerSpan(ctx, "adapter.homekit.fact.apply", message.Headers())
+	errorCode := ""
+	defer func() { natswire.EndSpan(span, errorCode) }()
 	fact, err := decodeFact(
 		feed.source.validator, message.Subject(), message.Headers().Get(jetstream.MsgIDHeader), message.Data(),
 	)
 	if err != nil {
+		errorCode = "invalid_fact"
 		feed.source.logger.WarnContext(ctx, "Device Fact discarded",
 			slog.String("event", "homekit.fact_discarded"), slog.String("error_code", "invalid_fact"))
-	} else if err = deliver(ctx, fact); err != nil {
-		return err
+	} else {
+		span.SetAttributes(attribute.String("hearth.entity.id", factEntityID(fact)))
+		if err = deliver(ctx, fact); err != nil {
+			if ctx.Err() == nil {
+				errorCode = "delivery_failed"
+			}
+			return err
+		}
 	}
 	if err = message.Ack(); err != nil {
+		errorCode = "ack_failed"
 		return fmt.Errorf("acknowledge Device Fact: %w", err)
 	}
 	return nil
+}
+
+// factEntityID returns the canonical Entity ID one Fact applies to.
+func factEntityID(fact Fact) string {
+	switch fact := fact.(type) {
+	case ObservationFact:
+		return fact.EntityID
+	case EntityEventFact:
+		return fact.EntityID
+	default:
+		return ""
+	}
 }
 
 func decodeFact(validator *contractsv1.Validator, subject, messageID string, payload []byte) (Fact, error) {

@@ -36,5 +36,6 @@ func (a *Adapter) execute(ctx context.Context, runtime *deviceRuntime, key strin
 	// VeSync status snapshots lag controls by minutes. Only acknowledged controls
 	// are predicted; scheduled cloud reports may overwrite them immediately.
 	requested.ReceivedAt = time.Now().UTC()
-	return a.publish(ctx, runtime, requested, key, evidence)
+	_, err = a.publish(ctx, runtime, requested, key, evidence)
+	return err
 }

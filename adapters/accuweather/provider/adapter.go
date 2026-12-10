@@ -7,12 +7,17 @@ import (
 	"net/http"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
 const (
-	publishTimeout = 30 * time.Second
-	reasonPrefix   = "adapter.hearth-adapter-accuweather."
+	publishTimeout      = 30 * time.Second
+	reasonPrefix        = "adapter.hearth-adapter-accuweather."
+	pollTriggerInitial  = "initial"
+	pollTriggerSchedule = "schedule"
+	sdkFailureCode      = "sdk_failed"
 )
 
 // Session is the SDK capability consumed by the serial poll loop.
@@ -59,19 +64,21 @@ func (a *Adapter) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	trigger := pollTriggerInitial
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err = a.poll(ctx, ids); err != nil {
+		if err = a.poll(ctx, ids, trigger); err != nil {
 			if errors.Is(err, adapter.ErrClosed) || errors.Is(err, adapter.ErrRuntimeFenced) {
 				return err
 			}
 			if ctx.Err() == nil {
 				a.logger.WarnContext(ctx, "allergy evidence publication failed",
-					slog.String("event", "accuweather.publication_failed"), slog.String("error_code", "sdk_failed"))
+					slog.String("event", "accuweather.publication_failed"), slog.String("error_code", sdkFailureCode))
 			}
 		}
+		trigger = pollTriggerSchedule
 		timer := time.NewTimer(a.client.config.PollInterval)
 		select {
 		case <-ctx.Done():
@@ -82,10 +89,21 @@ func (a *Adapter) Run(ctx context.Context) error {
 	}
 }
 
-func (a *Adapter) poll(ctx context.Context, ids map[string]string) error {
+// poll traces one acquisition cycle around the Session work it performs.
+func (a *Adapter) poll(ctx context.Context, ids map[string]string, trigger string) error {
+	ctx, span := adapter.StartCycle(ctx, "adapter.poll", attribute.String("hearth.poll.trigger", trigger))
+	published, failure, err := a.acquire(ctx, ids)
+	span.SetAttributes(attribute.Int("hearth.poll.observations", published))
+	adapter.FinishCycle(ctx, span, failure)
+	return err
+}
+
+// acquire fetches one cycle of allergy evidence. It reports how many
+// Observations it published and the fixed code for a failed cycle.
+func (a *Adapter) acquire(ctx context.Context, ids map[string]string) (int, string, error) {
 	forecast, requestErr := a.client.forecast(ctx)
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return 0, "", ctx.Err()
 	}
 	publication, cancel := context.WithTimeout(ctx, publishTimeout)
 	defer cancel()
@@ -96,7 +114,7 @@ func (a *Adapter) poll(ctx context.Context, ids map[string]string) error {
 		}
 		a.logger.WarnContext(ctx, "allergy acquisition failed", slog.String("event", "accuweather.request_failed"),
 			slog.String("error_code", reason))
-		return a.session.SetHealth(publication, adapter.HealthReport{Status: adapter.HealthUnhealthy,
+		return 0, reason, a.session.SetHealth(publication, adapter.HealthReport{Status: adapter.HealthUnhealthy,
 			SourceObservedAt: a.client.now().UTC(), ReasonCode: reasonPrefix + reason})
 	}
 	received := forecast.RetrievedAt
@@ -104,17 +122,20 @@ func (a *Adapter) poll(ctx context.Context, ids map[string]string) error {
 		publication,
 		adapter.HealthReport{Status: adapter.HealthHealthy, SourceObservedAt: received},
 	); err != nil {
-		return err
+		return 0, sdkFailureCode, err
 	}
-	availability, err := a.publishLevels(publication, ids, forecast.todayLevels(), received)
+	availability, published, err := a.publishLevels(publication, ids, forecast.todayLevels(), received)
 	if err != nil {
-		return err
+		return published, sdkFailureCode, err
 	}
 	outlook, err := a.publishOutlook(publication, ids, forecast, received)
 	if err != nil {
-		return err
+		return published, sdkFailureCode, err
 	}
-	return a.session.ReportEntityAvailability(publication, append(availability, outlook))
+	if err = a.session.ReportEntityAvailability(publication, append(availability, outlook)); err != nil {
+		return published, sdkFailureCode, err
+	}
+	return published + 1, "", nil
 }
 
 // publishLevels publishes each present Entity value and reports every Entity's
@@ -125,14 +146,15 @@ func (a *Adapter) publishLevels(
 	ids map[string]string,
 	levels map[string]Level,
 	received time.Time,
-) ([]adapter.EntityAvailabilityReport, error) {
+) ([]adapter.EntityAvailabilityReport, int, error) {
 	var availability []adapter.EntityAvailabilityReport
+	published := 0
 	for _, i := range a.items {
 		observations := map[string]adapter.Observation{}
 		if value, present := levels[i.field]; present {
 			var err error
 			if observations, err = i.observations(ids, value, received); err != nil {
-				return nil, err
+				return nil, published, err
 			}
 		}
 		for _, key := range i.entityKeys() {
@@ -140,12 +162,13 @@ func (a *Adapter) publishLevels(
 				Status: adapter.AvailabilityUnavailable, ReasonCode: reasonPrefix + reasonLevelUnavailable}
 			if observation, present := observations[key]; present {
 				if _, err := a.session.PublishObservation(ctx, observation); err != nil {
-					return nil, err
+					return nil, published, err
 				}
+				published++
 				report.Status, report.ReasonCode = adapter.AvailabilityAvailable, ""
 			}
 			availability = append(availability, report)
 		}
 	}
-	return availability, nil
+	return availability, published, nil
 }

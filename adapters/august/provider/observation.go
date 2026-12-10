@@ -11,8 +11,10 @@ import (
 )
 
 // publish is called under the physical lock's gate. Ordering advances only after publication succeeds.
-func (a *Adapter) publish(ctx context.Context, runtime *deviceRuntime, report report, keys []string) error {
+// It returns how many Observations it published.
+func (a *Adapter) publish(ctx context.Context, runtime *deviceRuntime, report report, keys []string) (int, error) {
 	availability := make([]adapter.EntityAvailabilityReport, 0, len(keys))
+	published := 0
 	for _, key := range keys {
 		id := runtime.ids[key]
 		field := runtime.fields[key]
@@ -22,14 +24,15 @@ func (a *Adapter) publish(ctx context.Context, runtime *deviceRuntime, report re
 		}
 		observation, source, present, err := fieldObservation(id, key, report)
 		if err != nil {
-			return err
+			return published, err
 		}
 		if !present {
 			field.available = false
 		} else if field.accepts(source, string(observation.Value)) {
 			if _, err = a.session.PublishObservation(ctx, observation); err != nil {
-				return err
+				return published, err
 			}
+			published++
 			field.available = true
 			field.value = string(observation.Value)
 			if source != nil {
@@ -43,7 +46,7 @@ func (a *Adapter) publish(ctx context.Context, runtime *deviceRuntime, report re
 		}
 		availability = append(availability, entry)
 	}
-	return a.session.ReportEntityAvailability(ctx, availability)
+	return published, a.session.ReportEntityAvailability(ctx, availability)
 }
 
 func (field *fieldRuntime) accepts(source *time.Time, value string) bool {

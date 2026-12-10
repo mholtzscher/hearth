@@ -617,6 +617,9 @@ func (responder *commandResponder) reject(code, message string) error {
 	}); err != nil {
 		return err
 	}
+	// The rejection code is a fixed SDK code, so it names the failure on the
+	// handle span without failing it: a rejection is an expected outcome.
+	trace.SpanFromContext(responder.context).SetAttributes(attribute.String("error.type", code))
 	responder.session.log().WarnContext(responder.context, "command rejected",
 		slog.String("event", "command.rejected"),
 		slog.String("command_id", responder.commandID),
