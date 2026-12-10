@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	zwavejsapp "github.com/mholtzscher/hearth/adapters/zwavejs/app"
-	"github.com/mholtzscher/hearth/internal/processkit/cmdtest"
-	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
+	"github.com/mholtzscher/hearth/internal/process/cmdtest"
+	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 )
 
 const exampleConfigPath = "../../../configs/zwavejs.example.yaml"

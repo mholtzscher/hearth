@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/mholtzscher/hearth/internal/processkit/lifecycle"
+	"github.com/mholtzscher/hearth/internal/process/lifecycle"
 )
 
 const (

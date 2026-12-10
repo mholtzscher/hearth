@@ -22,7 +22,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/notifications"
 	notificationsnats "github.com/mholtzscher/hearth/internal/modules/notifications/nats"
 	platformnats "github.com/mholtzscher/hearth/internal/platform/nats"
-	"github.com/mholtzscher/hearth/internal/processkit/lifecycle"
+	"github.com/mholtzscher/hearth/internal/process/lifecycle"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 )
 

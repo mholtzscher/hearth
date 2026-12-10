@@ -2,13 +2,13 @@ module github.com/mholtzscher/hearth/adapters/esphome
 
 go 1.27.3
 
-replace github.com/mholtzscher/hearth/internal/processkit => ../../internal/processkit
+replace github.com/mholtzscher/hearth/internal/process => ../../internal/process
 
 replace github.com/mholtzscher/hearth/sdk => ../../sdk
 
 require (
 	github.com/flynn/noise v1.1.0
-	github.com/mholtzscher/hearth/internal/processkit v0.0.0-00010101000000-000000000000
+	github.com/mholtzscher/hearth/internal/process v0.0.0-00010101000000-000000000000
 	github.com/mholtzscher/hearth/sdk v0.0.0-00010101000000-000000000000
 	github.com/miekg/dns v1.1.74
 	github.com/stretchr/testify v1.12.1

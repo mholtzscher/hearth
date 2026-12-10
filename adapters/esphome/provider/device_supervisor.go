@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"sort"
 
-	"github.com/mholtzscher/hearth/internal/processkit/lifecycle"
+	"github.com/mholtzscher/hearth/internal/process/lifecycle"
 )
 
 const maximumDevices = 64

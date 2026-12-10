@@ -8,8 +8,8 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
-	"github.com/mholtzscher/hearth/internal/processkit/logging"
+	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
+	"github.com/mholtzscher/hearth/internal/process/logging"
 	"github.com/mholtzscher/hearth/simulator/app"
 )
 

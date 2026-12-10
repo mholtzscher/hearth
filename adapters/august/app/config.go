@@ -10,7 +10,7 @@ import (
 	"time"
 
 	provider "github.com/mholtzscher/hearth/adapters/august/provider"
-	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 )
 
 type Config struct {

@@ -20,7 +20,7 @@ import (
 	adapterssqlite "github.com/mholtzscher/hearth/internal/modules/adapters/sqlite"
 	devicesnats "github.com/mholtzscher/hearth/internal/modules/devices/nats"
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
-	"github.com/mholtzscher/hearth/internal/processkit/lifecycle"
+	"github.com/mholtzscher/hearth/internal/process/lifecycle"
 )
 
 //nolint:gocognit // One broker restart timeline checks retained outbox delivery without snapshot resynchronization.

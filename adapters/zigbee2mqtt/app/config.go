@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 )
 
 type Config struct {

@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	platformdb "github.com/mholtzscher/hearth/internal/platform/db"
-	"github.com/mholtzscher/hearth/internal/processkit/lifecycle"
+	"github.com/mholtzscher/hearth/internal/process/lifecycle"
 )
 
 // This test protects the shutdown join order and fails if SQLite closes before

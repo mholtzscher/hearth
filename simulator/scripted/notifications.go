@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 

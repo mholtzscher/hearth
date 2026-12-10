@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mholtzscher/hearth/internal/processkit/lifecycle"
+	"github.com/mholtzscher/hearth/internal/process/lifecycle"
 )
 
 // AdmissionTimeout bounds one automatic or manual admission, including its

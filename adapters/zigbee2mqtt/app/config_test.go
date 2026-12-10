@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	appzigbee2mqtt "github.com/mholtzscher/hearth/adapters/zigbee2mqtt/app"
-	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 )
 
 // This test protects route-safe adapter and base-topic names and fails if either

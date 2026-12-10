@@ -9,7 +9,7 @@ require (
 	github.com/expr-lang/expr v1.18.1
 	github.com/google/uuid v1.6.0
 	github.com/labstack/echo/v5 v5.4.7
-	github.com/mholtzscher/hearth/internal/processkit v0.0.0
+	github.com/mholtzscher/hearth/internal/process v0.0.0
 	github.com/mholtzscher/hearth/sdk v0.0.0
 	github.com/moby/moby/api v1.57.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
@@ -139,4 +139,4 @@ tool google.golang.org/protobuf/cmd/protoc-gen-go
 
 replace github.com/mholtzscher/hearth/sdk => ./sdk
 
-replace github.com/mholtzscher/hearth/internal/processkit => ./internal/processkit
+replace github.com/mholtzscher/hearth/internal/process => ./internal/process

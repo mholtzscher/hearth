@@ -14,7 +14,7 @@ import (
 
 	"github.com/mholtzscher/hearth/internal/app/hearthd"
 	"github.com/mholtzscher/hearth/internal/modules/agent"
-	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 )
 
 const validYAML = `household_timezone: UTC

@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	appzigbee2mqtt "github.com/mholtzscher/hearth/adapters/zigbee2mqtt/app"
-	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 )
 
 // This test protects the checked-in example and fails if it stops documenting

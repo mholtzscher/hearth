@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	esphomeapp "github.com/mholtzscher/hearth/adapters/esphome/app"
-	"github.com/mholtzscher/hearth/internal/processkit/cmdtest"
-	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
+	"github.com/mholtzscher/hearth/internal/process/cmdtest"
+	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 )
 
 const exampleConfigPath = "../../../configs/esphome.example.yaml"

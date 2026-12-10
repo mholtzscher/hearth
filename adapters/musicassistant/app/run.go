@@ -10,8 +10,8 @@ import (
 	"strings"
 
 	ma "github.com/mholtzscher/hearth/adapters/musicassistant/provider"
-	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
-	"github.com/mholtzscher/hearth/internal/processkit/lifecycle"
+	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
+	"github.com/mholtzscher/hearth/internal/process/lifecycle"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
