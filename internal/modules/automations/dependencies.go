@@ -27,6 +27,9 @@ type AutomationDevices interface {
 	// ValidateEntityEventTrigger reports whether the Entity currently exists and
 	// supports the exact Entity Event name.
 	ValidateEntityEventTrigger(context.Context, devices.EntityID, devices.EntityEventName) error
+	// ValidateNumericHistoryField reports whether the Entity exists and the pointer
+	// is one of its catalogued numeric State fields.
+	ValidateNumericHistoryField(context.Context, devices.EntityID, string) error
 	// ValidateCommand validates current Operation support and returns the
 	// normalized static parameters.
 	ValidateCommand(context.Context, devices.CommandInput) (devices.CommandParameters, error)

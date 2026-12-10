@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -75,6 +76,31 @@ func (service *Service) ValidateObservationTrigger(
 		return fmt.Errorf(
 			"%w: entity %q comparison pointer %q cannot select from the current Observation value; "+
 				"value_pointer addresses the value directly, so use an empty value_pointer for a scalar and never /state/value",
+			ErrAutomationTriggerSource, entityID, pointer,
+		)
+	}
+	return nil
+}
+
+// ValidateNumericHistoryField reports whether pointer is a catalogued numeric
+// State field on the Entity's current type. An unknown Entity stays
+// [ErrEntityNotFound]; an uncatalogued or non-numeric field is
+// [ErrAutomationTriggerSource].
+func (service *Service) ValidateNumericHistoryField(
+	ctx context.Context,
+	entityID EntityID,
+	pointer string,
+) error {
+	if _, err := ParseEntityID(string(entityID)); err != nil {
+		return fmt.Errorf("%w: parse entity ID: %w", ErrAutomationTriggerSource, err)
+	}
+	view, err := service.stores.Reads.GetEntity(ctx, entityID)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(HistoryRollupFields(view.Entity.TypeID), pointer) {
+		return fmt.Errorf(
+			"%w: entity %q field %q is not a catalogued numeric State field",
 			ErrAutomationTriggerSource, entityID, pointer,
 		)
 	}

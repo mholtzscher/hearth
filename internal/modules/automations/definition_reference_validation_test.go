@@ -10,7 +10,8 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-// A Baseline pointer must select a numeric current State value at save time.
+// A Baseline pointer must select a catalogued numeric State field at save time,
+// even when the Entity has no current State to inspect.
 func TestHeldBaselineReferenceRequiresNumericPointer(t *testing.T) {
 	t.Parallel()
 	definition := validDomainDefinition(t)
@@ -19,12 +20,14 @@ func TestHeldBaselineReferenceRequiresNumericPointer(t *testing.T) {
 		Deviations: 3, ForSeconds: 60,
 	}
 	if _, err := automations.ValidateDefinition(
-		t.Context(), &stubAutomationDevices{observationValue: devices.Value(`{"temperature":"warm"}`)}, definition,
+		t.Context(),
+		&stubAutomationDevices{numericHistoryError: devices.ErrAutomationTriggerSource},
+		definition,
 	); !errors.Is(err, automations.ErrInvalidAutomation) {
 		t.Fatalf("non-numeric Baseline pointer error = %v", err)
 	}
 	if _, err := automations.ValidateDefinition(
-		t.Context(), &stubAutomationDevices{observationValue: devices.Value(`{"temperature":21}`)}, definition,
+		t.Context(), &stubAutomationDevices{}, definition,
 	); err != nil {
 		t.Fatalf("numeric Baseline pointer rejected: %v", err)
 	}
