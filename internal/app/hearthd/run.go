@@ -204,10 +204,12 @@ func runWithOptions(
 		return failStage("interrupt_commands", fmt.Errorf("interrupt active commands: %w", err))
 	}
 	logStartupStage(ctx, coreLogger, "active_commands_interrupted")
-	// Interrupt Automation Runs before opening transports, so stale Runs cannot
-	// advance. The service is constructed later; recovery needs only the repository.
+	// Interrupt Automation Runs and drop missed holds before opening transports, so
+	// stale Runs cannot advance and a hold whose deadline passed during downtime
+	// is idle before any ingress could admit it late. The service is constructed
+	// later; recovery needs only the repository.
 	automationRepository := automationssqlite.NewAutomationRepository(
-		database, automations.Dependencies{HouseholdLocation: householdLocation},
+		database, automations.Dependencies{},
 	)
 	droppedHolds, dropErr := automationRepository.DropMissedHeldStates(ctx, startupTime)
 	if dropErr != nil {

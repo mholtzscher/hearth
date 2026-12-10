@@ -51,7 +51,8 @@ const (
 	// ProposalMinimumSamples is the fewest matches or samples a proposal accepts.
 	ProposalMinimumSamples    = 5
 	proposalDefaultMaxMatches = 2
-	proposalMaximumMaxMatches = 20
+	// ProposalMaximumMaxMatches is the largest accepted MaxMatches value.
+	ProposalMaximumMaxMatches = 20
 )
 
 // ProposalForSecondsLadder is the fixed duration ladder, least strict first.
@@ -136,7 +137,7 @@ func proposalMaxMatches(value int) (int, error) {
 	switch {
 	case value == 0:
 		return proposalDefaultMaxMatches, nil
-	case value < 0 || value > proposalMaximumMaxMatches:
+	case value < 0 || value > ProposalMaximumMaxMatches:
 		return 0, ErrPreviewInvalidQuery
 	default:
 		return value, nil

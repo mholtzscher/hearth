@@ -125,6 +125,7 @@ func validateEntityEventFact(fact EntityEventFact) error {
 	}
 	return nil
 }
+
 func validateAvailabilityFact(fact AvailabilityFact) error {
 	if _, err := devices.ParseDeviceFactID(string(fact.FactID)); err != nil {
 		return invalidFact(err.Error())

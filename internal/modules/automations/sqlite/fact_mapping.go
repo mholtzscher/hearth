@@ -117,7 +117,6 @@ func storedFactColumns(cause automations.AdmissionCause) storedFact {
 	return stored
 }
 
-//
 //nolint:gocognit // The persisted source matrix is explicit so each mismatch stays visible.
 func causeFromRow(row historySummaryRow, source automations.RunSource) (automations.AdmissionCause, error) {
 	fact, err := factFromRow(row)

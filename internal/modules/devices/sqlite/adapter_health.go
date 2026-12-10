@@ -276,10 +276,15 @@ func (repository *DeviceRepository) recomputeEffectiveAvailability(
 		}
 		history.order = sql.NullInt64{Int64: order, Valid: true}
 	}
-	if queueErr := repository.queueAvailabilityStatusChange(
-		ctx, queries, entityID, value, history, appliedAt,
-	); queueErr != nil {
-		return queueErr
+	if history.statusChanged {
+		if !history.order.Valid {
+			return errors.New("availability status change has no transition receive order")
+		}
+		if queueErr := repository.queueAvailabilityDeviceFact(
+			ctx, queries, entityID, value, history.previousStatus, history.order.Int64, appliedAt,
+		); queueErr != nil {
+			return queueErr
+		}
 	}
 	if err = queries.UpsertEffectiveAvailability(ctx, dbsqlc.UpsertEffectiveAvailabilityParams{
 		EntityID:   string(entityID),

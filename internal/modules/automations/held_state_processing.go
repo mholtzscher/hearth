@@ -129,7 +129,7 @@ func (service *Service) dueAdmissionRequirements(
 		if err = collectDueConditions(record, ids); err != nil {
 			return nil, nil, err
 		}
-		baselineTriggers = appendDueBaselineTrigger(baselineTriggers, record, candidate.TriggerID)
+		baselineTriggers = appendDefinedBaselineTrigger(baselineTriggers, record, candidate.TriggerID)
 	}
 	result := make([]devices.EntityID, 0, len(ids))
 	for id := range ids {
@@ -139,6 +139,7 @@ func (service *Service) dueAdmissionRequirements(
 	return result, baselineTriggers, nil
 }
 
+// collectDueConditions adds the Entity IDs the record's Conditions require to ids.
 func collectDueConditions(record Record, ids map[devices.EntityID]struct{}) error {
 	if record.Definition.Conditions == nil {
 		return nil
@@ -153,7 +154,8 @@ func collectDueConditions(record Record, ids map[devices.EntityID]struct{}) erro
 	return nil
 }
 
-func appendDueBaselineTrigger(
+// appendDefinedBaselineTrigger appends the defined Baseline Trigger matching the ID.
+func appendDefinedBaselineTrigger(
 	triggers []HeldBaselineTrigger,
 	record Record,
 	triggerID TriggerID,
@@ -170,6 +172,7 @@ func appendDueBaselineTrigger(
 	return triggers
 }
 
+// baselineKeysFor returns each Trigger's Baseline key at at, deduplicated.
 func (service *Service) baselineKeysFor(
 	triggers []HeldBaselineTrigger,
 	at time.Time,

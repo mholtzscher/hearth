@@ -128,10 +128,7 @@ func validateHeldBaselineCauseMatches(evidence HeldBaselineEvidence, matched []T
 		evidence.Baseline.From.After(evidence.Baseline.HourStart) {
 		return invalid("invalid held-baseline Baseline or reading")
 	}
-	threshold := evidence.Baseline.Center + body.Deviations*evidence.Baseline.Spread
-	if body.Direction == BaselineBelow {
-		threshold = evidence.Baseline.Center - body.Deviations*evidence.Baseline.Spread
-	}
+	threshold := heldBaselineThreshold(body, evidence.Baseline)
 	if threshold != evidence.Threshold {
 		return invalid("held-baseline threshold disagrees with its Baseline")
 	}

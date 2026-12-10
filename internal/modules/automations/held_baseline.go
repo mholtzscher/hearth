@@ -24,6 +24,14 @@ type HeldBaselineMatch struct {
 	Threshold float64
 }
 
+// heldBaselineThreshold is the Baseline threshold for one Trigger direction.
+func heldBaselineThreshold(trigger HeldBaselineTrigger, baseline Baseline) float64 {
+	if trigger.Direction == BaselineBelow {
+		return baseline.Center - trigger.Deviations*baseline.Spread
+	}
+	return baseline.Center + trigger.Deviations*baseline.Spread
+}
+
 // MatchHeldBaseline compares the selected reading with the Baseline threshold for
 // its direction. A missing Baseline, an absent pointer, or a non-numeric selected
 // value is a non-match; malformed stored JSON remains a decode error.
@@ -59,10 +67,7 @@ func MatchHeldBaseline(
 	if !isFinite(reading) {
 		return HeldBaselineMatch{}, nil
 	}
-	threshold := baseline.Center + trigger.Deviations*baseline.Spread
-	if trigger.Direction == BaselineBelow {
-		threshold = baseline.Center - trigger.Deviations*baseline.Spread
-	}
+	threshold := heldBaselineThreshold(trigger, baseline)
 	matched := reading > threshold
 	if trigger.Direction == BaselineBelow {
 		matched = reading < threshold

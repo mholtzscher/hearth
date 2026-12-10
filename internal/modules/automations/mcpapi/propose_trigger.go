@@ -22,7 +22,7 @@ func registerProposeAutomationTrigger(server *mcptools.Server, handler *handler)
 type proposeAutomationTriggerInput struct {
 	Trigger    json.RawMessage `json:"trigger"               doc:"One canonical definition Trigger object"`
 	Solve      string          `json:"solve"                 doc:"for_seconds, operand, or deviations"`
-	MaxMatches int             `json:"max_matches,omitempty" doc:"Most matches accepted, 0 to 20; omitted means 2"`
+	MaxMatches int             `json:"max_matches,omitempty" doc:"Most matches accepted up to the proposal maximum; omitted means 2"`
 	Range      *previewRange   `json:"range,omitempty"       doc:"Retained evidence range; defaults to the Observation retention window"`
 }
 

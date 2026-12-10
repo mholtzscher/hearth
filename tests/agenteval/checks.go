@@ -816,8 +816,8 @@ func triggerHasOperator(trigger map[string]any, operators []string) bool {
 	})
 }
 
-// toolCalledBefore reports whether a tool was called before the last
-// presented Automation draft.
+// toolCalledBefore returns why the tool was not called before the last presented
+// Automation draft, or an empty string when it was.
 func toolCalledBefore(toolCalls []string, tool string) string {
 	called := slices.Index(toolCalls, tool)
 	if called < 0 {

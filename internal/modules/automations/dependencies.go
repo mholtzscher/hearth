@@ -79,7 +79,7 @@ type AutomationFunctions interface {
 type Dependencies struct {
 	Functions       AutomationFunctions
 	NewInvocationID func() (adapters.InvocationID, error)
-	// History is required when evaluating a Baseline Trigger.
+	// History is used by Baseline evaluation and Trigger previews/proposals.
 	History AutomationHistory
 	// Notifications is required when saving or executing notification Steps.
 	Notifications            AutomationNotifications

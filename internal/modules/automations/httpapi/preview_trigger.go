@@ -83,10 +83,10 @@ func (handler *handler) previewTrigger(
 
 type previewRequest struct {
 	Trigger json.RawMessage      `json:"trigger"`
-	Range   *previewRequestRange `json:"range,omitempty"`
+	Range   *triggerRequestRange `json:"range,omitempty"`
 }
 
-type previewRequestRange struct {
+type triggerRequestRange struct {
 	From time.Time `json:"from"`
 	To   time.Time `json:"to"`
 }

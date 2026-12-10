@@ -16,8 +16,6 @@ import (
 // triggerProposalRequestMaxBytes bounds one proposal request.
 const triggerProposalRequestMaxBytes = 131072
 
-const proposalMaxMatchesBound = 20
-
 //nolint:goconst // Operation metadata stays literal at registration.
 func registerProposeTrigger(api huma.API, handler *handler) {
 	responses := problemResponses(api, http.StatusBadRequest, http.StatusUnprocessableEntity,
@@ -85,7 +83,7 @@ type proposalRequest struct {
 	Trigger    json.RawMessage      `json:"trigger"`
 	Solve      string               `json:"solve"`
 	MaxMatches int                  `json:"max_matches,omitempty"`
-	Range      *previewRequestRange `json:"range,omitempty"`
+	Range      *triggerRequestRange `json:"range,omitempty"`
 }
 
 func decodeProposalRequest(raw []byte) (proposalRequest, error) {
@@ -148,7 +146,7 @@ func proposalRequestSchema() *huma.Schema {
 		Type: huma.TypeString, Enum: []any{"for_seconds", "operand", "deviations"},
 	}
 	schema.Properties["max_matches"] = &huma.Schema{
-		Type: huma.TypeInteger, Minimum: new(float64(0)), Maximum: new(float64(proposalMaxMatchesBound)),
+		Type: huma.TypeInteger, Minimum: new(float64(0)), Maximum: new(float64(automations.ProposalMaximumMaxMatches)),
 	}
 	return schema
 }

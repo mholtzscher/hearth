@@ -85,8 +85,7 @@ func (service *Service) preparePreview(
 	return trigger, window, nil
 }
 
-type previewWindows struct {
-	ctx        context.Context
+type previewRead struct {
 	rangeValue devices.HistoryRange
 	deviceID   devices.EntityID
 }
@@ -143,14 +142,14 @@ func (service *Service) loadPreviewEvidence(
 	window devices.HistoryRange,
 ) (previewEvidence, error) {
 	evidence := previewEvidence{window: window, fields: map[string]*previewFieldEvidence{}}
-	windows := previewWindows{ctx: ctx, rangeValue: window, deviceID: trigger.EntityID()}
+	read := previewRead{rangeValue: window, deviceID: trigger.EntityID()}
 	switch body := trigger.Body.(type) {
 	case HeldStateTrigger:
 		for _, comparison := range body.Comparisons {
 			if _, loaded := evidence.fields[comparison.Pointer]; loaded {
 				continue
 			}
-			field, err := service.loadPreviewField(windows, comparison.Pointer)
+			field, err := service.loadPreviewField(ctx, read, comparison.Pointer)
 			if err != nil {
 				return previewEvidence{}, err
 			}
@@ -163,7 +162,7 @@ func (service *Service) loadPreviewEvidence(
 			return previewEvidence{}, err
 		}
 	case HeldAvailabilityTrigger:
-		intervals, err := service.previewAvailabilityIntervals(windows)
+		intervals, err := service.previewAvailabilityIntervals(ctx, read)
 		if err != nil {
 			return previewEvidence{}, err
 		}
@@ -171,7 +170,7 @@ func (service *Service) loadPreviewEvidence(
 	case ObservationTrigger, EntityEventTrigger, CronTrigger:
 		return previewEvidence{}, ErrPreviewUnsupportedTriggerKind
 	case HeldBaselineTrigger:
-		field, err := service.loadPreviewField(windows, body.Pointer)
+		field, err := service.loadPreviewField(ctx, read, body.Pointer)
 		if err != nil {
 			return previewEvidence{}, err
 		}
@@ -183,7 +182,7 @@ func (service *Service) loadPreviewEvidence(
 		if location == nil {
 			return previewEvidence{}, errors.New("household location is required to preview a Baseline Trigger")
 		}
-		baselines, err := service.previewBaselines(windows, body.Pointer, location)
+		baselines, err := service.previewBaselines(ctx, read, body.Pointer, location)
 		if err != nil {
 			return previewEvidence{}, err
 		}
@@ -227,19 +226,20 @@ func validatePreviewComparisons(
 }
 
 func (service *Service) loadPreviewField(
-	windows previewWindows,
+	ctx context.Context,
+	read previewRead,
 	pointer string,
 ) (*previewFieldEvidence, error) {
-	info, err := service.previewFieldInfo(windows.ctx, windows.deviceID, pointer)
+	info, err := service.previewFieldInfo(ctx, read.deviceID, pointer)
 	if err != nil {
 		return nil, err
 	}
 	field := &previewFieldEvidence{info: info}
 	switch info.Kind {
 	case devices.StateFieldNumeric:
-		field.cells, err = service.previewMinutes(windows, pointer)
+		field.cells, err = service.previewMinutes(ctx, read, pointer)
 	case devices.StateFieldBoolean, devices.StateFieldText:
-		field.intervals, err = service.previewStateIntervals(windows, pointer)
+		field.intervals, err = service.previewStateIntervals(ctx, read, pointer)
 	default:
 		return nil, ErrPreviewUnsupportedField
 	}
@@ -261,12 +261,12 @@ func (evidence previewEvidence) preview(trigger Trigger) (TriggerPreview, error)
 				cells: field.cells, intervals: field.intervals,
 			}
 		}
-		return evidence.finish(body.ForSeconds, sources, evidence.quantity)
+		return evidence.finish(body.ForSeconds, sources)
 	case HeldAvailabilityTrigger:
 		sources := []previewComparisonSource{{
 			availability: evidence.availability, statuses: body.Statuses,
 		}}
-		return evidence.finish(body.ForSeconds, sources, nil)
+		return evidence.finish(body.ForSeconds, sources)
 	case ObservationTrigger, EntityEventTrigger, CronTrigger:
 		return TriggerPreview{}, ErrPreviewUnsupportedTriggerKind
 	case HeldBaselineTrigger:
@@ -275,7 +275,7 @@ func (evidence previewEvidence) preview(trigger Trigger) (TriggerPreview, error)
 			baselines: evidence.baseline.baselines, location: evidence.baseline.location,
 			numeric: true,
 		}}
-		return evidence.finish(body.ForSeconds, sources, evidence.quantity)
+		return evidence.finish(body.ForSeconds, sources)
 	default:
 		return TriggerPreview{}, ErrPreviewUnsupportedTriggerKind
 	}
@@ -284,7 +284,6 @@ func (evidence previewEvidence) preview(trigger Trigger) (TriggerPreview, error)
 func (evidence previewEvidence) finish(
 	forSeconds int64,
 	sources []previewComparisonSource,
-	quantity *devices.QuantityMetadata,
 ) (TriggerPreview, error) {
 	matches, count, err := evaluatePreview(evidence.window, forSeconds, sources)
 	if err != nil {
@@ -292,7 +291,7 @@ func (evidence previewEvidence) finish(
 	}
 	return TriggerPreview{
 		Range: evidence.window, EvidenceFrom: previewEvidenceFrom(evidence.window, sources),
-		MatchCount: count, Matches: matches, Truncated: count > len(matches), Quantity: quantity,
+		MatchCount: count, Matches: matches, Truncated: count > len(matches), Quantity: evidence.quantity,
 	}, nil
 }
 
@@ -312,11 +311,12 @@ func (service *Service) previewFieldInfo(
 }
 
 func (service *Service) previewStateIntervals(
-	windows previewWindows,
+	ctx context.Context,
+	read previewRead,
 	pointer string,
 ) ([]devices.StateChangeInterval, error) {
-	result, err := service.history.QueryStateChanges(windows.ctx, devices.StateChangeQuery{
-		EntityID: windows.deviceID, Field: pointer, Range: windows.rangeValue,
+	result, err := service.history.QueryStateChanges(ctx, devices.StateChangeQuery{
+		EntityID: read.deviceID, Field: pointer, Range: read.rangeValue,
 	})
 	if err != nil {
 		return nil, previewDeviceError(err)
@@ -329,13 +329,14 @@ func (service *Service) previewStateIntervals(
 }
 
 func (service *Service) previewMinutes(
-	windows previewWindows,
+	ctx context.Context,
+	read previewRead,
 	pointer string,
 ) ([]devices.FieldMinuteExtreme, error) {
-	from := windows.rangeValue.From.Truncate(time.Minute)
-	cells, err := service.history.ReadFieldMinuteExtremes(windows.ctx, devices.FieldMinuteExtremesQuery{
-		EntityID: windows.deviceID, Field: pointer,
-		Range: devices.HistoryRange{From: from, To: windows.rangeValue.To},
+	from := read.rangeValue.From.Truncate(time.Minute)
+	cells, err := service.history.ReadFieldMinuteExtremes(ctx, devices.FieldMinuteExtremesQuery{
+		EntityID: read.deviceID, Field: pointer,
+		Range: devices.HistoryRange{From: from, To: read.rangeValue.To},
 	})
 	if err != nil {
 		return nil, previewDeviceError(err)
@@ -344,11 +345,12 @@ func (service *Service) previewMinutes(
 }
 
 func (service *Service) previewAvailabilityIntervals(
-	windows previewWindows,
+	ctx context.Context,
+	read previewRead,
 ) ([]devices.AvailabilityInterval, error) {
 	intervals, err := service.history.ReadAvailabilityTimeline(
-		windows.ctx, devices.AvailabilityTimelineQuery{
-			EntityID: windows.deviceID, Range: windows.rangeValue,
+		ctx, devices.AvailabilityTimelineQuery{
+			EntityID: read.deviceID, Range: read.rangeValue,
 		},
 	)
 	if err != nil {
@@ -360,12 +362,13 @@ func (service *Service) previewAvailabilityIntervals(
 // previewBaselines reads hourly means once and computes every target hour's
 // Baseline in memory, matching the live Baseline rules without per-hour reads.
 func (service *Service) previewBaselines(
-	windows previewWindows,
+	ctx context.Context,
+	read previewRead,
 	pointer string,
 	location *time.Location,
 ) (map[time.Time]Baseline, error) {
-	firstHour := BaselineHourStart(windows.rangeValue.From, location)
-	lastHour := BaselineHourStart(windows.rangeValue.To.Add(-time.Nanosecond), location)
+	firstHour := BaselineHourStart(read.rangeValue.From, location)
+	lastHour := BaselineHourStart(read.rangeValue.To.Add(-time.Nanosecond), location)
 	earliest, _ := baselineExpectedHours(firstHour.In(location), firstHour.In(location).Hour(), location)
 	if earliest.IsZero() || !earliest.Before(lastHour) {
 		return map[time.Time]Baseline{}, nil
@@ -377,8 +380,8 @@ func (service *Service) previewBaselines(
 		if to.After(lastHour) {
 			to = lastHour
 		}
-		result, err := service.history.QueryHistory(windows.ctx, devices.HistoryQuery{
-			EntityID: windows.deviceID,
+		result, err := service.history.QueryHistory(ctx, devices.HistoryQuery{
+			EntityID: read.deviceID,
 			Range:    devices.HistoryRange{From: from, To: to},
 			Field:    pointer,
 			Metrics:  map[string]devices.HistoryMetric{"sample_mean": devices.HistorySampleMean{}},
@@ -396,7 +399,7 @@ func (service *Service) previewBaselines(
 	}
 	baselines := make(map[time.Time]Baseline)
 	for hour := firstHour; !hour.After(lastHour); hour = hour.Add(time.Hour) {
-		key := BaselineKey{EntityID: windows.deviceID, Pointer: pointer, HourStart: hour}
+		key := BaselineKey{EntityID: read.deviceID, Pointer: pointer, HourStart: hour}
 		baseline, exists, baselineErr := baselineFromBuckets(key, buckets, location)
 		if baselineErr != nil {
 			return nil, baselineErr
@@ -689,12 +692,11 @@ func baselineReading(
 	baseline Baseline,
 ) (json.RawMessage, float64, bool) {
 	var selected json.RawMessage
-	threshold := baseline.Center + trigger.Deviations*baseline.Spread
+	threshold := heldBaselineThreshold(trigger, baseline)
 	if trigger.Direction == BaselineAbove {
 		selected = cell.Min
 	} else {
 		selected = cell.Max
-		threshold = baseline.Center - trigger.Deviations*baseline.Spread
 	}
 	value, numeric := jsonNumberValueFromRaw(selected)
 	if !numeric {
