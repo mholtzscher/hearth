@@ -62,9 +62,32 @@ mise run simulator-start
 local account, and prints the UI URL and login. It writes the ingestion key to
 the ignored `.data/clickstack/otlp-headers` and registers the MCP endpoint as
 `hearth-clickstack` in the ignored `.opencode/opencode.json`. Start a new
-OpenCode session in the worktree to load it. The container is disposable:
-`mise run clickstack-stop` removes it, its data, and the MCP entry. If the
-simulator stack was already running, restart it after `clickstack-start`.
+OpenCode session in the worktree to load it. `clickstack-start` also
+applies the dashboard and saved searches in `deployments/clickstack`. Rerun
+`web/scripts/clickstack-apply.ts` (with `CLICKSTACK_MCP_URL` and
+`CLICKSTACK_ACCESS_KEY` when not using the local MCP entry) to apply them
+again; alerts are skipped unless `CLICKSTACK_ALERT_WEBHOOK` names an existing
+webhook. The container is disposable: `mise run clickstack-stop` removes it,
+its data, and the MCP entry. If the simulator stack was already running,
+restart it after `clickstack-start`.
+
+## Telemetry on wanda
+
+wanda runs a ClickStack all-in-one beside Hearth and keeps 7 days of
+telemetry. Every Hearth process there exports to it with
+`OTEL_EXPORTER_OTLP_ENDPOINT` and an `OTEL_EXPORTER_OTLP_HEADERS` ingestion
+key supplied by a Komodo variable, never committed. Agents reach it through the
+`clickstack-wanda` MCP server in the global OpenCode config.
+
+After a deploy, a one-shot run of `web/scripts/clickstack-apply.ts` with
+`CLICKSTACK_MCP_URL`, `CLICKSTACK_ACCESS_KEY`, and `CLICKSTACK_ALERT_WEBHOOK`
+applies the same dashboard and saved searches plus the alerts in
+`deployments/clickstack/alerts`. Alerts run only on wanda, because only it
+names a webhook; the run fails if that webhook does not exist.
+
+wanda's telemetry holds household identity metadata, such as Entity and Device
+IDs and route templates. Treat it like the database: quote what an answer
+needs, never export or paste raw rows.
 
 ## Inspect telemetry
 

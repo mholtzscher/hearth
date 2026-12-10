@@ -1,0 +1,15 @@
+{
+  "name": "Hearth: Core not ready",
+  "displayName": "Core not ready",
+  "dashboard": "Hearth health",
+  "tile": "Core ready",
+  "threshold": 1,
+  "thresholdType": "below",
+  "interval": "1m",
+  "numConsecutiveWindows": 2,
+  "note": "Core has reported hearth.core.ready below 1 for two consecutive minutes. Check /readyz and the hearth.readiness.reason series. This alert reads exported metrics, so it also fires when Core's metrics stop arriving, including when OTEL_METRICS_EXPORTER=none.",
+  "tags": [
+    "hearth"
+  ],
+  "renotifyIntervalMinutes": 240
+}

@@ -1,0 +1,11 @@
+{
+  "name": "Automation runs",
+  "sourceId": "$traces",
+  "where": "SpanName = 'automations.run'",
+  "whereLanguage": "sql",
+  "select": "Timestamp, ServiceName, SpanName, Duration, TraceId, SpanId",
+  "orderBy": "Timestamp DESC",
+  "tags": [
+    "hearth"
+  ]
+}

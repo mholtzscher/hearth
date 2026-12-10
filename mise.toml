@@ -105,6 +105,7 @@ run = '''
 mise daemons start sim-clickstack
 port=$(mise daemons ls --json | jq -er '.[] | select(.name == "sim-clickstack") | .port')
 node web/scripts/clickstack-dev.ts bootstrap "$port"
+node web/scripts/clickstack-apply.ts
 '''
 
 [tasks."clickstack-stop"]

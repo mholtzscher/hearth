@@ -1,0 +1,11 @@
+{
+  "name": "Command traces",
+  "sourceId": "$traces",
+  "where": "SpanName = 'devices.execute_command'",
+  "whereLanguage": "sql",
+  "select": "Timestamp, ServiceName, SpanName, Duration, TraceId, SpanId",
+  "orderBy": "Timestamp DESC",
+  "tags": [
+    "hearth"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "Hearth: Span fault spike",
+  "displayName": "Span fault spike",
+  "savedSearch": "Span faults",
+  "threshold": 20,
+  "thresholdType": "above_exclusive",
+  "interval": "5m",
+  "numConsecutiveWindows": 1,
+  "note": "More than 20 spans with Error status in five minutes: transport, internal, or 5xx faults, not modeled rejections. Open the Span faults saved search to find the failing ServiceName and SpanName.",
+  "tags": [
+    "hearth"
+  ],
+  "renotifyIntervalMinutes": 240
+}

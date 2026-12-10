@@ -25,6 +25,7 @@
     "vitest.config.ts",
     ".storybook",
     "scripts/check-storybook-manifest.ts",
+    "scripts/clickstack-*.ts",
     "scripts/storybook-*.ts"
   ]
 }
