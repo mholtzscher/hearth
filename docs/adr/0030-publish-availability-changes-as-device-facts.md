@@ -20,7 +20,7 @@ consumers reading Devices tables.
   for one family that shares the Device Fact envelope.
 - **Queue a Fact for every health snapshot or revision:** rejected. A snapshot
   can repeat the same effective status many times. Devices queues a Fact only
-  when the effective status or reason code changes.
+  when the effective status changes.
 - **A new availability contract outside Device Facts:** rejected. The published
   `urn:hearth:schema:availability-fact:v1` contract is hard to withdraw once
   consumers depend on it, which is the durability this evidence needs.
@@ -33,10 +33,25 @@ optional `reason_code`, `receive_order` and `observed_at`. The subject is
 that committed the change. Devices queues it in the transaction that writes the
 effective change.
 
+A reason-code-only or source-only change still records its
+effective-availability transition, but queues no Fact: holds compare status, and
+admission reads the reason code from current effective availability at expiry, so
+a reason-only Fact carries no value.
+
 **Measured burst:** one Adapter health restart for three Entities queues two
 Facts per Entity, one on health-down and one on health-up. When the Adapter also
 re-reports Entity availability after reconnecting, it queues a third per Entity.
-A duplicate projection of the same snapshot queues none.
+A duplicate projection of the same snapshot, and a reason-only or source-only
+change, queue none.
+
+**Volume:** a Device Fact costs the relay one publication and one outbox delete.
+In the agent-evaluation household of 147 Entities, one three-second trial queued
+450 Availability Facts against 145 Observation Facts. 138 Entities reported
+`unknown`, then `unknown` with a different reason code, then `available`; the
+first and third steps are status changes and the middle one is reason-only. At
+about 3 ms per delete, that volume moved the trial from 1.9 s to 3.7 s, and 26
+parallel validation trials missed the harness's 20 s stop deadline. Status-only
+queuing removes the reason-code-only middle Fact.
 
 **Consequences:** the automation Device Fact consumer receives availability
 Facts beside Observation and Entity Event Facts and must terminate no family it

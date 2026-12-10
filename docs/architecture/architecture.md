@@ -158,8 +158,9 @@ and the [Event implementation](../../internal/modules/devices/entity_events.go).
 
 The Devices module atomically queues a Device Fact with each first-seen accepted
 Observation or Entity Event, and with each effective Entity availability change
-whose status or reason code changed. Rejections, duplicates, identity conflicts
-and Command status transitions create no Fact. Availability Facts carry
+whose status changed. A reason-code-only or source-only availability change
+records its transition but creates no Fact. Rejections, duplicates, identity
+conflicts and Command status transitions create no Fact. Availability Facts carry
 `previous_status`, the effective `source` and reason code, and a
 `hlt_<receive_order>` causation identity naming the retained health transition. A linked Observation that satisfies
 a Command still creates its own Observation Fact. The outbox relay publishes
