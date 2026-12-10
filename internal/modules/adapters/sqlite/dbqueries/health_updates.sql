@@ -27,3 +27,7 @@ DELETE FROM adapter_health_outbox WHERE message_id = ?;
 SELECT adapter_id, active_runtime_id, health_runtime_id, health_status, health_reason_code,
 health_source, health_since, health_evidence_at, health_source_observed_at, retired_at
 FROM adapter_instances ORDER BY adapter_id;
+
+-- name: HealthUpdateBacklog :one
+SELECT COUNT(*) AS pending, CAST(COALESCE(MIN(enqueued_at), '') AS TEXT) AS oldest_enqueued_at
+FROM adapter_health_outbox;

@@ -12,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel/metric"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	adaptersnats "github.com/mholtzscher/hearth/internal/modules/adapters/nats"
@@ -62,6 +63,7 @@ type coreShutdown struct {
 	heldStateWorker           *lifecycle.WorkerHandle
 	scheduleWorker            *lifecycle.WorkerHandle
 	healthSupervisor          *healthSupervisor
+	metrics                   metric.Registration
 	runtimeIngress            *adaptersnats.SessionServer
 	healthRelay               *adaptersnats.HealthRelay
 	healthConsumer            *platformnats.Consumer
@@ -109,6 +111,7 @@ func (shutdown *coreShutdown) run() error {
 	if shutdown.healthSupervisor != nil {
 		shutdown.healthSupervisor.Stop()
 	}
+	fail("unregister_metrics", shutdown.stopMetrics())
 	shutdown.stopHealthDelivery(fail)
 	if shutdown.server != nil {
 		fail("shutdown_http", shutdown.stopHTTP())
@@ -143,6 +146,15 @@ func (shutdown *coreShutdown) run() error {
 		fail("close_database", shutdown.database.Close())
 	}
 	return firstErr
+}
+
+// stopMetrics unregisters the state metrics, which read SQLite and JetStream,
+// before either closes.
+func (shutdown *coreShutdown) stopMetrics() error {
+	if shutdown.metrics == nil {
+		return nil
+	}
+	return shutdown.metrics.Unregister()
 }
 
 func (shutdown *coreShutdown) drainDeviceFacts() error {

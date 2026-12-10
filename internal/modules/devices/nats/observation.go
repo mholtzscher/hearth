@@ -167,16 +167,7 @@ func handleObservationMessage(
 	}
 	// A slow diagnostic sink must not delay acknowledgement of committed input.
 	ackErr := message.Ack()
-	if adapterReceivedAt.After(metadata.Timestamp.Add(observationFutureClockThreshold)) {
-		logger.WarnContext(ctx, "adapter observation clock is ahead of core receive time",
-			slog.String("observation_id", envelope.ID),
-			slog.String("adapter_id", route.AdapterID),
-			slog.String("entity_id", route.EntityID),
-			slog.String(transportEventKey, "observation.clock_skew"),
-			slog.String("adapter_received_at", adapterReceivedAt.UTC().Format(time.RFC3339Nano)),
-			slog.String("observed_at", metadata.Timestamp.UTC().Format(time.RFC3339Nano)),
-		)
-	}
+	observeObservationTiming(ctx, logger, envelope.ID, route, adapterReceivedAt, metadata.Timestamp)
 	logObservationProjected(ctx, logger, envelope, route, domain, result)
 	if ackErr != nil {
 		logger.ErrorContext(ctx, "acknowledge projected observation",
@@ -258,4 +249,26 @@ func domainObservation(
 		domain.RefreshForCommand = &commandID
 	}
 	return domain, nil
+}
+
+// observeObservationTiming records the Observation's ingest lag and warns when
+// the Adapter's clock runs ahead of Core's receive time.
+func observeObservationTiming(
+	ctx context.Context,
+	logger *slog.Logger,
+	observationID string,
+	route natswire.ObservationRoute,
+	adapterReceivedAt, storedAt time.Time,
+) {
+	recordIngestLag(ctx, route.AdapterID, "observation", adapterReceivedAt, storedAt)
+	if adapterReceivedAt.After(storedAt.Add(observationFutureClockThreshold)) {
+		logger.WarnContext(ctx, "adapter observation clock is ahead of core receive time",
+			slog.String("observation_id", observationID),
+			slog.String("adapter_id", route.AdapterID),
+			slog.String("entity_id", route.EntityID),
+			slog.String(transportEventKey, "observation.clock_skew"),
+			slog.String("adapter_received_at", adapterReceivedAt.UTC().Format(time.RFC3339Nano)),
+			slog.String("observed_at", storedAt.UTC().Format(time.RFC3339Nano)),
+		)
+	}
 }

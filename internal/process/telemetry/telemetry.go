@@ -1,5 +1,5 @@
-// Package telemetry installs the process-wide OpenTelemetry TracerProvider and
-// LoggerProvider shared by every Hearth executable. The standard OTEL_* environment variables
+// Package telemetry installs the process-wide OpenTelemetry TracerProvider,
+// LoggerProvider, and MeterProvider shared by every Hearth executable. The standard OTEL_* environment variables
 // are its only configuration; see docs/guides/telemetry.md.
 package telemetry
 
@@ -13,11 +13,14 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/runtime"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
+	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/propagation"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
@@ -58,30 +61,42 @@ func Start(ctx context.Context, app string, logger *slog.Logger) (Shutdown, erro
 		return nil, errors.New("telemetry: cannot create the OTLP trace exporter")
 	}
 	var logExporter sdklog.Exporter
-	if !strings.EqualFold(strings.TrimSpace(os.Getenv("OTEL_LOGS_EXPORTER")), "none") {
+	if !signalDisabled("OTEL_LOGS_EXPORTER") {
 		logExporter, err = otlploghttp.New(ctx)
 		if err != nil {
 			return nil, errors.New("telemetry: cannot create the OTLP log exporter")
 		}
 	}
-	shutdown, err := install(ctx, app, logger, exporter, logExporter)
+	var metricExporter sdkmetric.Exporter
+	if !signalDisabled("OTEL_METRICS_EXPORTER") {
+		metricExporter, err = otlpmetrichttp.New(ctx)
+		if err != nil {
+			return nil, errors.New("telemetry: cannot create the OTLP metric exporter")
+		}
+	}
+	shutdown, err := install(ctx, app, logger, exporters{traces: exporter, logs: logExporter, metrics: metricExporter})
 	if err != nil {
 		return nil, err
 	}
 	logger.InfoContext(ctx, "telemetry enabled",
 		slog.String("event", "telemetry.enabled"),
 		slog.Bool("logs_exported", logExporter != nil),
+		slog.Bool("metrics_exported", metricExporter != nil),
 	)
 	return shutdown, nil
 }
 
-// install builds the providers around the exporters and makes them global. A
-// nil logExporter leaves logs unexported. Tests call it with in-memory
-// exporters.
-func install(
-	ctx context.Context, app string, logger *slog.Logger,
-	exporter sdktrace.SpanExporter, logExporter sdklog.Exporter,
-) (Shutdown, error) {
+// exporters holds one exporter per signal. A nil logs or metrics exporter
+// leaves that signal unexported.
+type exporters struct {
+	traces  sdktrace.SpanExporter
+	logs    sdklog.Exporter
+	metrics sdkmetric.Exporter
+}
+
+// install builds the providers around the exporters and makes them global.
+// Tests call it with in-memory exporters.
+func install(ctx context.Context, app string, logger *slog.Logger, signals exporters) (Shutdown, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -105,33 +120,60 @@ func install(
 		return nil, errors.New("telemetry: cannot build the trace resource")
 	}
 	provider := sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(exporter),
+		sdktrace.WithBatcher(signals.traces),
 		sdktrace.WithResource(res),
 	)
 	otel.SetTracerProvider(provider)
 	otel.SetTextMapPropagator(propagation.TraceContext{})
+	meterShutdown, err := installMeterProvider(res, signals.metrics)
+	if err != nil {
+		return nil, err
+	}
 	reporter := newFailureReporter(logger, failureSummaryInterval)
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(reporter.Handle))
-	if logExporter == nil {
-		return func(ctx context.Context) error {
-			defer reporter.Close()
-			return provider.Shutdown(ctx)
-		}, nil
+	logShutdown := func(context.Context) error { return nil }
+	if signals.logs != nil {
+		logProvider := sdklog.NewLoggerProvider(
+			sdklog.WithProcessor(eventNameProcessor{}),
+			sdklog.WithProcessor(sdklog.NewBatchProcessor(signals.logs)),
+			sdklog.WithResource(res),
+		)
+		otel.SetLoggerProvider(logProvider)
+		logShutdown = logProvider.Shutdown
 	}
-	logProvider := sdklog.NewLoggerProvider(
-		sdklog.WithProcessor(eventNameProcessor{}),
-		sdklog.WithProcessor(sdklog.NewBatchProcessor(logExporter)),
-		sdklog.WithResource(res),
-	)
-	otel.SetLoggerProvider(logProvider)
 	return func(ctx context.Context) error {
 		defer reporter.Close()
 		// Logs flush first with half the budget, so the last records, often
 		// the shutdown diagnostics, are not lost to a slow trace flush.
 		logContext, cancel := halfBudget(ctx)
 		defer cancel()
-		return errors.Join(logProvider.Shutdown(logContext), provider.Shutdown(ctx))
+		return errors.Join(logShutdown(logContext), meterShutdown(ctx), provider.Shutdown(ctx))
 	}, nil
+}
+
+// installMeterProvider makes a MeterProvider global and starts Go runtime
+// metrics. A nil exporter leaves metrics unexported. The periodic reader
+// honors OTEL_METRIC_EXPORT_INTERVAL.
+func installMeterProvider(res *resource.Resource, exporter sdkmetric.Exporter) (Shutdown, error) {
+	if exporter == nil {
+		return func(context.Context) error { return nil }, nil
+	}
+	provider := sdkmetric.NewMeterProvider(
+		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exporter)),
+		sdkmetric.WithResource(res),
+	)
+	otel.SetMeterProvider(provider)
+	if err := runtime.Start(runtime.WithMeterProvider(provider)); err != nil {
+		_ = provider.Shutdown(context.Background())
+		return nil, errors.New("telemetry: cannot start runtime metrics")
+	}
+	return provider.Shutdown, nil
+}
+
+// signalDisabled reports whether a per-signal exporter variable, such as
+// OTEL_LOGS_EXPORTER, is "none".
+func signalDisabled(variable string) bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv(variable)), "none")
 }
 
 // halfBudget returns a context with half of ctx's remaining time.

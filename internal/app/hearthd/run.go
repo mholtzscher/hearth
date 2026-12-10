@@ -534,6 +534,18 @@ func runWithOptions(
 		relay:     healthRelay,
 		consumer:  healthConsumer,
 	}
+	metricsRegistration, metricsErr := registerCoreMetrics(coreMetricSources{
+		deviceFacts:   repository.DeviceFactBacklog,
+		healthUpdates: adapterRepository.HealthUpdateBacklog,
+		jetstream:     js,
+		readiness:     publicReadiness,
+		adapters:      adapterService,
+		now:           time.Now,
+	})
+	if metricsErr != nil {
+		return failStage("register_metrics", metricsErr)
+	}
+	shutdown.metrics = metricsRegistration
 	handler, _ := newHTTPHandler(
 		logger,
 		service,

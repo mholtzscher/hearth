@@ -1,7 +1,7 @@
-# Export traces and logs to an external OTLP backend
+# Export telemetry to an external OTLP backend
 
-Every Hearth executable exports OpenTelemetry traces and logs over OTLP/HTTP to
-an external backend, ClickStack in the household deployment. Hearth does not
+Every Hearth executable exports OpenTelemetry traces, logs, and metrics over
+OTLP/HTTP to an external backend, ClickStack in the household deployment. Hearth does not
 store, index, or serve telemetry itself. The standard `OTEL_*` environment
 variables are the only configuration: telemetry is on when an OTLP endpoint is
 set and off otherwise, with no runtime toggle. Exported logs are the stderr

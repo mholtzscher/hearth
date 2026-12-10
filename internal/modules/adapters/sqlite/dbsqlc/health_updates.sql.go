@@ -54,6 +54,23 @@ func (q *Queries) GetHealthHead(ctx context.Context, arg GetHealthHeadParams) (G
 	return i, err
 }
 
+const healthUpdateBacklog = `-- name: HealthUpdateBacklog :one
+SELECT COUNT(*) AS pending, CAST(COALESCE(MIN(enqueued_at), '') AS TEXT) AS oldest_enqueued_at
+FROM adapter_health_outbox
+`
+
+type HealthUpdateBacklogRow struct {
+	Pending          int64
+	OldestEnqueuedAt string
+}
+
+func (q *Queries) HealthUpdateBacklog(ctx context.Context) (HealthUpdateBacklogRow, error) {
+	row := q.db.QueryRowContext(ctx, healthUpdateBacklog)
+	var i HealthUpdateBacklogRow
+	err := row.Scan(&i.Pending, &i.OldestEnqueuedAt)
+	return i, err
+}
+
 const insertHealthUpdate = `-- name: InsertHealthUpdate :exec
 INSERT INTO adapter_health_outbox (message_id, adapter_id, revision, snapshot_json,
 enqueued_at, correlation_id, causation_id, traceparent, tracestate)

@@ -40,6 +40,7 @@ func (boundary turnModel) Generate(
 		return nil, modelError{err: errModelResponseInvalid}
 	}
 	if meta := response.ResponseMeta; meta != nil && meta.Usage != nil {
+		recordTokenUsage(ctx, boundary.trace.service.provider, meta.Usage.PromptTokens, meta.Usage.CompletionTokens)
 		span.SetAttributes(
 			attribute.Int("gen_ai.usage.input_tokens", meta.Usage.PromptTokens),
 			attribute.Int("gen_ai.usage.cache_read.input_tokens", meta.Usage.PromptTokenDetails.CachedTokens),

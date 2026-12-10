@@ -6,7 +6,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/metric/noop"
 )
+
+// meterName is the instrumentation scope for telemetry's own metrics.
+const meterName = "github.com/mholtzscher/hearth/internal/process/telemetry"
 
 // failureSummaryInterval is how often continuing export failures are summarized.
 const failureSummaryInterval = time.Minute
@@ -19,6 +26,7 @@ const failureSummaryInterval = time.Minute
 // them, so a failing pipeline never reports through itself.
 type failureReporter struct {
 	logger   *slog.Logger
+	counter  metric.Int64Counter
 	interval time.Duration
 	failures atomic.Int64
 	reported atomic.Bool
@@ -27,7 +35,15 @@ type failureReporter struct {
 }
 
 func newFailureReporter(logger *slog.Logger, interval time.Duration) *failureReporter {
-	reporter := &failureReporter{logger: logger, interval: interval, stop: make(chan struct{})}
+	// The instrument cannot fail to build on the global meter; a nil-safe
+	// no-op counter keeps Handle simple if it ever does.
+	counter, err := otel.Meter(meterName).Int64Counter("hearth.telemetry.export.failures",
+		metric.WithDescription("Failed OpenTelemetry SDK operations, almost always exports."),
+		metric.WithUnit("{failure}"))
+	if err != nil {
+		counter = noop.Int64Counter{}
+	}
+	reporter := &failureReporter{logger: logger, counter: counter, interval: interval, stop: make(chan struct{})}
 	reporter.done.Add(1)
 	go reporter.summarize()
 	return reporter
@@ -37,6 +53,7 @@ func newFailureReporter(logger *slog.Logger, interval time.Duration) *failureRep
 // failed exports.
 func (reporter *failureReporter) Handle(error) {
 	reporter.failures.Add(1)
+	reporter.counter.Add(context.Background(), 1)
 	if reporter.reported.CompareAndSwap(false, true) {
 		reporter.logger.WarnContext(context.Background(), "telemetry export failing",
 			slog.String("event", "telemetry.export_failed"),

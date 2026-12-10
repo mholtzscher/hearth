@@ -10,6 +10,7 @@ import (
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/adapters/sqlite/dbsqlc"
+	"github.com/mholtzscher/hearth/internal/platform/outbox"
 )
 
 // appendAdapterHealthTransition owns only Adapter-kind history. The immutable
@@ -242,4 +243,22 @@ func (repository *AdapterRepository) DeleteHealthUpdate(ctx context.Context, id 
 		return fmt.Errorf("delete Adapter health update: %w", err)
 	}
 	return nil
+}
+
+// HealthUpdateBacklog reports how many Adapter health updates await
+// publication and when the oldest was enqueued.
+func (repository *AdapterRepository) HealthUpdateBacklog(ctx context.Context) (outbox.Backlog, error) {
+	row, err := repository.queries.HealthUpdateBacklog(ctx)
+	if err != nil {
+		return outbox.Backlog{}, fmt.Errorf("read Adapter health backlog: %w", err)
+	}
+	backlog := outbox.Backlog{Pending: row.Pending}
+	if row.OldestEnqueuedAt != "" {
+		oldest, parseErr := parseTime(row.OldestEnqueuedAt)
+		if parseErr != nil {
+			return outbox.Backlog{}, fmt.Errorf("parse Adapter health backlog time: %w", parseErr)
+		}
+		backlog.OldestAt = &oldest
+	}
+	return backlog, nil
 }

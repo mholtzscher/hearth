@@ -20,3 +20,7 @@ LIMIT ?;
 -- name: DeleteDeviceFact :exec
 DELETE FROM device_facts_outbox
 WHERE fact_id = ?;
+
+-- name: DeviceFactBacklog :one
+SELECT COUNT(*) AS pending, CAST(COALESCE(MIN(created_at), '') AS TEXT) AS oldest_created_at
+FROM device_facts_outbox;

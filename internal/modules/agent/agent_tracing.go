@@ -3,10 +3,13 @@ package agent
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -32,18 +35,61 @@ func recordTurnConversation(ctx context.Context, conversationID string) {
 // endTurnSpan records the turn outcome as a fixed code and ends the span.
 func endTurnSpan(span trace.Span, err error) {
 	var deadline turnDeadlineError
+	outcome := attribute.String("hearth.outcome", "completed")
 	switch {
 	case err == nil:
-		span.SetAttributes(attribute.String("hearth.outcome", "completed"))
+		span.SetAttributes(outcome)
 	case errors.As(err, &deadline):
 		failSpan(span, "turn_deadline_exceeded")
+		outcome = attribute.String("error.type", "turn_deadline_exceeded")
 	case errors.Is(err, context.Canceled):
-		span.SetAttributes(attribute.String("hearth.outcome", "cancelled"))
+		outcome = attribute.String("hearth.outcome", "cancelled")
+		span.SetAttributes(outcome)
 	default:
 		failSpan(span, "turn_failed")
+		outcome = attribute.String("error.type", "turn_failed")
 	}
+	agentMetrics().turns.Add(context.Background(), 1, metric.WithAttributes(outcome))
 	span.End()
 }
+
+// recordTokenUsage records one model response's token counts by type.
+func recordTokenUsage(ctx context.Context, provider Provider, input, output int) {
+	usage := agentMetrics().tokens
+	providerName := attribute.String("gen_ai.provider.name", string(provider))
+	usage.Record(ctx, int64(input),
+		metric.WithAttributes(providerName, attribute.String("gen_ai.token.type", "input")))
+	usage.Record(ctx, int64(output),
+		metric.WithAttributes(providerName, attribute.String("gen_ai.token.type", "output")))
+}
+
+type agentInstruments struct {
+	turns  metric.Int64Counter
+	tokens metric.Int64Histogram
+}
+
+// agentMetrics builds the Agent's instruments once on the global
+// MeterProvider; gen_ai.client.token.usage follows the GenAI convention.
+//
+//nolint:gochecknoglobals // Built once on the global MeterProvider, which is itself process-wide.
+var agentMetrics = sync.OnceValue(func() agentInstruments {
+	meter := otel.Meter(tracerName)
+	instruments := agentInstruments{turns: noop.Int64Counter{}, tokens: noop.Int64Histogram{}}
+	if turns, err := meter.Int64Counter(
+		"hearth.agent.turns",
+		metric.WithDescription(
+			"Finished Agent turns by outcome or error.type.",
+		),
+		metric.WithUnit("{turn}"),
+	); err == nil {
+		instruments.turns = turns
+	}
+	if tokens, err := meter.Int64Histogram("gen_ai.client.token.usage",
+		metric.WithDescription("Tokens per model response by type."), metric.WithUnit("{token}")); err == nil {
+		instruments.tokens = tokens
+	}
+	return instruments
+})
 
 // startModelSpan starts the span covering one provider model call.
 //
