@@ -1,0 +1,11 @@
+{
+  "name": "Span faults",
+  "sourceId": "$traces",
+  "where": "StatusCode = 'Error'",
+  "whereLanguage": "sql",
+  "select": "Timestamp, ServiceName, SpanName, Duration, TraceId, SpanId, SpanAttributes['error.type']",
+  "orderBy": "Timestamp DESC",
+  "tags": [
+    "hearth"
+  ]
+}

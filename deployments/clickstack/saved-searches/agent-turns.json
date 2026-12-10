@@ -1,0 +1,11 @@
+{
+  "name": "Agent turns",
+  "sourceId": "$traces",
+  "where": "SpanName = 'agent.turn'",
+  "whereLanguage": "sql",
+  "select": "Timestamp, ServiceName, SpanName, Duration, TraceId, SpanId",
+  "orderBy": "Timestamp DESC",
+  "tags": [
+    "hearth"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "name": "Error logs",
+  "sourceId": "$logs",
+  "where": "SeverityNumber >= 17",
+  "whereLanguage": "sql",
+  "select": "Timestamp, SeverityText, ServiceName, Body, TraceId, SpanId",
+  "orderBy": "Timestamp DESC",
+  "tags": [
+    "hearth"
+  ]
+}

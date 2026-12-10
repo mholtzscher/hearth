@@ -1,0 +1,15 @@
+{
+  "name": "Hearth: Consumer pending",
+  "displayName": "Consumer pending",
+  "dashboard": "Hearth health",
+  "tile": "Consumer pending",
+  "threshold": 1000,
+  "thresholdType": "above",
+  "interval": "1m",
+  "numConsecutiveWindows": 1,
+  "note": "A durable JetStream consumer has more than 1000 pending messages. Check Core consumers and downstream processing.",
+  "tags": [
+    "hearth"
+  ],
+  "renotifyIntervalMinutes": 240
+}
