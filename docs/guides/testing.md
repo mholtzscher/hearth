@@ -84,6 +84,12 @@ Run all journey levels with
 
 ## Local iteration
 
+Use `mise run test-module ecowitt` to run just that adapter's tests. The
+shortcut accepts a workspace directory's final name, or `core` for the root.
+Add Go test flags after `--`, for example
+`mise run test-module ecowitt -- -tags=integration`. Cross-product tests
+remain explicit: `mise run test-module journeys -- -tags=integration,e2e`.
+
 Use existing mise tasks, selecting owning packages and affected consumers.
 Shared schema, codec, SDK, and module-contract changes require consumer checks.
 
