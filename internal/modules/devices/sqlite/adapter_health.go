@@ -275,11 +275,11 @@ func (repository *DeviceRepository) recomputeEffectiveAvailability(
 			return fmt.Errorf("insert effective availability history: %w", writeErr)
 		}
 		history.order = sql.NullInt64{Int64: order, Valid: true}
-		if queueErr := repository.queueAvailabilityDeviceFact(
-			ctx, queries, entityID, value, history.previousStatus, order, appliedAt,
-		); queueErr != nil {
-			return queueErr
-		}
+	}
+	if queueErr := repository.queueAvailabilityStatusChange(
+		ctx, queries, entityID, value, history, appliedAt,
+	); queueErr != nil {
+		return queueErr
 	}
 	if err = queries.UpsertEffectiveAvailability(ctx, dbsqlc.UpsertEffectiveAvailabilityParams{
 		EntityID:   string(entityID),
@@ -302,7 +302,13 @@ type effectiveHistory struct {
 	since          time.Time
 	order          sql.NullInt64
 	previousStatus devices.EntityAvailabilityStatus
-	changed        bool
+	// changed reports that status or reason changed, so the effective history
+	// keeps one transition per effective change.
+	changed bool
+	// statusChanged reports that the effective status itself changed. Only a
+	// status change is published as an Availability Fact: a reason-code-only or
+	// source-only change is history, but carries no value to a hold.
+	statusChanged bool
 }
 
 func effectiveHistoryPosition(
@@ -316,13 +322,16 @@ func effectiveHistoryPosition(
 		ctx,
 		dbsqlc.GetEffectiveAvailabilityParams{EntityID: string(entityID)},
 	)
-	next := effectiveHistory{since: appliedAt, changed: true}
+	// An Entity with no retained effective status is a first status, which is
+	// published.
+	next := effectiveHistory{since: appliedAt, changed: true, statusChanged: true}
 	if err == nil {
 		if err = validateEffectiveAvailability(current); err != nil {
 			return effectiveHistory{}, err
 		}
 		if current.Status != string(value.status) || current.ReasonCode != value.reason {
 			next.previousStatus = devices.EntityAvailabilityStatus(current.Status)
+			next.statusChanged = current.Status != string(value.status)
 			return next, nil
 		}
 		since, _ := parseTime(current.CurrentSince)
@@ -351,6 +360,7 @@ func effectiveHistoryPosition(
 	}
 	if latest.Status != string(value.status) || latest.ReasonCode != value.reason {
 		next.previousStatus = devices.EntityAvailabilityStatus(latest.Status)
+		next.statusChanged = latest.Status != string(value.status)
 		return next, nil
 	}
 	since, err := parseTime(latest.ObservedAt)

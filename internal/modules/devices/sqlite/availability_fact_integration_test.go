@@ -45,6 +45,68 @@ func TestAvailabilityFactQueuesWithTheEffectiveChange(t *testing.T) {
 	}
 }
 
+// TestAvailabilityFactQueuesOnlyOnStatusChange proves a reason-code-only
+// effective change remains retained history but queues no Fact, while a later
+// status change still carries the previous status.
+func TestAvailabilityFactQueuesOnlyOnStatusChange(t *testing.T) {
+	t.Parallel()
+	f := newProjectionFixture(t)
+	f.apply(t, f.head(t))
+	f.report(t)
+
+	f.at = f.at.Add(time.Second)
+	f.heartbeat(t, adapters.AdapterHealthUnhealthy)
+	f.apply(t, f.head(t))
+	factsAfterDown := availabilityFactCount(t, f)
+	transitionsAfterDown := projectionHistoryCount(t, f)
+
+	// The same unavailable status with a different reason records one transition
+	// and queues nothing: a hold compares status, and expiry reads the reason.
+	f.at = f.at.Add(time.Second)
+	recordAvailabilityHeartbeat(t, f, adapters.AdapterHealthUnhealthy, "adapter.simulator.timeout")
+	f.apply(t, f.head(t))
+	if got := availabilityFactCount(t, f); got != factsAfterDown {
+		t.Fatalf("reason-only change queued %d facts, want 0", got-factsAfterDown)
+	}
+	if got := projectionHistoryCount(t, f); got != transitionsAfterDown+1 {
+		t.Fatalf("reason-only change recorded %d transitions, want 1", got-transitionsAfterDown)
+	}
+
+	// A later status change still publishes one Fact, and previous_status names
+	// the previous status rather than the reason-only transition's status.
+	f.at = f.at.Add(time.Second)
+	f.heartbeat(t, adapters.AdapterHealthHealthy)
+	f.apply(t, f.head(t))
+	if got := availabilityFactCount(t, f); got != factsAfterDown+1 {
+		t.Fatalf("status change queued %d facts, want 1", got-factsAfterDown)
+	}
+	row := lastAvailabilityFact(t, f)
+	if row.variant != string(devices.EntityAvailabilityUnknown) {
+		t.Fatalf("status change variant = %q, want unknown", row.variant)
+	}
+	if row.previousStatus != string(devices.EntityAvailabilityUnavailable) {
+		t.Fatalf("previous status = %q, want unavailable", row.previousStatus)
+	}
+}
+
+func recordAvailabilityHeartbeat(
+	t *testing.T,
+	f *projectionFixture,
+	status adapters.AdapterHealthStatus,
+	reason string,
+) {
+	t.Helper()
+	input := adapters.AdapterHeartbeat{
+		AdapterID: "simulator", RuntimeID: testRuntimeID,
+		ExternalStatus: status, SourceObservedAt: f.at,
+	}
+	if reason != "" {
+		input.Reason = &adapters.HealthReason{Code: reason}
+	}
+	if _, err := f.adapters.RecordAdapterHeartbeat(context.Background(), input); err != nil {
+		t.Fatal(err)
+	}
+}
 func TestAvailabilityFactSkipsNoOpDuplicateAndObsoleteRecomputations(t *testing.T) {
 	t.Parallel()
 	f := newProjectionFixture(t)
@@ -178,6 +240,15 @@ func TestAvailabilityFactsAcrossOneAdapterRestart(t *testing.T) {
 		t.Fatalf("duplicate unhealthy snapshot queued %d rows", got-afterDown)
 	}
 
+	// A reason-only unhealthy snapshot records history but queues nothing.
+	f.at = f.at.Add(time.Second)
+	recordAvailabilityHeartbeat(t, f, adapters.AdapterHealthUnhealthy, "adapter.simulator.timeout")
+	f.apply(t, f.head(t))
+	afterReasonOnly := availabilityFactCount(t, f)
+	if got := afterReasonOnly - afterDown; got != 0 {
+		t.Fatalf("reason-only unhealthy snapshot queued %d rows", got)
+	}
+
 	f.at = f.at.Add(time.Second)
 	f.heartbeat(t, adapters.AdapterHealthHealthy)
 	f.apply(t, f.head(t))
@@ -196,15 +267,19 @@ func TestAvailabilityFactsAcrossOneAdapterRestart(t *testing.T) {
 	afterReports := availabilityFactCount(t, f)
 
 	t.Logf(
-		"availability facts for one restart of a 3-Entity Adapter: health down %d, health up %d, reconnect reports %d",
+		"availability facts for one restart of a 3-Entity Adapter: health down %d, reason-only %d, health up %d, reconnect reports %d",
 		afterDown-before,
-		afterUp-afterDown,
+		afterReasonOnly-afterDown,
+		afterUp-afterReasonOnly,
 		afterReports-afterUp,
 	)
 	if got := afterDown - before; got != 3 {
 		t.Fatalf("health-down facts = %d, want 3", got)
 	}
-	if got := afterUp - afterDown; got != 3 {
+	if got := afterReasonOnly - afterDown; got != 0 {
+		t.Fatalf("reason-only facts = %d, want 0", got)
+	}
+	if got := afterUp - afterReasonOnly; got != 3 {
 		t.Fatalf("health-up facts = %d, want 3", got)
 	}
 	if got := afterReports - afterUp; got != 3 {

@@ -174,7 +174,9 @@ still attempted.
 **Device Fact**: A Core statement queued atomically with a first-seen accepted
 Observation, Entity Event or effective Entity availability change and published
 at least once to a bounded stream. An availability Fact is queued only when the
-effective status or reason code changes. Consumers must tolerate duplicates and
+effective status changes, because holds compare status and expiry reads the
+reason code from current effective availability; a reason-code-only change
+records history without a Fact. Consumers must tolerate duplicates and
 eviction. A Fact records Core evidence, not physical truth; Command lifecycle has
 no Fact and remains authoritative in durable Command history. See
 [outbox relays](docs/architecture/outbox-relays.md).

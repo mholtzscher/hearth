@@ -159,11 +159,34 @@ func (repository *DeviceRepository) queueAcceptedEntityEventDeviceFact(
 	return &factID, nil
 }
 
+// queueAvailabilityStatusChange queues the Availability Fact for one recomputed
+// effective value only when the effective status changed. A reason-code-only or
+// source-only change keeps its history transition and queues nothing.
+func (repository *DeviceRepository) queueAvailabilityStatusChange(
+	ctx context.Context,
+	queries *dbsqlc.Queries,
+	entityID devices.EntityID,
+	value effectiveAvailability,
+	history effectiveHistory,
+	observedAt time.Time,
+) error {
+	if !history.statusChanged {
+		return nil
+	}
+	if !history.order.Valid {
+		return errors.New("availability status change has no transition receive order")
+	}
+	return repository.queueAvailabilityDeviceFact(
+		ctx, queries, entityID, value, history.previousStatus, history.order.Int64, observedAt,
+	)
+}
+
 // queueAvailabilityDeviceFact durably enqueues the pending Device Fact for one
-// effective availability change inside the transaction that wrote the change,
-// returning no identity because the caller only needs the commit to fail as a
-// unit. The caller queues only when the effective status, source and reason
-// changed, so a recomputation with no effective change inserts no row.
+// effective availability status change inside the transaction that wrote the
+// change, returning no identity because the caller only needs the commit to
+// fail as a unit. The caller queues only when the effective status changed, so
+// a reason-code-only or source-only change records its history transition but
+// inserts no row.
 func (repository *DeviceRepository) queueAvailabilityDeviceFact(
 	ctx context.Context,
 	queries *dbsqlc.Queries,
