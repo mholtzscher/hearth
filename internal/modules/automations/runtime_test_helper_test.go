@@ -46,6 +46,14 @@ func (scripted *scriptedDevices) ValidateNumericHistoryField(context.Context, de
 	return scripted.observationErr
 }
 
+func (scripted *scriptedDevices) HistoryFieldInfo(
+	context.Context,
+	devices.EntityID,
+	string,
+) (devices.HistoryFieldInfo, error) {
+	return devices.HistoryFieldInfo{Kind: devices.StateFieldNumeric}, nil
+}
+
 func (scripted *scriptedDevices) ValidateConditionEntity(context.Context, devices.EntityID) error {
 	return scripted.conditionErr
 }

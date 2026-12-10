@@ -30,6 +30,9 @@ type AutomationDevices interface {
 	// ValidateNumericHistoryField reports whether the Entity exists and the pointer
 	// is one of its catalogued numeric State fields.
 	ValidateNumericHistoryField(context.Context, devices.EntityID, string) error
+	// HistoryFieldInfo reports the kind and canonical quantity of one catalogued
+	// State field ahead of a retained-history read.
+	HistoryFieldInfo(context.Context, devices.EntityID, string) (devices.HistoryFieldInfo, error)
 	// ValidateCommand validates current Operation support and returns the
 	// normalized static parameters.
 	ValidateCommand(context.Context, devices.CommandInput) (devices.CommandParameters, error)
@@ -45,6 +48,15 @@ type AutomationDevices interface {
 // preview support extends this capability with its other evidence reads.
 type AutomationHistory interface {
 	QueryHistory(context.Context, devices.HistoryQuery) (devices.HistoryQueryResult, error)
+	QueryStateChanges(context.Context, devices.StateChangeQuery) (devices.StateChangeQueryResult, error)
+	ReadFieldMinuteExtremes(
+		context.Context,
+		devices.FieldMinuteExtremesQuery,
+	) ([]devices.FieldMinuteExtreme, error)
+	ReadAvailabilityTimeline(
+		context.Context,
+		devices.AvailabilityTimelineQuery,
+	) ([]devices.AvailabilityInterval, error)
 }
 
 // AutomationNotifications validates destinations and sends/verifies notification attempts.
@@ -90,6 +102,10 @@ type Dependencies struct {
 	// MinimumAutomationHistoryRetention; zero is unconfigured and fails safely
 	// at prune time, never at construction.
 	HistoryRetention time.Duration
+	// ObservationRetention is the retained Observation window a Trigger preview
+	// uses when its request omits a range. Zero is unconfigured and fails at
+	// preview time.
+	ObservationRetention time.Duration
 }
 
 // WithDefaults returns a copy with every zero-valued collaborator replaced by

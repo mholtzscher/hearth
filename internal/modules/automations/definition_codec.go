@@ -235,6 +235,26 @@ func EncodeMatchedTriggers(triggers []Trigger) (json.RawMessage, error) {
 	return raw, nil
 }
 
+// DecodeTrigger validates and normalizes one strict definition Trigger object.
+func DecodeTrigger(raw json.RawMessage) (Trigger, error) {
+	codec, err := automationDefinitionCodec()
+	if err != nil {
+		return Trigger{}, err
+	}
+	document, err := decodeJSONValue(raw)
+	if err != nil {
+		return Trigger{}, invalid("trigger must contain exactly one JSON object")
+	}
+	if err = codec.triggers.Validate(document); err != nil {
+		return Trigger{}, invalid("trigger does not satisfy the strict trigger schema")
+	}
+	var encoded automationTriggerJSON
+	if err = json.Unmarshal(raw, &encoded); err != nil {
+		return Trigger{}, err
+	}
+	return normalizeAutomationTriggerValue(automationTriggerFromJSON(encoded))
+}
+
 // DecodeMatchedTriggers validates and normalizes a persisted Trigger snapshot
 // list back into domain values.
 func DecodeMatchedTriggers(raw json.RawMessage) ([]Trigger, error) {

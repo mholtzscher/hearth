@@ -41,6 +41,21 @@ var (
 	// ErrBaselineRequired reports Baseline keys the Service did not prepare before
 	// an admission transaction that needs them.
 	ErrBaselineRequired = errors.New("automation Baseline evidence is required")
+	// ErrPreviewInvalidQuery reports a malformed Trigger preview request.
+	ErrPreviewInvalidQuery = errors.New("automation trigger preview query is invalid")
+	// ErrPreviewInvalidTrigger reports a preview Trigger that fails definition validation.
+	ErrPreviewInvalidTrigger = errors.New("automation preview Trigger is invalid")
+	// ErrPreviewUnsupportedTriggerKind reports a preview Trigger that is not a hold.
+	ErrPreviewUnsupportedTriggerKind = errors.New("automation preview Trigger kind is unsupported")
+	// ErrPreviewUnsupportedField reports a value pointer whose catalogued type
+	// does not fit the comparison.
+	ErrPreviewUnsupportedField = errors.New("automation preview field is unsupported")
+	// ErrPreviewUnsupportedComparison reports eq or ne on a numeric field.
+	ErrPreviewUnsupportedComparison = errors.New("automation preview comparison is unsupported")
+	// ErrPreviewInvalidRange reports a range outside the retained observation window.
+	ErrPreviewInvalidRange = errors.New("automation preview range is invalid")
+	// ErrPreviewQueryLimit reports evidence wider than its row bound.
+	ErrPreviewQueryLimit = errors.New("automation preview evidence exceeds its row bound")
 )
 
 // BaselineRequiredError reports a definition-edit race between the Service's

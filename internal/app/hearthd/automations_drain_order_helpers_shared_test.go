@@ -32,6 +32,12 @@ func (seam *blockingAutomationDevices) ValidateNumericHistoryField(context.Conte
 	return nil
 }
 
+func (seam *blockingAutomationDevices) HistoryFieldInfo(
+	context.Context, devices.EntityID, string,
+) (devices.HistoryFieldInfo, error) {
+	return devices.HistoryFieldInfo{Kind: devices.StateFieldNumeric}, nil
+}
+
 func (seam *blockingAutomationDevices) ValidateConditionEntity(context.Context, devices.EntityID) error {
 	return nil
 }

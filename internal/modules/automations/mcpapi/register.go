@@ -15,4 +15,5 @@ func Register(server *mcptools.Server, service Automations) {
 	registerStartAutomationRun(server, handler)
 	registerListAutomationHistory(server, handler)
 	registerGetAutomationHistoryEntry(server, handler)
+	registerPreviewAutomationTrigger(server, handler)
 }

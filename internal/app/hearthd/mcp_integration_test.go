@@ -62,6 +62,7 @@ func mcpCatalogToolNames() []string {
 		"start_automation_run",
 		"list_automation_history",
 		"get_automation_history_entry",
+		"preview_automation_trigger",
 		"list_notification_destinations",
 		"get_notification_destination",
 		"send_notification",

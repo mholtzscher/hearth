@@ -136,6 +136,24 @@ func validBaselinePointer(pointer string) bool {
 	return true
 }
 
+// baselineFromBuckets computes one Baseline from already-read hourly means.
+// Preview reuses one read for every hour in a range; live admission uses the
+// same sample, median, spread, and absence rules.
+func baselineFromBuckets(
+	key BaselineKey,
+	buckets []devices.HistorySummaryBucket,
+	location *time.Location,
+) (Baseline, bool, error) {
+	local := key.HourStart.In(location)
+	_, expected := baselineExpectedHours(local, local.Hour(), location)
+	samples, err := baselineSamples(buckets, expected)
+	if err != nil {
+		return Baseline{}, false, err
+	}
+	baseline, exists := baselineFromSamples(key, samples)
+	return baseline, exists, nil
+}
+
 // computeBaseline reads one sample_mean per earlier local day at the key's hour.
 // A local hour that DST skips contributes no sample; a repeated hour contributes
 // the one instant [time.Date] selects for that local clock hour.

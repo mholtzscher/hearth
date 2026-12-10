@@ -20,6 +20,12 @@ type stubAutomations struct {
 	admissionClosed bool
 }
 
+func (*stubAutomations) PreviewTrigger(
+	context.Context, automations.TriggerPreviewInput,
+) (automations.TriggerPreview, error) {
+	return automations.TriggerPreview{}, nil
+}
+
 func (*stubAutomations) PresentAutomation(context.Context, automations.Presentation) (automations.Artifact, error) {
 	panic("unexpected PresentAutomation call")
 }

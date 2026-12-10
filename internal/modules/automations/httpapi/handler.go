@@ -28,6 +28,10 @@ type Automations interface {
 		context.Context,
 		automations.ListHistoryParams,
 	) (automations.Page[automations.HistorySummary], error)
+	PreviewTrigger(
+		context.Context,
+		automations.TriggerPreviewInput,
+	) (automations.TriggerPreview, error)
 }
 
 // handler owns the automation HTTP operations.

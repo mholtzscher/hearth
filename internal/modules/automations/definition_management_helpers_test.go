@@ -75,6 +75,14 @@ func (stub *stubAutomationDevices) ValidateNumericHistoryField(
 	return stub.numericHistoryError
 }
 
+func (stub *stubAutomationDevices) HistoryFieldInfo(
+	context.Context,
+	devices.EntityID,
+	string,
+) (devices.HistoryFieldInfo, error) {
+	return devices.HistoryFieldInfo{Kind: devices.StateFieldNumeric}, nil
+}
+
 func (stub *stubAutomationDevices) ValidateEntityEventTrigger(
 	_ context.Context, entityID devices.EntityID, name devices.EntityEventName,
 ) error {

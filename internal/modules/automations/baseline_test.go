@@ -42,6 +42,24 @@ func (fake *baselineHistoryFake) QueryHistory(
 	}, nil
 }
 
+func (*baselineHistoryFake) QueryStateChanges(
+	context.Context, devices.StateChangeQuery,
+) (devices.StateChangeQueryResult, error) {
+	return devices.StateChangeQueryResult{}, nil
+}
+
+func (*baselineHistoryFake) ReadFieldMinuteExtremes(
+	context.Context, devices.FieldMinuteExtremesQuery,
+) ([]devices.FieldMinuteExtreme, error) {
+	return nil, nil
+}
+
+func (*baselineHistoryFake) ReadAvailabilityTimeline(
+	context.Context, devices.AvailabilityTimelineQuery,
+) ([]devices.AvailabilityInterval, error) {
+	return nil, nil
+}
+
 const baselineEntity = "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab"
 
 func baselineService(

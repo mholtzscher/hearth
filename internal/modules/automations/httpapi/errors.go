@@ -97,6 +97,7 @@ func problemResponses(api huma.API, statuses ...int) map[string]*huma.Response {
 		schema := domain
 		switch status {
 		case http.StatusBadRequest,
+			http.StatusNotFound,
 			http.StatusUnprocessableEntity,
 			http.StatusRequestEntityTooLarge,
 			http.StatusInternalServerError:

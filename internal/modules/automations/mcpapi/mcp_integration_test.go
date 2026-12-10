@@ -85,6 +85,7 @@ func TestAutomationMCPExposesExactToolNames(t *testing.T) {
 		"start_automation_run",
 		"list_automation_history",
 		"get_automation_history_entry",
+		"preview_automation_trigger",
 	}
 	for _, name := range want {
 		if !names[name] {

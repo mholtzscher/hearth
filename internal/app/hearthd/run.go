@@ -330,13 +330,14 @@ func runWithOptions(
 		automationRepository,
 		service,
 		automations.Dependencies{
-			Functions:          functionService,
-			History:            service,
-			Notifications:      notificationService,
-			Logger:             automationsLogger,
-			HistoryRetention:   config.EffectiveAutomationHistoryRetention(),
-			HeldStateStartupAt: startupTime,
-			HouseholdLocation:  householdLocation,
+			Functions:            functionService,
+			History:              service,
+			Notifications:        notificationService,
+			Logger:               automationsLogger,
+			HistoryRetention:     config.EffectiveAutomationHistoryRetention(),
+			ObservationRetention: config.EffectiveObservationRetention(),
+			HeldStateStartupAt:   startupTime,
+			HouseholdLocation:    householdLocation,
 		},
 	)
 	shutdown.automationService = automationService
