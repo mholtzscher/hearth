@@ -60,9 +60,9 @@ func (handler *handler) previewAutomationTrigger(
 // TriggerPreview is the snake_case MCP projection of one trigger preview.
 type TriggerPreview struct {
 	Range        TriggerPreviewRange       `json:"range"`
-	EvidenceFrom time.Time                 `json:"evidence_from"`
+	EvidenceFrom *time.Time                `json:"evidence_from,omitempty"`
 	MatchCount   int                       `json:"match_count"`
-	Matches      []TriggerPreviewMatch     `json:"matches"            nullable:"false"`
+	Matches      []TriggerPreviewMatch     `json:"matches"                 nullable:"false"`
 	Truncated    bool                      `json:"truncated"`
 	Quantity     *devices.QuantityMetadata `json:"quantity,omitempty"`
 }
@@ -89,9 +89,17 @@ func previewResult(preview automations.TriggerPreview) TriggerPreview {
 	}
 	return TriggerPreview{
 		Range:        TriggerPreviewRange{From: preview.Range.From, To: preview.Range.To},
-		EvidenceFrom: preview.EvidenceFrom, MatchCount: preview.MatchCount,
+		EvidenceFrom: evidenceFrom(preview.EvidenceFrom), MatchCount: preview.MatchCount,
 		Matches: matches, Truncated: preview.Truncated, Quantity: preview.Quantity,
 	}
+}
+
+// evidenceFrom omits the earliest-evidence time when the range held no retained evidence.
+func evidenceFrom(at time.Time) *time.Time {
+	if at.IsZero() {
+		return nil
+	}
+	return &at
 }
 
 func previewToolError(err error) *mcptools.ToolError {

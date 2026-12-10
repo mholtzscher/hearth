@@ -138,9 +138,9 @@ type TriggerPreviewOutput struct {
 
 type triggerPreviewBody struct {
 	Range        triggerPreviewRange       `json:"range"`
-	EvidenceFrom time.Time                 `json:"evidence_from"`
+	EvidenceFrom *time.Time                `json:"evidence_from,omitempty"`
 	MatchCount   int                       `json:"match_count"`
-	Matches      []triggerPreviewMatch     `json:"matches"            nullable:"false"`
+	Matches      []triggerPreviewMatch     `json:"matches"                 nullable:"false"`
 	Truncated    bool                      `json:"truncated"`
 	Quantity     *devices.QuantityMetadata `json:"quantity,omitempty"`
 }
@@ -167,12 +167,20 @@ func newTriggerPreviewBody(preview automations.TriggerPreview) triggerPreviewBod
 	}
 	return triggerPreviewBody{
 		Range:        triggerPreviewRange{From: preview.Range.From, To: preview.Range.To},
-		EvidenceFrom: preview.EvidenceFrom,
+		EvidenceFrom: evidenceFrom(preview.EvidenceFrom),
 		MatchCount:   preview.MatchCount,
 		Matches:      matches,
 		Truncated:    preview.Truncated,
 		Quantity:     preview.Quantity,
 	}
+}
+
+// evidenceFrom omits the earliest-evidence time when the range held no retained evidence.
+func evidenceFrom(at time.Time) *time.Time {
+	if at.IsZero() {
+		return nil
+	}
+	return &at
 }
 
 func previewHTTPError(err error) error {

@@ -85,6 +85,33 @@ func TestHTTPPreviewTriggerContract(t *testing.T) {
 	}
 }
 
+func TestHTTPPreviewTriggerOmitsEvidenceFromWithoutEvidence(t *testing.T) {
+	t.Parallel()
+	to := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	stub := previewHTTPAutomations{preview: automations.TriggerPreview{
+		Range: devices.HistoryRange{From: to.Add(-time.Hour), To: to},
+	}}
+	scenario := newHTTPScenario(t, stub)
+	request := httptest.NewRequest(http.MethodPost, "/v1/automations/trigger-previews",
+		bytes.NewReader(previewBody(t)))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	scenario.router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("preview status = %d: %s", response.Code, response.Body.String())
+	}
+	var body map[string]json.RawMessage
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if evidenceFrom, present := body["evidence_from"]; present {
+		t.Fatalf("evidence_from = %s, want absent when no evidence was retained", evidenceFrom)
+	}
+	if string(body["match_count"]) != "0" || string(body["matches"]) != "[]" {
+		t.Fatalf("preview body = %v", body)
+	}
+}
+
 func TestHTTPPreviewTriggerProblems(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

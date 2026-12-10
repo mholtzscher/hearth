@@ -71,7 +71,8 @@ window.
 `matches` is newest first and holds at most 100 entries. `match_count` counts
 every completed match in the range, and `truncated` is true when it exceeds the
 returned list. `ended_at` is absent when the predicate still held at `to`.
-`evidence_from` is the earliest retained evidence used in the range.
+`evidence_from` is the earliest retained evidence used in the range, and is
+absent when the range holds no retained evidence.
 
 ### MCP
 
