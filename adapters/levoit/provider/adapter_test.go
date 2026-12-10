@@ -13,6 +13,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
@@ -219,7 +224,7 @@ func TestRegistrationPartialStateAndRestartMembership(
 		), nil
 	})
 	a := newTestAdapter(t, session, transport)
-	if err := a.cycle(t.Context()); err != nil {
+	if err := a.cycle(t.Context(), pollTriggerSchedule); err != nil {
 		t.Fatal(err)
 	}
 	if len(session.registrations) != 1 || session.registrations[0].Device.Kind != "air-purifier" ||
@@ -241,7 +246,7 @@ func TestRegistrationPartialStateAndRestartMembership(
 		t.Fatal("missing filter became available")
 	}
 	name = "Renamed purifier"
-	if err := a.cycle(t.Context()); err != nil {
+	if err := a.cycle(t.Context(), pollTriggerSchedule); err != nil {
 		t.Fatal(err)
 	}
 	if session.registrations[1].BindingKey != session.registrations[0].BindingKey ||
@@ -249,7 +254,7 @@ func TestRegistrationPartialStateAndRestartMembership(
 		t.Fatal("rename changed identity or was ignored")
 	}
 	invalid = true
-	if err := a.cycle(t.Context()); err != nil {
+	if err := a.cycle(t.Context(), pollTriggerSchedule); err != nil {
 		t.Fatal(err)
 	}
 	if session.health.Status != adapter.HealthUnhealthy || len(a.routes) != 5 {
@@ -260,7 +265,7 @@ func TestRegistrationPartialStateAndRestartMembership(
 	if err := restarted.loadMappings(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := restarted.cycle(t.Context()); err != nil {
+	if err := restarted.cycle(t.Context(), pollTriggerSchedule); err != nil {
 		t.Fatal(err)
 	}
 	for _, report := range session.availability {
@@ -298,7 +303,7 @@ func TestAcknowledgedCommandPublishesOptimisticTargetWithoutReading(t *testing.T
 		), nil
 	})
 	a := newTestAdapter(t, session, transport)
-	if err := a.cycle(t.Context()); err != nil {
+	if err := a.cycle(t.Context(), pollTriggerSchedule); err != nil {
 		t.Fatal(err)
 	}
 	id := a.devices[bindingKey("purifier")].ids["power"]
@@ -413,4 +418,59 @@ func TestMembershipWithdrawsRoutesBeforeDeviceGateWait(t *testing.T) {
 		t.Fatal("new command reached omitted Device")
 	}
 	<-runtime.gate
+}
+
+// TestCycleTracesOneCycle protects the poll span boundary: a cycle records its
+// trigger and published Observation count, and a provider fault records its
+// fixed code instead of error text.
+//
+//nolint:paralleltest // Replaces the process-wide TracerProvider.
+func TestCycleTracesOneCycle(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
+	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+
+	invalid := false
+	a := newTestAdapter(t, newRecordingSession(), syntheticTransport(
+		func(r *http.Request) (*http.Response, error) {
+			if invalid {
+				return response(`{"code":-11103000}`), nil
+			}
+			if r.URL.Path == inventoryPath {
+				return response(syntheticInventory("Purifier")), nil
+			}
+			return response(
+				`{"code":0,"result":{"code":0,"result":{"enabled":true,"mode":"manual","level":2,"air_quality_value":12.5}}}`,
+			), nil
+		},
+	))
+	if err := a.cycle(t.Context(), pollTriggerSchedule); err != nil {
+		t.Fatal(err)
+	}
+	spans := recorder.Ended()
+	pollSpan := spans[len(spans)-1]
+	attrs := spanAttributes(pollSpan.Attributes())
+	if pollSpan.Name() != "adapter.poll" || attrs["hearth.poll.trigger"].AsString() != pollTriggerSchedule ||
+		attrs["hearth.poll.observations"].AsInt64() != 4 || pollSpan.Status().Code != codes.Unset {
+		t.Fatalf("span = %v, attributes = %v", pollSpan.Name(), pollSpan.Attributes())
+	}
+	invalid = true
+	if err := a.cycle(t.Context(), pollTriggerSchedule); err != nil {
+		t.Fatal(err)
+	}
+	spans = recorder.Ended()
+	failed := spans[len(spans)-1]
+	if failed.Name() != "adapter.poll" || failed.Status().Code != codes.Error ||
+		failed.Status().Description != reasonProviderUnavailable {
+		t.Fatalf("failed span = %v, status = %v", failed.Name(), failed.Status())
+	}
+}
+
+func spanAttributes(entries []attribute.KeyValue) map[attribute.Key]attribute.Value {
+	values := make(map[attribute.Key]attribute.Value, len(entries))
+	for _, entry := range entries {
+		values[entry.Key] = entry.Value
+	}
+	return values
 }

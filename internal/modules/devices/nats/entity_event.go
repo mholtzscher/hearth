@@ -122,6 +122,7 @@ func handleEntityEventMessage(
 	if !ok {
 		return
 	}
+	message = opened.message
 	defer opened.span.End()
 	ctx := opened.operation
 	metadata := opened.metadata

@@ -109,7 +109,9 @@ func (trace *turnTrace) WrapInvokableToolCall(
 		}()
 
 		status := &toolResultStatus{}
-		output, err := endpoint(context.WithValue(ctx, toolResultStatusKey{}, status), arguments, options...)
+		toolContext, span := startToolSpan(ctx, call.Name)
+		output, err := endpoint(context.WithValue(toolContext, toolResultStatusKey{}, status), arguments, options...)
+		endToolSpan(span, err, status.modeledFailure)
 		result := output
 		if err != nil {
 			trace.recordFailure(ctx, err)

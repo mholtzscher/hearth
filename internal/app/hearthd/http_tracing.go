@@ -12,8 +12,9 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// httpTracerName is the instrumentation scope for Core HTTP server spans.
-const httpTracerName = "github.com/mholtzscher/hearth/internal/app/hearthd"
+// coreTracerName is the instrumentation scope for Core app spans: HTTP
+// requests, history pruning, startup, and shutdown.
+const coreTracerName = "github.com/mholtzscher/hearth/internal/app/hearthd"
 
 // traceRequests is Echo route middleware that gives each request a server span
 // named "<METHOD> <route template>", such as "GET /v1/entities/:id". It
@@ -22,7 +23,7 @@ const httpTracerName = "github.com/mholtzscher/hearth/internal/app/hearthd"
 // queries, headers, and client addresses are not safe diagnostic data. Probe
 // routes are skipped because they would dominate traces.
 func traceRequests() echo.MiddlewareFunc {
-	tracer := otel.Tracer(httpTracerName)
+	tracer := otel.Tracer(coreTracerName)
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(ctx *echo.Context) error {
 			route := ctx.Path()

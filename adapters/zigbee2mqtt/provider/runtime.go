@@ -159,6 +159,11 @@ type commandAttempt struct {
 	refresh      []string
 	deadline     time.Time
 	dispatchedAt time.Time
+	// ctx is the incoming Command handler's context, and queuedAt is when the
+	// attempt joined its per-device FIFO, so the write span can measure the
+	// wait and stay a child of the Command's trace.
+	ctx      context.Context
+	queuedAt time.Time
 
 	phase         commandPhase
 	evidence      adapter.CommandEvidence

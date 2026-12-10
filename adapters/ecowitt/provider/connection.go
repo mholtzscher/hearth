@@ -6,6 +6,11 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
 // MQTT subscribe QoS. The captured gateway publishes at effective QoS 0; a
@@ -96,15 +101,31 @@ func (ecowitt *Adapter) runConnection(
 	ctx context.Context,
 	coordinator *runtimeCoordinator,
 	generation uint64,
-) error {
+) (err error) {
+	// The connect span ends once the generation is established; a generation
+	// can last for days.
+	_, span := adapter.StartCycle(
+		ctx,
+		"adapter.connect",
+		attribute.Int(
+			"hearth.connection.generation",
+			int(generation), //nolint:gosec // Generations are small counters.
+		),
+	)
+	defer func() {
+		if span.IsRecording() {
+			adapter.EndCycle(span, connectCycleErrorCode(err))
+		}
+	}()
 	connectionContext, cancelConnection := context.WithCancelCause(ctx)
 	defer cancelConnection(nil)
+	setupContext := trace.ContextWithSpan(connectionContext, span)
 
-	if err := ecowitt.beginGeneration(connectionContext, coordinator, generation); err != nil {
+	if err = ecowitt.beginGeneration(setupContext, coordinator, generation); err != nil {
 		return err
 	}
 	connection, err := ecowitt.dialer.Dial(
-		connectionContext,
+		setupContext,
 		mqttConfig{URL: ecowitt.config.MQTTURL, ClientID: ecowitt.config.MQTTClientID},
 		func(message mqttMessage) {
 			// An already-copied delivery outlives its connection: the relay drains
@@ -124,7 +145,7 @@ func (ecowitt *Adapter) runConnection(
 	defer connection.Close()
 	go monitorMQTTLoss(connectionContext, cancelConnection, connection)
 
-	if err = connection.Subscribe(connectionContext, ecowitt.config.MQTTTopic, mqttQoS); err != nil {
+	if err = connection.Subscribe(setupContext, ecowitt.config.MQTTTopic, mqttQoS); err != nil {
 		return preferConnectionError(ctx, connectionContext, err)
 	}
 	if err = coordinator.submit(connectionContext, generationEstablished{
@@ -134,6 +155,7 @@ func (ecowitt *Adapter) runConnection(
 	}); err != nil {
 		return err
 	}
+	adapter.EndCycle(span, "")
 	<-connectionContext.Done()
 	return context.Cause(connectionContext)
 }

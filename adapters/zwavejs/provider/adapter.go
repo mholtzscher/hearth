@@ -11,6 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
@@ -216,15 +219,35 @@ func jitterReconnect(delay time.Duration) time.Duration {
 
 // runConnection reports whether reconciliation completed and why the generation ended. Deferred invalidation precedes
 // any unhealthy report.
-func (zwave *Adapter) runConnection(ctx context.Context, generation uint64) (bool, error) {
-	owned, err := zwave.listOwnedMappings(ctx)
+//
+// The connect span covers dialing, the snapshot, and reconciliation, and ends
+// once the generation is reconciled. Events pumped afterward start their own
+// traces, because a generation can last for days.
+//
+//nolint:nonamedreturns // The deferred span classifies the returned error.
+func (zwave *Adapter) runConnection(ctx context.Context, generation uint64) (synchronized bool, err error) {
+	_, span := adapter.StartCycle(
+		ctx,
+		"adapter.connect",
+		attribute.Int(
+			"hearth.connection.generation",
+			int(generation), //nolint:gosec // Generations are small counters.
+		),
+	)
+	defer func() {
+		if span.IsRecording() {
+			adapter.EndCycle(span, connectionCycleError(err))
+		}
+	}()
+	owned, err := zwave.listOwnedMappings(trace.ContextWithSpan(ctx, span))
 	if err != nil {
 		return false, err
 	}
 
 	connectionContext, cancelConnection := context.WithCancelCause(ctx)
+	setupContext := trace.ContextWithSpan(connectionContext, span)
 	connection, err := zwave.dialer.Dial(
-		connectionContext,
+		setupContext,
 		zwave.config.URL,
 		schemaVersion29,
 		defaultUserAgentComponents(),
@@ -240,7 +263,7 @@ func (zwave *Adapter) runConnection(ctx context.Context, generation uint64) (boo
 	}()
 	go zwave.monitorConnectionLoss(connectionContext, cancelConnection, connection)
 
-	version, snapshot, err := connection.StartListening(connectionContext)
+	version, snapshot, err := connection.StartListening(setupContext)
 	if err != nil {
 		return false, preferConnectionError(ctx, connectionContext, err)
 	}
@@ -253,11 +276,25 @@ func (zwave *Adapter) runConnection(ctx context.Context, generation uint64) (boo
 		return false, preferConnectionError(ctx, connectionContext, err)
 	}
 
+	reconcileContext, reconcileSpan := adapter.StartCycle(setupContext, "adapter.reconcile")
 	network := planNetwork(*version.HomeID, snapshot)
-	nodes, err := zwave.buildReconciliation(connectionContext, snapshot, network)
+	nodes, err := zwave.buildReconciliation(reconcileContext, snapshot, network)
 	if err != nil {
+		adapter.EndCycle(reconcileSpan, reconcileCycleError(err))
 		return false, preferConnectionError(ctx, connectionContext, err)
 	}
+	discovered := len(snapshot.State.Nodes)
+	registered := 0
+	for _, node := range nodes {
+		if len(node.routes) > 0 {
+			registered++
+		}
+	}
+	reconcileSpan.SetAttributes(
+		attribute.Int("hearth.reconcile.discovered", discovered),
+		attribute.Int("hearth.reconcile.registered", registered),
+		attribute.Int("hearth.reconcile.isolated", discovered-registered),
+	)
 	observedAt := snapshot.receivedAt
 	if observedAt.IsZero() {
 		// Scripted connections may construct snapshots without protocol receive metadata. Production snapshots always
@@ -265,7 +302,7 @@ func (zwave *Adapter) runConnection(ctx context.Context, generation uint64) (boo
 		observedAt = time.Now().UTC()
 	}
 	err = zwave.activateReconciliation(
-		connectionContext,
+		reconcileContext,
 		generation,
 		connection,
 		cancelConnection,
@@ -274,9 +311,11 @@ func (zwave *Adapter) runConnection(ctx context.Context, generation uint64) (boo
 		nodes,
 		observedAt,
 	)
+	adapter.EndCycle(reconcileSpan, reconcileCycleError(err))
 	if err != nil {
 		return false, preferConnectionError(ctx, connectionContext, err)
 	}
+	adapter.EndCycle(span, "")
 	select {
 	case <-ctx.Done():
 		return true, ctx.Err()

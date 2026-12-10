@@ -10,6 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
@@ -376,4 +382,51 @@ func TestScheduledReadOnOneLockDoesNotBlockAnotherLocksPush(
 	case <-time.After(time.Second):
 		t.Fatal("second lock's push blocked behind first lock's status request")
 	}
+}
+
+// TestCycleTracesPollSpan protects the acquisition span boundary: a cycle
+// records its trigger and published Observation count.
+//
+//nolint:paralleltest // Replaces the process-wide TracerProvider.
+func TestCycleTracesPollSpan(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
+	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+
+	a := newTestAdapter(t, newRecordingSession(), syntheticTransport(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.URL.Path == inventoryPath:
+			return response(200, syntheticInventory("Front")), nil
+		case strings.HasSuffix(r.URL.Path, "/status"):
+			return response(200, `{"status":"locked","doorState":"closed","dateTime":"2020-01-01T00:00:00Z"}`), nil
+		default:
+			return response(200, syntheticDetail("Front", onlineBridge)), nil
+		}
+	}))
+	if _, err := a.cycle(t.Context(), pollTriggerInitial, true); err != nil {
+		t.Fatal(err)
+	}
+	var pollSpan sdktrace.ReadOnlySpan
+	for _, span := range recorder.Ended() {
+		if span.Name() == "adapter.poll" {
+			pollSpan = span
+		}
+	}
+	if pollSpan == nil {
+		t.Fatal("missing poll span")
+	}
+	attrs := spanAttributes(pollSpan.Attributes())
+	if attrs["hearth.poll.trigger"].AsString() != pollTriggerInitial ||
+		attrs["hearth.poll.observations"].AsInt64() != 5 || pollSpan.Status().Code != codes.Unset {
+		t.Fatalf("attributes = %v, status = %v", pollSpan.Attributes(), pollSpan.Status())
+	}
+}
+
+func spanAttributes(entries []attribute.KeyValue) map[attribute.Key]attribute.Value {
+	values := make(map[attribute.Key]attribute.Value, len(entries))
+	for _, entry := range entries {
+		values[entry.Key] = entry.Value
+	}
+	return values
 }

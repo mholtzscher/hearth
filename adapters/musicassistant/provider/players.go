@@ -10,22 +10,28 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/mediaplayerv1"
 )
 
 const (
-	pollPlayersInterval = 5 * time.Second
-	pollPlayersBudget   = 4 * time.Second
-	mappingPageSize     = 200
-	availabilityBatch   = 256
-	playerEntityKey     = "playback"
-	playerKind          = "player"
-	playerReasonPrefix  = "adapter.hearth-adapter-music-assistant."
-	idle                = "idle"
-	paused              = "paused"
-	unknown             = "unknown"
-	standalone          = "standalone"
+	pollPlayersInterval        = 5 * time.Second
+	pollPlayersBudget          = 4 * time.Second
+	mappingPageSize            = 200
+	availabilityBatch          = 256
+	playerEntityKey            = "playback"
+	playerKind                 = "player"
+	playerReasonPrefix         = "adapter.hearth-adapter-music-assistant."
+	playerInventoryUnavailable = "player_inventory_unavailable"
+	pollTriggerInitial         = "initial"
+	pollTriggerSchedule        = "schedule"
+	sdkFailureCode             = "sdk_failed"
+	idle                       = "idle"
+	paused                     = "paused"
+	unknown                    = "unknown"
+	standalone                 = "standalone"
 )
 
 // Players registers and reports the account's speakers and handles their Commands.
@@ -57,8 +63,9 @@ func (a *Players) Run(ctx context.Context) error {
 	}
 	ticker := time.NewTicker(pollPlayersInterval)
 	defer ticker.Stop()
+	trigger := pollTriggerInitial
 	for {
-		err := a.poll(ctx)
+		err := a.poll(ctx, trigger)
 		if errors.Is(err, adapter.ErrClosed) || errors.Is(err, adapter.ErrRuntimeFenced) {
 			return err
 		}
@@ -66,6 +73,7 @@ func (a *Players) Run(ctx context.Context) error {
 			a.logger.WarnContext(ctx, "Music Assistant player publication failed",
 				slog.String("event", "music_assistant.player_publication_failed"))
 		}
+		trigger = pollTriggerSchedule
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -74,10 +82,21 @@ func (a *Players) Run(ctx context.Context) error {
 	}
 }
 
-func (a *Players) poll(ctx context.Context) error {
+// poll traces one player inventory and evidence cycle around its Session work.
+func (a *Players) poll(ctx context.Context, trigger string) error {
+	ctx, span := adapter.StartCycle(ctx, "adapter.poll", attribute.String("hearth.poll.trigger", trigger))
+	published, failure, err := a.refresh(ctx)
+	span.SetAttributes(attribute.Int("hearth.poll.observations", published))
+	adapter.FinishCycle(ctx, span, failure)
+	return err
+}
+
+// refresh reads the player inventory and reports its evidence. It returns how
+// many Observations it published and the fixed code for a failed cycle.
+func (a *Players) refresh(ctx context.Context) (int, string, error) {
 	// Waiting behind a control does not consume the observation budget.
 	if err := a.client.acquirePlayerIO(ctx); err != nil {
-		return err
+		return 0, "", err
 	}
 	defer a.client.releasePlayerIO()
 	ctx, cancel := context.WithTimeout(ctx, pollPlayersBudget)
@@ -85,17 +104,17 @@ func (a *Players) poll(ctx context.Context) error {
 
 	players, err := a.client.playerInventory(ctx, "hearth-player-inventory")
 	if err != nil || players == nil {
-		return a.session.SetHealth(ctx, adapter.HealthReport{
+		return 0, playerInventoryUnavailable, a.session.SetHealth(ctx, adapter.HealthReport{
 			Status:           adapter.HealthUnhealthy,
 			SourceObservedAt: time.Now().UTC(),
-			ReasonCode:       playerReasonPrefix + "player_inventory_unavailable",
+			ReasonCode:       playerReasonPrefix + playerInventoryUnavailable,
 		})
 	}
 	received := time.Now().UTC()
 	if err = a.session.SetHealth(ctx, adapter.HealthReport{
 		Status: adapter.HealthHealthy, SourceObservedAt: received,
 	}); err != nil {
-		return err
+		return 0, sdkFailureCode, err
 	}
 	return a.reconcile(ctx, players, received)
 }
@@ -111,10 +130,11 @@ func (c *Client) playerInventory(ctx context.Context, id string) ([]playerState,
 	return players, nil
 }
 
-func (a *Players) reconcile(ctx context.Context, players []playerState, received time.Time) error {
+func (a *Players) reconcile(ctx context.Context, players []playerState, received time.Time) (int, string, error) {
 	seen := make(map[string]bool, len(players))
 	a.routes = make(map[string]string, len(players))
 	reports := make([]adapter.EntityAvailabilityReport, 0, len(a.known))
+	published := 0
 	for _, p := range players {
 		if p.Kind != playerKind || !boundedText(p.ID, maxIDRunes) || !boundedText(p.Name, maxIDRunes) {
 			continue
@@ -126,14 +146,15 @@ func (a *Players) reconcile(ctx context.Context, players []playerState, received
 		seen[key] = true
 		id, err := a.registerPlayer(ctx, key, p)
 		if err != nil {
-			return err
+			return published, sdkFailureCode, err
 		}
 		a.routes[id] = p.ID
 		report := adapter.EntityAvailabilityReport{EntityID: id, SourceObservedAt: received}
 		if p.available() {
 			if err = a.observePlayer(ctx, id, p, received, nil); err != nil {
-				return err
+				return published, sdkFailureCode, err
 			}
+			published++
 			report.Status = adapter.AvailabilityAvailable
 		} else {
 			report.Status, report.ReasonCode = adapter.AvailabilityUnavailable, playerReasonPrefix+"player_unavailable"
@@ -150,10 +171,10 @@ func (a *Players) reconcile(ctx context.Context, players []playerState, received
 	}
 	for batch := range slices.Chunk(reports, availabilityBatch) {
 		if err := a.session.ReportEntityAvailability(ctx, batch); err != nil {
-			return err
+			return published, sdkFailureCode, err
 		}
 	}
-	return nil
+	return published, "", nil
 }
 
 func (a *Players) loadMappings(ctx context.Context) error {

@@ -30,7 +30,8 @@ type consumerClass struct {
 // closure that acknowledges permanently invalid input.
 type consumerMessage struct {
 	operation context.Context
-	span      trace.Span // ended by the consumer after its acknowledgement decision
+	span      trace.Span    // ended by the consumer after its acknowledgement decision
+	message   jetstream.Msg // records its acknowledgement decision on span
 	metadata  *jetstream.MsgMetadata
 	reject    func(errorCode, id string)
 }
@@ -48,6 +49,7 @@ func openConsumerMessage(
 	// Extract the operation context from headers before decoding so every
 	// emission below, including permanent invalid input, preserves it.
 	ctx, span := natswire.StartConsumerSpan(baseContext, class.spanName, message.Headers())
+	message = natswire.TraceSettlement(span, message)
 	metadata, metadataErr := message.Metadata()
 	if metadataErr != nil {
 		defer natswire.EndSpan(span, "metadata_unavailable")
@@ -61,6 +63,7 @@ func openConsumerMessage(
 	return consumerMessage{
 		operation: ctx,
 		span:      span,
+		message:   message,
 		metadata:  metadata,
 		reject: func(errorCode, id string) {
 			markSpanFailed(span, errorCode)

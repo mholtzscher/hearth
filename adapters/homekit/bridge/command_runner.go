@@ -8,6 +8,10 @@ import (
 	"maps"
 	"sync"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
 const (
@@ -144,16 +148,21 @@ func (r *commandRunner) runBatch(aid uint64, batch *writeBatch, coalesce bool, p
 }
 
 func (r *commandRunner) executeBatch(intents []writeIntent) bool {
+	ctx, span := adapter.StartCycle(r.ctx, "adapter.homekit.hap.write",
+		attribute.Int("hearth.homekit.batch_size", len(intents)))
+	failure := ""
+	defer func() { adapter.FinishCycle(ctx, span, failure) }()
 	for _, intent := range collapseWrites(intents) {
 		entity := r.lookup(intent.EntityID)
 		parameters, ok := completedParameters(intent, entity)
 		if !entity.reachable() || !ok {
 			return true
 		}
-		ctx, cancel := context.WithTimeout(r.ctx, commandWaitBudget(entity, intent.Operation))
-		err := r.core.ExecuteCommand(ctx, intent.EntityID, intent.Operation, parameters)
+		writeCtx, cancel := context.WithTimeout(ctx, commandWaitBudget(entity, intent.Operation))
+		err := r.core.ExecuteCommand(writeCtx, intent.EntityID, intent.Operation, parameters)
 		cancel()
 		if err != nil {
+			failure = "command_failed"
 			r.logFailure(intent, err)
 			return true
 		}

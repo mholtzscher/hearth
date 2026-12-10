@@ -123,7 +123,7 @@ func TestFailedInventoryIsNotOmissionAndMissingBindingDoesNotRecreate(t *testing
 	runCycle(t, a, true)
 	entry := a.devices["front"].entry
 	inventory = `{"partial":null}`
-	if complete, err := a.cycle(t.Context(), true); err != nil || complete {
+	if complete, err := a.cycle(t.Context(), pollTriggerRefresh, true); err != nil || complete {
 		t.Fatal("partial listing was accepted as complete")
 	}
 	if a.devices["front"].entry != entry || session.health.Status != adapter.HealthUnhealthy {
@@ -160,12 +160,12 @@ func TestFieldOrderingIsIndependentAndOnlySuccessfulPublicationAdvances(t *testi
 		Lock:       &reading[lockv1.State]{Value: "locked", SourceUpdatedAt: &newer},
 		DoorOpen:   &reading[bool]{Value: false, SourceUpdatedAt: &older},
 	}
-	if err := a.publish(t.Context(), runtime, initial, []string{"lock", "door-open"}); err != nil {
+	if _, err := a.publish(t.Context(), runtime, initial, []string{"lock", "door-open"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, source := range []*time.Time{&older, &newer, nil} {
 		r := report{ReceivedAt: time.Now(), Lock: &reading[lockv1.State]{Value: "unlocked", SourceUpdatedAt: source}}
-		if err := a.publish(t.Context(), runtime, r, []string{"lock"}); err != nil {
+		if _, err := a.publish(t.Context(), runtime, r, []string{"lock"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -175,7 +175,7 @@ func TestFieldOrderingIsIndependentAndOnlySuccessfulPublicationAdvances(t *testi
 	if err := a.unavailable(t.Context(), runtime, "device_offline"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.publish(t.Context(), runtime, initial, []string{"lock", "door-open"}); err != nil {
+	if _, err := a.publish(t.Context(), runtime, initial, []string{"lock", "door-open"}); err != nil {
 		t.Fatal(err)
 	}
 	if !runtime.fields["door-open"].available {
@@ -184,7 +184,7 @@ func TestFieldOrderingIsIndependentAndOnlySuccessfulPublicationAdvances(t *testi
 	session.publishErr = errors.New("synthetic publish failure")
 	future := newer.Add(time.Hour)
 	r := report{ReceivedAt: time.Now(), Lock: &reading[lockv1.State]{Value: "unlocked", SourceUpdatedAt: &future}}
-	if err := a.publish(
+	if _, err := a.publish(
 		t.Context(),
 		runtime,
 		r,
@@ -225,7 +225,7 @@ func TestSameCycleLockReadsDoNotSerializeDifferentLocks(t *testing.T) {
 	}
 	a.client.session = authenticatedClient(t, nil).session
 	done := make(chan error, 1)
-	go func() { _, cycleErr := a.cycle(t.Context(), true); done <- cycleErr }()
+	go func() { _, cycleErr := a.cycle(t.Context(), pollTriggerRefresh, true); done <- cycleErr }()
 	<-started
 	<-started
 	close(release)
@@ -253,7 +253,7 @@ func TestStartupDefersAvailabilityUntilHealthyInventory(t *testing.T) {
 	if len(session.availability) != 0 {
 		t.Fatal("startup availability reported before inventory")
 	}
-	if _, err := a.cycle(t.Context(), true); err != nil {
+	if _, err := a.cycle(t.Context(), pollTriggerRefresh, true); err != nil {
 		t.Fatalf("failed inventory attempted unavailable reports after unhealthy health: %v", err)
 	}
 	if session.health.Status != adapter.HealthUnhealthy {
@@ -278,13 +278,16 @@ func TestOlderInventoryCannotOverwriteNewerAuthenticationFailure(t *testing.T) {
 		err      error
 	}
 	done := make(chan result, 1)
-	go func() { complete, err := a.refreshInventory(t.Context()); done <- result{complete, err} }()
+	go func() {
+		complete, _, err := a.refreshInventory(t.Context())
+		done <- result{complete, err}
+	}()
 	<-started
 	runtime := a.devices["front"]
 	if err := acquire(t.Context(), runtime.gate); err != nil {
 		t.Fatal(err)
 	}
-	err := a.targetFailure(t.Context(), runtime, "detail", &providerError{code: codeAuthRejected})
+	_, err := a.targetFailure(t.Context(), runtime, "detail", &providerError{code: codeAuthRejected})
 	<-runtime.gate
 	close(release)
 	if err != nil {
@@ -294,7 +297,7 @@ func TestOlderInventoryCannotOverwriteNewerAuthenticationFailure(t *testing.T) {
 	if got.err != nil || got.complete || session.health.Status != adapter.HealthUnhealthy {
 		t.Fatal("older inventory completion overwrote a newer authentication failure")
 	}
-	complete, err := a.refreshInventory(t.Context())
+	complete, _, err := a.refreshInventory(t.Context())
 	if err != nil || !complete || session.health.Status != adapter.HealthHealthy {
 		t.Fatal("fresh complete inventory could not restore account health")
 	}
@@ -345,11 +348,11 @@ func TestInvalidSiblingDoesNotFabricateOrSuppressValidReadings(t *testing.T) {
 		Battery:    &reading[float64]{Value: 0},
 	}
 	keys := []string{"lock", "door-open", "battery"}
-	if err := a.publish(t.Context(), runtime, initial, keys); err != nil {
+	if _, err := a.publish(t.Context(), runtime, initial, keys); err != nil {
 		t.Fatal(err)
 	}
 	initial.DoorOpen = nil
-	if err := a.publish(t.Context(), runtime, initial, keys); err != nil {
+	if _, err := a.publish(t.Context(), runtime, initial, keys); err != nil {
 		t.Fatal(err)
 	}
 	if runtime.fields["door-open"].available || !runtime.fields["battery"].available ||
@@ -359,7 +362,7 @@ func TestInvalidSiblingDoesNotFabricateOrSuppressValidReadings(t *testing.T) {
 	}
 	older := first.Add(-time.Hour)
 	initial.DoorOpen = &reading[bool]{Value: true, SourceUpdatedAt: &older}
-	if err := a.publish(t.Context(), runtime, initial, []string{"door-open"}); err != nil {
+	if _, err := a.publish(t.Context(), runtime, initial, []string{"door-open"}); err != nil {
 		t.Fatal(err)
 	}
 	if runtime.fields["door-open"].available || len(session.observations) != 5 {

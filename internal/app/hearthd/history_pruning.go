@@ -5,6 +5,11 @@ import (
 	"log/slog"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/mholtzscher/hearth/internal/process/lifecycle"
 )
 
@@ -130,17 +135,35 @@ func (scheduler *historyPruneScheduler) run(ctx context.Context) error {
 // later tasks. One module's failure is logged once, never stops the remaining
 // modules, and never fails the process; the next pass retries it. A pass
 // interrupted by shutdown cancellation is not a failure.
+//
+// Each pass is one trace, "core.history.prune", with a
+// "core.history.prune.module" child per module, so its SQLite statements show
+// who held the single connection.
 func (scheduler *historyPruneScheduler) runPass(ctx context.Context, sweepTime time.Time) {
+	tracer := otel.Tracer(coreTracerName)
+	ctx, pass := tracer.Start(ctx, "core.history.prune", trace.WithNewRoot())
+	defer pass.End()
 	for _, task := range scheduler.tasks {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := task.pruner.PruneHistory(ctx, sweepTime); err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			scheduler.logFailure(ctx, task.name)
+		taskContext, span := tracer.Start(ctx, "core.history.prune.module",
+			trace.WithAttributes(attribute.String("hearth.history.module", task.name)))
+		err := task.pruner.PruneHistory(taskContext, sweepTime)
+		switch {
+		case err == nil:
+		case ctx.Err() != nil:
+			span.SetAttributes(attribute.String("hearth.outcome", "cancelled"))
+			span.End()
+			return
+		default:
+			span.SetAttributes(attribute.String("error.type", "prune_failed"))
+			span.SetStatus(codes.Error, "prune_failed")
+			pass.SetAttributes(attribute.String("error.type", "prune_failed"))
+			pass.SetStatus(codes.Error, "prune_failed")
+			scheduler.logFailure(taskContext, task.name)
 		}
+		span.End()
 	}
 }
 

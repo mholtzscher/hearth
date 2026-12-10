@@ -12,6 +12,10 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	adaptersnats "github.com/mholtzscher/hearth/internal/modules/adapters/nats"
@@ -142,6 +146,11 @@ func runWithOptions(
 	logger *slog.Logger,
 	options runOptions,
 ) (runErr error) {
+	// The startup span records each stage as an event and ends once Core
+	// serves HTTP. It stays out of ctx: workers started here must not become
+	// its children.
+	_, startup := otel.Tracer(coreTracerName).Start(ctx, "core.startup", trace.WithNewRoot())
+	defer func() { endStartupSpan(startup, runErr) }()
 	// Take ownership before validation so even early startup failures release
 	// a listener supplied by the caller.
 	if options.httpListener != nil {
@@ -188,7 +197,7 @@ func runWithOptions(
 	if err := platformdb.Migrate(ctx, database); err != nil {
 		return failStage("migrate_database", err)
 	}
-	logStartupStage(ctx, coreLogger, "database_migrated")
+	logStartupStage(ctx, coreLogger, startup, "database_migrated")
 	repository := devicessqlite.NewDeviceRepository(database, catalog)
 	adapterRepository := adapterssqlite.NewAdapterRepository(database)
 	adapterService := adapters.NewService(adapterssqlite.AdapterStores(adapterRepository), adapters.Dependencies{
@@ -203,7 +212,7 @@ func runWithOptions(
 	if err := repository.InterruptActiveCommands(ctx, startupTime); err != nil {
 		return failStage("interrupt_commands", fmt.Errorf("interrupt active commands: %w", err))
 	}
-	logStartupStage(ctx, coreLogger, "active_commands_interrupted")
+	logStartupStage(ctx, coreLogger, startup, "active_commands_interrupted")
 	// Interrupt Automation Runs before opening transports, so stale Runs cannot
 	// advance. The service is constructed later; recovery needs only the repository.
 	automationRepository := automationssqlite.NewAutomationRepository(
@@ -221,7 +230,7 @@ func runWithOptions(
 		slog.String("event", "automation.run_interrupted"),
 		slog.String("reason", automations.FailureCoreRestarted),
 	)
-	logStartupStage(ctx, coreLogger, "active_automation_runs_interrupted")
+	logStartupStage(ctx, coreLogger, startup, "active_automation_runs_interrupted")
 
 	connection, connectErr := connectCoreNATS(ctx, config.NATSURL, natsLogger)
 	if connectErr != nil {
@@ -355,7 +364,7 @@ func runWithOptions(
 	if automationProvisionErr != nil {
 		return mapStartupCancellation(ctx, failStage("provision_jetstream", automationProvisionErr))
 	}
-	logStartupStage(ctx, coreLogger, "jetstream_provisioned")
+	logStartupStage(ctx, coreLogger, startup, "jetstream_provisioned")
 	// Keep Command dependencies alive until admitted workers finish. Consumers
 	// own separate contexts because their callbacks drain after these
 	// dependencies. The agent's MCP client and server sessions ride this context
@@ -391,7 +400,7 @@ func runWithOptions(
 		return mapStartupCancellation(ctx, failStage("start_agent", agentErr))
 	}
 	shutdown.agentService = agentService
-	logStartupStage(ctx, coreLogger, "agent_started")
+	logStartupStage(ctx, coreLogger, startup, "agent_started")
 	// Startup recovery has already interrupted stale Commands and Runs, so the
 	// shared retention worker can start. Its first pass runs inside the worker,
 	// not before readiness or serving, and later passes run hourly until
@@ -482,7 +491,7 @@ func runWithOptions(
 	shutdown.transports = append(shutdown.transports, registeredDrain{
 		stage: "drain_enablement_server", drain: enablement,
 	})
-	logStartupStage(ctx, coreLogger, "nats_servers_started")
+	logStartupStage(ctx, coreLogger, startup, "nats_servers_started")
 	if automationErr := automationFactConsumers.start(
 		automationDurable,
 		automationService,
@@ -490,7 +499,7 @@ func runWithOptions(
 	); automationErr != nil {
 		return mapStartupCancellation(ctx, failStage("start_automation_consumer", automationErr))
 	}
-	logStartupStage(ctx, coreLogger, "automation_consumer_started")
+	logStartupStage(ctx, coreLogger, startup, "automation_consumer_started")
 	if observationErr := consumers.startObservations(
 		durable,
 		validator,
@@ -499,7 +508,7 @@ func runWithOptions(
 	); observationErr != nil {
 		return mapStartupCancellation(ctx, failStage("start_observation_consumer", observationErr))
 	}
-	logStartupStage(ctx, coreLogger, "observation_consumer_started")
+	logStartupStage(ctx, coreLogger, startup, "observation_consumer_started")
 	// Entity Events stop before the observation consumer, the NATS connection,
 	// and SQLite, so a report is never committed after its dependencies close.
 	// Unprocessed or unacknowledged events stay in the stream for the next Core
@@ -512,7 +521,7 @@ func runWithOptions(
 	); entityEventErr != nil {
 		return mapStartupCancellation(ctx, failStage("start_entity_event_consumer", entityEventErr))
 	}
-	logStartupStage(ctx, coreLogger, "entity_event_consumer_started")
+	logStartupStage(ctx, coreLogger, startup, "entity_event_consumer_started")
 
 	readiness := NewRuntimeReadiness(
 		database, connection, js,
@@ -561,7 +570,7 @@ func runWithOptions(
 		mcpServer,
 		dashboardService, householdSettings,
 	)
-	return serveHTTP(ctx, config, shutdown, handler, coreLogger, options.httpListener)
+	return serveHTTP(ctx, config, shutdown, handler, coreLogger, options.httpListener, startup)
 }
 
 // serveHTTP binds the configured address, serves the assembled handler, and
@@ -569,6 +578,7 @@ func runWithOptions(
 // explicitly keeps http_listening truthful: a bind failure never produces that
 // event. Deferred shutdown keeps HTTP serving draining readiness until workers
 // finish, so cancellation is a clean stop rather than a staged failure.
+// Serving ends the startup span.
 func serveHTTP(
 	ctx context.Context,
 	config Config,
@@ -576,6 +586,7 @@ func serveHTTP(
 	handler http.Handler,
 	logger *slog.Logger,
 	listener net.Listener,
+	startup trace.Span,
 ) error {
 	if listener == nil {
 		var listenErr error
@@ -596,6 +607,7 @@ func serveHTTP(
 	go func() {
 		serverErrors <- server.Serve(listener)
 	}()
+	startup.End()
 
 	select {
 	case err := <-serverErrors:
@@ -625,6 +637,24 @@ func serveHTTP(
 	}
 }
 
+// endStartupSpan marks a startup that failed before serving with its stage as
+// error.type and ends the span. After Core serves, the span has already ended
+// and this does nothing.
+func endStartupSpan(startup trace.Span, err error) {
+	if !startup.IsRecording() {
+		return
+	}
+	if err != nil {
+		code := "startup_failed"
+		if stageErr, ok := errors.AsType[*runStageError](err); ok {
+			code = stageErr.stage
+		}
+		startup.SetAttributes(attribute.String("error.type", code))
+		startup.SetStatus(codes.Error, code)
+	}
+	startup.End()
+}
+
 // mapStartupCancellation returns [context.Canceled] when an explicit shutdown
 // interrupts startup, preserving staged deadline and dependency failures.
 func mapStartupCancellation(ctx context.Context, err error) error {
@@ -634,9 +664,11 @@ func mapStartupCancellation(ctx context.Context, err error) error {
 	return err
 }
 
-// logStartupStage emits one core.startup_stage_completed record for a finished
-// startup step; failures return through failStage instead.
-func logStartupStage(ctx context.Context, logger *slog.Logger, stage string) {
+// logStartupStage emits one core.startup_stage_completed record and startup
+// span event for a finished startup step; failures return through failStage
+// instead.
+func logStartupStage(ctx context.Context, logger *slog.Logger, startup trace.Span, stage string) {
+	startup.AddEvent("core.startup_stage_completed", trace.WithAttributes(attribute.String("hearth.stage", stage)))
 	logger.InfoContext(
 		ctx,
 		"core startup stage completed",

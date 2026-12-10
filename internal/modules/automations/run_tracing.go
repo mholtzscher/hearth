@@ -6,6 +6,7 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/trace"
@@ -52,14 +53,38 @@ func startStepSpan(ctx context.Context, step Step) (context.Context, trace.Span)
 	))
 }
 
-// recordRunOutcome counts a terminal Run and adds its status to the Run span
-// carried by ctx. A nested Sub-Automation Run carries its own span.
+// recordRunOutcome counts a terminal Run and adds its status and failure code
+// to the Run span carried by ctx and, when the outcome is recorded inside a
+// Step, to that Step's span. A nested Sub-Automation Run carries its own span.
+// A failure code sets error.type; only an executor fault fails the spans,
+// because a failed Command or branch is a modeled outcome.
 func recordRunOutcome(ctx context.Context, outcome RunOutcome) {
 	status := string(RunOutcomeStatus(outcome))
 	runCounter().Add(context.Background(), 1, metric.WithAttributes(attribute.String("hearth.outcome", status)))
-	if span, ok := ctx.Value(runSpanKey{}).(trace.Span); ok {
-		span.SetAttributes(attribute.String("hearth.outcome", status))
+	attrs := []attribute.KeyValue{attribute.String("hearth.outcome", status)}
+	code := RunOutcomeFailureCode(outcome)
+	if code != nil {
+		attrs = append(attrs, attribute.String("error.type", *code))
 	}
+	mark := func(span trace.Span) {
+		span.SetAttributes(attrs...)
+		if code != nil && *code == FailureExecutorFault {
+			span.SetStatus(codes.Error, FailureExecutorFault)
+		}
+	}
+	run, ok := ctx.Value(runSpanKey{}).(trace.Span)
+	if ok {
+		mark(run)
+	}
+	if step := trace.SpanFromContext(ctx); !ok || !step.SpanContext().Equal(run.SpanContext()) {
+		mark(step)
+	}
+}
+
+// endStepSpan records whether the Run continued past a Step and ends its span.
+func endStepSpan(span trace.Span, continued bool) {
+	span.SetAttributes(attribute.Bool("hearth.automation.step.continued", continued))
+	span.End()
 }
 
 // runCounter counts terminal Runs by outcome. The instrument is built once on

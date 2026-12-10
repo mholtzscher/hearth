@@ -17,6 +17,7 @@ import (
 
 	"github.com/brutella/hap/accessory"
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
@@ -302,6 +303,8 @@ func (r *Runtime) startHAP(ctx context.Context) error {
 			return 0
 		}
 	})
+	ctx, span := adapter.StartCycle(ctx, "adapter.homekit.reload",
+		attribute.Int("hearth.homekit.accessory_count", len(exposures)))
 	generation := make([]*accessoryBuilder, 0, len(exposures))
 	children := make([]*accessory.A, 0, len(exposures))
 	for _, exposure := range exposures {
@@ -318,6 +321,7 @@ func (r *Runtime) startHAP(ctx context.Context) error {
 			},
 		)
 		if err != nil {
+			adapter.EndCycle(span, "reload_failed")
 			return fmt.Errorf("build HomeKit accessory: %w", err)
 		}
 		generation = append(generation, b)
@@ -325,12 +329,14 @@ func (r *Runtime) startHAP(ctx context.Context) error {
 	}
 	run, err := launchHAP(ctx, r.config, data, children)
 	if err != nil {
+		adapter.EndCycle(span, "reload_failed")
 		return err
 	}
 	r.mu.Lock()
 	r.hap, r.accessors = run, generation
 	r.published = Inventory{Devices: maps.Clone(r.inventory.Devices), Entities: maps.Clone(r.inventory.Entities)}
 	r.mu.Unlock()
+	adapter.EndCycle(span, "")
 	return nil
 }
 
