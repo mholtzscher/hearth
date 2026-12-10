@@ -52,12 +52,6 @@ OpenCode session in the worktree to load it. The container is disposable:
 `mise run clickstack-stop` removes it, its data, and the MCP entry. If the
 simulator stack was already running, restart it after `clickstack-start`.
 
-To open the UI through another URL, such as a Tailscale serve address, set that
-URL when starting: `CLICKSTACK_FRONTEND_URL=https://<host>.ts.net:8443 mise run clickstack-start`,
-then proxy it to the printed local port, for example with
-`tailscale serve --bg --https=8443 http://127.0.0.1:<port>`. ClickStack redirects
-logins to this URL, so the UI only works through the URL it was started with.
-
 ## Inspect telemetry
 
 Open the ClickStack UI, or use the MCP tools. `clickstack_trace_waterfall`

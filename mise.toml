@@ -52,7 +52,7 @@ ready_cmd = "curl -fsS http://127.0.0.1:$PORT/ >/dev/null && curl -fsS http://12
 
 # Worktree-local ClickStack in Docker: UI, API, and MCP on $PORT, OTLP/HTTP on $PORT+1.
 # The container is disposable; `mise run clickstack-start` registers its account on every start.
-# Set CLICKSTACK_FRONTEND_URL when the UI is reached through another URL, such as a Tailscale serve address.
+# Set CLICKSTACK_FRONTEND_URL when the UI is reached through another URL, such as an HTTPS proxy.
 [daemons.sim-clickstack]
 run = "docker rm -f hearth-clickstack-$PORT >/dev/null 2>&1; exec docker run --rm --name hearth-clickstack-$PORT -e FRONTEND_URL=$(cat .data/clickstack-frontend-url 2>/dev/null || echo http://localhost:$PORT) -p 127.0.0.1:$PORT:8080 -p 127.0.0.1:$(($PORT + 1)):4318 clickhouse/clickstack-all-in-one:2.48.0@sha256:9487af29c5efc3f0aa4de735ff68b321b7e459b1650499305b52c1f6493e568f"
 port = { auto = true, base = 18080, stride = 10 }

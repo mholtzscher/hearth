@@ -30,7 +30,7 @@ const sessionCookie = (response: Response): string => {
 };
 
 // ClickStack marks its session cookie Secure when its frontend URL is HTTPS,
-// such as behind Tailscale serve, and sends it only to requests that arrived
+// such as behind an HTTPS proxy, and sends it only to requests that arrived
 // over HTTPS. Declaring the forwarded protocol keeps loopback logins working.
 const forwardedHTTPS = { "X-Forwarded-Proto": "https" };
 
