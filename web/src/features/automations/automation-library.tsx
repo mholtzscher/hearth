@@ -72,6 +72,24 @@ export const latestOutcomeText = (
   return `${historyRowWords(summary).outcome} ${when}`;
 };
 
+/** Terse words for a Trigger whose definition this build cannot word. */
+const fallbackTriggerLine = (kind: AutomationTrigger["kind"]): string => {
+  switch (kind) {
+    case "cron": {
+      return "On a schedule";
+    }
+    case "held_availability": {
+      return "When its availability holds";
+    }
+    case "held_baseline": {
+      return "When a reading stays beyond its Baseline";
+    }
+    default: {
+      return "When a device reports";
+    }
+  }
+};
+
 /** When it runs, in one line: its Triggers in household words, or that only a person runs it. */
 export const triggerLine = (
   triggers: readonly AutomationTrigger[],
@@ -84,7 +102,7 @@ export const triggerLine = (
   return triggers
     .map((trigger, index) => {
       const phrase = plainTrigger(facts, trigger) ?? [
-        trigger.kind === "cron" ? "On a schedule" : "When a device reports",
+        fallbackTriggerLine(trigger.kind),
       ];
       const words = phraseText(phrase, label, unnamed);
       // Only the household's own opening words change case; a name keeps its own.

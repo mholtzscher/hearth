@@ -148,6 +148,45 @@ describe(historyRowWords, () => {
       run("succeeded", { cause: button }),
       "Ran | started by Button (Bedside button)",
     ],
+    [
+      "an unusual held availability",
+      run("succeeded", {
+        cause: {
+          kind: "held_availability",
+          evidence: {
+            trigger_id: "air-offline",
+            started_at: "2026-11-08T21:00:00Z",
+            due_at: "2026-11-08T22:00:00Z",
+            status: "unavailable",
+            reason_code: "device_unreachable",
+          },
+        },
+      }),
+      "Ran | started after a held availability",
+    ],
+    [
+      "an unusual held Baseline",
+      run("succeeded", {
+        cause: {
+          kind: "held_baseline",
+          evidence: {
+            trigger_id: "co2-unusual",
+            started_at: "2026-11-08T21:00:00Z",
+            due_at: "2026-11-08T21:30:00Z",
+            value: 2104,
+            threshold: 1561,
+            baseline: {
+              hour_start: "2026-11-08T21:00:00Z",
+              center: 1198,
+              spread: 104,
+              samples: 12,
+              from: "2026-10-28T21:00:00Z",
+            },
+          },
+        },
+      }),
+      "Ran | started after a held Baseline",
+    ],
     ["the usual schedule start, unsaid", run("succeeded"), "Ran"],
   ])("notes %s", (_, summary, expected) => {
     expect(

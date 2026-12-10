@@ -179,6 +179,29 @@ export interface AutomationHeldStateTrigger {
   for_seconds: number;
 }
 
+export interface AutomationHeldAvailabilityTrigger {
+  id: string;
+  kind: "held_availability";
+  entity_id: string;
+  statuses: AutomationAvailabilityStatus[];
+  for_seconds: number;
+}
+
+export type AutomationAvailabilityStatus =
+  | "available"
+  | "unavailable"
+  | "unknown";
+
+export interface AutomationHeldBaselineTrigger {
+  id: string;
+  kind: "held_baseline";
+  entity_id: string;
+  value_pointer: string;
+  direction: "above" | "below";
+  deviations: number;
+  for_seconds: number;
+}
+
 export interface AutomationCronTrigger {
   id: string;
   kind: "cron";
@@ -189,6 +212,8 @@ export type AutomationTrigger =
   | AutomationObservationTrigger
   | AutomationEntityEventTrigger
   | AutomationHeldStateTrigger
+  | AutomationHeldAvailabilityTrigger
+  | AutomationHeldBaselineTrigger
   | AutomationCronTrigger;
 
 export interface AutomationStateCondition extends AutomationComparison {
@@ -483,12 +508,44 @@ export type AutomationAdmissionCause =
     }
   | { kind: "device_fact"; fact: AutomationDeviceFact }
   | { kind: "held_state"; evidence: HeldStateEvidence }
+  | { kind: "held_availability"; evidence: HeldAvailabilityEvidence }
+  | { kind: "held_baseline"; evidence: HeldBaselineEvidence }
   | { kind: "schedule" };
 
 export interface HeldStateEvidence {
   trigger_id: string;
   started_at: string;
   due_at: string;
+}
+
+/** The availability found at expiry; the reason code is absent when there is none. */
+export interface HeldAvailabilityEvidence {
+  trigger_id: string;
+  started_at: string;
+  due_at: string;
+  status: AutomationAvailabilityStatus;
+  reason_code?: string;
+}
+
+/** The reading and the Baseline it was compared with, in the field's canonical unit. */
+export interface HeldBaselineEvidence {
+  trigger_id: string;
+  started_at: string;
+  due_at: string;
+  value: number;
+  threshold: number;
+  baseline: BaselineEvidence;
+}
+
+export interface BaselineEvidence {
+  /** The household-local hour the Baseline applies to. */
+  hour_start: string;
+  center: number;
+  spread: number;
+  /** Earlier days that had a mean for this hour. */
+  samples: number;
+  /** The start of the earliest day used. */
+  from: string;
 }
 
 export type AutomationSkipReason =

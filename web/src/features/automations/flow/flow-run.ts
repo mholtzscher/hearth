@@ -153,7 +153,9 @@ const startNode = (
         : {
             tone: "ok",
             outcome: overlay.entry.kind === "run" ? "Started" : "Matched",
-            evidence: causeWords(ctx.refs, overlay.cause, snapshot.triggers),
+            evidence: causeWords(ctx.refs, overlay.cause, snapshot.triggers, {
+              zone: ctx.zone,
+            }),
           },
       times: { started: entryStart(overlay.entry) },
     },

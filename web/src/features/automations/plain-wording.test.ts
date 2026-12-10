@@ -83,6 +83,11 @@ const entities = [
     },
   }),
   entity("speaker", "mediaplayer", "Speaker"),
+  entity("air", "binarysensor", "Office air sensor"),
+  entity("co2", "numericsensor", "Bedroom CO2", {
+    support: { unit: "ppm" },
+    quantities: { "": quantity("ppm") },
+  }),
 ];
 const facts: PlainFacts = {
   entity: (id) => entities.find((item) => item.id === id),
@@ -288,6 +293,54 @@ describe(plainTrigger, () => {
       },
       "Outdoor temperature has been above 20 °C and below 30 °C for 1 hour",
     ],
+    [
+      "held availability",
+      {
+        id: "air-offline",
+        kind: "held_availability",
+        entity_id: "air",
+        statuses: ["unavailable", "unknown"],
+        for_seconds: 3600,
+      },
+      "Office air sensor has been unavailable or unknown for 1 hour",
+    ],
+    [
+      "one held availability status",
+      {
+        id: "air-offline",
+        kind: "held_availability",
+        entity_id: "air",
+        statuses: ["unavailable"],
+        for_seconds: 300,
+      },
+      "Office air sensor has been unavailable for 5 minutes",
+    ],
+    [
+      "a held Baseline above",
+      {
+        id: "co2-unusual",
+        kind: "held_baseline",
+        entity_id: "co2",
+        value_pointer: "",
+        direction: "above",
+        deviations: 3.5,
+        for_seconds: 1800,
+      },
+      "Bedroom CO2 has stayed more than 3.5 deviations above its Baseline for 30 minutes",
+    ],
+    [
+      "a held Baseline below a named field",
+      {
+        id: "cold-room",
+        kind: "held_baseline",
+        entity_id: "thermostat",
+        value_pointer: "/target_temperature",
+        direction: "below",
+        deviations: 2,
+        for_seconds: 3600,
+      },
+      "Thermostat target temperature has stayed more than 2 deviations below its Baseline for 1 hour",
+    ],
   ])("says %s", (_, trigger, expected) => {
     expect(text(plainTrigger(facts, trigger))).toBe(expected);
   });
@@ -333,6 +386,40 @@ describe(plainTrigger, () => {
         kind: "held_state",
         entity_id: "lock",
         comparisons: [compare("ne", "locked")],
+        for_seconds: 60,
+      },
+    ],
+    [
+      "held availability for an Entity Hearth has not loaded",
+      {
+        id: "air-offline",
+        kind: "held_availability",
+        entity_id: "unknown",
+        statuses: ["unavailable"],
+        for_seconds: 60,
+      },
+    ],
+    [
+      "a held Baseline on a field that is not a number",
+      {
+        id: "cover-baseline",
+        kind: "held_baseline",
+        entity_id: "garage",
+        value_pointer: "/motion",
+        direction: "above",
+        deviations: 3,
+        for_seconds: 60,
+      },
+    ],
+    [
+      "a held Baseline for an Entity Hearth has not loaded",
+      {
+        id: "co2-unusual",
+        kind: "held_baseline",
+        entity_id: "unknown",
+        value_pointer: "",
+        direction: "above",
+        deviations: 3,
         for_seconds: 60,
       },
     ],
