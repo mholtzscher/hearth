@@ -22,7 +22,7 @@ to use the Adapter.
 4. Start the companion while Core is running:
 
 ```sh
-go run ./cmd/hearth-adapter-levoit --config /path/to/levoit.yaml --log-format json
+go run ./adapters/levoit/cmd/hearth-adapter-levoit --config /path/to/levoit.yaml --log-format json
 ```
 
 The release image is `ghcr.io/mholtzscher/hearth/hearth-adapter-levoit`.
@@ -129,7 +129,7 @@ Request volume depends on the configured interval, online Devices, inventory
 pages, login, and Commands. For example, at the 60-second default, one inventory
 page and two online purifiers take three requests per cycle, about 4320 per day
 before login and Commands. The [example configuration](../../configs/levoit.example.yaml)
-and [configuration owner](../../internal/app/levoit/config.go) define the polling
+and [configuration owner](../../adapters/levoit/app/config.go) define the polling
 settings; they are not an official quota guarantee.
 
 The VeSync protocol is unofficial. The Adapter's authentication, model aliases,
@@ -172,7 +172,7 @@ before releasing the SDK Session.
 Run focused local checks through repository tasks:
 
 ```sh
-GO_PACKAGES='./internal/adapters/levoit ./internal/app/levoit ./cmd/hearth-adapter-levoit' mise run test -- -tags=integration,e2e
+GO_PACKAGES='./adapters/levoit/... ./tests/journeys/levoit' mise run test -- -tags=integration,e2e
 ```
 
 Synthetic fixtures establish protocol handling and the Core journey, not actual

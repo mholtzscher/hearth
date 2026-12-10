@@ -3,7 +3,11 @@ go 1.27.3
 use (
 	.
 	./adapters/accuweather
+	./adapters/august
 	./adapters/homekit
+	./adapters/levoit
+	./adapters/musicassistant
+	./adapters/pirateweather
 	./internal/processkit
 	./sdk
 	./tests/journeys

@@ -25,9 +25,10 @@ prove; use service doubles for transport validation independent of persistence.
 Before moving or removing tests, identify the surviving assertions, including
 independent entry-point safety and error contracts.
 
-HomeKit and AccuWeather keep executable and provider behavior tests in their
-own modules. Scenarios that assert what production Core and an adapter do
-together live in the separate `tests/journeys` module, one package per adapter.
+Adapter modules (HomeKit, AccuWeather, August, Levoit, Pirate Weather, and Music
+Assistant) keep executable and provider behavior tests in their own modules.
+Scenarios that assert what production Core and an adapter do together live in
+the separate `tests/journeys` module, one package per adapter.
 Keep root tests runnable without those adapter and journey directories.
 Run the cross-product journeys with
 `GO_PACKAGES='./tests/journeys/...' mise run test -- -tags=e2e`.
