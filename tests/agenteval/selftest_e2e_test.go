@@ -8,18 +8,28 @@ import (
 	"testing"
 )
 
-// newTrialSlots bounds how many households one self-test runs at once. Each
-// trial starts Core, a broker and the simulator; running one per CPU starves
-// them enough that Core's bounded shutdown drains miss their deadlines. The two
-// self-tests run in parallel, so each takes an eighth of the CPUs.
+// newTrialSlots bounds how many households one self-test runs at once on a
+// large machine. Each trial starts Core, a broker and the simulator; running one
+// per CPU starves them enough that Core's bounded shutdown drains miss their
+// deadlines. The two self-tests run in parallel, so each takes an eighth of the
+// CPUs. Below 16 CPUs Go's own -parallel limit is already small enough, and a
+// subtest waiting here would hold one of its scarce parallel slots, so there is
+// no extra bound.
 func newTrialSlots() chan struct{} {
-	return make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/8))
+	slots := runtime.GOMAXPROCS(0) / 8
+	if slots < 2 {
+		return nil
+	}
+	return make(chan struct{}, slots)
 }
 
-// acquireTrialSlot waits for a free household slot and releases it when the
-// test ends.
+// acquireTrialSlot waits for a free household slot, when slots bounds them, and
+// releases it when the test ends.
 func acquireTrialSlot(t *testing.T, slots chan struct{}) {
 	t.Helper()
+	if slots == nil {
+		return
+	}
 	slots <- struct{}{}
 	t.Cleanup(func() { <-slots })
 }
