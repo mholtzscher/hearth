@@ -24,8 +24,9 @@ func TestDeviceFactWildcardsMatchProtocol(t *testing.T) {
 		t.Fatalf("EntityDeviceFactsWildcard() = %q, %v, want %q", gotEntityWildcard, err, wantEntityWildcard)
 	}
 	families := map[natswire.DeviceFactFamily]string{
-		natswire.DeviceFactFamilyObservation: "hearth.v1.core.fact.entity.*.observation.>",
-		natswire.DeviceFactFamilyEntityEvent: "hearth.v1.core.fact.entity.*.entity-event.>",
+		natswire.DeviceFactFamilyObservation:  "hearth.v1.core.fact.entity.*.observation.>",
+		natswire.DeviceFactFamilyEntityEvent:  "hearth.v1.core.fact.entity.*.entity-event.>",
+		natswire.DeviceFactFamilyAvailability: "hearth.v1.core.fact.entity.*.availability.>",
 	}
 	for family, want := range families {
 		got, familyErr := natswire.DeviceFactFamilyWildcard(family)
@@ -60,6 +61,24 @@ func TestDeviceFactSubjectsCoverEveryFamilyAndVariant(t *testing.T) {
 			family:  natswire.DeviceFactFamilyEntityEvent,
 			variant: "single_press",
 			want:    "hearth.v1.core.fact.entity." + factEntityID + ".entity-event.single_press",
+		},
+		{
+			name:    "availability unavailable",
+			family:  natswire.DeviceFactFamilyAvailability,
+			variant: natswire.AvailabilityFactUnavailable,
+			want:    "hearth.v1.core.fact.entity." + factEntityID + ".availability.unavailable",
+		},
+		{
+			name:    "availability unknown",
+			family:  natswire.DeviceFactFamilyAvailability,
+			variant: natswire.AvailabilityFactUnknown,
+			want:    "hearth.v1.core.fact.entity." + factEntityID + ".availability.unknown",
+		},
+		{
+			name:    "availability available",
+			family:  natswire.DeviceFactFamilyAvailability,
+			variant: natswire.AvailabilityFactAvailable,
+			want:    "hearth.v1.core.fact.entity." + factEntityID + ".availability.available",
 		},
 	}
 	for _, test := range tests {
@@ -98,6 +117,9 @@ func TestDeviceFactSubjectBuildersRejectUnsafeInput(t *testing.T) {
 		natswire.DeviceFactFamilyEntityEvent: {
 			"", "Single Press", "single.press", "single>press", "*", strings.Repeat("a", 64),
 		},
+		natswire.DeviceFactFamilyAvailability: {
+			"", "available ", "Available", "*", "unavailable>", "unknown.extra",
+		},
 	}
 	for family, variants := range invalidVariants {
 		for _, variant := range variants {
@@ -119,8 +141,9 @@ func TestDeviceFactSubjectBuildersRejectUnsafeInput(t *testing.T) {
 	}
 	for _, entityID := range invalidEntityIDs {
 		for family, variant := range map[natswire.DeviceFactFamily]string{
-			natswire.DeviceFactFamilyObservation: natswire.ObservationFactApplied,
-			natswire.DeviceFactFamilyEntityEvent: "single_press",
+			natswire.DeviceFactFamilyObservation:  natswire.ObservationFactApplied,
+			natswire.DeviceFactFamilyEntityEvent:  "single_press",
+			natswire.DeviceFactFamilyAvailability: natswire.AvailabilityFactUnavailable,
 		} {
 			if _, err := buildDeviceFactSubject(natswire.DeviceFactRoute{
 				EntityID: entityID, Family: family, Variant: variant,
@@ -202,6 +225,8 @@ func buildDeviceFactSubject(route natswire.DeviceFactRoute) (string, error) {
 		return natswire.ObservationFactSubject(route.EntityID, route.Variant)
 	case natswire.DeviceFactFamilyEntityEvent:
 		return natswire.EntityEventFactSubject(route.EntityID, route.Variant)
+	case natswire.DeviceFactFamilyAvailability:
+		return natswire.AvailabilityFactSubject(route.EntityID, route.Variant)
 	}
 	return "", errors.New("unexpected Device Fact family")
 }

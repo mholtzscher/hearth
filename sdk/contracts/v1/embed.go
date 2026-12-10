@@ -27,6 +27,7 @@ const (
 	EntityEventSchemaID                         = "urn:hearth:schema:entity-event:v1"
 	ObservationFactSchemaID                     = "urn:hearth:schema:observation-fact:v1"
 	EntityEventFactSchemaID                     = "urn:hearth:schema:entity-event-fact:v1"
+	AvailabilityFactSchemaID                    = "urn:hearth:schema:availability-fact:v1"
 	CommandRequestSchemaID                      = "urn:hearth:schema:command-request:v1"
 	CommandResponseSchemaID                     = "urn:hearth:schema:command-response:v1"
 	EntityEnablementRequestSchemaID             = "urn:hearth:schema:entity-enablement-request:v1"
@@ -66,6 +67,7 @@ func SchemaFiles() map[string]string {
 		EntityEventSchemaID:                         "entity-event.schema.json",
 		ObservationFactSchemaID:                     "observation-fact.schema.json",
 		EntityEventFactSchemaID:                     "entity-event-fact.schema.json",
+		AvailabilityFactSchemaID:                    "availability-fact.schema.json",
 		CommandRequestSchemaID:                      "command-request.schema.json",
 		CommandResponseSchemaID:                     "command-response.schema.json",
 		EntityEnablementRequestSchemaID:             "entity-enablement-request.schema.json",

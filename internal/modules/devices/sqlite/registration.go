@@ -42,7 +42,14 @@ func (repository *DeviceRepository) RegisterBinding(
 	if err != nil {
 		return devices.Binding{}, err
 	}
-	entityBindings, err := applyEntityReconciliations(ctx, queries, params, deviceID, updatedAt, reconciliations)
+	entityBindings, err := repository.applyEntityReconciliations(
+		ctx,
+		queries,
+		params,
+		deviceID,
+		updatedAt,
+		reconciliations,
+	)
 	if err != nil {
 		return devices.Binding{}, err
 	}
@@ -195,7 +202,7 @@ func prepareEntityReconciliation(
 	return reconciliation, nil
 }
 
-func applyEntityReconciliations(
+func (repository *DeviceRepository) applyEntityReconciliations(
 	ctx context.Context,
 	queries *dbsqlc.Queries,
 	params devices.RegisterBindingParams,
@@ -205,7 +212,7 @@ func applyEntityReconciliations(
 ) ([]devices.EntityBinding, error) {
 	bindings := make([]devices.EntityBinding, len(reconciliations))
 	for index, reconciliation := range reconciliations {
-		binding, err := applyEntityReconciliation(ctx, queries, params, deviceID, updatedAt, reconciliation)
+		binding, err := repository.applyEntityReconciliation(ctx, queries, params, deviceID, updatedAt, reconciliation)
 		if err != nil {
 			return nil, err
 		}
@@ -214,7 +221,7 @@ func applyEntityReconciliations(
 	return bindings, nil
 }
 
-func applyEntityReconciliation(
+func (repository *DeviceRepository) applyEntityReconciliation(
 	ctx context.Context,
 	queries *dbsqlc.Queries,
 	params devices.RegisterBindingParams,
@@ -237,7 +244,14 @@ func applyEntityReconciliation(
 			return devices.EntityBinding{}, mapRegistrationWriteError("update entity external ID", err)
 		}
 	} else {
-		if err := createRegistrationEntity(ctx, queries, params, deviceID, updatedAt, reconciliation); err != nil {
+		if err := repository.createRegistrationEntity(
+			ctx,
+			queries,
+			params,
+			deviceID,
+			updatedAt,
+			reconciliation,
+		); err != nil {
 			return devices.EntityBinding{}, err
 		}
 	}
@@ -246,7 +260,7 @@ func applyEntityReconciliation(
 	}, nil
 }
 
-func createRegistrationEntity(
+func (repository *DeviceRepository) createRegistrationEntity(
 	ctx context.Context,
 	queries *dbsqlc.Queries,
 	params devices.RegisterBindingParams,
@@ -269,12 +283,12 @@ func createRegistrationEntity(
 	}); err != nil {
 		return mapRegistrationWriteError("create entity mapping", err)
 	}
-	return createEntityAvailabilityBaseline(
+	return repository.createEntityAvailabilityBaseline(
 		ctx, queries, params.AdapterID, reconciliation.entityID, updatedAt,
 	)
 }
 
-func createEntityAvailabilityBaseline(
+func (repository *DeviceRepository) createEntityAvailabilityBaseline(
 	ctx context.Context,
 	queries *dbsqlc.Queries,
 	adapterID string,
@@ -289,7 +303,7 @@ func createEntityAvailabilityBaseline(
 	if err != nil {
 		return err
 	}
-	return recomputeEffectiveAvailability(ctx, queries, adapterID, entityID, snapshot, at, "")
+	return repository.recomputeEffectiveAvailability(ctx, queries, adapterID, entityID, snapshot, at, "")
 }
 
 func reconciliationEnabled(reconciliation entityReconciliation) bool {

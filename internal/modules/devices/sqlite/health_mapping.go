@@ -12,6 +12,7 @@ import (
 const (
 	healthSourceCore                = "core"
 	availabilitySourceAdapterHealth = "adapter_health"
+	availabilitySourceEntityReport  = "entity_report"
 )
 
 type sqliteTransition struct {

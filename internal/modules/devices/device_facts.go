@@ -22,7 +22,30 @@ type DeviceFactFamily string
 const (
 	DeviceFactFamilyObservation DeviceFactFamily = "observation"
 	DeviceFactFamilyEntityEvent DeviceFactFamily = "entity-event"
+	// DeviceFactFamilyAvailability reports one effective Entity availability change.
+	DeviceFactFamilyAvailability DeviceFactFamily = "availability"
 )
+
+// availabilityFactCausationPrefix names the retained health transition one
+// Availability Fact reports. The receive order is the transition's stable
+// identity: it is assigned by the same transaction that commits the change.
+const availabilityFactCausationPrefix = "hlt_"
+
+// AvailabilityFactCausationID renders the causation identity of one effective
+// availability change from its retained health transition receive order.
+func AvailabilityFactCausationID(receiveOrder int64) string {
+	return fmt.Sprintf("%s%d", availabilityFactCausationPrefix, receiveOrder)
+}
+
+// ParseEntityAvailabilityStatus validates one effective availability status
+// token. It is the closed vocabulary an Availability Fact may report.
+func ParseEntityAvailabilityStatus(value string) (EntityAvailabilityStatus, error) {
+	switch EntityAvailabilityStatus(value) {
+	case EntityAvailabilityAvailable, EntityAvailabilityUnavailable, EntityAvailabilityUnknown:
+		return EntityAvailabilityStatus(value), nil
+	}
+	return "", fmt.Errorf("invalid Entity availability status %q", value)
+}
 
 const (
 	// deviceFactTraceparentMaxBytes bounds one persisted W3C traceparent. A
@@ -149,6 +172,24 @@ type EntityEventFact struct {
 	Trace         DeviceFactTraceContext
 }
 
+// AvailabilityFact is the canonical projection of one committed effective
+// Entity availability change. PreviousStatus is empty when the change was the
+// Entity's first effective status. ReceiveOrder is the retained health
+// transition that carries the change. ID and CreatedAt identify the pending
+// fact itself.
+type AvailabilityFact struct {
+	ID             DeviceFactID
+	EntityID       EntityID
+	Status         EntityAvailabilityStatus
+	PreviousStatus EntityAvailabilityStatus // empty means no preceding effective status
+	Source         string                   // core, entity_report or adapter_health
+	ReasonCode     string                   // empty when the status carries none
+	ReceiveOrder   int64
+	ObservedAt     time.Time // Devices application time
+	CorrelationID  CorrelationID
+	CreatedAt      time.Time // Core commit time, published as emitted_at
+}
+
 // DeviceFactFamily reports which evidence this fact reports, so a holder of one
 // pending fact can route it without knowing the concrete family.
 func (ObservationFact) DeviceFactFamily() DeviceFactFamily { return DeviceFactFamilyObservation }
@@ -156,14 +197,19 @@ func (ObservationFact) DeviceFactFamily() DeviceFactFamily { return DeviceFactFa
 // DeviceFactFamily reports which evidence this fact reports.
 func (EntityEventFact) DeviceFactFamily() DeviceFactFamily { return DeviceFactFamilyEntityEvent }
 
+// DeviceFactFamily reports which evidence this fact reports.
+func (AvailabilityFact) DeviceFactFamily() DeviceFactFamily { return DeviceFactFamilyAvailability }
+
 func (ObservationFact) deviceFact() {}
 
 func (EntityEventFact) deviceFact() {}
 
-// DeviceFact is exactly one typed fact: either an ObservationFact or an
-// EntityEventFact. The unexported method seals the set, so a pending fact
-// always carries one of the two canonical projections and never an opaque
-// payload or a third family.
+func (AvailabilityFact) deviceFact() {}
+
+// DeviceFact is exactly one typed fact: an ObservationFact, an EntityEventFact
+// or an AvailabilityFact. The unexported method seals the set, so a pending fact
+// always carries one of the canonical projections and never an opaque payload
+// or a fourth family.
 type DeviceFact interface {
 	DeviceFactFamily() DeviceFactFamily
 	deviceFact()

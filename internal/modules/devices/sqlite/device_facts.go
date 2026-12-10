@@ -159,6 +159,63 @@ func (repository *DeviceRepository) queueAcceptedEntityEventDeviceFact(
 	return &factID, nil
 }
 
+// queueAvailabilityDeviceFact durably enqueues the pending Device Fact for one
+// effective availability change inside the transaction that wrote the change,
+// returning no identity because the caller only needs the commit to fail as a
+// unit. The caller queues only when the effective status, source and reason
+// changed, so a recomputation with no effective change inserts no row.
+func (repository *DeviceRepository) queueAvailabilityDeviceFact(
+	ctx context.Context,
+	queries *dbsqlc.Queries,
+	entityID devices.EntityID,
+	value effectiveAvailability,
+	previousStatus devices.EntityAvailabilityStatus,
+	receiveOrder int64,
+	observedAt time.Time,
+) error {
+	if receiveOrder < 1 {
+		return errors.New("queue availability device fact: transition receive order is not positive")
+	}
+	if _, err := devices.ParseEntityAvailabilityStatus(string(value.status)); err != nil {
+		return fmt.Errorf("queue availability device fact: %w", err)
+	}
+	if previousStatus != "" {
+		if _, err := devices.ParseEntityAvailabilityStatus(string(previousStatus)); err != nil {
+			return fmt.Errorf("queue availability device fact: previous status: %w", err)
+		}
+	}
+	factID, err := repository.mintDeviceFactID()
+	if err != nil {
+		return err
+	}
+	correlationID, err := repository.correlationID()
+	if err != nil {
+		return fmt.Errorf("mint availability device fact correlation ID: %w", err)
+	}
+	if _, err = devices.ParseCorrelationID(string(correlationID)); err != nil {
+		return fmt.Errorf("mint availability device fact correlation ID: %w", err)
+	}
+	if insertErr := queries.InsertAvailabilityDeviceFact(
+		ctx,
+		dbsqlc.InsertAvailabilityDeviceFactParams{
+			FactID:                     string(factID),
+			EntityID:                   string(entityID),
+			Variant:                    string(value.status),
+			SourceID:                   devices.AvailabilityFactCausationID(receiveOrder),
+			CorrelationID:              string(correlationID),
+			CreatedAt:                  formatTime(observedAt),
+			AvailabilityPreviousStatus: nullableText(string(previousStatus)),
+			AvailabilitySource:         nullableText(value.source),
+			AvailabilityReasonCode:     value.reason,
+			AvailabilityReceiveOrder:   sql.NullInt64{Int64: receiveOrder, Valid: true},
+			ObservedAt:                 sql.NullString{String: formatTime(observedAt), Valid: true},
+		},
+	); insertErr != nil {
+		return fmt.Errorf("insert availability device fact: %w", insertErr)
+	}
+	return nil
+}
+
 // mintDeviceFactID mints one stable fact identity and validates it before it
 // reaches SQLite, so a defect in the generator fails the transaction that would
 // have carried it instead of persisting a row no relay can publish.

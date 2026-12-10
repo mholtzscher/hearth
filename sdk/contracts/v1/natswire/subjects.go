@@ -83,6 +83,8 @@ type DeviceFactFamily string
 const (
 	DeviceFactFamilyObservation DeviceFactFamily = "observation"
 	DeviceFactFamilyEntityEvent DeviceFactFamily = "entity-event"
+	// DeviceFactFamilyAvailability reports one effective Entity availability change.
+	DeviceFactFamilyAvailability DeviceFactFamily = "availability"
 )
 
 // DeviceFact variants. These closed vocabularies mirror the strict fact
@@ -90,6 +92,10 @@ const (
 const (
 	ObservationFactApplied   = "applied"
 	ObservationFactUnchanged = "unchanged"
+
+	AvailabilityFactAvailable   = "available"
+	AvailabilityFactUnavailable = "unavailable"
+	AvailabilityFactUnknown     = "unknown"
 )
 
 // DeviceFactRoute is the routing identity carried by one concrete Device Fact
@@ -258,6 +264,12 @@ func EntityEventFactSubject(entityID, name string) (string, error) {
 	return deviceFactSubject(entityID, DeviceFactFamilyEntityEvent, name)
 }
 
+// AvailabilityFactSubject builds the subject for one effective Entity
+// availability change. The status is the effective status after the change.
+func AvailabilityFactSubject(entityID, status string) (string, error) {
+	return deviceFactSubject(entityID, DeviceFactFamilyAvailability, status)
+}
+
 // ParseDeviceFactSubject parses one concrete Device Fact subject. Wildcards,
 // unknown families and variants, noncanonical Entity IDs and any subject whose
 // tokens do not round-trip are rejected. Callers must compare the returned
@@ -298,7 +310,7 @@ func deviceFactSubject(entityID string, family DeviceFactFamily, variant string)
 
 func validateDeviceFactFamily(family DeviceFactFamily) error {
 	switch family {
-	case DeviceFactFamilyObservation, DeviceFactFamilyEntityEvent:
+	case DeviceFactFamilyObservation, DeviceFactFamilyEntityEvent, DeviceFactFamilyAvailability:
 		return nil
 	}
 	return fmt.Errorf("invalid Device Fact family %q", family)
@@ -313,6 +325,11 @@ func validateDeviceFactVariant(family DeviceFactFamily, variant string) error {
 	case DeviceFactFamilyEntityEvent:
 		if !slugPattern.MatchString(variant) {
 			return fmt.Errorf("invalid Entity Event fact name %q", variant)
+		}
+	case DeviceFactFamilyAvailability:
+		if variant != AvailabilityFactAvailable && variant != AvailabilityFactUnavailable &&
+			variant != AvailabilityFactUnknown {
+			return fmt.Errorf("invalid availability fact status %q", variant)
 		}
 	}
 	return nil

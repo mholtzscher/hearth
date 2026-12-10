@@ -18,6 +18,7 @@ func TestForecastMigrationAllowsSnapshotAndNextObservation(t *testing.T) {
 	ctx := context.Background()
 	database := dbtest.OpenAtVersion(t, filepath.Join(t.TempDir(), "forecast.db"), 31)
 	addHistoricalRetiredAt(t, database)
+	applyAvailabilityFactsMigration(t, database)
 	catalog := firstLightCatalog(t)
 	repository := NewDeviceRepository(database, catalog)
 	claimedAt := time.Date(2026, 8, 20, 0, 0, 0, 0, time.UTC)
@@ -36,6 +37,7 @@ func TestForecastMigrationAllowsSnapshotAndNextObservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	entity := binding.Entities[0].EntityID
+	clearDeviceFactOutbox(t, database)
 	at := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	const neutral = `{"periods":[{"starts_at":"2026-11-10T00:00:00Z","temperature":12.3}]}`
 	const legacy = `{"periods":[{"starts_at":"2026-11-10T00:00:00Z","temperature_c":12.3}]}`

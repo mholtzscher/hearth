@@ -441,6 +441,28 @@ func testObservationFact(
 	}
 }
 
+// testAvailabilityFact builds one canonical pending availability fact.
+func testAvailabilityFact(
+	t *testing.T,
+	entityID devices.EntityID,
+	status devices.EntityAvailabilityStatus,
+	observedAt time.Time,
+) devices.AvailabilityFact {
+	t.Helper()
+	return devices.AvailabilityFact{
+		ID:             mustDeviceFactID(t),
+		EntityID:       entityID,
+		Status:         status,
+		PreviousStatus: devices.EntityAvailabilityAvailable,
+		Source:         "adapter_health",
+		ReasonCode:     "adapter.simulator.offline",
+		ReceiveOrder:   42,
+		ObservedAt:     observedAt,
+		CorrelationID:  mustCorrelationID(t),
+		CreatedAt:      observedAt,
+	}
+}
+
 // testEntityEventFact builds one canonical pending Entity Event fact.
 func testEntityEventFact(
 	t *testing.T,
@@ -477,6 +499,8 @@ func pendingFactID(fact devices.DeviceFact) devices.DeviceFactID {
 	case devices.ObservationFact:
 		return typed.ID
 	case devices.EntityEventFact:
+		return typed.ID
+	case devices.AvailabilityFact:
 		return typed.ID
 	}
 	return ""

@@ -21,6 +21,7 @@ func TestObservationTimestampsMatchStateAndFactsWithoutLosingPrecision(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
+	clearDeviceFactOutbox(t, database)
 	base := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
 	var ids []devices.ObservationID
 	for _, nanos := range []time.Duration{0, 100 * time.Millisecond, 123456789 * time.Nanosecond} {

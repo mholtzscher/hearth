@@ -24,6 +24,49 @@ func (q *Queries) DeleteDeviceFact(ctx context.Context, arg DeleteDeviceFactPara
 	return err
 }
 
+const insertAvailabilityDeviceFact = `-- name: InsertAvailabilityDeviceFact :exec
+INSERT INTO device_facts_outbox (
+    fact_id, family, entity_id, variant, source_id, correlation_id, created_at,
+    traceparent, tracestate, availability_previous_status, availability_source,
+    availability_reason_code, availability_receive_order, observed_at
+) VALUES (?, 'availability', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type InsertAvailabilityDeviceFactParams struct {
+	FactID                     string
+	EntityID                   string
+	Variant                    string
+	SourceID                   string
+	CorrelationID              string
+	CreatedAt                  string
+	Traceparent                string
+	Tracestate                 string
+	AvailabilityPreviousStatus sql.NullString
+	AvailabilitySource         sql.NullString
+	AvailabilityReasonCode     sql.NullString
+	AvailabilityReceiveOrder   sql.NullInt64
+	ObservedAt                 sql.NullString
+}
+
+func (q *Queries) InsertAvailabilityDeviceFact(ctx context.Context, arg InsertAvailabilityDeviceFactParams) error {
+	_, err := q.db.ExecContext(ctx, insertAvailabilityDeviceFact,
+		arg.FactID,
+		arg.EntityID,
+		arg.Variant,
+		arg.SourceID,
+		arg.CorrelationID,
+		arg.CreatedAt,
+		arg.Traceparent,
+		arg.Tracestate,
+		arg.AvailabilityPreviousStatus,
+		arg.AvailabilitySource,
+		arg.AvailabilityReasonCode,
+		arg.AvailabilityReceiveOrder,
+		arg.ObservedAt,
+	)
+	return err
+}
+
 const insertEntityEventDeviceFact = `-- name: InsertEntityEventDeviceFact :exec
 INSERT INTO device_facts_outbox (
     fact_id, family, entity_id, variant, source_id, correlation_id, created_at,
@@ -106,7 +149,7 @@ func (q *Queries) InsertObservationDeviceFact(ctx context.Context, arg InsertObs
 }
 
 const listPendingDeviceFacts = `-- name: ListPendingDeviceFacts :many
-SELECT enqueue_order, fact_id, family, entity_id, variant, source_id, correlation_id, created_at, traceparent, tracestate, value_json, adapter_received_at, source_updated_at, observed_at, reported_at, received_at, recorded_at, previous_value_json
+SELECT enqueue_order, fact_id, family, entity_id, variant, source_id, correlation_id, created_at, traceparent, tracestate, value_json, adapter_received_at, source_updated_at, observed_at, reported_at, received_at, recorded_at, previous_value_json, availability_previous_status, availability_source, availability_reason_code, availability_receive_order
 FROM device_facts_outbox
 ORDER BY enqueue_order
 LIMIT ?
@@ -144,6 +187,10 @@ func (q *Queries) ListPendingDeviceFacts(ctx context.Context, arg ListPendingDev
 			&i.ReceivedAt,
 			&i.RecordedAt,
 			&i.PreviousValueJson,
+			&i.AvailabilityPreviousStatus,
+			&i.AvailabilitySource,
+			&i.AvailabilityReasonCode,
+			&i.AvailabilityReceiveOrder,
 		); err != nil {
 			return nil, err
 		}

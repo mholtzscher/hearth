@@ -245,24 +245,28 @@ type DeviceAdapterHealthProjection struct {
 }
 
 type DeviceFactsOutbox struct {
-	EnqueueOrder      int64
-	FactID            string
-	Family            string
-	EntityID          string
-	Variant           string
-	SourceID          string
-	CorrelationID     string
-	CreatedAt         string
-	Traceparent       string
-	Tracestate        string
-	ValueJson         sql.NullString
-	AdapterReceivedAt sql.NullString
-	SourceUpdatedAt   sql.NullString
-	ObservedAt        sql.NullString
-	ReportedAt        sql.NullString
-	ReceivedAt        sql.NullString
-	RecordedAt        sql.NullString
-	PreviousValueJson sql.NullString
+	EnqueueOrder               int64
+	FactID                     string
+	Family                     string
+	EntityID                   string
+	Variant                    string
+	SourceID                   string
+	CorrelationID              string
+	CreatedAt                  string
+	Traceparent                string
+	Tracestate                 string
+	ValueJson                  sql.NullString
+	AdapterReceivedAt          sql.NullString
+	SourceUpdatedAt            sql.NullString
+	ObservedAt                 sql.NullString
+	ReportedAt                 sql.NullString
+	ReceivedAt                 sql.NullString
+	RecordedAt                 sql.NullString
+	PreviousValueJson          sql.NullString
+	AvailabilityPreviousStatus sql.NullString
+	AvailabilitySource         sql.NullString
+	AvailabilityReasonCode     sql.NullString
+	AvailabilityReceiveOrder   sql.NullInt64
 }
 
 type DeviceTag struct {

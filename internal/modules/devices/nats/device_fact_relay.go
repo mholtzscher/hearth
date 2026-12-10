@@ -94,6 +94,8 @@ func (source *deviceFactSource) Delete(ctx context.Context, item devices.Pending
 		return source.store.DeleteDeviceFact(ctx, fact.ID)
 	case devices.EntityEventFact:
 		return source.store.DeleteDeviceFact(ctx, fact.ID)
+	case devices.AvailabilityFact:
+		return source.store.DeleteDeviceFact(ctx, fact.ID)
 	default:
 		return errors.New("unknown device fact family")
 	}
@@ -117,6 +119,10 @@ func (source *deviceFactSource) report(ctx context.Context, failure outbox.Deliv
 		case devices.EntityEventFact:
 			attributes = append(attributes, slog.String("family", string(fact.DeviceFactFamily())),
 				slog.String("event_id", string(fact.EventID)))
+		case devices.AvailabilityFact:
+			attributes = append(attributes, slog.String("family", string(fact.DeviceFactFamily())),
+				slog.String("entity_id", string(fact.EntityID)),
+				slog.Int64("receive_order", fact.ReceiveOrder))
 		}
 	}
 	source.logger.LogAttrs(ctx, slog.LevelWarn, "device fact relay retry", attributes...)
@@ -144,6 +150,8 @@ func deviceFactSourceIDAttr(family devices.DeviceFactFamily, sourceID string) sl
 		return slog.String("observation_id", sourceID)
 	case devices.DeviceFactFamilyEntityEvent:
 		return slog.String("event_id", sourceID)
+	case devices.DeviceFactFamilyAvailability:
+		return slog.String("transition_id", sourceID)
 	}
 	return slog.String("source_id", sourceID)
 }

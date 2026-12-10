@@ -28,6 +28,7 @@ func TestDeviceFactFamiliesMatchEmbeddedSchemas(t *testing.T) {
 	families := []natswire.DeviceFactFamily{
 		natswire.DeviceFactFamilyObservation,
 		natswire.DeviceFactFamilyEntityEvent,
+		natswire.DeviceFactFamilyAvailability,
 	}
 	files := contractsv1.SchemaFiles()
 	factSchemas := 0
@@ -60,15 +61,18 @@ func TestDeviceFactFamilyVocabularyMatchesWireFamilies(t *testing.T) {
 		[]string{
 			string(devices.DeviceFactFamilyObservation),
 			string(devices.DeviceFactFamilyEntityEvent),
+			string(devices.DeviceFactFamilyAvailability),
 		},
 		[]string{
 			string(natswire.DeviceFactFamilyObservation),
 			string(natswire.DeviceFactFamilyEntityEvent),
+			string(natswire.DeviceFactFamilyAvailability),
 		},
 	)
 	for _, family := range []devices.DeviceFactFamily{
 		devices.DeviceFactFamilyObservation,
 		devices.DeviceFactFamilyEntityEvent,
+		devices.DeviceFactFamilyAvailability,
 	} {
 		schemaID := "urn:hearth:schema:" + string(family) + "-fact:v1"
 		if _, ok := contractsv1.SchemaFiles()[schemaID]; !ok {
@@ -89,6 +93,22 @@ func TestDeviceFactVocabularyMatchesSchemasAndDomain(t *testing.T) {
 		[]string{natswire.ObservationFactApplied, natswire.ObservationFactUnchanged},
 		schemaEnum(t, embeddedSchemaDocument(t, contractsv1.ObservationFactSchemaID),
 			"properties", "data", "properties", "disposition", "enum"),
+	)
+	assertSameStringSet(
+		t,
+		"Availability fact statuses",
+		[]string{
+			string(devices.EntityAvailabilityAvailable),
+			string(devices.EntityAvailabilityUnavailable),
+			string(devices.EntityAvailabilityUnknown),
+		},
+		[]string{
+			natswire.AvailabilityFactAvailable,
+			natswire.AvailabilityFactUnavailable,
+			natswire.AvailabilityFactUnknown,
+		},
+		schemaEnum(t, embeddedSchemaDocument(t, contractsv1.AvailabilityFactSchemaID),
+			"properties", "data", "properties", "status", "enum"),
 	)
 }
 
@@ -215,6 +235,23 @@ func deviceFactAgreementCases() []deviceFactAgreementCase {
 				"recorded_at": "2026-08-20T12:34:56Z",
 			}),
 		},
+		{
+			name:         "effective availability",
+			entityID:     factTestEntityID,
+			family:       natswire.DeviceFactFamilyAvailability,
+			variant:      natswire.AvailabilityFactUnavailable,
+			variantField: "status",
+			schemaID:     contractsv1.AvailabilityFactSchemaID,
+			payload: availabilityFactPayload(map[string]any{
+				"entity_id":       factTestEntityID,
+				"status":          natswire.AvailabilityFactUnavailable,
+				"previous_status": natswire.AvailabilityFactAvailable,
+				"source":          "adapter_health",
+				"reason_code":     "adapter.simulator.offline",
+				"receive_order":   42,
+				"observed_at":     "2026-08-20T12:34:56Z",
+			}),
+		},
 	}
 }
 
@@ -224,6 +261,8 @@ func buildDeviceFactSubject(entityID string, family natswire.DeviceFactFamily, v
 		return natswire.ObservationFactSubject(entityID, variant)
 	case natswire.DeviceFactFamilyEntityEvent:
 		return natswire.EntityEventFactSubject(entityID, variant)
+	case natswire.DeviceFactFamilyAvailability:
+		return natswire.AvailabilityFactSubject(entityID, variant)
 	}
 	return "", errors.New("unexpected Device Fact family")
 }
@@ -290,6 +329,10 @@ func observationFactPayload(data map[string]any) map[string]any {
 
 func entityEventFactPayload(data map[string]any) map[string]any {
 	return factTestEnvelope(contractsv1.EntityEventFactSchemaID, factTestEventID, data)
+}
+
+func availabilityFactPayload(data map[string]any) map[string]any {
+	return factTestEnvelope(contractsv1.AvailabilityFactSchemaID, "hlt_42", data)
 }
 
 func factTestEnvelope(schemaID, causationID string, data map[string]any) map[string]any {
