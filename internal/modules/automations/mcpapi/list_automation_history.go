@@ -116,7 +116,7 @@ func causeSource(cause automations.AdmissionCause) string {
 		return string(automations.RunSourceInvocation)
 	case automations.DeviceFactCause:
 		return "device_fact"
-	case automations.HeldStateCause:
+	case automations.HeldStateCause, automations.HeldBaselineCause:
 		return "held_state"
 	default:
 		panic("invalid retained admission cause")

@@ -26,12 +26,13 @@ var (
 // AutomationRepository persists automation definitions, admission, execution, and
 // history. Run and Skip identities are minted inside their admission transaction.
 type AutomationRepository struct {
-	database        *sql.DB
-	queries         *dbsqlc.Queries
-	now             func() time.Time
-	newAutomationID func() (automations.AutomationID, error)
-	newRunID        func() (automations.RunID, error)
-	newSkipID       func() (automations.SkipID, error)
+	database          *sql.DB
+	queries           *dbsqlc.Queries
+	now               func() time.Time
+	householdLocation *time.Location
+	newAutomationID   func() (automations.AutomationID, error)
+	newRunID          func() (automations.RunID, error)
+	newSkipID         func() (automations.SkipID, error)
 }
 
 // NewAutomationRepository uses a migrated Core database.
@@ -41,12 +42,13 @@ func NewAutomationRepository(
 ) *AutomationRepository {
 	dependencies = dependencies.WithDefaults()
 	return &AutomationRepository{
-		database:        database,
-		queries:         dbsqlc.New(database),
-		now:             dependencies.Now,
-		newAutomationID: dependencies.NewAutomationID,
-		newRunID:        dependencies.NewRunID,
-		newSkipID:       dependencies.NewSkipID,
+		database:          database,
+		queries:           dbsqlc.New(database),
+		now:               dependencies.Now,
+		householdLocation: dependencies.HouseholdLocation,
+		newAutomationID:   dependencies.NewAutomationID,
+		newRunID:          dependencies.NewRunID,
+		newSkipID:         dependencies.NewSkipID,
 	}
 }
 

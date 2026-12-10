@@ -738,10 +738,9 @@ func TestScheduleFactHeldAndManualAdmissionConcurrency(t *testing.T) {
 		_, admissionErr := repository.AdmitDeviceFact(
 			ctx,
 			fact,
-			stateSnapshotWith(),
+			stateSnapshotWith(), nil,
 			at.Add(time.Minute),
-			at.Add(-time.Minute),
-		)
+			at.Add(-time.Minute))
 		errorsSeen <- admissionErr
 	}()
 	go func() {
@@ -749,11 +748,10 @@ func TestScheduleFactHeldAndManualAdmissionConcurrency(t *testing.T) {
 		<-start
 		_, _, admissionErr := repository.AdmitDueHeldStates(
 			ctx,
-			stateSnapshotWith(),
+			stateSnapshotWith(), nil,
 			at.Add(time.Minute),
 			at.Add(time.Minute),
-			100,
-		)
+			100)
 		errorsSeen <- admissionErr
 	}()
 	close(start)

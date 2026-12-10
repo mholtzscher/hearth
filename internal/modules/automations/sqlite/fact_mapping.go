@@ -83,7 +83,8 @@ func storedFactColumns(cause automations.AdmissionCause) storedFact {
 	switch cause := cause.(type) {
 	case automations.DeviceFactCause:
 		fact = cause.Fact
-	case automations.ManualCause, automations.HeldStateCause, automations.ScheduleCause, automations.InvocationCause:
+	case automations.ManualCause, automations.HeldStateCause, automations.HeldBaselineCause,
+		automations.ScheduleCause, automations.InvocationCause:
 		return storedFact{}
 	default:
 		return storedFact{}
@@ -112,6 +113,8 @@ func storedFactColumns(cause automations.AdmissionCause) storedFact {
 	return stored
 }
 
+//
+//nolint:gocognit // The persisted source matrix is explicit so each mismatch stays visible.
 func causeFromRow(row historySummaryRow, source automations.RunSource) (automations.AdmissionCause, error) {
 	fact, err := factFromRow(row)
 	if err != nil {
@@ -136,7 +139,11 @@ func causeFromRow(row historySummaryRow, source automations.RunSource) (automati
 		}
 	case automations.RunSourceHeldState:
 		if fact == nil && held != nil {
-			return automations.HeldStateCause{Evidence: *held}, nil
+			heldCause, causeErr := holdCauseFromRow(row, *held)
+			if causeErr != nil {
+				return nil, causeErr
+			}
+			return heldCause, nil
 		}
 	case automations.RunSourceSchedule:
 		if fact == nil && held == nil {

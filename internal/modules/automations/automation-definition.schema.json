@@ -116,6 +116,25 @@
           {
             "type": "object",
             "additionalProperties": false,
+            "required": ["id", "kind", "entity_id", "value_pointer", "direction", "deviations", "for_seconds"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$" },
+              "kind": { "const": "held_baseline" },
+              "entity_id": { "type": "string", "minLength": 1 },
+              "value_pointer": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^(/[a-z][a-z0-9_]*)?$",
+                "description": "RFC 6901 JSON Pointer into the Observation value that selects one catalogued numeric field. Use an empty string for a scalar value."
+              },
+              "direction": { "enum": ["above", "below"] },
+              "deviations": { "type": "number", "minimum": 2, "maximum": 10 },
+              "for_seconds": { "type": "integer", "minimum": 1, "maximum": 2592000 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
             "required": ["id", "kind", "expression"],
             "properties": {
               "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$" },

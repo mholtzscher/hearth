@@ -40,6 +40,16 @@ func newRunValues(run Run) (*runValues, error) {
 			"due_at":     cause.Evidence.DueAt,
 		}
 		trigger["evidence"] = detail
+	case HeldBaselineCause:
+		detail = map[string]any{
+			"trigger_id": cause.Evidence.TriggerID,
+			"started_at": cause.Evidence.StartedAt,
+			"due_at":     cause.Evidence.DueAt,
+			"value":      cause.Evidence.Value,
+			"threshold":  cause.Evidence.Threshold,
+		}
+		trigger["kind"] = string(TriggerKindHeldBaseline)
+		trigger["evidence"] = detail
 	case DeviceFactCause:
 		switch fact := cause.Fact.(type) {
 		case ObservationFact:

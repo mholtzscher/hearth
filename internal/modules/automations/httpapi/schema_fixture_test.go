@@ -135,7 +135,7 @@ func assertTriggerInputConstraints(t *testing.T, name string, triggers map[strin
 	t.Helper()
 	items := schemaObject(t, name+" triggers items", triggers["items"])
 	branches := schemaArray(t, name+" triggers oneOf", items["oneOf"])
-	observation, entityEvent, heldState, cron := false, false, false, false
+	observation, entityEvent, heldState, heldBaseline, cron := false, false, false, false, false
 	for _, branch := range branches {
 		object := schemaObject(t, name+" trigger branch", branch)
 		branchProperties := schemaObject(
@@ -164,13 +164,22 @@ func assertTriggerInputConstraints(t *testing.T, name string, triggers map[strin
 			entityEvent = true
 		}
 		if _, present := branchProperties["for_seconds"]; present {
-			heldState = true
-			assertHeldStateInputConstraints(t, name, branchProperties)
+			kind := schemaObject(t, name+" held kind", branchProperties["kind"])
+			switch kind["const"] {
+			case "held_state":
+				heldState = true
+				assertHeldStateInputConstraints(t, name, branchProperties)
+			case "held_baseline":
+				heldBaseline = true
+				assertHeldBaselineInputConstraints(t, name, branchProperties)
+			default:
+				t.Fatalf("%s held Trigger kind = %#v", name, kind)
+			}
 		}
 	}
-	if !observation || !entityEvent || !heldState || !cron || len(branches) != 4 {
+	if !observation || !entityEvent || !heldState || !heldBaseline || !cron || len(branches) != 5 {
 		t.Fatalf(
-			"%s triggers schema branches = %#v, want Observation, Entity Event, held state, and cron",
+			"%s triggers schema branches = %#v, want Observation, Entity Event, held state, held baseline, and cron",
 			name,
 			branches,
 		)
@@ -186,5 +195,29 @@ func assertHeldStateInputConstraints(t *testing.T, name string, properties map[s
 	kind := schemaObject(t, name+" held kind", properties["kind"])
 	if kind["const"] != "held_state" {
 		t.Fatalf("%s held kind schema = %#v", name, kind)
+	}
+}
+
+func assertHeldBaselineInputConstraints(t *testing.T, name string, properties map[string]any) {
+	t.Helper()
+	forSeconds := schemaObject(t, name+" baseline for_seconds", properties["for_seconds"])
+	if forSeconds["minimum"] != float64(1) || forSeconds["maximum"] != float64(2592000) {
+		t.Fatalf("%s held baseline duration schema = %#v", name, forSeconds)
+	}
+	kind := schemaObject(t, name+" baseline kind", properties["kind"])
+	if kind["const"] != "held_baseline" {
+		t.Fatalf("%s held baseline kind schema = %#v", name, kind)
+	}
+	deviations := schemaObject(t, name+" baseline deviations", properties["deviations"])
+	if deviations["minimum"] != float64(2) || deviations["maximum"] != float64(10) {
+		t.Fatalf("%s held baseline deviations schema = %#v", name, deviations)
+	}
+	direction := schemaObject(t, name+" baseline direction", properties["direction"])
+	enum := schemaStringSet(t, name+" baseline direction enum", direction["enum"])
+	if !enum["above"] || !enum["below"] {
+		t.Fatalf("%s held baseline direction enum = %#v", name, enum)
+	}
+	if _, present := properties["value_pointer"]; !present {
+		t.Fatalf("%s held baseline schema has no value_pointer: %#v", name, properties)
 	}
 }

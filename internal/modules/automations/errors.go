@@ -38,7 +38,27 @@ var (
 	// ErrAutomationConditionsBlocked reports that manual admission committed a
 	// Condition Skip instead of a Run.
 	ErrAutomationConditionsBlocked = errors.New("automation conditions prevented manual admission")
+	// ErrBaselineRequired reports Baseline keys the Service did not prepare before
+	// an admission transaction that needs them.
+	ErrBaselineRequired = errors.New("automation Baseline evidence is required")
 )
+
+// BaselineRequiredError reports a definition-edit race between the Service's
+// Baseline pre-read and the admission transaction. Keys carries the
+// transaction's complete missing set.
+type BaselineRequiredError struct {
+	Keys []BaselineKey
+}
+
+// Error reports the fixed class message without echoing Baseline identities.
+func (*BaselineRequiredError) Error() string {
+	return "automation Baseline evidence is required"
+}
+
+// Is matches [ErrBaselineRequired] for [errors.Is].
+func (*BaselineRequiredError) Is(target error) bool {
+	return target == ErrBaselineRequired
+}
 
 // ConditionSnapshotRequiredError reports a definition-edit race between the
 // Service's State pre-read and the admission transaction. RequiredEntityIDs

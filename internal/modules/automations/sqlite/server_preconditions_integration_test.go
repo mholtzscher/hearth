@@ -28,11 +28,11 @@ func TestCoreMetadataPreconditionsAreNotInvalidInput(t *testing.T) {
 	ctx := t.Context()
 	for name, check := range map[string]func() error{
 		"Fact admission time": func() error {
-			_, e := repository.AdmitDeviceFact(ctx, fact, devices.EntityStateSnapshot{}, time.Time{}, at)
+			_, e := repository.AdmitDeviceFact(ctx, fact, devices.EntityStateSnapshot{}, nil, time.Time{}, at)
 			return e
 		},
 		"Fact startup time": func() error {
-			_, e := repository.AdmitDeviceFact(ctx, fact, devices.EntityStateSnapshot{}, at, time.Time{})
+			_, e := repository.AdmitDeviceFact(ctx, fact, devices.EntityStateSnapshot{}, nil, at, time.Time{})
 			return e
 		},
 		"manual admission time": func() error {
@@ -51,11 +51,11 @@ func TestCoreMetadataPreconditionsAreNotInvalidInput(t *testing.T) {
 		},
 		"held selection time": func() error { _, e := repository.ListDueHeldStates(ctx, time.Time{}, 1); return e },
 		"held admission cutoff": func() error {
-			_, _, e := repository.AdmitDueHeldStates(ctx, devices.EntityStateSnapshot{}, time.Time{}, at, 1)
+			_, _, e := repository.AdmitDueHeldStates(ctx, devices.EntityStateSnapshot{}, nil, time.Time{}, at, 1)
 			return e
 		},
 		"held evaluation time": func() error {
-			_, _, e := repository.AdmitDueHeldStates(ctx, devices.EntityStateSnapshot{}, at, time.Time{}, 1)
+			_, _, e := repository.AdmitDueHeldStates(ctx, devices.EntityStateSnapshot{}, nil, at, time.Time{}, 1)
 			return e
 		},
 		"interruption time": func() error { return repository.InterruptRun(ctx, runID, time.Time{}) },
@@ -85,10 +85,9 @@ func TestCoreMetadataChecksPreserveInputValidation(t *testing.T) {
 	if _, err := repository.AdmitDeviceFact(
 		ctx,
 		nil,
-		devices.EntityStateSnapshot{},
+		devices.EntityStateSnapshot{}, nil,
 		time.Time{},
-		time.Time{},
-	); !errors.Is(
+		time.Time{}); !errors.Is(
 		err,
 		automations.ErrInvalidDeviceFact,
 	) {
@@ -101,7 +100,7 @@ func TestCoreMetadataChecksPreserveInputValidation(t *testing.T) {
 		},
 		"held selection limit": func() error { _, e := repository.ListDueHeldStates(ctx, time.Time{}, 0); return e },
 		"held admission limit": func() error {
-			_, _, e := repository.AdmitDueHeldStates(ctx, devices.EntityStateSnapshot{}, time.Time{}, time.Time{}, 0)
+			_, _, e := repository.AdmitDueHeldStates(ctx, devices.EntityStateSnapshot{}, nil, time.Time{}, time.Time{}, 0)
 			return e
 		},
 		"retention limit":       func() error { _, e := repository.DeleteHistoryBefore(ctx, time.Time{}, 0); return e },

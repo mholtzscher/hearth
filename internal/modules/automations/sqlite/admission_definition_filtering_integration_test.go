@@ -33,11 +33,18 @@ func TestEnabledTriggerlessDefinitionHasNoAutomaticAdmission(t *testing.T) {
 		t.Fatalf("scheduled = %#v", result)
 	}
 	fact := observationFactFor(t, entity, at)
-	result, err = repository.AdmitDeviceFact(ctx, fact, stateSnapshotWith(), at, at.Add(-time.Hour))
+	result, err = repository.AdmitDeviceFact(ctx, fact, stateSnapshotWith(), nil, at, at.Add(-time.Hour))
 	if err != nil || result.Outcome.StartedRuns != 0 || len(result.Skips) != 0 {
 		t.Fatalf("fact = %#v, %v", result, err)
 	}
-	held, _, err := repository.AdmitDueHeldStates(ctx, stateSnapshotWith(), at.Add(time.Hour), at.Add(time.Hour), 32)
+	held, _, err := repository.AdmitDueHeldStates(
+		ctx,
+		stateSnapshotWith(),
+		nil,
+		at.Add(time.Hour),
+		at.Add(time.Hour),
+		32,
+	)
 	if err != nil || held.Outcome.StartedRuns != 0 || len(held.Skips) != 0 {
 		t.Fatalf("held = %#v, %v", held, err)
 	}
@@ -89,7 +96,7 @@ func TestAdmissionFiltersDisabledDefinitionsBeforeDecoding(t *testing.T) {
 		t.Fatal(err)
 	}
 	fact := observationFactFor(t, definition.Triggers[0].Body.(automations.ObservationTrigger).EntityID, at)
-	admitted, err := repository.AdmitDeviceFact(ctx, fact, stateSnapshotWith(), at, at.Add(-time.Hour))
+	admitted, err := repository.AdmitDeviceFact(ctx, fact, stateSnapshotWith(), nil, at, at.Add(-time.Hour))
 	if err != nil || admitted.Outcome.StartedRuns != 1 || admitted.StartedRuns[0].AutomationID != enabled.ID {
 		t.Fatalf("Fact admission = %#v, %v", admitted, err)
 	}

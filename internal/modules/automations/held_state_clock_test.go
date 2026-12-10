@@ -38,7 +38,8 @@ func (*heldAdmissionProbe) GetAutomation(context.Context, automations.Automation
 }
 
 func (probe *heldAdmissionProbe) AdmitDueHeldStates(
-	_ context.Context, _ devices.EntityStateSnapshot, cutoff, evaluatedAt time.Time, _ int,
+	_ context.Context, _ devices.EntityStateSnapshot, _ automations.Baselines,
+	cutoff, evaluatedAt time.Time, _ int,
 ) (automations.AdmissionResult, int, error) {
 	probe.cutoff, probe.evaluatedAt = cutoff, evaluatedAt
 	return automations.AdmissionResult{}, 0, nil

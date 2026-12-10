@@ -207,7 +207,7 @@ func runWithOptions(
 	// Interrupt Automation Runs before opening transports, so stale Runs cannot
 	// advance. The service is constructed later; recovery needs only the repository.
 	automationRepository := automationssqlite.NewAutomationRepository(
-		database, automations.Dependencies{},
+		database, automations.Dependencies{HouseholdLocation: householdLocation},
 	)
 	droppedHolds, dropErr := automationRepository.DropMissedHeldStates(ctx, startupTime)
 	if dropErr != nil {
@@ -331,6 +331,7 @@ func runWithOptions(
 		service,
 		automations.Dependencies{
 			Functions:          functionService,
+			History:            service,
 			Notifications:      notificationService,
 			Logger:             automationsLogger,
 			HistoryRetention:   config.EffectiveAutomationHistoryRetention(),

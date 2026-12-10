@@ -224,12 +224,12 @@ INSERT INTO automation_history (
     id, automation_id, automation_name, kind, revision, recorded_at,
     fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
     fact_value_json, fact_previous_value_json, fact_emitted_at,
-    hold_trigger_id, hold_started_at, hold_due_at,
+    hold_trigger_id, hold_started_at, hold_due_at, hold_evidence_json,
     definition_revision, run_source, run_status, run_started_at,
     run_matched_trigger_ids_json,
     condition_mode, condition_bypassed, condition_result, condition_decision_json, data_evidence,
     parent_automation_id, parent_run_id, parent_step_id
-) VALUES (?, ?, ?, 'run', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?)
+) VALUES (?, ?, ?, 'run', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?)
 `
 
 type CreateHistoryRunParams struct {
@@ -249,6 +249,7 @@ type CreateHistoryRunParams struct {
 	HoldTriggerID            sql.NullString
 	HoldStartedAt            sql.NullString
 	HoldDueAt                sql.NullString
+	HoldEvidenceJson         sql.NullString
 	DefinitionRevision       sql.NullInt64
 	RunSource                sql.NullString
 	RunStartedAt             sql.NullString
@@ -280,6 +281,7 @@ func (q *Queries) CreateHistoryRun(ctx context.Context, arg CreateHistoryRunPara
 		arg.HoldTriggerID,
 		arg.HoldStartedAt,
 		arg.HoldDueAt,
+		arg.HoldEvidenceJson,
 		arg.DefinitionRevision,
 		arg.RunSource,
 		arg.RunStartedAt,
@@ -300,10 +302,10 @@ INSERT INTO automation_history (
     id, automation_id, automation_name, kind, revision, recorded_at,
     fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
     fact_value_json, fact_previous_value_json, fact_emitted_at, skip_matched_triggers_json, skip_reason,
-    skip_source, hold_trigger_id, hold_started_at, hold_due_at,
+    skip_source, hold_trigger_id, hold_started_at, hold_due_at, hold_evidence_json,
     condition_mode, condition_bypassed, condition_result, condition_decision_json,
     parent_automation_id, parent_run_id, parent_step_id
-) VALUES (?, ?, ?, 'skip', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, 'skip', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type CreateHistorySkipParams struct {
@@ -326,6 +328,7 @@ type CreateHistorySkipParams struct {
 	HoldTriggerID           sql.NullString
 	HoldStartedAt           sql.NullString
 	HoldDueAt               sql.NullString
+	HoldEvidenceJson        sql.NullString
 	ConditionMode           string
 	ConditionBypassed       int64
 	ConditionResult         sql.NullString
@@ -356,6 +359,7 @@ func (q *Queries) CreateHistorySkip(ctx context.Context, arg CreateHistorySkipPa
 		arg.HoldTriggerID,
 		arg.HoldStartedAt,
 		arg.HoldDueAt,
+		arg.HoldEvidenceJson,
 		arg.ConditionMode,
 		arg.ConditionBypassed,
 		arg.ConditionResult,
@@ -556,7 +560,7 @@ func (q *Queries) GetHeldStateObservationReceiveOrder(ctx context.Context, arg G
 }
 
 const getHistoryEntry = `-- name: GetHistoryEntry :one
-SELECT id, automation_id, automation_name, kind, revision, recorded_at, fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id, fact_value_json, fact_emitted_at, fact_previous_value_json, definition_revision, run_source, run_status, run_failure_code, run_started_at, run_completed_at, run_matched_trigger_ids_json, skip_matched_triggers_json, skip_reason, skip_source, hold_trigger_id, hold_started_at, hold_due_at, condition_decision_json, condition_mode, condition_bypassed, condition_result, data_evidence, value_initialization_json, parent_automation_id, parent_run_id, parent_step_id FROM automation_history
+SELECT id, automation_id, automation_name, kind, revision, recorded_at, fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id, fact_value_json, fact_emitted_at, fact_previous_value_json, definition_revision, run_source, run_status, run_failure_code, run_started_at, run_completed_at, run_matched_trigger_ids_json, skip_matched_triggers_json, skip_reason, skip_source, hold_trigger_id, hold_started_at, hold_due_at, condition_decision_json, condition_mode, condition_bypassed, condition_result, data_evidence, value_initialization_json, parent_automation_id, parent_run_id, parent_step_id, hold_evidence_json FROM automation_history
 WHERE automation_id = ? AND id = ?
 `
 
@@ -605,6 +609,7 @@ func (q *Queries) GetHistoryEntry(ctx context.Context, arg GetHistoryEntryParams
 		&i.ParentAutomationID,
 		&i.ParentRunID,
 		&i.ParentStepID,
+		&i.HoldEvidenceJson,
 	)
 	return i, err
 }
@@ -854,7 +859,7 @@ SELECT id, automation_id, automation_name, kind, revision, recorded_at,
     run_status, run_source, skip_reason, skip_source,
     fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
     fact_value_json, fact_previous_value_json, fact_emitted_at,
-    hold_trigger_id, hold_started_at, hold_due_at,
+    hold_trigger_id, hold_started_at, hold_due_at, hold_evidence_json,
     condition_mode, condition_result, condition_bypassed, parent_automation_id, parent_run_id, parent_step_id
 FROM automation_history
 WHERE automation_id = ?1
@@ -892,6 +897,7 @@ type ListHistoryAfterRow struct {
 	HoldTriggerID         sql.NullString
 	HoldStartedAt         sql.NullString
 	HoldDueAt             sql.NullString
+	HoldEvidenceJson      sql.NullString
 	ConditionMode         string
 	ConditionResult       sql.NullString
 	ConditionBypassed     int64
@@ -936,6 +942,7 @@ func (q *Queries) ListHistoryAfter(ctx context.Context, arg ListHistoryAfterPara
 			&i.HoldTriggerID,
 			&i.HoldStartedAt,
 			&i.HoldDueAt,
+			&i.HoldEvidenceJson,
 			&i.ConditionMode,
 			&i.ConditionResult,
 			&i.ConditionBypassed,
@@ -961,7 +968,7 @@ SELECT id, automation_id, automation_name, kind, revision, recorded_at,
     run_status, run_source, skip_reason, skip_source,
     fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
     fact_value_json, fact_previous_value_json, fact_emitted_at,
-    hold_trigger_id, hold_started_at, hold_due_at,
+    hold_trigger_id, hold_started_at, hold_due_at, hold_evidence_json,
     condition_mode, condition_result, condition_bypassed, parent_automation_id, parent_run_id, parent_step_id
 FROM automation_history
 WHERE automation_id = ?
@@ -996,6 +1003,7 @@ type ListHistoryFirstPageRow struct {
 	HoldTriggerID         sql.NullString
 	HoldStartedAt         sql.NullString
 	HoldDueAt             sql.NullString
+	HoldEvidenceJson      sql.NullString
 	ConditionMode         string
 	ConditionResult       sql.NullString
 	ConditionBypassed     int64
@@ -1035,6 +1043,7 @@ func (q *Queries) ListHistoryFirstPage(ctx context.Context, arg ListHistoryFirst
 			&i.HoldTriggerID,
 			&i.HoldStartedAt,
 			&i.HoldDueAt,
+			&i.HoldEvidenceJson,
 			&i.ConditionMode,
 			&i.ConditionResult,
 			&i.ConditionBypassed,

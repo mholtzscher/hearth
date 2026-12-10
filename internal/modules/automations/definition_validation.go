@@ -185,6 +185,15 @@ func normalizeAutomationTriggerValue(trigger Trigger) (Trigger, error) {
 			EntityID: heldState.EntityID, Comparisons: cloneObservationComparisons(heldState.Comparisons),
 			ForSeconds: heldState.ForSeconds,
 		}
+	case HeldBaselineTrigger:
+		heldBaseline := body
+		normalized.Body = HeldBaselineTrigger{
+			EntityID:   heldBaseline.EntityID,
+			Pointer:    heldBaseline.Pointer,
+			Direction:  heldBaseline.Direction,
+			Deviations: heldBaseline.Deviations,
+			ForSeconds: heldBaseline.ForSeconds,
+		}
 	default:
 		return Trigger{}, invalid("unsupported Trigger body")
 	}

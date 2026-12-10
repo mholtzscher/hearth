@@ -38,6 +38,12 @@ type AutomationDevices interface {
 	GetCommand(context.Context, devices.CommandID) (devices.CommandRecord, error)
 }
 
+// AutomationHistory reads the retained evidence Baselines need. Later Trigger
+// preview support extends this capability with its other evidence reads.
+type AutomationHistory interface {
+	QueryHistory(context.Context, devices.HistoryQuery) (devices.HistoryQueryResult, error)
+}
+
 // AutomationNotifications validates destinations and sends/verifies notification attempts.
 type AutomationNotifications interface {
 	GetDestination(context.Context, notifications.DestinationID) (notifications.Destination, error)
@@ -54,10 +60,13 @@ type AutomationFunctions interface {
 }
 
 // Dependencies supplies logging, time, and identity constructors; zero-valued
-// fields use production defaults except Functions, Notifications, HistoryRetention and HouseholdLocation.
+// fields use production defaults except Functions, History, Notifications,
+// HistoryRetention and HouseholdLocation.
 type Dependencies struct {
 	Functions       AutomationFunctions
 	NewInvocationID func() (adapters.InvocationID, error)
+	// History is required when evaluating a Baseline Trigger.
+	History AutomationHistory
 	// Notifications is required when saving or executing notification Steps.
 	Notifications            AutomationNotifications
 	NewNotificationAttemptID func() (notifications.AttemptID, error)
@@ -81,8 +90,9 @@ type Dependencies struct {
 }
 
 // WithDefaults returns a copy with every zero-valued collaborator replaced by
-// its production default. Functions, Notifications, HistoryRetention and HouseholdLocation remain
-// unconfigured so their workflows fail explicitly rather than invent defaults.
+// its production default. Functions, History, Notifications, HistoryRetention
+// and HouseholdLocation remain unconfigured so their workflows fail explicitly
+// rather than invent defaults.
 func (dependencies Dependencies) WithDefaults() Dependencies {
 	if dependencies.NewInvocationID == nil {
 		dependencies.NewInvocationID = adapters.NewInvocationID

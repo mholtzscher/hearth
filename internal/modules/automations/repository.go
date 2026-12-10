@@ -42,14 +42,16 @@ type Repository interface {
 	// supplied snapshot must cover every Entity the transaction's current eligible
 	// Conditions require.
 	AdmitDeviceFact(
-		context.Context, DeviceFact, devices.EntityStateSnapshot, time.Time, time.Time,
+		context.Context, DeviceFact, devices.EntityStateSnapshot, Baselines, time.Time, time.Time,
 	) (AdmissionResult, error)
 	// ListDueHeldStates returns at most limit pending holds ordered by deadline and identity.
 	ListDueHeldStates(context.Context, time.Time, int) ([]HeldStateCandidate, error)
-	// AdmitDueHeldStates uses due cutoff for selection and evaluatedAt for Conditions and outcomes.
+	// AdmitDueHeldStates uses due cutoff for selection and evaluatedAt for Conditions,
+	// Baseline selection, and outcomes.
 	AdmitDueHeldStates(
 		context.Context,
 		devices.EntityStateSnapshot,
+		Baselines,
 		time.Time,
 		time.Time,
 		int,

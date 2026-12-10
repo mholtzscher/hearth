@@ -39,6 +39,7 @@ func (repo *AutomationRepository) AdmitDeviceFact(
 	ctx context.Context,
 	fact automations.DeviceFact,
 	snapshot devices.EntityStateSnapshot,
+	baselines automations.Baselines,
 	admittedAt time.Time,
 	startupAt time.Time,
 ) (automations.AdmissionResult, error) {
@@ -54,7 +55,9 @@ func (repo *AutomationRepository) AdmitDeviceFact(
 	summary := automations.CloneDeviceFact(fact)
 	var result automations.AdmissionResult
 	err := repo.transaction(ctx, func(queries *dbsqlc.Queries) error {
-		plans, err := repo.planDeviceFact(ctx, queries, fact, summary, snapshot, admittedAt, startupAt)
+		plans, err := repo.planDeviceFact(
+			ctx, queries, fact, summary, snapshot, baselines, admittedAt, startupAt,
+		)
 		if err != nil {
 			return err
 		}
@@ -158,6 +161,7 @@ func (repo *AutomationRepository) planDeviceFact(
 	fact automations.DeviceFact,
 	summary automations.DeviceFact,
 	snapshot devices.EntityStateSnapshot,
+	baselines automations.Baselines,
 	admittedAt time.Time,
 	startupAt time.Time,
 ) ([]plannedAutomation, error) {
@@ -165,10 +169,15 @@ func (repo *AutomationRepository) planDeviceFact(
 	if err != nil {
 		return nil, err
 	}
+	if observation, ok := fact.(automations.ObservationFact); ok {
+		if baselineErr := repo.requireFactBaselines(rows, observation, baselines); baselineErr != nil {
+			return nil, baselineErr
+		}
+	}
 	plans := make([]plannedAutomation, 0, len(rows))
 	for _, row := range rows {
 		plan, planErr := repo.planAutomationOutcome(
-			ctx, queries, row, fact, summary, snapshot, admittedAt, startupAt,
+			ctx, queries, row, fact, summary, snapshot, baselines, admittedAt, startupAt,
 		)
 		if planErr != nil {
 			return nil, planErr
@@ -189,6 +198,7 @@ func (repo *AutomationRepository) planAutomationOutcome(
 	fact automations.DeviceFact,
 	summary automations.DeviceFact,
 	snapshot devices.EntityStateSnapshot,
+	baselines automations.Baselines,
 	admittedAt time.Time,
 	startupAt time.Time,
 ) (*plannedAutomation, error) {
@@ -198,7 +208,7 @@ func (repo *AutomationRepository) planAutomationOutcome(
 	}
 	if observation, ok := fact.(automations.ObservationFact); ok {
 		if updateErr := repo.updateHeldStateFacts(
-			ctx, queries, record, &observation, admittedAt, startupAt,
+			ctx, queries, record, &observation, baselines, admittedAt, startupAt,
 		); updateErr != nil {
 			return nil, updateErr
 		}
@@ -356,6 +366,10 @@ func (repo *AutomationRepository) persistRun(
 	conditionMode, conditionBypassed, conditionResult := decisionSummaryColumns(run.ConditionDecision)
 	fact := storedFactColumns(run.Cause)
 	heldState := storedCauseHeldStateColumns(run.Cause)
+	holdEvidence, err := storedHoldEvidenceColumns(run.Cause)
+	if err != nil {
+		return err
+	}
 	invocation := storedInvocationColumns(run.Cause)
 	recordedAt := encodeAutomationTimestamp(run.StartedAt)
 	if err = queries.CreateHistoryRun(ctx, dbsqlc.CreateHistoryRunParams{
@@ -375,6 +389,7 @@ func (repo *AutomationRepository) persistRun(
 		HoldTriggerID:            heldState.triggerID,
 		HoldStartedAt:            heldState.startedAt,
 		HoldDueAt:                heldState.dueAt,
+		HoldEvidenceJson:         holdEvidence,
 		DefinitionRevision:       sql.NullInt64{Int64: run.Revision, Valid: true},
 		RunSource:                sql.NullString{String: string(automations.CauseSource(run.Cause)), Valid: true},
 		RunStartedAt:             sql.NullString{String: recordedAt, Valid: true},
@@ -480,6 +495,10 @@ func (repo *AutomationRepository) persistHistorySkip(
 	conditionMode, conditionBypassed, conditionResult := decisionSummaryColumns(skip.ConditionDecision)
 	fact := storedFactColumns(skip.Cause)
 	heldState := storedCauseHeldStateColumns(skip.Cause)
+	holdEvidence, err := storedHoldEvidenceColumns(skip.Cause)
+	if err != nil {
+		return err
+	}
 	invocation := storedInvocationColumns(skip.Cause)
 	return queries.CreateHistorySkip(ctx, dbsqlc.CreateHistorySkipParams{
 		ID:                      string(skip.ID),
@@ -498,6 +517,7 @@ func (repo *AutomationRepository) persistHistorySkip(
 		HoldTriggerID:           heldState.triggerID,
 		HoldStartedAt:           heldState.startedAt,
 		HoldDueAt:               heldState.dueAt,
+		HoldEvidenceJson:        holdEvidence,
 		SkipMatchedTriggersJson: sql.NullString{String: string(encodedTriggers), Valid: true},
 		SkipReason:              sql.NullString{String: string(skip.Reason), Valid: true},
 		SkipSource:              sql.NullString{String: string(automations.CauseSource(skip.Cause)), Valid: true},

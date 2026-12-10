@@ -39,12 +39,17 @@ type HeldStateCauseBody struct {
 	Kind     string                `json:"kind"     enum:"held_state"`
 	Evidence HeldStateEvidenceBody `json:"evidence"`
 }
+type HeldBaselineCauseBody struct {
+	Kind     string                   `json:"kind"     enum:"held_baseline"`
+	Evidence HeldBaselineEvidenceBody `json:"evidence"`
+}
 
-func (ManualCauseBody) isAdmissionCauseBody()     {}
-func (ScheduleCauseBody) isAdmissionCauseBody()   {}
-func (InvocationCauseBody) isAdmissionCauseBody() {}
-func (DeviceFactCauseBody) isAdmissionCauseBody() {}
-func (HeldStateCauseBody) isAdmissionCauseBody()  {}
+func (ManualCauseBody) isAdmissionCauseBody()       {}
+func (ScheduleCauseBody) isAdmissionCauseBody()     {}
+func (InvocationCauseBody) isAdmissionCauseBody()   {}
+func (DeviceFactCauseBody) isAdmissionCauseBody()   {}
+func (HeldStateCauseBody) isAdmissionCauseBody()    {}
+func (HeldBaselineCauseBody) isAdmissionCauseBody() {}
 
 // DeviceFactBody retains the family-specific identity and complete evidence.
 type DeviceFactBody struct{ Variant DeviceFactVariant }
@@ -93,6 +98,12 @@ func admissionCauseBody(cause automations.AdmissionCause) AdmissionCauseBody {
 		return AdmissionCauseBody{
 			Variant: HeldStateCauseBody{Kind: "held_state", Evidence: heldStateEvidenceBody(cause.Evidence)},
 		}
+	case automations.HeldBaselineCause:
+		return AdmissionCauseBody{
+			Variant: HeldBaselineCauseBody{
+				Kind: "held_baseline", Evidence: heldBaselineEvidenceBody(cause.Evidence),
+			},
+		}
 	default:
 		panic("invalid retained admission cause")
 	}
@@ -138,6 +149,7 @@ func (AdmissionCauseBody) Schema(registry huma.Registry) *huma.Schema {
 		registry.Schema(reflect.TypeFor[InvocationCauseBody](), true, ""),
 		registry.Schema(reflect.TypeFor[DeviceFactCauseBody](), true, ""),
 		registry.Schema(reflect.TypeFor[HeldStateCauseBody](), true, ""),
+		registry.Schema(reflect.TypeFor[HeldBaselineCauseBody](), true, ""),
 	}}
 }
 
@@ -150,7 +162,8 @@ func (DeviceFactBody) Schema(registry huma.Registry) *huma.Schema {
 
 func (body AdmissionCauseBody) MarshalJSON() ([]byte, error) {
 	switch body.Variant.(type) {
-	case ManualCauseBody, ScheduleCauseBody, InvocationCauseBody, DeviceFactCauseBody, HeldStateCauseBody:
+	case ManualCauseBody, ScheduleCauseBody, InvocationCauseBody, DeviceFactCauseBody,
+		HeldStateCauseBody, HeldBaselineCauseBody:
 		return json.Marshal(body.Variant)
 	default:
 		return nil, fmt.Errorf("invalid Cause DTO %T", body.Variant)
@@ -176,5 +189,42 @@ type HeldStateEvidenceBody struct {
 func heldStateEvidenceBody(evidence automations.HeldStateEvidence) HeldStateEvidenceBody {
 	return HeldStateEvidenceBody{
 		TriggerID: string(evidence.TriggerID), StartedAt: evidence.StartedAt, DueAt: evidence.DueAt,
+	}
+}
+
+// HeldBaselineEvidenceBody records the hold window and the reading and Baseline
+// the Trigger compared at expiry. Values are canonical units.
+type HeldBaselineEvidenceBody struct {
+	TriggerID string               `json:"trigger_id"`
+	StartedAt time.Time            `json:"started_at"`
+	DueAt     time.Time            `json:"due_at"`
+	Value     float64              `json:"value"`
+	Threshold float64              `json:"threshold"`
+	Baseline  BaselineEvidenceBody `json:"baseline"`
+}
+
+// BaselineEvidenceBody records the usual level and spread one hour used.
+type BaselineEvidenceBody struct {
+	HourStart time.Time `json:"hour_start"`
+	Center    float64   `json:"center"`
+	Spread    float64   `json:"spread"`
+	Samples   int       `json:"samples"`
+	From      time.Time `json:"from"`
+}
+
+func heldBaselineEvidenceBody(evidence automations.HeldBaselineEvidence) HeldBaselineEvidenceBody {
+	return HeldBaselineEvidenceBody{
+		TriggerID: string(evidence.TriggerID),
+		StartedAt: evidence.StartedAt,
+		DueAt:     evidence.DueAt,
+		Value:     evidence.Value,
+		Threshold: evidence.Threshold,
+		Baseline: BaselineEvidenceBody{
+			HourStart: evidence.Baseline.HourStart,
+			Center:    evidence.Baseline.Center,
+			Spread:    evidence.Baseline.Spread,
+			Samples:   evidence.Baseline.Samples,
+			From:      evidence.Baseline.From,
+		},
 	}
 }

@@ -117,7 +117,7 @@ func TestDefinitionKindDiagnosticsExplainRejectedTriggers(t *testing.T) {
 			{
 				Path:    "/triggers/0/kind",
 				Code:    "unknown_kind",
-				Allowed: []string{"observation", "entity_event", "held_state", "cron"},
+				Allowed: []string{"observation", "entity_event", "held_state", "held_baseline", "cron"},
 			},
 		},
 	)

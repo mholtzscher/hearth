@@ -255,8 +255,55 @@ func validateAutomationTriggerReference(
 		if err := automationDevices.ValidateObservationTrigger(ctx, body.EntityID, pointers); err != nil {
 			return fmt.Errorf("trigger %q: %w", trigger.ID, deviceReferenceError(err))
 		}
+	case HeldBaselineTrigger:
+		if err := automationDevices.ValidateObservationTrigger(
+			ctx, body.EntityID, []string{body.Pointer},
+		); err != nil {
+			return fmt.Errorf("trigger %q: %w", trigger.ID, deviceReferenceError(err))
+		}
+		if err := validateHeldBaselineNumericReference(ctx, automationDevices, body); err != nil {
+			return fmt.Errorf("trigger %q: %w", trigger.ID, err)
+		}
 	default:
 		return fmt.Errorf("%w: trigger %q has unknown kind %q", ErrInvalidAutomation, trigger.ID, trigger.Kind())
+	}
+	return nil
+}
+
+// validateHeldBaselineNumericReference confirms the value_pointer selects a
+// numeric value from current State. ValidateObservationTrigger already proved the
+// Entity exists, is stateful, and the pointer selects when State is present, so a
+// missing current State leaves the type unproven rather than rejected.
+func validateHeldBaselineNumericReference(
+	ctx context.Context,
+	automationDevices AutomationDevices,
+	trigger HeldBaselineTrigger,
+) error {
+	snapshot, err := automationDevices.GetEntityStateSnapshot(ctx, []devices.EntityID{trigger.EntityID})
+	if err != nil {
+		return err
+	}
+	entry, covered := snapshot.Entries[trigger.EntityID]
+	if !covered {
+		return fmt.Errorf("%w: held baseline Entity is missing from the State snapshot", ErrInvalidAutomation)
+	}
+	if entry.State == nil {
+		return nil
+	}
+	document, err := decodeJSONValue(json.RawMessage(entry.State.Value))
+	if err != nil {
+		return err
+	}
+	tokens, err := parseJSONPointer(trigger.Pointer)
+	if err != nil {
+		return fmt.Errorf("%w: held baseline value_pointer: %w", ErrInvalidAutomation, err)
+	}
+	selected, found := lookupJSONPointer(document, tokens)
+	if !found {
+		return fmt.Errorf("%w: held baseline value_pointer selects nothing", ErrInvalidAutomation)
+	}
+	if _, numeric := jsonNumberValue(selected); !numeric {
+		return fmt.Errorf("%w: held baseline value_pointer must select a numeric field", ErrInvalidAutomation)
 	}
 	return nil
 }

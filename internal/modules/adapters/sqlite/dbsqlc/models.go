@@ -173,6 +173,7 @@ type AutomationHistory struct {
 	ParentAutomationID       sql.NullString
 	ParentRunID              sql.NullString
 	ParentStepID             sql.NullString
+	HoldEvidenceJson         sql.NullString
 }
 
 type AutomationHold struct {

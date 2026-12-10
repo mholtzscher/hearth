@@ -19,6 +19,8 @@ const (
 	TriggerKindEntityEvent TriggerKind = "entity_event"
 	// TriggerKindHeldState starts an Automation after State has matched for a duration.
 	TriggerKindHeldState TriggerKind = "held_state"
+	// TriggerKindHeldBaseline starts an Automation after a reading stays beyond its Baseline for a duration.
+	TriggerKindHeldBaseline TriggerKind = "held_baseline"
 	// TriggerKindCron matches a household-local minute, hour, and weekday rule.
 	TriggerKindCron TriggerKind = "cron"
 )
@@ -46,6 +48,26 @@ type HeldStateTrigger struct {
 	ForSeconds  int64
 }
 
+// BaselineDirection names the side of the Baseline a reading must be on.
+type BaselineDirection string
+
+const (
+	// BaselineAbove matches readings above the Baseline threshold.
+	BaselineAbove BaselineDirection = "above"
+	// BaselineBelow matches readings below the Baseline threshold.
+	BaselineBelow BaselineDirection = "below"
+)
+
+// HeldBaselineTrigger matches while one numeric State field stays beyond its
+// Baseline threshold for ForSeconds.
+type HeldBaselineTrigger struct {
+	EntityID   devices.EntityID
+	Pointer    string // "" or a catalogued numeric field path
+	Direction  BaselineDirection
+	Deviations float64 // 2.0 to 10.0
+	ForSeconds int64   // 1 to 2592000
+}
+
 // Trigger is one identified concrete Trigger value.
 type Trigger struct {
 	ID   TriggerID
@@ -57,10 +79,11 @@ type Trigger struct {
 //sumtype:decl
 type TriggerBody interface{ isTriggerBody() }
 
-func (ObservationTrigger) isTriggerBody() {}
-func (EntityEventTrigger) isTriggerBody() {}
-func (HeldStateTrigger) isTriggerBody()   {}
-func (CronTrigger) isTriggerBody()        {}
+func (ObservationTrigger) isTriggerBody()  {}
+func (EntityEventTrigger) isTriggerBody()  {}
+func (HeldStateTrigger) isTriggerBody()    {}
+func (HeldBaselineTrigger) isTriggerBody() {}
+func (CronTrigger) isTriggerBody()         {}
 
 // EntityID reports the Entity this Trigger constrains, or empty for cron.
 func (trigger Trigger) EntityID() devices.EntityID {
@@ -72,6 +95,8 @@ func (trigger Trigger) EntityID() devices.EntityID {
 	case EntityEventTrigger:
 		return body.EntityID
 	case HeldStateTrigger:
+		return body.EntityID
+	case HeldBaselineTrigger:
 		return body.EntityID
 	default:
 		return ""
@@ -95,6 +120,8 @@ func validateTriggerFamily(trigger Trigger) error {
 		return validateEntityEventTrigger(body)
 	case HeldStateTrigger:
 		return validateHeldStateTrigger(body)
+	case HeldBaselineTrigger:
+		return validateHeldBaselineTrigger(body)
 	case CronTrigger:
 		return nil
 	default:
@@ -176,6 +203,33 @@ func validateHeldStateTrigger(trigger HeldStateTrigger) error {
 		if err := ValidateObservationComparison(comparison); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func validateHeldBaselineTrigger(trigger HeldBaselineTrigger) error {
+	if _, err := devices.ParseEntityID(string(trigger.EntityID)); err != nil {
+		return fmt.Errorf("%w: held baseline trigger entity: %w", ErrInvalidAutomation, err)
+	}
+	if !validBaselinePointer(trigger.Pointer) {
+		return fmt.Errorf(
+			"%w: held baseline value_pointer must be empty or one lower-case catalogued field path",
+			ErrInvalidAutomation,
+		)
+	}
+	switch trigger.Direction {
+	case BaselineAbove, BaselineBelow:
+	default:
+		return fmt.Errorf("%w: held baseline direction must be above or below", ErrInvalidAutomation)
+	}
+	if !isFinite(trigger.Deviations) || trigger.Deviations < 2 || trigger.Deviations > 10 {
+		return fmt.Errorf("%w: held baseline deviations must be between 2 and 10", ErrInvalidAutomation)
+	}
+	if trigger.ForSeconds < 1 || trigger.ForSeconds > 2_592_000 {
+		return fmt.Errorf(
+			"%w: held baseline duration must be between 1 and 2592000 seconds",
+			ErrInvalidAutomation,
+		)
 	}
 	return nil
 }
