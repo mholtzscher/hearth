@@ -14,16 +14,27 @@ import (
 // tracerName is the instrumentation scope for Automation spans.
 const tracerName = "github.com/mholtzscher/hearth/internal/modules/automations"
 
-// startRunSpan starts the span covering one Run's execution. A Run admitted
-// from a Device Fact inherits the consumer span through its worker context, so
-// the Run appears under automations.device_fact.consume.
+// startRunSpan starts the span covering one Run's execution. A top-level Run
+// starts a new trace linked to the span that admitted it, such as
+// automations.device_fact.consume, so sampling admission traces never drops a
+// Run.
 //
 //nolint:spancheck // The caller ends the returned span.
 func startRunSpan(ctx context.Context, run Run) (context.Context, trace.Span) {
-	ctx, span := otel.Tracer(tracerName).Start(ctx, "automations.run", trace.WithAttributes(
+	options := []trace.SpanStartOption{trace.WithAttributes(
 		attribute.String("hearth.automation.id", string(run.AutomationID)),
 		attribute.String("hearth.automation.run.id", string(run.ID)),
-	))
+	)}
+	// A top-level Run outlives whatever admitted it, so it is its own trace,
+	// linked to the admission span. A Sub-Automation Run stays inside its
+	// parent Run's trace.
+	if _, nested := ctx.Value(runSpanKey{}).(trace.Span); !nested {
+		options = append(options, trace.WithNewRoot())
+		if admission := trace.SpanContextFromContext(ctx); admission.IsValid() {
+			options = append(options, trace.WithLinks(trace.Link{SpanContext: admission}))
+		}
+	}
+	ctx, span := otel.Tracer(tracerName).Start(ctx, "automations.run", options...)
 	return context.WithValue(ctx, runSpanKey{}, span), span
 }
 

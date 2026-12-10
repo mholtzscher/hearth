@@ -2,6 +2,7 @@ package hearthd_test
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -592,5 +593,24 @@ func validConfig() hearthd.Config {
 	return hearthd.Config{
 		HouseholdTimezone: "UTC", HTTPAddr: "127.0.0.1:8080", NATSURL: "nats://127.0.0.1:4222",
 		SQLitePath: "hearth.db", Agent: testAgentConfig(),
+	}
+}
+
+// This test protects the trace sampling setting: unset selects the default,
+// 0 and 1 are accepted, and a ratio outside 0 to 1 or NaN fails validation.
+func TestUnmatchedFactSampleRatioBounds(t *testing.T) {
+	t.Parallel()
+	if got := validConfig().EffectiveUnmatchedFactSampleRatio(); got != hearthd.DefaultUnmatchedFactSampleRatio {
+		t.Fatalf("default ratio = %v, want %v", got, hearthd.DefaultUnmatchedFactSampleRatio)
+	}
+	for _, tc := range []struct {
+		ratio float64
+		valid bool
+	}{{0, true}, {1, true}, {-0.1, false}, {1.1, false}, {math.NaN(), false}} {
+		value := validConfig()
+		value.Telemetry.UnmatchedFactSampleRatio = &tc.ratio
+		if err := value.Validate(); (err == nil) != tc.valid {
+			t.Errorf("ratio %v: Validate() = %v, want valid=%v", tc.ratio, err, tc.valid)
+		}
 	}
 }

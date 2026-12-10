@@ -50,8 +50,9 @@ func openTraced(dsn string) (*sql.DB, error) {
 			OmitConnectorConnect: true,
 			// Background pollers such as the outbox relays run statements
 			// outside any trace; a root span per tick would flood the backend.
-			SpanFilter: func(ctx context.Context, _ otelsql.Method, _ string, _ []driver.NamedValue) bool {
-				return trace.SpanContextFromContext(ctx).IsValid()
+			// Transaction begins take microseconds and carry no information.
+			SpanFilter: func(ctx context.Context, method otelsql.Method, _ string, _ []driver.NamedValue) bool {
+				return method != otelsql.MethodConnBeginTx && trace.SpanContextFromContext(ctx).IsValid()
 			},
 		}),
 	)

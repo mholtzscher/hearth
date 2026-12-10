@@ -52,7 +52,7 @@ type Shutdown func(context.Context) error
 // Start logs telemetry.enabled at Info once installed. It returns an error
 // only when an exporter or the resource cannot be built; the message names no
 // endpoint.
-func Start(ctx context.Context, app string, logger *slog.Logger) (Shutdown, error) {
+func Start(ctx context.Context, app string, logger *slog.Logger, opts ...Option) (Shutdown, error) {
 	if !enabled() {
 		return func(context.Context) error { return nil }, nil
 	}
@@ -74,7 +74,12 @@ func Start(ctx context.Context, app string, logger *slog.Logger) (Shutdown, erro
 			return nil, errors.New("telemetry: cannot create the OTLP metric exporter")
 		}
 	}
-	shutdown, err := install(ctx, app, logger, exporters{traces: exporter, logs: logExporter, metrics: metricExporter})
+	var config options
+	for _, opt := range opts {
+		opt(&config)
+	}
+	shutdown, err := install(ctx, app, logger,
+		exporters{traces: exporter, logs: logExporter, metrics: metricExporter, filters: config.filters})
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +97,7 @@ type exporters struct {
 	traces  sdktrace.SpanExporter
 	logs    sdklog.Exporter
 	metrics sdkmetric.Exporter
+	filters []RootSpanFilter
 }
 
 // install builds the providers around the exporters and makes them global.
@@ -120,7 +126,9 @@ func install(ctx context.Context, app string, logger *slog.Logger, signals expor
 		return nil, errors.New("telemetry: cannot build the trace resource")
 	}
 	provider := sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(signals.traces),
+		sdktrace.WithSpanProcessor(
+			newRootFilterProcessor(sdktrace.NewBatchSpanProcessor(signals.traces), signals.filters),
+		),
 		sdktrace.WithResource(res),
 	)
 	otel.SetTracerProvider(provider)

@@ -86,8 +86,19 @@ contains Core's dispatch, the Adapter's handler, and the SQLite statements of
 both. A JetStream hop starts a new trace with a span link back to the
 producer. The Observation an Adapter publishes for a Command therefore appears
 in the Command's trace as `adapter.observation.publish`, while Core's
-`devices.observation.ingest` is the root of a separate, linked trace. Automation
-Runs started by a Device Fact appear under `automations.device_fact.consume`.
+`devices.observation.ingest` is the root of a separate, linked trace. Each
+top-level Automation Run is also its own trace, linked to the span that admitted
+it, such as `automations.device_fact.consume`. A Sub-Automation Run stays inside
+its parent Run's trace.
+
+Most Device Facts match no Automation, so Core exports only a share of the
+`automations.device_fact.consume` traces that matched nothing: one in ten by
+default. A consume trace that matched an Automation is always exported, and
+Runs are separate traces, so sampling never hides a Run. Set
+`telemetry.unmatched_fact_sample_ratio` (flag `--telemetry-unmatched-fact-sample-ratio`,
+variable `HEARTHD_TELEMETRY_UNMATCHED_FACT_SAMPLE_RATIO`) from 0 to 1 to change
+the share; 1 exports every trace. The consume span records
+`hearth.automation.matched` and `hearth.automation.runs_started`.
 
 | Process | Span name | Covers |
 | --- | --- | --- |
@@ -98,7 +109,7 @@ Runs started by a Device Fact appear under `automations.device_fact.consume`.
 | Core | `nats.<kind>.handle`, such as `nats.registration.handle` | Core serving an Adapter's request. |
 | Core | `devices.observation.ingest`, `devices.entity_event.ingest`, `devices.adapter_health.ingest` | One JetStream message, as a linked root. |
 | Core | `automations.device_fact.consume` | One Device Fact admission, as a linked root. |
-| Core | `automations.run`, `automations.step` | One Run and each of its Steps. |
+| Core | `automations.run`, `automations.step` | One Run, as a linked root, and each of its Steps. |
 | Core | `tools/call <tool>`, such as `tools/call list_entities` | One MCP tool call, under `POST /mcp` or the Agent's `agent.tool`. Records the tool name and `hearth.outcome`. |
 | Core | `agent.turn`, `agent.model.generate`, `agent.tool` | One Agent turn, each provider call, and each bridged MCP tool call. |
 | Adapter | `adapter.command.handle`, `adapter.function.handle`, `adapter.notification.handle` | The Adapter handling one request from Core. |
@@ -125,7 +136,8 @@ code, without failing the span.
 Some work is not traced, to keep traces useful:
 
 - Lease heartbeats, which repeat every lease interval.
-- SQLite statements outside a trace, such as outbox relay and scheduler polls.
+- SQLite statements outside a trace, such as outbox relay and scheduler polls,
+  and transaction begins, which take microseconds.
 - Outbox relays, schedulers, history pruning, and starter-question passes.
 - Upstream calls inside MQTT (Zigbee2MQTT, Ecowitt), Z-Wave JS, ESPHome, and
   HomeKit. These Adapters show only their SDK spans.
