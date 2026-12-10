@@ -1,6 +1,6 @@
-// Package telemetry installs the process-wide OpenTelemetry TracerProvider
-// shared by every Hearth executable. The standard OTEL_* environment variables
-// are its only configuration; see docs/guides/tracing.md.
+// Package telemetry installs the process-wide OpenTelemetry TracerProvider and
+// LoggerProvider shared by every Hearth executable. The standard OTEL_* environment variables
+// are its only configuration; see docs/guides/telemetry.md.
 package telemetry
 
 import (
@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/propagation"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
@@ -32,6 +34,8 @@ type Shutdown func(context.Context) error
 // propagator when OTEL_EXPORTER_OTLP_ENDPOINT or
 // OTEL_EXPORTER_OTLP_TRACES_ENDPOINT is set and OTEL_SDK_DISABLED is not
 // "true". Otherwise it changes no global state and returns a no-op Shutdown.
+// Unless OTEL_LOGS_EXPORTER is "none", it also installs a global
+// LoggerProvider, so the logging package exports its records over OTLP.
 //
 // The provider batches spans to an OTLP/HTTP protobuf exporter configured from
 // the environment. Its resource carries service.name=app, which
@@ -48,12 +52,23 @@ func Start(ctx context.Context, app string, logger *slog.Logger) (Shutdown, erro
 	if err != nil {
 		return nil, errors.New("telemetry: cannot create the OTLP trace exporter")
 	}
-	return install(ctx, app, logger, exporter)
+	var logExporter sdklog.Exporter
+	if !strings.EqualFold(strings.TrimSpace(os.Getenv("OTEL_LOGS_EXPORTER")), "none") {
+		logExporter, err = otlploghttp.New(ctx)
+		if err != nil {
+			return nil, errors.New("telemetry: cannot create the OTLP log exporter")
+		}
+	}
+	return install(ctx, app, logger, exporter, logExporter)
 }
 
-// install builds the provider around exporter and makes it global. Tests call
-// it with an in-memory exporter.
-func install(ctx context.Context, app string, logger *slog.Logger, exporter sdktrace.SpanExporter) (Shutdown, error) {
+// install builds the providers around the exporters and makes them global. A
+// nil logExporter leaves logs unexported. Tests call it with in-memory
+// exporters.
+func install(
+	ctx context.Context, app string, logger *slog.Logger,
+	exporter sdktrace.SpanExporter, logExporter sdklog.Exporter,
+) (Shutdown, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -84,7 +99,17 @@ func install(ctx context.Context, app string, logger *slog.Logger, exporter sdkt
 			slog.String("error_code", "otlp_export_failed"),
 		)
 	}))
-	return provider.Shutdown, nil
+	if logExporter == nil {
+		return provider.Shutdown, nil
+	}
+	logProvider := sdklog.NewLoggerProvider(
+		sdklog.WithProcessor(sdklog.NewBatchProcessor(logExporter)),
+		sdklog.WithResource(res),
+	)
+	otel.SetLoggerProvider(logProvider)
+	return func(ctx context.Context) error {
+		return errors.Join(provider.Shutdown(ctx), logProvider.Shutdown(ctx))
+	}, nil
 }
 
 // Flush calls shutdown with a fresh bounded context, because the run context is

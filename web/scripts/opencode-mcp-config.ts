@@ -13,9 +13,16 @@ import path from "node:path";
 const root = path.resolve(import.meta.dirname, "../..");
 export const opencodeConfigFile = path.join(root, ".opencode/opencode.json");
 
+interface McpServer {
+  type: string;
+  url: string;
+  oauth?: boolean;
+  headers?: Record<string, string>;
+}
+
 interface OpencodeConfig {
   $schema?: string;
-  mcp?: { servers?: Record<string, { type: string; url: string }> };
+  mcp?: { servers?: Record<string, McpServer> };
   [key: string]: unknown;
 }
 
@@ -29,13 +36,19 @@ const writeConfig = (file: string, config: OpencodeConfig) => {
   writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
 };
 
+// Headers mark a server that authenticates with a static token, so OAuth
+// discovery is turned off for it.
 export const addMcpServer = (
   name: string,
   url: string,
-  file = opencodeConfigFile
+  file = opencodeConfigFile,
+  headers?: Record<string, string>
 ) => {
   const config = readConfig(file);
-  const servers = { ...config.mcp?.servers, [name]: { type: "remote", url } };
+  const server: McpServer = headers
+    ? { headers, oauth: false, type: "remote", url }
+    : { type: "remote", url };
+  const servers = { ...config.mcp?.servers, [name]: server };
   writeConfig(file, { ...config, mcp: { ...config.mcp, servers } });
 };
 

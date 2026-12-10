@@ -11,9 +11,12 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+
+	"github.com/mholtzscher/hearth/internal/process/logging"
 )
 
 // These tests replace process-wide OpenTelemetry state, so none run in parallel.
@@ -22,7 +25,11 @@ func restoreGlobals(t *testing.T) {
 	t.Helper()
 	provider := otel.GetTracerProvider()
 	propagator := otel.GetTextMapPropagator()
+	logProvider := otel.GetLoggerProvider()
 	t.Cleanup(func() {
+		if otel.GetLoggerProvider() != logProvider {
+			otel.SetLoggerProvider(logProvider)
+		}
 		if otel.GetTracerProvider() != provider {
 			otel.SetTracerProvider(provider)
 		}
@@ -53,16 +60,18 @@ func TestStartLeavesGlobalsWhenTracingIsOff(t *testing.T) {
 			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 			t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
 			t.Setenv("OTEL_SDK_DISABLED", "")
+			t.Setenv("OTEL_LOGS_EXPORTER", "")
 			for key, value := range test.env {
 				t.Setenv(key, value)
 			}
 			before := otel.GetTracerProvider()
+			beforeLogs := otel.GetLoggerProvider()
 			shutdown, err := Start(context.Background(), "hearthd", slog.Default())
 			if err != nil {
 				t.Fatalf("Start() error = %v", err)
 			}
-			if otel.GetTracerProvider() != before {
-				t.Fatal("Start() replaced the global provider while tracing is off")
+			if otel.GetTracerProvider() != before || otel.GetLoggerProvider() != beforeLogs {
+				t.Fatal("Start() replaced a global provider while telemetry is off")
 			}
 			if shutdownErr := shutdown(context.Background()); shutdownErr != nil {
 				t.Fatalf("no-op shutdown error = %v", shutdownErr)
@@ -103,7 +112,7 @@ func (exporter *retainingExporter) ExportSpans(_ context.Context, spans []sdktra
 
 func (*retainingExporter) Shutdown(context.Context) error { return nil }
 
-// This test protects service identity in Jaeger: service.name defaults to the
+// This test protects service identity in the backend: service.name defaults to the
 // binary name and OTEL_SERVICE_NAME overrides it.
 func TestInstallSetsServiceName(t *testing.T) {
 	tests := []struct {
@@ -119,7 +128,7 @@ func TestInstallSetsServiceName(t *testing.T) {
 			restoreGlobals(t)
 			t.Setenv("OTEL_SERVICE_NAME", test.override)
 			exporter := &retainingExporter{}
-			shutdown, err := install(context.Background(), "hearth-adapter-august", slog.Default(), exporter)
+			shutdown, err := install(context.Background(), "hearth-adapter-august", slog.Default(), exporter, nil)
 			if err != nil {
 				t.Fatalf("install() error = %v", err)
 			}
@@ -152,7 +161,7 @@ func TestInstallLogsSDKErrorsAtDebugWithoutText(t *testing.T) {
 	restoreGlobals(t)
 	var output bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	shutdown, err := install(context.Background(), "hearthd", logger, tracetest.NewInMemoryExporter())
+	shutdown, err := install(context.Background(), "hearthd", logger, tracetest.NewInMemoryExporter(), nil)
 	if err != nil {
 		t.Fatalf("install() error = %v", err)
 	}
@@ -199,5 +208,76 @@ func TestFlushIsBoundedWhenCollectorIsUnreachable(t *testing.T) {
 	Flush(slog.New(slog.DiscardHandler), shutdown)
 	if elapsed := time.Since(started); elapsed > flushTimeout+time.Second {
 		t.Fatalf("Flush took %s, want at most %s", elapsed, flushTimeout+time.Second)
+	}
+}
+
+// retainingLogExporter keeps exported log records for assertions.
+type retainingLogExporter struct{ records []sdklog.Record }
+
+func (exporter *retainingLogExporter) Export(_ context.Context, records []sdklog.Record) error {
+	for _, record := range records {
+		exporter.records = append(exporter.records, record.Clone())
+	}
+	return nil
+}
+
+func (*retainingLogExporter) Shutdown(context.Context) error   { return nil }
+func (*retainingLogExporter) ForceFlush(context.Context) error { return nil }
+
+// This test protects log export: the application logger exports the records
+// it writes to stderr, at the stderr level, carrying the span's trace context.
+//
+//nolint:paralleltest // Replaces the process-wide providers.
+func TestInstallExportsApplicationLogsWithTraceContext(t *testing.T) {
+	restoreGlobals(t)
+	logs := &retainingLogExporter{}
+	shutdown, err := install(context.Background(), "hearthd", slog.New(slog.DiscardHandler), &retainingExporter{}, logs)
+	if err != nil {
+		t.Fatalf("install() error = %v", err)
+	}
+	var stderr bytes.Buffer
+	logger, err := logging.NewApplicationLogger(&stderr, "hearthd", logging.LogOptions{Format: "json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, span := otel.Tracer("test").Start(context.Background(), "probe")
+	logger.InfoContext(ctx, "probe recorded", slog.String("event", "probe.recorded"))
+	logger.DebugContext(ctx, "below the stderr level")
+	span.End()
+	if shutdownErr := shutdown(context.Background()); shutdownErr != nil {
+		t.Fatalf("shutdown() error = %v", shutdownErr)
+	}
+	if len(logs.records) != 1 {
+		t.Fatalf("exported %d records, want 1 (Info only)", len(logs.records))
+	}
+	record := logs.records[0]
+	if record.Body().AsString() != "probe recorded" || record.TraceID() != span.SpanContext().TraceID() {
+		t.Fatalf("exported body %q trace %s, want probe recorded with trace %s",
+			record.Body().AsString(), record.TraceID(), span.SpanContext().TraceID())
+	}
+	if !strings.Contains(stderr.String(), "probe recorded") {
+		t.Fatalf("stderr = %q, want the same record", stderr.String())
+	}
+}
+
+// This test protects the log opt-out: OTEL_LOGS_EXPORTER=none keeps traces on
+// and leaves the global LoggerProvider untouched.
+func TestStartSkipsLogsWhenLogsExporterIsNone(t *testing.T) {
+	restoreGlobals(t)
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
+	t.Setenv("OTEL_SDK_DISABLED", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
+	t.Setenv("OTEL_LOGS_EXPORTER", "none")
+	before := otel.GetLoggerProvider()
+	shutdown, err := Start(context.Background(), "hearthd", slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+	if _, ok := otel.GetTracerProvider().(*sdktrace.TracerProvider); !ok {
+		t.Fatal("traces were not installed")
+	}
+	if otel.GetLoggerProvider() != before {
+		t.Fatal("Start() installed a LoggerProvider with OTEL_LOGS_EXPORTER=none")
 	}
 }

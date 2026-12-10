@@ -1,58 +1,69 @@
-# Tracing
+# Telemetry
 
-**Traces show where an operation spent its time across Core, NATS, SQLite, and Adapters.**
+**Traces show where an operation spent its time across Core, NATS, SQLite, and Adapters; the logs written inside it sit beside them.**
 
-Every Hearth executable can export OpenTelemetry traces to an OTLP backend. The
-household deployment uses Jaeger v2, and coding agents read traces through
-Jaeger's MCP endpoint. Hearth itself stores no traces. For why, see
-[ADR 0030](../adr/0030-export-traces-to-an-external-otlp-backend.md).
+Every Hearth executable can export OpenTelemetry traces and logs over OTLP. The
+household deployment sends both to ClickStack, and coding agents query them
+through ClickStack's MCP endpoint. Hearth itself stores no telemetry. For why,
+see [ADR 0030](../adr/0030-export-telemetry-to-an-external-otlp-backend.md).
 
-## Turn tracing on
+## Turn telemetry on
 
-Tracing is off unless an OTLP endpoint is set. With no endpoint, the executables
-install no tracer and behave exactly as before. Set the standard OpenTelemetry
-variables in the environment of `hearthd`, the simulator, and each Adapter, then
-restart them:
+Telemetry is off unless an OTLP endpoint is set. With no endpoint, the
+executables install no tracer or log exporter and behave exactly as before. Set
+the standard OpenTelemetry variables in the environment of `hearthd`, the
+simulator, and each Adapter, then restart them:
 
 | Variable | Effect |
 | --- | --- |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Base OTLP/HTTP URL, such as `http://jaeger:4318`. Spans go to `/v1/traces` under it. |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Full traces URL, used as given. Either endpoint variable turns tracing on. |
-| `OTEL_SDK_DISABLED=true` | Turns tracing off even when an endpoint is set. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Base OTLP/HTTP URL, such as `http://clickstack:4318`. Traces go to `/v1/traces` and logs to `/v1/logs` under it. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Full traces URL, used as given. Either endpoint variable turns telemetry on. |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Request headers, such as `authorization=<ingestion key>` for ClickStack. |
+| `OTEL_LOGS_EXPORTER=none` | Keeps traces on but stops log export. |
+| `OTEL_SDK_DISABLED=true` | Turns telemetry off even when an endpoint is set. |
 | `OTEL_SERVICE_NAME` | Overrides `service.name`, which defaults to the binary name, such as `hearthd` or `hearth-adapter-august`. |
 | `OTEL_RESOURCE_ATTRIBUTES` | Adds resource attributes, such as `deployment.environment=wanda`. |
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Override sampling. The default records every trace (`parentbased_always_on`). |
 
-Hearth adds no YAML keys or flags for tracing. If the backend is unreachable,
+Hearth adds no YAML keys or flags for telemetry. If the backend is unreachable,
 the process keeps running and logs `telemetry.export_failed` only at Debug, so an
-empty Jaeger is the visible sign. At exit, buffered spans get five seconds to
-flush.
+empty backend is the visible sign. At exit, buffered spans and logs get five
+seconds to flush.
 
-## Run a local Jaeger
+Exported logs are the stderr records at the `--log-level` threshold. Records
+written before telemetry starts, such as `process.starting`, stay on stderr
+only. Stderr remains the source of truth for supervisors.
 
-In a worktree, run Jaeger next to the simulator stack:
+## Run a local ClickStack
+
+In a worktree, start ClickStack before the simulator stack so the simulator
+daemons pick up its ingestion key:
 
 ```sh
-mise run jaeger-start
+mise run clickstack-start
 mise run simulator-start
 ```
 
-`jaeger-start` prints the Jaeger UI URL and registers its MCP endpoint as
-`hearth-jaeger` in the ignored `.opencode/opencode.json`. Start a new OpenCode
-session in the worktree to load it. The simulator daemons export to this Jaeger
-whenever it runs. Its storage is in memory, so traces disappear when it stops.
-Stop it with `mise run jaeger-stop`, which also removes the MCP entry.
+`clickstack-start` runs the ClickStack all-in-one image in Docker, registers a
+local account, and prints the UI URL and login. It writes the ingestion key to
+the ignored `.data/clickstack/otlp-headers` and registers the MCP endpoint as
+`hearth-clickstack` in the ignored `.opencode/opencode.json`. Start a new
+OpenCode session in the worktree to load it. The container is disposable:
+`mise run clickstack-stop` removes it, its data, and the MCP entry. If the
+simulator stack was already running, restart it after `clickstack-start`.
 
-## Inspect traces
+## Inspect telemetry
 
-Open the Jaeger UI, or use the MCP tools: `search_traces`, `get_trace_topology`,
-`get_critical_path`, and `get_span_details`. The
-[`inspect-hearth-traces` skill](../../.agents/skills/inspect-hearth-traces/SKILL.md)
+Open the ClickStack UI, or use the MCP tools. `clickstack_trace_waterfall`
+returns one trace as a span tree with its log lines,
+`clickstack_trace_top_time_consuming_ops` ranks the child operations of slow
+spans, and `clickstack_search` browses log or span rows. The
+[`inspect-hearth-telemetry` skill](../../.agents/skills/inspect-hearth-telemetry/SKILL.md)
 walks an agent from a slow operation to the span that caused it.
 
-While a span is recording, every log record emitted inside it carries `trace_id`
-and `span_id`. Search Jaeger for that trace ID to go from an `ERROR` line to its
-trace.
+Every exported log record carries the trace and span of the operation that wrote
+it. On stderr, records written inside a recording span carry `trace_id` and
+`span_id`, so a trace ID from a log capture finds the trace in ClickStack.
 
 ## How traces are shaped
 
@@ -88,15 +99,16 @@ Some work is not traced, to keep traces useful:
 - Upstream calls inside MQTT (Zigbee2MQTT, Ecowitt), Z-Wave JS, ESPHome, and
   HomeKit. These Adapters show only their SDK spans.
 
-## Span safety
+## Telemetry safety
 
-Spans follow the [logging rules](logging.md#shared-conventions). Attributes
-carry canonical IDs, fixed codes, counts, route templates, query names, and
-hosts. They never carry SQL text or arguments, State, Command parameters, full
-NATS subjects, URL paths or queries, headers, message content, or error text. A
-failed span records a fixed `error_code` as its status. Jaeger's UI and MCP
-endpoint have no authentication, so keep them on the trusted network, as with
-Core's HTTP API.
+Spans and exported logs follow the [logging rules](logging.md#shared-conventions).
+Span attributes carry canonical IDs, fixed codes, counts, route templates,
+query names, and hosts. Request input is recorded only after validation. Spans
+never carry SQL text or arguments, State, Command parameters, full NATS
+subjects, URL paths or queries, headers, message content, or error text. A
+failed span records a fixed `error_code` as its status. Exported logs are the
+same records as stderr, so the same rules already cover them. Keep the
+ClickStack UI and MCP endpoint on the trusted network, as with Core's HTTP API.
 
 To add a span:
 
