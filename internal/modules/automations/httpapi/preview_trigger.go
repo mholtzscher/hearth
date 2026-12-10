@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -17,8 +18,16 @@ import (
 // triggerPreviewRequestMaxBytes bounds one preview request.
 const triggerPreviewRequestMaxBytes = 131072
 
+const (
+	triggerMemberKey     = "trigger"
+	dateTimeSchemaFormat = "date-time"
+)
+
 //nolint:goconst // Operation metadata stays literal at registration.
 func registerPreviewTrigger(api huma.API, handler *handler) {
+	responses := problemResponses(api, http.StatusBadRequest, http.StatusUnprocessableEntity,
+		http.StatusInternalServerError)
+	responses["404"] = previewNotFoundResponse(api)
 	huma.Register(api, huma.Operation{
 		OperationID:      "preview-automation-trigger",
 		Method:           http.MethodPost,
@@ -29,12 +38,43 @@ func registerPreviewTrigger(api huma.API, handler *handler) {
 		MaxBodyBytes:     triggerPreviewRequestMaxBytes,
 		SkipValidateBody: true,
 		RequestBody: &huma.RequestBody{Required: true, Content: map[string]*huma.MediaType{
-			jsonContentType: {Schema: &huma.Schema{Type: "object"}},
+			jsonContentType: {Schema: triggerRequestSchema()},
 		}},
-		Responses: problemResponses(api,
-			http.StatusBadRequest, http.StatusNotFound,
-			http.StatusUnprocessableEntity, http.StatusInternalServerError),
+		Responses: responses,
 	}, handler.previewTrigger)
+}
+
+// previewNotFoundResponse publishes the domain 404 beside Huma's standard body
+// for this operation only, without widening other operations' 404 schema.
+func previewNotFoundResponse(api huma.API) *huma.Response {
+	registry := api.OpenAPI().Components.Schemas
+	domain := registry.Schema(reflect.TypeFor[automationProblemError](), false, "")
+	framework := registry.Schema(reflect.TypeFor[huma.ErrorModel](), true, "")
+	return &huma.Response{
+		Description: http.StatusText(http.StatusNotFound),
+		Content: map[string]*huma.MediaType{problemContentType: {
+			Schema: &huma.Schema{AnyOf: []*huma.Schema{domain, framework}},
+		}},
+	}
+}
+
+// triggerRequestSchema publishes the request wrapper used by preview and
+// proposal. The Trigger member refs the canonical Trigger component.
+func triggerRequestSchema() *huma.Schema {
+	return &huma.Schema{
+		Type: huma.TypeObject, AdditionalProperties: false, Required: []string{triggerMemberKey},
+		Properties: map[string]*huma.Schema{
+			triggerMemberKey: {Ref: "#/components/schemas/AutomationTrigger"},
+			"range": {
+				Type: huma.TypeObject, AdditionalProperties: false,
+				Required: []string{"from", "to"},
+				Properties: map[string]*huma.Schema{
+					"from": {Type: huma.TypeString, Format: dateTimeSchemaFormat},
+					"to":   {Type: huma.TypeString, Format: dateTimeSchemaFormat},
+				},
+			},
+		},
+	}
 }
 
 // PreviewTriggerInput owns bounded raw-body decoding so malformed JSON is a
@@ -165,6 +205,12 @@ func previewHTTPError(err error) error {
 			http.StatusUnprocessableEntity,
 			"query_limit",
 			"trigger preview evidence exceeds its row bound",
+		)
+	case errors.Is(err, automations.ErrPreviewInsufficientHistory):
+		return newProblem(
+			http.StatusUnprocessableEntity,
+			"insufficient_history",
+			"history is insufficient for a proposal",
 		)
 	default:
 		return newProblem(http.StatusInternalServerError, "internal_error", "internal error")

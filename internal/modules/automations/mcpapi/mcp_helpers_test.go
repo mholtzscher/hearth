@@ -502,12 +502,15 @@ type recordingAutomations struct {
 	replacements   []replacementCall
 	historyQueries []automations.ListHistoryParams
 	// getErr and historyErr script a non-not-found read failure.
-	getErr       error
-	historyErr   error
-	saveErr      error
-	preview      automations.TriggerPreview
-	previewErr   error
-	previewCalls []automations.TriggerPreviewInput
+	getErr        error
+	historyErr    error
+	saveErr       error
+	preview       automations.TriggerPreview
+	previewErr    error
+	previewCalls  []automations.TriggerPreviewInput
+	proposal      automations.TriggerProposal
+	proposalErr   error
+	proposalCalls []automations.TriggerProposalInput
 }
 
 func newRecordingAutomations() *recordingAutomations {
@@ -535,6 +538,15 @@ func (stub *recordingAutomations) PreviewTrigger(
 	stub.previewCalls = append(stub.previewCalls, input)
 	stub.callCount++
 	return stub.preview, stub.previewErr
+}
+
+func (stub *recordingAutomations) ProposeTrigger(
+	_ context.Context,
+	input automations.TriggerProposalInput,
+) (automations.TriggerProposal, error) {
+	stub.proposalCalls = append(stub.proposalCalls, input)
+	stub.callCount++
+	return stub.proposal, stub.proposalErr
 }
 
 func (stub *recordingAutomations) CreateAutomation(

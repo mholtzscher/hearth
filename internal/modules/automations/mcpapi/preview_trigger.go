@@ -35,13 +35,13 @@ func (handler *handler) previewAutomationTrigger(
 ) (TriggerPreview, error) {
 	if len(input.Trigger) == 0 {
 		return TriggerPreview{}, &mcptools.ToolError{
-			Code: "invalid_query", Message: "trigger preview request is invalid",
+			Code: failureInvalidQuery, Message: "trigger preview request is invalid",
 		}
 	}
 	trigger, err := automations.DecodeTrigger(input.Trigger)
 	if err != nil {
 		return TriggerPreview{}, &mcptools.ToolError{
-			Code: "invalid_trigger", Message: "invalid preview Trigger",
+			Code: failureInvalidTrigger, Message: "invalid preview Trigger",
 		}
 	}
 	var window devices.HistoryRange
@@ -97,12 +97,12 @@ func previewResult(preview automations.TriggerPreview) TriggerPreview {
 func previewToolError(err error) *mcptools.ToolError {
 	switch {
 	case errors.Is(err, automations.ErrPreviewInvalidQuery):
-		return &mcptools.ToolError{Code: "invalid_query", Message: "trigger preview request is invalid"}
+		return &mcptools.ToolError{Code: failureInvalidQuery, Message: "trigger preview request is invalid"}
 	case errors.Is(err, devices.ErrEntityNotFound):
 		return &mcptools.ToolError{Code: "entity_not_found", Message: "Entity not found"}
 	case errors.Is(err, automations.ErrPreviewInvalidTrigger),
 		errors.Is(err, automations.ErrInvalidAutomation):
-		return &mcptools.ToolError{Code: "invalid_trigger", Message: "invalid preview Trigger"}
+		return &mcptools.ToolError{Code: failureInvalidTrigger, Message: "invalid preview Trigger"}
 	case errors.Is(err, automations.ErrPreviewUnsupportedTriggerKind):
 		return &mcptools.ToolError{Code: "unsupported_trigger_kind", Message: "only hold Triggers can be previewed"}
 	case errors.Is(err, automations.ErrPreviewUnsupportedField):

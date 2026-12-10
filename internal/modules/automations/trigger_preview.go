@@ -49,42 +49,37 @@ func (service *Service) PreviewTrigger(
 	ctx context.Context,
 	input TriggerPreviewInput,
 ) (TriggerPreview, error) {
-	trigger, err := normalizeAutomationTriggerValue(input.Trigger)
+	trigger, window, err := service.preparePreview(input.Trigger, input.Range)
 	if err != nil {
-		return TriggerPreview{}, fmt.Errorf("%w: %w", ErrPreviewInvalidTrigger, err)
+		return TriggerPreview{}, err
+	}
+	evidence, err := service.loadPreviewEvidence(ctx, trigger, window)
+	if err != nil {
+		return TriggerPreview{}, err
+	}
+	return evidence.preview(trigger)
+}
+
+func (service *Service) preparePreview(
+	input Trigger,
+	requested devices.HistoryRange,
+) (Trigger, devices.HistoryRange, error) {
+	trigger, err := normalizeAutomationTriggerValue(input)
+	if err != nil {
+		return Trigger{}, devices.HistoryRange{}, fmt.Errorf("%w: %w", ErrPreviewInvalidTrigger, err)
 	}
 	switch trigger.Body.(type) {
 	case HeldStateTrigger, HeldBaselineTrigger, HeldAvailabilityTrigger:
 	case ObservationTrigger, EntityEventTrigger, CronTrigger:
-		return TriggerPreview{}, ErrPreviewUnsupportedTriggerKind
+		return Trigger{}, devices.HistoryRange{}, ErrPreviewUnsupportedTriggerKind
 	default:
-		return TriggerPreview{}, ErrPreviewUnsupportedTriggerKind
+		return Trigger{}, devices.HistoryRange{}, ErrPreviewUnsupportedTriggerKind
 	}
-	window, err := service.previewRange(input.Range)
+	window, err := service.previewRange(requested)
 	if err != nil {
-		return TriggerPreview{}, err
+		return Trigger{}, devices.HistoryRange{}, err
 	}
-	windows := previewWindows{
-		ctx: ctx, rangeValue: window, deviceID: trigger.EntityID(),
-	}
-	var preview TriggerPreview
-	switch body := trigger.Body.(type) {
-	case HeldStateTrigger:
-		preview, err = service.previewHeldState(windows, body)
-	case HeldBaselineTrigger:
-		preview, err = service.previewHeldBaseline(windows, body)
-	case HeldAvailabilityTrigger:
-		preview, err = service.previewHeldAvailability(windows, body)
-	case ObservationTrigger, EntityEventTrigger, CronTrigger:
-		return TriggerPreview{}, ErrPreviewUnsupportedTriggerKind
-	default:
-		return TriggerPreview{}, ErrPreviewUnsupportedTriggerKind
-	}
-	if err != nil {
-		return TriggerPreview{}, err
-	}
-	preview.Range = window
-	return preview, nil
+	return trigger, window, nil
 }
 
 type previewWindows struct {
@@ -110,123 +105,187 @@ func (service *Service) previewRange(requested devices.HistoryRange) (devices.Hi
 	return devices.HistoryRange{From: from, To: to}, nil
 }
 
-//nolint:gocognit // The closed comparison and field-kind matrix stays explicit here.
-func (service *Service) previewHeldState(
-	windows previewWindows,
-	trigger HeldStateTrigger,
-) (TriggerPreview, error) {
-	if service.history == nil {
-		return TriggerPreview{}, errors.New("automation preview history source is unavailable")
-	}
-	sources := make([]previewComparisonSource, 0, len(trigger.Comparisons))
-	var quantity *devices.QuantityMetadata
-	for _, comparison := range trigger.Comparisons {
-		info, fieldErr := service.previewFieldInfo(windows.ctx, trigger.EntityID, comparison.Pointer)
-		if fieldErr != nil {
-			return TriggerPreview{}, fieldErr
+// previewFieldEvidence is one catalogued field's evidence loaded once per request.
+type previewFieldEvidence struct {
+	info      devices.HistoryFieldInfo
+	cells     []devices.FieldMinuteExtreme
+	intervals []devices.StateChangeInterval
+}
+
+// previewEvidence holds every retained read one evaluation needs. Proposal solves
+// many candidate Triggers against one loaded value.
+type previewEvidence struct {
+	window       devices.HistoryRange
+	quantity     *devices.QuantityMetadata
+	fields       map[string]*previewFieldEvidence
+	availability []devices.AvailabilityInterval
+	baseline     *previewBaselineEvidence
+}
+
+type previewBaselineEvidence struct {
+	cells     []devices.FieldMinuteExtreme
+	baselines map[time.Time]Baseline
+	location  *time.Location
+}
+
+//nolint:gocognit // The closed Trigger-kind matrix stays explicit here.
+func (service *Service) loadPreviewEvidence(
+	ctx context.Context,
+	trigger Trigger,
+	window devices.HistoryRange,
+) (previewEvidence, error) {
+	evidence := previewEvidence{window: window, fields: map[string]*previewFieldEvidence{}}
+	windows := previewWindows{ctx: ctx, rangeValue: window, deviceID: trigger.EntityID()}
+	switch body := trigger.Body.(type) {
+	case HeldStateTrigger:
+		for _, comparison := range body.Comparisons {
+			if _, loaded := evidence.fields[comparison.Pointer]; loaded {
+				continue
+			}
+			field, err := service.loadPreviewField(windows, comparison.Pointer)
+			if err != nil {
+				return previewEvidence{}, err
+			}
+			evidence.fields[comparison.Pointer] = field
+			if evidence.quantity == nil && field.info.Kind == devices.StateFieldNumeric {
+				evidence.quantity = new(field.info.Quantity)
+			}
 		}
-		switch info.Kind {
+		if err := validatePreviewComparisons(body, evidence.fields); err != nil {
+			return previewEvidence{}, err
+		}
+	case HeldAvailabilityTrigger:
+		intervals, err := service.previewAvailabilityIntervals(windows)
+		if err != nil {
+			return previewEvidence{}, err
+		}
+		evidence.availability = intervals
+	case ObservationTrigger, EntityEventTrigger, CronTrigger:
+		return previewEvidence{}, ErrPreviewUnsupportedTriggerKind
+	case HeldBaselineTrigger:
+		field, err := service.loadPreviewField(windows, body.Pointer)
+		if err != nil {
+			return previewEvidence{}, err
+		}
+		if field.info.Kind != devices.StateFieldNumeric {
+			return previewEvidence{}, ErrPreviewUnsupportedField
+		}
+		evidence.quantity = new(field.info.Quantity)
+		location := service.dependencies.HouseholdLocation
+		if location == nil {
+			return previewEvidence{}, errors.New("household location is required to preview a Baseline Trigger")
+		}
+		baselines, err := service.previewBaselines(windows, body.Pointer, location)
+		if err != nil {
+			return previewEvidence{}, err
+		}
+		evidence.baseline = &previewBaselineEvidence{
+			cells: field.cells, baselines: baselines, location: location,
+		}
+	}
+	return evidence, nil
+}
+
+func validatePreviewComparisons(
+	trigger HeldStateTrigger,
+	fields map[string]*previewFieldEvidence,
+) error {
+	for _, comparison := range trigger.Comparisons {
+		field := fields[comparison.Pointer]
+		switch field.info.Kind {
 		case devices.StateFieldNumeric:
 			switch comparison.Operator {
 			case ComparisonEqual, ComparisonNotEqual:
-				return TriggerPreview{}, ErrPreviewUnsupportedComparison
+				return ErrPreviewUnsupportedComparison
 			case ComparisonLessThan, ComparisonLessThanOrEqual,
 				ComparisonGreaterThan, ComparisonGreaterThanOrEqual:
 			default:
-				return TriggerPreview{}, ErrPreviewUnsupportedComparison
+				return ErrPreviewUnsupportedComparison
 			}
-			if quantity == nil {
-				quantity = new(info.Quantity)
-			}
-			cells, cellErr := service.previewMinutes(windows, comparison.Pointer)
-			if cellErr != nil {
-				return TriggerPreview{}, cellErr
-			}
-			sources = append(sources, previewComparisonSource{
-				comparison: comparison, numeric: true, cells: cells,
-			})
 		case devices.StateFieldBoolean, devices.StateFieldText:
 			switch comparison.Operator {
 			case ComparisonEqual, ComparisonNotEqual:
 			case ComparisonLessThan, ComparisonLessThanOrEqual,
 				ComparisonGreaterThan, ComparisonGreaterThanOrEqual:
-				return TriggerPreview{}, ErrPreviewUnsupportedField
+				return ErrPreviewUnsupportedField
 			default:
-				return TriggerPreview{}, ErrPreviewUnsupportedField
+				return ErrPreviewUnsupportedField
 			}
-			intervals, err := service.previewStateIntervals(windows, comparison.Pointer)
-			if err != nil {
-				return TriggerPreview{}, err
-			}
-			sources = append(sources, previewComparisonSource{
-				comparison: comparison, intervals: intervals,
-			})
 		default:
-			return TriggerPreview{}, ErrPreviewUnsupportedField
+			return ErrPreviewUnsupportedField
 		}
 	}
-	matches, count, err := evaluatePreview(windows.rangeValue, trigger.ForSeconds, sources)
-	if err != nil {
-		return TriggerPreview{}, err
-	}
-	return finishPreview(windows.rangeValue, matches, count, quantity, sources), nil
+	return nil
 }
 
-func (service *Service) previewHeldAvailability(
+func (service *Service) loadPreviewField(
 	windows previewWindows,
-	trigger HeldAvailabilityTrigger,
-) (TriggerPreview, error) {
-	if service.history == nil {
-		return TriggerPreview{}, errors.New("automation preview history source is unavailable")
-	}
-	intervals, err := service.previewAvailabilityIntervals(windows)
+	pointer string,
+) (*previewFieldEvidence, error) {
+	info, err := service.previewFieldInfo(windows.ctx, windows.deviceID, pointer)
 	if err != nil {
-		return TriggerPreview{}, err
+		return nil, err
 	}
-	sources := []previewComparisonSource{{availability: intervals, statuses: trigger.Statuses}}
-	matches, count, err := evaluatePreview(windows.rangeValue, trigger.ForSeconds, sources)
+	field := &previewFieldEvidence{info: info}
+	switch info.Kind {
+	case devices.StateFieldNumeric:
+		field.cells, err = service.previewMinutes(windows, pointer)
+	case devices.StateFieldBoolean, devices.StateFieldText:
+		field.intervals, err = service.previewStateIntervals(windows, pointer)
+	default:
+		return nil, ErrPreviewUnsupportedField
+	}
 	if err != nil {
-		return TriggerPreview{}, err
+		return nil, err
 	}
-	return finishPreview(windows.rangeValue, matches, count, nil, sources), nil
+	return field, nil
 }
 
-func (service *Service) previewHeldBaseline(
-	windows previewWindows,
-	trigger HeldBaselineTrigger,
+// preview evaluates one Trigger against the loaded evidence.
+func (evidence previewEvidence) preview(trigger Trigger) (TriggerPreview, error) {
+	switch body := trigger.Body.(type) {
+	case HeldStateTrigger:
+		sources := make([]previewComparisonSource, len(body.Comparisons))
+		for index, comparison := range body.Comparisons {
+			field := evidence.fields[comparison.Pointer]
+			sources[index] = previewComparisonSource{
+				comparison: comparison, numeric: field.info.Kind == devices.StateFieldNumeric,
+				cells: field.cells, intervals: field.intervals,
+			}
+		}
+		return evidence.finish(body.ForSeconds, sources, evidence.quantity)
+	case HeldAvailabilityTrigger:
+		sources := []previewComparisonSource{{
+			availability: evidence.availability, statuses: body.Statuses,
+		}}
+		return evidence.finish(body.ForSeconds, sources, nil)
+	case ObservationTrigger, EntityEventTrigger, CronTrigger:
+		return TriggerPreview{}, ErrPreviewUnsupportedTriggerKind
+	case HeldBaselineTrigger:
+		sources := []previewComparisonSource{{
+			baseline: &body, cells: evidence.baseline.cells,
+			baselines: evidence.baseline.baselines, location: evidence.baseline.location,
+			numeric: true,
+		}}
+		return evidence.finish(body.ForSeconds, sources, evidence.quantity)
+	default:
+		return TriggerPreview{}, ErrPreviewUnsupportedTriggerKind
+	}
+}
+
+func (evidence previewEvidence) finish(
+	forSeconds int64,
+	sources []previewComparisonSource,
+	quantity *devices.QuantityMetadata,
 ) (TriggerPreview, error) {
-	if service.history == nil {
-		return TriggerPreview{}, errors.New("automation preview history source is unavailable")
-	}
-	info, err := service.previewFieldInfo(windows.ctx, trigger.EntityID, trigger.Pointer)
+	matches, count, err := evaluatePreview(evidence.window, forSeconds, sources)
 	if err != nil {
 		return TriggerPreview{}, err
 	}
-	if info.Kind != devices.StateFieldNumeric {
-		return TriggerPreview{}, ErrPreviewUnsupportedField
-	}
-	location := service.dependencies.HouseholdLocation
-	if location == nil {
-		return TriggerPreview{}, errors.New("household location is required to preview a Baseline Trigger")
-	}
-	cells, err := service.previewMinutes(windows, trigger.Pointer)
-	if err != nil {
-		return TriggerPreview{}, err
-	}
-	baselines, err := service.previewBaselines(windows, trigger.Pointer, location)
-	if err != nil {
-		return TriggerPreview{}, err
-	}
-	source := previewComparisonSource{
-		baseline: &trigger, cells: cells, baselines: baselines, location: location, numeric: true,
-	}
-	matches, count, err := evaluatePreview(
-		windows.rangeValue, trigger.ForSeconds, []previewComparisonSource{source},
-	)
-	if err != nil {
-		return TriggerPreview{}, err
-	}
-	return finishPreview(windows.rangeValue, matches, count, new(info.Quantity), []previewComparisonSource{source}), nil
+	return TriggerPreview{
+		Range: evidence.window, EvidenceFrom: previewEvidenceFrom(evidence.window, sources),
+		MatchCount: count, Matches: matches, Truncated: count > len(matches), Quantity: quantity,
+	}, nil
 }
 
 func (service *Service) previewFieldInfo(
@@ -279,9 +338,11 @@ func (service *Service) previewMinutes(
 func (service *Service) previewAvailabilityIntervals(
 	windows previewWindows,
 ) ([]devices.AvailabilityInterval, error) {
-	intervals, err := service.history.ReadAvailabilityTimeline(windows.ctx, devices.AvailabilityTimelineQuery{
-		EntityID: windows.deviceID, Range: windows.rangeValue,
-	})
+	intervals, err := service.history.ReadAvailabilityTimeline(
+		windows.ctx, devices.AvailabilityTimelineQuery{
+			EntityID: windows.deviceID, Range: windows.rangeValue,
+		},
+	)
 	if err != nil {
 		return nil, previewDeviceError(err)
 	}
@@ -408,9 +469,7 @@ func evaluatePreview(
 			holding = false
 			continue
 		}
-		count, matches, err = appendPreviewMatch(
-			duration, sources, started, &at, count, matches,
-		)
+		count, matches, err = appendPreviewMatch(duration, sources, started, &at, count, matches)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -418,9 +477,7 @@ func evaluatePreview(
 	}
 	if holding && window.To.Sub(started) >= duration {
 		var ended *time.Time
-		count, matches, err = appendPreviewMatch(
-			duration, sources, started, ended, count, matches,
-		)
+		count, matches, err = appendPreviewMatch(duration, sources, started, ended, count, matches)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -455,7 +512,7 @@ func appendPreviewMatch(
 }
 
 // previewAt evaluates every source at one instant and returns its deciding
-// evidence. Sources advance monotonically with ascending boundaries.
+// evidence.
 func previewAt(
 	sources []previewComparisonSource,
 	at time.Time,
@@ -643,19 +700,6 @@ func jsonNumberValueFromRaw(raw json.RawMessage) (float64, bool) {
 	}
 	reading, _ := number.Float64()
 	return reading, isFinite(reading)
-}
-
-func finishPreview(
-	window devices.HistoryRange,
-	matches []TriggerPreviewMatch,
-	count int,
-	quantity *devices.QuantityMetadata,
-	sources []previewComparisonSource,
-) TriggerPreview {
-	return TriggerPreview{
-		Range: window, EvidenceFrom: previewEvidenceFrom(window, sources),
-		MatchCount: count, Matches: matches, Truncated: count > len(matches), Quantity: quantity,
-	}
 }
 
 //nolint:gocognit // One pass keeps the earliest evidence rule beside each source kind.

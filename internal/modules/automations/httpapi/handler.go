@@ -32,6 +32,10 @@ type Automations interface {
 		context.Context,
 		automations.TriggerPreviewInput,
 	) (automations.TriggerPreview, error)
+	ProposeTrigger(
+		context.Context,
+		automations.TriggerProposalInput,
+	) (automations.TriggerProposal, error)
 }
 
 // handler owns the automation HTTP operations.
