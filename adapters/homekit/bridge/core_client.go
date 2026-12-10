@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 )
 
 const (
@@ -78,7 +80,9 @@ func NewCoreClient(baseURL string) (*CoreClient, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Requests to Core carry trace context so Core's HTTP spans join the bridge's trace.
 	return &CoreClient{baseURL: base, http: &http.Client{
+		Transport:     telemetry.HTTPTransport(nil, telemetry.WithPropagation()),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
 }

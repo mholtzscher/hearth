@@ -7,6 +7,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
@@ -52,7 +53,9 @@ func (sender *CommandSender) Send(
 		return devices.CommandAcceptance{}, fmt.Errorf("encode command request: %w", err)
 	}
 	message := &natsgo.Msg{Subject: subject, Header: make(natsgo.Header), Data: payload}
-	natswire.InjectTrace(ctx, message.Header)
+	ctx, span := natswire.StartClientSpan(ctx, "nats.command.request", message.Header,
+		attribute.String("command_id", string(request.ID)), attribute.String("adapter_id", adapterID))
+	defer span.End()
 	reply, err := sender.connection.RequestMsgWithContext(ctx, message)
 	if err != nil {
 		if commandUnavailable(err) {

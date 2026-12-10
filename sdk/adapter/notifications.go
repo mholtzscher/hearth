@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	natsgo "github.com/nats-io/nats.go"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
@@ -335,7 +337,14 @@ func (server *NotificationServer) receive(message *natsgo.Msg) {
 	if err != nil {
 		return
 	}
-	traceCtx := natswire.ExtractTrace(server.parent, message.Header)
+	traceCtx, span := natswire.StartServerSpan(server.parent, "adapter.notification.handle", message.Header,
+		attribute.String("attempt_id", request.Data.AttemptID))
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			span.End()
+		}
+	}()
 	if server.session.sessionError() != nil {
 		return
 	}
@@ -371,7 +380,11 @@ func (server *NotificationServer) receive(message *natsgo.Msg) {
 	}
 	server.active++
 	server.mutex.Unlock()
-	go server.handle(traceCtx, message, request, deadline)
+	handedOff = true
+	go func() {
+		defer span.End()
+		server.handle(traceCtx, message, request, deadline)
+	}()
 }
 
 func (server *NotificationServer) handle(
@@ -454,6 +467,11 @@ func (server *NotificationServer) respond(
 		if err != nil {
 			return
 		}
+	}
+	span := trace.SpanFromContext(ctx)
+	span.SetAttributes(attribute.String("outcome", envelope.Data.Outcome))
+	if envelope.Data.ReasonCode != "" {
+		span.SetAttributes(attribute.String("reason_code", envelope.Data.ReasonCode))
 	}
 	reply := &natsgo.Msg{Subject: message.Reply, Header: make(natsgo.Header), Data: payload}
 	natswire.InjectTrace(ctx, reply.Header)

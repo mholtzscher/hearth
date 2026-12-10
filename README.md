@@ -129,7 +129,7 @@ Choose the setup guide for your companion:
 
 The [Go workspace](go.work) lists the first-party modules checked together.
 The SDK owns the adapter protocol; [process](internal/process/go.mod)
-owns first-party CLI configuration, logging, and shutdown helpers. Core and
+owns first-party CLI configuration, logging, tracing, and shutdown helpers. Core and
 adapter commands can use both without depending on each other's implementation.
 
 Choose focused checks using the [testing guide](docs/guides/testing.md), then
@@ -149,6 +149,7 @@ the platform-specific setup in the [Storybook guide](docs/guides/storybook.md).
 - [Coding standards](CODING_STANDARDS.md) govern changes.
 - [Entity-type authoring](sdk/entitytypes/README.md) covers schemas and generated behavior.
 - [Application logging](docs/guides/logging.md) covers safe diagnostics and evidence.
+- [Tracing](docs/guides/tracing.md) covers OpenTelemetry export and the local Jaeger.
 - [Verification recipes](.agents/skills/verify-hearth/features/README.md) cover
   bounded simulator journeys, including Core-only recovery.
 

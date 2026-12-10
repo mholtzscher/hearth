@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 )
 
 const (
@@ -90,10 +92,18 @@ func newClient(config Config, credentials Credentials, transport http.RoundTripp
 		id, _ := parseLockID(config.Bindings[i].LockID) // Config validation established the ID shape.
 		config.Bindings[i].LockID = string(id)
 	}
-	return &client{config: config, credentials: credentials, now: time.Now, loginGate: make(chan struct{}, 1),
-		http: &http.Client{Transport: transport, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return errors.New("august redirects are not supported")
-		}}}, nil
+	return &client{
+		config:      config,
+		credentials: credentials,
+		now:         time.Now,
+		loginGate:   make(chan struct{}, 1),
+		http: &http.Client{
+			Transport: telemetry.HTTPTransport(transport),
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return errors.New("august redirects are not supported")
+			},
+		},
+	}, nil
 }
 
 func (c *client) ready() error {

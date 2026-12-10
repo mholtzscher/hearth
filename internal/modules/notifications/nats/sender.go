@@ -8,6 +8,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/mholtzscher/hearth/internal/modules/notifications"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
@@ -73,7 +74,9 @@ func (s *Sender) Send(ctx context.Context, a notifications.Attempt) notification
 		return notifications.Evidence{Outcome: notifications.NotSent, ReasonCode: "deadline_expired"}
 	}
 	request := &natsgo.Msg{Subject: subject, Header: make(natsgo.Header), Data: payload}
-	natswire.InjectTrace(ctx, request.Header)
+	bounded, span := natswire.StartClientSpan(bounded, "nats.notification.request", request.Header,
+		attribute.String("attempt_id", id), attribute.String("adapter_id", a.Route.AdapterID))
+	defer span.End()
 	response, err := s.connection.RequestMsgWithContext(bounded, request)
 	if errors.Is(err, natsgo.ErrNoResponders) {
 		return notifications.Evidence{Outcome: notifications.NotSent, ReasonCode: "destination_unavailable"}

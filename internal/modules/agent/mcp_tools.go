@@ -125,7 +125,13 @@ func (native *mcpBridgeTool) InvokableRun(
 	argumentsInJSON string,
 	_ ...tool.Option,
 ) (string, error) {
-	return native.invoke(ctx, argumentsInJSON)
+	ctx, span := startToolSpan(ctx, native.info.Name)
+	defer span.End()
+	result, err := native.invoke(ctx, argumentsInJSON)
+	if err != nil {
+		failSpan(span, "tool_call_failed")
+	}
+	return result, err
 }
 
 func callMCPTool(

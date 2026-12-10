@@ -115,9 +115,11 @@ func handleDeviceFactMessage(
 	receiver DeviceFactReceiver,
 	logger *slog.Logger,
 ) {
-	// Extract the trace context before mapping so every diagnostic and the
-	// admission call itself continue the originating trace.
-	ctx := natswire.ExtractTrace(baseContext, message.Headers())
+	// Start the consumer span before mapping so every diagnostic and the
+	// admission call itself belong to it. The span links to the ingest trace
+	// that produced the Fact rather than extending it.
+	ctx, span := natswire.StartConsumerSpan(baseContext, "automations.device_fact.consume", message.Headers())
+	defer span.End()
 	metadata, metadataErr := message.Metadata()
 	if metadataErr != nil {
 		logger.ErrorContext(ctx, "read automation device fact metadata",

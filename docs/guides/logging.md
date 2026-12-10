@@ -152,7 +152,7 @@ Expected request cancellation requires an ended owner and a single-cause wrappin
 - Use injected `*slog.Logger` directly. The shared factory attaches `app` and `pid` without changing the global default; subsystem boundaries attach one `component`. Keep fields flat and unique.
 - Use typed attributes (`slog.String`, `slog.Int`, `slog.Int64`, etc.), not alternating key/value arguments. Attach fields shared by multiple records with a child `logger.With`; keep event-specific fields at the emission site. Preserve integer milliseconds with `slog.Int64`, rather than changing the field to a duration string.
 - Write whole, stable lower-case dotted `event` literals with short messages. Add existing canonical IDs and safe typed/fixed codes where useful. Omit unknown fields.
-- Always use context-aware slog methods with the actual operation context, including asynchronous work. Do not carry loggers in context or manually attach trace/span IDs.
+- Always use context-aware slog methods with the actual operation context, including asynchronous work. Do not carry loggers in context or attach trace or span IDs at the call site: while a span is recording, the shared handler adds `trace_id` and `span_id` to every record (see [Tracing](tracing.md)).
 - **Do not add logging-only state:** no health/readiness snapshots, retry counters or warned-class sets, recovery flags, timing loops, or channels enforcing log ordering. Log ordinary retries at Debug; use existing successful boundaries for milestones.
 - Preserve business behavior, cancellation, deadlines, waiter ordering, fencing, and persistence. Do not add repository reads or private terminal-outcome plumbing just for diagnostics.
 - Emit success only after the owning operation succeeds. Normal cancellation is not an Error; diagnose swallowed unexpected failures safely where recovery decisions occur.
@@ -178,4 +178,4 @@ commandLogger.DebugContext(ctx, "dispatching command",
 
 `With` creates a child without mutating its parent. Do not repeat inherited keys, introduce logger-in-context plumbing, or add a helper solely to wrap one log call. Dynamic attribute lists use `[]slog.Attr` with `LogAttrs`.
 
-Log captures still contain household identity metadata. Keep them outside the repository and review before sharing. Collection infrastructure, rotation, sampling, HTTP access logging, and OpenTelemetry export remain outside scope.
+Log captures still contain household identity metadata. Keep them outside the repository and review before sharing. Log collection infrastructure, rotation, sampling, and HTTP access logging remain outside scope. For timing across processes, use [traces](tracing.md).

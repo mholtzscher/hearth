@@ -10,6 +10,7 @@ import (
 
 	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 	"github.com/mholtzscher/hearth/internal/process/logging"
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 	"github.com/mholtzscher/hearth/simulator/app"
 )
 
@@ -43,6 +44,13 @@ func newSimulatorCommand(
 			}
 			process := logger.With(slog.String("component", "process"))
 			process.InfoContext(ctx, "hearth-simulator starting", slog.String("event", "process.starting"))
+			shutdownTelemetry, err := telemetry.Start(ctx, "hearth-simulator", process)
+			if err != nil {
+				process.ErrorContext(ctx, "telemetry failed", slog.String("event", "process.failed"),
+					slog.String("stage", "telemetry"), slog.String("error_code", "telemetry_invalid"))
+				return errSimulatorFailed
+			}
+			defer telemetry.Flush(process, shutdownTelemetry)
 			config, err := resolvedSimulatorConfig(cmd)
 			if err != nil {
 				process.ErrorContext(

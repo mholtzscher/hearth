@@ -91,6 +91,52 @@ checksum_source = "mise-versions"
 url = "https://github.com/pressly/goose/releases/download/v3.29.0/goose_windows_x86_64.exe"
 url_api = "https://api.github.com/repos/pressly/goose/releases/assets/631395877"
 
+[[tools."github:jaegertracing/jaeger"]]
+version = "2.23.0"
+backend = "github:jaegertracing/jaeger"
+
+[tools."github:jaegertracing/jaeger"."platforms.linux-arm64"]
+checksum = "sha256:cae0446021462a6da5e1dc2663d047450cb5974e4e398886d2adcaca05d26ab7"
+checksum_source = "mise-versions"
+url = "https://github.com/jaegertracing/jaeger/releases/download/v2.23.0/jaeger-2.23.0-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/jaegertracing/jaeger/releases/assets/712375476"
+
+[tools."github:jaegertracing/jaeger"."platforms.linux-arm64-musl"]
+checksum = "sha256:cae0446021462a6da5e1dc2663d047450cb5974e4e398886d2adcaca05d26ab7"
+checksum_source = "mise-versions"
+url = "https://github.com/jaegertracing/jaeger/releases/download/v2.23.0/jaeger-2.23.0-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/jaegertracing/jaeger/releases/assets/712375476"
+
+[tools."github:jaegertracing/jaeger"."platforms.linux-x64"]
+checksum = "sha256:4b7bd152ed31d2205e4e73b873d289c61cd3fabaecc86443070143448d40b753"
+checksum_source = "mise-versions"
+url = "https://github.com/jaegertracing/jaeger/releases/download/v2.23.0/jaeger-2.23.0-linux-amd64.tar.gz"
+url_api = "https://api.github.com/repos/jaegertracing/jaeger/releases/assets/712375626"
+
+[tools."github:jaegertracing/jaeger"."platforms.linux-x64-musl"]
+checksum = "sha256:4b7bd152ed31d2205e4e73b873d289c61cd3fabaecc86443070143448d40b753"
+checksum_source = "mise-versions"
+url = "https://github.com/jaegertracing/jaeger/releases/download/v2.23.0/jaeger-2.23.0-linux-amd64.tar.gz"
+url_api = "https://api.github.com/repos/jaegertracing/jaeger/releases/assets/712375626"
+
+[tools."github:jaegertracing/jaeger"."platforms.macos-arm64"]
+checksum = "sha256:ed4f00636e5a909cf8ce3fcdaf26a1ea7977163fe29da8fb5031b37a6a9682c4"
+checksum_source = "mise-versions"
+url = "https://github.com/jaegertracing/jaeger/releases/download/v2.23.0/jaeger-2.23.0-darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/jaegertracing/jaeger/releases/assets/712375791"
+
+[tools."github:jaegertracing/jaeger"."platforms.macos-x64"]
+checksum = "sha256:adbb03574cb3cd426cde05f610a59f1b0583ac15ec5ce0448686f005e556d236"
+checksum_source = "mise-versions"
+url = "https://github.com/jaegertracing/jaeger/releases/download/v2.23.0/jaeger-2.23.0-darwin-amd64.tar.gz"
+url_api = "https://api.github.com/repos/jaegertracing/jaeger/releases/assets/712375952"
+
+[tools."github:jaegertracing/jaeger"."platforms.windows-x64"]
+checksum = "sha256:56eccf9d72df52b65fc1bcbe0cb3c9cd566681de99274f1e8ecf07a7f9bf9f4c"
+checksum_source = "mise-versions"
+url = "https://github.com/jaegertracing/jaeger/releases/download/v2.23.0/jaeger-2.23.0-windows-amd64.zip"
+url_api = "https://api.github.com/repos/jaegertracing/jaeger/releases/assets/712374897"
+
 [[tools."github:nats-io/nats-server"]]
 version = "2.15.3"
 backend = "github:nats-io/nats-server"

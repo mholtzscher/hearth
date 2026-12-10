@@ -6,6 +6,9 @@ import (
 	"log/slog"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
@@ -19,6 +22,7 @@ type consumerClass struct {
 	invalidEvent string // permanent wire-invalid input
 	failureEvent string // processing failures, including metadata and ack
 	idKey        string // structured field carrying the report ID
+	spanName     string // names the consumer span, such as "devices.observation.ingest"
 }
 
 // consumerMessage is the shared prologue of one durable consumer message: the
@@ -26,6 +30,7 @@ type consumerClass struct {
 // closure that acknowledges permanently invalid input.
 type consumerMessage struct {
 	operation context.Context
+	span      trace.Span // ended by the consumer after its acknowledgement decision
 	metadata  *jetstream.MsgMetadata
 	reject    func(errorCode, id string)
 }
@@ -42,9 +47,10 @@ func openConsumerMessage(
 ) (consumerMessage, bool) {
 	// Extract the operation context from headers before decoding so every
 	// emission below, including permanent invalid input, preserves it.
-	ctx := natswire.ExtractTrace(baseContext, message.Headers())
+	ctx, span := natswire.StartConsumerSpan(baseContext, class.spanName, message.Headers())
 	metadata, metadataErr := message.Metadata()
 	if metadataErr != nil {
+		defer natswire.EndSpan(span, "metadata_unavailable")
 		logger.ErrorContext(ctx, fmt.Sprintf("cannot read %s metadata", class.kind),
 			slog.String(transportEventKey, class.failureEvent),
 			slog.String("stage", "metadata"),
@@ -54,8 +60,10 @@ func openConsumerMessage(
 	}
 	return consumerMessage{
 		operation: ctx,
+		span:      span,
 		metadata:  metadata,
 		reject: func(errorCode, id string) {
+			markSpanFailed(span, errorCode)
 			acknowledgeInvalidInput(ctx, logger, message, metadata, class, errorCode, id)
 		},
 	}, true
@@ -95,4 +103,10 @@ func acknowledgeInvalidInput(
 		}
 		scoped.LogAttrs(ctx, slog.LevelError, fmt.Sprintf("acknowledge invalid %s", class.kind), ackAttributes...)
 	}
+}
+
+// markSpanFailed records a fixed failure code as the consumer span's status.
+func markSpanFailed(span trace.Span, errorCode string) {
+	span.SetAttributes(attribute.String("error_code", errorCode))
+	span.SetStatus(codes.Error, errorCode)
 }

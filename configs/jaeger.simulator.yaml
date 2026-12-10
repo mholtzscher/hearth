@@ -1,0 +1,49 @@
+# Worktree-local Jaeger for the simulator stack. `mise run jaeger-start` runs it
+# with in-memory storage, so traces disappear when it stops. The daemon supplies
+# the listen addresses so worktrees do not collide.
+service:
+  extensions: [jaeger_storage, jaeger_query]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [jaeger_storage_exporter]
+  telemetry:
+    metrics:
+      level: none
+    logs:
+      level: warn
+
+extensions:
+  jaeger_query:
+    # Self-tracing would export to localhost:4317, where nothing listens.
+    enable_tracing: false
+    storage:
+      traces: simulator_store
+    http:
+      endpoint: "${env:SIM_JAEGER_UI_ADDR}"
+    grpc:
+      endpoint: "${env:SIM_JAEGER_GRPC_ADDR}"
+    ai:
+      # Serve the MCP tools at /api/ai/mcp/ without the chat assistant.
+      agent_url: ""
+      mcp: {}
+
+  jaeger_storage:
+    backends:
+      simulator_store:
+        memory:
+          max_traces: 50000
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: "${env:SIM_JAEGER_OTLP_ADDR}"
+
+processors:
+  batch:
+
+exporters:
+  jaeger_storage_exporter:
+    trace_storage: simulator_store

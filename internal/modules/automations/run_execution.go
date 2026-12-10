@@ -59,6 +59,8 @@ func (service *Service) interruptFaultedRun(ctx context.Context, runID RunID, lo
 // starts only after the prior Command reaches a successful terminal outcome, and
 // the first failure or interruption stops the Run without retry.
 func (service *Service) executeRun(ctx context.Context, run Run) {
+	ctx, span := startRunSpan(ctx, run)
+	defer span.End()
 	if !service.executionOpen() || ctx.Err() != nil {
 		service.interruptBranchRun(ctx, run.ID, "", service.executionStopReason())
 		return
@@ -97,7 +99,10 @@ func (service *Service) completeRun(
 	service.logRunCompleted(ctx, runID, outcome)
 }
 
+// logRunCompleted reports a committed terminal Run outcome in logs and on the
+// Run span, after the outcome is persisted.
 func (service *Service) logRunCompleted(ctx context.Context, runID RunID, outcome RunOutcome) {
+	recordRunOutcome(ctx, outcome)
 	service.dependencies.Logger.InfoContext(
 		ctx,
 		"automation run completed",

@@ -65,7 +65,11 @@ func TestProductionTransportCannotReplayMessagePOST(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport, ok := client.http.Transport.(*http.Transport)
+	base := client.http.Transport
+	if wrapped, isWrapped := base.(interface{ Unwrap() http.RoundTripper }); isWrapped {
+		base = wrapped.Unwrap()
+	}
+	transport, ok := base.(*http.Transport)
 	if !ok {
 		t.Fatal("production constructor did not supply an explicit HTTP transport")
 	}

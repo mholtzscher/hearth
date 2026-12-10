@@ -95,6 +95,7 @@ func newHTTPHandler(
 		logger = slog.New(slog.DiscardHandler)
 	}
 	router := echo.New()
+	router.Use(traceRequests())
 	router.GET("/healthz", func(ctx *echo.Context) error {
 		return ctx.JSON(http.StatusOK, map[string]string{statusField: "ok"})
 	})

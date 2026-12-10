@@ -11,6 +11,7 @@ import (
 	"github.com/mholtzscher/hearth/adapters/esphome/app"
 	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 	"github.com/mholtzscher/hearth/internal/process/logging"
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 )
 
 const defaultConfigPath = "configs/esphome.yaml"
@@ -66,6 +67,13 @@ func newCommand(run func(context.Context, esphome.Config, *slog.Logger) error, s
 		}
 		process := logger.With(slog.String("component", "process"))
 		process.InfoContext(ctx, "hearth-adapter-esphome starting", slog.String("event", "process.starting"))
+		shutdownTelemetry, err := telemetry.Start(ctx, "hearth-adapter-esphome", process)
+		if err != nil {
+			process.ErrorContext(ctx, "telemetry failed", slog.String("event", "process.failed"),
+				slog.String("stage", "telemetry"), slog.String("error_code", "telemetry_invalid"))
+			return errAdapterFailed
+		}
+		defer telemetry.Flush(process, shutdownTelemetry)
 		if loadErr != nil {
 			process.ErrorContext(
 				ctx,

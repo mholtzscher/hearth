@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"regexp"
 	"time"
+
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 )
 
 const (
@@ -64,7 +66,7 @@ func New(serverURL, token string, transport http.RoundTripper) (*Client, error) 
 		endpoint: u.String(), origin: origin, token: token,
 		playerIO: make(chan struct{}, 1),
 		http: &http.Client{
-			Transport: transport, Timeout: requestTimeout,
+			Transport: telemetry.HTTPTransport(transport), Timeout: requestTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}, nil

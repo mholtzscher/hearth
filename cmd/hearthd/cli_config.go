@@ -12,6 +12,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/agent"
 	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 	"github.com/mholtzscher/hearth/internal/process/logging"
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 )
 
 const defaultHearthdConfigPath = "configs/hearthd.yaml"
@@ -94,6 +95,11 @@ func newHearthdCommand(
 			}
 			processLogger := logger.With(slog.String("component", "process"))
 			processLogger.InfoContext(ctx, "hearthd starting", slog.String("event", "process.starting"))
+			shutdownTelemetry, err := startTelemetry(ctx, processLogger)
+			if err != nil {
+				return err
+			}
+			defer telemetry.Flush(processLogger, shutdownTelemetry)
 			config, err := resolvedHearthdConfig(cmd)
 			if err != nil {
 				processLogger.ErrorContext(ctx, "hearthd configuration failed",
@@ -113,6 +119,18 @@ func newHearthdCommand(
 			return nil
 		},
 	}
+}
+
+// startTelemetry installs tracing from the OTEL_* environment and reports a
+// failure as a process failure.
+func startTelemetry(ctx context.Context, processLogger *slog.Logger) (telemetry.Shutdown, error) {
+	shutdown, err := telemetry.Start(ctx, "hearthd", processLogger)
+	if err != nil {
+		processLogger.ErrorContext(ctx, "telemetry failed", slog.String("event", "process.failed"),
+			slog.String("stage", "telemetry"), slog.String("error_code", "telemetry_invalid"))
+		return nil, errHearthdFailed
+	}
+	return shutdown, nil
 }
 
 func hearthdEnvFlag(name, env string) *cli.StringFlag {

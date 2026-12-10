@@ -8,6 +8,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/sdk/contracts/functionschema"
@@ -96,7 +97,9 @@ func (invoker *FunctionInvoker) Invoke(ctx context.Context, invocation adapters.
 		return adapters.NotExecuted{ReasonCode: "adapter_unavailable"}
 	}
 	message := &natsgo.Msg{Subject: subject, Header: make(natsgo.Header), Data: payload}
-	natswire.InjectTrace(ctx, message.Header)
+	bounded, span := natswire.StartClientSpan(bounded, "nats.function.request", message.Header,
+		attribute.String("invocation_id", id), attribute.String("adapter_id", invocation.Route.AdapterID))
+	defer span.End()
 	response, err := invoker.connection.RequestMsgWithContext(bounded, message)
 	if errors.Is(err, natsgo.ErrNoResponders) {
 		return adapters.NotExecuted{ReasonCode: "adapter_unavailable"}

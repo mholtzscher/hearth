@@ -97,6 +97,13 @@ func (service *Service) validateCommand(ctx context.Context, input CommandInput)
 // stops waiting, not the admitted worker; Drain joins that worker.
 // Closed admission returns ErrCommandUnavailable.
 func (service *Service) ExecuteCommand(ctx context.Context, input CommandInput) (CommandResult, error) {
+	ctx, span := startCommandSpan(ctx)
+	result, err := service.executeCommand(ctx, input)
+	endCommandSpan(span, input, result, err)
+	return result, err
+}
+
+func (service *Service) executeCommand(ctx context.Context, input CommandInput) (CommandResult, error) {
 	reservation, admitted := service.commandAdmission.TryAcquire()
 	if !admitted {
 		return CommandResult{}, ErrCommandUnavailable

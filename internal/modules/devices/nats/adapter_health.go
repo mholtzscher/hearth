@@ -8,6 +8,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
@@ -71,7 +72,10 @@ func handleAdapterHealth(
 	applier AdapterHealthApplier,
 	logger *slog.Logger,
 ) {
+	ctx, span := natswire.StartConsumerSpan(ctx, "devices.adapter_health.ingest", message.Headers())
+	defer span.End()
 	terminate := func(code string) {
+		markSpanFailed(span, code)
 		err := message.Term()
 		logger.WarnContext(ctx, "terminate health update", "event", "adapter_health.invalid", "error_code", code)
 		if err != nil {
@@ -102,7 +106,7 @@ func handleAdapterHealth(
 		terminate("invalid_metadata")
 		return
 	}
-	ctx = natswire.ExtractTrace(ctx, message.Headers())
+	span.SetAttributes(attribute.String("adapter_id", route.AdapterID))
 	update, err := mapAdapterHealth(envelope)
 	if err != nil {
 		terminate("invalid_snapshot")

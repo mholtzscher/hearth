@@ -1,22 +1,20 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import net from "node:net";
 import path from "node:path";
 
+import {
+  addMcpServer,
+  opencodeConfigFile,
+  removeMcpServer,
+} from "./opencode-mcp-config.ts";
 import { resolveChromium } from "./storybook-browser.ts";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const directory = path.join(root, ".data/storybook");
 const logFile = path.join(directory, "server.log");
-const opencodeConfigFile = path.join(root, ".opencode/opencode.json");
 
 const command = (program: string, args: string[]) =>
   execFileSync(program, args, {
@@ -90,28 +88,17 @@ const storybookDaemon = () => {
 
 const localURL = (port: number) => `http://127.0.0.1:${port}`;
 
-const opencodeConfig = (port: number) => ({
-  $schema: "https://opencode.ai/config.json",
-  mcp: {
-    servers: {
-      "hearth-storybook": {
-        type: "remote",
-        url: `${localURL(port)}/mcp`,
-      },
-    },
-  },
-});
+const mcpServerName = "hearth-storybook";
 
 export const writeOpencodeConfig = (
   port: number,
   file = opencodeConfigFile
 ) => {
-  mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, `${JSON.stringify(opencodeConfig(port), null, 2)}\n`);
+  addMcpServer(mcpServerName, `${localURL(port)}/mcp`, file);
 };
 
 export const removeOpencodeConfig = (file = opencodeConfigFile) => {
-  rmSync(file, { force: true });
+  removeMcpServer(mcpServerName, file);
 };
 
 const printResult = (port: number) => {

@@ -11,6 +11,7 @@ import (
 	"github.com/mholtzscher/hearth/adapters/levoit/app"
 	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 	"github.com/mholtzscher/hearth/internal/process/logging"
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 )
 
 var errAdapterFailed = errors.New("hearth-adapter-levoit failed")
@@ -57,6 +58,13 @@ func newCommand(run func(context.Context, levoit.Config, *slog.Logger) error, st
 		}
 		process := logger.With(slog.String("component", "process"))
 		process.InfoContext(ctx, "Levoit Adapter starting", slog.String("event", "process.starting"))
+		shutdownTelemetry, err := telemetry.Start(ctx, "hearth-adapter-levoit", process)
+		if err != nil {
+			process.ErrorContext(ctx, "telemetry failed", slog.String("event", "process.failed"),
+				slog.String("stage", "telemetry"), slog.String("error_code", "telemetry_invalid"))
+			return errAdapterFailed
+		}
+		defer telemetry.Flush(process, shutdownTelemetry)
 		config, err := resolvedConfig(cmd)
 		if err != nil {
 			process.ErrorContext(ctx, "configuration failed", slog.String("event", "process.failed"),

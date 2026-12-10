@@ -16,6 +16,7 @@ configs/*.yaml
 !configs/*.example.yaml
 !configs/hearthd.simulator.yaml
 !configs/scripted.simulator.yaml
+!configs/jaeger.simulator.yaml
 
 # Web dashboard build/runtime artifacts
 web/node_modules/

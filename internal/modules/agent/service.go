@@ -560,7 +560,9 @@ func (service *Service) SendMessageWithEvents(
 		defer reservation.Release()
 		defer service.untrackTurn(turnID)
 		defer cancelTurn()
-		turn, err := service.runTurn(turnCtx, conversationID, messageInput, listener)
+		spanCtx, span := startTurnSpan(turnCtx)
+		turn, err := service.runTurn(spanCtx, conversationID, messageInput, listener)
+		endTurnSpan(span, err)
 		done <- outcome{turn: turn, err: err}
 	}()
 	select {
@@ -602,6 +604,7 @@ func (service *Service) runTurn(
 	if err := service.requireConversation(turnCtx, conversationID); err != nil {
 		return fail(turnStageHistory, err)
 	}
+	recordTurnConversation(turnCtx, conversationID)
 	if err := service.checkQuestionAnswer(turnCtx, conversationID, messageInput.Answer); err != nil {
 		return fail(turnStageHistory, err)
 	}
