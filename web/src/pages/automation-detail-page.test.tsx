@@ -2757,6 +2757,66 @@ describe("Automation detail page", () => {
       });
     });
 
+    it("shows a dash when a held-availability reason code is empty", async () => {
+      const availabilityTrigger = {
+        id: "air-offline",
+        kind: "held_availability" as const,
+        entity_id: ENTITY_ID,
+        statuses: ["unavailable" as const],
+        for_seconds: 3600,
+      };
+      installAutomationFetch(
+        detailRoutes([
+          {
+            method: "GET",
+            path: DEFINITION_PATH,
+            respond: () => ({
+              body: automationFixture({
+                definition: {
+                  ...automationFixture().definition,
+                  triggers: [availabilityTrigger],
+                },
+              }),
+            }),
+          },
+          {
+            method: "GET",
+            path: HISTORY_PATH,
+            respond: () => ({ body: { items: [skipSummary()] } }),
+          },
+          {
+            method: "GET",
+            path: HISTORY_ENTRY_PATTERN,
+            respond: () => ({
+              body: {
+                kind: "skip",
+                skip: skipFixture({
+                  matched_triggers: [availabilityTrigger],
+                  cause: {
+                    kind: "held_availability",
+                    evidence: {
+                      trigger_id: "air-offline",
+                      started_at: "2026-02-01T10:04:00Z",
+                      due_at: "2026-02-01T11:04:00Z",
+                      status: "unknown",
+                      reason_code: "",
+                    },
+                  },
+                }),
+              },
+            }),
+          },
+        ])
+      );
+      renderDetailPage();
+
+      fireEvent.click(await screen.findByRole("button", { name: SKIP_ID }));
+      await screen.findByText("Matched Triggers");
+      expect(
+        screen.getByText("Availability reason").nextElementSibling?.textContent
+      ).toBe("—");
+    });
+
     it("shows a held Baseline's reading and the Baseline used", async () => {
       const baselineTrigger = {
         id: "co2-unusual",

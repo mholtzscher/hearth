@@ -631,9 +631,19 @@ const availableEvidenceWords = (
   const status = evidence.reason_code
     ? `${evidence.status} (${evidence.reason_code})`
     : evidence.status;
-  return options
-    ? `${status} at ${clockTime(evidence.due_at, options.zone)}, held since ${clockTime(evidence.started_at, options.zone)}`
-    : status;
+  if (!options) {
+    return status;
+  }
+  // A hold can last days, so its two ends need their dates when they fall on
+  // different household days.
+  const format = sameZonedDay(
+    evidence.started_at,
+    evidence.due_at,
+    options.zone
+  )
+    ? clockTime
+    : zonedDateTime;
+  return `${status} at ${format(evidence.due_at, options.zone)}, held since ${format(evidence.started_at, options.zone)}`;
 };
 
 /** The reading that crossed a Baseline, with the Baseline it was compared with. */

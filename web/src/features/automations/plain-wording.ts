@@ -8,6 +8,7 @@ import type {
   HeldBaselineEvidence,
 } from "../../api/types";
 import { stateField, resolveQuantity } from "../views/bindings/state-fields";
+import { unitConversion } from "../views/bindings/unit-conversion";
 import { stateWords } from "../views/bindings/words";
 import { playbackWords } from "../views/cards/media-player/words";
 import { activityWords, modeWords } from "../views/cards/thermostat/words";
@@ -291,15 +292,66 @@ const quantityParts = (
 };
 
 /** A number at its household precision, grouped as the household writes it. */
-const grouped = (parts: QuantityParts): string =>
+const groupedValue = (value: number, digits: number): string =>
   new Intl.NumberFormat(undefined, {
-    maximumFractionDigits: parts.digits,
+    maximumFractionDigits: digits,
     minimumFractionDigits: 0,
-  }).format(parts.value);
-
+  }).format(value);
 /** A number this build cannot place in a unit, still grouped as the household writes it. */
-const groupedNumber = (value: number): string =>
-  new Intl.NumberFormat(undefined, { maximumFractionDigits: 6 }).format(value);
+const groupedNumber = (value: number): string => groupedValue(value, 6);
+
+interface EvidenceQuantity {
+  /** The absolute value in the household's displayed unit. */
+  absolute: number;
+  /** The shown unit's scale, for a difference such as a Baseline spread. */
+  scale: number;
+  label: string;
+  digits: number;
+}
+
+/**
+ * A canonical evidence number in the household's displayed unit, using the
+ * dashboard's own Core conversions. Without a conversion, the number keeps its
+ * canonical unit code rather than appearing unitless.
+ */
+const evidenceQuantity = (
+  entity: Entity,
+  pointer: string,
+  value: number
+): EvidenceQuantity | undefined => {
+  const field = stateField(sourceOf(entity, pointer));
+  if (
+    !field ||
+    (field.value_type !== "number" && field.value_type !== "integer")
+  ) {
+    return undefined;
+  }
+  let canonical: string;
+  try {
+    canonical = resolveQuantity(field, entity.support).unit;
+  } catch {
+    return undefined;
+  }
+  const shown = entity.quantities?.[pointer];
+  if (!shown) {
+    return undefined;
+  }
+  const affine = unitConversion(canonical, shown.unit);
+  if (!affine) {
+    return {
+      absolute: value,
+      scale: 1,
+      label: canonical,
+      digits: 6,
+    };
+  }
+  return {
+    absolute: affine.scale * value + affine.offset,
+    scale: affine.scale,
+    label: shown.label || shown.unit,
+    digits: shown.fraction_digits,
+  };
+};
 
 /** A canonical operand in words, as "20 °C". */
 export const quantityWords = (
@@ -323,10 +375,13 @@ export const quantityReadingWords = (
   pointer: string,
   value: unknown
 ): string | undefined => {
-  const parts = quantityParts(entity, pointer, value);
+  if (typeof value !== "number") {
+    return undefined;
+  }
+  const parts = evidenceQuantity(entity, pointer, value);
   return (
     parts &&
-    (parts.label ? `${grouped(parts)}${nbsp}${parts.label}` : grouped(parts))
+    `${groupedValue(parts.absolute, parts.digits)}${nbsp}${parts.label}`
   );
 };
 
@@ -339,11 +394,15 @@ const baselineSpreadWords = (
   spread: number
 ): string => {
   const entity = entityId ? facts.entity(entityId) : undefined;
-  const middle = entity ? quantityParts(entity, pointer, center) : undefined;
-  const width = entity ? quantityParts(entity, pointer, spread) : undefined;
+  const middle = entity ? evidenceQuantity(entity, pointer, center) : undefined;
+  const width = entity ? evidenceQuantity(entity, pointer, spread) : undefined;
   if (middle && width && middle.label === width.label) {
-    const pair = `${grouped(middle)} ± ${grouped(width)}`;
-    return middle.label ? `${pair}${nbsp}${middle.label}` : pair;
+    // The center is absolute (unit offset applies); the spread is a difference.
+    const pair = `${groupedValue(middle.absolute, middle.digits)} ± ${groupedValue(
+      width.scale * spread,
+      width.digits
+    )}`;
+    return `${pair}${nbsp}${middle.label}`;
   }
   return `${groupedNumber(center)} ± ${groupedNumber(spread)}`;
 };

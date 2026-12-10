@@ -21,6 +21,7 @@ export const DEVICE_FACT_SNAPSHOT_LIMIT = 200;
 
 const OBSERVATION_FACT_SCHEMA = "urn:hearth:schema:observation-fact:v1";
 const ENTITY_EVENT_FACT_SCHEMA = "urn:hearth:schema:entity-event-fact:v1";
+const AVAILABILITY_FACT_SCHEMA = "urn:hearth:schema:availability-fact:v1";
 
 /**
  * Ephemeral consumers self-delete after this much inactivity. Live is normally
@@ -38,7 +39,7 @@ const SNAPSHOT_FETCH_EXPIRES_MS = 1500;
 const LIVE_PULL_BATCH = 100;
 const LIVE_PULL_EXPIRES_MS = 30_000;
 
-export type DeviceFactFamily = "observation" | "entity-event";
+export type DeviceFactFamily = "observation" | "entity-event" | "availability";
 export type DeviceFactDelivery = "snapshot" | "live";
 
 export interface ObservationFactData {
@@ -60,7 +61,23 @@ export interface EntityEventFactData {
   recorded_at: string;
 }
 
-export type DeviceFactData = ObservationFactData | EntityEventFactData;
+export type EntityAvailabilityStatus = "available" | "unavailable" | "unknown";
+
+export interface AvailabilityFactData {
+  entity_id: string;
+  status: EntityAvailabilityStatus;
+  previous_status?: EntityAvailabilityStatus;
+  source: "core" | "entity_report" | "adapter_health";
+  /** Core writes an empty string when the status carries no reason code. */
+  reason_code?: string;
+  receive_order: number;
+  observed_at: string;
+}
+
+export type DeviceFactData =
+  | ObservationFactData
+  | EntityEventFactData
+  | AvailabilityFactData;
 
 export interface DeviceFactEnvelope {
   id: string;
@@ -161,7 +178,11 @@ export const parseDeviceFactSubject = (subject: string): DeviceFactRoute => {
     );
   }
   const [entityId, family, variant] = tokens.slice(5);
-  if (family !== "observation" && family !== "entity-event") {
+  if (
+    family !== "observation" &&
+    family !== "entity-event" &&
+    family !== "availability"
+  ) {
     throw new DeviceFactParseError(
       `fact subject has unknown family "${family}": ${subject}`
     );
@@ -210,6 +231,72 @@ const parseEntityEventData = (
   recorded_at: requireString(data, "recorded_at", context),
 });
 
+const AVAILABILITY_STATUSES: ReadonlySet<EntityAvailabilityStatus> = new Set([
+  "available",
+  "unavailable",
+  "unknown",
+]);
+const readAvailabilityStatus = (
+  value: unknown,
+  key: string,
+  context: string
+): EntityAvailabilityStatus => {
+  if (
+    typeof value !== "string" ||
+    !AVAILABILITY_STATUSES.has(value as EntityAvailabilityStatus)
+  ) {
+    throw new DeviceFactParseError(
+      `fact ${context} has unknown ${key} "${String(value)}"`
+    );
+  }
+  return value as EntityAvailabilityStatus;
+};
+
+const parseAvailabilityData = (
+  data: Record<string, unknown>,
+  context: string
+): AvailabilityFactData => {
+  const source = requireString(data, "source", context);
+  if (
+    source !== "core" &&
+    source !== "entity_report" &&
+    source !== "adapter_health"
+  ) {
+    throw new DeviceFactParseError(
+      `fact ${context} has unknown availability source "${source}"`
+    );
+  }
+  const receiveOrder = data.receive_order;
+  if (
+    typeof receiveOrder !== "number" ||
+    !Number.isInteger(receiveOrder) ||
+    receiveOrder < 1
+  ) {
+    throw new DeviceFactParseError(
+      `fact ${context} has invalid receive_order "${String(receiveOrder)}"`
+    );
+  }
+  const previous = data.previous_status;
+  const reason = optionalString(data, "reason_code");
+  return {
+    entity_id: requireString(data, "entity_id", context),
+    status: readAvailabilityStatus(data.status, "status", context),
+    ...(previous === undefined
+      ? {}
+      : {
+          previous_status: readAvailabilityStatus(
+            previous,
+            "previous_status",
+            context
+          ),
+        }),
+    source,
+    ...(reason === undefined ? {} : { reason_code: reason }),
+    receive_order: receiveOrder,
+    observed_at: requireString(data, "observed_at", context),
+  };
+};
+
 /** The delivery reply carries nanoseconds since the epoch as a JS number. */
 const brokerStoredAtFromNanos = (nanosSinceEpoch: number): string => {
   const millis = nanosSinceEpoch / 1e6;
@@ -229,8 +316,9 @@ const readHeaders = (msg: JsMsg): Record<string, string[]> => {
 
 /**
  * Parse one delivered message into the strict v1 envelope. Throws
- * DeviceFactParseError for anything that is not a well-formed Observation or
- * Entity Event fact; callers count those instead of crashing the reader.
+ * DeviceFactParseError for anything that is not a well-formed Observation,
+ * Entity Event or Availability fact; callers count those instead of crashing
+ * the reader.
  * Envelope/subject/header disagreements become visible warnings, never silent
  * assumptions.
  */
@@ -259,10 +347,26 @@ export const parseDeviceFact = (
     );
   }
 
-  const data: DeviceFactData =
-    route.family === "observation"
-      ? parseObservationData(dataRaw, context)
-      : parseEntityEventData(dataRaw, context);
+  let data: DeviceFactData;
+  switch (route.family) {
+    case "observation": {
+      data = parseObservationData(dataRaw, context);
+      break;
+    }
+    case "entity-event": {
+      data = parseEntityEventData(dataRaw, context);
+      break;
+    }
+    case "availability": {
+      data = parseAvailabilityData(dataRaw, context);
+      break;
+    }
+    default: {
+      throw new DeviceFactParseError(
+        `fact subject has unknown family "${route.family}": ${context}`
+      );
+    }
+  }
 
   const envelope: DeviceFactEnvelope = {
     id: requireString(parsed, "id", context),
@@ -289,19 +393,43 @@ export const parseDeviceFact = (
       `subject entity ${route.entityId} does not match payload entity_id ${data.entity_id}`
     );
   }
-  const expectedSchema =
-    route.family === "observation"
-      ? OBSERVATION_FACT_SCHEMA
-      : ENTITY_EVENT_FACT_SCHEMA;
+  const expectedSchema = (() => {
+    switch (route.family) {
+      case "observation": {
+        return OBSERVATION_FACT_SCHEMA;
+      }
+      case "entity-event": {
+        return ENTITY_EVENT_FACT_SCHEMA;
+      }
+      case "availability": {
+        return AVAILABILITY_FACT_SCHEMA;
+      }
+      default: {
+        return "";
+      }
+    }
+  })();
   if (envelope.schema !== expectedSchema) {
     warnings.push(
       `schema ${envelope.schema} is not the v1 ${route.family} fact schema`
     );
   }
-  const expectedVariant =
-    route.family === "observation"
-      ? (data as ObservationFactData).disposition
-      : (data as EntityEventFactData).name;
+  const expectedVariant = (() => {
+    switch (route.family) {
+      case "observation": {
+        return (data as ObservationFactData).disposition;
+      }
+      case "entity-event": {
+        return (data as EntityEventFactData).name;
+      }
+      case "availability": {
+        return (data as AvailabilityFactData).status;
+      }
+      default: {
+        return "";
+      }
+    }
+  })();
   if (route.variant !== expectedVariant) {
     warnings.push(
       `subject variant ${route.variant} does not match payload ${expectedVariant}`
