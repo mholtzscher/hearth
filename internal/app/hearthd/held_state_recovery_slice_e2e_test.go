@@ -17,8 +17,8 @@ import (
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 )
 
-// TestHeldStateSurvivesRestartOrReturnsMissedDeadlineToIdle protects A1 and A2
-// at the Core boundary. Two Automations start a hold from one live Observation:
+// TestHeldStateSurvivesRestartOrReturnsMissedDeadlineToIdle covers the Core
+// boundary. Two Automations start a hold from one live Observation:
 // one deadline is still in the future when Core restarts, the other passes while
 // Core is down. After the restart the future hold must keep its deadline and
 // admit at it, while the missed hold must be idle and contribute no Run or Skip.

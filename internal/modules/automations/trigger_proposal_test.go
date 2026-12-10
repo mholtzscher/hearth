@@ -35,7 +35,7 @@ func proposalIntervals(t *testing.T, start time.Time) []devices.StateChangeInter
 	return intervals
 }
 
-// A11: proposing for_seconds with MaxMatches 2 over the extended A8 fixture
+// Proposing for_seconds with MaxMatches 2 over the proposalIntervals fixture
 // chooses eight hours and exposes a non-increasing ladder.
 func TestProposeForSecondsLadder(t *testing.T) {
 	t.Parallel()
@@ -76,7 +76,7 @@ func TestProposeForSecondsLadder(t *testing.T) {
 	}
 }
 
-// A12: fewer than fourteen days of evidence is insufficient.
+// Fewer than fourteen days of evidence is insufficient.
 func TestProposeRejectsShortHistory(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)

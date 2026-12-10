@@ -73,7 +73,7 @@ func baselineService(
 	})
 }
 
-// A13: 20 daily means give the hand-computed median and spread; nine samples or
+// Twenty daily means give the hand-computed median and spread; nine samples or
 // a zero spread give no Baseline.
 func TestReadBaselineMedianSpreadAndMinimumSamples(t *testing.T) {
 	t.Parallel()

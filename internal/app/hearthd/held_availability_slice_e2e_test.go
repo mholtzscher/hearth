@@ -15,7 +15,7 @@ import (
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
-// TestHeldAvailabilityEntityReportProducesRunThroughCore protects the D2-D3 wire
+// TestHeldAvailabilityEntityReportProducesRunThroughCore covers the wire
 // contract end to end: an Adapter's Entity becomes unavailable, Devices publishes
 // an Availability Fact, Automations decodes it, starts a hold, and admits it with
 // the status and reason code Core read at expiry.

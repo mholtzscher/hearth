@@ -10,7 +10,7 @@ import (
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
 
-// TestAvailabilityDeviceFactWireMatchesTheContract protects A4: the published
+// TestAvailabilityDeviceFactWireMatchesTheContract checks the published
 // payload validates against availability-fact.schema.json and its subject names
 // the Entity, family and effective status the parser round-trips.
 func TestAvailabilityDeviceFactWireMatchesTheContract(t *testing.T) {

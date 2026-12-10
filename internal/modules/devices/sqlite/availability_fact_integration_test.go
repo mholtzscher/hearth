@@ -184,8 +184,8 @@ func TestAvailabilityFactRollsBackWithTheEffectiveChange(t *testing.T) {
 	f.availability(t, devices.EntityAvailabilityAvailable, "")
 }
 
-// TestAvailabilityFactsAcrossOneAdapterRestart measures risk 2: an Adapter that
-// owns three Entities goes unhealthy and healthy again. Each Entity has one
+// TestAvailabilityFactsAcrossOneAdapterRestart covers an Adapter that owns
+// three Entities and goes unhealthy and healthy again. Each Entity has one
 // effective change per direction, so the restart adds 2N rows rather than one
 // row per health snapshot or revision.
 func TestAvailabilityFactsAcrossOneAdapterRestart(t *testing.T) {

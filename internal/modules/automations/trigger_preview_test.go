@@ -101,7 +101,7 @@ func previewStateTrigger() automations.Trigger {
 	}}
 }
 
-// A8: yes/no true intervals of 551, 501, 420, and 290 minutes with an
+// Yes/no true intervals of 551, 501, 420, and 290 minutes with an
 // eight-hour hold produce exactly the two long-enough matches.
 func TestPreviewHeldStateYesNoIntervals(t *testing.T) {
 	t.Parallel()
@@ -157,7 +157,7 @@ func TestPreviewHeldStateYesNoIntervals(t *testing.T) {
 	}
 }
 
-// A9: gt uses the minute minimum, a minute with no sample continues the previous
+// gt uses the minute minimum, a minute with no sample continues the previous
 // result, and an empty minute before any sample never matches.
 func TestPreviewHeldStateNumericMinuteRules(t *testing.T) {
 	t.Parallel()

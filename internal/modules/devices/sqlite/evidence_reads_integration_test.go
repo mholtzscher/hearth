@@ -13,7 +13,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-// TestReadFieldMinuteExtremesCovers30DaysAndBoundsTheRead protects A7: one
+// TestReadFieldMinuteExtremesCovers30DaysAndBoundsTheRead checks one
 // entry per rollup cell with samples, integer extrema preserved, canonical
 // units, and a row limit that admits a 30-day window.
 func TestReadFieldMinuteExtremesCovers30DaysAndBoundsTheRead(t *testing.T) {
@@ -129,7 +129,7 @@ func TestReadFieldMinuteExtremesRejectsUnknownAndUnsupportedInputs(t *testing.T)
 	}
 }
 
-// TestReadAvailabilityTimelineFoldsContiguousIntervals protects A7: contiguous
+// TestReadAvailabilityTimelineFoldsContiguousIntervals checks contiguous
 // intervals cover the range and the stretch before the first retained
 // transition is unknown.
 func TestReadAvailabilityTimelineFoldsContiguousIntervals(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-// A5: the recorded outage shape produces one Run when unknown gaps continue the
+// The recorded outage shape produces one Run when unknown gaps continue the
 // hold and seven Runs when only unavailable continues it.
 //
 //nolint:gocognit // The recorded outage fixture keeps all seven stretches in one journey.
@@ -127,7 +127,7 @@ func TestHeldAvailabilityReplaysOutageFixture(t *testing.T) {
 	}
 }
 
-// A6: available at expiry ends without an outcome, and a Run records the status
+// Available at expiry ends without an outcome, and a Run records the status
 // and reason code read at expiry.
 func TestHeldAvailabilityExpiryEvidence(t *testing.T) {
 	t.Parallel()

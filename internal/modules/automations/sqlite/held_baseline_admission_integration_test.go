@@ -14,7 +14,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-// A14: a Baseline hold starts above the threshold, ends inside it or without a
+// A Baseline hold starts above the threshold, ends inside it or without a
 // Baseline, and admits at expiry with the reading, threshold, and Baseline.
 //
 //nolint:gocognit // One ordered journey keeps start, end, and admission evidence together.
@@ -133,7 +133,7 @@ func TestHeldBaselineHoldStartEndAndAdmissionEvidence(t *testing.T) {
 	}
 }
 
-// A15: expiry compares the reading with the Baseline of the expiry hour.
+// Expiry compares the reading with the Baseline of the expiry hour.
 func TestHeldBaselineCrossHourExpiryUsesExpiryBaseline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
