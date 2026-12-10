@@ -80,12 +80,17 @@ func (service *Service) ProposeTrigger(
 	if err != nil {
 		return TriggerProposal{}, err
 	}
-	if window.To.Sub(window.From) < ProposalMinimumDays*24*time.Hour {
-		return TriggerProposal{}, ErrPreviewInsufficientHistory
-	}
 	evidence, err := service.loadPreviewEvidence(ctx, trigger, window)
 	if err != nil {
 		return TriggerProposal{}, err
+	}
+	initial, err := evidence.preview(trigger)
+	if err != nil {
+		return TriggerProposal{}, err
+	}
+	if initial.EvidenceFrom.IsZero() ||
+		window.To.Sub(initial.EvidenceFrom) < ProposalMinimumDays*24*time.Hour {
+		return TriggerProposal{}, ErrPreviewInsufficientHistory
 	}
 	solve := input.Solve
 	switch solve {

@@ -730,9 +730,6 @@ func previewEvidenceFrom(window devices.HistoryRange, sources []previewCompariso
 			}
 		}
 	}
-	if from.IsZero() {
-		return window.From
-	}
 	return from
 }
 

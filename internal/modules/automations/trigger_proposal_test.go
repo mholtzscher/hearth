@@ -99,6 +99,44 @@ func TestProposeRejectsShortHistory(t *testing.T) {
 	}
 }
 
+// insufficient_history uses retained evidence, so a wide range whose evidence
+// begins five days before To is rejected even when the requested range is 30 days.
+func TestProposeRequiresFourteenDaysOfRetainedEvidence(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(30 * 24 * time.Hour)
+	firstKnown := end.Add(-5 * 24 * time.Hour)
+	intervals := []devices.StateChangeInterval{
+		{Range: devices.HistoryRange{From: start, To: firstKnown}, Known: false},
+		{Range: devices.HistoryRange{From: firstKnown, To: end}, Known: true, Value: json.RawMessage("true")},
+	}
+	history := &previewHistory{stateChanges: map[string][]devices.StateChangeInterval{"": intervals}}
+	service := previewService(t, history, previewFields{
+		kinds: map[string]devices.StateFieldKind{"": devices.StateFieldBoolean},
+	}, end)
+	trigger := automations.Trigger{ID: "held", Body: automations.HeldStateTrigger{
+		EntityID: previewEntity, ForSeconds: 60,
+		Comparisons: []automations.ObservationComparison{{
+			Operator: automations.ComparisonEqual, Operand: json.RawMessage("true"),
+		}},
+	}}
+	if _, err := service.ProposeTrigger(context.Background(), automations.TriggerProposalInput{
+		Trigger: trigger, Solve: automations.SolveForSeconds,
+		Range: devices.HistoryRange{From: start, To: end},
+	}); !errors.Is(err, automations.ErrPreviewInsufficientHistory) {
+		t.Fatalf("five days of evidence error = %v", err)
+	}
+
+	empty := previewService(t, &previewHistory{}, previewFields{
+		kinds: map[string]devices.StateFieldKind{"": devices.StateFieldBoolean},
+	}, end)
+	if _, err := empty.ProposeTrigger(context.Background(), automations.TriggerProposalInput{
+		Trigger: trigger, Solve: automations.SolveForSeconds,
+	}); !errors.Is(err, automations.ErrPreviewInsufficientHistory) {
+		t.Fatalf("new Entity default range error = %v", err)
+	}
+}
+
 func numericProposalHistory(t *testing.T, start time.Time) (*previewHistory, time.Time) {
 	t.Helper()
 	cells := make([]devices.FieldMinuteExtreme, 0, 60)
