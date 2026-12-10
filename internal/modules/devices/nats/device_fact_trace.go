@@ -1,9 +1,12 @@
 package nats
 
 import (
+	"context"
+
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
 
 // deviceFactTraceFromHeaders captures the inbound W3C trace context one accepted
@@ -30,4 +33,19 @@ func deviceFactTraceFromHeaders(headers natsgo.Header) devices.DeviceFactTraceCo
 		trace.Tracestate = ""
 	}
 	return trace
+}
+
+// withDeviceFactTrace returns ctx carrying the trace context persisted with a
+// Device Fact, so relay diagnostics are exported against the trace that
+// produced the Fact. The relay itself runs outside any trace.
+func withDeviceFactTrace(ctx context.Context, persisted devices.DeviceFactTraceContext) context.Context {
+	if persisted.Traceparent == "" {
+		return ctx
+	}
+	headers := natsgo.Header{}
+	headers.Set(traceparentHeaderKey, persisted.Traceparent)
+	if persisted.Tracestate != "" {
+		headers.Set(tracestateHeaderKey, persisted.Tracestate)
+	}
+	return natswire.ExtractTrace(ctx, headers)
 }

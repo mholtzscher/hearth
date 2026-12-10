@@ -48,7 +48,6 @@ func newCommand(run func(context.Context, pirateweather.Config, *slog.Logger) er
 			return err
 		}
 		process := logger.With(slog.String("component", "process"))
-		process.InfoContext(ctx, "Pirate Weather Adapter starting", slog.String("event", "process.starting"))
 		shutdownTelemetry, err := telemetry.Start(ctx, "hearth-adapter-pirateweather", process)
 		if err != nil {
 			process.ErrorContext(ctx, "telemetry failed", slog.String("event", "process.failed"),
@@ -56,6 +55,7 @@ func newCommand(run func(context.Context, pirateweather.Config, *slog.Logger) er
 			return errAdapterFailed
 		}
 		defer telemetry.Flush(process, shutdownTelemetry)
+		process.InfoContext(ctx, "Pirate Weather Adapter starting", slog.String("event", "process.starting"))
 		config, err := resolvedConfig(cmd)
 		if err != nil {
 			process.ErrorContext(ctx, "configuration failed", slog.String("event", "process.failed"),

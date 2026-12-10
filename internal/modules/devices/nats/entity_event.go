@@ -86,11 +86,12 @@ func StartEntityEventConsumer(
 			handleEntityEventMessage(baseContext, message, validator, recorder, logger)
 		},
 		platformnats.ConsumerOptions{
-			OnConsumeError: func(_ error) {
-				logger.ErrorContext(baseContext, "entity event consume error",
+			OnConsumeError: func(consumeErr error) {
+				code, level := platformnats.ClassifyConsumeError(consumeErr)
+				logger.LogAttrs(baseContext, level, "entity event consume error",
 					slog.String(transportEventKey, "entity_event.processing_failed"),
 					slog.String("stage", "consume"),
-					slog.String(transportErrorCodeKey, "consumer_error"),
+					slog.String(transportErrorCodeKey, code),
 				)
 			},
 		},
@@ -194,8 +195,8 @@ func handleEntityEventMessage(
 			slog.String("adapter_id", route.AdapterID),
 			slog.String("entity_id", route.EntityID),
 			slog.String(transportEventKey, "entity_event.clock_skew"),
-			slog.Time("emitted_at", emittedAt),
-			slog.Time("received_at", metadata.Timestamp),
+			slog.String("emitted_at", emittedAt.UTC().Format(time.RFC3339Nano)),
+			slog.String("received_at", metadata.Timestamp.UTC().Format(time.RFC3339Nano)),
 		)
 	}
 	logEntityEventRecorded(ctx, logger, envelope, route, result)

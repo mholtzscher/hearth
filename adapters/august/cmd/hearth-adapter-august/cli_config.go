@@ -76,7 +76,6 @@ func newCommand(run runFunc, authorize authorizeFunc, stdin io.Reader, stderr io
 				return err
 			}
 			process := logger.With(slog.String("component", "process"))
-			process.InfoContext(ctx, "August Adapter starting", slog.String("event", "process.starting"))
 			shutdownTelemetry, err := telemetry.Start(ctx, "hearth-adapter-august", process)
 			if err != nil {
 				process.ErrorContext(ctx, "telemetry failed", slog.String("event", "process.failed"),
@@ -84,6 +83,7 @@ func newCommand(run runFunc, authorize authorizeFunc, stdin io.Reader, stderr io
 				return errAdapterFailed
 			}
 			defer telemetry.Flush(process, shutdownTelemetry)
+			process.InfoContext(ctx, "August Adapter starting", slog.String("event", "process.starting"))
 			config, err := resolvedConfig(cmd)
 			if err != nil {
 				process.ErrorContext(

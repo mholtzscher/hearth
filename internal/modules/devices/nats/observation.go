@@ -72,11 +72,12 @@ func StartObservationConsumer(
 			handleObservationMessage(baseContext, message, validator, projector, logger)
 		},
 		platformnats.ConsumerOptions{
-			OnConsumeError: func(_ error) {
-				logger.ErrorContext(baseContext, "observation consume error",
+			OnConsumeError: func(consumeErr error) {
+				code, level := platformnats.ClassifyConsumeError(consumeErr)
+				logger.LogAttrs(baseContext, level, "observation consume error",
 					slog.String(transportEventKey, "observation.processing_failed"),
 					slog.String("stage", "consume"),
-					slog.String(transportErrorCodeKey, "consumer_error"),
+					slog.String(transportErrorCodeKey, code),
 				)
 			},
 		},
@@ -172,8 +173,8 @@ func handleObservationMessage(
 			slog.String("adapter_id", route.AdapterID),
 			slog.String("entity_id", route.EntityID),
 			slog.String(transportEventKey, "observation.clock_skew"),
-			slog.Time("adapter_received_at", adapterReceivedAt),
-			slog.Time("observed_at", metadata.Timestamp),
+			slog.String("adapter_received_at", adapterReceivedAt.UTC().Format(time.RFC3339Nano)),
+			slog.String("observed_at", metadata.Timestamp.UTC().Format(time.RFC3339Nano)),
 		)
 	}
 	logObservationProjected(ctx, logger, envelope, route, domain, result)
