@@ -11,7 +11,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/contracts/functionschema"
 )

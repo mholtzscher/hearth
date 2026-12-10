@@ -9,8 +9,8 @@ which owner to start from.
 
 | Need | Shared owner | Module example |
 | --- | --- | --- |
-| Admit operations and join their work during shutdown | [`lifecycle.AdmissionGroup`](../../internal/platform/lifecycle/admission_group.go) | [Notification sends](../../internal/modules/notifications/service.go), [Function invocations](../../internal/modules/adapters/function_service.go) |
-| Cancel and join a process-owned worker | [`lifecycle.WorkerHandle`](../../internal/platform/lifecycle/worker_handle.go) | [History pruning](../../internal/app/hearthd/history_pruning.go) |
+| Admit operations and join their work during shutdown | [`lifecycle.AdmissionGroup`](../../internal/processkit/lifecycle/admission_group.go) | [Notification sends](../../internal/modules/notifications/service.go), [Function invocations](../../internal/modules/adapters/function_service.go) |
+| Cancel and join a process-owned worker | [`lifecycle.WorkerHandle`](../../internal/processkit/lifecycle/worker_handle.go) | [History pruning](../../internal/app/hearthd/history_pruning.go) |
 | Serve plain Core NATS request/reply | [`nats.RequestReplyServer`](../../internal/platform/nats/requestreply.go) | [Adapters session endpoints](../../internal/modules/adapters/nats/session.go), [notification registration](../../internal/modules/notifications/nats/registration.go) |
 | Manage a provisioned JetStream consumer | [`nats.Consumer`](../../internal/platform/nats/managed_consumer.go) | [Entity Event ingestion](../../internal/modules/devices/nats/entity_event.go) |
 | Publish durable module-owned outbox work | [`outbox.Relay`](../../internal/platform/outbox/relay.go) | [Device Facts](../../internal/modules/devices/nats/device_fact_relay.go), [Adapter health](../../internal/modules/adapters/nats/health_relay.go) |

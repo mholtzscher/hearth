@@ -3,6 +3,7 @@ module github.com/mholtzscher/hearth/adapters/accuweather
 go 1.27.3
 
 require (
+	github.com/mholtzscher/hearth/internal/processkit v0.0.0
 	github.com/mholtzscher/hearth/sdk v0.0.0
 	github.com/urfave/cli/v3 v3.14.0
 	gopkg.in/yaml.v3 v3.0.1
@@ -24,3 +25,5 @@ require (
 )
 
 replace github.com/mholtzscher/hearth/sdk => ../../sdk
+
+replace github.com/mholtzscher/hearth/internal/processkit => ../../internal/processkit

@@ -7,7 +7,7 @@ import (
 	"net/http"
 
 	provider "github.com/mholtzscher/hearth/internal/adapters/august"
-	"github.com/mholtzscher/hearth/internal/platform/lifecycle"
+	"github.com/mholtzscher/hearth/internal/processkit/lifecycle"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 

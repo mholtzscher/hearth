@@ -92,7 +92,7 @@ temperature_display_unit: celsius
 
 | Field | Rule |
 | --- | --- |
-| `adapter_id` | Required subject-safe slug (`internal/platform/config/validate.go`) |
+| `adapter_id` | Required subject-safe slug (`internal/processkit/config/validate.go`) |
 | `nats_url` | NATS URL; default `nats://127.0.0.1:4222` |
 | `core_url` | Required `http` or `https` URL with a host and no path other than `/`; the client appends `/v1` |
 | `data_dir` | Required absolute path. The process creates it with mode `0700` if it is missing and fails at startup if it cannot write it |

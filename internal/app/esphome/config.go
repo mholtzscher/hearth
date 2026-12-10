@@ -12,7 +12,7 @@ import (
 
 	esphomeadapter "github.com/mholtzscher/hearth/internal/adapters/esphome"
 	"github.com/mholtzscher/hearth/internal/adapters/esphome/nativeapi"
-	platformconfig "github.com/mholtzscher/hearth/internal/platform/config"
+	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
 )
 
 const (

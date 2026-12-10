@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mholtzscher/hearth/internal/platform/lifecycle"
+	"github.com/mholtzscher/hearth/internal/processkit/lifecycle"
 )
 
 type Dependencies struct {

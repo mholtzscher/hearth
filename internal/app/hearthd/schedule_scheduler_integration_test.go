@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
-	"github.com/mholtzscher/hearth/internal/platform/lifecycle"
+	"github.com/mholtzscher/hearth/internal/processkit/lifecycle"
 )
 
 func TestScheduleWorkerFailureClosesAdmissionAndFailsReadiness(t *testing.T) {

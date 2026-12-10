@@ -4,6 +4,7 @@ use (
 	.
 	./adapters/accuweather
 	./adapters/homekit
+	./internal/processkit
 	./sdk
 	./tests/journeys
 )

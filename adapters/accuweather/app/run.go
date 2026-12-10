@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	allergy "github.com/mholtzscher/hearth/adapters/accuweather/provider"
+	"github.com/mholtzscher/hearth/internal/processkit/lifecycle"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
@@ -55,53 +56,22 @@ func run(ctx context.Context, config Config, logger *slog.Logger, transport http
 	}
 	runContext, cancel := context.WithCancel(ctx)
 	defer cancel()
-	polling := startWorker(runContext, instance.Run)
-	watcher := startWorker(runContext, session.Wait)
+	polling := lifecycle.StartWorker(runContext, instance.Run)
+	watcher := lifecycle.StartWorker(runContext, session.Wait)
 	select {
 	case <-ctx.Done():
-	case <-polling.closed:
-	case <-watcher.closed:
+	case <-polling.Closed():
+	case <-watcher.Closed():
 	}
 	cancel()
 	// HTTP is cancelable. Join the workers before releasing NATS.
 	joinContext := context.WithoutCancel(ctx)
-	pollErr := polling.wait(joinContext)
-	watchErr := watcher.wait(joinContext)
+	pollErr := polling.Wait(joinContext)
+	watchErr := watcher.Wait(joinContext)
 	for _, result := range []error{pollErr, watchErr} {
 		if result != nil && !errors.Is(result, context.Canceled) {
 			return result
 		}
 	}
 	return nil
-}
-
-// worker owns completion of one process worker. The adapter keeps this local
-// rather than depending on Core's process lifecycle package.
-type worker struct {
-	closed chan struct{}
-	err    error // Published by closing closed; read only after joining.
-}
-
-// startWorker runs work once with a child of ctx. The worker must join any
-// goroutines it starts before returning. Panics are not recovered.
-func startWorker(ctx context.Context, work func(context.Context) error) *worker {
-	workerContext, cancel := context.WithCancel(ctx)
-	handle := &worker{closed: make(chan struct{})}
-	go func() {
-		defer close(handle.closed)
-		defer cancel()
-		handle.err = work(workerContext)
-	}()
-	return handle
-}
-
-// wait returns the worker's terminal error unchanged, or ctx.Err() if waiting
-// ends first. It does not cancel the worker.
-func (handle *worker) wait(ctx context.Context) error {
-	select {
-	case <-handle.closed:
-		return handle.err
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }

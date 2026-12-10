@@ -3,15 +3,13 @@ package homekit
 
 import (
 	"errors"
-	"fmt"
-	"net/url"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	bridge "github.com/mholtzscher/hearth/adapters/homekit/bridge"
+	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
 )
 
 // SoftwareName identifies the executable in Adapter Session and process records.
@@ -65,29 +63,10 @@ func (c Config) validate() error {
 	case *c.TemperatureDisplayUnit != "celsius" && *c.TemperatureDisplayUnit != "fahrenheit":
 		return errors.New("temperature_display_unit must be celsius or fahrenheit")
 	}
-	if err := validateAdapterID(c.AdapterID); err != nil {
+	if err := platformconfig.ValidateSlug("adapter_id", c.AdapterID); err != nil {
 		return err
 	}
-	return validateNATSURL(*c.NATSURL)
-}
-
-func validateAdapterID(value string) error {
-	pattern := regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
-	if !pattern.MatchString(value) {
-		return fmt.Errorf("adapter_id must match %s", pattern.String())
-	}
-	return nil
-}
-
-func validateNATSURL(value string) error {
-	parsed, err := url.Parse(value)
-	if err != nil {
-		return errors.New("nats_url must be a valid absolute nats:// URL")
-	}
-	if parsed.Scheme != "nats" || parsed.Host == "" {
-		return errors.New("nats_url must be an absolute nats:// URL")
-	}
-	return nil
+	return platformconfig.ValidateNATSURL(*c.NATSURL)
 }
 
 func defaultValue[T any](value *T, fallback T) *T {
