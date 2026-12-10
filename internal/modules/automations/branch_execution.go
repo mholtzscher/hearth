@@ -12,7 +12,6 @@ func (service *Service) executionOpen() bool {
 		service.devices.CommandAdmissionOpen()
 }
 
-//nolint:gocognit // Dispatches the closed Step family while preserving per-kind gates and Run stop behavior.
 func (service *Service) executeSequence(
 	ctx context.Context,
 	run Run,
@@ -20,45 +19,40 @@ func (service *Service) executeSequence(
 	values *runValues,
 ) bool {
 	for _, step := range steps {
-		switch body := step.Body.(type) {
-		case CommandStep:
-			if !service.executeCommand(ctx, run, step.ID, body, values) {
-				return false
-			}
-		case IfStep, ChooseStep:
-			if !service.executeBranch(ctx, run, step, values) {
-				return false
-			}
-		case DelayStep:
-			if !service.executeDelay(ctx, run, step.ID, body) {
-				return false
-			}
-		case NotificationStep:
-			if !service.executeNotification(ctx, run, step.ID, body, values) {
-				return false
-			}
-		case FunctionStep:
-			if !service.executeFunction(ctx, run, step.ID, body, values) {
-				return false
-			}
-		case SubAutomationStep:
-			if !service.executeSubAutomation(ctx, run, step.ID, body) {
-				return false
-			}
-		case SetVariablesStep:
-			if !service.executeAssignment(ctx, run, values, step.ID, body) {
-				return false
-			}
-		case ReadStateStep:
-			if !service.executeReadState(ctx, run, values, step.ID, body) {
-				return false
-			}
-		default:
-			service.interruptBranchRun(ctx, run.ID, step.ID, FailureExecutorFault)
+		stepContext, span := startStepSpan(ctx, step)
+		completed := service.executeStep(stepContext, run, step, values)
+		span.End()
+		if !completed {
 			return false
 		}
 	}
 	return true
+}
+
+// executeStep dispatches one Step of the closed Step family, preserving
+// per-kind gates and Run stop behavior. It reports whether the Run may continue.
+func (service *Service) executeStep(ctx context.Context, run Run, step Step, values *runValues) bool {
+	switch body := step.Body.(type) {
+	case CommandStep:
+		return service.executeCommand(ctx, run, step.ID, body, values)
+	case IfStep, ChooseStep:
+		return service.executeBranch(ctx, run, step, values)
+	case DelayStep:
+		return service.executeDelay(ctx, run, step.ID, body)
+	case NotificationStep:
+		return service.executeNotification(ctx, run, step.ID, body, values)
+	case FunctionStep:
+		return service.executeFunction(ctx, run, step.ID, body, values)
+	case SubAutomationStep:
+		return service.executeSubAutomation(ctx, run, step.ID, body)
+	case SetVariablesStep:
+		return service.executeAssignment(ctx, run, values, step.ID, body)
+	case ReadStateStep:
+		return service.executeReadState(ctx, run, values, step.ID, body)
+	default:
+		service.interruptBranchRun(ctx, run.ID, step.ID, FailureExecutorFault)
+		return false
+	}
 }
 
 func (service *Service) executeBranch(

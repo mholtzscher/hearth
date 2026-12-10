@@ -11,6 +11,8 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
@@ -455,12 +457,15 @@ func (session *Session) startCommandHandler(parent context.Context, message *nat
 func (session *Session) handleCommand(parent context.Context, message *natsgo.Msg, handler CommandHandler) {
 	// Extract the incoming trace before validation so every discard diagnostic
 	// preserves the sender's trace context instead of a bare parent.
-	traceCtx := natswire.ExtractTrace(parent, message.Header)
+	traceCtx, span := natswire.StartServerSpan(parent, "adapter.command.handle", message.Header)
+	errorCode := ""
+	defer func() { natswire.EndSpan(span, errorCode) }()
 	if message.Reply == "" {
 		session.log().WarnContext(traceCtx, "command discarded",
 			slog.String("event", "command.discarded"),
 			slog.String("error_code", "missing_reply_subject"),
 		)
+		errorCode = "missing_reply_subject"
 		return
 	}
 	request, err := natswire.Decode[Command](session.validator, contractsv1.CommandRequestSchemaID, message.Data)
@@ -469,6 +474,7 @@ func (session *Session) handleCommand(parent context.Context, message *natsgo.Ms
 			slog.String("event", "command.discarded"),
 			slog.String("error_code", "invalid_envelope"),
 		)
+		errorCode = "invalid_envelope"
 		return
 	}
 	route, err := natswire.ParseCommandSubject(message.Subject)
@@ -480,6 +486,7 @@ func (session *Session) handleCommand(parent context.Context, message *natsgo.Ms
 			slog.String("command_id", request.ID),
 			slog.String("error_code", "routing_mismatch"),
 		)
+		errorCode = "routing_mismatch"
 		return
 	}
 	deadline, err := time.Parse(time.RFC3339Nano, request.Data.Deadline)
@@ -489,6 +496,7 @@ func (session *Session) handleCommand(parent context.Context, message *natsgo.Ms
 			slog.String("command_id", request.ID),
 			slog.String("error_code", "invalid_deadline"),
 		)
+		errorCode = "invalid_deadline"
 		return
 	}
 
@@ -500,10 +508,15 @@ func (session *Session) handleCommand(parent context.Context, message *natsgo.Ms
 			slog.String("command_id", request.ID),
 			slog.String("error_code", "command_expired"),
 		)
+		errorCode = "command_expired"
 		return
 	}
 	command := request.Data
 	command.ID = request.ID
+	span.SetAttributes(
+		attribute.String("hearth.command.id", request.ID),
+		attribute.String("hearth.entity.id", command.EntityID),
+	)
 	command.CorrelationID = request.CorrelationID
 	responder := &commandResponder{
 		context:       ctx,
@@ -522,6 +535,7 @@ func (session *Session) handleCommand(parent context.Context, message *natsgo.Ms
 	// Observation that never publishes) would otherwise vanish after acceptance,
 	// so it emits a safe Error diagnostic unless the command context ended.
 	handlerErr := handler(ctx, command, responder)
+	recordCommandOutcome(span, responder)
 	if !responder.didRespond() {
 		session.log().ErrorContext(ctx, "command discarded",
 			slog.String("event", "command.discarded"),
@@ -529,6 +543,7 @@ func (session *Session) handleCommand(parent context.Context, message *natsgo.Ms
 			slog.String("entity_id", command.EntityID),
 			slog.String("error_code", "missing_response"),
 		)
+		errorCode = "missing_response"
 		return
 	}
 	if handlerErr == nil || !responder.didAccept() || ctx.Err() != nil ||
@@ -536,6 +551,7 @@ func (session *Session) handleCommand(parent context.Context, message *natsgo.Ms
 		errors.Is(handlerErr, ErrClosed) || errors.Is(handlerErr, ErrRuntimeFenced) {
 		return
 	}
+	errorCode = "handler_failed"
 	session.log().ErrorContext(ctx, "command handler failed",
 		slog.String("command_id", request.ID),
 		slog.String("correlation_id", request.CorrelationID),
@@ -543,6 +559,16 @@ func (session *Session) handleCommand(parent context.Context, message *natsgo.Ms
 		slog.String("event", "command.handler_failed"),
 		slog.String("error_code", "handler_failed"),
 	)
+}
+
+// recordCommandOutcome adds the Command's response to its handle span.
+func recordCommandOutcome(span trace.Span, responder *commandResponder) {
+	switch {
+	case responder.didAccept():
+		span.SetAttributes(attribute.String("hearth.outcome", "accepted"))
+	case responder.didRespond():
+		span.SetAttributes(attribute.String("hearth.outcome", "rejected"))
+	}
 }
 
 type commandResponder struct {

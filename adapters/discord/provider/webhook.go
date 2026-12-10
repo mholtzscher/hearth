@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
@@ -73,9 +74,12 @@ func New(routes map[string]string, transport http.RoundTripper) (*Client, error)
 	if err != nil {
 		return nil, fmt.Errorf("send_message input schema: %w", err)
 	}
-	return &Client{routes: resolved, http: &http.Client{Transport: transport, Timeout: maximumSendDuration,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		inputSchema: inputSchema}, nil
+	return &Client{
+		routes: resolved,
+		http: &http.Client{Transport: telemetry.HTTPTransport(transport), Timeout: maximumSendDuration,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		inputSchema: inputSchema,
+	}, nil
 }
 
 // Send performs at most one POST. Transport errors never escape this credential boundary.

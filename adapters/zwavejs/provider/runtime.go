@@ -846,7 +846,7 @@ func (coordinator *runtimeCoordinator) recycleGeneration(event serverEvent) {
 		coordinator.ctx,
 		"recycling Z-Wave JS generation after topology Event",
 		slog.String(eventKey, "adapter.topology_changed"),
-		slog.String("event_source", event.Event.Source),
+		slog.String("event_source", eventSourceLabel(event.Event.Source)),
 	)
 	coordinator.dropGeneration(errors.New("Z-Wave JS topology changed"))
 }
@@ -945,7 +945,7 @@ func (coordinator *runtimeCoordinator) logIgnoredEvent(event serverEvent) {
 		coordinator.ctx,
 		"ignored Z-Wave JS Event",
 		slog.String(eventKey, "adapter.event_ignored"),
-		slog.String("event_source", event.Event.Source),
+		slog.String("event_source", eventSourceLabel(event.Event.Source)),
 	)
 }
 
@@ -984,4 +984,15 @@ func decodeValueEventArgs(raw json.RawMessage) (valueEventArgs, bool) {
 		return valueEventArgs{}, false
 	}
 	return args, true
+}
+
+// eventSourceLabel maps an upstream Event source to a fixed diagnostic label,
+// so unvalidated upstream text never reaches logs.
+func eventSourceLabel(source string) string {
+	switch source {
+	case eventSourceController, eventSourceNode, eventSourceDriver, eventSourceZniffer:
+		return source
+	default:
+		return "unknown"
+	}
 }

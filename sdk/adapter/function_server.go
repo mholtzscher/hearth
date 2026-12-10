@@ -9,6 +9,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
@@ -153,7 +155,17 @@ func (server *FunctionServer) handle(message *natsgo.Msg) {
 	if err != nil {
 		return
 	}
-	parent := natswire.ExtractTrace(server.parent, message.Header)
+	parent, span := natswire.StartServerSpan(
+		server.parent,
+		"adapter.function.handle",
+		message.Header,
+		attribute.String(
+			"hearth.function.invocation.id",
+			request.ID,
+		),
+		attribute.String("hearth.function.key", request.Data.FunctionKey),
+	)
+	defer span.End()
 	if request.Data.CatalogRevision != server.catalog.id {
 		server.respond(
 			parent,
@@ -300,6 +312,11 @@ func normalizeFunctionResult(function preparedFunction, result FunctionResult) f
 func (server *FunctionServer) respond(ctx context.Context, message *natsgo.Msg,
 	request natswire.Envelope[functionInvokeRequest], response functionInvokeResponse,
 ) {
+	span := trace.SpanFromContext(ctx)
+	span.SetAttributes(attribute.String("hearth.outcome", response.Status))
+	if response.ReasonCode != "" {
+		span.SetAttributes(attribute.String("error.type", response.ReasonCode))
+	}
 	id, err := newID("rep")
 	if err != nil {
 		return

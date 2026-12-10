@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 	"github.com/mholtzscher/hearth/sdk/contracts/functionschema"
 )
 
@@ -58,7 +59,7 @@ func newClient(config Config, apiKey string, transport http.RoundTripper) (*clie
 		transport = http.DefaultTransport
 	}
 	c := &client{config: config, apiKey: apiKey, now: time.Now, http: &http.Client{
-		Transport:     transport,
+		Transport:     telemetry.HTTPTransport(transport),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 	var err error

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mholtzscher/hearth/internal/process/lifecycle"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
@@ -126,6 +128,13 @@ func handleRequest[Req, Resp any](
 	// Extract the operation context from headers before decoding so every
 	// discard below preserves it even for undecodable input.
 	ctx := natswire.ExtractTrace(context.Background(), message.Header)
+	// Serve spans only continue a caller's trace. Adapter SDK requests carry
+	// a client span; heartbeats carry none, so they add no root trace per lease.
+	if trace.SpanContextFromContext(ctx).IsValid() {
+		var span trace.Span
+		ctx, span = natswire.StartServerSpan(context.Background(), requestSpanName(kind), message.Header)
+		defer span.End()
+	}
 	if message.Reply == "" {
 		logger.WarnContext(ctx, "discarding request without reply subject",
 			slog.String("kind", kind),
@@ -195,6 +204,13 @@ func handleRequest[Req, Resp any](
 			slog.String(transportErrorCodeKey, "response_publish_failed"),
 		)
 	}
+}
+
+// requestSpanName derives a fixed span name such as "nats.claim.handle" from a
+// request kind such as "Adapter claim".
+func requestSpanName(kind string) string {
+	name := strings.TrimPrefix(strings.ToLower(kind), "adapter ")
+	return "nats." + strings.ReplaceAll(name, " ", "_") + ".handle"
 }
 
 func newReplyID() (string, error) {

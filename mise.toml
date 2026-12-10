@@ -29,14 +29,14 @@ proxy = false
 ready_cmd = "curl -fsS http://127.0.0.1:$(($PORT + 4000))/healthz?js-enabled-only=true"
 
 [daemons.sim-core]
-run = "exec go run ./cmd/hearthd --config configs/hearthd.simulator.yaml --http-addr 127.0.0.1:$SIM_CORE_PORT --nats-url nats://127.0.0.1:$SIM_NATS_PORT --sqlite-path .data/simulator-stack/storage/hearthd.db"
+run = "OTEL_EXPORTER_OTLP_ENDPOINT=${SIM_CLICKSTACK_PORT:+http://127.0.0.1:$(($SIM_CLICKSTACK_PORT + 1))} OTEL_EXPORTER_OTLP_HEADERS=$(cat .data/clickstack/otlp-headers 2>/dev/null) OTEL_RESOURCE_ATTRIBUTES=deployment.environment=simulator exec go run ./cmd/hearthd --config configs/hearthd.simulator.yaml --http-addr 127.0.0.1:$SIM_CORE_PORT --nats-url nats://127.0.0.1:$SIM_NATS_PORT --sqlite-path .data/simulator-stack/storage/hearthd.db"
 port = { auto = true, base = 8080, stride = 10 }
 proxy = false
 depends = ["sim-nats"]
 ready_cmd = "curl -fsS http://127.0.0.1:$PORT/readyz"
 
 [daemons.simulator]
-run = "exec go run ./simulator/cmd/hearth-simulator -config configs/scripted.simulator.yaml -nats-url nats://127.0.0.1:$SIM_NATS_PORT -control-addr 127.0.0.1:$SIMULATOR_PORT"
+run = "OTEL_EXPORTER_OTLP_ENDPOINT=${SIM_CLICKSTACK_PORT:+http://127.0.0.1:$(($SIM_CLICKSTACK_PORT + 1))} OTEL_EXPORTER_OTLP_HEADERS=$(cat .data/clickstack/otlp-headers 2>/dev/null) OTEL_RESOURCE_ATTRIBUTES=deployment.environment=simulator exec go run ./simulator/cmd/hearth-simulator -config configs/scripted.simulator.yaml -nats-url nats://127.0.0.1:$SIM_NATS_PORT -control-addr 127.0.0.1:$SIMULATOR_PORT"
 port = { auto = true, base = 8181, stride = 10 }
 proxy = false
 depends = ["sim-core"]
@@ -50,6 +50,14 @@ proxy = false
 depends = ["simulator"]
 ready_cmd = "curl -fsS http://127.0.0.1:$PORT/ >/dev/null && curl -fsS http://127.0.0.1:$PORT/readyz >/dev/null && curl -fsS http://127.0.0.1:$PORT/nats-monitor/varz >/dev/null"
 
+# Worktree-local ClickStack in Docker: UI, API, and MCP on $PORT, OTLP/HTTP on $PORT+1.
+# The container is disposable; `mise run clickstack-start` registers its account on every start.
+[daemons.sim-clickstack]
+run = "docker rm -f hearth-clickstack-$PORT >/dev/null 2>&1; exec docker run --rm --name hearth-clickstack-$PORT -e FRONTEND_URL=http://localhost:$PORT -p 127.0.0.1:$PORT:8080 -p 127.0.0.1:$(($PORT + 1)):4318 clickhouse/clickstack-all-in-one:2.48.0@sha256:9487af29c5efc3f0aa4de735ff68b321b7e459b1650499305b52c1f6493e568f"
+port = { auto = true, base = 18080, stride = 10 }
+proxy = false
+ready_cmd = { run = "curl -fsS http://localhost:$PORT/api/ready >/dev/null", timeout = "180s" }
+
 [daemons.storybook]
 run = "exec node web/scripts/storybook-server.ts serve >> .data/storybook/server.log 2>&1"
 port = { auto = true, base = 6006 }
@@ -58,7 +66,7 @@ retry = 0
 ready_cmd = { run = "node web/scripts/storybook-server.ts ready", timeout = "45s" }
 
 [daemons.zwave-adapter]
-run = "mkdir -p .data/simulator-stack && sed 's|^nats_url:.*$|nats_url: nats://127.0.0.1:'\"$SIM_NATS_PORT\"'|' configs/zwavejs.yaml > .data/simulator-stack/zwavejs.yaml && exec go run ./adapters/zwavejs/cmd/hearth-adapter-zwavejs -config .data/simulator-stack/zwavejs.yaml"
+run = "mkdir -p .data/simulator-stack && sed 's|^nats_url:.*$|nats_url: nats://127.0.0.1:'\"$SIM_NATS_PORT\"'|' configs/zwavejs.yaml > .data/simulator-stack/zwavejs.yaml && OTEL_EXPORTER_OTLP_ENDPOINT=${SIM_CLICKSTACK_PORT:+http://127.0.0.1:$(($SIM_CLICKSTACK_PORT + 1))} OTEL_EXPORTER_OTLP_HEADERS=$(cat .data/clickstack/otlp-headers 2>/dev/null) OTEL_RESOURCE_ATTRIBUTES=deployment.environment=simulator exec go run ./adapters/zwavejs/cmd/hearth-adapter-zwavejs -config .data/simulator-stack/zwavejs.yaml"
 depends = ["sim-core"]
 ready_cmd = "bash adapters/zwavejs/cmd/hearth-adapter-zwavejs/ready.sh"
 
@@ -72,7 +80,7 @@ mise daemons start simulator-stack
 '''
 
 [daemons.esphome-adapter]
-run = "mkdir -p .data/simulator-stack && sed 's|^nats_url:.*$|nats_url: nats://127.0.0.1:'\"$SIM_NATS_PORT\"'|' configs/esphome.yaml > .data/simulator-stack/esphome.yaml && exec go run ./adapters/esphome/cmd/hearth-adapter-esphome --config .data/simulator-stack/esphome.yaml"
+run = "mkdir -p .data/simulator-stack && sed 's|^nats_url:.*$|nats_url: nats://127.0.0.1:'\"$SIM_NATS_PORT\"'|' configs/esphome.yaml > .data/simulator-stack/esphome.yaml && OTEL_EXPORTER_OTLP_ENDPOINT=${SIM_CLICKSTACK_PORT:+http://127.0.0.1:$(($SIM_CLICKSTACK_PORT + 1))} OTEL_EXPORTER_OTLP_HEADERS=$(cat .data/clickstack/otlp-headers 2>/dev/null) OTEL_RESOURCE_ATTRIBUTES=deployment.environment=simulator exec go run ./adapters/esphome/cmd/hearth-adapter-esphome --config .data/simulator-stack/esphome.yaml"
 depends = ["sim-core"]
 ready_cmd = "bash adapters/esphome/cmd/hearth-adapter-esphome/ready.sh"
 
@@ -90,6 +98,24 @@ mise daemons start esphome-adapter
 [tasks."esphome-stop"]
 description = "Stop the optional ESPHome adapter without stopping the simulator stack"
 run = '''mise daemons stop esphome-adapter'''
+
+[tasks."clickstack-start"]
+description = "Start this worktree's ClickStack and register its MCP endpoint as hearth-clickstack"
+run = '''
+mise daemons start sim-clickstack
+port=$(mise daemons ls --json | jq -er '.[] | select(.name == "sim-clickstack") | .port')
+node web/scripts/clickstack-dev.ts bootstrap "$port"
+'''
+
+[tasks."clickstack-stop"]
+description = "Stop this worktree's ClickStack and remove its hearth-clickstack MCP entry"
+run = '''
+port=$(mise daemons ls --json | jq -er '.[] | select(.name == "sim-clickstack") | .port')
+mise daemons stop sim-clickstack
+# Stopping the daemon ends the docker CLI but not always its container.
+docker rm -f "hearth-clickstack-$port" >/dev/null 2>&1 || true
+node web/scripts/clickstack-dev.ts teardown
+'''
 
 [tasks."simulator-stop"]
 description = "Stop this worktree's simulator daemons without deleting evidence"

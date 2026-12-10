@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 )
 
 const (
@@ -36,9 +38,12 @@ type pushClient struct {
 
 func newPushClient(transport http.RoundTripper) *pushClient {
 	return &pushClient{
-		http: &http.Client{Transport: transport, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return errors.New("push redirects are not supported")
-		}},
+		http: &http.Client{
+			Transport: telemetry.HTTPTransport(transport),
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return errors.New("push redirects are not supported")
+			},
+		},
 	}
 }
 

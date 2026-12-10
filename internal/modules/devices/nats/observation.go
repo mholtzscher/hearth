@@ -9,6 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
@@ -38,6 +39,7 @@ func observationClass() consumerClass {
 		invalidEvent: "observation.invalid",
 		failureEvent: "observation.processing_failed",
 		idKey:        "observation_id",
+		spanName:     "devices.observation.ingest",
 	}
 }
 
@@ -96,44 +98,45 @@ func handleObservationMessage(
 	if !ok {
 		return
 	}
+	defer opened.span.End()
 	ctx := opened.operation
 	metadata := opened.metadata
-	permanentFailure := opened.reject
 
 	envelope, decodeErr := natswire.Decode[observation](validator, contractsv1.ObservationSchemaID, message.Data())
 	if decodeErr != nil {
-		permanentFailure("observation_decode_failed", "")
+		opened.reject("observation_decode_failed", "")
 		return
 	}
 	route, routeErr := natswire.ParseObservationSubject(message.Subject())
 	if routeErr != nil {
-		permanentFailure("observation_route_failed", envelope.ID)
+		opened.reject("observation_route_failed", envelope.ID)
 		return
 	}
 	if route.EntityID != envelope.Data.EntityID {
-		permanentFailure("observation_entity_mismatch", envelope.ID)
+		opened.reject("observation_entity_mismatch", envelope.ID)
 		return
 	}
+	opened.span.SetAttributes(attribute.String("hearth.entity.id", route.EntityID))
 	if message.Headers().Get(natsgo.MsgIdHdr) != envelope.ID {
-		permanentFailure("observation_msg_id_mismatch", envelope.ID)
+		opened.reject("observation_msg_id_mismatch", envelope.ID)
 		return
 	}
 	if envelope.CausationID != nil &&
 		(envelope.Data.RefreshForCommand == nil || *envelope.CausationID != *envelope.Data.RefreshForCommand) {
-		permanentFailure("observation_causation_mismatch", envelope.ID)
+		opened.reject("observation_causation_mismatch", envelope.ID)
 		return
 	}
 
 	adapterReceivedAt, parseErr := time.Parse(time.RFC3339Nano, envelope.Data.AdapterReceivedAt)
 	if parseErr != nil {
-		permanentFailure("adapter_received_at_parse_failed", envelope.ID)
+		opened.reject("adapter_received_at_parse_failed", envelope.ID)
 		return
 	}
 	var sourceUpdatedAt *time.Time
 	if envelope.Data.SourceUpdatedAt != nil {
 		parsed, sourceTimeErr := time.Parse(time.RFC3339Nano, *envelope.Data.SourceUpdatedAt)
 		if sourceTimeErr != nil {
-			permanentFailure("source_updated_at_parse_failed", envelope.ID)
+			opened.reject("source_updated_at_parse_failed", envelope.ID)
 			return
 		}
 		sourceUpdatedAt = &parsed
@@ -142,7 +145,7 @@ func handleObservationMessage(
 		envelope, adapterReceivedAt, sourceUpdatedAt, deviceFactTraceFromHeaders(message.Headers()),
 	)
 	if domainErr != nil {
-		permanentFailure("observation_identity_failed", envelope.ID)
+		opened.reject("observation_identity_failed", envelope.ID)
 		return
 	}
 	result, projectionErr := projector.ProjectObservation(
@@ -158,6 +161,7 @@ func handleObservationMessage(
 			slog.String("stage", "commit"),
 			slog.String(transportErrorCodeKey, "projection_failed"),
 		)
+		markSpanFailed(opened.span, "projection_failed")
 		return
 	}
 	// A slow diagnostic sink must not delay acknowledgement of committed input.

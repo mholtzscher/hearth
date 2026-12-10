@@ -125,7 +125,13 @@ func (native *mcpBridgeTool) InvokableRun(
 	argumentsInJSON string,
 	_ ...tool.Option,
 ) (string, error) {
-	return native.invoke(ctx, argumentsInJSON)
+	ctx, span := startToolSpan(ctx, native.info.Name)
+	defer span.End()
+	result, err := native.invoke(ctx, argumentsInJSON)
+	if err != nil {
+		failSpan(span, "tool_call_failed")
+	}
+	return result, err
 }
 
 func callMCPTool(
@@ -149,7 +155,10 @@ func callMCPTool(
 	if !ok {
 		return fmt.Sprintf("agent tool %s: invalid arguments: expected a JSON object", name), nil
 	}
-	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: json.RawMessage(argsJSON)})
+	// The in-memory transport carries no headers, so the turn's trace travels in _meta.
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Meta: mcpapi.InjectTraceMeta(ctx, nil), Name: name, Arguments: json.RawMessage(argsJSON),
+	})
 	if contextErr := ctx.Err(); contextErr != nil {
 		return "", fmt.Errorf("agent tool %s: %w", name, contextErr)
 	}

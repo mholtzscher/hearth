@@ -8,6 +8,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
@@ -118,7 +119,14 @@ func (session *Session) publishObservation(
 	}
 	headers := make(natsgo.Header)
 	headers.Set(natsgo.MsgIdHdr, generated)
-	natswire.InjectTrace(publicationContext, headers)
+	spanAttributes := []attribute.KeyValue{attribute.String("hearth.entity.id", observation.EntityID)}
+	if link != nil {
+		spanAttributes = append(spanAttributes, attribute.String("hearth.command.id", link.commandID))
+	}
+	publicationContext, span := natswire.StartProducerSpan(
+		publicationContext, "adapter.observation.publish", headers, spanAttributes...,
+	)
+	defer span.End()
 
 	//nolint:dupl // One encoded report stays one report across every transient retry.
 	for {

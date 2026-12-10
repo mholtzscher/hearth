@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 )
 
 const (
@@ -56,7 +58,7 @@ func New(token, recipientID, destinationKey string, transport http.RoundTripper)
 	}
 	return &Client{
 		token: token, recipientID: recipientID, destinationKey: destinationKey,
-		http: &http.Client{Transport: transport, Timeout: maximumSendDuration,
+		http: &http.Client{Transport: telemetry.HTTPTransport(transport), Timeout: maximumSendDuration,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}, nil
 }

@@ -97,6 +97,13 @@ func (service *Service) validateCommand(ctx context.Context, input CommandInput)
 // stops waiting, not the admitted worker; Drain joins that worker.
 // Closed admission returns ErrCommandUnavailable.
 func (service *Service) ExecuteCommand(ctx context.Context, input CommandInput) (CommandResult, error) {
+	ctx, span := startCommandSpan(ctx)
+	result, err := service.executeCommand(ctx, input)
+	endCommandSpan(span, input, result, err)
+	return result, err
+}
+
+func (service *Service) executeCommand(ctx context.Context, input CommandInput) (CommandResult, error) {
 	reservation, admitted := service.commandAdmission.TryAcquire()
 	if !admitted {
 		return CommandResult{}, ErrCommandUnavailable
@@ -433,7 +440,9 @@ func (service *Service) failCommand(
 		service.logCommandExecutionFailed(ctx, command)
 		return commandOutcome{err: commandExecutionError(command.ID, err)}
 	}
-	writeContext, cancel := persistenceContext(context.Background())
+	// persistenceContext drops the caller's cancellation and deadline but keeps
+	// the trace, so the terminal write stays visible in the Command's trace.
+	writeContext, cancel := persistenceContext(ctx)
 	err = service.stores.Commands.CompleteCommand(writeContext, CommandCompletion{
 		ID: command.ID, Status: status, CompletedAt: completedAt, FailureCode: failureCode,
 	})

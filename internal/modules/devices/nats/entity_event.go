@@ -9,6 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
@@ -52,6 +53,7 @@ func entityEventClass() consumerClass {
 		invalidEvent: "entity_event.invalid",
 		failureEvent: "entity_event.processing_failed",
 		idKey:        "entity_event_id",
+		spanName:     "devices.entity_event.ingest",
 	}
 }
 
@@ -119,6 +121,7 @@ func handleEntityEventMessage(
 	if !ok {
 		return
 	}
+	defer opened.span.End()
 	ctx := opened.operation
 	metadata := opened.metadata
 	permanentFailure := opened.reject
@@ -139,6 +142,7 @@ func handleEntityEventMessage(
 		permanentFailure("entity_event_entity_mismatch", envelope.ID)
 		return
 	}
+	opened.span.SetAttributes(attribute.String("hearth.entity.id", route.EntityID))
 	if message.Headers().Get(natsgo.MsgIdHdr) != envelope.ID {
 		permanentFailure("entity_event_msg_id_mismatch", envelope.ID)
 		return
@@ -174,6 +178,7 @@ func handleEntityEventMessage(
 			slog.String("stage", "record"),
 			slog.String(transportErrorCodeKey, "record_failed"),
 		)
+		markSpanFailed(opened.span, "record_failed")
 		resolveEntityEventRecordFailure(
 			ctx, message, logger, envelope.ID, metadata.Sequence.Stream, recordErr,
 		)

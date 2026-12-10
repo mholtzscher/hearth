@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 )
 
 const (
@@ -67,11 +69,19 @@ func newClient(config Config, credentials Credentials, transport http.RoundTripp
 	if err := credentials.Validate(); err != nil {
 		return nil, err
 	}
-	return &client{config: config, credentials: credentials, now: time.Now,
-		loginGate: make(chan struct{}, 1), terminalID: terminalID(credentials.Email),
-		http: &http.Client{Transport: transport, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return errors.New("levoit redirects are not supported")
-		}}}, nil
+	return &client{
+		config:      config,
+		credentials: credentials,
+		now:         time.Now,
+		loginGate:   make(chan struct{}, 1),
+		terminalID:  terminalID(credentials.Email),
+		http: &http.Client{
+			Transport: telemetry.HTTPTransport(transport),
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return errors.New("levoit redirects are not supported")
+			},
+		},
+	}, nil
 }
 
 // request returns only the validated outer result. Raw provider messages are never errors.

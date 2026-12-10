@@ -14,6 +14,7 @@ import (
 	"github.com/mholtzscher/hearth/adapters/musicassistant/app"
 	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 	"github.com/mholtzscher/hearth/internal/process/logging"
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 )
 
 const executable = "hearth-adapter-music-assistant"
@@ -58,6 +59,13 @@ func start(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	shutdownTelemetry, err := telemetry.Start(ctx, executable, logger)
+	if err != nil {
+		logger.ErrorContext(ctx, "telemetry failed", slog.String("event", "process.failed"),
+			slog.String("stage", "telemetry"), slog.String("error_code", "telemetry_invalid"))
+		return errors.New("hearth-adapter-music-assistant failed; check the OTEL_* environment variables")
+	}
+	defer telemetry.Flush(logger, shutdownTelemetry)
 	config, err := platformconfig.LoadYAML[musicassistant.Config](cmd.String("config"), true)
 	if err != nil {
 		return err

@@ -28,6 +28,7 @@ work or proposals awaiting an owner decision.
 - [Pirate Weather](guides/pirateweather.md): for operators. How do I configure current readings, forecast States and fresh forecast Functions?
 - [Reusable Automations](guides/reusable-automations.md): for household operators. How do I define, call and diagnose a reusable sequence?
 - [Storybook development](guides/storybook.md): for dashboard contributors. How do I run and verify component stories without Core?
+- [Telemetry](guides/telemetry.md): for operators and developers. How do I export traces and logs, run a local ClickStack, and find where an operation spent its time?
 - [Testing and validation](guides/testing.md): for contributors. How do I choose focused checks and complete validation?
 - [WhatsApp notifications](guides/whatsapp.md): for operators. How do I set up one agent and creator recipient, then prove one send without replay?
 - [Zigbee2MQTT setup](guides/zigbee2mqtt.md): for operators. How do I connect an existing Zigbee2MQTT service and verify discovery without device Commands?

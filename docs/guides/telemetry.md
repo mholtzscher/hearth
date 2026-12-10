@@ -1,0 +1,141 @@
+# Telemetry
+
+**Traces show where an operation spent its time across Core, NATS, SQLite, and Adapters; the logs written inside it sit beside them.**
+
+Every Hearth executable can export OpenTelemetry traces and logs over OTLP. The
+household deployment sends both to ClickStack, and coding agents query them
+through ClickStack's MCP endpoint. Hearth itself stores no telemetry. For why,
+see [ADR 0030](../adr/0030-export-telemetry-to-an-external-otlp-backend.md).
+
+## Turn telemetry on
+
+Telemetry is off unless an OTLP endpoint is set. With no endpoint, the
+executables install no tracer or log exporter and behave exactly as before. Set
+the standard OpenTelemetry variables in the environment of `hearthd`, the
+simulator, and each Adapter, then restart them:
+
+| Variable | Effect |
+| --- | --- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Base OTLP/HTTP URL, such as `http://clickstack:4318`. Traces go to `/v1/traces` and logs to `/v1/logs` under it. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Full traces URL, used as given. Either endpoint variable turns telemetry on. |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Request headers, such as `authorization=<ingestion key>` for ClickStack. |
+| `OTEL_LOGS_EXPORTER=none` | Keeps traces on but stops log export. |
+| `OTEL_SDK_DISABLED=true` | Turns telemetry off even when an endpoint is set. |
+| `OTEL_SERVICE_NAME` | Overrides `service.name`, which defaults to the binary name, such as `hearthd` or `hearth-adapter-august`. |
+| `OTEL_RESOURCE_ATTRIBUTES` | Adds resource attributes, such as `deployment.environment=wanda`. |
+| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Override sampling. The default records every trace (`parentbased_always_on`). |
+
+Hearth adds no YAML keys or flags for telemetry. If the backend is unreachable,
+the process keeps running and logs `telemetry.export_failed` only at Debug, so an
+empty backend is the visible sign. At exit, buffered spans and logs get five
+seconds to flush.
+
+Exported logs are the stderr records at the `--log-level` threshold. Records
+written before telemetry starts, such as `process.starting`, stay on stderr
+only. Stderr remains the source of truth for supervisors.
+
+## Run a local ClickStack
+
+In a worktree, start ClickStack before the simulator stack so the simulator
+daemons pick up its ingestion key:
+
+```sh
+mise run clickstack-start
+mise run simulator-start
+```
+
+`clickstack-start` runs the ClickStack all-in-one image in Docker, registers a
+local account, and prints the UI URL and login. It writes the ingestion key to
+the ignored `.data/clickstack/otlp-headers` and registers the MCP endpoint as
+`hearth-clickstack` in the ignored `.opencode/opencode.json`. Start a new
+OpenCode session in the worktree to load it. The container is disposable:
+`mise run clickstack-stop` removes it, its data, and the MCP entry. If the
+simulator stack was already running, restart it after `clickstack-start`.
+
+## Inspect telemetry
+
+Open the ClickStack UI, or use the MCP tools. `clickstack_trace_waterfall`
+returns one trace as a span tree with its log lines,
+`clickstack_trace_top_time_consuming_ops` ranks the child operations of slow
+spans, and `clickstack_search` browses log or span rows. The
+[`inspect-hearth-telemetry` skill](../../.agents/skills/inspect-hearth-telemetry/SKILL.md)
+walks an agent from a slow operation to the span that caused it.
+
+Every exported log record carries the trace and span of the operation that wrote
+it. On stderr, records written inside a recording span carry `trace_id` and
+`span_id`, so a trace ID from a log capture finds the trace in ClickStack.
+
+## How traces are shaped
+
+A request that expects a reply stays in one trace: an HTTP Command request
+contains Core's dispatch, the Adapter's handler, and the SQLite statements of
+both. A JetStream hop starts a new trace with a span link back to the
+producer. The Observation an Adapter publishes for a Command therefore appears
+in the Command's trace as `adapter.observation.publish`, while Core's
+`devices.observation.ingest` is the root of a separate, linked trace. Automation
+Runs started by a Device Fact appear under `automations.device_fact.consume`.
+
+| Process | Span name | Covers |
+| --- | --- | --- |
+| Core | `<METHOD> <route>`, such as `POST /v1/entities/:entity_id/commands` | One HTTP request. Records the method, route template, and status. |
+| Core | `sqlite <QueryName>` | One sqlc statement, named by its query. Other SQL uses the `database/sql` method, such as `sqlite sql.tx.commit`. |
+| Core | `devices.execute_command` | Command validation, persistence, and the caller's wait. |
+| Core | `nats.command.request`, `nats.function.request`, `nats.notification.request` | Core waiting for an Adapter's reply. |
+| Core | `nats.<kind>.handle`, such as `nats.registration.handle` | Core serving an Adapter's request. |
+| Core | `devices.observation.ingest`, `devices.entity_event.ingest`, `devices.adapter_health.ingest` | One JetStream message, as a linked root. |
+| Core | `automations.device_fact.consume` | One Device Fact admission, as a linked root. |
+| Core | `automations.run`, `automations.step` | One Run and each of its Steps. |
+| Core | `tools/call <tool>`, such as `tools/call list_entities` | One MCP tool call, under `POST /mcp` or the Agent's `agent.tool`. Records the tool name and `hearth.outcome`. |
+| Core | `agent.turn`, `agent.model.generate`, `agent.tool` | One Agent turn, each provider call, and each bridged MCP tool call. |
+| Adapter | `adapter.command.handle`, `adapter.function.handle`, `adapter.notification.handle` | The Adapter handling one request from Core. |
+| Adapter | `adapter.observation.publish`, `adapter.entity_event.publish` | One JetStream publish, including retries. |
+| Adapter | `adapter.<kind>.request`, such as `adapter.claim.request` | The Adapter waiting for Core. |
+| Adapter | `HTTP <METHOD>` | One upstream HTTP call. Records the method, host, and status. |
+
+## Attributes and failures
+
+Hearth's own span attributes use the `hearth.` namespace, such as
+`hearth.entity.id`, `hearth.command.id`, `hearth.adapter.id`,
+`hearth.automation.run.id`, and `hearth.outcome`. Standard OpenTelemetry keys
+keep their names, such as `http.route`, `db.query.summary` (the sqlc query
+name), `messaging.system`, and `gen_ai.usage.input_tokens`. Log records keep
+the field names in the [logging guide](logging.md), such as `entity_id`.
+
+Every failed operation sets `error.type` to a fixed code, so
+`SpanAttributes.error.type:*` finds all failures. Only faults the operator must
+act on also set the span's Error status: HTTP 5xx, transport failures, and
+internal errors. An HTTP 4xx sets `error.type` to the status code, and a
+modeled MCP failure, such as an unknown ID, sets it to the tool's failure
+code, without failing the span.
+
+Some work is not traced, to keep traces useful:
+
+- Lease heartbeats, which repeat every lease interval.
+- SQLite statements outside a trace, such as outbox relay and scheduler polls.
+- Outbox relays, schedulers, history pruning, and starter-question passes.
+- Upstream calls inside MQTT (Zigbee2MQTT, Ecowitt), Z-Wave JS, ESPHome, and
+  HomeKit. These Adapters show only their SDK spans.
+
+## Telemetry safety
+
+Spans and exported logs follow the [logging rules](logging.md#shared-conventions).
+Span attributes carry canonical IDs, fixed codes, counts, route templates,
+query names, and hosts. Request input is recorded only after validation. Spans
+never carry SQL text or arguments, State, Command parameters, full NATS
+subjects, URL paths or queries, headers, message content, or error text. A
+failed span records a fixed `error.type`. Exported logs are the
+same records as stderr, so the same rules already cover them. Keep the
+ClickStack UI and MCP endpoint on the trusted network, as with Core's HTTP API.
+
+To add a span:
+
+- Use the `natswire` helpers (`StartClientSpan`, `StartServerSpan`,
+  `StartProducerSpan`, `StartConsumerSpan`, `EndSpan`) at NATS boundaries, so
+  trace headers and linking stay consistent.
+- Name it with a fixed dotted literal owned by the module, never a subject or ID.
+- Get the tracer from `otel.Tracer("<import path>")`. Never hold a provider:
+  `telemetry.Start` installs the global one.
+- Wrap new upstream HTTP clients with `telemetry.HTTPTransport`. Add
+  `telemetry.WithPropagation()` only for requests to Hearth's own services.
+- Test span shape with `go.opentelemetry.io/otel/sdk/trace/tracetest`, as in
+  `internal/app/hearthd/tracing_integration_test.go`.

@@ -11,6 +11,8 @@ import (
 	"unicode/utf8"
 
 	natsgo "github.com/nats-io/nats.go"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
@@ -514,7 +516,14 @@ func sendPrepared[Resp any](
 	request preparedRequest,
 ) (natswire.Envelope[Resp], error) {
 	message := &natsgo.Msg{Subject: request.subject, Header: make(natsgo.Header), Data: request.payload}
-	natswire.InjectTrace(ctx, message.Header)
+	// Heartbeats repeat every lease interval, so they carry no trace context
+	// and start no span.
+	if !strings.HasPrefix(request.id, "hbt_") {
+		var span trace.Span
+		ctx, span = natswire.StartClientSpan(ctx, requestSpanName(request.kind), message.Header,
+			attribute.String("hearth.adapter.id", session.adapterID))
+		defer span.End()
+	}
 	reply, err := session.connection.RequestMsgWithContext(ctx, message)
 	if err != nil {
 		return natswire.Envelope[Resp]{}, err
@@ -530,6 +539,13 @@ func sendPrepared[Resp any](
 		return natswire.Envelope[Resp]{}, errors.New("response correlation ID does not match request")
 	}
 	return response, nil
+}
+
+// requestSpanName derives a fixed span name such as "adapter.claim.request"
+// from a request kind such as "Adapter claim".
+func requestSpanName(kind string) string {
+	name := strings.TrimPrefix(strings.ToLower(kind), "adapter ")
+	return "adapter." + strings.ReplaceAll(name, " ", "_") + ".request"
 }
 
 func sendSessionRequest[Resp any](
