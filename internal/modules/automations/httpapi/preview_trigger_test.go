@@ -18,14 +18,21 @@ import (
 type previewHTTPAutomations struct {
 	automationsapi.Automations
 
-	preview automations.TriggerPreview
-	err     error
+	preview  automations.TriggerPreview
+	proposal automations.TriggerProposal
+	err      error
 }
 
 func (stub previewHTTPAutomations) PreviewTrigger(
 	context.Context, automations.TriggerPreviewInput,
 ) (automations.TriggerPreview, error) {
 	return stub.preview, stub.err
+}
+
+func (stub previewHTTPAutomations) ProposeTrigger(
+	context.Context, automations.TriggerProposalInput,
+) (automations.TriggerProposal, error) {
+	return stub.proposal, stub.err
 }
 
 func previewBody(t *testing.T) []byte {

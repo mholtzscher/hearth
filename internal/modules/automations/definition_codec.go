@@ -255,6 +255,19 @@ func DecodeTrigger(raw json.RawMessage) (Trigger, error) {
 	return normalizeAutomationTriggerValue(automationTriggerFromJSON(encoded))
 }
 
+// EncodeTrigger renders one Trigger in the canonical definition shape.
+func EncodeTrigger(trigger Trigger) (json.RawMessage, error) {
+	normalized, err := normalizeAutomationTriggerValue(trigger)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(encodeAutomationTrigger(normalized))
+	if err != nil {
+		return nil, fmt.Errorf("%w: Trigger cannot be encoded: %w", ErrInvalidAutomation, err)
+	}
+	return raw, nil
+}
+
 // DecodeMatchedTriggers validates and normalizes a persisted Trigger snapshot
 // list back into domain values.
 func DecodeMatchedTriggers(raw json.RawMessage) ([]Trigger, error) {

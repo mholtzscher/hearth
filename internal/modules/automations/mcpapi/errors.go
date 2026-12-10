@@ -14,6 +14,8 @@ const (
 	failureAutomationNotFound   failureCode = "automation_not_found"
 	failureHistoryEntryNotFound failureCode = "automation_history_entry_not_found"
 	invalidAutomationCode                   = "invalid_automation"
+	failureInvalidQuery                     = "invalid_query"
+	failureInvalidTrigger                   = "invalid_trigger"
 )
 
 // automationFailure classifies domain outcomes without reconstructing HTTP errors.
