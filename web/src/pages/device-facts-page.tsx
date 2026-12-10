@@ -52,6 +52,11 @@ const LIVE_BUFFER_LIMIT = 200;
 const ROW_CAP_OPTIONS = [25, 50, 100, 250] as const;
 const DEFAULT_ROW_CAP = 50;
 
+/** Fail type checking when a new Device Fact family needs a page branch. */
+const assertNever = (value: never): never => {
+  throw new Error(`Unexpected Device Fact family: ${String(value)}`);
+};
+
 type FamilyFilter = "all" | DeviceFactFamily;
 type DispositionFilter = "all" | "applied" | "unchanged";
 type SnapshotState = "idle" | "reading" | "ready" | "error";
@@ -303,7 +308,7 @@ const sourceTimeOf = (fact: DeviceFact): string => {
       return (fact.data as AvailabilityFactData).observed_at;
     }
     default: {
-      return "";
+      return assertNever(fact.family);
     }
   }
 };
@@ -328,8 +333,11 @@ const factValueText = (
     case "availability": {
       return availabilityValueText(fact.data as AvailabilityFactData);
     }
-    default: {
+    case "entity-event": {
       return "—";
+    }
+    default: {
+      return assertNever(fact.family);
     }
   }
 };
@@ -343,8 +351,11 @@ const factValueTitle = (fact: DeviceFact): string => {
       const data = fact.data as AvailabilityFactData;
       return `${data.status} since ${data.observed_at}; Availability Facts carry no State value`;
     }
-    default: {
+    case "entity-event": {
       return "Entity Events carry no value";
+    }
+    default: {
+      return assertNever(fact.family);
     }
   }
 };
@@ -363,12 +374,15 @@ const FactOutcome = ({ fact }: { fact: DeviceFact }) => {
     case "availability": {
       return <StatusChip status={(fact.data as AvailabilityFactData).status} />;
     }
-    default: {
+    case "entity-event": {
       return (
         <span className="font-medium">
           {(fact.data as EntityEventFactData).name}
         </span>
       );
+    }
+    default: {
+      return assertNever(fact.family);
     }
   }
 };
@@ -472,8 +486,20 @@ const originLabel = (row: FactRow): string => {
 const originTone = (row: FactRow): StatusTone =>
   row.fromLive ? "success" : "default";
 
-const familyTone = (family: DeviceFactFamily): StatusTone =>
-  family === "observation" ? "default" : "info";
+const familyTone = (family: DeviceFactFamily): StatusTone => {
+  switch (family) {
+    case "observation": {
+      return "default";
+    }
+    case "entity-event":
+    case "availability": {
+      return "info";
+    }
+    default: {
+      return assertNever(family);
+    }
+  }
+};
 
 /** The durable record a Fact's causation id points at. */
 const causationTargetOf = (family: DeviceFactFamily): string => {
@@ -488,7 +514,7 @@ const causationTargetOf = (family: DeviceFactFamily): string => {
       return "health transition";
     }
     default: {
-      return "record";
+      return assertNever(family);
     }
   }
 };
@@ -1193,7 +1219,7 @@ const FactTiming = ({ fact }: { fact: DeviceFact }) => {
       );
     }
     default: {
-      return null;
+      return assertNever(fact.family);
     }
   }
 };
@@ -1232,7 +1258,7 @@ const FactPayloadSection = ({
       );
     }
     default: {
-      return null;
+      return assertNever(fact.family);
     }
   }
 };

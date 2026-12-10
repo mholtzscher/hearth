@@ -618,32 +618,23 @@ export const unreachedWords = (upcoming: boolean): RunWords => ({
 
 // Start and admission
 
-/** The household's zone, so a cause's evidence can say when its hold ended. */
-export interface CauseWordsOptions {
-  zone: string | undefined;
-}
-
 /** The status found at expiry, with the hold's window when its zone is known. */
 const availableEvidenceWords = (
   evidence: HeldAvailabilityEvidence,
-  options: CauseWordsOptions | undefined
+  zone: string | undefined
 ): string => {
   const status = evidence.reason_code
     ? `${evidence.status} (${evidence.reason_code})`
     : evidence.status;
-  if (!options) {
+  if (!zone) {
     return status;
   }
   // A hold can last days, so its two ends need their dates when they fall on
   // different household days.
-  const format = sameZonedDay(
-    evidence.started_at,
-    evidence.due_at,
-    options.zone
-  )
+  const format = sameZonedDay(evidence.started_at, evidence.due_at, zone)
     ? clockTime
     : zonedDateTime;
-  return `${status} at ${format(evidence.due_at, options.zone)}, held since ${format(evidence.started_at, options.zone)}`;
+  return `${status} at ${format(evidence.due_at, zone)}, held since ${format(evidence.started_at, zone)}`;
 };
 
 /** The reading that crossed a Baseline, with the Baseline it was compared with. */
@@ -664,7 +655,8 @@ export const causeWords = (
   facts: PlainFacts,
   cause: AutomationAdmissionCause,
   triggers: readonly AutomationTrigger[],
-  options?: CauseWordsOptions
+  /** The household's IANA zone; when omitted, evidence stays untimed. */
+  zone?: string
 ): Phrase => {
   const triggerOf = (id: string) =>
     triggers.find((candidate) => candidate.id === id);
@@ -695,10 +687,10 @@ export const causeWords = (
     case "held_availability": {
       const trigger = triggerOf(cause.evidence.trigger_id);
       const phrase = trigger && plainTrigger(facts, trigger);
-      const evidence = availableEvidenceWords(cause.evidence, options);
+      const evidence = availableEvidenceWords(cause.evidence, zone);
       return phrase
         ? ["Started: ", ...phrase, `; ${evidence}`]
-        : ["Started after a held availability; ", evidence];
+        : ["Started after a held availability: ", evidence];
     }
     case "held_baseline": {
       const trigger = triggerOf(cause.evidence.trigger_id);

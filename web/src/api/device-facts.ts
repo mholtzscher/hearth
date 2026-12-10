@@ -1,6 +1,8 @@
 import { AckPolicy, DeliverPolicy, ReplayPolicy, nanos } from "nats.ws";
 import type { ConsumerMessages, JsMsg, NatsConnection } from "nats.ws";
 
+import type { AvailabilityStatus } from "./types";
+
 /**
  * JetStream transport for the Device Facts debug view. This module owns every
  * broker interaction; the React page owns only rendering and filtering.
@@ -19,9 +21,11 @@ export const DEVICE_FACT_SUBJECT_FILTER = "hearth.v1.core.fact.>";
 /** Newest retained facts a snapshot read asks for. */
 export const DEVICE_FACT_SNAPSHOT_LIMIT = 200;
 
-const OBSERVATION_FACT_SCHEMA = "urn:hearth:schema:observation-fact:v1";
-const ENTITY_EVENT_FACT_SCHEMA = "urn:hearth:schema:entity-event-fact:v1";
-const AVAILABILITY_FACT_SCHEMA = "urn:hearth:schema:availability-fact:v1";
+const FACT_SCHEMAS: Record<DeviceFactFamily, string> = {
+  observation: "urn:hearth:schema:observation-fact:v1",
+  "entity-event": "urn:hearth:schema:entity-event-fact:v1",
+  availability: "urn:hearth:schema:availability-fact:v1",
+};
 
 /**
  * Ephemeral consumers self-delete after this much inactivity. Live is normally
@@ -61,12 +65,10 @@ export interface EntityEventFactData {
   recorded_at: string;
 }
 
-export type EntityAvailabilityStatus = "available" | "unavailable" | "unknown";
-
 export interface AvailabilityFactData {
   entity_id: string;
-  status: EntityAvailabilityStatus;
-  previous_status?: EntityAvailabilityStatus;
+  status: AvailabilityStatus;
+  previous_status?: AvailabilityStatus;
   source: "core" | "entity_report" | "adapter_health";
   /** Core writes an empty string when the status carries no reason code. */
   reason_code?: string;
@@ -130,6 +132,11 @@ export class DeviceFactParseError extends Error {
 
 const asError = (value: unknown): Error =>
   value instanceof Error ? value : new Error(String(value));
+
+/** Fail type checking when a new Device Fact family needs a branch here. */
+const assertNever = (value: never): never => {
+  throw new Error(`Unexpected Device Fact family: ${String(value)}`);
+};
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -231,7 +238,7 @@ const parseEntityEventData = (
   recorded_at: requireString(data, "recorded_at", context),
 });
 
-const AVAILABILITY_STATUSES: ReadonlySet<EntityAvailabilityStatus> = new Set([
+const AVAILABILITY_STATUSES: ReadonlySet<AvailabilityStatus> = new Set([
   "available",
   "unavailable",
   "unknown",
@@ -240,16 +247,16 @@ const readAvailabilityStatus = (
   value: unknown,
   key: string,
   context: string
-): EntityAvailabilityStatus => {
+): AvailabilityStatus => {
   if (
     typeof value !== "string" ||
-    !AVAILABILITY_STATUSES.has(value as EntityAvailabilityStatus)
+    !AVAILABILITY_STATUSES.has(value as AvailabilityStatus)
   ) {
     throw new DeviceFactParseError(
       `fact ${context} has unknown ${key} "${String(value)}"`
     );
   }
-  return value as EntityAvailabilityStatus;
+  return value as AvailabilityStatus;
 };
 
 const parseAvailabilityData = (
@@ -295,6 +302,46 @@ const parseAvailabilityData = (
     receive_order: receiveOrder,
     observed_at: requireString(data, "observed_at", context),
   };
+};
+
+/** The typed payload for a subject family validated by `parseDeviceFactSubject`. */
+const parseFactData = (
+  family: DeviceFactFamily,
+  data: Record<string, unknown>,
+  context: string
+): DeviceFactData => {
+  switch (family) {
+    case "observation": {
+      return parseObservationData(data, context);
+    }
+    case "entity-event": {
+      return parseEntityEventData(data, context);
+    }
+    case "availability": {
+      return parseAvailabilityData(data, context);
+    }
+    default: {
+      return assertNever(family);
+    }
+  }
+};
+
+/** The subject variant a typed payload must agree with. */
+const variantOf = (family: DeviceFactFamily, data: DeviceFactData): string => {
+  switch (family) {
+    case "observation": {
+      return (data as ObservationFactData).disposition;
+    }
+    case "entity-event": {
+      return (data as EntityEventFactData).name;
+    }
+    case "availability": {
+      return (data as AvailabilityFactData).status;
+    }
+    default: {
+      return assertNever(family);
+    }
+  }
 };
 
 /** The delivery reply carries nanoseconds since the epoch as a JS number. */
@@ -347,26 +394,7 @@ export const parseDeviceFact = (
     );
   }
 
-  let data: DeviceFactData;
-  switch (route.family) {
-    case "observation": {
-      data = parseObservationData(dataRaw, context);
-      break;
-    }
-    case "entity-event": {
-      data = parseEntityEventData(dataRaw, context);
-      break;
-    }
-    case "availability": {
-      data = parseAvailabilityData(dataRaw, context);
-      break;
-    }
-    default: {
-      throw new DeviceFactParseError(
-        `fact subject has unknown family "${route.family}": ${context}`
-      );
-    }
-  }
+  const data = parseFactData(route.family, dataRaw, context);
 
   const envelope: DeviceFactEnvelope = {
     id: requireString(parsed, "id", context),
@@ -393,43 +421,13 @@ export const parseDeviceFact = (
       `subject entity ${route.entityId} does not match payload entity_id ${data.entity_id}`
     );
   }
-  const expectedSchema = (() => {
-    switch (route.family) {
-      case "observation": {
-        return OBSERVATION_FACT_SCHEMA;
-      }
-      case "entity-event": {
-        return ENTITY_EVENT_FACT_SCHEMA;
-      }
-      case "availability": {
-        return AVAILABILITY_FACT_SCHEMA;
-      }
-      default: {
-        return "";
-      }
-    }
-  })();
+  const expectedSchema = FACT_SCHEMAS[route.family];
   if (envelope.schema !== expectedSchema) {
     warnings.push(
       `schema ${envelope.schema} is not the v1 ${route.family} fact schema`
     );
   }
-  const expectedVariant = (() => {
-    switch (route.family) {
-      case "observation": {
-        return (data as ObservationFactData).disposition;
-      }
-      case "entity-event": {
-        return (data as EntityEventFactData).name;
-      }
-      case "availability": {
-        return (data as AvailabilityFactData).status;
-      }
-      default: {
-        return "";
-      }
-    }
-  })();
+  const expectedVariant = variantOf(route.family, data);
   if (route.variant !== expectedVariant) {
     warnings.push(
       `subject variant ${route.variant} does not match payload ${expectedVariant}`

@@ -830,6 +830,20 @@ describe(causeWords, () => {
       "Started: Office air sensor has been unavailable or unknown for 1 hour; unknown",
     ],
     [
+      "a held availability whose Trigger is no longer listed",
+      {
+        kind: "held_availability",
+        evidence: {
+          trigger_id: "gone",
+          started_at: started,
+          due_at: finished,
+          status: "unknown",
+          reason_code: "",
+        },
+      },
+      "Started after a held availability: unknown",
+    ],
+    [
       "a held Baseline",
       {
         kind: "held_baseline",
@@ -920,9 +934,7 @@ describe(causeWords, () => {
   it("places a held availability's evidence in household time", () => {
     expect(
       text(
-        causeWords(facts, availabilityCause, causeTriggers, {
-          zone: "America/New_York",
-        })
+        causeWords(facts, availabilityCause, causeTriggers, "America/New_York")
       )
     ).toBe(
       "Started: Office air sensor has been unavailable or unknown for 1 hour; unavailable (device_unreachable) at 5:00 AM, held since 4:00 AM"
@@ -940,7 +952,7 @@ describe(causeWords, () => {
         reason_code: "device_unreachable",
       },
     };
-    expect(text(causeWords(facts, cause, causeTriggers, { zone }))).toMatch(
+    expect(text(causeWords(facts, cause, causeTriggers, zone))).toMatch(
       /unavailable \(device_unreachable\) at Nov\s9,\s5:00\sAM, held since Nov\s7,\s5:00\sPM$/u
     );
   });

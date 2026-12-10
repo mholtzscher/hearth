@@ -59,7 +59,7 @@ describe("Trigger editor", () => {
     render(<TriggerEditor ctx={ctx} />);
     expect(
       screen.getAllByText(
-        "This Trigger kind is read-only here. Edit it in the whole Automation JSON."
+        "This Trigger kind is read-only here. Edit it in the JSON view."
       )
     ).toHaveLength(2);
     expect(screen.queryByLabelText("Entity")).toBeNull();
