@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	whatsappadapter "github.com/mholtzscher/hearth/internal/adapters/whatsapp"
+	whatsappadapter "github.com/mholtzscher/hearth/adapters/whatsapp/provider"
 	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
 )
 

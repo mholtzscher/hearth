@@ -16,9 +16,9 @@ builds:
   - id: hearth-simulator
     main: ./cmd/hearth-simulator
   - id: hearth-adapter-discord
-    main: ./cmd/hearth-adapter-discord
+    main: ./adapters/discord/cmd/hearth-adapter-discord
   - id: hearth-adapter-whatsapp
-    main: ./cmd/hearth-adapter-whatsapp
+    main: ./adapters/whatsapp/cmd/hearth-adapter-whatsapp
   - id: hearth-adapter-pirateweather
     main: ./adapters/pirateweather/cmd/hearth-adapter-pirateweather
   - id: hearth-adapter-accuweather

@@ -84,7 +84,7 @@ ID and agent token stay local. Notification registration carries only the
 destination key and name.
 
 ```sh
-go run ./cmd/hearth-adapter-whatsapp --config configs/whatsapp.yaml
+go run ./adapters/whatsapp/cmd/hearth-adapter-whatsapp --config configs/whatsapp.yaml
 ```
 
 Process settings resolve flags > `HEARTH_ADAPTER_WHATSAPP_` environment > YAML >

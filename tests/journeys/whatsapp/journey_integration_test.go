@@ -1,14 +1,18 @@
 //go:build integration
 
-package whatsapp //nolint:testpackage // Injects the HTTP transport at application assembly, not via operator config.
+package whatsapp_test
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
-	"io"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +22,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	whatsappapp "github.com/mholtzscher/hearth/adapters/whatsapp/app"
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	adaptersnats "github.com/mholtzscher/hearth/internal/modules/adapters/nats"
 	adapterssqlite "github.com/mholtzscher/hearth/internal/modules/adapters/sqlite"
@@ -35,9 +40,40 @@ const (
 	integrationRecipient = "user:test-creator"
 )
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (fn roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return fn(request) }
+// installProviderTransport routes production HTTPS requests to a local TLS
+// server. The adapter constructor clones [http.DefaultTransport], so replacing it
+// before Run injects the synthetic provider without widening the production API.
+//
+//nolint:reassign // Routes the process default transport for this journey.
+func installProviderTransport(t *testing.T, handler http.HandlerFunc) {
+	t.Helper()
+	server := httptest.NewTLSServer(handler)
+	t.Cleanup(server.Close)
+	previous := http.DefaultTransport
+	base, ok := previous.(*http.Transport)
+	if !ok {
+		t.Fatal("default HTTP transport is not an *http.Transport")
+	}
+	configured := base.Clone()
+	configured.Proxy = nil
+	configured.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	if configured.TLSClientConfig == nil {
+		configured.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	} else {
+		configured.TLSClientConfig = configured.TLSClientConfig.Clone()
+	}
+	configured.TLSClientConfig.RootCAs = roots
+	configured.TLSClientConfig.ServerName = "example.com"
+	http.DefaultTransport = configured
+	t.Cleanup(func() {
+		http.DefaultTransport = previous
+		configured.CloseIdleConnections()
+	})
+}
 
 type coreFixture struct {
 	connection    *natsgo.Conn
@@ -90,18 +126,18 @@ func startCore(t *testing.T) coreFixture {
 	}
 }
 
-func processConfig(t *testing.T, natsURL string) Config {
+func processConfig(t *testing.T, natsURL string) whatsappapp.Config {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "agent-token")
 	if err := os.WriteFile(path, []byte(integrationToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return Config{
+	return whatsappapp.Config{
 		AdapterID:   "whatsapp-main",
 		NATSURL:     natsURL,
 		RecipientID: integrationRecipient,
 		TokenFile:   path,
-		Destination: DestinationConfig{Key: "household", Name: " Household alerts "},
+		Destination: whatsappapp.DestinationConfig{Key: "household", Name: " Household alerts "},
 	}
 }
 
@@ -241,8 +277,11 @@ func assertRestartAttempts(
 
 // Protects assembled startup ordering, credential-free registration, durable receipts,
 // provider isolation, shutdown cancellation and stable additive registration across restart.
-func TestProcessRegistersSendsJoinsAndRestarts(t *testing.T) {
-	t.Parallel()
+//
+//nolint:paralleltest // Installs the process-wide default transport for the journey.
+func TestProcessRegistersSendsJoinsAndRestarts(
+	t *testing.T,
+) {
 	core := startCore(t)
 	config := processConfig(t, core.url)
 	registrations := make(chan []byte, 4)
@@ -259,32 +298,24 @@ func TestProcessRegistersSendsJoinsAndRestarts(t *testing.T) {
 	}
 	var calls atomic.Int32
 	blocked := make(chan struct{})
-	returned := make(chan struct{})
-	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	release := make(chan struct{})
+	installProviderTransport(t, func(writer http.ResponseWriter, _ *http.Request) {
 		switch calls.Add(1) {
 		case 1:
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader(`{"messages":[{"id":"wamid.test-receipt-1"}]}`)),
-				Header:     make(http.Header),
-			}, nil
+			writer.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(writer, `{"messages":[{"id":"wamid.test-receipt-1"}]}`)
 		case 2:
-			return &http.Response{
-				StatusCode: http.StatusInternalServerError,
-				Body:       io.NopCloser(strings.NewReader(integrationToken + " " + integrationRecipient)),
-				Header:     make(http.Header),
-			}, nil
+			writer.WriteHeader(http.StatusInternalServerError)
+			_, _ = fmt.Fprint(writer, integrationToken+" "+integrationRecipient)
 		default:
 			close(blocked)
-			<-request.Context().Done()
-			defer close(returned)
-			return nil, request.Context().Err()
+			<-release
 		}
 	})
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	result := make(chan error, 1)
-	go func() { result <- run(ctx, config, slog.New(slog.DiscardHandler), transport) }()
+	go func() { result <- whatsappapp.Run(ctx, config, slog.New(slog.DiscardHandler)) }()
 	destinations := waitReady(t, core, 1)
 	home := destinationNamed(t, destinations, "Household alerts")
 	assertRegistrations(t, registrations)
@@ -306,12 +337,10 @@ func TestProcessRegistersSendsJoinsAndRestarts(t *testing.T) {
 	}
 	stop()
 	awaitRun(t, result)
-	// awaitRun joins the handler, so RoundTrip has returned before release is read.
-	select {
-	case <-returned:
-	default:
-		t.Fatal("runtime released before HTTP returned")
-	}
+	// The client-side request returns on cancellation; the synthetic server
+	// handler is released separately because HTTP/1 does not signal that
+	// cancellation to a handler blocked on a nonempty, non-replayable POST.
+	close(release)
 	var canceled sendResult
 	select {
 	case canceled = <-interrupted:
@@ -331,7 +360,7 @@ func TestProcessRegistersSendsJoinsAndRestarts(t *testing.T) {
 	}
 	restartCtx, stopRestart := context.WithCancel(t.Context())
 	defer stopRestart()
-	go func() { result <- run(restartCtx, config, slog.New(slog.DiscardHandler), transport) }()
+	go func() { result <- whatsappapp.Run(restartCtx, config, slog.New(slog.DiscardHandler)) }()
 	destinations = waitReady(t, core, 1)
 	if got := destinationNamed(t, destinations, "Household alerts"); got.ID != home.ID || !got.Available {
 		t.Fatalf("restart identity=%+v", got)
@@ -359,18 +388,26 @@ func TestInvalidConfigAndSecretsFailBeforeClaim(t *testing.T) {
 	}
 	tests := []struct {
 		name   string
-		mutate func(*Config)
+		mutate func(*whatsappapp.Config)
 		write  func(string)
 	}{
-		{"blank token", func(*Config) {}, func(path string) { _ = os.WriteFile(path, []byte("\n"), 0o600) }},
+		{
+			"blank token",
+			func(*whatsappapp.Config) {},
+			func(path string) { _ = os.WriteFile(path, []byte("\n"), 0o600) },
+		},
 		{
 			"oversized token",
-			func(*Config) {},
+			func(*whatsappapp.Config) {},
 			func(path string) { _ = os.WriteFile(path, []byte(strings.Repeat("x", 4097)), 0o600) },
 		},
-		{"missing token file", func(config *Config) { config.TokenFile = filepath.Join(t.TempDir(), "missing") }, nil},
-		{"phone recipient", func(config *Config) { config.RecipientID = "15551234567" }, nil},
-		{"unstable destination", func(config *Config) { config.Destination.Key = "Household alerts" }, nil},
+		{
+			"missing token file",
+			func(config *whatsappapp.Config) { config.TokenFile = filepath.Join(t.TempDir(), "missing") },
+			nil,
+		},
+		{"phone recipient", func(config *whatsappapp.Config) { config.RecipientID = "15551234567" }, nil},
+		{"unstable destination", func(config *whatsappapp.Config) { config.Destination.Key = "Household alerts" }, nil},
 	}
 	for _, test := range tests {
 		config := processConfig(t, core.url)
@@ -378,7 +415,7 @@ func TestInvalidConfigAndSecretsFailBeforeClaim(t *testing.T) {
 		if test.write != nil {
 			test.write(config.TokenFile)
 		}
-		runErr := Run(t.Context(), config, slog.New(slog.DiscardHandler))
+		runErr := whatsappapp.Run(t.Context(), config, slog.New(slog.DiscardHandler))
 		if runErr == nil {
 			t.Fatalf("%s accepted", test.name)
 		}

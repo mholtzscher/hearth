@@ -6,9 +6,11 @@ require (
 	github.com/mholtzscher/hearth v0.0.0
 	github.com/mholtzscher/hearth/adapters/accuweather v0.0.0
 	github.com/mholtzscher/hearth/adapters/august v0.0.0
+	github.com/mholtzscher/hearth/adapters/discord v0.0.0
 	github.com/mholtzscher/hearth/adapters/homekit v0.0.0
 	github.com/mholtzscher/hearth/adapters/levoit v0.0.0
 	github.com/mholtzscher/hearth/adapters/pirateweather v0.0.0
+	github.com/mholtzscher/hearth/adapters/whatsapp v0.0.0
 	github.com/mholtzscher/hearth/sdk v0.0.0
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/nats-io/nats-server/v2 v2.15.3
@@ -114,8 +116,12 @@ replace github.com/mholtzscher/hearth/adapters/accuweather => ../../adapters/acc
 
 replace github.com/mholtzscher/hearth/adapters/august => ../../adapters/august
 
+replace github.com/mholtzscher/hearth/adapters/discord => ../../adapters/discord
+
 replace github.com/mholtzscher/hearth/adapters/levoit => ../../adapters/levoit
 
 replace github.com/mholtzscher/hearth/adapters/pirateweather => ../../adapters/pirateweather
+
+replace github.com/mholtzscher/hearth/adapters/whatsapp => ../../adapters/whatsapp
 
 replace github.com/mholtzscher/hearth/internal/processkit => ../../internal/processkit

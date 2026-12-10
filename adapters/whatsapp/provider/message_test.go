@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mholtzscher/hearth/internal/adapters/whatsapp"
+	"github.com/mholtzscher/hearth/adapters/whatsapp/provider"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 

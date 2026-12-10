@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mholtzscher/hearth/internal/app/whatsapp"
+	"github.com/mholtzscher/hearth/adapters/whatsapp/app"
 )
 
 func validConfig() whatsapp.Config {

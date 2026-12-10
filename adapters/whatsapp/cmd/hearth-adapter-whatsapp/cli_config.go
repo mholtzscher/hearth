@@ -8,54 +8,54 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/mholtzscher/hearth/internal/app/discord"
+	"github.com/mholtzscher/hearth/adapters/whatsapp/app"
 	platformconfig "github.com/mholtzscher/hearth/internal/processkit/config"
 	"github.com/mholtzscher/hearth/internal/processkit/logging"
 )
 
-var errAdapterFailed = errors.New("hearth-adapter-discord failed")
+var errAdapterFailed = errors.New("hearth-adapter-whatsapp failed")
 
-func newCommand(run func(context.Context, discord.Config, *slog.Logger) error, stderr io.Writer) *cli.Command {
-	return &cli.Command{Name: "hearth-adapter-discord", Writer: stderr, ErrWriter: stderr, Flags: []cli.Flag{
+func newCommand(run func(context.Context, whatsapp.Config, *slog.Logger) error, stderr io.Writer) *cli.Command {
+	return &cli.Command{Name: "hearth-adapter-whatsapp", Writer: stderr, ErrWriter: stderr, Flags: []cli.Flag{
 		&cli.StringFlag{
 			Name:    "config",
-			Value:   "configs/discord.yaml",
-			Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTH_ADAPTER_DISCORD_CONFIG")),
+			Value:   "configs/whatsapp.yaml",
+			Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTH_ADAPTER_WHATSAPP_CONFIG")),
 		},
 		&cli.StringFlag{
 			Name:    "adapter-id",
-			Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTH_ADAPTER_DISCORD_ADAPTER_ID")),
+			Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTH_ADAPTER_WHATSAPP_ADAPTER_ID")),
 		},
 		&cli.StringFlag{
 			Name:    "nats-url",
-			Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTH_ADAPTER_DISCORD_NATS_URL")),
+			Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTH_ADAPTER_WHATSAPP_NATS_URL")),
 		},
 		&cli.StringFlag{
 			Name:    "log-level",
 			Value:   "info",
-			Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTH_ADAPTER_DISCORD_LOG_LEVEL")),
+			Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTH_ADAPTER_WHATSAPP_LOG_LEVEL")),
 		},
 		&cli.StringFlag{
 			Name:    "log-format",
 			Value:   "text",
-			Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTH_ADAPTER_DISCORD_LOG_FORMAT")),
+			Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTH_ADAPTER_WHATSAPP_LOG_FORMAT")),
 		},
 	}, Action: func(ctx context.Context, cmd *cli.Command) error {
 		logger, err := logging.NewApplicationLogger(
 			stderr,
-			"hearth-adapter-discord",
+			"hearth-adapter-whatsapp",
 			logging.LogOptions{Level: cmd.String("log-level"), Format: cmd.String("log-format")},
 		)
 		if err != nil {
 			return err
 		}
 		process := logger.With(slog.String("component", "process"))
-		process.InfoContext(ctx, "hearth-adapter-discord starting", slog.String("event", "process.starting"))
+		process.InfoContext(ctx, "hearth-adapter-whatsapp starting", slog.String("event", "process.starting"))
 		config, err := resolvedConfig(cmd)
 		if err != nil {
 			process.ErrorContext(
 				ctx,
-				"hearth-adapter-discord configuration failed",
+				"hearth-adapter-whatsapp configuration failed",
 				slog.String("event", "process.failed"),
 				slog.String("error_code", "config_invalid"),
 				slog.String("stage", "load_config"),
@@ -65,26 +65,30 @@ func newCommand(run func(context.Context, discord.Config, *slog.Logger) error, s
 		}
 		process.InfoContext(
 			ctx,
-			"hearth-adapter-discord configuration loaded",
+			"hearth-adapter-whatsapp configuration loaded",
 			slog.String("event", "process.config_loaded"),
 		)
 		if err = run(ctx, config, logger); err != nil && !errors.Is(err, context.Canceled) {
+			stage, code := "run", "run_failed"
+			if errors.Is(err, whatsapp.ErrTokenUnavailable) {
+				stage, code = "load_token", "token_unavailable"
+			}
 			process.ErrorContext(
 				ctx,
-				"hearth-adapter-discord failed",
+				"hearth-adapter-whatsapp failed",
 				slog.String("event", "process.failed"),
-				slog.String("error_code", "run_failed"),
-				slog.String("stage", "run"),
+				slog.String("error_code", code),
+				slog.String("stage", stage),
 			)
 			return errAdapterFailed
 		}
-		process.InfoContext(ctx, "hearth-adapter-discord stopped", slog.String("event", "process.stopped"))
+		process.InfoContext(ctx, "hearth-adapter-whatsapp stopped", slog.String("event", "process.stopped"))
 		return nil
 	}}
 }
 
-func resolvedConfig(cmd *cli.Command) (discord.Config, error) {
-	config, err := platformconfig.LoadYAML[discord.Config](cmd.String("config"), cmd.IsSet("config"))
+func resolvedConfig(cmd *cli.Command) (whatsapp.Config, error) {
+	config, err := platformconfig.LoadYAML[whatsapp.Config](cmd.String("config"), cmd.IsSet("config"))
 	if err != nil {
 		return config, err
 	}
@@ -98,7 +102,7 @@ func resolvedConfig(cmd *cli.Command) (discord.Config, error) {
 		config.NATSURL = "nats://127.0.0.1:4222"
 	}
 	if err = config.Validate(); err != nil {
-		return discord.Config{}, platformconfig.Invalid("", err)
+		return whatsapp.Config{}, platformconfig.Invalid("", err)
 	}
 	return config, nil
 }

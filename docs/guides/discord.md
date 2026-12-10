@@ -14,7 +14,7 @@ are also accepted; userinfo, alternate hosts, fragments and query/thread setting
 are rejected. The adapter adds `wait=true` itself.
 
 ```sh
-go run ./cmd/hearth-adapter-discord --config configs/discord.yaml
+go run ./adapters/discord/cmd/hearth-adapter-discord --config configs/discord.yaml
 ```
 
 Process settings resolve flags > `HEARTH_ADAPTER_DISCORD_` environment > YAML > defaults.
