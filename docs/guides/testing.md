@@ -128,6 +128,20 @@ The Testcontainers core dependency is pinned to an unreleased commit containing
 the [Ryuk lifecycle fix](https://github.com/testcontainers/testcontainers-go/pull/3868).
 Replace the pseudo-version with a tagged release once it includes that fix.
 
+## Run a CI Go group locally
+
+Run `mise run ci-go GROUP` with `workspace` for lint and vet, or `core`,
+`adapters`, `simulator`, or `journeys` to build and test that group. The task
+sets `CI=true` so tests run at all levels with race detection. `adapters` also
+runs `homekit-hap-test` after the workspace adapter modules pass.
+
+To match the [Build workflow](../../.github/workflows/mise.yml)'s concurrency
+limits locally, use:
+
+```sh
+MISE_JOBS=1 GOMAXPROCS=2 GOFLAGS=-p=1 mise run ci-go core
+```
+
 ## CI Go caches
 
 On `main`, the workspace job saves shared Go dependencies. Core saves the Go
@@ -138,7 +152,7 @@ each cache.
 
 PRs restore these Go caches without saving them, so PR-specific changes may
 rebuild on each push. The [CI workflow](../../.github/workflows/mise.yml) owns
-cache keys, retention, race detection, and concurrency settings.
+cache keys, retention, and concurrency settings.
 
 ## Repository PR reviews
 

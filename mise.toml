@@ -334,6 +334,35 @@ run = '''
 exec go run ./tests/agenteval/cmd/agenteval "$@"
 '''
 
+[tasks."ci-go"]
+description = "Run one Go group from the Build workflow"
+run = '''
+#!/usr/bin/env bash
+set -efuo pipefail
+if [[ $# != 1 ]]; then
+  echo "usage: mise run ci-go {workspace|core|adapters|simulator|journeys}" >&2
+  exit 2
+fi
+export CI=true
+unset GO_PACKAGES
+if [[ $1 == workspace ]]; then exec mise run lint ::: vet; fi
+
+packages=$(go work edit -json | jq -er --arg group "$1" '
+  def owner:
+    if . == "." or . == "./sdk" or . == "./internal/process" then "core"
+    elif test("^\\./adapters/[^/]+$") then "adapters"
+    elif . == "./simulator" then "simulator"
+    elif startswith("./tests/") then "journeys"
+    else error("Assign workspace module " + . + " to a CI group")
+    end;
+  [.Use[].DiskPath | select(. != "./tests/agenteval") | select(owner == $group) | . + "/..."]
+  | if length == 0 then error("Unknown or empty CI group: " + $group) else join(" ") end
+')
+go build $packages
+GO_PACKAGES="$packages" mise run --skip-deps test
+if [[ $1 == adapters ]]; then mise run homekit-hap-test; fi
+'''
+
 [tasks."validate-backend"]
 description = "Run Go and validation-script checks"
 depends = [
