@@ -111,12 +111,18 @@ func StartDeviceFactConsumer(
 }
 
 // DeviceFactConsumeSpan names the root span of each Device Fact admission
-// trace, which Core's trace sampler keys on.
+// trace. The Collector's tail_sampling/hearth policies in
+// deployments/clickstack/otel/custom.config.yaml key on it, and
+// collector_config_test.go keeps them in sync.
 const DeviceFactConsumeSpan = "automations.device_fact.consume"
 
 // MatchedAutomationsAttribute counts the Automations a Device Fact matched on
 // its consume span.
 const MatchedAutomationsAttribute = "hearth.automation.matched"
+
+// RunsStartedAttribute counts the Runs a Device Fact started from its consume
+// span.
+const RunsStartedAttribute = "hearth.automation.runs_started"
 
 // handleDeviceFactMessage maps and admits exactly one received Device Fact,
 // terminating deterministic malformed input and negatively acknowledging transient failures.
@@ -161,7 +167,7 @@ func handleDeviceFactMessage(
 	outcome, admissionErr := receiver.ReceiveDeviceFact(admissionContext, fact)
 	span.SetAttributes(
 		attribute.Int(MatchedAutomationsAttribute, outcome.MatchedAutomations),
-		attribute.Int("hearth.automation.runs_started", outcome.StartedRuns),
+		attribute.Int(RunsStartedAttribute, outcome.StartedRuns),
 	)
 	if admissionErr != nil {
 		resolveDeviceFactAdmissionFailure(

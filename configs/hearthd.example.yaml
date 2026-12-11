@@ -60,7 +60,5 @@ household_timezone: UTC
 # Display units for people: "metric" (default) or "us". Stored State stays canonical.
 household_unit_system: metric
 
-# Telemetry export is enabled by OTEL_* variables; see docs/guides/telemetry.md.
-telemetry:
-  # Share (0 to 1) of Device Fact traces that matched no Automation to export (default 0.1).
-  unmatched_fact_sample_ratio: 0.1
+# Telemetry export is enabled and tuned by OTEL_* variables; retention is decided
+# by the backend's Collector. See docs/guides/telemetry.md.

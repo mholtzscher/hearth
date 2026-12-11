@@ -66,13 +66,11 @@ func newCommand(run func(context.Context, esphome.Config, *slog.Logger) error, s
 			}
 		}
 		process := logger.With(slog.String("component", "process"))
-		shutdownTelemetry, err := telemetry.Start(ctx, "hearth-adapter-esphome", process)
+		stop, err := telemetry.StartProcess(ctx, "hearth-adapter-esphome", process)
 		if err != nil {
-			process.ErrorContext(ctx, "telemetry failed", slog.String("event", "process.failed"),
-				slog.String("stage", "telemetry"), slog.String("error_code", "telemetry_invalid"))
 			return errAdapterFailed
 		}
-		defer telemetry.Flush(process, shutdownTelemetry)
+		defer stop()
 		process.InfoContext(ctx, "hearth-adapter-esphome starting", slog.String("event", "process.starting"))
 		if loadErr != nil {
 			process.ErrorContext(

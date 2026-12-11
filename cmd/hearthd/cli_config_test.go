@@ -35,8 +35,6 @@ agent:
     enabled: false
     refresh_interval: 2h
   turn_timeout: 2m
-telemetry:
-  unmatched_fact_sample_ratio: 0.25
 `
 
 // Executable fixtures inherit only a synthetic credential, never the developer's.
@@ -258,18 +256,6 @@ func TestHearthdSourcesPrecedence(t *testing.T) {
 		{
 			"turn timeout", "HEARTHD_AGENT_TURN_TIMEOUT", "agent-turn-timeout", "turn_timeout",
 			"2m", "3m", "4m", "4m", "3m", "2m",
-		},
-		{
-			"unmatched fact sample ratio",
-			"HEARTHD_TELEMETRY_UNMATCHED_FACT_SAMPLE_RATIO",
-			"telemetry-unmatched-fact-sample-ratio",
-			"unmatched_fact_sample_ratio",
-			"0.25",
-			"0.5",
-			"0.75",
-			"0.75",
-			"0.5",
-			"0.25",
 		},
 	}
 	for _, field := range fields {
@@ -733,8 +719,6 @@ func assertField(t *testing.T, config hearthd.Config, name, want string) {
 		got = durationString(t, config.Agent.StarterQuestions.RefreshInterval)
 	case "turn timeout":
 		got = durationString(t, config.Agent.TurnTimeout)
-	case "unmatched fact sample ratio":
-		got = strconv.FormatFloat(config.EffectiveUnmatchedFactSampleRatio(), 'f', -1, 64)
 	default:
 		t.Fatalf("unknown field %q", name)
 	}

@@ -54,13 +54,11 @@ func newCommand(run func(context.Context, zwavejs.Config, *slog.Logger) error, s
 			return err
 		}
 		process := logger.With(slog.String("component", "process"))
-		shutdownTelemetry, err := telemetry.Start(ctx, "hearth-adapter-zwavejs", process)
+		stop, err := telemetry.StartProcess(ctx, "hearth-adapter-zwavejs", process)
 		if err != nil {
-			process.ErrorContext(ctx, "telemetry failed", slog.String("event", "process.failed"),
-				slog.String("stage", "telemetry"), slog.String("error_code", "telemetry_invalid"))
 			return errAdapterFailed
 		}
-		defer telemetry.Flush(process, shutdownTelemetry)
+		defer stop()
 		process.InfoContext(ctx, "hearth-adapter-zwavejs starting", slog.String("event", "process.starting"))
 		config, err := resolvedConfig(cmd)
 		if err != nil {
