@@ -3,6 +3,7 @@
 // Package dbtest shares immutable migrated SQLite images while giving each test
 // its own database file. Images are built from the production migration set;
 // copying preparation does not replace the migration a test intends to exercise.
+// MustExec and AssertTableCount cover the common exec and row-count assertions.
 package dbtest
 
 import (
@@ -106,6 +107,26 @@ func Image(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return image
+}
+
+// MustExec executes query against database and fails the test if it errors.
+func MustExec(t *testing.T, database *sql.DB, query string, args ...any) {
+	t.Helper()
+	if _, err := database.ExecContext(context.Background(), query, args...); err != nil {
+		t.Fatalf("exec %s: %v", query, err)
+	}
+}
+
+// AssertTableCount fails the test unless table holds exactly want rows.
+func AssertTableCount(t *testing.T, database *sql.DB, table string, want int) {
+	t.Helper()
+	var count int
+	if err := database.QueryRowContext(context.Background(), "SELECT count(*) FROM "+table).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != want {
+		t.Fatalf("%s count = %d, want %d", table, count, want)
+	}
 }
 
 // installTemplate copies the shared image to path, which must not exist yet,

@@ -15,6 +15,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	adapterssqlite "github.com/mholtzscher/hearth/internal/modules/adapters/sqlite"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 )
 
 type projectionFixture struct {
@@ -202,7 +203,7 @@ func TestHealthProjectionPreservesFutureReportAndSkipsObsoleteHistory(t *testing
 	receipt := f.report(t)
 	f.availability(t, devices.EntityAvailabilityUnknown, "hearth.awaiting_adapter_projection")
 	f.apply(t, older)
-	assertTableCount(t, f.database, "entity_availability_current", 1)
+	dbtest.AssertTableCount(t, f.database, "entity_availability_current", 1)
 	f.apply(t, newer)
 	f.availability(t, devices.EntityAvailabilityAvailable, "")
 	before := projectionHistoryCount(t, f)
@@ -213,7 +214,7 @@ func TestHealthProjectionPreservesFutureReportAndSkipsObsoleteHistory(t *testing
 	if projectionHistoryCount(t, f) != before {
 		t.Fatal("obsolete update added history")
 	}
-	assertTableCount(t, f.database, "entity_availability_current", 1)
+	dbtest.AssertTableCount(t, f.database, "entity_availability_current", 1)
 	// A retried receipt retains its old generation rather than being restamped.
 	f.at = f.at.Add(time.Second)
 	f.heartbeat(t, adapters.AdapterHealthUnhealthy)
@@ -224,7 +225,7 @@ func TestHealthProjectionPreservesFutureReportAndSkipsObsoleteHistory(t *testing
 		t.Fatal(err)
 	}
 	f.availability(t, devices.EntityAvailabilityUnknown, "hearth.awaiting_entity_report")
-	assertTableCount(t, f.database, "entity_availability_current", 0)
+	dbtest.AssertTableCount(t, f.database, "entity_availability_current", 0)
 }
 
 func TestHealthProjectionCanonicalDuplicateConflictAndCorruptEvidence(t *testing.T) {
@@ -307,7 +308,7 @@ func TestHealthProjectionWriteFailureRollsBackWithoutBecomingCorruption(t *testi
 	if projectionHistoryCount(t, f) != before {
 		t.Fatal("failed projection committed history")
 	}
-	assertTableCount(t, f.database, "entity_availability_current", 1)
+	dbtest.AssertTableCount(t, f.database, "entity_availability_current", 1)
 	if _, err := f.database.Exec("DROP TRIGGER fail_effective"); err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +380,7 @@ func TestHealthProjectionRejectsFreelyConstructedInputsAtServiceAndRepository(t 
 	) {
 		t.Fatalf("application time error = %v", err)
 	}
-	assertTableCount(t, f.database, "device_adapter_health_projection", 0)
+	dbtest.AssertTableCount(t, f.database, "device_adapter_health_projection", 0)
 	if projectionHistoryCount(t, f) != before {
 		t.Fatal("invalid update wrote history")
 	}

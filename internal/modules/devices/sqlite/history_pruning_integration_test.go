@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 )
 
 // This test protects persisted eligibility through the retention entry point and
@@ -73,7 +74,7 @@ func TestPruneHistoryKeepsCurrentStateAnchorAndFreshEntityEvents(t *testing.T) {
 	}
 
 	assertObservationIDs(t, database, []devices.ObservationID{currentObservation.ID})
-	assertTableCount(t, database, "entity_states", 1)
+	dbtest.AssertTableCount(t, database, "entity_states", 1)
 	readStoredEntityEvent(t, database, retainedEvent.ID)
 	if _, readErr := readStoredEntityEventErr(t, database, expiredEvent.ID); readErr == nil {
 		t.Fatal("expired Entity Event survived the retention pass")

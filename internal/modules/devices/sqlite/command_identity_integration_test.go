@@ -12,6 +12,7 @@ import (
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 )
 
 func TestExecuteCommandPersistsReservedIdentitiesBeforeDispatchAndRejectsDuplicates(t *testing.T) {
@@ -88,7 +89,7 @@ func testReservedCommandIdentity(t *testing.T, outcome devices.OutcomeKind) {
 		t.Fatalf("execution = %#v, %v, sends = %d", result, err, sends)
 	}
 	assertDuplicateCommandIdentity(t, catalog, repository, input)
-	assertTableCount(t, database, "commands", 1)
+	dbtest.AssertTableCount(t, database, "commands", 1)
 }
 
 func assertDuplicateCommandIdentity(
@@ -179,7 +180,7 @@ func testImmediateTerminalCommandIdentity(t *testing.T, status devices.CommandSt
 	if _, err = validationService.ValidateCommand(ctx, input); err != nil {
 		t.Fatal(err)
 	}
-	assertTableCount(t, database, "commands", 0)
+	dbtest.AssertTableCount(t, database, "commands", 0)
 	// A terminal Command must not dispatch, and it must complete on the same
 	// call instead of leaving a waiter behind. The waiter map is private to the
 	// devices package, so this boundary only observes that execution returns the
@@ -244,7 +245,7 @@ func TestCommandValidationMissingTargetAndChangedSupportCreateNothing(t *testing
 	if _, err = validationService.ExecuteCommand(ctx, input); !errors.Is(err, devices.ErrInvalidCommand) {
 		t.Fatalf("changed support error = %v", err)
 	}
-	assertTableCount(t, database, "commands", 0)
+	dbtest.AssertTableCount(t, database, "commands", 0)
 }
 
 func TestCreateCommandDoesNotMapOtherConstraintsToIdentityConflict(t *testing.T) {
@@ -278,5 +279,5 @@ func TestCreateCommandDoesNotMapOtherConstraintsToIdentityConflict(t *testing.T)
 	if _, err = repository.CreateCommand(ctx, candidate); err == nil || errors.Is(err, devices.ErrCommandIDConflict) {
 		t.Fatalf("non-ID UNIQUE constraint error = %v", err)
 	}
-	assertTableCount(t, database, "commands", 1)
+	dbtest.AssertTableCount(t, database, "commands", 1)
 }

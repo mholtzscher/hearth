@@ -55,12 +55,8 @@ func heartbeatWrite(at time.Time) adapters.HeartbeatWrite {
 	}
 }
 
-func mustExec(t *testing.T, database *sql.DB, query string, args ...any) {
-	t.Helper()
-	if _, err := database.ExecContext(context.Background(), query, args...); err != nil {
-		t.Fatal(err)
-	}
-}
+//nolint:gochecknoglobals // Keeps the shared exec helper's call sites readable.
+var mustExec = dbtest.MustExec
 
 func countRows(t *testing.T, database *sql.DB, table string) int {
 	t.Helper()

@@ -40,7 +40,7 @@ func TestRegistrationWithoutAdapterRollsBackAndRetainsHistoryAfterClaim(t *testi
 	for _, table := range []string{
 		"adapter_bindings", "devices", "entities", "adapter_entity_mappings",
 	} {
-		assertTableCount(t, database, table, 0)
+		dbtest.AssertTableCount(t, database, table, 0)
 	}
 
 	if err := adapterRepository(repository).ClaimAdapterRuntime(

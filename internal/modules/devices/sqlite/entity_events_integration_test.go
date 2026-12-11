@@ -17,6 +17,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	adapterssqlite "github.com/mholtzscher/hearth/internal/modules/adapters/sqlite"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 )
 
 const (
@@ -606,9 +607,9 @@ func TestEntityEventRecordingLeavesStateCommandsHealthAndAvailabilityUntouched(t
 	now := time.Date(2026, 9, 5, 11, 0, 0, 0, time.UTC)
 	service, _ := newEntityEventTestService(t, database, &now)
 	entityID := registerEntityEventEntity(t, service)
-	assertTableCount(t, database, "observations", 0)
-	assertTableCount(t, database, "entity_states", 0)
-	assertTableCount(t, database, "commands", 0)
+	dbtest.AssertTableCount(t, database, "observations", 0)
+	dbtest.AssertTableCount(t, database, "entity_states", 0)
+	dbtest.AssertTableCount(t, database, "commands", 0)
 
 	before, err := service.GetEntity(ctx, entityID)
 	if err != nil {
@@ -657,9 +658,9 @@ func TestEntityEventRecordingLeavesStateCommandsHealthAndAvailabilityUntouched(t
 	if len(history.Items) != 0 {
 		t.Fatalf("Entity Event entered State history: %#v", history.Items)
 	}
-	assertTableCount(t, database, "observations", 0)
-	assertTableCount(t, database, "entity_states", 0)
-	assertTableCount(t, database, "commands", 0)
+	dbtest.AssertTableCount(t, database, "observations", 0)
+	dbtest.AssertTableCount(t, database, "entity_states", 0)
+	dbtest.AssertTableCount(t, database, "commands", 0)
 }
 
 // This test protects the immutable-identity rule across later metadata changes
@@ -920,7 +921,7 @@ func TestEntityEventRetentionIgnoresStateAnchorAndKeepsDuplicateEvidence(t *test
 	); projectionErr != nil {
 		t.Fatal(projectionErr)
 	}
-	assertTableCount(t, database, "entity_states", 1)
+	dbtest.AssertTableCount(t, database, "entity_states", 1)
 
 	now = observedAt
 	expiredAccepted := newEntityEvent(t, eventEntityID, "single_press", now)
@@ -958,7 +959,7 @@ func TestEntityEventRetentionIgnoresStateAnchorAndKeepsDuplicateEvidence(t *test
 			t.Fatalf("expired Entity Event %s survived the sweep", expired.ID)
 		}
 	}
-	assertTableCount(t, database, "entity_states", 1)
+	dbtest.AssertTableCount(t, database, "entity_states", 1)
 	if count := countEntityEvents(t, database); count != 1 {
 		t.Fatalf("entity_events count after sweep = %d, want 1", count)
 	}
@@ -1030,7 +1031,7 @@ func TestEntityEventRetentionLeavesObservationRetentionUnchanged(t *testing.T) {
 		t.Fatal(sweepErr)
 	}
 	assertObservationCount(t, database, 2)
-	assertTableCount(t, database, "entity_states", 1)
+	dbtest.AssertTableCount(t, database, "entity_states", 1)
 	if _, readErr := readStoredEntityEventErr(t, database, expiredEvent.ID); readErr == nil {
 		t.Fatal("expired Entity Event survived the sweep")
 	}
@@ -1044,7 +1045,7 @@ func TestEntityEventRetentionLeavesObservationRetentionUnchanged(t *testing.T) {
 		t.Fatal(pruneErr)
 	}
 	assertObservationIDs(t, database, []devices.ObservationID{currentObservation.ID})
-	assertTableCount(t, database, "entity_events", 1)
+	dbtest.AssertTableCount(t, database, "entity_events", 1)
 	readStoredEntityEvent(t, database, retainedEvent.ID)
 }
 

@@ -3,7 +3,6 @@
 package sqlite_test
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
@@ -284,12 +283,8 @@ func matchedTriggerJSON(t *testing.T) string {
 	return string(raw)
 }
 
-func mustExec(t *testing.T, database *sql.DB, statement string, args ...any) {
-	t.Helper()
-	if _, err := database.ExecContext(context.Background(), statement, args...); err != nil {
-		t.Fatalf("exec %s: %v", statement, err)
-	}
-}
+//nolint:gochecknoglobals // Keeps the shared exec helper's call sites readable.
+var mustExec = dbtest.MustExec
 
 func assertStoredAutomationJSON(t *testing.T, database *sql.DB, id automations.AutomationID) {
 	t.Helper()

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
+	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 )
 
 func TestSQLiteAdapterClaimIsIdempotentAndFencedUntilSupervisorExpiry(t *testing.T) {
@@ -36,8 +37,8 @@ func TestSQLiteAdapterClaimIsIdempotentAndFencedUntilSupervisorExpiry(t *testing
 			t.Fatal(err)
 		}
 	}
-	assertTableCount(t, database, "adapter_runtimes", 1)
-	assertTableCount(t, database, "health_transitions", 1)
+	dbtest.AssertTableCount(t, database, "adapter_runtimes", 1)
+	dbtest.AssertTableCount(t, database, "health_transitions", 1)
 
 	conflicting := first
 	conflicting.SoftwareVersion = "0.2.0"
@@ -70,7 +71,7 @@ func TestSQLiteAdapterClaimIsIdempotentAndFencedUntilSupervisorExpiry(t *testing
 	if retryErr := repository.ClaimAdapterRuntime(ctx, first); !errors.Is(retryErr, adapters.ErrRuntimeClaimConflict) {
 		t.Fatalf("ended runtime claim retry error = %v", retryErr)
 	}
-	assertTableCount(t, database, "adapter_runtimes", 2)
+	dbtest.AssertTableCount(t, database, "adapter_runtimes", 2)
 	var activeRuntime, endedAt, endReason string
 	if scanErr := database.QueryRowContext(ctx, `
 		SELECT ai.active_runtime_id, old.ended_at, old.end_reason
@@ -144,7 +145,7 @@ func TestSQLiteActiveRuntimeTrafficCanRenewOrReleaseOverdueLease(t *testing.T) {
 		adapter.Health.Runtime == nil || adapter.Health.Runtime.Status != adapters.RuntimeStatusOffline {
 		t.Fatalf("Adapter after overdue release = %#v, %v", adapter, err)
 	}
-	assertTableCount(t, database, "health_transitions", 3)
+	dbtest.AssertTableCount(t, database, "health_transitions", 3)
 }
 
 func TestSQLiteUnknownHeartbeatReplacesCoreEvidenceWithoutTransition(t *testing.T) {
@@ -185,7 +186,7 @@ func TestSQLiteUnknownHeartbeatReplacesCoreEvidenceWithoutTransition(t *testing.
 		!unknown.Health.Since.Equal(claimedAt) || !unknown.Health.EvidenceAt.Equal(heartbeatAt) {
 		t.Fatalf("unknown heartbeat health = %#v", unknown.Health)
 	}
-	assertTableCount(t, database, "health_transitions", 1)
+	dbtest.AssertTableCount(t, database, "health_transitions", 1)
 }
 
 func TestSQLiteHeartbeatRejectsReturnToUnknownWithTypedError(t *testing.T) {
@@ -244,7 +245,7 @@ func TestSQLiteHeartbeatRefreshesEvidenceWithoutFabricatingTransitions(t *testin
 	}); repeatErr != nil {
 		t.Fatal(repeatErr)
 	}
-	assertTableCount(t, database, "health_transitions", 2)
+	dbtest.AssertTableCount(t, database, "health_transitions", 2)
 
 	unhealthyAt := healthyAt.Add(2 * time.Second)
 	unhealthy := adapters.HeartbeatWrite{
@@ -262,7 +263,7 @@ func TestSQLiteHeartbeatRefreshesEvidenceWithoutFabricatingTransitions(t *testin
 	if _, refreshErr := repository.RecordAdapterHeartbeat(ctx, unhealthy); refreshErr != nil {
 		t.Fatal(refreshErr)
 	}
-	assertTableCount(t, database, "health_transitions", 3)
+	dbtest.AssertTableCount(t, database, "health_transitions", 3)
 
 	adapter, err := repository.GetAdapter(ctx, "simulator")
 	if err != nil {

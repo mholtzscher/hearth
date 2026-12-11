@@ -28,14 +28,3 @@ func testClaimWrite(runtimeID adapters.RuntimeID, claimedAt time.Time) adapters.
 		ClaimedAt: claimedAt, LeaseExpiresAt: claimedAt.Add(15 * time.Second),
 	}
 }
-
-func assertTableCount(t *testing.T, database *sql.DB, table string, want int) {
-	t.Helper()
-	var count int
-	if err := database.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != want {
-		t.Fatalf("%s count = %d, want %d", table, count, want)
-	}
-}

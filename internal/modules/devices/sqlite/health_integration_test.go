@@ -4,7 +4,6 @@ package sqlite //nolint:testpackage // Tests exercise package-private SQLite per
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 )
 
 const (
@@ -180,7 +180,7 @@ func TestSQLiteAvailabilityBatchRollsBackAndInvalidatesOnProjectedUnhealthy(t *t
 	if !errors.Is(err, devices.ErrEntityNotFound) {
 		t.Fatalf("invalid batch error = %v", err)
 	}
-	assertTableCount(t, database, "entity_availability_current", 0)
+	dbtest.AssertTableCount(t, database, "entity_availability_current", 0)
 
 	reportedAt := healthyAt.Add(2 * time.Second)
 	if _, reportErr := repository.ReportEntityAvailability(ctx, testAvailabilityWrite(t, devices.AvailabilityBatchWrite{
@@ -189,8 +189,8 @@ func TestSQLiteAvailabilityBatchRollsBackAndInvalidatesOnProjectedUnhealthy(t *t
 	})); reportErr != nil {
 		t.Fatal(reportErr)
 	}
-	assertTableCount(t, database, "entity_availability_current", 1)
-	assertTableCount(t, database, "health_transitions", 5)
+	dbtest.AssertTableCount(t, database, "entity_availability_current", 1)
+	dbtest.AssertTableCount(t, database, "health_transitions", 5)
 	view, err = repository.GetEntity(ctx, binding.Entities[0].EntityID)
 	if err != nil {
 		t.Fatal(err)
@@ -261,7 +261,7 @@ func TestSQLiteAvailabilityBatchRollsBackAndInvalidatesOnProjectedUnhealthy(t *t
 		view.Availability.Reason.Code != "hearth.external_system_unavailable" {
 		t.Fatalf("inherited unhealthy availability = %#v", view.Availability)
 	}
-	assertTableCount(t, database, "entity_availability_current", 0)
+	dbtest.AssertTableCount(t, database, "entity_availability_current", 0)
 	recoveredAt := unhealthyAt.Add(time.Second)
 	if _, recoveredErr := adapterRepository(repository).RecordAdapterHeartbeat(ctx, adapters.HeartbeatWrite{
 		AdapterID: "simulator", RuntimeID: testRuntimeID, ExternalStatus: adapters.AdapterHealthHealthy,
@@ -356,8 +356,8 @@ func TestSQLiteAvailabilityRetryDoesNotRestoreInvalidatedReport(t *testing.T) {
 		view.Availability.Reason == nil || view.Availability.Reason.Code != "hearth.awaiting_entity_report" {
 		t.Fatalf("availability after accepted retry = %#v", view.Availability)
 	}
-	assertTableCount(t, database, "entity_availability_current", 0)
-	assertTableCount(t, database, "entity_availability_receipts", 1)
+	dbtest.AssertTableCount(t, database, "entity_availability_current", 0)
+	dbtest.AssertTableCount(t, database, "entity_availability_receipts", 1)
 	conflict := write
 	conflict.Reports = append([]devices.EntityAvailabilityReport(nil), write.Reports...)
 	conflict.Reports[0].SourceObservedAt = conflict.Reports[0].SourceObservedAt.Add(time.Second)
@@ -465,7 +465,7 @@ func TestSQLiteAvailabilityDoesNotExpireActiveRuntime(t *testing.T) {
 	})); reportErr != nil {
 		t.Fatalf("report at lease expiry: %v", reportErr)
 	}
-	assertTableCount(t, database, "entity_availability_current", 1)
+	dbtest.AssertTableCount(t, database, "entity_availability_current", 1)
 	adapter, err := adapterRepository(repository).GetAdapter(ctx, "simulator")
 	if err != nil || adapter.Health.Status != adapters.AdapterHealthHealthy || adapter.Health.Runtime == nil ||
 		adapter.Health.Runtime.Status != adapters.RuntimeStatusOnline {
@@ -477,7 +477,7 @@ func TestSQLiteAvailabilityDoesNotExpireActiveRuntime(t *testing.T) {
 		t.Fatal(expiryErr)
 	}
 	applyPendingAdapterHealth(t, repository)
-	assertTableCount(t, database, "entity_availability_current", 0)
+	dbtest.AssertTableCount(t, database, "entity_availability_current", 0)
 	adapter, err = adapterRepository(repository).GetAdapter(ctx, "simulator")
 	if err != nil || adapter.Health.Reason == nil ||
 		adapter.Health.Reason.Code != "hearth.heartbeat_expired" || adapter.Health.Runtime == nil ||
@@ -491,16 +491,5 @@ func testClaimWrite(runtimeID adapters.RuntimeID, claimedAt time.Time) adapters.
 		RuntimeID: runtimeID, AdapterID: "simulator",
 		SoftwareName: "hearth-simulator", SoftwareVersion: "0.1.0",
 		ClaimedAt: claimedAt, LeaseExpiresAt: claimedAt.Add(15 * time.Second),
-	}
-}
-
-func assertTableCount(t *testing.T, database *sql.DB, table string, want int) {
-	t.Helper()
-	var count int
-	if err := database.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != want {
-		t.Fatalf("%s count = %d, want %d", table, count, want)
 	}
 }
