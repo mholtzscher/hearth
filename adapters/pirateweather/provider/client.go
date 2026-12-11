@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mholtzscher/hearth/internal/process/telemetry"
+	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/contracts/functionschema"
 )
 
@@ -151,20 +152,8 @@ func (c *client) request(ctx context.Context, blocks ...string) ([]byte, time.Ti
 
 func (c *client) cooldown(headers http.Header, now time.Time) {
 	var until time.Time
-	if value := headers.Get("Retry-After"); value != "" {
-		if seconds, err := strconv.ParseInt(
-			value,
-			10,
-			64,
-		); err == nil && seconds >= 0 &&
-			seconds <= int64(maxCooldown/time.Second) {
-			until = now.Add(time.Duration(seconds) * time.Second)
-		} else if parsed, parseErr := http.ParseTime(
-			value,
-		); parseErr == nil && !parsed.Before(now) &&
-			parsed.Sub(now) <= maxCooldown {
-			until = parsed
-		}
+	if wait, ok := adapter.ParseRetryAfter(headers.Get("Retry-After"), now); ok && wait <= maxCooldown {
+		until = now.Add(wait)
 	}
 	if headers.Get("Ratelimit-Remaining") == "0" {
 		if seconds, err := strconv.ParseInt(

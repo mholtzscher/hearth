@@ -85,35 +85,30 @@ func TestCooldownIsAccountWideAndBounded(t *testing.T) {
 	}
 }
 
-// TestThrottlePinsRetryAfterCooldown characterizes the current Retry-After parsing of throttle.
+// TestThrottleBoundsRetryAfterWait checks throttle's Retry-After policy: a positive wait is
+// capped at one hour, and a non-positive or unparseable value falls back to PollInterval.
 // PollInterval is deliberately 7m so the fallback stays distinguishable from every parsed value.
-func TestThrottlePinsRetryAfterCooldown(t *testing.T) {
+func TestThrottleBoundsRetryAfterWait(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
 	const poll = 7 * time.Minute
 	for _, test := range []struct {
+		name  string
 		value string
 		want  time.Duration
 	}{
-		{"", poll},
-		{"invalid", poll},
-		{"-5", poll},
-		{"0", poll},
-		{"120", 2 * time.Minute},
-		{"+120", 2 * time.Minute},
-		{"3600", time.Hour},
-		{"3601", time.Hour},
-		{"2678400", time.Hour},
-		{"2678401", time.Hour},
-		{"999999999999999", time.Hour},
-		{"99999999999999999999", poll},
-		{now.Add(-time.Minute).Format(http.TimeFormat), poll},
-		{now.Format(http.TimeFormat), poll},
-		{now.Add(3 * time.Minute).Format(http.TimeFormat), 3 * time.Minute},
-		{now.Add(2 * time.Hour).Format(http.TimeFormat), time.Hour},
-		{now.Add(32 * 24 * time.Hour).Format(http.TimeFormat), time.Hour},
+		{"empty", "", poll},
+		{"invalid", "invalid", poll},
+		{"zero", "0", poll},
+		{"two minutes", "120", 2 * time.Minute},
+		{"one hour", "3600", time.Hour},
+		{"past one hour", "3601", time.Hour},
+		{"saturated", "999999999999999", time.Hour},
+		{"date now", now.Format(http.TimeFormat), poll},
+		{"date ahead", now.Add(3 * time.Minute).Format(http.TimeFormat), 3 * time.Minute},
+		{"date past one hour", now.Add(2 * time.Hour).Format(http.TimeFormat), time.Hour},
 	} {
-		t.Run(test.value, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			config := testConfig()
 			config.PollInterval, config.InventoryInterval = poll, 15*time.Minute

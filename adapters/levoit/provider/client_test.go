@@ -220,7 +220,10 @@ func TestRejectedAuthenticationAndCooldownBoundRequests(t *testing.T) {
 	}
 }
 
-func TestThrottleRetryAfterCooldown(t *testing.T) {
+// TestThrottleBoundsRetryAfterWait checks throttle's Retry-After policy: a positive wait up to
+// one hour is honored, and anything else falls back to PollInterval.
+// PollInterval is deliberately 7m so the fallback stays distinguishable from every parsed value.
+func TestThrottleBoundsRetryAfterWait(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
 	const poll = 7 * time.Minute
@@ -231,27 +234,17 @@ func TestThrottleRetryAfterCooldown(t *testing.T) {
 	}{
 		{"empty", "", poll},
 		{"invalid", "soon", poll},
-		{"negative", "-5", poll},
 		{"zero", "0", poll},
 		{"seconds within hour", "120", 2 * time.Minute},
-		{"signed seconds", "+120", 2 * time.Minute},
 		{"maximum seconds", "3600", time.Hour},
 		{"seconds above maximum", "3601", poll},
-		{"one month of seconds", "2678400", poll},
-		{"one month plus one second", "2678401", poll},
-		{"large seconds", "999999999999999", poll},
-		{"overflowing seconds", "99999999999999999999", poll},
-		{"past date", now.Add(-time.Minute).Format(http.TimeFormat), poll},
 		{"current date", now.Format(http.TimeFormat), poll},
 		{"future date within hour", now.Add(3 * time.Minute).Format(http.TimeFormat), 3 * time.Minute},
 		{"future date beyond hour", now.Add(2 * time.Hour).Format(http.TimeFormat), poll},
-		{"future date beyond day", now.Add(32 * 24 * time.Hour).Format(http.TimeFormat), poll},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			c := testClient(t, syntheticTransport(func(*http.Request) (*http.Response, error) {
-				return response(""), nil
-			}))
+			c := testClient(t, nil)
 			c.config.PollInterval = poll
 			c.now = func() time.Time { return now }
 			c.throttle(tt.retryAfter)

@@ -8,11 +8,11 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/process/telemetry"
+	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
 const (
@@ -201,19 +201,14 @@ func (c *client) responseError(response *http.Response) error {
 }
 
 func (c *client) throttle(value string) {
+	now := c.now()
 	duration := c.config.PollInterval
-	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds > 0 {
-		if seconds > int64(time.Hour/time.Second) {
-			duration = time.Hour
-		} else {
-			duration = time.Duration(seconds) * time.Second
-		}
-	} else if at, parseErr := http.ParseTime(value); parseErr == nil && at.After(c.now()) {
-		duration = min(at.Sub(c.now()), time.Hour)
+	if wait, ok := adapter.ParseRetryAfter(value, now); ok && wait > 0 {
+		duration = min(wait, time.Hour)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.cooldown = maxTime(c.cooldown, c.now().Add(duration))
+	c.cooldown = maxTime(c.cooldown, now.Add(duration))
 }
 
 func maxTime(a, b time.Time) time.Time {
