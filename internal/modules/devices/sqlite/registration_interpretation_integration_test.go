@@ -23,7 +23,12 @@ func TestParticulateMatterMigrationPreservesRegistrationIdentity(t *testing.T) {
 	addHistoricalRetiredAt(t, database)
 	claimRegistrationAdapters(t, database)
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{},
+	)
 	registration := validDomainRegistration()
 	registration.Entities[0].Key = "pm25"
 	registration.Entities[0].TypeID = devices.EntityTypeNumericsensorV1
@@ -79,7 +84,12 @@ func TestRegistrationFreezesOnlyInterpretationReferences(t *testing.T) {
 			ctx := context.Background()
 			database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 			catalog := firstLightCatalog(t)
-			service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
+			service := newTestService(
+				NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+				nil,
+				catalog,
+				devices.Dependencies{},
+			)
 			registration := validDomainRegistration()
 			registration.Entities[0].TypeID = test.id
 			registration.Entities[0].Support = devices.EntitySupport(test.first)
@@ -117,7 +127,7 @@ func TestInterpretationRejectionRollsBackEntireBatchAndRetainsEvidence(t *testin
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{})
 	registration := multiEntityRegistration()
 	registration.Entities[1].TypeID = devices.EntityTypeNumericsettingV1
@@ -193,7 +203,12 @@ func TestKindRegistrationIsAddOnceAndRejectsBatchAtomically(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{},
+	)
 	registration := multiEntityRegistration()
 	registration.Entities[1].TypeID = devices.EntityTypeNumericsensorV1
 	registration.Entities[1].Support = devices.EntitySupport(

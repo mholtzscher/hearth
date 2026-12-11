@@ -180,10 +180,15 @@ func TestPruneHistoryKeepsEachFieldsNewestChangeAtOrBeforeCutoff(t *testing.T) {
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{
-		ObservationRetention: devices.MinimumObservationRetention,
-		Now:                  func() time.Time { return base.Add(devices.MinimumObservationRetention + time.Hour) },
-	})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{
+			ObservationRetention: devices.MinimumObservationRetention,
+			Now:                  func() time.Time { return base.Add(devices.MinimumObservationRetention + time.Hour) },
+		},
+	)
 	entities := registerRollupEntities(t, service)
 	for i, value := range []string{`true`, `false`, `true`} {
 		projectRollupReport(t, service, entities.power, value, base.Add(time.Duration(i-2)*time.Minute))
@@ -217,7 +222,7 @@ func TestPruneHistoryKeepsEachFieldsNewestChangeAtOrBeforeCutoff(t *testing.T) {
 func TestReadStateChangesRejectsUnsupportedReads(t *testing.T) {
 	t.Parallel()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	repository := NewDeviceRepository(database, firstLightCatalog(t))
+	repository := NewDeviceRepository(database, firstLightCatalog(t), devices.DiscardCommandCompleted)
 	service := openHistoryService(t, database)
 	entities := registerRollupEntities(t, service)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)

@@ -114,7 +114,7 @@ func seedInterruptedFunctionInvocation(t *testing.T, path string) adapters.Invoc
 		t.Fatal(err)
 	}
 	defer func() { _ = database.Close() }()
-	repository := adapterssqlite.NewAdapterRepository(database)
+	repository := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	function, err := repository.GetFunction(t.Context(), "restart-functions", "inspect")
 	if err != nil {
 		t.Fatal(err)

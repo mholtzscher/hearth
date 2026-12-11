@@ -22,13 +22,27 @@ func (repository *DeviceRepository) ProjectObservation(
 	if params.Now == nil {
 		return devices.ProjectionResult{}, errors.New("project observation: clock is required")
 	}
-	tx, err := repository.database.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	var result devices.ProjectionResult
+	err := repository.transaction(ctx, "observation projection", func(transaction *commandTransaction) error {
+		projected, projectErr := repository.projectObservation(ctx, params, transaction)
+		result = projected
+		return projectErr
+	})
 	if err != nil {
-		return devices.ProjectionResult{}, fmt.Errorf("begin observation projection: %w", err)
+		return devices.ProjectionResult{}, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	return result, nil
+}
 
-	observationQueries := repository.queries.WithTx(tx)
+// projectObservation performs one projection inside the transaction that
+// commits its Observation, State, Command satisfaction, and pending fact.
+func (repository *DeviceRepository) projectObservation(
+	ctx context.Context,
+	params devices.ProjectObservationParams,
+	transaction *commandTransaction,
+) (devices.ProjectionResult, error) {
+	tx := transaction.tx
+	observationQueries := transaction.queries
 	duplicate, err := observationExists(ctx, observationQueries, params.Observation.ID)
 	if err != nil {
 		return devices.ProjectionResult{}, err
@@ -37,7 +51,7 @@ func (repository *DeviceRepository) ProjectObservation(
 		return devices.ProjectionResult{Disposition: devices.DispositionDuplicate}, nil
 	}
 
-	stateQueries := repository.queries.WithTx(tx)
+	stateQueries := transaction.queries
 	var view devices.EntityWithState
 	var linkedCommand *devices.CommandRecord
 	var projectionNow time.Time
@@ -95,11 +109,14 @@ func (repository *DeviceRepository) ProjectObservation(
 		return devices.ProjectionResult{}, err
 	}
 
-	state, satisfied, err := repository.persistObservationState(
+	state, satisfied, satisfiedCommand, err := repository.persistObservationState(
 		ctx, tx, stateQueries, params, view, normalized, rejection, linkedCommand, projectionNow, receiveOrder,
 	)
 	if err != nil {
 		return devices.ProjectionResult{}, err
+	}
+	if satisfiedCommand != nil {
+		transaction.report(devices.CopyCommandRecord(*satisfiedCommand))
 	}
 	// The device fact is queued inside this transaction, after every sibling
 	// write, so the committed evidence and its pending fact are one atomic unit.
@@ -108,9 +125,6 @@ func (repository *DeviceRepository) ProjectObservation(
 	)
 	if err != nil {
 		return devices.ProjectionResult{}, err
-	}
-	if commitErr := tx.Commit(); commitErr != nil {
-		return devices.ProjectionResult{}, fmt.Errorf("commit observation projection: %w", commitErr)
 	}
 	return devices.ProjectionResult{
 		Disposition: disposition, Rejection: rejection, State: state, SatisfiedCommand: satisfied,
@@ -250,9 +264,9 @@ func (repository *DeviceRepository) persistObservationState(
 	linkedCommand *devices.CommandRecord,
 	projectionNow time.Time,
 	receiveOrder int64,
-) (*devices.State, *devices.CommandResult, error) {
+) (*devices.State, *devices.CommandResult, *devices.CommandRecord, error) {
 	if rejection != nil {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	state := devices.State{
 		EntityID: params.Observation.EntityID, Value: append(devices.Value(nil), normalized...),
@@ -265,19 +279,19 @@ func (repository *DeviceRepository) persistObservationState(
 		AdapterReceivedAt: formatTime(state.AdapterReceivedAt), SourceUpdatedAt: nullableTime(state.SourceUpdatedAt),
 		ObservedAt: formatTime(state.ObservedAt), ReceiveOrder: state.ReceiveOrder,
 	}); err != nil {
-		return nil, nil, fmt.Errorf("upsert entity state: %w", err)
+		return nil, nil, nil, fmt.Errorf("upsert entity state: %w", err)
 	}
 	if linkedCommand == nil {
-		return &state, nil, nil
+		return &state, nil, nil, nil
 	}
-	satisfied, err := repository.satisfyCommand(
+	satisfied, satisfiedCommand, err := repository.satisfyCommand(
 		ctx, tx, view.Entity, *linkedCommand, params.RuntimeID,
 		params.Observation.ID, normalized, projectionNow,
 	)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return &state, satisfied, nil
+	return &state, satisfied, satisfiedCommand, nil
 }
 
 func (repository *DeviceRepository) activeLinkedCommand(
@@ -321,13 +335,13 @@ func (repository *DeviceRepository) satisfyCommand(
 	observationID devices.ObservationID,
 	value devices.Value,
 	completedAt time.Time,
-) (*devices.CommandResult, error) {
+) (*devices.CommandResult, *devices.CommandRecord, error) {
 	matches, err := repository.catalog.Satisfies(entity, command, value)
 	if err != nil {
-		return nil, fmt.Errorf("evaluate linked command outcome: %w", err)
+		return nil, nil, fmt.Errorf("evaluate linked command outcome: %w", err)
 	}
 	if !matches {
-		return nil, nil //nolint:nilnil // No matching outcome is a successful projection.
+		return nil, nil, nil // No matching outcome is a successful projection.
 	}
 	queries := repository.queries.WithTx(tx)
 	rows, err := queries.SatisfyCommandFromObservation(ctx, dbsqlc.SatisfyCommandFromObservationParams{
@@ -339,17 +353,21 @@ func (repository *DeviceRepository) satisfyCommand(
 		RuntimeID:            nullableText(string(runtimeID)),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("satisfy linked command: %w", err)
+		return nil, nil, fmt.Errorf("satisfy linked command: %w", err)
 	}
 	if rows != 1 {
-		return nil, nil //nolint:nilnil // A concurrently completed command has no result.
+		return nil, nil, nil // A concurrently completed command has no result.
 	}
 	clonedValue := append(devices.Value(nil), value...)
 	result, err := devices.NewCommandResult(command.ID, devices.OutcomeObserved, &observationID, &clonedValue)
 	if err != nil {
-		return nil, fmt.Errorf("build observed command result: %w", err)
+		return nil, nil, fmt.Errorf("build observed command result: %w", err)
 	}
-	return &result, nil
+	completed := completedAt
+	command.Status = devices.CommandStatusSatisfied
+	command.CompletedAt = &completed
+	command.OutcomeObservationID = &observationID
+	return &result, &command, nil
 }
 
 func (repository *DeviceRepository) DeleteExpiredObservations(ctx context.Context, before time.Time) error {

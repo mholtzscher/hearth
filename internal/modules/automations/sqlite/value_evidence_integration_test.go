@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	adapterssqlite "github.com/mholtzscher/hearth/internal/modules/adapters/sqlite"
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/modules/automations/internal/exprvalue"
@@ -22,7 +23,11 @@ func TestRunCompletionNormalizesRepositoryClockToUTC(t *testing.T) {
 	t.Parallel()
 	db := openAutomationDatabase(t)
 	at := time.Date(2026, time.October, 27, 12, 0, 0, 123456789, time.FixedZone("household", -5*60*60))
-	repo := automationssqlite.NewAutomationRepository(db, automations.Dependencies{Now: func() time.Time { return at }})
+	repo := automationssqlite.NewAutomationRepository(
+		db,
+		automations.Dependencies{Now: func() time.Time { return at }},
+		automations.DiscardRunCompleted,
+	)
 	definition := validDomainDefinition(t)
 	definition.Steps = []automations.Step{{ID: "wait", Body: automations.DelayStep{DurationMS: 1}}}
 	record, run := admitStorageRun(t, repo, definition, at.UTC())
@@ -422,7 +427,7 @@ func TestFunctionCopiedOutputSurvivesInvocationPruning(t *testing.T) {
 	t.Parallel()
 	db := openAutomationDatabase(t)
 	repo := newAutomationRepository(t, db)
-	functions := adapterssqlite.NewAdapterRepository(db)
+	functions := adapterssqlite.NewAdapterRepository(db, adapters.DiscardInvocationCompleted)
 	at := time.Now().UTC()
 	record, run := admitStorageRun(t, repo, functionStorageDefinition(t), at)
 	start := functionStorageStart(t)

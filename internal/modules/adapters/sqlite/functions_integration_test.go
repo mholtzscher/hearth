@@ -432,7 +432,15 @@ func (invoker *recordFunctionInvoker) Invoke(_ context.Context, _ adapters.Invoc
 
 func functionFixture(t *testing.T) (*sql.DB, *adaptersqlite.AdapterRepository, adapters.Catalog) {
 	t.Helper()
-	database, repository, _ := runtimeFixture(t)
+	return functionFixtureWith(t, adapters.DiscardInvocationCompleted)
+}
+
+func functionFixtureWith(
+	t *testing.T,
+	completed adapters.InvocationCompleted,
+) (*sql.DB, *adaptersqlite.AdapterRepository, adapters.Catalog) {
+	t.Helper()
+	database, repository, _ := runtimeFixtureWith(t, completed)
 	if err := repository.ClaimAdapterRuntime(context.Background(), claimWrite(time.Now().UTC())); err != nil {
 		t.Fatal(err)
 	}

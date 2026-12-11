@@ -29,7 +29,7 @@ func TestTransactionRetainsPrimaryAndRollbackEvidence(t *testing.T) {
 func exerciseTransactionRollback(t *testing.T, mode string) {
 	t.Helper()
 	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "transaction.db"))
-	repo := NewAutomationRepository(database, automations.Dependencies{})
+	repo := NewAutomationRepository(database, automations.Dependencies{}, automations.DiscardRunCompleted)
 	if mode == "SQLite rollback" {
 		// Synthetic SQLite failure ends the real transaction before the
 		// helper's explicit cleanup, without a fake driver or fault seam.
@@ -44,7 +44,7 @@ func exerciseTransactionRollback(t *testing.T, mode string) {
 	defer cancel()
 	var primary error
 	calls := 0
-	err := repo.transaction(ctx, func(q *dbsqlc.Queries) error {
+	err := repo.transaction(ctx, func(q *dbsqlc.Queries, _ *runCollector) error {
 		calls++
 		if primary = insertTransactionRevision(ctx, q); primary != nil {
 			return primary
@@ -150,5 +150,38 @@ func assertTransactionRollbackEvidence(t *testing.T, err, primary error, txDone 
 	}
 	if !errors.Is(err, failure.rollback) || errors.Is(err, sql.ErrTxDone) != txDone {
 		t.Fatal("cleanup matching changed")
+	}
+}
+
+// A rolled-back transaction reports no finalized Run; a committed one reports
+// each collected Run exactly once.
+func TestTransactionReportsFinalizedRunsOnlyAfterCommit(t *testing.T) {
+	t.Parallel()
+	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "completion.db"))
+	var reported []automations.Run
+	repo := NewAutomationRepository(database, automations.Dependencies{},
+		func(_ context.Context, run automations.Run) {
+			reported = append(reported, run)
+		},
+	)
+	rolledBack := automations.Run{ID: "arn_01890f47-7a6b-7c4d-8e9f-0123456789ac"}
+	committed := automations.Run{ID: "arn_01890f47-7a6b-7c4d-8e9f-0123456789ad"}
+	if err := repo.transaction(t.Context(), func(_ *dbsqlc.Queries, collector *runCollector) error {
+		collector.Add(rolledBack)
+		return errors.New("roll back")
+	}); err == nil {
+		t.Fatal("transaction unexpectedly committed")
+	}
+	if len(reported) != 0 {
+		t.Fatalf("rollback reported Runs: %#v", reported)
+	}
+	if err := repo.transaction(t.Context(), func(_ *dbsqlc.Queries, collector *runCollector) error {
+		collector.Add(committed)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(reported) != 1 || reported[0].ID != committed.ID {
+		t.Fatalf("commit reported Runs = %#v, want one %s", reported, committed.ID)
 	}
 }

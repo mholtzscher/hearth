@@ -21,7 +21,7 @@ func (repository *AdapterRepository) RegisterCatalog(ctx context.Context, input 
 	if err != nil {
 		return errors.Join(adapters.ErrFunctionPersistence, err)
 	}
-	return repository.functionTransaction(ctx, func(queries *dbsqlc.Queries) error {
+	return repository.functionTransaction(ctx, func(queries *dbsqlc.Queries, _ *functionCompletions) error {
 		_, err = queries.FunctionRuntimeActive(
 			ctx,
 			dbsqlc.FunctionRuntimeActiveParams{AdapterID: catalog.AdapterID, RuntimeID: string(catalog.RuntimeID)},
@@ -99,7 +99,7 @@ func (repository *AdapterRepository) ListFunctions(
 	}
 	limit, _ := adapters.FunctionPageLimit(page.Limit)
 	result := adapters.FunctionPage{Items: make([]adapters.Function, 0)}
-	err = repository.functionTransaction(ctx, func(queries *dbsqlc.Queries) error {
+	err = repository.functionTransaction(ctx, func(queries *dbsqlc.Queries, _ *functionCompletions) error {
 		catalog, present, readErr := loadFunctionCatalog(ctx, queries, adapterID)
 		if readErr != nil {
 			return readErr
@@ -161,7 +161,7 @@ func (repository *AdapterRepository) GetFunction(
 		return adapters.Function{}, adapters.ErrInvalidFunctionInput
 	}
 	var result adapters.Function
-	err := repository.functionTransaction(ctx, func(queries *dbsqlc.Queries) error {
+	err := repository.functionTransaction(ctx, func(queries *dbsqlc.Queries, _ *functionCompletions) error {
 		catalog, present, readErr := loadFunctionCatalog(ctx, queries, adapterID)
 		if readErr != nil {
 			return readErr

@@ -14,7 +14,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
@@ -81,8 +80,9 @@ type coreShutdown struct {
 // first cleanup error. Run's single defer is its only production caller.
 func (shutdown *coreShutdown) run() error {
 	var firstErr error
-	// The shutdown span records each finished stage as an event, so a slow
-	// drain shows which stage held it.
+	// The shutdown span is a timing span that records each finished stage as an
+	// event, so a slow drain shows which stage held it. Stage failures stay in
+	// the cleanup log; the span never classifies them.
 	_, span := otel.Tracer(coreTracerName).Start(shutdown.runContext, "core.shutdown", trace.WithNewRoot())
 	defer span.End()
 	fail := func(stage string, err error) {
@@ -90,8 +90,6 @@ func (shutdown *coreShutdown) run() error {
 		span.AddEvent("core.shutdown_stage_completed", trace.WithAttributes(attribute.String("hearth.stage", stage)))
 		if err != nil && firstErr == nil {
 			firstErr = err
-			span.SetAttributes(attribute.String("error.type", stage))
-			span.SetStatus(codes.Error, stage)
 		}
 	}
 

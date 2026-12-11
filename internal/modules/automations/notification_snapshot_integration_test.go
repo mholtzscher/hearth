@@ -36,7 +36,7 @@ func TestNotificationAdmittedSnapshotAndBusySlotSurviveConcurrentEdits(t *testin
 	dependencies.Notifications = fixture.service
 	scripted := newScriptedDevices()
 	service := automations.NewService(
-		automationssqlite.NewAutomationRepository(fixture.database, dependencies),
+		automationssqlite.NewAutomationRepository(fixture.database, dependencies, automations.DiscardRunCompleted),
 		scripted,
 		dependencies,
 	)

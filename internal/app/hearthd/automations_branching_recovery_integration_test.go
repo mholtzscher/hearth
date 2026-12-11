@@ -180,10 +180,7 @@ func branchingPublicHandler(service *automations.Service) http.Handler {
 		&stubDevices{},
 		&stubFunctions{},
 		&stubAgent{},
-		&testReadiness{},
-		&stubDevices{},
-		service,
-		&stubFunctions{},
+		readyCoreReadiness(),
 		mcpapi.New(mcpapi.Config{Name: mcpName, Version: mcpVersion}), nil, household.Settings{},
 	)
 	return handler
@@ -221,12 +218,16 @@ func TestBranchingDecisionEvidenceSurvivesShutdownAndStartup(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "hearth.db")
 			database := dbtest.OpenMigrated(t, path)
 			repository := &branchingDecisionBarrier{
-				Repository: automationssqlite.NewAutomationRepository(database, automations.Dependencies{}),
-				step:       "route",
-				before:     make(chan struct{}),
-				commit:     make(chan struct{}),
-				after:      make(chan struct{}),
-				resume:     make(chan struct{}),
+				Repository: automationssqlite.NewAutomationRepository(
+					database,
+					automations.Dependencies{},
+					automations.DiscardRunCompleted,
+				),
+				step:   "route",
+				before: make(chan struct{}),
+				commit: make(chan struct{}),
+				after:  make(chan struct{}),
+				resume: make(chan struct{}),
 			}
 			if test.ambiguous {
 				repository.writeErr = errors.New("commit result lost")
@@ -313,7 +314,10 @@ func TestBranchingDecisionEvidenceSurvivesShutdownAndStartup(t *testing.T) {
 				t.Fatal(err)
 			}
 			deviceService := devices.NewService(
-				testDeviceStores(devicessqlite.NewDeviceRepository(database, catalog), database),
+				testDeviceStores(
+					devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+					database,
+				),
 				nil,
 				catalog,
 				devices.Dependencies{},

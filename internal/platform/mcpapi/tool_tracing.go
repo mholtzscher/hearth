@@ -17,9 +17,9 @@ const tracerName = "github.com/mholtzscher/hearth/internal/platform/mcpapi"
 // startToolSpan starts the span covering one tool call, named by the MCP
 // semantic convention, such as "tools/call list_entities". It serves both the
 // external /mcp endpoint, where it sits under the HTTP span, and the household
-// agent's bridge, where it sits under agent.tool. Tool names are fixed
-// registration literals, so they are safe span data; arguments are never
-// recorded.
+// agent's in-memory bridge, where it is the only span for a bridged call. Tool
+// names are fixed registration literals, so they are safe span data; arguments
+// are never recorded.
 //
 //nolint:spancheck // The caller ends the returned span.
 func startToolSpan(ctx context.Context, name string) (context.Context, trace.Span) {
@@ -29,26 +29,28 @@ func startToolSpan(ctx context.Context, name string) (context.Context, trace.Spa
 	))
 }
 
-// endToolSpan records the call outcome and ends the span. Every failure sets
-// error.type to a fixed code. A modeled failure, such as an unknown ID, uses
-// its stable failure code without failing the span; hidden internal,
-// protocol, and unexpected failures also mark the span failed. Messages and
-// causes are never recorded.
+// endToolSpan records the MCP boundary's own error code and ends the span. A
+// modeled failure, such as an unknown ID, sets its stable ToolError.Code
+// without failing the span: the domain recorded the outcome. A protocol error,
+// a hidden internal failure, or an unexpected failure that escaped modeling
+// marks the span failed. Messages and causes are never recorded.
 func endToolSpan(span trace.Span, err error) {
 	defer span.End()
 	if err == nil {
-		span.SetAttributes(attribute.String("hearth.outcome", "succeeded"))
 		return
 	}
-	span.SetAttributes(attribute.String("hearth.outcome", "failed"))
 	code := "unexpected_error"
+	fault := true
 	if modeled, isModeled := errors.AsType[*ToolError](err); isModeled {
 		code = modeled.Code
+		// internal_error masks an unexpected server failure; other modeled
+		// codes are domain rejections the caller can act on.
+		fault = code == CodeInternalError
 	} else if _, isProtocol := errors.AsType[*jsonrpc.Error](err); isProtocol {
 		code = "protocol_error"
 	}
 	span.SetAttributes(attribute.String("error.type", code))
-	if code == CodeInternalError || code == "unexpected_error" || code == "protocol_error" {
+	if fault {
 		span.SetStatus(codes.Error, code)
 	}
 }

@@ -213,12 +213,21 @@ func startBlockedAutomationRun(
 		t.Fatal(err)
 	}
 	deviceService := devices.NewService(
-		testDeviceStores(devicessqlite.NewDeviceRepository(database, catalog), database),
-		nil, catalog, devices.Dependencies{},
+		testDeviceStores(
+			devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+			database,
+		),
+		nil,
+		catalog,
+		devices.Dependencies{},
 	)
 	seam := newBlockingAutomationDevices()
 	automationService := automations.NewService(
-		automationssqlite.NewAutomationRepository(database, automations.Dependencies{}),
+		automationssqlite.NewAutomationRepository(
+			database,
+			automations.Dependencies{},
+			automations.DiscardRunCompleted,
+		),
 		seam,
 		automations.Dependencies{Logger: slog.New(slog.DiscardHandler)},
 	)

@@ -61,7 +61,7 @@ func newNotificationAppFixture(t *testing.T) notificationAppFixture {
 		t.Fatal(err)
 	}
 	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "core.db"))
-	runtimeRepo := adapterssqlite.NewAdapterRepository(database)
+	runtimeRepo := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	runtimes := adapters.NewService(adapterssqlite.AdapterStores(runtimeRepo), adapters.Dependencies{})
 	sessions, err := adaptersnats.StartSessionServer(connection, validator, runtimes, runtimes, nil)
 	if err != nil {
@@ -69,7 +69,11 @@ func newNotificationAppFixture(t *testing.T) notificationAppFixture {
 	}
 	t.Cleanup(func() { _ = sessions.Close(context.Background()) })
 	sender := notificationnats.NewSender(connection, validator)
-	service, err := notifications.NewService(t.Context(), notificationsqlite.NewRepository(database), sender)
+	service, err := notifications.NewService(
+		t.Context(),
+		notificationsqlite.NewRepository(database, notifications.DiscardAttemptCompleted),
+		sender,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

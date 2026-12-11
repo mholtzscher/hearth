@@ -2,7 +2,6 @@ package hearthd
 
 import (
 	"context"
-	"errors"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -22,19 +21,24 @@ type healthProjectionReadiness struct {
 
 func (readiness *healthProjectionReadiness) Check(ctx context.Context) error {
 	if readiness.base == nil || readiness.jetstream == nil || readiness.relay == nil || readiness.consumer == nil {
-		return errors.New("health delivery dependencies are not initialized")
+		return readinessError{code: "health_dependencies_uninitialized"}
 	}
 	if err := readiness.base.Check(ctx); err != nil {
 		return err
 	}
 	if !readiness.relay.Active() || readiness.relay.Fault() != nil {
-		return errors.New("health relay is unavailable")
+		return readinessError{code: "health_relay_unavailable"}
 	}
 	if !readiness.consumer.Active() {
-		return errors.New("health consumer is inactive; restart Core")
+		return readinessError{code: "health_consumer_inactive"}
 	}
 	if err := adaptersnats.ValidateHealthStream(ctx, readiness.jetstream); err != nil {
-		return err
+		return readinessError{code: "health_stream_invalid", err: err}
 	}
-	return devicesnats.ValidateAdapterHealthConsumer(ctx, readiness.jetstream, adaptersnats.HealthStreamName)
+	if err := devicesnats.ValidateAdapterHealthConsumer(
+		ctx, readiness.jetstream, adaptersnats.HealthStreamName,
+	); err != nil {
+		return readinessError{code: "adapter_health_consumer_invalid", err: err}
+	}
+	return nil
 }

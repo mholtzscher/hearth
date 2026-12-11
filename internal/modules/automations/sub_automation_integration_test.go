@@ -397,7 +397,7 @@ func TestConcurrentCallersRejectBusyChild(t *testing.T) {
 	deps := runtimeTestDependencies()
 	database := openAutomationDatabase(t)
 	repo := &subAutomationAdmissionObserver{
-		Repository: automationssqlite.NewAutomationRepository(database, deps),
+		Repository: automationssqlite.NewAutomationRepository(database, deps, automations.DiscardRunCompleted),
 		rejected:   make(chan struct{}),
 	}
 	service := automations.NewService(repo, scripted, deps)

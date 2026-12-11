@@ -69,8 +69,8 @@ func coreFixture(t *testing.T) (string, *devices.Service) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository := devicessqlite.NewDeviceRepository(database, catalog)
-	runtimeRepository := adapterssqlite.NewAdapterRepository(database)
+	repository := devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
+	runtimeRepository := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	runtime := adapters.NewService(
 		adapterssqlite.AdapterStores(runtimeRepository),
 		adapters.Dependencies{Logger: logger},

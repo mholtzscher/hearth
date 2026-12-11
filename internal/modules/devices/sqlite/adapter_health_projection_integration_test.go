@@ -32,11 +32,13 @@ func newProjectionFixture(t *testing.T) *projectionFixture {
 	catalog := firstLightCatalog(t)
 	f := &projectionFixture{
 		database:   database,
-		repository: NewDeviceRepository(database, catalog),
+		repository: NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
 		at:         time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC),
 	}
 	f.adapters = adapters.NewService(
-		adapterssqlite.AdapterStores(adapterssqlite.NewAdapterRepository(database)),
+		adapterssqlite.AdapterStores(
+			adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted),
+		),
 		adapters.Dependencies{Now: func() time.Time { return f.at }},
 	)
 	stores := DeviceStores(f.repository)

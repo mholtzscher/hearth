@@ -321,7 +321,7 @@ func TestBranchStorageFailureIsAtomic(t *testing.T) {
 			repository := automationssqlite.NewAutomationRepository(
 				database,
 				automations.Dependencies{Now: func() time.Time { return completedAt }},
-			)
+				automations.DiscardRunCompleted)
 			definition := branchingStorageDefinition(t)
 			chooseBody := definition.Steps[1].Body.(automations.ChooseStep)
 			ifBody := chooseBody.Default[0].Body.(automations.IfStep)

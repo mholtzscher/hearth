@@ -562,7 +562,7 @@ func (service *Service) SendMessageWithEvents(
 		defer cancelTurn()
 		spanCtx, span := startTurnSpan(turnCtx)
 		turn, err := service.runTurn(spanCtx, conversationID, messageInput, listener)
-		endTurnSpan(span, err)
+		span.End()
 		done <- outcome{turn: turn, err: err}
 	}()
 	select {
@@ -587,8 +587,13 @@ func (service *Service) runTurn(
 	listener *turnListener,
 ) (Turn, error) {
 	var started *time.Time
+	// trace is created once the turn reaches the agent runner; failures before
+	// that report no accumulated usage.
+	var trace *turnTrace
 	fail := func(stage string, err error) (Turn, error) {
-		return Turn{}, service.failTurn(turnCtx, conversationID, started, messageInput.Text, stage, err, listener)
+		return Turn{}, service.failTurn(
+			turnCtx, conversationID, started, messageInput.Text, stage, err, listener, trace,
+		)
 	}
 	// Serialize turns within one conversation: two clients submitting at once
 	// would otherwise rebuild the same history snapshot and interleave their
@@ -629,7 +634,7 @@ func (service *Service) runTurn(
 	if err != nil {
 		return fail(turnStageHistory, err)
 	}
-	trace := &turnTrace{service: service, conversationID: conversationID, emit: listener.send}
+	trace = &turnTrace{service: service, conversationID: conversationID, emit: listener.send}
 	agentRunner, err := service.newAgentRunner(turnCtx, trace, messageInput.ViewContext)
 	if err != nil {
 		return fail(turnStageRunner, err)
@@ -653,14 +658,17 @@ func (service *Service) runTurn(
 		service.clearTurnState(conversationID)
 	}
 	listener.send(TurnEvent{Type: EventTurnFinished, Reply: turn.Reply, ToolCalls: turn.ToolCalls})
+	service.completeTurn(turnCtx, conversationID, completionWithUsage(turnCompletion{
+		status: turnStatusCompleted, started: started,
+	}, trace))
 	return turn, nil
 }
 
 // failTurn classifies a turn failure, logs unexpected ones, records the
-// conversation's TurnState, and tells the listener. started is nil until the
-// turn holds the conversation; prompt is the turn's own message, kept with a
-// failed state because the turn may fail before saving it. It returns the
-// classified error.
+// conversation's TurnState, reports the terminal outcome, and tells the
+// listener. started is nil until the turn holds the conversation; prompt is
+// the turn's own message, kept with a failed state because the turn may fail
+// before saving it. It returns the classified error.
 func (service *Service) failTurn(
 	turnCtx context.Context,
 	conversationID string,
@@ -669,15 +677,23 @@ func (service *Service) failTurn(
 	stage string,
 	err error,
 	listener *turnListener,
+	trace *turnTrace,
 ) error {
+	completion := turnCompletion{status: turnStatusFailed, stage: stage, started: started}
 	switch {
 	case errors.Is(turnCtx.Err(), context.DeadlineExceeded):
 		err = turnDeadlineError{err: err}
+		completion.stage = turnStageDeadline
 		service.logTurnFailure(turnCtx, conversationID, turnStageDeadline, err)
 	case expectedTurnCancellation(turnCtx, err):
 		err = turnCancellationError{err: err}
+		completion.status = turnStatusCancelled
+		completion.stage = ""
 	default:
 		service.logTurnFailure(turnCtx, conversationID, stage, err)
+	}
+	if completion.status == turnStatusFailed {
+		completion.errorCode = turnFailureCode(err)
 	}
 	switch {
 	case started == nil:
@@ -693,6 +709,7 @@ func (service *Service) failTurn(
 			State: TurnStateFailed, StartedAt: *started, Error: turnFailureText(err), Prompt: prompt,
 		})
 	}
+	service.completeTurn(turnCtx, conversationID, completionWithUsage(completion, trace))
 	emitTurnFailed(listener.send, err)
 	return err
 }
@@ -796,30 +813,39 @@ func (service *Service) logTurnFailure(ctx context.Context, conversationID, stag
 	service.logger.LogAttrs(ctx, slog.LevelError, "agent turn failed", attrs...)
 }
 
-// modelFailureAttrs says why a model call failed using fixed values only: the
-// provider's HTTP status or the rule the adapter rejected a response for.
-// Provider error text can quote prompts or credentials and is never logged.
-func modelFailureAttrs(err error) []slog.Attr {
-	failure := func(code string) []slog.Attr { return []slog.Attr{slog.String("model_failure", code)} }
+// modelFailureCode names why a model call failed using a fixed value only: the
+// provider's HTTP status class or the rule the adapter rejected a response for.
+// Provider error text can quote prompts or credentials and is never recorded.
+func modelFailureCode(err error) string {
 	var rejected modelResponseError
 	var status *openai.Error
 	var streamFailure *ssestream.StreamError
 	switch {
 	case errors.Is(err, errModelResponseInvalid):
-		return failure("empty_response")
+		return "empty_response"
 	case errors.As(err, &rejected):
-		return failure(rejected.reason)
+		return rejected.reason
 	case errors.As(err, &status):
-		return append(failure("provider_status"), slog.Int("provider_status", status.StatusCode))
+		return "provider_status"
 	case errors.As(err, &streamFailure):
-		return failure(providerStreamError)
+		return providerStreamError
 	case errors.Is(err, context.DeadlineExceeded):
-		return failure("deadline_exceeded")
+		return "deadline_exceeded"
 	case errors.Is(err, context.Canceled):
-		return failure("canceled")
+		return "canceled"
 	default:
-		return failure("unclassified")
+		return "unclassified"
 	}
+}
+
+// modelFailureAttrs reports the fixed model failure code and, for a provider
+// status, its HTTP status.
+func modelFailureAttrs(err error) []slog.Attr {
+	attrs := []slog.Attr{slog.String("model_failure", modelFailureCode(err))}
+	if status, ok := errors.AsType[*openai.Error](err); ok {
+		attrs = append(attrs, slog.Int("provider_status", status.StatusCode))
+	}
+	return attrs
 }
 
 // requireConversation maps a missing conversation row to the 404 sentinel.

@@ -180,7 +180,6 @@ func handleEntityEventMessage(
 			slog.String("stage", "record"),
 			slog.String(transportErrorCodeKey, "record_failed"),
 		)
-		markSpanFailed(opened.span, "record_failed")
 		resolveEntityEventRecordFailure(
 			ctx, message, logger, envelope.ID, metadata.Sequence.Stream, recordErr,
 		)

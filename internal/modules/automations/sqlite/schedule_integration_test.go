@@ -49,7 +49,7 @@ func scheduleRepo(database *sql.DB, at *time.Time) *automationssqlite.Automation
 	return automationssqlite.NewAutomationRepository(
 		database,
 		automations.Dependencies{Now: func() time.Time { return *at }},
-	)
+		automations.DiscardRunCompleted)
 }
 
 func scheduleTick(

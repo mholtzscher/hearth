@@ -584,7 +584,7 @@ func newStepTraceNotificationFixture(
 	sender notificationSenderFunc,
 ) notificationFixture {
 	t.Helper()
-	runtimes := adapterssqlite.NewAdapterRepository(database)
+	runtimes := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	runtimeID, err := uuid.NewV7()
 	if err != nil {
 		t.Fatal(err)
@@ -596,7 +596,7 @@ func newStepTraceNotificationFixture(
 		Name:      "Home",
 	}
 	claimNotificationRuntime(t, runtimes, registration)
-	repository := notificationssqlite.NewRepository(database)
+	repository := notificationssqlite.NewRepository(database, notifications.DiscardAttemptCompleted)
 	service, err := notifications.NewService(t.Context(), repository, sender)
 	if err != nil {
 		t.Fatal(err)
@@ -690,7 +690,13 @@ func measureStepTraceScenario(t *testing.T, scenario string, iterations int) {
 	deps.Functions = functions
 	scripted := newScriptedDevices()
 	service := automations.NewService(
-		automationssqlite.NewAutomationRepository(fixture.database, deps), scripted, deps,
+		automationssqlite.NewAutomationRepository(
+			fixture.database,
+			deps,
+			automations.DiscardRunCompleted,
+		),
+		scripted,
+		deps,
 	)
 	workload := buildStepTraceWorkload(t, scenario, fixture.destination.ID)
 	notificationAttempts = make([]notifications.Attempt, 0, (iterations+1)*workload.want.Notifications)

@@ -26,9 +26,9 @@ func newEntityEventAPIFixture(t *testing.T) entityEventAPIFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository := devicessqlite.NewDeviceRepository(database, catalog)
+	repository := devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
-	adapterRepository := adapterssqlite.NewAdapterRepository(database)
+	adapterRepository := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	adapterService := adapters.NewService(adapterssqlite.AdapterStores(adapterRepository), adapters.Dependencies{
 		Now: func() time.Time { return now },
 	})

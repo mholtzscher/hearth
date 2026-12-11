@@ -64,7 +64,12 @@ func seedDeviceFactsRegistration(
 		t.Fatal(err)
 	}
 	service := devices.NewService(
-		testDeviceStores(devicessqlite.NewDeviceRepository(database, catalog), database), nil, catalog,
+		testDeviceStores(
+			devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+			database,
+		),
+		nil,
+		catalog,
 		devices.Dependencies{},
 	)
 	runtimeID := adapters.RuntimeID("run_01890f47-7a6b-7c4d-8e9f-0123456789ab")

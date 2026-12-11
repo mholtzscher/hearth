@@ -31,7 +31,7 @@ func TestCoreHealthDeliveryFailureDoesNotSuspendLeaseExpiry(t *testing.T) {
 	defer cancel()
 	path := filepath.Join(t.TempDir(), "health.db")
 	database := dbtest.OpenMigrated(t, path)
-	adapterRepository := adapterssqlite.NewAdapterRepository(database)
+	adapterRepository := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	old := time.Now().UTC().Add(-time.Minute)
 	runtimeID := adapters.RuntimeID("run_01890f47-7a6b-7c4d-8e9f-0123456789ab")
 	adapterService := adapters.NewService(
@@ -64,7 +64,7 @@ func TestCoreHealthDeliveryFailureDoesNotSuspendLeaseExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deviceRepository := devicessqlite.NewDeviceRepository(database, catalog)
+	deviceRepository := devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	stores := devicessqlite.DeviceStores(deviceRepository)
 	stores.AdapterReads = adapterService
 	deviceService := devices.NewService(stores, nil, catalog, devices.Dependencies{})

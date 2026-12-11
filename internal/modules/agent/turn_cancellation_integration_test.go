@@ -35,10 +35,7 @@ func TestTurnOwnedCancellationIsNotAnInternalFailure(t *testing.T) {
 			} else {
 				assertActiveCancellation(t, service, conversation.ID, chatModel, stop)
 			}
-			record := logs.String()
-			if record != "" {
-				t.Errorf("expected caller/shutdown cancellation emitted a failure diagnostic: %s", record)
-			}
+			assertCancelledCompletion(t, logs.String())
 			history, err := service.History(t.Context(), conversation.ID)
 			if err != nil {
 				t.Fatal(err)
@@ -146,14 +143,9 @@ func TestTurnDependencyContextFailuresKeepTheirOrigin(t *testing.T) {
 				t.Fatal("fixture canceled the owning request")
 			}
 			assertDependencyContextResponse(t, response, transport)
-			var record struct {
-				Code string `json:"error_code"`
-			}
-			if err := json.Unmarshal([]byte(logs.String()), &record); err != nil {
-				t.Fatal(err)
-			}
-			if record.Code != "model_call_failed" {
-				t.Errorf("diagnostic code = %q, want provider origin", record.Code)
+			record := recordWithEvent(t, logs.String(), "agent.turn_failed")
+			if record["error_code"] != "model_call_failed" {
+				t.Errorf("diagnostic code = %v, want provider origin", record["error_code"])
 			}
 		})
 	}
@@ -223,9 +215,7 @@ func TestTurnOwnedCancellationTransportContract(t *testing.T) {
 			}
 			<-done
 			assertOwnedCancellationResponse(t, response, test.transport)
-			if logs.String() != "" {
-				t.Fatalf("expected cancellation emitted failure diagnostic: %s", logs.String())
-			}
+			assertCancelledCompletion(t, logs.String())
 		})
 	}
 }
@@ -249,4 +239,20 @@ func assertOwnedCancellationResponse(t *testing.T, response *httptest.ResponseRe
 		events[1].Error != "agent turn canceled" {
 		t.Fatalf("status=%d events=%+v, want cancellation after turn.started", response.Code, events)
 	}
+}
+
+// assertCancelledCompletion checks an owner-cancelled turn reports its terminal
+// status once, without a fault diagnostic.
+func assertCancelledCompletion(t *testing.T, raw string) {
+	t.Helper()
+	record := recordWithEvent(t, raw, "agent.turn_completed")
+	if record["status"] != turnStatusCancelled {
+		t.Fatalf("completion = %v, want cancelled", record)
+	}
+	for _, field := range []string{"stage", "failure_code"} {
+		if _, present := record[field]; present {
+			t.Fatalf("cancelled completion carries %s: %v", field, record)
+		}
+	}
+	assertNoRecordWithEvent(t, raw, "agent.turn_failed")
 }

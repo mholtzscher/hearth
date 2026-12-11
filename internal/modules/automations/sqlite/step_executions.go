@@ -57,7 +57,7 @@ func (repo *AutomationRepository) RecordStep(ctx context.Context, record automat
 	if err != nil {
 		return err
 	}
-	return repo.transaction(ctx, func(queries *dbsqlc.Queries) error {
+	return repo.transaction(ctx, func(queries *dbsqlc.Queries, collector *runCollector) error {
 		parent, parentErr := runningExecutionParent(ctx, queries, record.RunID)
 		if parentErr != nil {
 			return parentErr
@@ -111,7 +111,7 @@ func (repo *AutomationRepository) RecordStep(ctx context.Context, record automat
 		}); insertErr != nil {
 			return insertErr
 		}
-		return terminalizeExecutionParent(ctx, queries, record.RunID, details, envelope.CompletedAt)
+		return terminalizeExecutionParent(ctx, queries, collector, record.RunID, details, envelope.CompletedAt)
 	})
 }
 
@@ -126,7 +126,7 @@ func (repo *AutomationRepository) CompleteStep(
 	if _, err := automations.ParseStepID(string(completion.StepID)); err != nil {
 		return err
 	}
-	return repo.transaction(ctx, func(queries *dbsqlc.Queries) error {
+	return repo.transaction(ctx, func(queries *dbsqlc.Queries, collector *runCollector) error {
 		parent, err := runningExecutionParent(ctx, queries, completion.RunID)
 		if err != nil {
 			return err
@@ -159,13 +159,14 @@ func (repo *AutomationRepository) CompleteStep(
 		if changed != 1 {
 			return lifecycleCorruption("Step is not running")
 		}
-		return terminalizeExecutionParent(ctx, queries, completion.RunID, details, envelope.CompletedAt)
+		return terminalizeExecutionParent(ctx, queries, collector, completion.RunID, details, envelope.CompletedAt)
 	})
 }
 
 func terminalizeExecutionParent(
 	ctx context.Context,
 	queries *dbsqlc.Queries,
+	collector *runCollector,
 	id automations.RunID,
 	details automations.StepExecutionDetails,
 	at *time.Time,
@@ -177,17 +178,18 @@ func terminalizeExecutionParent(
 	if at == nil {
 		return lifecycleCorruption("terminal Step has no completion time")
 	}
-	return completeExecutionRun(ctx, queries, id, outcome, *at)
+	return completeExecutionRun(ctx, queries, collector, id, outcome, *at)
 }
 
 func completeExecutionRun(
 	ctx context.Context,
 	queries *dbsqlc.Queries,
+	collector *runCollector,
 	id automations.RunID,
 	outcome automations.RunOutcome,
 	at time.Time,
 ) error {
-	changed, err := queries.CompleteExecutionParent(ctx, dbsqlc.CompleteExecutionParentParams{
+	rows, err := queries.CompleteExecutionParent(ctx, dbsqlc.CompleteExecutionParentParams{
 		RunID:  string(id),
 		Status: sql.NullString{String: string(automations.RunOutcomeStatus(outcome)), Valid: true},
 		Reason: encodeNullableString(
@@ -198,8 +200,11 @@ func completeExecutionRun(
 	if err != nil {
 		return err
 	}
-	if changed != 1 {
+	if len(rows) != 1 {
 		return lifecycleCorruption("Run is not completable")
+	}
+	for _, row := range rows {
+		reportFinalizedRun(completedExecutionParent(row), collector)
 	}
 	return nil
 }

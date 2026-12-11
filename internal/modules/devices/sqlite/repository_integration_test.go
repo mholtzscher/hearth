@@ -24,7 +24,7 @@ func TestRegistrationWithoutAdapterRollsBackAndRetainsHistoryAfterClaim(t *testi
 	ctx := context.Background()
 	database := openMigratedDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	now := time.Date(2026, 8, 29, 11, 0, 0, 0, time.UTC)
 	service := newTestService(
 		repository,
@@ -93,7 +93,7 @@ func TestRegistrationIsIdempotentAndUpdatesDescriptors(t *testing.T) {
 	catalog := firstLightCatalog(t)
 	now := time.Date(2026, 8, 20, 20, 0, 0, 123, time.FixedZone("test", -5*60*60))
 	service := newTestService(
-		NewDeviceRepository(database, catalog),
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
 		nil,
 		catalog,
 		devices.Dependencies{Now: func() time.Time { return now }},
@@ -156,7 +156,7 @@ func TestMultiEntityRegistrationIsAdditiveAndReturnsSubmittedOrder(t *testing.T)
 	catalog := firstLightCatalog(t)
 	now := time.Date(2026, 8, 25, 12, 0, 0, 0, time.UTC)
 	service := newTestService(
-		NewDeviceRepository(database, catalog),
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
 		nil,
 		catalog,
 		devices.Dependencies{Now: func() time.Time { return now }},
@@ -244,7 +244,12 @@ func TestRegistrationAllowsDeviceAggregateBeyondRequestLimit(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{},
+	)
 	registration := validDomainRegistration()
 	registration.Entities = make([]devices.EntityDescriptor, 64)
 	for index := range registration.Entities {
@@ -273,7 +278,12 @@ func TestRegistrationRejectsExternalIDTransfersIndependentOfOrder(t *testing.T) 
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{},
+	)
 	original := multiEntityRegistration()
 	if _, err := service.Register(
 		ctx, "zigbee2mqtt", testAdapterRuntime("zigbee2mqtt"), original,
@@ -322,7 +332,12 @@ func TestExternalIDCanTransferAcrossRegistrations(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{},
+	)
 	original, err := service.Register(
 		ctx, "zigbee2mqtt", testAdapterRuntime("zigbee2mqtt"), validDomainRegistration(),
 	)
@@ -354,11 +369,16 @@ func TestRegistrationRollsBackWhenLaterEntityWriteFails(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{
-		NewEntityID: func() (devices.EntityID, error) {
-			return devices.EntityID("ent_01890f47-7a6b-7c4d-8e9f-0123456789ab"), nil
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{
+			NewEntityID: func() (devices.EntityID, error) {
+				return devices.EntityID("ent_01890f47-7a6b-7c4d-8e9f-0123456789ab"), nil
+			},
 		},
-	})
+	)
 
 	if _, err := service.Register(
 		ctx, "zigbee2mqtt", testAdapterRuntime("zigbee2mqtt"), multiEntityRegistration(),
@@ -433,7 +453,12 @@ func TestReRegistrationReplacesNormalizedSupport(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "hearth.db")
 	database := openRegistrationDatabase(t, path)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{},
+	)
 	registration := validDomainRegistration()
 	registration.Entities[0].TypeID = "test.mutable/v1"
 	registration.Entities[0].Support = devices.EntitySupport(`{"state":{"mode":"first"},"operations":{"set":{}}}`)
@@ -472,7 +497,12 @@ func TestConcurrentRegistrationReturnsOneBinding(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{},
+	)
 	const attempts = 8
 	results := make(chan devices.Binding, attempts)
 	errors := make(chan error, attempts)
@@ -509,7 +539,12 @@ func TestRegistrationRejectionsAreAtomic(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{},
+	)
 	original := validDomainRegistration()
 	if _, err := service.Register(
 		ctx, "zigbee2mqtt", testAdapterRuntime("zigbee2mqtt"), original,
@@ -536,7 +571,14 @@ func TestRegistrationRejectionsAreAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	service = newTestService(
-		NewDeviceRepository(database, alternateCatalog), nil, alternateCatalog, devices.Dependencies{},
+		NewDeviceRepository(
+			database,
+			alternateCatalog,
+			devices.DiscardCommandCompleted,
+		),
+		nil,
+		alternateCatalog,
+		devices.Dependencies{},
 	)
 	_, err = service.Register(
 		ctx, "zigbee2mqtt", testAdapterRuntime("zigbee2mqtt"), typeChange,
@@ -577,7 +619,7 @@ func TestRegistrationInitialEnablementAndRetryPreservesCurrentValue(t *testing.T
 	catalog := firstLightCatalog(t)
 	now := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
 	service := newTestService(
-		NewDeviceRepository(database, catalog),
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
 		nil,
 		catalog,
 		devices.Dependencies{Now: func() time.Time { return now }},
@@ -626,7 +668,7 @@ func TestSetEntityEnabledIsIdempotentAndOwnerScoped(t *testing.T) {
 	catalog := firstLightCatalog(t)
 	now := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
 	service := newTestService(
-		NewDeviceRepository(database, catalog),
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
 		nil,
 		catalog,
 		devices.Dependencies{Now: func() time.Time { return now }},
@@ -697,7 +739,7 @@ func TestRegistrationAndEnablementFenceStaleRuntimeBeforeWriting(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	now := time.Date(2026, 8, 20, 0, 0, 1, 0, time.UTC)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{Now: func() time.Time { return now }})
 	registration := validDomainRegistration()
@@ -767,7 +809,7 @@ func TestCreateCommandDurablyClassifiesDisabledEntity(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{})
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
 	if err != nil {
@@ -809,7 +851,7 @@ func TestCreateCommandDispatchesWhenHealthyEntityIsReportedUnavailable(t *testin
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{})
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
 	if err != nil {
@@ -852,7 +894,7 @@ func TestCommandCreationAndEnablementFollowCommitOrder(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{})
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
 	if err != nil {
@@ -891,7 +933,7 @@ func TestCommandRuntimeIsNotRetargetedAfterTakeover(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{})
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
 	if err != nil {
@@ -933,7 +975,7 @@ func TestCommandLedgerTransitionsAreMonotonicAndIdempotent(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	binding, registrationErr := newTestService(
 		repository,
 		nil,
@@ -1062,7 +1104,7 @@ func TestDispatchedCommandPersistsWithoutFailureCodeOrObservation(t *testing.T) 
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	binding, registrationErr := newTestService(
 		repository,
 		nil,
@@ -1192,7 +1234,7 @@ func openRegistrationDatabase(t *testing.T, path string) *sql.DB {
 
 func claimRegistrationAdapters(t *testing.T, database *sql.DB) {
 	t.Helper()
-	repository := NewDeviceRepository(database, nil)
+	repository := NewDeviceRepository(database, nil, devices.DiscardCommandCompleted)
 	claimedAt := time.Date(2026, 8, 20, 0, 0, 0, 0, time.UTC)
 	for _, adapterID := range []string{"zigbee2mqtt", "simulator"} {
 		if err := adapterRepository(repository).ClaimAdapterRuntime(

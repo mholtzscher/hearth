@@ -31,9 +31,14 @@ type fixture struct {
 
 func newFixture(t *testing.T) fixture {
 	t.Helper()
+	return newFixtureWith(t, notifications.DiscardAttemptCompleted)
+}
+
+func newFixtureWith(t *testing.T, completed notifications.AttemptCompleted) fixture {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "core.db")
 	database := dbtest.OpenMigrated(t, path)
-	runtime := adapterssqlite.NewAdapterRepository(database)
+	runtime := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	id := runtimeID(t)
 	now := time.Now().UTC()
 	if err := runtime.ClaimAdapterRuntime(
@@ -52,7 +57,7 @@ func newFixture(t *testing.T) fixture {
 	return fixture{
 		path:         path,
 		database:     database,
-		repo:         sqlite.NewRepository(database),
+		repo:         sqlite.NewRepository(database, completed),
 		runtimes:     runtime,
 		registration: notifications.Registration{AdapterID: "alerts", RuntimeID: id, Key: "home", Name: "Home"},
 	}

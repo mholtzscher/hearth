@@ -23,7 +23,11 @@ import (
 // retained Runs have valid ~60 KiB snapshots; setup and payload accounting are untimed.
 func BenchmarkHistoryListing(b *testing.B) {
 	database, parent := historyBenchmarkDatabase(b)
-	repository := automationssqlite.NewAutomationRepository(database, automations.Dependencies{})
+	repository := automationssqlite.NewAutomationRepository(
+		database,
+		automations.Dependencies{},
+		automations.DiscardRunCompleted,
+	)
 	for _, limit := range []int{50, 200} {
 		for _, continuation := range []bool{false, true} {
 			b.Run(fmt.Sprintf("limit=%d/after=%t", limit, continuation), func(b *testing.B) {

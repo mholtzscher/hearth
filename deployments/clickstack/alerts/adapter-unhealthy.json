@@ -3,11 +3,11 @@
   "displayName": "Adapter unhealthy",
   "dashboard": "Hearth health",
   "tile": "Unhealthy adapters",
-  "threshold": 0.5,
-  "thresholdType": "above",
+  "threshold": 0,
+  "thresholdType": "above_exclusive",
   "interval": "1m",
   "numConsecutiveWindows": 1,
-  "note": "At least one Adapter reported an unhealthy health status. Check the Adapter health tile for the affected Adapter.",
+  "note": "At least one Adapter is reporting an unhealthy health status. Open the Adapter health tile to find the Adapter and its lease.",
   "tags": [
     "hearth"
   ],

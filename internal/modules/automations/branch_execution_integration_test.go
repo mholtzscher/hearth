@@ -438,8 +438,12 @@ func TestBranchCommitFaultAndDrainLeaveAttemptsUntouched(t *testing.T) {
 			t.Parallel()
 			database := openAutomationDatabase(t)
 			repository := &branchWriteRepository{
-				Repository: automationssqlite.NewAutomationRepository(database, runtimeTestDependencies()),
-				commit:     test.commit,
+				Repository: automationssqlite.NewAutomationRepository(
+					database,
+					runtimeTestDependencies(),
+					automations.DiscardRunCompleted,
+				),
+				commit: test.commit,
 			}
 			if test.fault {
 				repository.writeErr = errors.New("ambiguous persistence error")
@@ -520,8 +524,12 @@ func TestBranchReadAndWriteAreBoundedAndCommitPrecedesDispatch(t *testing.T) {
 	t.Parallel()
 	database := openAutomationDatabase(t)
 	repository := &branchWriteRepository{
-		Repository: automationssqlite.NewAutomationRepository(database, runtimeTestDependencies()),
-		commit:     true,
+		Repository: automationssqlite.NewAutomationRepository(
+			database,
+			runtimeTestDependencies(),
+			automations.DiscardRunCompleted,
+		),
+		commit: true,
 	}
 	scripted := newScriptedDevices()
 	entity := newEntityID(t)
@@ -565,8 +573,12 @@ func TestNestedBranchDrainPreservesCompletedChildAndPendingOuterSibling(t *testi
 	t.Parallel()
 	database := openAutomationDatabase(t)
 	repository := &branchWriteRepository{
-		Repository: automationssqlite.NewAutomationRepository(database, runtimeTestDependencies()),
-		commit:     true,
+		Repository: automationssqlite.NewAutomationRepository(
+			database,
+			runtimeTestDependencies(),
+			automations.DiscardRunCompleted,
+		),
+		commit: true,
 	}
 	scripted := newScriptedDevices()
 	service := automations.NewService(repository, scripted, runtimeTestDependencies())
@@ -663,8 +675,12 @@ func TestMalformedPreparedBranchFaultLeavesDecisionsAndAttemptsUntouched(t *test
 			t.Parallel()
 			database := openAutomationDatabase(t)
 			repository := malformedRunRepository{
-				Repository: automationssqlite.NewAutomationRepository(database, runtimeTestDependencies()),
-				malform:    test.malform,
+				Repository: automationssqlite.NewAutomationRepository(
+					database,
+					runtimeTestDependencies(),
+					automations.DiscardRunCompleted,
+				),
+				malform: test.malform,
 			}
 			scripted := newScriptedDevices()
 			service := automations.NewService(repository, scripted, runtimeTestDependencies())

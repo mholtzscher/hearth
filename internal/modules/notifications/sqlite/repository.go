@@ -10,33 +10,54 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/notifications"
 	"github.com/mholtzscher/hearth/internal/modules/notifications/sqlite/dbsqlc"
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 )
 
 type Repository struct {
-	database *sql.DB
-	queries  *dbsqlc.Queries
+	database  *sql.DB
+	queries   *dbsqlc.Queries
+	completed notifications.AttemptCompleted
 }
 
-func NewRepository(database *sql.DB) *Repository {
-	return &Repository{database: database, queries: dbsqlc.New(database)}
+// NewRepository builds the Notification store. The completion hook is required
+// because this repository owns attempt terminal writes; callers that do not
+// observe them pass notifications.DiscardAttemptCompleted.
+func NewRepository(database *sql.DB, completed notifications.AttemptCompleted) *Repository {
+	if completed == nil {
+		panic("notifications: AttemptCompleted hook is required")
+	}
+	return &Repository{database: database, queries: dbsqlc.New(database), completed: completed}
 }
 
 var _ notifications.Repository = (*Repository)(nil)
 
-func (r *Repository) transaction(ctx context.Context, fn func(*dbsqlc.Queries) error) error {
+// attemptCompletions collects terminal Attempts written inside one transaction
+// so they are reported only after Commit succeeds.
+type attemptCompletions = telemetry.Changed[notifications.Attempt]
+
+func (r *Repository) transaction(
+	ctx context.Context,
+	fn func(*dbsqlc.Queries, *attemptCompletions) error,
+) error {
 	tx, err := r.database.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err = fn(r.queries.WithTx(tx)); err != nil {
+	completions := &attemptCompletions{}
+	if err = fn(r.queries.WithTx(tx), completions); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	completions.Report(ctx, "notifications", r.completed)
+	return nil
 }
 func (r *Repository) Register(ctx context.Context, in notifications.Registration) (notifications.Destination, error) {
 	in, err := notifications.PrepareRegistration(in)
@@ -44,7 +65,7 @@ func (r *Repository) Register(ctx context.Context, in notifications.Registration
 		return notifications.Destination{}, err
 	}
 	var destination notifications.Destination
-	err = r.transaction(ctx, func(q *dbsqlc.Queries) error {
+	err = r.transaction(ctx, func(q *dbsqlc.Queries, _ *attemptCompletions) error {
 		_, err = q.ActiveRuntime(ctx, dbsqlc.ActiveRuntimeParams{AdapterID: in.AdapterID, RuntimeID: in.RuntimeID})
 		if errors.Is(err, sql.ErrNoRows) {
 			return notifications.ErrStaleRuntime
@@ -115,7 +136,7 @@ func (r *Repository) Admit(
 	}
 	var attempt notifications.Attempt
 	var available bool
-	err := r.transaction(ctx, func(q *dbsqlc.Queries) error {
+	err := r.transaction(ctx, func(q *dbsqlc.Queries, _ *attemptCompletions) error {
 		row, err := q.GetDestination(ctx, dbsqlc.GetDestinationParams{ID: string(in.DestinationID)})
 		if errors.Is(err, sql.ErrNoRows) {
 			return notifications.ErrDestinationNotFound
@@ -180,7 +201,7 @@ func (r *Repository) Complete(
 		return notifications.Attempt{}, errors.New("notification completion time is required")
 	}
 	var attempt notifications.Attempt
-	err := r.transaction(ctx, func(q *dbsqlc.Queries) error {
+	err := r.transaction(ctx, func(q *dbsqlc.Queries, completions *attemptCompletions) error {
 		rows, err := q.CompleteAttempt(
 			ctx,
 			dbsqlc.CompleteAttemptParams{
@@ -210,6 +231,9 @@ func (r *Repository) Complete(
 			attempt = notifications.Attempt{}
 			return notifications.ErrCompletionConflict
 		}
+		if rows == 1 {
+			completions.Add(attempt)
+		}
 		return err
 	})
 	return attempt, err
@@ -231,10 +255,29 @@ func (r *Repository) Recover(ctx context.Context, at time.Time) error {
 	if at.IsZero() {
 		return errors.New("notification recovery time is required")
 	}
-	return r.queries.RecoverAttempts(
-		ctx,
-		dbsqlc.RecoverAttemptsParams{CompletedAt: sql.NullString{String: timestamp(at), Valid: true}},
-	)
+	return r.transaction(ctx, func(q *dbsqlc.Queries, completions *attemptCompletions) error {
+		rows, err := q.RecoverAttempts(
+			ctx,
+			dbsqlc.RecoverAttemptsParams{CompletedAt: sql.NullString{String: timestamp(at), Valid: true}},
+		)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			attempt, mapErr := attemptFromRow(row)
+			if mapErr != nil {
+				// Reporting is best-effort: the interruption writes commit
+				// regardless, so a corrupt retained row cannot block startup.
+				completions.Skip(telemetry.Skipped{
+					Event: "notification.attempt_completed",
+					Attrs: []slog.Attr{slog.String("attempt_id", row.ID)},
+				})
+				continue
+			}
+			completions.Add(attempt)
+		}
+		return nil
+	})
 }
 func (r *Repository) DeleteHistoryBefore(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
 	if limit < 1 || limit > 500 {

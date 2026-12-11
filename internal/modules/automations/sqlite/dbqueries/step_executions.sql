@@ -49,7 +49,9 @@ WHERE run_id = ? AND step_id = ? AND phase = 'running'
     AND EXISTS (SELECT 1 FROM automation_history
         WHERE id = automation_step_executions.run_id AND kind = 'run' AND run_status = 'running');
 
--- name: CompleteExecutionParent :execrows
+-- Returning the changed rows lets the transaction helper report each completion;
+-- a Run that was already terminal returns nothing.
+-- name: CompleteExecutionParent :many
 UPDATE automation_history
 SET run_status = sqlc.arg(status), run_failure_code = sqlc.narg(reason), run_completed_at = sqlc.arg(completed_at)
 WHERE id = sqlc.arg(run_id) AND kind = 'run' AND run_status = 'running'
@@ -57,7 +59,9 @@ WHERE id = sqlc.arg(run_id) AND kind = 'run' AND run_status = 'running'
         WHERE run_id = automation_history.id AND phase = 'running')
     AND (sqlc.arg(status) <> 'succeeded' OR NOT EXISTS (
         SELECT 1 FROM automation_step_executions
-        WHERE run_id = automation_history.id AND phase IN ('failed', 'interrupted')));
+        WHERE run_id = automation_history.id AND phase IN ('failed', 'interrupted')))
+RETURNING id, automation_id, run_status, run_failure_code, run_started_at, run_completed_at,
+    run_source, parent_automation_id, parent_run_id, parent_step_id;
 
 -- name: InterruptStepExecutions :exec
 UPDATE automation_step_executions

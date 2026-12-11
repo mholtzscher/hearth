@@ -24,7 +24,7 @@ func TestHeldStateFactCursorAndDueAdmissionAreAtomic(t *testing.T) {
 	installHeldStateAdmissionSchema(t, database)
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	dependencies := automations.Dependencies{Now: func() time.Time { return at }}
-	repository := automationssqlite.NewAutomationRepository(database, dependencies)
+	repository := automationssqlite.NewAutomationRepository(database, dependencies, automations.DiscardRunCompleted)
 	entityID := newEntityID(t)
 	definition := validDomainDefinition(t)
 	definition.Triggers = []automations.Trigger{{ID: "held", Body: automations.HeldStateTrigger{
@@ -77,7 +77,7 @@ func TestHeldStateOlderOutOfOrderFactDoesNotRewindHold(t *testing.T) {
 	repository := automationssqlite.NewAutomationRepository(
 		database,
 		automations.Dependencies{Now: func() time.Time { return at }},
-	)
+		automations.DiscardRunCompleted)
 	entityID := newEntityID(t)
 	definition := heldStateDefinition(t, entityID, nil)
 	if _, err := repository.CreateAutomation(ctx, definition); err != nil {
@@ -121,7 +121,7 @@ func TestDueHeldStateConsumesCurrentStateReceiveOrder(t *testing.T) {
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	repository := automationssqlite.NewAutomationRepository(
 		database, automations.Dependencies{Now: func() time.Time { return at }},
-	)
+		automations.DiscardRunCompleted)
 	entityID := newEntityID(t)
 	if _, err := repository.CreateAutomation(ctx, heldStateDefinition(t, entityID, nil)); err != nil {
 		t.Fatal(err)
@@ -182,7 +182,7 @@ func TestDueHeldStateCurrentNonmatchCancelsWithoutSkip(t *testing.T) {
 	repository := automationssqlite.NewAutomationRepository(
 		database,
 		automations.Dependencies{Now: func() time.Time { return at }},
-	)
+		automations.DiscardRunCompleted)
 	entityID := newEntityID(t)
 	definition := heldStateDefinition(t, entityID, nil)
 	record, err := repository.CreateAutomation(ctx, definition)
@@ -265,7 +265,7 @@ func TestDueHeldStateEvaluatesFreshSnapshotWithoutMovingDueCutoff(t *testing.T) 
 	installHeldStateAdmissionSchema(t, database)
 	base := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	repository := automationssqlite.NewAutomationRepository(database,
-		automations.Dependencies{Now: func() time.Time { return base }})
+		automations.Dependencies{Now: func() time.Time { return base }}, automations.DiscardRunCompleted)
 	heldEntity, conditionEntity := newEntityID(t), newEntityID(t)
 	maxAgeSeconds := int64(1)
 	condition := &automations.Condition{ID: "level_above_ten", Body: automations.EntityStateCondition{
@@ -329,7 +329,7 @@ func assertDueHeldStateConditionSkip(t *testing.T, test dueHeldStateConditionCas
 	repository := automationssqlite.NewAutomationRepository(
 		database,
 		automations.Dependencies{Now: func() time.Time { return at }},
-	)
+		automations.DiscardRunCompleted)
 	entityID := newEntityID(t)
 	conditionEntity := newEntityID(t)
 	condition := &automations.Condition{ID: "level_above_ten", Body: automations.EntityStateCondition{
@@ -387,7 +387,7 @@ func TestResetPendingHeldStatesPreservesConsumedAndRestartsPendingDuration(t *te
 	repository := automationssqlite.NewAutomationRepository(
 		database,
 		automations.Dependencies{Now: func() time.Time { return at }},
-	)
+		automations.DiscardRunCompleted)
 	entityID := newEntityID(t)
 	definition := heldStateDefinition(t, entityID, nil)
 	if _, err := repository.CreateAutomation(ctx, definition); err != nil {

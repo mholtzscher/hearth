@@ -42,7 +42,11 @@ func TestNotificationPersistenceFaultIsRunScoped(t *testing.T) {
 			dependencies := runtimeTestDependencies()
 			dependencies.Notifications, dependencies.Logger = fixture.service, logger
 			repo := &executorFaultRepository{
-				Repository:     automationssqlite.NewAutomationRepository(fixture.database, dependencies),
+				Repository: automationssqlite.NewAutomationRepository(
+					fixture.database,
+					dependencies,
+					automations.DiscardRunCompleted,
+				),
 				boundary:       test.boundary,
 				commit:         test.commit,
 				cleanupFails:   test.cleanupFails,
@@ -184,7 +188,11 @@ func TestNotificationCrashRecoveryNeverResends(t *testing.T) {
 			})
 			dependencies := runtimeTestDependencies()
 			dependencies.Notifications = fixture.service
-			repo := automationssqlite.NewAutomationRepository(fixture.database, dependencies)
+			repo := automationssqlite.NewAutomationRepository(
+				fixture.database,
+				dependencies,
+				automations.DiscardRunCompleted,
+			)
 			definition := notificationRuntimeDefinition(t, fixture.destination.ID, 1)
 			record, err := repo.CreateAutomation(t.Context(), definition)
 			if err != nil {

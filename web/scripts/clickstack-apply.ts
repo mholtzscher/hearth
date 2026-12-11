@@ -7,10 +7,18 @@ import { opencodeConfigFile } from "./opencode-mcp-config.ts";
 // Applies the version-controlled ClickStack content in deployments/clickstack
 // to a ClickStack MCP endpoint. Saved searches and dashboards are matched by
 // name and updated in place, so rerunning never creates duplicates. Alerts are
-// applied only when CLICKSTACK_ALERT_WEBHOOK names an existing webhook.
+// applied only when CLICKSTACK_ALERT_WEBHOOK names an existing webhook. After
+// applying, every dashboard tile's query runs once so a broken definition fails
+// the run instead of waiting for someone to open the dashboard.
 
 const root = path.resolve(import.meta.dirname, "../..");
 const definitionsRoot = path.join(root, "deployments/clickstack");
+
+const requestTimeoutMs = 30_000;
+// clickstack_query_tiles spends up to a minute on a whole dashboard, so tile
+// validation needs more room than an ordinary metadata call.
+const tileQueryTimeoutMs = 90_000;
+const hearthTag = "hearth";
 
 interface LocalServer {
   headers?: Record<string, string>;
@@ -49,6 +57,7 @@ interface NamedRecord {
   displayName?: string | null;
   id: string;
   name?: string | null;
+  tags?: string[] | null;
 }
 
 interface DashboardTile {
@@ -87,12 +96,39 @@ interface Endpoint {
   url: string;
 }
 
-interface ApplyResult {
+interface AppliedDefinitions {
   created: number;
+  ids: Map<string, string>;
   updated: number;
 }
 
-type CallTool = <T>(tool: string, args: Record<string, unknown>) => Promise<T>;
+interface AlertApplyResult {
+  applied: boolean;
+  summary: string;
+}
+
+interface TileQuerySummary {
+  error?: string;
+  name?: string;
+  status: string;
+  tileId: string;
+}
+
+interface TileQueryResult {
+  tiles?: TileQuerySummary[];
+  unknownTileIds?: string[];
+  unrunTileIds?: string[];
+}
+
+interface CallToolOptions {
+  timeoutMs?: number;
+}
+
+export type CallTool = <T>(
+  tool: string,
+  args: Record<string, unknown>,
+  options?: CallToolOptions
+) => Promise<T>;
 
 const sourceKinds: Record<string, string> = {
   logs: "log",
@@ -145,12 +181,22 @@ const parseResponse = (body: string): JsonRpcResponse => {
   return JSON.parse(payload) as JsonRpcResponse;
 };
 
-const createClient = (endpoint: Endpoint): CallTool => {
+export const createClient = (
+  endpoint: Endpoint,
+  timeoutMs = requestTimeoutMs
+): CallTool => {
   let nextID = 1;
-  return async <T>(tool: string, args: Record<string, unknown>): Promise<T> => {
+  return async <T>(
+    tool: string,
+    args: Record<string, unknown>,
+    options?: CallToolOptions
+  ): Promise<T> => {
+    // Claim the ID before the request so a failed call never reuses it.
+    const id = nextID;
+    nextID += 1;
     const response = await fetch(endpoint.url, {
       body: JSON.stringify({
-        id: nextID,
+        id,
         jsonrpc: "2.0",
         method: "tools/call",
         params: { arguments: args, name: tool },
@@ -161,8 +207,8 @@ const createClient = (endpoint: Endpoint): CallTool => {
         "Content-Type": "application/json",
       },
       method: "POST",
+      signal: AbortSignal.timeout(options?.timeoutMs ?? timeoutMs),
     });
-    nextID += 1;
     const body = await response.text();
     if (!response.ok) {
       throw new Error(
@@ -196,7 +242,9 @@ const readDefinitions = <T>(directory: string): T[] => {
     );
 };
 
-const resolveSourceReferences = (
+// Resolves "$logs", "$metrics", and "$traces" to the ClickStack source IDs of
+// the corresponding kind.
+export const resolveSourceReferences = (
   value: unknown,
   sourcesByKind: Map<string, string>
 ): unknown => {
@@ -230,9 +278,12 @@ const resolveSourceReferences = (
   return value;
 };
 
-// assertUniqueNames refuses duplicate names before any write, because two
-// definitions with one name would create or overwrite the same record twice.
-const assertUniqueNames = (kind: string, definitions: { name: string }[]) => {
+// Refuses duplicate names before any write, because two definitions with one
+// name would create or overwrite the same record twice.
+export const assertUniqueNames = (
+  kind: string,
+  definitions: { name: string }[]
+) => {
   const names = definitions.map((definition) => definition.name);
   const duplicates = names.filter(
     (name, index) => names.indexOf(name) !== index
@@ -242,6 +293,36 @@ const assertUniqueNames = (kind: string, definitions: { name: string }[]) => {
       `Duplicate ${kind} names: ${[...new Set(duplicates)].join(", ")}.`
     );
   }
+};
+
+// findStaleDefinitions names every record tagged hearth whose name or display
+// name no longer appears in the definitions, so a deleted or renamed
+// definition cannot linger invisibly.
+export const findStaleDefinitions = (
+  records: NamedRecord[],
+  definitionNames: Iterable<string>
+): string[] => {
+  const names = new Set(definitionNames);
+  return records
+    .filter((record) => record.tags?.includes(hearthTag))
+    .filter(
+      (record) =>
+        !names.has(record.name ?? "") && !names.has(record.displayName ?? "")
+    )
+    .map((record) => record.name ?? record.displayName ?? record.id);
+};
+
+// mergeTileIDs keeps a dashboard's existing tile IDs when a tile keeps its
+// name, so updating a definition does not reset the tile's stored state.
+export const mergeTileIDs = (
+  tiles: DashboardTile[],
+  existingTiles: DashboardTile[]
+): DashboardTile[] => {
+  const tileIDs = new Map(existingTiles.map((tile) => [tile.name, tile.id]));
+  return tiles.map((tile) => {
+    const tileID = tileIDs.get(tile.name);
+    return tileID === undefined ? tile : { ...tile, id: tileID };
+  });
 };
 
 // settleNamed waits for every write in a batch and throws one error naming
@@ -266,93 +347,83 @@ const settleNamed = async <T>(
   return settled.map((result) => (result as PromiseFulfilledResult<T>).value);
 };
 
-const countResults = (results: ("created" | "updated")[]): ApplyResult => ({
+const countResults = (
+  results: ("created" | "updated")[]
+): { created: number; updated: number } => ({
   created: results.filter((result) => result === "created").length,
   updated: results.filter((result) => result === "updated").length,
 });
 
-const loadSavedSearchIDs = async (
-  call: CallTool
-): Promise<Map<string, string>> => {
-  const searches = await call<NamedRecord[]>("clickstack_get_saved_search", {});
-  return new Map(searches.map((search) => [search.name ?? "", search.id]));
-};
+const loadNamedRecords = (
+  call: CallTool,
+  tool: "clickstack_get_dashboard" | "clickstack_get_saved_search"
+): Promise<NamedRecord[]> => call<NamedRecord[]>(tool, {});
 
 const applySavedSearches = async (
   call: CallTool,
-  definitions: SavedSearchDefinition[]
-): Promise<ApplyResult> => {
-  const searchIDs = await loadSavedSearchIDs(call);
+  definitions: SavedSearchDefinition[],
+  existing: NamedRecord[]
+): Promise<AppliedDefinitions> => {
+  const ids = new Map(existing.map((record) => [record.name ?? "", record.id]));
   const results = await settleNamed(
     "saved search",
     definitions,
     definitions.map(async (definition) => {
-      const existingID = searchIDs.get(definition.name);
+      const existingID = ids.get(definition.name);
       const saved = await call<NamedRecord>("clickstack_save_saved_search", {
         ...definition,
         ...(existingID === undefined ? {} : { id: existingID }),
       });
-      searchIDs.set(definition.name, saved?.id ?? existingID ?? "");
+      ids.set(definition.name, saved?.id ?? existingID ?? "");
       return existingID === undefined ? "created" : "updated";
     })
   );
-  return countResults(results);
+  return { ...countResults(results), ids };
 };
 
 const applyDashboards = async (
   call: CallTool,
-  definitions: DashboardDefinition[]
-): Promise<ApplyResult> => {
-  const existingDashboards = await call<NamedRecord[]>(
-    "clickstack_get_dashboard",
-    {}
-  );
-  const dashboardIDs = new Map(
-    existingDashboards.map((dashboard) => [dashboard.name ?? "", dashboard.id])
-  );
+  definitions: DashboardDefinition[],
+  existing: NamedRecord[]
+): Promise<AppliedDefinitions> => {
+  const ids = new Map(existing.map((record) => [record.name ?? "", record.id]));
   const results = await settleNamed(
     "dashboard",
     definitions,
     definitions.map(async (definition) => {
-      const existingID = dashboardIDs.get(definition.name);
+      const existingID = ids.get(definition.name);
       let { tiles } = definition;
       if (existingID !== undefined) {
-        const existing = await call<DashboardRecord>(
+        const dashboard = await call<DashboardRecord>(
           "clickstack_get_dashboard",
           { id: existingID }
         );
-        const tileIDs = new Map(
-          existing.tiles.map((tile) => [tile.name, tile.id])
-        );
-        tiles = tiles.map((tile) => {
-          const tileID = tileIDs.get(tile.name);
-          return tileID === undefined ? tile : { ...tile, id: tileID };
-        });
+        tiles = mergeTileIDs(tiles, dashboard.tiles);
       }
       const saved = await call<DashboardRecord>("clickstack_save_dashboard", {
         ...definition,
         ...(existingID === undefined ? {} : { id: existingID }),
         tiles,
       });
-      dashboardIDs.set(definition.name, saved?.id ?? existingID ?? "");
+      ids.set(definition.name, saved?.id ?? existingID ?? "");
       return existingID === undefined ? "created" : "updated";
     })
   );
-  return countResults(results);
+  return { ...countResults(results), ids };
 };
 
 const loadDashboardDetails = async (
-  call: CallTool
+  call: CallTool,
+  ids: Map<string, string>
 ): Promise<Map<string, DashboardRecord>> => {
-  const dashboards = await call<NamedRecord[]>("clickstack_get_dashboard", {});
   const entries = await Promise.all(
-    dashboards
-      .filter((dashboard) => dashboard.name)
-      .map(async (dashboard) => {
+    [...ids]
+      .filter(([, id]) => id !== "")
+      .map(async ([name, id]) => {
         const detail = await call<DashboardRecord>("clickstack_get_dashboard", {
-          id: dashboard.id,
+          id,
         });
-        return [dashboard.name ?? "", detail] as const;
+        return [name, detail] as const;
       })
   );
   return new Map(entries);
@@ -408,15 +479,19 @@ const buildAlertPayload = (
   };
 };
 
-const applyAlerts = async (
+export const applyAlerts = async (
   call: CallTool,
   definitions: AlertDefinition[],
   savedSearchIDs: Map<string, string>,
-  dashboards: Map<string, DashboardRecord>
-): Promise<string> => {
-  const webhookName = process.env.CLICKSTACK_ALERT_WEBHOOK;
+  dashboards: Map<string, DashboardRecord>,
+  webhookName: string | undefined,
+  existingAlerts: NamedRecord[]
+): Promise<AlertApplyResult> => {
   if (webhookName === undefined || webhookName === "") {
-    return "Alerts skipped (CLICKSTACK_ALERT_WEBHOOK is not set).";
+    return {
+      applied: false,
+      summary: "Alerts skipped (CLICKSTACK_ALERT_WEBHOOK is not set).",
+    };
   }
   const webhooks = await call<NamedRecord[]>("clickstack_get_webhook", {});
   const webhook = webhooks.find((item) => item.name === webhookName);
@@ -427,7 +502,6 @@ const applyAlerts = async (
       `Webhook "${webhookName}" named by CLICKSTACK_ALERT_WEBHOOK was not found.`
     );
   }
-  const existingAlerts = await call<NamedRecord[]>("clickstack_get_alert", {});
   const alertIDs = new Map<string, string>();
   for (const alert of existingAlerts) {
     if (alert.displayName) {
@@ -458,7 +532,119 @@ const applyAlerts = async (
     })
   );
   const { created, updated } = countResults(results);
-  return `Alerts: ${definitions.length} applied (${created} created, ${updated} updated).`;
+  return {
+    applied: true,
+    summary: `Alerts: ${definitions.length} applied (${created} created, ${updated} updated).`,
+  };
+};
+
+// Runs every tile query after a dashboard is saved. The query must report a
+// result for every tile the saved dashboard defines, and any errored tile fails
+// the whole run, because an unqueried tile would otherwise wait for someone to
+// open the dashboard. Tiles are requested explicitly so markdown tiles come
+// back as skipped too, which keeps the count equal to the saved definition.
+export const validateDashboardTiles = async (
+  call: CallTool,
+  dashboards: Map<string, DashboardRecord>
+): Promise<{ dashboards: number; tiles: number }> => {
+  const entries = [...dashboards];
+  for (const [name, dashboard] of entries) {
+    if (
+      dashboard.tiles.some((tile) => tile.id === undefined || tile.id === "")
+    ) {
+      throw new Error(
+        `dashboard "${name}" has a tile without an id, so its query cannot be validated`
+      );
+    }
+  }
+  const results = await Promise.all(
+    entries.map(async ([name, dashboard]) => ({
+      expected: dashboard.tiles,
+      name,
+      result: await call<TileQueryResult>(
+        "clickstack_query_tiles",
+        {
+          dashboardId: dashboard.id,
+          tileIds: dashboard.tiles.map((tile) => tile.id),
+        },
+        { timeoutMs: tileQueryTimeoutMs }
+      ),
+    }))
+  );
+  const failures: string[] = [];
+  let tiles = 0;
+  for (const { expected, name, result } of results) {
+    if (!Array.isArray(result?.tiles)) {
+      failures.push(
+        `dashboard "${name}": clickstack_query_tiles returned no tiles array, so no tile was validated`
+      );
+      continue;
+    }
+    const queried = new Map(result.tiles.map((tile) => [tile.tileId, tile]));
+    for (const tile of result.tiles) {
+      tiles += 1;
+      if (tile.status === "error") {
+        failures.push(
+          `dashboard "${name}" tile "${tile.name || tile.tileId}": ${tile.error ?? "query failed"}`
+        );
+      }
+    }
+    const missing = expected.filter((tile) => !queried.has(tile.id ?? ""));
+    if (missing.length > 0) {
+      failures.push(
+        `dashboard "${name}": ${missing.length} of ${expected.length} tiles were not validated: ${missing
+          .map((tile) => tile.name || tile.id || "unnamed tile")
+          .join(", ")}`
+      );
+    }
+    for (const [field, ids] of [
+      ["unknownTileIds", result.unknownTileIds],
+      ["unrunTileIds", result.unrunTileIds],
+    ] as const) {
+      if (ids !== undefined && ids.length > 0) {
+        failures.push(
+          `dashboard "${name}": ${field} were not validated: ${ids.join(", ")}`
+        );
+      }
+    }
+  }
+  if (failures.length > 0) {
+    throw new Error(
+      `${failures.length} dashboard tile(s) failed:\n${failures.join("\n")}`
+    );
+  }
+  return { dashboards: entries.length, tiles };
+};
+
+export const assertNoStaleDefinitions = (
+  savedSearches: NamedRecord[],
+  dashboards: NamedRecord[],
+  savedSearchDefinitions: SavedSearchDefinition[],
+  dashboardDefinitions: DashboardDefinition[],
+  alerts: NamedRecord[],
+  alertDefinitions: AlertDefinition[]
+) => {
+  const stale = [
+    ...findStaleDefinitions(
+      savedSearches,
+      savedSearchDefinitions.map((definition) => definition.name)
+    ),
+    ...findStaleDefinitions(
+      dashboards,
+      dashboardDefinitions.map((definition) => definition.name)
+    ),
+    ...findStaleDefinitions(alerts, [
+      ...alertDefinitions.map((definition) => definition.name),
+      ...alertDefinitions.map(
+        (definition) => definition.displayName ?? definition.name
+      ),
+    ]),
+  ];
+  if (stale.length > 0) {
+    throw new Error(
+      `${stale.length} Hearth ClickStack object(s) have no definition: ${stale.join(", ")}. Delete each in the ClickStack UI under Dashboards, Saved Searches, or Alerts, or restore its JSON definition in deployments/clickstack.`
+    );
+  }
 };
 
 const main = async () => {
@@ -492,16 +678,44 @@ const main = async () => {
   assertUniqueNames("saved search", savedSearches);
   assertUniqueNames("dashboard", dashboards);
   assertUniqueNames("alert", alerts);
-  const savedSearchResult = await applySavedSearches(call, savedSearches);
-  const savedSearchIDs = await loadSavedSearchIDs(call);
-  const dashboardResult = await applyDashboards(call, dashboards);
-  const dashboardsByName = await loadDashboardDetails(call);
-  const alertSummary = await applyAlerts(
+
+  const [savedSearchRecords, dashboardRecords] = await Promise.all([
+    loadNamedRecords(call, "clickstack_get_saved_search"),
+    loadNamedRecords(call, "clickstack_get_dashboard"),
+  ]);
+
+  const savedSearchResult = await applySavedSearches(
+    call,
+    savedSearches,
+    savedSearchRecords
+  );
+  const dashboardResult = await applyDashboards(
+    call,
+    dashboards,
+    dashboardRecords
+  );
+  const dashboardsByName = await loadDashboardDetails(
+    call,
+    dashboardResult.ids
+  );
+  const alertRecords = await call<NamedRecord[]>("clickstack_get_alert", {});
+  const alertResult = await applyAlerts(
     call,
     alerts,
-    savedSearchIDs,
-    dashboardsByName
+    savedSearchResult.ids,
+    dashboardsByName,
+    process.env.CLICKSTACK_ALERT_WEBHOOK,
+    alertRecords
   );
+  assertNoStaleDefinitions(
+    savedSearchRecords,
+    dashboardRecords,
+    savedSearches,
+    dashboards,
+    alertRecords,
+    alerts
+  );
+  const validation = await validateDashboardTiles(call, dashboardsByName);
 
   console.log(
     `Saved searches: ${savedSearches.length} applied (${savedSearchResult.created} created, ${savedSearchResult.updated} updated).`
@@ -509,7 +723,12 @@ const main = async () => {
   console.log(
     `Dashboards: ${dashboards.length} applied (${dashboardResult.created} created, ${dashboardResult.updated} updated).`
   );
-  console.log(alertSummary);
+  console.log(alertResult.summary);
+  console.log(
+    `Tile validation: ${validation.tiles} tiles on ${validation.dashboards} dashboards queried successfully.`
+  );
 };
 
-await main();
+if (process.argv[1] === import.meta.filename) {
+  await main();
+}

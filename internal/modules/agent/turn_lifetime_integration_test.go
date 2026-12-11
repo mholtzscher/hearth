@@ -65,8 +65,9 @@ func TestTurnContinuesAfterCallerLeaves(t *testing.T) {
 		history[1].Content != "Both sensors have been unavailable since startup." {
 		t.Fatalf("history = %+v, want the user message and the reply", history)
 	}
-	if logs.String() != "" {
-		t.Fatalf("a caller leaving emitted a diagnostic: %s", logs.String())
+	if records := logRecords(t, logs.String()); len(records) != 1 ||
+		records[0]["event"] != "agent.turn_completed" || records[0]["status"] != turnStatusCompleted {
+		t.Fatalf("a caller leaving changed the turn's terminal records: %v", records)
 	}
 }
 
@@ -182,13 +183,14 @@ func TestTurnDeadlineIsAReportedFailure(t *testing.T) {
 			t.Fatalf("turn error = %v, want the turn deadline", err)
 		}
 	})
-	var record map[string]any
-	if err := json.Unmarshal([]byte(logs.String()), &record); err != nil {
-		t.Fatalf("want exactly one turn diagnostic, got %q: %v", logs.String(), err)
-	}
-	if record["event"] != "agent.turn_failed" || record["stage"] != turnStageDeadline ||
-		record["error_code"] != "turn_deadline_exceeded" {
+	record := recordWithEvent(t, logs.String(), "agent.turn_failed")
+	if record["stage"] != turnStageDeadline || record["error_code"] != "turn_deadline_exceeded" {
 		t.Fatalf("diagnostic = %v", record)
+	}
+	completion := recordWithEvent(t, logs.String(), "agent.turn_completed")
+	if completion["status"] != turnStatusFailed || completion["stage"] != turnStageDeadline ||
+		completion["failure_code"] != "turn_deadline_exceeded" {
+		t.Fatalf("completion = %v", completion)
 	}
 	state, ok := service.TurnState(conversation.ID)
 	if !ok || state.State != TurnStateFailed || state.Error != "agent turn timed out" {

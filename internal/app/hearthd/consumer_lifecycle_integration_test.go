@@ -381,7 +381,10 @@ func startCoreConsumerHarness(
 		t.Fatal(err)
 	}
 	service := devices.NewService(
-		testDeviceStores(devicessqlite.NewDeviceRepository(database, catalog), database),
+		testDeviceStores(
+			devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+			database,
+		),
 		nil,
 		catalog,
 		devices.Dependencies{},

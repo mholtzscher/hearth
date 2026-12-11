@@ -14,6 +14,7 @@ import (
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/modules/automations/sqlite/dbsqlc"
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 )
 
 // Compile-time proof that one repository satisfies the complete persistence seam
@@ -32,13 +33,19 @@ type AutomationRepository struct {
 	newAutomationID func() (automations.AutomationID, error)
 	newRunID        func() (automations.RunID, error)
 	newSkipID       func() (automations.SkipID, error)
+	completed       automations.RunCompleted
 }
 
-// NewAutomationRepository uses a migrated Core database.
+// NewAutomationRepository uses a migrated Core database. completed reports
+// every Run this repository finalizes, after its transaction commits.
 func NewAutomationRepository(
 	database *sql.DB,
 	dependencies automations.Dependencies,
+	completed automations.RunCompleted,
 ) *AutomationRepository {
+	if completed == nil {
+		panic("automations: RunCompleted hook is required")
+	}
 	dependencies = dependencies.WithDefaults()
 	return &AutomationRepository{
 		database:        database,
@@ -47,6 +54,7 @@ func NewAutomationRepository(
 		newAutomationID: dependencies.NewAutomationID,
 		newRunID:        dependencies.NewRunID,
 		newSkipID:       dependencies.NewSkipID,
+		completed:       completed,
 	}
 }
 
@@ -64,17 +72,23 @@ func (err *transactionRollbackError) Cause() error { return err.primary }
 
 func (err *transactionRollbackError) Unwrap() error { return err.rollback }
 
-// transaction is the single transaction owner, committing only when the action returns nil.
+// runCollector holds the Runs one transaction finalized. They are reported
+// only after Commit succeeds, so a rollback or a no-op write reports nothing.
+type runCollector = telemetry.Changed[automations.Run]
+
+// transaction is the single transaction owner, committing only when the action
+// returns nil and then reporting each Run the action finalized.
 func (repo *AutomationRepository) transaction(
 	ctx context.Context,
-	action func(*dbsqlc.Queries) error,
+	action func(*dbsqlc.Queries, *runCollector) error,
 ) error {
 	transaction, err := repo.database.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("automation transaction begin: %w", err)
 	}
 	defer func() { _ = transaction.Rollback() }()
-	if err = action(repo.queries.WithTx(transaction)); err != nil {
+	collector := &runCollector{}
+	if err = action(repo.queries.WithTx(transaction), collector); err != nil {
 		if rollbackErr := transaction.Rollback(); rollbackErr != nil {
 			return &transactionRollbackError{primary: err, rollback: rollbackErr}
 		}
@@ -83,5 +97,6 @@ func (repo *AutomationRepository) transaction(
 	if err = transaction.Commit(); err != nil {
 		return fmt.Errorf("automation transaction commit: %w", err)
 	}
+	collector.Report(ctx, "automations", repo.completed)
 	return nil
 }

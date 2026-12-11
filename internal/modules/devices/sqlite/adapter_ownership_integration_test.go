@@ -14,7 +14,7 @@ func TestCountAdapterOwnershipCountsBindingsAndMappings(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openMigratedDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	repository := NewDeviceRepository(database, firstLightCatalog(t))
+	repository := NewDeviceRepository(database, firstLightCatalog(t), devices.DiscardCommandCompleted)
 	// zigbee2mqtt owns three Bindings and four Entity mappings. simulator owns one
 	// Binding and one mapping, which must not count for zigbee2mqtt.
 	for _, mapping := range ownedMappingsFixture {

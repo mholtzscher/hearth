@@ -37,12 +37,20 @@ type DeviceRepository struct {
 	// inside the transaction that commits the fact's evidence, so a mint failure
 	// rolls the evidence back and inbound redelivery can retry both together.
 	deviceFactID func() (devices.DeviceFactID, error)
+	// completed reports each terminal Command record after its transaction
+	// commits. It is the repository's only Command outcome owner.
+	completed devices.CommandCompleted
 }
 
-// NewDeviceRepository binds device persistence to a migrated database and the
-// Entity-type catalog used to validate State and command-linked outcomes.
-func NewDeviceRepository(database *sql.DB, catalog *devices.TypeCatalog) *DeviceRepository {
-	return newDeviceRepository(database, catalog, devices.NewDeviceFactID)
+// NewDeviceRepository binds device persistence to a migrated database, the
+// Entity-type catalog used to validate State and command-linked outcomes, and
+// the terminal-Command reporter its transaction helper calls after commit.
+func NewDeviceRepository(
+	database *sql.DB,
+	catalog *devices.TypeCatalog,
+	completed devices.CommandCompleted,
+) *DeviceRepository {
+	return newDeviceRepository(database, catalog, devices.NewDeviceFactID, completed)
 }
 
 // newDeviceRepository is the single repository constructor. The Device Fact ID
@@ -53,7 +61,11 @@ func newDeviceRepository(
 	database *sql.DB,
 	catalog *devices.TypeCatalog,
 	deviceFactID func() (devices.DeviceFactID, error),
+	completed devices.CommandCompleted,
 ) *DeviceRepository {
+	if completed == nil {
+		panic("devices: CommandCompleted hook is required")
+	}
 	if deviceFactID == nil {
 		deviceFactID = devices.NewDeviceFactID
 	}
@@ -62,6 +74,7 @@ func newDeviceRepository(
 		queries:      dbsqlc.New(database),
 		catalog:      catalog,
 		deviceFactID: deviceFactID,
+		completed:    completed,
 	}
 }
 

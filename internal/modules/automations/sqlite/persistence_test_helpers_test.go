@@ -36,7 +36,11 @@ func openAutomationDatabase(t *testing.T) *sql.DB {
 // production-default dependencies.
 func newAutomationRepository(t *testing.T, database *sql.DB) *automationssqlite.AutomationRepository {
 	t.Helper()
-	return automationssqlite.NewAutomationRepository(database, automations.Dependencies{})
+	return automationssqlite.NewAutomationRepository(
+		database,
+		automations.Dependencies{},
+		automations.DiscardRunCompleted,
+	)
 }
 
 // validDomainDefinition builds one strict definition fixture that normalization

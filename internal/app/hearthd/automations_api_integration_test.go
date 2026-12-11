@@ -54,7 +54,13 @@ func TestRuntimeScheduleWorkerHistoryThroughHTTP(t *testing.T) {
 	}
 	seam := &scheduleBranchDevices{blockingAutomationDevices: newBlockingAutomationDevices()}
 	service := automations.NewService(
-		automationssqlite.NewAutomationRepository(openOrderingDatabase(t), dependencies), seam, dependencies,
+		automationssqlite.NewAutomationRepository(
+			openOrderingDatabase(t),
+			dependencies,
+			automations.DiscardRunCompleted,
+		),
+		seam,
+		dependencies,
 	)
 	t.Cleanup(func() {
 		close(seam.release)
@@ -70,10 +76,7 @@ func TestRuntimeScheduleWorkerHistoryThroughHTTP(t *testing.T) {
 		&stubDevices{},
 		&stubFunctions{},
 		&stubAgent{},
-		&testReadiness{},
-		&stubDevices{},
-		service,
-		&stubFunctions{},
+		readyCoreReadiness(),
 		mcpapi.New(mcpapi.Config{Name: mcpName, Version: mcpVersion}), nil, household.Settings{},
 	)
 	const definition = `{"name":"Morning","enabled":true,"triggers":[

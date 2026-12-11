@@ -193,7 +193,7 @@ func TestStaleRuntimeInvalidRegistrationFencesSDKSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository := devicessqlite.NewDeviceRepository(database, catalog)
+	repository := devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := devices.NewService(testDeviceStores(repository, database), nil, catalog, devices.Dependencies{})
 	sessions, err := adaptersnats.StartSessionServer(
 		connection,

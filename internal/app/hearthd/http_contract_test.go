@@ -22,10 +22,7 @@ func TestHTTPTransportContractSnapshot(t *testing.T) {
 		&stubDevices{},
 		&stubFunctions{},
 		&stubAgent{},
-		&testReadiness{},
-		&stubDevices{},
-		&stubAutomations{},
-		&stubFunctions{},
+		readyCoreReadiness(),
 		mcpapi.New(
 			mcpapi.Config{Name: mcpName, Version: mcpVersion},
 		),

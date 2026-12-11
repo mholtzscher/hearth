@@ -605,10 +605,12 @@ func (q *Queries) GetScheduleWatermark(ctx context.Context) (string, error) {
 	return highwater_at, err
 }
 
-const interruptRuns = `-- name: InterruptRuns :exec
+const interruptRuns = `-- name: InterruptRuns :many
 UPDATE automation_history
 SET run_status = 'interrupted', run_failure_code = ?1, run_completed_at = ?2
 WHERE kind = 'run' AND run_status = 'running' AND (id = ?3 OR ?3 = '')
+RETURNING id, automation_id, run_status, run_failure_code, run_started_at, run_completed_at,
+    run_source, parent_automation_id, parent_run_id, parent_step_id
 `
 
 type InterruptRunsParams struct {
@@ -617,10 +619,54 @@ type InterruptRunsParams struct {
 	Scope       string
 }
 
+type InterruptRunsRow struct {
+	ID                 string
+	AutomationID       string
+	RunStatus          sql.NullString
+	RunFailureCode     sql.NullString
+	RunStartedAt       sql.NullString
+	RunCompletedAt     sql.NullString
+	RunSource          sql.NullString
+	ParentAutomationID sql.NullString
+	ParentRunID        sql.NullString
+	ParentStepID       sql.NullString
+}
+
 // An empty scope selects startup recovery; a Run ID selects operation-scoped cleanup.
-func (q *Queries) InterruptRuns(ctx context.Context, arg InterruptRunsParams) error {
-	_, err := q.db.ExecContext(ctx, interruptRuns, arg.Reason, arg.CompletedAt, arg.Scope)
-	return err
+// Returning the changed rows lets the transaction helper report each interruption
+// and report nothing when the Run was already terminal.
+func (q *Queries) InterruptRuns(ctx context.Context, arg InterruptRunsParams) ([]InterruptRunsRow, error) {
+	rows, err := q.db.QueryContext(ctx, interruptRuns, arg.Reason, arg.CompletedAt, arg.Scope)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []InterruptRunsRow
+	for rows.Next() {
+		var i InterruptRunsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AutomationID,
+			&i.RunStatus,
+			&i.RunFailureCode,
+			&i.RunStartedAt,
+			&i.RunCompletedAt,
+			&i.RunSource,
+			&i.ParentAutomationID,
+			&i.ParentRunID,
+			&i.ParentStepID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listAutomationsAfter = `-- name: ListAutomationsAfter :many

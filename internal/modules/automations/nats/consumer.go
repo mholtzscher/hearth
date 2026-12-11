@@ -9,8 +9,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	platformnats "github.com/mholtzscher/hearth/internal/platform/nats"
@@ -137,11 +135,12 @@ func handleDeviceFactMessage(
 	// admission call itself belong to it. The span links to the ingest trace
 	// that produced the Fact rather than extending it.
 	ctx, span := natswire.StartConsumerSpan(baseContext, DeviceFactConsumeSpan, message.Headers())
-	defer span.End()
+	spanCode := ""
+	defer func() { natswire.EndSpan(span, spanCode) }()
 	message = natswire.TraceSettlement(span, message)
 	metadata, metadataErr := message.Metadata()
 	if metadataErr != nil {
-		markSpanFailed(span, transportCodeMetadataUnavailable)
+		spanCode = transportCodeMetadataUnavailable
 		logger.ErrorContext(ctx, "read automation device fact metadata",
 			slog.String(transportEventKey, "automation.fact_processing_failed"),
 			slog.String("stage", transportStageMetadata),
@@ -200,7 +199,6 @@ func resolveDeviceFactAdmissionFailure(
 		)
 		return
 	}
-	markSpanFailed(trace.SpanFromContext(ctx), transportCodeAdmissionFailed)
 	nakErr := message.NakWithDelay(DeviceFactConsumerNakDelay)
 	logDeviceFactFailure(
 		ctx, logger, streamSequence, fact, transportStageAdmission, transportCodeAdmissionFailed,
@@ -231,7 +229,6 @@ func terminateDeviceFactMessage(
 	code string,
 	stage string,
 ) {
-	markSpanFailed(trace.SpanFromContext(ctx), code)
 	termErr := message.Term()
 	logger.WarnContext(ctx, "terminating rejected automation device fact",
 		slog.Uint64("stream_sequence", streamSequence),
@@ -316,10 +313,4 @@ func deviceFactSpanAttributes(fact automations.DeviceFact) []attribute.KeyValue 
 	default:
 		return nil
 	}
-}
-
-// markSpanFailed records a fixed failure code as the consumer span's status.
-func markSpanFailed(span trace.Span, errorCode string) {
-	span.SetAttributes(attribute.String("error.type", errorCode))
-	span.SetStatus(codes.Error, errorCode)
 }

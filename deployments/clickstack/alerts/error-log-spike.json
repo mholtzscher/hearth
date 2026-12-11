@@ -1,0 +1,14 @@
+{
+  "name": "Hearth: Error log spike",
+  "displayName": "Error log spike",
+  "savedSearch": "Error logs",
+  "threshold": 20,
+  "thresholdType": "above_exclusive",
+  "interval": "5m",
+  "numConsecutiveWindows": 1,
+  "note": "More than 20 Error-level log records in five minutes. Open the Error logs search, then use each row's TraceId to open the failing trace.",
+  "tags": [
+    "hearth"
+  ],
+  "renotifyIntervalMinutes": 240
+}

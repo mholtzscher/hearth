@@ -6,8 +6,6 @@ import (
 	"log/slog"
 
 	"github.com/nats-io/nats.go/jetstream"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
@@ -66,7 +64,6 @@ func openConsumerMessage(
 		message:   message,
 		metadata:  metadata,
 		reject: func(errorCode, id string) {
-			markSpanFailed(span, errorCode)
 			acknowledgeInvalidInput(ctx, logger, message, metadata, class, errorCode, id)
 		},
 	}, true
@@ -106,10 +103,4 @@ func acknowledgeInvalidInput(
 		}
 		scoped.LogAttrs(ctx, slog.LevelError, fmt.Sprintf("acknowledge invalid %s", class.kind), ackAttributes...)
 	}
-}
-
-// markSpanFailed records a fixed failure code as the consumer span's status.
-func markSpanFailed(span trace.Span, errorCode string) {
-	span.SetAttributes(attribute.String("error.type", errorCode))
-	span.SetStatus(codes.Error, errorCode)
 }

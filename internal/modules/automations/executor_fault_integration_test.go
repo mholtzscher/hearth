@@ -37,8 +37,14 @@ func runExecutorFaultScenario(t *testing.T, test executorFaultCase) {
 	dependencies := runtimeTestDependencies()
 	dependencies.Logger = logger
 	repo := &executorFaultRepository{
-		Repository: automationssqlite.NewAutomationRepository(openAutomationDatabase(t), dependencies),
-		boundary:   test.boundary, commit: test.commit, cleanupFails: test.cleanupFails,
+		Repository: automationssqlite.NewAutomationRepository(
+			openAutomationDatabase(t),
+			dependencies,
+			automations.DiscardRunCompleted,
+		),
+		boundary:       test.boundary,
+		commit:         test.commit,
+		cleanupFails:   test.cleanupFails,
 		cleanupReached: make(chan struct{}),
 	}
 	repo.runID.Store(automations.RunID(""))

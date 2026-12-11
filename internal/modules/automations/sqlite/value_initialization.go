@@ -17,7 +17,7 @@ func (repo *AutomationRepository) RecordRunValueInitialization(
 	if _, err := automations.ParseRunID(string(id)); err != nil {
 		return err
 	}
-	return repo.transaction(ctx, func(queries *dbsqlc.Queries) error {
+	return repo.transaction(ctx, func(queries *dbsqlc.Queries, collector *runCollector) error {
 		parent, err := runningExecutionParent(ctx, queries, id)
 		if err != nil {
 			return err
@@ -36,7 +36,7 @@ func (repo *AutomationRepository) RecordRunValueInitialization(
 			return lifecycleCorruption("Run initialization is not insertable")
 		}
 		if failure, ok := init.Body.(automations.InitializationFailed); ok {
-			return completeExecutionRun(ctx, queries, id,
+			return completeExecutionRun(ctx, queries, collector, id,
 				automations.FailedRun{FailureCode: failure.Failure.FailureCode}, init.RecordedAt)
 		}
 		return nil

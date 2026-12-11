@@ -125,17 +125,17 @@ func TestCoreStartupPruneFailureKeepsReadiness(t *testing.T) {
 	// before, during, and after the pass.
 	waitForCoreHTTPStatus(ctx, t, client, httpAddress, "/readyz", runErrors)
 
-	failure := waitForRecord(t, recorder, "core.devices_history_prune_failed", 15*time.Second, nil)
+	failure := waitForRecord(t, recorder, "core.history_prune_failed", 15*time.Second, nil)
 	if failure.Level != slog.LevelError {
 		t.Fatalf("devices prune failure level = %v, want Error", failure.Level)
 	}
-	requireRecordAttr(t, failure, "error_code", "devices_history_prune_failed")
+	requireRecordAttr(t, failure, "error_code", "history_prune_failed")
 	requireRecordAttr(t, failure, "module", devicesHistoryPruneModule)
 	for _, record := range recorder.snapshot() {
 		requireNoRawHistoryPruneError(t, record, startupPruneBlockerSecret)
 	}
-	if got := len(recordsWithEvent(recorder.snapshot(), "core.automation_history_prune_failed")); got != 0 {
-		t.Fatalf("automation failure records = %d, want 0", got)
+	if got := len(recordsWithEvent(recorder.snapshot(), "core.history_prune_failed")); got != 1 {
+		t.Fatalf("prune failure records = %d, want only the devices pass", got)
 	}
 
 	observer, observerErr := platformdb.Open(ctx, databasePath)

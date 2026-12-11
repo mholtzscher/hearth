@@ -59,7 +59,7 @@ func newNotificationFixture(t *testing.T, provider adapter.NotificationHandler) 
 		t.Fatal(err)
 	}
 	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "core.db"))
-	runtimeRepo := adapterssqlite.NewAdapterRepository(database)
+	runtimeRepo := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	runtimes := adapters.NewService(adapterssqlite.AdapterStores(runtimeRepo), adapters.Dependencies{})
 	sessions, err := adaptersnats.StartSessionServer(connection, validator, runtimes, runtimes, nil)
 	if err != nil {
@@ -68,7 +68,7 @@ func newNotificationFixture(t *testing.T, provider adapter.NotificationHandler) 
 	t.Cleanup(func() { _ = sessions.Close(context.Background()) })
 	service, err := notifications.NewService(
 		t.Context(),
-		notificationssqlite.NewRepository(database),
+		notificationssqlite.NewRepository(database, notifications.DiscardAttemptCompleted),
 		notificationsnats.NewSender(connection, validator),
 	)
 	if err != nil {
@@ -110,10 +110,7 @@ func newNotificationFixture(t *testing.T, provider adapter.NotificationHandler) 
 		automations,
 		service, runtimes,
 		&stubFunctions{}, &stubAgent{},
-		&testReadiness{},
-		stub,
-		automations,
-		&stubFunctions{}, mcpServer, nil, household.Settings{},
+		readyCoreReadiness(), mcpServer, nil, household.Settings{},
 	)
 	return notificationFixture{
 		service:       service,
@@ -665,7 +662,7 @@ func TestNotificationSharedPruningAndRecoveryHistory(t *testing.T) {
 		}
 	}
 	activeID, _ := notifications.NewAttemptID()
-	repo := notificationssqlite.NewRepository(f.database)
+	repo := notificationssqlite.NewRepository(f.database, notifications.DiscardAttemptCompleted)
 	_, _, err := repo.Admit(
 		t.Context(),
 		notifications.SendInput{
@@ -684,7 +681,11 @@ func TestNotificationSharedPruningAndRecoveryHistory(t *testing.T) {
 	seam := newBlockingAutomationDevices()
 	close(seam.release)
 	automationService := automations.NewService(
-		automationssqlite.NewAutomationRepository(f.database, automations.Dependencies{}),
+		automationssqlite.NewAutomationRepository(
+			f.database,
+			automations.Dependencies{},
+			automations.DiscardRunCompleted,
+		),
 		seam,
 		automations.Dependencies{HistoryRetention: 90 * 24 * time.Hour, Logger: slog.New(slog.DiscardHandler)},
 	)

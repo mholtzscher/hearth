@@ -192,7 +192,8 @@ func TestFunctionIntegrationUpgradeAndSharedHistoryPruning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	running, err := adapterssqlite.NewAdapterRepository(f.database).Admit(t.Context(), prepared)
+	running, err := adapterssqlite.NewAdapterRepository(f.database, adapters.DiscardInvocationCompleted).
+		Admit(t.Context(), prepared)
 	if err != nil {
 		t.Fatal(err)
 	}

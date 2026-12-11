@@ -1,9 +1,9 @@
 {
   "name": "Command traces",
-  "sourceId": "$traces",
-  "where": "SpanName = 'devices.execute_command'",
+  "sourceId": "$logs",
+  "where": "LogAttributes['event'] = 'command.completed'",
   "whereLanguage": "sql",
-  "select": "Timestamp, ServiceName, SpanName, Duration, TraceId, SpanId",
+  "select": "Timestamp, ServiceName, Body, TraceId, SpanId, LogAttributes['event'], LogAttributes['command_id'], LogAttributes['entity_id'], LogAttributes['status'], LogAttributes['failure_code'], LogAttributes['duration_ms']",
   "orderBy": "Timestamp DESC",
   "tags": [
     "hearth"

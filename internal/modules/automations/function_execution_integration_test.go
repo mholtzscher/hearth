@@ -186,7 +186,11 @@ func TestFunctionMixedSequenceCommitsEachKindBeforeAdvancing(t *testing.T) {
 	deps.Functions, deps.Notifications = stub, fixture.service
 	scripted := newScriptedDevices()
 	scripted.onStart = func(input devices.CommandInput) { trace = append(trace, string(input.EntityID)) }
-	service = automations.NewService(automationssqlite.NewAutomationRepository(fixture.database, deps), scripted, deps)
+	service = automations.NewService(
+		automationssqlite.NewAutomationRepository(fixture.database, deps, automations.DiscardRunCompleted),
+		scripted,
+		deps,
+	)
 	definition := runtimeDefinition(t, 2)
 	first, last := definition.Steps[0], definition.Steps[1]
 	notify := automations.Step{ID: "notify", Body: automations.NotificationStep{
@@ -341,8 +345,12 @@ func TestFunctionPersistenceFaultDoesNotDispatchOrAdvance(t *testing.T) {
 			deps := runtimeTestDependencies()
 			deps.Functions = stub
 			repo := &functionFaultRepository{
-				Repository: automationssqlite.NewAutomationRepository(openAutomationDatabase(t), deps),
-				boundary:   boundary,
+				Repository: automationssqlite.NewAutomationRepository(
+					openAutomationDatabase(t),
+					deps,
+					automations.DiscardRunCompleted,
+				),
+				boundary: boundary,
 			}
 			scripted := newScriptedDevices()
 			service := automations.NewService(repo, scripted, deps)

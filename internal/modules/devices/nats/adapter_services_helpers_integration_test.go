@@ -40,7 +40,7 @@ func startAdapterSessionServer(
 }
 
 func adapterServiceForTest(database *sql.DB) *adapters.Service {
-	repository := adapterssqlite.NewAdapterRepository(database)
+	repository := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	return adapters.NewService(adapterssqlite.AdapterStores(repository), adapters.Dependencies{})
 }
 

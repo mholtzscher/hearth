@@ -40,8 +40,13 @@ func startReservedNotificationRun(t *testing.T, fixture notificationFixture, res
 ) {
 	t.Helper()
 	repo := &blockedNotificationLinkRepository{
-		Repository: automationssqlite.NewAutomationRepository(fixture.database, automations.Dependencies{}),
-		linked:     make(chan struct{}), release: make(chan struct{}),
+		Repository: automationssqlite.NewAutomationRepository(
+			fixture.database,
+			automations.Dependencies{},
+			automations.DiscardRunCompleted,
+		),
+		linked:  make(chan struct{}),
+		release: make(chan struct{}),
 	}
 	deviceService := devices.NewService(devices.Stores{}, nil, nil, devices.Dependencies{})
 	service := automations.NewService(repo, newBlockingAutomationDevices(), automations.Dependencies{

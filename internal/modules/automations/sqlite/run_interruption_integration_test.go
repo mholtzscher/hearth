@@ -3,6 +3,7 @@
 package sqlite_test
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"testing"
@@ -277,5 +278,52 @@ func TestStartupInterruptionRejectsUnsupportedReasonWithoutChangingEvidence(t *t
 	retained := historyEntry(t, repository, record.ID, string(run.ID)).(automations.Run)
 	if automations.RunStateStatus(retained.State) != automations.RunInterrupted {
 		t.Fatalf("valid startup interruption = %#v", retained)
+	}
+}
+
+// This test protects recovery independence: a Run whose retained lifecycle fails
+// mapping is reported as skipped, the startup interruption still commits, and
+// only the healthy Run is reported.
+func TestInterruptActiveRunsSkipsAnUnmappableRow(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openAutomationDatabase(t)
+	var reported []automations.Run
+	repository := automationssqlite.NewAutomationRepository(
+		database,
+		automations.Dependencies{},
+		func(_ context.Context, run automations.Run) {
+			reported = append(reported, run)
+		},
+	)
+	at := time.Now().UTC()
+	_, good := admitStorageRun(t, repository, validDomainDefinition(t), at)
+	_, corrupt := admitStorageRun(t, repository, validDomainDefinition(t), at.Add(time.Second))
+	mustExec(
+		t,
+		database,
+		`UPDATE automation_history SET run_started_at = 'not-a-time' WHERE id = ?`,
+		string(corrupt.ID),
+	)
+
+	interruptedAt := at.Add(time.Hour)
+	if err := repository.InterruptActiveRuns(
+		ctx, interruptedAt, automations.FailureCoreRestarted,
+	); err != nil {
+		t.Fatalf("interruption failed on an unmappable retained Run: %v", err)
+	}
+	if len(reported) != 1 || reported[0].ID != good.ID {
+		t.Fatalf("reported Runs = %#v, want only %s", reported, good.ID)
+	}
+	for _, id := range []automations.RunID{good.ID, corrupt.ID} {
+		var status string
+		if err := database.QueryRowContext(
+			ctx, `SELECT run_status FROM automation_history WHERE id = ?`, string(id),
+		).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		if status != string(automations.RunInterrupted) {
+			t.Fatalf("Run %s status = %q, want interrupted", id, status)
+		}
 	}
 }

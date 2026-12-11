@@ -38,7 +38,11 @@ func TestAutomationMCPStoredCorruptionIsInternal(t *testing.T) {
 func assertStoredMCPReads(t *testing.T, corruption string, tools []string) {
 	t.Helper()
 	database := openAutomationTestDatabase(t)
-	repository := automationssqlite.NewAutomationRepository(database, automations.Dependencies{})
+	repository := automationssqlite.NewAutomationRepository(
+		database,
+		automations.Dependencies{},
+		automations.DiscardRunCompleted,
+	)
 	definition, err := automations.DecodeDefinition(json.RawMessage(definitionDocument(t, 1)))
 	if err != nil {
 		t.Fatal(err)

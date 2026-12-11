@@ -41,7 +41,7 @@ func newHealthDeliveryFixture(t *testing.T) *healthDeliveryFixture {
 	t.Helper()
 	ctx := t.Context()
 	f := &healthDeliveryFixture{database: dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "delivery.db"))}
-	f.adapterRepository = adapterssqlite.NewAdapterRepository(f.database)
+	f.adapterRepository = adapterssqlite.NewAdapterRepository(f.database, adapters.DiscardInvocationCompleted)
 	adapterService := adapters.NewService(adapterssqlite.AdapterStores(f.adapterRepository), adapters.Dependencies{})
 	runtimeID := adapters.RuntimeID("run_01890f47-7a6b-7c4d-8e9f-0123456789ab")
 	if err := adapterService.ClaimAdapterRuntime(
@@ -70,7 +70,7 @@ func newHealthDeliveryFixture(t *testing.T) *healthDeliveryFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deviceRepository := devicessqlite.NewDeviceRepository(f.database, catalog)
+	deviceRepository := devicessqlite.NewDeviceRepository(f.database, catalog, devices.DiscardCommandCompleted)
 	stores := devicessqlite.DeviceStores(deviceRepository)
 	stores.AdapterReads = adapterService
 	f.deviceService = devices.NewService(stores, nil, catalog, devices.Dependencies{})

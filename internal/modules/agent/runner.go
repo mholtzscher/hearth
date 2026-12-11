@@ -70,6 +70,7 @@ func (service *Service) newAgentRunner(ctx context.Context, trace *turnTrace, dr
 	if service.viewAuthoring != nil {
 		tools = append(slices.Clone(tools), composeViewTool{composeViewContract: service.viewAuthoring, draft: draft})
 	}
+	trace.bridgedTools = bridgeToolNames(tools)
 	staticTools, search, err := agentToolSearch(ctx, tools)
 	if err != nil {
 		return nil, err

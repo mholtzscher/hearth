@@ -125,7 +125,7 @@ func assertHistoryIDs(t *testing.T, filter devices.EntityStateHistoryFilter, got
 func openHistoryService(t *testing.T, database *sql.DB) *devices.Service {
 	t.Helper()
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	return newTestService(repository, nil, catalog, devices.Dependencies{})
 }
 
@@ -171,7 +171,7 @@ func TestSQLiteEntityStateHistoryFiltersOrderAndPaginate(t *testing.T) {
 		}
 	}
 
-	repository := NewDeviceRepository(database, firstLightCatalog(t))
+	repository := NewDeviceRepository(database, firstLightCatalog(t), devices.DiscardCommandCompleted)
 	unfiltered, err := repository.ListEntityStateHistory(ctx, devices.ListEntityStateHistoryParams{
 		EntityID: entityID, Limit: 50,
 	})
@@ -260,7 +260,7 @@ func TestSQLiteEntityStateHistoryListsObservationsForUnknownEntities(t *testing.
 		t.Fatalf("unknown-entity projection = %#v", result)
 	}
 
-	repository := NewDeviceRepository(database, firstLightCatalog(t))
+	repository := NewDeviceRepository(database, firstLightCatalog(t), devices.DiscardCommandCompleted)
 	page, err := repository.ListEntityStateHistory(ctx, devices.ListEntityStateHistoryParams{
 		EntityID: unknownEntityID, Filter: devices.EntityStateHistoryFilterAll, Limit: 50,
 	})
@@ -284,7 +284,7 @@ func TestSQLiteEntityStateHistorySurvivesInsertsAndPruning(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	service := openHistoryService(t, database)
-	repository := NewDeviceRepository(database, firstLightCatalog(t))
+	repository := NewDeviceRepository(database, firstLightCatalog(t), devices.DiscardCommandCompleted)
 	entityID := registerHistoryEntity(t, service)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	projected := seedStateHistory(t, service, entityID, base)
@@ -375,7 +375,7 @@ func TestSQLiteEntityStateHistoryRetentionKeepsCurrentAnchor(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	service := openHistoryService(t, database)
-	repository := NewDeviceRepository(database, firstLightCatalog(t))
+	repository := NewDeviceRepository(database, firstLightCatalog(t), devices.DiscardCommandCompleted)
 	entityID := registerHistoryEntity(t, service)
 	base := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
 	first := newObservation(t, entityID, `false`, base)
@@ -621,7 +621,7 @@ func TestSQLiteEntityStateHistoryUnchangedHeavyQueryPlans(t *testing.T) {
 	// they deliberately do not measure scale or latency.
 	seedTargetHistory(t, database, target, 10, 200, 5)
 
-	repository := NewDeviceRepository(database, firstLightCatalog(t))
+	repository := NewDeviceRepository(database, firstLightCatalog(t), devices.DiscardCommandCompleted)
 	applied := requireHistoryPage(t, repository, devices.ListEntityStateHistoryParams{
 		EntityID: target, Filter: devices.EntityStateHistoryFilterApplied, Limit: 50,
 	}, 10, false)
@@ -658,7 +658,7 @@ func TestSQLiteEntityStateHistoryRejectedHeavyQueryPlans(t *testing.T) {
 	target := devices.EntityID("ent_01890f47-7a6b-7c4d-8e9f-0123456789a1")
 	seedTargetHistory(t, database, target, 10, 10, 200)
 
-	repository := NewDeviceRepository(database, firstLightCatalog(t))
+	repository := NewDeviceRepository(database, firstLightCatalog(t), devices.DiscardCommandCompleted)
 	applied := requireHistoryPage(t, repository, devices.ListEntityStateHistoryParams{
 		EntityID: target, Filter: devices.EntityStateHistoryFilterApplied, Limit: 50,
 	}, 10, false)

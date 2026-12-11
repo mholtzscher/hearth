@@ -148,7 +148,7 @@ func seededOwnedMappingsRepository(t *testing.T) *DeviceRepository {
 		}
 		insertOwnedMappingFixture(t, database, adapterID, mapping)
 	}
-	return NewDeviceRepository(database, firstLightCatalog(t))
+	return NewDeviceRepository(database, firstLightCatalog(t), devices.DiscardCommandCompleted)
 }
 
 func insertOwnedMappingFixture(

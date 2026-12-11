@@ -21,8 +21,9 @@ import (
 // metricsMeterName is the instrumentation scope for Core's state metrics.
 const metricsMeterName = "github.com/mholtzscher/hearth/internal/app/hearthd"
 
-// metricsReadTimeout bounds the reads one collection makes, so a stuck broker
-// or a busy SQLite connection cannot stall the metric reader.
+// metricsReadTimeout bounds each read group in one collection, so a stuck
+// broker or a busy SQLite connection cannot stall the metric reader or spend
+// another group's budget.
 const metricsReadTimeout = 2 * time.Second
 
 // adapterListLimit is the page size of the adapter health read.
@@ -35,7 +36,8 @@ type adapterLister interface {
 }
 
 // coreMetricSources supplies the state Core's observable gauges read on each
-// collection. Readiness is the public runtime check.
+// collection. Readiness is the public runtime check. readTimeout overrides the
+// per-read budget in tests; production leaves it zero.
 type coreMetricSources struct {
 	deviceFacts   backlogReader
 	healthUpdates backlogReader
@@ -43,6 +45,16 @@ type coreMetricSources struct {
 	readiness     ReadinessChecker
 	adapters      adapterLister
 	now           func() time.Time
+	readTimeout   time.Duration
+}
+
+// readBudget is the time one read group may spend. Each group gets its own, so
+// a stuck backlog, consumer, or Adapter read costs only its own points.
+func (sources coreMetricSources) readBudget() time.Duration {
+	if sources.readTimeout > 0 {
+		return sources.readTimeout
+	}
+	return metricsReadTimeout
 }
 
 // durableConsumer names one JetStream durable consumer Core owns.
@@ -91,7 +103,7 @@ func newCoreInstruments(meter metric.Meter) (coreInstruments, error) {
 	instruments.leaseRemaining, errs[6] = meter.Float64ObservableGauge("hearth.adapter.lease.remaining",
 		metric.WithDescription("Time until an Adapter's runtime lease expires."), metric.WithUnit("s"))
 	instruments.ready, errs[7] = meter.Int64ObservableGauge("hearth.core.ready",
-		metric.WithDescription("1 while Core's runtime dependencies are ready, 0 with a reason otherwise."))
+		metric.WithDescription("1 while Core can serve work; 0 with a fixed hearth.readiness.reason otherwise."))
 	return instruments, errors.Join(errs[:]...)
 }
 
@@ -107,15 +119,33 @@ func registerCoreMetrics(sources coreMetricSources) (metric.Registration, error)
 		return nil, err
 	}
 	return meter.RegisterCallback(func(ctx context.Context, observer metric.Observer) error {
-		ctx, cancel := context.WithTimeout(ctx, metricsReadTimeout)
-		defer cancel()
+		// Readiness goes first, under its own budget, so a slow backlog read
+		// can never leave it with an expired context and a false reason.
+		observeWithinBudget(ctx, sources.readBudget(), func(ctx context.Context) {
+			observeReadiness(ctx, sources, observer, instruments.ready)
+		})
 		now := sources.now()
-		observeBacklogs(ctx, sources, observer, instruments, now)
-		observeConsumers(ctx, sources, observer, instruments)
-		observeAdapterHealth(ctx, sources, observer, instruments.adapterHealth, instruments.leaseRemaining, now)
-		observeReadiness(ctx, sources, observer, instruments.ready)
+		observeWithinBudget(ctx, sources.readBudget(), func(ctx context.Context) {
+			observeBacklogs(ctx, sources, observer, instruments, now)
+		})
+		observeWithinBudget(ctx, sources.readBudget(), func(ctx context.Context) {
+			observeConsumers(ctx, sources, observer, instruments)
+		})
+		observeWithinBudget(ctx, sources.readBudget(), func(ctx context.Context) {
+			observeAdapterHealth(
+				ctx, sources, observer, instruments.adapterHealth, instruments.leaseRemaining, now,
+			)
+		})
 		return nil
 	}, instruments.observables()...)
+}
+
+// observeWithinBudget runs one read group under its own timeout. A read that
+// times out returns without observing, which skips only that group's points.
+func observeWithinBudget(ctx context.Context, budget time.Duration, observe func(context.Context)) {
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	observe(ctx)
 }
 
 func observeBacklogs(

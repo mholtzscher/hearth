@@ -36,7 +36,7 @@ func TestSQLiteAppliedAdapterHealthMaterializesEffectiveAvailabilityForEveryOwne
 	ctx := context.Background()
 	database := openMigratedDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	claimedAt := time.Date(2026, 8, 29, 14, 30, 0, 0, time.UTC)
 	if err := adapterRepository(repository).ClaimAdapterRuntime(
 		ctx,
@@ -121,7 +121,7 @@ func TestSQLiteAvailabilityBatchRollsBackAndInvalidatesOnProjectedUnhealthy(t *t
 	ctx := context.Background()
 	database := openMigratedDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	claimedAt := time.Date(2026, 8, 29, 15, 0, 0, 0, time.UTC)
 	claimErr := adapterRepository(repository).ClaimAdapterRuntime(
 		ctx,
@@ -286,7 +286,7 @@ func TestSQLiteAvailabilityRetryDoesNotRestoreInvalidatedReport(t *testing.T) {
 	ctx := context.Background()
 	database := openMigratedDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	claimedAt := time.Date(2026, 8, 29, 15, 30, 0, 0, time.UTC)
 	if err := adapterRepository(
 		repository,
@@ -373,7 +373,7 @@ func TestRegisteredEntityUsesImmutableProjectionRatherThanUnchangedHeartbeatEvid
 	ctx := context.Background()
 	database := openMigratedDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	claimedAt := time.Date(2026, 8, 29, 15, 45, 0, 0, time.UTC)
 	if err := adapterRepository(
 		repository,
@@ -423,7 +423,7 @@ func TestSQLiteAvailabilityDoesNotExpireActiveRuntime(t *testing.T) {
 	ctx := context.Background()
 	database := openMigratedDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	claimedAt := time.Date(2026, 8, 29, 16, 0, 0, 0, time.UTC)
 	if err := adapterRepository(repository).ClaimAdapterRuntime(
 		ctx,

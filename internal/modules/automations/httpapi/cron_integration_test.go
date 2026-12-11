@@ -39,7 +39,13 @@ func TestCronHTTPRoundTripsAndScheduleHistory(t *testing.T) {
 	stub.block = blocked
 	stub.onExecute = func(devices.CommandInput) { close(started) }
 	service := automations.NewService(
-		automationssqlite.NewAutomationRepository(openAutomationTestDatabase(t), dependencies), stub, dependencies,
+		automationssqlite.NewAutomationRepository(
+			openAutomationTestDatabase(t),
+			dependencies,
+			automations.DiscardRunCompleted,
+		),
+		stub,
+		dependencies,
 	)
 	t.Cleanup(func() {
 		close(blocked)

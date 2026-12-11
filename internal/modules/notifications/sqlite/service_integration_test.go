@@ -101,7 +101,7 @@ func assertSixDurableAttempts(
 	if err = f.database.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened := sqlite.NewRepository(dbtest.OpenMigrated(t, f.path))
+	reopened := sqlite.NewRepository(dbtest.OpenMigrated(t, f.path), notifications.DiscardAttemptCompleted)
 	assertReopenedAttempts(t, reopened, page.Items, ids)
 }
 
@@ -203,7 +203,7 @@ func TestStorageFailuresScopeToAttemptAndRecoverWithoutReplay(t *testing.T) {
 			if err = f.database.Close(); err != nil {
 				t.Fatal(err)
 			}
-			reopened := sqlite.NewRepository(dbtest.OpenMigrated(t, f.path))
+			reopened := sqlite.NewRepository(dbtest.OpenMigrated(t, f.path), notifications.DiscardAttemptCompleted)
 			restarted, err := notifications.NewService(context.Background(), reopened, sender)
 			if err != nil {
 				t.Fatalf("restart: %v", err)

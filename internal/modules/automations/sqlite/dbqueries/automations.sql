@@ -171,10 +171,14 @@ INSERT INTO automation_fact_receipts (fact_id, automation_id)
 VALUES (?, ?);
 
 -- An empty scope selects startup recovery; a Run ID selects operation-scoped cleanup.
--- name: InterruptRuns :exec
+-- Returning the changed rows lets the transaction helper report each interruption
+-- and report nothing when the Run was already terminal.
+-- name: InterruptRuns :many
 UPDATE automation_history
 SET run_status = 'interrupted', run_failure_code = sqlc.narg(reason), run_completed_at = sqlc.narg(completed_at)
-WHERE kind = 'run' AND run_status = 'running' AND (id = sqlc.arg(scope) OR sqlc.arg(scope) = '');
+WHERE kind = 'run' AND run_status = 'running' AND (id = sqlc.arg(scope) OR sqlc.arg(scope) = '')
+RETURNING id, automation_id, run_status, run_failure_code, run_started_at, run_completed_at,
+    run_source, parent_automation_id, parent_run_id, parent_step_id;
 
 -- name: GetHistoryEntry :one
 SELECT * FROM automation_history

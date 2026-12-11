@@ -12,7 +12,6 @@ import (
 
 	"github.com/cloudwego/eino/schema"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mholtzscher/hearth/internal/modules/household"
 )
@@ -205,31 +204,14 @@ func (service *Service) RefreshStarterQuestions(ctx context.Context) error {
 	return refresh.err
 }
 
-func (service *Service) runStarterQuestionPass(ctx context.Context) (err error) {
-	ctx, span := startStarterQuestionsSpan(ctx)
-	defer func() { endStarterQuestionsSpan(span, err) }()
+func (service *Service) runStarterQuestionPass(ctx context.Context) error {
 	passContext, cancel := context.WithTimeout(ctx, service.starterPassTimeout)
 	defer cancel()
-	err = service.generateStarterQuestions(passContext)
+	err := service.generateStarterQuestions(passContext)
 	if err != nil && ctx.Err() == nil && errors.Is(passContext.Err(), context.DeadlineExceeded) {
 		return starterQuestionError(StarterQuestionStageTimeout, err)
 	}
 	return err
-}
-
-// endStarterQuestionsSpan records a pass's failed stage, such as "model", as
-// error.type and ends its span.
-func endStarterQuestionsSpan(span trace.Span, err error) {
-	var refreshErr *StarterQuestionRefreshError
-	switch {
-	case err == nil:
-		span.SetAttributes(attribute.String("hearth.outcome", "succeeded"))
-	case errors.As(err, &refreshErr):
-		failSpan(span, "starter_questions_"+refreshErr.Stage)
-	default:
-		failSpan(span, "starter_questions_failed")
-	}
-	span.End()
 }
 
 func (service *Service) generateStarterQuestions(ctx context.Context) error {
@@ -261,19 +243,18 @@ func (service *Service) generateStarterQuestions(ctx context.Context) error {
 		messages,
 	)
 	if err != nil {
-		failSpan(span, "model_call_failed")
+		failSpan(span, modelFailureCode(err))
 		span.End()
 		return starterQuestionError(StarterQuestionStageModel, err)
 	}
 	// A model may return neither a reply nor an error; turns reject that at the
 	// model boundary, and a scheduled pass must not dereference it.
 	if response == nil {
-		failSpan(span, "model_response_invalid")
+		failSpan(span, modelFailureCode(errModelResponseInvalid))
 		span.End()
 		return starterQuestionError(StarterQuestionStageModel, errModelResponseInvalid)
 	}
 	if meta := response.ResponseMeta; meta != nil && meta.Usage != nil {
-		recordTokenUsage(modelContext, service.provider, meta.Usage.PromptTokens, meta.Usage.CompletionTokens)
 		span.SetAttributes(
 			attribute.Int("gen_ai.usage.input_tokens", meta.Usage.PromptTokens),
 			attribute.Int("gen_ai.usage.output_tokens", meta.Usage.CompletionTokens),

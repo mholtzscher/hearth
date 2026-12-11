@@ -34,7 +34,7 @@ func TestCoreStartupInterruptsActiveCommandsWithoutRedispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository := devicessqlite.NewDeviceRepository(database, catalog)
+	repository := devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := devices.NewService(testDeviceStores(repository, database), nil, catalog, devices.Dependencies{})
 	runtimeID := adapters.RuntimeID("run_01890f47-7a6b-7c4d-8e9f-0123456789ab")
 	if claimErr := adapterServiceForTest(database).ClaimAdapterRuntime(ctx, adapters.ClaimAdapterRuntimeParams{
@@ -141,8 +141,8 @@ func TestCoreStartupInterruptsActiveCommandsWithoutRedispatch(t *testing.T) {
 		t.Fatal("hearthd did not stop")
 	}
 
-	// Restart recovery emits one successful interruption stage and fabricates
-	// no per-command outcome for the interrupted commands.
+	// Restart recovery emits one successful interruption stage and exactly one
+	// completion event for each Command it interrupted.
 	records := recorder.snapshot()
 	interrupted := false
 	for _, record := range recordsWithEvent(records, "core.startup_stage_completed") {
@@ -154,8 +154,13 @@ func TestCoreStartupInterruptsActiveCommandsWithoutRedispatch(t *testing.T) {
 	if !interrupted {
 		t.Fatal("missing core.startup_stage_completed for stage active_commands_interrupted")
 	}
-	if completed := recordsWithEvent(records, "command.completed"); len(completed) != 0 {
-		t.Fatalf("startup recovery fabricated command outcomes: %#v", completed)
+	completed := recordsWithEvent(records, "command.completed")
+	if len(completed) != 2 {
+		t.Fatalf("command.completed records = %d, want one per interrupted Command", len(completed))
+	}
+	for _, record := range completed {
+		requireRecordAttr(t, record, "status", "interrupted")
+		requireRecordAttr(t, record, "failure_code", "core_restarted")
 	}
 }
 

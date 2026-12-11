@@ -18,7 +18,11 @@ func TestDeviceFactServerTimesDoNotTerminateValidFacts(t *testing.T) {
 		t.Run(missing, func(t *testing.T) {
 			t.Parallel()
 			database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "preconditions.db"))
-			repository := automationssqlite.NewAutomationRepository(database, automations.Dependencies{})
+			repository := automationssqlite.NewAutomationRepository(
+				database,
+				automations.Dependencies{},
+				automations.DiscardRunCompleted,
+			)
 			validTime := mustTestTime(testEmittedAtString)
 			first := true
 			dependencies := automations.Dependencies{Now: func() time.Time {

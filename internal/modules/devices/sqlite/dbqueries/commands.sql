@@ -125,7 +125,10 @@ WHERE id = ?
   AND runtime_id = ?
   AND status IN ('requested', 'accepted');
 
--- name: InterruptActiveCommands :execrows
+-- name: InterruptActiveCommands :many
 UPDATE commands
 SET status = 'interrupted', completed_at = ?, failure_code = 'core_restarted'
-WHERE status IN ('requested', 'accepted');
+WHERE status IN ('requested', 'accepted')
+RETURNING id, entity_id, adapter_id, runtime_id, operation, parameters_json,
+          correlation_id, status, requested_at, deadline_at, accepted_at,
+          completed_at, outcome_observation_id, failure_code;

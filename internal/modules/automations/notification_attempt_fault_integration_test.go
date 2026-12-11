@@ -30,7 +30,11 @@ func TestNotificationAttemptWriteFailureStopsRunAndAllowsLaterSend(t *testing.T)
 			dependencies.Notifications = fixture.service
 			scripted := newScriptedDevices()
 			service := automations.NewService(
-				automationssqlite.NewAutomationRepository(fixture.database, dependencies),
+				automationssqlite.NewAutomationRepository(
+					fixture.database,
+					dependencies,
+					automations.DiscardRunCompleted,
+				),
 				scripted,
 				dependencies,
 			)
@@ -152,7 +156,7 @@ func runNotificationCollision(t *testing.T, identical, closed bool) {
 	dependencies.NewNotificationAttemptID = func() (notifications.AttemptID, error) { return id, nil }
 	scripted := newScriptedDevices()
 	service := automations.NewService(
-		automationssqlite.NewAutomationRepository(fixture.database, dependencies),
+		automationssqlite.NewAutomationRepository(fixture.database, dependencies, automations.DiscardRunCompleted),
 		scripted,
 		dependencies,
 	)

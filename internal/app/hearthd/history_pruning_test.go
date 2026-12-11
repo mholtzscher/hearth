@@ -275,53 +275,40 @@ func TestHistoryPruneSchedulerSkipsTicksMissedBySlowPass(t *testing.T) {
 	})
 }
 
-// historyPruneFailureCase names one failing module plus the fixed event, error
-// code, and the sibling-module events its failed pass must not log.
+// historyPruneFailureCase names one failing module plus the fixed event and
+// error code its failed pass must log.
 type historyPruneFailureCase struct {
-	name                string
-	failingModule       string
-	secret              string
-	wantEvent           string
-	wantErrorCode       string
-	siblingModuleEvents []string
+	name          string
+	failingModule string
+	secret        string
+	wantEvent     string
+	wantErrorCode string
 }
 
-// historyPruneFailureCases tables every module so each module's event and error
-// code stay asserted together.
+// historyPruneFailureCases tables every module so each module's failure record
+// stays asserted against the same fixed taxonomy.
 func historyPruneFailureCases() []historyPruneFailureCase {
 	return []historyPruneFailureCase{
 		{
 			name:          "devices",
 			failingModule: devicesHistoryPruneModule,
 			secret:        "s3cr3t-devices-detail",
-			wantEvent:     "core.devices_history_prune_failed",
-			wantErrorCode: "devices_history_prune_failed",
-			siblingModuleEvents: []string{
-				"core.automation_history_prune_failed",
-				"core.agent_history_prune_failed",
-			},
+			wantEvent:     "core.history_prune_failed",
+			wantErrorCode: "history_prune_failed",
 		},
 		{
 			name:          "automations",
 			failingModule: automationsHistoryPruneModule,
 			secret:        "s3cr3t-automations-detail",
-			wantEvent:     "core.automation_history_prune_failed",
-			wantErrorCode: "automation_history_prune_failed",
-			siblingModuleEvents: []string{
-				"core.devices_history_prune_failed",
-				"core.agent_history_prune_failed",
-			},
+			wantEvent:     "core.history_prune_failed",
+			wantErrorCode: "history_prune_failed",
 		},
 		{
 			name:          "agent",
 			failingModule: agentHistoryPruneModule,
 			secret:        "s3cr3t-agent-detail",
-			wantEvent:     "core.agent_history_prune_failed",
-			wantErrorCode: "agent_history_prune_failed",
-			siblingModuleEvents: []string{
-				"core.devices_history_prune_failed",
-				"core.automation_history_prune_failed",
-			},
+			wantEvent:     "core.history_prune_failed",
+			wantErrorCode: "history_prune_failed",
 		},
 	}
 }
@@ -444,11 +431,6 @@ func requireHistoryPruneFailureLogged(t *testing.T, run historyPruneFailureRun) 
 	requireRecordAttr(t, failures[0], "error_code", run.testCase.wantErrorCode)
 	requireRecordAttr(t, failures[0], "module", run.testCase.failingModule)
 	requireNoRawHistoryPruneError(t, failures[0], run.testCase.secret)
-	for _, event := range run.testCase.siblingModuleEvents {
-		if got := len(recordsWithEvent(run.recorder.snapshot(), event)); got != 0 {
-			t.Fatalf("%s records = %d, want 0", event, got)
-		}
-	}
 }
 
 // requireHistoryPruneFailureRetried advances one interval and fails unless every

@@ -64,6 +64,21 @@ func MCPTools(ctx context.Context, server *mcpapi.Server) ([]tool.BaseTool, erro
 	return bridged, nil
 }
 
+// bridgeToolNames returns the names of configured tools that call Hearth's MCP
+// catalog over the in-memory bridge. The catalog's tools/call span is their
+// boundary span, so the Agent does not add its own agent.tool span for them.
+func bridgeToolNames(tools []tool.BaseTool) map[string]struct{} {
+	names := make(map[string]struct{}, len(tools))
+	for _, configured := range tools {
+		bridged, ok := configured.(*mcpBridgeTool)
+		if !ok || bridged.info == nil {
+			continue
+		}
+		names[bridged.info.Name] = struct{}{}
+	}
+	return names
+}
+
 // mcpTool converts one advertised MCP tool into an Eino tool. The advertised
 // input schema becomes the model's parameter schema, so the model sees what
 // any other MCP client sees; the server re-validates arguments per call.

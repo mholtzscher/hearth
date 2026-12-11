@@ -70,12 +70,8 @@ func (service *Service) executeCommand(
 		service.interruptRunExecutorFault(ctx, run.ID, stepID)
 		return false
 	}
-	switch outcome := completion.(type) {
-	case CommandFailed:
-		service.logRunCompleted(ctx, run.ID, FailedRun{FailureCode: outcome.FailureCode})
-		return false
-	case CommandInterrupted:
-		service.logRunCompleted(ctx, run.ID, InterruptedRun{FailureCode: outcome.FailureCode})
+	switch completion.(type) {
+	case CommandFailed, CommandInterrupted:
 		return false
 	case CommandSucceeded:
 		return true
@@ -247,7 +243,5 @@ func (service *Service) stopRunForDrain(ctx context.Context, runID RunID, stepID
 	cancel()
 	if err != nil {
 		service.interruptRunExecutorFault(ctx, runID, stepID)
-		return
 	}
-	service.logRunCompleted(ctx, runID, InterruptedRun{FailureCode: code})
 }

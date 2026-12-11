@@ -85,7 +85,11 @@ func (repo *preconditionWriteTrap) ReplaceAutomation(
 func TestAutomationHTTPZeroCoreAdmissionTimeIsInternal(t *testing.T) {
 	t.Parallel()
 	database := openAutomationTestDatabase(t)
-	repository := automationssqlite.NewAutomationRepository(database, automations.Dependencies{})
+	repository := automationssqlite.NewAutomationRepository(
+		database,
+		automations.Dependencies{},
+		automations.DiscardRunCompleted,
+	)
 	definition, err := automations.DecodeDefinition(json.RawMessage(definitionDocument(t, 1)))
 	if err != nil {
 		t.Fatal(err)

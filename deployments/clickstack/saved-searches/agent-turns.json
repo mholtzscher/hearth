@@ -1,9 +1,9 @@
 {
   "name": "Agent turns",
-  "sourceId": "$traces",
-  "where": "SpanName = 'agent.turn'",
+  "sourceId": "$logs",
+  "where": "LogAttributes['event'] = 'agent.turn_completed'",
   "whereLanguage": "sql",
-  "select": "Timestamp, ServiceName, SpanName, Duration, TraceId, SpanId",
+  "select": "Timestamp, ServiceName, Body, TraceId, SpanId, LogAttributes['event'], LogAttributes['conversation_id'], LogAttributes['status'], LogAttributes['stage'], LogAttributes['failure_code'], LogAttributes['duration_ms'], LogAttributes['input_tokens'], LogAttributes['output_tokens']",
   "orderBy": "Timestamp DESC",
   "tags": [
     "hearth"

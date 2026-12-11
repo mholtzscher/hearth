@@ -64,7 +64,11 @@ func TestScheduleServiceProcessedMinutesSkipPreparation(t *testing.T) {
 	dependencies.Now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
 	dependencies.HouseholdLocation = time.UTC
 	scripted := newScriptedDevices()
-	base := automationssqlite.NewAutomationRepository(openAutomationDatabase(t), dependencies)
+	base := automationssqlite.NewAutomationRepository(
+		openAutomationDatabase(t),
+		dependencies,
+		automations.DiscardRunCompleted,
+	)
 	repository := &scheduleAdmissionRepository{Repository: base}
 	service := automations.NewService(repository, scripted, dependencies)
 	entity := newEntityID(t)
@@ -118,7 +122,11 @@ func TestScheduleServiceSamplesPreparationTimeAfterDefinitionLoad(t *testing.T) 
 	dependencies.Now = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
 	dependencies.HouseholdLocation = time.UTC
 	scripted := newScriptedDevices()
-	base := automationssqlite.NewAutomationRepository(openAutomationDatabase(t), dependencies)
+	base := automationssqlite.NewAutomationRepository(
+		openAutomationDatabase(t),
+		dependencies,
+		automations.DiscardRunCompleted,
+	)
 	repository := &scheduleAdmissionRepository{Repository: base}
 	service := automations.NewService(repository, scripted, dependencies)
 	oldEntity, currentEntity := newEntityID(t), newEntityID(t)
@@ -262,7 +270,7 @@ func TestScheduleServiceRetriesNewlyMatchingRevision(t *testing.T) {
 	dependencies := runtimeTestDependencies()
 	dependencies.HouseholdLocation = time.UTC
 	baseDatabase := openAutomationDatabase(t)
-	base := automationssqlite.NewAutomationRepository(baseDatabase, dependencies)
+	base := automationssqlite.NewAutomationRepository(baseDatabase, dependencies, automations.DiscardRunCompleted)
 	repository := &scheduleAdmissionRepository{Repository: base}
 	service := automations.NewService(repository, scripted, dependencies)
 	entity := newEntityID(t)
@@ -290,7 +298,7 @@ func TestScheduleServiceRetriesNewlyMatchingRevision(t *testing.T) {
 		// Admission and completion must use the sampled service clock after the
 		// revision write, which intentionally used the earlier fixture clock.
 		dependencies.Now = func() time.Time { return runtimeTestNow.Add(2 * time.Minute) }
-		base = automationssqlite.NewAutomationRepository(baseDatabase, dependencies)
+		base = automationssqlite.NewAutomationRepository(baseDatabase, dependencies, automations.DiscardRunCompleted)
 		repository.Repository = base
 	}
 	// Sample 12:02, where the original expression does not match, but the replacement does.
@@ -368,7 +376,11 @@ func TestScheduleServiceLargeDefinitionSetAdmission(t *testing.T) {
 	dependencies.HouseholdLocation = time.UTC
 	dependencies.Logger = slog.New(slog.DiscardHandler)
 	scripted := newScriptedDevices()
-	base := automationssqlite.NewAutomationRepository(openAutomationDatabase(t), dependencies)
+	base := automationssqlite.NewAutomationRepository(
+		openAutomationDatabase(t),
+		dependencies,
+		automations.DiscardRunCompleted,
+	)
 	repository := &scheduleAdmissionRepository{Repository: base}
 	service := automations.NewService(repository, scripted, dependencies)
 	entities := make([]devices.EntityID, entityCount)
@@ -444,7 +456,11 @@ func TestScheduleServiceDrainJoinsAdmissionBeforeCommit(t *testing.T) {
 	scripted := newScriptedDevices()
 	dependencies := runtimeTestDependencies()
 	dependencies.HouseholdLocation = time.UTC
-	base := automationssqlite.NewAutomationRepository(openAutomationDatabase(t), dependencies)
+	base := automationssqlite.NewAutomationRepository(
+		openAutomationDatabase(t),
+		dependencies,
+		automations.DiscardRunCompleted,
+	)
 	repository := &scheduleAdmissionRepository{Repository: base}
 	service := automations.NewService(repository, scripted, dependencies)
 	record := createRuntimeAutomation(t, service, scheduledDefinition(t, "* * * * *", nil))

@@ -21,7 +21,7 @@ func (service *Service) executeSequence(
 	for _, step := range steps {
 		stepContext, span := startStepSpan(ctx, step)
 		completed := service.executeStep(stepContext, run, step, values)
-		endStepSpan(span, completed)
+		span.End()
 		if !completed {
 			return false
 		}

@@ -39,7 +39,7 @@ func openCoreEntityEvents(t *testing.T, path string) *coreEntityEvents {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository := devicessqlite.NewDeviceRepository(database, catalog)
+	repository := devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	core := &coreEntityEvents{
 		database: database, path: path, repository: repository,
 		service: devices.NewService(testDeviceStores(repository, database), nil, catalog, devices.Dependencies{}),
@@ -57,11 +57,12 @@ func (core *coreEntityEvents) register(t *testing.T) devices.EntityID {
 	t.Helper()
 	ctx := context.Background()
 	claimedAt := time.Date(2026, 8, 20, 0, 0, 0, 0, time.UTC)
-	if err := adapterssqlite.NewAdapterRepository(core.database).ClaimAdapterRuntime(ctx, adapters.ClaimRuntimeWrite{
-		RuntimeID: adapters.RuntimeID(testRuntimeID), AdapterID: "simulator",
-		SoftwareName: "hearth-simulator", SoftwareVersion: "0.1.0",
-		ClaimedAt: claimedAt, LeaseExpiresAt: claimedAt.Add(15 * time.Second),
-	}); err != nil {
+	if err := adapterssqlite.NewAdapterRepository(core.database, adapters.DiscardInvocationCompleted).
+		ClaimAdapterRuntime(ctx, adapters.ClaimRuntimeWrite{
+			RuntimeID: adapters.RuntimeID(testRuntimeID), AdapterID: "simulator",
+			SoftwareName: "hearth-simulator", SoftwareVersion: "0.1.0",
+			ClaimedAt: claimedAt, LeaseExpiresAt: claimedAt.Add(15 * time.Second),
+		}); err != nil {
 		t.Fatal(err)
 	}
 	externalID := "sim-buttons"

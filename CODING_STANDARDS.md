@@ -177,6 +177,46 @@ digest alone cannot prove the production response or safe diagnostic. Follow the
 matrices at their owner rather than repeating them at every integration layer.
 **Source:** observed + stated.
 
+## Telemetry
+
+### Report durable terminal outcomes once, through the transaction helper
+
+Report a durable terminal domain outcome only through the module's repository
+transaction helper: after a successful commit, and only for rows the transaction
+changed. The helper calls a required completion hook that writes the single
+Info completion event and increments the operation counter from the committed
+record. Telemetry never re-derives or re-classifies an outcome; the status and
+failure or reason code come from the domain's own stored fields. The hook is
+required, so a nil hook panics at construction rather than silently discarding
+every outcome. Reporting never vetoes the domain write: a retained row that
+cannot be mapped into a report is skipped and logged as
+`completion.report_skipped` with `error_code=completion_report_skipped`, and
+the commit still succeeds.
+
+An Agent turn is the exception. It has no durable record, so the Agent service
+is the owner of `agent.turn_completed` and reports live turns only.
+
+Spans measure time and carry canonical IDs only. Record `error.type` and Error
+status only at a transport or system boundary (HTTP, SQLite, NATS, MCP, or the
+model provider), using that boundary's own fixed code. A domain span never sets
+a status.
+
+This example is wrong: the worker decides the outcome again, after the
+repository committed it, creating a second classifier beside the committed
+record:
+
+```go
+// Wrong: the worker decides the outcome again, after the repository committed it.
+if result.Failed() {
+    logger.ErrorContext(ctx, "command failed",
+        slog.String("event", "command.failed"),
+        slog.String("failure_code", classify(result.Err)),
+    )
+}
+```
+
+**Source:** stated + observed.
+
 ## SQLite persistence mappings
 
 For new or changed handwritten SQLite conversions, apply the

@@ -159,8 +159,8 @@ func waitForCommandEvent(t *testing.T, writer *lockedCommandLogWriter, event str
 
 // This test protects startup logging and fails if creation or dispatch is
 // missing, duplicated, or carries the wrong level, IDs, or sensitive
-// parameters. Lifecycle outcomes belong to the command API, never to logs,
-// so any terminal summary here is a failure.
+// parameters. Terminal outcomes belong to the SQLite transaction helper and
+// its completion hook, not this service, so any completion here is a failure.
 func TestExecuteCommandLogsCreationAndDispatch(t *testing.T) {
 	t.Parallel()
 	writer, observer, logger := newCommandLogSink()
@@ -226,7 +226,7 @@ func TestExecuteCommandLogsCreationAndDispatch(t *testing.T) {
 	}
 	if completed := commandEvents(records, "command.completed"); len(completed) != 0 {
 		t.Fatalf(
-			"command.completed events = %d, want 0 (lifecycle belongs to the API):\n%s",
+			"command.completed events = %d, want 0 (the SQLite transaction helper owns outcomes):\n%s",
 			len(completed),
 			writer.output(),
 		)

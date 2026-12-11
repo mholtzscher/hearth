@@ -17,7 +17,7 @@ func (repo *AutomationRepository) InitializeScheduleWatermark(ctx context.Contex
 	if at.IsZero() {
 		return errors.New("automation schedule activation time is required")
 	}
-	return repo.transaction(ctx, func(queries *dbsqlc.Queries) error {
+	return repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
 		if _, err := scheduleWatermark(
 			ctx,
 			queries,
@@ -54,7 +54,7 @@ func (repo *AutomationRepository) AdmitDueSchedules(
 	}
 	minute := tick.At.UTC().Truncate(time.Minute)
 	var result automations.AdmissionResult
-	err := repo.transaction(ctx, func(queries *dbsqlc.Queries) error {
+	err := repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
 		watermark, err := scheduleWatermark(ctx, queries)
 		if err != nil || !minute.After(watermark) {
 			return err

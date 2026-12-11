@@ -76,7 +76,7 @@ func (repo *AutomationRepository) GetHistoryEntry(
 	entryID string,
 ) (automations.HistoryEntry, error) {
 	var entry automations.HistoryEntry
-	err := repo.transaction(ctx, func(queries *dbsqlc.Queries) error {
+	err := repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
 		row, err := queries.GetHistoryEntry(ctx, dbsqlc.GetHistoryEntryParams{
 			AutomationID: string(automationID),
 			ID:           entryID,
@@ -112,7 +112,7 @@ func (repo *AutomationRepository) ListHistory(
 		return page, fmt.Errorf("%w: history cursor requires a time and an ID", automations.ErrInvalidAutomation)
 	}
 	var rows []historySummaryRow
-	err = repo.transaction(ctx, func(queries *dbsqlc.Queries) error {
+	err = repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
 		var queryErr error
 		if params.BeforeRecordedAt == nil {
 			pageRows, listErr := queries.ListHistoryFirstPage(ctx, dbsqlc.ListHistoryFirstPageParams{
@@ -171,7 +171,7 @@ func (repo *AutomationRepository) DeleteHistoryBefore(
 		return 0, errors.New("automation retention cutoff is required")
 	}
 	var deleted int64
-	err := repo.transaction(ctx, func(queries *dbsqlc.Queries) error {
+	err := repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
 		count, err := queries.DeleteHistoryBefore(ctx, dbsqlc.DeleteHistoryBeforeParams{
 			RecordedAt: encodeAutomationTimestamp(cutoff),
 			Limit:      int64(limit),

@@ -200,7 +200,7 @@ func TestFunctionStorageRecoveryRetentionIndependenceAndCascade(t *testing.T) {
 	t.Parallel()
 	database := openAutomationDatabase(t)
 	repository := newAutomationRepository(t, database)
-	functions := adapterssqlite.NewAdapterRepository(database)
+	functions := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	record, run := admitStorageRun(t, repository, functionStorageDefinition(t), time.Now().UTC())
 	start := functionStorageStart(t)
 	if err := recordStorageStep(t.Context(), repository, run.ID, "first", start); err != nil {

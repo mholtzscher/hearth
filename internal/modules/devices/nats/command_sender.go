@@ -15,9 +15,34 @@ import (
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
 
+// Command request boundary codes, used only for the request span when Core
+// cannot trust the reply.
+const (
+	requestTimeoutCode     = "request_timeout"
+	commandInvalidResponse = "invalid_response"
+)
+
 type CommandSender struct {
 	connection *natsgo.Conn
 	validator  *contractsv1.Validator
+}
+
+// requestSpanCode maps a NATS request failure to the boundary's own fixed
+// code. An owner-context cancellation ends the operation rather than failing
+// it, so the span records nothing.
+func requestSpanCode(err error) string {
+	switch {
+	case err == nil, errors.Is(err, context.Canceled):
+		return ""
+	case errors.Is(err, natsgo.ErrDisconnected):
+		return "nats_disconnected"
+	case errors.Is(err, natsgo.ErrNoResponders):
+		return "no_responders"
+	case errors.Is(err, natsgo.ErrTimeout), errors.Is(err, context.DeadlineExceeded):
+		return requestTimeoutCode
+	default:
+		return "request_failed"
+	}
 }
 
 func NewCommandSender(connection *natsgo.Conn, validator *contractsv1.Validator) *CommandSender {
@@ -55,9 +80,11 @@ func (sender *CommandSender) Send(
 	message := &natsgo.Msg{Subject: subject, Header: make(natsgo.Header), Data: payload}
 	ctx, span := natswire.StartClientSpan(ctx, string(natswire.CommandRequestSpan), message.Header,
 		attribute.String("hearth.command.id", string(request.ID)), attribute.String("hearth.adapter.id", adapterID))
-	defer span.End()
+	spanFailure := ""
+	defer func() { natswire.EndSpan(span, spanFailure) }()
 	reply, err := sender.connection.RequestMsgWithContext(ctx, message)
 	if err != nil {
+		spanFailure = requestSpanCode(err)
 		if commandUnavailable(err) {
 			return devices.CommandAcceptance{}, fmt.Errorf(
 				"%w: command adapter unhealthy: %w",
@@ -69,17 +96,23 @@ func (sender *CommandSender) Send(
 	}
 	response, err := natswire.Decode[commandResponse](sender.validator, contractsv1.CommandResponseSchemaID, reply.Data)
 	if err != nil {
+		spanFailure = commandInvalidResponse
 		return devices.CommandAcceptance{}, fmt.Errorf("decode command response: %w", err)
 	}
 	if response.CausationID == nil || *response.CausationID != string(request.ID) {
+		spanFailure = commandInvalidResponse
 		return devices.CommandAcceptance{}, errors.New("command response causation ID does not match request")
 	}
 	if response.CorrelationID != string(request.CorrelationID) {
+		spanFailure = commandInvalidResponse
 		return devices.CommandAcceptance{}, errors.New("command response correlation ID does not match request")
 	}
 	if response.Data.CommandID != string(request.ID) {
+		spanFailure = commandInvalidResponse
 		return devices.CommandAcceptance{}, errors.New("command response command ID does not match request")
 	}
+	// An entity_unavailable rejection is a modeled outcome, not a boundary
+	// fault, so the span stays unset.
 	if response.Data.Status == statusRejected && response.Data.Error.Code == "entity_unavailable" {
 		return devices.CommandAcceptance{}, devices.ErrEntityUnavailable
 	}

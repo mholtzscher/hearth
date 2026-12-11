@@ -20,7 +20,7 @@ func TestObservationProjectionAdvancesStateByReceiveOrderAndDeduplicates(t *test
 	path := filepath.Join(t.TempDir(), "hearth.db")
 	database := openRegistrationDatabase(t, path)
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{})
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
 	if err != nil {
@@ -79,7 +79,12 @@ func TestObservationProjectionAdvancesStateByReceiveOrderAndDeduplicates(t *test
 		t.Fatal(closeErr)
 	}
 	database = openRegistrationDatabase(t, path)
-	restarted := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
+	restarted := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{},
+	)
 	view, err = restarted.GetEntity(ctx, entityID)
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +100,12 @@ func TestObservationProjectionDurablyRejectsIdentityAndValueFailures(t *testing.
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{},
+	)
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +174,12 @@ func TestStatelessEntityRejectsEveryObservationWithoutStoringValue(t *testing.T)
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{},
+	)
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, statelessEffectRegistration())
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +243,7 @@ func TestStatelessRejectionFollowsIdentityAndEnablementPrecedence(t *testing.T) 
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{})
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, statelessEffectRegistration())
 	if err != nil {
@@ -317,7 +332,7 @@ func TestDisabledEntityRejectsUnlinkedObservationAndAllowsActiveCommandRefresh(t
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	now := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{Now: func() time.Time { return now }})
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
@@ -395,7 +410,7 @@ func TestDisabledEntityDoesNotExemptUnknownExpiredOrTerminalCommandLinks(t *test
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	now := time.Date(2026, 8, 26, 12, 0, 20, 0, time.UTC)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{Now: func() time.Time { return now }})
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
@@ -456,7 +471,7 @@ func TestObservationProjectionSatisfiesOnlyMatchingActiveLinkedCommand(t *testin
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	completedAt := time.Date(2026, 8, 22, 12, 0, 2, 0, time.UTC)
 	now := completedAt
 	service := newTestService(repository, nil, catalog, devices.Dependencies{Now: func() time.Time { return now }})
@@ -580,7 +595,7 @@ func TestObservationRuntimeFencingRecordsStaleObservationAndIsolatesCommands(t *
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	now := time.Date(2026, 8, 20, 0, 0, 0, 0, time.UTC)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{Now: func() time.Time { return now }})
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
@@ -679,7 +694,12 @@ func TestObservationPruningPinsCurrentStateUntilItAdvances(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{},
+	)
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
 	if err != nil {
 		t.Fatal(err)
@@ -727,7 +747,12 @@ func TestObservationPruningUsesCoreObservedTimeExclusively(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{},
+	)
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
 	if err != nil {
 		t.Fatal(err)
@@ -792,7 +817,12 @@ func TestObservationPruningAppliesChangedPolicyToPersistedData(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{},
+	)
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
 	if err != nil {
 		t.Fatal(err)
@@ -836,7 +866,12 @@ func TestObservationPruningRejectsMissingTimeAndRetention(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{},
+	)
 	now := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
 	if err := service.DeleteExpiredObservations(ctx, time.Time{}, time.Hour); err == nil {
 		t.Fatal("prune without a prune time unexpectedly succeeded")
@@ -918,7 +953,12 @@ func TestObservationProjectionEnrichesObservationsWithNormalizedState(t *testing
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{},
+	)
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
 	if err != nil {
 		t.Fatal(err)
@@ -1043,7 +1083,12 @@ func TestObservationProjectionStoresNormalizedStateValue(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{},
+	)
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
 	if err != nil {
 		t.Fatal(err)
@@ -1091,7 +1136,7 @@ func TestObservationProjectionRollsBackObservationWhenStateWriteFails(t *testing
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{})
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
 	if err != nil {

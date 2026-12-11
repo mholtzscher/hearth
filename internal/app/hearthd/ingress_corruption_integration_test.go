@@ -37,7 +37,7 @@ func newIngressCorruptionFixture(t *testing.T) ingressCorruptionFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	adapterRepo := adapterssqlite.NewAdapterRepository(f.database)
+	adapterRepo := adapterssqlite.NewAdapterRepository(f.database, adapters.DiscardInvocationCompleted)
 	at := time.Now().UTC()
 	if err = adapterRepo.ClaimAdapterRuntime(
 		t.Context(),
@@ -65,7 +65,7 @@ func newIngressCorruptionFixture(t *testing.T) ingressCorruptionFixture {
 	); err != nil {
 		t.Fatal(err)
 	}
-	repo := devicessqlite.NewDeviceRepository(f.database, catalog)
+	repo := devicessqlite.NewDeviceRepository(f.database, catalog, devices.DiscardCommandCompleted)
 	service := devices.NewService(
 		devices.Stores{
 			Registration: repo,

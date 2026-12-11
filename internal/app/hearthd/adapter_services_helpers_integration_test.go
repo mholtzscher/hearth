@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	adaptersnats "github.com/mholtzscher/hearth/internal/modules/adapters/nats"
 	adapterssqlite "github.com/mholtzscher/hearth/internal/modules/adapters/sqlite"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
@@ -27,7 +28,7 @@ func startFixtureHealthDelivery(
 	database *sql.DB,
 ) func() {
 	t.Helper()
-	runtimeRepository := adapterssqlite.NewAdapterRepository(database)
+	runtimeRepository := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	ctx := context.Background()
 	js, err := jetstream.New(connection)
 	if err != nil {

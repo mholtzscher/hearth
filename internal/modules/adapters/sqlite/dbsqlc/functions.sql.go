@@ -257,18 +257,52 @@ func (q *Queries) ListFunctionInvocations(ctx context.Context, arg ListFunctionI
 	return items, nil
 }
 
-const recoverFunctionInvocations = `-- name: RecoverFunctionInvocations :exec
+const recoverFunctionInvocations = `-- name: RecoverFunctionInvocations :many
 UPDATE adapter_function_invocations SET status='unknown',reason_code='core_restarted',completed_at=?
 WHERE status='running'
+RETURNING id,adapter_id,runtime_id,catalog_revision,function_key,descriptor_json,arguments_json,
+    started_at,deadline,status,result_json,reason_code,completed_at
 `
 
 type RecoverFunctionInvocationsParams struct {
 	CompletedAt sql.NullString
 }
 
-func (q *Queries) RecoverFunctionInvocations(ctx context.Context, arg RecoverFunctionInvocationsParams) error {
-	_, err := q.db.ExecContext(ctx, recoverFunctionInvocations, arg.CompletedAt)
-	return err
+func (q *Queries) RecoverFunctionInvocations(ctx context.Context, arg RecoverFunctionInvocationsParams) ([]AdapterFunctionInvocation, error) {
+	rows, err := q.db.QueryContext(ctx, recoverFunctionInvocations, arg.CompletedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AdapterFunctionInvocation
+	for rows.Next() {
+		var i AdapterFunctionInvocation
+		if err := rows.Scan(
+			&i.ID,
+			&i.AdapterID,
+			&i.RuntimeID,
+			&i.CatalogRevision,
+			&i.FunctionKey,
+			&i.DescriptorJson,
+			&i.ArgumentsJson,
+			&i.StartedAt,
+			&i.Deadline,
+			&i.Status,
+			&i.ResultJson,
+			&i.ReasonCode,
+			&i.CompletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const upsertFunctionCatalog = `-- name: UpsertFunctionCatalog :exec

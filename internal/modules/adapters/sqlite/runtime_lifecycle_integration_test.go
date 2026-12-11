@@ -16,7 +16,7 @@ func TestSQLiteAdapterClaimIsIdempotentAndFencedUntilSupervisorExpiry(t *testing
 	t.Parallel()
 	ctx := context.Background()
 	database := openMigratedDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	repository := NewAdapterRepository(database)
+	repository := NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	claimedAt := time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC)
 	first := testClaimWrite(testRuntimeID, claimedAt)
 
@@ -101,7 +101,7 @@ func TestSQLiteActiveRuntimeTrafficCanRenewOrReleaseOverdueLease(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openMigratedDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	repository := NewAdapterRepository(database)
+	repository := NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	claimedAt := time.Date(2026, 8, 29, 12, 30, 0, 0, time.UTC)
 	first := testClaimWrite(testRuntimeID, claimedAt)
 	if err := repository.ClaimAdapterRuntime(ctx, first); err != nil {
@@ -151,7 +151,7 @@ func TestSQLiteUnknownHeartbeatReplacesCoreEvidenceWithoutTransition(t *testing.
 	t.Parallel()
 	ctx := context.Background()
 	database := openMigratedDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	repository := NewAdapterRepository(database)
+	repository := NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	claimedAt := time.Date(2026, 8, 29, 12, 45, 0, 0, time.UTC)
 	if err := repository.ClaimAdapterRuntime(
 		ctx,
@@ -192,7 +192,7 @@ func TestSQLiteHeartbeatRejectsReturnToUnknownWithTypedError(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openMigratedDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	repository := NewAdapterRepository(database)
+	repository := NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	claimedAt := time.Date(2026, 8, 29, 12, 55, 0, 0, time.UTC)
 	if err := repository.ClaimAdapterRuntime(ctx, testClaimWrite(testRuntimeID, claimedAt)); err != nil {
 		t.Fatal(err)
@@ -218,7 +218,7 @@ func TestSQLiteHeartbeatRefreshesEvidenceWithoutFabricatingTransitions(t *testin
 	t.Parallel()
 	ctx := context.Background()
 	database := openMigratedDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	repository := NewAdapterRepository(database)
+	repository := NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	claimedAt := time.Date(2026, 8, 29, 13, 0, 0, 0, time.UTC)
 	claimErr := repository.ClaimAdapterRuntime(
 		ctx,
@@ -303,7 +303,7 @@ func TestSQLiteReleaseAndExpiryPersistOfflineHealth(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openMigratedDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	repository := NewAdapterRepository(database)
+	repository := NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	claimedAt := time.Date(2026, 8, 29, 14, 0, 0, 0, time.UTC)
 	first := testClaimWrite(testRuntimeID, claimedAt)
 	if err := repository.ClaimAdapterRuntime(ctx, first); err != nil {

@@ -115,22 +115,55 @@ func (q *Queries) GetCommand(ctx context.Context, arg GetCommandParams) (Command
 	return i, err
 }
 
-const interruptActiveCommands = `-- name: InterruptActiveCommands :execrows
+const interruptActiveCommands = `-- name: InterruptActiveCommands :many
 UPDATE commands
 SET status = 'interrupted', completed_at = ?, failure_code = 'core_restarted'
 WHERE status IN ('requested', 'accepted')
+RETURNING id, entity_id, adapter_id, runtime_id, operation, parameters_json,
+          correlation_id, status, requested_at, deadline_at, accepted_at,
+          completed_at, outcome_observation_id, failure_code
 `
 
 type InterruptActiveCommandsParams struct {
 	CompletedAt sql.NullString
 }
 
-func (q *Queries) InterruptActiveCommands(ctx context.Context, arg InterruptActiveCommandsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, interruptActiveCommands, arg.CompletedAt)
+func (q *Queries) InterruptActiveCommands(ctx context.Context, arg InterruptActiveCommandsParams) ([]Command, error) {
+	rows, err := q.db.QueryContext(ctx, interruptActiveCommands, arg.CompletedAt)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected()
+	defer rows.Close()
+	var items []Command
+	for rows.Next() {
+		var i Command
+		if err := rows.Scan(
+			&i.ID,
+			&i.EntityID,
+			&i.AdapterID,
+			&i.RuntimeID,
+			&i.Operation,
+			&i.ParametersJson,
+			&i.CorrelationID,
+			&i.Status,
+			&i.RequestedAt,
+			&i.DeadlineAt,
+			&i.AcceptedAt,
+			&i.CompletedAt,
+			&i.OutcomeObservationID,
+			&i.FailureCode,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listCommandsAfter = `-- name: ListCommandsAfter :many

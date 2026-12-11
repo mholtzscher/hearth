@@ -34,19 +34,6 @@ const (
 	mcpVersion = "1.0.0"
 )
 
-// CommandAdmissionChecker is the narrow readiness seam for Command
-// admission. It stays separate from the broad Devices API so HTTP handlers
-// can never bypass admission.
-type CommandAdmissionChecker interface {
-	CommandAdmissionOpen() bool
-}
-
-// OperationAdmissionChecker keeps readiness separate from operation APIs.
-// Automation and Function services each supply their own independent gate.
-type OperationAdmissionChecker interface {
-	AdmissionOpen() bool
-}
-
 // newMCPServer builds the Core MCP catalog. Application assembly builds it
 // before the agent, which bridges these tools alongside its own native tools.
 // A nil logger routes MCP diagnostics to [slog.Default].
@@ -72,8 +59,11 @@ func newMCPServer(
 // newHTTPHandler assembles the Core HTTP, Huma, SSE, and MCP surfaces from the
 // services and the already-built MCP catalog. Each module registers its own
 // protocol contracts on the shared listener. A nil agent registers no agent
-// routes and keeps readiness closed; production always builds the required agent.
-// logger supplies component-scoped HTTP diagnostics without access logging.
+// routes; production always builds the required agent. readiness is the single
+// assembled check shared with the hearth.core.ready gauge, so /readyz and the
+// gauge agree on dependency and admission state; the concrete type keeps a
+// bare dependency checker out of `/readyz`. logger supplies
+// component-scoped HTTP diagnostics without access logging.
 func newHTTPHandler(
 	logger *slog.Logger,
 	devices deviceshttp.Devices,
@@ -82,10 +72,7 @@ func newHTTPHandler(
 	adapters adaptershttp.Adapters,
 	functions adaptershttp.Functions,
 	agentOperations agent.Operations,
-	readiness ReadinessChecker,
-	commandAdmission CommandAdmissionChecker,
-	automationAdmission OperationAdmissionChecker,
-	functionAdmission OperationAdmissionChecker,
+	readiness *CoreReadiness,
 	mcpServer *mcpapi.Server,
 	views *dashboards.Service,
 	householdSettings household.Settings,
@@ -99,17 +86,11 @@ func newHTTPHandler(
 	router.GET("/healthz", func(ctx *echo.Context) error {
 		return ctx.JSON(http.StatusOK, map[string]string{statusField: "ok"})
 	})
-	// Readiness requires the broker and persistence resources, both consumer
-	// lifecycles, and Command, Automation, Function, and Agent admission gates. A notification
-	// write failure does not add a remembered readiness fault. Automation admission
-	// is checked beside Command admission because a manual or fact-driven Run needs a
-	// device Command to take effect, and Agent admission is checked because an
-	// agent turn drives those same Device Commands through the MCP catalog.
+	// Readiness is one assembled check for dependencies and admission, shared
+	// with hearth.core.ready. The response stays a bare status: the gauge, not
+	// this endpoint, carries the fixed reason.
 	router.GET("/readyz", func(ctx *echo.Context) error {
-		if readiness == nil || readiness.Check(ctx.Request().Context()) != nil || commandAdmission == nil ||
-			!commandAdmission.CommandAdmissionOpen() || automationAdmission == nil ||
-			!automationAdmission.AdmissionOpen() || agentOperations == nil ||
-			!agentOperations.AdmissionOpen() || functionAdmission == nil || !functionAdmission.AdmissionOpen() {
+		if readiness == nil || readiness.Check(ctx.Request().Context()) != nil {
 			return ctx.JSON(http.StatusServiceUnavailable, map[string]string{statusField: "not_ready"})
 		}
 		return ctx.JSON(http.StatusOK, map[string]string{statusField: "ready"})

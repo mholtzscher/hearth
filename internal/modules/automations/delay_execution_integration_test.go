@@ -38,7 +38,9 @@ func delayService(
 ) (*automations.Service, *delayWriteRepository) {
 	t.Helper()
 	database := openAutomationDatabase(t)
-	repository := &delayWriteRepository{Repository: automationssqlite.NewAutomationRepository(database, dependencies)}
+	repository := &delayWriteRepository{
+		Repository: automationssqlite.NewAutomationRepository(database, dependencies, automations.DiscardRunCompleted),
+	}
 	service := automations.NewService(repository, scripted, dependencies)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

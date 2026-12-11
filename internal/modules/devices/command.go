@@ -9,8 +9,6 @@ import (
 	"log/slog"
 	"time"
 
-	"go.opentelemetry.io/otel/attribute"
-
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/process/lifecycle"
 )
@@ -314,7 +312,6 @@ func (service *Service) runCommand(
 		recordObservationArrived(awaitSpan, result)
 		return commandOutcome{result: result}
 	case <-ctx.Done():
-		awaitSpan.SetAttributes(attribute.String("error.type", string(CommandFailureOutcomeTimeout)))
 		completedAt, nowErr := service.now()
 		if nowErr != nil {
 			return service.failCommand(
