@@ -71,14 +71,11 @@ func (service *Service) executeCommand(
 		return false
 	}
 	switch outcome := completion.(type) {
-	case CommandFailed:
-		service.logRunCompleted(ctx, run.ID, FailedRun{FailureCode: outcome.FailureCode})
-		return false
-	case CommandInterrupted:
-		service.logRunCompleted(ctx, run.ID, InterruptedRun{FailureCode: outcome.FailureCode})
-		return false
 	case CommandSucceeded:
 		return true
+	case CommandFailed, CommandInterrupted:
+		service.recordStepOutcome(ctx, run.ID, CommandExecutionDetails{State: outcome})
+		return false
 	default:
 		service.interruptRunExecutorFault(ctx, run.ID, stepID)
 		return false

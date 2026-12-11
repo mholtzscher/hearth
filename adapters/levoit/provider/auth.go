@@ -50,7 +50,7 @@ func (c *client) authentication(ctx context.Context, refresh bool) (authSession,
 		return session, nil
 	}
 	switch failureCode(err) {
-	case "authentication_rejected", reasonUnsupportedAuth:
+	case reasonAuthenticationRejected, reasonUnsupportedAuth:
 		c.blocked = failureCode(err)
 	default:
 		c.nextLogin = c.now().Add(time.Minute)

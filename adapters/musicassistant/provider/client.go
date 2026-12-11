@@ -95,6 +95,15 @@ type rpcRequest struct {
 	Args      any    `json:"args"`
 }
 
+// modeledProviderFailure reports whether err is a provider response the domain
+// models: a 4xx rejection, throttle, or credential problem. A 408 request
+// timeout, a 5xx response, and a transport failure stay faults.
+func modeledProviderFailure(err error) bool {
+	status, ok := errors.AsType[statusError](err)
+	return ok && status >= http.StatusBadRequest && status < http.StatusInternalServerError &&
+		status != http.StatusRequestTimeout
+}
+
 func (c *Client) call(ctx context.Context, id, command string, args, result any) error {
 	body, err := json.Marshal(rpcRequest{MessageID: id, Command: command, Args: args})
 	if err != nil {

@@ -83,6 +83,7 @@ func (service *Service) executeNotification(
 		service.interruptRunExecutorFault(ctx, run.ID, stepID)
 		return false
 	}
+	service.recordStepOutcome(ctx, run.ID, NotificationExecutionDetails{AttemptID: id, State: terminal})
 	_, succeeded := terminal.(NotificationSucceeded)
 	return succeeded
 }

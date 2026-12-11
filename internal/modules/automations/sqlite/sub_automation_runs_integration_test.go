@@ -46,7 +46,7 @@ func TestCompleteSubAutomationRejectsUnavailableOrMismatchedChildEvidence(t *tes
 			run := admitted.(automations.Run)
 			initializeStorageRun(t, repo, run)
 			input := automations.SubAutomationStepInput{ParentRunID: run.ID, StepID: "call"}
-			linked, err := repo.AdmitSubAutomationRun(ctx, input, devices.EntityStateSnapshot{}, at)
+			linked, _, err := repo.AdmitSubAutomationRun(ctx, input, devices.EntityStateSnapshot{}, at)
 			if err != nil || linked == nil {
 				t.Fatalf("admission = %#v, %v", linked, err)
 			}
@@ -151,7 +151,7 @@ func TestSimultaneousSubAutomationAdmissionsAllowOnlyOneChild(t *testing.T) {
 				results <- result{index: i, err: context.Cause(ctx)}
 				return
 			}
-			childRun, admitErr := repo.AdmitSubAutomationRun(
+			childRun, _, admitErr := repo.AdmitSubAutomationRun(
 				ctx,
 				automations.SubAutomationStepInput{ParentRunID: runs[i].ID, StepID: "call"},
 				devices.EntityStateSnapshot{},
@@ -245,11 +245,11 @@ func TestSubAutomationAdmissionLinksAtomicallyAndRefusesUnverifiedCompletion(t *
 	run := admitted.(automations.Run)
 	initializeStorageRun(t, repo, run)
 	input := automations.SubAutomationStepInput{ParentRunID: run.ID, StepID: "call"}
-	linked, err := repo.AdmitSubAutomationRun(ctx, input, devices.EntityStateSnapshot{}, time.Now().UTC())
+	linked, _, err := repo.AdmitSubAutomationRun(ctx, input, devices.EntityStateSnapshot{}, time.Now().UTC())
 	if err != nil || linked == nil {
 		t.Fatalf("admission = %#v, %v", linked, err)
 	}
-	if _, err = repo.AdmitSubAutomationRun(ctx, input, devices.EntityStateSnapshot{}, time.Now().UTC()); err == nil {
+	if _, _, err = repo.AdmitSubAutomationRun(ctx, input, devices.EntityStateSnapshot{}, time.Now().UTC()); err == nil {
 		t.Fatal("duplicate reach admitted")
 	}
 	if _, err = repo.CompleteSubAutomationStep(ctx, input, time.Now().UTC()); err == nil {
@@ -324,7 +324,7 @@ func TestSubAutomationAdmissionRollbackOnParentEvidenceFailure(t *testing.T) {
 		database,
 		`CREATE TRIGGER fail_sub_automation BEFORE INSERT ON automation_step_executions WHEN NEW.kind = 'sub_automation' BEGIN SELECT RAISE(ABORT, 'injected'); END`,
 	)
-	if _, err = repo.AdmitSubAutomationRun(
+	if _, _, err = repo.AdmitSubAutomationRun(
 		ctx,
 		automations.SubAutomationStepInput{ParentRunID: run.ID, StepID: "call"},
 		devices.EntityStateSnapshot{},
@@ -372,7 +372,7 @@ func TestRecoveryDoesNotContinueCompletedChildInvocation(t *testing.T) {
 	}
 	run := result.(automations.Run)
 	initializeStorageRun(t, repo, run)
-	linked, err := repo.AdmitSubAutomationRun(
+	linked, _, err := repo.AdmitSubAutomationRun(
 		ctx,
 		automations.SubAutomationStepInput{ParentRunID: run.ID, StepID: "call"},
 		devices.EntityStateSnapshot{},
@@ -452,7 +452,7 @@ func TestSubAutomationConditionSkipAndMissingTarget(t *testing.T) {
 			if test.name == "false" {
 				snapshot = stateSnapshotWith(presentStateEntry(t, entity, `{"level":1}`, admissionNow))
 			}
-			admitted, err := repo.AdmitSubAutomationRun(
+			admitted, _, err := repo.AdmitSubAutomationRun(
 				ctx,
 				automations.SubAutomationStepInput{ParentRunID: run.ID, StepID: "call"},
 				snapshot,

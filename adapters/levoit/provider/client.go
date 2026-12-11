@@ -15,17 +15,19 @@ import (
 )
 
 const (
-	apiOrigin                 = "https://smartapi.vesync.com"
-	inventoryPath             = "/cloud/v1/deviceManaged/devices"
-	bypassPath                = "/cloud/v2/deviceManaged/bypassV2" //nolint:gosec // Protocol path, not a credential.
-	appVersion                = "5.6.60"
-	maximumResponseBytes      = 1024 * 1024
-	requestTimeout            = 5 * time.Second
-	reasonInvalidResponse     = "invalid_response"
-	reasonProviderUnavailable = "provider_unavailable"
-	reasonProviderThrottled   = "provider_throttled"
-	reasonSessionExpired      = "session_expired"
-	reasonUnsupportedAuth     = "unsupported_authentication"
+	apiOrigin                    = "https://smartapi.vesync.com"
+	inventoryPath                = "/cloud/v1/deviceManaged/devices"
+	bypassPath                   = "/cloud/v2/deviceManaged/bypassV2" //nolint:gosec // Protocol path, not a credential.
+	appVersion                   = "5.6.60"
+	maximumResponseBytes         = 1024 * 1024
+	requestTimeout               = 5 * time.Second
+	reasonInvalidResponse        = "invalid_response"
+	reasonProviderUnavailable    = "provider_unavailable"
+	reasonProviderThrottled      = "provider_throttled"
+	reasonSessionExpired         = "session_expired"
+	reasonUnsupportedAuth        = "unsupported_authentication"
+	reasonAuthenticationRejected = "authentication_rejected"
+	reasonDeviceOffline          = "device_offline"
 )
 
 type providerError struct {

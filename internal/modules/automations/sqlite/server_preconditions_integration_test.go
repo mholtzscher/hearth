@@ -58,7 +58,7 @@ func TestCoreMetadataPreconditionsAreNotInvalidInput(t *testing.T) {
 			_, _, e := repository.AdmitDueHeldStates(ctx, devices.EntityStateSnapshot{}, at, time.Time{}, 1)
 			return e
 		},
-		"interruption time": func() error { return repository.InterruptRun(ctx, runID, time.Time{}) },
+		"interruption time": func() error { _, e := repository.InterruptRun(ctx, runID, time.Time{}); return e },
 		"startup recovery time": func() error {
 			return repository.InterruptActiveRuns(ctx, time.Time{}, automations.FailureCoreRestarted)
 		},
@@ -105,7 +105,7 @@ func TestCoreMetadataChecksPreserveInputValidation(t *testing.T) {
 			return e
 		},
 		"retention limit":       func() error { _, e := repository.DeleteHistoryBefore(ctx, time.Time{}, 0); return e },
-		"interruption identity": func() error { return repository.InterruptRun(ctx, "bad", time.Time{}) },
+		"interruption identity": func() error { _, e := repository.InterruptRun(ctx, "bad", time.Time{}); return e },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

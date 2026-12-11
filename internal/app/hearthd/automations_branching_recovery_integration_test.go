@@ -72,10 +72,10 @@ func (repository *branchingDecisionBarrier) InterruptRun(
 	ctx context.Context,
 	id automations.RunID,
 	at time.Time,
-) error {
+) (bool, error) {
 	repository.interrupts.Add(1)
 	if repository.interruptErr != nil {
-		return repository.interruptErr
+		return false, repository.interruptErr
 	}
 	return repository.Repository.InterruptRun(ctx, id, at)
 }

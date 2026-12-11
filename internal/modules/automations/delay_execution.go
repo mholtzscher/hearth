@@ -78,11 +78,13 @@ func (service *Service) interruptDelay(ctx context.Context, runID RunID, stepID 
 		service.interruptRunExecutorFault(ctx, runID, stepID)
 		return
 	}
-	err := service.completeDelay(ctx, runID, stepID, DelayInterrupted{
+	state := DelayInterrupted{
 		CompletedAt: service.dependencies.Now().UTC(),
 		FailureCode: code,
-	})
-	if err != nil {
-		service.interruptRunExecutorFault(ctx, runID, stepID)
 	}
+	if err := service.completeDelay(ctx, runID, stepID, state); err != nil {
+		service.interruptRunExecutorFault(ctx, runID, stepID)
+		return
+	}
+	service.recordStepOutcome(ctx, runID, DelayExecutionDetails{State: state})
 }

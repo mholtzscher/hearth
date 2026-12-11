@@ -27,6 +27,9 @@ const (
 	commandQueueLimit = 16
 	// commandWriteTimeout bounds one command frame write.
 	commandWriteTimeout = 2 * time.Second
+	// commandDeadlineCode is the fixed code for a write that outlived the
+	// Command deadline rather than the write timeout.
+	commandDeadlineCode = "command_deadline"
 )
 
 // commandRequest is one Command submitted by the SDK handler goroutine. The worker always answers it once.
@@ -185,18 +188,21 @@ func writeCommand(ctx context.Context, gen *generation, attempt *commandAttempt)
 			time.Since(attempt.request.queuedAt).Milliseconds(),
 		))
 	}
-	sendContext, cancel := context.WithDeadline(
-		writeContext,
-		earlierDeadline(attempt.request.deadline, time.Now().Add(commandWriteTimeout)),
-	)
+	deadline := earlierDeadline(attempt.request.deadline, time.Now().Add(commandWriteTimeout))
+	sendContext, cancel := context.WithDeadline(writeContext, deadline)
 	err := gen.conn.Send(sendContext, attempt.native)
 	cancel()
-	if err != nil {
+	switch {
+	case err == nil:
+		adapter.EndCycle(span, "")
+	case errors.Is(err, context.DeadlineExceeded) && deadline.Equal(attempt.request.deadline):
+		// The Command's own deadline ended the write, so the Command expired
+		// before the frame could be confirmed.
+		adapter.EndCycleModeled(span, commandDeadlineCode)
+	default:
 		adapter.EndCycle(span, "command_write_failed")
-		return err
 	}
-	adapter.EndCycle(span, "")
-	return nil
+	return err
 }
 
 // ESPHome discards effect changes while off. Check at dispatch, after earlier FIFO work has refreshed the cache.

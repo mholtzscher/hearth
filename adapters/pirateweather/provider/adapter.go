@@ -97,7 +97,9 @@ func (a *Adapter) poll(ctx context.Context, ids map[string]string, trigger strin
 	ctx, span := adapter.StartCycle(ctx, "adapter.poll", attribute.String("hearth.poll.trigger", trigger))
 	published, failure, err := a.acquire(ctx, ids)
 	span.SetAttributes(attribute.Int("hearth.poll.observations", published))
-	adapter.FinishCycle(ctx, span, failure)
+	// A throttle or a rejected credential is an expected provider response, not
+	// a fault the operator must act on.
+	adapter.FinishCycle(ctx, span, failure, reasonProviderThrottled, reasonProviderAuthentication)
 	return err
 }
 

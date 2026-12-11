@@ -35,15 +35,16 @@ func TestInterruptRunAtomicScopedAndIdempotent(t *testing.T) {
 				`CREATE TRIGGER reject_scoped_parent BEFORE UPDATE ON automation_history BEGIN SELECT RAISE(ABORT, 'parent unavailable'); END`,
 			)
 			completedAt := at.Add(time.Hour)
-			if err := repository.InterruptRun(ctx, run.ID, completedAt); err == nil {
+			if _, err := repository.InterruptRun(ctx, run.ID, completedAt); err == nil {
 				t.Fatal("parent failure was ignored")
 			}
 			if got := retainedStorageRun(t, repository, record, run); !reflect.DeepEqual(got, before) {
 				t.Fatal("failed transaction partially interrupted evidence")
 			}
 			mustExec(t, database, `DROP TRIGGER reject_scoped_parent`)
-			if err := repository.InterruptRun(ctx, run.ID, completedAt); err != nil {
-				t.Fatal(err)
+			changed, err := repository.InterruptRun(ctx, run.ID, completedAt)
+			if err != nil || !changed {
+				t.Fatalf("interruption changed=%v err=%v, want the running Run interrupted", changed, err)
 			}
 			got := retainedStorageRun(t, repository, record, run)
 			if got.ValueInitialization == nil {
@@ -193,15 +194,16 @@ func assertScopedInterruptionIdempotent(
 	at time.Time,
 ) {
 	t.Helper()
-	if err := repository.InterruptRun(t.Context(), got.ID, at.Add(time.Hour)); err != nil {
-		t.Fatal(err)
+	if changed, err := repository.InterruptRun(t.Context(), got.ID, at.Add(time.Hour)); err != nil || changed {
+		t.Fatalf("repeated interruption changed=%v err=%v, want a no-op", changed, err)
 	}
 	absent, err := automations.NewRunID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = repository.InterruptRun(t.Context(), absent, at); err != nil {
-		t.Fatalf("absent Run interruption = %v", err)
+	changed, err := repository.InterruptRun(t.Context(), absent, at)
+	if err != nil || changed {
+		t.Fatalf("absent Run interruption changed=%v err=%v, want a no-op", changed, err)
 	}
 	if again := retainedStorageRun(t, repository, record, got); !reflect.DeepEqual(again, got) {
 		t.Fatal("repeated cleanup rewrote terminal history")
@@ -230,8 +232,8 @@ func assertScopedTerminalRunPreserved(
 		t.Fatal(err)
 	}
 	terminal := retainedStorageRun(t, repository, record, run)
-	if err := repository.InterruptRun(t.Context(), run.ID, at); err != nil {
-		t.Fatal(err)
+	if changed, err := repository.InterruptRun(t.Context(), run.ID, at); err != nil || changed {
+		t.Fatalf("terminal interruption changed=%v err=%v, want a no-op", changed, err)
 	}
 	if after := retainedStorageRun(t, repository, record, run); !reflect.DeepEqual(after, terminal) {
 		t.Fatal("cleanup overwrote already-successful Run")

@@ -28,7 +28,7 @@ func (z2m *Adapter) runConnection(ctx context.Context, generation uint64) (synch
 	)
 	defer func() {
 		if span.IsRecording() {
-			adapter.EndCycle(span, cycleErrorCode(err))
+			adapter.FinishCycle(ctx, span, cycleErrorCode(err))
 		}
 	}()
 
@@ -91,6 +91,7 @@ func (z2m *Adapter) runConnection(ctx context.Context, generation uint64) (synch
 			}
 			if state.ready() && state.dirty {
 				if err = z2m.reconcile(
+					ctx,
 					connectionContext,
 					generation,
 					connection,

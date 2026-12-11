@@ -128,7 +128,12 @@ func (a *Adapter) cycle(ctx context.Context, trigger string) error {
 		failure = sdkFailureCode
 	}
 	span.SetAttributes(attribute.Int("hearth.poll.observations", published))
-	adapter.FinishCycle(ctx, span, failure)
+	// A throttle, an expired session, a rejected credential, or an offline
+	// purifier is an expected provider response, not a fault the operator must
+	// act on.
+	adapter.FinishCycle(ctx, span, failure,
+		reasonProviderThrottled, reasonSessionExpired, reasonUnsupportedAuth, reasonAuthenticationRejected,
+		reasonDeviceOffline)
 	return err
 }
 
@@ -210,7 +215,7 @@ func (a *Adapter) pollDevice(ctx context.Context, runtime *deviceRuntime, d devi
 		return 0, sdkFailureCode, err
 	}
 	if !d.Online {
-		return 0, "", a.unavailable(ctx, runtime, "device_offline")
+		return 0, "", a.unavailable(ctx, runtime, reasonDeviceOffline)
 	}
 	report, err := a.client.status(ctx, d)
 	if ctx.Err() != nil {

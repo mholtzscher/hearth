@@ -1,6 +1,8 @@
 // Package telemetry installs the process-wide OpenTelemetry TracerProvider,
-// LoggerProvider, and MeterProvider shared by every Hearth executable. The standard OTEL_* environment variables
-// are its only configuration; see docs/guides/telemetry.md.
+// LoggerProvider, and MeterProvider shared by every Hearth executable. Export
+// is configured only by the standard OTEL_* environment variables; Core's one
+// exception is its unmatched-fact span sampling ratio. See
+// docs/guides/telemetry.md.
 package telemetry
 
 import (

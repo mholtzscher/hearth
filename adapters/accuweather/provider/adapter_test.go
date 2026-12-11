@@ -19,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
@@ -310,9 +311,10 @@ func TestPlanWithoutAllergyDataIsUnhealthy(t *testing.T) {
 //nolint:paralleltest // Replaces the process-wide TracerProvider.
 func TestPollTracesOneCycle(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	// Restoring the original global delegate cannot detach a provider once
+	// set, so install a no-op one.
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 
 	pollOnce(t, forecastBody(t, time.Now(), allPollen()))
 	var pollSpan sdktrace.ReadOnlySpan
@@ -343,4 +345,46 @@ func spanAttributes(entries []attribute.KeyValue) map[attribute.Key]attribute.Va
 		values[entry.Key] = entry.Value
 	}
 	return values
+}
+
+// TestThrottledPollDoesNotFailSpan protects modeled provider failures: a
+// throttled poll records error.type without an Error status, because a
+// throttle is an expected provider response.
+//
+//nolint:paralleltest // Replaces the process-wide TracerProvider.
+func TestThrottledPollDoesNotFailSpan(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
+	// Restoring the original global delegate cannot detach a provider once
+	// set, so install a no-op one.
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
+
+	session := &recordingSession{}
+	source := &provider{forecast: func() *http.Response {
+		return response(http.StatusTooManyRequests, "")
+	}}
+	instance, err := New(session, testConfig(), "secret", source, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := instance.register(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = instance.poll(t.Context(), ids, pollTriggerSchedule)
+
+	var pollSpan sdktrace.ReadOnlySpan
+	for _, span := range recorder.Ended() {
+		if span.Name() == "adapter.poll" {
+			pollSpan = span
+		}
+	}
+	if pollSpan == nil {
+		t.Fatal("missing poll span")
+	}
+	attrs := spanAttributes(pollSpan.Attributes())
+	if attrs["hearth.outcome"].AsString() != "failed" ||
+		attrs["error.type"].AsString() != reasonProviderThrottled || pollSpan.Status().Code != codes.Unset {
+		t.Fatalf("attributes = %v, status = %v", pollSpan.Attributes(), pollSpan.Status())
+	}
 }

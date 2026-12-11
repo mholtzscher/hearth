@@ -400,12 +400,13 @@ func (c *runtimeCoordinator) finishWork() error {
 }
 
 // endChainSpan records the chain's outcome and ends its poll span, if the
-// chain has one.
+// chain has one. The chain context is the run context, so shutdown ends the
+// span as cancelled instead of as a success.
 func (c *runtimeCoordinator) endChainSpan(chain *workChain) {
 	if chain.span == nil {
 		return
 	}
-	adapter.EndCycle(chain.span, chain.failureCode)
+	adapter.FinishCycle(chain.ctx, chain.span, chain.failureCode)
 	chain.span = nil
 }
 

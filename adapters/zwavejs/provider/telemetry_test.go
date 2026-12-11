@@ -3,6 +3,7 @@ package zwavejs //nolint:testpackage // Telemetry tests exercise the private spa
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -11,15 +12,19 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace/noop"
+
+	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
 // recordSpans replaces the process-wide TracerProvider and records every ended span.
 func recordSpans(t *testing.T) *tracetest.SpanRecorder {
 	t.Helper()
 	recorder := tracetest.NewSpanRecorder()
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	// Restoring the original global delegate cannot detach a provider once
+	// set, so install a no-op one.
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 	return recorder
 }
 
@@ -156,5 +161,52 @@ func TestCommandWriteSpanJoinsHandlerTrace(t *testing.T) {
 	}
 	if span.Status().Code != codes.Unset {
 		t.Fatalf("write status = %v, want unset", span.Status())
+	}
+}
+
+// TestCommandWriteSpanOutcomes protects node.set_value span classification: refused and rejected writes are modeled
+// failures with their own codes, an expired Command is a modeled ambiguous write, shutdown cancellation is not a
+// failure, and a transport fault keeps Error status.
+//
+//nolint:paralleltest // Replaces the process-wide TracerProvider.
+func TestCommandWriteSpanOutcomes(t *testing.T) {
+	recorder := recordSpans(t)
+	shutdown, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, test := range []struct {
+		name      string
+		shutdown  context.Context
+		err       error
+		outcome   string
+		errorType string
+		status    codes.Code
+	}{
+		{name: "success", shutdown: context.Background(), outcome: "succeeded", status: codes.Unset},
+		{name: "refused", shutdown: context.Background(), err: &setValueRefusedError{Status: setValueStatusNoDeviceSupport},
+			outcome: "failed", errorType: codeSetValueRefused, status: codes.Unset},
+		{name: "rejected", shutdown: context.Background(), err: &upstreamRejectionError{ErrorCode: "zwave_error"},
+			outcome: "failed", errorType: codeUpstreamRejected, status: codes.Unset},
+		{name: "deadline", shutdown: context.Background(), err: context.DeadlineExceeded,
+			outcome: "failed", errorType: codeAmbiguousSetValue, status: codes.Unset},
+		{name: "shutdown cancellation", shutdown: shutdown, err: context.Canceled,
+			outcome: "cancelled", status: codes.Unset},
+		{name: "transport fault", shutdown: context.Background(), err: errors.New("synthetic transport failure"),
+			outcome: "failed", errorType: codeUpstreamConnectionFailed, status: codes.Error},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, span := adapter.StartCycle(context.Background(), "adapter.command.write")
+			finishCommandWrite(test.shutdown, span, test.err)
+
+			spans := recorder.Ended()
+			ended := spans[len(spans)-1]
+			attributes := make(map[string]string, len(ended.Attributes()))
+			for _, attr := range ended.Attributes() {
+				attributes[string(attr.Key)] = attr.Value.AsString()
+			}
+			if attributes["hearth.outcome"] != test.outcome || attributes["error.type"] != test.errorType ||
+				ended.Status().Code != test.status {
+				t.Fatalf("span = %v, attributes = %v", ended.Status(), attributes)
+			}
+		})
 	}
 }

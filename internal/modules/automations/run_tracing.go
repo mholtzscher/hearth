@@ -60,12 +60,12 @@ func startStepSpan(ctx context.Context, step Step) (context.Context, trace.Span)
 // because a failed Command or branch is a modeled outcome.
 func recordRunOutcome(ctx context.Context, outcome RunOutcome) {
 	status := string(RunOutcomeStatus(outcome))
-	runCounter().Add(context.Background(), 1, metric.WithAttributes(attribute.String("hearth.outcome", status)))
 	attrs := []attribute.KeyValue{attribute.String("hearth.outcome", status)}
 	code := RunOutcomeFailureCode(outcome)
 	if code != nil {
 		attrs = append(attrs, attribute.String("error.type", *code))
 	}
+	runCounter().Add(context.Background(), 1, metric.WithAttributes(attrs...))
 	mark := func(span trace.Span) {
 		span.SetAttributes(attrs...)
 		if code != nil && *code == FailureExecutorFault {
@@ -91,14 +91,16 @@ func endStepSpan(span trace.Span, continued bool) {
 // the global MeterProvider.
 //
 //nolint:gochecknoglobals // Built once on the global MeterProvider, which is itself process-wide.
-var runCounter = sync.OnceValue(func() metric.Int64Counter {
+var runCounter = sync.OnceValue(newRunCounter)
+
+func newRunCounter() metric.Int64Counter {
 	counter, err := otel.Meter(tracerName).Int64Counter("hearth.automation.runs",
 		metric.WithDescription("Terminal Automation Runs by outcome."), metric.WithUnit("{run}"))
 	if err != nil {
 		return noop.Int64Counter{}
 	}
 	return counter
-})
+}
 
 func stepKindOf(body StepBody) StepKind {
 	switch body.(type) {

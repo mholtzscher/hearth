@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"slices"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -31,8 +32,7 @@ func StartCycle(ctx context.Context, name string, attrs ...attribute.KeyValue) (
 // recorded.
 func EndCycle(span trace.Span, errorType string) {
 	if errorType == "" {
-		span.SetAttributes(attribute.String("hearth.outcome", "succeeded"))
-		span.End()
+		endCycleSucceeded(span)
 		return
 	}
 	span.SetAttributes(attribute.String("hearth.outcome", "failed"), attribute.String("error.type", errorType))
@@ -40,14 +40,44 @@ func EndCycle(span trace.Span, errorType string) {
 	span.End()
 }
 
+// EndCycleModeled records a modeled failure and ends the span. errorType is
+// required and must be a fixed code. A modeled failure is one the domain
+// already represents, such as a provider rejection, a throttle, or an expired
+// Command deadline: it records hearth.outcome "failed" and error.type without
+// setting Error status, because the operator need not act on it. Error text is
+// never recorded.
+func EndCycleModeled(span trace.Span, errorType string) {
+	span.SetAttributes(attribute.String("hearth.outcome", "failed"), attribute.String("error.type", errorType))
+	span.End()
+}
+
 // FinishCycle ends the span like EndCycle, except that work whose context was
 // canceled, such as at shutdown, records hearth.outcome "cancelled" instead of
-// a failure: cancellation is not a fault.
-func FinishCycle(ctx context.Context, span trace.Span, errorType string) {
+// a failure: cancellation is not a fault. A failure whose errorType appears in
+// modeled is a modeled failure and keeps no Error status, so a caller passes
+// the expected provider codes, such as a throttle or a rejected credential.
+func FinishCycle(ctx context.Context, span trace.Span, errorType string, modeled ...string) {
 	if ctx.Err() != nil {
-		span.SetAttributes(attribute.String("hearth.outcome", "cancelled"))
-		span.End()
+		endCycleCancelled(span)
 		return
 	}
-	EndCycle(span, errorType)
+	if errorType == "" {
+		endCycleSucceeded(span)
+		return
+	}
+	span.SetAttributes(attribute.String("hearth.outcome", "failed"), attribute.String("error.type", errorType))
+	if !slices.Contains(modeled, errorType) {
+		span.SetStatus(codes.Error, errorType)
+	}
+	span.End()
+}
+
+func endCycleSucceeded(span trace.Span) {
+	span.SetAttributes(attribute.String("hearth.outcome", "succeeded"))
+	span.End()
+}
+
+func endCycleCancelled(span trace.Span) {
+	span.SetAttributes(attribute.String("hearth.outcome", "cancelled"))
+	span.End()
 }

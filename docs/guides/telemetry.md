@@ -2,17 +2,20 @@
 
 **Traces show where an operation spent its time across Core, NATS, SQLite, and Adapters; the logs written inside it sit beside them, and metrics show the state the system is in.**
 
-Every Hearth executable can export OpenTelemetry traces, logs, and metrics over OTLP. The
-household deployment sends both to ClickStack, and coding agents query them
-through ClickStack's MCP endpoint. Hearth itself stores no telemetry. For why,
-see [ADR 0030](../adr/0030-export-telemetry-to-an-external-otlp-backend.md).
+Every Hearth executable can export OpenTelemetry traces, logs, and metrics over
+OTLP. The intended household deployment sends all three to ClickStack, and
+coding agents query them through ClickStack's MCP endpoint. Hearth itself
+stores no telemetry. For why, see
+[ADR 0030](../adr/0030-export-telemetry-to-an-external-otlp-backend.md);
+[ADR 0031](../adr/0031-allow-core-unmatched-fact-sampling.md) records Core's
+sampling exception.
 
 ## Turn telemetry on
 
 Telemetry is off unless an OTLP endpoint is set. With no endpoint, the
-executables install no tracer or log exporter and behave exactly as before. Set
-the standard OpenTelemetry variables in the environment of `hearthd`, the
-simulator, and each Adapter, then restart them:
+executables install no tracer, log, or metric exporter and behave exactly as
+before. Set the standard OpenTelemetry variables in the environment of
+`hearthd`, the simulator, and each Adapter, then restart them:
 
 | Variable | Effect |
 | --- | --- |
@@ -28,13 +31,16 @@ simulator, and each Adapter, then restart them:
 | `OTEL_RESOURCE_ATTRIBUTES` | Adds or overrides resource attributes, such as `deployment.environment=wanda` or `service.version=v0.38.0`. |
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Override sampling. The default records every trace (`parentbased_always_on`). |
 
-Hearth adds no YAML keys or flags for telemetry. Each process logs
+Export is configured only by the `OTEL_*` variables above. Core adds one
+telemetry setting of its own: the unmatched-fact sampling ratio described under
+[How traces are shaped](#how-traces-are-shaped). Each process logs
 `telemetry.enabled` at Info once export is installed. If the backend is
-unreachable, the process keeps running, logs `telemetry.export_failed` at Warn on
-the first failure, and logs `telemetry.export_failures` with a count once a
+unreachable, the process keeps running, logs `telemetry.export_failed` at Warn
+on the first failure, and logs `telemetry.export_failures` with a count once a
 minute while failures continue. These records stay on stderr and are never
-exported, and they carry no endpoint or error text. At exit, logs and then
-traces get five seconds in total to flush.
+exported, and they carry no endpoint or error text. At exit, logs flush first
+within half of a five-second budget, then metrics, then traces with whatever
+time remains.
 
 Every span and log carries `service.name` (the binary name),
 `service.instance.id` (new on each start), `service.version`, and `host.name`.
@@ -69,25 +75,30 @@ applies the dashboard and saved searches in `deployments/clickstack`. Rerun
 again; alerts are skipped unless `CLICKSTACK_ALERT_WEBHOOK` names an existing
 webhook. The container is disposable: `mise run clickstack-stop` removes it,
 its data, and the MCP entry. If the simulator stack was already running,
-restart it after `clickstack-start`.
+restart it after `clickstack-start`. The simulator daemons export only while
+the ingestion-key file exists, so starting them without ClickStack leaves
+telemetry off instead of accumulating export failures.
 
 ## Telemetry on wanda
 
-wanda runs a ClickStack all-in-one beside Hearth and keeps 7 days of
-telemetry. Every Hearth process there exports to it with
-`OTEL_EXPORTER_OTLP_ENDPOINT` and an `OTEL_EXPORTER_OTLP_HEADERS` ingestion
-key supplied by a Komodo variable, never committed. Agents reach it through the
-`clickstack-wanda` MCP server in the global OpenCode config.
+The intended household deployment runs a ClickStack all-in-one beside Hearth
+and keeps 7 days of telemetry. This applies once the wanda-stacks change
+lands; until then, only the worktree ClickStack above exists. Every Hearth
+process there would export to it with `OTEL_EXPORTER_OTLP_ENDPOINT` and an
+`OTEL_EXPORTER_OTLP_HEADERS` ingestion key supplied by a Komodo variable,
+never committed. Agents would reach it through the `clickstack-wanda` MCP
+server in the global OpenCode config.
 
-After a deploy, a one-shot run of `web/scripts/clickstack-apply.ts` with
-`CLICKSTACK_MCP_URL`, `CLICKSTACK_ACCESS_KEY`, and `CLICKSTACK_ALERT_WEBHOOK`
-applies the same dashboard and saved searches plus the alerts in
-`deployments/clickstack/alerts`. Alerts run only on wanda, because only it
-names a webhook; the run fails if that webhook does not exist.
+That deployment also applies the same dashboard and saved searches plus the
+alerts in `deployments/clickstack/alerts`, with a one-shot run of
+`web/scripts/clickstack-apply.ts` using `CLICKSTACK_MCP_URL`,
+`CLICKSTACK_ACCESS_KEY`, and `CLICKSTACK_ALERT_WEBHOOK`. Alerts would run
+only on wanda, because only it names a webhook; the run fails if that webhook
+does not exist.
 
-wanda's telemetry holds household identity metadata, such as Entity and Device
-IDs and route templates. Treat it like the database: quote what an answer
-needs, never export or paste raw rows.
+wanda's telemetry would hold household identity metadata, such as Entity and
+Device IDs and route templates. Treat it like the database: quote what an
+answer needs, never export or paste raw rows.
 
 ## Inspect telemetry
 
@@ -100,7 +111,10 @@ walks an agent from a slow operation to the span that caused it.
 
 Every exported log record carries the trace and span of the operation that wrote
 it. On stderr, records written inside a recording span carry `trace_id` and
-`span_id`, so a trace ID from a log capture finds the trace in ClickStack.
+`span_id`, so a trace ID from a log capture finds the trace in ClickStack,
+unless the trace was sampled out. Core exports only a share of unmatched Device
+Fact consume traces, so a log line from one can name a trace ClickStack does not
+hold.
 
 ## How traces are shaped
 
@@ -161,14 +175,51 @@ keep their names, such as `http.route`, `db.query.summary` (the sqlc query
 name), `messaging.system`, and `gen_ai.usage.input_tokens`. Log records keep
 the field names in the [logging guide](logging.md), such as `entity_id`.
 
-Every failed operation sets `error.type` to a fixed code, so
-`SpanAttributes.error.type:*` finds all failures. Only faults the operator must
-act on also set the span's Error status: HTTP 5xx, transport failures, and
-internal errors. An HTTP 4xx sets `error.type` to the status code, and a
-modeled MCP failure, such as an unknown ID, sets it to the tool's failure
-code, without failing the span. A failed SQLite statement sets `error.type`
-to `sqlite_busy`, `sqlite_constraint`, or `sqlite_error` without failing its
-span, because its caller's span already reports the fault.
+Hearth's operation spans record `hearth.outcome`: Commands, Automation Runs
+and the Step that ended one, Agent turns, Adapter cycles, and MCP tool calls.
+The value is operation-specific, such as `observed` or `dispatched` for a
+Command, `completed` for an Agent turn, `succeeded` for a Run or cycle, and
+`accepted` or `rejected` for an Adapter `command.handle`. A Function reply
+records its own status, such as `not_executed` or `unknown`, and an
+interrupted Automation Run records `interrupted` with its failure code.
+
+Failures that Hearth classifies record a fixed `error.type`, so
+`SpanAttributes.error.type:*` finds them; `hearth.outcome=failed` accompanies
+it when the operation has no richer value. A cancellation owned by the caller
+or by shutdown records `hearth.outcome=cancelled` instead, with no
+`error.type` and no Error status. One exception remains: an `agent.tool` call
+cancelled by shutdown still records `tool_call_failed` and fails its span.
+
+Only faults the operator must act on set the span's Error status: HTTP 5xx,
+transport failures, and internal errors. Modeled outcomes, such as an HTTP
+4xx, a rejected Command, a Command that ends without its Observation, or a
+modeled MCP failure such as an unknown ID, record `error.type` without
+failing the span. An HTTP 4xx uses the status code as its code, and MCP
+failures use the tool's failure code. A modeled Command failure uses a
+durable status code, such as `upstream_rejected`, `outcome_timeout`, or
+`entity_unavailable`; a caller deadline uses `caller_deadline_exceeded`.
+Only an unexpected Command failure uses `command_failed` and sets Error
+status.
+
+Adapter poll cycles treat throttling, a rejected request or credential, and an
+expired session as modeled failures. A Command write whose deadline elapses is
+modeled too: Zigbee2MQTT and ESPHome record `command_deadline`, and Z-Wave JS
+records `ambiguous_set_value` because the write may have reached the device.
+A refused or rejected Z-Wave JS write records `set_value_refused` or
+`upstream_rejected`; a Levoit device reported offline records
+`device_offline`, and a Music Assistant 4xx poll records its modeled response
+code.
+
+Boundary spans carry no `hearth.outcome`: HTTP client spans, SQLite statements,
+and NATS client, server, and consumer spans record only `error.type`, with
+Error status for the faults above. Some operation spans do not record an
+outcome yet either: `agent.model.generate`, `agent.turn.queue`, and
+`devices.command.await_observation` when it times out, which records only
+`error.type`.
+
+A failed SQLite statement sets `error.type` to `sqlite_busy`,
+`sqlite_constraint`, or `sqlite_error` without failing its span, because its
+caller's span already reports the fault.
 
 Some work is not traced, to keep traces useful:
 
@@ -197,8 +248,8 @@ are no duplicate request histograms.
 | `hearth.ingest.lag` | Core | Seconds from an Adapter receiving a report to JetStream storing it, by `hearth.adapter.id` and `hearth.fact.family`. |
 | `hearth.adapter.health` | Core | 1 for each Adapter's current `hearth.adapter.health.status`, 0 for the others. |
 | `hearth.adapter.lease.remaining` | Core | Seconds until each Adapter's runtime lease expires. |
-| `hearth.core.ready` | Core | 1 while runtime dependencies are ready, otherwise 0 with `hearth.readiness.reason`, such as `nats_disconnected`. |
-| `hearth.commands`, `hearth.automation.runs`, `hearth.agent.turns` | Core | Finished operations by `hearth.outcome` or `error.type`. |
+| `hearth.core.ready` | Core | 1 while runtime dependencies are ready, otherwise 0 with `hearth.readiness.reason`, such as `nats_disconnected` or `health_relay_unavailable`. |
+| `hearth.commands`, `hearth.automation.runs`, `hearth.agent.turns` | Core | Finished Commands, Automation Runs, and Agent turns by `hearth.outcome` and, on failure, `error.type`. |
 | `gen_ai.client.token.usage` | Core | Tokens per Agent model response by `gen_ai.token.type`. |
 
 Core reads the backlog, consumer, Adapter health, and readiness gauges from
@@ -220,6 +271,14 @@ To add a span:
 - Use the `natswire` helpers (`StartClientSpan`, `StartServerSpan`,
   `StartProducerSpan`, `StartConsumerSpan`, `EndSpan`) at NATS boundaries, so
   trace headers and linking stay consistent.
+- For Adapter-initiated work, use the cycle helpers in `sdk/adapter`:
+  `StartCycle` starts the span. `EndCycle` ends it with `succeeded` or, given
+  a code, `failed` plus `error.type` and Error status. `EndCycleModeled`
+  records a modeled failure: `failed` and `error.type`, without Error
+  status. `FinishCycle(ctx, span, code, modeled...)` records `cancelled` when
+  the caller's context is done, records a modeled failure without Error status
+  when `code` is listed in `modeled`, and otherwise treats the code as a
+  fault.
 - Name it with a fixed dotted literal owned by the module, never a subject or ID.
 - Get the tracer from `otel.Tracer("<import path>")`. Never hold a provider:
   `telemetry.Start` installs the global one.

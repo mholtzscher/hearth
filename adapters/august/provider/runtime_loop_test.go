@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
@@ -390,9 +391,8 @@ func TestScheduledReadOnOneLockDoesNotBlockAnotherLocksPush(
 //nolint:paralleltest // Replaces the process-wide TracerProvider.
 func TestCycleTracesPollSpan(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 
 	a := newTestAdapter(t, newRecordingSession(), syntheticTransport(func(r *http.Request) (*http.Response, error) {
 		switch {
@@ -429,4 +429,39 @@ func spanAttributes(entries []attribute.KeyValue) map[attribute.Key]attribute.Va
 		values[entry.Key] = entry.Value
 	}
 	return values
+}
+
+// TestPushSubscriptionMakesOneHTTPSpanPerRequest protects single instrumentation: startPush builds its subscription
+// from the Adapter client's uninstrumented base transport, so each subscribe request records exactly one HTTP span.
+//
+//nolint:paralleltest // Replaces the process-wide TracerProvider.
+func TestPushSubscriptionMakesOneHTTPSpanPerRequest(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
+
+	requests := 0
+	transport := syntheticTransport(func(*http.Request) (*http.Response, error) {
+		requests++
+		// A failed subscription ends the generation after one request.
+		return response(http.StatusInternalServerError, ""), nil
+	})
+	a := newTestAdapter(t, newRecordingSession(), transport)
+	generation := a.startPush(t.Context(), []pushTarget{{DeviceID: testLockID, Channel: "alpha"}})
+	if generation == nil {
+		t.Fatal("push generation was not started")
+	}
+	if err := generation.worker.Wait(t.Context()); err == nil {
+		t.Fatal("failed subscription generation reported success")
+	}
+
+	httpSpans := 0
+	for _, span := range recorder.Ended() {
+		if span.Name() == "HTTP GET" {
+			httpSpans++
+		}
+	}
+	if requests != 1 || httpSpans != 1 {
+		t.Fatalf("requests = %d, HTTP GET spans = %d, want one of each", requests, httpSpans)
+	}
 }

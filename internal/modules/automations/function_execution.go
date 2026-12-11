@@ -119,6 +119,11 @@ func (service *Service) completeFunctionValueFlow(
 		service.interruptRunExecutorFault(ctx, run.ID, stepID)
 		return false
 	}
+	service.recordStepOutcome(ctx, run.ID, FunctionExecutionDetails{
+		InvocationID: id,
+		State:        state,
+		ValueFailure: failure,
+	})
 	_, succeeded := state.(FunctionSucceeded)
 	if succeeded && failure == nil {
 		values.env = next

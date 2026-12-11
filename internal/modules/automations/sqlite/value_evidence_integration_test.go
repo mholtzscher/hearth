@@ -301,7 +301,7 @@ func TestBoundedValuesAccumulateBeyondFormerRunLimit(t *testing.T) {
 					automations.RunCompletion{RunID: run.ID, Outcome: automations.SucceededRun{}},
 				)
 			} else {
-				err = repo.InterruptRun(t.Context(), run.ID, at)
+				_, err = repo.InterruptRun(t.Context(), run.ID, at)
 			}
 			if err != nil {
 				t.Fatal(err)

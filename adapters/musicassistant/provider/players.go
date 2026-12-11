@@ -25,6 +25,7 @@ const (
 	playerKind                 = "player"
 	playerReasonPrefix         = "adapter.hearth-adapter-music-assistant."
 	playerInventoryUnavailable = "player_inventory_unavailable"
+	providerRejected           = "provider_rejected"
 	pollTriggerInitial         = "initial"
 	pollTriggerSchedule        = "schedule"
 	sdkFailureCode             = "sdk_failed"
@@ -87,7 +88,9 @@ func (a *Players) poll(ctx context.Context, trigger string) error {
 	ctx, span := adapter.StartCycle(ctx, "adapter.poll", attribute.String("hearth.poll.trigger", trigger))
 	published, failure, err := a.refresh(ctx)
 	span.SetAttributes(attribute.Int("hearth.poll.observations", published))
-	adapter.FinishCycle(ctx, span, failure)
+	// A 4xx provider response is an expected rejection or throttle, not a fault
+	// the operator must act on.
+	adapter.FinishCycle(ctx, span, failure, providerRejected)
 	return err
 }
 
@@ -104,7 +107,13 @@ func (a *Players) refresh(ctx context.Context) (int, string, error) {
 
 	players, err := a.client.playerInventory(ctx, "hearth-player-inventory")
 	if err != nil || players == nil {
-		return 0, playerInventoryUnavailable, a.session.SetHealth(ctx, adapter.HealthReport{
+		// The health reason Core sees stays the same; only the span names the
+		// modeled 4xx response.
+		failure := playerInventoryUnavailable
+		if modeledProviderFailure(err) {
+			failure = providerRejected
+		}
+		return 0, failure, a.session.SetHealth(ctx, adapter.HealthReport{
 			Status:           adapter.HealthUnhealthy,
 			SourceObservedAt: time.Now().UTC(),
 			ReasonCode:       playerReasonPrefix + playerInventoryUnavailable,

@@ -112,7 +112,7 @@ func (coordinator *runtimeCoordinator) startNext(ieeeAddress string) {
 				false,
 				attempt.payload,
 			)
-			adapter.EndCycle(span, commandWriteErrorCode(err))
+			finishCommandWrite(attempt.mqttContext, span, err)
 			return setPublishFinished{attemptID: attempt.id, err: err}
 		})
 		return

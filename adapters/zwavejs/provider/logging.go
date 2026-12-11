@@ -22,6 +22,8 @@ const (
 	codeSessionOperationFailed   = "session_operation_failed"
 	codeUpstreamConnectionFailed = "upstream_connection_failed"
 	codeAmbiguousSetValue        = "ambiguous_set_value"
+	codeSetValueRefused          = "set_value_refused"
+	codeUpstreamRejected         = "upstream_rejected"
 	codeLinkedPublishFailed      = "linked_publish_failed"
 	codeStateUnrepresentable     = "state_unrepresentable"
 )

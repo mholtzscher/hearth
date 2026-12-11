@@ -1,6 +1,7 @@
 package ecowitt //nolint:testpackage // Tests the package's span boundaries through its runtime seams.
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 // recordingTracer installs a recording TracerProvider for one test and returns
@@ -18,9 +20,10 @@ func recordingTracer(t *testing.T) *tracetest.SpanRecorder {
 	t.Helper()
 	recorder := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(provider)
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	// Restoring the original global delegate cannot detach a provider once
+	// set, so install a no-op one.
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 	return recorder
 }
 
@@ -108,5 +111,34 @@ func TestReportBatchSpanRecordsPushTrigger(t *testing.T) {
 	}
 	if span.Status().Code != codes.Unset {
 		t.Fatalf("span status = %v, want unset", span.Status())
+	}
+}
+
+// TestConnectionSpanRecordsShutdownCancellation protects shutdown
+// classification: a connect cycle ended by the run context is cancelled, not a
+// succeeded generation and not a failed one.
+//
+//nolint:paralleltest // Replaces the process-wide TracerProvider.
+func TestConnectionSpanRecordsShutdownCancellation(t *testing.T) {
+	recorder := recordingTracer(t)
+	harness := newRuntimeHarness(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := harness.adapter.runConnection(ctx, harness.coordinator, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("runConnection = %v, want cancellation", err)
+	}
+
+	span := endedSpan(t, recorder, "adapter.connect")
+	if outcome := spanAttribute(t, span, "hearth.outcome").AsString(); outcome != "cancelled" {
+		t.Fatalf("outcome = %q, want cancelled", outcome)
+	}
+	if span.Status().Code != codes.Unset {
+		t.Fatalf("span status = %v, want unset", span.Status())
+	}
+	for _, attr := range span.Attributes() {
+		if string(attr.Key) == "error.type" {
+			t.Fatalf("cancelled connect recorded error.type %q", attr.Value.AsString())
+		}
 	}
 }

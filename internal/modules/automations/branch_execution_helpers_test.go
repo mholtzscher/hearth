@@ -108,9 +108,13 @@ func (repository *branchWriteRepository) CompleteRun(ctx context.Context, comple
 	return repository.Repository.CompleteRun(ctx, completion)
 }
 
-func (repository *branchWriteRepository) InterruptRun(ctx context.Context, id automations.RunID, at time.Time) error {
+func (repository *branchWriteRepository) InterruptRun(
+	ctx context.Context,
+	id automations.RunID,
+	at time.Time,
+) (bool, error) {
 	if repository.interruptErr != nil {
-		return repository.interruptErr
+		return false, repository.interruptErr
 	}
 	return repository.Repository.InterruptRun(ctx, id, at)
 }

@@ -176,13 +176,10 @@ func (w *worker) connect(ctx context.Context) (connectResult, bool) {
 func (w *worker) attempt(ctx context.Context) connectResult {
 	parent := ctx
 	ctx, span := adapter.StartCycle(ctx, "adapter.connect")
-	// A worker cancellation is an expected outcome, not a connection fault.
+	// Worker cancellation is expected, so FinishCycle records it as cancelled
+	// on the parent context instead of as a connection fault.
 	fail := func(err error) connectResult {
-		errorCode := ""
-		if parent.Err() == nil {
-			errorCode = connectErrorCode(err)
-		}
-		adapter.EndCycle(span, errorCode)
+		adapter.FinishCycle(parent, span, connectErrorCode(err))
 		return connectResult{err: err}
 	}
 	deviceContext, cancel := context.WithTimeout(ctx, w.adapter.timing.connectTimeout)

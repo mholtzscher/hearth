@@ -62,7 +62,7 @@ func (a *Adapter) runPushGeneration(ctx context.Context, targets []pushTarget, a
 			}
 		}
 	}
-	err := newPushClient(a.client.http.Transport).Run(ctx, targets, applications.deliver)
+	err := newPushClient(a.client.baseTransport).Run(ctx, targets, applications.deliver)
 	cancel()
 	applications.workers.Wait()
 	close(applications.errors)

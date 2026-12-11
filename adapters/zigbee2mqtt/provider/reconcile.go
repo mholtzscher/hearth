@@ -31,7 +31,11 @@ type routeSnapshot struct {
 	devices       map[string]runtimeDevice
 }
 
+// reconcile registers discovered devices under ctx. parent is the run context
+// whose cancellation is Adapter shutdown, so the reconcile span records
+// shutdown as cancellation rather than as success.
 func (z2m *Adapter) reconcile(
+	parent context.Context,
 	ctx context.Context,
 	generation uint64,
 	connection mqttConnection,
@@ -51,7 +55,7 @@ func (z2m *Adapter) reconcile(
 			attribute.Int("hearth.reconcile.registered", registered),
 			attribute.Int("hearth.reconcile.rejected", discovered-registered),
 		)
-		adapter.EndCycle(span, cycleErrorCode(err))
+		adapter.FinishCycle(parent, span, cycleErrorCode(err))
 	}()
 
 	snapshot, err := z2m.buildRouteSnapshot(ctx, generation, *state.inventory)

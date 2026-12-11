@@ -35,15 +35,15 @@ func (repo *changingSubAutomationAdmission) AdmitSubAutomationRun(
 	input automations.SubAutomationStepInput,
 	snapshot devices.EntityStateSnapshot,
 	at time.Time,
-) (*automations.Run, error) {
+) (*automations.Run, *automations.SubAutomationExecutionDetails, error) {
 	repo.attempts.Add(1)
 	if err := repo.change(ctx); err != nil {
 		repo.result <- err
-		return nil, err
+		return nil, nil, err
 	}
-	run, err := repo.Repository.AdmitSubAutomationRun(ctx, input, snapshot, at)
+	run, rejection, err := repo.Repository.AdmitSubAutomationRun(ctx, input, snapshot, at)
 	repo.result <- err
-	return run, err
+	return run, rejection, err
 }
 
 func (repo *subAutomationAdmissionObserver) AdmitSubAutomationRun(
@@ -51,12 +51,12 @@ func (repo *subAutomationAdmissionObserver) AdmitSubAutomationRun(
 	input automations.SubAutomationStepInput,
 	snapshot devices.EntityStateSnapshot,
 	at time.Time,
-) (*automations.Run, error) {
-	run, err := repo.Repository.AdmitSubAutomationRun(ctx, input, snapshot, at)
+) (*automations.Run, *automations.SubAutomationExecutionDetails, error) {
+	run, rejection, err := repo.Repository.AdmitSubAutomationRun(ctx, input, snapshot, at)
 	if err == nil && run == nil {
 		close(repo.rejected)
 	}
-	return run, err
+	return run, rejection, err
 }
 
 func TestSubAutomationExecutesChildAndRecordsReciprocalHistory(t *testing.T) {

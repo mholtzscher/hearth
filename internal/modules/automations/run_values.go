@@ -232,14 +232,18 @@ func (service *Service) failInitialization(ctx context.Context, run Run, field s
 		service.interruptBranchRun(ctx, run.ID, "", service.executionStopReason())
 		return false
 	}
+	failure := valueFailure(field, cause, nil)
 	init := RunValueInitialization{RecordedAt: service.dependencies.Now().UTC(),
-		Body: InitializationFailed{Failure: valueFailure(field, cause, nil)}}
+		Body: InitializationFailed{Failure: failure}}
 	write, cancel := context.WithTimeout(ctx, automationPersistenceTimeout)
 	err := service.repository.RecordRunValueInitialization(write, run.ID, init)
 	cancel()
 	if err != nil {
 		service.interruptRunExecutorFault(ctx, run.ID, "")
+		return false
 	}
+	// Initialization precedes any Step span, so the failure lands on the Run alone.
+	service.logRunCompleted(ctx, run.ID, FailedRun{FailureCode: failure.FailureCode})
 	return false
 }
 
@@ -250,14 +254,20 @@ func (service *Service) failValues(ctx context.Context, run Run, id StepID, kind
 		service.interruptBranchRun(ctx, run.ID, id, service.executionStopReason())
 		return false
 	}
+	details := ValueFailureExecutionDetails{
+		StepKind: kind,
+		At:       service.dependencies.Now().UTC(),
+		Failure:  valueFailure(field, cause, state),
+	}
 	write, cancel := context.WithTimeout(ctx, automationPersistenceTimeout)
 	err := service.repository.RecordStep(write, StepExecutionRecord{RunID: run.ID, StepID: id,
-		Evidence: ValueResolutionFailed{Kind: kind, At: service.dependencies.Now().UTC(),
-			Failure: valueFailure(field, cause, state)}})
+		Evidence: ValueResolutionFailed{Kind: kind, At: details.At, Failure: details.Failure}})
 	cancel()
 	if err != nil {
 		service.interruptRunExecutorFault(ctx, run.ID, id)
+		return false
 	}
+	service.recordStepOutcome(ctx, run.ID, details)
 	return false
 }
 

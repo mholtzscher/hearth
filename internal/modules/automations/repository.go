@@ -62,8 +62,14 @@ type Repository interface {
 		context.Context, ManualRunInput, devices.EntityStateSnapshot, time.Time,
 	) (ManualAdmissionResult, error)
 	// AdmitSubAutomationRun atomically links an admitted child or commits a rejection.
-	// A nil child with no error means the rejection already failed the parent.
-	AdmitSubAutomationRun(context.Context, SubAutomationStepInput, devices.EntityStateSnapshot, time.Time) (*Run, error)
+	// Exactly one of the returned child Run and committed rejection details is non-nil
+	// on success; a rejection already failed the parent Run.
+	AdmitSubAutomationRun(
+		context.Context,
+		SubAutomationStepInput,
+		devices.EntityStateSnapshot,
+		time.Time,
+	) (*Run, *SubAutomationExecutionDetails, error)
 	// CompleteSubAutomationStep verifies the linked child's durable outcome before completing the Step.
 	CompleteSubAutomationStep(context.Context, SubAutomationStepInput, time.Time) (SubAutomationExecutionDetails, error)
 	// RecordRunValueInitialization commits initialization or its failure before any Step.
@@ -76,8 +82,9 @@ type Repository interface {
 	CompleteRun(context.Context, RunCompletion) error
 	// InterruptRun atomically interrupts only this Run's running evidence with
 	// executor_fault. Terminal evidence and reservations are preserved; absent or
-	// terminal Runs are safe no-ops. It never verifies or executes Commands.
-	InterruptRun(context.Context, RunID, time.Time) error
+	// terminal Runs are safe no-ops. It never verifies or executes Commands. It
+	// reports whether the Run itself changed.
+	InterruptRun(context.Context, RunID, time.Time) (bool, error)
 	// GetHistoryEntry reads one retained Run or Skip scoped to its Automation.
 	GetHistoryEntry(context.Context, AutomationID, string) (HistoryEntry, error)
 	// ListHistory pages retained Run and Skip summaries newest first.

@@ -236,7 +236,7 @@ func (zwave *Adapter) runConnection(ctx context.Context, generation uint64) (syn
 	)
 	defer func() {
 		if span.IsRecording() {
-			adapter.EndCycle(span, connectionCycleError(err))
+			adapter.FinishCycle(ctx, span, connectionCycleError(err))
 		}
 	}()
 	owned, err := zwave.listOwnedMappings(trace.ContextWithSpan(ctx, span))
@@ -280,7 +280,7 @@ func (zwave *Adapter) runConnection(ctx context.Context, generation uint64) (syn
 	network := planNetwork(*version.HomeID, snapshot)
 	nodes, err := zwave.buildReconciliation(reconcileContext, snapshot, network)
 	if err != nil {
-		adapter.EndCycle(reconcileSpan, reconcileCycleError(err))
+		adapter.FinishCycle(ctx, reconcileSpan, reconcileCycleError(err))
 		return false, preferConnectionError(ctx, connectionContext, err)
 	}
 	discovered := len(snapshot.State.Nodes)
@@ -311,7 +311,7 @@ func (zwave *Adapter) runConnection(ctx context.Context, generation uint64) (syn
 		nodes,
 		observedAt,
 	)
-	adapter.EndCycle(reconcileSpan, reconcileCycleError(err))
+	adapter.FinishCycle(ctx, reconcileSpan, reconcileCycleError(err))
 	if err != nil {
 		return false, preferConnectionError(ctx, connectionContext, err)
 	}

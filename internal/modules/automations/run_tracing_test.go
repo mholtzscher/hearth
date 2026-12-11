@@ -9,6 +9,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 // This test protects Run outcome attribution: a terminal outcome recorded from
@@ -19,9 +20,11 @@ import (
 //nolint:paralleltest // Replaces the process-wide TracerProvider.
 func TestRunOutcomeRecordedFromStepLandsOnRunSpan(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	// Restoring the original global delegate cannot detach a provider once set,
+	// so install a no-op one: other tests here expect non-recording spans that
+	// carry the incoming span context.
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 
 	runContext, runSpan := startRunSpan(context.Background(), Run{ID: "arn_test", AutomationID: "aut_test"})
 	stepContext, stepSpan := startStepSpan(runContext, Step{ID: "step", Body: CommandStep{}})
@@ -29,7 +32,13 @@ func TestRunOutcomeRecordedFromStepLandsOnRunSpan(t *testing.T) {
 	endStepSpan(stepSpan, false)
 	runSpan.End()
 
-	for _, span := range recorder.Ended() {
+	spans := recorder.Ended()
+	if len(spans) != 2 {
+		t.Fatalf("recorded %d spans, want the Run and its ending Step", len(spans))
+	}
+	seen := map[string]bool{}
+	for _, span := range spans {
+		seen[span.Name()] = true
 		attrs := map[attribute.Key]string{}
 		for _, attr := range span.Attributes() {
 			attrs[attr.Key] = attr.Value.String()
@@ -47,6 +56,9 @@ func TestRunOutcomeRecordedFromStepLandsOnRunSpan(t *testing.T) {
 			t.Fatalf("Step continued = %q, want false", attrs["hearth.automation.step.continued"])
 		}
 	}
+	if !seen["automations.run"] || !seen["automations.step"] {
+		t.Fatalf("recorded spans = %v, want the Run and its ending Step", seen)
+	}
 }
 
 // This test protects Run traces: a top-level Run starts its own trace linked
@@ -57,9 +69,11 @@ func TestRunOutcomeRecordedFromStepLandsOnRunSpan(t *testing.T) {
 func TestTopLevelRunIsLinkedRootAndNestedRunIsChild(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(provider)
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	// Restoring the original global delegate cannot detach a provider once set,
+	// so install a no-op one: other tests here expect non-recording spans that
+	// carry the incoming span context.
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 
 	admissionCtx, admission := provider.Tracer("test").Start(context.Background(), "automations.device_fact.consume")
 	runCtx, run := startRunSpan(admissionCtx, Run{ID: "arn_parent", AutomationID: "aut_parent"})

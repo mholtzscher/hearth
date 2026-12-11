@@ -2,8 +2,17 @@
 
 package zwavejs
 
+import (
+	"context"
+
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/mholtzscher/hearth/sdk/adapter"
+)
+
 // connectionCycleError maps one websocket connection generation's outcome to a fixed span code. Expected shutdown
-// cancellation is not a fault, and an unanswered request is a transport failure rather than a clean generation end.
+// cancellation is not a fault and carries no code; the caller ends the span with FinishCycle on the run context that
+// owns shutdown. An unanswered request is a transport failure rather than a clean generation end.
 func connectionCycleError(err error) string {
 	switch {
 	case err == nil:
@@ -18,7 +27,8 @@ func connectionCycleError(err error) string {
 }
 
 // reconcileCycleError maps one node reconciliation outcome to a fixed span code. A canceled reconciliation is
-// generation teardown; a failed SDK Session call and a lost connection are distinct failures.
+// generation teardown, which the caller classifies against the run context; a failed SDK Session call and a lost
+// connection are distinct failures.
 func reconcileCycleError(err error) string {
 	switch {
 	case err == nil, isContextCancellation(err):
@@ -30,19 +40,24 @@ func reconcileCycleError(err error) string {
 	}
 }
 
-// commandWriteCycleError maps one node.set_value outcome to a fixed span code. A refused or rejected write is a modeled
-// outcome; an unanswered write is ambiguous, and any other failure is a transport fault.
-func commandWriteCycleError(err error) string {
+// finishCommandWrite ends one node.set_value span. A refused or rejected write is a modeled failure with its fixed
+// code, a write whose deadline elapsed is a modeled ambiguous outcome because the Command can no longer be confirmed,
+// shutdown cancellation is not a fault, and any other failure is a transport fault.
+func finishCommandWrite(shutdown context.Context, span trace.Span, err error) {
 	switch {
-	case err == nil,
-		isSetValueRefused(err),
-		isUpstreamRejection(err):
-		return ""
-	case isRequestTimeout(err):
-		return codeAmbiguousSetValue
-	case isContextCancellation(err):
-		return ""
+	case err == nil:
+		adapter.EndCycle(span, "")
+	case isSetValueRefused(err):
+		adapter.EndCycleModeled(span, codeSetValueRefused)
+	case isUpstreamRejection(err):
+		adapter.EndCycleModeled(span, codeUpstreamRejected)
+	case isRequestTimeout(err), isContextCancellation(err):
+		if shutdown.Err() != nil {
+			adapter.FinishCycle(shutdown, span, "")
+			return
+		}
+		adapter.EndCycleModeled(span, codeAmbiguousSetValue)
 	default:
-		return codeUpstreamConnectionFailed
+		adapter.EndCycle(span, codeUpstreamConnectionFailed)
 	}
 }

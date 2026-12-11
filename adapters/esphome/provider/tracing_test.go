@@ -14,6 +14,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/mholtzscher/hearth/adapters/esphome/provider/nativeapi"
 	"github.com/mholtzscher/hearth/sdk/adapter"
@@ -57,9 +58,8 @@ func spanAttributes(span sdktrace.ReadOnlySpan) map[attribute.Key]attribute.Valu
 //nolint:paralleltest // Replaces the process-wide TracerProvider.
 func TestConnectCycleTracesConnectionAndJoinsRegistration(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 
 	device := harnessDevice(t, "02:00:00:00:00:01", "one")
 	session := &registerContextSession{fakeSession: &fakeSession{}}
@@ -108,9 +108,8 @@ func TestConnectCycleTracesConnectionAndJoinsRegistration(t *testing.T) {
 //nolint:paralleltest // Replaces the process-wide TracerProvider.
 func TestConnectCycleRecordsFixedReasonCode(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 
 	device := harnessDevice(t, "02:00:00:00:00:01", "one")
 	dialer := newPipeDialer()
@@ -150,9 +149,8 @@ func TestConnectCycleRecordsFixedReasonCode(t *testing.T) {
 //nolint:paralleltest // Replaces the process-wide TracerProvider.
 func TestCommandWriteCycleRecordsQueuedTime(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 
 	handlerContext, handlerSpan := otel.Tracer("test").Start(context.Background(), "adapter.command.handle")
 	queued := func() *commandAttempt {
@@ -206,5 +204,61 @@ func TestCommandWriteCycleRecordsQueuedTime(t *testing.T) {
 	}
 	if _, measured := failedAttrs["hearth.command.queued_ms"]; measured {
 		t.Fatal("unmeasurable queue delay was recorded")
+	}
+}
+
+// TestCommandWriteDeadlineIsModeled protects the Command-deadline write: a
+// write ended by the Command's own deadline is a modeled failure, while the
+// shorter frame-write timeout stays a fault.
+//
+//nolint:paralleltest // Replaces the process-wide TracerProvider.
+func TestCommandWriteDeadlineIsModeled(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
+
+	attempt := func(deadline time.Time) *commandAttempt {
+		return &commandAttempt{
+			request: &commandRequest{
+				deadline:  deadline,
+				queuedAt:  time.Now().Add(-time.Millisecond),
+				responder: &fakeResponder{},
+				result:    make(chan error, 1),
+			},
+			route:  boundRoute{entityRoute: entityRoute{Kind: routeSwitchPower}, EntityID: "ent_light"},
+			native: nativeapi.SwitchCommand{Key: 1, On: true},
+		}
+	}
+	expired := &writeConn{err: context.DeadlineExceeded}
+	// The Command deadline is earlier than the frame-write timeout.
+	if err := writeCommand(
+		context.Background(),
+		&generation{conn: expired},
+		attempt(time.Now().Add(time.Second)),
+	); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Command-deadline write = %v", err)
+	}
+	// The frame-write timeout is earlier than the Command deadline.
+	if err := writeCommand(
+		context.Background(),
+		&generation{conn: expired},
+		attempt(time.Now().Add(time.Hour)),
+	); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("write-timeout write = %v", err)
+	}
+
+	spans := recorder.Ended()
+	if len(spans) != 2 {
+		t.Fatalf("ended spans = %d, want 2", len(spans))
+	}
+	commandDeadline := spanAttributes(spans[0])
+	if commandDeadline["hearth.outcome"].AsString() != "failed" ||
+		commandDeadline["error.type"].AsString() != commandDeadlineCode || spans[0].Status().Code != codes.Unset {
+		t.Fatalf("Command-deadline span = %v, attributes = %v", spans[0].Status(), commandDeadline)
+	}
+	writeTimeout := spanAttributes(spans[1])
+	if writeTimeout["hearth.outcome"].AsString() != "failed" ||
+		writeTimeout["error.type"].AsString() != "command_write_failed" || spans[1].Status().Code != codes.Error {
+		t.Fatalf("write-timeout span = %v, attributes = %v", spans[1].Status(), writeTimeout)
 	}
 }

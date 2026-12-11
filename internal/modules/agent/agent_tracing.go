@@ -32,24 +32,33 @@ func recordTurnConversation(ctx context.Context, conversationID string) {
 	trace.SpanFromContext(ctx).SetAttributes(attribute.String("hearth.agent.conversation.id", conversationID))
 }
 
-// endTurnSpan records the turn outcome as a fixed code and ends the span.
+// endTurnSpan records the turn outcome and, on failure, its fixed code on the
+// span and the turn counter, then ends the span. A turn the service cancelled
+// on its own deadline or failed unexpectedly also fails the span; a caller or
+// shutdown cancellation the service classified as its own is expected and does
+// not. A provider, tool, or bridge error that merely wraps [context.Canceled]
+// is still a failure, because a cancellation error alone does not establish who
+// owned it.
 func endTurnSpan(span trace.Span, err error) {
 	var deadline turnDeadlineError
-	outcome := attribute.String("hearth.outcome", "completed")
+	var cancellation turnCancellationError
+	outcome, errorType := "completed", ""
 	switch {
 	case err == nil:
-		span.SetAttributes(outcome)
 	case errors.As(err, &deadline):
-		failSpan(span, "turn_deadline_exceeded")
-		outcome = attribute.String("error.type", "turn_deadline_exceeded")
-	case errors.Is(err, context.Canceled):
-		outcome = attribute.String("hearth.outcome", "cancelled")
-		span.SetAttributes(outcome)
+		outcome, errorType = "failed", "turn_deadline_exceeded"
+	case errors.As(err, &cancellation):
+		outcome = "cancelled"
 	default:
-		failSpan(span, "turn_failed")
-		outcome = attribute.String("error.type", "turn_failed")
+		outcome, errorType = "failed", "turn_failed"
 	}
-	agentMetrics().turns.Add(context.Background(), 1, metric.WithAttributes(outcome))
+	attributes := []attribute.KeyValue{attribute.String("hearth.outcome", outcome)}
+	if errorType != "" {
+		attributes = append(attributes, attribute.String("error.type", errorType))
+		span.SetStatus(codes.Error, errorType)
+	}
+	span.SetAttributes(attributes...)
+	agentMetrics().turns.Add(context.Background(), 1, metric.WithAttributes(attributes...))
 	span.End()
 }
 
@@ -72,7 +81,9 @@ type agentInstruments struct {
 // MeterProvider; gen_ai.client.token.usage follows the GenAI convention.
 //
 //nolint:gochecknoglobals // Built once on the global MeterProvider, which is itself process-wide.
-var agentMetrics = sync.OnceValue(func() agentInstruments {
+var agentMetrics = sync.OnceValue(newAgentMetrics)
+
+func newAgentMetrics() agentInstruments {
 	meter := otel.Meter(tracerName)
 	instruments := agentInstruments{turns: noop.Int64Counter{}, tokens: noop.Int64Histogram{}}
 	if turns, err := meter.Int64Counter(
@@ -89,7 +100,7 @@ var agentMetrics = sync.OnceValue(func() agentInstruments {
 		instruments.tokens = tokens
 	}
 	return instruments
-})
+}
 
 // startModelSpan starts the span covering one provider model call.
 //

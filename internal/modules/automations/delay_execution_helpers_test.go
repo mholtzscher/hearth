@@ -15,10 +15,14 @@ type delayWriteRepository struct {
 
 	start     func(context.Context, automations.StepExecutionRecord) error
 	complete  func(context.Context, automations.StepExecutionCompletion) error
-	interrupt func(context.Context, automations.RunID, time.Time) error
+	interrupt func(context.Context, automations.RunID, time.Time) (bool, error)
 }
 
-func (repository *delayWriteRepository) InterruptRun(ctx context.Context, id automations.RunID, at time.Time) error {
+func (repository *delayWriteRepository) InterruptRun(
+	ctx context.Context,
+	id automations.RunID,
+	at time.Time,
+) (bool, error) {
 	if repository.interrupt != nil {
 		return repository.interrupt(ctx, id, at)
 	}

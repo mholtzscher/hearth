@@ -605,7 +605,7 @@ func (q *Queries) GetScheduleWatermark(ctx context.Context) (string, error) {
 	return highwater_at, err
 }
 
-const interruptRuns = `-- name: InterruptRuns :exec
+const interruptRuns = `-- name: InterruptRuns :execrows
 UPDATE automation_history
 SET run_status = 'interrupted', run_failure_code = ?1, run_completed_at = ?2
 WHERE kind = 'run' AND run_status = 'running' AND (id = ?3 OR ?3 = '')
@@ -618,9 +618,12 @@ type InterruptRunsParams struct {
 }
 
 // An empty scope selects startup recovery; a Run ID selects operation-scoped cleanup.
-func (q *Queries) InterruptRuns(ctx context.Context, arg InterruptRunsParams) error {
-	_, err := q.db.ExecContext(ctx, interruptRuns, arg.Reason, arg.CompletedAt, arg.Scope)
-	return err
+func (q *Queries) InterruptRuns(ctx context.Context, arg InterruptRunsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, interruptRuns, arg.Reason, arg.CompletedAt, arg.Scope)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const listAutomationsAfter = `-- name: ListAutomationsAfter :many

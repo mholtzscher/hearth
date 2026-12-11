@@ -290,7 +290,7 @@ func (coordinator *runtimeCoordinator) dispatchSetValue(queue *nodeCommandQueue,
 		}
 		_, span := adapter.StartCycle(attempt.handlerContext, "adapter.command.write", attrs...)
 		_, err := connection.SetValue(attempt.attemptContext, attempt.nodeID, target, attempt.setValue)
-		adapter.EndCycle(span, commandWriteCycleError(err))
+		finishCommandWrite(coordinator.ctx, span, err)
 		return setValueCompleted{attemptID: attempt.id, err: err}
 	})
 }

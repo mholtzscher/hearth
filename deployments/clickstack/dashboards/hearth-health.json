@@ -355,13 +355,25 @@
             "aggFn": "increase",
             "metricType": "sum",
             "metricName": "hearth.commands",
-            "alias": "Command failures"
+            "alias": "Command failures",
+            "where": "Attributes['error.type'] != ''",
+            "whereLanguage": "sql"
           },
           {
             "aggFn": "increase",
             "metricType": "sum",
             "metricName": "hearth.agent.turns",
-            "alias": "Agent turn failures"
+            "alias": "Agent turn failures",
+            "where": "Attributes['error.type'] != ''",
+            "whereLanguage": "sql"
+          },
+          {
+            "aggFn": "increase",
+            "metricType": "sum",
+            "metricName": "hearth.automation.runs",
+            "alias": "Automation run failures",
+            "where": "Attributes['error.type'] != ''",
+            "whereLanguage": "sql"
           }
         ],
         "groupBy": "Attributes['error.type']",

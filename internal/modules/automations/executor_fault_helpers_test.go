@@ -105,11 +105,15 @@ func (repo *executorFaultRepository) CompleteRun(ctx context.Context, completion
 	return repo.inject(completion.RunID, "run", func() error { return repo.Repository.CompleteRun(ctx, completion) })
 }
 
-func (repo *executorFaultRepository) InterruptRun(ctx context.Context, id automations.RunID, at time.Time) error {
+func (repo *executorFaultRepository) InterruptRun(
+	ctx context.Context,
+	id automations.RunID,
+	at time.Time,
+) (bool, error) {
 	defer close(repo.cleanupReached)
 	repo.cleanupCalls.Add(1)
 	if repo.cleanupFails {
-		return errExecutorWrite
+		return false, errExecutorWrite
 	}
 	return repo.Repository.InterruptRun(ctx, id, at)
 }

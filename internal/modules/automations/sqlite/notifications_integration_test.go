@@ -193,7 +193,8 @@ func TestNotificationStorageTransactionsRollbackAndPreserveTerminalEvidence(t *t
 							}},
 					)
 				case "interrupt Run":
-					return repository.InterruptRun(ctx, run.ID, time.Now().UTC())
+					_, err := repository.InterruptRun(ctx, run.ID, time.Now().UTC())
+					return err
 				default:
 					return repository.InterruptActiveRuns(ctx, time.Now().UTC(), automations.FailureCoreRestarted)
 				}
@@ -220,7 +221,7 @@ func TestNotificationStorageTransactionsRollbackAndPreserveTerminalEvidence(t *t
 				t.Fatalf("terminal preservation=%#v", got)
 			}
 			if operation == "interrupt Run" {
-				if err := repository.InterruptRun(ctx, run.ID, time.Now().UTC()); err != nil {
+				if _, err := repository.InterruptRun(ctx, run.ID, time.Now().UTC()); err != nil {
 					t.Fatal(err)
 				}
 				if again := retainedStorageRun(t, repository, record, run); !reflect.DeepEqual(again, got) {
@@ -300,7 +301,7 @@ func TestNotificationStorageEmptyTraceAndReservationWithoutAttempt(t *testing.T)
 	if got := retainedStorageRun(t, repository, record, run); len(got.Executions) != 0 {
 		t.Fatalf("unreached notification executions=%#v", got.Executions)
 	}
-	if err := repository.InterruptRun(t.Context(), run.ID, time.Now().UTC()); err != nil {
+	if _, err := repository.InterruptRun(t.Context(), run.ID, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	if err := recordStorageStep(t.Context(), repository, run.ID, "first",

@@ -314,10 +314,10 @@ func TestDelayFaultIsScopedAndPreservesDurableOutcomes(t *testing.T) {
 			writeErr := errors.New("injected persistence fault")
 			releaseLong, faultStopped := make(chan struct{}), make(chan struct{})
 			defer close(releaseLong)
-			repository.interrupt = func(ctx context.Context, id automations.RunID, at time.Time) error {
+			repository.interrupt = func(ctx context.Context, id automations.RunID, at time.Time) (bool, error) {
 				defer close(faultStopped)
 				if fault == "unavailable" {
-					return writeErr
+					return false, writeErr
 				}
 				return repository.Repository.InterruptRun(ctx, id, at)
 			}
@@ -684,10 +684,10 @@ func TestDelaySurvivesCommandExecutorFaultUntilShutdown(t *testing.T) {
 	awaitDelaySignal(t, started)
 	faultRecord := createRuntimeAutomation(t, service, runtimeDefinition(t, 2))
 	faultStopped := make(chan struct{})
-	repository.interrupt = func(ctx context.Context, id automations.RunID, at time.Time) error {
-		err := repository.Repository.InterruptRun(ctx, id, at)
+	repository.interrupt = func(ctx context.Context, id automations.RunID, at time.Time) (bool, error) {
+		changed, err := repository.Repository.InterruptRun(ctx, id, at)
 		close(faultStopped)
-		return err
+		return changed, err
 	}
 	faultRun := admitDelayRun(t, service, faultRecord)
 	awaitDelaySignal(t, faultStopped)

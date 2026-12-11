@@ -93,6 +93,7 @@ func (service *Service) executeBranch(
 		service.interruptBranchRun(ctx, run.ID, step.ID, FailureExecutorFault)
 		return false
 	}
+	service.recordStepOutcome(ctx, run.ID, BranchExecutionDetails{Decision: decision, ValueFailure: failure})
 	if decision.Outcome() == BranchError || decision.Outcome() == BranchUnknown {
 		return false // Repository committed the evidence and failed Run atomically.
 	}

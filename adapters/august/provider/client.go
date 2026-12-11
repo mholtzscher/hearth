@@ -71,13 +71,16 @@ type client struct {
 	config      Config
 	credentials Credentials
 	http        *http.Client
-	now         func() time.Time
-	loginGate   chan struct{}
-	mu          sync.Mutex
-	session     authSession
-	blocked     string
-	cooldown    time.Time
-	nextLogin   time.Time
+	// baseTransport is the uninstrumented upstream transport. HTTP spans come from wrapping it exactly once per
+	// client, so a component that builds its own http.Client from it never instruments a request twice.
+	baseTransport http.RoundTripper
+	now           func() time.Time
+	loginGate     chan struct{}
+	mu            sync.Mutex
+	session       authSession
+	blocked       string
+	cooldown      time.Time
+	nextLogin     time.Time
 }
 
 func newClient(config Config, credentials Credentials, transport http.RoundTripper) (*client, error) {
@@ -93,10 +96,11 @@ func newClient(config Config, credentials Credentials, transport http.RoundTripp
 		config.Bindings[i].LockID = string(id)
 	}
 	return &client{
-		config:      config,
-		credentials: credentials,
-		now:         time.Now,
-		loginGate:   make(chan struct{}, 1),
+		config:        config,
+		credentials:   credentials,
+		now:           time.Now,
+		loginGate:     make(chan struct{}, 1),
+		baseTransport: transport,
 		http: &http.Client{
 			Transport: telemetry.HTTPTransport(transport),
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {

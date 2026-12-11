@@ -31,9 +31,10 @@ func (service *Service) executeSubAutomation(ctx context.Context, parent Run, id
 		err = nil
 	}
 	var child *Run
+	var rejection *SubAutomationExecutionDetails
 	input := SubAutomationStepInput{ParentRunID: parent.ID, StepID: id}
 	if err == nil {
-		child, err = service.repository.AdmitSubAutomationRun(
+		child, rejection, err = service.repository.AdmitSubAutomationRun(
 			admission,
 			input,
 			snapshot,
@@ -46,10 +47,8 @@ func (service *Service) executeSubAutomation(ctx context.Context, parent Run, id
 		service.interruptRunExecutorFault(ctx, parent.ID, id)
 		return false
 	}
-	if child == nil {
-		service.dependencies.Logger.InfoContext(ctx, "automation invocation rejected",
-			slog.String("event", "automation.sub_automation_rejected"),
-			slog.String("run_id", string(parent.ID)), slog.String("step_id", string(id)))
+	if rejection != nil || child == nil {
+		service.rejectSubAutomation(ctx, parent, id, rejection)
 		return false
 	}
 	service.logRunStarted(ctx, *child)
@@ -61,7 +60,9 @@ func (service *Service) executeSubAutomation(ctx context.Context, parent Run, id
 		cancelWrite()
 		if err != nil {
 			service.interruptRunExecutorFault(ctx, parent.ID, id)
+			return false
 		}
+		service.logRunCompleted(ctx, parent.ID, InterruptedRun{FailureCode: FailureCoreStopping})
 		return false
 	}
 	write, cancelWrite := context.WithTimeout(ctx, automationPersistenceTimeout)
@@ -71,6 +72,25 @@ func (service *Service) executeSubAutomation(ctx context.Context, parent Run, id
 		service.interruptRunExecutorFault(ctx, parent.ID, id)
 		return false
 	}
+	service.recordStepOutcome(ctx, parent.ID, details)
 	_, succeeded := details.State.(SubAutomationSucceeded)
 	return succeeded
+}
+
+// rejectSubAutomation records a committed rejection and logs it. A nil rejection
+// breaks the admission contract and is treated as an executor fault.
+func (service *Service) rejectSubAutomation(
+	ctx context.Context,
+	parent Run,
+	id StepID,
+	rejection *SubAutomationExecutionDetails,
+) {
+	if rejection == nil {
+		service.interruptRunExecutorFault(ctx, parent.ID, id)
+		return
+	}
+	service.recordStepOutcome(ctx, parent.ID, *rejection)
+	service.dependencies.Logger.InfoContext(ctx, "automation invocation rejected",
+		slog.String("event", "automation.sub_automation_rejected"),
+		slog.String("run_id", string(parent.ID)), slog.String("step_id", string(id)))
 }

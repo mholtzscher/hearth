@@ -18,6 +18,14 @@ import (
 // tracerName is the instrumentation scope for Devices spans.
 const tracerName = "github.com/mholtzscher/hearth/internal/modules/devices"
 
+// Fixed Command failure codes that have no durable CommandFailureCode
+// counterpart. Only commandFailed is a fault for the operator; the caller's
+// deadline is a modeled outcome of the caller's wait.
+const (
+	callerDeadlineExceeded = "caller_deadline_exceeded"
+	commandFailed          = "command_failed"
+)
+
 // startCommandSpan starts the span that covers one ExecuteCommand call, from
 // validation through the caller's wait. The admitted worker's dispatch spans
 // are its children and may outlive it when the caller leaves early.
@@ -64,37 +72,63 @@ func endCommandSpan(span trace.Span, input CommandInput, result CommandResult, e
 		)
 	}
 	if err == nil {
-		span.SetAttributes(attribute.String("hearth.outcome", string(result.Outcome)))
-		commandCounter().Add(context.Background(), 1,
-			metric.WithAttributes(attribute.String("hearth.outcome", string(result.Outcome))))
+		recordCommandOutcome(span, string(result.Outcome), "")
 		span.End()
 		return
 	}
-	code := commandErrorCode(err)
-	span.SetAttributes(attribute.String("error.type", code))
-	commandCounter().Add(context.Background(), 1, metric.WithAttributes(attribute.String("error.type", code)))
-	// Rejections and an early caller exit are expected outcomes; only an
-	// unexpected failure is a fault for the operator.
-	if code == "command_failed" {
+	// A caller that stops waiting owns the cancellation; it is not a fault and
+	// carries no failure code. The admitted worker finishes on its own.
+	if errors.Is(err, context.Canceled) {
+		recordCommandOutcome(span, "cancelled", "")
+		span.End()
+		return
+	}
+	code, fault := commandErrorCode(err)
+	recordCommandOutcome(span, "failed", code)
+	// Modeled rejections, timeouts, and the caller's own deadline are expected
+	// outcomes; only an unexpected failure is a fault for the operator.
+	if fault {
 		span.SetStatus(codes.Error, code)
 	}
 	span.End()
 }
 
-func commandErrorCode(err error) string {
+// recordCommandOutcome sets the outcome attributes on the span and the
+// matching counter, including the fixed failure code when there is one.
+func recordCommandOutcome(span trace.Span, outcome, errorType string) {
+	attributes := []attribute.KeyValue{attribute.String("hearth.outcome", outcome)}
+	if errorType != "" {
+		attributes = append(attributes, attribute.String("error.type", errorType))
+	}
+	span.SetAttributes(attributes...)
+	commandCounter().Add(context.Background(), 1, metric.WithAttributes(attributes...))
+}
+
+// commandErrorCode returns the fixed code for a Command failure and whether
+// that failure is a fault for the operator. The caller's cancellation is
+// classified before this lookup; the caller's deadline is a modeled failure
+// because ExecuteCommand's own outcome wait reports its expiry as
+// ErrOutcomeTimeout.
+func commandErrorCode(err error) (string, bool) {
 	switch {
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return "caller_cancelled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return callerDeadlineExceeded, false
 	case errors.Is(err, ErrCommandUnavailable):
-		return "command_unavailable"
+		return "command_unavailable", false
 	case errors.Is(err, ErrInvalidCommand):
-		return "invalid_command"
+		return "invalid_command", false
 	case errors.Is(err, ErrEntityDisabled):
-		return "entity_disabled"
+		return string(CommandFailureEntityDisabled), false
+	case errors.Is(err, ErrEntityUnavailable):
+		return string(CommandFailureEntityUnavailable), false
+	case errors.Is(err, ErrUpstreamRejected):
+		return string(CommandFailureUpstreamRejected), false
+	case errors.Is(err, ErrOutcomeTimeout):
+		return string(CommandFailureOutcomeTimeout), false
 	case errors.Is(err, adapters.ErrAdapterUnhealthy):
-		return "adapter_unhealthy"
+		return string(CommandFailureAdapterUnhealthy), false
 	default:
-		return "command_failed"
+		return commandFailed, true
 	}
 }
 
@@ -102,7 +136,9 @@ func commandErrorCode(err error) string {
 // failure code. The instrument is built once on the global MeterProvider.
 //
 //nolint:gochecknoglobals // Built once on the global MeterProvider, which is itself process-wide.
-var commandCounter = sync.OnceValue(func() metric.Int64Counter {
+var commandCounter = sync.OnceValue(newCommandCounter)
+
+func newCommandCounter() metric.Int64Counter {
 	counter, err := otel.Meter(tracerName).Int64Counter("hearth.commands",
 		metric.WithDescription("Finished Command executions by outcome or error.type."),
 		metric.WithUnit("{command}"))
@@ -110,4 +146,4 @@ var commandCounter = sync.OnceValue(func() metric.Int64Counter {
 		return noop.Int64Counter{}
 	}
 	return counter
-})
+}

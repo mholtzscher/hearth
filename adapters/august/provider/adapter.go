@@ -129,7 +129,10 @@ func (a *Adapter) cycle(ctx context.Context, trigger string, refresh bool) (bool
 	failure := ""
 	defer func() {
 		span.SetAttributes(attribute.Int("hearth.poll.observations", int(published.Load())))
-		adapter.FinishCycle(ctx, span, failure)
+		// A throttle, an expired session, or a rejected request is an expected
+		// provider response, not a fault the operator must act on.
+		adapter.FinishCycle(ctx, span, failure,
+			codeThrottled, codeExpired, codeAuthRejected, codeRejected)
 	}()
 	refresh = a.forceInventory.Swap(false) || refresh
 	if refresh || a.lastInventory.IsZero() || time.Since(a.lastInventory) >= a.config.InventoryInterval {

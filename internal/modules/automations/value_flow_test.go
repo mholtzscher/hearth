@@ -188,9 +188,9 @@ func (repo *flowRepository) RecordStep(_ context.Context, record StepExecutionRe
 	}
 	return nil
 }
-func (repo *flowRepository) InterruptRun(context.Context, RunID, time.Time) error {
+func (repo *flowRepository) InterruptRun(context.Context, RunID, time.Time) (bool, error) {
 	repo.interrupts++
-	return nil
+	return true, nil
 }
 
 //nolint:gocognit // The successful/failed atomic gate matrix checks decision, failure and live context together.

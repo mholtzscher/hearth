@@ -19,13 +19,15 @@ import (
 )
 
 const (
-	requestTimeout            = 10 * time.Second
-	maxProviderBody           = 1 << 20
-	maxCooldown               = 31 * 24 * time.Hour
-	reasonInvalidResponse     = "invalid_response"
-	reasonProviderUnavailable = "provider_unavailable"
-	maxHourlyPeriods          = 48
-	maxDailyPeriods           = 8
+	requestTimeout               = 10 * time.Second
+	maxProviderBody              = 1 << 20
+	maxCooldown                  = 31 * 24 * time.Hour
+	reasonInvalidResponse        = "invalid_response"
+	reasonProviderUnavailable    = "provider_unavailable"
+	reasonProviderThrottled      = "provider_throttled"
+	reasonProviderAuthentication = "provider_authentication"
+	maxHourlyPeriods             = 48
+	maxDailyPeriods              = 8
 )
 
 // providerError exposes a safe reason code and tracks whether HTTP started so
@@ -97,7 +99,7 @@ func (c *client) request(ctx context.Context, blocks ...string) ([]byte, time.Ti
 	cooling := c.now().Before(c.throttledUntil)
 	c.mu.Unlock()
 	if cooling {
-		return nil, time.Time{}, &providerError{reason: "provider_throttled"}
+		return nil, time.Time{}, &providerError{reason: reasonProviderThrottled}
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
@@ -131,10 +133,10 @@ func (c *client) request(ctx context.Context, blocks ...string) ([]byte, time.Ti
 	now := c.now().UTC()
 	if resp.StatusCode == http.StatusTooManyRequests {
 		c.cooldown(resp.Header, now)
-		return nil, time.Time{}, &providerError{reason: "provider_throttled", started: true}
+		return nil, time.Time{}, &providerError{reason: reasonProviderThrottled, started: true}
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, time.Time{}, &providerError{reason: "provider_authentication", started: true}
+		return nil, time.Time{}, &providerError{reason: reasonProviderAuthentication, started: true}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, time.Time{}, &providerError{reason: reasonProviderUnavailable, started: true}

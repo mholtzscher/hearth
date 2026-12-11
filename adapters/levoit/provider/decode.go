@@ -51,11 +51,11 @@ func codeError(code int) error {
 	case -16906000, -11003000:
 		return &providerError{code: reasonProviderThrottled}
 	case 11, 4041004, -11300027, -11300000, -11302000, -11301000, -11005000, -11307000:
-		return &providerError{code: "device_offline"}
+		return &providerError{code: reasonDeviceOffline}
 	}
 	switch code / 1000 * 1000 {
 	case -11201000, -11202000, -11200000, -11203000:
-		return &providerError{code: "authentication_rejected"}
+		return &providerError{code: reasonAuthenticationRejected}
 	}
 	return &providerError{code: reasonProviderUnavailable, uncertain: true}
 }

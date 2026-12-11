@@ -114,7 +114,7 @@ func (ecowitt *Adapter) runConnection(
 	)
 	defer func() {
 		if span.IsRecording() {
-			adapter.EndCycle(span, connectCycleErrorCode(err))
+			adapter.FinishCycle(ctx, span, connectCycleErrorCode(err))
 		}
 	}()
 	connectionContext, cancelConnection := context.WithCancelCause(ctx)

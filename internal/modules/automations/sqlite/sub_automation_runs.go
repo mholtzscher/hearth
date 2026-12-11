@@ -31,11 +31,12 @@ func (repo *AutomationRepository) AdmitSubAutomationRun(
 	input automations.SubAutomationStepInput,
 	snapshot devices.EntityStateSnapshot,
 	at time.Time,
-) (*automations.Run, error) {
+) (*automations.Run, *automations.SubAutomationExecutionDetails, error) {
 	if err := validateSubAutomationInput(input, at); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var result *automations.Run
+	var rejection *automations.SubAutomationExecutionDetails
 	err := repo.transaction(ctx, func(q *dbsqlc.Queries) error {
 		parent, err := runningExecutionParent(ctx, q, input.ParentRunID)
 		if err != nil {
@@ -69,13 +70,18 @@ func (repo *AutomationRepository) AdmitSubAutomationRun(
 		}
 		row, err := q.GetAutomation(ctx, dbsqlc.GetAutomationParams{ID: string(subAutomation.AutomationID)})
 		if errors.Is(err, sql.ErrNoRows) {
-			return insertSubAutomation(
+			details, insertErr := insertSubAutomation(
 				ctx,
 				q,
 				input,
 				at,
 				automations.SubAutomationRejected{CompletedAt: at, ReasonCode: "automation_not_found"},
 			)
+			if insertErr != nil {
+				return insertErr
+			}
+			rejection = &details
+			return nil
 		}
 		if err != nil {
 			return err
@@ -89,13 +95,18 @@ func (repo *AutomationRepository) AdmitSubAutomationRun(
 			return err
 		}
 		if busy > 0 {
-			return insertSubAutomation(
+			details, insertErr := insertSubAutomation(
 				ctx,
 				q,
 				input,
 				at,
 				automations.SubAutomationRejected{CompletedAt: at, ReasonCode: "automation_busy"},
 			)
+			if insertErr != nil {
+				return insertErr
+			}
+			rejection = &details
+			return nil
 		}
 		decision, blocked, err := manualConditionDecision(record.Definition.Conditions, false, snapshot, at)
 		if err != nil {
@@ -120,13 +131,18 @@ func (repo *AutomationRepository) AdmitSubAutomationRun(
 			if err = repo.persistHistorySkip(ctx, q, skip); err != nil {
 				return err
 			}
-			return insertSubAutomation(
+			details, insertErr := insertSubAutomation(
 				ctx,
 				q,
 				input,
 				at,
 				automations.SubAutomationRejected{CompletedAt: at, ReasonCode: string(blocked), SkipID: &id},
 			)
+			if insertErr != nil {
+				return insertErr
+			}
+			rejection = &details
+			return nil
 		}
 		id, err := repo.newRunID()
 		if err != nil {
@@ -136,16 +152,22 @@ func (repo *AutomationRepository) AdmitSubAutomationRun(
 		if err = repo.persistRun(ctx, q, run); err != nil {
 			return err
 		}
-		if err = insertSubAutomation(ctx, q, input, at, automations.SubAutomationRunning{ChildRunID: id}); err != nil {
+		if _, err = insertSubAutomation(
+			ctx,
+			q,
+			input,
+			at,
+			automations.SubAutomationRunning{ChildRunID: id},
+		); err != nil {
 			return err
 		}
 		result = &run
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return result, nil
+	return result, rejection, nil
 }
 
 func insertSubAutomation(
@@ -154,11 +176,11 @@ func insertSubAutomation(
 	input automations.SubAutomationStepInput,
 	at time.Time,
 	state automations.SubAutomationExecutionState,
-) error {
+) (automations.SubAutomationExecutionDetails, error) {
 	details := automations.SubAutomationExecutionDetails{StartedAt: at, State: state}
 	env, err := automations.EncodeStepExecutionDetails(details)
 	if err != nil {
-		return err
+		return automations.SubAutomationExecutionDetails{}, err
 	}
 	if err = q.CreateStepExecution(
 		ctx,
@@ -174,9 +196,12 @@ func insertSubAutomation(
 			EvidenceJson: string(env.EvidenceJSON),
 		},
 	); err != nil {
-		return err
+		return automations.SubAutomationExecutionDetails{}, err
 	}
-	return terminalizeExecutionParent(ctx, q, input.ParentRunID, details, env.CompletedAt)
+	if err = terminalizeExecutionParent(ctx, q, input.ParentRunID, details, env.CompletedAt); err != nil {
+		return automations.SubAutomationExecutionDetails{}, err
+	}
+	return details, nil
 }
 
 //nolint:gocognit,gocyclo,cyclop,funlen // Linked outcome verification and transition form one transaction.

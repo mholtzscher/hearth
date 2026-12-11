@@ -307,7 +307,8 @@ func TestFunctionStorageAtomicFailureAndRecovery(t *testing.T) {
 			at := second.StartedAt.Add(-time.Hour)
 			perform := func() error {
 				if operation == "cleanup" {
-					return repository.InterruptRun(t.Context(), run.ID, at)
+					_, err := repository.InterruptRun(t.Context(), run.ID, at)
+					return err
 				}
 				if operation == "restart" {
 					return repository.InterruptActiveRuns(
@@ -375,7 +376,7 @@ func TestFunctionStorageAtomicFailureAndRecovery(t *testing.T) {
 			if _, code := automations.RunStateCompletion(got.State); code == nil || *code != wantReason {
 				t.Fatalf("parent reason=%v want=%s", code, wantReason)
 			}
-			if err := repository.InterruptRun(t.Context(), run.ID, time.Now().UTC()); err != nil {
+			if _, err := repository.InterruptRun(t.Context(), run.ID, time.Now().UTC()); err != nil {
 				t.Fatal(err)
 			}
 			if again := retainedStorageRun(t, repository, record, run); !reflect.DeepEqual(again, got) {

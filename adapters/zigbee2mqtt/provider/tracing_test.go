@@ -10,6 +10,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 // recordingTracer installs a recording TracerProvider for one test and returns
@@ -18,9 +19,10 @@ func recordingTracer(t *testing.T) (*sdktrace.TracerProvider, *tracetest.SpanRec
 	t.Helper()
 	recorder := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(provider)
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	// Restoring the original global delegate cannot detach a provider once
+	// set, so install a no-op one.
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 	return provider, recorder
 }
 
@@ -126,7 +128,10 @@ func TestReconcileSpanRecordsDeviceCounts(t *testing.T) {
 		inventory:    &inventory,
 		availability: make(map[string]availabilityEvidence),
 	}
+	// The run context owns shutdown; this reconciliation completes normally.
+	runContext := context.Background()
 	if err = z2m.reconcile(
+		runContext,
 		context.Background(),
 		1,
 		newFakeConnection(logRecorder),
@@ -191,5 +196,40 @@ func TestCommandWriteSpanStaysInTheCommandTrace(t *testing.T) {
 	}
 	if _, found := spanAttributeOptional(span, "error.type"); found {
 		t.Fatal("successful command write recorded error.type")
+	}
+}
+
+// TestCommandWriteDeadlineIsAModeledFailure protects the expired-Command write
+// span: the Command deadline is a modeled outcome with a fixed code, so the
+// span records failed without an Error status.
+//
+//nolint:paralleltest // Replaces the process-wide TracerProvider.
+func TestCommandWriteDeadlineIsAModeledFailure(t *testing.T) {
+	_, recorder := recordingTracer(t)
+	logRecorder := &runtimeRecorder{}
+	session := newFakeSession(logRecorder)
+	z2m, _, connection, device := commandReadyAdapter(t, logRecorder, session)
+	connection.onPublish = func(context.Context, *fakeConnection, string, []byte) error {
+		return context.DeadlineExceeded
+	}
+
+	responder := newFakeResponder(logRecorder, session)
+	// The handler reports the deadline to its caller; the span outcome is what
+	// this test protects.
+	_ = z2m.HandleCommand(
+		context.Background(),
+		testCommand(device.entities[0].entityID, `{"value":true}`),
+		responder,
+	)
+
+	span := endedSpan(t, recorder, "adapter.command.write")
+	if outcome := spanAttribute(t, span, "hearth.outcome").AsString(); outcome != "failed" {
+		t.Fatalf("outcome = %q, want failed", outcome)
+	}
+	if errorType := spanAttribute(t, span, "error.type").AsString(); errorType != commandDeadlineCode {
+		t.Fatalf("error.type = %q, want %s", errorType, commandDeadlineCode)
+	}
+	if span.Status().Code != codes.Unset {
+		t.Fatalf("span status = %v, want unset for a modeled failure", span.Status())
 	}
 }
