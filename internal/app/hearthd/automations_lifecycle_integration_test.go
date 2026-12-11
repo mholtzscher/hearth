@@ -32,23 +32,17 @@ func TestCoreStartupInterruptsRunningAutomationRuns(t *testing.T) {
 	databasePath := filepath.Join(t.TempDir(), "hearth.db")
 	seedRunningAutomationRun(ctx, t, databasePath)
 	server := startLifecycleNATSServer(t)
-	httpAddress, httpOptions := reserveLoopbackListener(t)
-
-	runContext, stopCore := context.WithCancel(ctx)
-	defer stopCore()
-	runErrors := make(chan error, 1)
-	go func() {
-		runErrors <- runWithOptions(runContext, Config{HouseholdTimezone: "UTC",
-			HTTPAddr: httpAddress, NATSURL: server.ClientURL(), SQLitePath: databasePath,
-			Agent: requiredAgentConfig(t),
-		}, slog.New(slog.DiscardHandler), httpOptions)
-	}()
+	core := startTestCore(ctx, t, Config{HouseholdTimezone: "UTC",
+		NATSURL: server.ClientURL(), SQLitePath: databasePath,
+		Agent: requiredAgentConfig(t),
+	}, slog.New(slog.DiscardHandler), runOptions{})
+	defer core.stop()
 	// /healthz is served only after startup interruptions commit, so a 200
 	// proves the classification ran before Core accepted traffic.
-	waitForCoreHealthz(ctx, t, httpAddress, runErrors)
-	stopCore()
+	waitForCoreHealthz(ctx, t, core.address, core.errors)
+	core.stop()
 	select {
-	case runErr := <-runErrors:
+	case runErr := <-core.errors:
 		if runErr != nil {
 			t.Fatal(runErr)
 		}

@@ -64,23 +64,21 @@ func TestRunCancellationForceClosesUnfinishedClientConnection(t *testing.T) {
 	defer cancel()
 	server := startLifecycleNATSServer(t)
 	client := newNonPoolingHTTPClient(t)
-	address, options := reserveLoopbackListener(t)
 	const testShutdownTimeout = 100 * time.Millisecond
-	options.httpShutdownTimeout = testShutdownTimeout
 	config := Config{HouseholdTimezone: "UTC",
-		HTTPAddr: address, NATSURL: server.ClientURL(),
+		NATSURL:    server.ClientURL(),
 		SQLitePath: filepath.Join(t.TempDir(), "hearth.db"),
 		Agent:      requiredAgentConfig(t),
 	}
 
-	runContext, stopCore := context.WithCancel(ctx)
-	defer stopCore()
-	runErrors := make(chan error, 1)
-	go func() {
-		runErrors <- runWithOptions(runContext, config, slog.New(slog.DiscardHandler), options)
-	}()
-	waitForCoreHTTPStatus(ctx, t, client, address, "/healthz", runErrors)
-	waitForCoreHTTPStatus(ctx, t, client, address, "/readyz", runErrors)
+	core := startTestCore(ctx, t, config, slog.New(slog.DiscardHandler), runOptions{
+		httpShutdownTimeout: testShutdownTimeout,
+	})
+	defer core.stop()
+	address := core.address
+	config.HTTPAddr = address
+	waitForCoreHTTPStatus(ctx, t, client, address, "/healthz", core.errors)
+	waitForCoreHTTPStatus(ctx, t, client, address, "/readyz", core.errors)
 
 	// The unfinished connection queues first, so a completed request on a new
 	// connection proves the server accepted it: the accept queue is FIFO.
@@ -89,12 +87,12 @@ func TestRunCancellationForceClosesUnfinishedClientConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unfinished.Close()
-	waitForCoreHTTPStatus(ctx, t, client, address, "/healthz", runErrors)
+	waitForCoreHTTPStatus(ctx, t, client, address, "/healthz", core.errors)
 
 	started := time.Now()
-	stopCore()
+	core.stop()
 	select {
-	case runErr := <-runErrors:
+	case runErr := <-core.errors:
 		if runErr != nil {
 			t.Fatalf("Run after cancellation = %v, want nil", runErr)
 		}

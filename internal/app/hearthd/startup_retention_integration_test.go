@@ -30,23 +30,19 @@ func TestCoreStartupPrunesRetainedHistory(t *testing.T) {
 
 	server := natstest.StartServer(t)
 
-	httpAddress, httpOptions := reserveLoopbackListener(t)
 	// A non-pooling client avoids leaving an idle keep-alive connection that the
 	// HTTP server would wait on until its read-header timeout at shutdown.
 	client := newNonPoolingHTTPClient(t)
-	runContext, stopCore := context.WithCancel(ctx)
-	defer stopCore()
-	runErrors := make(chan error, 1)
-	go func() {
-		runErrors <- runWithOptions(runContext, Config{HouseholdTimezone: "UTC",
-			HTTPAddr: httpAddress, NATSURL: server.ClientURL(), SQLitePath: databasePath,
-			Agent: requiredAgentConfig(t),
-		}, slog.New(slog.DiscardHandler), httpOptions)
-	}()
-	waitForCoreHTTPStatus(ctx, t, client, httpAddress, "/healthz", runErrors)
+	core := startTestCore(ctx, t, Config{HouseholdTimezone: "UTC",
+		NATSURL: server.ClientURL(), SQLitePath: databasePath,
+		Agent: requiredAgentConfig(t),
+	}, slog.New(slog.DiscardHandler), runOptions{})
+	httpAddress := core.address
+	defer core.stop()
+	waitForCoreHTTPStatus(ctx, t, client, httpAddress, "/healthz", core.errors)
 	// Readiness must not wait for the startup sweep: the HTTP readiness surface
 	// serves before, during, and after the pass.
-	waitForCoreHTTPStatus(ctx, t, client, httpAddress, "/readyz", runErrors)
+	waitForCoreHTTPStatus(ctx, t, client, httpAddress, "/readyz", core.errors)
 
 	observer, observerErr := platformdb.Open(ctx, databasePath)
 	if observerErr != nil {
@@ -57,7 +53,7 @@ func TestCoreStartupPrunesRetainedHistory(t *testing.T) {
 	// instead of assuming it finished before serving.
 	waitForMatrixCondition(t, 30*time.Second, func() (bool, error) {
 		select {
-		case runErr := <-runErrors:
+		case runErr := <-core.errors:
 			if runErr != nil {
 				return false, runErr
 			}
@@ -81,9 +77,9 @@ func TestCoreStartupPrunesRetainedHistory(t *testing.T) {
 		"arn_01890f47-7a6b-7c4d-8e9f-0123456789a3",
 	})
 
-	stopCore()
+	core.stop()
 	select {
-	case runErr := <-runErrors:
+	case runErr := <-core.errors:
 		if runErr != nil {
 			t.Fatal(runErr)
 		}
@@ -106,24 +102,20 @@ func TestCoreStartupPruneFailureKeepsReadiness(t *testing.T) {
 	blockExpiredObservationPrune(ctx, t, databasePath, startupPruneBlockerSecret)
 
 	server := startLifecycleNATSServer(t)
-	httpAddress, httpOptions := reserveLoopbackListener(t)
 	// A non-pooling client avoids leaving an idle keep-alive connection that the
 	// HTTP server would wait on until its read-header timeout at shutdown.
 	client := newNonPoolingHTTPClient(t)
 	logger, recorder := withRecording(slog.LevelDebug)
-	runContext, stopCore := context.WithCancel(ctx)
-	defer stopCore()
-	runErrors := make(chan error, 1)
-	go func() {
-		runErrors <- runWithOptions(runContext, Config{HouseholdTimezone: "UTC",
-			HTTPAddr: httpAddress, NATSURL: server.ClientURL(), SQLitePath: databasePath,
-			Agent: requiredAgentConfig(t),
-		}, logger, httpOptions)
-	}()
-	waitForCoreHTTPStatus(ctx, t, client, httpAddress, "/healthz", runErrors)
+	core := startTestCore(ctx, t, Config{HouseholdTimezone: "UTC",
+		NATSURL: server.ClientURL(), SQLitePath: databasePath,
+		Agent: requiredAgentConfig(t),
+	}, logger, runOptions{})
+	httpAddress := core.address
+	defer core.stop()
+	waitForCoreHTTPStatus(ctx, t, client, httpAddress, "/healthz", core.errors)
 	// The failed startup sweep must not make Core unready: /readyz serves OK
 	// before, during, and after the pass.
-	waitForCoreHTTPStatus(ctx, t, client, httpAddress, "/readyz", runErrors)
+	waitForCoreHTTPStatus(ctx, t, client, httpAddress, "/readyz", core.errors)
 
 	failure := waitForRecord(t, recorder, "core.history_prune_failed", 15*time.Second, nil)
 	if failure.Level != slog.LevelError {
@@ -149,7 +141,7 @@ func TestCoreStartupPruneFailureKeepsReadiness(t *testing.T) {
 	// receipt. The blocked expired Observation stays because SQLite aborted it.
 	waitForMatrixCondition(t, 10*time.Second, func() (bool, error) {
 		select {
-		case runErr := <-runErrors:
+		case runErr := <-core.errors:
 			if runErr != nil {
 				return false, runErr
 			}
@@ -172,9 +164,9 @@ func TestCoreStartupPruneFailureKeepsReadiness(t *testing.T) {
 		"arn_01890f47-7a6b-7c4d-8e9f-0123456789a3",
 	})
 
-	stopCore()
+	core.stop()
 	select {
-	case runErr := <-runErrors:
+	case runErr := <-core.errors:
 		if runErr != nil {
 			t.Fatal(runErr)
 		}

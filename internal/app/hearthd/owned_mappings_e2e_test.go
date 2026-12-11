@@ -26,24 +26,22 @@ func TestRunListsOwnedMappingsAndDrainsEndpoint(t *testing.T) { //nolint:paralle
 	if err != nil {
 		t.Fatal(err)
 	}
-	httpAddress, httpOptions := reserveLoopbackListener(t)
 	databasePath := dbtest.MigratedPath(t)
 	agentConfig := requiredAgentConfig(t)
+	// Core lives until explicit shutdown, independently of the operation budget.
+	core := startTestCore(context.Background(), t, Config{HouseholdTimezone: "UTC",
+		NATSURL:    server.ClientURL(),
+		SQLitePath: databasePath,
+		Agent:      agentConfig,
+	}, slog.New(slog.DiscardHandler), runOptions{})
 	runErrors := make(chan error, 1)
 	runDone := make(chan struct{})
-	// Core lives until explicit shutdown, independently of the operation budget.
-	runContext, stopCore := context.WithCancel(context.Background())
 	go func() {
 		defer close(runDone)
-		runErrors <- runWithOptions(runContext, Config{HouseholdTimezone: "UTC",
-			HTTPAddr:   httpAddress,
-			NATSURL:    server.ClientURL(),
-			SQLitePath: databasePath,
-			Agent:      agentConfig,
-		}, slog.New(slog.DiscardHandler), httpOptions)
+		runErrors <- <-core.errors
 	}()
 	t.Cleanup(func() {
-		stopCore()
+		core.stop()
 		select {
 		case <-runDone:
 		case <-time.After(5 * time.Second):
@@ -91,7 +89,7 @@ func TestRunListsOwnedMappingsAndDrainsEndpoint(t *testing.T) { //nolint:paralle
 	if closeErr := session.Close(); closeErr != nil {
 		t.Fatal(closeErr)
 	}
-	stopCoreAndWait(t, stopCore, runErrors)
+	stopCoreAndWait(t, core.stop, runErrors)
 
 	waitForOwnedMappingsSubscriptionCount(t, server, probeSubject, 0)
 }

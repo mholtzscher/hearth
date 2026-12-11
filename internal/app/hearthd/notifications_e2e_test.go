@@ -32,17 +32,15 @@ func TestNotificationProductionAssembly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	broker := startLifecycleNATSServer(t)
-	address, options := reserveLoopbackListener(t)
 	// Retain a genuinely empty-path production startup alongside journeys that
 	// copy migrated fixtures: Run must still apply the complete migration history.
-	config := Config{HouseholdTimezone: "UTC", HTTPAddr: address, NATSURL: broker.ClientURL(),
+	config := Config{HouseholdTimezone: "UTC", NATSURL: broker.ClientURL(),
 		SQLitePath: filepath.Join(t.TempDir(), "core.db"), Agent: requiredAgentConfig(t)}
-	runContext, stopCore := context.WithCancel(ctx)
-	defer stopCore()
-	runErrors := make(chan error, 1)
-	go func() { runErrors <- runWithOptions(runContext, config, slog.New(slog.DiscardHandler), options) }()
+	core := startTestCore(ctx, t, config, slog.New(slog.DiscardHandler), runOptions{})
+	address := core.address
+	defer core.stop()
 	client := newNonPoolingHTTPClient(t)
-	waitForCoreHTTPStatus(ctx, t, client, address, "/readyz", runErrors)
+	waitForCoreHTTPStatus(ctx, t, client, address, "/readyz", core.errors)
 	session, err := adapter.Connect(
 		ctx,
 		adapter.Config{
@@ -143,9 +141,9 @@ func TestNotificationProductionAssembly(t *testing.T) {
 	if err = session.Close(); err != nil {
 		t.Fatal(err)
 	}
-	stopCore()
+	core.stop()
 	select {
-	case runErr := <-runErrors:
+	case runErr := <-core.errors:
 		if runErr != nil {
 			t.Fatal(runErr)
 		}

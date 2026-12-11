@@ -35,18 +35,15 @@ func TestCoreOfflineEntityEventRecoveryVerticalSlice(t *testing.T) {
 	databasePath := dbtest.MigratedPath(t)
 	server := startCoreNATSServer(t)
 
-	firstAddress, firstOptions := reserveLoopbackListener(t)
-	firstContext, stopFirstCore := context.WithCancel(ctx)
-	defer stopFirstCore()
-	firstErrors := make(chan error, 1)
-	go func() {
-		firstErrors <- runWithOptions(firstContext, Config{
-			HouseholdTimezone: "UTC", HTTPAddr: firstAddress,
-			NATSURL: server.ClientURL(), SQLitePath: databasePath,
-			Agent: requiredAgentConfig(t),
-		}, slog.New(slog.DiscardHandler), firstOptions)
-	}()
-	waitForCoreHTTPStatus(ctx, t, client, firstAddress, "/healthz", firstErrors)
+	firstCore := startTestCore(ctx, t, Config{
+		HouseholdTimezone: "UTC",
+		NATSURL:           server.ClientURL(),
+		SQLitePath:        databasePath,
+		Agent:             requiredAgentConfig(t),
+	}, slog.New(slog.DiscardHandler), runOptions{})
+	firstAddress := firstCore.address
+	defer firstCore.stop()
+	waitForCoreHTTPStatus(ctx, t, client, firstAddress, "/healthz", firstCore.errors)
 
 	session, err := adapter.Connect(ctx, adapter.Config{
 		AdapterID: "simulator", SoftwareName: "hearth-simulator",
@@ -86,11 +83,11 @@ func TestCoreOfflineEntityEventRecoveryVerticalSlice(t *testing.T) {
 	if err = scriptedRuntime.Initialize(ctx); err != nil {
 		t.Fatal(err)
 	}
-	waitForCoreHTTPStatus(ctx, t, client, firstAddress, "/readyz", firstErrors)
+	waitForCoreHTTPStatus(ctx, t, client, firstAddress, "/readyz", firstCore.errors)
 
-	stopFirstCore()
+	firstCore.stop()
 	select {
-	case runErr := <-firstErrors:
+	case runErr := <-firstCore.errors:
 		if runErr != nil {
 			t.Fatal(runErr)
 		}
@@ -152,19 +149,16 @@ func TestCoreOfflineEntityEventRecoveryVerticalSlice(t *testing.T) {
 		t.Fatalf("missed heartbeats stopped the Session: %#v", stopped)
 	}
 
-	secondAddress, secondOptions := reserveLoopbackListener(t)
-	secondContext, stopSecondCore := context.WithCancel(ctx)
-	defer stopSecondCore()
-	secondErrors := make(chan error, 1)
-	go func() {
-		secondErrors <- runWithOptions(secondContext, Config{
-			HouseholdTimezone: "UTC", HTTPAddr: secondAddress,
-			NATSURL: server.ClientURL(), SQLitePath: databasePath,
-			Agent: requiredAgentConfig(t),
-		}, slog.New(slog.DiscardHandler), secondOptions)
-	}()
-	waitForCoreHTTPStatus(ctx, t, client, secondAddress, "/healthz", secondErrors)
-	waitForCoreHTTPStatus(ctx, t, client, secondAddress, "/readyz", secondErrors)
+	secondCore := startTestCore(ctx, t, Config{
+		HouseholdTimezone: "UTC",
+		NATSURL:           server.ClientURL(),
+		SQLitePath:        databasePath,
+		Agent:             requiredAgentConfig(t),
+	}, slog.New(slog.DiscardHandler), runOptions{})
+	secondAddress := secondCore.address
+	defer secondCore.stop()
+	waitForCoreHTTPStatus(ctx, t, client, secondAddress, "/healthz", secondCore.errors)
+	waitForCoreHTTPStatus(ctx, t, client, secondAddress, "/readyz", secondCore.errors)
 	select {
 	case healthErr := <-healthErrors:
 		if healthErr != nil {
@@ -203,9 +197,9 @@ func TestCoreOfflineEntityEventRecoveryVerticalSlice(t *testing.T) {
 	if err = session.Close(); err != nil {
 		t.Fatal(err)
 	}
-	stopSecondCore()
+	secondCore.stop()
 	select {
-	case runErr := <-secondErrors:
+	case runErr := <-secondCore.errors:
 		if runErr != nil {
 			t.Fatal(runErr)
 		}

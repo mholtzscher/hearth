@@ -92,16 +92,11 @@ func TestCoreStartupInterruptsActiveCommandsWithoutRedispatch(t *testing.T) {
 		t.Fatal(flushErr)
 	}
 
-	httpAddress, httpOptions := reserveLoopbackListener(t)
-	runContext, stopCore := context.WithCancel(ctx)
-	defer stopCore()
-	runErrors := make(chan error, 1)
-	go func() {
-		runErrors <- runWithOptions(runContext, Config{HouseholdTimezone: "UTC",
-			HTTPAddr: httpAddress, NATSURL: server.ClientURL(), SQLitePath: databasePath,
-			Agent: requiredAgentConfig(t),
-		}, logger, httpOptions)
-	}()
+	core := startTestCore(ctx, t, Config{HouseholdTimezone: "UTC",
+		NATSURL: server.ClientURL(), SQLitePath: databasePath,
+		Agent: requiredAgentConfig(t),
+	}, logger, runOptions{})
+	defer core.stop()
 
 	observerDatabase, err := platformdb.Open(ctx, databasePath)
 	if err != nil {
@@ -110,7 +105,7 @@ func TestCoreStartupInterruptsActiveCommandsWithoutRedispatch(t *testing.T) {
 	t.Cleanup(func() { _ = observerDatabase.Close() })
 	waitForMatrixCondition(t, 5*time.Second, func() (bool, error) {
 		select {
-		case runErr := <-runErrors:
+		case runErr := <-core.errors:
 			if runErr != nil {
 				return false, runErr
 			}
@@ -126,14 +121,14 @@ func TestCoreStartupInterruptsActiveCommandsWithoutRedispatch(t *testing.T) {
 	})
 	// /healthz serves only after startup completes, so reaching it proves the
 	// full startup window passed without redispatching persisted commands.
-	waitForCoreHealthz(ctx, t, httpAddress, runErrors)
+	waitForCoreHealthz(ctx, t, core.address, core.errors)
 	if got := dispatches.Load(); got != 0 {
 		t.Fatalf("startup redispatched %d persisted commands", got)
 	}
 
-	stopCore()
+	core.stop()
 	select {
-	case runErr := <-runErrors:
+	case runErr := <-core.errors:
 		if runErr != nil {
 			t.Fatal(runErr)
 		}
@@ -190,30 +185,25 @@ func TestRunReturnsCancellationWhenStartupNATSConnectCancelled(t *testing.T) {
 		}
 		accepted <- connection
 	}()
-	httpAddress, httpOptions := reserveLoopbackListener(t)
-	runContext, stopCore := context.WithCancel(ctx)
-	defer stopCore()
-	runErrors := make(chan error, 1)
-	go func() {
-		runErrors <- runWithOptions(runContext, Config{HouseholdTimezone: "UTC",
-			HTTPAddr: httpAddress, NATSURL: "nats://" + blocker.Addr().String(), SQLitePath: databasePath,
-			Agent: requiredAgentConfig(t),
-		}, slog.New(slog.DiscardHandler), httpOptions)
-	}()
+	core := startTestCore(ctx, t, Config{HouseholdTimezone: "UTC",
+		NATSURL: "nats://" + blocker.Addr().String(), SQLitePath: databasePath,
+		Agent: requiredAgentConfig(t),
+	}, slog.New(slog.DiscardHandler), runOptions{})
+	defer core.stop()
 	select {
 	case connection := <-accepted:
 		// Fail the pending NATS handshake after the cancellation below, so the
 		// connect error deterministically follows the cancel instead of racing it.
 		time.AfterFunc(500*time.Millisecond, func() { _ = connection.Close() })
 		t.Cleanup(func() { _ = connection.Close() })
-		stopCore()
-	case runErr := <-runErrors:
+		core.stop()
+	case runErr := <-core.errors:
 		t.Fatalf("Run returned before startup NATS connect blocked: %v", runErr)
 	case <-time.After(12 * time.Second):
 		t.Fatal("startup did not block in NATS connect")
 	}
 	select {
-	case runErr := <-runErrors:
+	case runErr := <-core.errors:
 		if !errors.Is(runErr, context.Canceled) {
 			t.Fatalf("cancelled startup NATS connect returned %v, want context.Canceled", runErr)
 		}

@@ -29,15 +29,13 @@ type functionCoreRun struct {
 
 func startFunctionCore(t *testing.T, config Config) *functionCoreRun {
 	t.Helper()
-	address, options := reserveLoopbackListener(t)
-	config.HTTPAddr = address
-	ctx, stop := context.WithCancel(t.Context())
-	run := &functionCoreRun{address: address, stop: stop, done: make(chan struct{})}
+	core := startTestCore(t.Context(), t, config, slog.New(slog.DiscardHandler), runOptions{})
+	run := &functionCoreRun{address: core.address, stop: core.stop, done: make(chan struct{})}
 	go func() {
-		run.err = runWithOptions(ctx, config, slog.New(slog.DiscardHandler), options)
+		run.err = <-core.errors
 		close(run.done)
 	}()
-	t.Cleanup(func() { stop(); run.join(t) })
+	t.Cleanup(func() { core.stop(); run.join(t) })
 	client := newNonPoolingHTTPClient(t)
 	waitForMatrixCondition(t, 15*time.Second, func() (bool, error) {
 		select {
@@ -45,7 +43,7 @@ func startFunctionCore(t *testing.T, config Config) *functionCoreRun {
 			return false, errors.Join(errors.New("Core exited before readiness"), run.err)
 		default:
 		}
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+address+"/readyz", nil)
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+run.address+"/readyz", nil)
 		if err != nil {
 			return false, err
 		}

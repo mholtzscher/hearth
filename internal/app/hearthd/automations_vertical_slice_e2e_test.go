@@ -41,19 +41,14 @@ func TestAutomationFactDrivesCommandThroughCore(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	server := startLifecycleNATSServer(t)
-	httpAddress, httpOptions := reserveLoopbackListener(t)
-
-	runContext, stopCore := context.WithCancel(ctx)
-	defer stopCore()
-	runErrors := make(chan error, 1)
-	go func() {
-		runErrors <- runWithOptions(runContext, Config{HouseholdTimezone: "UTC",
-			HTTPAddr: httpAddress, NATSURL: server.ClientURL(),
-			SQLitePath: dbtest.MigratedPath(t),
-			Agent:      requiredAgentConfig(t),
-		}, slog.New(slog.DiscardHandler), httpOptions)
-	}()
-	waitForCoreHealthz(ctx, t, httpAddress, runErrors)
+	core := startTestCore(ctx, t, Config{HouseholdTimezone: "UTC",
+		NATSURL:    server.ClientURL(),
+		SQLitePath: dbtest.MigratedPath(t),
+		Agent:      requiredAgentConfig(t),
+	}, slog.New(slog.DiscardHandler), runOptions{})
+	httpAddress := core.address
+	defer core.stop()
+	waitForCoreHealthz(ctx, t, httpAddress, core.errors)
 
 	entityAdapter := startSliceAdapter(ctx, t, server, httpAddress)
 	defer entityAdapter.stop()

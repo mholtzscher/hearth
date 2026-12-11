@@ -101,21 +101,19 @@ func TestRunCancelsCleanlyAfterReady(t *testing.T) {
 	logger, recorder := withRecording(slog.LevelInfo)
 
 	server := startLifecycleNATSServer(t)
-	httpAddress, httpOptions := reserveLoopbackListener(t)
-	runContext, stopRun := context.WithCancel(ctx)
+	activationLowerBound := time.Now().UTC().Truncate(time.Minute)
+	core := startTestCore(ctx, t, Config{HouseholdTimezone: "UTC",
+		NATSURL:    server.ClientURL(),
+		SQLitePath: databasePath,
+		Agent:      requiredAgentConfig(t),
+	}, logger, runOptions{})
 	runErrors := make(chan error, 1)
 	completed := make(chan struct{})
-	activationLowerBound := time.Now().UTC().Truncate(time.Minute)
 	go func() {
-		runErrors <- runWithOptions(runContext, Config{HouseholdTimezone: "UTC",
-			HTTPAddr:   httpAddress,
-			NATSURL:    server.ClientURL(),
-			SQLitePath: databasePath,
-			Agent:      requiredAgentConfig(t),
-		}, logger, httpOptions)
+		runErrors <- <-core.errors
 		close(completed)
 	}()
-	t.Cleanup(func() { stopRun(); <-completed })
+	t.Cleanup(func() { core.stop(); <-completed })
 
 	listening := waitForRecord(t, recorder, "core.http_listening", 15*time.Second, runErrors)
 	requireRecordAttr(t, listening, "component", "core")
@@ -142,7 +140,7 @@ func TestRunCancelsCleanlyAfterReady(t *testing.T) {
 		t.Fatalf("startup watermark = %q, parse error = %v", storedWatermark, parseErr)
 	}
 
-	stopRun()
+	core.stop()
 	select {
 	case runErr := <-runErrors:
 		if runErr != nil {

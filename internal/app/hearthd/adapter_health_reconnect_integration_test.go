@@ -70,25 +70,26 @@ func TestCoreReconnectDeliversPendingHealthWithoutQueuingSnapshots(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	address, options := reserveLoopbackListener(t)
-	runContext, stop := context.WithCancel(ctx)
-	finished := make(chan error, 1)
-	completed := make(chan struct{})
-	var coreErr error
 	config := Config{
 		HouseholdTimezone: "UTC",
-		HTTPAddr:          address,
 		NATSURL:           url,
 		SQLitePath:        path,
 		Agent:             requiredAgentConfig(t),
 	}
+	core := startTestCore(ctx, t, config, slog.New(slog.DiscardHandler), runOptions{})
+	address := core.address
+	// Readiness and cleanup both observe Core's exit, so forward its single
+	// result to a channel for readiness and a closed signal for cleanup.
+	finished := make(chan error, 1)
+	completed := make(chan struct{})
+	var coreErr error
 	go func() {
-		coreErr = runWithOptions(runContext, config, slog.New(slog.DiscardHandler), options)
+		coreErr = <-core.errors
 		finished <- coreErr
 		close(completed)
 	}()
 	t.Cleanup(func() {
-		stop()
+		core.stop()
 		select {
 		case <-completed:
 		case <-time.After(10 * time.Second):

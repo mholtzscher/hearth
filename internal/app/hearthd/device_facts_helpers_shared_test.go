@@ -234,17 +234,13 @@ func startDeviceFactsCore(
 	databasePath string,
 ) (string, context.CancelFunc, <-chan error) {
 	t.Helper()
-	httpAddress, httpOptions := reserveLoopbackListener(t)
-	runContext, stopCore := context.WithCancel(ctx)
-	runErrors := make(chan error, 1)
-	go func() {
-		runErrors <- runWithOptions(runContext, Config{
-			HouseholdTimezone: "UTC", HTTPAddr: httpAddress,
-			NATSURL: serverURL, SQLitePath: databasePath,
-			Agent: requiredAgentConfig(t),
-		}, slog.New(slog.DiscardHandler), httpOptions)
-	}()
-	return httpAddress, stopCore, runErrors
+	core := startTestCore(ctx, t, Config{
+		HouseholdTimezone: "UTC",
+		NATSURL:           serverURL,
+		SQLitePath:        databasePath,
+		Agent:             requiredAgentConfig(t),
+	}, slog.New(slog.DiscardHandler), runOptions{})
+	return core.address, core.stop, core.errors
 }
 
 func stopDeviceFactsCore(t *testing.T, stopCore context.CancelFunc, runErrors <-chan error) {
