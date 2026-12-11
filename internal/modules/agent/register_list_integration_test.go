@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -18,14 +17,13 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/mholtzscher/hearth/internal/modules/agent/sqlite/dbsqlc"
-	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 )
 
 // newListRouteFixture mounts the real agent routes over real SQLite with a
 // model-free service: the list and create paths touch only the database.
 func newListRouteFixture(t *testing.T) (*echo.Echo, *Service, context.Context) {
 	t.Helper()
-	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "hearth.db"))
+	database := openAgentDB(t)
 	service := &Service{database: database, queries: dbsqlc.New(database)}
 	router := echo.New()
 	openapi := humaecho.New(router, huma.DefaultConfig("Hearth", "1.0.0"))

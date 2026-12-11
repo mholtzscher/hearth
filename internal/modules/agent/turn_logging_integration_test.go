@@ -6,15 +6,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
-
-	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 )
 
 // TestLogTurnFailureRecordsFixedCodesOnly protects the logging posture in
@@ -24,7 +21,7 @@ import (
 func TestLogTurnFailureRecordsFixedCodesOnly(t *testing.T) {
 	t.Parallel()
 	var logs lockedBuffer
-	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "hearth.db"))
+	database := openAgentDB(t)
 	service, err := NewService(context.Background(), Config{
 		DB:        database,
 		Tools:     []tool.BaseTool{stubTool{name: "noop"}},
@@ -78,7 +75,7 @@ func TestModelUsageIsLoggedAtDebugWithoutConversationText(t *testing.T) {
 	t.Parallel()
 	var logs lockedBuffer
 	service, err := NewService(context.Background(), Config{
-		DB:        dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "hearth.db")),
+		DB:        openAgentDB(t),
 		Tools:     []tool.BaseTool{stubTool{name: "noop"}},
 		ChatModel: usageChatModel{},
 		Logger:    slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),

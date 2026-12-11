@@ -149,37 +149,42 @@ func TestFunctionMixedSequenceCommitsEachKindBeforeAdvancing(t *testing.T) {
 	notificationCount := 0
 	var service *automations.Service
 	var record automations.Record
-	fixture := newNotificationFixture(t, func(_ context.Context, attempt notifications.Attempt) notifications.Evidence {
-		trace = append(trace, "notification")
-		notificationCount++
-		if attempt.Message != (notifications.Message{Title: "Sequence", Text: "After Function and delay"}) {
-			t.Errorf("notification payload changed: %#v", attempt.Message)
-		}
-		page, err := service.ListHistory(t.Context(), automations.ListHistoryParams{AutomationID: record.ID})
-		if err != nil || len(page.Items) != 1 {
-			t.Errorf("reached history: %#v %v", page, err)
-			return notifications.Evidence{Outcome: notifications.Rejected, ReasonCode: "provider_rejected"}
-		}
-		entry, err := service.GetHistoryEntry(t.Context(), record.ID, page.Items[0].ID)
-		if err != nil {
-			t.Error(err)
-			return notifications.Evidence{Outcome: notifications.Rejected, ReasonCode: "provider_rejected"}
-		}
-		run := entry.(automations.Run)
-		functionID, delayID := automations.StepID("inspect"), automations.StepID("wait")
-		if notificationCount == 2 {
-			functionID, delayID = "inspect_again", "wait_again"
-		}
-		function := requireExecutionForStep(t, run, functionID).Details.(automations.FunctionExecutionDetails)
-		delay := requireExecutionForStep(t, run, delayID).Details.(automations.DelayExecutionDetails)
-		if _, succeeded := function.State.(automations.FunctionSucceeded); !succeeded {
-			t.Errorf("notification preceded retained Function/delay success: %#v", run)
-		}
-		if _, succeeded := delay.State.(automations.DelaySucceeded); !succeeded {
-			t.Errorf("notification preceded retained Function/delay success: %#v", run)
-		}
-		return notifications.Evidence{Outcome: notifications.Accepted, Receipt: "sequence-receipt"}
-	})
+	database := openAutomationDatabase(t)
+	fixture := newNotificationFixture(
+		t,
+		database,
+		func(_ context.Context, attempt notifications.Attempt) notifications.Evidence {
+			trace = append(trace, "notification")
+			notificationCount++
+			if attempt.Message != (notifications.Message{Title: "Sequence", Text: "After Function and delay"}) {
+				t.Errorf("notification payload changed: %#v", attempt.Message)
+			}
+			page, err := service.ListHistory(t.Context(), automations.ListHistoryParams{AutomationID: record.ID})
+			if err != nil || len(page.Items) != 1 {
+				t.Errorf("reached history: %#v %v", page, err)
+				return notifications.Evidence{Outcome: notifications.Rejected, ReasonCode: "provider_rejected"}
+			}
+			entry, err := service.GetHistoryEntry(t.Context(), record.ID, page.Items[0].ID)
+			if err != nil {
+				t.Error(err)
+				return notifications.Evidence{Outcome: notifications.Rejected, ReasonCode: "provider_rejected"}
+			}
+			run := entry.(automations.Run)
+			functionID, delayID := automations.StepID("inspect"), automations.StepID("wait")
+			if notificationCount == 2 {
+				functionID, delayID = "inspect_again", "wait_again"
+			}
+			function := requireExecutionForStep(t, run, functionID).Details.(automations.FunctionExecutionDetails)
+			delay := requireExecutionForStep(t, run, delayID).Details.(automations.DelayExecutionDetails)
+			if _, succeeded := function.State.(automations.FunctionSucceeded); !succeeded {
+				t.Errorf("notification preceded retained Function/delay success: %#v", run)
+			}
+			if _, succeeded := delay.State.(automations.DelaySucceeded); !succeeded {
+				t.Errorf("notification preceded retained Function/delay success: %#v", run)
+			}
+			return notifications.Evidence{Outcome: notifications.Accepted, Receipt: "sequence-receipt"}
+		},
+	)
 	stub := &scriptedFunctions{outcome: adapters.Succeeded{Result: json.RawMessage(`{"ok":true}`)}}
 	stub.onInvoke = func(adapters.ReservedInvokeInput) { trace = append(trace, "function") }
 	deps := runtimeTestDependencies()

@@ -19,8 +19,10 @@ func TestNotificationAdmittedSnapshotAndBusySlotSurviveConcurrentEdits(t *testin
 	t.Parallel()
 	entered, release := make(chan notifications.Attempt, 1), make(chan struct{})
 	var sends atomic.Int32
+	database := openAutomationDatabase(t)
 	fixture := newNotificationFixture(
 		t,
+		database,
 		func(ctx context.Context, attempt notifications.Attempt) notifications.Evidence {
 			sends.Add(1)
 			entered <- attempt

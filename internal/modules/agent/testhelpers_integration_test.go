@@ -4,6 +4,7 @@ package agent //nolint:testpackage // Tests construct the service with an inject
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -15,10 +16,16 @@ import (
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 )
 
+// openAgentDB opens one migrated Core database in a temporary directory.
+func openAgentDB(t *testing.T) *sql.DB {
+	t.Helper()
+	return dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "hearth.db"))
+}
+
 // newTurnService builds a real service over real SQLite with an injected model.
 func newTurnService(t *testing.T, chatModel model.ToolCallingChatModel) *Service {
 	t.Helper()
-	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "hearth.db"))
+	database := openAgentDB(t)
 	service, err := NewService(context.Background(), Config{
 		DB:        database,
 		Tools:     []tool.BaseTool{stubTool{name: "noop"}},
@@ -35,7 +42,7 @@ func newTurnService(t *testing.T, chatModel model.ToolCallingChatModel) *Service
 // need: PruneHistory touches no chat model.
 func newConversationStore(t *testing.T, retention time.Duration) *Service {
 	t.Helper()
-	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "hearth.db"))
+	database := openAgentDB(t)
 	return &Service{database: database, queries: dbsqlc.New(database), retention: retention}
 }
 

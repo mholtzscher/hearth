@@ -4,19 +4,17 @@ package agent //nolint:testpackage // Tests construct the service without a chat
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/mholtzscher/hearth/internal/modules/agent/sqlite/dbsqlc"
-	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 )
 
 func newListFixture(t *testing.T) *listFixture {
 	t.Helper()
-	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "hearth.db"))
+	database := openAgentDB(t)
 	service := &Service{
 		database: database,
 		queries:  dbsqlc.New(database),

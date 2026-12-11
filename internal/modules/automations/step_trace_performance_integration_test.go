@@ -23,16 +23,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	moderncsqlite "modernc.org/sqlite"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
-	adapterssqlite "github.com/mholtzscher/hearth/internal/modules/adapters/sqlite"
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	automationssqlite "github.com/mholtzscher/hearth/internal/modules/automations/sqlite"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	"github.com/mholtzscher/hearth/internal/modules/notifications"
-	notificationssqlite "github.com/mholtzscher/hearth/internal/modules/notifications/sqlite"
 	platformdb "github.com/mholtzscher/hearth/internal/platform/db"
 )
 
@@ -578,36 +575,6 @@ func openStepTraceDatabase(t *testing.T) (*sql.DB, *stepTraceDBStats) {
 	return database, stats
 }
 
-func newStepTraceNotificationFixture(
-	t *testing.T,
-	database *sql.DB,
-	sender notificationSenderFunc,
-) notificationFixture {
-	t.Helper()
-	runtimes := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
-	runtimeID, err := uuid.NewV7()
-	if err != nil {
-		t.Fatal(err)
-	}
-	registration := notifications.Registration{
-		AdapterID: "alerts",
-		RuntimeID: "run_" + runtimeID.String(),
-		Key:       "home",
-		Name:      "Home",
-	}
-	claimNotificationRuntime(t, runtimes, registration)
-	repository := notificationssqlite.NewRepository(database, notifications.DiscardAttemptCompleted)
-	service, err := notifications.NewService(t.Context(), repository, sender)
-	if err != nil {
-		t.Fatal(err)
-	}
-	destination, err := service.Register(t.Context(), registration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return notificationFixture{database, repository, service, runtimes, registration, destination}
-}
-
 type stepTraceCompetingReader struct {
 	start   chan struct{}
 	done    chan struct{}
@@ -678,7 +645,7 @@ func measureStepTraceScenario(t *testing.T, scenario string, iterations int) {
 	t.Helper()
 	var notificationAttempts []notifications.Attempt
 	database, databaseStats := openStepTraceDatabase(t)
-	fixture := newStepTraceNotificationFixture(t, database, notificationSenderFunc(
+	fixture := newNotificationFixture(t, database, notificationSenderFunc(
 		func(_ context.Context, attempt notifications.Attempt) notifications.Evidence {
 			notificationAttempts = append(notificationAttempts, attempt)
 			return notifications.Evidence{Outcome: notifications.Accepted, Receipt: "perf-accepted"}

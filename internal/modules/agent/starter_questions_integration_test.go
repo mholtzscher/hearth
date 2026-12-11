@@ -5,7 +5,6 @@ package agent //nolint:testpackage // Tests construct the service with an inject
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -16,7 +15,6 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/mholtzscher/hearth/internal/modules/household"
-	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 )
 
 // starterModel answers each Generate with the next scripted reply or error
@@ -102,7 +100,7 @@ func (reader *fakeDigestReader) ReadHouseholdDigest(context.Context) (HouseholdD
 
 func newStarterService(t *testing.T, chatModel *starterModel, reader HouseholdDigestReader) *Service {
 	t.Helper()
-	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "hearth.db"))
+	database := openAgentDB(t)
 	service, err := NewService(context.Background(), Config{
 		DB:              database,
 		Tools:           []tool.BaseTool{stubTool{name: "noop"}},

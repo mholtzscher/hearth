@@ -24,9 +24,12 @@ type notificationFixture struct {
 	destination  notifications.Destination
 }
 
-func newNotificationFixture(t *testing.T, sender notificationSenderFunc) notificationFixture {
+func newNotificationFixture(
+	t *testing.T,
+	database *sql.DB,
+	sender notificationSenderFunc,
+) notificationFixture {
 	t.Helper()
-	database := openAutomationDatabase(t)
 	runtimes := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	runtimeID, err := uuid.NewV7()
 	if err != nil {

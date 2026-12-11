@@ -32,8 +32,10 @@ func TestNotificationExecutionOutcomesGateNextCommand(t *testing.T) {
 		t.Run(string(evidence.Outcome), func(t *testing.T) {
 			t.Parallel()
 			var sends atomic.Int32
+			database := openAutomationDatabase(t)
 			fixture := newNotificationFixture(
 				t,
+				database,
 				func(_ context.Context, attempt notifications.Attempt) notifications.Evidence {
 					sends.Add(1)
 					if attempt.Message != (notifications.Message{Title: "Freezer", Text: " Too warm.\n"}) {
@@ -90,7 +92,8 @@ func TestNotificationExecutionOutcomesGateNextCommand(t *testing.T) {
 func TestNotificationExecutionSelectedBranchesOnly(t *testing.T) {
 	t.Parallel()
 	var sends atomic.Int32
-	fixture := newNotificationFixture(t, func(context.Context, notifications.Attempt) notifications.Evidence {
+	database := openAutomationDatabase(t)
+	fixture := newNotificationFixture(t, database, func(context.Context, notifications.Attempt) notifications.Evidence {
 		sends.Add(1)
 		return notifications.Evidence{Outcome: notifications.Accepted}
 	})
@@ -152,13 +155,18 @@ func TestNotificationReconciliationRejectsUnverifiableEvidence(t *testing.T) {
 		t.Run(fault, func(t *testing.T) {
 			t.Parallel()
 			var sends atomic.Int32
-			fixture := newNotificationFixture(t, func(context.Context, notifications.Attempt) notifications.Evidence {
-				sends.Add(1)
-				if fault == "accepted return rejected row" {
-					return notifications.Evidence{Outcome: notifications.Rejected, ReasonCode: "provider_rejected"}
-				}
-				return notifications.Evidence{Outcome: notifications.Accepted}
-			})
+			database := openAutomationDatabase(t)
+			fixture := newNotificationFixture(
+				t,
+				database,
+				func(context.Context, notifications.Attempt) notifications.Evidence {
+					sends.Add(1)
+					if fault == "accepted return rejected row" {
+						return notifications.Evidence{Outcome: notifications.Rejected, ReasonCode: "provider_rejected"}
+					}
+					return notifications.Evidence{Outcome: notifications.Accepted}
+				},
+			)
 			seam := notificationReadOverride{AutomationNotifications: fixture.service}
 			seam.read = func(ctx context.Context, id notifications.AttemptID) (notifications.Attempt, error) {
 				attempt, err := fixture.service.GetAttempt(ctx, id)
@@ -249,10 +257,15 @@ func TestNotificationRuntimeUnavailableAndPreAttemptFailures(t *testing.T) {
 	for _, failure := range []string{"unavailable", "missing destination", "closed admission"} {
 		t.Run(failure, func(t *testing.T) {
 			t.Parallel()
-			fixture := newNotificationFixture(t, func(context.Context, notifications.Attempt) notifications.Evidence {
-				t.Error("failure dispatched externally")
-				return notifications.Evidence{Outcome: notifications.Accepted}
-			})
+			database := openAutomationDatabase(t)
+			fixture := newNotificationFixture(
+				t,
+				database,
+				func(context.Context, notifications.Attempt) notifications.Evidence {
+					t.Error("failure dispatched externally")
+					return notifications.Evidence{Outcome: notifications.Accepted}
+				},
+			)
 			dependencies := runtimeTestDependencies()
 			dependencies.Notifications = fixture.service
 			scripted := newScriptedDevices()
@@ -337,9 +350,14 @@ func TestNotificationAndAutomationHistoryPruneIndependently(t *testing.T) {
 	for _, first := range []string{"attempt", "Run"} {
 		t.Run(first, func(t *testing.T) {
 			t.Parallel()
-			fixture := newNotificationFixture(t, func(context.Context, notifications.Attempt) notifications.Evidence {
-				return notifications.Evidence{Outcome: notifications.Accepted}
-			})
+			database := openAutomationDatabase(t)
+			fixture := newNotificationFixture(
+				t,
+				database,
+				func(context.Context, notifications.Attempt) notifications.Evidence {
+					return notifications.Evidence{Outcome: notifications.Accepted}
+				},
+			)
 			dependencies := runtimeTestDependencies()
 			dependencies.Notifications = fixture.service
 			repo := automationssqlite.NewAutomationRepository(

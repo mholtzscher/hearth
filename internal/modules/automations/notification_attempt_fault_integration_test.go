@@ -22,10 +22,15 @@ func TestNotificationAttemptWriteFailureStopsRunAndAllowsLaterSend(t *testing.T)
 		t.Run(boundary, func(t *testing.T) {
 			t.Parallel()
 			var calls atomic.Int32
-			fixture := newNotificationFixture(t, func(context.Context, notifications.Attempt) notifications.Evidence {
-				calls.Add(1)
-				return notifications.Evidence{Outcome: notifications.Accepted}
-			})
+			database := openAutomationDatabase(t)
+			fixture := newNotificationFixture(
+				t,
+				database,
+				func(context.Context, notifications.Attempt) notifications.Evidence {
+					calls.Add(1)
+					return notifications.Evidence{Outcome: notifications.Accepted}
+				},
+			)
 			dependencies := runtimeTestDependencies()
 			dependencies.Notifications = fixture.service
 			scripted := newScriptedDevices()
@@ -127,7 +132,8 @@ func TestNotificationAttemptCollisionDoesNotAdoptUnrelatedHistory(t *testing.T) 
 func runNotificationCollision(t *testing.T, identical, closed bool) {
 	t.Helper()
 	var sends atomic.Int32
-	fixture := newNotificationFixture(t, func(context.Context, notifications.Attempt) notifications.Evidence {
+	database := openAutomationDatabase(t)
+	fixture := newNotificationFixture(t, database, func(context.Context, notifications.Attempt) notifications.Evidence {
 		sends.Add(1)
 		return notifications.Evidence{Outcome: notifications.Accepted}
 	})

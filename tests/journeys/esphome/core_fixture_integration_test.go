@@ -19,7 +19,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	devicesnats "github.com/mholtzscher/hearth/internal/modules/devices/nats"
 	devicessqlite "github.com/mholtzscher/hearth/internal/modules/devices/sqlite"
-	platformdb "github.com/mholtzscher/hearth/internal/platform/db"
+	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 )
 
@@ -45,14 +45,7 @@ func coreFixture(t *testing.T) (string, *devices.Service) {
 		t.Fatal(err)
 	}
 	t.Cleanup(connection.Close)
-	database, err := platformdb.Open(ctx, filepath.Join(t.TempDir(), "core.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
-	if err = platformdb.Migrate(ctx, database); err != nil {
-		t.Fatal(err)
-	}
+	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "core.db"))
 	catalog, err := devices.NewBuiltinTypeCatalog()
 	if err != nil {
 		t.Fatal(err)

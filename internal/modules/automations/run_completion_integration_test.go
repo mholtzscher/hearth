@@ -169,7 +169,8 @@ func TestRunCompletionReportsFunctionFailureOnce(t *testing.T) {
 // A failed Notification attempt reports its committed reason code once.
 func TestRunCompletionReportsNotificationFailureOnce(t *testing.T) {
 	t.Parallel()
-	fixture := newNotificationFixture(t, func(context.Context, notifications.Attempt) notifications.Evidence {
+	database := openAutomationDatabase(t)
+	fixture := newNotificationFixture(t, database, func(context.Context, notifications.Attempt) notifications.Evidence {
 		return notifications.Evidence{Outcome: notifications.Rejected, ReasonCode: "provider_forbidden"}
 	})
 	dependencies := runtimeTestDependencies()

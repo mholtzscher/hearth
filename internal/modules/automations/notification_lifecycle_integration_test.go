@@ -34,10 +34,15 @@ func TestNotificationPersistenceFaultIsRunScoped(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			var sends atomic.Int32
-			fixture := newNotificationFixture(t, func(context.Context, notifications.Attempt) notifications.Evidence {
-				sends.Add(1)
-				return notifications.Evidence{Outcome: notifications.Accepted}
-			})
+			database := openAutomationDatabase(t)
+			fixture := newNotificationFixture(
+				t,
+				database,
+				func(context.Context, notifications.Attempt) notifications.Evidence {
+					sends.Add(1)
+					return notifications.Evidence{Outcome: notifications.Accepted}
+				},
+			)
 			writer, logger := newAutomationLogSink()
 			dependencies := runtimeTestDependencies()
 			dependencies.Notifications, dependencies.Logger = fixture.service, logger
@@ -182,10 +187,15 @@ func TestNotificationCrashRecoveryNeverResends(t *testing.T) {
 		t.Run(boundary, func(t *testing.T) {
 			t.Parallel()
 			var sends atomic.Int32
-			fixture := newNotificationFixture(t, func(context.Context, notifications.Attempt) notifications.Evidence {
-				sends.Add(1)
-				return notifications.Evidence{Outcome: notifications.Accepted}
-			})
+			database := openAutomationDatabase(t)
+			fixture := newNotificationFixture(
+				t,
+				database,
+				func(context.Context, notifications.Attempt) notifications.Evidence {
+					sends.Add(1)
+					return notifications.Evidence{Outcome: notifications.Accepted}
+				},
+			)
 			dependencies := runtimeTestDependencies()
 			dependencies.Notifications = fixture.service
 			repo := automationssqlite.NewAutomationRepository(
