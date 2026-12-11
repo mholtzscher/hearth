@@ -149,7 +149,7 @@ the platform-specific setup in the [Storybook guide](docs/guides/storybook.md).
 - [Coding standards](CODING_STANDARDS.md) govern changes.
 - [Entity-type authoring](sdk/entitytypes/README.md) covers schemas and generated behavior.
 - [Application logging](docs/guides/logging.md) covers safe diagnostics and evidence.
-- [Telemetry](docs/guides/telemetry.md) covers OpenTelemetry trace and log export and the local ClickStack.
+- [Telemetry](docs/guides/telemetry.md) covers OpenTelemetry trace, log, and metric export and the local ClickStack.
 - [Verification recipes](.agents/skills/verify-hearth/features/README.md) cover
   bounded simulator journeys, including Core-only recovery.
 

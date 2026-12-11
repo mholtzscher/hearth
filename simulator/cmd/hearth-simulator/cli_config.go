@@ -43,13 +43,11 @@ func newSimulatorCommand(
 				return err
 			}
 			process := logger.With(slog.String("component", "process"))
-			shutdownTelemetry, err := telemetry.Start(ctx, "hearth-simulator", process)
+			stop, err := telemetry.StartProcess(ctx, "hearth-simulator", process)
 			if err != nil {
-				process.ErrorContext(ctx, "telemetry failed", slog.String("event", "process.failed"),
-					slog.String("stage", "telemetry"), slog.String("error_code", "telemetry_invalid"))
 				return errSimulatorFailed
 			}
-			defer telemetry.Flush(process, shutdownTelemetry)
+			defer stop()
 			process.InfoContext(ctx, "hearth-simulator starting", slog.String("event", "process.starting"))
 			config, err := resolvedSimulatorConfig(cmd)
 			if err != nil {

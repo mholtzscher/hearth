@@ -12,37 +12,33 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	nooplog "go.opentelemetry.io/otel/log/noop"
+	noopmetric "go.opentelemetry.io/otel/metric/noop"
+	"go.opentelemetry.io/otel/propagation"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	nooptrace "go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/mholtzscher/hearth/internal/process/logging"
 )
 
 // These tests replace process-wide OpenTelemetry state, so none run in parallel.
 
-func restoreGlobals(t *testing.T) {
+// resetGlobals installs no-op providers after a test. The OTel global delegate
+// binds to the first real provider once and keeps recording through it, so
+// restoring a captured provider cannot detach it; installing no-ops instead
+// leaves later tests unrecorded.
+func resetGlobals(t *testing.T) {
 	t.Helper()
-	provider := otel.GetTracerProvider()
-	propagator := otel.GetTextMapPropagator()
-	logProvider := otel.GetLoggerProvider()
-	meterProvider := otel.GetMeterProvider()
 	t.Cleanup(func() {
-		if otel.GetMeterProvider() != meterProvider {
-			otel.SetMeterProvider(meterProvider)
-		}
-		if otel.GetLoggerProvider() != logProvider {
-			otel.SetLoggerProvider(logProvider)
-		}
-		if otel.GetTracerProvider() != provider {
-			otel.SetTracerProvider(provider)
-		}
-		if otel.GetTextMapPropagator() != propagator {
-			otel.SetTextMapPropagator(propagator)
-		}
+		otel.SetTracerProvider(nooptrace.NewTracerProvider())
+		otel.SetLoggerProvider(nooplog.NewLoggerProvider())
+		otel.SetMeterProvider(noopmetric.NewMeterProvider())
+		otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator())
 		otel.SetErrorHandler(otel.ErrorHandlerFunc(func(error) {}))
 	})
 }
@@ -63,7 +59,7 @@ func TestStartLeavesGlobalsWhenTracingIsOff(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			restoreGlobals(t)
+			resetGlobals(t)
 			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 			t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
 			t.Setenv("OTEL_SDK_DISABLED", "")
@@ -91,7 +87,7 @@ func TestStartLeavesGlobalsWhenTracingIsOff(t *testing.T) {
 func TestStartInstallsProviderWhenEndpointIsSet(t *testing.T) {
 	for _, key := range []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"} {
 		t.Run(key, func(t *testing.T) {
-			restoreGlobals(t)
+			resetGlobals(t)
 			t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 			t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
 			t.Setenv("OTEL_SDK_DISABLED", "")
@@ -132,7 +128,7 @@ func TestInstallSetsServiceName(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			restoreGlobals(t)
+			resetGlobals(t)
 			t.Setenv("OTEL_SERVICE_NAME", test.override)
 			exporter := &retainingExporter{}
 			shutdown, err := install(
@@ -171,7 +167,7 @@ func TestInstallSetsServiceName(t *testing.T) {
 //
 //nolint:paralleltest // Replaces the process-wide TracerProvider and error handler.
 func TestInstallWarnsOnceOnSDKErrorsWithoutText(t *testing.T) {
-	restoreGlobals(t)
+	resetGlobals(t)
 	var output bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&output, nil))
 	shutdown, err := install(
@@ -249,7 +245,7 @@ func TestFlushReportsFailure(t *testing.T) {
 // This test protects exit latency: with an unreachable collector, the final
 // flush gives up within its bound instead of holding the process open.
 func TestFlushIsBoundedWhenCollectorIsUnreachable(t *testing.T) {
-	restoreGlobals(t)
+	resetGlobals(t)
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
 	t.Setenv("OTEL_SDK_DISABLED", "")
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
@@ -279,12 +275,26 @@ func (exporter *retainingLogExporter) Export(_ context.Context, records []sdklog
 func (*retainingLogExporter) Shutdown(context.Context) error   { return nil }
 func (*retainingLogExporter) ForceFlush(context.Context) error { return nil }
 
+// recordAttribute returns an exported record's string value for key, or "".
+func recordAttribute(record sdklog.Record, key attribute.Key) string {
+	value := ""
+	record.WalkAttributes(func(attr attribute.KeyValue) bool {
+		if attr.Key == key {
+			value = attr.Value.AsString()
+			return false
+		}
+		return true
+	})
+	return value
+}
+
 // This test protects log export: the application logger exports the records
-// it writes to stderr, at the stderr level, carrying the span's trace context.
+// it writes to stderr, at the stderr level, carrying the span's trace context
+// and the event as an attribute rather than an exported event name.
 //
 //nolint:paralleltest // Replaces the process-wide providers.
 func TestInstallExportsApplicationLogsWithTraceContext(t *testing.T) {
-	restoreGlobals(t)
+	resetGlobals(t)
 	logs := &retainingLogExporter{}
 	shutdown, err := install(
 		context.Background(),
@@ -312,8 +322,11 @@ func TestInstallExportsApplicationLogsWithTraceContext(t *testing.T) {
 		t.Fatalf("exported %d records, want 1 (Info only, telemetry diagnostics stay on stderr)", len(logs.records))
 	}
 	record := logs.records[0]
-	if record.EventName() != "probe.recorded" {
-		t.Fatalf("exported event name = %q, want probe.recorded from the event field", record.EventName())
+	if record.EventName() != "" {
+		t.Fatalf("exported event name = %q, want none; queries use LogAttributes['event']", record.EventName())
+	}
+	if event := recordAttribute(record, "event"); event != "probe.recorded" {
+		t.Fatalf("exported event attribute = %q, want probe.recorded", event)
 	}
 	if !strings.Contains(stderr.String(), "telemetry.export_failed") {
 		t.Fatal("telemetry diagnostics must still reach stderr")
@@ -330,7 +343,7 @@ func TestInstallExportsApplicationLogsWithTraceContext(t *testing.T) {
 // This test protects the log opt-out: OTEL_LOGS_EXPORTER=none keeps traces on
 // and leaves the global LoggerProvider untouched.
 func TestStartSkipsLogsWhenLogsExporterIsNone(t *testing.T) {
-	restoreGlobals(t)
+	resetGlobals(t)
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
 	t.Setenv("OTEL_SDK_DISABLED", "")
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
@@ -386,7 +399,7 @@ func (*retainingMetricExporter) Shutdown(context.Context) error   { return nil }
 //
 //nolint:paralleltest // Replaces the process-wide providers.
 func TestInstallExportsRuntimeAndFailureMetrics(t *testing.T) {
-	restoreGlobals(t)
+	resetGlobals(t)
 	metrics := &retainingMetricExporter{}
 	shutdown, err := install(context.Background(), "hearthd", slog.New(slog.DiscardHandler),
 		exporters{traces: &retainingExporter{}, metrics: metrics})
@@ -407,7 +420,7 @@ func TestInstallExportsRuntimeAndFailureMetrics(t *testing.T) {
 // This test protects the metrics opt-out: OTEL_METRICS_EXPORTER=none keeps
 // traces on and leaves the global MeterProvider untouched.
 func TestStartSkipsMetricsWhenMetricsExporterIsNone(t *testing.T) {
-	restoreGlobals(t)
+	resetGlobals(t)
 	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
 	t.Setenv("OTEL_SDK_DISABLED", "")
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")

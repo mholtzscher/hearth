@@ -1,0 +1,74 @@
+# Hearth's trace retention, applied by ClickStack's Collector.
+#
+# ClickStack merges this file over its bootstrap config leaf-by-leaf when
+# CUSTOM_OTELCOL_CONFIG_FILE names it. An existing component cannot be
+# overridden, so a new one takes a new name; a pipeline's processors list is
+# replaced wholesale, so the traces list below repeats the base entries.
+#
+# Tail sampling decides a trace only after all of its spans arrive, so every
+# span of one trace must reach the same collector instance. The decision is
+# held for decision_wait, so a kept trace may appear about 15 seconds late.
+
+processors:
+  tail_sampling/hearth:
+    decision_wait: 15s
+    # Bound the traces held for a decision; raise only with memory_limiter headroom.
+    num_traces: 50000
+    policies:
+      # Faults: boundary spans carry Error status and explain an incident.
+      - name: error-spans
+        type: status_code
+        status_code:
+          status_codes: [ERROR]
+
+      # A Device Fact that matched an Automation, started a Run, was not
+      # acknowledged, or was redelivered explains a household action.
+      - name: consume-kept
+        type: ottl_condition
+        ottl_condition:
+          error_mode: ignore
+          span:
+            - >-
+              IsRootSpan() and span.name == "automations.device_fact.consume" and
+              (span.attributes["hearth.automation.matched"] > 0 or
+              span.attributes["hearth.automation.runs_started"] > 0 or
+              span.attributes["hearth.messaging.settlement"] != "ack" or
+              span.attributes["messaging.message.delivery_attempt"] > 1)
+
+      # Most Device Facts match nothing. Keep a share of the remaining consume
+      # traces so their cost stays visible; the policy above already keeps the
+      # exceptions.
+      - name: consume-remaining-ten-percent
+        type: and
+        and:
+          and_sub_policy:
+            - name: is-consume-root-for-sample
+              type: ottl_condition
+              ottl_condition:
+                error_mode: ignore
+                span:
+                  - 'IsRootSpan() and span.name == "automations.device_fact.consume"'
+            - name: ten-percent
+              type: probabilistic
+              probabilistic:
+                sampling_percentage: 10
+                hash_salt: hearth-unmatched-consume
+
+      # Every trace that is not a Device Fact consume root is kept.
+      - name: everything-else
+        type: not
+        not:
+          not_sub_policy:
+            name: is-consume-root-for-else
+            type: ottl_condition
+            ottl_condition:
+              error_mode: ignore
+              span:
+                - 'IsRootSpan() and span.name == "automations.device_fact.consume"'
+
+service:
+  pipelines:
+    # Replaces the base traces list. Keep memory_limiter, transform/session_id
+    # (required since Collector 2.44), and batch.
+    traces:
+      processors: [memory_limiter, transform/session_id, tail_sampling/hearth, batch]

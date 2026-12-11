@@ -1,6 +1,7 @@
 // Package telemetry installs the process-wide OpenTelemetry TracerProvider,
-// LoggerProvider, and MeterProvider shared by every Hearth executable. The standard OTEL_* environment variables
-// are its only configuration; see docs/guides/telemetry.md.
+// LoggerProvider, and MeterProvider shared by every Hearth executable. The
+// standard OTEL_* environment variables are its only configuration, and the
+// backend's Collector decides retention; see docs/guides/telemetry.md.
 package telemetry
 
 import (
@@ -52,7 +53,7 @@ type Shutdown func(context.Context) error
 // Start logs telemetry.enabled at Info once installed. It returns an error
 // only when an exporter or the resource cannot be built; the message names no
 // endpoint.
-func Start(ctx context.Context, app string, logger *slog.Logger, opts ...Option) (Shutdown, error) {
+func Start(ctx context.Context, app string, logger *slog.Logger) (Shutdown, error) {
 	if !enabled() {
 		return func(context.Context) error { return nil }, nil
 	}
@@ -74,12 +75,8 @@ func Start(ctx context.Context, app string, logger *slog.Logger, opts ...Option)
 			return nil, errors.New("telemetry: cannot create the OTLP metric exporter")
 		}
 	}
-	var config options
-	for _, opt := range opts {
-		opt(&config)
-	}
 	shutdown, err := install(ctx, app, logger,
-		exporters{traces: exporter, logs: logExporter, metrics: metricExporter, filters: config.filters})
+		exporters{traces: exporter, logs: logExporter, metrics: metricExporter})
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +94,6 @@ type exporters struct {
 	traces  sdktrace.SpanExporter
 	logs    sdklog.Exporter
 	metrics sdkmetric.Exporter
-	filters []RootSpanFilter
 }
 
 // install builds the providers around the exporters and makes them global.
@@ -126,9 +122,7 @@ func install(ctx context.Context, app string, logger *slog.Logger, signals expor
 		return nil, errors.New("telemetry: cannot build the trace resource")
 	}
 	provider := sdktrace.NewTracerProvider(
-		sdktrace.WithSpanProcessor(
-			newRootFilterProcessor(sdktrace.NewBatchSpanProcessor(signals.traces), signals.filters),
-		),
+		sdktrace.WithSpanProcessor(sdktrace.NewBatchSpanProcessor(signals.traces)),
 		sdktrace.WithResource(res),
 	)
 	otel.SetTracerProvider(provider)
@@ -142,7 +136,6 @@ func install(ctx context.Context, app string, logger *slog.Logger, signals expor
 	logShutdown := func(context.Context) error { return nil }
 	if signals.logs != nil {
 		logProvider := sdklog.NewLoggerProvider(
-			sdklog.WithProcessor(eventNameProcessor{}),
 			sdklog.WithProcessor(sdklog.NewBatchProcessor(signals.logs)),
 			sdklog.WithResource(res),
 		)

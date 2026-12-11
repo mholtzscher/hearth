@@ -14,11 +14,13 @@ span names, attributes, metrics, and what is not traced.
 
 - **Worktree:** run `mise run clickstack-start`, then `mise run simulator-start`.
   The `hearth-clickstack` MCP server loads in a new OpenCode session started in
-  that worktree.
-- **wanda:** use the `clickstack-wanda` MCP server from the global OpenCode
-  config. Production telemetry holds household identity metadata: quote span
-  names, IDs, durations, and log events in answers, never raw row dumps.
-  wanda keeps 7 days of telemetry.
+  that worktree. The simulator daemons export only while the ingestion-key
+  file exists, so starting them without ClickStack leaves telemetry off.
+- **wanda:** after the wanda-stacks change lands, use the `clickstack-wanda`
+  MCP server from the global OpenCode config; the intended deployment keeps 7
+  days of telemetry. Once live, production telemetry holds household identity
+  metadata: quote span names, IDs, durations, and log events in answers, never
+  raw row dumps.
 
 Call `clickstack_list_sources` and keep the IDs of the `Traces`, `Logs`, and
 `Metrics` sources.
@@ -75,8 +77,10 @@ Some work continues in a linked trace rather than as a child:
 - A Command's `devices.command.await_observation` records
   `hearth.observation.id`; search `devices.observation.ingest` with that ID to
   find the trace that completed it.
-- Core exports only a share of `automations.device_fact.consume` traces that
-  matched no Automation, so a missing unmatched consume trace is expected.
+- ClickStack's Collector keeps only a share of `automations.device_fact.consume`
+  traces that matched no Automation, so a missing unmatched consume trace is
+  expected, including when a log row's `TraceId` names it. A kept trace can
+  appear about 15 seconds late while the Collector's decision waits.
 
 ## 4. Locate the time
 

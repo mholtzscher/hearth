@@ -3,7 +3,6 @@ package hearthd
 import (
 	"errors"
 	"fmt"
-	"math"
 	"net"
 	"os"
 	"strconv"
@@ -76,20 +75,6 @@ type Config struct {
 	// Agent is the required household agent configuration. Core always
 	// constructs the agent; its credential is loaded separately at startup.
 	Agent AgentConfig `yaml:"agent"`
-	// Telemetry tunes what Core exports when OTEL_* variables enable it.
-	Telemetry TelemetryConfig `yaml:"telemetry"`
-}
-
-// DefaultUnmatchedFactSampleRatio keeps one in ten Device Fact consume traces
-// that matched no Automation.
-const DefaultUnmatchedFactSampleRatio = 0.1
-
-// TelemetryConfig tunes Core's exported telemetry.
-type TelemetryConfig struct {
-	// UnmatchedFactSampleRatio is the share, from 0 to 1, of Device Fact
-	// consume traces that matched no Automation to export. Nil selects
-	// DefaultUnmatchedFactSampleRatio; 1 keeps every trace.
-	UnmatchedFactSampleRatio *float64 `yaml:"unmatched_fact_sample_ratio"`
 }
 
 // AgentConfig configures the required household agent without credentials.
@@ -183,15 +168,6 @@ func NormalizeConfig(value Config) Config {
 		value.Agent.TurnTimeout = DefaultAgentTurnTimeout
 	}
 	return value
-}
-
-// EffectiveUnmatchedFactSampleRatio returns the configured share of unmatched
-// Device Fact consume traces to export, or DefaultUnmatchedFactSampleRatio.
-func (value Config) EffectiveUnmatchedFactSampleRatio() float64 {
-	if value.Telemetry.UnmatchedFactSampleRatio == nil {
-		return DefaultUnmatchedFactSampleRatio
-	}
-	return *value.Telemetry.UnmatchedFactSampleRatio
 }
 
 // EffectiveObservationRetention returns the configured observation retention,
@@ -344,9 +320,6 @@ func (value Config) validateRuntimeSettings() error {
 		return fmt.Errorf(
 			"automation_history_retention must be at least %s", MinimumAutomationHistoryRetention,
 		)
-	}
-	if ratio := value.EffectiveUnmatchedFactSampleRatio(); ratio < 0 || ratio > 1 || math.IsNaN(ratio) {
-		return errors.New("telemetry.unmatched_fact_sample_ratio must be between 0 and 1")
 	}
 	return value.validateAgent()
 }

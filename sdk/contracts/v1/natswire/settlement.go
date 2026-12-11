@@ -10,13 +10,18 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// Settlement attribute values name a consumer's acknowledgement decision.
+// SettlementAttribute records a consumer's acknowledgement decision on its span.
+const SettlementAttribute = "hearth.messaging.settlement"
+
+// DeliveryAttemptAttribute records the broker's attempt count for a message.
+const DeliveryAttemptAttribute = "messaging.message.delivery_attempt"
+
+// Settlement values name a consumer's acknowledgement decision.
 const (
-	settlementKey = "hearth.messaging.settlement"
-	settlementAck = "ack"
-	settlementNak = "nak"
-	// settlementTerm stops redelivery of a message the consumer can never process.
-	settlementTerm = "term"
+	SettlementAck = "ack"
+	SettlementNak = "nak"
+	// SettlementTerm stops redelivery of a message the consumer can never process.
+	SettlementTerm = "term"
 )
 
 // TraceSettlement records message's delivery attempt on span and returns the
@@ -28,7 +33,7 @@ const (
 func TraceSettlement(span trace.Span, message jetstream.Msg) jetstream.Msg {
 	if metadata, err := message.Metadata(); err == nil {
 		span.SetAttributes(
-			attribute.Int64("messaging.message.delivery_attempt", saturatingInt64(metadata.NumDelivered)),
+			attribute.Int64(DeliveryAttemptAttribute, saturatingInt64(metadata.NumDelivered)),
 		)
 	}
 	return settledMessage{Msg: message, span: span}
@@ -41,31 +46,31 @@ type settledMessage struct {
 }
 
 func (message settledMessage) Ack() error {
-	return message.record(settlementAck, message.Msg.Ack())
+	return message.record(SettlementAck, message.Msg.Ack())
 }
 
 func (message settledMessage) DoubleAck(ctx context.Context) error {
-	return message.record(settlementAck, message.Msg.DoubleAck(ctx))
+	return message.record(SettlementAck, message.Msg.DoubleAck(ctx))
 }
 
 func (message settledMessage) Nak() error {
-	return message.record(settlementNak, message.Msg.Nak())
+	return message.record(SettlementNak, message.Msg.Nak())
 }
 
 func (message settledMessage) NakWithDelay(delay time.Duration) error {
-	return message.record(settlementNak, message.Msg.NakWithDelay(delay))
+	return message.record(SettlementNak, message.Msg.NakWithDelay(delay))
 }
 
 func (message settledMessage) Term() error {
-	return message.record(settlementTerm, message.Msg.Term())
+	return message.record(SettlementTerm, message.Msg.Term())
 }
 
 func (message settledMessage) TermWithReason(reason string) error {
-	return message.record(settlementTerm, message.Msg.TermWithReason(reason))
+	return message.record(SettlementTerm, message.Msg.TermWithReason(reason))
 }
 
 func (message settledMessage) record(settlement string, err error) error {
-	message.span.SetAttributes(attribute.String(settlementKey, settlement))
+	message.span.SetAttributes(attribute.String(SettlementAttribute, settlement))
 	if err != nil {
 		code := settlement + "_failed"
 		message.span.SetAttributes(attribute.String("error.type", code))

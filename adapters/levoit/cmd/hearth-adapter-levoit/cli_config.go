@@ -57,13 +57,11 @@ func newCommand(run func(context.Context, levoit.Config, *slog.Logger) error, st
 			return err
 		}
 		process := logger.With(slog.String("component", "process"))
-		shutdownTelemetry, err := telemetry.Start(ctx, "hearth-adapter-levoit", process)
+		stop, err := telemetry.StartProcess(ctx, "hearth-adapter-levoit", process)
 		if err != nil {
-			process.ErrorContext(ctx, "telemetry failed", slog.String("event", "process.failed"),
-				slog.String("stage", "telemetry"), slog.String("error_code", "telemetry_invalid"))
 			return errAdapterFailed
 		}
-		defer telemetry.Flush(process, shutdownTelemetry)
+		defer stop()
 		process.InfoContext(ctx, "Levoit Adapter starting", slog.String("event", "process.starting"))
 		config, err := resolvedConfig(cmd)
 		if err != nil {

@@ -34,14 +34,11 @@ func newHearthdCommand(
 				return err
 			}
 			processLogger := logger.With(slog.String("component", "process"))
-			// Telemetry starts before configuration loads, so the sampler begins at
-			// its default ratio and takes the configured one below.
-			factSampler := hearthd.NewUnmatchedFactSampler()
-			shutdownTelemetry, err := startTelemetry(ctx, processLogger, factSampler)
+			stop, err := telemetry.StartProcess(ctx, "hearthd", processLogger)
 			if err != nil {
-				return err
+				return errHearthdFailed
 			}
-			defer telemetry.Flush(processLogger, shutdownTelemetry)
+			defer stop()
 			processLogger.InfoContext(ctx, "hearthd starting", slog.String("event", "process.starting"))
 			config, err := resolvedHearthdConfig(cmd)
 			if err != nil {
@@ -53,7 +50,6 @@ func newHearthdCommand(
 			processLogger.InfoContext(
 				ctx, "hearthd configuration loaded", slog.String("event", "process.config_loaded"),
 			)
-			factSampler.SetRatio(config.EffectiveUnmatchedFactSampleRatio())
 			if runErr := run(ctx, config, logger); runErr != nil && !errors.Is(runErr, context.Canceled) {
 				processLogger.ErrorContext(ctx, "hearthd failed", slog.String("event", "process.failed"),
 					slog.String("error_code", "run_failed"), slog.String("stage", hearthd.ErrorStage(runErr)))
@@ -63,20 +59,6 @@ func newHearthdCommand(
 			return nil
 		},
 	}
-}
-
-// startTelemetry installs tracing from the OTEL_* environment and reports a
-// failure as a process failure.
-func startTelemetry(
-	ctx context.Context, processLogger *slog.Logger, factSampler *hearthd.UnmatchedFactSampler,
-) (telemetry.Shutdown, error) {
-	shutdown, err := telemetry.Start(ctx, "hearthd", processLogger, telemetry.WithRootSpanFilter(factSampler.Filter()))
-	if err != nil {
-		processLogger.ErrorContext(ctx, "telemetry failed", slog.String("event", "process.failed"),
-			slog.String("stage", "telemetry"), slog.String("error_code", "telemetry_invalid"))
-		return nil, errHearthdFailed
-	}
-	return shutdown, nil
 }
 
 func hearthdEnvFlag(name, env string) *cli.StringFlag {
@@ -136,10 +118,6 @@ func resolvedHearthdConfig(cmd *cli.Command) (hearthd.Config, error) {
 	}
 	if cmd.IsSet("agent-starter-question-refresh-interval") {
 		config.Agent.StarterQuestions.RefreshInterval = cmd.Duration("agent-starter-question-refresh-interval")
-	}
-	if cmd.IsSet("telemetry-unmatched-fact-sample-ratio") {
-		ratio := cmd.Float("telemetry-unmatched-fact-sample-ratio")
-		config.Telemetry.UnmatchedFactSampleRatio = &ratio
 	}
 	if cmd.IsSet("agent-turn-timeout") {
 		config.Agent.TurnTimeout = cmd.Duration("agent-turn-timeout")
@@ -204,12 +182,6 @@ func hearthdFlags() []cli.Flag {
 		&cli.DurationFlag{
 			Name:    "agent-turn-timeout",
 			Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTHD_AGENT_TURN_TIMEOUT")),
-		},
-		&cli.FloatFlag{
-			Name: "telemetry-unmatched-fact-sample-ratio",
-			Sources: cli.NewValueSourceChain(
-				cli.EnvVar("HEARTHD_TELEMETRY_UNMATCHED_FACT_SAMPLE_RATIO"),
-			),
 		},
 		&cli.StringFlag{
 			Name: "log-level", Value: "info", Sources: cli.NewValueSourceChain(cli.EnvVar("HEARTHD_LOG_LEVEL")),
