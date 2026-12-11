@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/process/telemetry"
+	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
 const (
@@ -155,17 +156,14 @@ func (c *client) ready() error {
 }
 
 func (c *client) throttle(retryAfter string) {
+	now := c.now()
 	duration := c.config.PollInterval
-	if seconds, err := strconv.ParseInt(retryAfter, 10, 64); err == nil && seconds > 0 && seconds <= 3600 {
-		duration = time.Duration(seconds) * time.Second
-	} else if retryAt, parseErr := http.ParseTime(retryAfter); parseErr == nil {
-		if remaining := retryAt.Sub(c.now()); remaining > 0 && remaining <= time.Hour {
-			duration = remaining
-		}
+	if wait, ok := adapter.ParseRetryAfter(retryAfter, now); ok && wait > 0 && wait <= time.Hour {
+		duration = wait
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	until := c.now().Add(duration)
+	until := now.Add(duration)
 	if until.After(c.cooldown) {
 		c.cooldown = until
 	}

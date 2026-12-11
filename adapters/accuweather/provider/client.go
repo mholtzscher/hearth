@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mholtzscher/hearth/internal/process/telemetry"
+	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
 const (
@@ -148,14 +149,8 @@ func (c *client) request(ctx context.Context, path string, query url.Values) ([]
 // cooldown honors Retry-After, else waits one poll interval.
 func (c *client) cooldown(headers http.Header, now time.Time) {
 	until := now.Add(c.config.PollInterval)
-	if value := headers.Get("Retry-After"); value != "" {
-		if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds >= 0 &&
-			seconds <= int64(maxCooldown/time.Second) {
-			until = now.Add(time.Duration(seconds) * time.Second)
-		} else if parsed, parseErr := http.ParseTime(value); parseErr == nil && !parsed.Before(now) &&
-			parsed.Sub(now) <= maxCooldown {
-			until = parsed
-		}
+	if wait, ok := adapter.ParseRetryAfter(headers.Get("Retry-After"), now); ok && wait <= maxCooldown {
+		until = now.Add(wait)
 	}
 	if until.After(c.throttledUntil) {
 		c.throttledUntil = until

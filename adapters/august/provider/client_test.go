@@ -85,6 +85,46 @@ func TestCooldownIsAccountWideAndBounded(t *testing.T) {
 	}
 }
 
+// TestThrottleBoundsRetryAfterWait checks throttle's Retry-After policy: a positive wait is
+// capped at one hour, and a non-positive or unparseable value falls back to PollInterval.
+// PollInterval is deliberately 7m so the fallback stays distinguishable from every parsed value.
+func TestThrottleBoundsRetryAfterWait(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
+	const poll = 7 * time.Minute
+	for _, test := range []struct {
+		name  string
+		value string
+		want  time.Duration
+	}{
+		{"empty", "", poll},
+		{"invalid", "invalid", poll},
+		{"zero", "0", poll},
+		{"two minutes", "120", 2 * time.Minute},
+		{"one hour", "3600", time.Hour},
+		{"past one hour", "3601", time.Hour},
+		{"saturated", "999999999999999", time.Hour},
+		{"date now", now.Format(http.TimeFormat), poll},
+		{"date ahead", now.Add(3 * time.Minute).Format(http.TimeFormat), 3 * time.Minute},
+		{"date past one hour", now.Add(2 * time.Hour).Format(http.TimeFormat), time.Hour},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			config := testConfig()
+			config.PollInterval, config.InventoryInterval = poll, 15*time.Minute
+			c, err := newClient(config, testCredentials(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.now = func() time.Time { return now }
+			c.throttle(test.value)
+			if got := c.cooldown.Sub(now); got != test.want {
+				t.Fatalf("throttle(%q) cooldown = %v, want %v", test.value, got, test.want)
+			}
+		})
+	}
+}
+
 func TestHTTPBoundariesAndSafeErrors(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

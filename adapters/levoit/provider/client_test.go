@@ -220,6 +220,41 @@ func TestRejectedAuthenticationAndCooldownBoundRequests(t *testing.T) {
 	}
 }
 
+// TestThrottleBoundsRetryAfterWait checks throttle's Retry-After policy: a positive wait up to
+// one hour is honored, and anything else falls back to PollInterval.
+// PollInterval is deliberately 7m so the fallback stays distinguishable from every parsed value.
+func TestThrottleBoundsRetryAfterWait(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
+	const poll = 7 * time.Minute
+	for _, tt := range []struct {
+		name       string
+		retryAfter string
+		want       time.Duration
+	}{
+		{"empty", "", poll},
+		{"invalid", "soon", poll},
+		{"zero", "0", poll},
+		{"seconds within hour", "120", 2 * time.Minute},
+		{"maximum seconds", "3600", time.Hour},
+		{"seconds above maximum", "3601", poll},
+		{"current date", now.Format(http.TimeFormat), poll},
+		{"future date within hour", now.Add(3 * time.Minute).Format(http.TimeFormat), 3 * time.Minute},
+		{"future date beyond hour", now.Add(2 * time.Hour).Format(http.TimeFormat), poll},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := testClient(t, nil)
+			c.config.PollInterval = poll
+			c.now = func() time.Time { return now }
+			c.throttle(tt.retryAfter)
+			if got := c.cooldown.Sub(now); got != tt.want {
+				t.Fatalf("cooldown = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestCompleteInventoryPaginationAndExactModels(t *testing.T) {
 	t.Parallel()
 	pages := 0

@@ -240,3 +240,42 @@ func TestThrottlingWithoutRetryAfterWaitsOneInterval(t *testing.T) {
 		t.Fatalf("throttled until %s", c.throttledUntil)
 	}
 }
+
+// TestCooldownBoundsRetryAfterWait checks cooldown's Retry-After policy: a parsed wait up to
+// maxCooldown is honored, and anything else falls back to PollInterval.
+// PollInterval is deliberately 7h so the fallback stays distinguishable from every parsed value.
+func TestCooldownBoundsRetryAfterWait(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
+	const interval = 7 * time.Hour
+	for name, test := range map[string]struct {
+		retryAfter string
+		want       time.Duration
+	}{
+		"empty":             {retryAfter: "", want: interval},
+		"invalid":           {retryAfter: "soon", want: interval},
+		"zero":              {retryAfter: "0", want: 0},
+		"two minutes":       {retryAfter: "120", want: 2 * time.Minute},
+		"max cooldown":      {retryAfter: "2678400", want: maxCooldown},
+		"over max cooldown": {retryAfter: "2678401", want: interval},
+		"date now":          {retryAfter: now.Format(http.TimeFormat), want: 0},
+		"date ahead": {
+			retryAfter: now.Add(3 * time.Minute).Format(http.TimeFormat), want: 3 * time.Minute,
+		},
+		"date beyond max cooldown": {
+			retryAfter: now.Add(32 * 24 * time.Hour).Format(http.TimeFormat), want: interval,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := testClient(t, nil)
+			c.config.PollInterval = interval
+			headers := make(http.Header)
+			headers.Set("Retry-After", test.retryAfter)
+			c.cooldown(headers, now)
+			if got := c.throttledUntil.Sub(now); got != test.want {
+				t.Fatalf("cooldown after %q = %s, want %s", test.retryAfter, got, test.want)
+			}
+		})
+	}
+}
