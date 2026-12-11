@@ -23,7 +23,15 @@ func (h *handler) logInternalFailure(ctx context.Context, operation, stage strin
 		return
 	}
 	requestdiag.LogInternalFailure(
-		ctx, h.logger, "adapter.http_internal_failure", "adapter HTTP operation failed", operation, stage, cause,
+		ctx,
+		h.logger,
+		requestdiag.Failure{
+			Event:     "adapter.http_internal_failure",
+			Message:   "adapter HTTP operation failed",
+			Operation: operation,
+			Stage:     stage,
+		},
+		cause,
 	)
 }
 

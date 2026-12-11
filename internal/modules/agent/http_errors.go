@@ -16,10 +16,12 @@ func logHTTPFailure(ctx context.Context, logger *slog.Logger, operation, stage s
 	requestdiag.LogInternalFailure(
 		ctx,
 		logger,
-		"agent.http_internal_failure",
-		"agent HTTP operation failed",
-		operation,
-		stage,
+		requestdiag.Failure{
+			Event:     "agent.http_internal_failure",
+			Message:   "agent HTTP operation failed",
+			Operation: operation,
+			Stage:     stage,
+		},
 		err,
 	)
 }

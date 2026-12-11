@@ -118,10 +118,12 @@ func TestLogInternalFailureRecordsFixedSafeFields(t *testing.T) {
 			requestdiag.LogInternalFailure(
 				ctx,
 				logger,
-				event,
-				message,
-				operation,
-				test.stage,
+				requestdiag.Failure{
+					Event:     event,
+					Message:   message,
+					Operation: operation,
+					Stage:     test.stage,
+				},
 				test.cause,
 			)
 			raw := logs.String()

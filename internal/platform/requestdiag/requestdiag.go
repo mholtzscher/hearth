@@ -27,24 +27,29 @@ func IsCallerCancellation(ctx context.Context, err error) bool {
 	return false
 }
 
+// Failure names one internal failure record. Event and Message belong to the
+// boundary that logs it; Stage is omitted from the record when empty.
+type Failure struct {
+	Event     string
+	Message   string
+	Operation string
+	Stage     string
+}
+
 // LogInternalFailure records one internal failure with the fixed safe fields.
-// It does not check for cancellation; the caller decides.
-func LogInternalFailure(
-	ctx context.Context,
-	logger *slog.Logger,
-	event, message, operation, stage string,
-	err error,
-) {
+// It never logs err's text, and it does not check for cancellation; the
+// caller decides.
+func LogInternalFailure(ctx context.Context, logger *slog.Logger, failure Failure, err error) {
 	attributes := []slog.Attr{
-		slog.String("event", event),
-		slog.String("operation", operation),
+		slog.String("event", failure.Event),
+		slog.String("operation", failure.Operation),
 	}
-	if stage != "" {
-		attributes = append(attributes, slog.String("stage", stage))
+	if failure.Stage != "" {
+		attributes = append(attributes, slog.String("stage", failure.Stage))
 	}
 	attributes = append(attributes,
 		slog.String("error_code", "internal_error"),
 		slog.String("error_type", fmt.Sprintf("%T", err)),
 	)
-	logger.LogAttrs(ctx, slog.LevelError, message, attributes...)
+	logger.LogAttrs(ctx, slog.LevelError, failure.Message, attributes...)
 }

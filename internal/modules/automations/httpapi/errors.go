@@ -60,8 +60,15 @@ func (handler *handler) logInternalFailure(ctx context.Context, operation, stage
 		return
 	}
 	requestdiag.LogInternalFailure(
-		ctx, handler.logger, "automation.http_internal_failure", "automation HTTP operation failed",
-		operation, stage, cause,
+		ctx,
+		handler.logger,
+		requestdiag.Failure{
+			Event:     "automation.http_internal_failure",
+			Message:   "automation HTTP operation failed",
+			Operation: operation,
+			Stage:     stage,
+		},
+		cause,
 	)
 }
 

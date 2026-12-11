@@ -30,10 +30,12 @@ func (h *handler) internalError(ctx context.Context, operation string, err error
 		requestdiag.LogInternalFailure(
 			ctx,
 			h.logger,
-			"dashboard.http_internal_failure",
-			"dashboard HTTP operation failed",
-			operation,
-			"service",
+			requestdiag.Failure{
+				Event:     "dashboard.http_internal_failure",
+				Message:   "dashboard HTTP operation failed",
+				Operation: operation,
+				Stage:     "service",
+			},
 			err,
 		)
 	}

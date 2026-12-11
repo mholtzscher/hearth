@@ -27,10 +27,11 @@ func (h *handler) mapError(ctx context.Context, operation string, err error) err
 			requestdiag.LogInternalFailure(
 				ctx,
 				h.logger,
-				"notification.http_internal_failure",
-				"notification HTTP operation failed",
-				operation,
-				"",
+				requestdiag.Failure{
+					Event:     "notification.http_internal_failure",
+					Message:   "notification HTTP operation failed",
+					Operation: operation,
+				},
 				err,
 			)
 		}
