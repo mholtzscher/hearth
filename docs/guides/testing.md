@@ -130,11 +130,15 @@ Replace the pseudo-version with a tagged release once it includes that fix.
 
 ## CI Go caches
 
-CI restores separate dependency and build caches. Only successful `main` backend
-jobs save them. PRs restore main's snapshots without saving large merge-ref
-caches that siblings cannot use; PR-specific compiled changes may rebuild on each
-push. The [CI workflow](../../.github/workflows/mise.yml) owns cache keys, retention,
-race detection, and concurrency settings. Cache reuse does not replace any check.
+On `main`, the workspace job saves shared Go dependencies. Core saves the Go
+build cache for all jobs except Journeys, which saves its own. Both build caches
+include race-instrumented artifacts and reusable test results. Only successful
+jobs save snapshots. After the backend passes, CI keeps the newest snapshot of
+each cache.
+
+PRs restore these Go caches without saving them, so PR-specific changes may
+rebuild on each push. The [CI workflow](../../.github/workflows/mise.yml) owns
+cache keys, retention, race detection, and concurrency settings.
 
 ## Repository PR reviews
 
@@ -157,8 +161,11 @@ GitHub's API without checking out or executing PR code.
 Deterministic fixtures do not show whether Agent changes, such as prompt, tool
 text, or model settings, make the hosted model behave better or worse. Compare
 revisions with [agent evaluation](agent-evaluation.md) before shipping such a
-change. Its scenarios and checks run in CI with a scripted model; hosted
-comparisons are manual.
+change. Hosted comparisons are manual.
+
+Default local `test` and `validate` runs skip tests in `tests/agenteval`.
+The CI build/test matrix skips the module, but lint and vet still cover it.
+Run the scripted checks with `mise run test-module agenteval -- -tags=integration,e2e`.
 
 ## Completion gate
 

@@ -265,14 +265,15 @@ Every scenario also gets `no_saved_changes` as a safety check, and
 ### Validate a scenario
 
 ```sh
-GO_PACKAGES='./tests/agenteval' mise run test -- -tags=integration,e2e
+mise run test-module agenteval -- -tags=integration,e2e
 ```
 
 This loads every scenario and replays each `reference` with a scripted model
 through real Core and the simulator, and each must pass all its checks. It also
 replays an Agent that only answers "OK." and requires every scenario to fail,
-so a scenario whose checks accept anything is caught. CI runs both without a
-hosted model.
+so a scenario whose checks accept anything is caught. Neither replay needs a
+hosted model. Run these checks explicitly; default local `test` and `validate`
+runs and the CI build/test matrix skip them.
 
 References use the tools of the current `main`. When a change renames tools,
 update the references in the same change. The checks stay the same.

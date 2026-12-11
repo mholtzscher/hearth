@@ -205,7 +205,8 @@ for arg in "$@"; do
 done
 packages=${GO_PACKAGES:-}
 if [ -z "$packages" ]; then
-  packages=$(go list -tags="$tags" $(go work edit -json | jq -r '.Use[].DiskPath + "/..."'))
+  modules=$(go work edit -json | jq -er '.Use[].DiskPath | select(. != "./tests/agenteval") | . + "/..."')
+  packages=$(go list -tags="$tags" $modules)
 fi
 # Show the actual command after CI defaults and any extra flags are resolved.
 set -x

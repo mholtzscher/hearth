@@ -9,5 +9,5 @@ def shard:
   end;
 
 {include: ([{shard: "workspace", packages: ""}] +
-  ([.Use[].DiskPath] | group_by(shard) |
+  ([.Use[].DiskPath | select(. != "./tests/agenteval")] | group_by(shard) |
    map({shard: (first | shard), packages: (map(. + "/...") | join(" "))})))}

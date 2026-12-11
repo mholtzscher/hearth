@@ -38,6 +38,9 @@ jobs:
     env:
       GOMAXPROCS: "2"
       GOFLAGS: "-p=1"
+      # Core seeds the shared cache. Journeys needs its own key because
+      # GitHub cache entries are immutable and the jobs run concurrently.
+      GO_BUILD_CACHE: ${{ matrix.shard == 'journeys' && 'go-journeys-v2' || 'go-build-v2' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -68,10 +71,10 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ steps.go-cache-paths.outputs.build }}
-          key: go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache-paths.outputs.version }}-${{ hashFiles('go.work*', '**/go.sum') }}-${{ github.sha }}
+          key: ${{ env.GO_BUILD_CACHE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache-paths.outputs.version }}-${{ hashFiles('go.work*', '**/go.sum') }}-${{ github.sha }}
           restore-keys: |
-            go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache-paths.outputs.version }}-${{ hashFiles('go.work*', '**/go.sum') }}-
-            go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache-paths.outputs.version }}-
+            ${{ env.GO_BUILD_CACHE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache-paths.outputs.version }}-${{ hashFiles('go.work*', '**/go.sum') }}-
+            ${{ env.GO_BUILD_CACHE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache-paths.outputs.version }}-
       - name: Check generated code, formatting, module metadata, lint, and vet
         if: matrix.shard == 'workspace'
         run: |
@@ -98,7 +101,7 @@ jobs:
           path: ${{ steps.go-cache-paths.outputs.modules }}
           key: ${{ steps.go-module-cache.outputs.cache-primary-key }}
       - name: Save Go build artifacts on main
-        if: matrix.shard == 'workspace' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        if: (matrix.shard == 'core' || matrix.shard == 'journeys') && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ steps.go-cache-paths.outputs.build }}
@@ -115,7 +118,7 @@ jobs:
           RESULT: ${{ needs.go.result }}
         run: test "$RESULT" = success
 
-  # Keep cache deletion permission out of jobs that execute PR code. Limit both
+  # Keep cache deletion permission out of jobs that execute PR code. Limit all
   # namespaces across toolchain/dependency revisions, not just the current key.
   retain-go-caches:
     needs: backend
@@ -127,18 +130,18 @@ jobs:
       group: main-go-cache-retention
       cancel-in-progress: false
     steps:
-      - name: Retain two main snapshots per Go cache namespace
+      - name: Retain the newest main snapshot per Go cache namespace
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for prefix in go-build-v2- go-modules-v2-; do
+          for prefix in go-build-v2- go-journeys-v2- go-modules-v2-; do
             ids=$(gh api --paginate --slurp \
               "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&key=$prefix&per_page=100" \
               | jq -r --arg prefix "$prefix" '
                   [.[].actions_caches[]
                     | select(.ref == "refs/heads/main" and (.key | startswith($prefix)))]
-                  | sort_by(.created_at) | reverse | .[2:][] | .id')
+                  | sort_by(.created_at) | reverse | .[1:][] | .id')
             for id in $ids; do
               gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"
             done
