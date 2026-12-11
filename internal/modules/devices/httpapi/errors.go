@@ -3,14 +3,13 @@ package httpapi
 import (
 	"context"
 	"errors"
-	"fmt"
-	"log/slog"
 	"net/http"
 	"reflect"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/internal/platform/requestdiag"
 )
 
 // internalAPIError consumes the private cause at its diagnostic owner before
@@ -21,28 +20,12 @@ func (handler *handler) internalAPIError(ctx context.Context, operation, stage s
 }
 
 func (handler *handler) logInternalFailure(ctx context.Context, operation, stage string, cause error) {
-	if expectedRequestCancellation(ctx, cause) {
+	if requestdiag.IsCallerCancellation(ctx, cause) {
 		return
 	}
-	handler.logger.ErrorContext(ctx, "device HTTP operation failed",
-		slog.String("event", "device.http_internal_failure"),
-		slog.String("operation", operation), slog.String("stage", stage),
-		slog.String("error_code", "internal_error"), slog.String("error_type", fmt.Sprintf("%T", cause)),
+	requestdiag.LogInternalFailure(
+		ctx, handler.logger, "device.http_internal_failure", "device HTTP operation failed", operation, stage, cause,
 	)
-}
-
-func expectedRequestCancellation(ctx context.Context, err error) bool {
-	ownerErr := ctx.Err()
-	if ownerErr == nil {
-		return false
-	}
-	for err != nil {
-		if err == ownerErr { //nolint:errorlint // Require the exact owner sentinel in a single-cause chain.
-			return true
-		}
-		err = errors.Unwrap(err)
-	}
-	return false
 }
 
 const problemJSONContentType = "application/problem+json"

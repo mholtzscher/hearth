@@ -3,12 +3,11 @@ package httpapi
 import (
 	"context"
 	"errors"
-	"fmt"
-	"log/slog"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/mholtzscher/hearth/internal/modules/dashboards"
+	"github.com/mholtzscher/hearth/internal/platform/requestdiag"
 )
 
 func (h *handler) mapError(ctx context.Context, operation string, err error) error {
@@ -27,30 +26,16 @@ func (h *handler) mapError(ctx context.Context, operation string, err error) err
 }
 
 func (h *handler) internalError(ctx context.Context, operation string, err error) error {
-	if !expectedRequestCancellation(ctx, err) {
-		h.logger.ErrorContext(
+	if !requestdiag.IsCallerCancellation(ctx, err) {
+		requestdiag.LogInternalFailure(
 			ctx,
+			h.logger,
+			"dashboard.http_internal_failure",
 			"dashboard HTTP operation failed",
-			slog.String("event", "dashboard.http_internal_failure"),
-			slog.String("operation", operation),
-			slog.String("stage", "service"),
-			slog.String("error_code", "internal_error"),
-			slog.String("error_type", fmt.Sprintf("%T", err)),
+			operation,
+			"service",
+			err,
 		)
 	}
 	return huma.Error500InternalServerError("internal server error")
-}
-
-func expectedRequestCancellation(ctx context.Context, err error) bool {
-	ownerErr := ctx.Err()
-	if ownerErr == nil {
-		return false
-	}
-	for err != nil {
-		if err == ownerErr { //nolint:errorlint // Only an exact owner cancellation in a single-cause chain is expected.
-			return true
-		}
-		err = errors.Unwrap(err)
-	}
-	return false
 }

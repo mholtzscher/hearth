@@ -13,6 +13,7 @@ import (
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/modules/dashboards"
+	"github.com/mholtzscher/hearth/internal/platform/requestdiag"
 )
 
 const failedToolOutcome = "error: agent tool call failed; effect outcome unknown. Do not automatically repeat this call. Inspect durable evidence before deciding what happened."
@@ -243,7 +244,7 @@ func (trace *turnTrace) emitEvent(event TurnEvent) {
 func (trace *turnTrace) recordFailure(ctx context.Context, err error) {
 	// Several canceled hooks reflect the same owner cancellation, not separate
 	// faults. The runner already carries that cancellation to the turn boundary.
-	if expectedTurnCancellation(ctx, err) {
+	if requestdiag.IsCallerCancellation(ctx, err) {
 		return
 	}
 	trace.mu.Lock()

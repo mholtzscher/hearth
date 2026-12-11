@@ -1,9 +1,6 @@
 package agent
 
-import (
-	"context"
-	"errors"
-)
+import "errors"
 
 // These private markers retain the origin through ADK's error wrapping. They
 // carry no transport status, recovery policy, or raw client-facing detail.
@@ -54,22 +51,6 @@ type turnCancellationError struct{ err error }
 
 func (turnCancellationError) Error() string              { return "agent turn canceled" }
 func (cancellation turnCancellationError) Unwrap() error { return cancellation.err }
-
-func expectedTurnCancellation(ctx context.Context, err error) bool {
-	ownerErr := ctx.Err()
-	if ownerErr == nil {
-		return false
-	}
-	// Unwrap follows only a single cause. Joined faults must remain diagnostic,
-	// even when another branch contains the owner's cancellation.
-	for err != nil {
-		if err == ownerErr { //nolint:errorlint // Require the exact owner sentinel, not a matching error class.
-			return true
-		}
-		err = errors.Unwrap(err)
-	}
-	return false
-}
 
 func runnerFailureStage(err error) string {
 	switch {

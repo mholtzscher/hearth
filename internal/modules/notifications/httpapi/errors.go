@@ -3,12 +3,11 @@ package httpapi
 import (
 	"context"
 	"errors"
-	"fmt"
-	"log/slog"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/mholtzscher/hearth/internal/modules/notifications"
+	"github.com/mholtzscher/hearth/internal/platform/requestdiag"
 )
 
 func (h *handler) mapError(ctx context.Context, operation string, err error) error {
@@ -24,28 +23,17 @@ func (h *handler) mapError(ctx context.Context, operation string, err error) err
 	default:
 		// Admitted sends outlive the caller. A joined persistence failure is
 		// still diagnostic evidence even when it also matches caller cancellation.
-		if errors.Is(err, notifications.ErrPersistence) || !expectedRequestCancellation(ctx, err) {
-			h.logger.ErrorContext(ctx, "notification HTTP operation failed",
-				slog.String("event", "notification.http_internal_failure"),
-				slog.String("operation", operation),
-				slog.String("error_code", "internal_error"),
-				slog.String("error_type", fmt.Sprintf("%T", err)),
+		if errors.Is(err, notifications.ErrPersistence) || !requestdiag.IsCallerCancellation(ctx, err) {
+			requestdiag.LogInternalFailure(
+				ctx,
+				h.logger,
+				"notification.http_internal_failure",
+				"notification HTTP operation failed",
+				operation,
+				"",
+				err,
 			)
 		}
 		return huma.Error500InternalServerError("internal error")
 	}
-}
-
-func expectedRequestCancellation(ctx context.Context, err error) bool {
-	ownerErr := ctx.Err()
-	if ownerErr == nil {
-		return false
-	}
-	for err != nil {
-		if err == ownerErr { //nolint:errorlint // Joined faults must not qualify through errors.Is.
-			return true
-		}
-		err = errors.Unwrap(err)
-	}
-	return false
 }
