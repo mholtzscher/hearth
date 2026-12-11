@@ -10,51 +10,18 @@ import (
 
 	"github.com/mholtzscher/hearth/internal/mcpecho"
 	adaptershttp "github.com/mholtzscher/hearth/internal/modules/adapters/httpapi"
-	adaptersmcp "github.com/mholtzscher/hearth/internal/modules/adapters/mcpapi"
 	"github.com/mholtzscher/hearth/internal/modules/agent"
 	automationshttp "github.com/mholtzscher/hearth/internal/modules/automations/httpapi"
-	automationsmcp "github.com/mholtzscher/hearth/internal/modules/automations/mcpapi"
 	"github.com/mholtzscher/hearth/internal/modules/dashboards"
 	dashboardshttp "github.com/mholtzscher/hearth/internal/modules/dashboards/httpapi"
-	"github.com/mholtzscher/hearth/internal/modules/devices"
 	deviceshttp "github.com/mholtzscher/hearth/internal/modules/devices/httpapi"
-	devicesmcp "github.com/mholtzscher/hearth/internal/modules/devices/mcpapi"
 	"github.com/mholtzscher/hearth/internal/modules/household"
 	householdhttp "github.com/mholtzscher/hearth/internal/modules/household/httpapi"
 	notificationshttp "github.com/mholtzscher/hearth/internal/modules/notifications/httpapi"
-	notificationsmcp "github.com/mholtzscher/hearth/internal/modules/notifications/mcpapi"
 	"github.com/mholtzscher/hearth/internal/platform/mcpapi"
 )
 
-const (
-	// mcpPath is the MCP endpoint on the existing HTTP listener.
-	mcpPath = "/mcp"
-	// mcpName and mcpVersion mirror the Huma server identity below.
-	mcpName    = "hearth"
-	mcpVersion = "1.0.0"
-)
-
-// newMCPServer builds the Core MCP catalog. Application assembly builds it
-// before the agent, which bridges these tools alongside its own native tools.
-// A nil logger routes MCP diagnostics to [slog.Default].
-func newMCPServer(
-	devices devicesmcp.Devices,
-	automations automationsmcp.Automations,
-	notifications notificationsmcp.Notifications,
-	adapters adaptersmcp.Adapters,
-	functions adaptersmcp.Functions,
-	logger *slog.Logger,
-	presenter *devices.Presenter,
-) *mcpapi.Server {
-	mcpServer := mcpapi.New(mcpapi.Config{Name: mcpName, Version: mcpVersion, Logger: logger})
-	// Module tools own their arguments and result projections over domain services.
-	// This same catalog is used by the external endpoint and the agent bridge.
-	devicesmcp.Register(mcpServer, devices, presenter)
-	automationsmcp.Register(mcpServer, automations)
-	notificationsmcp.Register(mcpServer, notifications)
-	adaptersmcp.Register(mcpServer, adapters, functions)
-	return mcpServer
-}
+const mcpPath = "/mcp"
 
 // newHTTPHandler assembles the Core HTTP, Huma, SSE, and MCP surfaces from the
 // services and the already-built MCP catalog. Each module registers its own
@@ -118,8 +85,4 @@ func newHTTPHandler(
 	agent.RegisterHTTPStream(router, agentOperations, agentLogger)
 	mcpecho.Mount(router, mcpPath, mcpServer)
 	return router, api
-}
-
-func newDevicesPresenter(settings household.Settings) *devices.Presenter {
-	return devices.NewPresenter(settings.UnitSystem, devices.TableConverter{})
 }

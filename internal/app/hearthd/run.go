@@ -2,18 +2,13 @@ package hearthd
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
@@ -33,88 +28,10 @@ import (
 	notificationsnats "github.com/mholtzscher/hearth/internal/modules/notifications/nats"
 	notificationssqlite "github.com/mholtzscher/hearth/internal/modules/notifications/sqlite"
 	platformdb "github.com/mholtzscher/hearth/internal/platform/db"
-	"github.com/mholtzscher/hearth/internal/platform/mcpapi"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 )
 
-const (
-	shutdownTimeout       = 5 * time.Second
-	httpReadHeaderTimeout = 5 * time.Second
-	natsReconnectWait     = 250 * time.Millisecond
-)
-
-// runStageError identifies the startup stage that failed without echoing
-// configuration values or upstream connection details.
-type runStageError struct {
-	stage string
-	err   error
-}
-
-func (err *runStageError) Error() string {
-	return "hearthd stage " + err.stage + " failed: " + err.err.Error()
-}
-
-func (err *runStageError) Unwrap() error { return err.err }
-
-// startAgentService builds the required household agent from the already-built
-// MCP catalog, dialed over an in-memory transport, and native view authoring.
-// It registers nothing; newHTTPHandler owns every route. A missing secret, a
-// catalog problem, or an unusable model configuration fails startup loudly
-// instead of serving a tool-less or credential-less agent.
-func startAgentService(
-	ctx context.Context,
-	config Config,
-	mcpServer *mcpapi.Server,
-	viewAuthoring agent.ViewAuthoring,
-	householdDigest agent.HouseholdDigestReader,
-	database *sql.DB,
-	logger *slog.Logger,
-) (*agent.Service, error) {
-	apiKey, keyErr := config.LoadAgentAPIKey()
-	if keyErr != nil {
-		return nil, keyErr
-	}
-	agentTools, err := agent.MCPTools(ctx, mcpServer)
-	if err != nil {
-		return nil, err
-	}
-	return agent.NewService(ctx, agent.Config{
-		DB:            database,
-		Tools:         agentTools,
-		ViewAuthoring: viewAuthoring,
-		Model: agent.ModelConfig{
-			Provider:        config.Agent.Provider.Effective(),
-			APIKey:          apiKey,
-			Model:           config.EffectiveAgentModel(),
-			BaseURL:         config.Agent.BaseURL,
-			ReasoningEffort: config.Agent.ReasoningEffort,
-			ServiceTier:     config.Agent.ServiceTier,
-		},
-		ChatModel:       config.Agent.ChatModel,
-		MaxIterations:   config.Agent.MaxIterations,
-		Retention:       config.EffectiveAgentHistoryRetention(),
-		Logger:          logger,
-		HouseholdDigest: householdDigest,
-		TurnTimeout:     config.EffectiveAgentTurnTimeout(),
-	})
-}
-
-// ErrorStage reports the failed startup stage carried by err, or "run" when
-// the error carries no stage. Executables use it for the process.failed stage
-// field without logging the underlying error text.
-func ErrorStage(err error) string {
-	if stageErr, ok := errors.AsType[*runStageError](err); ok {
-		return stageErr.stage
-	}
-	return "run"
-}
-
-func failStage(stage string, err error) error {
-	if err == nil {
-		return nil
-	}
-	return &runStageError{stage: stage, err: err}
-}
+const shutdownTimeout = 5 * time.Second
 
 func Run(
 	ctx context.Context,
@@ -186,6 +103,7 @@ func runWithOptions(
 			runErr = shutdownErr
 		}
 	}()
+
 	catalog, catalogErr := devices.NewBuiltinTypeCatalog()
 	if catalogErr != nil {
 		return failStage("load_type_catalog", catalogErr)
@@ -199,7 +117,7 @@ func runWithOptions(
 		return failStage("migrate_database", err)
 	}
 	logStartupStage(ctx, coreLogger, startup, "database_migrated")
-	repository := devicessqlite.NewDeviceRepository(
+	deviceRepository := devicessqlite.NewDeviceRepository(
 		database, catalog, devices.NewCommandCompleted(devicesLogger),
 	)
 	adapterRepository := adapterssqlite.NewAdapterRepository(
@@ -208,13 +126,13 @@ func runWithOptions(
 	adapterService := adapters.NewService(adapterssqlite.AdapterStores(adapterRepository), adapters.Dependencies{
 		Logger: adaptersLogger,
 		// Retirement's ownership count reads Devices-owned tables through Devices' repository.
-		Ownership: repository,
+		Ownership: deviceRepository,
 	})
 	startupTime := time.Now().UTC()
 	// Interrupted records are committed before either transport opens; their
 	// Command history is authoritative and no Device Fact is published for Core's
 	// own startup interruption.
-	if err := repository.InterruptActiveCommands(ctx, startupTime); err != nil {
+	if err := deviceRepository.InterruptActiveCommands(ctx, startupTime); err != nil {
 		return failStage("interrupt_commands", fmt.Errorf("interrupt active commands: %w", err))
 	}
 	logStartupStage(ctx, coreLogger, startup, "active_commands_interrupted")
@@ -277,34 +195,35 @@ func runWithOptions(
 	shutdown.healthRelay = healthRelay
 	// Start the outbox relay before fact producers. At shutdown it drains after
 	// the consumers, while NATS and SQLite are still available.
-	relay, relayErr := devicesnats.StartDeviceFactRelay(js, repository, validator, natsLogger)
+	deviceFactRelay, relayErr := devicesnats.StartDeviceFactRelay(js, deviceRepository, validator, natsLogger)
 	if relayErr != nil {
 		return failStage("start_device_facts", relayErr)
 	}
-	shutdown.relay = relay
+	shutdown.relay = deviceFactRelay
+
 	commandSender := devicesnats.NewCommandSender(connection, validator)
-	deviceStores := devicessqlite.DeviceStores(repository)
+	deviceStores := devicessqlite.DeviceStores(deviceRepository)
 	deviceStores.AdapterReads = adapterService
-	service := devices.NewService(
+	deviceService := devices.NewService(
 		deviceStores,
 		commandSender,
 		catalog,
 		devices.Dependencies{
 			Logger:      devicesLogger,
-			DeviceFacts: relay,
+			DeviceFacts: deviceFactRelay,
 			// Retention policy is injected once here; the shared history pruning
 			// worker calls PruneHistory with a sweep time and no window.
 			ObservationRetention: config.EffectiveObservationRetention(),
 		},
 	)
-	shutdown.deviceService = service
+	shutdown.deviceService = deviceService
 	healthContext, cancelHealthCallbacks := context.WithCancel(context.WithoutCancel(ctx))
 	shutdown.cancelHealthCallbacks = cancelHealthCallbacks
 	healthConsumer, healthConsumerErr := devicesnats.StartAdapterHealthConsumer(
 		healthContext,
 		healthDurable,
 		validator,
-		service,
+		deviceService,
 		natsLogger,
 	)
 	if healthConsumerErr != nil {
@@ -335,7 +254,7 @@ func runWithOptions(
 	// automations module consumes, so construction order is devices first.
 	automationService := automations.NewService(
 		automationRepository,
-		service,
+		deviceService,
 		automations.Dependencies{
 			Functions:          functionService,
 			Notifications:      notificationService,
@@ -346,7 +265,8 @@ func runWithOptions(
 		},
 	)
 	shutdown.automationService = automationService
-	durable, provisionErr := devicesnats.ProvisionObservationResources(ctx, js)
+
+	observationDurable, provisionErr := devicesnats.ProvisionObservationResources(ctx, js)
 	if provisionErr != nil {
 		return mapStartupCancellation(ctx, failStage("provision_jetstream", provisionErr))
 	}
@@ -368,6 +288,7 @@ func runWithOptions(
 		return mapStartupCancellation(ctx, failStage("provision_jetstream", automationProvisionErr))
 	}
 	logStartupStage(ctx, coreLogger, startup, "jetstream_provisioned")
+
 	// Keep Command dependencies alive until admitted workers finish. Consumers
 	// own separate contexts because their callbacks drain after these
 	// dependencies. The agent's MCP client and server sessions ride this context
@@ -378,11 +299,11 @@ func runWithOptions(
 	// the agent bridges the shared catalog and takes private view authoring
 	// directly from Dashboards.
 	dashboardService := dashboards.NewService(
-		dashboardssqlite.NewRepository(database), service, service,
+		dashboardssqlite.NewRepository(database), deviceService, deviceService,
 		dashboards.WithDisplayUnits(newDevicesPresenter(householdSettings)),
 	)
 	mcpServer := newMCPServer(
-		service,
+		deviceService,
 		automationService,
 		notificationService,
 		adapterService,
@@ -394,7 +315,12 @@ func runWithOptions(
 	// manual refresh is refused as well as the schedule.
 	var householdDigest agent.HouseholdDigestReader
 	if config.StarterQuestionsEnabled() {
-		householdDigest = newHouseholdDigestReader(service, automationService, householdSettings, householdLocation)
+		householdDigest = newHouseholdDigestReader(
+			deviceService,
+			automationService,
+			householdSettings,
+			householdLocation,
+		)
 	}
 	agentService, agentErr := startAgentService(
 		dependencyContext, config, mcpServer, dashboardService, householdDigest, database, agentLogger,
@@ -404,12 +330,19 @@ func runWithOptions(
 	}
 	shutdown.agentService = agentService
 	logStartupStage(ctx, coreLogger, startup, "agent_started")
+
 	// Startup recovery has already interrupted stale Commands and Runs, so the
 	// shared retention worker can start. Its first pass runs inside the worker,
 	// not before readiness or serving, and later passes run hourly until
 	// shutdown joins the worker before SQLite closes.
 	shutdown.historyPruneWorker = startHistoryPruning(
-		dependencyContext, coreLogger, service, automationService, agentService, notificationService, functionService,
+		dependencyContext,
+		coreLogger,
+		deviceService,
+		automationService,
+		agentService,
+		notificationService,
+		functionService,
 	)
 	// Starter questions send a household digest to the model provider on a
 	// schedule; operators can turn them off.
@@ -428,12 +361,14 @@ func runWithOptions(
 		return mapStartupCancellation(ctx, failStage("start_automation_schedule", scheduleErr))
 	}
 	shutdown.scheduleWorker = scheduleWorker
+
 	consumers := newCoreConsumers(ctx)
 	shutdown.consumers = consumers
 	// Start automatic admission before inbound Fact producers. A new consumer
 	// starts at the tail; an existing one resumes its durable acknowledgement floor.
 	automationFactConsumers := newAutomationConsumers(ctx, automationsLogger)
 	shutdown.automationConsumers = automationFactConsumers
+
 	sessions, sessionErr := adaptersnats.StartSessionServer(
 		connection,
 		validator,
@@ -463,7 +398,7 @@ func runWithOptions(
 	}
 	shutdown.functionRegistrations = functionRegistrations
 	availability, availabilityErr := devicesnats.StartEntityAvailabilityServer(
-		connection, validator, service, natsLogger,
+		connection, validator, deviceService, natsLogger,
 	)
 	if availabilityErr != nil {
 		return failStage("start_transports", availabilityErr)
@@ -471,7 +406,12 @@ func runWithOptions(
 	shutdown.transports = append(shutdown.transports, registeredDrain{
 		stage: "drain_availability_server", drain: availability,
 	})
-	registrations, registrationErr := devicesnats.StartRegistrationServer(connection, validator, service, natsLogger)
+	registrations, registrationErr := devicesnats.StartRegistrationServer(
+		connection,
+		validator,
+		deviceService,
+		natsLogger,
+	)
 	if registrationErr != nil {
 		return failStage("start_transports", registrationErr)
 	}
@@ -479,7 +419,7 @@ func runWithOptions(
 		stage: "drain_registration_server", drain: registrations,
 	})
 	ownedMappings, ownedMappingsErr := devicesnats.StartOwnedMappingsServer(
-		connection, validator, service, natsLogger,
+		connection, validator, deviceService, natsLogger,
 	)
 	if ownedMappingsErr != nil {
 		return failStage("start_transports", ownedMappingsErr)
@@ -487,7 +427,12 @@ func runWithOptions(
 	shutdown.transports = append(shutdown.transports, registeredDrain{
 		stage: "drain_owned_mappings_server", drain: ownedMappings,
 	})
-	enablement, enablementErr := devicesnats.StartEntityEnablementServer(connection, validator, service, natsLogger)
+	enablement, enablementErr := devicesnats.StartEntityEnablementServer(
+		connection,
+		validator,
+		deviceService,
+		natsLogger,
+	)
 	if enablementErr != nil {
 		return failStage("start_transports", enablementErr)
 	}
@@ -495,6 +440,7 @@ func runWithOptions(
 		stage: "drain_enablement_server", drain: enablement,
 	})
 	logStartupStage(ctx, coreLogger, startup, "nats_servers_started")
+
 	if automationErr := automationFactConsumers.start(
 		automationDurable,
 		automationService,
@@ -504,9 +450,9 @@ func runWithOptions(
 	}
 	logStartupStage(ctx, coreLogger, startup, "automation_consumer_started")
 	if observationErr := consumers.startObservations(
-		durable,
+		observationDurable,
 		validator,
-		service,
+		deviceService,
 		natsLogger,
 	); observationErr != nil {
 		return mapStartupCancellation(ctx, failStage("start_observation_consumer", observationErr))
@@ -519,7 +465,7 @@ func runWithOptions(
 	if entityEventErr := consumers.startEntityEvents(
 		entityEventConsumer,
 		validator,
-		service,
+		deviceService,
 		natsLogger,
 	); entityEventErr != nil {
 		return mapStartupCancellation(ctx, failStage("start_entity_event_consumer", entityEventErr))
@@ -528,7 +474,7 @@ func runWithOptions(
 
 	readiness := NewRuntimeReadiness(
 		database, connection, js,
-		consumers.observations, consumers.entityEvents, relay,
+		consumers.observations, consumers.entityEvents, deviceFactRelay,
 		automationFactConsumers,
 		shutdown.heldStateWorker,
 		shutdown.scheduleWorker,
@@ -547,10 +493,10 @@ func runWithOptions(
 		consumer:  healthConsumer,
 	}
 	coreReadiness := NewCoreReadiness(
-		publicReadiness, service, automationService, functionService, agentService,
+		publicReadiness, deviceService, automationService, functionService, agentService,
 	)
 	metricsRegistration, metricsErr := registerCoreMetrics(coreMetricSources{
-		deviceFacts:   repository.DeviceFactBacklog,
+		deviceFacts:   deviceRepository.DeviceFactBacklog,
 		healthUpdates: adapterRepository.HealthUpdateBacklog,
 		jetstream:     js,
 		readiness:     coreReadiness,
@@ -561,9 +507,10 @@ func runWithOptions(
 		return failStage("register_metrics", metricsErr)
 	}
 	shutdown.metrics = metricsRegistration
+
 	handler, _ := newHTTPHandler(
 		logger,
-		service,
+		deviceService,
 		automationService,
 		notificationService,
 		adapterService,
@@ -574,185 +521,4 @@ func runWithOptions(
 		dashboardService, householdSettings,
 	)
 	return serveHTTP(ctx, config, shutdown, handler, coreLogger, options.httpListener, startup)
-}
-
-// serveHTTP binds the configured address, serves the assembled handler, and
-// returns when the process context is canceled or the server stops. Binding
-// explicitly keeps http_listening truthful: a bind failure never produces that
-// event. Deferred shutdown keeps HTTP serving draining readiness until workers
-// finish, so cancellation is a clean stop rather than a staged failure.
-// Serving ends the startup span.
-func serveHTTP(
-	ctx context.Context,
-	config Config,
-	shutdown *coreShutdown,
-	handler http.Handler,
-	logger *slog.Logger,
-	listener net.Listener,
-	startup trace.Span,
-) error {
-	if listener == nil {
-		var listenErr error
-		listener, listenErr = (&net.ListenConfig{}).Listen(ctx, "tcp", config.HTTPAddr)
-		if listenErr != nil {
-			return failStage("http_listen", listenErr)
-		}
-	}
-	logger.InfoContext(
-		ctx,
-		"core HTTP listening",
-		slog.String("event", "core.http_listening"),
-		slog.String("http_addr", listener.Addr().String()),
-	)
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: httpReadHeaderTimeout}
-	shutdown.server = server
-	serverErrors := make(chan error, 1)
-	go func() {
-		serverErrors <- server.Serve(listener)
-	}()
-	startup.End()
-
-	select {
-	case err := <-serverErrors:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return failStage("serve_http", fmt.Errorf("serve HTTP: %w", err))
-		}
-		return nil
-	case <-shutdown.heldStateWorker.Closed():
-		workerErr := shutdown.heldStateWorker.Wait(context.Background())
-		if workerErr == nil {
-			workerErr = errors.New("held-state scheduler stopped unexpectedly")
-		}
-		return failStage("held_state_scheduler", workerErr)
-	case <-shutdown.scheduleWorker.Closed():
-		select {
-		case <-ctx.Done():
-			return nil
-		default:
-		}
-		workerErr := shutdown.scheduleWorker.Wait(context.Background())
-		if workerErr == nil {
-			workerErr = errors.New("automation schedule worker stopped unexpectedly")
-		}
-		return failStage("automation_schedule", workerErr)
-	case <-ctx.Done():
-		return nil
-	}
-}
-
-// endStartupSpan ends a startup that failed before serving. After Core serves,
-// the span has already ended and this does nothing.
-func endStartupSpan(startup trace.Span) {
-	if !startup.IsRecording() {
-		return
-	}
-	startup.End()
-}
-
-// mapStartupCancellation returns [context.Canceled] when an explicit shutdown
-// interrupts startup, preserving staged deadline and dependency failures.
-func mapStartupCancellation(ctx context.Context, err error) error {
-	if errors.Is(ctx.Err(), context.Canceled) {
-		return context.Canceled
-	}
-	return err
-}
-
-// logStartupStage emits one core.startup_stage_completed record and startup
-// span event for a finished startup step; failures return through failStage
-// instead.
-func logStartupStage(ctx context.Context, logger *slog.Logger, startup trace.Span, stage string) {
-	startup.AddEvent("core.startup_stage_completed", trace.WithAttributes(attribute.String("hearth.stage", stage)))
-	logger.InfoContext(
-		ctx,
-		"core startup stage completed",
-		slog.String("event", "core.startup_stage_completed"),
-		slog.String("stage", stage),
-	)
-}
-
-// logCleanupFailure records a failed deferred cleanup step without changing the
-// caller's return semantics; successful cleanup stays silent.
-func logCleanupFailure(ctx context.Context, logger *slog.Logger, stage string, err error) {
-	if err == nil {
-		return
-	}
-	logger.WarnContext(
-		ctx,
-		"process cleanup failed",
-		slog.String("event", "process.cleanup_failed"),
-		slog.String("stage", stage),
-		slog.String("error_code", "cleanup_failed"),
-	)
-}
-
-// connectCoreNATS opens Core's shared connection with unlimited reconnects.
-// Bound socket writes: nats.go holds its connection mutex during writes, so a
-// stalled write would also block readiness, Fact freshness checks, and shutdown.
-func connectCoreNATS(
-	ctx context.Context,
-	url string,
-	logger *slog.Logger,
-) (*natsgo.Conn, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, failStage("connect_nats", err)
-	}
-	if logger == nil {
-		logger = slog.Default()
-	}
-	logger = logger.With(slog.String("dependency", "nats"))
-	options := []natsgo.Option{
-		natsgo.Name("hearthd"),
-		natsgo.MaxReconnects(-1),
-		natsgo.ReconnectWait(natsReconnectWait),
-		natsgo.FlusherTimeout(devicesnats.CoreNATSWriteTimeout),
-		natsgo.DisconnectErrHandler(func(_ *natsgo.Conn, disconnectErr error) {
-			if disconnectErr == nil || ctx.Err() != nil {
-				return
-			}
-			logger.WarnContext(
-				ctx,
-				"NATS disconnected",
-				slog.String("event", "dependency.disconnected"),
-				slog.String("error_code", "nats_disconnected"),
-			)
-		}),
-		natsgo.ReconnectHandler(func(_ *natsgo.Conn) {
-			if ctx.Err() != nil {
-				return
-			}
-			logger.InfoContext(
-				ctx, "NATS reconnected", slog.String("event", "dependency.reconnected"),
-			)
-		}),
-		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, _ error) {
-			if ctx.Err() != nil {
-				return
-			}
-			logger.ErrorContext(ctx, "NATS operation failed",
-				slog.String("event", "dependency.operation_failed"),
-				slog.String("error_code", "nats_async_error"),
-			)
-		}),
-		natsgo.ClosedHandler(func(_ *natsgo.Conn) {
-			logger.DebugContext(
-				ctx, "NATS connection closed", slog.String("event", "dependency.closed"),
-			)
-		}),
-	}
-	if deadline, ok := ctx.Deadline(); ok {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return nil, failStage("connect_nats", context.DeadlineExceeded)
-		}
-		options = append(options, natsgo.Timeout(remaining))
-	}
-	connection, err := natsgo.Connect(url, options...)
-	if err != nil {
-		return nil, failStage("connect_nats", fmt.Errorf("connect to NATS: %w", err))
-	}
-	logger.InfoContext(
-		ctx, "NATS connected", slog.String("event", "dependency.connected"),
-	)
-	return connection, nil
 }
