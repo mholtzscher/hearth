@@ -39,8 +39,6 @@ func TestKeepaliveFollowsLateTraffic(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(20 * time.Second)
-		synctest.Wait()
 		if message := <-session.Received(); message.ID != 7 {
 			t.Fatalf("not a ping: %v", message)
 		}

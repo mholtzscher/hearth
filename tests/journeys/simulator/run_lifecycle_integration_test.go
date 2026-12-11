@@ -24,10 +24,12 @@ import (
 	simulatorapp "github.com/mholtzscher/hearth/simulator/app"
 )
 
-// lifecycleStore shares records across With-derived handlers.
+// lifecycleStore shares records across With-derived handlers. notify wakes
+// one waiter after every append so event waits do not poll.
 type lifecycleStore struct {
 	mutex   sync.Mutex
 	records []slog.Record
+	notify  chan struct{}
 }
 
 type lifecycleHandler struct {
@@ -37,7 +39,10 @@ type lifecycleHandler struct {
 }
 
 func lifecycleLogger(level slog.Level) (*slog.Logger, *lifecycleHandler) {
-	handler := &lifecycleHandler{store: &lifecycleStore{}, minLevel: level}
+	handler := &lifecycleHandler{
+		store:    &lifecycleStore{notify: make(chan struct{}, 1)},
+		minLevel: level,
+	}
 	return slog.New(handler), handler
 }
 
@@ -55,6 +60,10 @@ func (handler *lifecycleHandler) Handle(_ context.Context, record slog.Record) e
 	handler.store.mutex.Lock()
 	defer handler.store.mutex.Unlock()
 	handler.store.records = append(handler.store.records, combined)
+	select {
+	case handler.store.notify <- struct{}{}:
+	default:
+	}
 	return nil
 }
 
@@ -207,6 +216,9 @@ func mustCompileValidator(t *testing.T) *contractsv1.Validator {
 	return validator
 }
 
+// waitForLifecycleEvent blocks until a recorded event appears or the timeout
+// elapses. The recorder signals every append, so a recorded event is observed
+// without polling.
 func waitForLifecycleEvent(
 	t *testing.T,
 	recorder *lifecycleHandler,
@@ -214,15 +226,18 @@ func waitForLifecycleEvent(
 	timeout time.Duration,
 ) slog.Record {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	for {
 		for _, record := range lifecycleRecords(recorder) {
 			if value, ok := lifecycleAttr(record, "event"); ok && value.String() == event {
 				return record
 			}
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for log event %q", event)
+		case <-recorder.store.notify:
+		}
 	}
-	t.Fatalf("timed out waiting for log event %q", event)
-	return slog.Record{}
 }

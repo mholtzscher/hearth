@@ -163,8 +163,9 @@ func TestHealthSupervisorStopJoinsReadinessCheck(t *testing.T) {
 		if calls.Load() != 1 {
 			t.Fatalf("initial readiness calls = %d, want one synchronous check", calls.Load())
 		}
-		time.Sleep(leaseExpiryInterval)
-		synctest.Wait()
+		// The callback's send marks the tick's check starting; synctest advances
+		// the ticker's virtual time while this receive blocks.
+		checkContext := <-checkContexts
 		if calls.Load() != 2 {
 			t.Fatalf("readiness calls = %d, want initial check and first tick", calls.Load())
 		}
@@ -174,7 +175,7 @@ func TestHealthSupervisorStopJoinsReadinessCheck(t *testing.T) {
 			close(stopped)
 		}()
 		synctest.Wait()
-		if checkContext := <-checkContexts; checkContext.Err() != context.Canceled {
+		if checkContext.Err() != context.Canceled {
 			t.Fatal("Stop did not cancel the readiness check")
 		}
 		select {

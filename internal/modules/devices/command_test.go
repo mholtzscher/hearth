@@ -694,14 +694,14 @@ func TestExecuteCommandContinuesAfterCallerCancellation(t *testing.T) {
 		t.Fatalf("caller error = %v", err)
 	}
 	close(release)
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if repository.command(request.ID).Status == CommandStatusRejected {
-			return
-		}
-		time.Sleep(time.Millisecond)
+	drainCtx, cancelDrain := context.WithTimeout(t.Context(), time.Second)
+	defer cancelDrain()
+	if err := service.Drain(drainCtx); err != nil {
+		t.Fatalf("drain after caller cancellation did not finish within 1s: %v", err)
 	}
-	t.Fatalf("command did not finish after cancellation: %#v", repository.command(request.ID))
+	if stored := repository.command(request.ID); stored.Status != CommandStatusRejected {
+		t.Fatalf("command did not finish after cancellation: %#v", stored)
+	}
 }
 
 func requireObservedResult(t *testing.T, result CommandResult) {

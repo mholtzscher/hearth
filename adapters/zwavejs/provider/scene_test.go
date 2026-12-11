@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
@@ -378,38 +379,40 @@ func TestRuntimeScenePublishesNothingForOtherFrames(t *testing.T) {
 
 func TestRuntimePublishesSceneEventBufferedDuringReconciliation(t *testing.T) {
 	t.Parallel()
-	recorder := &runtimeRecorder{}
-	session := newRuntimeSession(recorder)
-	_, snapshot := loadTranscriptSnapshot(t, "scene-session.jsonl")
-	connection := newFakeConnection(recorder, versionFixture(), snapshot)
-	healthStarted := make(chan struct{})
-	release := make(chan struct{})
-	session.setHealthHook(func(ctx context.Context, report adapter.HealthReport) error {
-		if report.Status != adapter.HealthHealthy {
-			return nil
-		}
-		close(healthStarted)
+	synctest.Test(t, func(t *testing.T) {
+		recorder := &runtimeRecorder{}
+		session := newRuntimeSession(recorder)
+		_, snapshot := loadTranscriptSnapshot(t, "scene-session.jsonl")
+		connection := newFakeConnection(recorder, versionFixture(), snapshot)
+		healthStarted := make(chan struct{})
+		release := make(chan struct{})
+		session.setHealthHook(func(ctx context.Context, report adapter.HealthReport) error {
+			if report.Status != adapter.HealthHealthy {
+				return nil
+			}
+			close(healthStarted)
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		reconciledRuntime(t, session, connection)
 		select {
-		case <-release:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-healthStarted:
+		case <-time.After(harnessTimeout):
+			t.Fatal("reconciliation did not start")
 		}
+		connection.emit(sceneNotification(sceneFixtureNodeID, "002", "3"))
+		synctest.Wait()
+		if events := session.recordedEntityEvents(); len(events) != 0 {
+			t.Fatalf("Entity Event published before activation: %v", events)
+		}
+		close(release)
+		requireSceneEvents(t, session, sceneEntityID("scene_002")+":pressed_2x")
+		assertNotBefore(t, recorder, "entity_event:", "observation:")
 	})
-	reconciledRuntime(t, session, connection)
-	select {
-	case <-healthStarted:
-	case <-time.After(harnessTimeout):
-		t.Fatal("reconciliation did not start")
-	}
-	connection.emit(sceneNotification(sceneFixtureNodeID, "002", "3"))
-	time.Sleep(20 * time.Millisecond)
-	if events := session.recordedEntityEvents(); len(events) != 0 {
-		t.Fatalf("Entity Event published before activation: %v", events)
-	}
-	close(release)
-	requireSceneEvents(t, session, sceneEntityID("scene_002")+":pressed_2x")
-	assertNotBefore(t, recorder, "entity_event:", "observation:")
 }
 
 func TestRuntimeValueAddedForSceneRecyclesGeneration(t *testing.T) {

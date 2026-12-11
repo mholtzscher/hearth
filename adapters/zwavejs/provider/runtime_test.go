@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
@@ -357,75 +358,82 @@ func TestRuntimeValueUpdatePublishesOrdinaryObservationOnly(t *testing.T) {
 // Core.
 func TestRuntimePublishesValueUpdatesInReceiveOrder(t *testing.T) {
 	t.Parallel()
-	recorder := &runtimeRecorder{}
-	session := newRuntimeSession(recorder)
-	node := dimmerNodeFixture(23, "Hallway Dimmer")
-	connection := newFakeConnection(
-		recorder,
-		versionFixture(),
-		snapshotFixture(testHomeID, node),
-	)
-	reconciledRuntime(t, session, connection)
-	waitFor(t, "snapshot Observations", func() bool { return recorder.count("observation:") == 2 })
+	synctest.Test(t, func(t *testing.T) {
+		recorder := &runtimeRecorder{}
+		session := newRuntimeSession(recorder)
+		node := dimmerNodeFixture(23, "Hallway Dimmer")
+		connection := newFakeConnection(
+			recorder,
+			versionFixture(),
+			snapshotFixture(testHomeID, node),
+		)
+		reconciledRuntime(t, session, connection)
+		waitFor(t, "snapshot Observations", func() bool { return recorder.count("observation:") == 2 })
 
-	// The first live frame's brightness publication blocks, so a frame that may publish concurrently would overtake it.
-	// Retain the signal when publication starts before the test reaches awaitSignal.
-	blocked := make(chan struct{}, 1)
-	release := make(chan struct{})
-	session.setPublishHook(func(ctx context.Context, observation adapter.Observation) error {
-		if string(observation.Value) != "71" {
-			return nil
+		// The first live frame's brightness publication blocks, so a frame that may publish concurrently would overtake it.
+		// Retain the signal when publication starts before the test reaches awaitSignal.
+		blocked := make(chan struct{}, 1)
+		release := make(chan struct{})
+		session.setPublishHook(func(ctx context.Context, observation adapter.Observation) error {
+			if string(observation.Value) != "71" {
+				return nil
+			}
+			select {
+			case blocked <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		current := testValueID(commandClassMultilevelSwitch, 0, valuePropertyCurrentValue)
+		connection.emit(valueUpdatedEvent(current, "70"))
+		connection.emit(valueUpdatedEvent(current, "40"))
+		awaitSignal(t, blocked, "the first live frame to publish")
+
+		// The second frame must wait for the blocked first frame.
+		synctest.Wait()
+		if values := observationValues(session.recordedObservations()); slices.Contains(values, "40") {
+			t.Fatalf("Observation values = %v, want no later frame before the blocked one", values)
 		}
-		select {
-		case blocked <- struct{}{}:
-		default:
-		}
-		select {
-		case <-release:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
+		close(release)
+		waitFor(t, "both live frames published", func() bool { return recorder.count("observation:") == 6 })
+		if got, want := observationValues(session.recordedObservations()),
+			[]string{"true", "15", "true", "71", "true", "40"}; !equalStrings(got, want) {
+			t.Fatalf("Observation values = %v, want %v", got, want)
 		}
 	})
-	current := testValueID(commandClassMultilevelSwitch, 0, valuePropertyCurrentValue)
-	connection.emit(valueUpdatedEvent(current, "70"))
-	connection.emit(valueUpdatedEvent(current, "40"))
-	awaitSignal(t, blocked, "the first live frame to publish")
-
-	// The second frame must wait for the blocked first frame.
-	time.Sleep(testQuietPeriod)
-	if values := observationValues(session.recordedObservations()); slices.Contains(values, "40") {
-		t.Fatalf("Observation values = %v, want no later frame before the blocked one", values)
-	}
-	close(release)
-	waitFor(t, "both live frames published", func() bool { return recorder.count("observation:") == 6 })
-	if got, want := observationValues(session.recordedObservations()),
-		[]string{"true", "15", "true", "71", "true", "40"}; !equalStrings(got, want) {
-		t.Fatalf("Observation values = %v, want %v", got, want)
-	}
 }
 
 // A poll receipt reaches the reader before a later Event, but its waiter may reach the coordinator second. Hold the
 // Event until the poll's publication is reserved, rather than using goroutine completion order as wire order.
 func TestRuntimeWaitsForEarlierPollReceiptBeforePublishingEvent(t *testing.T) {
 	t.Parallel()
-	recorder := &runtimeRecorder{}
-	session := newRuntimeSession(recorder)
-	connection := newFakeConnection(recorder, versionFixture(),
-		snapshotFixture(testHomeID, dimmerNodeFixture(23, "Dimmer")))
-	zwave, _ := reconciledRuntime(t, session, connection)
-	waitForRoutesActivated(t, session)
-	baseline := len(session.recordedObservations())
-	receipt := make(chan struct{})
-	connection.events <- receivedEvent{receipt: receipt}
-	connection.emit(valueUpdatedEvent(testValueID(commandClassMultilevelSwitch, 0, valuePropertyCurrentValue), "45"))
-	time.Sleep(testQuietPeriod)
-	if got := len(session.recordedObservations()); got != baseline {
-		t.Fatalf("later Event published before earlier poll completion: got %d, want %d", got, baseline)
-	}
-	zwave.runtimeEvents <- pollValueCompleted{receipt: receipt}
-	waitFor(t, "later Event after poll receipt", func() bool {
-		return len(session.recordedObservations()) == baseline+2
+	synctest.Test(t, func(t *testing.T) {
+		recorder := &runtimeRecorder{}
+		session := newRuntimeSession(recorder)
+		connection := newFakeConnection(recorder, versionFixture(),
+			snapshotFixture(testHomeID, dimmerNodeFixture(23, "Dimmer")))
+		zwave, _ := reconciledRuntime(t, session, connection)
+		waitForRoutesActivated(t, session)
+		baseline := len(session.recordedObservations())
+		receipt := make(chan struct{})
+		connection.events <- receivedEvent{receipt: receipt}
+		connection.emit(valueUpdatedEvent(
+			testValueID(commandClassMultilevelSwitch, 0, valuePropertyCurrentValue),
+			"45",
+		))
+		synctest.Wait()
+		if got := len(session.recordedObservations()); got != baseline {
+			t.Fatalf("later Event published before earlier poll completion: got %d, want %d", got, baseline)
+		}
+		zwave.runtimeEvents <- pollValueCompleted{receipt: receipt}
+		waitFor(t, "later Event after poll receipt", func() bool {
+			return len(session.recordedObservations()) == baseline+2
+		})
 	})
 }
 
@@ -757,54 +765,56 @@ func TestRuntimeNodeRemovalReconcilesMissingEntity(t *testing.T) {
 // unhealthy.
 func TestRuntimeConnectionLossDuringReconciliationDropsStaleRecovery(t *testing.T) {
 	t.Parallel()
-	recorder := &runtimeRecorder{}
-	session := newRuntimeSession(recorder)
-	node := switchNodeFixture(testNodeID, "Kitchen Switch")
-	connection := newFakeConnection(
-		recorder,
-		versionFixture(),
-		snapshotFixture(testHomeID, node),
-	)
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	session.setHealthHook(func(ctx context.Context, report adapter.HealthReport) error {
-		if report.Status != adapter.HealthHealthy {
-			return nil
-		}
-		close(entered)
+	synctest.Test(t, func(t *testing.T) {
+		recorder := &runtimeRecorder{}
+		session := newRuntimeSession(recorder)
+		node := switchNodeFixture(testNodeID, "Kitchen Switch")
+		connection := newFakeConnection(
+			recorder,
+			versionFixture(),
+			snapshotFixture(testHomeID, node),
+		)
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		session.setHealthHook(func(ctx context.Context, report adapter.HealthReport) error {
+			if report.Status != adapter.HealthHealthy {
+				return nil
+			}
+			close(entered)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-release:
+				return nil
+			}
+		})
+		reconciledRuntime(t, session, connection)
+
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-release:
-			return nil
+		case <-entered:
+		case <-time.After(harnessTimeout):
+			t.Fatal("reconciliation never reported health")
 		}
-	})
-	reconciledRuntime(t, session, connection)
+		connection.fail(errors.New("socket closed"))
+		waitFor(t, "unhealthy report", func() bool {
+			return recorder.has("health:unhealthy:" + externalSystemUnavailableReason)
+		})
 
-	select {
-	case <-entered:
-	case <-time.After(harnessTimeout):
-		t.Fatal("reconciliation never reported health")
-	}
-	connection.fail(errors.New("socket closed"))
-	waitFor(t, "unhealthy report", func() bool {
-		return recorder.has("health:unhealthy:" + externalSystemUnavailableReason)
+		// Release the blocked healthy report. A generation that already failed must never continue into availability or
+		// snapshot Observations.
+		close(release)
+		synctest.Wait()
+		if got := len(session.recordedAvailability()); got != 0 {
+			t.Fatalf("availability reports after unhealthy = %d, want 0", got)
+		}
+		if got := len(session.recordedObservations()); got != 0 {
+			t.Fatalf("Observations after unhealthy = %d, want 0", got)
+		}
+		if session.logs.has("adapter.reconcile_completed") {
+			t.Fatal("a failed generation completed reconciliation")
+		}
+		assertNotBefore(t, recorder, "health:unhealthy:", "health:healthy")
 	})
-
-	// Release the blocked healthy report. A generation that already failed must never continue into availability or
-	// snapshot Observations.
-	close(release)
-	time.Sleep(testQuietPeriod)
-	if got := len(session.recordedAvailability()); got != 0 {
-		t.Fatalf("availability reports after unhealthy = %d, want 0", got)
-	}
-	if got := len(session.recordedObservations()); got != 0 {
-		t.Fatalf("Observations after unhealthy = %d, want 0", got)
-	}
-	if session.logs.has("adapter.reconcile_completed") {
-		t.Fatal("a failed generation completed reconciliation")
-	}
-	assertNotBefore(t, recorder, "health:unhealthy:", "health:healthy")
 }
 
 // An assessed-unknown node must not report available or retain Command routes.

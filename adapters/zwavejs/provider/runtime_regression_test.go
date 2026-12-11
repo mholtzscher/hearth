@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
@@ -16,58 +17,60 @@ import (
 // incoming connection installs stale State.
 func TestRuntimeOverflowBeforeActivationTerminatesTheIncomingGeneration(t *testing.T) {
 	t.Parallel()
-	recorder := &runtimeRecorder{}
-	session := newRuntimeSession(recorder)
-	node := switchNodeFixture(testNodeID, "Kitchen Switch")
-	connection := newFakeConnection(
-		recorder,
-		versionFixture(),
-		snapshotFixture(testHomeID, node),
-	)
+	synctest.Test(t, func(t *testing.T) {
+		recorder := &runtimeRecorder{}
+		session := newRuntimeSession(recorder)
+		node := switchNodeFixture(testNodeID, "Kitchen Switch")
+		connection := newFakeConnection(
+			recorder,
+			versionFixture(),
+			snapshotFixture(testHomeID, node),
+		)
 
-	// Hold the incoming reconciliation in Register, so its Events arrive before its snapshot is activated.
-	entered := make(chan struct{}, 1)
-	release := make(chan struct{})
-	session.registerHook = func(ctx context.Context, registration adapter.Registration) (adapter.Binding, error) {
-		select {
-		case entered <- struct{}{}:
-		default:
-		}
-		select {
-		case <-ctx.Done():
-			return adapter.Binding{}, ctx.Err()
-		case <-release:
-			return canonicalBinding(registration), nil
-		}
-	}
-	reconciledRuntime(t, session, connection)
-
-	awaitSignal(t, entered, "the incoming reconciliation to register")
-	waitFor(t, "the incoming Event buffer to overflow", func() bool {
-		for range 8 {
+		// Hold the incoming reconciliation in Register, so its Events arrive before its snapshot is activated.
+		entered := make(chan struct{}, 1)
+		release := make(chan struct{})
+		session.registerHook = func(ctx context.Context, registration adapter.Registration) (adapter.Binding, error) {
 			select {
-			case connection.events <- receivedEvent{
-				Event:      nodeEvent(eventAlive),
-				ReceivedAt: time.Now().UTC(),
-			}:
+			case entered <- struct{}{}:
 			default:
 			}
+			select {
+			case <-ctx.Done():
+				return adapter.Binding{}, ctx.Err()
+			case <-release:
+				return canonicalBinding(registration), nil
+			}
 		}
-		return session.logs.has("adapter.event_buffer_overflowed")
-	})
+		reconciledRuntime(t, session, connection)
 
-	// Without termination, releasing Register installs a stale snapshot.
-	close(release)
-	waitFor(t, "the terminated incoming generation to be reported unhealthy", func() bool {
-		return recorder.has("health:unhealthy:" + externalSystemUnavailableReason)
+		awaitSignal(t, entered, "the incoming reconciliation to register")
+		waitFor(t, "the incoming Event buffer to overflow", func() bool {
+			for range 8 {
+				select {
+				case connection.events <- receivedEvent{
+					Event:      nodeEvent(eventAlive),
+					ReceivedAt: time.Now().UTC(),
+				}:
+				default:
+				}
+			}
+			return session.logs.has("adapter.event_buffer_overflowed")
+		})
+
+		// Without termination, releasing Register installs a stale snapshot.
+		close(release)
+		waitFor(t, "the terminated incoming generation to be reported unhealthy", func() bool {
+			return recorder.has("health:unhealthy:" + externalSystemUnavailableReason)
+		})
+		synctest.Wait()
+		if session.logs.has("adapter.reconcile_completed") {
+			t.Fatal("a generation whose Events overflowed activated its stale snapshot")
+		}
+		if got := len(session.recordedObservations()); got != 0 {
+			t.Fatalf("Observations = %d, want 0 from a terminated generation", got)
+		}
 	})
-	time.Sleep(testQuietPeriod)
-	if session.logs.has("adapter.reconcile_completed") {
-		t.Fatal("a generation whose Events overflowed activated its stale snapshot")
-	}
-	if got := len(session.recordedObservations()); got != 0 {
-		t.Fatalf("Observations = %d, want 0 from a terminated generation", got)
-	}
 }
 
 // Reconciliation must not install a snapshot after that generation's Events overflow.
@@ -182,38 +185,40 @@ func TestDecodeValueEventArgsRejectsKeyedValues(t *testing.T) {
 // Adding an unrelated sensor Value must not recycle the connection or interrupt Commands on an unchanged route.
 func TestRuntimeUnrelatedValueAddedKeepsCommandsOnTheActiveConnection(t *testing.T) {
 	t.Parallel()
-	recorder := &runtimeRecorder{}
-	session := newRuntimeSession(recorder)
-	node := switchNodeFixture(testNodeID, "Kitchen Switch")
-	first := newFakeConnection(recorder, versionFixture(), snapshotFixture(testHomeID, node))
-	second := newFakeConnection(recorder, versionFixture(), snapshotFixture(testHomeID, node))
-	dialer := &fakeDialer{connections: []*fakeConnection{first, second}}
-	zwave := newRuntimeAdapter(t, session, dialer)
-	zwave.retryDelay = func(time.Duration) time.Duration { return 0 }
-	startRuntime(t, zwave)
-	waitForRoutesActivated(t, session)
+	synctest.Test(t, func(t *testing.T) {
+		recorder := &runtimeRecorder{}
+		session := newRuntimeSession(recorder)
+		node := switchNodeFixture(testNodeID, "Kitchen Switch")
+		first := newFakeConnection(recorder, versionFixture(), snapshotFixture(testHomeID, node))
+		second := newFakeConnection(recorder, versionFixture(), snapshotFixture(testHomeID, node))
+		dialer := &fakeDialer{connections: []*fakeConnection{first, second}}
+		zwave := newRuntimeAdapter(t, session, dialer)
+		zwave.retryDelay = func(time.Duration) time.Duration { return 0 }
+		startRuntime(t, zwave)
+		waitForRoutesActivated(t, session)
 
-	added := valueUpdatedEvent(testValueID(49, 0, valuePropertyCurrentValue), "21")
-	added.Event.Event = eventValueAdded
-	first.emit(added)
-	time.Sleep(testQuietPeriod)
-	if got := dialer.dialCount(); got != 1 {
-		t.Fatalf("connection generations after unrelated Value addition = %d, want 1", got)
-	}
+		added := valueUpdatedEvent(testValueID(49, 0, valuePropertyCurrentValue), "21")
+		added.Event.Event = eventValueAdded
+		first.emit(added)
+		synctest.Wait()
+		if got := dialer.dialCount(); got != 1 {
+			t.Fatalf("connection generations after unrelated Value addition = %d, want 1", got)
+		}
 
-	entityID := routeEntityID(testNodeID, "power")
-	responder := newFakeResponder(recorder, session)
-	if err := runCommand(t, zwave, commandFixture(
-		entityID, `{"value":true}`, time.Now().Add(time.Minute),
-	), responder); err != nil {
-		t.Fatalf("Command after unrelated Value addition: %v", err)
-	}
-	if accepted, rejected, total := responderCounts(responder); accepted != 1 || rejected != 0 || total != 1 {
-		t.Fatalf("Command responses = %d/%d/%d, want 1/0/1", accepted, rejected, total)
-	}
-	if got := len(first.recordedSetCalls()); got != 1 {
-		t.Fatalf("writes on original connection = %d, want 1", got)
-	}
+		entityID := routeEntityID(testNodeID, "power")
+		responder := newFakeResponder(recorder, session)
+		if err := runCommand(t, zwave, commandFixture(
+			entityID, `{"value":true}`, time.Now().Add(time.Minute),
+		), responder); err != nil {
+			t.Fatalf("Command after unrelated Value addition: %v", err)
+		}
+		if accepted, rejected, total := responderCounts(responder); accepted != 1 || rejected != 0 || total != 1 {
+			t.Fatalf("Command responses = %d/%d/%d, want 1/0/1", accepted, rejected, total)
+		}
+		if got := len(first.recordedSetCalls()); got != 1 {
+			t.Fatalf("writes on original connection = %d, want 1", got)
+		}
+	})
 }
 
 // Keyed, numeric, malformed, negative-endpoint, and unrelated Values must not trigger a supported-plan reconnect.

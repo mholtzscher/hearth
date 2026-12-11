@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -195,18 +196,20 @@ func TestInstallWarnsOnceOnSDKErrorsWithoutText(t *testing.T) {
 // reported once per interval, so a dead pipeline stays visible.
 func TestFailureReporterSummarizesContinuingFailures(t *testing.T) {
 	t.Parallel()
-	var output lockedBuffer
-	reporter := newFailureReporter(slog.New(slog.NewJSONHandler(&output, nil)), 10*time.Millisecond)
-	reporter.Handle(errors.New("first"))
-	reporter.Handle(errors.New("second"))
-	deadline := time.Now().Add(2 * time.Second)
-	for !strings.Contains(output.String(), `"event":"telemetry.export_failures"`) && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	reporter.Close()
-	if !strings.Contains(output.String(), `"failures":2`) {
-		t.Fatalf("log = %s, want a summary counting 2 failures", output.String())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		const interval = 10 * time.Millisecond
+		var output lockedBuffer
+		reporter := newFailureReporter(slog.New(slog.NewJSONHandler(&output, nil)), interval)
+		reporter.Handle(errors.New("first"))
+		reporter.Handle(errors.New("second"))
+		// synctest.Sleep advances the bubble clock one interval and waits for
+		// the summary goroutine to settle, so the ticker logs before Close.
+		synctest.Sleep(interval)
+		reporter.Close()
+		if !strings.Contains(output.String(), `"failures":2`) {
+			t.Fatalf("log = %s, want a summary counting 2 failures", output.String())
+		}
+	})
 }
 
 // lockedBuffer serializes writes from the summary goroutine and reads from the test.

@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
@@ -37,44 +38,48 @@ func freeLoopbackAddr(t *testing.T) string {
 // waits out its whole readiness budget.
 func TestRunScriptedSessionReturnsControlListenerFailure(t *testing.T) {
 	t.Parallel()
-	// An address with no port fails to parse on every platform, so the listener
-	// failure is deterministic instead of racing another process for a port.
-	const invalidControlAddr = "invalid-control-address"
-	ctx := t.Context()
-	session := newFencingSession()
-	entry := ScriptedAdapterConfig{AdapterID: "simulator", Devices: []scripted.DeviceSpec{tickingPowerDevice()}}
-	runErrors := make(chan error, 1)
-	go func() {
-		runErrors <- runScriptedSession(ctx, entry, session, slog.New(slog.DiscardHandler), invalidControlAddr)
-	}()
-	var runErr error
-	select {
-	case runErr = <-runErrors:
-	case <-time.After(sessionFailureWait):
-		t.Fatal("runScriptedSession kept serving after the control listener failed")
-	}
-	if runErr == nil || !strings.Contains(runErr.Error(), "listen on control channel") {
-		t.Fatalf("runScriptedSession error = %v, want the control listener failure", runErr)
-	}
-	if !strings.Contains(runErr.Error(), invalidControlAddr) {
-		t.Fatalf("runScriptedSession error %q omits the control address %q", runErr, invalidControlAddr)
-	}
-	if ctx.Err() != nil {
-		t.Fatalf("shutdown cancelled the caller's context: %v", ctx.Err())
-	}
-	if !session.isClosed() {
-		t.Fatal("Session was not closed after shutdown")
-	}
-	if session.publishedAfterSessionClose() {
-		t.Fatal("publication reached the Session after it closed")
-	}
-	// runScriptedSession joins the ticker workers before returning, so no
-	// publication may follow the return.
-	published := session.publications()
-	time.Sleep(4 * tickInterval)
-	if after := session.publications(); after != published {
-		t.Fatalf("ticker published %d more values after shutdown returned", after-published)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		// An address with no port fails to parse on every platform, so the listener
+		// failure is deterministic instead of racing another process for a port.
+		const invalidControlAddr = "invalid-control-address"
+		ctx := t.Context()
+		session := newFencingSession()
+		entry := ScriptedAdapterConfig{AdapterID: "simulator", Devices: []scripted.DeviceSpec{tickingPowerDevice()}}
+		runErrors := make(chan error, 1)
+		go func() {
+			runErrors <- runScriptedSession(ctx, entry, session, slog.New(slog.DiscardHandler), invalidControlAddr)
+		}()
+		var runErr error
+		select {
+		case runErr = <-runErrors:
+		case <-time.After(sessionFailureWait):
+			t.Fatal("runScriptedSession kept serving after the control listener failed")
+		}
+		if runErr == nil || !strings.Contains(runErr.Error(), "listen on control channel") {
+			t.Fatalf("runScriptedSession error = %v, want the control listener failure", runErr)
+		}
+		if !strings.Contains(runErr.Error(), invalidControlAddr) {
+			t.Fatalf("runScriptedSession error %q omits the control address %q", runErr, invalidControlAddr)
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("shutdown cancelled the caller's context: %v", ctx.Err())
+		}
+		if !session.isClosed() {
+			t.Fatal("Session was not closed after shutdown")
+		}
+		if session.publishedAfterSessionClose() {
+			t.Fatal("publication reached the Session after it closed")
+		}
+		// runScriptedSession joins the ticker workers before returning, so no
+		// publication may follow the return. Advance virtual time through
+		// several tick intervals and settle: a still-running ticker publishes
+		// here and fails the count instead of racing a wall-clock sleep.
+		published := session.publications()
+		synctest.Sleep(4 * tickInterval)
+		if after := session.publications(); after != published {
+			t.Fatalf("ticker published %d more values after shutdown returned", after-published)
+		}
+	})
 }
 
 // This test protects bounded shutdown when the Session fails while an Entity

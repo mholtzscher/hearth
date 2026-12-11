@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
@@ -736,90 +737,94 @@ func TestCommandRejectedParameterRejectionNeverWrites(t *testing.T) {
 // it with linked poll evidence, or if recycling produces a second Hearth response.
 func TestCommandTopologyRecycleInvalidatesAcceptedAttemptBeforeLinkedEvidence(t *testing.T) {
 	t.Parallel()
-	recorder, session, connection, zwave := startCommandRuntime(t, dimmerNodeFixture(23, "Hallway Dimmer"))
-	entityID := routeEntityID(testNodeID, "brightness")
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	// The poll is answered with the value the Command asked for, so only route invalidation can prevent linked
-	// evidence.
-	connection.pollValueHook = func(
-		context.Context,
-		int,
-		valueID,
-	) (json.RawMessage, time.Time, error) {
-		close(entered)
-		<-release
-		return json.RawMessage("15"), time.Now().UTC(), nil
-	}
-	responder := newFakeResponder(recorder, session)
-	result := submitCommand(
-		t,
-		zwave,
-		commandFixture(entityID, `{"value":15}`, time.Now().Add(time.Minute)),
-		responder,
-	)
-	awaitSignal(t, entered, "the accepted Command to poll")
+	synctest.Test(t, func(t *testing.T) {
+		recorder, session, connection, zwave := startCommandRuntime(t, dimmerNodeFixture(23, "Hallway Dimmer"))
+		entityID := routeEntityID(testNodeID, "brightness")
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		// The poll is answered with the value the Command asked for, so only route invalidation can prevent linked
+		// evidence.
+		connection.pollValueHook = func(
+			context.Context,
+			int,
+			valueID,
+		) (json.RawMessage, time.Time, error) {
+			close(entered)
+			<-release
+			return json.RawMessage("15"), time.Now().UTC(), nil
+		}
+		responder := newFakeResponder(recorder, session)
+		result := submitCommand(
+			t,
+			zwave,
+			commandFixture(entityID, `{"value":15}`, time.Now().Add(time.Minute)),
+			responder,
+		)
+		awaitSignal(t, entered, "the accepted Command to poll")
 
-	connection.emit(nodeEvent(eventMetadataUpdated))
-	waitFor(t, "topology recycle health", func() bool {
-		return recorder.has("health:unhealthy:" + externalSystemUnavailableReason)
+		connection.emit(nodeEvent(eventMetadataUpdated))
+		waitFor(t, "topology recycle health", func() bool {
+			return recorder.has("health:unhealthy:" + externalSystemUnavailableReason)
+		})
+		close(release)
+		synctest.Wait()
+
+		if got := len(session.recordedLinked()); got != 0 {
+			t.Fatalf("linked Observations after the stale poll settled = %d, want 0", got)
+		}
+		if accepted, rejected, total := responderCounts(responder); accepted != 1 || rejected != 0 || total != 1 {
+			t.Fatalf("responses = %d/%d/%d, want a single acceptance and no second response", accepted, rejected, total)
+		}
+		if err := awaitCommandHandler(t, result); err != nil {
+			t.Fatalf("accepted Command error = %v, want nil", err)
+		}
 	})
-	close(release)
-	time.Sleep(testQuietPeriod)
-
-	if got := len(session.recordedLinked()); got != 0 {
-		t.Fatalf("linked Observations after sleep = %d, want 0", got)
-	}
-	if accepted, rejected, total := responderCounts(responder); accepted != 1 || rejected != 0 || total != 1 {
-		t.Fatalf("responses = %d/%d/%d, want a single acceptance and no second response", accepted, rejected, total)
-	}
-	if err := awaitCommandHandler(t, result); err != nil {
-		t.Fatalf("accepted Command error = %v, want nil", err)
-	}
 }
 
 // This test protects an in-flight command-linked publication and fails if a route invalidation leaves it running, which
 // would publish linked evidence for a route that no longer exists.
 func TestCommandTopologyRecycleCancelsAnInFlightLinkedPublication(t *testing.T) {
 	t.Parallel()
-	recorder, session, connection, zwave := startCommandRuntime(t, dimmerNodeFixture(23, "Hallway Dimmer"))
-	entityID := routeEntityID(testNodeID, "brightness")
-	// Retain the signal when publication starts before the handler returns.
-	linkedEntered := make(chan struct{}, 1)
-	linkedCancelled := make(chan struct{})
-	session.setLinkedPublishHook(func(ctx context.Context, _ adapter.Observation) error {
-		select {
-		case linkedEntered <- struct{}{}:
-		default:
+	synctest.Test(t, func(t *testing.T) {
+		recorder, session, connection, zwave := startCommandRuntime(t, dimmerNodeFixture(23, "Hallway Dimmer"))
+		entityID := routeEntityID(testNodeID, "brightness")
+		// Retain the signal when publication starts before the handler returns.
+		linkedEntered := make(chan struct{}, 1)
+		linkedCancelled := make(chan struct{})
+		session.setLinkedPublishHook(func(ctx context.Context, _ adapter.Observation) error {
+			select {
+			case linkedEntered <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			close(linkedCancelled)
+			return ctx.Err()
+		})
+		responder := newFakeResponder(recorder, session)
+		result := submitCommand(
+			t,
+			zwave,
+			commandFixture(entityID, `{"value":15}`, time.Now().Add(time.Minute)),
+			responder,
+		)
+		if err := awaitCommandHandler(t, result); err != nil {
+			t.Fatalf("accepted Command error = %v, want nil", err)
 		}
-		<-ctx.Done()
-		close(linkedCancelled)
-		return ctx.Err()
-	})
-	responder := newFakeResponder(recorder, session)
-	result := submitCommand(
-		t,
-		zwave,
-		commandFixture(entityID, `{"value":15}`, time.Now().Add(time.Minute)),
-		responder,
-	)
-	if err := awaitCommandHandler(t, result); err != nil {
-		t.Fatalf("accepted Command error = %v, want nil", err)
-	}
-	awaitSignal(t, linkedEntered, "the linked publication to start")
+		awaitSignal(t, linkedEntered, "the linked publication to start")
 
-	connection.emit(nodeEvent(eventMetadataUpdated))
-	awaitSignal(t, linkedCancelled, "the in-flight linked publication to be cancelled")
-	time.Sleep(testQuietPeriod)
+		connection.emit(nodeEvent(eventMetadataUpdated))
+		awaitSignal(t, linkedCancelled, "the in-flight linked publication to be cancelled")
+		synctest.Wait()
 
-	if got := len(session.recordedLinked()); got != 0 {
-		t.Fatalf("linked Observations after sleep = %d, want 0", got)
-	}
-	if accepted, rejected, total := responderCounts(responder); accepted != 1 || rejected != 0 || total != 1 {
-		t.Fatalf("responses = %d/%d/%d, want a single acceptance and no second response", accepted, rejected, total)
-	}
-	waitFor(t, "topology recycle health", func() bool {
-		return recorder.has("health:unhealthy:" + externalSystemUnavailableReason)
+		if got := len(session.recordedLinked()); got != 0 {
+			t.Fatalf("linked Observations after cancellation = %d, want 0", got)
+		}
+		if accepted, rejected, total := responderCounts(responder); accepted != 1 || rejected != 0 || total != 1 {
+			t.Fatalf("responses = %d/%d/%d, want a single acceptance and no second response", accepted, rejected, total)
+		}
+		waitFor(t, "topology recycle health", func() bool {
+			return recorder.has("health:unhealthy:" + externalSystemUnavailableReason)
+		})
 	})
 }
 
@@ -897,57 +902,60 @@ func TestCommandDeadlineKeepsAnUnresolvedWriteAndDiagnosesItAmbiguous(t *testing
 // fails if a success that arrives afterwards is accepted as Command evidence instead of being diagnosed as ambiguous.
 func TestCommandLateSetValueSuccessIsNeverAccepted(t *testing.T) {
 	t.Parallel()
-	recorder := &runtimeRecorder{}
-	session := newRuntimeSession(recorder)
-	connection := newFakeConnection(
-		recorder,
-		versionFixture(),
-		snapshotFixture(testHomeID, dimmerNodeFixture(23, "Hallway Dimmer")),
-	)
-	release := make(chan struct{})
-	// The upstream answers with a documented success, but only after the Command's absolute deadline has passed.
-	connection.setValueHook = func(
-		context.Context,
-		int,
-		valueID,
-		json.RawMessage,
-	) (setValueStatus, error) {
-		<-release
-		return setValueStatusSuccess, nil
-	}
-	zwave := newRuntimeAdapter(t, session, &fakeDialer{connections: []*fakeConnection{connection}})
-	startRuntime(t, zwave)
-	waitForRoutesActivated(t, session)
+	synctest.Test(t, func(t *testing.T) {
+		recorder := &runtimeRecorder{}
+		session := newRuntimeSession(recorder)
+		connection := newFakeConnection(
+			recorder,
+			versionFixture(),
+			snapshotFixture(testHomeID, dimmerNodeFixture(23, "Hallway Dimmer")),
+		)
+		release := make(chan struct{})
+		// The upstream answers with a documented success, but only after the Command's absolute deadline has passed.
+		connection.setValueHook = func(
+			context.Context,
+			int,
+			valueID,
+			json.RawMessage,
+		) (setValueStatus, error) {
+			<-release
+			return setValueStatusSuccess, nil
+		}
+		zwave := newRuntimeAdapter(t, session, &fakeDialer{connections: []*fakeConnection{connection}})
+		startRuntime(t, zwave)
+		waitForRoutesActivated(t, session)
 
-	entityID := routeEntityID(testNodeID, "brightness")
-	responder := newFakeResponder(recorder, session)
-	result := submitCommand(
-		t,
-		zwave,
-		commandFixture(entityID, `{"value":15}`, time.Now().Add(100*time.Millisecond)),
-		responder,
-	)
-	waitFor(t, "the write to reach the wire", func() bool {
-		return len(connection.recordedSetCalls()) == 1
-	})
-	time.Sleep(500 * time.Millisecond)
-	close(release)
+		entityID := routeEntityID(testNodeID, "brightness")
+		responder := newFakeResponder(recorder, session)
+		result := submitCommand(
+			t,
+			zwave,
+			commandFixture(entityID, `{"value":15}`, time.Now().Add(100*time.Millisecond)),
+			responder,
+		)
+		waitFor(t, "the write to reach the wire", func() bool {
+			return len(connection.recordedSetCalls()) == 1
+		})
+		// Virtual time: only a Command deadline that has already expired lets this success be late.
+		time.Sleep(500 * time.Millisecond)
+		close(release)
 
-	waitFor(t, "the late write to be diagnosed", func() bool {
-		return recorder.has("health:unhealthy:" + externalSystemUnavailableReason)
+		waitFor(t, "the late write to be diagnosed", func() bool {
+			return recorder.has("health:unhealthy:" + externalSystemUnavailableReason)
+		})
+		if !session.logs.has("adapter.command_ambiguous") {
+			t.Fatalf("logs = %v, want an ambiguous write diagnosis", session.logs.events)
+		}
+		if accepted, rejected, total := responderCounts(responder); accepted != 0 || rejected != 0 || total != 0 {
+			t.Fatalf("responses = %d/%d/%d, want no response at all", accepted, rejected, total)
+		}
+		if got := len(session.recordedLinked()); got != 0 {
+			t.Fatalf("linked Observations = %d, want 0", got)
+		}
+		if err := awaitCommandHandler(t, result); err == nil {
+			t.Fatal("the late write reported no error")
+		}
 	})
-	if !session.logs.has("adapter.command_ambiguous") {
-		t.Fatalf("logs = %v, want an ambiguous write diagnosis", session.logs.events)
-	}
-	if accepted, rejected, total := responderCounts(responder); accepted != 0 || rejected != 0 || total != 0 {
-		t.Fatalf("responses = %d/%d/%d, want no response at all", accepted, rejected, total)
-	}
-	if got := len(session.recordedLinked()); got != 0 {
-		t.Fatalf("linked Observations = %d, want 0", got)
-	}
-	if err := awaitCommandHandler(t, result); err == nil {
-		t.Fatal("the late write reported no error")
-	}
 }
 
 // This test protects the absolute-deadline boundary of Acceptance and fails if a successful node.set_value that the
@@ -955,84 +963,86 @@ func TestCommandLateSetValueSuccessIsNeverAccepted(t *testing.T) {
 // queue before the deadline-timer event.
 func TestCommandLateSuccessBeforeTheTimerEventIsStillAmbiguous(t *testing.T) {
 	t.Parallel()
-	recorder := &runtimeRecorder{}
-	session := newRuntimeSession(recorder)
-	connection := newFakeConnection(
-		recorder,
-		versionFixture(),
-		snapshotFixture(testHomeID, dimmerNodeFixture(23, "Hallway Dimmer")),
-	)
-	release := make(chan struct{})
-	// The upstream answers with a documented success, but only once the test has queued that completion behind a
-	// blocked coordinator.
-	connection.setValueHook = func(
-		context.Context,
-		int,
-		valueID,
-		json.RawMessage,
-	) (setValueStatus, error) {
-		<-release
-		return setValueStatusSuccess, nil
-	}
-	zwave := newRuntimeAdapter(t, session, &fakeDialer{connections: []*fakeConnection{connection}})
-	startRuntime(t, zwave)
-	waitForRoutesActivated(t, session)
+	synctest.Test(t, func(t *testing.T) {
+		recorder := &runtimeRecorder{}
+		session := newRuntimeSession(recorder)
+		connection := newFakeConnection(
+			recorder,
+			versionFixture(),
+			snapshotFixture(testHomeID, dimmerNodeFixture(23, "Hallway Dimmer")),
+		)
+		release := make(chan struct{})
+		// The upstream answers with a documented success, but only once the test has queued that completion behind a
+		// blocked coordinator.
+		connection.setValueHook = func(
+			context.Context,
+			int,
+			valueID,
+			json.RawMessage,
+		) (setValueStatus, error) {
+			<-release
+			return setValueStatusSuccess, nil
+		}
+		zwave := newRuntimeAdapter(t, session, &fakeDialer{connections: []*fakeConnection{connection}})
+		startRuntime(t, zwave)
+		waitForRoutesActivated(t, session)
 
-	entityID := routeEntityID(testNodeID, "brightness")
-	boundary := time.Now().Add(2 * time.Second)
-	responder := newFakeResponder(recorder, session)
-	late := submitCommand(
-		t,
-		zwave,
-		commandFixture(entityID, `{"value":15}`, boundary),
-		responder,
-	)
-	waitFor(t, "the write to reach the wire", func() bool {
-		return len(connection.recordedSetCalls()) == 1
+		entityID := routeEntityID(testNodeID, "brightness")
+		boundary := time.Now().Add(2 * time.Second)
+		responder := newFakeResponder(recorder, session)
+		late := submitCommand(
+			t,
+			zwave,
+			commandFixture(entityID, `{"value":15}`, boundary),
+			responder,
+		)
+		waitFor(t, "the write to reach the wire", func() bool {
+			return len(connection.recordedSetCalls()) == 1
+		})
+
+		// The serial coordinator blocks inside one synchronous rejection, so the write's success completion and the
+		// deadline timer both queue while it is busy. The completion is queued first, so it is the event that is
+		// processed first, at a virtual time past the deadline.
+		blocker := &blockingResponder{entered: make(chan struct{}, 1), release: make(chan struct{})}
+		blocked := submitCommand(t, zwave, commandFixture(
+			"ent-does-not-exist", `{"value":true}`, time.Now().Add(time.Minute),
+		), blocker)
+		select {
+		case <-blocker.entered:
+		case <-time.After(harnessTimeout):
+			t.Fatal("the coordinator never blocked on a synchronous rejection")
+		}
+		if !time.Now().Before(boundary) {
+			t.Fatal("the test could not block the coordinator before the deadline")
+		}
+		close(release)
+		for time.Now().Before(boundary) {
+			time.Sleep(time.Millisecond)
+		}
+		close(blocker.release)
+		if err := awaitCommandHandler(t, blocked); err != nil {
+			t.Fatalf("the synchronous rejection returned %v, want a plain rejection", err)
+		}
+
+		if err := awaitCommandHandler(t, late); err == nil {
+			t.Fatal("the late success reported no error")
+		}
+		waitFor(t, "the late success to be diagnosed", func() bool {
+			return recorder.has("health:unhealthy:" + externalSystemUnavailableReason)
+		})
+		if !session.logs.has("adapter.command_ambiguous") {
+			t.Fatalf("logs = %v, want an ambiguous write diagnosis", session.logs.events)
+		}
+		if accepted, rejected, total := responderCounts(responder); accepted != 0 || rejected != 0 || total != 0 {
+			t.Fatalf("responses = %d/%d/%d, want no response at all", accepted, rejected, total)
+		}
+		if got := len(session.recordedLinked()); got != 0 {
+			t.Fatalf("linked Observations = %d, want 0", got)
+		}
+		if got := writeCountFor(connection, testNodeID); got != 1 {
+			t.Fatalf("writes = %d, want 1 (no dispatch past the unresolved write)", got)
+		}
 	})
-
-	// The serial coordinator blocks inside one synchronous rejection, so the write's success completion and the
-	// deadline timer both queue while it is busy. The completion is queued first, so it is the event that is processed
-	// first, at a wall-clock time past the deadline.
-	blocker := &blockingResponder{entered: make(chan struct{}, 1), release: make(chan struct{})}
-	blocked := submitCommand(t, zwave, commandFixture(
-		"ent-does-not-exist", `{"value":true}`, time.Now().Add(time.Minute),
-	), blocker)
-	select {
-	case <-blocker.entered:
-	case <-time.After(harnessTimeout):
-		t.Fatal("the coordinator never blocked on a synchronous rejection")
-	}
-	if !time.Now().Before(boundary) {
-		t.Fatal("the test could not block the coordinator before the deadline")
-	}
-	close(release)
-	for time.Now().Before(boundary) {
-		time.Sleep(time.Millisecond)
-	}
-	close(blocker.release)
-	if err := awaitCommandHandler(t, blocked); err != nil {
-		t.Fatalf("the synchronous rejection returned %v, want a plain rejection", err)
-	}
-
-	if err := awaitCommandHandler(t, late); err == nil {
-		t.Fatal("the late success reported no error")
-	}
-	waitFor(t, "the late success to be diagnosed", func() bool {
-		return recorder.has("health:unhealthy:" + externalSystemUnavailableReason)
-	})
-	if !session.logs.has("adapter.command_ambiguous") {
-		t.Fatalf("logs = %v, want an ambiguous write diagnosis", session.logs.events)
-	}
-	if accepted, rejected, total := responderCounts(responder); accepted != 0 || rejected != 0 || total != 0 {
-		t.Fatalf("responses = %d/%d/%d, want no response at all", accepted, rejected, total)
-	}
-	if got := len(session.recordedLinked()); got != 0 {
-		t.Fatalf("linked Observations = %d, want 0", got)
-	}
-	if got := writeCountFor(connection, testNodeID); got != 1 {
-		t.Fatalf("writes = %d, want 1 (no dispatch past the unresolved write)", got)
-	}
 }
 
 // blockingResponder blocks the coordinator's synchronous rejection path until a test releases it, so a test can queue
@@ -1325,33 +1335,36 @@ func TestCommandTransportFailureNeverWritesQueuedFollower(t *testing.T) {
 // drives a Command poll hint by aliasing the unkeyed Value that shares its Command Class, endpoint, and property.
 func TestCommandKeyedValueEventIsNotProjectedOrHinted(t *testing.T) {
 	t.Parallel()
-	recorder, session, connection, zwave := startCommandRuntime(t, dimmerNodeFixture(23, "Hallway Dimmer"))
-	entityID := routeEntityID(testNodeID, "brightness")
-	responder := newFakeResponder(recorder, session)
-	if err := runCommand(
-		t,
-		zwave,
-		commandFixture(entityID, `{"value":15}`, time.Now().Add(time.Minute)),
-		responder,
-	); err != nil {
-		t.Fatalf("Command error: %v", err)
-	}
-	waitFor(t, "the first linked poll", func() bool { return len(session.recordedLinked()) == 1 })
-	pollsBefore := len(connection.recordedPollCalls())
+	synctest.Test(t, func(t *testing.T) {
+		recorder, session, connection, zwave := startCommandRuntime(t, dimmerNodeFixture(23, "Hallway Dimmer"))
+		entityID := routeEntityID(testNodeID, "brightness")
+		responder := newFakeResponder(recorder, session)
+		if err := runCommand(
+			t,
+			zwave,
+			commandFixture(entityID, `{"value":15}`, time.Now().Add(time.Minute)),
+			responder,
+		); err != nil {
+			t.Fatalf("Command error: %v", err)
+		}
+		waitFor(t, "the first linked poll", func() bool { return len(session.recordedLinked()) == 1 })
+		pollsBefore := len(connection.recordedPollCalls())
 
-	current := testValueID(commandClassMultilevelSwitch, 0, valuePropertyCurrentValue)
-	connection.emit(keyedValueUpdatedEvent(current, 2, "40"))
-	time.Sleep(testQuietPeriod)
+		current := testValueID(commandClassMultilevelSwitch, 0, valuePropertyCurrentValue)
+		connection.emit(keyedValueUpdatedEvent(current, 2, "40"))
+		// Virtual time: any wrongly scheduled hint timer fires before this quiet period ends.
+		time.Sleep(testQuietPeriod)
 
-	if got := len(connection.recordedPollCalls()); got != pollsBefore {
-		t.Fatalf("polls = %d, want %d (a keyed Event must not drive a hint)", got, pollsBefore)
-	}
-	if got := len(session.recordedObservations()); got != 3 {
-		t.Fatalf("Observations = %d, want 3 including one polled sibling (a keyed Event is not State)", got)
-	}
-	if got := len(session.recordedLinked()); got != 1 {
-		t.Fatalf("linked Observations = %d, want 1", got)
-	}
+		if got := len(connection.recordedPollCalls()); got != pollsBefore {
+			t.Fatalf("polls = %d, want %d (a keyed Event must not drive a hint)", got, pollsBefore)
+		}
+		if got := len(session.recordedObservations()); got != 3 {
+			t.Fatalf("Observations = %d, want 3 including one polled sibling (a keyed Event is not State)", got)
+		}
+		if got := len(session.recordedLinked()); got != 1 {
+			t.Fatalf("linked Observations = %d, want 1", got)
+		}
+	})
 }
 
 // This test protects poll-driven follow-up and fails if an accepted Command stops polling after one mismatching result
@@ -1400,44 +1413,56 @@ func TestCommandPollPublishesSiblingObservation(t *testing.T) {
 // before fresh linked evidence succeeds.
 func TestCommandLinkedPublicationErrorKeepsNodeFIFO(t *testing.T) {
 	t.Parallel()
-	recorder, session, connection, zwave := startCommandRuntime(t, dimmerNodeFixture(23, "Hallway Dimmer"))
-	var linkedCalls atomic.Int32
-	failedPublication := make(chan struct{})
-	session.setLinkedPublishHook(func(context.Context, adapter.Observation) error {
-		if linkedCalls.Add(1) == 1 {
-			close(failedPublication)
-			return errors.New("temporary linked publication failure")
+	synctest.Test(t, func(t *testing.T) {
+		recorder, session, connection, zwave := startCommandRuntime(t, dimmerNodeFixture(23, "Hallway Dimmer"))
+		var linkedCalls atomic.Int32
+		failedPublication := make(chan struct{})
+		session.setLinkedPublishHook(func(context.Context, adapter.Observation) error {
+			if linkedCalls.Add(1) == 1 {
+				close(failedPublication)
+				return errors.New("temporary linked publication failure")
+			}
+			return nil
+		})
+		first := newFakeResponder(recorder, session)
+		firstCommand := commandFixture(
+			routeEntityID(testNodeID, "brightness"), `{"value":40}`, time.Now().Add(time.Minute),
+		)
+		if err := runCommand(t, zwave, firstCommand, first); err != nil {
+			t.Fatalf("first Command error: %v", err)
 		}
-		return nil
+		awaitSignal(t, failedPublication, "the first linked publication failure")
+		follower := newFakeResponder(recorder, session)
+		followerCommand := commandFixture(
+			routeEntityID(testNodeID, "brightness"), `{"value":15}`, time.Now().Add(time.Minute),
+		)
+		followerResult := submitCommand(t, zwave, followerCommand, follower)
+		// Let the follower's admission and any dispatch it wrongly triggers settle before counting writes.
+		synctest.Wait()
+		if got := len(connection.recordedSetCalls()); got != 1 {
+			t.Fatalf(
+				"SetValue calls after linked publication failure = %d, want 1 while the first attempt owns FIFO",
+				got,
+			)
+		}
+		connection.setPolledNodeState(dimmerNodeAtLevel(23, "40"))
+		connection.emit(
+			valueUpdatedEvent(testValueID(commandClassMultilevelSwitch, 0, valuePropertyCurrentValue), "40"),
+		)
+		waitFor(
+			t,
+			"second SetValue after linked evidence",
+			func() bool { return len(connection.recordedSetCalls()) == 2 },
+		)
+		select {
+		case err := <-followerResult:
+			if err != nil {
+				t.Fatalf("follower Command error: %v", err)
+			}
+		case <-time.After(harnessTimeout):
+			t.Fatal("follower Command did not receive its acceptance")
+		}
 	})
-	first := newFakeResponder(recorder, session)
-	firstCommand := commandFixture(
-		routeEntityID(testNodeID, "brightness"), `{"value":40}`, time.Now().Add(time.Minute),
-	)
-	if err := runCommand(t, zwave, firstCommand, first); err != nil {
-		t.Fatalf("first Command error: %v", err)
-	}
-	awaitSignal(t, failedPublication, "the first linked publication failure")
-	follower := newFakeResponder(recorder, session)
-	followerCommand := commandFixture(
-		routeEntityID(testNodeID, "brightness"), `{"value":15}`, time.Now().Add(time.Minute),
-	)
-	followerResult := submitCommand(t, zwave, followerCommand, follower)
-	time.Sleep(testQuietPeriod)
-	if got := len(connection.recordedSetCalls()); got != 1 {
-		t.Fatalf("SetValue calls after linked publication failure = %d, want 1 while the first attempt owns FIFO", got)
-	}
-	connection.setPolledNodeState(dimmerNodeAtLevel(23, "40"))
-	connection.emit(valueUpdatedEvent(testValueID(commandClassMultilevelSwitch, 0, valuePropertyCurrentValue), "40"))
-	waitFor(t, "second SetValue after linked evidence", func() bool { return len(connection.recordedSetCalls()) == 2 })
-	select {
-	case err := <-followerResult:
-		if err != nil {
-			t.Fatalf("follower Command error: %v", err)
-		}
-	case <-time.After(harnessTimeout):
-		t.Fatal("follower Command did not receive its acceptance")
-	}
 }
 
 // This test protects cross-path Observation order and fails if a later ordinary report reaches Session while an earlier
@@ -1497,65 +1522,68 @@ func TestCommandLinkedAndOrdinaryObservationsSharePublicationOrder(t *testing.T)
 // while the replacement publication is still pending.
 func TestCommandSupersededLinkedCompletionDoesNotReleaseFIFO(t *testing.T) {
 	t.Parallel()
-	recorder, session, connection, zwave := startCommandRuntime(t, dimmerNodeFixture(23, "Hallway Dimmer"))
-	firstEntered := make(chan struct{})
-	firstCanceled := make(chan struct{})
-	secondEntered := make(chan struct{})
-	allowSecond := make(chan struct{})
-	var calls atomic.Int32
-	session.setLinkedPublishHook(func(ctx context.Context, _ adapter.Observation) error {
-		switch calls.Add(1) {
-		case 1:
-			close(firstEntered)
-			<-ctx.Done()
-			close(firstCanceled)
-			return ctx.Err()
-		case 2:
-			close(secondEntered)
-			select {
-			case <-allowSecond:
-				return nil
-			case <-ctx.Done():
+	synctest.Test(t, func(t *testing.T) {
+		recorder, session, connection, zwave := startCommandRuntime(t, dimmerNodeFixture(23, "Hallway Dimmer"))
+		firstEntered := make(chan struct{})
+		firstCanceled := make(chan struct{})
+		secondEntered := make(chan struct{})
+		allowSecond := make(chan struct{})
+		var calls atomic.Int32
+		session.setLinkedPublishHook(func(ctx context.Context, _ adapter.Observation) error {
+			switch calls.Add(1) {
+			case 1:
+				close(firstEntered)
+				<-ctx.Done()
+				close(firstCanceled)
 				return ctx.Err()
+			case 2:
+				close(secondEntered)
+				select {
+				case <-allowSecond:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			default:
+				return nil
 			}
-		default:
-			return nil
+		})
+		first := newFakeResponder(recorder, session)
+		firstCommand := commandFixture(
+			routeEntityID(testNodeID, "brightness"), `{"value":40}`, time.Now().Add(time.Minute),
+		)
+		if err := runCommand(t, zwave, firstCommand, first); err != nil {
+			t.Fatalf("first Command error: %v", err)
+		}
+		awaitSignal(t, firstEntered, "initial linked publication")
+		connection.setPolledNodeState(dimmerNodeAtLevel(23, "40"))
+		current := testValueID(commandClassMultilevelSwitch, 0, valuePropertyCurrentValue)
+		connection.emit(valueUpdatedEvent(current, "40"))
+		awaitSignal(t, secondEntered, "replacement linked publication")
+		awaitSignal(t, firstCanceled, "superseded linked publication cancellation")
+		follower := newFakeResponder(recorder, session)
+		followerCommand := commandFixture(
+			routeEntityID(testNodeID, "brightness"), `{"value":15}`, time.Now().Add(time.Minute),
+		)
+		followerResult := submitCommand(t, zwave, followerCommand, follower)
+		// Let the superseded completion and the follower's admission settle before counting writes.
+		synctest.Wait()
+		if got := len(connection.recordedSetCalls()); got != 1 {
+			t.Fatalf("SetValue calls before replacement publication = %d, want 1", got)
+		}
+		close(allowSecond)
+		waitFor(t, "follower dispatch after replacement evidence", func() bool {
+			return len(connection.recordedSetCalls()) == 2
+		})
+		select {
+		case err := <-followerResult:
+			if err != nil {
+				t.Fatalf("follower Command error: %v", err)
+			}
+		case <-time.After(harnessTimeout):
+			t.Fatal("follower Command did not receive its acceptance")
 		}
 	})
-	first := newFakeResponder(recorder, session)
-	firstCommand := commandFixture(
-		routeEntityID(testNodeID, "brightness"), `{"value":40}`, time.Now().Add(time.Minute),
-	)
-	if err := runCommand(t, zwave, firstCommand, first); err != nil {
-		t.Fatalf("first Command error: %v", err)
-	}
-	awaitSignal(t, firstEntered, "initial linked publication")
-	connection.setPolledNodeState(dimmerNodeAtLevel(23, "40"))
-	current := testValueID(commandClassMultilevelSwitch, 0, valuePropertyCurrentValue)
-	connection.emit(valueUpdatedEvent(current, "40"))
-	awaitSignal(t, secondEntered, "replacement linked publication")
-	awaitSignal(t, firstCanceled, "superseded linked publication cancellation")
-	follower := newFakeResponder(recorder, session)
-	followerCommand := commandFixture(
-		routeEntityID(testNodeID, "brightness"), `{"value":15}`, time.Now().Add(time.Minute),
-	)
-	followerResult := submitCommand(t, zwave, followerCommand, follower)
-	time.Sleep(testQuietPeriod)
-	if got := len(connection.recordedSetCalls()); got != 1 {
-		t.Fatalf("SetValue calls before replacement publication = %d, want 1", got)
-	}
-	close(allowSecond)
-	waitFor(t, "follower dispatch after replacement evidence", func() bool {
-		return len(connection.recordedSetCalls()) == 2
-	})
-	select {
-	case err := <-followerResult:
-		if err != nil {
-			t.Fatalf("follower Command error: %v", err)
-		}
-	case <-time.After(harnessTimeout):
-		t.Fatal("follower Command did not receive its acceptance")
-	}
 }
 
 // This test protects iterative FIFO draining and fails if expired queued attempts recursively call startNext until the
