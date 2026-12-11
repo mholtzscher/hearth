@@ -30,6 +30,7 @@ import (
 	adaptersmcp "github.com/mholtzscher/hearth/internal/modules/adapters/mcpapi"
 	devicesnats "github.com/mholtzscher/hearth/internal/modules/devices/nats"
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest/scripted"
 )
@@ -187,9 +188,9 @@ func assertHomeKitRuntimeOnline(t *testing.T, client *http.Client, core *functio
 	if runtime.ID == "" {
 		t.Fatal("Core reported no Adapter runtime identity")
 	}
-	if runtime.SoftwareName != homekitapp.SoftwareName || runtime.SoftwareVersion != "0.1.0" {
-		t.Fatalf("Core reported runtime software %q %q, want %q 0.1.0",
-			runtime.SoftwareName, runtime.SoftwareVersion, homekitapp.SoftwareName)
+	if runtime.SoftwareName != homekitapp.SoftwareName || runtime.SoftwareVersion != telemetry.Version {
+		t.Fatalf("Core reported runtime software %q %q, want %q %q",
+			runtime.SoftwareName, runtime.SoftwareVersion, homekitapp.SoftwareName, telemetry.Version)
 	}
 	return runtime.ID
 }
@@ -208,9 +209,9 @@ func assertHomeKitRuntimeOffline(
 		runtime = body.Health.Runtime
 		return runtime != nil && runtime.Status == "offline" && runtime.ID == runtimeID, nil
 	})
-	if runtime.SoftwareName != homekitapp.SoftwareName || runtime.SoftwareVersion != "0.1.0" {
-		t.Fatalf("released runtime software = %q %q, want %q 0.1.0",
-			runtime.SoftwareName, runtime.SoftwareVersion, homekitapp.SoftwareName)
+	if runtime.SoftwareName != homekitapp.SoftwareName || runtime.SoftwareVersion != telemetry.Version {
+		t.Fatalf("released runtime software = %q %q, want %q %q",
+			runtime.SoftwareName, runtime.SoftwareVersion, homekitapp.SoftwareName, telemetry.Version)
 	}
 }
 

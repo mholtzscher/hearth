@@ -26,6 +26,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 	"github.com/mholtzscher/hearth/internal/platform/mosquitto/mosquittotest"
 	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 )
 
@@ -186,7 +187,7 @@ func TestRunConnectsNATSAndMosquitto(t *testing.T) {
 	}
 	if instance.Health.Status != adapters.AdapterHealthHealthy || instance.Health.Runtime == nil ||
 		instance.Health.Runtime.SoftwareName != "hearth-adapter-zigbee2mqtt" ||
-		instance.Health.Runtime.SoftwareVersion != "0.1.0" {
+		instance.Health.Runtime.SoftwareVersion != telemetry.Version {
 		t.Fatalf("Adapter instance = %#v", instance)
 	}
 

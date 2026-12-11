@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	bridge "github.com/mholtzscher/hearth/adapters/homekit/bridge"
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
@@ -28,7 +29,7 @@ func runSession(
 		return err
 	}
 	session, err := adapter.Connect(ctx, adapter.Config{
-		AdapterID: config.AdapterID, SoftwareName: SoftwareName, SoftwareVersion: "0.1.0",
+		AdapterID: config.AdapterID, SoftwareName: SoftwareName, SoftwareVersion: telemetry.Version,
 		NATSURL: *config.NATSURL, Logger: logger,
 	})
 	if err != nil {

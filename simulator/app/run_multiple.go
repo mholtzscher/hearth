@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"sync"
 
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest/scripted"
 	simscripted "github.com/mholtzscher/hearth/simulator/scripted"
@@ -31,7 +32,7 @@ func runMultipleScriptedAdapters(ctx context.Context, config Config, logger *slo
 		sessions.Go(func() {
 			session, err := adapter.Connect(ctx, adapter.Config{
 				AdapterID: entry.AdapterID, SoftwareName: "hearth-simulator",
-				SoftwareVersion: "0.1.0", NATSURL: config.NATSURL, Logger: logger,
+				SoftwareVersion: telemetry.Version, NATSURL: config.NATSURL, Logger: logger,
 			})
 			if err == nil {
 				err = runScriptedSessionReady(

@@ -12,6 +12,7 @@ import (
 	ma "github.com/mholtzscher/hearth/adapters/musicassistant/provider"
 	platformconfig "github.com/mholtzscher/hearth/internal/process/config"
 	"github.com/mholtzscher/hearth/internal/process/lifecycle"
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
@@ -43,7 +44,7 @@ func Run(ctx context.Context, config Config, logger *slog.Logger) error {
 	}
 	session, err := adapter.Connect(ctx, adapter.Config{
 		AdapterID: config.AdapterID, SoftwareName: "hearth-adapter-music-assistant",
-		SoftwareVersion: "0.1.0", NATSURL: config.NATSURL, Logger: logger,
+		SoftwareVersion: telemetry.Version, NATSURL: config.NATSURL, Logger: logger,
 	})
 	if err != nil {
 		return err

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	discordadapter "github.com/mholtzscher/hearth/adapters/discord/provider"
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
@@ -28,8 +29,13 @@ func Run(ctx context.Context, config Config, logger *slog.Logger) (result error)
 	if err != nil {
 		return err
 	}
-	session, err := adapter.Connect(ctx, adapter.Config{AdapterID: config.AdapterID,
-		SoftwareName: "hearth-adapter-discord", SoftwareVersion: "0.1.0", NATSURL: config.NATSURL, Logger: logger})
+	session, err := adapter.Connect(ctx, adapter.Config{
+		AdapterID:       config.AdapterID,
+		SoftwareName:    "hearth-adapter-discord",
+		SoftwareVersion: telemetry.Version,
+		NATSURL:         config.NATSURL,
+		Logger:          logger,
+	})
 	if err != nil {
 		return err
 	}

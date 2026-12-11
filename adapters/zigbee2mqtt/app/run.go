@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	zigbee2mqttadapter "github.com/mholtzscher/hearth/adapters/zigbee2mqtt/provider"
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
@@ -23,7 +24,7 @@ func Run(ctx context.Context, config Config, logger *slog.Logger) error {
 	session, err := adapter.Connect(ctx, adapter.Config{
 		AdapterID:       config.AdapterID,
 		SoftwareName:    "hearth-adapter-zigbee2mqtt",
-		SoftwareVersion: "0.1.0",
+		SoftwareVersion: telemetry.Version,
 		NATSURL:         config.NATSURL,
 		Logger:          logger,
 	})
