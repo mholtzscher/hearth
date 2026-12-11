@@ -27,7 +27,9 @@ independent entry-point safety and error contracts.
 
 Adapter modules keep executable and provider behavior tests with their owners.
 Tests that assert what Core and an adapter do together live in the separate
-`tests/journeys` module. Keep root tests runnable without those directories.
+`tests/journeys` module. Core-only public journeys through production Core live
+in `tests/journeys/core/<module>` and start Core with `tests/journeys/coreharness`.
+Keep root tests runnable without those directories.
 Run all journey levels with
 `GO_PACKAGES='./tests/journeys/...' mise run test -- -tags=integration,e2e`.
 
@@ -97,7 +99,8 @@ Shared schema, codec, SDK, and module-contract changes require consumer checks.
 GO_PACKAGES='./sdk/contracts/functionschema' mise run test
 GO_PACKAGES='./sdk/entitytypes' mise run test -- -run '^TestJSONCodec' -count=1
 GO_PACKAGES='./internal/modules/automations' mise run test -- -tags=integration
-GO_PACKAGES='./internal/app/hearthd' mise run test -- -tags=integration,e2e
+GO_PACKAGES='./internal/app/hearthd' mise run test -- -tags=integration
+GO_PACKAGES='./tests/journeys/core/...' mise run test -- -tags=e2e
 GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps lint
 GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps vet
 ```

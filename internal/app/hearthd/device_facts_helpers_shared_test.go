@@ -109,17 +109,6 @@ func (subscriber *deviceFactSubscriber) waitForCausation(
 	}
 }
 
-// assertNone fails when any fact arrives inside a short bounded window, so a
-// forbidden publication is caught without relying on a fixed sleep.
-func (subscriber *deviceFactSubscriber) assertNone(t *testing.T) {
-	t.Helper()
-	select {
-	case message := <-subscriber.messages:
-		t.Fatalf("unexpected Device Fact on %q: %s", message.Subject, message.Data)
-	case <-time.After(300 * time.Millisecond):
-	}
-}
-
 func (subscriber *deviceFactSubscriber) decode(t *testing.T, message *natsgo.Msg) deviceFactRecord {
 	t.Helper()
 	route, err := natswire.ParseDeviceFactSubject(message.Subject)

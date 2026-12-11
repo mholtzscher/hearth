@@ -238,7 +238,7 @@ exit 2
 '''
 
 [tasks."test-profile"]
-description = "Profile one Go test package (TEST_PACKAGE and PROFILE_DIR override defaults)"
+description = "Profile one Go test package (TEST_PACKAGE, a single package, and PROFILE_DIR override defaults)"
 wait_for = ["tidy"]
 run = '''
 set -eu
@@ -248,6 +248,8 @@ GORACE="${GORACE:-} atexit_sleep_ms=0" go test -race -tags=integration,e2e -coun
   -o "$profile_dir/tests.test" -cpuprofile "$profile_dir/cpu.pprof" \
   -trace "$profile_dir/trace.out" \
   "${TEST_PACKAGE:-./internal/app/hearthd}" > "$profile_dir/tests.jsonl"
+# TEST_PACKAGE accepts one package; profile a split Core journey with
+# TEST_PACKAGE=./tests/journeys/core/<module>.
 # Embedded NATS resets the runtime block-profile rate; derive waits from the trace instead.
 go tool trace -pprof=sync "$profile_dir/trace.out" > "$profile_dir/block.pprof"
 go tool pprof -top -nodecount=20 "$profile_dir/tests.test" "$profile_dir/cpu.pprof"

@@ -136,25 +136,3 @@ func requireVerifiedCommandLink(t *testing.T, executions []branchingExecution, s
 	}
 	return *evidence.VerifiedCommandID
 }
-
-func requireSingleVerifiedCommandLink(t *testing.T, executions []branchingExecution) string {
-	t.Helper()
-	var commandID string
-	for _, execution := range executions {
-		if execution.Kind != "command" {
-			continue
-		}
-		var evidence branchingEvidence
-		if err := json.Unmarshal(execution.Evidence, &evidence); err != nil {
-			t.Fatalf("decode command execution evidence: %v", err)
-		}
-		if execution.Phase != "succeeded" || evidence.VerifiedCommandID == nil || commandID != "" {
-			t.Fatalf("expected exactly one verified command execution: %#v", executions)
-		}
-		commandID = *evidence.VerifiedCommandID
-	}
-	if commandID == "" {
-		t.Fatalf("missing verified command execution: %#v", executions)
-	}
-	return commandID
-}
