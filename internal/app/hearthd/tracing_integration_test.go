@@ -13,6 +13,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest/scripted"
 )
@@ -39,9 +40,10 @@ func forbiddenSpanKeys() []attribute.Key {
 //nolint:paralleltest // Replaces the process-wide TracerProvider.
 func TestTracingFollowsCommandAcrossCoreAndAdapter(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	// Restoring the previous provider cannot detach a delegate already bound to
+	// the global, so install a no-op one instead.
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 
 	harness := newSimulatorMatrixHarness(
 		t,
@@ -98,8 +100,11 @@ func assertCommandTrace(t *testing.T, spans []sdktrace.ReadOnlySpan) sdktrace.Re
 	if !hasDescendantWithPrefix(spans, execute, "sqlite ") {
 		t.Fatalf("no sqlite span under devices.execute_command in %v", spanNames(spans))
 	}
-	if got := spanAttribute(handle, "hearth.outcome"); got != "accepted" {
-		t.Fatalf("adapter.command.handle outcome = %q, want accepted", got)
+	// An accepted Command carries no outcome or failure on the SDK boundary span.
+	for _, key := range []attribute.Key{"hearth.outcome", "error.type"} {
+		if got := spanAttribute(handle, key); got != "" {
+			t.Fatalf("adapter.command.handle %s = %q, want none", key, got)
+		}
 	}
 	return route
 }

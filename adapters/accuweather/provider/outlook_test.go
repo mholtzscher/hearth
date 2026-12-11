@@ -91,7 +91,7 @@ func TestPollPublishesEveryDayAsTheOutlook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = instance.poll(t.Context(), ids, pollTriggerSchedule); err != nil {
+	if err = instance.acquire(t.Context(), ids); err != nil {
 		t.Fatal(err)
 	}
 	recorded := session.snapshot()

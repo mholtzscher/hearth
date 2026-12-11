@@ -7,17 +7,13 @@ import (
 	"net/http"
 	"time"
 
-	"go.opentelemetry.io/otel/attribute"
-
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
 const (
-	publishTimeout      = 30 * time.Second
-	reasonPrefix        = "adapter.hearth-adapter-pirateweather."
-	pollTriggerInitial  = "initial"
-	pollTriggerSchedule = "schedule"
-	sdkFailureCode      = "sdk_failed"
+	publishTimeout = 30 * time.Second
+	reasonPrefix   = "adapter.hearth-adapter-pirateweather."
+	sdkFailureCode = "sdk_failed"
 )
 
 // Session is the SDK capability consumed by the serial poll loop.
@@ -67,12 +63,11 @@ func (a *Adapter) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	trigger := pollTriggerInitial
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err = a.poll(ctx, ids, trigger); err != nil {
+		if err = a.acquire(ctx, ids); err != nil {
 			if errors.Is(err, adapter.ErrClosed) || errors.Is(err, adapter.ErrRuntimeFenced) {
 				return err
 			}
@@ -81,7 +76,6 @@ func (a *Adapter) Run(ctx context.Context) error {
 					slog.String("event", "pirateweather.publication_failed"), slog.String("error_code", sdkFailureCode))
 			}
 		}
-		trigger = pollTriggerSchedule
 		timer := time.NewTimer(a.client.config.PollInterval)
 		select {
 		case <-ctx.Done():
@@ -92,21 +86,11 @@ func (a *Adapter) Run(ctx context.Context) error {
 	}
 }
 
-// poll traces one acquisition cycle around the Session work it performs.
-func (a *Adapter) poll(ctx context.Context, ids map[string]string, trigger string) error {
-	ctx, span := adapter.StartCycle(ctx, "adapter.poll", attribute.String("hearth.poll.trigger", trigger))
-	published, failure, err := a.acquire(ctx, ids)
-	span.SetAttributes(attribute.Int("hearth.poll.observations", published))
-	adapter.FinishCycle(ctx, span, failure)
-	return err
-}
-
-// acquire fetches one cycle of weather evidence. It reports how many
-// Observations it published and the fixed code for a failed cycle.
-func (a *Adapter) acquire(ctx context.Context, ids map[string]string) (int, string, error) {
+// acquire fetches one cycle of weather evidence.
+func (a *Adapter) acquire(ctx context.Context, ids map[string]string) error {
 	poll, requestErr := a.client.poll(ctx)
 	if ctx.Err() != nil {
-		return 0, "", ctx.Err()
+		return ctx.Err()
 	}
 	publication, cancel := context.WithTimeout(ctx, publishTimeout)
 	defer cancel()
@@ -117,7 +101,7 @@ func (a *Adapter) acquire(ctx context.Context, ids map[string]string) (int, stri
 		}
 		a.logger.WarnContext(ctx, "weather acquisition failed", slog.String("event", "pirateweather.request_failed"),
 			slog.String("error_code", reason))
-		return 0, reason, a.session.SetHealth(publication, adapter.HealthReport{Status: adapter.HealthUnhealthy,
+		return a.session.SetHealth(publication, adapter.HealthReport{Status: adapter.HealthUnhealthy,
 			SourceObservedAt: a.client.now().UTC(), ReasonCode: reasonPrefix + reason})
 	}
 	report := poll.Current
@@ -125,9 +109,8 @@ func (a *Adapter) acquire(ctx context.Context, ids map[string]string) (int, stri
 		publication,
 		adapter.HealthReport{Status: adapter.HealthHealthy, SourceObservedAt: report.ReceivedAt},
 	); err != nil {
-		return 0, sdkFailureCode, err
+		return err
 	}
-	published := 0
 	availability := make([]adapter.EntityAvailabilityReport, 0, len(a.measurements))
 	for _, m := range a.measurements {
 		entry := adapter.EntityAvailabilityReport{EntityID: ids[m.key], SourceObservedAt: report.ReceivedAt,
@@ -135,35 +118,29 @@ func (a *Adapter) acquire(ctx context.Context, ids map[string]string) (int, stri
 		if value, present := report.Values[m.key]; present {
 			observation, err := m.observation(entry.EntityID, value, report)
 			if err != nil {
-				return published, sdkFailureCode, err
+				return err
 			}
 			if _, err = a.session.PublishObservation(publication, observation); err != nil {
-				return published, sdkFailureCode, err
+				return err
 			}
-			published++
 			entry.Status, entry.ReasonCode = adapter.AvailabilityAvailable, ""
 		}
 		availability = append(availability, entry)
 	}
-	forecastAvailability, forecasts, err := a.publishForecasts(publication, ids, poll)
+	forecastAvailability, err := a.publishForecasts(publication, ids, poll)
 	if err != nil {
-		return published, sdkFailureCode, err
+		return err
 	}
-	published += forecasts
 	availability = append(availability, forecastAvailability...)
-	if err = a.session.ReportEntityAvailability(publication, availability); err != nil {
-		return published, sdkFailureCode, err
-	}
-	return published, "", nil
+	return a.session.ReportEntityAvailability(publication, availability)
 }
 
 func (a *Adapter) publishForecasts(
 	ctx context.Context,
 	ids map[string]string,
 	poll pollResult,
-) ([]adapter.EntityAvailabilityReport, int, error) {
+) ([]adapter.EntityAvailabilityReport, error) {
 	var availability []adapter.EntityAvailabilityReport
-	published := 0
 	for _, forecast := range []struct {
 		key         string
 		present     bool
@@ -185,15 +162,14 @@ func (a *Adapter) publishForecasts(
 		if forecast.present {
 			observation, err := forecast.observation(entry.EntityID)
 			if err != nil {
-				return nil, published, err
+				return nil, err
 			}
 			if _, err = a.session.PublishObservation(ctx, observation); err != nil {
-				return nil, published, err
+				return nil, err
 			}
-			published++
 			entry.Status, entry.ReasonCode = adapter.AvailabilityAvailable, ""
 		}
 		availability = append(availability, entry)
 	}
-	return availability, published, nil
+	return availability, nil
 }

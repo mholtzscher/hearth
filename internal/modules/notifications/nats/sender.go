@@ -83,7 +83,7 @@ func (s *Sender) Send(ctx context.Context, a notifications.Attempt) notification
 	request := &natsgo.Msg{Subject: subject, Header: make(natsgo.Header), Data: payload}
 	bounded, span := natswire.StartClientSpan(
 		bounded,
-		"nats.notification.request",
+		string(natswire.NotificationRequestSpan),
 		request.Header,
 		attribute.String(
 			"hearth.notification.attempt.id",

@@ -137,7 +137,7 @@ const onlineBridge = `{"operative":true,"status":{"current":"online"}}`
 
 func runCycle(t *testing.T, a *Adapter, refresh bool) {
 	t.Helper()
-	if _, err := a.cycle(t.Context(), pollTriggerRefresh, refresh); err != nil {
+	if _, err := a.cycle(t.Context(), refresh); err != nil {
 		t.Fatal(err)
 	}
 }

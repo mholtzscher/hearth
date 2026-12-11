@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,7 +15,10 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
@@ -24,8 +26,11 @@ import (
 
 // Core's fixture deliberately withholds acknowledgement, not SDK admission:
 // invocation must already work and retries must preserve identity and bytes.
+//
+//nolint:paralleltest // Replaces the process-wide TracerProvider so each attempt records its own span.
 func TestFunctionsServeBeforeRegistrationReplyAndRetainCatalogAcrossRestart(t *testing.T) {
-	t.Parallel()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider())
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 	fixture := newFunctionFixture(t, false)
 	functions := []Function{functionForTest(successfulFunction), functionForTest(successfulFunction)}
 	functions[0].Descriptor.Key = "zeta"
@@ -53,9 +58,11 @@ func TestFunctionsServeBeforeRegistrationReplyAndRetainCatalogAcrossRestart(t *t
 		t.Fatalf("commit-before-reply invocation = %#v", response)
 	}
 	second := receiveFunctionValue(t, fixture.registrations)
-	if !bytes.Equal(first.Data, second.Data) || !reflect.DeepEqual(first.Header, second.Header) ||
-		first.Header.Get("traceparent") == "" {
-		t.Fatal("retry changed registration bytes or trace metadata")
+	firstTrace := trace.SpanContextFromContext(natswire.ExtractTrace(context.Background(), first.Header))
+	secondTrace := trace.SpanContextFromContext(natswire.ExtractTrace(context.Background(), second.Header))
+	if !bytes.Equal(first.Data, second.Data) || !firstTrace.IsValid() || !secondTrace.IsValid() ||
+		firstTrace.TraceID() != secondTrace.TraceID() || firstTrace.SpanID() == secondTrace.SpanID() {
+		t.Fatal("retry changed registration bytes or reused one request span instead of starting a fresh one")
 	}
 	fixture.accept(t, second)
 	result := receiveFunctionValue(t, started)
@@ -81,7 +88,7 @@ func TestFunctionsServeBeforeRegistrationReplyAndRetainCatalogAcrossRestart(t *t
 		started <- startResult{server, err}
 	}()
 	restarted := receiveFunctionValue(t, fixture.registrations)
-	if !bytes.Equal(first.Data, restarted.Data) || !reflect.DeepEqual(first.Header, restarted.Header) {
+	if !bytes.Equal(first.Data, restarted.Data) {
 		t.Fatal("restart changed catalog identity")
 	}
 	fixture.accept(t, restarted)

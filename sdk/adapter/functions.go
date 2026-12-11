@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	natsgo "github.com/nats-io/nats.go"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/mholtzscher/hearth/sdk/contracts/functionschema"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
@@ -75,7 +76,6 @@ type functionCatalog struct {
 	encodedDescriptors []byte
 	functions          map[string]preparedFunction
 	registration       preparedRequest
-	headers            natsgo.Header
 }
 
 type functionRegistrationRequest struct {
@@ -131,7 +131,7 @@ func prepareFunctionCatalog(functions []Function) (*functionCatalog, map[string]
 	return catalog, handlers, nil
 }
 
-func (catalog *functionCatalog) prepareRegistration(ctx context.Context, session *Session) error {
+func (catalog *functionCatalog) prepareRegistration(session *Session) error {
 	id, err := newID("afc")
 	if err != nil {
 		return err
@@ -156,9 +156,10 @@ func (catalog *functionCatalog) prepareRegistration(ctx context.Context, session
 		return &ValidationError{Err: errors.New("function registration exceeds wire contract")}
 	}
 	catalog.id = id
-	catalog.registration = preparedRequest{id: id, correlationID: correlation, subject: subject, payload: payload}
-	catalog.headers = make(natsgo.Header)
-	natswire.InjectTrace(ctx, catalog.headers)
+	catalog.registration = preparedRequest{
+		id: id, correlationID: correlation, spanName: natswire.AdapterFunctionRegistrationRequestSpan,
+		subject: subject, payload: payload,
+	}
 	return nil
 }
 
@@ -219,7 +220,7 @@ func (session *Session) activateFunctionServer(
 		}
 		catalog = session.functionCatalog
 	} else {
-		if err := catalog.prepareRegistration(ctx, session); err != nil {
+		if err := catalog.prepareRegistration(session); err != nil {
 			session.handlerMutex.Unlock()
 			return nil, err
 		}
@@ -300,22 +301,29 @@ func (server *FunctionServer) registrationOpen(ctx context.Context) error {
 
 func (server *FunctionServer) registerAttempt(ctx context.Context) (functionRegistrationResponse, error) {
 	request := server.catalog.registration
-	reply, err := server.session.connection.RequestMsgWithContext(ctx, &natsgo.Msg{
-		Subject: request.subject, Header: server.catalog.headers, Data: request.payload,
-	})
+	message := &natsgo.Msg{Subject: request.subject, Header: make(natsgo.Header), Data: request.payload}
+	ctx, span := natswire.StartClientSpan(ctx, string(request.spanName), message.Header,
+		attribute.String("hearth.adapter.id", server.session.adapterID))
+	errorCode := ""
+	defer func() { natswire.EndSpan(span, errorCode) }()
+	reply, err := server.session.connection.RequestMsgWithContext(ctx, message)
 	if err != nil {
+		errorCode = spanFailureCode(err)
 		return functionRegistrationResponse{}, err
 	}
 	if len(reply.Data) > maximumFunctionRegistrationBytes {
+		errorCode = invalidResponseCode
 		return functionRegistrationResponse{}, errors.New("oversized registration response")
 	}
 	response, err := natswire.Decode[functionRegistrationResponse](server.session.validator,
 		contractsv1.AdapterFunctionRegistrationResponseSchemaID, reply.Data)
 	if err != nil {
+		errorCode = invalidResponseCode
 		return functionRegistrationResponse{}, errors.New("invalid function registration response")
 	}
 	if response.CorrelationID != request.correlationID || response.CausationID == nil ||
 		*response.CausationID != request.id {
+		errorCode = invalidResponseCode
 		return functionRegistrationResponse{}, errors.New("function registration response identity mismatch")
 	}
 	return response.Data, nil

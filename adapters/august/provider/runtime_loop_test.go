@@ -11,10 +11,9 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
@@ -384,49 +383,37 @@ func TestScheduledReadOnOneLockDoesNotBlockAnotherLocksPush(
 	}
 }
 
-// TestCycleTracesPollSpan protects the acquisition span boundary: a cycle
-// records its trigger and published Observation count.
+// TestPushSubscriptionMakesOneHTTPSpanPerRequest protects single instrumentation: startPush builds its subscription
+// from the Adapter client's uninstrumented base transport, so each subscribe request records exactly one HTTP span.
 //
 //nolint:paralleltest // Replaces the process-wide TracerProvider.
-func TestCycleTracesPollSpan(t *testing.T) {
+func TestPushSubscriptionMakesOneHTTPSpanPerRequest(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 
-	a := newTestAdapter(t, newRecordingSession(), syntheticTransport(func(r *http.Request) (*http.Response, error) {
-		switch {
-		case r.URL.Path == inventoryPath:
-			return response(200, syntheticInventory("Front")), nil
-		case strings.HasSuffix(r.URL.Path, "/status"):
-			return response(200, `{"status":"locked","doorState":"closed","dateTime":"2020-01-01T00:00:00Z"}`), nil
-		default:
-			return response(200, syntheticDetail("Front", onlineBridge)), nil
-		}
-	}))
-	if _, err := a.cycle(t.Context(), pollTriggerInitial, true); err != nil {
-		t.Fatal(err)
+	requests := 0
+	transport := syntheticTransport(func(*http.Request) (*http.Response, error) {
+		requests++
+		// A failed subscription ends the generation after one request.
+		return response(http.StatusInternalServerError, ""), nil
+	})
+	a := newTestAdapter(t, newRecordingSession(), transport)
+	generation := a.startPush(t.Context(), []pushTarget{{DeviceID: testLockID, Channel: "alpha"}})
+	if generation == nil {
+		t.Fatal("push generation was not started")
 	}
-	var pollSpan sdktrace.ReadOnlySpan
+	if err := generation.worker.Wait(t.Context()); err == nil {
+		t.Fatal("failed subscription generation reported success")
+	}
+
+	httpSpans := 0
 	for _, span := range recorder.Ended() {
-		if span.Name() == "adapter.poll" {
-			pollSpan = span
+		if span.Name() == "HTTP GET" {
+			httpSpans++
 		}
 	}
-	if pollSpan == nil {
-		t.Fatal("missing poll span")
+	if requests != 1 || httpSpans != 1 {
+		t.Fatalf("requests = %d, HTTP GET spans = %d, want one of each", requests, httpSpans)
 	}
-	attrs := spanAttributes(pollSpan.Attributes())
-	if attrs["hearth.poll.trigger"].AsString() != pollTriggerInitial ||
-		attrs["hearth.poll.observations"].AsInt64() != 5 || pollSpan.Status().Code != codes.Unset {
-		t.Fatalf("attributes = %v, status = %v", pollSpan.Attributes(), pollSpan.Status())
-	}
-}
-
-func spanAttributes(entries []attribute.KeyValue) map[attribute.Key]attribute.Value {
-	values := make(map[attribute.Key]attribute.Value, len(entries))
-	for _, entry := range entries {
-		values[entry.Key] = entry.Value
-	}
-	return values
 }

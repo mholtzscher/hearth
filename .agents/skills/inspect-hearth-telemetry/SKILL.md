@@ -37,7 +37,8 @@ check its `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` first.
 ## 2. Triage health (for "is Hearth healthy?" or no named operation)
 
 1. Call `clickstack_service_health` with `spanKind: "all"`. The default covers
-   only server spans and misses consumers, Runs, and Adapter polls.
+   only server spans and misses client, producer, and consumer spans, including
+   Adapter HTTP and publish spans and Runs.
 2. Count faults by `ServiceName` and `SpanName` with the filter
    `StatusCode:"Error"`, then all failures, including modeled rejections such as
    4xx, with `SpanAttributes.error.type:*`. Add p95 `Duration` by `SpanName` to
@@ -61,7 +62,7 @@ Pick the entry point of the slow or failing operation:
 | Automation Run | `SpanName:"automations.run" AND SpanAttributes.hearth.automation.run.id:"arn_…"` |
 | MCP tool call | `SpanName:"tools/call <tool>"`, such as `tools/call execute_entity_command` |
 | Agent turn | `SpanName:"agent.turn" AND SpanAttributes.hearth.agent.conversation.id:"…"` |
-| Adapter poll or connection | `ServiceName:"hearth-adapter-…" AND SpanName:("adapter.poll" OR "adapter.connect")` |
+| Adapter handling a Core request | `ServiceName:"hearth-adapter-…" AND SpanName:("adapter.command.handle" OR "adapter.function.handle" OR "adapter.notification.handle")` |
 | Any failure | `SpanAttributes.error.type:*`, narrowed by `ServiceName` or `SpanName` |
 | Error log line | `clickstack_search` on the Logs source with `columns: "Timestamp, ServiceName, SeverityText, Body, TraceId, SpanId"`, then use the row's `TraceId` |
 
@@ -96,9 +97,8 @@ Read the spans with these meanings:
 - **`nats.*.request` much longer than its child `adapter.*.handle`:** the time
   went to NATS delivery or to the Adapter's admission queue.
 - **`adapter.command.handle` long:** the Adapter's handler or its upstream.
-  Look for `HTTP <METHOD>` or `adapter.command.write` children;
-  `hearth.command.queued_ms` on the write is time spent behind earlier
-  Commands to the same device.
+  Look for `HTTP <METHOD>` children. Adapter work outside a Core request has
+  no poll parent: it appears as a root `HTTP <METHOD>` span.
 - **`devices.command.await_observation` long:** the device or the Adapter was
   slow to report the new State; the linked ingest trace shows Core's share.
 - **A gap before the first `sqlite` child:** Core holds one SQLite connection,

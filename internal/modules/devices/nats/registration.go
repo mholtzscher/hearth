@@ -34,7 +34,7 @@ func StartRegistrationServer(
 	logger = defaultLogger(logger)
 	server, startErr := platformnats.StartRequestReplyServer(
 		connection, validator,
-		natswire.RegistrationWildcard(), "registration", "registration_id",
+		natswire.RegistrationWildcard(), "registration", natswire.DeviceRegistrationHandleSpan, "registration_id",
 		contractsv1.RegistrationRequestSchemaID, contractsv1.RegistrationResponseSchemaID,
 		logger,
 		func(

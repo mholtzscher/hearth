@@ -89,7 +89,8 @@ func (session *Session) RegisterNotificationDestination(ctx context.Context, key
 		return "", &ValidationError{Err: err}
 	}
 	request, err := prepareRequest(session, "reg", contractsv1.NotificationRegistrationRequestSchemaID,
-		contractsv1.NotificationRegistrationResponseSchemaID, "notification registration", subject,
+		contractsv1.NotificationRegistrationResponseSchemaID, "notification registration",
+		natswire.AdapterNotificationRegistrationRequestSpan, subject,
 		notificationRegistrationRequest{Key: key, Name: name})
 	if err != nil {
 		return "", err
@@ -468,10 +469,10 @@ func (server *NotificationServer) respond(
 			return
 		}
 	}
-	span := trace.SpanFromContext(ctx)
-	span.SetAttributes(attribute.String("hearth.outcome", envelope.Data.Outcome))
+	// The reason code names the failure at the transport boundary without
+	// failing the span: a Notification outcome is a modeled result.
 	if envelope.Data.ReasonCode != "" {
-		span.SetAttributes(attribute.String("error.type", envelope.Data.ReasonCode))
+		trace.SpanFromContext(ctx).SetAttributes(attribute.String("error.type", envelope.Data.ReasonCode))
 	}
 	reply := &natsgo.Msg{Subject: message.Reply, Header: make(natsgo.Header), Data: payload}
 	natswire.InjectTrace(ctx, reply.Header)

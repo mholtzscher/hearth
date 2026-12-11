@@ -126,26 +126,21 @@ func (feed *FactFeed) apply(
 	ctx context.Context, message jetstream.Msg, deliver func(context.Context, Fact) error,
 ) error {
 	ctx, span := natswire.StartConsumerSpan(ctx, "adapter.homekit.fact.apply", message.Headers())
-	errorCode := ""
-	defer func() { natswire.EndSpan(span, errorCode) }()
+	defer span.End()
+	message = natswire.TraceSettlement(span, message)
 	fact, err := decodeFact(
 		feed.source.validator, message.Subject(), message.Headers().Get(jetstream.MsgIDHeader), message.Data(),
 	)
 	if err != nil {
-		errorCode = "invalid_fact"
 		feed.source.logger.WarnContext(ctx, "Device Fact discarded",
 			slog.String("event", "homekit.fact_discarded"), slog.String("error_code", "invalid_fact"))
 	} else {
 		span.SetAttributes(attribute.String("hearth.entity.id", factEntityID(fact)))
 		if err = deliver(ctx, fact); err != nil {
-			if ctx.Err() == nil {
-				errorCode = "delivery_failed"
-			}
 			return err
 		}
 	}
 	if err = message.Ack(); err != nil {
-		errorCode = "ack_failed"
 		return fmt.Errorf("acknowledge Device Fact: %w", err)
 	}
 	return nil

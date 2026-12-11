@@ -6,7 +6,6 @@ require (
 	github.com/mholtzscher/hearth/internal/process v0.0.0
 	github.com/mholtzscher/hearth/sdk v0.0.0
 	github.com/urfave/cli/v3 v3.14.0
-	go.opentelemetry.io/otel v1.48.0
 )
 
 require (
@@ -24,6 +23,7 @@ require (
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/contrib/bridges/otelslog v0.21.1 // indirect
 	go.opentelemetry.io/contrib/instrumentation/runtime v0.73.0 // indirect
+	go.opentelemetry.io/otel v1.48.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp v0.24.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp v1.48.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.48.0 // indirect

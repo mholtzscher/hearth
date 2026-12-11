@@ -34,7 +34,8 @@ func StartEntityEnablementServer(
 	logger = defaultLogger(logger)
 	server, startErr := platformnats.StartRequestReplyServer(
 		connection, validator,
-		natswire.EntityEnablementWildcard(), "entity enablement", "enablement_id",
+		natswire.EntityEnablementWildcard(), "entity enablement", natswire.EntityEnablementHandleSpan,
+		"enablement_id",
 		contractsv1.EntityEnablementRequestSchemaID, contractsv1.EntityEnablementResponseSchemaID,
 		logger,
 		func(

@@ -7,32 +7,13 @@ import (
 	"log/slog"
 	"time"
 
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
-
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
-//nolint:gocognit,nestif,nonamedreturns // The connection state machine keeps snapshot and relay ordering explicit; the deferred span classifies the returned error.
-func (z2m *Adapter) runConnection(ctx context.Context, generation uint64) (synchronized bool, err error) {
-	// The connect span ends once the subscription is established. Later
-	// ingest and reconcile work starts its own traces, because a generation
-	// can last for days.
-	setupContext, span := adapter.StartCycle(
-		ctx,
-		"adapter.connect",
-		attribute.Int(
-			"hearth.connection.generation",
-			int(generation), //nolint:gosec // Generations are small counters.
-		),
-	)
-	defer func() {
-		if span.IsRecording() {
-			adapter.EndCycle(span, cycleErrorCode(err))
-		}
-	}()
-
-	owned, err := z2m.listOwnedMappings(setupContext)
+//nolint:gocognit,nestif // The connection state machine keeps snapshot and relay ordering explicit.
+func (z2m *Adapter) runConnection(ctx context.Context, generation uint64) (bool, error) {
+	synchronized := false
+	owned, err := z2m.listOwnedMappings(ctx)
 	if err != nil {
 		return false, &sessionOperationError{operation: "list owned Zigbee2MQTT mappings", err: err}
 	}
@@ -43,7 +24,7 @@ func (z2m *Adapter) runConnection(ctx context.Context, generation uint64) (synch
 	messages := make(chan mqttMessage, messageChannelBuffer)
 	connectionContext, cancelConnection := context.WithCancelCause(ctx)
 	connection, err := z2m.dialer.Dial(
-		trace.ContextWithSpan(connectionContext, span),
+		connectionContext,
 		mqttConfig{URL: z2m.config.MQTTURL, ClientID: z2m.config.ClientID},
 		func(message mqttMessage) {
 			select {
@@ -63,11 +44,10 @@ func (z2m *Adapter) runConnection(ctx context.Context, generation uint64) (synch
 	}()
 	go z2m.monitorConnectionLoss(connectionContext, cancelConnection, connection)
 	if err = connection.Subscribe(
-		trace.ContextWithSpan(connectionContext, span), z2m.config.BaseTopic+"/#", mqttQoS,
+		connectionContext, z2m.config.BaseTopic+"/#", mqttQoS,
 	); err != nil {
 		return synchronized, preferConnectionError(ctx, connectionContext, err)
 	}
-	adapter.EndCycle(span, "")
 
 	state := connectionSync{
 		availability: make(map[string]availabilityEvidence),

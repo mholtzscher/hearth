@@ -126,7 +126,8 @@ func (session *Session) publishObservation(
 	publicationContext, span := natswire.StartProducerSpan(
 		publicationContext, "adapter.observation.publish", headers, spanAttributes...,
 	)
-	defer span.End()
+	errorCode := ""
+	defer func() { natswire.EndSpan(span, errorCode) }()
 
 	//nolint:dupl // One encoded report stays one report across every transient retry.
 	for {
@@ -139,12 +140,15 @@ func (session *Session) publishObservation(
 			return observationID, nil
 		}
 		if terminalErr := session.sessionError(); terminalErr != nil {
+			errorCode = spanFailureCode(terminalErr)
 			return observationID, terminalErr
 		}
 		if ctxErr := publicationContext.Err(); ctxErr != nil {
+			// The owner's context ended the publish: the owner ended the operation.
 			return observationID, ctxErr
 		}
 		if !isTransientPublishError(err) {
+			errorCode = spanFailureCode(err)
 			return observationID, err
 		}
 		session.log().DebugContext(publicationContext, "retrying operation",
@@ -158,6 +162,7 @@ func (session *Session) publishObservation(
 		case <-publicationContext.Done():
 			timer.Stop()
 			if terminalErr := session.sessionError(); terminalErr != nil {
+				errorCode = spanFailureCode(terminalErr)
 				return observationID, terminalErr
 			}
 			return observationID, publicationContext.Err()

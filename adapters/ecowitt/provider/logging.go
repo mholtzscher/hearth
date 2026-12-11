@@ -45,7 +45,6 @@ const (
 	supersededWorkErrorCode     = "superseded_generation"
 	supersededHealthErrorCode   = "superseded_health_transition"
 	invalidMeasurementErrorCode = "invalid_measurement"
-	sessionOperationErrorCode   = "session_operation_failed"
 	upstreamErrorCode           = "upstream_connection_failed"
 )
 

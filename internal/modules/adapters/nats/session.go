@@ -86,7 +86,7 @@ func startClaimServer(
 ) (*platformnats.RequestReplyServer, error) {
 	return platformnats.StartRequestReplyServer(
 		connection, validator,
-		natswire.AdapterClaimWildcard(), "Adapter claim", "claim_id",
+		natswire.AdapterClaimWildcard(), "Adapter claim", natswire.ClaimHandleSpan, "claim_id",
 		contractsv1.AdapterClaimRequestSchemaID, contractsv1.AdapterClaimResponseSchemaID,
 		logger,
 		func(
@@ -162,7 +162,7 @@ func startHeartbeatServer(
 ) (*platformnats.RequestReplyServer, error) {
 	return platformnats.StartRequestReplyServer(
 		connection, validator,
-		natswire.AdapterHeartbeatWildcard(), "Adapter heartbeat", "heartbeat_id",
+		natswire.AdapterHeartbeatWildcard(), "Adapter heartbeat", natswire.HeartbeatHandleSpan, "heartbeat_id",
 		contractsv1.AdapterHeartbeatRequestSchemaID, contractsv1.AdapterHeartbeatResponseSchemaID,
 		logger,
 		func(
@@ -249,7 +249,7 @@ func startReleaseServer(
 ) (*platformnats.RequestReplyServer, error) {
 	return platformnats.StartRequestReplyServer(
 		connection, validator,
-		natswire.AdapterReleaseWildcard(), "Adapter release", "release_id",
+		natswire.AdapterReleaseWildcard(), "Adapter release", natswire.ReleaseHandleSpan, "release_id",
 		contractsv1.AdapterReleaseRequestSchemaID, contractsv1.AdapterReleaseResponseSchemaID,
 		logger,
 		func(

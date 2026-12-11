@@ -5,8 +5,6 @@ import (
 	"errors"
 	"log/slog"
 
-	"go.opentelemetry.io/otel/attribute"
-
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
@@ -109,16 +107,6 @@ func (c *runtimeCoordinator) startWork(item workItem) error {
 		receivedAt:       item.receivedAt,
 		evidenceRevision: item.evidenceRevision,
 		stage:            stageObservations,
-		ctx:              c.ctx,
-	}
-	if item.kind == workReport {
-		// One accepted report is one push-triggered poll: its health recovery,
-		// availability, and Observations join one span.
-		chain.ctx, chain.span = adapter.StartCycle(
-			c.ctx,
-			"adapter.poll",
-			attribute.String("hearth.poll.trigger", "push"),
-		)
 	}
 	switch item.kind {
 	case workReport:
@@ -130,7 +118,6 @@ func (c *runtimeCoordinator) startWork(item workItem) error {
 		c.planStaleWork(chain)
 	}
 	if chain.stage == stageObservations && len(chain.observations) == 0 {
-		c.endChainSpan(chain)
 		return c.startNextWork()
 	}
 	c.activeWork = chain
@@ -284,7 +271,7 @@ func (c *runtimeCoordinator) dispatchAvailability(chain *workChain) error {
 	batch := chain.availabilityBatches[chain.availabilityBatch]
 	sequence := chain.sequence
 	chain.pendingStage = stageAvailability
-	c.spawnEffect(chain.ctx, sequence, stageAvailability, func(ctx context.Context) error {
+	c.spawnEffect(c.ctx, sequence, stageAvailability, func(ctx context.Context) error {
 		return c.adapter.session.ReportEntityAvailability(ctx, batch)
 	})
 	return nil
@@ -296,7 +283,7 @@ func (c *runtimeCoordinator) dispatchObservation(chain *workChain) error {
 	observation := chain.observations[chain.observationIndex].Observation
 	sequence := chain.sequence
 	chain.pendingStage = stageObservations
-	c.spawnEffect(chain.ctx, sequence, stageObservations, func(ctx context.Context) error {
+	c.spawnEffect(c.ctx, sequence, stageObservations, func(ctx context.Context) error {
 		_, err := c.adapter.session.PublishObservation(ctx, observation)
 		return err
 	})
@@ -347,7 +334,6 @@ func (c *runtimeCoordinator) applyEffect(chain *workChain, event effectFinished)
 		return c.applyAvailabilityEffect(chain, event.err)
 	case stageObservations:
 		if err := c.terminalError(event.err); err != nil {
-			chain.failureCode = sessionOperationErrorCode
 			return err
 		}
 		chain.observationIndex++
@@ -377,11 +363,7 @@ func (c *runtimeCoordinator) applyAvailabilityEffect(chain *workChain, effectErr
 			chain.stage = stageObservations
 			return nil
 		}
-		err := c.terminalError(effectErr)
-		if err != nil {
-			chain.failureCode = sessionOperationErrorCode
-		}
-		return err
+		return c.terminalError(effectErr)
 	}
 	chain.availabilityBatch++
 	if chain.availabilityBatch < len(chain.availabilityBatches) {
@@ -393,20 +375,9 @@ func (c *runtimeCoordinator) applyAvailabilityEffect(chain *workChain, effectErr
 
 // finishWork completes the active chain and starts the next queued item.
 func (c *runtimeCoordinator) finishWork() error {
-	c.endChainSpan(c.activeWork)
 	c.activeWork = nil
 	c.refreshMeasurementDeadline()
 	return c.startNextWork()
-}
-
-// endChainSpan records the chain's outcome and ends its poll span, if the
-// chain has one.
-func (c *runtimeCoordinator) endChainSpan(chain *workChain) {
-	if chain.span == nil {
-		return
-	}
-	adapter.EndCycle(chain.span, chain.failureCode)
-	chain.span = nil
 }
 
 // startNextWork starts the first queued item that still applies.

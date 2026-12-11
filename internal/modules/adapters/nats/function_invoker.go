@@ -108,7 +108,7 @@ func (invoker *FunctionInvoker) Invoke(ctx context.Context, invocation adapters.
 	message := &natsgo.Msg{Subject: subject, Header: make(natsgo.Header), Data: payload}
 	bounded, span := natswire.StartClientSpan(
 		bounded,
-		"nats.function.request",
+		string(natswire.FunctionRequestSpan),
 		message.Header,
 		attribute.String(
 			"hearth.function.invocation.id",

@@ -312,11 +312,6 @@ func normalizeFunctionResult(function preparedFunction, result FunctionResult) f
 func (server *FunctionServer) respond(ctx context.Context, message *natsgo.Msg,
 	request natswire.Envelope[functionInvokeRequest], response functionInvokeResponse,
 ) {
-	span := trace.SpanFromContext(ctx)
-	span.SetAttributes(attribute.String("hearth.outcome", response.Status))
-	if response.ReasonCode != "" {
-		span.SetAttributes(attribute.String("error.type", response.ReasonCode))
-	}
 	id, err := newID("rep")
 	if err != nil {
 		return
@@ -345,6 +340,11 @@ func (server *FunctionServer) respond(ctx context.Context, message *natsgo.Msg,
 		if err != nil {
 			return
 		}
+	}
+	// The reason code names the failure at the transport boundary without
+	// failing the span: a Function outcome is a modeled result.
+	if envelope.Data.ReasonCode != "" {
+		trace.SpanFromContext(ctx).SetAttributes(attribute.String("error.type", envelope.Data.ReasonCode))
 	}
 	reply := &natsgo.Msg{Subject: message.Reply, Header: make(natsgo.Header), Data: payload}
 	natswire.InjectTrace(ctx, reply.Header)

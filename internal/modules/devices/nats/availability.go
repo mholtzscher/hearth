@@ -41,7 +41,8 @@ func StartEntityAvailabilityServer(
 	logger = defaultLogger(logger)
 	requests, err := platformnats.StartRequestReplyServer(
 		connection, validator,
-		natswire.EntityAvailabilityWildcard(), "Entity availability", "availability_id",
+		natswire.EntityAvailabilityWildcard(), "Entity availability", natswire.EntityAvailabilityHandleSpan,
+		"availability_id",
 		contractsv1.EntityAvailabilityRequestSchemaID, contractsv1.EntityAvailabilityResponseSchemaID,
 		logger,
 		func(
