@@ -8,6 +8,7 @@ import (
 
 	allergy "github.com/mholtzscher/hearth/adapters/accuweather/provider"
 	"github.com/mholtzscher/hearth/internal/process/lifecycle"
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
@@ -37,7 +38,7 @@ func run(ctx context.Context, config Config, logger *slog.Logger, transport http
 	session, err := adapter.Connect(ctx, adapter.Config{
 		AdapterID:       config.AdapterID,
 		SoftwareName:    SoftwareName,
-		SoftwareVersion: "0.1.0",
+		SoftwareVersion: telemetry.Version,
 		NATSURL:         config.NATSURL,
 		Logger:          logger,
 	})

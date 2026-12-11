@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mholtzscher/hearth/adapters/homekit/internal/natsfixture"
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
@@ -57,7 +58,7 @@ func TestRunClaimsBeforeBridgeStartAndReleasesOnCancel(t *testing.T) {
 	claim := peer.awaitClaim(t)
 	assert.Equal(t, config.AdapterID, claim.AdapterID)
 	assert.Equal(t, SoftwareName, claim.SoftwareName)
-	assert.Equal(t, "0.1.0", claim.SoftwareVersion)
+	assert.Equal(t, telemetry.Version, claim.SoftwareVersion)
 
 	cancel()
 	select {

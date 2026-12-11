@@ -41,7 +41,7 @@ before. Set the standard OpenTelemetry variables in the environment of
 | `OTEL_METRIC_EXPORT_INTERVAL` | Milliseconds between metric exports. The default is 60000. |
 | `OTEL_SDK_DISABLED=true` | Turns telemetry off even when an endpoint is set. |
 | `OTEL_SERVICE_NAME` | Overrides `service.name`, which defaults to the binary name, such as `hearthd` or `hearth-adapter-august`. |
-| `OTEL_RESOURCE_ATTRIBUTES` | Adds or overrides resource attributes, such as `deployment.environment=wanda` or `service.version=v0.38.0`. |
+| `OTEL_RESOURCE_ATTRIBUTES` | Adds or overrides resource attributes, such as `deployment.environment=wanda` or `service.version=0.38.0`. |
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Override the SDK's export sampler. The default records every trace (`parentbased_always_on`); the Collector decides what it keeps. |
 
 Hearth adds no YAML keys or flags for telemetry: the `OTEL_*` variables are
@@ -56,9 +56,11 @@ traces get five seconds in total to flush.
 
 Every span and log carries `service.name` (the binary name),
 `service.instance.id` (new on each start), `service.version`, and `host.name`.
-`service.version` is the module version of a tagged build, otherwise the VCS
-revision the binary was built from. A deployment that pins release tags can set
-it explicitly with `OTEL_RESOURCE_ATTRIBUTES`.
+`service.version` is the Hearth release version in
+`internal/process/telemetry/version.go`, the same value Adapters and the
+simulator report when they register a Session. Release-please updates it in each
+release pull request. `OTEL_RESOURCE_ATTRIBUTES` overrides it for telemetry
+only.
 
 Exported logs are the stderr records at the `--log-level` threshold, starting
 with `process.starting`. A record's `event` field stays a log attribute, so

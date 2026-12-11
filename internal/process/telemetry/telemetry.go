@@ -114,7 +114,7 @@ func install(ctx context.Context, app string, logger *slog.Logger, signals expor
 		resource.WithAttributes(
 			semconv.ServiceName(app),
 			semconv.ServiceInstanceID(instanceID),
-			semconv.ServiceVersion(serviceVersion()),
+			semconv.ServiceVersion(Version),
 		),
 		resource.WithFromEnv(),
 	)
