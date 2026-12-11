@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 	"github.com/mholtzscher/hearth/internal/platform/outbox"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
@@ -318,21 +319,6 @@ func (outbox *observingDeviceFactOutbox) DeleteDeviceFact(
 	return err
 }
 
-func testDeviceFactValidator(t *testing.T) *contractsv1.Validator {
-	t.Helper()
-	validator, err := contractsv1.Compile()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return validator
-}
-
-// discardLogger returns a logger that drops every record, for tests that observe
-// relay state instead of diagnostics.
-func discardLogger() *slog.Logger {
-	return slog.New(slog.DiscardHandler)
-}
-
 func testDeviceFactRelayOptions() outbox.Timing {
 	return outbox.Timing{
 		BatchSize:        64,
@@ -352,7 +338,7 @@ func startTestDeviceFactRelay(
 ) *DeviceFactRelay {
 	t.Helper()
 	relay, err := startDeviceFactRelay(
-		outbox, testDeviceFactValidator(t), discardLogger(), publisher, options,
+		outbox, natstest.Validator(t), slog.New(slog.DiscardHandler), publisher, options,
 	)
 	if err != nil {
 		t.Fatal(err)

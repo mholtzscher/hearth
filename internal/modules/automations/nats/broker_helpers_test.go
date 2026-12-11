@@ -4,6 +4,7 @@ package nats //nolint:testpackage // Tests exercise package-private mapping, dis
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -72,7 +73,7 @@ func startDeviceFactConsumer(
 		t.Fatal(err)
 	}
 	running, err := StartDeviceFactConsumer(
-		context.Background(), consumer, receiver, testValidator(t), discardLogger(),
+		context.Background(), consumer, receiver, natstest.Validator(t), slog.New(slog.DiscardHandler),
 	)
 	if err != nil {
 		t.Fatal(err)

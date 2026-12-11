@@ -46,8 +46,9 @@ Run all journey levels with
   tagged declarations, or start infrastructure during initialization. Shared
   infrastructure uses `integration || e2e`; level-specific helpers use that level.
   Go compiles unused helpers too, so separate plain builders from setup.
-- `dbtest`, `natstest`, and `mosquittotest` use `integration || e2e`; executable-only
-  `cmdtest` uses `integration`.
+- `dbtest` and `mosquittotest` use `integration || e2e`; `natstest`'s setup is
+  tagged `integration || e2e` too, while its plain `Validator` builder stays
+  untagged. Executable-only `cmdtest` uses `integration`.
 - Lint checks declared tags/suffixes, not transitive behavior. Inspect fixture
   chains and verify default, integration, E2E, and combined selections compile.
 

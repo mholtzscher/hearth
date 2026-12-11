@@ -2,6 +2,7 @@ package nats //nolint:testpackage // Tests exercise package-private consumer ter
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	platformnats "github.com/mholtzscher/hearth/internal/platform/nats"
+	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 )
 
 // controllableConsumeContext lets tests terminate consumption with or without Drain.
@@ -77,8 +79,8 @@ func startStubbedDeviceFactConsumer(
 		context.Background(),
 		&stubDeviceFactConsumerResource{consume: consume},
 		receiver,
-		testValidator(t),
-		discardLogger(),
+		natstest.Validator(t),
+		slog.New(slog.DiscardHandler),
 	)
 	if err != nil {
 		t.Fatal(err)

@@ -4,11 +4,13 @@ package nats //nolint:testpackage // Tests exercise package-private consumer ter
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
+	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 )
 
 // Broker-reported termination must close the real service's admission gate.
@@ -18,7 +20,7 @@ func TestDeviceFactConsumerLatchesAdmissionWhenConsumerIsDeleted(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	js := startDeviceFactServer(t)
-	validator := testValidator(t)
+	validator := natstest.Validator(t)
 	resource, err := ProvisionDeviceFactConsumer(ctx, js, testDeviceFactStreamName)
 	if err != nil {
 		t.Fatal(err)
@@ -27,7 +29,7 @@ func TestDeviceFactConsumerLatchesAdmissionWhenConsumerIsDeleted(t *testing.T) {
 	if !service.AdmissionOpen() {
 		t.Fatal("a freshly assembled service reports admission closed")
 	}
-	running, err := StartDeviceFactConsumer(ctx, resource, service, validator, discardLogger())
+	running, err := StartDeviceFactConsumer(ctx, resource, service, validator, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,6 +5,7 @@ package nats //nolint:testpackage // Tests exercise package-private transport tr
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
@@ -32,7 +34,7 @@ func TestObservationConsumerCapturesTraceContextFromHeaders(t *testing.T) {
 	running, err := StartObservationConsumer(
 		context.Background(),
 		consumer,
-		testDeviceFactValidator(t),
+		natstest.Validator(t),
 		projectorFunc(func(
 			_ context.Context,
 			_ string,
@@ -43,7 +45,7 @@ func TestObservationConsumerCapturesTraceContextFromHeaders(t *testing.T) {
 			captured <- observation.Trace
 			return devices.ProjectionResult{}, nil
 		}),
-		discardLogger(),
+		slog.New(slog.DiscardHandler),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +79,7 @@ func TestEntityEventConsumerCapturesTraceContextFromHeaders(t *testing.T) {
 	}
 	recorder := &testEntityEventRecorder{}
 	running, err := StartEntityEventConsumer(
-		context.Background(), consumer, testDeviceFactValidator(t), recorder, discardLogger(),
+		context.Background(), consumer, natstest.Validator(t), recorder, slog.New(slog.DiscardHandler),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +118,7 @@ func TestEntityEventConsumerCapturesTraceContextFromHeaders(t *testing.T) {
 // when its publication context holds a sampled span.
 func publishObservationWithTraceHeaders(t *testing.T, js jetstream.JetStream) {
 	t.Helper()
-	validator := testDeviceFactValidator(t)
+	validator := natstest.Validator(t)
 	emittedAt := time.Now().UTC()
 	envelope := natswire.Envelope[observation]{
 		ID: testObservationID, Schema: contractsv1.ObservationSchemaID,

@@ -8,6 +8,7 @@ import (
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 )
 
 // rawDeviceFactSubject bypasses subject validation for malformed fixtures.
@@ -18,7 +19,7 @@ func rawDeviceFactSubject(entityID, family, variant string) string {
 // Observation mapping must preserve identity, disposition, value, and emit time.
 func TestMapObservationDeviceFactMapsExactEvidence(t *testing.T) {
 	t.Parallel()
-	validator := testValidator(t)
+	validator := natstest.Validator(t)
 	message := observationFactMessage(t, validator, defaultObservationFactInput())
 
 	fact, err := mapDeviceFactMessage(validator, message.asWire())
@@ -51,7 +52,7 @@ func TestMapObservationDeviceFactMapsExactEvidence(t *testing.T) {
 
 func TestMapObservationDeviceFactPreservesAbsentAndNullPredecessors(t *testing.T) {
 	t.Parallel()
-	validator := testValidator(t)
+	validator := natstest.Validator(t)
 	for _, test := range []struct {
 		name     string
 		previous json.RawMessage
@@ -86,7 +87,7 @@ func TestMapObservationDeviceFactPreservesAbsentAndNullPredecessors(t *testing.T
 // Entity Event mapping must preserve identity, event name, and emit time.
 func TestMapEntityEventDeviceFactMapsExactEvidence(t *testing.T) {
 	t.Parallel()
-	validator := testValidator(t)
+	validator := natstest.Validator(t)
 	message := entityEventFactMessage(t, validator, defaultEntityEventFactInput())
 
 	fact, err := mapDeviceFactMessage(validator, message.asWire())
@@ -114,7 +115,7 @@ func TestMapEntityEventDeviceFactMapsExactEvidence(t *testing.T) {
 // Malformed or inconsistent wire input must produce a permanent rejection.
 func TestMapDeviceFactMessageRejectsDeterministicWireInput(t *testing.T) {
 	t.Parallel()
-	validator := testValidator(t)
+	validator := natstest.Validator(t)
 	mismatchedMessageID := observationFactMessage(t, validator, mutation(func(input *observationFactInput) {
 		input.messageID = testFactTwoID
 	}))

@@ -4,6 +4,7 @@ package nats //nolint:testpackage // Exercises private disposition with an actua
 
 import (
 	"encoding/json"
+	"log/slog"
 	"path/filepath"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	automationssqlite "github.com/mholtzscher/hearth/internal/modules/automations/sqlite"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
+	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 )
 
 func TestDeviceFactDispositionRetainsFactAfterStoredFactCorruption(t *testing.T) {
@@ -58,9 +60,9 @@ func TestDeviceFactDispositionRetainsFactAfterStoredFactCorruption(t *testing.T)
 	// Feed the concrete persistence failure through the consumer's existing policy.
 	receiver := newFakeDeviceFactReceiver()
 	receiver.failNext(1, storedErr)
-	validator := testValidator(t)
+	validator := natstest.Validator(t)
 	message := newRecordingDeviceFactMsg(observationFactMessage(t, validator, defaultObservationFactInput()))
-	handleDeviceFactMessage(t.Context(), message, validator, receiver, discardLogger())
+	handleDeviceFactMessage(t.Context(), message, validator, receiver, slog.New(slog.DiscardHandler))
 	acks, terms, delays := message.dispositions()
 	if acks != 0 || terms != 0 || len(delays) != 1 || delays[0] != DeviceFactConsumerNakDelay {
 		t.Fatalf("stored corruption disposition: acks=%d terms=%d delays=%v", acks, terms, delays)

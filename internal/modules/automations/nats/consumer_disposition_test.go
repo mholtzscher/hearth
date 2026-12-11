@@ -3,6 +3,7 @@ package nats //nolint:testpackage // Tests exercise package-private message disp
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 )
 
 // recordingDeviceFactMsg records Ack, NakWithDelay, and Term without a broker.
@@ -94,7 +96,7 @@ func (msg *recordingDeviceFactMsg) dispositions() (int, int, []time.Duration) {
 // redelivery after transient failure.
 func TestHandleDeviceFactMessageDisposition(t *testing.T) {
 	t.Parallel()
-	validator := testValidator(t)
+	validator := natstest.Validator(t)
 	validObservation := observationFactMessage(t, validator, defaultObservationFactInput())
 	validEvent := entityEventFactMessage(t, validator, defaultEntityEventFactInput())
 	malformedPayload := testDeviceFactMessage{
@@ -193,7 +195,7 @@ func TestHandleDeviceFactMessageDisposition(t *testing.T) {
 			if test.failNext != nil {
 				receiver.failNext(1, test.failNext)
 			}
-			handleDeviceFactMessage(context.Background(), msg, validator, receiver, discardLogger())
+			handleDeviceFactMessage(context.Background(), msg, validator, receiver, slog.New(slog.DiscardHandler))
 			acks, terms, nakDelays := msg.dispositions()
 			if acks != test.wantAck || terms != test.wantTerm {
 				t.Fatalf("ack=%d term=%d, want ack=%d term=%d", acks, terms, test.wantAck, test.wantTerm)
@@ -216,10 +218,10 @@ func TestHandleDeviceFactMessageDisposition(t *testing.T) {
 // Admission must receive a deadline within DeviceFactAdmissionTimeout.
 func TestHandleDeviceFactMessageBoundsAdmission(t *testing.T) {
 	t.Parallel()
-	validator := testValidator(t)
+	validator := natstest.Validator(t)
 	msg := newRecordingDeviceFactMsg(observationFactMessage(t, validator, defaultObservationFactInput()))
 	receiver := newFakeDeviceFactReceiver()
-	handleDeviceFactMessage(context.Background(), msg, validator, receiver, discardLogger())
+	handleDeviceFactMessage(context.Background(), msg, validator, receiver, slog.New(slog.DiscardHandler))
 
 	deadlines := receiver.observedDeadlines()
 	if len(deadlines) != 1 {
@@ -244,11 +246,11 @@ func TestDeviceFactAdmissionTimeoutAliasesAutomationBudget(t *testing.T) {
 // Unreadable broker metadata must leave the message pending without admission.
 func TestHandleDeviceFactMessageLeavesUnreadableMetadataPending(t *testing.T) {
 	t.Parallel()
-	validator := testValidator(t)
+	validator := natstest.Validator(t)
 	msg := newRecordingDeviceFactMsg(observationFactMessage(t, validator, defaultObservationFactInput()))
 	msg.metadataErr = errors.New("metadata unavailable")
 	receiver := newFakeDeviceFactReceiver()
-	handleDeviceFactMessage(context.Background(), msg, validator, receiver, discardLogger())
+	handleDeviceFactMessage(context.Background(), msg, validator, receiver, slog.New(slog.DiscardHandler))
 
 	acks, terms, nakDelays := msg.dispositions()
 	if acks != 0 || terms != 0 || len(nakDelays) != 0 {

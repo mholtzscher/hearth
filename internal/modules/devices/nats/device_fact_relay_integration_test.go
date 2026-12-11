@@ -5,11 +5,13 @@ package nats //nolint:testpackage // Tests exercise package-private relay, mappi
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 )
 
 // TestDeviceFactRelayFaultsOnCorruptOutboxRowAndPreservesTheRow proves a durable
@@ -30,7 +32,7 @@ func TestDeviceFactRelayFaultsOnCorruptOutboxRowAndPreservesTheRow(t *testing.T)
 	corruptOutboxRowTimestamp(t, database, fact.ID)
 
 	relay, err := startDeviceFactRelay(
-		outbox, testDeviceFactValidator(t), logger, publisher, testDeviceFactRelayOptions(),
+		outbox, natstest.Validator(t), logger, publisher, testDeviceFactRelayOptions(),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +109,7 @@ func TestDeviceFactRelayPublishesThePrefixOlderThanACorruptRowAndBlocksOnlyRowsB
 	corruptOutboxRowTimestamp(t, database, poison.ID)
 
 	relay, err := startDeviceFactRelay(
-		outbox, testDeviceFactValidator(t), logger, publisher, testDeviceFactRelayOptions(),
+		outbox, natstest.Validator(t), logger, publisher, testDeviceFactRelayOptions(),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -214,7 +216,7 @@ func TestDeviceFactRelayDrainExpiryLeavesRowsForRestart(t *testing.T) {
 	options.RetryBackoff = 5 * time.Millisecond
 	publisher.persistFailure(true)
 	firstRelay, err := startDeviceFactRelay(
-		outbox, testDeviceFactValidator(t), discardLogger(), publisher, options,
+		outbox, natstest.Validator(t), slog.New(slog.DiscardHandler), publisher, options,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -248,7 +250,7 @@ func TestDeviceFactRelayDrainExpiryLeavesRowsForRestart(t *testing.T) {
 		records[1].messageID != string(event.ID) {
 		t.Fatalf("restart publications = %#v, want the pending rows in enqueue order", records)
 	}
-	validator := testDeviceFactValidator(t)
+	validator := natstest.Validator(t)
 	assertObservationDeviceFactMessage(t, validator, records[0], observation)
 	assertEntityEventDeviceFactMessage(t, validator, records[1], event)
 }

@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 	platformoutbox "github.com/mholtzscher/hearth/internal/platform/outbox"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
@@ -26,7 +28,7 @@ func TestDeviceFactRelayPublishesPendingFactsInOutboxOrderWithStableWire(t *test
 	change := newDeviceFactChange()
 	outbox := newFakeDeviceFactOutbox(change)
 	publisher := newRecordingDeviceFactPublisher(change)
-	validator := testDeviceFactValidator(t)
+	validator := natstest.Validator(t)
 	entityID := mustEntityID(t)
 	observedAt := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 
@@ -226,7 +228,7 @@ func TestDeviceFactRelayFaultsOnPoisonFactAndPreservesTheRow(t *testing.T) {
 			outbox.enqueue(pendingFact(1, poison), pendingFact(2, healthy))
 
 			relay, err := startDeviceFactRelay(
-				outbox, testDeviceFactValidator(t), logger, publisher, testDeviceFactRelayOptions(),
+				outbox, natstest.Validator(t), logger, publisher, testDeviceFactRelayOptions(),
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -380,7 +382,7 @@ func TestDeviceFactRelayDrainPublishesPendingRows(t *testing.T) {
 
 func TestDeviceFactRelayValidatesDependencies(t *testing.T) {
 	t.Parallel()
-	validator := testDeviceFactValidator(t)
+	validator := natstest.Validator(t)
 	outbox := newFakeDeviceFactOutbox(newDeviceFactChange())
 	publisher := newRecordingDeviceFactPublisher(newDeviceFactChange())
 	options := platformoutbox.DefaultTiming()
@@ -403,7 +405,7 @@ func TestDeviceFactRelayValidatesDependencies(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			if _, err := startDeviceFactRelay(
-				test.outbox, test.valid, discardLogger(), test.publish, test.options,
+				test.outbox, test.valid, slog.New(slog.DiscardHandler), test.publish, test.options,
 			); err == nil {
 				t.Fatalf("relay accepted invalid %s", test.name)
 			}

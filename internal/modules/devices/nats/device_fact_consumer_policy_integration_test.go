@@ -5,6 +5,7 @@ package nats //nolint:testpackage // Tests exercise package-private stream and c
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
 
@@ -144,7 +146,7 @@ func TestDeviceFactRelayDeduplicatesOnTheStableMessageID(t *testing.T) {
 		t, mustEntityID(t), time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC), `true`, devices.DispositionApplied,
 	)))
 	relay, err := startDeviceFactRelay(
-		outbox, testDeviceFactValidator(t), discardLogger(), js, testDeviceFactRelayOptions(),
+		outbox, natstest.Validator(t), slog.New(slog.DiscardHandler), js, testDeviceFactRelayOptions(),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +184,7 @@ func publishTestDeviceFacts(
 	outbox := newFakeDeviceFactOutbox(change)
 	outbox.enqueue(facts...)
 	relay, err := startDeviceFactRelay(
-		outbox, testDeviceFactValidator(t), discardLogger(), js, testDeviceFactRelayOptions(),
+		outbox, natstest.Validator(t), slog.New(slog.DiscardHandler), js, testDeviceFactRelayOptions(),
 	)
 	if err != nil {
 		t.Fatal(err)

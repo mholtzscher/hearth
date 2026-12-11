@@ -3,7 +3,6 @@ package nats //nolint:testpackage // Tests exercise package-private mapping, dis
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -119,15 +118,6 @@ func mustTestTime(value string) time.Time {
 		panic(err)
 	}
 	return parsed
-}
-
-func testValidator(t *testing.T) *contractsv1.Validator {
-	t.Helper()
-	validator, err := contractsv1.Compile()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return validator
 }
 
 // observationFactMessage encodes one schema-valid Observation fact, or uses the
@@ -319,10 +309,4 @@ func drainDeviceFactConsumer(t *testing.T, running *platformnats.Consumer) {
 	if drainErr := running.Drain(drainContext); drainErr != nil {
 		t.Errorf("drain device fact consumer: %v", drainErr)
 	}
-}
-
-// discardLogger returns a logger that drops every record, for tests that observe
-// broker state instead of diagnostics.
-func discardLogger() *slog.Logger {
-	return slog.New(slog.DiscardHandler)
 }

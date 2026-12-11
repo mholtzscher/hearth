@@ -5,6 +5,7 @@ package nats //nolint:testpackage // Tests exercise package-private consumer lif
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 )
 
@@ -20,7 +22,7 @@ import (
 func TestDeviceFactConsumerAdmitsBothFactFamilies(t *testing.T) {
 	t.Parallel()
 	js := startDeviceFactServer(t)
-	validator := testValidator(t)
+	validator := natstest.Validator(t)
 	receiver := newFakeDeviceFactReceiver()
 	_, consumer := startDeviceFactConsumer(t, js, receiver)
 
@@ -39,7 +41,7 @@ func TestDeviceFactConsumerAdmitsBothFactFamilies(t *testing.T) {
 func TestDeviceFactConsumerStartsAtStreamTailOnFirstProvision(t *testing.T) {
 	t.Parallel()
 	js := startDeviceFactServer(t)
-	validator := testValidator(t)
+	validator := natstest.Validator(t)
 	publishDeviceFact(t, js, observationWire(t, validator, testFactOneID))
 
 	receiver := newFakeDeviceFactReceiver()
@@ -63,7 +65,7 @@ func TestDeviceFactConsumerStartsAtStreamTailOnFirstProvision(t *testing.T) {
 func TestDeviceFactConsumerResumesAcknowledgeFloorAfterRestart(t *testing.T) {
 	t.Parallel()
 	js := startDeviceFactServer(t)
-	validator := testValidator(t)
+	validator := natstest.Validator(t)
 	receiver := newFakeDeviceFactReceiver()
 
 	first, firstBroker := startDeviceFactConsumer(t, js, receiver)
@@ -92,7 +94,7 @@ func TestDeviceFactConsumerResumesAcknowledgeFloorAfterRestart(t *testing.T) {
 func TestDeviceFactConsumerRedeliversTransientAdmissionFailure(t *testing.T) {
 	t.Parallel()
 	js := startDeviceFactServer(t)
-	validator := testValidator(t)
+	validator := natstest.Validator(t)
 	receiver := newFakeDeviceFactReceiver()
 	receiver.failNext(1, errors.New("sqlite unavailable"))
 	_, consumer := startDeviceFactConsumer(t, js, receiver)
@@ -118,7 +120,7 @@ func TestDeviceFactConsumerRedeliversTransientAdmissionFailure(t *testing.T) {
 func TestDeviceFactConsumerSuppressesBrokerDuplicate(t *testing.T) {
 	t.Parallel()
 	js := startDeviceFactServer(t)
-	validator := testValidator(t)
+	validator := natstest.Validator(t)
 	receiver := newFakeDeviceFactReceiver()
 	_, consumer := startDeviceFactConsumer(t, js, receiver)
 
@@ -142,7 +144,7 @@ func TestDeviceFactConsumerSuppressesBrokerDuplicate(t *testing.T) {
 func TestDeviceFactConsumerTerminatesMalformedFactThroughBroker(t *testing.T) {
 	t.Parallel()
 	js := startDeviceFactServer(t)
-	validator := testValidator(t)
+	validator := natstest.Validator(t)
 	receiver := newFakeDeviceFactReceiver()
 	_, consumer := startDeviceFactConsumer(t, js, receiver)
 
@@ -165,7 +167,7 @@ func TestDeviceFactConsumerTerminatesMalformedFactThroughBroker(t *testing.T) {
 func TestDeviceFactConsumerDrainStopsDelivery(t *testing.T) {
 	t.Parallel()
 	js := startDeviceFactServer(t)
-	validator := testValidator(t)
+	validator := natstest.Validator(t)
 	receiver := newFakeDeviceFactReceiver()
 	running, consumer := startDeviceFactConsumer(t, js, receiver)
 
@@ -204,7 +206,7 @@ func TestStartDeviceFactConsumerRequiresDependencies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	validator := testValidator(t)
+	validator := natstest.Validator(t)
 	receiver := newFakeDeviceFactReceiver()
 	tests := []struct {
 		name      string
@@ -218,7 +220,7 @@ func TestStartDeviceFactConsumerRequiresDependencies(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			if _, startErr := StartDeviceFactConsumer(
-				context.Background(), consumer, test.receiver, test.validator, discardLogger(),
+				context.Background(), consumer, test.receiver, test.validator, slog.New(slog.DiscardHandler),
 			); startErr == nil {
 				t.Fatalf("consumer started without %s", test.name)
 			}
@@ -230,7 +232,7 @@ func TestStartDeviceFactConsumerRequiresDependencies(t *testing.T) {
 func TestDeviceFactConsumerAdmitsSynchronously(t *testing.T) {
 	t.Parallel()
 	js := startDeviceFactServer(t)
-	validator := testValidator(t)
+	validator := natstest.Validator(t)
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
