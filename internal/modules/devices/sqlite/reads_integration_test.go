@@ -28,7 +28,7 @@ func TestSQLiteResourceReadsUseDeterministicKeysetPages(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openMigratedDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	repository := NewDeviceRepository(database, nil)
+	repository := NewDeviceRepository(database, nil, devices.DiscardCommandCompleted)
 	requestedAt := time.Date(2026, 8, 26, 12, 0, 0, 123, time.UTC)
 	seedResourceReads(t, database, requestedAt)
 	if _, err := database.ExecContext(ctx, "UPDATE entities SET enabled = 0 WHERE id = ?", readEntityC); err != nil {
@@ -121,7 +121,7 @@ func TestSQLiteCommandHistoryListsHouseholdWide(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openMigratedDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	repository := NewDeviceRepository(database, nil)
+	repository := NewDeviceRepository(database, nil, devices.DiscardCommandCompleted)
 	requestedAt := time.Date(2026, 8, 26, 12, 0, 0, 123, time.UTC)
 	seedResourceReads(t, database, requestedAt)
 	later := requestedAt.Add(time.Minute)
@@ -205,7 +205,7 @@ func TestSQLiteCommandHistoryOrdersWholeAndFractionalSecondsChronologically(t *t
 	t.Parallel()
 	ctx := context.Background()
 	database := openMigratedDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	repository := NewDeviceRepository(database, nil)
+	repository := NewDeviceRepository(database, nil, devices.DiscardCommandCompleted)
 	exactSecond := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
 	seedResourceReads(t, database, exactSecond)
 	if _, err := database.ExecContext(ctx, "DELETE FROM commands"); err != nil {

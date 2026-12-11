@@ -15,10 +15,11 @@ outcomes are domain completion events; spans measure time.
 
 Telemetry follows four rules:
 
-- **Spans measure time.** A span carries canonical IDs only. `error.type` and
-  Error status appear only at a transport or system boundary (HTTP, SQLite,
-  NATS, MCP), using that boundary's own code. No span carries
-  `hearth.outcome`, and a domain span never sets a status.
+- **Spans measure time.** A domain span carries canonical IDs and the few facts
+  its catalog names. `error.type` and Error status appear only at a transport
+  or system boundary (HTTP, SQLite, NATS, MCP, or the model provider), using
+  that boundary's own code. No span carries a domain outcome attribute, and a
+  domain span never sets a status.
 - **Completion events record outcomes.** After its terminal state commits, each
   durable operation emits exactly one Info `*.completed` event built from the
   committed record: canonical IDs, the domain's own status, its own
@@ -36,8 +37,9 @@ Telemetry follows four rules:
 ## Trade-offs
 
 - A best-effort outcome record over a second copy of domain classification,
-  because completion events are logs: a crash after commit can lose one, while
-  SQLite and the APIs stay the source of truth.
+  because completion events are logs: a crash after commit can lose a record,
+  while SQLite and the APIs stay the source of truth. The same hook's counter
+  keeps health monitoring independent of the log level and log exporter.
 - A 15-second delay on every trace over immediate visibility, because tail
   sampling must see all of a trace's spans before deciding.
 - Versioned Collector configuration over a Hearth setting, because retention is
@@ -53,6 +55,7 @@ Queries find completion events by `LogAttributes['event']`, with no EventName
 mapping to maintain. A deployment that changes retention edits the tracked
 config and restarts the Collector; there is no hot reload, and an invalid file
 stops the Collector from starting. The local simulator stack mounts the same
-file and exports only while its ClickStack ingestion key exists. Outcome
-dashboards and alerts built on completion events depend on Info-level log
-export. See the [telemetry guide](../guides/telemetry.md).
+file and exports only while its ClickStack ingestion key exists. Outcome tiles
+and alerts read the completion counters, so they do not depend on Info-level
+log export; the completion events themselves remain best-effort logs. See the
+[telemetry guide](../guides/telemetry.md).

@@ -24,7 +24,11 @@ func TestCoreShutdownInterruptsLongAutomationDelay(t *testing.T) {
 	defer cancel()
 	databasePath := filepath.Join(t.TempDir(), "hearth.db")
 	database := dbtest.OpenMigrated(t, databasePath)
-	repository := automationssqlite.NewAutomationRepository(database, automations.Dependencies{})
+	repository := automationssqlite.NewAutomationRepository(
+		database,
+		automations.Dependencies{},
+		automations.DiscardRunCompleted,
+	)
 	record, err := repository.CreateAutomation(ctx, automations.Definition{
 		Name: "Long delay shutdown", Enabled: false,
 		Triggers: []automations.Trigger{{ID: "schedule", Body: automations.CronTrigger{Expression: "* * * * *"}}},

@@ -67,7 +67,10 @@ func TestEntityEventDrainCommitsInFlightReportAndLeavesUnreadInputForNextProcess
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored := testDeviceStores(devicessqlite.NewDeviceRepository(database, catalog), database)
+	stored := testDeviceStores(
+		devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		database,
+	)
 	service := devices.NewService(stored, nil, catalog, devices.Dependencies{})
 	runtimeID := adapters.RuntimeID("run_01890f47-7a6b-7c4d-8e9f-0123456789ab")
 	if claimErr := adapterServiceForTest(database).ClaimAdapterRuntime(ctx, adapters.ClaimAdapterRuntimeParams{

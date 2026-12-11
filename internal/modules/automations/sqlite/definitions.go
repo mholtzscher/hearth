@@ -26,7 +26,7 @@ func (repo *AutomationRepository) CreateAutomation(
 	}
 	now := encodeAutomationTimestamp(repo.now())
 	var record automations.Record
-	err = repo.transaction(ctx, func(queries *dbsqlc.Queries) error {
+	err = repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
 		if createErr := queries.CreateDefinitionRevision(ctx, dbsqlc.CreateDefinitionRevisionParams{
 			AutomationID: string(id), Revision: 1, DefinitionJson: string(raw),
 		}); createErr != nil {
@@ -131,7 +131,7 @@ func (repo *AutomationRepository) ReplaceAutomation(
 		return automations.Record{}, err
 	}
 	var record automations.Record
-	err = repo.transaction(ctx, func(queries *dbsqlc.Queries) error {
+	err = repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
 		if revisionErr := checkAutomationRevision(ctx, queries, id, expectedRevision); revisionErr != nil {
 			return revisionErr
 		}
@@ -167,7 +167,7 @@ func (repo *AutomationRepository) DeleteAutomation(
 	id automations.AutomationID,
 	expectedRevision int64,
 ) error {
-	return repo.transaction(ctx, func(queries *dbsqlc.Queries) error {
+	return repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
 		if err := checkAutomationRevision(ctx, queries, id, expectedRevision); err != nil {
 			return err
 		}

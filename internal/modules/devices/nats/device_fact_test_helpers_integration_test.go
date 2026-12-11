@@ -23,7 +23,7 @@ func openDeviceFactOutbox(
 ) (*sql.DB, devices.DeviceFactOutbox) {
 	t.Helper()
 	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "hearth.db"))
-	repository := devicessqlite.NewDeviceRepository(database, nil)
+	repository := devicessqlite.NewDeviceRepository(database, nil, devices.DiscardCommandCompleted)
 	return database, &observingDeviceFactOutbox{DeviceFactOutbox: repository, change: change}
 }
 

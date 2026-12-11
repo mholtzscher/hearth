@@ -148,7 +148,7 @@ func startSimulatorTestCore(
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository := devicessqlite.NewDeviceRepository(database, catalog)
+	repository := devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newCoreService(database,
 		devicessqlite.DeviceStores(repository),
 		devicesnats.NewCommandSender(coreConnection, mustCompileValidator(t)),

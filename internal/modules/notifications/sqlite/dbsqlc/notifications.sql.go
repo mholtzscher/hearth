@@ -299,17 +299,51 @@ func (q *Queries) ListDestinations(ctx context.Context, arg ListDestinationsPara
 	return items, nil
 }
 
-const recoverAttempts = `-- name: RecoverAttempts :exec
+const recoverAttempts = `-- name: RecoverAttempts :many
 UPDATE notification_attempts SET outcome='unknown',reason_code='core_restarted',completed_at=? WHERE outcome=''
+RETURNING id, destination_id, destination_name, adapter_id, local_key, runtime_id, title, message, started_at, deadline, completed_at, outcome, reason_code, receipt
 `
 
 type RecoverAttemptsParams struct {
 	CompletedAt sql.NullString
 }
 
-func (q *Queries) RecoverAttempts(ctx context.Context, arg RecoverAttemptsParams) error {
-	_, err := q.db.ExecContext(ctx, recoverAttempts, arg.CompletedAt)
-	return err
+func (q *Queries) RecoverAttempts(ctx context.Context, arg RecoverAttemptsParams) ([]NotificationAttempt, error) {
+	rows, err := q.db.QueryContext(ctx, recoverAttempts, arg.CompletedAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []NotificationAttempt
+	for rows.Next() {
+		var i NotificationAttempt
+		if err := rows.Scan(
+			&i.ID,
+			&i.DestinationID,
+			&i.DestinationName,
+			&i.AdapterID,
+			&i.LocalKey,
+			&i.RuntimeID,
+			&i.Title,
+			&i.Message,
+			&i.StartedAt,
+			&i.Deadline,
+			&i.CompletedAt,
+			&i.Outcome,
+			&i.ReasonCode,
+			&i.Receipt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const upsertDestination = `-- name: UpsertDestination :exec

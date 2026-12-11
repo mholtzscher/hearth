@@ -9,57 +9,75 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	nooptrace "go.opentelemetry.io/otel/trace/noop"
 )
 
-// This test protects Run outcome attribution: a terminal outcome recorded from
-// inside a Step, as Command failures are, lands on the Run span and on the
-// Step that ended the Run, with its failure code and no Error status, because
-// a failed Command is a modeled outcome.
+// This test protects the timing-span rule: Run and Step spans carry canonical
+// IDs and the Step kind only, with no outcome, failure code, or status.
 //
-//nolint:paralleltest // Replaces the process-wide TracerProvider.
-func TestRunOutcomeRecordedFromStepLandsOnRunSpan(t *testing.T) {
+//nolint:paralleltest // Installs a process-wide TracerProvider.
+func TestRunAndStepSpansCarryIDsOnly(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	t.Cleanup(func() { otel.SetTracerProvider(nooptrace.NewTracerProvider()) })
 
 	runContext, runSpan := startRunSpan(context.Background(), Run{ID: "arn_test", AutomationID: "aut_test"})
-	stepContext, stepSpan := startStepSpan(runContext, Step{ID: "step", Body: CommandStep{}})
-	recordRunOutcome(stepContext, FailedRun{FailureCode: "command_rejected"})
-	endStepSpan(stepSpan, false)
+	_, stepSpan := startStepSpan(runContext, Step{ID: "step", Body: CommandStep{}})
+	stepSpan.End()
 	runSpan.End()
 
-	for _, span := range recorder.Ended() {
+	spans := recorder.Ended()
+	if len(spans) != 2 {
+		t.Fatalf("spans = %d, want a Run span and a Step span", len(spans))
+	}
+	for _, span := range spans {
 		attrs := map[attribute.Key]string{}
 		for _, attr := range span.Attributes() {
 			attrs[attr.Key] = attr.Value.String()
 		}
-		if attrs["hearth.outcome"] != string(RunOutcomeStatus(FailedRun{})) ||
-			attrs["error.type"] != "command_rejected" || span.Status().Code != codes.Unset {
-			t.Fatalf(
-				"%s attrs = %v, status = %v; want failed command_rejected, Unset",
-				span.Name(),
-				attrs,
-				span.Status(),
-			)
+		if _, present := attrs["hearth.outcome"]; present {
+			t.Fatalf("%s carries hearth.outcome: %v", span.Name(), attrs)
 		}
-		if span.Name() == "automations.step" && attrs["hearth.automation.step.continued"] != "false" {
-			t.Fatalf("Step continued = %q, want false", attrs["hearth.automation.step.continued"])
+		if _, present := attrs["error.type"]; present {
+			t.Fatalf("%s carries error.type: %v", span.Name(), attrs)
+		}
+		if span.Status().Code != codes.Unset {
+			t.Fatalf("%s status = %v, want Unset", span.Name(), span.Status())
 		}
 	}
+	step := spans[0]
+	if step.Name() != "automations.step" ||
+		attrValue(step, "hearth.automation.step.id") != "step" ||
+		attrValue(step, "hearth.automation.step.kind") != string(StepKindCommand) {
+		t.Fatalf("Step span = %s %v", step.Name(), step.Attributes())
+	}
+	run := spans[1]
+	if run.Name() != "automations.run" ||
+		attrValue(run, "hearth.automation.run.id") != "arn_test" ||
+		attrValue(run, "hearth.automation.id") != "aut_test" {
+		t.Fatalf("Run span = %s %v", run.Name(), run.Attributes())
+	}
+}
+
+func attrValue(span sdktrace.ReadOnlySpan, key attribute.Key) string {
+	for _, attr := range span.Attributes() {
+		if attr.Key == key {
+			return attr.Value.String()
+		}
+	}
+	return ""
 }
 
 // This test protects Run traces: a top-level Run starts its own trace linked
 // to the admitting span, so sampling admission traces never drops it, while a
 // Sub-Automation Run stays inside its parent Run's trace.
 //
-//nolint:paralleltest // Replaces the process-wide TracerProvider.
+//nolint:paralleltest // Installs a process-wide TracerProvider.
 func TestTopLevelRunIsLinkedRootAndNestedRunIsChild(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(provider)
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	t.Cleanup(func() { otel.SetTracerProvider(nooptrace.NewTracerProvider()) })
 
 	admissionCtx, admission := provider.Tracer("test").Start(context.Background(), "automations.device_fact.consume")
 	runCtx, run := startRunSpan(admissionCtx, Run{ID: "arn_parent", AutomationID: "aut_parent"})

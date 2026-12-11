@@ -17,7 +17,11 @@ import (
 func TestDeviceFactDispositionRetainsFactAfterStoredFactCorruption(t *testing.T) {
 	t.Parallel()
 	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "corrupt.db"))
-	repository := automationssqlite.NewAutomationRepository(database, automations.Dependencies{})
+	repository := automationssqlite.NewAutomationRepository(
+		database,
+		automations.Dependencies{},
+		automations.DiscardRunCompleted,
+	)
 	definition, err := automations.DecodeDefinition(
 		json.RawMessage(
 			`{"name":"Corruption fixture","enabled":true,"triggers":[{"id":"press","kind":"entity_event","entity_id":"ent_01890f47-7a6b-7c4d-8e9f-0123456789ab","event_name":"press"}],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}`,

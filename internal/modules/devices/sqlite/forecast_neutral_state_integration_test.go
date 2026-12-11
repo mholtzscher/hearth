@@ -19,7 +19,7 @@ func TestForecastMigrationAllowsSnapshotAndNextObservation(t *testing.T) {
 	database := dbtest.OpenAtVersion(t, filepath.Join(t.TempDir(), "forecast.db"), 31)
 	addHistoricalRetiredAt(t, database)
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	claimedAt := time.Date(2026, 8, 20, 0, 0, 0, 0, time.UTC)
 	if err := adapterRepository(
 		repository,

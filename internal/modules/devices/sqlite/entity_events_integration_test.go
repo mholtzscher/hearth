@@ -48,7 +48,7 @@ func newEntityEventTestService(
 ) (*devices.Service, *DeviceRepository) {
 	t.Helper()
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{
 		Now: func() time.Time { return *now },
 	})
@@ -614,7 +614,8 @@ func TestEntityEventRecordingLeavesStateCommandsHealthAndAvailabilityUntouched(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	adapterBefore, err := adapterssqlite.NewAdapterRepository(database).GetAdapter(ctx, entityEventTestAdapter)
+	adapterBefore, err := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted).
+		GetAdapter(ctx, entityEventTestAdapter)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,7 +637,8 @@ func TestEntityEventRecordingLeavesStateCommandsHealthAndAvailabilityUntouched(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	adapterAfter, err := adapterssqlite.NewAdapterRepository(database).GetAdapter(ctx, entityEventTestAdapter)
+	adapterAfter, err := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted).
+		GetAdapter(ctx, entityEventTestAdapter)
 	if err != nil {
 		t.Fatal(err)
 	}

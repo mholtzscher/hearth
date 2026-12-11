@@ -41,7 +41,7 @@ func TestCoreNATSTransportRegistersAndProjectsDurableObservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository := devicessqlite.NewDeviceRepository(database, catalog)
+	repository := devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := devices.NewService(testDeviceStores(repository, database), nil, catalog, devices.Dependencies{})
 
 	server := natstest.StartServer(t)
@@ -157,7 +157,11 @@ func TestCoreNATSTransportRegistersAndProjectsDurableObservation(t *testing.T) {
 	).Scan(&runtimeID); scanErr != nil {
 		t.Fatal(scanErr)
 	}
-	relay := startDeviceFactRelay(t, js, devicessqlite.NewDeviceRepository(database, catalog))
+	relay := startDeviceFactRelay(
+		t,
+		js,
+		devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+	)
 	automationResource, err := automationsnats.ProvisionDeviceFactConsumer(
 		ctx, js, devicesnats.DeviceFactStreamName,
 	)
@@ -214,7 +218,10 @@ func TestCoreNATSTransportRegistersAndProjectsDurableObservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	recoveredService := devices.NewService(
-		testDeviceStores(devicessqlite.NewDeviceRepository(database, catalog), database),
+		testDeviceStores(
+			devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+			database,
+		),
 		nil,
 		catalog,
 		devices.Dependencies{},
@@ -267,7 +274,7 @@ func TestCoreCommandRoundTripRequiresLinkedSimulatorObservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository := devicessqlite.NewDeviceRepository(database, catalog)
+	repository := devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 
 	server := natstest.StartServer(t)
 	coreConnection, err := natsgo.Connect(server.ClientURL())

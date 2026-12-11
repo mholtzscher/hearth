@@ -36,7 +36,7 @@ func (repo *AutomationRepository) AdmitSubAutomationRun(
 		return nil, err
 	}
 	var result *automations.Run
-	err := repo.transaction(ctx, func(q *dbsqlc.Queries) error {
+	err := repo.transaction(ctx, func(q *dbsqlc.Queries, collector *runCollector) error {
 		parent, err := runningExecutionParent(ctx, q, input.ParentRunID)
 		if err != nil {
 			return err
@@ -72,6 +72,7 @@ func (repo *AutomationRepository) AdmitSubAutomationRun(
 			return insertSubAutomation(
 				ctx,
 				q,
+				collector,
 				input,
 				at,
 				automations.SubAutomationRejected{CompletedAt: at, ReasonCode: "automation_not_found"},
@@ -92,6 +93,7 @@ func (repo *AutomationRepository) AdmitSubAutomationRun(
 			return insertSubAutomation(
 				ctx,
 				q,
+				collector,
 				input,
 				at,
 				automations.SubAutomationRejected{CompletedAt: at, ReasonCode: "automation_busy"},
@@ -123,6 +125,7 @@ func (repo *AutomationRepository) AdmitSubAutomationRun(
 			return insertSubAutomation(
 				ctx,
 				q,
+				collector,
 				input,
 				at,
 				automations.SubAutomationRejected{CompletedAt: at, ReasonCode: string(blocked), SkipID: &id},
@@ -136,7 +139,14 @@ func (repo *AutomationRepository) AdmitSubAutomationRun(
 		if err = repo.persistRun(ctx, q, run); err != nil {
 			return err
 		}
-		if err = insertSubAutomation(ctx, q, input, at, automations.SubAutomationRunning{ChildRunID: id}); err != nil {
+		if err = insertSubAutomation(
+			ctx,
+			q,
+			collector,
+			input,
+			at,
+			automations.SubAutomationRunning{ChildRunID: id},
+		); err != nil {
 			return err
 		}
 		result = &run
@@ -151,6 +161,7 @@ func (repo *AutomationRepository) AdmitSubAutomationRun(
 func insertSubAutomation(
 	ctx context.Context,
 	q *dbsqlc.Queries,
+	collector *runCollector,
 	input automations.SubAutomationStepInput,
 	at time.Time,
 	state automations.SubAutomationExecutionState,
@@ -176,7 +187,7 @@ func insertSubAutomation(
 	); err != nil {
 		return err
 	}
-	return terminalizeExecutionParent(ctx, q, input.ParentRunID, details, env.CompletedAt)
+	return terminalizeExecutionParent(ctx, q, collector, input.ParentRunID, details, env.CompletedAt)
 }
 
 //nolint:gocognit,gocyclo,cyclop,funlen // Linked outcome verification and transition form one transaction.
@@ -189,7 +200,7 @@ func (repo *AutomationRepository) CompleteSubAutomationStep(
 		return automations.SubAutomationExecutionDetails{}, err
 	}
 	var result automations.SubAutomationExecutionDetails
-	err := repo.transaction(ctx, func(q *dbsqlc.Queries) error {
+	err := repo.transaction(ctx, func(q *dbsqlc.Queries, collector *runCollector) error {
 		parent, err := runningExecutionParent(ctx, q, input.ParentRunID)
 		if err != nil {
 			return err
@@ -288,7 +299,14 @@ func (repo *AutomationRepository) CompleteSubAutomationStep(
 		if changed != 1 {
 			return lifecycleCorruption("SubAutomation is not running")
 		}
-		if err = terminalizeExecutionParent(ctx, q, input.ParentRunID, details, env.CompletedAt); err != nil {
+		if err = terminalizeExecutionParent(
+			ctx,
+			q,
+			collector,
+			input.ParentRunID,
+			details,
+			env.CompletedAt,
+		); err != nil {
 			return err
 		}
 		result = details

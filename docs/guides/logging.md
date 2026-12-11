@@ -48,11 +48,14 @@ git grep -n '"device_fact.poison"' -- internal
 registration and Command subscriptions do not prove upstream health.
 `agent.turn_failed` diagnoses unexpected turns without provider/tool/persistence
 error text. A turn that outlives `agent.turn_timeout` is logged with
-`stage=deadline` and `error_code=turn_deadline_exceeded`. Drain cancellation
-stays silent. A caller leaving is not a turn outcome, because the turn keeps
-running. Dependency context errors retain their failure origin rather than
-implying cancellation. A transient provider status is reported after its single
-retry fails. See [Agent failure semantics](../reference/agent-skills.md#public-turn-failures).
+`stage=deadline` and `error_code=turn_deadline_exceeded`. Every live turn
+ends with `agent.turn_completed` at Info — `completed`, `failed`, or
+`cancelled` — and a failed turn also writes `agent.turn_failed` at Error.
+Drain cancellation writes no failure diagnostic. A caller leaving is not a
+turn outcome, because the turn keeps running. Dependency context errors retain
+their failure origin rather than implying cancellation. A transient provider
+status is reported after its single retry fails. See
+[Agent failure semantics](../reference/agent-skills.md#public-turn-failures).
 Registration and Session persistence faults remain no-reply outcomes, not modeled
 rejections.
 
@@ -99,16 +102,21 @@ Command outcomes have no Fact and remain in HTTP/SQLite history.
 Use Automation history for immutable snapshots, matched Triggers, Steps, Skips,
 and Command links. An executor fault stops only its Run with one scoped
 interruption attempt; failed cleanup can leave that Automation busy until startup
-recovery. A schedule-worker fault instead logs `core.automation_schedule_failed`,
-closes Automation admission, and fails readiness. Missed schedule occurrences have no history or replay, and no-match
-ticks have no per-second logs. See [schedules](../reference/automation-schedules.md)
-and [Automation ownership](../../internal/modules/automations/README.md).
+recovery. Startup recovery interrupts every Run left running and reports each as
+its own `automation.run_completed` with status `interrupted`; there is no
+aggregate interruption record. A schedule-worker fault instead logs
+`core.automation_schedule_failed`, closes Automation admission, and fails
+readiness. History pruning logs `core.history_prune_failed` with
+`error_code=history_prune_failed` and the `module` whose pass failed. Missed
+schedule occurrences have no history or replay, and no-match ticks have no
+per-second logs. See [schedules](../reference/automation-schedules.md) and
+[Automation ownership](../../internal/modules/automations/README.md).
 
 Decision logs may carry canonical IDs, family, disposition/event, revision,
 status, and fixed codes. Never include definition JSON, Fact/Observation values,
 Command parameters, full subjects, raw envelopes, or upstream error text.
 
-`command.created` supplies an ID for lookup when the HTTP caller disconnects or gets an error. For running Commands it is deferred until execution returns, so diagnostic output cannot delay dispatch or the caller's cancellation handling; it may follow other Command records. Immediately rejected creations are logged before returning. Command history supplies the durable satisfied/rejected/timeout/interrupted outcome and linked Observation ID; no terminal log record is promised. Acceptance is **not** satisfaction: only committed linked Observation evidence satisfies a Command.
+`command.created` supplies an ID for lookup when the HTTP caller disconnects or gets an error. For running Commands it is deferred until execution returns, so diagnostic output cannot delay dispatch or the caller's cancellation handling; it may follow other Command records. Immediately rejected creations are logged before returning. Command history supplies the durable satisfied/rejected/timeout/interrupted outcome and linked Observation ID, and the repository's completion hook reports `command.completed` once the terminal record commits. A Command made terminal at creation therefore reports `command.completed` before `command.created`, because completion follows the commit while creation is logged after the repository returns. Acceptance is **not** satisfaction: only committed linked Observation evidence satisfies a Command.
 
 Silence is not current-health evidence. Reconnection does not prove upstream reconciliation or Entity availability. `/readyz` defines Core dependency readiness; Adapter and Entity reads describe their evidence. Logs do not reproduce those state machines or the lease-expiry grace sequence.
 
@@ -143,7 +151,7 @@ Missing provider counts are zero; OpenCode Go does not report cache writes.
 
 Module HTTP handlers diagnose unexpected management, read, admission, and response-mapping failures before rendering safe problems. Causes remain private until that decision and are not stored in returned problems after diagnosis. Application assembly injects component-scoped loggers; it installs no failure access logger or global Huma error factory.
 
-Existing owners take precedence. Command workers keep `command.execution_failed` for unexpected execution failures returned as `CommandExecutionError`. Manual Automation admission keeps its service-owned `automation.condition_state_corrupt` record. Agent turns keep `agent.turn_failed`; Agent HTTP owns only conversation operations and stream preflight. Notification HTTP remains its operation-error owner. These paths produce no second HTTP diagnostic for the same owned failure. Durable rejected or uncertain outcomes retain their existing API representation rather than becoming generic failures.
+Existing owners take precedence. Command workers keep `command.execution_failed` for unexpected execution failures returned as `CommandExecutionError`. Manual Automation admission keeps its service-owned `automation.condition_state_corrupt` record. Agent turns keep `agent.turn_failed` for faults and report `agent.turn_completed` for every finished turn; Agent HTTP owns only conversation operations and stream preflight. Notification HTTP remains its operation-error owner. These paths produce no second HTTP diagnostic for the same owned failure. Durable rejected or uncertain outcomes retain their existing API representation rather than becoming generic failures.
 
 Expected request cancellation requires an ended owner and a single-cause wrapping chain ending in that owner's exact context error. A joined or unrelated operational fault remains diagnostic even after caller cancellation. This affects diagnostic silence, not public HTTP status, receipt, or cancellation contracts.
 
@@ -154,7 +162,7 @@ Expected request cancellation requires an ended owner and a single-cause wrappin
 - Write whole, stable lower-case dotted `event` literals with short messages. Add existing canonical IDs and safe typed/fixed codes where useful. Omit unknown fields.
 - Always use context-aware slog methods with the actual operation context, including asynchronous work. Do not carry loggers in context or attach trace or span IDs at the call site: while a span is recording, the shared handler adds `trace_id` and `span_id` to every record (see [Telemetry](telemetry.md)); exported log records carry trace context natively.
 - **Do not add logging-only state:** no health/readiness snapshots, retry counters or warned-class sets, recovery flags, timing loops, or channels enforcing log ordering. Log ordinary retries at Debug; use existing successful boundaries for milestones. The one exception is telemetry's own export health in `internal/process/telemetry`, which counts failed exports so a dead pipeline is visible; see [Telemetry](telemetry.md).
-- Preserve business behavior, cancellation, deadlines, waiter ordering, fencing, and persistence. Do not add repository reads or private terminal-outcome plumbing just for diagnostics.
+- Preserve business behavior, cancellation, deadlines, waiter ordering, fencing, and persistence. Do not add repository reads or private terminal-outcome plumbing just for diagnostics. Durable terminal outcomes are reported only through each module's transaction-helper completion hook, which records after a successful commit and only for rows the transaction changed; never log a completion from a worker, handler, or service. An Agent turn is the exception: it has no durable record, so the Agent service owns `agent.turn_completed` and reports live turns only.
 - Emit success only after the owning operation succeeds. Normal cancellation is not an Error; diagnose swallowed unexpected failures safely where recovery decisions occur.
 - Never log credentials, token paths/contents, authorization headers, full config, upstream URLs, full subjects/topics, bodies, raw envelopes, parameters, or State—even at Debug. Prefer canonical IDs and available counts over vendor identities/display names.
 - Unknown error strings can contain secrets or rejected values. Use fixed codes and safe stage/operation metadata, not raw errors or regex redaction. NATS asynchronous errors must also pass through a safe handler.
@@ -176,6 +184,6 @@ commandLogger.DebugContext(ctx, "dispatching command",
 )
 ```
 
-`With` creates a child without mutating its parent. Do not repeat inherited keys, introduce logger-in-context plumbing, or add a helper solely to wrap one log call. Dynamic attribute lists use `[]slog.Attr` with `LogAttrs`.
+`With` creates a child without mutating its parent. Do not repeat inherited keys, introduce logger-in-context plumbing, or add a helper solely to wrap one log call, except a module's required completion hook, which is the only completion-event owner. Dynamic attribute lists use `[]slog.Attr` with `LogAttrs`.
 
 Log captures still contain household identity metadata. Keep them outside the repository and review before sharing. When telemetry is on, the same records are also exported over OTLP; see [Telemetry](telemetry.md). Log rotation, sampling, and HTTP access logging remain outside scope.

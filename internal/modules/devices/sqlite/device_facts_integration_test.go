@@ -35,7 +35,7 @@ func TestAcceptedObservationCommitsExactlyOnePendingDeviceFact(t *testing.T) {
 	catalog := firstLightCatalog(t)
 	coreCommitTime := time.Date(2026, 9, 1, 12, 0, 2, 0, time.UTC)
 	observedAt := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	notifier := &recordingDeviceFactNotifier{}
 	service := newTestService(repository, nil, catalog, devices.Dependencies{
 		DeviceFacts: notifier,
@@ -177,7 +177,7 @@ func TestAcceptedEntityEventCommitsExactlyOnePendingDeviceFact(t *testing.T) {
 	catalog := firstLightCatalog(t)
 	recordedAt := time.Date(2026, 9, 1, 12, 0, 1, 0, time.UTC)
 	receivedAt := time.Date(2026, 9, 1, 12, 0, 0, 500_000_000, time.UTC)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	notifier := &recordingDeviceFactNotifier{}
 	service := newTestService(repository, nil, catalog, devices.Dependencies{
 		DeviceFacts: notifier,
@@ -272,7 +272,7 @@ func TestPendingDeviceFactsKeepOneEnqueueOrderAcrossFamilies(t *testing.T) {
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
 	recordedAt := time.Date(2026, 9, 1, 12, 0, 1, 0, time.UTC)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	notifier := &recordingDeviceFactNotifier{}
 	service := newTestService(repository, nil, catalog, devices.Dependencies{
 		DeviceFacts: notifier,
@@ -525,7 +525,7 @@ func TestDeviceFactIdentityFailureRollsBackEvidence(t *testing.T) {
 			t.Parallel()
 			database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 			catalog := firstLightCatalog(t)
-			repository := newDeviceRepository(database, catalog, test.generator)
+			repository := newDeviceRepository(database, catalog, test.generator, devices.DiscardCommandCompleted)
 			notifier := &recordingDeviceFactNotifier{}
 			service := newTestService(repository, nil, catalog, devices.Dependencies{
 				DeviceFacts: notifier,
@@ -576,7 +576,7 @@ func TestDeviceFactIdentityFailureRollsBackEvidence(t *testing.T) {
 		catalog := firstLightCatalog(t)
 		repository := newDeviceRepository(database, catalog, func() (devices.DeviceFactID, error) {
 			return "", mintErr
-		})
+		}, devices.DiscardCommandCompleted)
 		service := newTestService(repository, nil, catalog, devices.Dependencies{
 			Now: func() time.Time { return observedAt },
 		})
@@ -604,7 +604,7 @@ func TestCommandLifecycleQueuesNoDeviceFact(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	notifier := &recordingDeviceFactNotifier{}
 	// Rejecting dispatch is what makes the Command terminal, so the sender seam
 	// is wired before the Service is built.
@@ -651,7 +651,7 @@ func TestListPendingDeviceFactsFaultsCorruptRowAndRetriesReadFailure(t *testing.
 	t.Run("corrupt row is permanent and preserved", func(t *testing.T) {
 		t.Parallel()
 		database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-		repository := NewDeviceRepository(database, nil)
+		repository := NewDeviceRepository(database, nil, devices.DiscardCommandCompleted)
 		observedAt := "2026-09-01T12:00:00Z"
 		if _, err := database.ExecContext(
 			context.Background(), insertStatement,
@@ -686,7 +686,7 @@ func TestListPendingDeviceFactsFaultsCorruptRowAndRetriesReadFailure(t *testing.
 	t.Run("storage read failure is transient", func(t *testing.T) {
 		t.Parallel()
 		database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-		repository := NewDeviceRepository(database, nil)
+		repository := NewDeviceRepository(database, nil, devices.DiscardCommandCompleted)
 		if err := database.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -719,7 +719,7 @@ func TestListPendingDeviceFactsReturnsThePrefixOlderThanACorruptRow(t *testing.T
 		committedAt   = "2026-09-01T12:00:00Z"
 	)
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	repository := NewDeviceRepository(database, nil)
+	repository := NewDeviceRepository(database, nil, devices.DiscardCommandCompleted)
 	insertRow := func(factID string, sourceID string) {
 		t.Helper()
 		if _, err := database.ExecContext(

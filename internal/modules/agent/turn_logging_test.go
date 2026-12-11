@@ -3,7 +3,10 @@ package agent //nolint:testpackage // Tests drive the real service with a fake m
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -77,5 +80,53 @@ func TestModelFailureNamesOriginsWithoutProviderText(t *testing.T) {
 				t.Fatalf("modelFailureAttrs(%v) = %v, want model_failure=%s", testCase.err, attrs, testCase.want)
 			}
 		})
+	}
+}
+
+// logRecords decodes captured JSON log lines so a test can find records by
+// event. A turn reports its fault diagnostic and its completion separately.
+func logRecords(t *testing.T, raw string) []map[string]any {
+	t.Helper()
+	records := []map[string]any{}
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	for {
+		record := map[string]any{}
+		err := decoder.Decode(&record)
+		if errors.Is(err, io.EOF) {
+			return records
+		}
+		if err != nil {
+			t.Fatalf("decode log records %q: %v", raw, err)
+		}
+		records = append(records, record)
+	}
+}
+
+// recordWithEvent returns the one record with event, failing when it is absent.
+func recordWithEvent(t *testing.T, raw, event string) map[string]any {
+	t.Helper()
+	var found map[string]any
+	for _, record := range logRecords(t, raw) {
+		if record["event"] != event {
+			continue
+		}
+		if found != nil {
+			t.Fatalf("more than one %s record in %q", event, raw)
+		}
+		found = record
+	}
+	if found == nil {
+		t.Fatalf("no %s record in %q", event, raw)
+	}
+	return found
+}
+
+// assertNoRecordWithEvent fails when a captured log contains event.
+func assertNoRecordWithEvent(t *testing.T, raw, event string) {
+	t.Helper()
+	for _, record := range logRecords(t, raw) {
+		if record["event"] == event {
+			t.Fatalf("unexpected %s record in %q", event, raw)
+		}
 	}
 }

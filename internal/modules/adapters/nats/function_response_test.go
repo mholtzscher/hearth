@@ -30,12 +30,13 @@ func TestLateFunctionReplyCanProveNonExecutionButNotTimelyEffects(t *testing.T) 
 	}
 	invoker := &FunctionInvoker{validator: validator}
 	for _, scenario := range []struct {
-		status string
-		want   adapters.Evidence
+		status   string
+		want     adapters.Evidence
+		spanCode string
 	}{
-		{"not_executed", adapters.NotExecuted{ReasonCode: "adapter_busy"}},
-		{"failed", adapters.Unknown{ReasonCode: "outcome_timeout"}},
-		{"succeeded", adapters.Unknown{ReasonCode: "outcome_timeout"}},
+		{"not_executed", adapters.NotExecuted{ReasonCode: "adapter_busy"}, ""},
+		{"failed", adapters.Unknown{ReasonCode: "outcome_timeout"}, requestTimeoutCode},
+		{"succeeded", adapters.Unknown{ReasonCode: "outcome_timeout"}, requestTimeoutCode},
 	} {
 		t.Run(scenario.status, func(t *testing.T) {
 			t.Parallel()
@@ -66,15 +67,16 @@ func TestLateFunctionReplyCanProveNonExecutionButNotTimelyEffects(t *testing.T) 
 			if encodeErr != nil {
 				t.Fatal(encodeErr)
 			}
-			evidence := invoker.responseEvidence(
+			evidence, spanCode := invoker.responseEvidence(
 				invocation,
 				output,
 				testCorrelationID,
 				payload,
 				invocation.Deadline.Add(time.Millisecond),
 			)
-			if !reflect.DeepEqual(evidence, scenario.want) {
-				t.Fatalf("late evidence=%+v want=%+v", evidence, scenario.want)
+			if !reflect.DeepEqual(evidence, scenario.want) || spanCode != scenario.spanCode {
+				t.Fatalf("late evidence=%+v code=%q want=%+v code=%q",
+					evidence, spanCode, scenario.want, scenario.spanCode)
 			}
 		})
 	}

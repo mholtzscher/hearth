@@ -104,7 +104,7 @@ func startCore(t *testing.T) coreFixture {
 		t.Fatal(err)
 	}
 	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "core.db"))
-	repository := adapterssqlite.NewAdapterRepository(database)
+	repository := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	runtimes := adapters.NewService(adapterssqlite.AdapterStores(repository), adapters.Dependencies{})
 	sessions, err := adaptersnats.StartSessionServer(connection, validator, runtimes, runtimes, nil)
 	if err != nil {
@@ -126,7 +126,7 @@ func startCore(t *testing.T) coreFixture {
 	t.Cleanup(func() { _ = functionRegistrations.Close(context.Background()) })
 	service, err := notifications.NewService(
 		t.Context(),
-		notificationsqlite.NewRepository(database),
+		notificationsqlite.NewRepository(database, notifications.DiscardAttemptCompleted),
 		notificationnats.NewSender(connection, validator),
 	)
 	if err != nil {

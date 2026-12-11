@@ -15,7 +15,7 @@ func TestObservationTimestampsMatchStateAndFactsWithoutLosingPrecision(t *testin
 	t.Parallel()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{})
 	binding, err := service.Register(t.Context(), "simulator", testRuntimeID, validDomainRegistration())
 	if err != nil {
@@ -80,7 +80,7 @@ func TestCommandDiagnosticTimestampsPreserveBackwardClockCorrection(t *testing.T
 	t.Parallel()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{})
 	binding, err := service.Register(t.Context(), "simulator", testRuntimeID, validDomainRegistration())
 	if err != nil {

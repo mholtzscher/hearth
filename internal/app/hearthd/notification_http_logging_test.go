@@ -24,9 +24,6 @@ func TestNotificationHTTPUsesInjectedLogger(t *testing.T) {
 		&stubFunctions{},
 		&stubAgent{},
 		nil,
-		&stubDevices{},
-		&stubAutomations{},
-		&stubFunctions{},
 		newMCPServer(
 			&stubDevices{},
 			&stubAutomations{},

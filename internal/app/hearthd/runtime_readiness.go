@@ -14,11 +14,6 @@ import (
 	"github.com/mholtzscher/hearth/internal/process/lifecycle"
 )
 
-// ReadinessChecker reports whether the Core runtime can currently serve work.
-type ReadinessChecker interface {
-	Check(context.Context) error
-}
-
 // RuntimeReadiness checks Core infrastructure, resources, and consumer activity.
 type RuntimeReadiness struct {
 	database            *sql.DB
@@ -84,7 +79,9 @@ func (readiness *RuntimeReadiness) check(ctx context.Context, delivery bool) err
 		}
 	}
 	if err := readiness.database.PingContext(ctx); err != nil {
-		return readinessError{code: "sqlite_unavailable"}
+		// Keep the cause: a caller's deadline is its own reason, not proof
+		// SQLite is unavailable. The wrapped error stays private.
+		return readinessError{code: "sqlite_unavailable", err: err}
 	}
 	if !readiness.connection.IsConnected() {
 		return readinessError{code: "nats_disconnected"}
@@ -141,10 +138,16 @@ func (fault readinessError) Error() string {
 func (fault readinessError) Unwrap() error { return fault.err }
 
 // readinessReason returns the fixed code of a readiness failure, or
-// "unknown" for an error the check did not classify.
+// "unknown" for an error the check did not classify. A check that ran out of
+// its caller's budget reports readiness_timeout, because that says nothing
+// about the dependency it was reading.
 func readinessReason(err error) string {
-	if fault, ok := errors.AsType[readinessError](err); ok {
-		return fault.code
+	fault, ok := errors.AsType[readinessError](err)
+	if !ok {
+		return "unknown"
 	}
-	return "unknown"
+	if errors.Is(fault.err, context.DeadlineExceeded) {
+		return "readiness_timeout"
+	}
+	return fault.code
 }

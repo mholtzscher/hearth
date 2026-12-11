@@ -3,7 +3,7 @@
   "sourceId": "$traces",
   "where": "SpanAttributes['error.type'] != ''",
   "whereLanguage": "sql",
-  "select": "Timestamp, ServiceName, SpanName, Duration, TraceId, SpanId, SpanAttributes['error.type']",
+  "select": "Timestamp, ServiceName, SpanName, Duration, StatusCode, TraceId, SpanId, SpanAttributes['error.type']",
   "orderBy": "Timestamp DESC",
   "tags": [
     "hearth"

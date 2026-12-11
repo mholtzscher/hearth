@@ -40,15 +40,23 @@ func TestHistoryPruneSchedulerPrunesDeviceRetentions(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := devices.NewService(
-		testDeviceStores(devicessqlite.NewDeviceRepository(database, catalog), database),
-		nil, catalog,
+		testDeviceStores(
+			devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+			database,
+		),
+		nil,
+		catalog,
 		devices.Dependencies{ObservationRetention: 30 * 24 * time.Hour},
 	)
 	// The same pass bounds Automation history through the automations service.
 	// This fixture seeds no Automation rows, so the pass must not disturb the
 	// device retentions it also runs beside.
 	automationService := automations.NewService(
-		automationssqlite.NewAutomationRepository(database, automations.Dependencies{}),
+		automationssqlite.NewAutomationRepository(
+			database,
+			automations.Dependencies{},
+			automations.DiscardRunCompleted,
+		),
 		nil,
 		automations.Dependencies{HistoryRetention: 30 * 24 * time.Hour},
 	)

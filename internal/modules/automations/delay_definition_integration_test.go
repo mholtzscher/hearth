@@ -56,7 +56,7 @@ func TestServiceRejectsMalformedTypedDelaysBeforePersistence(t *testing.T) {
 				Repository: automationssqlite.NewAutomationRepository(
 					openAutomationDatabase(t),
 					runtimeTestDependencies(),
-				),
+					automations.DiscardRunCompleted),
 			}
 			service := automations.NewService(repository, newScriptedDevices(), runtimeTestDependencies())
 			definition := branchingFixture(t)

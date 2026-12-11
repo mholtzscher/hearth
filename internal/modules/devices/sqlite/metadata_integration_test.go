@@ -31,7 +31,7 @@ func TestMetadataPersistsPinsAndResetsAcrossRegistrationAndReopen(
 	database := openRegistrationDatabase(t, path)
 	catalog := firstLightCatalog(t)
 	now := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{Now: func() time.Time { return now }})
 	registration := validDomainRegistration()
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, registration)
@@ -71,7 +71,7 @@ func TestMetadataPersistsPinsAndResetsAcrossRegistrationAndReopen(
 		t.Fatal(err)
 	}
 	database = openMigratedDatabase(t, path)
-	repository = NewDeviceRepository(database, catalog)
+	repository = NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	view, err := repository.GetEntity(ctx, id)
 	if err != nil {
 		t.Fatal(err)
@@ -207,14 +207,18 @@ func TestMixedMetadataRollbackAndNoDeviceFacts(t *testing.T) {
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
 	now := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{Now: func() time.Time { return now }})
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := binding.Entities[0].EntityID
-	automationRepository := automationssqlite.NewAutomationRepository(database, automations.Dependencies{})
+	automationRepository := automationssqlite.NewAutomationRepository(
+		database,
+		automations.Dependencies{},
+		automations.DiscardRunCompleted,
+	)
 	automation, err := automationRepository.CreateAutomation(ctx, automations.Definition{
 		Name:    "Keep canonical references",
 		Enabled: true,
@@ -338,7 +342,7 @@ func TestDirectMetadataBoundaryNormalizesAndRejectsInvalidInput(t *testing.T) {
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
 	now := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{Now: func() time.Time { return now }})
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
 	if err != nil {
@@ -422,7 +426,7 @@ func TestNameOverrideMigrationDownUpPreservesAdapterMetadata(t *testing.T) {
 	}
 	catalog := firstLightCatalog(t)
 	now := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	if err = adapterRepository(repository).ClaimAdapterRuntime(ctx, testAdapterClaim("simulator", now)); err != nil {
 		t.Fatal(err)
 	}

@@ -35,7 +35,7 @@ func TestServiceNotificationLookupErrorsPreserveClassificationBeforeWrites(t *te
 				Repository: automationssqlite.NewAutomationRepository(
 					openAutomationDatabase(t),
 					runtimeTestDependencies(),
-				),
+					automations.DiscardRunCompleted),
 			}
 			stub := &definitionNotifications{destinations: map[notifications.DestinationID]notifications.Destination{
 				notificationDestination: {ID: notificationDestination},
@@ -75,7 +75,11 @@ func TestServiceNotificationReferencesPermitUnavailableButRejectMissingBeforeWri
 	t.Parallel()
 	ctx := context.Background()
 	repository := &delayDefinitionWrites{
-		Repository: automationssqlite.NewAutomationRepository(openAutomationDatabase(t), runtimeTestDependencies()),
+		Repository: automationssqlite.NewAutomationRepository(
+			openAutomationDatabase(t),
+			runtimeTestDependencies(),
+			automations.DiscardRunCompleted,
+		),
 	}
 	stub := &definitionNotifications{destinations: map[notifications.DestinationID]notifications.Destination{
 		notificationDestination: {ID: notificationDestination, Name: "Offline destination", Available: false},

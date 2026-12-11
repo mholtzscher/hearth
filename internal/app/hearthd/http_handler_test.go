@@ -35,6 +35,18 @@ func (readiness *testReadiness) Check(context.Context) error {
 	return readiness.err
 }
 
+// openCoreReadiness assembles the single readiness check over open dependency
+// and admission stubs, with agent as the only gate under test.
+func openCoreReadiness(agent OperationAdmissionChecker) *CoreReadiness {
+	return NewCoreReadiness(&testReadiness{}, &stubDevices{}, &stubAutomations{}, &stubFunctions{}, agent)
+}
+
+// readyCoreReadiness assembles the open dependency and admission stubs used by
+// HTTP surface tests that do not exercise readiness itself.
+func readyCoreReadiness() *CoreReadiness {
+	return NewCoreReadiness(&testReadiness{}, &stubDevices{}, &stubAutomations{}, &stubFunctions{}, &stubAgent{})
+}
+
 type stubDevices struct {
 	getEntity        func(context.Context, devices.EntityID) (devices.EntityWithState, error)
 	setEntityEnabled func(context.Context, devices.EntityID, bool) (devices.EntityWithState, error)
@@ -211,7 +223,8 @@ func TestHTTPHandlerServesHealthReadinessAndDeviceOperations(t *testing.T) {
 			TypeID: devices.EntityTypePowerV1, Support: devices.EntitySupport(`{"state":{},"operations":{"set":{}}}`),
 		}}, nil
 	}}
-	readiness := &testReadiness{}
+	base := &testReadiness{}
+	readiness := NewCoreReadiness(base, &stubDevices{}, &stubAutomations{}, &stubFunctions{}, &stubAgent{})
 	handler, api := newHTTPHandler(
 		nil,
 		stub,
@@ -221,9 +234,6 @@ func TestHTTPHandlerServesHealthReadinessAndDeviceOperations(t *testing.T) {
 		&stubFunctions{},
 		&stubAgent{},
 		readiness,
-		stub,
-		&stubAutomations{},
-		&stubFunctions{},
 		mcpapi.New(mcpapi.Config{Name: mcpName, Version: mcpVersion}), nil, household.Settings{},
 	)
 
@@ -233,7 +243,7 @@ func TestHTTPHandlerServesHealthReadinessAndDeviceOperations(t *testing.T) {
 	if response := appRequest(handler, "/readyz"); response.Code != http.StatusOK {
 		t.Fatalf("ready status = %d", response.Code)
 	}
-	readiness.err = errors.New("NATS disconnected")
+	base.err = errors.New("NATS disconnected")
 	if response := appRequest(handler, "/readyz"); response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("not-ready status = %d", response.Code)
 	}
@@ -264,10 +274,7 @@ func TestRuntimeOpenAPIContract(t *testing.T) {
 		&stubDevices{},
 		&stubFunctions{},
 		&stubAgent{},
-		&testReadiness{},
-		&stubDevices{},
-		&stubAutomations{},
-		&stubFunctions{},
+		readyCoreReadiness(),
 		mcpapi.New(
 			mcpapi.Config{Name: mcpName, Version: mcpVersion},
 		),
@@ -603,10 +610,7 @@ func TestMetadataPatchMediaTypeEnforcedBeforeDecoding(t *testing.T) {
 		&stubAutomations{},
 		&stubNotifications{}, stub,
 		&stubFunctions{}, &stubAgent{},
-		&testReadiness{},
-		stub,
-		&stubAutomations{},
-		&stubFunctions{}, mcpapi.New(mcpapi.Config{Name: mcpName, Version: mcpVersion}), nil, household.Settings{},
+		readyCoreReadiness(), mcpapi.New(mcpapi.Config{Name: mcpName, Version: mcpVersion}), nil, household.Settings{},
 	)
 	for _, path := range []string{"/v1/entities/" + string(testHTTPEntityID), "/v1/devices/" + string(testHTTPDeviceID)} {
 		for _, contentType := range []string{"", "application/json", "text/plain", "application/json-patch+json", "application/merge-patch+json; broken"} {
@@ -664,10 +668,7 @@ func TestRuntimeExposesAgentOperationsAndStream(t *testing.T) {
 		&stubDevices{},
 		&stubFunctions{},
 		agentOperations,
-		&testReadiness{},
-		&stubDevices{},
-		&stubAutomations{},
-		&stubFunctions{},
+		readyCoreReadiness(),
 		mcpapi.New(mcpapi.Config{Name: mcpName, Version: mcpVersion}), nil, household.Settings{},
 	)
 	for _, test := range []struct{ path, operationID string }{
@@ -739,10 +740,7 @@ func TestRuntimeReadinessRequiresOpenAgentAdmission(t *testing.T) {
 		&stubDevices{},
 		&stubFunctions{},
 		agentOperations,
-		&testReadiness{},
-		&stubDevices{},
-		&stubAutomations{},
-		&stubFunctions{},
+		openCoreReadiness(agentOperations),
 		mcpapi.New(mcpapi.Config{Name: mcpName, Version: mcpVersion}), nil, household.Settings{},
 	)
 	if response := appRequest(handler, "/readyz"); response.Code != http.StatusOK {
@@ -765,10 +763,7 @@ func TestRuntimeReadinessRequiresOpenAgentAdmission(t *testing.T) {
 		&stubDevices{},
 		&stubFunctions{},
 		nil,
-		&testReadiness{},
-		&stubDevices{},
-		&stubAutomations{},
-		&stubFunctions{},
+		openCoreReadiness(nil),
 		mcpapi.New(mcpapi.Config{Name: mcpName, Version: mcpVersion}), nil, household.Settings{},
 	)
 	if response := appRequest(absent, "/readyz"); response.Code != http.StatusServiceUnavailable {
@@ -791,9 +786,6 @@ func TestHTTPHandlerUsesStandardHumaValidationErrors(t *testing.T) {
 		&stubFunctions{},
 		&stubAgent{},
 		nil,
-		&stubDevices{},
-		&stubAutomations{},
-		&stubFunctions{},
 		mcpapi.New(mcpapi.Config{Name: mcpName, Version: mcpVersion}), nil, household.Settings{},
 	)
 	for _, test := range []struct {
@@ -840,9 +832,6 @@ func TestHTTPHandlerPreservesHumaErrorFactory(t *testing.T) {
 		&stubFunctions{},
 		&stubAgent{},
 		nil,
-		&stubDevices{},
-		&stubAutomations{},
-		&stubFunctions{},
 		mcpapi.New(mcpapi.Config{Name: mcpName, Version: mcpVersion}), nil, household.Settings{},
 	)
 	called = false

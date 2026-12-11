@@ -14,7 +14,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
@@ -150,7 +149,7 @@ func runWithOptions(
 	// serves HTTP. It stays out of ctx: workers started here must not become
 	// its children.
 	_, startup := otel.Tracer(coreTracerName).Start(ctx, "core.startup", trace.WithNewRoot())
-	defer func() { endStartupSpan(startup, runErr) }()
+	defer endStartupSpan(startup)
 	// Take ownership before validation so even early startup failures release
 	// a listener supplied by the caller.
 	if options.httpListener != nil {
@@ -173,6 +172,8 @@ func runWithOptions(
 	coreLogger := logger.With(slog.String("component", "core"))
 	devicesLogger := logger.With(slog.String("component", "devices"))
 	automationsLogger := logger.With(slog.String("component", "automations"))
+	adaptersLogger := logger.With(slog.String("component", "adapters"))
+	notificationsLogger := logger.With(slog.String("component", "notifications"))
 	agentLogger := logger.With(slog.String("component", "agent"))
 	natsLogger := logger.With(slog.String("component", "nats"))
 	shutdown := &coreShutdown{
@@ -198,10 +199,14 @@ func runWithOptions(
 		return failStage("migrate_database", err)
 	}
 	logStartupStage(ctx, coreLogger, startup, "database_migrated")
-	repository := devicessqlite.NewDeviceRepository(database, catalog)
-	adapterRepository := adapterssqlite.NewAdapterRepository(database)
+	repository := devicessqlite.NewDeviceRepository(
+		database, catalog, devices.NewCommandCompleted(devicesLogger),
+	)
+	adapterRepository := adapterssqlite.NewAdapterRepository(
+		database, adapters.NewInvocationCompleted(adaptersLogger),
+	)
 	adapterService := adapters.NewService(adapterssqlite.AdapterStores(adapterRepository), adapters.Dependencies{
-		Logger: logger.With(slog.String("component", "adapters")),
+		Logger: adaptersLogger,
 		// Retirement's ownership count reads Devices-owned tables through Devices' repository.
 		Ownership: repository,
 	})
@@ -216,7 +221,7 @@ func runWithOptions(
 	// Interrupt Automation Runs before opening transports, so stale Runs cannot
 	// advance. The service is constructed later; recovery needs only the repository.
 	automationRepository := automationssqlite.NewAutomationRepository(
-		database, automations.Dependencies{},
+		database, automations.Dependencies{}, automations.NewRunCompleted(automationsLogger),
 	)
 	if err := automationRepository.ResetPendingHeldStates(ctx); err != nil {
 		return failStage("reset_held_states", fmt.Errorf("reset pending held states: %w", err))
@@ -226,10 +231,6 @@ func runWithOptions(
 	); err != nil {
 		return failStage("interrupt_automations", fmt.Errorf("interrupt active automation runs: %w", err))
 	}
-	automationsLogger.WarnContext(ctx, "automation runs interrupted",
-		slog.String("event", "automation.run_interrupted"),
-		slog.String("reason", automations.FailureCoreRestarted),
-	)
 	logStartupStage(ctx, coreLogger, startup, "active_automation_runs_interrupted")
 
 	connection, connectErr := connectCoreNATS(ctx, config.NATSURL, natsLogger)
@@ -314,7 +315,9 @@ func runWithOptions(
 	// never resends interrupted attempts. Later write failures affect only their
 	// own attempts, not module admission or shared dependency readiness.
 	notificationService, notificationErr := notifications.NewService(ctx,
-		notificationssqlite.NewRepository(database), notificationsnats.NewSender(connection, validator))
+		notificationssqlite.NewRepository(database, notifications.NewAttemptCompleted(notificationsLogger)),
+		notificationsnats.NewSender(connection, validator),
+	)
 	if notificationErr != nil {
 		return mapStartupCancellation(ctx, failStage("recover_notifications", notificationErr))
 	}
@@ -543,11 +546,14 @@ func runWithOptions(
 		relay:     healthRelay,
 		consumer:  healthConsumer,
 	}
+	coreReadiness := NewCoreReadiness(
+		publicReadiness, service, automationService, functionService, agentService,
+	)
 	metricsRegistration, metricsErr := registerCoreMetrics(coreMetricSources{
 		deviceFacts:   repository.DeviceFactBacklog,
 		healthUpdates: adapterRepository.HealthUpdateBacklog,
 		jetstream:     js,
-		readiness:     publicReadiness,
+		readiness:     coreReadiness,
 		adapters:      adapterService,
 		now:           time.Now,
 	})
@@ -563,10 +569,7 @@ func runWithOptions(
 		adapterService,
 		functionService,
 		agentService,
-		publicReadiness,
-		service,
-		automationService,
-		functionService,
+		coreReadiness,
 		mcpServer,
 		dashboardService, householdSettings,
 	)
@@ -637,20 +640,11 @@ func serveHTTP(
 	}
 }
 
-// endStartupSpan marks a startup that failed before serving with its stage as
-// error.type and ends the span. After Core serves, the span has already ended
-// and this does nothing.
-func endStartupSpan(startup trace.Span, err error) {
+// endStartupSpan ends a startup that failed before serving. After Core serves,
+// the span has already ended and this does nothing.
+func endStartupSpan(startup trace.Span) {
 	if !startup.IsRecording() {
 		return
-	}
-	if err != nil {
-		code := "startup_failed"
-		if stageErr, ok := errors.AsType[*runStageError](err); ok {
-			code = stageErr.stage
-		}
-		startup.SetAttributes(attribute.String("error.type", code))
-		startup.SetStatus(codes.Error, code)
 	}
 	startup.End()
 }

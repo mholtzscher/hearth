@@ -19,7 +19,7 @@ func TestPruneHistoryKeepsCurrentStateAnchorAndFreshEntityEvents(t *testing.T) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	sweepTime := time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC)
 	now := sweepTime
 	service := newTestService(repository, nil, catalog, devices.Dependencies{

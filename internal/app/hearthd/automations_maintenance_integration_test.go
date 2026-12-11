@@ -39,12 +39,20 @@ func TestHistoryPruneSchedulerPrunesAutomationHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	deviceService := devices.NewService(
-		testDeviceStores(devicessqlite.NewDeviceRepository(database, catalog), database),
-		nil, catalog,
+		testDeviceStores(
+			devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+			database,
+		),
+		nil,
+		catalog,
 		devices.Dependencies{ObservationRetention: 30 * 24 * time.Hour},
 	)
 	automationService := automations.NewService(
-		automationssqlite.NewAutomationRepository(database, automations.Dependencies{}),
+		automationssqlite.NewAutomationRepository(
+			database,
+			automations.Dependencies{},
+			automations.DiscardRunCompleted,
+		),
 		nil,
 		automations.Dependencies{HistoryRetention: 30 * 24 * time.Hour},
 	)

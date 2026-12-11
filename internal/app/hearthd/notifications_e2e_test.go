@@ -157,7 +157,8 @@ func TestNotificationProductionAssembly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = database.Close() }()
-	saved, err := notificationssqlite.NewRepository(database).GetAttempt(ctx, notifications.AttemptID(a.ID))
+	saved, err := notificationssqlite.NewRepository(database, notifications.DiscardAttemptCompleted).
+		GetAttempt(ctx, notifications.AttemptID(a.ID))
 	if err != nil || saved.ID != notifications.AttemptID(a.ID) || saved.Outcome != notifications.Accepted ||
 		saved.DestinationID != notifications.DestinationID(id) || saved.DestinationName != "Home" ||
 		saved.Message != (notifications.Message{Text: "production assembly"}) ||

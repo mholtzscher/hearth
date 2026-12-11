@@ -53,7 +53,7 @@ func (repo *AutomationRepository) AdmitDeviceFact(
 	}
 	summary := automations.CloneDeviceFact(fact)
 	var result automations.AdmissionResult
-	err := repo.transaction(ctx, func(queries *dbsqlc.Queries) error {
+	err := repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
 		plans, err := repo.planDeviceFact(ctx, queries, fact, summary, snapshot, admittedAt, startupAt)
 		if err != nil {
 			return err
@@ -83,7 +83,7 @@ func (repo *AutomationRepository) AdmitManualRun(
 		return nil, errors.New("automation admission time is required")
 	}
 	var result automations.ManualAdmissionResult
-	err := repo.transaction(ctx, func(queries *dbsqlc.Queries) error {
+	err := repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
 		return repo.admitManualRun(ctx, queries, input, snapshot, admittedAt, &result)
 	})
 	if err != nil {

@@ -3,7 +3,6 @@ package automations
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"sync"
 	"time"
 
@@ -95,16 +94,8 @@ func (service *Service) ResetPendingHeldStates(ctx context.Context) error {
 	return service.repository.ResetPendingHeldStates(ctx)
 }
 
-// InterruptActiveRuns marks running Runs and Steps interrupted on restart.
+// InterruptActiveRuns marks running Runs and Steps interrupted on restart. The
+// repository reports each interrupted Run through its completion hook.
 func (service *Service) InterruptActiveRuns(ctx context.Context, at time.Time) error {
-	if err := service.repository.InterruptActiveRuns(ctx, at, FailureCoreRestarted); err != nil {
-		return err
-	}
-	service.dependencies.Logger.WarnContext(
-		ctx,
-		"automation runs interrupted",
-		slog.String("event", "automation.run_interrupted"),
-		slog.String("reason", FailureCoreRestarted),
-	)
-	return nil
+	return service.repository.InterruptActiveRuns(ctx, at, FailureCoreRestarted)
 }

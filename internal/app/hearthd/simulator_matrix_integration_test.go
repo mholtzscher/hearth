@@ -147,7 +147,7 @@ func newSimulatorMatrixHarness(
 	if err != nil {
 		t.Fatal(err)
 	}
-	harness.repository = devicessqlite.NewDeviceRepository(harness.database, catalog)
+	harness.repository = devicessqlite.NewDeviceRepository(harness.database, catalog, devices.DiscardCommandCompleted)
 
 	harness.server = natstest.StartServer(t)
 	harness.connection, err = natsgo.Connect(harness.server.ClientURL())
@@ -248,10 +248,7 @@ func newSimulatorMatrixHarness(
 		&stubNotifications{},
 		adapterServiceForTest(harness.database),
 		&stubFunctions{}, &stubAgent{},
-		nil,
-		harness.service,
-		&stubAutomations{},
-		&stubFunctions{}, mcpapi.New(mcpapi.Config{Name: mcpName, Version: mcpVersion}), nil, household.Settings{},
+		nil, mcpapi.New(mcpapi.Config{Name: mcpName, Version: mcpVersion}), nil, household.Settings{},
 	)
 	harness.httpServer = httptest.NewServer(httpHandler)
 

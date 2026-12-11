@@ -31,7 +31,7 @@ func registerSnapshotEntities(
 ) (*devices.Service, devices.EntityID, devices.EntityID) {
 	t.Helper()
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(
 		repository,
 		nil,

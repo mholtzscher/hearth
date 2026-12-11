@@ -9,8 +9,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mholtzscher/hearth/internal/modules/notifications"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
@@ -41,6 +39,28 @@ const (
 	transportError  = "transport_error"
 	outcomeTimeout  = "outcome_timeout"
 )
+
+// requestTimeoutCode is the boundary code for a request that reached its
+// deadline.
+const requestTimeoutCode = "request_timeout"
+
+// requestSpanCode maps a NATS request failure to the boundary's own fixed
+// code. An owner-context cancellation ends the operation rather than failing
+// it, so the span records nothing.
+func requestSpanCode(err error) string {
+	switch {
+	case err == nil, errors.Is(err, context.Canceled):
+		return ""
+	case errors.Is(err, natsgo.ErrDisconnected):
+		return "nats_disconnected"
+	case errors.Is(err, natsgo.ErrNoResponders):
+		return "no_responders"
+	case errors.Is(err, natsgo.ErrTimeout), errors.Is(err, context.DeadlineExceeded):
+		return requestTimeoutCode
+	default:
+		return "request_failed"
+	}
+}
 
 func NewSender(connection *natsgo.Conn, validator *contractsv1.Validator) *Sender {
 	return &Sender{connection: connection, validator: validator}
@@ -91,34 +111,36 @@ func (s *Sender) Send(ctx context.Context, a notifications.Attempt) notification
 		),
 		attribute.String("hearth.adapter.id", a.Route.AdapterID),
 	)
-	defer span.End()
-	evidence := s.exchange(bounded, request, a, id, correlationID)
-	recordClientOutcome(span, string(evidence.Outcome), evidence.Outcome != notifications.Accepted, evidence.ReasonCode)
+	evidence, spanFailure := s.exchange(bounded, request, a, id, correlationID)
+	natswire.EndSpan(span, spanFailure)
 	return evidence
 }
 
-// exchange sends one request and maps its reply to Evidence.
+// exchange sends one request and maps its reply to Evidence. The second result
+// is the request boundary's own code for the span when Core cannot trust the
+// reply; a modeled Notification outcome records nothing on the span.
 func (s *Sender) exchange(
 	bounded context.Context, request *natsgo.Msg, a notifications.Attempt, id, correlationID string,
-) notifications.Evidence {
+) (notifications.Evidence, string) {
 	response, err := s.connection.RequestMsgWithContext(bounded, request)
 	if errors.Is(err, natsgo.ErrNoResponders) {
-		return notifications.Evidence{Outcome: notifications.NotSent, ReasonCode: "destination_unavailable"}
+		return notifications.Evidence{Outcome: notifications.NotSent, ReasonCode: "destination_unavailable"},
+			requestSpanCode(err)
 	}
 	if err != nil {
 		reason := transportError
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, natsgo.ErrTimeout) {
 			reason = outcomeTimeout
 		}
-		return notifications.Evidence{Outcome: notifications.Unknown, ReasonCode: reason}
+		return notifications.Evidence{Outcome: notifications.Unknown, ReasonCode: reason}, requestSpanCode(err)
 	}
 	if !time.Now().Before(a.Deadline) {
-		return notifications.Evidence{Outcome: notifications.Unknown, ReasonCode: outcomeTimeout}
+		return notifications.Evidence{Outcome: notifications.Unknown, ReasonCode: outcomeTimeout}, requestTimeoutCode
 	}
 	wire, err := natswire.Decode[sendResponse](s.validator, contractsv1.NotificationSendResponseSchemaID, response.Data)
 	if err != nil || wire.CorrelationID != correlationID || wire.CausationID == nil || *wire.CausationID != id ||
 		wire.Data.AttemptID != id {
-		return notifications.Evidence{Outcome: notifications.Unknown, ReasonCode: invalidResponse}
+		return notifications.Evidence{Outcome: notifications.Unknown, ReasonCode: invalidResponse}, invalidResponse
 	}
 	e := notifications.Evidence{
 		Outcome:    notifications.Outcome(wire.Data.Outcome),
@@ -126,22 +148,7 @@ func (s *Sender) exchange(
 		Receipt:    wire.Data.Receipt,
 	}
 	if notifications.ValidateEvidence(e) != nil {
-		return notifications.Evidence{Outcome: notifications.Unknown, ReasonCode: invalidResponse}
+		return notifications.Evidence{Outcome: notifications.Unknown, ReasonCode: invalidResponse}, invalidResponse
 	}
-	return e
-}
-
-// recordClientOutcome adds the Evidence outcome to the request span. A
-// failure's reason code sets error.type; transport faults, where Core cannot
-// trust any reply, also fail the span.
-func recordClientOutcome(span trace.Span, outcome string, failed bool, reasonCode string) {
-	span.SetAttributes(attribute.String("hearth.outcome", outcome))
-	if !failed || reasonCode == "" {
-		return
-	}
-	span.SetAttributes(attribute.String("error.type", reasonCode))
-	switch reasonCode {
-	case transportError, outcomeTimeout, invalidResponse, "destination_unavailable":
-		span.SetStatus(codes.Error, reasonCode)
-	}
+	return e, ""
 }

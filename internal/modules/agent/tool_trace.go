@@ -41,6 +41,40 @@ type turnTrace struct {
 	final          *schema.Message
 	// asked is set once an ask_user call succeeds; the turn then ends.
 	asked bool
+	// bridgedTools names the configured tools that call Hearth's MCP catalog
+	// over the in-memory bridge. Their tools/call boundary span is the only
+	// span for a call, so no agent.tool span duplicates it.
+	bridgedTools map[string]struct{}
+	// inputTokens and outputTokens total the usage the provider reported for
+	// this turn's model calls.
+	inputTokens  int64
+	outputTokens int64
+}
+
+// recordUsage adds one model response's token counts to the turn totals.
+func (trace *turnTrace) recordUsage(input, output int) {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	trace.inputTokens += int64(input)
+	trace.outputTokens += int64(output)
+}
+
+// usage returns the turn's accumulated provider token totals.
+func (trace *turnTrace) usage() (int64, int64) {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	return trace.inputTokens, trace.outputTokens
+}
+
+// toolCallSpan starts agent.tool for a native tool call and returns end to stop
+// it. A call bridged to the MCP catalog already has its tools/call span, which
+// stays the only span for that call.
+func toolCallSpan(ctx context.Context, trace *turnTrace, name string) (context.Context, func()) {
+	if _, bridged := trace.bridgedTools[name]; bridged {
+		return ctx, func() {}
+	}
+	ctx, span := startToolSpan(ctx, name)
+	return ctx, func() { span.End() }
 }
 
 func (trace *turnTrace) questionAsked() bool {
@@ -109,9 +143,9 @@ func (trace *turnTrace) WrapInvokableToolCall(
 		}()
 
 		status := &toolResultStatus{}
-		toolContext, span := startToolSpan(ctx, call.Name)
+		toolContext, endTool := toolCallSpan(ctx, trace, call.Name)
 		output, err := endpoint(context.WithValue(toolContext, toolResultStatusKey{}, status), arguments, options...)
-		endToolSpan(span, err, status.modeledFailure)
+		endTool()
 		result := output
 		if err != nil {
 			trace.recordFailure(ctx, err)

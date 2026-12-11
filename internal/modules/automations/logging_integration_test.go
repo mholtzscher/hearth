@@ -158,7 +158,9 @@ func TestAutomationDecisionLogsCarryNoSensitiveMaterial(t *testing.T) {
 	writer, logger := newAutomationLogSink()
 	dependencies := fixedAutomationLogDependencies(logger)
 	scripted := newScriptedDevices()
-	repository := automationssqlite.NewAutomationRepository(openAutomationDatabase(t), dependencies)
+	repository := automationssqlite.NewAutomationRepository(
+		openAutomationDatabase(t), dependencies, automations.NewRunCompleted(logger),
+	)
 	service := automations.NewService(repository, scripted, dependencies)
 
 	const (
@@ -273,7 +275,6 @@ func TestAutomationDecisionLogsCarryNoSensitiveMaterial(t *testing.T) {
 		"automation.deleted",
 		"automation.run_started",
 		"automation.run_completed",
-		"automation.run_interrupted",
 		"automation.skipped",
 		"automation.executor_fault",
 	} {

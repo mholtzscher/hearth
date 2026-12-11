@@ -18,7 +18,7 @@ func (repo *AutomationRepository) CompleteRun(ctx context.Context, completion au
 	if err := automations.ValidateRunCompletion(completion); err != nil {
 		return err
 	}
-	return repo.transaction(ctx, func(queries *dbsqlc.Queries) error {
+	return repo.transaction(ctx, func(queries *dbsqlc.Queries, collector *runCollector) error {
 		parent, err := runningExecutionParent(ctx, queries, completion.RunID)
 		if err != nil {
 			return err
@@ -41,7 +41,7 @@ func (repo *AutomationRepository) CompleteRun(ctx context.Context, completion au
 		); err != nil {
 			return err
 		}
-		return completeExecutionRun(ctx, queries, completion.RunID, completion.Outcome, completedAt)
+		return completeExecutionRun(ctx, queries, collector, completion.RunID, completion.Outcome, completedAt)
 	})
 }
 
@@ -76,14 +76,21 @@ func (repo *AutomationRepository) interruptEvidence(
 	reason string,
 ) error {
 	completed := sql.NullString{String: encodeAutomationTimestamp(at), Valid: true}
-	return repo.transaction(ctx, func(queries *dbsqlc.Queries) error {
+	return repo.transaction(ctx, func(queries *dbsqlc.Queries, collector *runCollector) error {
 		if err := queries.InterruptStepExecutions(ctx, dbsqlc.InterruptStepExecutionsParams{
 			Scope: scope, CompletedAt: completed, Reason: reason,
 		}); err != nil {
 			return err
 		}
-		return queries.InterruptRuns(ctx, dbsqlc.InterruptRunsParams{
+		rows, err := queries.InterruptRuns(ctx, dbsqlc.InterruptRunsParams{
 			Scope: scope, CompletedAt: completed, Reason: sql.NullString{String: reason, Valid: true},
 		})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			reportFinalizedRun(interruptedRun(row), collector)
+		}
+		return nil
 	})
 }

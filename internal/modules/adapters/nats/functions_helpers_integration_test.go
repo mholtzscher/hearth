@@ -80,7 +80,7 @@ func newFunctionWireFixture(t *testing.T) functionWireFixture {
 		t.Fatal(err)
 	}
 	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "hearth.db"))
-	repository := adapterssqlite.NewAdapterRepository(database)
+	repository := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	at := time.Now().UTC()
 	const runtime = adapters.RuntimeID("run_01890f47-7a6b-7c4d-8e9f-0123456789ab")
 	const revision = adapters.CatalogID("afc_01890f47-7a6b-7c4d-8e9f-0123456789ab")

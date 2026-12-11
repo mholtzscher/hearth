@@ -83,7 +83,7 @@ func TestRunConnectsNATSAndMosquitto(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository := devicessqlite.NewDeviceRepository(database, catalog)
+	repository := devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	validator, err := contractsv1.Compile()
 	if err != nil {
 		t.Fatal(err)

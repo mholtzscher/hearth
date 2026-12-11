@@ -39,36 +39,52 @@ check its `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` first.
 1. Call `clickstack_service_health` with `spanKind: "all"`. The default covers
    only server spans and misses client, producer, and consumer spans, including
    Adapter HTTP and publish spans and Runs.
-2. Count faults by `ServiceName` and `SpanName` with the filter
-   `StatusCode:"Error"`, then all failures, including modeled rejections such as
-   4xx, with `SpanAttributes.error.type:*`. Add p95 `Duration` by `SpanName` to
-   find the operation that regressed.
+2. Count boundary faults by `ServiceName` and `SpanName` with the filter
+   `StatusCode:"Error"`, then every boundary code, including a modeled one such
+   as a 4xx, with `SpanAttributes.error.type:*`. Error status appears only at a
+   transport or system boundary; a failed SQLite statement records only
+   `error.type`. A rejected domain operation is not a span fault. Add p95
+   `Duration` by `SpanName` to find the operation that regressed.
 3. Read the state metrics, or open the `Hearth health` dashboard:
    `hearth.core.ready` with `hearth.readiness.reason`, `hearth.adapter.health`,
-   `hearth.outbox.oldest_age`, `hearth.nats.consumer.pending`, and
-   `hearth.ingest.lag`.
+   `hearth.outbox.oldest_age`, `hearth.nats.consumer.pending`,
+   `hearth.ingest.lag`, and the outcome counters `hearth.commands`,
+   `hearth.automation.runs`, `hearth.function.invocations`,
+   `hearth.notification.attempts`, and `hearth.agent.turns`, grouped by
+   `hearth.status` and the failure or reason code.
 
 Done when you can say healthy, or name the failing operation, metric, or
-Adapter and continue at step 3 with its entry span.
+Adapter and continue at step 3 from its completion event, counter, or entry
+span.
 
 ## 3. Find the trace
 
-Pick the entry point of the slow or failing operation:
+Pick the start that matches the question. An outcome question starts from the
+completion event in Logs, or from its counter, and then follows the event's
+`TraceId`. Query Logs with `clickstack_search` and `whereLanguage: "sql"`. A
+latency question starts on the operation's span in Traces.
 
-| Operation | Trace filter (Lucene) |
+| Operation | Start |
 | --- | --- |
-| HTTP or dashboard request | `ServiceName:"hearthd" AND SpanName:"<METHOD> <route>"` |
-| Command | `SpanName:"devices.execute_command" AND SpanAttributes.hearth.command.id:"cmd_…"` |
-| Automation Run | `SpanName:"automations.run" AND SpanAttributes.hearth.automation.run.id:"arn_…"` |
-| MCP tool call | `SpanName:"tools/call <tool>"`, such as `tools/call execute_entity_command` |
-| Agent turn | `SpanName:"agent.turn" AND SpanAttributes.hearth.agent.conversation.id:"…"` |
-| Adapter handling a Core request | `ServiceName:"hearth-adapter-…" AND SpanName:("adapter.command.handle" OR "adapter.function.handle" OR "adapter.notification.handle")` |
-| Any failure | `SpanAttributes.error.type:*`, narrowed by `ServiceName` or `SpanName` |
+| Command outcome | Logs (SQL): `LogAttributes['event'] = 'command.completed' AND LogAttributes['command_id'] = 'cmd_…'` |
+| Command latency | Traces (Lucene): `SpanName:"devices.execute_command" AND SpanAttributes.hearth.command.id:"cmd_…"` |
+| Automation Run outcome | Logs (SQL): `LogAttributes['event'] = 'automation.run_completed' AND LogAttributes['run_id'] = 'arn_…'` |
+| Automation Run latency | Traces (Lucene): `SpanName:"automations.run" AND SpanAttributes.hearth.automation.run.id:"arn_…"` |
+| Function invocation outcome | Logs (SQL): `LogAttributes['event'] = 'function.invocation_completed' AND LogAttributes['invocation_id'] = 'afi_…'` |
+| Notification attempt outcome | Logs (SQL): `LogAttributes['event'] = 'notification.attempt_completed' AND LogAttributes['attempt_id'] = 'ntf_…'` |
+| Agent turn outcome | Logs (SQL): `LogAttributes['event'] = 'agent.turn_completed' AND LogAttributes['conversation_id'] = 'aconv_…'` |
+| Agent turn latency | Traces (Lucene): `SpanName:"agent.turn" AND SpanAttributes.hearth.agent.conversation.id:"…"` |
+| HTTP or dashboard request | Traces (Lucene): `ServiceName:"hearthd" AND SpanName:"<METHOD> <route>"` |
+| MCP tool call | Traces (Lucene): `SpanName:"tools/call <tool>"`, such as `tools/call execute_entity_command` |
+| Adapter handling a Core request | Traces (Lucene): `ServiceName:"hearth-adapter-…" AND SpanName:("adapter.command.handle" OR "adapter.function.handle" OR "adapter.notification.handle")` |
+| Boundary failure | Traces (Lucene): `SpanAttributes.error.type:*`, narrowed by `ServiceName` or `SpanName` |
 | Error log line | `clickstack_search` on the Logs source with `columns: "Timestamp, ServiceName, SeverityText, Body, TraceId, SpanId"`, then use the row's `TraceId` |
 
-Call `clickstack_trace_waterfall` with that filter as `pickFilter`, the window
-from step 1, and `pickBy: "slowest"` for latency or `"first_error"` for
-failures. Done when you hold one trace whose duration or error explains the
+For a completion event, pass the trace source's `sourceId` and the row's
+`TraceId` to `clickstack_trace_waterfall` as `traceId`. For a span filter,
+pass the same `sourceId` and the filter as `pickFilter`, with
+`pickFilterLanguage: "sql"` when it uses SQL, and `pickBy: "slowest"` for
+latency or `"first_error"` for failures. Use the window from step 1. Done when you hold one trace whose duration or error explains the
 complaint.
 
 Some work continues in a linked trace rather than as a child:
@@ -92,7 +108,9 @@ Some work continues in a linked trace rather than as a child:
    `SpanName = 'devices.execute_command'`, to rank child operations across many
    traces.
 
-Read the spans with these meanings:
+A domain span never carries an outcome or Error status; the completion event
+holds the status, the failure or reason code, and `duration_ms`. Read the spans
+with these meanings:
 
 - **`nats.*.request` much longer than its child `adapter.*.handle`:** the time
   went to NATS delivery or to the Adapter's admission queue.
@@ -117,7 +135,8 @@ span table.
 
 ## 5. Report
 
-State the window, the trace ID, the total duration, the culprit span with its
-duration and share of the total, the log events that explain it, and the
-owning code path. Name what telemetry cannot show, such as an untraced
-upstream, rather than guessing inside it.
+State the window, the completion event or counter that establishes the
+outcome, the trace ID, the total duration, the culprit span with its duration
+and share of the total, the log events that explain it, and the owning code
+path. Name what telemetry cannot show, such as an untraced upstream, rather
+than guessing inside it.

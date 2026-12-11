@@ -43,7 +43,7 @@ func assertContradictoryObservationHistory(t *testing.T, skip bool, column, valu
 	now := admissionNow
 	repository := automationssqlite.NewAutomationRepository(database, automations.Dependencies{
 		Now: func() time.Time { return now },
-	})
+	}, automations.DiscardRunCompleted)
 	definition := validDomainDefinition(t)
 	trigger := definition.Triggers[0].Body.(automations.ObservationTrigger)
 	trigger.PreviousComparisons = []automations.ObservationComparison{{

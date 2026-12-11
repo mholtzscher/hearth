@@ -24,7 +24,11 @@ func openAutomationDatabase(t *testing.T) *sql.DB {
 // production-default dependencies.
 func newAutomationRepository(t *testing.T, database *sql.DB) *automationssqlite.AutomationRepository {
 	t.Helper()
-	return automationssqlite.NewAutomationRepository(database, automations.Dependencies{})
+	return automationssqlite.NewAutomationRepository(
+		database,
+		automations.Dependencies{},
+		automations.DiscardRunCompleted,
+	)
 }
 
 func newRuntimeService(
@@ -34,7 +38,11 @@ func newRuntimeService(
 ) (*automations.Service, *sql.DB) {
 	t.Helper()
 	database := openAutomationDatabase(t)
-	repository := automationssqlite.NewAutomationRepository(database, dependencies)
+	completed := automations.DiscardRunCompleted
+	if dependencies.Logger != nil {
+		completed = automations.NewRunCompleted(dependencies.Logger)
+	}
+	repository := automationssqlite.NewAutomationRepository(database, dependencies, completed)
 	service := automations.NewService(repository, scripted, dependencies)
 	return service, database
 }

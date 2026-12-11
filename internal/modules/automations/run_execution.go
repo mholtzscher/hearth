@@ -94,20 +94,5 @@ func (service *Service) completeRun(
 		Outcome: outcome,
 	}); err != nil {
 		service.interruptRunExecutorFault(ctx, runID, "")
-		return
 	}
-	service.logRunCompleted(ctx, runID, outcome)
-}
-
-// logRunCompleted reports a committed terminal Run outcome in logs and on the
-// Run span, after the outcome is persisted.
-func (service *Service) logRunCompleted(ctx context.Context, runID RunID, outcome RunOutcome) {
-	recordRunOutcome(ctx, outcome)
-	service.dependencies.Logger.InfoContext(
-		ctx,
-		"automation run completed",
-		slog.String("event", "automation.run_completed"),
-		slog.String("run_id", string(runID)),
-		slog.String("status", string(RunOutcomeStatus(outcome))),
-	)
 }

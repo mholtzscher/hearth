@@ -366,7 +366,7 @@ func newAvailabilityPropertyFixture(
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	claimedAt := time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC)
 	registeredAt := claimedAt.Add(time.Second)
 	entityID := devices.EntityID("ent_01890f47-7a6b-7c4d-8e9f-0123456789ae")

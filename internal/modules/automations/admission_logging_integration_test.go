@@ -19,7 +19,9 @@ func TestDrainCompletesWhileManualRunStartedLogBlocked(t *testing.T) {
 	dependencies := runtimeTestDependencies()
 	dependencies.Logger = logger
 	blocking := newBlockingAdmissionRepository(
-		automationssqlite.NewAutomationRepository(openAutomationDatabase(t), dependencies),
+		automationssqlite.NewAutomationRepository(
+			openAutomationDatabase(t), dependencies, automations.NewRunCompleted(dependencies.Logger),
+		),
 	)
 	service := automations.NewService(blocking, scripted, dependencies)
 	record := createRuntimeAutomation(t, service, runtimeDefinition(t, 1))
@@ -118,7 +120,9 @@ func TestDrainCompletesWhileFanOutRunStartedLogBlocked(t *testing.T) {
 	dependencies := runtimeTestDependencies()
 	dependencies.Logger = logger
 	blocking := newBlockingAdmissionRepository(
-		automationssqlite.NewAutomationRepository(openAutomationDatabase(t), dependencies),
+		automationssqlite.NewAutomationRepository(
+			openAutomationDatabase(t), dependencies, automations.NewRunCompleted(dependencies.Logger),
+		),
 	)
 	service := automations.NewService(blocking, scripted, dependencies)
 	entity := newEntityID(t)

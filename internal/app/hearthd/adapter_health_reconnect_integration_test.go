@@ -30,7 +30,7 @@ func TestCoreReconnectDeliversPendingHealthWithoutQueuingSnapshots(t *testing.T)
 	defer cancel()
 	path := filepath.Join(t.TempDir(), "reconnect.db")
 	database := dbtest.OpenMigrated(t, path)
-	repository := adapterssqlite.NewAdapterRepository(database)
+	repository := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	service := adapters.NewService(adapterssqlite.AdapterStores(repository), adapters.Dependencies{})
 	runtimeID := adapters.RuntimeID("run_01890f47-7a6b-7c4d-8e9f-0123456789ab")
 	if err := service.ClaimAdapterRuntime(

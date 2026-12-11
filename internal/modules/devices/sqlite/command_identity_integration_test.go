@@ -29,7 +29,7 @@ func testReservedCommandIdentity(t *testing.T, outcome devices.OutcomeKind) {
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{})
 	registration := validDomainRegistration()
 	operation, parameters := devices.OperationNameSet, devices.CommandParameters(`{"value":true}`)
@@ -52,7 +52,11 @@ func testReservedCommandIdentity(t *testing.T, outcome devices.OutcomeKind) {
 	) (devices.CommandAcceptance, error) {
 		sends++
 		// A separate repository read must see the committed record, not a transaction-local candidate.
-		stored, readErr := NewDeviceRepository(database, catalog).GetCommand(ctx, input.ID)
+		stored, readErr := NewDeviceRepository(
+			database,
+			catalog,
+			devices.DiscardCommandCompleted,
+		).GetCommand(ctx, input.ID)
 		if readErr != nil {
 			return devices.CommandAcceptance{}, readErr
 		}
@@ -146,7 +150,7 @@ func testImmediateTerminalCommandIdentity(t *testing.T, status devices.CommandSt
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{})
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
 	if err != nil {
@@ -204,7 +208,7 @@ func TestCommandValidationMissingTargetAndChangedSupportCreateNothing(t *testing
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{})
 	registration := validDomainRegistration()
 	registration.Entities[0].TypeID = devices.EntityTypeEnumactionV1
@@ -248,7 +252,7 @@ func TestCreateCommandDoesNotMapOtherConstraintsToIdentityConflict(t *testing.T)
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{})
 	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
 	if err != nil {

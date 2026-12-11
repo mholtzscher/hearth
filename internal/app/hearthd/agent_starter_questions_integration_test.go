@@ -74,7 +74,12 @@ func TestStarterQuestionPassReadsHouseholdFromPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	deviceService := devices.NewService(
-		testDeviceStores(devicessqlite.NewDeviceRepository(database, catalog), database), nil, catalog,
+		testDeviceStores(
+			devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+			database,
+		),
+		nil,
+		catalog,
 		devices.Dependencies{},
 	)
 	runtimeID := adapters.RuntimeID("run_01890f47-7a6b-7c4d-8e9f-0123456789ab")
@@ -128,7 +133,7 @@ func TestStarterQuestionPassReadsHouseholdFromPersistence(t *testing.T) {
 	}); heartbeatErr != nil {
 		t.Fatal(heartbeatErr)
 	}
-	adapterRepository := adapterssqlite.NewAdapterRepository(database)
+	adapterRepository := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	pending, err := adapterRepository.ListPendingHealthUpdates(ctx, 10)
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +169,7 @@ func TestStarterQuestionPassReadsHouseholdFromPersistence(t *testing.T) {
 	automationService := automations.NewService(
 		automationssqlite.NewAutomationRepository(
 			database,
-			automations.Dependencies{},
+			automations.Dependencies{}, automations.DiscardRunCompleted,
 		),
 		nil,
 		automations.Dependencies{},

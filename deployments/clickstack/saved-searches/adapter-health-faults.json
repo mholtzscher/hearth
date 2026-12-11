@@ -1,0 +1,11 @@
+{
+  "name": "Adapter health faults",
+  "sourceId": "$logs",
+  "where": "LogAttributes['adapter_id'] != '' AND SeverityNumber >= 13",
+  "whereLanguage": "sql",
+  "select": "Timestamp, ServiceName, SeverityText, Body, TraceId, SpanId, LogAttributes['event'], LogAttributes['adapter_id']",
+  "orderBy": "Timestamp DESC",
+  "tags": [
+    "hearth"
+  ]
+}

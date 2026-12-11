@@ -115,7 +115,7 @@ func TestInterruptActiveRunsClassifiesUnfinishedWork(t *testing.T) {
 	scripted := newScriptedDevices()
 	dependencies := runtimeTestDependencies()
 	database := openAutomationDatabase(t)
-	repository := automationssqlite.NewAutomationRepository(database, dependencies)
+	repository := automationssqlite.NewAutomationRepository(database, dependencies, automations.DiscardRunCompleted)
 	service := automations.NewService(repository, scripted, dependencies)
 	record := createRuntimeAutomation(t, service, runtimeDefinition(t, 2))
 

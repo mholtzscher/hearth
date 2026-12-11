@@ -4,10 +4,10 @@
   "dashboard": "Hearth health",
   "tile": "Outbox oldest age",
   "threshold": 300,
-  "thresholdType": "above",
+  "thresholdType": "above_exclusive",
   "interval": "1m",
   "numConsecutiveWindows": 1,
-  "note": "The oldest unpublished outbox row is older than 300 seconds. Check the outbox relay and NATS connectivity.",
+  "note": "The oldest unpublished outbox row is older than 300 seconds. Check the Outbox backlog tile, the relay, and NATS connectivity.",
   "tags": [
     "hearth"
   ],

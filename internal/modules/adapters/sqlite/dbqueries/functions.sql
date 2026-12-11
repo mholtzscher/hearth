@@ -29,9 +29,11 @@ FROM adapter_function_invocations WHERE id=?;
 UPDATE adapter_function_invocations SET status=?,result_json=?,reason_code=?,completed_at=?
 WHERE id=? AND status='running';
 
--- name: RecoverFunctionInvocations :exec
+-- name: RecoverFunctionInvocations :many
 UPDATE adapter_function_invocations SET status='unknown',reason_code='core_restarted',completed_at=?
-WHERE status='running';
+WHERE status='running'
+RETURNING id,adapter_id,runtime_id,catalog_revision,function_key,descriptor_json,arguments_json,
+    started_at,deadline,status,result_json,reason_code,completed_at;
 
 -- name: ListFunctionInvocations :many
 SELECT id,adapter_id,runtime_id,catalog_revision,function_key,descriptor_json,arguments_json,

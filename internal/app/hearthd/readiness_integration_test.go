@@ -331,7 +331,11 @@ func newReadinessFixture(t *testing.T) readinessFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(entityEventConsumer.Stop)
-	relay := startDeviceFactRelay(t, js, devicessqlite.NewDeviceRepository(database, nil))
+	relay := startDeviceFactRelay(
+		t,
+		js,
+		devicessqlite.NewDeviceRepository(database, nil, devices.DiscardCommandCompleted),
+	)
 	automationResource, err := automationsnats.ProvisionDeviceFactConsumer(
 		ctx, js, devicesnats.DeviceFactStreamName,
 	)

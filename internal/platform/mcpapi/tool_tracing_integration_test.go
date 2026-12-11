@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/mholtzscher/hearth/internal/platform/mcpapi"
 )
@@ -24,9 +25,8 @@ import (
 //nolint:paralleltest // Replaces the process-wide TracerProvider.
 func TestToolCallsRecordNamedSpans(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 
 	server := mcpapi.New(mcpapi.Config{Name: "hearth", Version: "1.0.0", Logger: discardLogger()})
 	results := map[string]error{
@@ -66,21 +66,7 @@ func TestToolCallsRecordNamedSpans(t *testing.T) {
 			continue
 		}
 		seen++
-		attrs := map[string]string{}
-		for _, attr := range span.Attributes() {
-			attrs[string(attr.Key)] = attr.Value.String()
-			if attr.Value.String() == sensitiveSentinel || span.Status().Description == sensitiveSentinel {
-				t.Fatalf("span %q recorded request or error text", span.Name())
-			}
-		}
-		if attrs["error.type"] != expected.failureCode || span.Status().Code != expected.status {
-			t.Fatalf("span %q attrs = %v status = %v, want error.type %q status %v",
-				span.Name(), attrs, span.Status().Code, expected.failureCode, expected.status)
-		}
-		if attrs["mcp.method.name"] != "tools/call" || attrs["gen_ai.tool.name"] == "" ||
-			attrs["hearth.outcome"] == "" {
-			t.Fatalf("span %q attrs = %v, want MCP method and tool name", span.Name(), attrs)
-		}
+		assertToolSpanShape(t, span, expected.failureCode, expected.status)
 	}
 	if seen != len(want) {
 		t.Fatalf("saw %d tool spans, want %d", seen, len(want))
@@ -95,9 +81,8 @@ func TestToolCallsRecordNamedSpans(t *testing.T) {
 func TestInMemoryToolCallContinuesCallerTraceFromMeta(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(provider)
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 
 	server := mcpapi.New(mcpapi.Config{Name: "hearth", Version: "1.0.0", Logger: discardLogger()})
 	mcpapi.Register(server, mcpapi.Tool[greetInput, greetOutput]{
@@ -119,7 +104,7 @@ func TestInMemoryToolCallContinuesCallerTraceFromMeta(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = session.Close() })
 
-	ctx, caller := provider.Tracer("test").Start(t.Context(), "agent.tool")
+	ctx, caller := provider.Tracer("test").Start(t.Context(), "caller")
 	if _, err = session.CallTool(ctx, &mcp.CallToolParams{
 		Meta: mcpapi.InjectTraceMeta(ctx, nil), Name: "greet", Arguments: map[string]any{"name": "world"},
 	}); err != nil {
@@ -137,4 +122,30 @@ func TestInMemoryToolCallContinuesCallerTraceFromMeta(t *testing.T) {
 		return
 	}
 	t.Fatal("no tools/call greet span was recorded")
+}
+
+func assertToolSpanShape(
+	t *testing.T,
+	span sdktrace.ReadOnlySpan,
+	failureCode string,
+	status codes.Code,
+) {
+	t.Helper()
+	attrs := map[string]string{}
+	for _, attr := range span.Attributes() {
+		attrs[string(attr.Key)] = attr.Value.String()
+		if attr.Value.String() == sensitiveSentinel || span.Status().Description == sensitiveSentinel {
+			t.Fatalf("span %q recorded request or error text", span.Name())
+		}
+	}
+	if attrs["error.type"] != failureCode || span.Status().Code != status {
+		t.Fatalf("span %q attrs = %v status = %v, want error.type %q status %v",
+			span.Name(), attrs, span.Status().Code, failureCode, status)
+	}
+	if attrs["mcp.method.name"] != "tools/call" || attrs["gen_ai.tool.name"] == "" {
+		t.Fatalf("span %q attrs = %v, want MCP method and tool name", span.Name(), attrs)
+	}
+	if _, present := attrs["hearth.outcome"]; present {
+		t.Fatalf("span %q retains hearth.outcome", span.Name())
+	}
 }

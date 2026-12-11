@@ -76,7 +76,7 @@ func TestBranchingFreshStateAndAdmissionIsolationThroughCore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reads := devicessqlite.NewDeviceRepository(database, catalog)
+	reads := devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	waitForMatrixCondition(t, 10*time.Second, func() (bool, error) {
 		snapshot, readErr := reads.GetEntityStateSnapshot(
 			ctx,

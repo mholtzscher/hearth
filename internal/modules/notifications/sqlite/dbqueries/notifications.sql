@@ -32,8 +32,9 @@ SELECT * FROM notification_attempts WHERE id=?;
 -- name: CompleteAttempt :execrows
 UPDATE notification_attempts SET outcome=?,reason_code=?,receipt=?,completed_at=? WHERE id=? AND outcome='';
 
--- name: RecoverAttempts :exec
-UPDATE notification_attempts SET outcome='unknown',reason_code='core_restarted',completed_at=? WHERE outcome='';
+-- name: RecoverAttempts :many
+UPDATE notification_attempts SET outcome='unknown',reason_code='core_restarted',completed_at=? WHERE outcome=''
+RETURNING *;
 
 -- name: ListAttempts :many
 SELECT * FROM notification_attempts

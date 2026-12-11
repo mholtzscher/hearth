@@ -41,7 +41,7 @@ func newCoreService(
 	catalog *devices.TypeCatalog,
 	dependencies devices.Dependencies,
 ) *testCoreService {
-	runtimeRepository := adapterssqlite.NewAdapterRepository(database)
+	runtimeRepository := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	runtimes := adapters.NewService(
 		adapterssqlite.AdapterStores(runtimeRepository),
 		adapters.Dependencies{Now: dependencies.Now, Logger: dependencies.Logger},

@@ -84,7 +84,7 @@ func newFunctionIntegrationFixture(t *testing.T) functionIntegrationFixture {
 	t.Cleanup(func() { _ = sessions.Close(context.Background()) })
 	service, err := adapters.NewFunctionService(
 		t.Context(),
-		adapterssqlite.NewAdapterRepository(database),
+		adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted),
 		adaptersnats.NewFunctionInvoker(connection, validator),
 	)
 	if err != nil {
@@ -134,10 +134,7 @@ func newFunctionIntegrationFixture(t *testing.T) functionIntegrationFixture {
 		runtimes,
 		service,
 		&stubAgent{},
-		&testReadiness{},
-		devices,
-		automations,
-		service,
+		readyCoreReadiness(),
 		mcpServer, nil, household.Settings{},
 	)
 	session, err := adapter.Connect(

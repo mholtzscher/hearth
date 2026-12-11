@@ -53,7 +53,7 @@ func newTestService(
 }
 
 func adapterRepository(repository *DeviceRepository) *adapterssqlite.AdapterRepository {
-	return adapterssqlite.NewAdapterRepository(repository.database)
+	return adapterssqlite.NewAdapterRepository(repository.database, adapters.DiscardInvocationCompleted)
 }
 
 // applyPendingAdapterHealth deliberately catches this fixture up through the

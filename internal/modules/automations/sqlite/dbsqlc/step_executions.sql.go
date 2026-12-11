@@ -10,7 +10,7 @@ import (
 	"database/sql"
 )
 
-const completeExecutionParent = `-- name: CompleteExecutionParent :execrows
+const completeExecutionParent = `-- name: CompleteExecutionParent :many
 UPDATE automation_history
 SET run_status = ?1, run_failure_code = ?2, run_completed_at = ?3
 WHERE id = ?4 AND kind = 'run' AND run_status = 'running'
@@ -19,6 +19,8 @@ WHERE id = ?4 AND kind = 'run' AND run_status = 'running'
     AND (?1 <> 'succeeded' OR NOT EXISTS (
         SELECT 1 FROM automation_step_executions
         WHERE run_id = automation_history.id AND phase IN ('failed', 'interrupted')))
+RETURNING id, automation_id, run_status, run_failure_code, run_started_at, run_completed_at,
+    run_source, parent_automation_id, parent_run_id, parent_step_id
 `
 
 type CompleteExecutionParentParams struct {
@@ -28,17 +30,58 @@ type CompleteExecutionParentParams struct {
 	RunID       string
 }
 
-func (q *Queries) CompleteExecutionParent(ctx context.Context, arg CompleteExecutionParentParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, completeExecutionParent,
+type CompleteExecutionParentRow struct {
+	ID                 string
+	AutomationID       string
+	RunStatus          sql.NullString
+	RunFailureCode     sql.NullString
+	RunStartedAt       sql.NullString
+	RunCompletedAt     sql.NullString
+	RunSource          sql.NullString
+	ParentAutomationID sql.NullString
+	ParentRunID        sql.NullString
+	ParentStepID       sql.NullString
+}
+
+// Returning the changed rows lets the transaction helper report each completion;
+// a Run that was already terminal returns nothing.
+func (q *Queries) CompleteExecutionParent(ctx context.Context, arg CompleteExecutionParentParams) ([]CompleteExecutionParentRow, error) {
+	rows, err := q.db.QueryContext(ctx, completeExecutionParent,
 		arg.Status,
 		arg.Reason,
 		arg.CompletedAt,
 		arg.RunID,
 	)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected()
+	defer rows.Close()
+	var items []CompleteExecutionParentRow
+	for rows.Next() {
+		var i CompleteExecutionParentRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AutomationID,
+			&i.RunStatus,
+			&i.RunFailureCode,
+			&i.RunStartedAt,
+			&i.RunCompletedAt,
+			&i.RunSource,
+			&i.ParentAutomationID,
+			&i.ParentRunID,
+			&i.ParentStepID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const completeStepExecution = `-- name: CompleteStepExecution :execrows

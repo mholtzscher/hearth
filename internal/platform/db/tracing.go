@@ -9,6 +9,7 @@ import (
 
 	"github.com/XSAM/otelsql"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/trace"
 	"modernc.org/sqlite"
 )
@@ -26,9 +27,15 @@ const sqlcNamePrefix = "-- name: "
 // values; a failed statement records only a fixed error.type, such as
 // "sqlite_busy". Row iteration, connection reset, prepare, and connect spans are
 // omitted as noise, and a statement outside an existing trace gets no span.
+//
+// A no-op meter provider leaves the per-statement
+// db.client.operation.duration instrument unregistered. Statement timing is
+// already on each span, and the histogram duplicated it at every query; pool
+// state keeps using the global MeterProvider through RegisterDBStatsMetrics.
 func openTraced(dsn string) (*sql.DB, error) {
 	return otelsql.Open("sqlite", dsn,
 		otelsql.WithAttributes(attribute.String("db.system.name", "sqlite")),
+		otelsql.WithMeterProvider(noop.NewMeterProvider()),
 		otelsql.WithSpanNameFormatter(func(_ context.Context, method otelsql.Method, query string) string {
 			if name := sqlcQueryName(query); name != "" {
 				return "sqlite " + name

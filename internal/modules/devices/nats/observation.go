@@ -164,7 +164,6 @@ func handleObservationMessage(
 			slog.String("stage", "commit"),
 			slog.String(transportErrorCodeKey, "projection_failed"),
 		)
-		markSpanFailed(opened.span, "projection_failed")
 		return
 	}
 	// A slow diagnostic sink must not delay acknowledgement of committed input.

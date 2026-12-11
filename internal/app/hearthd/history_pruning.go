@@ -7,7 +7,6 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mholtzscher/hearth/internal/process/lifecycle"
@@ -136,9 +135,10 @@ func (scheduler *historyPruneScheduler) run(ctx context.Context) error {
 // modules, and never fails the process; the next pass retries it. A pass
 // interrupted by shutdown cancellation is not a failure.
 //
-// Each pass is one trace, "core.history.prune", with a
+// Each pass is one timing trace, "core.history.prune", with a
 // "core.history.prune.module" child per module, so its SQLite statements show
-// who held the single connection.
+// who held the single connection. Spans carry only the module name; the failed
+// pass stays in its log record.
 func (scheduler *historyPruneScheduler) runPass(ctx context.Context, sweepTime time.Time) {
 	tracer := otel.Tracer(coreTracerName)
 	ctx, pass := tracer.Start(ctx, "core.history.prune", trace.WithNewRoot())
@@ -150,17 +150,11 @@ func (scheduler *historyPruneScheduler) runPass(ctx context.Context, sweepTime t
 		taskContext, span := tracer.Start(ctx, "core.history.prune.module",
 			trace.WithAttributes(attribute.String("hearth.history.module", task.name)))
 		err := task.pruner.PruneHistory(taskContext, sweepTime)
-		switch {
-		case err == nil:
-		case ctx.Err() != nil:
-			span.SetAttributes(attribute.String("hearth.outcome", "cancelled"))
-			span.End()
-			return
-		default:
-			span.SetAttributes(attribute.String("error.type", "prune_failed"))
-			span.SetStatus(codes.Error, "prune_failed")
-			pass.SetAttributes(attribute.String("error.type", "prune_failed"))
-			pass.SetStatus(codes.Error, "prune_failed")
+		if err != nil {
+			if ctx.Err() != nil {
+				span.End()
+				return
+			}
 			scheduler.logFailure(taskContext, task.name)
 		}
 		span.End()
@@ -168,35 +162,14 @@ func (scheduler *historyPruneScheduler) runPass(ctx context.Context, sweepTime t
 }
 
 // logFailure records one failed module pass with fixed structured event and
-// error codes plus the module name. It never logs the upstream error text or
+// error code plus the module name. It never logs the upstream error text or
 // payload.
 func (scheduler *historyPruneScheduler) logFailure(ctx context.Context, module string) {
-	event, errorCode := historyPruneFailureCodes(module)
 	scheduler.logger.ErrorContext(
 		ctx,
 		"history prune failed",
-		slog.String("event", event),
-		slog.String("error_code", errorCode),
+		slog.String("event", "core.history_prune_failed"),
+		slog.String("error_code", "history_prune_failed"),
 		slog.String("module", module),
 	)
-}
-
-// historyPruneFailureCodes maps a module name to the whole-literal event and
-// error code its failed pass is logged under, so a log record greps straight
-// back to this table. Raw upstream errors and payloads are never logged.
-func historyPruneFailureCodes(module string) (string, string) {
-	switch module {
-	case devicesHistoryPruneModule:
-		return "core.devices_history_prune_failed", "devices_history_prune_failed"
-	case automationsHistoryPruneModule:
-		return "core.automation_history_prune_failed", "automation_history_prune_failed"
-	case agentHistoryPruneModule:
-		return "core.agent_history_prune_failed", "agent_history_prune_failed"
-	case notificationsHistoryPruneModule:
-		return "core.notifications_history_prune_failed", "notifications_history_prune_failed"
-	case adaptersHistoryPruneModule:
-		return "core.adapter_functions_history_prune_failed", "adapter_functions_history_prune_failed"
-	default:
-		return "core.history_prune_failed", "history_prune_failed"
-	}
 }

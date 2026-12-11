@@ -76,7 +76,11 @@ func TestAutomationFunctionsShutdownPreservesReservedWork(t *testing.T) {
 				reserved:            make(chan adapters.ReservedInvokeInput, 4), resume: resume,
 			}
 			dependencies := automations.Dependencies{Functions: functions}
-			repository := automationssqlite.NewAutomationRepository(fixture.database, dependencies)
+			repository := automationssqlite.NewAutomationRepository(
+				fixture.database,
+				dependencies,
+				automations.DiscardRunCompleted,
+			)
 			service := automations.NewService(repository, newBlockingAutomationDevices(), dependencies)
 			t.Cleanup(func() { unblock(); _ = service.Drain(context.Background()) })
 			definition, err := automations.DecodeDefinition(json.RawMessage(fmt.Sprintf(
@@ -244,8 +248,11 @@ func TestAutomationFunctionsShutdownBeforeReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	dependencies := automations.Dependencies{Functions: fixture.service}
-	service := automations.NewService(automationssqlite.NewAutomationRepository(fixture.database, dependencies),
-		newBlockingAutomationDevices(), dependencies)
+	service := automations.NewService(
+		automationssqlite.NewAutomationRepository(fixture.database, dependencies, automations.DiscardRunCompleted),
+		newBlockingAutomationDevices(),
+		dependencies,
+	)
 	t.Cleanup(func() { _ = service.Drain(context.Background()) })
 	definition, err := automations.DecodeDefinition(json.RawMessage(fmt.Sprintf(
 		`{"name":"Stop before Function","enabled":true,"triggers":[{"id":"trigger","kind":"observation","entity_id":"ent_01920000-0000-7000-8000-000000000004","dispositions":["applied"]}],"steps":[{"id":"barrier","kind":"delay","duration_ms":86400000},{"id":"must-not-run","kind":"function","adapter_id":"function-only","function_key":"inspect","contract_fingerprint":%q,"arguments":%s}]}`,

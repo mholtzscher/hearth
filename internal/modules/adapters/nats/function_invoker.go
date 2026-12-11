@@ -9,8 +9,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/sdk/contracts/functionschema"
@@ -37,14 +35,36 @@ type FunctionInvoker struct {
 	validator  *contractsv1.Validator
 }
 
-const functionInvalidResponse = "invalid_response"
-
 // Reason codes Core assigns when the Adapter's reply cannot be trusted.
 const (
+	functionInvalidResponse    = "invalid_response"
 	functionTransportError     = "transport_error"
 	functionAdapterUnavailable = "adapter_unavailable"
 	functionOutcomeTimeout     = "outcome_timeout"
 )
+
+// Request boundary codes for nats.function.request.
+const (
+	requestTimeoutCode = "request_timeout"
+)
+
+// requestSpanCode maps a NATS request failure to the boundary's own fixed
+// code. An owner-context cancellation ends the operation rather than failing
+// it, so the span records nothing.
+func requestSpanCode(err error) string {
+	switch {
+	case err == nil, errors.Is(err, context.Canceled):
+		return ""
+	case errors.Is(err, natsgo.ErrDisconnected):
+		return "nats_disconnected"
+	case errors.Is(err, natsgo.ErrNoResponders):
+		return "no_responders"
+	case errors.Is(err, natsgo.ErrTimeout), errors.Is(err, context.DeadlineExceeded):
+		return requestTimeoutCode
+	default:
+		return "request_failed"
+	}
+}
 
 func NewFunctionInvoker(connection *natsgo.Conn, validator *contractsv1.Validator) *FunctionInvoker {
 	return &FunctionInvoker{connection: connection, validator: validator}
@@ -116,30 +136,31 @@ func (invoker *FunctionInvoker) Invoke(ctx context.Context, invocation adapters.
 		),
 		attribute.String("hearth.adapter.id", invocation.Route.AdapterID),
 	)
-	defer span.End()
-	evidence := invoker.exchange(bounded, invocation, output, correlation, message)
-	recordFunctionOutcome(span, evidence)
+	evidence, spanFailure := invoker.exchange(bounded, invocation, output, correlation, message)
+	natswire.EndSpan(span, spanFailure)
 	return evidence
 }
 
-// exchange sends one request and maps its reply to Evidence.
+// exchange sends one request and maps its reply to Evidence. The second result
+// is the request boundary's own code for the span when Core cannot trust the
+// reply; a modeled Function outcome records nothing on the span.
 func (invoker *FunctionInvoker) exchange(
 	bounded context.Context,
 	invocation adapters.Invocation,
 	output *functionschema.Schema,
 	correlation string,
 	message *natsgo.Msg,
-) adapters.Evidence {
+) (adapters.Evidence, string) {
 	response, err := invoker.connection.RequestMsgWithContext(bounded, message)
 	if errors.Is(err, natsgo.ErrNoResponders) {
-		return adapters.NotExecuted{ReasonCode: functionAdapterUnavailable}
+		return adapters.NotExecuted{ReasonCode: functionAdapterUnavailable}, requestSpanCode(err)
 	}
 	if err != nil {
 		reason := functionTransportError
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, natsgo.ErrTimeout) {
 			reason = functionOutcomeTimeout
 		}
-		return adapters.Unknown{ReasonCode: reason}
+		return adapters.Unknown{ReasonCode: reason}, requestSpanCode(err)
 	}
 	at := time.Now().UTC()
 	return invoker.responseEvidence(invocation, output, correlation, response.Data, at)
@@ -151,7 +172,7 @@ func (invoker *FunctionInvoker) responseEvidence(
 	correlation string,
 	payload []byte,
 	at time.Time,
-) adapters.Evidence {
+) (adapters.Evidence, string) {
 	id := string(invocation.ID)
 	wire, err := natswire.Decode[functionInvokeResponse](
 		invoker.validator,
@@ -160,17 +181,20 @@ func (invoker *FunctionInvoker) responseEvidence(
 	)
 	if err != nil || wire.CorrelationID != correlation || wire.CausationID == nil || *wire.CausationID != id ||
 		wire.Data.InvocationID != id {
-		return adapters.Unknown{ReasonCode: functionInvalidResponse}
+		return adapters.Unknown{ReasonCode: functionInvalidResponse}, functionInvalidResponse
 	}
 	evidence := mapFunctionResponse(wire.Data)
+	if unknown, invalid := evidence.(adapters.Unknown); invalid && unknown.ReasonCode == functionInvalidResponse {
+		return evidence, functionInvalidResponse
+	}
 	if _, notExecuted := evidence.(adapters.NotExecuted); !notExecuted && !at.Before(invocation.Deadline) {
-		return adapters.Unknown{ReasonCode: functionOutcomeTimeout}
+		return adapters.Unknown{ReasonCode: functionOutcomeTimeout}, requestTimeoutCode
 	}
 	evidence, err = adapters.PrepareFunctionEvidence(evidence, output, invocation.Deadline, at)
 	if err != nil {
-		return adapters.Unknown{ReasonCode: functionInvalidResponse}
+		return adapters.Unknown{ReasonCode: functionInvalidResponse}, functionInvalidResponse
 	}
-	return evidence
+	return evidence, ""
 }
 
 func mapFunctionResponse(response functionInvokeResponse) adapters.Evidence {
@@ -185,30 +209,5 @@ func mapFunctionResponse(response functionInvokeResponse) adapters.Evidence {
 		return adapters.Unknown{ReasonCode: response.ReasonCode}
 	default:
 		return adapters.Unknown{ReasonCode: functionInvalidResponse}
-	}
-}
-
-// recordFunctionOutcome adds the Evidence outcome to the request span. A
-// failure's reason code sets error.type; transport faults, where Core cannot
-// trust any reply, also fail the span.
-func recordFunctionOutcome(span trace.Span, evidence adapters.Evidence) {
-	var outcome, reasonCode string
-	switch evidence := evidence.(type) {
-	case adapters.Succeeded:
-		span.SetAttributes(attribute.String("hearth.outcome", "succeeded"))
-		return
-	case adapters.Failed:
-		outcome, reasonCode = "failed", evidence.ReasonCode
-	case adapters.NotExecuted:
-		outcome, reasonCode = "not_executed", evidence.ReasonCode
-	case adapters.Unknown:
-		outcome, reasonCode = "unknown", evidence.ReasonCode
-	default:
-		return
-	}
-	span.SetAttributes(attribute.String("hearth.outcome", outcome), attribute.String("error.type", reasonCode))
-	switch reasonCode {
-	case functionTransportError, functionOutcomeTimeout, functionInvalidResponse, functionAdapterUnavailable:
-		span.SetStatus(codes.Error, reasonCode)
 	}
 }

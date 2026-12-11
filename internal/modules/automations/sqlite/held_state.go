@@ -166,7 +166,7 @@ func (repo *AutomationRepository) AdmitDueHeldStates(
 	}
 	var result automations.AdmissionResult
 	processed := 0
-	err := repo.transaction(ctx, func(queries *dbsqlc.Queries) error {
+	err := repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
 		holds, queryErr := queries.ListDueHeldStateRows(ctx, dbsqlc.ListDueHeldStateRowsParams{
 			DueAt: sql.NullString{String: encodeAutomationTimestamp(dueCutoff), Valid: true}, Limit: int64(limit),
 		})

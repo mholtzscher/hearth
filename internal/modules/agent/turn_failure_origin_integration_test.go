@@ -81,15 +81,6 @@ func assertFailureOrigin(t *testing.T, script *failureOriginModel, err error) {
 
 func assertOriginDiagnostic(t *testing.T, raw, origin, conversationID string) {
 	t.Helper()
-	var record struct {
-		Event          string `json:"event"`
-		Stage          string `json:"stage"`
-		Code           string `json:"error_code"`
-		ConversationID string `json:"conversation_id"`
-	}
-	if err := json.Unmarshal([]byte(raw), &record); err != nil {
-		t.Fatalf("want exactly one JSON diagnostic: %v", err)
-	}
 	wantStage, wantCode := "runner", "turn_failed"
 	switch origin {
 	case "provider":
@@ -101,9 +92,15 @@ func assertOriginDiagnostic(t *testing.T, raw, origin, conversationID string) {
 	case "trace_persistence":
 		wantStage, wantCode = "persist", "trace_persist_failed"
 	}
-	if record.Event != "agent.turn_failed" || record.Stage != wantStage || record.Code != wantCode ||
-		record.ConversationID != conversationID {
-		t.Fatalf("diagnostic = %+v, want %s/%s for this conversation", record, wantStage, wantCode)
+	record := recordWithEvent(t, raw, "agent.turn_failed")
+	if record["stage"] != wantStage || record["error_code"] != wantCode ||
+		record["conversation_id"] != conversationID {
+		t.Fatalf("diagnostic = %v, want %s/%s for this conversation", record, wantStage, wantCode)
+	}
+	completion := recordWithEvent(t, raw, "agent.turn_completed")
+	if completion["status"] != turnStatusFailed || completion["stage"] != wantStage ||
+		completion["failure_code"] != wantCode || completion["conversation_id"] != conversationID {
+		t.Fatalf("completion = %v, want failed %s/%s", completion, wantStage, wantCode)
 	}
 }
 
@@ -222,12 +219,9 @@ func TestTurnFailuresStreamContract(t *testing.T) {
 
 func assertTurnDiagnosticOwner(t *testing.T, raw string) {
 	t.Helper()
-	var record map[string]any
-	if err := json.Unmarshal([]byte(raw), &record); err != nil {
-		t.Fatalf("want exactly one turn diagnostic: %v", err)
-	}
-	if record["event"] != "agent.turn_failed" {
-		t.Fatalf("diagnostic owner=%v, want turn service", record)
+	record := recordWithEvent(t, raw, "agent.turn_failed")
+	if record["conversation_id"] == "" {
+		t.Fatalf("diagnostic owner=%v, want the turn service", record)
 	}
 }
 

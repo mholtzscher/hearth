@@ -29,7 +29,7 @@ func newLabelFixture(t *testing.T) labelFixture {
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
-	repository := NewDeviceRepository(database, catalog)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	fixture := labelFixture{database: database, repository: repository, now: &now}
 	fixture.service = newTestService(repository, nil, catalog, devices.Dependencies{
 		Now: func() time.Time { return *fixture.now },

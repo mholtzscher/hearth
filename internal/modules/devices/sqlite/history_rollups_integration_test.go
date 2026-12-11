@@ -273,7 +273,7 @@ func TestReadHistoryRollupBucketsGroupsCells(t *testing.T) {
 	entities := registerRollupEntities(t, service)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	seedRollupReports(t, service, entities, base)
-	repository := NewDeviceRepository(database, firstLightCatalog(t))
+	repository := NewDeviceRepository(database, firstLightCatalog(t), devices.DiscardCommandCompleted)
 	read := func(entity devices.EntityID, field string, bucket time.Duration) []devices.HistoryRollupBucket {
 		t.Helper()
 		buckets, err := repository.ReadHistoryRollupBuckets(ctx, devices.HistoryRollupRequest{
@@ -323,7 +323,7 @@ func TestReadHistoryRollupBucketsRejectsUnsupportedReads(t *testing.T) {
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	service := openHistoryService(t, database)
 	entities := registerRollupEntities(t, service)
-	repository := NewDeviceRepository(database, firstLightCatalog(t))
+	repository := NewDeviceRepository(database, firstLightCatalog(t), devices.DiscardCommandCompleted)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	valid := devices.HistoryRollupRequest{
 		EntityID: entities.temperature, From: base, End: base.Add(time.Hour), Bucket: time.Minute,
@@ -377,9 +377,14 @@ func TestQueryHistoryCountsTheCellContainingTo(t *testing.T) {
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{
-		Now: func() time.Time { return base.Add(time.Hour) },
-	})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{
+			Now: func() time.Time { return base.Add(time.Hour) },
+		},
+	)
 	entities := registerRollupEntities(t, service)
 	projectRollupReport(t, service, entities.temperature, `100`, base.Add(10*time.Second))
 	projectRollupReport(t, service, entities.temperature, `200`, base.Add(40*time.Second))
@@ -410,9 +415,14 @@ func TestPruneHistoryKeepsTheRollupCellContainingCutoff(t *testing.T) {
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{
-		ObservationRetention: devices.MinimumObservationRetention,
-	})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{
+			ObservationRetention: devices.MinimumObservationRetention,
+		},
+	)
 	entities := registerRollupEntities(t, service)
 	for i, offset := range []time.Duration{-time.Minute, 0, time.Minute} {
 		projectRollupReport(t, service, entities.temperature, strconv.Itoa(20000+i), base.Add(offset))
@@ -444,9 +454,14 @@ func TestHistoryExactRollupsSurviveOverflowCancellationAndBackfill(t *testing.T)
 	addHistoricalRetiredAt(t, database)
 	claimRegistrationAdapters(t, database)
 	catalog := firstLightCatalog(t)
-	service := newTestService(NewDeviceRepository(database, catalog), nil, catalog, devices.Dependencies{
-		Now: func() time.Time { return base.Add(time.Hour) },
-	})
+	service := newTestService(
+		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
+		nil,
+		catalog,
+		devices.Dependencies{
+			Now: func() time.Time { return base.Add(time.Hour) },
+		},
+	)
 	binding, err := service.Register(t.Context(), "simulator", testRuntimeID, devices.Registration{
 		BindingKey: "large-numeric", Device: devices.DeviceDescriptor{Name: "Numeric", Kind: devices.DeviceKindSensor},
 		Entities: []devices.EntityDescriptor{{Key: "numeric", ExternalID: "large-numeric", Name: "Numeric",

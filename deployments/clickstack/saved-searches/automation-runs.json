@@ -1,9 +1,9 @@
 {
   "name": "Automation runs",
-  "sourceId": "$traces",
-  "where": "SpanName = 'automations.run'",
+  "sourceId": "$logs",
+  "where": "LogAttributes['event'] = 'automation.run_completed'",
   "whereLanguage": "sql",
-  "select": "Timestamp, ServiceName, SpanName, Duration, TraceId, SpanId",
+  "select": "Timestamp, ServiceName, Body, TraceId, SpanId, LogAttributes['event'], LogAttributes['run_id'], LogAttributes['automation_id'], LogAttributes['parent_run_id'], LogAttributes['status'], LogAttributes['failure_code'], LogAttributes['duration_ms']",
   "orderBy": "Timestamp DESC",
   "tags": [
     "hearth"

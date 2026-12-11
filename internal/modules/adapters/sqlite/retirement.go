@@ -18,7 +18,7 @@ func (repository *AdapterRepository) RetireAdapter(
 	write adapters.RetireAdapterWrite,
 ) (time.Time, error) {
 	var retiredAt time.Time
-	err := repository.functionTransaction(ctx, func(queries *dbsqlc.Queries) error {
+	err := repository.functionTransaction(ctx, func(queries *dbsqlc.Queries, _ *functionCompletions) error {
 		instance, err := queries.GetAdapterInstance(ctx, dbsqlc.GetAdapterInstanceParams{AdapterID: write.AdapterID})
 		if errors.Is(err, sql.ErrNoRows) {
 			return adapters.ErrAdapterNotFound

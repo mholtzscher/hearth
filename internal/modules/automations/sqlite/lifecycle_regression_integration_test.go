@@ -38,7 +38,7 @@ func assertRegressedClockHistory(t *testing.T, interrupt bool) {
 	now := runStarted
 	repository := automationssqlite.NewAutomationRepository(openAutomationDatabase(t), automations.Dependencies{
 		Now: func() time.Time { return now },
-	})
+	}, automations.DiscardRunCompleted)
 	record, run := admitStorageRun(t, repository, validDomainDefinition(t), runStarted)
 	commandID := devices.CommandID(newCommandIDString(t))
 	now = stepStarted

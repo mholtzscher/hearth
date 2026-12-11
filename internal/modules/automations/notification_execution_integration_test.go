@@ -45,7 +45,11 @@ func TestNotificationExecutionOutcomesGateNextCommand(t *testing.T) {
 			dependencies := runtimeTestDependencies()
 			dependencies.Notifications = fixture.service
 			devices := newScriptedDevices()
-			repo := automationssqlite.NewAutomationRepository(fixture.database, dependencies)
+			repo := automationssqlite.NewAutomationRepository(
+				fixture.database,
+				dependencies,
+				automations.DiscardRunCompleted,
+			)
 			service := automations.NewService(repo, devices, dependencies)
 			record := createRuntimeAutomation(t, service, notificationRuntimeDefinition(t, fixture.destination.ID, 1))
 			run := admitDelayRun(t, service, record)
@@ -94,7 +98,7 @@ func TestNotificationExecutionSelectedBranchesOnly(t *testing.T) {
 	dependencies.Notifications = fixture.service
 	scripted := newScriptedDevices()
 	service := automations.NewService(
-		automationssqlite.NewAutomationRepository(fixture.database, dependencies),
+		automationssqlite.NewAutomationRepository(fixture.database, dependencies, automations.DiscardRunCompleted),
 		scripted,
 		dependencies,
 	)
@@ -203,7 +207,11 @@ func TestNotificationReconciliationRejectsUnverifiableEvidence(t *testing.T) {
 			dependencies.Notifications = seam
 			scripted := newScriptedDevices()
 			service := automations.NewService(
-				automationssqlite.NewAutomationRepository(fixture.database, dependencies),
+				automationssqlite.NewAutomationRepository(
+					fixture.database,
+					dependencies,
+					automations.DiscardRunCompleted,
+				),
 				scripted,
 				dependencies,
 			)
@@ -249,7 +257,11 @@ func TestNotificationRuntimeUnavailableAndPreAttemptFailures(t *testing.T) {
 			dependencies.Notifications = fixture.service
 			scripted := newScriptedDevices()
 			service := automations.NewService(
-				automationssqlite.NewAutomationRepository(fixture.database, dependencies),
+				automationssqlite.NewAutomationRepository(
+					fixture.database,
+					dependencies,
+					automations.DiscardRunCompleted,
+				),
 				scripted,
 				dependencies,
 			)
@@ -330,7 +342,11 @@ func TestNotificationAndAutomationHistoryPruneIndependently(t *testing.T) {
 			})
 			dependencies := runtimeTestDependencies()
 			dependencies.Notifications = fixture.service
-			repo := automationssqlite.NewAutomationRepository(fixture.database, dependencies)
+			repo := automationssqlite.NewAutomationRepository(
+				fixture.database,
+				dependencies,
+				automations.DiscardRunCompleted,
+			)
 			service := automations.NewService(repo, newScriptedDevices(), dependencies)
 			record := createRuntimeAutomation(t, service, notificationRuntimeDefinition(t, fixture.destination.ID, 0))
 			run := admitDelayRun(t, service, record)

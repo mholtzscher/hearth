@@ -7,7 +7,7 @@
   "thresholdType": "below",
   "interval": "1m",
   "numConsecutiveWindows": 2,
-  "note": "Core has reported hearth.core.ready below 1 for two consecutive minutes. Check /readyz and the hearth.readiness.reason series. This alert reads exported metrics, so it also fires when Core's metrics stop arriving, including when OTEL_METRICS_EXPORTER=none.",
+  "note": "Core has exported hearth.core.ready as 0 for two consecutive minutes, or has exported no metrics for that long. Check /readyz and the hearth.readiness.reason series. A below-threshold window with no metric rows counts as 0, so this alert also fires when Core exports no metrics, such as with OTEL_METRICS_EXPORTER=none or when Core is down.",
   "tags": [
     "hearth"
   ],

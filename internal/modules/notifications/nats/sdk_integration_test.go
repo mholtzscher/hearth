@@ -37,7 +37,7 @@ func sdkIntegrationFixture(t *testing.T) sdkFixture {
 	t.Helper()
 	broker, connection, validator := transportBrokerFixture(t)
 	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "core.db"))
-	runtimeRepo := adapterssqlite.NewAdapterRepository(database)
+	runtimeRepo := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	runtimes := adapters.NewService(adapterssqlite.AdapterStores(runtimeRepo), adapters.Dependencies{})
 	sessions, err := adaptersnats.StartSessionServer(connection, validator, runtimes, runtimes, nil)
 	if err != nil {
@@ -46,7 +46,7 @@ func sdkIntegrationFixture(t *testing.T) sdkFixture {
 	t.Cleanup(func() { _ = sessions.Drain() })
 	service, err := notifications.NewService(
 		context.Background(),
-		notificationsqlite.NewRepository(database),
+		notificationsqlite.NewRepository(database, notifications.DiscardAttemptCompleted),
 		notificationnats.NewSender(connection, validator),
 	)
 	if err != nil {

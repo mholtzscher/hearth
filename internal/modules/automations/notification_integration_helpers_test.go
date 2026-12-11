@@ -27,7 +27,7 @@ type notificationFixture struct {
 func newNotificationFixture(t *testing.T, sender notificationSenderFunc) notificationFixture {
 	t.Helper()
 	database := openAutomationDatabase(t)
-	runtimes := adapterssqlite.NewAdapterRepository(database)
+	runtimes := adapterssqlite.NewAdapterRepository(database, adapters.DiscardInvocationCompleted)
 	runtimeID, err := uuid.NewV7()
 	if err != nil {
 		t.Fatal(err)
@@ -39,7 +39,7 @@ func newNotificationFixture(t *testing.T, sender notificationSenderFunc) notific
 		Name:      "Home",
 	}
 	claimNotificationRuntime(t, runtimes, registration)
-	repository := notificationssqlite.NewRepository(database)
+	repository := notificationssqlite.NewRepository(database, notifications.DiscardAttemptCompleted)
 	service, err := notifications.NewService(t.Context(), repository, sender)
 	if err != nil {
 		t.Fatal(err)

@@ -19,8 +19,18 @@ const replacementRuntime = adapters.RuntimeID("run_01890f47-7a6b-7c4d-8e9f-01234
 
 func runtimeFixture(t *testing.T) (*sql.DB, *adaptersqlite.AdapterRepository, time.Time) {
 	t.Helper()
+	return runtimeFixtureWith(t, adapters.DiscardInvocationCompleted)
+}
+
+func runtimeFixtureWith(
+	t *testing.T,
+	completed adapters.InvocationCompleted,
+) (*sql.DB, *adaptersqlite.AdapterRepository, time.Time) {
+	t.Helper()
 	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "hearth.db"))
-	return database, adaptersqlite.NewAdapterRepository(database), time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)
+	return database,
+		adaptersqlite.NewAdapterRepository(database, completed),
+		time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)
 }
 
 func claimWrite(at time.Time) adapters.ClaimRuntimeWrite {

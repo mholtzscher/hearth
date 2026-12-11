@@ -6,10 +6,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/adapters/sqlite/dbsqlc"
+	"github.com/mholtzscher/hearth/internal/process/telemetry"
 )
 
 func (repository *AdapterRepository) Admit(
@@ -24,7 +26,7 @@ func (repository *AdapterRepository) Admit(
 	function := prepared.Function()
 	descriptor, _ := json.Marshal(function.Descriptor)
 	var invocation adapters.Invocation
-	err := repository.functionTransaction(ctx, func(queries *dbsqlc.Queries) error {
+	err := repository.functionTransaction(ctx, func(queries *dbsqlc.Queries, _ *functionCompletions) error {
 		_, err := queries.GetFunctionInvocation(ctx, dbsqlc.GetFunctionInvocationParams{ID: string(prepared.ID())})
 		if err == nil {
 			return adapters.ErrInvocationIDConflict
@@ -125,7 +127,7 @@ func (repository *AdapterRepository) Complete(
 		return adapters.Invocation{}, adapters.ErrInvalidFunctionInput
 	}
 	var invocation adapters.Invocation
-	err := repository.functionTransaction(ctx, func(queries *dbsqlc.Queries) error {
+	err := repository.functionTransaction(ctx, func(queries *dbsqlc.Queries, completions *functionCompletions) error {
 		row, err := queries.GetFunctionInvocation(ctx, dbsqlc.GetFunctionInvocationParams{ID: string(id)})
 		if errors.Is(err, sql.ErrNoRows) {
 			return adapters.ErrInvocationNotFound
@@ -146,7 +148,7 @@ func (repository *AdapterRepository) Complete(
 			return nil
 		}
 		status, result, reason := functionEvidenceColumns(normalized)
-		_, err = queries.CompleteFunctionInvocation(
+		rows, err := queries.CompleteFunctionInvocation(
 			ctx,
 			dbsqlc.CompleteFunctionInvocationParams{ID: string(id), Status: status,
 				ResultJson: result, ReasonCode: reason, CompletedAt: nullableText(functionTimestamp(at))},
@@ -156,6 +158,9 @@ func (repository *AdapterRepository) Complete(
 		}
 		retained.Completion = &adapters.Completion{At: at, Evidence: normalized}
 		invocation = retained
+		if rows == 1 {
+			completions.Add(invocation)
+		}
 		return nil
 	})
 	return invocation, err
@@ -196,7 +201,7 @@ func (repository *AdapterRepository) ListInvocations(
 		position = functionTimestamp(before)
 	}
 	result := adapters.InvocationPage{Items: make([]adapters.Invocation, 0)}
-	err = repository.functionTransaction(ctx, func(queries *dbsqlc.Queries) error {
+	err = repository.functionTransaction(ctx, func(queries *dbsqlc.Queries, _ *functionCompletions) error {
 		if readErr := functionAdapterExists(ctx, queries, filter.AdapterID); readErr != nil {
 			return readErr
 		}
@@ -236,11 +241,28 @@ func (repository *AdapterRepository) Recover(ctx context.Context, at time.Time) 
 	if !adapters.ValidFunctionTime(at) {
 		return adapters.ErrInvalidFunctionInput
 	}
-	return repository.functionTransaction(ctx, func(queries *dbsqlc.Queries) error {
-		return queries.RecoverFunctionInvocations(
+	return repository.functionTransaction(ctx, func(queries *dbsqlc.Queries, completions *functionCompletions) error {
+		rows, err := queries.RecoverFunctionInvocations(
 			ctx,
 			dbsqlc.RecoverFunctionInvocationsParams{CompletedAt: nullableText(functionTimestamp(at))},
 		)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			invocation, _, decodeErr := functionInvocationFromRow(row)
+			if decodeErr != nil {
+				// Reporting is best-effort: the interruption writes commit
+				// regardless, so a corrupt retained row cannot block startup.
+				completions.Skip(telemetry.Skipped{
+					Event: "function.invocation_completed",
+					Attrs: []slog.Attr{slog.String("invocation_id", row.ID)},
+				})
+				continue
+			}
+			completions.Add(invocation)
+		}
+		return nil
 	})
 }
 

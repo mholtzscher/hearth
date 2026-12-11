@@ -19,7 +19,11 @@ func TestDrainJoinsManualAdmissionInFlightAtStop(t *testing.T) {
 	scripted := newScriptedDevices()
 	dependencies := runtimeTestDependencies()
 	blocking := newBlockingAdmissionRepository(
-		automationssqlite.NewAutomationRepository(openAutomationDatabase(t), dependencies),
+		automationssqlite.NewAutomationRepository(
+			openAutomationDatabase(t),
+			dependencies,
+			automations.DiscardRunCompleted,
+		),
 	)
 	service := automations.NewService(blocking, scripted, dependencies)
 	record := createRuntimeAutomation(t, service, runtimeDefinition(t, 1))
@@ -81,7 +85,11 @@ func TestDrainJoinsFactAdmissionInFlightAtStop(t *testing.T) {
 	scripted := newScriptedDevices()
 	dependencies := runtimeTestDependencies()
 	blocking := newBlockingAdmissionRepository(
-		automationssqlite.NewAutomationRepository(openAutomationDatabase(t), dependencies),
+		automationssqlite.NewAutomationRepository(
+			openAutomationDatabase(t),
+			dependencies,
+			automations.DiscardRunCompleted,
+		),
 	)
 	service := automations.NewService(blocking, scripted, dependencies)
 	entity := newEntityID(t)
@@ -136,7 +144,11 @@ func TestDrainJoinsFactFanOutAdmissionInFlightAtStop(t *testing.T) {
 	scripted := newScriptedDevices()
 	dependencies := runtimeTestDependencies()
 	blocking := newBlockingAdmissionRepository(
-		automationssqlite.NewAutomationRepository(openAutomationDatabase(t), dependencies),
+		automationssqlite.NewAutomationRepository(
+			openAutomationDatabase(t),
+			dependencies,
+			automations.DiscardRunCompleted,
+		),
 	)
 	service := automations.NewService(blocking, scripted, dependencies)
 	entity := newEntityID(t)
