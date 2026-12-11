@@ -55,6 +55,11 @@ func (z2m *Adapter) reconcile(
 			attribute.Int("hearth.reconcile.registered", registered),
 			attribute.Int("hearth.reconcile.rejected", discovered-registered),
 		)
+		// A completed reconcile succeeded even if shutdown began just after it.
+		if err == nil {
+			adapter.EndCycle(span, "")
+			return
+		}
 		adapter.FinishCycle(parent, span, cycleErrorCode(err))
 	}()
 

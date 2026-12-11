@@ -311,10 +311,12 @@ func (zwave *Adapter) runConnection(ctx context.Context, generation uint64) (syn
 		nodes,
 		observedAt,
 	)
-	adapter.FinishCycle(ctx, reconcileSpan, reconcileCycleError(err))
 	if err != nil {
+		adapter.FinishCycle(ctx, reconcileSpan, reconcileCycleError(err))
 		return false, preferConnectionError(ctx, connectionContext, err)
 	}
+	// A completed reconcile succeeded even if shutdown began just after it.
+	adapter.EndCycle(reconcileSpan, "")
 	adapter.EndCycle(span, "")
 	select {
 	case <-ctx.Done():
