@@ -25,6 +25,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices/httpapi"
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
+	"github.com/mholtzscher/hearth/tests/journeys/coreharness"
 )
 
 // This synthetic API 1.19 peer models the cached 2026.10.2 capabilities; it
@@ -33,12 +34,12 @@ import (
 //nolint:tparallel,gocognit // A single ordered journey owns its Adapter and evidence.
 func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 	t.Parallel()
-	broker := startCoreNATSServer(t)
-	core := startFunctionCore(t, hearthd.Config{
+	broker := coreharness.StartNATS(t)
+	core := coreharness.Start(t, hearthd.Config{
 		HouseholdTimezone: "UTC", HouseholdUnitSystem: "us", NATSURL: broker.ClientURL(),
-		SQLitePath: dbtest.MigratedPath(t), Agent: requiredAgentConfig(t),
+		SQLitePath: dbtest.MigratedPath(t), Agent: coreharness.AgentConfig(),
 	})
-	client := newNonPoolingHTTPClient(t)
+	client := coreharness.HTTPClient(t)
 	// Core belongs to the parent and remains alive for child Adapter release.
 	t.Run("scripted native peer", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
@@ -131,8 +132,8 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 		require.Contains(t, operations, "set_fan_mode")
 		require.Contains(t, operations, "set_humidity")
 
-		mcpClient := connectAutomationFunctionsMCP(t, core)
-		mcpRead := automationFunctionsMCP(t, mcpClient, "get_entity",
+		mcpClient := coreharness.ConnectAutomationFunctionsMCP(t, core)
+		mcpRead := coreharness.AutomationFunctionsMCP(t, mcpClient, "get_entity",
 			`{"entity_id":"`+thermostat.ID+`","units":"canonical"}`)
 		var mcpEntity struct {
 			EntityID string `json:"entity_id"`
@@ -152,7 +153,7 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 		require.JSONEq(t, `{"mode":"heat_cool","activity":"idle","current_temperature":20000,
 			"target_temperature_low":17000,"target_temperature_high":24000,"fan_mode":"Automatic",
 			"current_humidity":45,"target_humidity":50}`, string(mcpEntity.State.Value))
-		runtime := thermostatJourneyRuntime(ctx, t, core.address)
+		runtime := thermostatJourneyRuntime(ctx, t, core.Address)
 		thermostatJourneySubscription(t, broker, runtime, thermostat.ID, "set_range")
 		thermostatJourneySubscription(t, broker, runtime, thermostat.ID, "set_fan_mode")
 		thermostatJourneySubscription(t, broker, runtime, thermostat.ID, "set_humidity")
@@ -160,7 +161,7 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 		thermostatJourneySubscription(t, broker, runtime, number.ID, "set")
 		thermostatJourneySubscription(t, broker, runtime, selection.ID, "set")
 
-		response := coverJourneyCommand(ctx, client, core.address, thermostat.ID,
+		response := coverJourneyCommand(ctx, client, core.Address, thermostat.ID,
 			`{"operation":"set_range","parameters":{"low":18000,"high":22000}}`)
 		thermostatJourneyFrame(ctx, t, peer, &apipb.ClimateCommandRequest{
 			Key: 1, HasTargetTemperatureLow: true, TargetTemperatureLow: 18,
@@ -237,7 +238,7 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 			"current_humidity":45,"target_humidity":50}`,
 		)
 
-		humidityResponse := coverJourneyCommand(ctx, client, core.address, thermostat.ID,
+		humidityResponse := coverJourneyCommand(ctx, client, core.Address, thermostat.ID,
 			`{"operation":"set_humidity","parameters":{"humidity":60}}`)
 		thermostatJourneyFrame(ctx, t, peer, &apipb.ClimateCommandRequest{
 			Key: 1, HasTargetHumidity: true, TargetHumidity: 60,
@@ -262,7 +263,7 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 			"current_humidity":45,"target_humidity":60}`,
 		)
 
-		numberResponse := coverJourneyCommand(ctx, client, core.address, number.ID,
+		numberResponse := coverJourneyCommand(ctx, client, core.Address, number.ID,
 			`{"operation":"set","parameters":{"mode":"value","value":55}}`)
 		thermostatJourneyFrame(ctx, t, peer, &apipb.NumberCommandRequest{Key: 2, State: 55})
 		require.NoError(t, peer.Push(&apipb.NumberStateResponse{Key: 2, State: 55}))
@@ -272,7 +273,7 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 		thermostatJourneyHistory(t, client, core, number.ID, numberResult.CommandID, numberResult.ObservationID, "set",
 			`{"mode":"value","value":55}`, `{"mode":"value","value":55}`)
 
-		selectResponse := coverJourneyCommand(ctx, client, core.address, selection.ID,
+		selectResponse := coverJourneyCommand(ctx, client, core.Address, selection.ID,
 			`{"operation":"set","parameters":{"value":"Continuous"}}`)
 		thermostatJourneyFrame(ctx, t, peer, &apipb.SelectCommandRequest{Key: 3, State: "Continuous"})
 		require.NoError(t, peer.Push(&apipb.SelectStateResponse{Key: 3, State: "Continuous"}))
@@ -294,8 +295,8 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 		definition := fmt.Sprintf(`{"name":"Thermostat mode","enabled":false,"triggers":[],
 			"steps":[{"id":"mode","kind":"command","entity_id":%q,"operation":"set_mode",
 			"parameters":{"mode":"heat"}}]}`, thermostat.ID)
-		automationID := createBranchingAutomation(ctx, t, core.address, definition)
-		manual := conditionsManualRun(ctx, t, core.address, automationID, "")
+		automationID := createBranchingAutomation(ctx, t, core.Address, definition)
+		manual := conditionsManualRun(ctx, t, core.Address, automationID, "")
 		require.Equal(t, http.StatusAccepted, manual.StatusCode)
 		runID := conditionsLocationRunID(t, manual)
 		require.NoError(t, manual.Body.Close())
@@ -321,7 +322,7 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 			return len(page.Items) == 1 && page.Items[0].ID == runID &&
 				page.Items[0].Kind == "run" && page.Items[0].Status != "running", nil
 		})
-		run := readBranchingRun(t, sliceRequest(ctx, t, http.MethodGet, core.address,
+		run := readBranchingRun(t, sliceRequest(ctx, t, http.MethodGet, core.Address,
 			"/v1/automations/"+automationID+"/history/"+runID, nil))
 		require.Equal(t, "succeeded", run.Status)
 		require.Len(t, run.Executions, 1)
@@ -411,7 +412,7 @@ func thermostatJourneySubscription(t *testing.T, server *natsserver.Server, runt
 func thermostatJourneyRead(
 	t *testing.T,
 	client *http.Client,
-	core *functionCoreRun,
+	core *coreharness.Core,
 	id string,
 ) httpapi.PairedEntityBody {
 	t.Helper()
@@ -489,7 +490,7 @@ func thermostatJourneyMCPResult(
 	return thermostatJourneyMCPReceipt{}
 }
 
-func thermostatJourneyHistory(t *testing.T, client *http.Client, core *functionCoreRun, entityID string,
+func thermostatJourneyHistory(t *testing.T, client *http.Client, core *coreharness.Core, entityID string,
 	commandID string, observationID *string, operation, parameters, state string,
 ) {
 	t.Helper()

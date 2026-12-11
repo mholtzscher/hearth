@@ -5,10 +5,8 @@ package esphome_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -16,12 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
-	"github.com/mholtzscher/hearth/internal/app/hearthd"
-	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
+	"github.com/mholtzscher/hearth/tests/journeys/coreharness"
 )
 
 // TestMain supplies the synthetic model credential Core requires at startup;
@@ -33,135 +29,14 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// requiredAgentConfig returns the agent's default non-secret settings.
-func requiredAgentConfig(t *testing.T) hearthd.AgentConfig {
-	t.Helper()
-	return hearthd.NormalizeConfig(hearthd.Config{}).Agent
-}
-
-func startCoreNATSServer(t *testing.T) *natsserver.Server {
-	t.Helper()
-	return natstest.StartServer(t)
-}
-
-// A closed completion signal is reusable by readiness, assertions and cleanup;
-// err is written before close and read only after observing completion.
-type functionCoreRun struct {
-	address string
-	stop    context.CancelFunc
-	done    chan struct{}
-	err     error
-}
-
-func startFunctionCore(t *testing.T, config hearthd.Config) *functionCoreRun {
-	t.Helper()
-	listener, listenErr := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if listenErr != nil {
-		t.Fatal(listenErr)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	address := listener.Addr().String()
-	config.HTTPAddr = address
-	ctx, stop := context.WithCancel(t.Context())
-	run := &functionCoreRun{address: address, stop: stop, done: make(chan struct{})}
-	go func() {
-		run.err = hearthd.RunOnListener(ctx, config, slog.New(slog.DiscardHandler), listener)
-		close(run.done)
-	}()
-	t.Cleanup(func() { stop(); run.join(t) })
-	client := newNonPoolingHTTPClient(t)
-	waitForMatrixCondition(t, 15*time.Second, func() (bool, error) {
-		select {
-		case <-run.done:
-			return false, errors.Join(errors.New("Core exited before readiness"), run.err)
-		default:
-		}
-		request, requestErr := http.NewRequestWithContext(t.Context(), http.MethodGet,
-			"http://"+address+"/readyz", nil)
-		if requestErr != nil {
-			return false, requestErr
-		}
-		response, responseErr := client.Do(request)
-		if responseErr != nil {
-			return false, nil
-		}
-		defer response.Body.Close()
-		_, _ = io.Copy(io.Discard, response.Body)
-		return response.StatusCode == http.StatusOK, nil
-	})
-	return run
-}
-
-func (run *functionCoreRun) join(t *testing.T) {
-	t.Helper()
-	select {
-	case <-run.done:
-		if run.err != nil {
-			t.Errorf("Core shutdown: %v", run.err)
-		}
-	case <-time.After(20 * time.Second):
-		t.Error("Core did not join admitted function work")
-	}
-}
-
-func newNonPoolingHTTPClient(t *testing.T) *http.Client {
-	t.Helper()
-	transport := &http.Transport{DisableKeepAlives: true}
-	t.Cleanup(transport.CloseIdleConnections)
-	return &http.Client{Transport: transport}
-}
-
-func waitForMatrixCondition(t *testing.T, timeout time.Duration, condition func() (bool, error)) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		matched, err := condition()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if matched {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	matched, err := condition()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !matched {
-		t.Fatal("timed out waiting for condition")
-	}
-}
-
-func functionNetworkRequest(
-	ctx context.Context,
-	client *http.Client,
-	address, method, path, body string,
-) (int, []byte, error) {
-	request, err := http.NewRequestWithContext(ctx, method, "http://"+address+path, strings.NewReader(body))
-	if err != nil {
-		return 0, nil, err
-	}
-	if body != "" {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer response.Body.Close()
-	raw, err := io.ReadAll(response.Body)
-	return response.StatusCode, raw, err
-}
-
 func successfulFunctionCoreRequest(
 	t *testing.T,
 	client *http.Client,
-	run *functionCoreRun,
+	core *coreharness.Core,
 	path string,
 ) []byte {
 	t.Helper()
-	status, raw, err := functionNetworkRequest(t.Context(), client, run.address, http.MethodGet, path, "")
+	status, raw, err := coreharness.FunctionNetworkRequest(t.Context(), client, core.Address, http.MethodGet, path, "")
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("%s %s: %d %s %v", http.MethodGet, path, status, raw, err)
 	}
@@ -180,7 +55,7 @@ func sliceRequest(
 		t.Fatal(err)
 	}
 	request.Header.Set("Content-Type", "application/json")
-	response, err := newNonPoolingHTTPClient(t).Do(request)
+	response, err := coreharness.HTTPClient(t).Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +71,7 @@ func waitForAdapterRuntime(
 ) string {
 	t.Helper()
 	var runtimeID string
-	waitForMatrixCondition(t, 10*time.Second, func() (bool, error) {
+	coreharness.Eventually(t, 10*time.Second, func() (bool, error) {
 		response := sliceRequest(ctx, t, http.MethodGet, httpAddress, "/v1/adapters/"+adapterID, nil)
 		defer response.Body.Close()
 		if response.StatusCode != http.StatusOK {
@@ -236,7 +111,7 @@ func waitForCommandSubscription(
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitForMatrixCondition(t, 10*time.Second, func() (bool, error) {
+	coreharness.Eventually(t, 10*time.Second, func() (bool, error) {
 		subscriptions, subscriptionsErr := server.Subsz(&natsserver.SubszOptions{
 			Subscriptions: true,
 			Test:          subject,
@@ -246,37 +121,6 @@ func waitForCommandSubscription(
 		}
 		return subscriptions.Total > 0, nil
 	})
-}
-
-func connectAutomationFunctionsMCP(t *testing.T, core *functionCoreRun) *mcp.ClientSession {
-	t.Helper()
-	client, err := mcp.NewClient(&mcp.Implementation{Name: "esphome-journey", Version: "1"}, nil).
-		Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: "http://" + core.address + "/mcp"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = client.Close() })
-	return client
-}
-
-func automationFunctionsMCP(t *testing.T, client *mcp.ClientSession, name, arguments string) []byte {
-	t.Helper()
-	result, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: json.RawMessage(arguments)})
-	if err != nil {
-		t.Fatalf("%s: %v", name, err)
-	}
-	if result == nil || result.IsError {
-		t.Fatalf("%s: %+v", name, result)
-	}
-	// StructuredContent is decoded by the official client through float64. Text
-	// contains the server's original JSON and is the exact-number public contract.
-	for _, content := range result.Content {
-		if text, ok := content.(*mcp.TextContent); ok && json.Valid([]byte(text.Text)) {
-			return []byte(text.Text)
-		}
-	}
-	t.Fatalf("%s returned no JSON text: %+v", name, result)
-	return nil
 }
 
 // recordStore holds lifecycle records shared by a recorder and its With-derived

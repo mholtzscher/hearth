@@ -13,11 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mholtzscher/hearth/internal/app/hearthd"
 	adaptersapi "github.com/mholtzscher/hearth/internal/modules/adapters/httpapi"
-	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 	simulatorapp "github.com/mholtzscher/hearth/simulator/app"
 	simscripted "github.com/mholtzscher/hearth/simulator/scripted"
+	"github.com/mholtzscher/hearth/tests/journeys/coreharness"
 )
 
 const simulatorFunctionAdapterID = "sim-functions"
@@ -29,14 +28,9 @@ const simulatorFunctionAdapterID = "sim-functions"
 // control release.
 func TestSimulatorAdapterFunctionsEndToEnd(t *testing.T) {
 	t.Parallel()
-	broker := startLifecycleNATSServer(t)
-	core := startFunctionCore(t, hearthd.Config{
-		HouseholdTimezone: "UTC",
-		NATSURL:           broker.ClientURL(),
-		SQLitePath:        dbtest.MigratedPath(t),
-		Agent:             requiredAgentConfig(t),
-	})
-	client := newNonPoolingHTTPClient(t)
+	broker := coreharness.StartNATS(t)
+	core := coreharness.Start(t, coreharness.Config(t, broker.ClientURL()))
+	client := coreharness.HTTPClient(t)
 
 	controlAddr := freeSimulatorControlAddr(t)
 	specs := []simscripted.FunctionSpec{
@@ -109,10 +103,10 @@ func TestSimulatorAdapterFunctionsEndToEnd(t *testing.T) {
 	defer cancelInvoke()
 	held := make(chan simulatorInvocationResult, 1)
 	go func() {
-		status, raw, err := functionNetworkRequest(
+		status, raw, err := coreharness.FunctionNetworkRequest(
 			invokeCtx,
 			client,
-			core.address,
+			core.Address,
 			http.MethodPost,
 			"/v1/adapters/"+simulatorFunctionAdapterID+"/functions/hold/invocations",
 			`{"catalog_revision":`+strconv.Quote(revision)+`,"arguments":{}}`,
@@ -120,11 +114,11 @@ func TestSimulatorAdapterFunctionsEndToEnd(t *testing.T) {
 		held <- simulatorInvocationResult{status: status, raw: raw, err: err}
 	}()
 	var invocationID string
-	waitForMatrixCondition(t, 15*time.Second, func() (bool, error) {
-		status, raw, err := functionNetworkRequest(
+	coreharness.Eventually(t, 15*time.Second, func() (bool, error) {
+		status, raw, err := coreharness.FunctionNetworkRequest(
 			t.Context(),
 			client,
-			core.address,
+			core.Address,
 			http.MethodGet,
 			"/v1/adapters/"+simulatorFunctionAdapterID+"/function-invocations?function_key=hold&limit=50",
 			"",
@@ -132,7 +126,7 @@ func TestSimulatorAdapterFunctionsEndToEnd(t *testing.T) {
 		if err != nil || status != http.StatusOK {
 			return false, err
 		}
-		page := decodeNotification[adaptersapi.InvocationCollectionBody](t, raw)
+		page := coreharness.DecodeNotification[adaptersapi.InvocationCollectionBody](t, raw)
 		for _, item := range page.Items {
 			if item.Status == "running" {
 				invocationID = item.ID
@@ -148,7 +142,7 @@ func TestSimulatorAdapterFunctionsEndToEnd(t *testing.T) {
 	// exact invocation to become releasable, then issue one release instead of
 	// mutating the control request with 404 retries.
 	waitForSimulatorPendingInvocation(t, client, simulator, invocationID)
-	releaseStatus, releaseRaw, releaseErr := functionNetworkRequest(
+	releaseStatus, releaseRaw, releaseErr := coreharness.FunctionNetworkRequest(
 		t.Context(),
 		client,
 		simulator.controlAddr,
@@ -168,7 +162,11 @@ func TestSimulatorAdapterFunctionsEndToEnd(t *testing.T) {
 		if result.err != nil || result.status != http.StatusOK {
 			t.Fatalf("held invocation finished as %d %s %v", result.status, result.raw, result.err)
 		}
-		assertSimulatorInvocation(t, decodeNotification[adaptersapi.InvocationBody](t, result.raw), expected)
+		assertSimulatorInvocation(
+			t,
+			coreharness.DecodeNotification[adaptersapi.InvocationBody](t, result.raw),
+			expected,
+		)
 	case <-invokeCtx.Done():
 		t.Fatal("held invocation never finished after release")
 	}
@@ -185,14 +183,9 @@ func TestSimulatorAdapterFunctionsEndToEnd(t *testing.T) {
 // two-second budget while the handler's ten-second deadline is still ahead.
 func TestSimulatorFunctionHoldJoinsShutdown(t *testing.T) {
 	t.Parallel()
-	broker := startLifecycleNATSServer(t)
-	core := startFunctionCore(t, hearthd.Config{
-		HouseholdTimezone: "UTC",
-		NATSURL:           broker.ClientURL(),
-		SQLitePath:        dbtest.MigratedPath(t),
-		Agent:             requiredAgentConfig(t),
-	})
-	client := newNonPoolingHTTPClient(t)
+	broker := coreharness.StartNATS(t)
+	core := coreharness.Start(t, coreharness.Config(t, broker.ClientURL()))
+	client := coreharness.HTTPClient(t)
 	controlAddr := freeSimulatorControlAddr(t)
 	simConfig := simulatorapp.Config{
 		NATSURL:     broker.ClientURL(),
@@ -236,10 +229,10 @@ func TestSimulatorFunctionHoldJoinsShutdown(t *testing.T) {
 	defer cancelInvoke()
 	held := make(chan simulatorInvocationResult, 1)
 	go func() {
-		status, raw, err := functionNetworkRequest(
+		status, raw, err := coreharness.FunctionNetworkRequest(
 			invokeCtx,
 			client,
-			core.address,
+			core.Address,
 			http.MethodPost,
 			"/v1/adapters/"+simulatorFunctionAdapterID+"/functions/hold/invocations",
 			`{"catalog_revision":`+strconv.Quote(revision)+`,"arguments":{}}`,
@@ -247,11 +240,11 @@ func TestSimulatorFunctionHoldJoinsShutdown(t *testing.T) {
 		held <- simulatorInvocationResult{status: status, raw: raw, err: err}
 	}()
 	var invocationID string
-	waitForMatrixCondition(t, 15*time.Second, func() (bool, error) {
-		status, raw, err := functionNetworkRequest(
+	coreharness.Eventually(t, 15*time.Second, func() (bool, error) {
+		status, raw, err := coreharness.FunctionNetworkRequest(
 			t.Context(),
 			client,
-			core.address,
+			core.Address,
 			http.MethodGet,
 			"/v1/adapters/"+simulatorFunctionAdapterID+"/function-invocations?function_key=hold&limit=50",
 			"",
@@ -259,7 +252,7 @@ func TestSimulatorFunctionHoldJoinsShutdown(t *testing.T) {
 		if err != nil || status != http.StatusOK {
 			return false, err
 		}
-		page := decodeNotification[adaptersapi.InvocationCollectionBody](t, raw)
+		page := coreharness.DecodeNotification[adaptersapi.InvocationCollectionBody](t, raw)
 		for _, item := range page.Items {
 			if item.Status == "running" {
 				invocationID = item.ID
@@ -294,7 +287,7 @@ func TestSimulatorFunctionHoldJoinsShutdown(t *testing.T) {
 		id: invocationID, key: "hold", revision: revision, status: "unknown",
 		reason: "adapter_stopping", arguments: `{}`,
 	}
-	assertSimulatorInvocation(t, decodeNotification[adaptersapi.InvocationBody](t, result.raw), expected)
+	assertSimulatorInvocation(t, coreharness.DecodeNotification[adaptersapi.InvocationBody](t, result.raw), expected)
 	// Core, not the departing simulator, retains the authoritative outcome.
 	assertSimulatorInvocation(t, retainedSimulatorInvocation(t, client, core, invocationID), expected)
 }
@@ -388,7 +381,7 @@ func waitForSimulatorControl(
 			fail(waitCtx.Err())
 		default:
 		}
-		status, raw, err := functionNetworkRequest(
+		status, raw, err := coreharness.FunctionNetworkRequest(
 			waitCtx,
 			client,
 			run.controlAddr,
@@ -477,13 +470,13 @@ func assertSimulatorInvocation(
 func retainedSimulatorInvocation(
 	t *testing.T,
 	client *http.Client,
-	core *functionCoreRun,
+	core *coreharness.Core,
 	invocationID string,
 ) adaptersapi.InvocationBody {
 	t.Helper()
-	return decodeNotification[adaptersapi.InvocationBody](
+	return coreharness.DecodeNotification[adaptersapi.InvocationBody](
 		t,
-		successfulFunctionCoreRequest(
+		coreharness.SuccessfulFunctionCoreRequest(
 			t,
 			client,
 			core,
@@ -497,16 +490,16 @@ func retainedSimulatorInvocation(
 func waitForSimulatorCatalog(
 	t *testing.T,
 	client *http.Client,
-	core *functionCoreRun,
+	core *coreharness.Core,
 	want int,
 ) string {
 	t.Helper()
 	revision := ""
-	waitForMatrixCondition(t, 15*time.Second, func() (bool, error) {
-		status, raw, err := functionNetworkRequest(
+	coreharness.Eventually(t, 15*time.Second, func() (bool, error) {
+		status, raw, err := coreharness.FunctionNetworkRequest(
 			t.Context(),
 			client,
-			core.address,
+			core.Address,
 			http.MethodGet,
 			"/v1/adapters/"+simulatorFunctionAdapterID+"/functions?limit="+strconv.Itoa(want),
 			"",
@@ -514,7 +507,7 @@ func waitForSimulatorCatalog(
 		if err != nil || status != http.StatusOK {
 			return false, err
 		}
-		page := decodeNotification[adaptersapi.FunctionCollectionBody](t, raw)
+		page := coreharness.DecodeNotification[adaptersapi.FunctionCollectionBody](t, raw)
 		if len(page.Items) != want {
 			return false, nil
 		}
@@ -535,14 +528,14 @@ func waitForSimulatorCatalog(
 func invokeSimulatorFunction(
 	t *testing.T,
 	client *http.Client,
-	core *functionCoreRun,
+	core *coreharness.Core,
 	revision, key, arguments string,
 ) adaptersapi.InvocationBody {
 	t.Helper()
-	status, raw, err := functionNetworkRequest(
+	status, raw, err := coreharness.FunctionNetworkRequest(
 		t.Context(),
 		client,
-		core.address,
+		core.Address,
 		http.MethodPost,
 		"/v1/adapters/"+simulatorFunctionAdapterID+"/functions/"+key+"/invocations",
 		`{"catalog_revision":`+strconv.Quote(revision)+`,"arguments":`+arguments+`}`,
@@ -550,5 +543,5 @@ func invokeSimulatorFunction(
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("invoke %s: %d %s %v", key, status, raw, err)
 	}
-	return decodeNotification[adaptersapi.InvocationBody](t, raw)
+	return coreharness.DecodeNotification[adaptersapi.InvocationBody](t, raw)
 }

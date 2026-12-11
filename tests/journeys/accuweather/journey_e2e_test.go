@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -24,7 +23,7 @@ import (
 	adaptersapi "github.com/mholtzscher/hearth/internal/modules/adapters/httpapi"
 	devicesapi "github.com/mholtzscher/hearth/internal/modules/devices/httpapi"
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
-	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
+	"github.com/mholtzscher/hearth/tests/journeys/coreharness"
 )
 
 const (
@@ -255,39 +254,13 @@ func allergyResponse(status int, body string) *http.Response {
 
 func startAllergyCore(t *testing.T) (string, string) {
 	t.Helper()
-	broker := natstest.StartServer(t)
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	if err = listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	databasePath := dbtest.MigratedPath(t)
-	go func() {
-		done <- hearthd.Run(ctx, hearthd.Config{HouseholdTimezone: "UTC", HTTPAddr: address,
-			NATSURL: broker.ClientURL(), SQLitePath: databasePath}, slog.New(slog.DiscardHandler))
-	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case runErr := <-done:
-			if runErr != nil {
-				t.Error(runErr)
-			}
-		case <-time.After(20 * time.Second):
-			t.Error("Core failed to join")
-		}
+	broker := coreharness.StartNATS(t)
+	core := coreharness.Start(t, hearthd.Config{
+		HouseholdTimezone: "UTC",
+		NATSURL:           broker.ClientURL(),
+		SQLitePath:        dbtest.MigratedPath(t),
 	})
-	base := "http://" + address
-	waitAllergyCondition(t, func() bool {
-		status, _, requestErr := allergyRequest(t.Context(), base, http.MethodGet, "/readyz", "")
-		return requestErr == nil && status == http.StatusOK
-	})
-	return base, broker.ClientURL()
+	return "http://" + core.Address, broker.ClientURL()
 }
 
 func startAllergyCompanion(t *testing.T, config accuweatherapp.Config) (context.CancelFunc, func()) {

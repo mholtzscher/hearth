@@ -22,24 +22,20 @@ import (
 
 	homekitapp "github.com/mholtzscher/hearth/adapters/homekit/app"
 	homekitbridge "github.com/mholtzscher/hearth/adapters/homekit/bridge"
-	"github.com/mholtzscher/hearth/internal/app/hearthd"
 	adaptersapi "github.com/mholtzscher/hearth/internal/modules/adapters/httpapi"
 	devicesnats "github.com/mholtzscher/hearth/internal/modules/devices/nats"
-	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/tests/journeys/coreharness"
 )
 
 const homeKitHealthAdapterID = "homekit-running-health"
 
 func TestHomeKitStartupReportsFaultsWithoutReportingHealthy(t *testing.T) {
 	t.Parallel()
-	broker := startLifecycleNATSServer(t)
+	broker := coreharness.StartNATS(t)
 	natsURL := broker.ClientURL()
-	core := startFunctionCore(t, hearthd.Config{
-		HouseholdTimezone: "UTC", NATSURL: natsURL,
-		SQLitePath: dbtest.MigratedPath(t), Agent: requiredAgentConfig(t),
-	})
-	client := newNonPoolingHTTPClient(t)
+	core := coreharness.Start(t, coreharness.Config(t, natsURL))
+	client := coreharness.HTTPClient(t)
 	logger := slog.New(slog.DiscardHandler)
 	heldPort, err := net.ListenTCP("tcp", &net.TCPAddr{})
 	if err != nil {
@@ -56,7 +52,7 @@ func TestHomeKitStartupReportsFaultsWithoutReportingHealthy(t *testing.T) {
 		id, coreURL, reason string
 	}{
 		{"homekit-health-core", unavailable.URL, "core_unreachable"},
-		{"homekit-health-hap", "http://" + core.address, "hap_server_failed"},
+		{"homekit-health-hap", "http://" + core.Address, "hap_server_failed"},
 	} {
 		config := homekitapp.Config{
 			AdapterID: tc.id, NATSURL: &natsURL, CoreURL: tc.coreURL, ListenPort: &port,
@@ -87,10 +83,10 @@ func homeKitHealthJetStream(t *testing.T, natsURL string) jetstream.JetStream {
 	return js
 }
 
-func assertHomeKitStartupHealth(t *testing.T, client *http.Client, core *functionCoreRun, id, reason string) {
+func assertHomeKitStartupHealth(t *testing.T, client *http.Client, core *coreharness.Core, id, reason string) {
 	t.Helper()
-	waitForMatrixCondition(t, 5*time.Second, func() (bool, error) {
-		status, body, err := functionNetworkRequest(t.Context(), client, core.address, http.MethodGet,
+	coreharness.Eventually(t, 5*time.Second, func() (bool, error) {
+		status, body, err := coreharness.FunctionNetworkRequest(t.Context(), client, core.Address, http.MethodGet,
 			"/v1/adapters/"+id+"/health/history", "")
 		if err != nil || status == http.StatusNotFound {
 			return false, err
@@ -115,11 +111,10 @@ func assertHomeKitStartupHealth(t *testing.T, client *http.Client, core *functio
 
 func TestHomeKitRunningHealthTracksFactLossAndStaleInventory(t *testing.T) {
 	t.Parallel()
-	broker := startLifecycleNATSServer(t)
+	broker := coreharness.StartNATS(t)
 	natsURL := broker.ClientURL()
-	core := startFunctionCore(t, hearthd.Config{HouseholdTimezone: "UTC", NATSURL: natsURL,
-		SQLitePath: dbtest.MigratedPath(t), Agent: requiredAgentConfig(t)})
-	target := &url.URL{Scheme: "http", Host: core.address}
+	core := coreharness.Start(t, coreharness.Config(t, natsURL))
+	target := &url.URL{Scheme: "http", Host: core.Address}
 	relay := httputil.NewSingleHostReverseProxy(target)
 	var rejectInventory atomic.Bool
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -132,9 +127,9 @@ func TestHomeKitRunningHealthTracksFactLossAndStaleInventory(t *testing.T) {
 	t.Cleanup(proxy.Close)
 	const factsUnavailable = "adapter.hearth-adapter-homekit.facts_unavailable"
 	// Isolate the bridge's Fact transport failure from Core's own Fact consumers.
-	facts := homeKitHealthJetStream(t, startLifecycleNATSServer(t).ClientURL())
+	facts := homeKitHealthJetStream(t, coreharness.StartNATS(t).ClientURL())
 	startHomeKitHealthRuntime(t, natsURL, proxy.URL, facts)
-	client := newNonPoolingHTTPClient(t)
+	client := coreharness.HTTPClient(t)
 	assertHomeKitStartupHealth(t, client, core, homeKitHealthAdapterID, factsUnavailable)
 	if err := devicesnats.ProvisionDeviceFactStream(t.Context(), facts); err != nil {
 		t.Fatal(err)
@@ -161,7 +156,7 @@ func waitForHomeKitFactPull(t *testing.T, facts jetstream.JetStream) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitForMatrixCondition(t, 5*time.Second, func() (bool, error) {
+	coreharness.Eventually(t, 5*time.Second, func() (bool, error) {
 		list := stream.ListConsumers(t.Context())
 		waiting := false
 		for consumer := range list.Info() {
@@ -219,13 +214,13 @@ func startHomeKitHealthRuntime(t *testing.T, natsURL, coreURL string, facts jets
 	})
 }
 
-func assertHomeKitHealth(t *testing.T, client *http.Client, core *functionCoreRun, reason string) {
+func assertHomeKitHealth(t *testing.T, client *http.Client, core *coreharness.Core, reason string) {
 	t.Helper()
-	waitForMatrixCondition(t, 8*time.Second, func() (bool, error) {
-		status, raw, err := functionNetworkRequest(
+	coreharness.Eventually(t, 8*time.Second, func() (bool, error) {
+		status, raw, err := coreharness.FunctionNetworkRequest(
 			t.Context(),
 			client,
-			core.address,
+			core.Address,
 			http.MethodGet,
 			"/v1/adapters/"+homeKitHealthAdapterID,
 			"",

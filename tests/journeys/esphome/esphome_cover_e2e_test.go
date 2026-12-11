@@ -18,20 +18,16 @@ import (
 	esphomeapp "github.com/mholtzscher/hearth/adapters/esphome/app"
 	"github.com/mholtzscher/hearth/adapters/esphome/provider/nativeapi/apipb"
 	"github.com/mholtzscher/hearth/adapters/esphome/provider/nativeapi/nativeapitest"
-	"github.com/mholtzscher/hearth/internal/app/hearthd"
 	"github.com/mholtzscher/hearth/internal/modules/devices/httpapi"
-	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
+	"github.com/mholtzscher/hearth/tests/journeys/coreharness"
 )
 
 //nolint:tparallel,gocognit // The serial child owns one causal journey and joins its adapter before Core stops.
 func TestESPHomeCoverThroughProductionCore(t *testing.T) {
 	t.Parallel()
-	broker := startCoreNATSServer(t)
-	core := startFunctionCore(t, hearthd.Config{
-		HouseholdTimezone: "UTC", NATSURL: broker.ClientURL(),
-		SQLitePath: dbtest.MigratedPath(t), Agent: requiredAgentConfig(t),
-	})
-	client := newNonPoolingHTTPClient(t)
+	broker := coreharness.StartNATS(t)
+	core := coreharness.Start(t, coreharness.Config(t, broker.ClientURL()))
+	client := coreharness.HTTPClient(t)
 	// Core belongs to the parent: cancelling the child cannot remove its session-release responder.
 	t.Run("native commands", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
@@ -63,7 +59,7 @@ func TestESPHomeCoverThroughProductionCore(t *testing.T) {
 			t.Fatal(ctx.Err())
 		}
 		var door, lock httpapi.EntityBody
-		waitForMatrixCondition(t, 10*time.Second, func() (bool, error) {
+		coreharness.Eventually(t, 10*time.Second, func() (bool, error) {
 			raw := successfulFunctionCoreRequest(t, client, core, "/v1/entities?limit=50")
 			var page httpapi.EntityCollectionBody
 			if err := json.Unmarshal(raw, &page); err != nil {
@@ -80,13 +76,13 @@ func TestESPHomeCoverThroughProductionCore(t *testing.T) {
 			return door.State != nil && lock.State != nil && door.Availability.Status == "available", nil
 		})
 		require.Equal(t, "Lock remotes", lock.Name)
-		runtime := waitForAdapterRuntime(ctx, t, core.address, "esphome-cover")
+		runtime := waitForAdapterRuntime(ctx, t, core.Address, "esphome-cover")
 		waitForCommandSubscription(t, broker, "esphome-cover", runtime, door.ID)
 
 		response := coverJourneyCommand(
 			ctx,
 			client,
-			core.address,
+			core.Address,
 			door.ID,
 			`{"operation":"set","parameters":{"position":100}}`,
 		)
@@ -95,7 +91,7 @@ func TestESPHomeCoverThroughProductionCore(t *testing.T) {
 		require.NoError(t, peer.Push(&apipb.CoverStateResponse{
 			Key: 1, Position: 0.42, CurrentOperation: apipb.CoverOperation_COVER_OPERATION_IS_OPENING,
 		}))
-		waitForMatrixCondition(t, 5*time.Second, func() (bool, error) {
+		coreharness.Eventually(t, 5*time.Second, func() (bool, error) {
 			raw := successfulFunctionCoreRequest(t, client, core, "/v1/entities/"+door.ID)
 			var entity httpapi.PairedEntityBody
 			if err := json.Unmarshal(raw, &entity); err != nil {
@@ -116,8 +112,8 @@ func TestESPHomeCoverThroughProductionCore(t *testing.T) {
 		require.Equal(t, "satisfied", positionResult.Status)
 		require.NotNil(t, positionResult.ObservationID)
 
-		mcpClient := connectAutomationFunctionsMCP(t, core)
-		stopRaw := automationFunctionsMCP(t, mcpClient, "execute_entity_command",
+		mcpClient := coreharness.ConnectAutomationFunctionsMCP(t, core)
+		stopRaw := coreharness.AutomationFunctionsMCP(t, mcpClient, "execute_entity_command",
 			`{"entity_id":"`+door.ID+`","operation":"stop","parameters":{}}`)
 		var stopResult struct {
 			CommandID     string  `json:"command_id"`
@@ -132,7 +128,7 @@ func TestESPHomeCoverThroughProductionCore(t *testing.T) {
 			proto.Equal(&apipb.CoverCommandRequest{Key: 1, Stop: true}, awaitCoverJourneyFrame(ctx, t, peer)),
 		)
 		// The peer emits nothing for Stop. Neither State nor its evidence identity changes.
-		stateRaw := automationFunctionsMCP(t, mcpClient, "get_entity", `{"entity_id":"`+door.ID+`"}`)
+		stateRaw := coreharness.AutomationFunctionsMCP(t, mcpClient, "get_entity", `{"entity_id":"`+door.ID+`"}`)
 		var read struct {
 			Type  string `json:"type"`
 			State struct {
@@ -147,7 +143,7 @@ func TestESPHomeCoverThroughProductionCore(t *testing.T) {
 		require.NoError(t, json.Unmarshal(afterRaw, &after))
 		require.Equal(t, *positionResult.ObservationID, after.State.ObservationID)
 
-		lockResponse := coverJourneyCommand(ctx, client, core.address, lock.ID,
+		lockResponse := coverJourneyCommand(ctx, client, core.Address, lock.ID,
 			`{"operation":"set","parameters":{"value":"locked"}}`)
 		require.True(t, proto.Equal(&apipb.LockCommandRequest{Key: 2, Command: apipb.LockCommand_LOCK_LOCK},
 			awaitCoverJourneyFrame(ctx, t, peer)))
@@ -184,7 +180,7 @@ func coverJourneyCommand(
 ) <-chan coverJourneyResponse {
 	response := make(chan coverJourneyResponse, 1)
 	go func() {
-		status, raw, err := functionNetworkRequest(ctx, client, address, http.MethodPost,
+		status, raw, err := coreharness.FunctionNetworkRequest(ctx, client, address, http.MethodPost,
 			"/v1/entities/"+entityID+"/commands", body)
 		response <- coverJourneyResponse{status: status, raw: raw, err: err}
 	}()
