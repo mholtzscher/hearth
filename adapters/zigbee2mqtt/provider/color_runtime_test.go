@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	contractcolorhsv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colorhsv1"
@@ -165,63 +166,73 @@ func TestColorCommandValidationRejectsBeforePublish(t *testing.T) {
 // within-tolerance observation does.
 func TestColorHSCommandIgnoresWrongModeAndLinksOnActive(t *testing.T) {
 	t.Parallel()
-	recorder := &runtimeRecorder{}
-	session := newFakeSession(recorder)
-	z2m, _, connection, device := commandReadyAdapterFor(t, recorder, session, "bridge-devices-color-dual.json")
-	connection.onPublish = func(ctx context.Context, _ *fakeConnection, topic string, _ []byte) error {
-		if strings.HasSuffix(topic, "/set") {
-			// Exact HS coordinates reported in XY mode: not HS success.
-			return publishState(
-				ctx,
-				z2m,
-				device,
-				`{"color":{"x":0.3125,"y":0.3291,"hue":120,"saturation":80},"color_mode":"xy"}`,
-				time.Now().UTC(),
-			)
+	synctest.Test(t, func(t *testing.T) {
+		recorder := &runtimeRecorder{}
+		session := newFakeSession(recorder)
+		z2m, _, connection, device := commandReadyAdapterFor(t, recorder, session, "bridge-devices-color-dual.json")
+		connection.onPublish = func(ctx context.Context, _ *fakeConnection, topic string, _ []byte) error {
+			if strings.HasSuffix(topic, "/set") {
+				// Advance virtual time so the echoed report is strictly later
+				// than the set dispatch, as a real arrival would be.
+				time.Sleep(time.Millisecond)
+				// Exact HS coordinates reported in XY mode: not HS success.
+				return publishState(
+					ctx,
+					z2m,
+					device,
+					`{"color":{"x":0.3125,"y":0.3291,"hue":120,"saturation":80},"color_mode":"xy"}`,
+					time.Now().UTC(),
+				)
+			}
+			return nil
 		}
-		return nil
-	}
-	responder := newFakeResponder(recorder, session)
-	result := make(chan error, 1)
-	go func() {
-		result <- z2m.HandleCommand(
+		responder := newFakeResponder(recorder, session)
+		result := make(chan error, 1)
+		go func() {
+			result <- z2m.HandleCommand(
+				context.Background(),
+				testCommand(entityByKey(device, "colorhs").entityID, `{"hue":120,"saturation":80}`),
+				responder,
+			)
+		}()
+		select {
+		case err := <-result:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("handler did not return after acceptance")
+		}
+		// Wait drains every runtime effect started before the handler returned,
+		// including a link a wrong-mode match could start after its result.
+		synctest.Wait()
+		session.mutex.Lock()
+		linked := len(session.linked)
+		session.mutex.Unlock()
+		if linked != 0 {
+			t.Fatalf("wrong-mode exact coordinates linked: %#v", session.linked)
+		}
+		// Advance virtual time so this report is strictly later than the set
+		// dispatch.
+		time.Sleep(time.Millisecond)
+		if err := publishState(
 			context.Background(),
-			testCommand(entityByKey(device, "colorhs").entityID, `{"hue":120,"saturation":80}`),
-			responder,
-		)
-	}()
-	select {
-	case err := <-result:
-		if err != nil {
+			z2m,
+			device,
+			`{"color":{"hue":121,"saturation":80},"color_mode":"hs"}`,
+			time.Now().UTC(),
+		); err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("handler did not return after acceptance")
-	}
-	time.Sleep(100 * time.Millisecond)
-	session.mutex.Lock()
-	linked := len(session.linked)
-	session.mutex.Unlock()
-	if linked != 0 {
-		t.Fatalf("wrong-mode exact coordinates linked: %#v", session.linked)
-	}
-	if err := publishState(
-		context.Background(),
-		z2m,
-		device,
-		`{"color":{"hue":121,"saturation":80},"color_mode":"hs"}`,
-		time.Now().UTC(),
-	); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, func() bool {
-		session.mutex.Lock()
-		defer session.mutex.Unlock()
-		return len(session.linked) == 1
+		waitFor(t, func() bool {
+			session.mutex.Lock()
+			defer session.mutex.Unlock()
+			return len(session.linked) == 1
+		})
+		if string(session.linked[0].Value) != `{"active":true,"hue":121,"saturation":80}` {
+			t.Fatalf("linked=%#v", session.linked)
+		}
 	})
-	if string(session.linked[0].Value) != `{"active":true,"hue":121,"saturation":80}` {
-		t.Fatalf("linked=%#v", session.linked)
-	}
 }
 
 // This test protects mode-aware temperature outcomes at runtime: an exact
@@ -229,53 +240,63 @@ func TestColorHSCommandIgnoresWrongModeAndLinksOnActive(t *testing.T) {
 // links the command.
 func TestColorTempCommandRequiresActiveModeReport(t *testing.T) {
 	t.Parallel()
-	recorder := &runtimeRecorder{}
-	session := newFakeSession(recorder)
-	z2m, _, connection, device := commandReadyAdapterFor(t, recorder, session, "bridge-devices-color-dual.json")
-	connection.onPublish = func(ctx context.Context, _ *fakeConnection, topic string, _ []byte) error {
-		if strings.HasSuffix(topic, "/set") {
-			return publishState(
-				ctx,
-				z2m,
-				device,
-				`{"color_temp":370,"color_mode":"xy"}`,
-				time.Now().UTC(),
-			)
+	synctest.Test(t, func(t *testing.T) {
+		recorder := &runtimeRecorder{}
+		session := newFakeSession(recorder)
+		z2m, _, connection, device := commandReadyAdapterFor(t, recorder, session, "bridge-devices-color-dual.json")
+		connection.onPublish = func(ctx context.Context, _ *fakeConnection, topic string, _ []byte) error {
+			if strings.HasSuffix(topic, "/set") {
+				// Advance virtual time so the echoed report is strictly later
+				// than the set dispatch, as a real arrival would be.
+				time.Sleep(time.Millisecond)
+				return publishState(
+					ctx,
+					z2m,
+					device,
+					`{"color_temp":370,"color_mode":"xy"}`,
+					time.Now().UTC(),
+				)
+			}
+			return nil
 		}
-		return nil
-	}
-	responder := newFakeResponder(recorder, session)
-	if err := z2m.HandleCommand(
-		context.Background(),
-		testCommand(entityByKey(device, "colortemp").entityID, `{"value":370}`),
-		responder,
-	); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(100 * time.Millisecond)
-	session.mutex.Lock()
-	linked := len(session.linked)
-	session.mutex.Unlock()
-	if linked != 0 {
-		t.Fatalf("inactive exact temperature linked: %#v", session.linked)
-	}
-	if err := publishState(
-		context.Background(),
-		z2m,
-		device,
-		`{"color_temp":370,"color_mode":"color_temp"}`,
-		time.Now().UTC(),
-	); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, func() bool {
+		responder := newFakeResponder(recorder, session)
+		if err := z2m.HandleCommand(
+			context.Background(),
+			testCommand(entityByKey(device, "colortemp").entityID, `{"value":370}`),
+			responder,
+		); err != nil {
+			t.Fatal(err)
+		}
+		// Wait drains every runtime effect started before the handler returned,
+		// including a link a wrong-mode match could start after its result.
+		synctest.Wait()
 		session.mutex.Lock()
-		defer session.mutex.Unlock()
-		return len(session.linked) == 1
+		linked := len(session.linked)
+		session.mutex.Unlock()
+		if linked != 0 {
+			t.Fatalf("inactive exact temperature linked: %#v", session.linked)
+		}
+		// Advance virtual time so this report is strictly later than the set
+		// dispatch.
+		time.Sleep(time.Millisecond)
+		if err := publishState(
+			context.Background(),
+			z2m,
+			device,
+			`{"color_temp":370,"color_mode":"color_temp"}`,
+			time.Now().UTC(),
+		); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, func() bool {
+			session.mutex.Lock()
+			defer session.mutex.Unlock()
+			return len(session.linked) == 1
+		})
+		if string(session.linked[0].Value) != `{"active":true,"value":370}` {
+			t.Fatalf("linked=%#v", session.linked)
+		}
 	})
-	if string(session.linked[0].Value) != `{"active":true,"value":370}` {
-		t.Fatalf("linked=%#v", session.linked)
-	}
 }
 
 // This test protects retained exclusion for color: a retained satisfying
@@ -389,53 +410,58 @@ func TestColorModeEntityHasNoCommandRoute(t *testing.T) {
 // arriving after the deadline stays ordinary.
 func TestColorCommandTimesOutWithoutReports(t *testing.T) {
 	t.Parallel()
-	recorder := &runtimeRecorder{}
-	session := newFakeSession(recorder)
-	z2m, _, connection, device := commandReadyAdapterFor(t, recorder, session, "bridge-devices-color-dual.json")
-	connection.onPublish = func(context.Context, *fakeConnection, string, []byte) error { return nil }
-	responder := newFakeResponder(recorder, session)
-	command := testCommand(entityByKey(device, "colorxy").entityID, `{"x":3125,"y":3291}`)
-	deadline := time.Now().Add(2 * time.Second)
-	command.Deadline = deadline.UTC().Format(time.RFC3339Nano)
-	if err := z2m.HandleCommand(context.Background(), command, responder); err != nil {
-		t.Fatal(err)
-	}
-	if responder.accepted != 1 {
-		t.Fatalf("accepted = %d", responder.accepted)
-	}
-	if !time.Now().Before(deadline) {
-		t.Fatal("command was not accepted before its deadline")
-	}
-	// Acceptance must happen before the deadline; wait until it has actually
-	// expired before delivering the otherwise matching report.
-	if remaining := time.Until(deadline); remaining > 0 {
-		time.Sleep(remaining)
-	}
-	if err := publishState(
-		context.Background(),
-		z2m,
-		device,
-		`{"color":{"x":0.3125,"y":0.3291},"color_mode":"xy"}`,
-		time.Now().UTC(),
-	); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, func() bool {
+	synctest.Test(t, func(t *testing.T) {
+		recorder := &runtimeRecorder{}
+		session := newFakeSession(recorder)
+		z2m, _, connection, device := commandReadyAdapterFor(t, recorder, session, "bridge-devices-color-dual.json")
+		connection.onPublish = func(context.Context, *fakeConnection, string, []byte) error { return nil }
+		responder := newFakeResponder(recorder, session)
+		command := testCommand(entityByKey(device, "colorxy").entityID, `{"x":3125,"y":3291}`)
+		deadline := time.Now().Add(2 * time.Second)
+		command.Deadline = deadline.UTC().Format(time.RFC3339Nano)
+		if err := z2m.HandleCommand(context.Background(), command, responder); err != nil {
+			t.Fatal(err)
+		}
+		if responder.accepted != 1 {
+			t.Fatalf("accepted = %d", responder.accepted)
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatal("command was not accepted before its deadline")
+		}
+		// Acceptance must happen before the deadline; advance virtual time until
+		// it has actually expired before delivering the otherwise matching report.
+		if remaining := time.Until(deadline); remaining > 0 {
+			time.Sleep(remaining)
+		}
+		// Wait settles the expired attempt's deadline handling before the late
+		// report arrives.
+		synctest.Wait()
+		if err := publishState(
+			context.Background(),
+			z2m,
+			device,
+			`{"color":{"x":0.3125,"y":0.3291},"color_mode":"xy"}`,
+			time.Now().UTC(),
+		); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, func() bool {
+			session.mutex.Lock()
+			defer session.mutex.Unlock()
+			return len(session.observations) == 2
+		})
 		session.mutex.Lock()
 		defer session.mutex.Unlock()
-		return len(session.observations) == 2
+		if len(session.linked) != 0 {
+			t.Fatalf("after-deadline report linked: %#v", session.linked)
+		}
+		// The satisfying report and its mode sibling stay ordinary.
+		if len(session.observations) != 2 ||
+			string(session.observations[0].Value) != `{"active":true,"x":3125,"y":3291}` ||
+			string(session.observations[1].Value) != `"xy"` {
+			t.Fatalf("after-deadline observations = %#v", session.observations)
+		}
 	})
-	session.mutex.Lock()
-	defer session.mutex.Unlock()
-	if len(session.linked) != 0 {
-		t.Fatalf("after-deadline report linked: %#v", session.linked)
-	}
-	// The satisfying report and its mode sibling stay ordinary.
-	if len(session.observations) != 2 ||
-		string(session.observations[0].Value) != `{"active":true,"x":3125,"y":3291}` ||
-		string(session.observations[1].Value) != `"xy"` {
-		t.Fatalf("after-deadline observations = %#v", session.observations)
-	}
 }
 
 // This deterministic integration test protects per-IEEE FIFO across power,

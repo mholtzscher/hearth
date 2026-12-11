@@ -177,7 +177,6 @@ func TestTurnDeadlineIsAReportedFailure(t *testing.T) {
 			done <- err
 		}()
 		<-chatModel.started
-		time.Sleep(time.Hour)
 		err := <-done
 		if !errors.As(err, &turnDeadlineError{}) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("turn error = %v, want the turn deadline", err)

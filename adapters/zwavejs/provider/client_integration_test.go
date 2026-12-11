@@ -1483,8 +1483,8 @@ func TestRequestTimeoutEndsGeneration(t *testing.T) {
 			session.t.Errorf("request = %q, want %q", write.command(), commandSetValue)
 			return
 		}
-		time.Sleep(testRequestDeadline * 4)
-		session.replySuccess(write.messageID(), setValueSuccessResult())
+		// Hold the write unanswered: the caller's deadline must end the generation before any result could arrive, and a
+		// result for the ended generation would never be read.
 		session.waitForClose()
 	})
 	connection := dialConnection(t, server)
@@ -1698,13 +1698,13 @@ func TestAbandonedPollKeepsTheGenerationUsable(t *testing.T) {
 		if !ok {
 			return
 		}
-		// The owner abandons this poll at its deadline, and the server answers that abandoned correlation late.
-		time.Sleep(testRequestDeadline * 3)
-		session.replySuccess(abandoned.messageID(), map[string]any{"value": 15})
+		// The next poll is issued only after this one's owner abandoned it at its deadline, so the reply below is
+		// guaranteed to answer the abandoned correlation late.
 		next, ok := session.awaitRequest()
 		if !ok {
 			return
 		}
+		session.replySuccess(abandoned.messageID(), map[string]any{"value": 15})
 		session.replySuccess(next.messageID(), map[string]any{"value": 40})
 		session.waitForClose()
 	})
@@ -1753,7 +1753,11 @@ func TestAbandonedPollRejectsADuplicateLateResult(t *testing.T) {
 		if !ok {
 			return
 		}
-		time.Sleep(testRequestDeadline * 3)
+		// The next poll is issued only after this one's owner abandoned it at its deadline, so both results below are
+		// late for the abandoned correlation.
+		if _, ok = session.awaitRequest(); !ok {
+			return
+		}
 		session.replySuccess(abandoned.messageID(), map[string]any{"value": 15})
 		session.replySuccess(abandoned.messageID(), map[string]any{"value": 15})
 		session.waitForClose()

@@ -27,13 +27,15 @@ import (
 )
 
 type lockedWriter struct {
-	mutex  sync.Mutex
-	buffer bytes.Buffer
+	mutex   sync.Mutex
+	buffer  bytes.Buffer
+	changed chan struct{}
 }
 
 func (writer *lockedWriter) Write(payload []byte) (int, error) {
 	writer.mutex.Lock()
 	defer writer.mutex.Unlock()
+	writer.notifyLocked()
 	return writer.buffer.Write(payload)
 }
 
@@ -41,6 +43,23 @@ func (writer *lockedWriter) snapshot() string {
 	writer.mutex.Lock()
 	defer writer.mutex.Unlock()
 	return writer.buffer.String()
+}
+
+// changedSignal returns a channel closed by the next write.
+func (writer *lockedWriter) changedSignal() <-chan struct{} {
+	writer.mutex.Lock()
+	defer writer.mutex.Unlock()
+	if writer.changed == nil {
+		writer.changed = make(chan struct{})
+	}
+	return writer.changed
+}
+
+func (writer *lockedWriter) notifyLocked() {
+	if writer.changed != nil {
+		close(writer.changed)
+	}
+	writer.changed = make(chan struct{})
 }
 
 func recordingLogger(t *testing.T, writer *lockedWriter) *slog.Logger {
@@ -75,17 +94,24 @@ func waitForLogRecord(
 	timeout time.Duration,
 ) map[string]any {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	for {
+		// Take the write signal before scanning so a write between the scan and
+		// the wait cannot be missed.
+		changed := writer.changedSignal()
 		for _, record := range parseLogRecords(t, writer.snapshot()) {
 			if record["event"] == event && (match == nil || match(record)) {
 				return record
 			}
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-changed:
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for log event %q", event)
+			return nil
+		}
 	}
-	t.Fatalf("timed out waiting for log event %q", event)
-	return nil
 }
 
 func connectSessionWithLogger(t *testing.T, url string, logger *slog.Logger) *Session {

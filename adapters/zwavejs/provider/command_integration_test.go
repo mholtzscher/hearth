@@ -139,14 +139,13 @@ func scriptLatePollAnswerThenSecondCommand(session *scriptedSession) {
 	if !ok {
 		return
 	}
-	// The Command deadline passes while this poll is unanswered, and its result arrives afterwards.
-	time.Sleep(testRequestDeadline * 3)
-	session.replySuccess(firstPoll.messageID(), map[string]any{"value": 15})
-
+	// The next set_value is dispatched only after the first Command's deadline abandons this poll, so the result below
+	// is guaranteed to answer it late.
 	secondSet, ok := awaitScriptedCommand(session, commandSetValue)
 	if !ok {
 		return
 	}
+	session.replySuccess(firstPoll.messageID(), map[string]any{"value": 15})
 	session.replySuccess(secondSet.messageID(), setValueSuccessResult())
 	secondPoll, ok := awaitScriptedCommand(session, commandPollValue)
 	if !ok {
@@ -185,8 +184,9 @@ func TestCommandLateAnswerToAnAbandonedPollIsIgnored(t *testing.T) {
 	if err := awaitCommandHandler(t, second); err != nil {
 		t.Fatalf("second Command error = %v, want the generation to keep serving", err)
 	}
+	// The script read the second Command's set request before it answered the abandoned poll, and it answered that poll
+	// before the second Command's result, so reaching this evidence proves the late answer was processed and ignored.
 	waitFor(t, "the second linked evidence", func() bool { return len(session.recordedLinked()) == 1 })
-	time.Sleep(testQuietPeriod)
 
 	if got, want := linkedValues(session.recordedLinked()), []string{"40"}; !equalStrings(got, want) {
 		t.Fatalf("linked values = %v, want only the answered poll %v", got, want)

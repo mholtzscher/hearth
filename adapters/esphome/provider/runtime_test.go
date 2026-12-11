@@ -270,9 +270,7 @@ func TestCommandExpiryReleasesFIFOAndShutdownAnswersQueuedHandlers(t *testing.T)
 			t.Fatal("FIFO advanced before first expired")
 		default:
 		}
-		// Submit the second one a moment later with a later deadline in a direct handler call.
-		time.Sleep(11 * time.Second)
-		synctest.Wait()
+		// The second Command waits in the FIFO until the first Command's deadline expires, which advances the queue.
 		<-second
 		responder, active := command(t, instance, session, relay, "cmd_active", `{"value":true}`)
 		synctest.Wait()

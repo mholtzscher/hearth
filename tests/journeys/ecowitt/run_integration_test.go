@@ -55,6 +55,10 @@ const (
 	// Entity counts.
 	processGatewayEntityCount = 4
 	processOutdoorEntityCount = 15
+	// ignoredReportEvent and duplicateReportCode are the Adapter's stable log
+	// classification for a dropped report.
+	ignoredReportEvent  = "adapter.report_ignored"
+	duplicateReportCode = "duplicate_report"
 )
 
 // TestRunConnectsNATSAndMosquitto protects end-to-end application assembly
@@ -65,7 +69,7 @@ const (
 // supervision, or secret leakage into diagnostics.
 func TestRunConnectsNATSAndMosquitto(t *testing.T) {
 	t.Parallel()
-	logs := &logCapture{}
+	logs := newLogCapture()
 	logger := slog.New(logs)
 
 	server := startTestNATSServer(t)
@@ -151,14 +155,16 @@ func TestRunConnectsNATSAndMosquitto(t *testing.T) {
 		t.Fatalf("Observations after the live report = %d, want %d (retained replay ignored)", got, baseline)
 	}
 
-	// An exact duplicate adds no evidence and creates no Observation.
-	publishMQTT(t, publisher, false, fixture)
-	assertNoNewEvidence(ctx, t, service, database, indoorTemperature, "22200", baseline)
-
 	// The same measurements at a later station date are fresh evidence.
-	publishMQTT(t, publisher, false, payloadAt(t, "14%3A30%3A08"))
+	fresh := payloadAt(t, "14%3A30%3A08")
+	publishMQTT(t, publisher, false, fresh)
 	baseline++
 	waitForObservationCount(ctx, t, database, indoorTemperature.Entity.ID, baseline)
+
+	// An exact duplicate of that report adds no evidence and creates no
+	// Observation. Waiting for the fresh Observation settled every earlier
+	// republish, so only this delivery can produce the next ignored record.
+	assertDuplicateIgnored(ctx, t, service, database, logs, publisher, fresh, indoorTemperature, "22200", baseline)
 
 	// Interrupting the MQTT listener must surface as unhealthy
 	// hearth.external_system_unavailable and clear effective availability.
@@ -484,31 +490,36 @@ func waitForLiveObservations(
 	}
 }
 
-// assertNoNewEvidence proves one report was ignored: after a bounded settle the
-// Entity has neither a new Observation nor a changed State.
-func assertNoNewEvidence(
+// assertDuplicateIgnored publishes one exact duplicate and proves it produced no
+// evidence: the Entity has neither a new Observation nor a changed State. The
+// Adapter logs duplicate suppression before returning from the delivery, so a
+// new ignored-report record is the barrier proving that report was consumed
+// rather than merely still in flight.
+func assertDuplicateIgnored(
 	ctx context.Context,
 	t *testing.T,
 	service *testCoreService,
 	database *sql.DB,
+	logs *logCapture,
+	publisher paho.Client,
+	payload []byte,
 	entity devices.EntityWithState,
 	wantState string,
 	wantCount int,
 ) {
 	t.Helper()
-	deadline := time.Now().Add(750 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
-	}
+	baseline := logs.ignoredReportCount(duplicateReportCode)
+	publishMQTT(t, publisher, false, payload)
+	logs.waitForIgnoredReport(ctx, t, duplicateReportCode, baseline)
 	if got := observationCount(ctx, t, database, entity.Entity.ID); got != wantCount {
-		t.Fatalf("ignored report created an Observation: count = %d, want %d", got, wantCount)
+		t.Fatalf("duplicate report created an Observation: count = %d, want %d", got, wantCount)
 	}
 	current, err := service.GetEntity(ctx, entity.Entity.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if current.State == nil || string(current.State.Value) != wantState {
-		t.Fatalf("ignored report changed State: %#v, want %s", current.State, wantState)
+		t.Fatalf("duplicate report changed State: %#v, want %s", current.State, wantState)
 	}
 }
 
@@ -666,10 +677,20 @@ func writeProcessPasskey(t *testing.T) string {
 }
 
 // logCapture is a thread-safe slog handler that records rendered output for
-// secret-leak assertions.
+// secret-leak assertions. It also counts ignored-report classifications and
+// signals every append so report handling can be awaited without polling.
 type logCapture struct {
-	mutex  sync.Mutex
-	buffer bytes.Buffer
+	mutex          sync.Mutex
+	buffer         bytes.Buffer
+	ignoredReports map[string]int
+	notify         chan struct{}
+}
+
+func newLogCapture() *logCapture {
+	return &logCapture{
+		ignoredReports: make(map[string]int),
+		notify:         make(chan struct{}, 1),
+	}
 }
 
 // Enabled implements [slog.Handler].
@@ -679,12 +700,56 @@ func (capture *logCapture) Enabled(context.Context, slog.Level) bool { return tr
 func (capture *logCapture) Handle(_ context.Context, record slog.Record) error {
 	capture.mutex.Lock()
 	defer capture.mutex.Unlock()
+	event := ""
+	errorCode := ""
 	record.Attrs(func(attribute slog.Attr) bool {
 		_, _ = capture.buffer.WriteString(attribute.Key + "=" + attribute.Value.String() + " ")
+		switch attribute.Key {
+		case "event":
+			event = attribute.Value.String()
+		case "error_code":
+			errorCode = attribute.Value.String()
+		}
 		return true
 	})
 	_, _ = capture.buffer.WriteString(record.Message + "\n")
+	if event == ignoredReportEvent {
+		capture.ignoredReports[errorCode]++
+	}
+	select {
+	case capture.notify <- struct{}{}:
+	default:
+	}
 	return nil
+}
+
+// ignoredReportCount returns how many captured records classify an ignored
+// report with code.
+func (capture *logCapture) ignoredReportCount(code string) int {
+	capture.mutex.Lock()
+	defer capture.mutex.Unlock()
+	return capture.ignoredReports[code]
+}
+
+// waitForIgnoredReport blocks until more than baseline records classify an
+// ignored report with code.
+func (capture *logCapture) waitForIgnoredReport(
+	ctx context.Context,
+	t *testing.T,
+	code string,
+	baseline int,
+) {
+	t.Helper()
+	for {
+		if capture.ignoredReportCount(code) > baseline {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("waiting for ignored report %q: %v", code, ctx.Err())
+		case <-capture.notify:
+		}
+	}
 }
 
 // WithAttrs implements [slog.Handler].

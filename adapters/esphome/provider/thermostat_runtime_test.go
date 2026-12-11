@@ -247,9 +247,8 @@ func TestThermostatRuntimeSingleTargetExpiryAdvancesFIFO(t *testing.T) {
 		)
 		require.Empty(t, mode.result())
 		assertNoEffectFrame(t, peer)
-		time.Sleep(2 * time.Second)
-		synctest.Wait()
 		require.NoError(t, <-modeDone)
+		synctest.Wait()
 		require.Equal(t, "accepted", mode.result())
 		require.True(t, thermostatRuntimeFrame(t, peer).GetHasMode())
 		state.TargetTemperature = 22 // Late target report belongs to the current mode attempt, not the expired one.

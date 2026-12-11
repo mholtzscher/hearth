@@ -131,18 +131,17 @@ func TestCoreNATSTransportRegistersAndProjectsDurableObservation(t *testing.T) {
 	}
 
 	var projected devices.State
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	waitForMatrixCondition(t, 3*time.Second, func() (bool, error) {
 		view, getErr := service.GetEntity(ctx, entityID)
 		if getErr != nil {
-			t.Fatal(getErr)
+			return false, getErr
 		}
-		if view.State != nil {
-			projected = *view.State
-			break
+		if view.State == nil {
+			return false, nil
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		projected = *view.State
+		return true, nil
+	})
 	if projected.ObservationID == "" {
 		t.Fatal("observation was not projected")
 	}
@@ -181,16 +180,13 @@ func TestCoreNATSTransportRegistersAndProjectsDurableObservation(t *testing.T) {
 	if readinessErr := readiness.Check(ctx); readinessErr != nil {
 		t.Fatal(readinessErr)
 	}
-	for time.Now().Before(deadline) {
+	waitForMatrixCondition(t, 3*time.Second, func() (bool, error) {
 		info, infoErr := durable.Info(ctx)
 		if infoErr != nil {
-			t.Fatal(infoErr)
+			return false, infoErr
 		}
-		if info.NumAckPending == 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return info.NumAckPending == 0, nil
+	})
 	info, err := durable.Info(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -380,13 +376,9 @@ func TestCoreCommandRoundTripRequiresLinkedSimulatorObservation(t *testing.T) {
 	baselineSubscriptions := server.NumSubscriptions()
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- session.ServeCommands(serveContext, handler) }()
-	deadline := time.Now().Add(time.Second)
-	for server.NumSubscriptions() <= baselineSubscriptions && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if server.NumSubscriptions() <= baselineSubscriptions {
-		t.Fatal("simulator command subscription did not become active")
-	}
+	waitForMatrixCondition(t, time.Second, func() (bool, error) {
+		return server.NumSubscriptions() > baselineSubscriptions, nil
+	})
 
 	result, err := service.ExecuteCommand(ctx, devices.CommandInput{
 		EntityID:      entityID,
