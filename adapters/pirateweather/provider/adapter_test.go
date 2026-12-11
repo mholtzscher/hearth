@@ -15,13 +15,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	"go.opentelemetry.io/otel/trace"
-
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
@@ -193,7 +186,7 @@ func TestPollForecastPublicationAndPartialFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = instance.poll(t.Context(), ids, pollTriggerSchedule); err != nil {
+	if err = instance.acquire(t.Context(), ids); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 1 || len(session.observations) != 13 || len(session.availability) != 1 ||
@@ -218,7 +211,7 @@ func TestPollForecastPublicationAndPartialFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	body = string(encoded)
-	if err = instance.poll(t.Context(), ids, pollTriggerSchedule); err != nil {
+	if err = instance.acquire(t.Context(), ids); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 2 || len(session.observations) != 25 || len(session.availability) != 2 ||
@@ -227,7 +220,7 @@ func TestPollForecastPublicationAndPartialFailures(t *testing.T) {
 	}
 	assertPartialForecastAvailability(t, session, ids)
 	body = `{"flags":{"units":"us"},"currently":{"time":1,"temperature":1}}`
-	if err = instance.poll(t.Context(), ids, pollTriggerSchedule); err != nil {
+	if err = instance.acquire(t.Context(), ids); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 3 || len(session.observations) != 25 || len(session.availability) != 2 ||
@@ -314,7 +307,7 @@ func TestPollPublishesForecastsWithEmptySummaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = instance.poll(t.Context(), ids, pollTriggerSchedule); err != nil {
+	if err = instance.acquire(t.Context(), ids); err != nil {
 		t.Fatal(err)
 	}
 	if len(session.observations) != 3 || len(session.availability) != 1 {
@@ -477,71 +470,4 @@ func TestSDKPublicationTimeoutDoesNotBlockLaterPolls(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-}
-
-// TestPollTracesOneCycle protects the poll span boundary: the cycle records its
-// trigger and published Observation count, and Session work joins its trace.
-//
-//nolint:paralleltest // Replaces the process-wide TracerProvider.
-func TestPollTracesOneCycle(t *testing.T) {
-	recorder := tracetest.NewSpanRecorder()
-	previous := otel.GetTracerProvider()
-	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
-
-	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-	body := fmt.Sprintf(
-		`{"flags":{"units":"si"},"timezone":"UTC","currently":{"time":%d,"temperature":1},"hourly":{"data":[{"time":%d,"temperature":1,"summary":""}]},"daily":{"data":[{"time":%d,"temperatureMin":1,"summary":""}]}}`,
-		now.Unix(),
-		now.Unix(),
-		now.Unix(),
-	)
-	session := &recordingSession{}
-	published := trace.SpanContext{}
-	session.publishHook = func(ctx context.Context) error {
-		published = trace.SpanFromContext(ctx).SpanContext()
-		return nil
-	}
-	instance, err := New(session, testConfig(), "secret", roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return response(http.StatusOK, body), nil
-	}), slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatal(err)
-	}
-	instance.client.now = func() time.Time { return now }
-	ids, err := instance.register(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = instance.poll(t.Context(), ids, pollTriggerSchedule); err != nil {
-		t.Fatal(err)
-	}
-	var pollSpan, httpSpan sdktrace.ReadOnlySpan
-	for _, span := range recorder.Ended() {
-		switch span.Name() {
-		case "adapter.poll":
-			pollSpan = span
-		case "HTTP GET":
-			httpSpan = span
-		}
-	}
-	if pollSpan == nil || httpSpan == nil || !httpSpan.Parent().Equal(pollSpan.SpanContext()) {
-		t.Fatalf("poll span = %v, upstream span = %v", pollSpan, httpSpan)
-	}
-	attrs := spanAttributes(pollSpan.Attributes())
-	if attrs["hearth.poll.trigger"].AsString() != pollTriggerSchedule ||
-		attrs["hearth.poll.observations"].AsInt64() != 3 {
-		t.Fatalf("attributes = %v", pollSpan.Attributes())
-	}
-	if pollSpan.Status().Code != codes.Unset || !published.Equal(pollSpan.SpanContext()) {
-		t.Fatalf("status = %v, Session context = %v", pollSpan.Status(), published)
-	}
-}
-
-func spanAttributes(entries []attribute.KeyValue) map[attribute.Key]attribute.Value {
-	values := make(map[attribute.Key]attribute.Value, len(entries))
-	for _, entry := range entries {
-		values[entry.Key] = entry.Value
-	}
-	return values
 }

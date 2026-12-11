@@ -40,7 +40,7 @@ func TestOptimisticControlsPublishOnlyRequestedValuesAndSideEffects(t *testing.T
 			}))
 			runtime := registerCommandDevice(t, a)
 			baseline := staleControlStatus(t)
-			if _, err := a.publish(t.Context(), runtime, baseline, "", nil); err != nil {
+			if err := a.publish(t.Context(), runtime, baseline, "", nil); err != nil {
 				t.Fatal(err)
 			}
 			before := len(session.observations)
@@ -79,7 +79,7 @@ func assertCloudRollback(t *testing.T, a *Adapter, runtime *deviceRuntime, sessi
 	t.Helper()
 	// Cloud status is authoritative even when it rolls optimism back. Missing
 	// manual-level evidence once again withdraws that Entity's availability.
-	if _, err := a.publish(t.Context(), runtime, baseline, "", nil); err != nil {
+	if err := a.publish(t.Context(), runtime, baseline, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if session.availability[runtime.ids["fan-level"]].Status != adapter.AvailabilityUnavailable {

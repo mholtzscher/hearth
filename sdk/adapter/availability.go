@@ -168,7 +168,8 @@ func (session *Session) prepareAvailabilityRequest(
 	}
 	return prepareRequest(
 		session, "avl", contractsv1.EntityAvailabilityRequestSchemaID,
-		contractsv1.EntityAvailabilityResponseSchemaID, "Entity availability", subject,
+		contractsv1.EntityAvailabilityResponseSchemaID, "Entity availability",
+		natswire.AdapterEntityAvailabilityRequestSpan, subject,
 		entityAvailabilityRequest{Entities: entities},
 	)
 }

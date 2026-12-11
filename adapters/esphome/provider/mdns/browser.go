@@ -10,12 +10,10 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
-	"go.opentelemetry.io/otel/attribute"
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
 
 	"github.com/mholtzscher/hearth/adapters/esphome/provider"
-	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
 const browseInterval = time.Second
@@ -214,7 +212,7 @@ func runSockets(
 	}
 	now := time.Now()
 	state := newBrowserState(scopes, interval, now)
-	effects, err := discoverPass(ctx, state, now)
+	effects, err := discoverPass(state, now)
 	if err != nil {
 		return err
 	}
@@ -238,7 +236,7 @@ func runSockets(
 		case readErr := <-errs:
 			return readErr
 		case now = <-timer.C:
-			effects, err = discoverPass(ctx, state, now)
+			effects, err = discoverPass(state, now)
 		case p := <-packets:
 			var msg dns.Msg
 			if unpackErr := msg.Unpack(p.data); unpackErr != nil {
@@ -252,17 +250,9 @@ func runSockets(
 	}
 }
 
-// discoverPass runs one scheduled browse pass and traces how many endpoints it emitted.
-func discoverPass(ctx context.Context, state *browserState, now time.Time) (browserEffects, error) {
-	_, span := adapter.StartCycle(ctx, "adapter.discover")
-	effects, err := state.tick(now)
-	span.SetAttributes(attribute.Int("hearth.discover.found", len(effects.endpoints)))
-	errorCode := ""
-	if err != nil {
-		errorCode = "discovery_failed"
-	}
-	adapter.EndCycle(span, errorCode)
-	return effects, err
+// discoverPass runs one scheduled browse pass.
+func discoverPass(state *browserState, now time.Time) (browserEffects, error) {
+	return state.tick(now)
 }
 
 func (socket browseSocket) onInterface(oob []byte) bool {

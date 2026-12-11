@@ -48,6 +48,7 @@ func StartRegistrationServer(
 		validator,
 		natswire.NotificationRegistrationWildcard(),
 		"notification registration",
+		natswire.NotificationRegistrationHandleSpan,
 		"registration_id",
 		contractsv1.NotificationRegistrationRequestSchemaID,
 		contractsv1.NotificationRegistrationResponseSchemaID,

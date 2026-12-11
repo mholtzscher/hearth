@@ -7,11 +7,10 @@ import (
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
-// publish reports the Device's Entities and returns how many Observations it published.
+// publish reports the Device's Entities.
 func (a *Adapter) publish(ctx context.Context, runtime *deviceRuntime, report status,
-	linkedKey string, evidence adapter.CommandEvidence) (int, error) {
+	linkedKey string, evidence adapter.CommandEvidence) error {
 	var reports []adapter.EntityAvailabilityReport
-	published := 0
 	// A linked report is a partial optimistic control update. Omitted fields must
 	// not change sibling availability; full scheduled reports still withdraw it.
 	if linkedKey != "" {
@@ -21,9 +20,9 @@ func (a *Adapter) publish(ctx context.Context, runtime *deviceRuntime, report st
 			}
 			entry, err := a.publishEntity(ctx, runtime, plan, report, evidence)
 			if err != nil {
-				return published, err
+				return err
 			}
-			reports, published = appendPublished(reports, entry, published)
+			reports = append(reports, entry)
 		}
 	}
 	for _, plan := range runtime.plans {
@@ -32,14 +31,14 @@ func (a *Adapter) publish(ctx context.Context, runtime *deviceRuntime, report st
 		}
 		entry, err := a.publishEntity(ctx, runtime, plan, report, nil)
 		if err != nil {
-			return published, err
+			return err
 		}
 		if linkedKey != "" && entry.Status == adapter.AvailabilityUnavailable {
 			continue
 		}
-		reports, published = appendPublished(reports, entry, published)
+		reports = append(reports, entry)
 	}
-	return published, a.session.ReportEntityAvailability(ctx, reports)
+	return a.session.ReportEntityAvailability(ctx, reports)
 }
 
 func (a *Adapter) publishEntity(ctx context.Context, runtime *deviceRuntime, plan entityPlan,
@@ -77,17 +76,4 @@ func (a *Adapter) unavailable(ctx context.Context, runtime *deviceRuntime, reaso
 		return nil
 	}
 	return a.session.ReportEntityAvailability(ctx, reports)
-}
-
-// appendPublished appends one Entity's report and counts an available entry as
-// one published Observation.
-func appendPublished(
-	reports []adapter.EntityAvailabilityReport,
-	entry adapter.EntityAvailabilityReport,
-	published int,
-) ([]adapter.EntityAvailabilityReport, int) {
-	if entry.Status == adapter.AvailabilityAvailable {
-		published++
-	}
-	return append(reports, entry), published
 }

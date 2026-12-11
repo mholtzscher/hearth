@@ -216,7 +216,8 @@ func (session *Session) Register(ctx context.Context, registration Registration)
 	}
 	request, err := prepareRequest(
 		session, "reg", contractsv1.RegistrationRequestSchemaID,
-		contractsv1.RegistrationResponseSchemaID, "registration", subject, registration,
+		contractsv1.RegistrationResponseSchemaID, "registration", natswire.AdapterRegistrationRequestSpan, subject,
+		registration,
 	)
 	if err != nil {
 		return Binding{}, err
@@ -312,7 +313,8 @@ func (session *Session) ListOwnedMappings(
 	}
 	request, err := prepareRequest(
 		session, "map", contractsv1.OwnedMappingsRequestSchemaID,
-		contractsv1.OwnedMappingsResponseSchemaID, "owned mappings", subject, pageRequest,
+		contractsv1.OwnedMappingsResponseSchemaID, "owned mappings", natswire.AdapterOwnedMappingsRequestSpan,
+		subject, pageRequest,
 	)
 	if err != nil {
 		return OwnedMappingPage{}, err
@@ -362,8 +364,8 @@ func (session *Session) SetEntityEnabled(ctx context.Context, entityID string, e
 	}
 	request, err := prepareRequest(
 		session, "ena", contractsv1.EntityEnablementRequestSchemaID,
-		contractsv1.EntityEnablementResponseSchemaID, "entity enablement", subject,
-		EntityEnablementRequest{EntityID: entityID, Enabled: enabled},
+		contractsv1.EntityEnablementResponseSchemaID, "entity enablement", natswire.AdapterEntityEnablementRequestSpan,
+		subject, EntityEnablementRequest{EntityID: entityID, Enabled: enabled},
 	)
 	if err != nil {
 		return false, err
@@ -477,6 +479,10 @@ func (session *Session) handleCommand(parent context.Context, message *natsgo.Ms
 		errorCode = "invalid_envelope"
 		return
 	}
+	span.SetAttributes(
+		attribute.String("hearth.command.id", request.ID),
+		attribute.String("hearth.entity.id", request.Data.EntityID),
+	)
 	route, err := natswire.ParseCommandSubject(message.Subject)
 	if err != nil || route.AdapterID != session.adapterID || route.RuntimeID != session.runtimeID ||
 		route.EntityID != request.Data.EntityID || route.OperationName != request.Data.OperationName ||
@@ -503,20 +509,18 @@ func (session *Session) handleCommand(parent context.Context, message *natsgo.Ms
 	ctx, cancel := context.WithDeadline(traceCtx, deadline)
 	defer cancel()
 	if contextErr := ctx.Err(); contextErr != nil {
+		// An expired Command is an expected outcome, not a fault: record the
+		// fixed code without failing the span.
+		span.SetAttributes(attribute.String("error.type", "command_expired"))
 		session.log().WarnContext(ctx, "command discarded",
 			slog.String("event", "command.discarded"),
 			slog.String("command_id", request.ID),
 			slog.String("error_code", "command_expired"),
 		)
-		errorCode = "command_expired"
 		return
 	}
 	command := request.Data
 	command.ID = request.ID
-	span.SetAttributes(
-		attribute.String("hearth.command.id", request.ID),
-		attribute.String("hearth.entity.id", command.EntityID),
-	)
 	command.CorrelationID = request.CorrelationID
 	responder := &commandResponder{
 		context:       ctx,
@@ -535,7 +539,6 @@ func (session *Session) handleCommand(parent context.Context, message *natsgo.Ms
 	// Observation that never publishes) would otherwise vanish after acceptance,
 	// so it emits a safe Error diagnostic unless the command context ended.
 	handlerErr := handler(ctx, command, responder)
-	recordCommandOutcome(span, responder)
 	if !responder.didRespond() {
 		session.log().ErrorContext(ctx, "command discarded",
 			slog.String("event", "command.discarded"),
@@ -559,16 +562,6 @@ func (session *Session) handleCommand(parent context.Context, message *natsgo.Ms
 		slog.String("event", "command.handler_failed"),
 		slog.String("error_code", "handler_failed"),
 	)
-}
-
-// recordCommandOutcome adds the Command's response to its handle span.
-func recordCommandOutcome(span trace.Span, responder *commandResponder) {
-	switch {
-	case responder.didAccept():
-		span.SetAttributes(attribute.String("hearth.outcome", "accepted"))
-	case responder.didRespond():
-		span.SetAttributes(attribute.String("hearth.outcome", "rejected"))
-	}
 }
 
 type commandResponder struct {

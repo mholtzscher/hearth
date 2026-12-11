@@ -6,11 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
-
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
-
-	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
 func (coordinator *runtimeCoordinator) submitCommand(event commandSubmitted) {
@@ -44,7 +39,6 @@ func (coordinator *runtimeCoordinator) submitCommand(event commandSubmitted) {
 		command:       event.command,
 		responder:     event.responder,
 		ctx:           event.ctx,
-		queuedAt:      time.Now(),
 		handlerResult: event.result,
 		route:         route,
 		payload:       payload,
@@ -93,26 +87,14 @@ func (coordinator *runtimeCoordinator) startNext(ieeeAddress string) {
 			coordinator.matchers[attempt.command.EntityID] = attempt
 		}
 		connection := coordinator.connection
-		_, span := adapter.StartCycle(
-			attempt.ctx,
-			"adapter.command.write",
-			attribute.Int(
-				"hearth.command.queued_ms",
-				max(int(time.Since(attempt.queuedAt).Milliseconds()), 0),
-			),
-		)
 		coordinator.startEffect(func() runtimeEvent {
-			// The span carries the Command's trace while mqttContext keeps the
-			// attempt's deadline and cancellation, so a stalled publish still
-			// ends with the Command.
 			err := connection.Publish(
-				trace.ContextWithSpan(attempt.mqttContext, span),
+				attempt.mqttContext,
 				coordinator.adapter.config.BaseTopic+"/"+attempt.route.friendlyName+"/set",
 				mqttQoS,
 				false,
 				attempt.payload,
 			)
-			adapter.EndCycle(span, commandWriteErrorCode(err))
 			return setPublishFinished{attemptID: attempt.id, err: err}
 		})
 		return

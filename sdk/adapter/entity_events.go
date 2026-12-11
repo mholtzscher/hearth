@@ -82,7 +82,8 @@ func (session *Session) PublishEntityEvent(
 	headers.Set(natsgo.MsgIdHdr, generated)
 	publicationContext, span := natswire.StartProducerSpan(publicationContext, "adapter.entity_event.publish", headers,
 		attribute.String("hearth.entity.id", event.EntityID))
-	defer span.End()
+	errorCode := ""
+	defer func() { natswire.EndSpan(span, errorCode) }()
 
 	//nolint:dupl // One encoded report stays one report across every transient retry.
 	for {
@@ -95,12 +96,15 @@ func (session *Session) PublishEntityEvent(
 			return entityEventID, nil
 		}
 		if terminalErr := session.sessionError(); terminalErr != nil {
+			errorCode = spanFailureCode(terminalErr)
 			return entityEventID, terminalErr
 		}
 		if ctxErr := publicationContext.Err(); ctxErr != nil {
+			// The owner's context ended the publish: the owner ended the operation.
 			return entityEventID, ctxErr
 		}
 		if !isTransientPublishError(err) {
+			errorCode = spanFailureCode(err)
 			return entityEventID, err
 		}
 		session.log().DebugContext(publicationContext, "retrying operation",
@@ -114,6 +118,7 @@ func (session *Session) PublishEntityEvent(
 		case <-publicationContext.Done():
 			timer.Stop()
 			if terminalErr := session.sessionError(); terminalErr != nil {
+				errorCode = spanFailureCode(terminalErr)
 				return entityEventID, terminalErr
 			}
 			return entityEventID, publicationContext.Err()

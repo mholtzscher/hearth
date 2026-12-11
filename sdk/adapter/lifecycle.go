@@ -24,6 +24,7 @@ const (
 	releaseTimeout             = 5 * time.Second
 	maximumSoftwareVersionSize = 128
 	maximumHealthReasonSize    = 128
+	invalidResponseCode        = "invalid_response"
 )
 
 var (
@@ -86,8 +87,12 @@ type preparedRequest struct {
 	correlationID  string
 	responseSchema string
 	kind           string
+	spanName       natswire.SpanName
 	subject        string
 	payload        []byte
+	// untraced requests carry no trace headers and start no span. Recurring
+	// heartbeats set it; every other lifecycle request leaves it false.
+	untraced bool
 }
 
 // log returns the session logger scoped to the claimed runtime when known.
@@ -156,6 +161,21 @@ func requestErrorCode(err error) string {
 	}
 }
 
+// spanFailureCode returns the fixed transport code for a failed SDK request or
+// publish attempt. Cancellation and orderly session teardown are not faults, so
+// they leave the span unset; the sibling log records keep their own codes. Only
+// a request's own transport attempt is classified here: a publish loop that
+// exits because its owner's context ended (the Command's deadline, a caller's
+// deadline, or cancellation) ends the span without a code, because the owner
+// ended the operation.
+func spanFailureCode(err error) string {
+	if err == nil || errors.Is(err, context.Canceled) ||
+		errors.Is(err, ErrClosed) || errors.Is(err, ErrRuntimeFenced) {
+		return ""
+	}
+	return requestErrorCode(err)
+}
+
 func validateConfig(ctx context.Context, config Config) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -188,7 +208,7 @@ func (session *Session) claim(ctx context.Context, config Config) (string, error
 	}
 	request, err := prepareRequest(
 		session, "clm", contractsv1.AdapterClaimRequestSchemaID,
-		contractsv1.AdapterClaimResponseSchemaID, "Adapter claim", subject,
+		contractsv1.AdapterClaimResponseSchemaID, "Adapter claim", natswire.AdapterClaimRequestSpan, subject,
 		adapterClaimRequest{
 			AdapterID: config.AdapterID, RuntimeID: runtimeID, SoftwareName: config.SoftwareName,
 			SoftwareVersion: config.SoftwareVersion,
@@ -337,13 +357,21 @@ func (session *Session) sendLatestHeartbeat(ctx context.Context) error {
 			return err
 		}
 		request, err := prepareRequest(
-			session, "hbt", contractsv1.AdapterHeartbeatRequestSchemaID,
-			contractsv1.AdapterHeartbeatResponseSchemaID, "Adapter heartbeat", subject,
+			session,
+			"hbt",
+			contractsv1.AdapterHeartbeatRequestSchemaID,
+			contractsv1.AdapterHeartbeatResponseSchemaID,
+			"Adapter heartbeat",
+			natswire.AdapterHeartbeatRequestSpan,
+			subject,
 			adapterHeartbeatRequest{ExternalSystem: wireHealthReport(report)},
 		)
 		if err != nil {
 			return err
 		}
+		// Heartbeats repeat every lease interval, so they carry no trace context
+		// and start no span in either process.
+		request.untraced = true
 		attemptContext, cancelAttempt := context.WithTimeout(ctx, requestAttemptTimeout)
 		response, requestErr := sendSessionRequest[adapterHeartbeatResponse](attemptContext, session, request)
 		cancelAttempt()
@@ -452,7 +480,7 @@ func (session *Session) release(ctx context.Context) error {
 	}
 	request, err := prepareRequest(
 		session, "rel", contractsv1.AdapterReleaseRequestSchemaID,
-		contractsv1.AdapterReleaseResponseSchemaID, "Adapter release", subject,
+		contractsv1.AdapterReleaseResponseSchemaID, "Adapter release", natswire.AdapterReleaseRequestSpan, subject,
 		adapterReleaseRequest{},
 	)
 	if err != nil {
@@ -485,7 +513,7 @@ func (session *Session) release(ctx context.Context) error {
 
 func prepareRequest[Req any](
 	session *Session,
-	prefix, requestSchema, responseSchema, kind, subject string,
+	prefix, requestSchema, responseSchema, kind string, spanName natswire.SpanName, subject string,
 	data Req,
 ) (preparedRequest, error) {
 	requestID, err := newID(prefix)
@@ -506,7 +534,7 @@ func prepareRequest[Req any](
 	}
 	return preparedRequest{
 		id: requestID, correlationID: correlationID, responseSchema: responseSchema,
-		kind: kind, subject: subject, payload: payload,
+		kind: kind, spanName: spanName, subject: subject, payload: payload,
 	}, nil
 }
 
@@ -516,36 +544,32 @@ func sendPrepared[Resp any](
 	request preparedRequest,
 ) (natswire.Envelope[Resp], error) {
 	message := &natsgo.Msg{Subject: request.subject, Header: make(natsgo.Header), Data: request.payload}
-	// Heartbeats repeat every lease interval, so they carry no trace context
-	// and start no span.
-	if !strings.HasPrefix(request.id, "hbt_") {
+	errorCode := ""
+	if !request.untraced {
 		var span trace.Span
-		ctx, span = natswire.StartClientSpan(ctx, requestSpanName(request.kind), message.Header,
+		ctx, span = natswire.StartClientSpan(ctx, string(request.spanName), message.Header,
 			attribute.String("hearth.adapter.id", session.adapterID))
-		defer span.End()
+		defer func() { natswire.EndSpan(span, errorCode) }()
 	}
 	reply, err := session.connection.RequestMsgWithContext(ctx, message)
 	if err != nil {
+		errorCode = spanFailureCode(err)
 		return natswire.Envelope[Resp]{}, err
 	}
 	response, err := natswire.Decode[Resp](session.validator, request.responseSchema, reply.Data)
 	if err != nil {
+		errorCode = invalidResponseCode
 		return natswire.Envelope[Resp]{}, fmt.Errorf("invalid %s response: %w", request.kind, err)
 	}
 	if response.CausationID == nil || *response.CausationID != request.id {
+		errorCode = invalidResponseCode
 		return natswire.Envelope[Resp]{}, errors.New("response causation ID does not match request")
 	}
 	if response.CorrelationID != request.correlationID {
+		errorCode = invalidResponseCode
 		return natswire.Envelope[Resp]{}, errors.New("response correlation ID does not match request")
 	}
 	return response, nil
-}
-
-// requestSpanName derives a fixed span name such as "adapter.claim.request"
-// from a request kind such as "Adapter claim".
-func requestSpanName(kind string) string {
-	name := strings.TrimPrefix(strings.ToLower(kind), "adapter ")
-	return "adapter." + strings.ReplaceAll(name, " ", "_") + ".request"
 }
 
 func sendSessionRequest[Resp any](

@@ -56,6 +56,7 @@ func StartFunctionRegistrationServer(
 		validator,
 		natswire.FunctionRegistrationWildcard(),
 		"function registration",
+		natswire.FunctionRegistrationHandleSpan,
 		"catalog_revision",
 		contractsv1.AdapterFunctionRegistrationRequestSchemaID,
 		contractsv1.AdapterFunctionRegistrationResponseSchemaID,

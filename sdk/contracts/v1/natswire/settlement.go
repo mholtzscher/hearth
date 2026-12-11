@@ -25,11 +25,12 @@ const (
 )
 
 // TraceSettlement records message's delivery attempt on span and returns the
-// message wrapped so its Ack, Nak, or Term decision is recorded there too. A
-// failed settlement call sets error.type, such as "ack_failed", and fails the
-// span, because the broker will redeliver the message. Nak and Term are
-// recorded without failing the span: the consumer marks the processing
-// failure that caused them.
+// message wrapped so its Ack, Nak, or Term decision is recorded there too.
+// Every decision stays a hearth.messaging.settlement attribute; Nak and Term
+// never fail the span, because the consumer marks the processing failure that
+// caused them. Only a failed settlement call sets error.type, such as
+// "ack_failed", and fails the span, because the broker will redeliver the
+// message.
 func TraceSettlement(span trace.Span, message jetstream.Msg) jetstream.Msg {
 	if metadata, err := message.Metadata(); err == nil {
 		span.SetAttributes(

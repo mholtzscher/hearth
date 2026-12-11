@@ -18,9 +18,10 @@ import (
 func installRecorder(t *testing.T) *tracetest.SpanRecorder {
 	t.Helper()
 	recorder := tracetest.NewSpanRecorder()
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	// Restoring the previous provider cannot detach a delegate already bound to
+	// the global, so install a no-op one instead.
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 	return recorder
 }
 
@@ -80,9 +81,8 @@ func TestConsumerSpanStartsLinkedRoot(t *testing.T) {
 //
 //nolint:paralleltest // Replaces the process-wide TracerProvider.
 func TestConsumerContextKeepsProducerTraceWhenTracingIsOff(t *testing.T) {
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(noop.NewTracerProvider())
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 	producer := trace.NewSpanContext(trace.SpanContextConfig{
 		TraceID: trace.TraceID{9}, SpanID: trace.SpanID{8}, TraceFlags: trace.FlagsSampled,
 	})

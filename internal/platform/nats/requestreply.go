@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -68,13 +67,15 @@ const (
 )
 
 // StartRequestReplyServer validates dependencies, subscribes to the wildcard
-// subject, and answers each message through handleRequest. The respond
-// callback owns route validation, the domain call, result mapping, and its own
-// discard logging; returning ok=false means no reply is published.
+// subject, and answers each message through handleRequest. spanName is the
+// fixed natswire constant naming the serve span, and kind is the display name
+// used in diagnostics. The respond callback owns route validation, the domain
+// call, result mapping, and its own discard logging; returning ok=false means
+// no reply is published.
 func StartRequestReplyServer[Req, Resp any](
 	connection *natsgo.Conn,
 	validator *contractsv1.Validator,
-	wildcard, kind, idField string,
+	wildcard, kind string, spanName natswire.SpanName, idField string,
 	requestSchema, responseSchema string,
 	logger *slog.Logger,
 	respond func(context.Context, string, natswire.Envelope[Req]) (Resp, bool),
@@ -96,7 +97,10 @@ func StartRequestReplyServer[Req, Resp any](
 			return
 		}
 		defer reservation.Release()
-		handleRequest(connection, message, validator, kind, idField, requestSchema, responseSchema, logger, respond)
+		handleRequest(
+			connection, message, validator, kind, spanName, idField,
+			requestSchema, responseSchema, logger, respond,
+		)
 	})
 	if subscribeErr != nil {
 		return nil, fmt.Errorf("subscribe to %s requests: %w", kind, subscribeErr)
@@ -120,7 +124,7 @@ func handleRequest[Req, Resp any](
 	connection *natsgo.Conn,
 	message *natsgo.Msg,
 	validator *contractsv1.Validator,
-	kind, idField string,
+	kind string, spanName natswire.SpanName, idField string,
 	requestSchema, responseSchema string,
 	logger *slog.Logger,
 	respond func(context.Context, string, natswire.Envelope[Req]) (Resp, bool),
@@ -132,7 +136,7 @@ func handleRequest[Req, Resp any](
 	// a client span; heartbeats carry none, so they add no root trace per lease.
 	if trace.SpanContextFromContext(ctx).IsValid() {
 		var span trace.Span
-		ctx, span = natswire.StartServerSpan(context.Background(), requestSpanName(kind), message.Header)
+		ctx, span = natswire.StartServerSpan(context.Background(), string(spanName), message.Header)
 		defer span.End()
 	}
 	if message.Reply == "" {
@@ -204,13 +208,6 @@ func handleRequest[Req, Resp any](
 			slog.String(transportErrorCodeKey, "response_publish_failed"),
 		)
 	}
-}
-
-// requestSpanName derives a fixed span name such as "nats.claim.handle" from a
-// request kind such as "Adapter claim".
-func requestSpanName(kind string) string {
-	name := strings.TrimPrefix(strings.ToLower(kind), "adapter ")
-	return "nats." + strings.ReplaceAll(name, " ", "_") + ".handle"
 }
 
 func newReplyID() (string, error) {

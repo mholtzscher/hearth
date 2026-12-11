@@ -46,7 +46,7 @@ func StartOwnedMappingsServer(
 	logger = defaultLogger(logger)
 	server, err := platformnats.StartRequestReplyServer(
 		connection, validator,
-		natswire.OwnedMappingsWildcard(), "owned mappings", "mapping_id",
+		natswire.OwnedMappingsWildcard(), "owned mappings", natswire.OwnedMappingsHandleSpan, "mapping_id",
 		contractsv1.OwnedMappingsRequestSchemaID, contractsv1.OwnedMappingsResponseSchemaID,
 		logger,
 		func(

@@ -10,9 +10,6 @@ import (
 	"errors"
 	"time"
 
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
-
 	"github.com/mholtzscher/hearth/adapters/esphome/provider/nativeapi"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	contractbrightnessv1 "github.com/mholtzscher/hearth/sdk/entitytypes/brightnessv1"
@@ -34,11 +31,7 @@ type commandRequest struct {
 	command   adapter.Command
 	responder adapter.Responder
 	deadline  time.Time
-	// queuedAt is when the worker admitted the Command, before any queue wait.
-	queuedAt time.Time
-	// handlerContext is the SDK handler's context, so even a relayed write joins the Command's trace.
-	handlerContext context.Context
-	result         chan error
+	result    chan error
 }
 
 func (request *commandRequest) finish(err error) { request.result <- err }
@@ -74,8 +67,7 @@ func (w *worker) submit(ctx context.Context, command adapter.Command, responder 
 		deadline = time.Now().Add(commandWriteTimeout)
 	}
 	request := &commandRequest{
-		command: command, responder: responder, deadline: deadline, queuedAt: time.Now(),
-		handlerContext: ctx, result: make(chan error, 1),
+		command: command, responder: responder, deadline: deadline, result: make(chan error, 1),
 	}
 	select {
 	case w.commands <- request:
@@ -170,33 +162,15 @@ func (w *worker) startNext(ctx context.Context, gen *generation, queue *commandQ
 }
 
 // writeCommand sends one native-API Command frame under the worker's context,
-// so stopping the worker still aborts it, with its span parented by the
-// Command handler's span.
+// so stopping the worker still aborts it.
 func writeCommand(ctx context.Context, gen *generation, attempt *commandAttempt) error {
-	if attempt.request.handlerContext != nil {
-		ctx = trace.ContextWithSpan(ctx, trace.SpanFromContext(attempt.request.handlerContext))
-	}
-	writeContext, span := adapter.StartCycle(ctx, "adapter.command.write",
-		attribute.String("hearth.entity.id", attempt.route.EntityID),
-	)
-	if !attempt.request.queuedAt.IsZero() {
-		span.SetAttributes(attribute.Int64(
-			"hearth.command.queued_ms",
-			time.Since(attempt.request.queuedAt).Milliseconds(),
-		))
-	}
 	sendContext, cancel := context.WithDeadline(
-		writeContext,
+		ctx,
 		earlierDeadline(attempt.request.deadline, time.Now().Add(commandWriteTimeout)),
 	)
 	err := gen.conn.Send(sendContext, attempt.native)
 	cancel()
-	if err != nil {
-		adapter.EndCycle(span, "command_write_failed")
-		return err
-	}
-	adapter.EndCycle(span, "")
-	return nil
+	return err
 }
 
 // ESPHome discards effect changes while off. Check at dispatch, after earlier FIFO work has refreshed the cache.

@@ -53,7 +53,7 @@ func (sender *CommandSender) Send(
 		return devices.CommandAcceptance{}, fmt.Errorf("encode command request: %w", err)
 	}
 	message := &natsgo.Msg{Subject: subject, Header: make(natsgo.Header), Data: payload}
-	ctx, span := natswire.StartClientSpan(ctx, "nats.command.request", message.Header,
+	ctx, span := natswire.StartClientSpan(ctx, string(natswire.CommandRequestSpan), message.Header,
 		attribute.String("hearth.command.id", string(request.ID)), attribute.String("hearth.adapter.id", adapterID))
 	defer span.End()
 	reply, err := sender.connection.RequestMsgWithContext(ctx, message)

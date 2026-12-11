@@ -14,12 +14,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
@@ -256,7 +250,7 @@ func pollOnce(t *testing.T, body string) (*recordingSession, map[string]string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = instance.poll(t.Context(), ids, pollTriggerSchedule); err != nil {
+	if err = instance.acquire(t.Context(), ids); err != nil {
 		t.Fatal(err)
 	}
 	return session.snapshot(), ids
@@ -302,45 +296,4 @@ func TestPlanWithoutAllergyDataIsUnhealthy(t *testing.T) {
 		recorded.health[0].ReasonCode != reasonPrefix+reasonAllergyDataMissing || len(recorded.observations) != 0 {
 		t.Fatalf("health = %+v observations = %d", recorded.health, len(recorded.observations))
 	}
-}
-
-// TestPollTracesOneCycle protects the poll span boundary: the cycle records its
-// trigger and published Observation count, and upstream work joins its trace.
-//
-//nolint:paralleltest // Replaces the process-wide TracerProvider.
-func TestPollTracesOneCycle(t *testing.T) {
-	recorder := tracetest.NewSpanRecorder()
-	previous := otel.GetTracerProvider()
-	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
-
-	pollOnce(t, forecastBody(t, time.Now(), allPollen()))
-	var pollSpan sdktrace.ReadOnlySpan
-	children := 0
-	for _, span := range recorder.Ended() {
-		if span.Name() == "adapter.poll" {
-			pollSpan = span
-		}
-	}
-	if pollSpan == nil {
-		t.Fatal("missing poll span")
-	}
-	for _, span := range recorder.Ended() {
-		if span.Parent().Equal(pollSpan.SpanContext()) {
-			children++
-		}
-	}
-	attrs := spanAttributes(pollSpan.Attributes())
-	if children == 0 || attrs["hearth.poll.trigger"].AsString() != pollTriggerSchedule ||
-		attrs["hearth.poll.observations"].AsInt64() != 10 || pollSpan.Status().Code != codes.Unset {
-		t.Fatalf("children = %d, attributes = %v, status = %v", children, pollSpan.Attributes(), pollSpan.Status())
-	}
-}
-
-func spanAttributes(entries []attribute.KeyValue) map[attribute.Key]attribute.Value {
-	values := make(map[attribute.Key]attribute.Value, len(entries))
-	for _, entry := range entries {
-		values[entry.Key] = entry.Value
-	}
-	return values
 }

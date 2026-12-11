@@ -12,9 +12,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
@@ -27,9 +29,8 @@ import (
 //nolint:paralleltest // Replaces the process-wide TracerProvider.
 func TestFactApplyStartsLinkedConsumerSpan(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
-	previous := otel.GetTracerProvider()
 	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
-	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 
 	validator, err := contractsv1.Compile()
 	require.NoError(t, err)
@@ -69,6 +70,8 @@ func TestFactApplyStartsLinkedConsumerSpan(t *testing.T) {
 	assert.Equal(t, trace.SpanKindConsumer, applied.SpanKind())
 	assert.Equal(t, entityID, spanAttribute(applied, "hearth.entity.id").AsString())
 	assert.Equal(t, "nats", spanAttribute(applied, "messaging.system").AsString())
+	assert.Equal(t, "ack", spanAttribute(applied, "hearth.messaging.settlement").AsString())
+	assert.Equal(t, codes.Unset, applied.Status().Code)
 	links := applied.Links()
 	require.Len(t, links, 1)
 	assert.Equal(t, spans[0].SpanContext().SpanID(), links[0].SpanContext.SpanID())

@@ -124,15 +124,15 @@ one in ten, so its log rows can name a trace ClickStack does not hold.
 
 A request that expects a reply stays in one trace: an HTTP Command request
 contains Core's dispatch, the Adapter's handler, and the SQLite statements of
-both. A JetStream hop starts a new trace with a span link back to the
-producer. The Observation an Adapter publishes for a Command therefore appears
-in the Command's trace as `adapter.observation.publish`, while Core's
-`devices.observation.ingest` is the root of a separate, linked trace. An
-Adapter-initiated poll starts its own trace at `adapter.poll`, so the upstream
-HTTP calls and Observation publications it makes are children instead of orphan
-root traces. Each top-level Automation Run is also its own trace, linked to the
-span that admitted it, such as `automations.device_fact.consume`. A Sub-Automation Run stays inside
-its parent Run's trace.
+both. Lease heartbeats are the exception: they carry no trace context and start
+no span in either process. A JetStream hop starts a new trace with a span link
+back to the producer. The Observation an Adapter publishes for a Command
+therefore appears in the Command's trace as `adapter.observation.publish`, while
+Core's `devices.observation.ingest` is the root of a separate, linked trace. An
+Adapter's own periodic work is not traced: its upstream HTTP calls are root
+`HTTP <METHOD>` spans. Each top-level Automation Run is also its own trace,
+linked to the span that admitted it, such as `automations.device_fact.consume`.
+A Sub-Automation Run stays inside its parent Run's trace.
 
 Trace retention is decided by ClickStack's Collector, not Hearth:
 `deployments/clickstack/otel/custom.config.yaml` tail-samples every trace after
@@ -157,7 +157,7 @@ export, but Hearth never sets it.
 | Core | `devices.execute_command` | Command validation, persistence, and the caller's wait. |
 | Core | `devices.command.await_observation` | An accepted Command's wait for its Observation. Records `hearth.observation.id`, which finds the `devices.observation.ingest` trace that completed it. |
 | Core | `nats.command.request`, `nats.function.request`, `nats.notification.request` | Core waiting for an Adapter's reply. |
-| Core | `nats.<kind>.handle`, such as `nats.registration.handle` | Core serving an Adapter's request. |
+| Core | `nats.claim.handle`, `nats.registration.handle`, and the other `nats.<request>.handle` names | Core serving an Adapter's request. Each server passes its fixed name from a `natswire` constant. Heartbeats start no span. |
 | Core | `devices.observation.ingest`, `devices.entity_event.ingest`, `devices.adapter_health.ingest` | One JetStream message, as a linked root. Records `messaging.message.delivery_attempt` and the acknowledgement decision as `hearth.messaging.settlement` (`ack`, `nak`, or `term`). |
 | Core | `automations.device_fact.consume` | One Device Fact admission, as a linked root, with the same delivery attributes. |
 | Core | `automations.run`, `automations.step` | One Run, as a linked root, and each of its Steps. The Step that ended a Run carries its outcome and failure code; every Step records `hearth.automation.step.continued`. |
@@ -166,22 +166,18 @@ export, but Hearth never sets it.
 | Core | `agent.starter_questions.refresh` | One starter-question pass, with its `agent.model.generate` call. |
 | Core | `core.history.prune`, `core.history.prune.module` | One history pruning pass and each module's share of it. |
 | Core | `core.startup`, `core.shutdown` | Startup until Core serves HTTP, and shutdown. Each finished stage is a span event with `hearth.stage`. |
-| Adapter | `adapter.command.handle`, `adapter.function.handle`, `adapter.notification.handle` | The Adapter handling one request from Core. A rejected Command sets `error.type` to its rejection code without failing the span. |
-| Adapter | `adapter.observation.publish`, `adapter.entity_event.publish` | One JetStream publish, including retries. |
-| Adapter | `adapter.<kind>.request`, such as `adapter.claim.request` | The Adapter waiting for Core. |
-| Adapter | `adapter.poll` | One poll, refresh, or pushed batch whose Observations are published together (PirateWeather, AccuWeather, Levoit, August, Music Assistant, Ecowitt). Records `hearth.poll.trigger` (`initial`, `schedule`, `refresh`, or `push`) and, for polls, `hearth.poll.observations`. Its upstream calls and Session requests are children. |
-| Adapter | `adapter.connect` | Establishing one upstream connection (Zigbee2MQTT, Ecowitt, Z-Wave JS, ESPHome). It ends once connected, so work during the connection starts its own traces. Records `hearth.connection.generation` where the Adapter counts generations, and `hearth.device.id` for a connected ESPHome device. |
-| Adapter | `adapter.reconcile` | Registering discovered devices (Zigbee2MQTT, Z-Wave JS). Records `hearth.reconcile.discovered`, `hearth.reconcile.registered`, and `hearth.reconcile.rejected` or `hearth.reconcile.isolated`. |
-| Adapter | `adapter.discover` | One scheduled ESPHome mDNS browse pass. Records `hearth.discover.found`. |
-| Adapter | `adapter.command.write` | One upstream Command write (Zigbee2MQTT, Z-Wave JS, ESPHome), under `adapter.command.handle`. Records `hearth.command.queued_ms`, the wait in the device's Command queue. |
-| Adapter | `adapter.homekit.fact.apply`, `adapter.homekit.hap.write`, `adapter.homekit.reload` | The HomeKit bridge applying one Device Fact (a linked root), one batch of HomeKit writes sent to Core as Commands, and one accessory rebuild. |
-| Adapter | `HTTP <METHOD>` | One upstream HTTP call. Records the method, host, and status. |
+| Adapter | `adapter.command.handle` | The Adapter handling one Command from Core. A discard, `missing_response`, or `handler_failed` sets `error.type` and fails the span; a rejected Command or an expired one records only its code in `error.type`. |
+| Adapter | `adapter.function.handle`, `adapter.notification.handle` | The Adapter handling one Function invocation or Notification from Core. Both start after validation and record a modeled reason code in `error.type` when one exists, without failing the span. |
+| Adapter | `adapter.observation.publish`, `adapter.entity_event.publish` | One JetStream publish, including retries. A permanent failure sets `error.type` from the transport and fails the span. |
+| Adapter | `adapter.<request>.request`, such as `adapter.claim.request` | The Adapter waiting for Core. Every lifecycle request passes its fixed name from a `natswire` constant; heartbeats are marked untraced and start no span. |
+| Adapter | `adapter.homekit.fact.apply` | The HomeKit bridge applying one Device Fact, as a linked root. |
+| Adapter | `HTTP <METHOD>` | One upstream HTTP call, including Adapter-initiated work outside a request. Records the method, host, and status. |
 
 ## Attributes and failures
 
 Hearth's own span attributes use the `hearth.` namespace, such as
-`hearth.entity.id`, `hearth.command.id`, `hearth.adapter.id`,
-`hearth.automation.run.id`, and `hearth.outcome`. Standard OpenTelemetry keys
+`hearth.entity.id`, `hearth.command.id`, `hearth.adapter.id`, and
+`hearth.automation.run.id`. Standard OpenTelemetry keys
 keep their names, such as `http.route`, `db.query.summary` (the sqlc query
 name), `messaging.system`, and `gen_ai.usage.input_tokens`. Log records keep
 the field names in the [logging guide](logging.md), such as `entity_id`.
@@ -197,13 +193,15 @@ span, because its caller's span already reports the fault.
 
 Some work is not traced, to keep traces useful:
 
-- Lease heartbeats, which repeat every lease interval.
+- Lease heartbeats, which carry no trace headers and start no span in either
+  process.
 - SQLite statements outside a trace, such as outbox relay and scheduler polls,
   and transaction begins, which take microseconds.
 - Outbox relays and schedulers.
+- Adapter poll, connect, reconcile, discover, and Command-write cycles. The
+  upstream HTTP calls they make are root spans.
 - Individual MQTT messages, Z-Wave JS and ESPHome frames, and HomeKit
-  accessory traffic. Their connection, reconcile, and Command-write cycles are
-  traced instead.
+  accessory traffic.
 
 ## Metrics
 
@@ -240,15 +238,23 @@ failed span records a fixed `error.type`. Exported logs are the
 same records as stderr, so the same rules already cover them. Keep the
 ClickStack UI and MCP endpoint on the trusted network, as with Core's HTTP API.
 
-To add a span:
+An Adapter author writes no span code. The SDK spans the NATS boundaries, and
+upstream HTTP clients are wrapped with
+`internal/process/telemetry.HTTPTransport`. The HomeKit Fact consumer,
+`adapter.homekit.fact.apply`, is the one hand-written Adapter span. Do not add
+poll, connect, reconcile, or Command-write spans.
+
+To add a span in Core:
 
 - Use the `natswire` helpers (`StartClientSpan`, `StartServerSpan`,
   `StartProducerSpan`, `StartConsumerSpan`, `EndSpan`) at NATS boundaries, so
-  trace headers and linking stay consistent.
+  trace headers, linking, and fixed failure codes stay consistent.
 - Name it with a fixed dotted literal owned by the module, never a subject or ID.
+  Request/reply sites pass an explicit `natswire` span-name constant from their
+  call site; never derive one from a display kind.
+- Carry canonical IDs only. Record `error.type` and the Error status only at a
+  transport or system boundary, using that boundary's own fixed code.
 - Get the tracer from `otel.Tracer("<import path>")`. Never hold a provider:
   `telemetry.Start` installs the global one.
-- Wrap new upstream HTTP clients with `telemetry.HTTPTransport`. Add
-  `telemetry.WithPropagation()` only for requests to Hearth's own services.
 - Test span shape with `go.opentelemetry.io/otel/sdk/trace/tracetest`, as in
   `internal/app/hearthd/tracing_integration_test.go`.

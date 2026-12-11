@@ -14,8 +14,6 @@ import (
 	"slices"
 	"time"
 
-	"go.opentelemetry.io/otel/attribute"
-
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 
@@ -122,10 +120,6 @@ type commandAttempt struct {
 
 	attemptContext context.Context
 	cancelAttempt  context.CancelFunc
-	// handlerContext is the Command handler's context, which parents the upstream write span. queuedAt measures how long
-	// the attempt waited for its node's FIFO slot.
-	handlerContext context.Context
-	queuedAt       time.Time
 	deadlineTimer  *time.Timer
 	// cancelLink cancels the in-flight command-linked publication of this attempt, so a route change, removal, or sleep
 	// cannot leave stale linked evidence behind.
@@ -227,8 +221,6 @@ func (coordinator *runtimeCoordinator) submitCommand(event commandSubmitted) {
 		valueKey:       attemptValueKey{nodeID: route.Plan.NodeID, value: route.Plan.CurrentValueID.valueKey()},
 		attemptContext: attemptContext,
 		cancelAttempt:  cancelAttempt,
-		handlerContext: event.ctx,
-		queuedAt:       time.Now(),
 	}
 	attempt.deadlineTimer = time.AfterFunc(max(time.Until(deadline), 0), func() {
 		coordinator.sendCompletion(attemptDeadlineReached{attemptID: attempt.id})
@@ -279,18 +271,7 @@ func (coordinator *runtimeCoordinator) dispatchSetValue(queue *nodeCommandQueue,
 	}
 	target := attempt.route.Plan.TargetValueID
 	coordinator.startEffect(func() runtimeEvent {
-		attrs := []attribute.KeyValue{
-			attribute.String("hearth.command.id", attempt.command.ID),
-		}
-		if !attempt.queuedAt.IsZero() {
-			attrs = append(attrs, attribute.Int64(
-				"hearth.command.queued_ms",
-				time.Since(attempt.queuedAt).Milliseconds(),
-			))
-		}
-		_, span := adapter.StartCycle(attempt.handlerContext, "adapter.command.write", attrs...)
 		_, err := connection.SetValue(attempt.attemptContext, attempt.nodeID, target, attempt.setValue)
-		adapter.EndCycle(span, commandWriteCycleError(err))
 		return setValueCompleted{attemptID: attempt.id, err: err}
 	})
 }

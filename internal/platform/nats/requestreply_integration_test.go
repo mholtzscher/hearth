@@ -13,7 +13,11 @@ import (
 
 	"github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
 	platformnats "github.com/mholtzscher/hearth/internal/platform/nats"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
@@ -62,7 +66,7 @@ func startTestEndpoint(
 ) *platformnats.RequestReplyServer {
 	t.Helper()
 	endpoint, err := platformnats.StartRequestReplyServer(
-		connection, validator, "platform.test.requests", "test request", "registration_id",
+		connection, validator, "platform.test.requests", "test request", "platform.test.handle", "registration_id",
 		contractsv1.NotificationRegistrationRequestSchemaID, contractsv1.NotificationRegistrationResponseSchemaID,
 		logger, respond,
 	)
@@ -219,5 +223,52 @@ func TestRequestReplyMissingReplyLogsDiscardWithTrace(t *testing.T) {
 		}
 	case <-time.After(testLifecycleTimeout):
 		t.Fatal("discard diagnostic not emitted")
+	}
+}
+
+// A request/reply server takes its serve-span name from its caller instead of
+// deriving one from the display kind, so span names stay fixed and searchable.
+//
+//nolint:paralleltest // Replaces the process-wide TracerProvider.
+func TestRequestReplyServerUsesExplicitSpanName(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder)))
+	t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
+	connection, validator := requestReplyFixture(t)
+	handled := make(chan struct{}, 1)
+	startTestEndpoint(t, connection, validator, slog.New(slog.DiscardHandler),
+		func(context.Context, string, natswire.Envelope[endpointRequest]) (endpointResponse, bool) {
+			handled <- struct{}{}
+			return endpointResponse{Status: "accepted"}, true
+		})
+	headers := make(natsgo.Header)
+	_, client := natswire.StartClientSpan(context.Background(), "platform.test.request", headers)
+	payload := []byte(
+		`{"id":"reg_01900000-0000-7000-8000-000000000001","schema":"urn:hearth:schema:notification-registration-request:v1","emitted_at":"2026-10-11T12:00:00Z","correlation_id":"cor_01900000-0000-7000-8000-000000000002","data":{"key":"home","name":"Home"}}`,
+	)
+	if err := connection.PublishMsg(
+		&natsgo.Msg{Subject: "platform.test.requests", Reply: "platform.test.reply", Header: headers, Data: payload},
+	); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-handled:
+	case <-time.After(testLifecycleTimeout):
+		t.Fatal("handler did not run")
+	}
+	natswire.EndSpan(client, "")
+
+	deadline := time.After(testLifecycleTimeout)
+	for {
+		for _, ended := range recorder.Ended() {
+			if ended.Name() == "platform.test.handle" {
+				return
+			}
+		}
+		select {
+		case <-deadline:
+			t.Fatal("server span did not use the caller's explicit span name")
+		case <-time.After(time.Millisecond):
+		}
 	}
 }
