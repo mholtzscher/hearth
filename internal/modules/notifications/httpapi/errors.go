@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -24,15 +26,11 @@ func (h *handler) mapError(ctx context.Context, operation string, err error) err
 		// Admitted sends outlive the caller. A joined persistence failure is
 		// still diagnostic evidence even when it also matches caller cancellation.
 		if errors.Is(err, notifications.ErrPersistence) || !requestdiag.IsCallerCancellation(ctx, err) {
-			requestdiag.LogInternalFailure(
-				ctx,
-				h.logger,
-				requestdiag.Failure{
-					Event:     "notification.http_internal_failure",
-					Message:   "notification HTTP operation failed",
-					Operation: operation,
-				},
-				err,
+			h.logger.ErrorContext(ctx, "notification HTTP operation failed",
+				slog.String("event", "notification.http_internal_failure"),
+				slog.String("operation", operation),
+				slog.String("error_code", "internal_error"),
+				slog.String("error_type", fmt.Sprintf("%T", err)),
 			)
 		}
 		return huma.Error500InternalServerError("internal error")

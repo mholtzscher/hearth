@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -27,16 +29,14 @@ func (h *handler) mapError(ctx context.Context, operation string, err error) err
 
 func (h *handler) internalError(ctx context.Context, operation string, err error) error {
 	if !requestdiag.IsCallerCancellation(ctx, err) {
-		requestdiag.LogInternalFailure(
+		h.logger.ErrorContext(
 			ctx,
-			h.logger,
-			requestdiag.Failure{
-				Event:     "dashboard.http_internal_failure",
-				Message:   "dashboard HTTP operation failed",
-				Operation: operation,
-				Stage:     "service",
-			},
-			err,
+			"dashboard HTTP operation failed",
+			slog.String("event", "dashboard.http_internal_failure"),
+			slog.String("operation", operation),
+			slog.String("stage", "service"),
+			slog.String("error_code", "internal_error"),
+			slog.String("error_type", fmt.Sprintf("%T", err)),
 		)
 	}
 	return huma.Error500InternalServerError("internal server error")

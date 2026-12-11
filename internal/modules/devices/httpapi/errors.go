@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
 
@@ -23,16 +25,10 @@ func (handler *handler) logInternalFailure(ctx context.Context, operation, stage
 	if requestdiag.IsCallerCancellation(ctx, cause) {
 		return
 	}
-	requestdiag.LogInternalFailure(
-		ctx,
-		handler.logger,
-		requestdiag.Failure{
-			Event:     "device.http_internal_failure",
-			Message:   "device HTTP operation failed",
-			Operation: operation,
-			Stage:     stage,
-		},
-		cause,
+	handler.logger.ErrorContext(ctx, "device HTTP operation failed",
+		slog.String("event", "device.http_internal_failure"),
+		slog.String("operation", operation), slog.String("stage", stage),
+		slog.String("error_code", "internal_error"), slog.String("error_type", fmt.Sprintf("%T", cause)),
 	)
 }
 

@@ -3,6 +3,8 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -59,16 +61,10 @@ func (handler *handler) logInternalFailure(ctx context.Context, operation, stage
 	if requestdiag.IsCallerCancellation(ctx, cause) {
 		return
 	}
-	requestdiag.LogInternalFailure(
-		ctx,
-		handler.logger,
-		requestdiag.Failure{
-			Event:     "automation.http_internal_failure",
-			Message:   "automation HTTP operation failed",
-			Operation: operation,
-			Stage:     stage,
-		},
-		cause,
+	handler.logger.ErrorContext(ctx, "automation HTTP operation failed",
+		slog.String("event", "automation.http_internal_failure"),
+		slog.String("operation", operation), slog.String("stage", stage),
+		slog.String("error_code", "internal_error"), slog.String("error_type", fmt.Sprintf("%T", cause)),
 	)
 }
 

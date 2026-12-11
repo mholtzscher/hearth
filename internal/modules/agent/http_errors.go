@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"github.com/mholtzscher/hearth/internal/platform/requestdiag"
@@ -13,15 +14,9 @@ func logHTTPFailure(ctx context.Context, logger *slog.Logger, operation, stage s
 	if requestdiag.IsCallerCancellation(ctx, err) {
 		return
 	}
-	requestdiag.LogInternalFailure(
-		ctx,
-		logger,
-		requestdiag.Failure{
-			Event:     "agent.http_internal_failure",
-			Message:   "agent HTTP operation failed",
-			Operation: operation,
-			Stage:     stage,
-		},
-		err,
+	logger.ErrorContext(ctx, "agent HTTP operation failed",
+		slog.String("event", "agent.http_internal_failure"),
+		slog.String("operation", operation), slog.String("stage", stage),
+		slog.String("error_code", "internal_error"), slog.String("error_type", fmt.Sprintf("%T", err)),
 	)
 }

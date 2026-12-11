@@ -1,12 +1,10 @@
-// Package requestdiag holds the caller-cancellation predicate shared by HTTP,
-// MCP, and agent turn boundaries, plus the HTTP internal-failure record shape.
+// Package requestdiag holds the caller-cancellation predicate shared by the
+// HTTP, MCP, and agent turn boundaries.
 package requestdiag
 
 import (
 	"context"
 	"errors"
-	"fmt"
-	"log/slog"
 )
 
 // IsCallerCancellation reports whether err is ctx's own cancellation reached
@@ -25,31 +23,4 @@ func IsCallerCancellation(ctx context.Context, err error) bool {
 		err = errors.Unwrap(err)
 	}
 	return false
-}
-
-// Failure names one internal failure record. Event and Message belong to the
-// boundary that logs it; Stage is omitted from the record when empty.
-type Failure struct {
-	Event     string
-	Message   string
-	Operation string
-	Stage     string
-}
-
-// LogInternalFailure records one internal failure with the fixed safe fields.
-// It never logs err's text, and it does not check for cancellation; the
-// caller decides.
-func LogInternalFailure(ctx context.Context, logger *slog.Logger, failure Failure, err error) {
-	attributes := []slog.Attr{
-		slog.String("event", failure.Event),
-		slog.String("operation", failure.Operation),
-	}
-	if failure.Stage != "" {
-		attributes = append(attributes, slog.String("stage", failure.Stage))
-	}
-	attributes = append(attributes,
-		slog.String("error_code", "internal_error"),
-		slog.String("error_type", fmt.Sprintf("%T", err)),
-	)
-	logger.LogAttrs(ctx, slog.LevelError, failure.Message, attributes...)
 }
