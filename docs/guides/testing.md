@@ -157,8 +157,11 @@ GitHub's API without checking out or executing PR code.
 Deterministic fixtures do not show whether Agent changes, such as prompt, tool
 text, or model settings, make the hosted model behave better or worse. Compare
 revisions with [agent evaluation](agent-evaluation.md) before shipping such a
-change. Its scenarios and checks run in CI with a scripted model; hosted
-comparisons are manual.
+change. Hosted comparisons are manual.
+
+Default local `test` and `validate` runs skip tests in `tests/agenteval`.
+The CI build/test matrix skips the module, but lint and vet still cover it.
+Run the scripted checks with `mise run test-module agenteval -- -tags=integration,e2e`.
 
 ## Completion gate
 
