@@ -14,6 +14,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/internal/platform/requestdiag"
 )
 
 const (
@@ -214,7 +215,7 @@ func (h *handler) queryEntityStateChanges(
 }
 
 func (h *handler) stateChangeQueryFailure(ctx context.Context, err error) error {
-	if expectedRequestCancellation(ctx, err) {
+	if requestdiag.IsCallerCancellation(ctx, err) {
 		return historyQueryProblem(http.StatusServiceUnavailable, "query_canceled", "Query canceled.", "")
 	}
 	if errors.Is(err, devices.ErrEntityNotFound) {

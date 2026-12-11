@@ -9,6 +9,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/mholtzscher/hearth/internal/modules/dashboards"
+	"github.com/mholtzscher/hearth/internal/platform/requestdiag"
 )
 
 func (h *handler) mapError(ctx context.Context, operation string, err error) error {
@@ -27,7 +28,7 @@ func (h *handler) mapError(ctx context.Context, operation string, err error) err
 }
 
 func (h *handler) internalError(ctx context.Context, operation string, err error) error {
-	if !expectedRequestCancellation(ctx, err) {
+	if !requestdiag.IsCallerCancellation(ctx, err) {
 		h.logger.ErrorContext(
 			ctx,
 			"dashboard HTTP operation failed",
@@ -39,18 +40,4 @@ func (h *handler) internalError(ctx context.Context, operation string, err error
 		)
 	}
 	return huma.Error500InternalServerError("internal server error")
-}
-
-func expectedRequestCancellation(ctx context.Context, err error) bool {
-	ownerErr := ctx.Err()
-	if ownerErr == nil {
-		return false
-	}
-	for err != nil {
-		if err == ownerErr { //nolint:errorlint // Only an exact owner cancellation in a single-cause chain is expected.
-			return true
-		}
-		err = errors.Unwrap(err)
-	}
-	return false
 }

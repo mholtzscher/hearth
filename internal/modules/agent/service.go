@@ -23,6 +23,7 @@ import (
 	"github.com/openai/openai-go/v3/packages/ssestream"
 
 	"github.com/mholtzscher/hearth/internal/modules/agent/sqlite/dbsqlc"
+	"github.com/mholtzscher/hearth/internal/platform/requestdiag"
 	"github.com/mholtzscher/hearth/internal/process/lifecycle"
 )
 
@@ -685,7 +686,7 @@ func (service *Service) failTurn(
 		err = turnDeadlineError{err: err}
 		completion.stage = turnStageDeadline
 		service.logTurnFailure(turnCtx, conversationID, turnStageDeadline, err)
-	case expectedTurnCancellation(turnCtx, err):
+	case requestdiag.IsCallerCancellation(turnCtx, err):
 		err = turnCancellationError{err: err}
 		completion.status = turnStatusCancelled
 		completion.stage = ""

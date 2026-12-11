@@ -13,6 +13,7 @@ import (
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/internal/platform/requestdiag"
 )
 
 // Automation problem documents and request bodies share two content types across
@@ -57,7 +58,7 @@ func (handler *handler) mapError(ctx context.Context, operation string, err erro
 }
 
 func (handler *handler) logInternalFailure(ctx context.Context, operation, stage string, cause error) {
-	if expectedRequestCancellation(ctx, cause) {
+	if requestdiag.IsCallerCancellation(ctx, cause) {
 		return
 	}
 	handler.logger.ErrorContext(ctx, "automation HTTP operation failed",
@@ -65,20 +66,6 @@ func (handler *handler) logInternalFailure(ctx context.Context, operation, stage
 		slog.String("operation", operation), slog.String("stage", stage),
 		slog.String("error_code", "internal_error"), slog.String("error_type", fmt.Sprintf("%T", cause)),
 	)
-}
-
-func expectedRequestCancellation(ctx context.Context, err error) bool {
-	ownerErr := ctx.Err()
-	if ownerErr == nil {
-		return false
-	}
-	for err != nil {
-		if err == ownerErr { //nolint:errorlint // Require the exact owner sentinel in a single-cause chain.
-			return true
-		}
-		err = errors.Unwrap(err)
-	}
-	return false
 }
 
 func newProblem(status int, code, detail string) *automationProblemError {

@@ -10,6 +10,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/mholtzscher/hearth/internal/platform/requestdiag"
 )
 
 // CodeInternalError is the stable code for a hidden server failure.
@@ -119,7 +121,7 @@ func logToolFailure(
 	result *mcp.CallToolResult,
 ) {
 	code, cause := retainedFailure(result)
-	if cause == nil || expectedToolCancellation(ctx, cause) {
+	if cause == nil || requestdiag.IsCallerCancellation(ctx, cause) {
 		return
 	}
 	logger.ErrorContext(ctx, "MCP tool failed",
@@ -128,22 +130,6 @@ func logToolFailure(
 		slog.String(mcpToolErrorCodeKey, code),
 		slog.String(mcpToolErrorTypeKey, fmt.Sprintf("%T", cause)),
 	)
-}
-
-func expectedToolCancellation(ctx context.Context, err error) bool {
-	ownerErr := ctx.Err()
-	if ownerErr == nil {
-		return false
-	}
-	// A joined failure may describe detached persistence after the caller left.
-	// Only an ordinary wrapping chain ending in the owner error is expected.
-	for err != nil {
-		if err == ownerErr { //nolint:errorlint // Require the exact owner sentinel, not a matching error class.
-			return true
-		}
-		err = errors.Unwrap(err)
-	}
-	return false
 }
 
 // retainedFailure returns the fixed failure code and server-side cause one
