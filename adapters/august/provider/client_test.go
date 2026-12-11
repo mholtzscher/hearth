@@ -85,6 +85,51 @@ func TestCooldownIsAccountWideAndBounded(t *testing.T) {
 	}
 }
 
+// TestThrottlePinsRetryAfterCooldown characterizes the current Retry-After parsing of throttle.
+// PollInterval is deliberately 7m so the fallback stays distinguishable from every parsed value.
+func TestThrottlePinsRetryAfterCooldown(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
+	const poll = 7 * time.Minute
+	for _, test := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", poll},
+		{"invalid", poll},
+		{"-5", poll},
+		{"0", poll},
+		{"120", 2 * time.Minute},
+		{"+120", 2 * time.Minute},
+		{"3600", time.Hour},
+		{"3601", time.Hour},
+		{"2678400", time.Hour},
+		{"2678401", time.Hour},
+		{"999999999999999", time.Hour},
+		{"99999999999999999999", poll},
+		{now.Add(-time.Minute).Format(http.TimeFormat), poll},
+		{now.Format(http.TimeFormat), poll},
+		{now.Add(3 * time.Minute).Format(http.TimeFormat), 3 * time.Minute},
+		{now.Add(2 * time.Hour).Format(http.TimeFormat), time.Hour},
+		{now.Add(32 * 24 * time.Hour).Format(http.TimeFormat), time.Hour},
+	} {
+		t.Run(test.value, func(t *testing.T) {
+			t.Parallel()
+			config := testConfig()
+			config.PollInterval, config.InventoryInterval = poll, 15*time.Minute
+			c, err := newClient(config, testCredentials(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.now = func() time.Time { return now }
+			c.throttle(test.value)
+			if got := c.cooldown.Sub(now); got != test.want {
+				t.Fatalf("throttle(%q) cooldown = %v, want %v", test.value, got, test.want)
+			}
+		})
+	}
+}
+
 func TestHTTPBoundariesAndSafeErrors(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

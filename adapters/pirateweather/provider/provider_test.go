@@ -344,6 +344,50 @@ func TestForecastOptionalFieldsAndAuthentication(t *testing.T) {
 	}
 }
 
+func TestCooldownRetryAfter(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
+	poll := testConfig().PollInterval
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  time.Duration
+	}{
+		{"empty", "", poll},
+		{"invalid", "invalid", poll},
+		{"negative", "-5", poll},
+		{"zero", "0", 0},
+		{"seconds", "120", 2 * time.Minute},
+		{"plus sign", "+120", 2 * time.Minute},
+		{"hour", "3600", time.Hour},
+		{"just above hour", "3601", 3601 * time.Second},
+		{"max cooldown", "2678400", 31 * 24 * time.Hour},
+		{"just above max cooldown", "2678401", poll},
+		{"large", "999999999999999", poll},
+		{"overflow", "99999999999999999999", poll},
+		{"date in past", now.Add(-time.Minute).Format(http.TimeFormat), poll},
+		{"date now", now.Format(http.TimeFormat), 0},
+		{"date in future", now.Add(3 * time.Minute).Format(http.TimeFormat), 3 * time.Minute},
+		{"date above hour", now.Add(2 * time.Hour).Format(http.TimeFormat), 2 * time.Hour},
+		{"date above max cooldown", now.Add(32 * 24 * time.Hour).Format(http.TimeFormat), poll},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := testClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, errors.New("unexpected request")
+			}))
+			headers := make(http.Header)
+			if tc.value != "" {
+				headers.Set("Retry-After", tc.value)
+			}
+			c.cooldown(headers, now)
+			if got := c.throttledUntil.Sub(now); got != tc.want {
+				t.Errorf("Retry-After %q: cooldown = %v, want %v", tc.value, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestEncodedForecastLimit(t *testing.T) {
 	t.Parallel()
 	text := strings.Repeat("\u0001", 512)

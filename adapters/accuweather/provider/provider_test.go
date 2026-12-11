@@ -240,3 +240,52 @@ func TestThrottlingWithoutRetryAfterWaitsOneInterval(t *testing.T) {
 		t.Fatalf("throttled until %s", c.throttledUntil)
 	}
 }
+
+func TestCooldownPinsRetryAfterWait(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
+	const interval = 7 * time.Hour
+	for name, test := range map[string]struct {
+		retryAfter string
+		want       time.Duration
+	}{
+		"empty":             {retryAfter: "", want: interval},
+		"invalid":           {retryAfter: "soon", want: interval},
+		"negative":          {retryAfter: "-5", want: interval},
+		"zero":              {retryAfter: "0", want: 0},
+		"two minutes":       {retryAfter: "120", want: 2 * time.Minute},
+		"explicit sign":     {retryAfter: "+120", want: 2 * time.Minute},
+		"one hour":          {retryAfter: "3600", want: time.Hour},
+		"past one hour":     {retryAfter: "3601", want: 3601 * time.Second},
+		"max cooldown":      {retryAfter: "2678400", want: maxCooldown},
+		"over max cooldown": {retryAfter: "2678401", want: interval},
+		"large int64":       {retryAfter: "999999999999999", want: interval},
+		"int64 overflow":    {retryAfter: "99999999999999999999", want: interval},
+		"date past": {
+			retryAfter: now.Add(-time.Minute).Format(http.TimeFormat), want: interval,
+		},
+		"date now": {retryAfter: now.Format(http.TimeFormat), want: 0},
+		"date ahead": {
+			retryAfter: now.Add(3 * time.Minute).Format(http.TimeFormat), want: 3 * time.Minute,
+		},
+		"date two hours ahead": {
+			retryAfter: now.Add(2 * time.Hour).Format(http.TimeFormat), want: 2 * time.Hour,
+		},
+		"date beyond max cooldown": {
+			retryAfter: now.Add(32 * 24 * time.Hour).Format(http.TimeFormat), want: interval,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := testClient(t, nil)
+			c.config.PollInterval = interval
+			c.now = func() time.Time { return now }
+			headers := make(http.Header)
+			headers.Set("Retry-After", test.retryAfter)
+			c.cooldown(headers, now)
+			if got := c.throttledUntil.Sub(now); got != test.want {
+				t.Fatalf("cooldown after %q = %s, want %s", test.retryAfter, got, test.want)
+			}
+		})
+	}
+}
