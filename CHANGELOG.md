@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.38.0](https://github.com/mholtzscher/hearth/compare/v0.37.0...v0.38.0) (2026-12-11)
+
+
+### Features
+
+* **telemetry:** cut trace volume without losing Runs ([#517](https://github.com/mholtzscher/hearth/issues/517)) ([9d5a089](https://github.com/mholtzscher/hearth/commit/9d5a08979b473c9c7a75a9d73771c81d9c2000d2))
+* **telemetry:** export state metrics ([#516](https://github.com/mholtzscher/hearth/issues/516)) ([215bf1c](https://github.com/mholtzscher/hearth/commit/215bf1cdb6a832bba037cb21c01e6f724604d323))
+* **telemetry:** export traces and logs to ClickStack ([#513](https://github.com/mholtzscher/hearth/issues/513)) ([6f1404b](https://github.com/mholtzscher/hearth/commit/6f1404b92dc2488295113dd7382742f2cf3daa1d))
+* **telemetry:** make exported logs complete and identify the build ([#515](https://github.com/mholtzscher/hearth/issues/515)) ([d942b50](https://github.com/mholtzscher/hearth/commit/d942b502dab9a0720b19518e4c79b1219af96384))
+* **telemetry:** trace outcomes and the work that had no spans ([#518](https://github.com/mholtzscher/hearth/issues/518)) ([fbc9d14](https://github.com/mholtzscher/hearth/commit/fbc9d14c62f37a783bb35780eee23e4f359c8436))
+* **telemetry:** version ClickStack dashboards, searches, and alerts ([#519](https://github.com/mholtzscher/hearth/issues/519)) ([2aecb51](https://github.com/mholtzscher/hearth/commit/2aecb51ddba0cad7220517eb6716af9b1dfe2a16))
+
 ## [0.37.0](https://github.com/mholtzscher/hearth/compare/v0.36.0...v0.37.0) (2026-12-08)
 
 
