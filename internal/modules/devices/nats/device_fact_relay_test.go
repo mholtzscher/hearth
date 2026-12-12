@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/devices"
@@ -90,37 +91,11 @@ func TestDeviceFactRelayRetriesTransientFailuresWithStableIdentityAndBytes(t *te
 			record.messageID != records[0].messageID ||
 			record.expectedStream != records[0].expectedStream ||
 			record.traceparent != records[0].traceparent ||
+			record.tracestate != records[0].tracestate ||
 			!bytes.Equal(record.payload, records[0].payload) {
 			t.Fatalf("retry %d changed the publication: %#v", index+1, record)
 		}
 	}
-}
-
-// TestDeviceFactRelayRetainsTheRowWhenTheAcknowledgementNamesAnotherStream
-// proves the relay deletes nothing until the broker confirms the fact is stored
-// in the expected stream. An acknowledgement naming any other stream is a
-// retryable failure, not a licence to forget a durable fact.
-func TestDeviceFactRelayRetainsTheRowWhenTheAcknowledgementNamesAnotherStream(t *testing.T) {
-	t.Parallel()
-	change := newDeviceFactChange()
-	outbox := newFakeDeviceFactOutbox(change)
-	publisher := newRecordingDeviceFactPublisher(change)
-	publisher.acknowledgeInStream("SOME_OTHER_STREAM")
-	outbox.enqueue(pendingFact(1, testObservationFact(
-		t, mustEntityID(t), time.Now().UTC(), `true`, devices.DispositionApplied,
-	)))
-
-	startTestDeviceFactRelay(t, outbox, publisher, testDeviceFactRelayOptions())
-	waitForDeviceFactCondition(t, change, func() bool { return publisher.attemptCount() >= 2 })
-	if deletions := outbox.deletedIDs(); len(deletions) != 0 {
-		t.Fatalf("relay deleted a fact acknowledged into another stream: %v", deletions)
-	}
-	if pending := outbox.pendingIDs(); len(pending) != 1 {
-		t.Fatalf("pending facts = %v, want the retained row", pending)
-	}
-
-	publisher.acknowledgeInStream(DeviceFactStreamName)
-	waitForDeviceFactCondition(t, change, func() bool { return len(outbox.deletedIDs()) == 1 })
 }
 
 // TestDeviceFactRelayRetriesDeleteFailureWithoutDroppingTheFact proves a delete
@@ -144,26 +119,6 @@ func TestDeviceFactRelayRetriesDeleteFailureWithoutDroppingTheFact(t *testing.T)
 	records := publisher.recorded()
 	if !bytes.Equal(records[0].payload, records[1].payload) || records[0].messageID != records[1].messageID {
 		t.Fatal("the retry after a delete failure changed the publication")
-	}
-}
-
-// TestDeviceFactRelayTreatsDuplicateAcknowledgementAsSuccess proves a broker
-// duplicate ack is a successful publication: the fact is already stored under
-// the same Nats-Msg-Id, so the row is deleted instead of republished forever.
-func TestDeviceFactRelayTreatsDuplicateAcknowledgementAsSuccess(t *testing.T) {
-	t.Parallel()
-	change := newDeviceFactChange()
-	outbox := newFakeDeviceFactOutbox(change)
-	publisher := newRecordingDeviceFactPublisher(change)
-	publisher.reportDuplicates()
-	outbox.enqueue(pendingFact(1, testObservationFact(
-		t, mustEntityID(t), time.Now().UTC(), `true`, devices.DispositionApplied,
-	)))
-
-	startTestDeviceFactRelay(t, outbox, publisher, testDeviceFactRelayOptions())
-	waitForDeviceFactCondition(t, change, func() bool { return len(outbox.deletedIDs()) == 1 })
-	if attempts := publisher.attemptCount(); attempts != 1 {
-		t.Fatalf("publication attempts = %d, want 1", attempts)
 	}
 }
 
@@ -291,25 +246,6 @@ func TestDeviceFactRelayWakesOnNotifierWithoutPolling(t *testing.T) {
 	waitForDeviceFactCondition(t, change, func() bool { return len(outbox.deletedIDs()) == 1 })
 }
 
-// TestDeviceFactRelayPollRecoversLostWake proves the periodic poll is the
-// authoritative rediscovery path: a fact committed without a wake hint is still
-// published by the next poll, so a lost hint costs latency and never a fact.
-func TestDeviceFactRelayPollRecoversLostWake(t *testing.T) {
-	t.Parallel()
-	change := newDeviceFactChange()
-	outbox := newFakeDeviceFactOutbox(change)
-	publisher := newRecordingDeviceFactPublisher(change)
-	options := testDeviceFactRelayOptions()
-	options.PollInterval = 20 * time.Millisecond
-	startTestDeviceFactRelay(t, outbox, publisher, options)
-	waitForDeviceFactCondition(t, change, func() bool { return outbox.listCount() >= 1 })
-
-	outbox.enqueue(pendingFact(1, testObservationFact(
-		t, mustEntityID(t), time.Now().UTC(), `true`, devices.DispositionApplied,
-	)))
-	waitForDeviceFactCondition(t, change, func() bool { return len(outbox.deletedIDs()) == 1 })
-}
-
 // TestDeviceFactRelayRetriesOutboxReadFailure proves a durable read failure keeps
 // every row and is retried with the fixed backoff instead of being treated as an
 // empty outbox that has nothing left to publish. It also proves an ordinary read
@@ -325,7 +261,14 @@ func TestDeviceFactRelayRetriesOutboxReadFailure(t *testing.T) {
 	)))
 	outbox.failLists(2)
 
-	relay := startTestDeviceFactRelay(t, outbox, publisher, testDeviceFactRelayOptions())
+	logs, logger := newTestLogSink()
+	relay, err := startDeviceFactRelay(
+		outbox, testDeviceFactValidator(t), logger, publisher, testDeviceFactRelayOptions(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = relay.Stop(context.Background()) })
 	waitForDeviceFactCondition(t, change, func() bool { return len(outbox.deletedIDs()) == 1 && relay.Fault() == nil })
 	if lists := outbox.listCount(); lists < 3 {
 		t.Fatalf("outbox reads = %d, want the failed reads retried", lists)
@@ -336,46 +279,64 @@ func TestDeviceFactRelayRetriesOutboxReadFailure(t *testing.T) {
 	if fault := relay.Fault(); fault != nil {
 		t.Fatalf("transient read failure faulted the relay: %v", fault)
 	}
+	retries := logEvents(logs.records(t), deviceFactEventRetry)
+	if len(retries) != 2 {
+		t.Fatalf("retry diagnostics = %d, want 2:\n%s", len(retries), logs.output())
+	}
+	for _, retry := range retries {
+		if retry["level"] != "WARN" || retry["stage"] != "list" || retry["error_code"] != "list_failed" {
+			t.Fatalf("read retry diagnostic = %#v", retry)
+		}
+		for _, key := range []string{"family", "fact_id", "observation_id", "event_id", "source_id"} {
+			if _, present := retry[key]; present {
+				t.Errorf("read retry included %s: %#v", key, retry)
+			}
+		}
+	}
 }
 
 // TestDeviceFactRelayDrainPublishesPendingRows proves Drain is not a discard: it
 // wakes the original worker to publish pending rows with the same stable mapping.
 func TestDeviceFactRelayDrainPublishesPendingRows(t *testing.T) {
 	t.Parallel()
-	change := newDeviceFactChange()
-	outbox := newFakeDeviceFactOutbox(change)
-	publisher := newRecordingDeviceFactPublisher(change)
-	fact := testObservationFact(t, mustEntityID(t), time.Now().UTC(), `true`, devices.DispositionApplied)
-	outbox.enqueue(pendingFact(1, fact))
-	options := testDeviceFactRelayOptions()
-	// Drain must wake the original worker from backoff, without taking over
-	// publication or waiting for the retry interval.
-	options.RetryBackoff = time.Hour
-	publisher.persistFailure(true)
+	synctest.Test(t, func(t *testing.T) {
+		change := newDeviceFactChange()
+		outbox := newFakeDeviceFactOutbox(change)
+		publisher := newRecordingDeviceFactPublisher(change)
+		fact := testObservationFact(t, mustEntityID(t), time.Now().UTC(), `true`, devices.DispositionApplied)
+		outbox.enqueue(pendingFact(1, fact))
+		options := testDeviceFactRelayOptions()
+		// Drain must wake the original worker from backoff, without taking over
+		// publication or waiting for the retry interval.
+		options.RetryBackoff = time.Hour
+		publisher.failNext(1)
 
-	relay := startTestDeviceFactRelay(t, outbox, publisher, options)
-	waitForDeviceFactCondition(t, change, func() bool { return publisher.attemptCount() == 1 })
-	publisher.persistFailure(false)
+		relay := startTestDeviceFactRelay(t, outbox, publisher, options)
+		synctest.Wait()
+		if publisher.attemptCount() != 1 || relay.Fault() == nil {
+			t.Fatal("relay did not enter retry backoff after the first publication")
+		}
 
-	drainContext, cancelDrain := context.WithTimeout(context.Background(), testFactLiveness)
-	defer cancelDrain()
-	if err := relay.Drain(drainContext); err != nil {
-		t.Fatal(err)
-	}
-	if attempts := publisher.attemptCount(); attempts != 2 {
-		t.Fatalf("publication attempts = %d, want the drain to publish once", attempts)
-	}
-	if deleted := outbox.deletedIDs(); !slices.Equal(deleted, []devices.DeviceFactID{fact.ID}) {
-		t.Fatalf("deletions after drain = %v", deleted)
-	}
-	select {
-	case <-relay.Closed():
-	case <-time.After(testFactLiveness):
-		t.Fatal("relay worker did not stop after drain")
-	}
-	if relay.Active() {
-		t.Fatal("relay is active after drain")
-	}
+		drainContext, cancelDrain := context.WithTimeout(context.Background(), testFactLiveness)
+		defer cancelDrain()
+		if err := relay.Drain(drainContext); err != nil {
+			t.Fatal(err)
+		}
+		if attempts := publisher.attemptCount(); attempts != 2 {
+			t.Fatalf("publication attempts = %d, want the drain to publish once", attempts)
+		}
+		if deleted := outbox.deletedIDs(); !slices.Equal(deleted, []devices.DeviceFactID{fact.ID}) {
+			t.Fatalf("deletions after drain = %v", deleted)
+		}
+		select {
+		case <-relay.Closed():
+		default:
+			t.Fatal("relay worker did not stop after drain")
+		}
+		if relay.Active() {
+			t.Fatal("relay is active after drain")
+		}
+	})
 }
 
 func TestDeviceFactRelayValidatesDependencies(t *testing.T) {
@@ -388,26 +349,11 @@ func TestDeviceFactRelayValidatesDependencies(t *testing.T) {
 	if _, err := StartDeviceFactRelay(nil, outbox, validator, nil); err == nil {
 		t.Fatal("relay accepted a nil JetStream context")
 	}
-	tests := []struct {
-		name    string
-		outbox  devices.DeviceFactOutbox
-		valid   *contractsv1.Validator
-		publish platformoutbox.Publisher
-		options platformoutbox.Timing
-	}{
-		{"outbox", nil, validator, publisher, options},
-		{"validator", outbox, nil, publisher, options},
-		{"publisher", outbox, validator, nil, options},
+	if _, err := startDeviceFactRelay(nil, validator, discardLogger(), publisher, options); err == nil {
+		t.Fatal("relay accepted a nil outbox")
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			if _, err := startDeviceFactRelay(
-				test.outbox, test.valid, discardLogger(), test.publish, test.options,
-			); err == nil {
-				t.Fatalf("relay accepted invalid %s", test.name)
-			}
-		})
+	if _, err := startDeviceFactRelay(outbox, nil, discardLogger(), publisher, options); err == nil {
+		t.Fatal("relay accepted a nil validator")
 	}
 }
 

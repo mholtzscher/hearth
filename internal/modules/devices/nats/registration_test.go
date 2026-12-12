@@ -2,6 +2,7 @@ package nats //nolint:testpackage // Tests exercise package-private NATS wire be
 
 import (
 	"context"
+	"testing"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
@@ -39,5 +40,31 @@ func validRegistrationEnvelope() natswire.Envelope[registration] {
 				Support: []byte(`{"state":{},"operations":{"set":{}}}`),
 			}},
 		},
+	}
+}
+
+func TestRegisterCopiesMutableWireFields(t *testing.T) {
+	t.Parallel()
+	wire := validRegistrationEnvelope().Data
+	wire.Device.ExternalID = new("device.office")
+	wire.Entities[0].InitiallyEnabled = new(false)
+	var mapped devices.Registration
+	registrar := registrarFunc(func(
+		_ context.Context, _ string, _ adapters.RuntimeID, input devices.Registration,
+	) (devices.Binding, error) {
+		mapped = input
+		return devices.Binding{BindingKey: input.BindingKey}, nil
+	})
+	if _, err := register(t.Context(), registrar, "simulator", testRuntimeID, wire); err != nil {
+		t.Fatal(err)
+	}
+	*wire.Device.ExternalID = "mutated"
+	*wire.Entities[0].InitiallyEnabled = true
+	wire.Entities[0].Support[0] = 'x'
+	if mapped.Device.ExternalID == nil || *mapped.Device.ExternalID != "device.office" ||
+		len(mapped.Entities) != 1 || mapped.Entities[0].InitiallyEnabled == nil ||
+		*mapped.Entities[0].InitiallyEnabled ||
+		string(mapped.Entities[0].Support) != `{"state":{},"operations":{"set":{}}}` {
+		t.Fatalf("registrar inputs were not copied: %#v", mapped)
 	}
 }

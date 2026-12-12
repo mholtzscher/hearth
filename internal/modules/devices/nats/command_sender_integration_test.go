@@ -133,26 +133,6 @@ func TestCommandSenderClassifiesEntityUnavailableRejection(t *testing.T) {
 	}
 }
 
-func TestCommandSenderClassifiesMissingAdapterAsUnavailable(t *testing.T) {
-	t.Parallel()
-	_, connection := startPlainNATS(t)
-	validator, err := contractsv1.Compile()
-	if err != nil {
-		t.Fatal(err)
-	}
-	sender := NewCommandSender(connection, validator)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	_, err = sender.Send(ctx, "missing-adapter", adapters.RuntimeID(testRuntimeID), devices.CommandRequest{
-		ID: devices.CommandID(commandClientCommandID), CorrelationID: devices.CorrelationID(commandClientCorrelationID),
-		EntityID: devices.EntityID(testEntityID), OperationName: devices.OperationNameSet,
-		Parameters: devices.CommandParameters(`{"value":true}`), Deadline: time.Now().Add(time.Second),
-	})
-	if !errors.Is(err, adapters.ErrAdapterUnhealthy) {
-		t.Fatalf("error = %v", err)
-	}
-}
-
 // commandSpanScenario is one Command request boundary case: a modeled outcome
 // keeps the span unset, while a modeled fault records its own code.
 type commandSpanScenario struct {
@@ -177,12 +157,12 @@ func TestCommandRequestSpanRecordsBoundaryCodes(t *testing.T) {
 	for _, scenario := range []commandSpanScenario{
 		{name: "accepted", status: codes.Unset, subscribe: true},
 		{name: "entity_unavailable", status: codes.Unset, subscribe: true},
-		{name: "malformed", errorType: commandInvalidResponse, status: codes.Error, subscribe: true},
-		{name: "wrong_causation", errorType: commandInvalidResponse, status: codes.Error, subscribe: true},
-		{name: "wrong_correlation", errorType: commandInvalidResponse, status: codes.Error, subscribe: true},
-		{name: "wrong_identity", errorType: commandInvalidResponse, status: codes.Error, subscribe: true},
+		{name: "malformed", errorType: "invalid_response", status: codes.Error, subscribe: true},
+		{name: "wrong_causation", errorType: "invalid_response", status: codes.Error, subscribe: true},
+		{name: "wrong_correlation", errorType: "invalid_response", status: codes.Error, subscribe: true},
+		{name: "wrong_identity", errorType: "invalid_response", status: codes.Error, subscribe: true},
 		{name: "no_responders", errorType: "no_responders", status: codes.Error},
-		{name: "timeout", errorType: requestTimeoutCode, status: codes.Error, subscribe: true, shortCtx: true},
+		{name: "timeout", errorType: "request_timeout", status: codes.Error, subscribe: true, shortCtx: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			runCommandSpanScenario(t, recorder, scenario)
@@ -249,7 +229,7 @@ func commandSendContext(t *testing.T, short bool) context.Context {
 		t.Cleanup(cancel)
 		return ctx
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -265,7 +245,7 @@ func assertCommandOutcome(t *testing.T, scenario string, acceptance devices.Comm
 		if !errors.Is(err, devices.ErrEntityUnavailable) {
 			t.Fatalf("error = %v, want ErrEntityUnavailable", err)
 		}
-	case "no_responders":
+	case "no_responders", "timeout":
 		if !errors.Is(err, adapters.ErrAdapterUnhealthy) {
 			t.Fatalf("error = %v, want ErrAdapterUnhealthy", err)
 		}

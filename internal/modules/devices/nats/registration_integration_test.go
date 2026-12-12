@@ -101,14 +101,6 @@ func TestRegistrationServerMapsDomainRegistrationAndReturnsCorrelatedResponse(t 
 		mapped.Entities[0].InitiallyEnabled == nil || *mapped.Entities[0].InitiallyEnabled {
 		t.Fatalf("mapped registration = %#v", mapped)
 	}
-	externalID = "mutated"
-	initiallyEnabled = true
-	request.Data.Entities[0].Support[0] = 'x'
-	if *mapped.Device.ExternalID != "device.office" ||
-		string(mapped.Entities[0].Support) != `{"state":{},"operations":{"set":{}}}` ||
-		*mapped.Entities[0].InitiallyEnabled {
-		t.Fatalf("registrar inputs were not copied: %#v", mapped)
-	}
 }
 
 func TestRegistrationServerMapsDomainRejection(t *testing.T) {
@@ -295,7 +287,7 @@ func TestRegistrationInfrastructureFailureDoesNotReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertRequestWithoutReply(t, connection, subject, payload)
+	assertRequestWithoutReply(t, connection, subject, payload, nil)
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("registrar calls = %d, want 1", got)
 	}
@@ -331,30 +323,16 @@ func TestRegistrationServerDiscardsMaliciousPayloadWithoutLoggingIt(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	requestContext, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
-	defer cancel()
 	discardHeaders := make(natsgo.Header)
 	natswire.InjectTrace(testTraceContext(t), discardHeaders)
-	_, requestErr := connection.RequestMsgWithContext(requestContext, &natsgo.Msg{
-		Subject: subject, Header: discardHeaders,
-		Data: []byte(`{"token":"s3cr3t-registration-token","binding_key":"office-light"}`),
-	})
-	if requestErr == nil {
-		t.Fatal("malicious registration payload unexpectedly received a reply")
-	}
+	payload := []byte(`{"token":"s3cr3t-registration-token","binding_key":"office-light"}`)
+	assertRequestWithoutReply(t, connection, subject, payload, discardHeaders)
 	select {
 	case <-handled:
 		t.Fatal("malicious registration payload reached the registrar")
 	default:
 	}
 
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if len(logEvents(logs.records(t), "transport.request_discarded")) == 1 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 	discarded := logEvents(logs.records(t), "transport.request_discarded")
 	if len(discarded) != 1 {
 		t.Fatalf("transport.request_discarded events = %d, want 1:\n%s", len(discarded), logs.output())
@@ -381,14 +359,17 @@ func TestRegistrationServerDiscardsMaliciousPayloadWithoutLoggingIt(t *testing.T
 // The endpoint must handle and publish replies inline on this same connection.
 // The first flush queues the request before the callback barrier; the second
 // delivers any reply to the synchronous inbox before we inspect it.
-func assertRequestWithoutReply(t *testing.T, connection *natsgo.Conn, subject string, payload []byte) {
+func assertRequestWithoutReply(
+	t *testing.T, connection *natsgo.Conn, subject string, payload []byte, headers natsgo.Header,
+) {
 	t.Helper()
 	inbox, subscribeErr := connection.SubscribeSync(natsgo.NewInbox())
 	if subscribeErr != nil {
 		t.Fatal(subscribeErr)
 	}
 	t.Cleanup(func() { _ = inbox.Unsubscribe() })
-	if err := connection.PublishRequest(subject, inbox.Subject, payload); err != nil {
+	message := &natsgo.Msg{Subject: subject, Reply: inbox.Subject, Header: headers, Data: payload}
+	if err := connection.PublishMsg(message); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

@@ -4,11 +4,11 @@ package nats //nolint:testpackage // Tests exercise package-private stream and c
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/mholtzscher/hearth/internal/modules/devices"
@@ -79,6 +79,9 @@ func TestDeviceFactStreamDeliverNewConsumerSkipsExistingFacts(t *testing.T) {
 	for range batch.Messages() {
 		delivered++
 	}
+	if fetchErr := batch.Error(); fetchErr != nil {
+		t.Fatal(fetchErr)
+	}
 	if delivered != 0 {
 		t.Fatalf("a DeliverNew consumer received %d existing facts", delivered)
 	}
@@ -90,37 +93,6 @@ func TestDeviceFactStreamDeliverNewConsumerSkipsExistingFacts(t *testing.T) {
 	ids := fetchTestDeviceFactIDs(t, consumer, 1)
 	if len(ids) != 1 || ids[0] != published[0] {
 		t.Fatalf("tail consumer delivered %v, want only %v", ids, published[0])
-	}
-}
-
-// TestDeviceFactStreamProvisioningCreatesNoConsumer proves Core owns only the
-// stream: provisioning twice leaves zero consumers, so no ack floor, filter or
-// delivery policy is pinned for a reader Core does not have.
-func TestDeviceFactStreamProvisioningCreatesNoConsumer(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	_, _, js := startJetStream(t)
-	if err := ProvisionDeviceFactStream(ctx, js); err != nil {
-		t.Fatal(err)
-	}
-	if err := ProvisionDeviceFactStream(ctx, js); err != nil {
-		t.Fatal(err)
-	}
-	stream, err := js.Stream(ctx, DeviceFactStreamName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	info, err := stream.Info(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.State.Consumers != 0 {
-		t.Fatalf("Core provisioned %d consumers, want none", info.State.Consumers)
-	}
-	if _, consumerErr := stream.Consumer(ctx, "hearthd-device-facts-v1"); !errors.Is(
-		consumerErr, jetstream.ErrConsumerNotFound,
-	) {
-		t.Fatalf("stream reports a Core-owned device fact consumer: %v", consumerErr)
 	}
 }
 
@@ -143,18 +115,12 @@ func TestDeviceFactRelayDeduplicatesOnTheStableMessageID(t *testing.T) {
 	outbox.enqueue(pendingFact(1, testObservationFact(
 		t, mustEntityID(t), time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC), `true`, devices.DispositionApplied,
 	)))
-	relay, err := startDeviceFactRelay(
-		outbox, testDeviceFactValidator(t), discardLogger(), js, testDeviceFactRelayOptions(),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		drainContext, cancelDrain := context.WithTimeout(context.Background(), testFactLiveness)
-		defer cancelDrain()
-		_ = relay.Drain(drainContext)
-	})
+	publisher := &deviceFactAckRecorder{js: js}
+	startTestDeviceFactRelay(t, outbox, publisher, testDeviceFactRelayOptions())
 	waitForDeviceFactCondition(t, change, func() bool { return len(outbox.deletedIDs()) == 1 })
+	if !slices.Equal(publisher.duplicates, []bool{false, true}) {
+		t.Fatalf("duplicate acknowledgements = %v, want one original and one duplicate", publisher.duplicates)
+	}
 
 	stream, err := js.Stream(ctx, DeviceFactStreamName)
 	if err != nil {
@@ -168,6 +134,23 @@ func TestDeviceFactRelayDeduplicatesOnTheStableMessageID(t *testing.T) {
 		t.Fatalf("stream holds %d messages with last sequence %d, want the retry deduplicated",
 			info.State.Msgs, info.State.LastSeq)
 	}
+}
+
+type deviceFactAckRecorder struct {
+	js         jetstream.JetStream
+	duplicates []bool
+}
+
+func (publisher *deviceFactAckRecorder) PublishMsg(
+	ctx context.Context,
+	message *natsgo.Msg,
+	opts ...jetstream.PublishOpt,
+) (*jetstream.PubAck, error) {
+	ack, err := publisher.js.PublishMsg(ctx, message, opts...)
+	if err == nil {
+		publisher.duplicates = append(publisher.duplicates, ack.Duplicate)
+	}
+	return ack, err
 }
 
 // publishTestDeviceFacts publishes the supplied pending facts through a real

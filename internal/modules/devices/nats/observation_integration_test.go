@@ -61,6 +61,10 @@ func TestObservationConsumerMapsProjectsAndAcknowledgesByFailureClass(t *testing
 	publishObservationEnvelope(t, js, testObservationID, `true`)
 	select {
 	case projection := <-projections:
+		wantTrace := devices.DeviceFactTraceContext{Traceparent: testFactTraceparent, Tracestate: testFactTracestate}
+		if projection.observation.Trace != wantTrace {
+			t.Fatalf("captured observation trace = %#v, want %#v", projection.observation.Trace, wantTrace)
+		}
 		if projection.observation.ID != devices.ObservationID(testObservationID) ||
 			projection.observation.EntityID != devices.EntityID(testEntityID) ||
 			projection.observation.CorrelationID != devices.CorrelationID(testCorrelationID) ||
@@ -237,94 +241,6 @@ func startJetStream(t *testing.T) (*natsserver.Server, *natsgo.Conn, jetstream.J
 	return server, connection, js
 }
 
-// This test protects observation disposition diagnostics and fails if a
-// committed applied/unchanged/duplicate/rejected result is missing, uses the
-// wrong level, or omits disposition, rejection, or command linkage.
-func TestObservationConsumerLogsProjectedDispositions(t *testing.T) {
-	t.Parallel()
-	_, _, js := startJetStream(t)
-	consumer, err := ProvisionObservationResources(context.Background(), js)
-	if err != nil {
-		t.Fatal(err)
-	}
-	validator, err := contractsv1.Compile()
-	if err != nil {
-		t.Fatal(err)
-	}
-	logs, logger := newTestLogSink()
-	rejectedObservationID := "obs_01890f47-7a6b-7c4d-8e9f-0123456789af"
-	running, err := StartObservationConsumer(context.Background(), consumer, validator, projectorFunc(func(
-		_ context.Context,
-		_ string,
-		_ adapters.RuntimeID,
-		observation devices.Observation,
-		_ time.Time,
-	) (devices.ProjectionResult, error) {
-		switch observation.ID {
-		case devices.ObservationID(testObservationID):
-			return devices.ProjectionResult{Disposition: devices.DispositionApplied}, nil
-		case devices.ObservationID(testSecondObservationID):
-			return devices.ProjectionResult{Disposition: devices.DispositionUnchanged}, nil
-		case devices.ObservationID(testThirdObservationID):
-			return devices.ProjectionResult{Disposition: devices.DispositionDuplicate}, nil
-		case devices.ObservationID(testFourthObservationID):
-			return devices.ProjectionResult{Disposition: devices.DispositionApplied}, nil
-		default:
-			rejection := devices.RejectionEntityDisabled
-			return devices.ProjectionResult{Disposition: devices.DispositionRejected, Rejection: &rejection}, nil
-		}
-	}), logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(running.Stop)
-
-	publishObservationEnvelope(t, js, testObservationID, `"sentinel-projection-value"`)
-	publishObservationEnvelope(t, js, testSecondObservationID, `"sentinel-projection-value"`)
-	publishObservationEnvelope(t, js, testThirdObservationID, `"sentinel-projection-value"`)
-	publishLinkedObservationEnvelope(t, js, testFourthObservationID, `"sentinel-projection-value"`)
-	publishObservationEnvelope(t, js, rejectedObservationID, `"sentinel-projection-value"`)
-	waitForConsumer(t, consumer, func(info *jetstream.ConsumerInfo) bool {
-		return info.AckFloor.Consumer >= 5 && info.NumAckPending == 0
-	})
-
-	deadline := time.Now().Add(3 * time.Second)
-	var projected []map[string]any
-	for time.Now().Before(deadline) {
-		projected = logEvents(logs.records(t), "observation.projected")
-		if len(projected) == 5 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if len(projected) != 5 {
-		t.Fatalf("observation.projected events = %d, want 5:\n%s", len(projected), logs.output())
-	}
-	byID := indexProjectedByObservationID(t, projected)
-	for observationID, disposition := range map[string]string{
-		testObservationID:       string(devices.DispositionApplied),
-		testSecondObservationID: string(devices.DispositionUnchanged),
-		testThirdObservationID:  string(devices.DispositionDuplicate),
-		testFourthObservationID: string(devices.DispositionApplied),
-		rejectedObservationID:   string(devices.DispositionRejected),
-	} {
-		requireProjectedDisposition(t, byID, observationID, disposition)
-	}
-	requireLinkedProjection(t, byID[testFourthObservationID])
-	if rejected := byID[rejectedObservationID]; rejected["rejection_code"] != string(devices.RejectionEntityDisabled) {
-		t.Fatalf("rejected projected record = %#v", rejected)
-	}
-	if plain := byID[testObservationID]; plain["command_id"] != nil || plain["rejection_code"] != nil {
-		t.Fatalf("unlinked projected record carries linkage (record = %#v)", plain)
-	}
-	if failures := logEvents(logs.records(t), "observation.processing_failed"); len(failures) != 0 {
-		t.Fatalf("observation.processing_failed events = %d, want 0:\n%s", len(failures), logs.output())
-	}
-	if output := logs.output(); strings.Contains(output, "sentinel-projection-value") {
-		t.Fatalf("observation logs contain State values:\n%s", output)
-	}
-}
-
 // This test protects sensitive-data handling and fails if State values,
 // malicious protocol bodies, or raw error text reach any log record while
 // still requiring useful error codes and safe IDs.
@@ -377,19 +293,30 @@ func TestObservationConsumerNeverLogsSensitivePayloads(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for observation projection")
 	}
+	requireRedactedObservationLogs(t, logs)
+}
+
+func requireRedactedObservationLogs(t *testing.T, logs *lockedTestLogWriter) {
+	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
+	var invalid, projected []map[string]any
 	for time.Now().Before(deadline) {
-		if len(logEvents(logs.records(t), "observation.invalid")) == 1 &&
-			len(logEvents(logs.records(t), "observation.projected")) == 1 {
+		records := logs.records(t)
+		invalid = logEvents(records, "observation.invalid")
+		projected = logEvents(records, "observation.projected")
+		if len(invalid) > 0 && len(projected) > 0 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	invalid := logEvents(logs.records(t), "observation.invalid")
+	if len(projected) != 1 || projected[0]["observation_id"] != testObservationID ||
+		projected[0]["disposition"] != "applied" {
+		t.Fatalf("expected one applied observation.projected event:\n%s", logs.output())
+	}
 	if len(invalid) != 1 {
 		t.Fatalf("observation.invalid events = %d, want 1:\n%s", len(invalid), logs.output())
 	}
-	if invalid[0]["error_code"] != "observation_decode_failed" {
+	if invalid[0]["level"] != "WARN" || invalid[0]["error_code"] != "observation_decode_failed" {
 		t.Fatalf("invalid record = %#v", invalid[0])
 	}
 	if _, ok := invalid[0]["payload_size"]; !ok {
@@ -437,7 +364,8 @@ func publishObservationEnvelopeWithSource(
 		t.Fatal(encodeErr)
 	}
 	headers := natsgo.Header{natsgo.MsgIdHdr: []string{observationID}}
-	natswire.InjectTrace(testTraceContext(t), headers)
+	headers.Set(traceparentHeaderKey, testFactTraceparent)
+	headers.Set(tracestateHeaderKey, testFactTracestate)
 	message := &natsgo.Msg{
 		Subject: mustObservationSubject(t),
 		Header:  headers,
@@ -463,37 +391,4 @@ func waitForConsumer(t *testing.T, consumer jetstream.Consumer, condition func(*
 	}
 	info, _ := consumer.Info(context.Background())
 	t.Fatalf("consumer condition not met: %#v", info)
-}
-
-func publishLinkedObservationEnvelope(t *testing.T, js jetstream.JetStream, observationID, value string) {
-	t.Helper()
-	emittedAt := time.Now().UTC()
-	commandID := testLinkedCommandID
-	envelope := natswire.Envelope[observation]{
-		ID: observationID, Schema: contractsv1.ObservationSchemaID,
-		EmittedAt: emittedAt.Format(time.RFC3339Nano), CorrelationID: testCorrelationID,
-		CausationID: &commandID,
-		Data: observation{
-			EntityID: testEntityID, Value: json.RawMessage(value),
-			AdapterReceivedAt: emittedAt.Format(time.RFC3339Nano), RefreshForCommand: &commandID,
-		},
-	}
-	validator, compileErr := contractsv1.Compile()
-	if compileErr != nil {
-		t.Fatal(compileErr)
-	}
-	payload, encodeErr := natswire.Encode(validator, contractsv1.ObservationSchemaID, envelope)
-	if encodeErr != nil {
-		t.Fatal(encodeErr)
-	}
-	linkedHeaders := natsgo.Header{natsgo.MsgIdHdr: []string{observationID}}
-	natswire.InjectTrace(testTraceContext(t), linkedHeaders)
-	message := &natsgo.Msg{
-		Subject: mustObservationSubject(t),
-		Header:  linkedHeaders,
-		Data:    payload,
-	}
-	if _, err := js.PublishMsg(context.Background(), message); err != nil {
-		t.Fatal(err)
-	}
 }

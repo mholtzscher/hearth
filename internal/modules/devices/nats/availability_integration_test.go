@@ -32,6 +32,7 @@ func TestEntityAvailabilityServerMapsAcceptedBatch(t *testing.T) {
 	subjectFor := func(adapterID string) (string, error) {
 		return natswire.EntityAvailabilitySubject(adapterID, testRuntimeID)
 	}
+	const otherEntity = "ent_01890f47-7a6c-7c4d-8e9f-0123456789ab"
 	response := requestDeviceRequest[entityAvailabilityRequest, entityAvailabilityResponse](
 		t, connection, validator,
 		contractsv1.EntityAvailabilityRequestSchemaID, contractsv1.EntityAvailabilityResponseSchemaID,
@@ -39,17 +40,28 @@ func TestEntityAvailabilityServerMapsAcceptedBatch(t *testing.T) {
 		entityAvailabilityRequest{Entities: []entityAvailabilityEntry{{
 			EntityID: testEntityID, Status: "unavailable", SourceObservedAt: "2026-08-29T15:00:00Z",
 			Reason: &healthReason{Code: "hearth.entity_unavailable"},
+		}, {
+			EntityID: otherEntity, Status: "available", SourceObservedAt: "2026-08-29T15:00:00.123Z",
 		}}},
 	)
 	if response.Data.Status != statusAccepted || response.Data.ReportedAt != reportedAt.Format(time.RFC3339Nano) ||
-		response.Data.Count != 1 {
+		response.Data.Count != 2 {
 		t.Fatalf("availability response = %#v", response.Data)
 	}
 	if recorder.requestID != "avl_01890f47-7a6b-7c4d-8e9f-0123456789ab" ||
 		recorder.adapterID != "simulator" || recorder.runtimeID != adapters.RuntimeID(testRuntimeID) ||
-		len(recorder.reports) != 1 || recorder.reports[0].EntityID != devices.EntityID(testEntityID) ||
-		recorder.reports[0].Reason == nil ||
-		recorder.reports[0].Reason.Code != "hearth.entity_unavailable" {
-		t.Fatalf("mapped availability report = %#v", recorder)
+		len(recorder.reports) != 2 {
+		t.Fatalf("mapped availability batch = %#v", recorder)
+	}
+	first, second := recorder.reports[0], recorder.reports[1]
+	if first.EntityID != testEntityID || first.Status != devices.EntityAvailabilityUnavailable ||
+		!first.SourceObservedAt.Equal(time.Date(2026, 8, 29, 15, 0, 0, 0, time.UTC)) ||
+		first.Reason == nil || first.Reason.Code != "hearth.entity_unavailable" {
+		t.Fatalf("first report = %#v", first)
+	}
+	if second.EntityID != otherEntity || second.Status != devices.EntityAvailabilityAvailable ||
+		!second.SourceObservedAt.Equal(time.Date(2026, 8, 29, 15, 0, 0, 123_000_000, time.UTC)) ||
+		second.Reason != nil {
+		t.Fatalf("second report = %#v", second)
 	}
 }
