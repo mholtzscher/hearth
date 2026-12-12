@@ -226,6 +226,31 @@ set -x
 go test "${flags[@]}" "$@"
 '''
 
+[tasks."test:integration"]
+description = "Run all Go test levels for GO_PACKAGES or the default workspace"
+run = '''
+#!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in
+    -tags|--tags|-tags=*|--tags=*)
+      echo "This task sets -tags=integration; omit the tags flag." >&2
+      exit 2
+      ;;
+  esac
+done
+exec mise run --skip-deps test -- -tags=integration "$@"
+'''
+
+[tasks."test:journeys"]
+description = "Run all Go test levels in the journeys module"
+run = '''
+#!/usr/bin/env bash
+set -e
+GO_PACKAGES=$(scripts/test-affected tests/journeys)
+export GO_PACKAGES
+exec mise run --skip-deps test:integration -- "$@"
+'''
+
 [tasks."test:affected"]
 description = "Run all Go test levels for one owner and its affected consumers"
 run = '''
@@ -233,7 +258,7 @@ run = '''
 set -e
 GO_PACKAGES=$(scripts/test-affected "$@")
 export GO_PACKAGES
-exec mise run --skip-deps test -- -tags=integration
+exec mise run --skip-deps test:integration
 '''
 
 [tasks."test:selection"]

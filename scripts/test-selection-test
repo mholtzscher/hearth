@@ -74,3 +74,40 @@ reject_tag -tags integration,e2e
 reject_tag --tags='e2e other'
 reject_tag --tags e2e
 GO_PACKAGES='./internal/app/hearthd -tags=e2e' reject_tag
+
+# Capture the final test arguments without compiling the journey suite.
+go() {
+  if [[ $1 == test ]]; then
+    printf '%q\n' "$@"
+  else
+    command go "$@"
+  fi
+}
+export -f go
+
+expect_task() {
+  local output expected pattern='^TestExample$/^with spaces$'
+  expected=$(printf '%q\n' test -race=false -tags= "$2" -tags=integration -run "$pattern" -count=2)
+  output=$(CI=false mise run --skip-deps "$1" -- -run "$pattern" -count=2)
+  if [[ $output != "$expected" ]]; then
+    echo "$1: unexpected test invocation: $output" >&2
+    exit 1
+  fi
+}
+
+expect_task test:integration "$GO_PACKAGES"
+expect_task test:journeys './tests/journeys/...'
+
+reject_override() {
+  local output
+  if output=$(mise run --skip-deps "$@" 2>&1) ||
+    [[ $output != *"omit the tags flag"* ]]; then
+    echo "Expected tag override diagnostic for $*: $output" >&2
+    exit 1
+  fi
+}
+
+reject_override test:integration -- -tags=other
+reject_override test:integration -- --tags other
+reject_override test:journeys -- -tags other
+reject_override test:journeys -- --tags=
