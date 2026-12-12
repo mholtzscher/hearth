@@ -6,6 +6,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { createAgent } from "@ui-sdk/react/agent";
 import { StrictMode } from "react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -228,6 +229,25 @@ describe("air purifier view", () => {
     expect(screen.queryByRole("group", { name: "Fan level" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Source" }));
     expect(screen.getAllByRole("link")).toHaveLength(14);
+  });
+
+  it("lets an agent send a mode Command by name", async () => {
+    const agent = createAgent();
+    const api = core(fixture());
+    await mount(<BoundAirPurifier {...props} />);
+    const mode = agent.snapshot().find((entry) => entry.label === "Mode");
+    expect(mode).toMatchObject({
+      component: "segmented-control",
+      actions: ["setValue"],
+    });
+    const sleep = mode?.items?.find((item) => item.label === "Sleep");
+    expect(sleep).toBeDefined();
+    vi.useRealTimers();
+    const result = await agent.act({
+      steps: [{ ref: "Mode", action: "setValue", args: [sleep?.label] }],
+    });
+    expect(result.ok).toBeTruthy();
+    expect(api.posts).toStrictEqual([setValue(304, "sleep")]);
   });
 
   it("sends a mode string and shows the requested mode without changing the observed reading", async () => {

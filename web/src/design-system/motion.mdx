@@ -85,7 +85,7 @@ When an observed State turns the tile on, its tint spreads from the press point 
 
 ### Shift
 
-One surface slides from the selected option to the newly selected sibling at `duration-layout`. A first selection fades in where it lands at `duration-state`, and clearing the selection fades it out at `duration-feedback`. Reduced motion: fade.
+The indicator fades in on the first selection at `duration-state`, then slides between options at `duration-layout`. Clearing the selection removes it immediately. Reduced motion: only the first selection fades in.
 
 <Canvas of={SegmentedControl.MotionSelectionShift} sourceState="none" />
 
@@ -121,7 +121,7 @@ Each component and layout story that shows a pattern in place, by component or l
 - **Workspace layout** (Travel): [Motion · Canvas travel](?path=/story/application-canvas--motion-canvas-travel). Use **Open in canvas** and **Close view** to replay. [Motion · Phone canvas without travel](?path=/story/application-canvas--phone-canvas) shows the phone behavior.
 - **Workspace drawers** (Slide): [Motion · Tablet Recent drawer](?path=/story/application-navigation--tablet-recent-drawer); [Motion · Phone navigation drawer](?path=/story/application-navigation--phone-navigation).
 - **Metric** (Roll): [Motion · Single-digit roll](?path=/story/components-cards-metric--motion-roll); [Motion · Multi-digit change](?path=/story/components-cards-metric--motion-atomic-value).
-- **SegmentedControl** (Shift): [Motion · Selection shifts](?path=/story/components-segmentedcontrol--motion-selection-shift). The selection fades in on the first choice, then slides to each later one.
+- **SegmentedControl** (Shift): [Motion · Selection shifts](?path=/story/components-segmentedcontrol--motion-selection-shift). The indicator fades in, slides between choices, and disappears immediately when cleared.
 - **Tile layouts** (Give, Spread): ToggleTile [Motion · Press and observe](?path=/story/components-cards-toggletile--motion-observed-spread) and [Motion · Keyboard press](?path=/story/components-cards-toggletile--motion-keyboard-spread); Cover [Motion · Tile opens](?path=/story/components-cards-cover--motion-cover-tile); AirPurifier [Motion · Tile powers on](?path=/story/components-cards-airpurifier--motion-purifier-tile).
 - **Command status** (Pending, Fade): [Motion · Pending dot](?path=/story/components-controls-controlstatus--motion-pending) and [Motion · Rejection status](?path=/story/components-controls-controlstatus--rejected).
 - **Automation flow** (Pending): [Motion · Run in progress](?path=/story/components-automations-flow-runs--hallway-running). The running Step's status dot breathes while its Run waits; opening a Run animates nothing else.

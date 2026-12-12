@@ -67,12 +67,16 @@ const ControlledControl = (args: ComponentProps<typeof SegmentedControl>) => {
   return (
     <form
       onReset={() => setValue(args.value)}
-      onSubmit={(event) => {
-        event.preventDefault();
-        args.onValueChange("submitted");
-      }}
+      onSubmit={(event) => event.preventDefault()}
     >
-      <SegmentedControl {...args} value={value} onValueChange={setValue} />
+      <SegmentedControl
+        {...args}
+        value={value}
+        onValueChange={(next) => {
+          setValue(next);
+          args.onValueChange(next);
+        }}
+      />
     </form>
   );
 };
@@ -105,8 +109,7 @@ export const Default: Story = {
     await userEvent.click(group.getByRole("radio", { name: "Sleep" }));
     await expect(args.onValueChange).toHaveBeenCalledWith("sleep");
     await userEvent.click(group.getByRole("radio", { name: "Auto" }));
-    await expect(args.onValueChange).toHaveBeenCalledTimes(2);
-    await expect(args.onValueChange).toHaveBeenLastCalledWith("auto");
+    await expect(args.onValueChange).toHaveBeenCalledTimes(1);
     await expect(group.getByRole("radio", { name: "Auto" })).toHaveAttribute(
       "aria-checked",
       "true"
@@ -129,18 +132,18 @@ export const Touch: Story = {
     await waitFor(() =>
       expect(getComputedStyle(auto).outlineColor).toBe("rgb(167, 123, 255)")
     );
+    await userEvent.hover(canvas.getByRole("radio", { name: "Sleep" }));
+    await expect(style.zIndex).toBe("10");
     await userEvent.keyboard("{Enter}");
-    await expect(args.onValueChange).toHaveBeenCalledWith("auto");
+    await expect(args.onValueChange).not.toHaveBeenCalled();
     await userEvent.keyboard("{ArrowRight}");
     await expect(canvas.getByRole("radio", { name: "Sleep" })).toHaveFocus();
     await expect(args.onValueChange).toHaveBeenLastCalledWith("sleep");
     await expect(auto).toHaveAttribute("aria-checked", "true");
     await userEvent.keyboard("{ArrowLeft}");
     await expect(auto).toHaveFocus();
-    await expect(args.onValueChange).toHaveBeenCalledTimes(2);
     await userEvent.keyboard(" ");
-    await expect(args.onValueChange).toHaveBeenCalledTimes(3);
-    await expect(args.onValueChange).toHaveBeenLastCalledWith("auto");
+    await expect(args.onValueChange).toHaveBeenCalledTimes(1);
     await expectNoHorizontalOverflow(canvasElement);
   },
 };
@@ -163,6 +166,12 @@ export const Keyboard: Story = {
     const boost = canvas.getByRole("radio", { name: "Boost" });
     await userEvent.tab();
     await expect(sleep).toHaveFocus();
+    await userEvent.keyboard("{Home}");
+    await expect(sleep).toHaveFocus();
+    await expect(sleep).toBeChecked();
+    await userEvent.keyboard("{End}");
+    await expect(sleep).toHaveFocus();
+    await expect(sleep).toBeChecked();
     await userEvent.keyboard("{ArrowLeft}");
     await expect(auto).toHaveFocus();
     await expect(auto).toHaveAttribute("aria-checked", "true");
@@ -173,11 +182,13 @@ export const Keyboard: Story = {
     await expect(boost).toHaveAttribute("aria-checked", "true");
     await userEvent.keyboard("{ArrowRight}");
     await expect(auto).toHaveFocus();
-    await userEvent.keyboard("{End}");
-    await expect(boost).toHaveFocus();
-    await expect(boost).toHaveAttribute("aria-checked", "true");
-    await userEvent.keyboard("{Home}");
+    await expect(auto).toBeChecked();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect(sleep).toHaveFocus();
+    await expect(sleep).toBeChecked();
+    await userEvent.keyboard("{ArrowUp}");
     await expect(auto).toHaveFocus();
+    await expect(auto).toBeChecked();
     await expectSelected(auto);
   },
 };
@@ -188,13 +199,16 @@ export const ModifiedNavigation: Story = {
     await userEvent.tab();
     const auto = canvas.getByRole("radio", { name: "Auto" });
     await expect(auto).toHaveFocus();
-    await userEvent.keyboard("{ArrowDown}");
-    await expect(auto).toHaveFocus();
-    await userEvent.keyboard("{ArrowUp}");
-    await expect(auto).toHaveFocus();
     const prevented: string[] = [];
     for (const modifier of ["altKey", "metaKey", "ctrlKey", "shiftKey"]) {
-      for (const key of ["ArrowLeft", "ArrowRight", "Home", "End"]) {
+      for (const key of [
+        "ArrowLeft",
+        "ArrowRight",
+        "ArrowUp",
+        "ArrowDown",
+        "Home",
+        "End",
+      ]) {
         const event = new KeyboardEvent("keydown", {
           bubbles: true,
           cancelable: true,
@@ -222,7 +236,7 @@ export const DisabledSelection: Story = {
     await expect(manual).toHaveAttribute("aria-checked", "true");
     await expect(getComputedStyle(selectionOf(manual)).opacity).toBe("0.5");
     await expect(args.onValueChange).not.toHaveBeenCalled();
-    await userEvent.keyboard("{End}");
+    await userEvent.keyboard("{ArrowRight}");
     await expect(canvas.getByRole("radio", { name: "Sleep" })).toHaveFocus();
     await expect(args.onValueChange).toHaveBeenCalledTimes(1);
     await expect(args.onValueChange).toHaveBeenCalledWith("sleep");
@@ -230,10 +244,29 @@ export const DisabledSelection: Story = {
 };
 
 export const Controlled: Story = {
+  args: { value: "" },
   render: (args) => <ControlledControl {...args} />,
   play: async ({ canvas, userEvent, args }) => {
+    const auto = canvas.getByRole("radio", { name: "Auto" });
     await userEvent.tab();
-    await userEvent.keyboard("{Enter}");
+    await expect(auto).toHaveFocus();
+    const form = auto.closest("form");
+    const submit = fn();
+    form?.addEventListener("submit", submit);
+    try {
+      await userEvent.keyboard("{Enter}");
+      await expect(submit).toHaveBeenCalledTimes(1);
+    } finally {
+      form?.removeEventListener("submit", submit);
+    }
+    await expect(auto).not.toBeChecked();
+    await expect(args.onValueChange).not.toHaveBeenCalled();
+    await userEvent.keyboard(" ");
+    await expect(auto).toBeChecked();
+    await expect(args.onValueChange).toHaveBeenCalledWith("auto");
+    await userEvent.keyboard(" ");
+    await userEvent.click(auto);
+    await expect(args.onValueChange).toHaveBeenCalledTimes(1);
     await userEvent.click(canvas.getByRole("radio", { name: "Sleep" }));
     await expect(canvas.getByRole("radio", { name: "Sleep" })).toHaveAttribute(
       "aria-checked",
@@ -248,7 +281,8 @@ export const Controlled: Story = {
       getComputedStyle(canvas.getByRole("radio", { name: "Auto" }))
         .backgroundColor
     ).toBe("rgba(0, 0, 0, 0)");
-    await expect(args.onValueChange).not.toHaveBeenCalled();
+    await expect(args.onValueChange).toHaveBeenCalledTimes(2);
+    await expect(args.onValueChange).toHaveBeenLastCalledWith("sleep");
   },
 };
 
@@ -325,13 +359,11 @@ export const LongLabels: Story = {
     await userEvent.tab();
     await expect(first).toHaveFocus();
     await expect(getComputedStyle(first).outlineWidth).toBe("2px");
-    await userEvent.keyboard("{Enter}");
-    await expect(args.onValueChange).toHaveBeenCalledWith("auto");
     await userEvent.tab();
     await expect(second).toHaveFocus();
     await expect(getComputedStyle(second).outlineWidth).toBe("2px");
     await userEvent.keyboard(" ");
-    await expect(args.onValueChange).toHaveBeenCalledTimes(2);
+    await expect(args.onValueChange).not.toHaveBeenCalled();
     await expectNoHorizontalOverflow(canvasElement);
   },
 };
@@ -362,7 +394,34 @@ const MODES = [
   { value: "auto", label: "Auto" },
 ];
 
-/** The selection slides between segments and fades in and out in place. */
+// Observe the indicator before clicking so a slow interaction can't miss the transition.
+const pauseAtMidpoint = (
+  surface: HTMLElement,
+  property: "opacity" | "translate"
+) =>
+  waitFor(
+    () => {
+      const transition = surface
+        .getAnimations()
+        .find(
+          (animation) =>
+            animation instanceof CSSTransition &&
+            animation.transitionProperty === property
+        );
+      if (!transition?.effect) {
+        throw new Error(
+          `No ${property} transition on the selection indicator.`
+        );
+      }
+      transition.pause();
+      transition.currentTime =
+        Number(transition.effect.getComputedTiming().endTime) / 2;
+      return transition;
+    },
+    { container: surface }
+  );
+
+/** The selection fades in, slides between segments and clears immediately. */
 export const MotionSelectionShift: Story = {
   name: "Motion · Selection shifts",
   tags: ["motion"],
@@ -387,52 +446,41 @@ export const MotionSelectionShift: Story = {
       )
     );
 
-    await userEvent.click(canvas.getByRole("radio", { name: "Heat" }));
-    await expect(getComputedStyle(surface).transitionProperty).toBe("opacity");
-    await expectSelected(canvas.getByRole("radio", { name: "Heat" }));
+    const heat = canvas.getByRole("radio", { name: "Heat" });
+    const [fade] = await Promise.all([
+      pauseAtMidpoint(surface, "opacity"),
+      userEvent.click(heat),
+    ]);
+    const appearing = getComputedStyle(surface);
+    await expect(appearing.transitionProperty).toBe("opacity");
+    await expect(appearing.transitionDuration).toBe("0.18s");
+    await expect(Number(appearing.opacity)).toBeGreaterThan(0);
+    await expect(Number(appearing.opacity)).toBeLessThan(1);
+    await expectSelectionOn(heat);
+    fade.finish();
+    await expect(appearing.opacity).toBe("1");
+    await expectSelected(heat);
 
     const auto = canvas.getByRole("radio", { name: "Auto" });
-    await userEvent.click(auto);
+    const [slide] = await Promise.all([
+      pauseAtMidpoint(surface, "translate"),
+      userEvent.click(auto),
+    ]);
     const moving = getComputedStyle(surface);
-    await expect(moving.transitionProperty).toBe("translate, opacity");
+    await expect(moving.transitionProperty).toBe("translate");
     await expect(moving.transitionDuration).toBe("0.24s");
-    await Promise.all(
-      surface.getAnimations().map((animation) => animation.finished)
-    );
+    const { left } = surface.getBoundingClientRect();
+    await expect(left).toBeGreaterThan(heat.getBoundingClientRect().left);
+    await expect(left).toBeLessThan(auto.getBoundingClientRect().left);
+    slide.finish();
     await expectSelected(auto);
-    await expect(
-      getComputedStyle(canvas.getByRole("radio", { name: "Heat" })).color
-    ).not.toBe("rgb(196, 168, 255)");
+    await expect(getComputedStyle(heat).color).not.toBe("rgb(196, 168, 255)");
 
-    // Seek every transition together so the delayed geometry reset is tested too.
     auto.closest("form")?.reset();
-    const transitions = await waitFor(() => {
-      const animations = surface.getAnimations();
-      const fade = animations.find(
-        (animation) =>
-          animation instanceof CSSTransition &&
-          animation.transitionProperty === "opacity"
-      );
-      if (!fade?.effect) {
-        throw new Error(
-          "Clearing the selection did not start an opacity fade."
-        );
-      }
-      const midpoint = Number(fade.effect.getComputedTiming().endTime) / 2;
-      for (const animation of animations) {
-        animation.pause();
-        animation.currentTime = midpoint;
-      }
-      return animations;
-    });
+    await waitFor(() => expect(surface).not.toHaveAttribute("data-visible"));
+    await expect(getComputedStyle(surface).transitionProperty).toBe("none");
     await expect(canvas.queryByRole("radio", { checked: true })).toBeNull();
-    const opacity = Number(getComputedStyle(surface).opacity);
-    await expect(opacity).toBeGreaterThan(0);
-    await expect(opacity).toBeLessThan(1);
-    await expectSelectionOn(auto);
-    for (const transition of transitions) {
-      transition.play();
-    }
-    await waitFor(() => expect(getComputedStyle(surface).opacity).toBe("0"));
+    await expect(surface.getAnimations()).toHaveLength(0);
+    await expect(surface).not.toBeVisible();
   },
 };

@@ -6,13 +6,6 @@ import { useControl } from "../data/provider";
 import { useRefusal } from "./command-motion";
 import { ControlStatus } from "./control-status";
 
-/**
- * A light's brightness from 1 to 100 %. Only the power switch turns a light
- * off. The value follows the pointer locally and sends once on release.
- * Keyboard steps send after they settle. While a Command is pending the slider
- * shows the requested level; otherwise it shows observed State, so an observed
- * 0 % reads 0 % with the thumb at the minimum.
- */
 export const BrightnessSlider = ({
   entity,
   label,
@@ -30,6 +23,8 @@ export const BrightnessSlider = ({
   const refusal = useRefusal(state);
   const observed =
     typeof entity.state?.value === "number" ? entity.state.value : undefined;
+  // Only the power switch turns the light off. Preserve an observed 0% for
+  // the readout even though the slider thumb stops at 1%.
   const target =
     working && typeof state.requested === "number" ? state.requested : observed;
 

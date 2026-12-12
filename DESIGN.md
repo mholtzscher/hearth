@@ -464,7 +464,7 @@ One fixed timing sits outside the scale: the pending pulse breathes on a
 | Confirm | An icon swap: the old icon shrinks to 50% and fades, and the new icon grows from 50% and a 2px blur, or a check draws its stroke | feedback | Fade |
 | Roll | A single changed digit rolls inside a fixed line, up for a rise and down for a fall; a change to more than one digit, or to the value's length, replaces the value at once | layout | None |
 | Spread | A selected surface spreads from the press point, or from the center for a keyboard press; deselection fades | travel, state to deselect | Fade |
-| Shift | One surface slides from the selected option to the newly selected sibling; a first selection fades in where it lands, and clearing the selection fades it out | layout, state to appear, feedback to clear | Fade |
+| Shift | The indicator fades in on the first selection, slides between options, and disappears immediately when the selection clears | state to appear, layout to slide | Fade on first selection only |
 | Give | A whole-card press target shrinks to 98.5% while pressed | feedback | None |
 | Refuse | A control shakes 3px sideways, one and a half times | layout | None |
 
@@ -589,10 +589,12 @@ track stays a pill.
 Each segment is a radio. Only the radio matching the current value is checked.
 If no option matches, none is checked.
 
-The group has one roving Tab stop. Left and Right Arrow move focus and select
-the previous or next enabled segment, wrapping at either end. Home and End
-focus and select the first and last enabled segments. The browser handles
-these keys when a modifier is held.
+The group has one roving Tab stop. Left or Up Arrow focuses and selects the
+previous enabled segment; Right or Down Arrow selects and focuses the next.
+Both directions wrap. Space checks the focused segment. Enter submits the
+enclosing form. Home and End have no group shortcuts. Only a change of
+selection triggers `onValueChange`; activating the checked segment again
+does nothing.
 
 The frame is the card surface with a 1px `gray-4` border and 2px padding.
 Segments have 4px corners and a 32px minimum height by default, or 44px with
@@ -600,10 +602,9 @@ Segments have 4px corners and a 32px minimum height by default, or 44px with
 uses `violet-soft`, `violet-text`, and a 1px inset violet line. Disabled
 segments use 50% opacity.
 
-One surface marks the selected segment. Choosing another segment slides it
-there while the labels change color in place (Shift, see Motion). A control
-with no selected segment fades the surface in without sliding, and clearing the
-value fades it out where it was.
+The indicator fades in on the first selection, then slides between segments
+while the labels change color in place (Shift, see Motion). Clearing the
+selection removes the indicator immediately.
 
 ### Dialogs and popovers
 
@@ -1071,8 +1072,8 @@ a power switch at the end of the reading row and a brightness slider below it.
   light off.
 - A press or drag previews the level locally. Releasing sends one Command;
   canceling restores the previous level without sending.
-- Arrow keys adjust brightness by 1 percentage point, Shift+Arrow by 5, and
-  Page Up or Page Down by 10. Home and End select 1 % and 100 %. Keyboard
+- Arrow keys adjust brightness by 1 percentage point. Shift+Arrow, Page Up
+  and Page Down adjust it by 10. Home and End select 1 % and 100 %. Keyboard
   changes preview immediately and send one Command 500ms after the last
   change, or sooner if the slider loses focus.
 - A disabled control uses the shared 50% opacity, and the card's **Disabled**

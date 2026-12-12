@@ -172,18 +172,35 @@ export const MotionRefuse: Story = {
 export const FirstObservation: Story = {
   args: { entity: unobserved },
   parameters: coreFixture({ entities: [unobserved] }),
-  play: async ({ canvas }) => {
+  play: async ({ args, canvas, msw, userEvent }) => {
     const slider = canvas.getByRole("slider");
+    const group = canvas.getByRole("group");
     await expect(slider).toHaveAttribute("aria-valuetext", "No value");
-    await fireEvent.keyDown(slider, { key: "PageUp" });
-    await fireEvent.focusOut(slider);
-    await waitFor(() => {
-      expect(canvas.getByRole("group")).not.toHaveAttribute(
-        "aria-busy",
-        "true"
-      );
-      expect(slider).toHaveAttribute("aria-valuetext", "11 %");
-    });
+    await withPendingCommand(
+      msw,
+      args.entity.id,
+      { operation: "set", parameters: { value: 21 } },
+      {
+        pending: async () => {
+          slider.focus();
+          await userEvent.keyboard("{PageDown}");
+          await expect(slider).toHaveAttribute("aria-valuetext", "No value");
+          await userEvent.keyboard("{PageUp}");
+          await expect(slider).toHaveAttribute("aria-valuetext", "11 %");
+          await userEvent.keyboard("{Shift>}{ArrowRight}{/Shift}");
+          await expect(slider).toHaveAttribute("aria-valuetext", "21 %");
+          await expect(group).not.toHaveAttribute("aria-busy", "true");
+          await userEvent.tab();
+          await expect(group).toHaveAttribute("aria-busy", "true");
+        },
+        settled: async () => {
+          await waitFor(() => {
+            expect(group).not.toHaveAttribute("aria-busy", "true");
+            expect(slider).toHaveAttribute("aria-valuetext", "21 %");
+          });
+        },
+      }
+    );
   },
 };
 export const Disabled: Story = {

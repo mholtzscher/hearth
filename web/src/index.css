@@ -307,15 +307,6 @@
     visibility 0s;
 }
 
-/* The SDK clears its measurements immediately. Hold the last box until the fade ends. */
-@utility fade-segment-out {
-  transition:
-    opacity var(--transition-duration-feedback) var(--ease-out-expo),
-    translate 0s linear var(--transition-duration-feedback),
-    width 0s linear var(--transition-duration-feedback) allow-discrete,
-    height 0s linear var(--transition-duration-feedback) allow-discrete;
-}
-
 @utility pending-status-handoff {
   &:has(> [data-slot="pending-status-exit"]) > :is(output, p) {
     opacity: 0;

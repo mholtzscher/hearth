@@ -6,6 +6,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { createAgent } from "@ui-sdk/react/agent";
 import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -248,6 +249,32 @@ describe("Device light controls", () => {
     expect(screen.queryByText(/Brightness 64 %/u)).toBeNull();
   });
 
+  it("lets an agent send a brightness Command by name", async () => {
+    const agent = createAgent();
+    const core = fakeCore({
+      on: true,
+      level: 40,
+      observedAt: "2026-11-06T10:00:00Z",
+    });
+    await renderLight();
+    expect(agent.snapshot()).toContainEqual(
+      expect.objectContaining({
+        component: "slider",
+        label: "Lamp brightness",
+        actions: ["setValue"],
+      })
+    );
+    const { pending } = await act(() => ({
+      pending: agent.act({
+        steps: [{ ref: "Lamp brightness", action: "setValue", args: [75] }],
+      }),
+    }));
+    await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
+    const result = await pending;
+    expect(result.ok).toBeTruthy();
+    expect(core.posts).toStrictEqual([setValue(brightnessId, 75)]);
+  });
+
   it("uses displayed power and brightness while a canonical color read is stale", async () => {
     const light: Light = {
       on: true,
@@ -439,7 +466,7 @@ describe("Device light controls", () => {
   });
 
   it.each([null, 0])(
-    "previews and sends the minimum on PageDown from %s",
+    "ignores PageDown and ArrowDown at the minimum from %s",
     async (level) => {
       const core = fakeCore({
         on: false,
@@ -448,15 +475,15 @@ describe("Device light controls", () => {
       });
       await renderLight();
       const slider = screen.getByRole("slider", { name: "Lamp brightness" });
-      expect(slider.getAttribute("aria-valuetext")).toBe(
-        level === null ? "No value" : "0 %"
-      );
-      fireEvent.keyDown(slider, { key: "PageDown" });
-      fireEvent.keyUp(slider, { key: "PageDown" });
-      expect(slider.getAttribute("aria-valuetext")).toBe("1 %");
-      expect(core.posts).toHaveLength(0);
+      const shown = level === null ? "No value" : "0 %";
+      for (const key of ["PageDown", "ArrowDown"]) {
+        fireEvent.keyDown(slider, { key });
+        fireEvent.keyUp(slider, { key });
+        expect(slider.getAttribute("aria-valuetext")).toBe(shown);
+      }
+      fireEvent.blur(slider);
       await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
-      expect(core.posts).toStrictEqual([setValue(brightnessId, 1)]);
+      expect(core.posts).toHaveLength(0);
     }
   );
 
@@ -471,9 +498,9 @@ describe("Device light controls", () => {
     fireEvent.keyDown(slider, { key: "End" });
     expect(slider.getAttribute("aria-valuetext")).toBe("100 %");
     fireEvent.keyDown(slider, { key: "ArrowLeft", shiftKey: true });
-    expect(slider.getAttribute("aria-valuetext")).toBe("95 %");
+    expect(slider.getAttribute("aria-valuetext")).toBe("90 %");
     fireEvent.keyDown(slider, { key: "PageDown" });
-    expect(slider.getAttribute("aria-valuetext")).toBe("85 %");
+    expect(slider.getAttribute("aria-valuetext")).toBe("80 %");
     fireEvent.keyDown(slider, { key: "Home" });
     expect(slider.getAttribute("aria-valuetext")).toBe("1 %");
     fireEvent.blur(slider);

@@ -36,8 +36,7 @@ export const LevelSlider = ({
 }) => {
   const [preview, setPreview] = useState<LevelPreview>();
   const shown = preview?.value ?? value;
-  const clamp = (level: number) => Math.min(MAX, Math.max(min, level));
-  const position = clamp(shown ?? min);
+  const position = Math.min(MAX, Math.max(min, shown ?? min));
   const valueText = shown === undefined ? undefined : `${shown} %`;
   const pointer = useRef<{ id: number; value: number }>(undefined);
   const commit = (next: number) => {
@@ -76,24 +75,12 @@ export const LevelSlider = ({
       )}
       min={min}
       max={MAX}
-      largeStep={5}
       value={position}
       format={() => valueText ?? "No value"}
       aria-label={label}
       aria-busy={busy || undefined}
       aria-disabled={disabled || undefined}
       disabled={disabled}
-      onKeyDownCapture={(event) => {
-        // The SDK shares largeStep between Shift+Arrow and Page keys.
-        if (!disabled && (event.key === "PageUp" || event.key === "PageDown")) {
-          event.preventDefault();
-          event.stopPropagation();
-          const next = clamp(position + (event.key === "PageUp" ? 10 : -10));
-          if (!pointer.current && next !== shown) {
-            setPreview({ kind: "keyboard", value: next });
-          }
-        }
-      }}
       onKeyDown={(event) => {
         if (event.key === "Escape" && pointer.current) {
           cancel();
@@ -145,7 +132,7 @@ export const LevelSlider = ({
     >
       <SliderControl className="h-full cursor-pointer touch-none select-none data-disabled:cursor-not-allowed">
         <SliderTrack className="relative grid size-full place-items-center overflow-hidden rounded-md">
-          <SliderIndicator className="bg-violet/40 h-full" />
+          <SliderIndicator className="bg-violet/63 h-full" />
           <SliderThumb
             aria-label={label}
             className="pointer-events-none size-px"

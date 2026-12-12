@@ -57,6 +57,8 @@ A 44×24px pill track inside a `rounded-md` target. Off is `gray-3`; on is `viol
 
 A named radio group. The checked segment uses `violet-soft`, `violet-text`, and an inset `violet` line.
 
+Left or Up Arrow selects the previous enabled segment; Right or Down Arrow selects the next. Focus follows selection and wraps at either end. Space checks the focused segment. Enter submits the enclosing form. Home and End have no group shortcuts. Activating the checked segment again does not trigger a change.
+
 <Canvas of={SegmentedControlStories.Default} sourceState="none" />
 
 ## Dialog
