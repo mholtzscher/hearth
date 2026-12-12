@@ -1,0 +1,11 @@
+[project]
+languages = ["go", "typescript"]
+
+[rules]
+packs = []
+warn = [
+    "go-sdk-independent",
+    "sdk-agent-tests-only",
+    "sdk-public-entries",
+    "components-independent-of-features",
+]

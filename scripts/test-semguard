@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+mkdir -p "$root"/{.semguard,sdk/client,web/src/{components,features}}
+cp web/tsconfig.json "$root/web/"
+cp semguard.toml "$root/"
+cp -R .semguard/rules "$root/.semguard/"
+
+for package in internal/app adapters/ecowitt sdk.tools; do
+  printf 'package client\nimport _ "github.com/mholtzscher/hearth/%s"\n' "$package" \
+    > "$root/sdk/client/${package##*/}.go"
+done
+printf 'package client\nimport _ `github.com/mholtzscher/hearth/internal/app`\n' > "$root/sdk/client/raw.go"
+printf '%s\n' 'package client' 'import (' \
+  '  _ "github.com/mholtzscher/hearth/sdk/entitytypes"' \
+  '  _ "github.com/mholtzscher/hearth.tools"' ')' > "$root/sdk/client/allowed.go"
+
+feature="$root/web/src/features"
+component="$root/web/src/components"
+printf '%s\n' 'import { createAgent } from "@ui-sdk/react/agent";' > "$feature/chat.tsx"
+cp "$feature/chat.tsx" "$feature/chat.test.tsx"
+printf '%s\n' 'import { createAgent } from "@ui-sdk/core/agent";' > "$feature/chat.ts"
+cp "$feature/chat.ts" "$feature/chat.test.ts"
+printf '%s\n' 'import type { AgentAction } from "@ui-sdk/core/agent";' > "$feature/action.ts"
+printf '%s\n' 'import { Slider } from "@ui-sdk/react";' > "$feature/react.tsx"
+printf '%s\n' 'import { client } from "@ui-sdk/core";' > "$feature/root.ts"
+printf '%s\n' 'import { client } from "@ui-sdk/core/internal";' > "$feature/internal.ts"
+printf '%s\n' 'import { client } from "@ui-sdk/core/internal/client";' > "$feature/private.ts"
+printf '%s\n' 'import { Slider } from "@ui-sdk/react/slider";' \
+  'export const DeviceSlider = Slider;' > "$feature/devices.ts"
+printf '%s\n' 'import { DeviceSlider } from "@/features/devices";' > "$component/alias.tsx"
+printf '%s\n' 'import { DeviceSlider } from "../features/devices";' > "$component/list.tsx"
+printf '%s\n' 'export const label = "Devices";' > "$component/label.ts"
+printf '%s\n' 'import { label } from "./label";' > "$component/title.tsx"
+
+semguard --root "$root" --no-cache check --no-server --format json | jq -er '
+  [
+    ["components-independent-of-features", "web/src/components/alias.tsx"],
+    ["components-independent-of-features", "web/src/components/list.tsx"],
+    ["go-sdk-independent", "sdk/client/app.go"],
+    ["go-sdk-independent", "sdk/client/ecowitt.go"],
+    ["go-sdk-independent", "sdk/client/raw.go"],
+    ["go-sdk-independent", "sdk/client/sdk.tools.go"],
+    ["sdk-agent-tests-only", "web/src/features/chat.ts"],
+    ["sdk-agent-tests-only", "web/src/features/chat.tsx"],
+    ["sdk-public-entries", "web/src/features/internal.ts"],
+    ["sdk-public-entries", "web/src/features/private.ts"],
+    ["sdk-public-entries", "web/src/features/react.tsx"],
+    ["sdk-public-entries", "web/src/features/root.ts"]
+  ] as $expected
+  | [.violations[] | [.rule, .file]] | sort
+  | if . == $expected then "Semguard fixtures passed" else error("Semguard expected \($expected), got \(.)") end
+'

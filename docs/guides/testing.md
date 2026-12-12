@@ -203,6 +203,14 @@ from the tagged suite. Each test runs only in the tagged suite.
 Both `validate` and the CI workspace job check that tracked `go.mod` files and
 `go.work` entries match in both directions.
 
+`mise run semguard` checks Go and TypeScript imports across the repository.
+Semguard 0.8 skips hidden source directories (notably `web/.storybook`) and Go
+`testdata` directories.
+It runs once in `mise run validate` and once in CI. Policy findings are warnings
+only. Fixture errors or failures to run the check fail the task.
+To add a rule, define it under `.semguard/rules/`, register it in
+`semguard.toml`, and cover both valid and invalid imports in `scripts/test-semguard`.
+
 Review the final diff, including generated/formatting/module changes. Revalidate
 later edits at the affected scope and rerun the full gate after final integration.
 Report failed, skipped, cached, and unavailable checks honestly; a passing retry
