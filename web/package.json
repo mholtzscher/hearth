@@ -2,7 +2,7 @@
   "name": "hearth-dashboard",
   "version": "0.1.0",
   "private": true,
-  "description": "Hearth admin/development/debug dashboard (Vite + React + shadcn). Proxies /v1 to hearthd.",
+  "description": "Hearth admin/development/debug dashboard (Vite + React). Proxies /v1 to hearthd.",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -39,7 +39,6 @@
     "react-router-dom": "^7.18.5",
     "recharts": "3.10.1",
     "remark-gfm": "4.0.1",
-    "shadcn": "^4.23.0",
     "tailwindcss": "^4.3.3",
     "zod": "4.6.7"
   },
