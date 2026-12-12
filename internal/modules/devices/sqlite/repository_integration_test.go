@@ -118,10 +118,7 @@ func TestRegistrationIsIdempotentAndUpdatesDescriptors(t *testing.T) {
 		t.Fatalf("re-registration changed IDs: first=%#v second=%#v", first, second)
 	}
 
-	if closeErr := database.Close(); closeErr != nil {
-		t.Fatal(closeErr)
-	}
-	database = openRegistrationDatabase(t, path)
+	database = reopenDatabase(t, database, path)
 	var deviceName, entityName, storedDeviceExternalID, storedEntityExternalID, storedSupport string
 	err = database.QueryRowContext(ctx, `
 		SELECT d.name, e.name, b.external_device_id, m.external_entity_id, e.support_json
@@ -477,10 +474,7 @@ func TestReRegistrationReplacesNormalizedSupport(t *testing.T) {
 		t.Fatalf("re-registration changed IDs: first=%#v second=%#v", first, second)
 	}
 
-	if closeErr := database.Close(); closeErr != nil {
-		t.Fatal(closeErr)
-	}
-	database = openRegistrationDatabase(t, path)
+	database = reopenDatabase(t, database, path)
 	var stored string
 	if scanErr := database.QueryRowContext(
 		ctx, "SELECT support_json FROM entities WHERE id = ?", second.Entities[0].EntityID,
@@ -808,14 +802,7 @@ func TestCreateCommandDurablyClassifiesDisabledEntity(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
-	service := newTestService(repository, nil, catalog, devices.Dependencies{})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
-	entityID := binding.Entities[0].EntityID
+	repository, service, entityID := newRegisteredLight(t, database)
 	if _, enablementErr := service.PatchEntity(
 		ctx,
 		entityID,
@@ -850,13 +837,7 @@ func TestCreateCommandDispatchesWhenHealthyEntityIsReportedUnavailable(t *testin
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
-	service := newTestService(repository, nil, catalog, devices.Dependencies{})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	repository, _, entityID := newRegisteredLight(t, database)
 	healthyAt := time.Date(2026, 8, 20, 0, 0, 1, 0, time.UTC)
 	if _, heartbeatErr := adapterRepository(repository).RecordAdapterHeartbeat(ctx, adapters.HeartbeatWrite{
 		AdapterID: "simulator", RuntimeID: testRuntimeID, ExternalStatus: adapters.AdapterHealthHealthy,
@@ -869,7 +850,7 @@ func TestCreateCommandDispatchesWhenHealthyEntityIsReportedUnavailable(t *testin
 	if _, reportErr := repository.ReportEntityAvailability(ctx, testAvailabilityWrite(t, devices.AvailabilityBatchWrite{
 		AdapterID: "simulator", RuntimeID: testRuntimeID,
 		Reports: []devices.EntityAvailabilityReport{{
-			EntityID: binding.Entities[0].EntityID, Status: devices.EntityAvailabilityUnavailable,
+			EntityID: entityID, Status: devices.EntityAvailabilityUnavailable,
 			SourceObservedAt: healthyAt,
 			Reason:           &devices.HealthReason{Code: "adapter.hearth-simulator.entity_unavailable"},
 		}},
@@ -878,7 +859,7 @@ func TestCreateCommandDispatchesWhenHealthyEntityIsReportedUnavailable(t *testin
 		t.Fatal(reportErr)
 	}
 
-	candidate := newCommandRecord(t, binding.Entities[0].EntityID, healthyAt.Add(time.Second))
+	candidate := newCommandRecord(t, entityID, healthyAt.Add(time.Second))
 	created, err := repository.CreateCommand(ctx, candidate)
 	if err != nil {
 		t.Fatal(err)
@@ -893,14 +874,7 @@ func TestCommandCreationAndEnablementFollowCommitOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
-	service := newTestService(repository, nil, catalog, devices.Dependencies{})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
-	entityID := binding.Entities[0].EntityID
+	repository, service, entityID := newRegisteredLight(t, database)
 	requestedAt := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
 	claimTestAdapterRuntime(t, repository, requestedAt)
 
@@ -932,16 +906,10 @@ func TestCommandRuntimeIsNotRetargetedAfterTakeover(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
-	service := newTestService(repository, nil, catalog, devices.Dependencies{})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	repository, _, entityID := newRegisteredLight(t, database)
 	claimedAt := time.Date(2026, 8, 20, 0, 0, 0, 0, time.UTC)
-	first := newCommandRecord(t, binding.Entities[0].EntityID, claimedAt.Add(time.Second))
-	first, err = repository.CreateCommand(ctx, first)
+	first := newCommandRecord(t, entityID, claimedAt.Add(time.Second))
+	first, err := repository.CreateCommand(ctx, first)
 	if err != nil || first.RuntimeID == nil || *first.RuntimeID != testRuntimeID {
 		t.Fatalf("first runtime Command = %#v, %v", first, err)
 	}
@@ -958,7 +926,7 @@ func TestCommandRuntimeIsNotRetargetedAfterTakeover(t *testing.T) {
 		t.Fatal(claimErr)
 	}
 	applyPendingAdapterHealth(t, repository)
-	second := newCommandRecord(t, binding.Entities[0].EntityID, claimedAt.Add(4*time.Second))
+	second := newCommandRecord(t, entityID, claimedAt.Add(4*time.Second))
 	second, err = repository.CreateCommand(ctx, second)
 	if err != nil || second.RuntimeID == nil || *second.RuntimeID != testSecondRuntime {
 		t.Fatalf("replacement runtime Command = %#v, %v", second, err)
@@ -974,20 +942,10 @@ func TestCommandLedgerTransitionsAreMonotonicAndIdempotent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
-	binding, registrationErr := newTestService(
-		repository,
-		nil,
-		catalog,
-		devices.Dependencies{},
-	).Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if registrationErr != nil {
-		t.Fatal(registrationErr)
-	}
+	repository, _, entityID := newRegisteredLight(t, database)
 	requestedAt := time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC)
 	claimTestAdapterRuntime(t, repository, requestedAt)
-	command := newCommandRecord(t, binding.Entities[0].EntityID, requestedAt)
+	command := newCommandRecord(t, entityID, requestedAt)
 	if _, err := repository.CreateCommand(ctx, command); err != nil {
 		t.Fatal(err)
 	}
@@ -1029,7 +987,7 @@ func TestCommandLedgerTransitionsAreMonotonicAndIdempotent(t *testing.T) {
 		t.Fatalf("conflicting completion error = %v", err)
 	}
 
-	satisfied := newCommandRecord(t, binding.Entities[0].EntityID, requestedAt.Add(30*time.Second))
+	satisfied := newCommandRecord(t, entityID, requestedAt.Add(30*time.Second))
 	if _, err := repository.CreateCommand(ctx, satisfied); err != nil {
 		t.Fatal(err)
 	}
@@ -1055,8 +1013,8 @@ func TestCommandLedgerTransitionsAreMonotonicAndIdempotent(t *testing.T) {
 		t.Fatalf("acceptance regressed satisfied command: %#v", storedSatisfied)
 	}
 
-	requested := newCommandRecord(t, binding.Entities[0].EntityID, requestedAt.Add(time.Minute))
-	accepted := newCommandRecord(t, binding.Entities[0].EntityID, requestedAt.Add(2*time.Minute))
+	requested := newCommandRecord(t, entityID, requestedAt.Add(time.Minute))
+	accepted := newCommandRecord(t, entityID, requestedAt.Add(2*time.Minute))
 	if _, err := repository.CreateCommand(ctx, requested); err != nil {
 		t.Fatal(err)
 	}
@@ -1103,20 +1061,10 @@ func TestDispatchedCommandPersistsWithoutFailureCodeOrObservation(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
-	binding, registrationErr := newTestService(
-		repository,
-		nil,
-		catalog,
-		devices.Dependencies{},
-	).Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if registrationErr != nil {
-		t.Fatal(registrationErr)
-	}
+	repository, _, entityID := newRegisteredLight(t, database)
 	requestedAt := time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC)
 	claimTestAdapterRuntime(t, repository, requestedAt)
-	command := newCommandRecord(t, binding.Entities[0].EntityID, requestedAt)
+	command := newCommandRecord(t, entityID, requestedAt)
 	if _, err := repository.CreateCommand(ctx, command); err != nil {
 		t.Fatal(err)
 	}
@@ -1223,6 +1171,26 @@ func openMigratedDatabase(t *testing.T, path string) *sql.DB {
 	// of replaying the migration history; reopened paths get a cheap
 	// version check inside dbtest.
 	return dbtest.OpenMigrated(t, path)
+}
+
+func reopenDatabase(t *testing.T, database *sql.DB, path string) *sql.DB {
+	t.Helper()
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return openMigratedDatabase(t, path)
+}
+
+func newRegisteredLight(t *testing.T, database *sql.DB) (*DeviceRepository, *devices.Service, devices.EntityID) {
+	t.Helper()
+	catalog := firstLightCatalog(t)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
+	service := newTestService(repository, nil, catalog, devices.Dependencies{})
+	binding, err := service.Register(context.Background(), "simulator", testRuntimeID, validDomainRegistration())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return repository, service, binding.Entities[0].EntityID
 }
 
 func openRegistrationDatabase(t *testing.T, path string) *sql.DB {

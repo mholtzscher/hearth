@@ -75,10 +75,7 @@ func TestObservationProjectionAdvancesStateByReceiveOrderAndDeduplicates(t *test
 	}
 	assertObservationCount(t, database, 2)
 
-	if closeErr := database.Close(); closeErr != nil {
-		t.Fatal(closeErr)
-	}
-	database = openRegistrationDatabase(t, path)
+	database = reopenDatabase(t, database, path)
 	restarted := newTestService(
 		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
 		nil,
@@ -99,18 +96,7 @@ func TestObservationProjectionDurablyRejectsIdentityAndValueFailures(t *testing.
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	catalog := firstLightCatalog(t)
-	service := newTestService(
-		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
-		nil,
-		catalog,
-		devices.Dependencies{},
-	)
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
-	entityID := binding.Entities[0].EntityID
+	_, service, entityID := newRegisteredLight(t, database)
 	observedAt := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	unknownEntityID, err := devices.NewEntityID()
 	if err != nil {
@@ -693,18 +679,7 @@ func TestObservationPruningPinsCurrentStateUntilItAdvances(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	catalog := firstLightCatalog(t)
-	service := newTestService(
-		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
-		nil,
-		catalog,
-		devices.Dependencies{},
-	)
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
-	entityID := binding.Entities[0].EntityID
+	_, service, entityID := newRegisteredLight(t, database)
 	start := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
 	first := newObservation(t, entityID, `false`, start)
 	second := newObservation(t, entityID, `true`, start.Add(time.Hour))
@@ -746,18 +721,7 @@ func TestObservationPruningUsesCoreObservedTimeExclusively(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	catalog := firstLightCatalog(t)
-	service := newTestService(
-		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
-		nil,
-		catalog,
-		devices.Dependencies{},
-	)
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
-	entityID := binding.Entities[0].EntityID
+	_, service, entityID := newRegisteredLight(t, database)
 	cutoff := time.Date(2026, 8, 1, 1, 0, 0, 0, time.UTC)
 	oldSource := cutoff.Add(-30 * 24 * time.Hour)
 
@@ -816,18 +780,7 @@ func TestObservationPruningAppliesChangedPolicyToPersistedData(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	catalog := firstLightCatalog(t)
-	service := newTestService(
-		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
-		nil,
-		catalog,
-		devices.Dependencies{},
-	)
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
-	entityID := binding.Entities[0].EntityID
+	_, service, entityID := newRegisteredLight(t, database)
 	base := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
 	var ids []devices.ObservationID
 	for index, value := range []string{`false`, `true`, `false`} {
@@ -952,18 +905,7 @@ func TestObservationProjectionEnrichesObservationsWithNormalizedState(t *testing
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	catalog := firstLightCatalog(t)
-	service := newTestService(
-		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
-		nil,
-		catalog,
-		devices.Dependencies{},
-	)
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
-	entityID := binding.Entities[0].EntityID
+	_, service, entityID := newRegisteredLight(t, database)
 	observedAt := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	sourceUpdatedAt := observedAt.Add(-time.Hour)
 
@@ -1082,18 +1024,7 @@ func TestObservationProjectionStoresNormalizedStateValue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	catalog := firstLightCatalog(t)
-	service := newTestService(
-		NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
-		nil,
-		catalog,
-		devices.Dependencies{},
-	)
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
-	entityID := binding.Entities[0].EntityID
+	_, service, entityID := newRegisteredLight(t, database)
 	observedAt := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 
 	// This test protects normalized-value persistence and fails if the raw
@@ -1135,22 +1066,15 @@ func TestObservationProjectionRollsBackObservationWhenStateWriteFails(t *testing
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
-	service := newTestService(repository, nil, catalog, devices.Dependencies{})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
-	entityID := binding.Entities[0].EntityID
+	repository, service, entityID := newRegisteredLight(t, database)
 	observedAt := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 
 	baseline := newObservation(t, entityID, `false`, observedAt)
-	if _, err = service.ProjectObservation(ctx, "simulator", testRuntimeID, baseline, observedAt); err != nil {
+	if _, err := service.ProjectObservation(ctx, "simulator", testRuntimeID, baseline, observedAt); err != nil {
 		t.Fatal(err)
 	}
 	command := newCommandRecord(t, entityID, observedAt.Add(time.Second))
-	if _, err = repository.CreateCommand(ctx, command); err != nil {
+	if _, err := repository.CreateCommand(ctx, command); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1164,21 +1088,21 @@ func TestObservationProjectionRollsBackObservationWhenStateWriteFails(t *testing
 		`CREATE TRIGGER force_state_update_failure BEFORE UPDATE ON entity_states
 			BEGIN SELECT RAISE(ABORT, 'forced state write failure'); END`,
 	} {
-		if _, err = database.ExecContext(ctx, trigger); err != nil {
+		if _, err := database.ExecContext(ctx, trigger); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	failing := newObservation(t, entityID, `true`, observedAt.Add(2*time.Second))
 	failing.RefreshForCommand = &command.ID
-	if _, err = service.ProjectObservation(
+	if _, err := service.ProjectObservation(
 		ctx, "simulator", testRuntimeID, failing, observedAt.Add(2*time.Second),
 	); err == nil || !strings.Contains(err.Error(), "forced state write failure") {
 		t.Fatalf("forced projection error = %v", err)
 	}
 
 	var observationRowCount int
-	if err = database.QueryRowContext(ctx,
+	if err := database.QueryRowContext(ctx,
 		`SELECT count(*) FROM observations WHERE observation_id = ?`, failing.ID,
 	).Scan(&observationRowCount); err != nil {
 		t.Fatal(err)
