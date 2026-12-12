@@ -10,10 +10,12 @@ import { StrictMode } from "react";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { summaryOf } from "../../.storybook/automation-history-fixtures";
 import { parseAutomationResponse } from "../api/automation-json";
 import type {
   AutomationConditionDecision,
   AutomationDefinition,
+  AutomationRun,
   AutomationStepExecution,
   AutomationFunctionStep,
   AutomationHistorySummary,
@@ -257,6 +259,61 @@ const functionDefinition = (): AutomationDefinition =>
   }`).definition
   );
 
+const openRunTimeline = async (run: AutomationRun) => {
+  const entry = { kind: "run", run } as const;
+  const requests = installAutomationFetch(
+    detailRoutes([
+      {
+        method: "GET",
+        path: HISTORY_PATH,
+        respond: () => ({ body: { items: [summaryOf(entry)] } }),
+      },
+      {
+        method: "GET",
+        path: HISTORY_ENTRY_PATTERN,
+        respond: () => ({ body: entry }),
+      },
+    ])
+  );
+  renderDetailPage();
+  fireEvent.click(await screen.findByRole("button", { name: run.id }));
+  const table = await screen.findByRole("table", {
+    name: "Step execution timeline",
+  });
+  return { requests, table };
+};
+
+const expectUnreachedFunctionsOnlyInOutline = (table: HTMLElement) => {
+  const stepIds = within(table)
+    .getAllByRole("row")
+    .slice(1)
+    .map((row) => within(row).getAllByRole("cell")[1].textContent);
+  expect(stepIds).toStrictEqual(["refresh"]);
+  const [, retained] = screen.getAllByRole("list", {
+    name: "Step definition outline",
+  });
+  expect(
+    within(retained).getByLabelText("Arguments for unselected").textContent
+  ).toContain('"entity_id": "opaque-vendor-id"');
+  expect(within(table).queryByRole("link")).toBeNull();
+};
+
+const expectRetainedDelayAnnotations = (table: HTMLElement) => {
+  expect(
+    screen.getByText(/Expected due times are diagnostic UTC timestamps/u)
+  ).not.toBeNull();
+  expect(within(table).getAllByText(/No wait resumes/u)).toHaveLength(2);
+  expect(within(table).queryByRole("link")).toBeNull();
+  const [, retained] = screen.getAllByRole("list", {
+    name: "Step definition outline",
+  });
+  expect(
+    within(retained)
+      .getAllByRole("listitem")
+      .map((row) => row.textContent)
+  ).toContain("precise-wait · delay · 1001 milliseconds");
+};
+
 describe("Automation detail page", () => {
   afterEach(() => {
     cleanup();
@@ -457,35 +514,13 @@ describe("Automation detail page", () => {
     it.each(evidence)(
       "shows retained $phase Function evidence without treating a reservation as dispatch",
       async (execution) => {
-        const snapshot = functionDefinition();
-        installAutomationFetch(
-          detailRoutes([
-            {
-              method: "GET",
-              path: HISTORY_PATH,
-              respond: () => ({ body: { items: [runSummary()] } }),
-            },
-            {
-              method: "GET",
-              path: HISTORY_ENTRY_PATTERN,
-              respond: () => ({
-                body: {
-                  kind: "run",
-                  run: runFixture({
-                    status: execution.phase,
-                    snapshot,
-                    executions: [execution],
-                  }),
-                },
-              }),
-            },
-          ])
+        const { requests, table } = await openRunTimeline(
+          runFixture({
+            status: execution.phase,
+            snapshot: functionDefinition(),
+            executions: [execution],
+          })
         );
-        renderDetailPage();
-        fireEvent.click(await screen.findByRole("button", { name: RUN_ID }));
-        const table = await screen.findByRole("table", {
-          name: "Step execution timeline",
-        });
         const [, row] = within(table).getAllByRole("row");
         const cells = within(row)
           .getAllByRole("cell")
@@ -517,50 +552,8 @@ describe("Automation detail page", () => {
           screen.getByText(/Reserved Command, attempt and invocation IDs/u)
             .textContent
         ).toContain("do not prove admission or dispatch");
-      }
-    );
 
-    it.each(evidence)(
-      "keeps unselected Steps and unrelated links out of the $phase Function timeline",
-      async (execution) => {
-        const snapshot = functionDefinition();
-        const requests = installAutomationFetch(
-          detailRoutes([
-            {
-              method: "GET",
-              path: HISTORY_PATH,
-              respond: () => ({ body: { items: [runSummary()] } }),
-            },
-            {
-              method: "GET",
-              path: HISTORY_ENTRY_PATTERN,
-              respond: () => ({
-                body: {
-                  kind: "run",
-                  run: runFixture({
-                    status: execution.phase,
-                    snapshot,
-                    executions: [execution],
-                  }),
-                },
-              }),
-            },
-          ])
-        );
-        renderDetailPage();
-        fireEvent.click(await screen.findByRole("button", { name: RUN_ID }));
-        const table = await screen.findByRole("table", {
-          name: "Step execution timeline",
-        });
-        expect(within(table).queryByText("selected")).toBeNull();
-        const [, retained] = screen.getAllByRole("list", {
-          name: "Step definition outline",
-        });
-        expect(
-          within(retained).getByLabelText("Arguments for unselected")
-            .textContent
-        ).toContain('"entity_id": "opaque-vendor-id"');
-        expect(within(table).queryByRole("link")).toBeNull();
+        expectUnreachedFunctionsOnlyInOutline(table);
         expect(
           requests.map((request) => [request.method, request.path])
         ).toStrictEqual([
@@ -669,25 +662,7 @@ describe("Automation detail page", () => {
         snapshot: functionDefinition(),
         executions: [],
       });
-      installAutomationFetch(
-        detailRoutes([
-          {
-            method: "GET",
-            path: HISTORY_PATH,
-            respond: () => ({ body: { items: [runSummary()] } }),
-          },
-          {
-            method: "GET",
-            path: HISTORY_ENTRY_PATTERN,
-            respond: () => ({ body: { kind: "run", run } }),
-          },
-        ])
-      );
-      renderDetailPage();
-      fireEvent.click(await screen.findByRole("button", { name: RUN_ID }));
-      const table = await screen.findByRole("table", {
-        name: "Step execution timeline",
-      });
+      const { table } = await openRunTimeline(run);
       expect(
         within(table).getByText("This Run has no durably reached Steps.")
       ).not.toBeNull();
@@ -946,25 +921,7 @@ describe("Automation detail page", () => {
         },
         executions: [execution],
       });
-      installAutomationFetch(
-        detailRoutes([
-          {
-            method: "GET",
-            path: HISTORY_PATH,
-            respond: () => ({ body: { items: [runSummary()] } }),
-          },
-          {
-            method: "GET",
-            path: HISTORY_ENTRY_PATTERN,
-            respond: () => ({ body: { kind: "run", run } }),
-          },
-        ])
-      );
-      renderDetailPage();
-      fireEvent.click(await screen.findByRole("button", { name: RUN_ID }));
-      const table = await screen.findByRole("table", {
-        name: "Step execution timeline",
-      });
+      const { table } = await openRunTimeline(run);
       const rows = within(table).getAllByRole("row").slice(1);
       expect(rows).toHaveLength(1);
       expect(rows[0].textContent).toContain(
@@ -1127,25 +1084,7 @@ describe("Automation detail page", () => {
         },
       ],
     });
-    installAutomationFetch(
-      detailRoutes([
-        {
-          method: "GET",
-          path: HISTORY_PATH,
-          respond: () => ({ body: { items: [runSummary()] } }),
-        },
-        {
-          method: "GET",
-          path: HISTORY_ENTRY_PATTERN,
-          respond: () => ({ body: { kind: "run", run } }),
-        },
-      ])
-    );
-    renderDetailPage();
-    fireEvent.click(await screen.findByRole("button", { name: RUN_ID }));
-    const table = await screen.findByRole("table", {
-      name: "Step execution timeline",
-    });
+    const { table } = await openRunTimeline(run);
     const [, row] = within(table).getAllByRole("row");
     expect(row.textContent).toContain("core_stopping");
     expect(row.textContent).not.toContain("Reserved Command:");
@@ -1201,25 +1140,7 @@ describe("Automation detail page", () => {
         },
       ],
     });
-    installAutomationFetch(
-      detailRoutes([
-        {
-          method: "GET",
-          path: HISTORY_PATH,
-          respond: () => ({ body: { items: [runSummary()] } }),
-        },
-        {
-          method: "GET",
-          path: HISTORY_ENTRY_PATTERN,
-          respond: () => ({ body: { kind: "run", run } }),
-        },
-      ])
-    );
-    renderDetailPage();
-    fireEvent.click(await screen.findByRole("button", { name: RUN_ID }));
-    const table = await screen.findByRole("table", {
-      name: "Step execution timeline",
-    });
+    const { table } = await openRunTimeline(run);
     expect(table.textContent).toContain(
       "expression_missing · condition ID check"
     );
@@ -2190,25 +2111,7 @@ describe("Automation detail page", () => {
             },
           ],
         });
-        installAutomationFetch(
-          detailRoutes([
-            {
-              method: "GET",
-              path: HISTORY_PATH,
-              respond: () => ({ body: { items: [runSummary()] } }),
-            },
-            {
-              method: "GET",
-              path: HISTORY_ENTRY_PATTERN,
-              respond: () => ({ body: { kind: "run", run } }),
-            },
-          ])
-        );
-        renderDetailPage();
-        fireEvent.click(await screen.findByRole("button", { name: RUN_ID }));
-        const table = await screen.findByRole("table", {
-          name: "Step execution timeline",
-        });
+        const { table } = await openRunTimeline(run);
         const rows = within(table).getAllByRole("row").slice(1);
         expect({
           headers: within(table)
@@ -2255,81 +2158,8 @@ describe("Automation detail page", () => {
           started_at,
           status === "running" ? "—" : completed_at,
         ]);
-      }
-    );
 
-    it.each([
-      ["running", undefined, "No wait resumes"],
-      ["succeeded", undefined, "No wait resumes"],
-      ["interrupted", "core_stopping", "core_stopping"],
-      ["interrupted", "core_restarted", "core_restarted"],
-      ["interrupted", "executor_fault", "executor_fault"],
-    ] as const)(
-      "annotates %s delay evidence with reason %s without links or positions",
-      async (status, failure_code, reason) => {
-        const started_at = "2026-10-04T12:00:00Z";
-        const completed_at = "2026-10-04T12:04:59Z";
-        const run = runFixture({
-          status,
-          completed_at: status === "running" ? undefined : completed_at,
-          failure_code,
-          snapshot: delayDefinitionFixture(),
-          executions: [
-            {
-              sequence: 1,
-              kind: "delay",
-              step_id: "precise-wait",
-              started_at,
-              ...(status === "running"
-                ? { phase: "running" }
-                : { phase: status, completed_at }),
-              evidence: { reason_code: failure_code },
-            },
-            {
-              sequence: 0,
-              kind: "delay",
-              step_id: "wait",
-              phase: "succeeded",
-              started_at,
-              completed_at: "2026-10-04T12:05:01Z",
-              evidence: {},
-            },
-          ],
-        });
-        installAutomationFetch(
-          detailRoutes([
-            {
-              method: "GET",
-              path: HISTORY_PATH,
-              respond: () => ({ body: { items: [runSummary()] } }),
-            },
-            {
-              method: "GET",
-              path: HISTORY_ENTRY_PATTERN,
-              respond: () => ({ body: { kind: "run", run } }),
-            },
-          ])
-        );
-        renderDetailPage();
-        fireEvent.click(await screen.findByRole("button", { name: RUN_ID }));
-        const table = await screen.findByRole("table", {
-          name: "Step execution timeline",
-        });
-        const rows = within(table).getAllByRole("row").slice(1);
-        expect(rows[1].textContent).toContain(reason);
-        expect(
-          screen.getByText(/Expected due times are diagnostic UTC timestamps/u)
-        ).not.toBeNull();
-        expect(within(table).getAllByText(/No wait resumes/u)).toHaveLength(2);
-        expect(within(table).queryByRole("link")).toBeNull();
-        const [, retained] = screen.getAllByRole("list", {
-          name: "Step definition outline",
-        });
-        expect(
-          within(retained)
-            .getAllByRole("listitem")
-            .map((row) => row.textContent)
-        ).toContain("precise-wait · delay · 1001 milliseconds");
+        expectRetainedDelayAnnotations(table);
       }
     );
 

@@ -46,7 +46,9 @@ export interface AutomationResponse {
 export interface AutomationRoute {
   method: string;
   path: string | RegExp;
-  respond: (request: AutomationRequest) => AutomationResponse;
+  respond: (
+    request: AutomationRequest
+  ) => AutomationResponse | Promise<AutomationResponse>;
 }
 
 const FAKE_ORIGIN = "http://hearthd.test";
@@ -54,45 +56,55 @@ const FAKE_ORIGIN = "http://hearthd.test";
 const routeMatches = (path: string | RegExp, pathname: string): boolean =>
   typeof path === "string" ? path === pathname : path.test(pathname);
 
-/** Install a fake `fetch` answering `routes` in order, and return the recorded
-    requests. */
+/** The same promise returned to the client, including any deferred route. */
+interface AutomationExchange extends AutomationRequest {
+  delivery: Promise<Response>;
+}
+
+const serve = async (
+  routes: AutomationRoute[],
+  request: AutomationRequest
+): Promise<Response> => {
+  // Yield to the macrotask queue like a real round trip does.
+  await delay(0);
+  const route = routes.find(
+    (candidate) =>
+      candidate.method === request.method &&
+      routeMatches(candidate.path, request.path)
+  );
+  if (!route) {
+    throw new Error(
+      `automation fetch fake has no route for ${request.method} ${request.path}`
+    );
+  }
+  const { status = 200, body } = await route.respond(request);
+  if (status === 204) {
+    return new Response(null, { status });
+  }
+  return new Response(body === undefined ? "" : JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+};
+
+/** Install the fake and record each request as soon as the client sends it. */
 export const installAutomationFetch = (
   routes: AutomationRoute[]
-): AutomationRequest[] => {
-  const requests: AutomationRequest[] = [];
+): AutomationExchange[] => {
+  const requests: AutomationExchange[] = [];
   vi.stubGlobal(
     "fetch",
-    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
-      const parsed = new URL(url, FAKE_ORIGIN);
-      const method = (init?.method ?? "GET").toUpperCase();
       const request: AutomationRequest = {
-        method,
-        path: parsed.pathname,
+        method: (init?.method ?? "GET").toUpperCase(),
+        path: new URL(url, FAKE_ORIGIN).pathname,
         url,
         body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
       };
-      requests.push(request);
-      // Yield to the macrotask queue like a real round trip does.
-      await delay(0);
-      const route = routes.find(
-        (candidate) =>
-          candidate.method === method &&
-          routeMatches(candidate.path, parsed.pathname)
-      );
-      if (!route) {
-        throw new Error(
-          `automation fetch fake has no route for ${method} ${parsed.pathname}`
-        );
-      }
-      const response = route.respond(request);
-      return new Response(
-        response.body === undefined ? "" : JSON.stringify(response.body),
-        {
-          status: response.status ?? 200,
-          headers: { "content-type": "application/json" },
-        }
-      );
+      const delivery = serve(routes, request);
+      requests.push({ ...request, delivery });
+      return delivery;
     }
   );
   return requests;

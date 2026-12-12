@@ -256,6 +256,29 @@ describe("ClickStack definitions", () => {
       thresholdType: "above_exclusive",
     };
     const savedSearchIDs = new Map([["Span faults", "ss_faults"]]);
+    const tileDefinition = {
+      dashboard: "Hearth health",
+      displayName: "Core not ready",
+      interval: "1m",
+      name: "Hearth: Core not ready",
+      numConsecutiveWindows: 2,
+      threshold: 1,
+      thresholdType: "below",
+      tile: "Core ready",
+    };
+    const tileDashboards = new Map([
+      [
+        "Hearth health",
+        {
+          id: "dash_health",
+          name: "Hearth health",
+          tiles: [
+            { id: "tile_outbox", name: "Outbox backlog" },
+            { id: "tile_core", name: "Core ready" },
+          ],
+        },
+      ],
+    ]);
     const dashboards = new Map();
 
     it("skips every call when no webhook is configured", async () => {
@@ -344,30 +367,7 @@ describe("ClickStack definitions", () => {
       });
     });
 
-    it("resolves a tile-sourced alert to the saved dashboard tile id", async () => {
-      const tileDefinition = {
-        dashboard: "Hearth health",
-        displayName: "Core not ready",
-        interval: "1m",
-        name: "Hearth: Core not ready",
-        numConsecutiveWindows: 2,
-        threshold: 1,
-        thresholdType: "below",
-        tile: "Core ready",
-      };
-      const tileDashboards = new Map([
-        [
-          "Hearth health",
-          {
-            id: "dash_health",
-            name: "Hearth health",
-            tiles: [
-              { id: "tile_core", name: "Core ready" },
-              { id: "tile_outbox", name: "Outbox backlog" },
-            ],
-          },
-        ],
-      ]);
+    it("resolves the named tile even when it is not first", async () => {
       const { call, calls } = fakeCaller({
         clickstack_get_webhook: [{ id: "wh_alerts", name: "hearth-alerts" }],
         clickstack_save_alert: {},
@@ -395,6 +395,28 @@ describe("ClickStack definitions", () => {
         source: "tile",
         tileId: "tile_core",
       });
+    });
+
+    it("rejects a missing tile without saving an alert", async () => {
+      const { call, calls } = fakeCaller({
+        clickstack_get_webhook: [{ id: "wh_alerts", name: "hearth-alerts" }],
+      });
+
+      await expect(
+        applyAlerts(
+          call,
+          [{ ...tileDefinition, tile: "Missing" }],
+          new Map(),
+          tileDashboards,
+          "hearth-alerts",
+          []
+        )
+      ).rejects.toThrow(
+        'Alert "Hearth: Core not ready" references missing tile "Missing" on dashboard "Hearth health".'
+      );
+      expect(calls.map((entry) => entry.tool)).toStrictEqual([
+        "clickstack_get_webhook",
+      ]);
     });
 
     it("updates an existing alert in place", async () => {
