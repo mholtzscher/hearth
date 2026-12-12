@@ -1,9 +1,8 @@
-# Emit one row per adapter; Core and cross-product jobs also test their
-# supporting modules. Unknown module kinds require an explicit ownership choice.
+# Unknown module kinds require an explicit ownership choice.
 def shard:
   rtrimstr("/...") |
   if . == "." or . == "./sdk" or . == "./internal/process" then "core"
-  elif test("^\\./adapters/[^/]+$") then ltrimstr("./")
+  elif test("^\\./adapters/[^/]+$") then "adapters"
   elif . == "./simulator" then "simulator"
   elif startswith("./tests/") then "journeys"
   else error("Assign workspace module " + . + " to a CI shard")
