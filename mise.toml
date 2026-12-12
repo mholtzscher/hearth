@@ -29,14 +29,25 @@ proxy = false
 ready_cmd = "curl -fsS http://127.0.0.1:$(($PORT + 4000))/healthz?js-enabled-only=true"
 
 [daemons.sim-core]
-run = "OTEL_EXPORTER_OTLP_ENDPOINT=$([ -f .data/clickstack/otlp-headers ] && echo http://127.0.0.1:$(($SIM_CLICKSTACK_PORT + 1))) OTEL_EXPORTER_OTLP_HEADERS=$(cat .data/clickstack/otlp-headers 2>/dev/null) OTEL_RESOURCE_ATTRIBUTES=deployment.environment=simulator exec go run ./cmd/hearthd --config configs/hearthd.simulator.yaml --http-addr 127.0.0.1:$SIM_CORE_PORT --nats-url nats://127.0.0.1:$SIM_NATS_PORT --sqlite-path .data/simulator-stack/storage/hearthd.db"
+run = """
+exec scripts/simulator-go ./cmd/hearthd \
+  --config configs/hearthd.simulator.yaml \
+  --http-addr 127.0.0.1:$SIM_CORE_PORT \
+  --nats-url nats://127.0.0.1:$SIM_NATS_PORT \
+  --sqlite-path .data/simulator-stack/storage/hearthd.db
+"""
 port = { auto = true, base = 8080, stride = 10 }
 proxy = false
 depends = ["sim-nats"]
 ready_cmd = "curl -fsS http://127.0.0.1:$PORT/readyz"
 
 [daemons.simulator]
-run = "OTEL_EXPORTER_OTLP_ENDPOINT=$([ -f .data/clickstack/otlp-headers ] && echo http://127.0.0.1:$(($SIM_CLICKSTACK_PORT + 1))) OTEL_EXPORTER_OTLP_HEADERS=$(cat .data/clickstack/otlp-headers 2>/dev/null) OTEL_RESOURCE_ATTRIBUTES=deployment.environment=simulator exec go run ./simulator/cmd/hearth-simulator -config configs/scripted.simulator.yaml -nats-url nats://127.0.0.1:$SIM_NATS_PORT -control-addr 127.0.0.1:$SIMULATOR_PORT"
+run = """
+exec scripts/simulator-go ./simulator/cmd/hearth-simulator \
+  -config configs/scripted.simulator.yaml \
+  -nats-url nats://127.0.0.1:$SIM_NATS_PORT \
+  -control-addr 127.0.0.1:$SIMULATOR_PORT
+"""
 port = { auto = true, base = 8181, stride = 10 }
 proxy = false
 depends = ["sim-core"]
@@ -67,7 +78,7 @@ retry = 0
 ready_cmd = { run = "node web/scripts/storybook-server.ts ready", timeout = "45s" }
 
 [daemons.zwave-adapter]
-run = "mkdir -p .data/simulator-stack && sed 's|^nats_url:.*$|nats_url: nats://127.0.0.1:'\"$SIM_NATS_PORT\"'|' configs/zwavejs.yaml > .data/simulator-stack/zwavejs.yaml && OTEL_EXPORTER_OTLP_ENDPOINT=$([ -f .data/clickstack/otlp-headers ] && echo http://127.0.0.1:$(($SIM_CLICKSTACK_PORT + 1))) OTEL_EXPORTER_OTLP_HEADERS=$(cat .data/clickstack/otlp-headers 2>/dev/null) OTEL_RESOURCE_ATTRIBUTES=deployment.environment=simulator exec go run ./adapters/zwavejs/cmd/hearth-adapter-zwavejs -config .data/simulator-stack/zwavejs.yaml"
+run = "exec scripts/simulator-adapter zwavejs"
 depends = ["sim-core"]
 ready_cmd = "bash adapters/zwavejs/cmd/hearth-adapter-zwavejs/ready.sh"
 
@@ -81,7 +92,7 @@ mise daemons start simulator-stack
 '''
 
 [daemons.esphome-adapter]
-run = "mkdir -p .data/simulator-stack && sed 's|^nats_url:.*$|nats_url: nats://127.0.0.1:'\"$SIM_NATS_PORT\"'|' configs/esphome.yaml > .data/simulator-stack/esphome.yaml && OTEL_EXPORTER_OTLP_ENDPOINT=$([ -f .data/clickstack/otlp-headers ] && echo http://127.0.0.1:$(($SIM_CLICKSTACK_PORT + 1))) OTEL_EXPORTER_OTLP_HEADERS=$(cat .data/clickstack/otlp-headers 2>/dev/null) OTEL_RESOURCE_ATTRIBUTES=deployment.environment=simulator exec go run ./adapters/esphome/cmd/hearth-adapter-esphome --config .data/simulator-stack/esphome.yaml"
+run = "exec scripts/simulator-adapter esphome"
 depends = ["sim-core"]
 ready_cmd = "bash adapters/esphome/cmd/hearth-adapter-esphome/ready.sh"
 
@@ -150,26 +161,20 @@ pnpm --dir web exec tsx scripts/generate-view-schema.ts
 
 [tasks."format"]
 description = "Format Go files"
-depends = ["generate"]
-run = '''golangci-lint fmt $(go work edit -json | jq -r '.Use[].DiskPath + "/..."')'''
+wait_for = ["generate"]
+run = '''
+set -ef
+packages=$(scripts/go-workspace packages)
+golangci-lint fmt $packages
+'''
 
 [tasks."tidy"]
 description = "Tidy module metadata"
-depends = ["format"]
-run = '''set -e
-modules=$(go work edit -json | jq -er '.Use[].DiskPath')
-for module in $modules; do (cd "$module" && go mod tidy); done'''
-
-[tasks."ko-build"]
-description = "Build container images locally"
-depends = ["tidy"]
+wait_for = ["format"]
 run = '''
-KO_DOCKER_REPO=example.invalid/hearth ko build --base-import-paths --tags validation --push=false \
-  ./cmd/hearthd ./adapters/zigbee2mqtt/cmd/hearth-adapter-zigbee2mqtt \
-  ./adapters/ecowitt/cmd/hearth-adapter-ecowitt ./adapters/zwavejs/cmd/hearth-adapter-zwavejs ./simulator/cmd/hearth-simulator ./adapters/discord/cmd/hearth-adapter-discord \
-  ./adapters/pirateweather/cmd/hearth-adapter-pirateweather ./adapters/levoit/cmd/hearth-adapter-levoit ./adapters/august/cmd/hearth-adapter-august ./adapters/esphome/cmd/hearth-adapter-esphome \
-  ./adapters/whatsapp/cmd/hearth-adapter-whatsapp \
-  ./adapters/homekit/cmd/hearth-adapter-homekit ./adapters/musicassistant/cmd/hearth-adapter-music-assistant ./adapters/accuweather/cmd/hearth-adapter-accuweather
+set -ef
+modules=$(scripts/go-workspace modules)
+for module in $modules; do (cd "$module" && go mod tidy); done
 '''
 
 [tasks."web-docker-build"]
@@ -177,100 +182,58 @@ description = "Build the dashboard container image locally"
 run = '''docker build -f web/Dockerfile . --tag hearth-web:dev'''
 
 [tasks."lint"]
-description = "Lint (GO_PACKAGES selects space-separated packages; defaults to all workspace modules)"
-depends = ["tidy"]
+description = "Lint Go packages (GO_PACKAGES defaults to all workspace modules)"
+wait_for = ["tidy"]
 run = '''
 set -ef
 go run ./internal/cmd/testboundarylint
-golangci-lint run --build-tags=integration,e2e ${GO_PACKAGES:-$(go work edit -json | jq -r '.Use[].DiskPath + "/..."')}
+packages=${GO_PACKAGES:-$(scripts/go-workspace packages)}
+golangci-lint run --build-tags=integration $packages
 '''
 
 [tasks."test"]
-description = "Test (GO_PACKAGES selects packages; CI adds all levels and race)"
-# Standalone tests skip preparation; validation schedules tidy through its other checks.
+description = "Test Go packages (CI adds all levels and race)"
 wait_for = ["tidy"]
-# Remove the race detector's one-second exit sleep from each test binary.
 run = '''
 #!/usr/bin/env bash
 set -ef
-race=false
-tags=
-if [ "${CI:-}" = "true" ]; then race=true; tags=integration,e2e; fi
-# Package discovery must use the same tags as the test command.
-previous=
-for arg in "$@"; do
-  case "$previous" in -tags|--tags) tags=$arg ;; esac
-  case "$arg" in -tags=*|--tags=*) tags=${arg#*=} ;; esac
-  previous=$arg
-done
-packages=${GO_PACKAGES:-}
-if [ -z "$packages" ]; then
-  modules=$(go work edit -json | jq -er '.Use[].DiskPath | select(. != "./tests/agenteval") | . + "/..."')
-  packages=$(go list -tags="$tags" $modules)
-fi
-# Show the actual command after CI defaults and any extra flags are resolved.
+packages=${GO_PACKAGES:-$(scripts/go-workspace tests)}
+flags=(-race=false -tags=)
+if [[ ${CI:-} == true ]]; then flags=(-race -tags=integration); fi
+# Remove the race detector's one-second exit sleep from each test binary.
+export GORACE="${GORACE:-} atexit_sleep_ms=0"
 set -x
-GORACE="${GORACE:-} atexit_sleep_ms=0" go test -race="$race" -tags="$tags" $packages "$@"
-'''
-
-[tasks."test-module"]
-description = "Test one workspace module by name (e.g. ecowitt, core, or journeys)"
-run = '''
-#!/usr/bin/env bash
-set -eu
-if [[ $# == 0 ]]; then
-  echo "usage: mise run test-module NAME [-- GO_TEST_FLAGS...]" >&2
-  exit 2
-fi
-name=$1
-shift
-if [[ ${1:-} == -- ]]; then shift; fi
-modules=$(go work edit -json | jq -er '.Use[].DiskPath')
-while IFS= read -r module; do
-  short=${module##*/}
-  if [[ $module == . ]]; then short=core; fi
-  if [[ $short == "$name" ]]; then
-    export GO_PACKAGES="$module/..."
-    exec mise run --skip-deps test -- "$@"
-  fi
-done <<< "$modules"
-echo "Unknown workspace module: $name (see go.work; use core for the root)" >&2
-exit 2
-'''
-
-[tasks."test-profile"]
-description = "Profile one Go test package (TEST_PACKAGE and PROFILE_DIR override defaults)"
-wait_for = ["tidy"]
-run = '''
-set -eu
-profile_dir="${PROFILE_DIR:-$PWD/.data/test-profile}"
-mkdir -p "$profile_dir"
-GORACE="${GORACE:-} atexit_sleep_ms=0" go test -race -tags=integration,e2e -count=1 -json \
-  -o "$profile_dir/tests.test" -cpuprofile "$profile_dir/cpu.pprof" \
-  -trace "$profile_dir/trace.out" \
-  "${TEST_PACKAGE:-./internal/app/hearthd}" > "$profile_dir/tests.jsonl"
-# Embedded NATS resets the runtime block-profile rate; derive waits from the trace instead.
-go tool trace -pprof=sync "$profile_dir/trace.out" > "$profile_dir/block.pprof"
-go tool pprof -top -nodecount=20 "$profile_dir/tests.test" "$profile_dir/cpu.pprof"
+go test "${flags[@]}" $packages "$@"
 '''
 
 [tasks."vet"]
-description = "Vet (GO_PACKAGES selects space-separated packages; defaults to all workspace modules)"
-depends = ["tidy"]
-run = '''set -f; go vet -tags=integration,e2e ${GO_PACKAGES:-$(go work edit -json | jq -r '.Use[].DiskPath + "/..."')}'''
+description = "Vet Go packages (GO_PACKAGES defaults to all workspace modules)"
+wait_for = ["tidy"]
+run = '''
+set -ef
+packages=${GO_PACKAGES:-$(scripts/go-workspace packages)}
+go vet -tags=integration $packages
+'''
 
 [tasks."web-install"]
 description = "Install dashboard dependencies"
 run = '''pnpm --dir web install'''
 
+[tasks."web-typecheck"]
+description = "Typecheck the dashboard and stories"
+depends = ["web-install"]
+wait_for = ["generate"]
+run = '''pnpm --dir web run typecheck'''
+
 [tasks."web-build"]
 description = "Typecheck and build the dashboard"
-depends = ["web-install"]
-run = '''pnpm --dir web run build'''
+depends = ["web-typecheck"]
+run = '''pnpm --dir web run bundle'''
 
 [tasks."web-check"]
 description = "Check web lint and formatting with Ultracite"
 depends = ["web-install"]
+wait_for = ["generate"]
 run = '''pnpm --dir web run check'''
 
 [tasks."web-fix"]
@@ -281,15 +244,12 @@ run = '''pnpm --dir web run fix'''
 [tasks."web-test"]
 description = "Run the dashboard frontend tests (Vitest + jsdom)"
 depends = ["web-install"]
+wait_for = ["generate"]
 run = '''pnpm --dir web run test'''
 
 [tasks."web-dev"]
 description = "Run the dashboard dev server (proxies hearthd on 127.0.0.1:8080; run web-install first)"
 run = '''pnpm --dir web run dev --host 127.0.0.1 --strictPort'''
-
-[tasks."web-dev-remote"]
-description = "Run the dashboard dev server against a remote hearthd (override with HEARTHD_URL and NATS_MONITOR_URL)"
-run = '''HEARTHD_URL="${HEARTHD_URL:-http://wanda:8081}" NATS_MONITOR_URL="${NATS_MONITOR_URL:-http://wanda:8222}" pnpm --dir web run dev'''
 
 [tasks."storybook"]
 description = "Run foreground Storybook on this checkout's assigned port"
@@ -303,29 +263,21 @@ run = '''node web/scripts/storybook-server.ts start'''
 description = "Stop this checkout's managed Storybook"
 run = '''node web/scripts/storybook-server.ts stop'''
 
-[tasks."storybook-start-test"]
-description = "Test Storybook startup decisions and readiness protocol"
-run = '''pnpm --dir web exec vitest run --project scripts'''
-
 [tasks."storybook-build"]
 description = "Typecheck and build the standalone Storybook"
-depends = ["web-install"]
-run = '''pnpm --dir web run build-storybook'''
+depends = ["web-typecheck"]
+run = '''pnpm --dir web run bundle-storybook'''
 
 [tasks."storybook-test"]
 description = "Run dashboard stories in Chromium with interaction and accessibility checks"
 depends = ["web-install"]
+wait_for = ["generate"]
 run = '''pnpm --dir web run test-storybook'''
 
 [tasks."storybook-browser-install"]
 description = "Install Chromium for Storybook tests (CI also passes --with-deps)"
 depends = ["web-install"]
 run = '''pnpm --dir web exec playwright install chromium'''
-
-[tasks."storybook-manifest-check"]
-description = "Verify the built Storybook's component APIs and story snippets"
-depends = ["web-install"]
-run = '''pnpm --dir web run check-storybook-manifest'''
 
 [tasks."agent-eval"]
 description = "Evaluate Agent changes with hosted-model trials (manual; see docs/guides/agent-evaluation.md)"
@@ -334,19 +286,16 @@ run = '''
 exec go run ./tests/agenteval/cmd/agenteval "$@"
 '''
 
-[tasks."validate-backend"]
-description = "Run Go and validation-script checks"
-depends = [
-  "lint",
-  { task = "test", args = ["-tags=integration,e2e"] },
-  "vet",
-  "homekit-hap-test",
-]
-
 [tasks."homekit-hap-test"]
 description = "Check the pinned HomeKit protocol compatibility copy"
+wait_for = ["tidy"]
 run = '''GO_PACKAGES='github.com/brutella/hap/...' mise run --skip-deps test -- -tags=integration'''
 
 [tasks."validate"]
 description = "Run all validation"
-depends = ["validate-backend", "web-check", "web-test", "web-build", "storybook-test", "storybook-build", "storybook-start-test"]
+depends = [
+  "generate", "format", "tidy",
+  "lint", "vet", { task = "test", args = ["-tags=integration"] },
+  "homekit-hap-test",
+  "web-check", "web-test", "web-build", "storybook-test", "storybook-build",
+]

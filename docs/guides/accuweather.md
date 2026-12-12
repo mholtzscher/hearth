@@ -181,7 +181,7 @@ production-Core journey checks registration, retained State, the outlook, and
 unavailable items through public boundaries:
 
 ```sh
-GO_PACKAGES='./adapters/accuweather/... ./tests/journeys/accuweather' mise run test -- -tags=integration,e2e
+GO_PACKAGES='./adapters/accuweather/... ./tests/journeys/accuweather' mise run test -- -tags=integration
 ```
 
 The tests use synthetic responses shaped like AccuWeather's documented ones, so

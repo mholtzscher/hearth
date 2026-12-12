@@ -1,4 +1,4 @@
-//go:build integration || e2e
+//go:build integration
 
 package hearthd //nolint:testpackage // Public HTTP fixtures are shared by journey and lifecycle tests.
 

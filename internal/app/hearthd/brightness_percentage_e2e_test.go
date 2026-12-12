@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build integration
 
 package hearthd //nolint:testpackage // Exercises public HTTP and Adapter SDK through production Core.
 

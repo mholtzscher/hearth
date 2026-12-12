@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build integration
 
 package hearthd //nolint:testpackage // Exercises real assembly and shutdown with the existing Run harness.
 

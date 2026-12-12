@@ -29,7 +29,7 @@ Adapter modules keep executable and provider behavior tests with their owners.
 Tests that assert what Core and an adapter do together live in the separate
 `tests/journeys` module. Keep root tests runnable without those directories.
 Run all journey levels with
-`GO_PACKAGES='./tests/journeys/...' mise run test -- -tags=integration,e2e`.
+`GO_PACKAGES='./tests/journeys/...' mise run test -- -tags=integration`.
 
 ## Files and helpers
 
@@ -37,19 +37,18 @@ Run all journey levels with
 | --- | --- | --- |
 | Unit | None | Ordinary `_test.go` |
 | Integration | `//go:build integration` | `_integration_test.go` |
-| E2E | `//go:build e2e` | `_e2e_test.go` |
+| E2E | `//go:build integration` | `_e2e_test.go` |
 | Fixture-only | As dependencies require | Recognizable helper/fixture name; no behavior suffix required |
 
 - Split mixed files before tagging; preserve assertions and generated filenames.
   Tests, benchmarks, and examples are behavior entry points; `TestMain` is setup.
-- Keep plain builders untagged. Tag helpers that import infrastructure, reference
-  tagged declarations, or start infrastructure during initialization. Shared
-  infrastructure uses `integration || e2e`; level-specific helpers use that level.
+- Keep plain builders untagged. Use `//go:build integration` for helpers that
+  import infrastructure, reference tagged declarations, or start infrastructure
+  during initialization, whether used by integration tests, E2E tests, or both.
   Go compiles unused helpers too, so separate plain builders from setup.
-- `dbtest`, `natstest`, and `mosquittotest` use `integration || e2e`; executable-only
-  `cmdtest` uses `integration`.
-- Lint checks declared tags/suffixes, not transitive behavior. Inspect fixture
-  chains and verify default, integration, E2E, and combined selections compile.
+- Lint checks declared tags and filename suffixes, not transitive behavior.
+  Inspect fixture chains and verify compilation both untagged and with
+  `-tags=integration`.
 
 ## Fixtures and techniques
 
@@ -84,20 +83,16 @@ Run all journey levels with
 
 ## Local iteration
 
-Use `mise run test-module ecowitt` to run just that adapter's tests. The
-shortcut accepts a workspace directory's final name, or `core` for the root.
-Add Go test flags after `--`, for example
-`mise run test-module ecowitt -- -tags=integration`. Cross-product tests
-remain explicit: `mise run test-module journeys -- -tags=integration,e2e`.
-
-Use existing mise tasks, selecting owning packages and affected consumers.
+Set `GO_PACKAGES` to space-separated package patterns for the owner and affected
+consumers. Use `/...` to include subpackages within a module.
 Shared schema, codec, SDK, and module-contract changes require consumer checks.
 
 ```sh
+GO_PACKAGES='./adapters/ecowitt/...' mise run test
+GO_PACKAGES='./adapters/ecowitt/...' mise run test -- -tags=integration
 GO_PACKAGES='./sdk/contracts/functionschema' mise run test
 GO_PACKAGES='./sdk/entitytypes' mise run test -- -run '^TestJSONCodec' -count=1
-GO_PACKAGES='./internal/modules/automations' mise run test -- -tags=integration
-GO_PACKAGES='./internal/app/hearthd' mise run test -- -tags=integration,e2e
+GO_PACKAGES='./internal/modules/automations ./internal/app/hearthd' mise run test -- -tags=integration
 GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps lint
 GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps vet
 ```
@@ -105,18 +100,22 @@ GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps vet
 - Local `test` defaults to untagged units, without race instrumentation or
   preparation; normal Go caching applies. Flags follow `--`. Use `-- -race`
   optionally and shuffle/repeat when scheduling or order matters.
-- Tags are additive: `integration` includes units; `e2e` includes units;
-  `integration,e2e` includes all levels. Units need neither Docker nor listeners.
+- `-tags=integration` adds both integration and E2E tests to the unit suite.
+  The retired `-tags=e2e` flag can silently skip those tests. Replace it with
+  `-tags=integration` in local commands and scripts.
+- Units need neither Docker nor listeners.
   Selected real-Mosquitto tests require Docker and fail without it.
 - Lint/vet analyze all levels, including focused runs. `CI=true` selects every
   test level with race detection for the selected packages.
-- Use mise tasks for formatting, generation, and module tidying. Generated-code
+- Focused Go tasks run independently, with or without `--skip-deps`. Run
+  `mise run generate` when needed, `mise run format` to format Go files,
+  and `mise run tidy` to update module metadata. Generated-code
   changes need owning fixture/real-boundary checks; review generated diffs rather
   than editing outputs by hand.
 - Frontend: `mise run web-install` when needed, then
   `mise run --skip-deps web-check` for Ultracite lint and formatting,
   `mise run --skip-deps web-test -- <filter>` and
-  `mise run --skip-deps web-build` for typecheck/build.
+  `mise run web-build` for typecheck/build.
 - Storybook: use system `chromium` or `chromium-browser` on `PATH`, or install
   Playwright's bundled Chromium once with `mise run storybook-browser-install`.
   Use `mise run --skip-deps storybook-test -- <story-file>` for real-browser
@@ -165,7 +164,8 @@ change. Hosted comparisons are manual.
 
 Default local `test` and `validate` runs skip tests in `tests/agenteval`.
 The CI build/test matrix skips the module, but lint and vet still cover it.
-Run the scripted checks with `mise run test-module agenteval -- -tags=integration,e2e`.
+Run the scripted checks with
+`GO_PACKAGES='./tests/agenteval/...' mise run test -- -tags=integration`.
 
 ## Completion gate
 

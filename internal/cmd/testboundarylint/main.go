@@ -21,12 +21,6 @@ type diagnostic struct {
 	message string
 }
 
-const (
-	integrationLevel = "integration"
-	e2eLevel         = "e2e"
-	sharedLevel      = "shared"
-)
-
 func main() {
 	if err := checkTree(".", os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -92,43 +86,29 @@ func checkFile(path string, source []byte) []diagnostic {
 	if err != nil {
 		return []diagnostic{{path: path, line: 1, message: "parse Go source: " + err.Error()}}
 	}
-	level, problems := checkConstraints(path, positions, file)
-	report := func(line int, message string) {
-		problems = append(problems, diagnostic{path: path, line: line, message: message})
-	}
-	if ast.IsGenerated(file) {
+	tagged, problems := checkConstraints(path, positions, file)
+	if len(problems) != 0 || ast.IsGenerated(file) {
 		return problems
 	}
-	behavior := false
+	hasSuffix := strings.HasSuffix(path, "_integration_test.go") || strings.HasSuffix(path, "_e2e_test.go")
+	if tagged == hasSuffix {
+		return nil
+	}
 	for _, declaration := range file.Decls {
 		function, ok := declaration.(*ast.FuncDecl)
 		if ok && function.Recv == nil && isBehavior(function.Name.Name) {
-			behavior = true
-			break
+			message := "non-unit behavior requires //go:build integration and an _integration_test.go or _e2e_test.go suffix"
+			return []diagnostic{{path: path, line: 1, message: message}}
 		}
 	}
-	suffixLevel := ""
-	switch {
-	case strings.HasSuffix(path, "_integration_test.go"):
-		suffixLevel = integrationLevel
-	case strings.HasSuffix(path, "_e2e_test.go"):
-		suffixLevel = e2eLevel
-	}
-	if !behavior {
-		return problems
-	}
-	if level != suffixLevel || level == sharedLevel {
-		report(1, "behavior filename and build constraint must declare the same single level (unit is untagged)")
-	}
-	return problems
+	return nil
 }
 
-func checkConstraints(path string, positions *token.FileSet, file *ast.File) (string, []diagnostic) {
+func checkConstraints(path string, positions *token.FileSet, file *ast.File) (bool, []diagnostic) {
 	var problems []diagnostic
 	report := func(line int, message string) {
 		problems = append(problems, diagnostic{path: path, line: line, message: message})
 	}
-	level := ""
 	constraintCount := 0
 	for _, comment := range buildComments(file) {
 		line := positions.Position(comment.Pos()).Line
@@ -140,21 +120,20 @@ func checkConstraints(path string, positions *token.FileSet, file *ast.File) (st
 		if comment.Pos() > file.Package {
 			report(line, "build constraint must precede package declaration")
 		}
-		declared, valid := constraintLevel(expression)
-		if !valid {
-			report(line, "expected integration, e2e, or integration || e2e constraint")
+		tag, ok := expression.(*constraint.TagExpr)
+		if !ok || tag.Tag != "integration" {
+			report(line, "expected integration as the only build tag")
 		}
 		if constraint.IsGoBuild(comment.Text) {
 			constraintCount++
-			level = declared
-		} else if level != declared {
-			report(line, "legacy build constraint must match //go:build")
+		} else if constraintCount == 0 {
+			report(line, "legacy build constraint must follow //go:build integration")
 		}
 	}
 	if constraintCount > 1 {
 		report(1, "expected at most one //go:build constraint")
 	}
-	return level, problems
+	return constraintCount == 1, problems
 }
 
 func buildComments(file *ast.File) []*ast.Comment {
@@ -180,48 +159,4 @@ func isBehavior(name string) bool {
 		}
 	}
 	return false
-}
-
-func constraintLevel(expression constraint.Expr) (string, bool) {
-	if !hasOnlyLevelTags(expression) {
-		return "", false
-	}
-	values := [4]bool{}
-	for index := range values {
-		values[index] = expression.Eval(func(tag string) bool {
-			switch tag {
-			case integrationLevel:
-				return index&1 != 0
-			case e2eLevel:
-				return index&2 != 0
-			default:
-				return false
-			}
-		})
-	}
-	switch values {
-	case [4]bool{false, true, false, true}:
-		return integrationLevel, true
-	case [4]bool{false, false, true, true}:
-		return e2eLevel, true
-	case [4]bool{false, true, true, true}:
-		return sharedLevel, true
-	default:
-		return "", false
-	}
-}
-
-func hasOnlyLevelTags(expression constraint.Expr) bool {
-	switch expression := expression.(type) {
-	case *constraint.TagExpr:
-		return expression.Tag == integrationLevel || expression.Tag == e2eLevel
-	case *constraint.NotExpr:
-		return hasOnlyLevelTags(expression.X)
-	case *constraint.AndExpr:
-		return hasOnlyLevelTags(expression.X) && hasOnlyLevelTags(expression.Y)
-	case *constraint.OrExpr:
-		return hasOnlyLevelTags(expression.X) && hasOnlyLevelTags(expression.Y)
-	default:
-		return false
-	}
 }

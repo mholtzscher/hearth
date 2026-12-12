@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build integration
 
 package simulator_test // Exercises real Core, real SDK, and the simulator app end to end.
 

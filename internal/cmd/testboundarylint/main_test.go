@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// The approved boundary table is the oracle: fixtures may share tags, behavior
-// must name one level, and unit tests need no selector.
 func TestCheckFile(t *testing.T) {
 	t.Parallel()
 	const behavior = "package sample\nimport \"testing\"\nfunc TestBehavior(t *testing.T) {}\n"
@@ -22,58 +20,79 @@ func TestCheckFile(t *testing.T) {
 	}{
 		{name: "unit", path: "owner_test.go", source: behavior},
 		{name: "integration", path: "owner_integration_test.go", source: "//go:build integration\n\n" + behavior},
-		{name: "e2e", path: "owner_e2e_test.go", source: "//go:build e2e\n\n" + behavior},
-		{name: "missing tag", path: "owner_integration_test.go", source: behavior, want: "same single level"},
+		{name: "e2e", path: "owner_e2e_test.go", source: "//go:build integration\n\n" + behavior},
+		{
+			name:   "missing integration tag",
+			path:   "owner_integration_test.go",
+			source: behavior,
+			want:   "requires //go:build integration",
+		},
 		{
 			name:   "missing suffix",
 			path:   "owner_test.go",
 			source: "//go:build integration\n\n" + behavior,
-			want:   "same single level",
+			want:   "requires //go:build integration",
 		},
 		{
-			name:   "wrong level",
+			name:   "missing tag on e2e",
 			path:   "owner_e2e_test.go",
-			source: "//go:build integration\n\n" + behavior,
-			want:   "same single level",
+			source: behavior,
+			want:   "requires //go:build integration",
+		},
+		{
+			name:   "legacy e2e tag",
+			path:   "owner_e2e_test.go",
+			source: "//go:build e2e\n\n" + behavior,
+			want:   "expected integration",
 		},
 		{
 			name:   "shared behavior",
 			path:   "owner_integration_test.go",
 			source: "//go:build integration || e2e\n\n" + behavior,
-			want:   "same single level",
+			want:   "expected integration",
 		},
 		{name: "plain builder", path: "helpers_test.go", source: fixture},
 		{name: "integration fixture", path: "helpers_test.go", source: "//go:build integration\n\n" + fixture},
-		{name: "e2e fixture", path: "helpers_test.go", source: "//go:build e2e\n\n" + fixture},
-		{name: "shared fixture", path: "helpers_test.go", source: "//go:build e2e || integration\n\n" + fixture},
+		{
+			name:   "e2e fixture",
+			path:   "helpers_test.go",
+			source: "//go:build e2e\n\n" + fixture,
+			want:   "expected integration",
+		},
+		{
+			name:   "shared fixture",
+			path:   "helpers_test.go",
+			source: "//go:build e2e || integration\n\n" + fixture,
+			want:   "expected integration",
+		},
 		{name: "fixture suffix does not declare behavior", path: "helpers_integration_test.go", source: fixture},
 		{
 			name:   "setup",
 			path:   "setup_test.go",
-			source: "//go:build integration || e2e\n\npackage sample\nimport \"testing\"\nfunc TestMain(m *testing.M) {}\n",
+			source: "//go:build integration\n\npackage sample\nimport \"testing\"\nfunc TestMain(m *testing.M) {}\n",
 		},
 		{
 			name:   "benchmark",
 			path:   "owner_test.go",
 			source: "//go:build integration\n\npackage sample\nimport \"testing\"\nfunc BenchmarkOwner(b *testing.B) {}\n",
-			want:   "same single level",
+			want:   "requires //go:build integration",
 		},
 		{
 			name:   "example",
 			path:   "owner_test.go",
-			source: "//go:build e2e\n\npackage sample\nfunc ExampleOwner() {}\n",
-			want:   "same single level",
+			source: "//go:build integration\n\npackage sample\nfunc ExampleOwner() {}\n",
+			want:   "requires //go:build integration",
 		},
 		{
 			name:   "fuzz is behavior",
 			path:   "owner_test.go",
 			source: "//go:build integration\n\npackage sample\nimport \"testing\"\nfunc FuzzOwner(f *testing.F) {}\n",
-			want:   "same single level",
+			want:   "requires //go:build integration",
 		},
 		{
 			name:   "ordinary function",
 			path:   "helpers_test.go",
-			source: "//go:build integration || e2e\n\npackage sample\nfunc Testhelper() {}\n",
+			source: "//go:build integration\n\npackage sample\nfunc Testhelper() {}\n",
 		},
 		{
 			name:   "comment is not tag",
@@ -93,7 +112,7 @@ func TestCheckFile(t *testing.T) {
 		{
 			name:   "method is not entry point",
 			path:   "helpers_test.go",
-			source: "//go:build integration || e2e\n\npackage sample\ntype helper struct{}\nfunc (helper) TestMethod() {}\n",
+			source: "//go:build integration\n\npackage sample\ntype helper struct{}\nfunc (helper) TestMethod() {}\n",
 		},
 		{
 			name:   "generated fixture naming",
@@ -113,9 +132,9 @@ func TestCheckFile(t *testing.T) {
 			want:   "expected integration",
 		},
 		{
-			name:   "unreachable platform tag still requires extension",
+			name:   "redundant combined constraint",
 			path:   "owner_integration_test.go",
-			source: "//go:build integration || (integration && !integration && linux)\n\n" + behavior,
+			source: "//go:build integration || integration\n\n" + behavior,
 			want:   "expected integration",
 		},
 		{
@@ -142,12 +161,23 @@ func TestCheckFile(t *testing.T) {
 			source: "//go:build integration\n// +build integration\n\n" + behavior,
 		},
 		{
+			name:   "legacy only",
+			path:   "helpers_test.go",
+			source: "// +build integration\n\n" + fixture,
+			want:   "legacy build constraint",
+		},
+		{
 			name:   "legacy mismatch",
 			path:   "owner_integration_test.go",
 			source: "//go:build integration\n// +build e2e\n\n" + behavior,
-			want:   "legacy build constraint",
+			want:   "expected integration",
 		},
-		{name: "invalid Go", path: "owner_test.go", source: "not Go", want: "parse Go source"},
+		{
+			name:   "invalid Go",
+			path:   "owner_test.go",
+			source: "not Go",
+			want:   "parse Go source",
+		},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -184,7 +214,8 @@ func TestCheckTreeReportsInvalidSourceAndAcceptsCorrection(t *testing.T) {
 	if err := checkTree(root, &output); err == nil {
 		t.Fatal("untagged integration behavior passed repository check")
 	}
-	if !strings.Contains(output.String(), path+":1:") || !strings.Contains(output.String(), "same single level") {
+	if !strings.Contains(output.String(), path+":1:") ||
+		!strings.Contains(output.String(), "requires //go:build integration") {
 		t.Fatalf("missing actionable diagnostic: %q", output.String())
 	}
 	if err := os.WriteFile(path, []byte("//go:build integration\n\n"+source), 0o600); err != nil {

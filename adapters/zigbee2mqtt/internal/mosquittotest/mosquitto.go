@@ -1,4 +1,4 @@
-//go:build integration || e2e
+//go:build integration
 
 // Package mosquittotest starts a disposable real Mosquitto broker for this
 // adapter's MQTT transport integration tests.
