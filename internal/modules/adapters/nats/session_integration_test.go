@@ -17,7 +17,7 @@ import (
 
 func TestSessionServerMapsClaimHeartbeatAndRelease(t *testing.T) {
 	t.Parallel()
-	broker := natstest.StartServer(t)
+	broker := natstest.StartPlainServer(t)
 	connection, err := natsgo.Connect(broker.ClientURL())
 	if err != nil {
 		t.Fatal(err)

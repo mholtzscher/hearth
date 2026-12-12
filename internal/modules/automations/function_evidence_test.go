@@ -94,17 +94,36 @@ func TestFunctionEvidenceSchemaRejectsContradictions(t *testing.T) {
 		t.Fatal(err)
 	}
 	const common = `"step_id":"inspect","sequence":0,"kind":"function","started_at":"2026-10-23T00:00:00Z"`
-	for _, tail := range []string{
-		`"phase":"running","evidence":{"invocation_id":"afi_01980000-0000-7000-8000-000000000001","invocation_outcome":"succeeded"}`,
-		`"phase":"succeeded","evidence":{"invocation_id":"afi_01980000-0000-7000-8000-000000000001"}`,
-		`"phase":"failed","completed_at":"2026-10-23T00:00:00Z","evidence":{"invocation_id":"afi_01980000-0000-7000-8000-000000000001","reason_code":"function_contract_changed","invocation_outcome":"succeeded"}`,
-		`"phase":"interrupted","completed_at":"2026-10-23T00:00:00Z","evidence":{"invocation_id":"afi_01980000-0000-7000-8000-000000000001","reason_code":"core_restarted","catalog_revision":"afc_01980000-0000-7000-8000-000000000001"}`,
-	} {
+	const invocation = `"invocation_id":"afi_01980000-0000-7000-8000-000000000001"`
+	const completion = `"completed_at":"2026-10-23T00:00:00Z",`
+	const revision = `,"catalog_revision":"afc_01980000-0000-7000-8000-000000000001"`
+	const outcome = `,"invocation_outcome":"succeeded"`
+	const success = `"phase":"succeeded",` + completion + `"evidence":{` + invocation + revision + outcome + `}`
+	const failure = `"phase":"failed",` + completion + `"evidence":{` + invocation + revision +
+		`,"reason_code":"provider_refused","invocation_outcome":"failed"}`
+	validate := func(tail string) error {
+		t.Helper()
 		value, decodeErr := jsonschema.UnmarshalJSON(strings.NewReader("{" + common + "," + tail + "}"))
 		if decodeErr != nil {
 			t.Fatal(decodeErr)
 		}
-		if schema.Validate(value) == nil {
+		return schema.Validate(value)
+	}
+	for _, tail := range []string{success, failure} {
+		if validateErr := validate(tail); validateErr != nil {
+			t.Fatalf("valid evidence rejected: %s: %v", tail, validateErr)
+		}
+	}
+	for _, tail := range []string{
+		strings.Replace(success, completion, "", 1),
+		strings.Replace(success, revision, "", 1),
+		strings.Replace(success, outcome, "", 1),
+		strings.Replace(failure, `"invocation_outcome":"failed"`, `"invocation_outcome":"succeeded"`, 1),
+		`"phase":"running","evidence":{"invocation_id":"afi_01980000-0000-7000-8000-000000000001","invocation_outcome":"succeeded"}`,
+		`"phase":"failed","completed_at":"2026-10-23T00:00:00Z","evidence":{"invocation_id":"afi_01980000-0000-7000-8000-000000000001","reason_code":"function_contract_changed","invocation_outcome":"succeeded"}`,
+		`"phase":"interrupted","completed_at":"2026-10-23T00:00:00Z","evidence":{"invocation_id":"afi_01980000-0000-7000-8000-000000000001","reason_code":"core_restarted","catalog_revision":"afc_01980000-0000-7000-8000-000000000001"}`,
+	} {
+		if validate(tail) == nil {
 			t.Fatalf("contradictory evidence accepted: %s", tail)
 		}
 	}

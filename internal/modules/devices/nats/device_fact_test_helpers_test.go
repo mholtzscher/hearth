@@ -172,19 +172,15 @@ func (outbox *fakeDeviceFactOutbox) pendingIDs() []devices.DeviceFactID {
 	return identities
 }
 
-// recordingDeviceFactPublisher captures every publication and can fail, mark a
-// duplicate, or block one publication until the test releases it.
+// recordingDeviceFactPublisher captures every publication and can fail or stall it.
 type recordingDeviceFactPublisher struct {
-	change    *deviceFactChange
-	mutex     sync.Mutex
-	attempts  int
-	records   []recordedDeviceFactMessage
-	failures  int
-	failAll   bool
-	duplicate bool
-	ackStream string
-	block     chan struct{}
-	blocked   bool
+	change   *deviceFactChange
+	mutex    sync.Mutex
+	attempts int
+	records  []recordedDeviceFactMessage
+	failures int
+	failAll  bool
+	block    <-chan struct{}
 }
 
 type recordedDeviceFactMessage struct {
@@ -220,17 +216,10 @@ func (publisher *recordingDeviceFactPublisher) PublishMsg(
 		publisher.failures--
 	}
 	block := publisher.block
-	shouldBlock := publisher.blocked
-	duplicate := publisher.duplicate
-	stream := publisher.ackStream
 	publisher.mutex.Unlock()
 	publisher.change.signal()
 
-	if shouldBlock {
-		if block == nil {
-			<-ctx.Done()
-			return nil, ctx.Err()
-		}
+	if block != nil {
 		select {
 		case <-block:
 		case <-ctx.Done():
@@ -240,10 +229,7 @@ func (publisher *recordingDeviceFactPublisher) PublishMsg(
 	if shouldFail {
 		return nil, errors.New("device fact broker unavailable")
 	}
-	if stream == "" {
-		stream = DeviceFactStreamName
-	}
-	return &jetstream.PubAck{Stream: stream, Duplicate: duplicate}, nil
+	return &jetstream.PubAck{Stream: DeviceFactStreamName}, nil
 }
 
 func (publisher *recordingDeviceFactPublisher) failNext(count int) {
@@ -256,28 +242,6 @@ func (publisher *recordingDeviceFactPublisher) persistFailure(failing bool) {
 	publisher.mutex.Lock()
 	defer publisher.mutex.Unlock()
 	publisher.failAll = failing
-}
-
-func (publisher *recordingDeviceFactPublisher) reportDuplicates() {
-	publisher.mutex.Lock()
-	defer publisher.mutex.Unlock()
-	publisher.duplicate = true
-}
-
-func (publisher *recordingDeviceFactPublisher) acknowledgeInStream(name string) {
-	publisher.mutex.Lock()
-	defer publisher.mutex.Unlock()
-	publisher.ackStream = name
-}
-
-// holdAllPublications makes every publication wait on release until it is closed
-// or its context ends. A nil release holds each publication until its context
-// ends.
-func (publisher *recordingDeviceFactPublisher) holdAllPublications(release chan struct{}) {
-	publisher.mutex.Lock()
-	defer publisher.mutex.Unlock()
-	publisher.block = release
-	publisher.blocked = true
 }
 
 func (publisher *recordingDeviceFactPublisher) attemptCount() int {

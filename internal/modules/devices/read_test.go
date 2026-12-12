@@ -106,83 +106,101 @@ func (repository *readRepository) ListEntityStateHistory(
 
 func TestReadServiceValidatesPagesBeforeRepositoryCalls(t *testing.T) {
 	t.Parallel()
-	repository := newReadRepository()
-	service := newTestService(repository, nil, nil, Dependencies{})
 	invalidDeviceID := DeviceID("bad")
 	invalidEntityID := EntityID("bad")
 	invalidCommandID := CommandID("bad")
 
+	assertNoReads := func(t *testing.T, repository *readRepository) {
+		t.Helper()
+		if repository.getDeviceCalls != 0 || repository.getEntityCalls != 0 ||
+			repository.listEntityCalls != 0 || repository.listCommandsCalls != 0 {
+			t.Fatalf(
+				"repository calls = device %d, entity %d, entities %d, commands %d",
+				repository.getDeviceCalls, repository.getEntityCalls,
+				repository.listEntityCalls, repository.listCommandsCalls,
+			)
+		}
+	}
+
 	for _, test := range []struct {
 		name string
-		call func() error
+		call func(*Service) error
 	}{
-		{"device limit", func() error {
+		{"device limit", func(service *Service) error {
 			_, err := service.ListDevices(context.Background(), ListDevicesParams{Limit: 0})
 			return err
 		}},
-		{"device position", func() error {
+		{"device position", func(service *Service) error {
 			_, err := service.ListDevices(context.Background(), ListDevicesParams{AfterID: &invalidDeviceID, Limit: 1})
 			return err
 		}},
-		{"device entity limit", func() error {
+		{"device entity limit", func(service *Service) error {
 			_, err := service.GetDevice(context.Background(), GetDeviceParams{ID: commandTestDeviceID})
 			return err
 		}},
-		{"device entity position", func() error {
+		{"device entity position", func(service *Service) error {
 			_, err := service.GetDevice(context.Background(), GetDeviceParams{
 				ID: commandTestDeviceID, AfterEntityID: &invalidEntityID, EntityLimit: 1,
 			})
 			return err
 		}},
-		{"entity filter", func() error {
+		{"entity filter", func(service *Service) error {
 			_, err := service.ListEntities(context.Background(), ListEntitiesParams{DeviceID: &invalidDeviceID, Limit: 1})
 			return err
 		}},
-		{"entity position", func() error {
+		{"entity position", func(service *Service) error {
 			_, err := service.ListEntities(context.Background(), ListEntitiesParams{AfterID: &invalidEntityID, Limit: 1})
 			return err
 		}},
-		{"partial command position", func() error {
-			now := time.Now()
-			_, err := service.ListEntityCommands(context.Background(), ListEntityCommandsParams{EntityID: commandTestEntityID, BeforeRequestedAt: &now, Limit: 1})
-			return err
-		}},
-		{"partial household command position", func() error {
-			now := time.Now()
-			_, err := service.ListCommands(context.Background(), ListCommandsParams{BeforeRequestedAt: &now, Limit: 1})
-			return err
-		}},
-		{"household command entity filter", func() error {
+		{"household command entity filter", func(service *Service) error {
 			_, err := service.ListCommands(context.Background(), ListCommandsParams{EntityID: &invalidEntityID, Limit: 1})
 			return err
 		}},
-		{"household command status filter", func() error {
+		{"household command status filter", func(service *Service) error {
 			status := CommandStatus("exploded")
 			_, err := service.ListCommands(context.Background(), ListCommandsParams{Status: &status, Limit: 1})
 			return err
 		}},
-		{"household command limit", func() error {
+		{"household command limit", func(service *Service) error {
 			_, err := service.ListCommands(context.Background(), ListCommandsParams{Limit: 0})
-			return err
-		}},
-		{"invalid command position", func() error {
-			now := time.Now()
-			_, err := service.ListEntityCommands(context.Background(), ListEntityCommandsParams{EntityID: commandTestEntityID, BeforeRequestedAt: &now, BeforeID: &invalidCommandID, Limit: 1})
 			return err
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			if err := test.call(); !errors.Is(err, ErrInvalidPage) {
+			repository := newReadRepository()
+			service := newTestService(repository, nil, nil, Dependencies{})
+			if err := test.call(service); !errors.Is(err, ErrInvalidPage) {
 				t.Fatalf("error = %v, want ErrInvalidPage", err)
 			}
+			assertNoReads(t, repository)
 		})
 	}
-	if repository.getDeviceCalls != 0 || repository.listEntityCalls != 0 || repository.listCommandsCalls != 0 {
-		t.Fatalf(
-			"repository calls = device %d, entities %d, commands %d",
-			repository.getDeviceCalls, repository.listEntityCalls, repository.listCommandsCalls,
-		)
+	for _, cursor := range []struct {
+		name string
+		at   *time.Time
+		id   *CommandID
+	}{
+		{"timestamp only", new(time.Unix(1, 0)), nil},
+		{"ID only", nil, new(commandTestID)},
+		{"zero timestamp", new(time.Time), new(commandTestID)},
+		{"invalid ID", new(time.Unix(1, 0)), &invalidCommandID},
+	} {
+		t.Run(cursor.name, func(t *testing.T) {
+			t.Parallel()
+			repository := newReadRepository()
+			service := newTestService(repository, nil, nil, Dependencies{})
+			_, entityErr := service.ListEntityCommands(t.Context(), ListEntityCommandsParams{
+				EntityID: commandTestEntityID, BeforeRequestedAt: cursor.at, BeforeID: cursor.id, Limit: 1,
+			})
+			_, householdErr := service.ListCommands(t.Context(), ListCommandsParams{
+				BeforeRequestedAt: cursor.at, BeforeID: cursor.id, Limit: 1,
+			})
+			if !errors.Is(entityErr, ErrInvalidPage) || !errors.Is(householdErr, ErrInvalidPage) {
+				t.Fatalf("entity/household errors = %v/%v, want ErrInvalidPage for both", entityErr, householdErr)
+			}
+			assertNoReads(t, repository)
+		})
 	}
 }
 
@@ -190,7 +208,6 @@ func TestReadServiceReturnsOwnedDataAndNormalizesCommandPosition(t *testing.T) {
 	t.Parallel()
 	sourceUpdatedAt := time.Date(2026, 8, 25, 10, 0, 0, 0, time.UTC)
 	completedAt := sourceUpdatedAt.Add(time.Second)
-	failure := CommandFailureOutcomeTimeout
 	repository := newReadRepository()
 	repository.entity = EntityWithState{
 		Entity: Entity{ID: commandTestEntityID, DeviceID: commandTestDeviceID, Support: EntitySupport(`{"state":{}}`)},
@@ -203,7 +220,7 @@ func TestReadServiceReturnsOwnedDataAndNormalizesCommandPosition(t *testing.T) {
 	repository.entitiesPage = Page[EntityWithState]{Items: []EntityWithState{repository.entity}, HasMore: true}
 	repository.command = CommandRecord{
 		ID: commandTestID, EntityID: commandTestEntityID, Parameters: CommandParameters(`{"value":true}`),
-		CompletedAt: &completedAt, FailureCode: &failure,
+		Status: CommandStatusOutcomeTimeout, CompletedAt: &completedAt, FailureCode: new(CommandFailureOutcomeTimeout),
 	}
 	repository.commandPage = Page[CommandRecord]{Items: []CommandRecord{repository.command}}
 	service := newTestService(repository, nil, nil, Dependencies{})
@@ -251,7 +268,7 @@ func TestReadServiceReturnsOwnedDataAndNormalizesCommandPosition(t *testing.T) {
 	*commands.Items[0].CompletedAt = time.Time{}
 	*commands.Items[0].FailureCode = CommandFailureInternalError
 	if string(repository.command.Parameters) != `{"value":true}` || repository.command.CompletedAt.IsZero() ||
-		*repository.command.FailureCode != failure {
+		*repository.command.FailureCode != CommandFailureOutcomeTimeout {
 		t.Fatal("ListEntityCommands result aliases repository data")
 	}
 }
@@ -259,17 +276,16 @@ func TestReadServiceReturnsOwnedDataAndNormalizesCommandPosition(t *testing.T) {
 func TestListCommandsSkipsParentCheckAndReturnsOwnedData(t *testing.T) {
 	t.Parallel()
 	completedAt := time.Date(2026, 8, 25, 10, 0, 1, 0, time.UTC)
-	failure := CommandFailureOutcomeTimeout
 	repository := newReadRepository()
 	repository.command = CommandRecord{
 		ID: commandTestID, EntityID: commandTestEntityID, Parameters: CommandParameters(`{"value":true}`),
-		CompletedAt: &completedAt, FailureCode: &failure,
+		Status: CommandStatusOutcomeTimeout, CompletedAt: &completedAt, FailureCode: new(CommandFailureOutcomeTimeout),
 	}
 	repository.commandPage = Page[CommandRecord]{Items: []CommandRecord{repository.command}}
 	service := newTestService(repository, nil, nil, Dependencies{})
 
 	position := time.Date(2026, 8, 25, 5, 0, 0, 0, time.FixedZone("offset", -5*60*60))
-	status := CommandStatusSatisfied
+	status := CommandStatusOutcomeTimeout
 	commands, err := service.ListCommands(context.Background(), ListCommandsParams{
 		EntityID: new(commandTestEntityID), Status: &status,
 		BeforeRequestedAt: &position, BeforeID: new(commandTestID), Limit: 1,
@@ -294,12 +310,12 @@ func TestListCommandsSkipsParentCheckAndReturnsOwnedData(t *testing.T) {
 	*commands.Items[0].CompletedAt = time.Time{}
 	*commands.Items[0].FailureCode = CommandFailureInternalError
 	if string(repository.command.Parameters) != `{"value":true}` || repository.command.CompletedAt.IsZero() ||
-		*repository.command.FailureCode != failure {
+		*repository.command.FailureCode != CommandFailureOutcomeTimeout {
 		t.Fatal("ListCommands result aliases repository data")
 	}
 }
 
-func TestEntityReadsPreservePersistedAvailabilityDuringReadinessPause(t *testing.T) {
+func TestEntityReadsPreservePersistedAvailability(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 8, 29, 15, 0, 0, 0, time.UTC)
 	repository := newReadRepository()
@@ -308,7 +324,7 @@ func TestEntityReadsPreservePersistedAvailabilityDuringReadinessPause(t *testing
 		State:  &State{EntityID: commandTestEntityID, Value: Value(`true`)},
 		Availability: EntityAvailability{
 			Status: EntityAvailabilityAvailable, Source: "entity_report",
-			Since: now.Add(-time.Minute), EvidenceAt: now.Add(-time.Minute),
+			Since: now.Add(-2 * time.Minute), EvidenceAt: now.Add(-time.Minute),
 		},
 	}
 	service := newTestService(repository, nil, nil, Dependencies{Now: func() time.Time { return now }})
@@ -318,8 +334,10 @@ func TestEntityReadsPreservePersistedAvailabilityDuringReadinessPause(t *testing
 		t.Fatal(err)
 	}
 	if view.State == nil || string(view.State.Value) != "true" ||
-		view.Availability.Status != EntityAvailabilityAvailable || view.Availability.Source != "entity_report" {
-		t.Fatalf("paused Entity view = %#v", view)
+		view.Availability.Status != EntityAvailabilityAvailable || view.Availability.Source != "entity_report" ||
+		!view.Availability.Since.Equal(now.Add(-2*time.Minute)) ||
+		!view.Availability.EvidenceAt.Equal(now.Add(-time.Minute)) {
+		t.Fatalf("Entity view = %#v", view)
 	}
 }
 

@@ -13,6 +13,8 @@ type scriptedFunctions struct {
 	outcome       adapters.Evidence
 	validationErr error
 	invokeErr     error
+	retainOnError bool
+	reads         int
 	readErr       error
 	changeRead    func(*adapters.Invocation)
 	onInvoke      func(adapters.ReservedInvokeInput)
@@ -60,7 +62,7 @@ func (stub *scriptedFunctions) InvokeReserved(
 	if stub.onInvoke != nil {
 		stub.onInvoke(input)
 	}
-	if stub.invokeErr != nil {
+	if stub.invokeErr != nil && !stub.retainOnError {
 		return adapters.Invocation{}, stub.invokeErr
 	}
 	arguments, err := functionschema.NormalizeObject(input.Arguments)
@@ -81,10 +83,14 @@ func (stub *scriptedFunctions) InvokeReserved(
 		Deadline:   start.Add(time.Second),
 		Completion: &adapters.Completion{At: start, Evidence: stub.outcome},
 	}
+	if stub.invokeErr != nil {
+		return adapters.Invocation{}, stub.invokeErr
+	}
 	return stub.invocation, nil
 }
 
 func (stub *scriptedFunctions) GetInvocation(_ context.Context, id adapters.InvocationID) (adapters.Invocation, error) {
+	stub.reads++
 	if stub.readErr != nil {
 		return adapters.Invocation{}, stub.readErr
 	}

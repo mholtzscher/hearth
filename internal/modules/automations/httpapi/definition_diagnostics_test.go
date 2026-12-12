@@ -52,17 +52,19 @@ func TestDefinitionDiagnosticsLocateHTTPRequestsWithoutValues(t *testing.T) {
 
 func TestDefinitionDiagnosticPathsDoNotEchoInvalidNames(t *testing.T) {
 	t.Parallel()
-	for _, fields := range []string{
-		`,"variables_expr":{"SENSITIVE/invalid":"true"}`,
-		`,"SENSITIVE-property":{"secret":true}`,
-		`,"conditions":{"id":"SENSITIVE/invalid","kind":"entity_state","entity_id":"ent_01890f47-7a6b-7c4d-8e9f-0123456789ab","value_pointer":"","operator":"eq","operand":true}`,
+	for _, test := range []struct {
+		name, fields, code, path string
+	}{
+		{"variable", `,"variables_expr":{"SENSITIVE/invalid":"true"}`, "invalid_definition", ""},
+		{"property", `,"SENSITIVE-property":{"secret":true}`, "unknown_property", ""},
+		{"condition", `,"conditions":{"id":"SENSITIVE/invalid","kind":"entity_state","entity_id":"ent_01890f47-7a6b-7c4d-8e9f-0123456789ab","value_pointer":"","operator":"eq","operand":true}`, "invalid_definition", "/conditions/id"},
 	} {
-		t.Run(fields, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			router := echo.New()
 			api := humaecho.New(router, huma.DefaultConfig("Privacy", "test"))
 			Register(api, nil, nil)
-			body := `{"name":"Valid","enabled":true,"triggers":[{"id":"tick","kind":"cron","expression":"* * * * *"}],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]` + fields + `}`
+			body := `{"name":"Valid","enabled":true,"triggers":[{"id":"tick","kind":"cron","expression":"* * * * *"}],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]` + test.fields + `}`
 			request := httptest.NewRequest(http.MethodPost, "/automations", strings.NewReader(body))
 			request.Header.Set("Content-Type", jsonContentType)
 			response := httptest.NewRecorder()
@@ -74,8 +76,13 @@ func TestDefinitionDiagnosticPathsDoNotEchoInvalidNames(t *testing.T) {
 			if err := json.Unmarshal(response.Body.Bytes(), &problem); err != nil {
 				t.Fatal(err)
 			}
-			if problem["diagnostics"] == nil {
+			diagnostics, ok := problem["diagnostics"].([]any)
+			if !ok || len(diagnostics) == 0 {
 				t.Fatalf("missing safe diagnostic: %s", response.Body.String())
+			}
+			first, ok := diagnostics[0].(map[string]any)
+			if !ok || first["code"] != test.code || first["path"] != test.path {
+				t.Fatalf("diagnostics = %v, want %s at %q", diagnostics, test.code, test.path)
 			}
 			if err := automationErrorSchema(
 				t,

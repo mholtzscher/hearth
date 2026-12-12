@@ -5,6 +5,7 @@ package automations_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -134,12 +135,25 @@ func TestUnconditionedAdmissionNeverReadsState(t *testing.T) {
 	// Any State read would fail the admission, which proves none happened.
 	scripted.setEntityStateSnapshotError(errors.New("State must not be read"))
 
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	scripted.block = release
+	scripted.onStart = func(devices.CommandInput) { once.Do(func() { close(started) }) }
+	defer waitForRuns(t, service)
+	defer close(release)
+
 	fresh, err := service.ReceiveDeviceFact(context.Background(), newObservationFact(t, entity, runtimeTestNow))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if fresh.StartedRuns != 1 {
 		t.Fatalf("unconditioned outcome = %#v, want one Run", fresh)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first Command never started")
 	}
 	busy, err := service.ReceiveDeviceFact(context.Background(), newObservationFact(t, entity, runtimeTestNow))
 	if err != nil {
@@ -229,7 +243,18 @@ func TestManualAdmissionBypassSkipsStateAndRepeatsStayDistinct(t *testing.T) {
 	record := createRuntimeAutomation(t, service, admissionDefinitionFor(
 		t, entity, admissionConditionTree(conditionEntity, "30"),
 	))
-	scripted.setEntityStateSnapshotError(errors.New("State must not be read for a bypass"))
+	scripted.setEntityStateSnapshotError(errors.New("State must not be read without evaluation"))
+
+	plain := createRuntimeAutomation(t, service, runtimeDefinitionFor(t, newEntityID(t)))
+	if _, err := service.StartManualRun(context.Background(), automations.ManualRunInput{
+		AutomationID: plain.ID,
+	}); err != nil {
+		t.Fatalf("unconditioned manual admission = %v", err)
+	}
+	waitForRuns(t, service)
+	if reads := scripted.snapshotRequests(); len(reads) != 0 {
+		t.Fatalf("unconditioned manual admission read State: %v", reads)
+	}
 
 	run, err := service.StartManualRun(context.Background(), automations.ManualRunInput{
 		AutomationID: record.ID, BypassConditions: true,
@@ -237,6 +262,7 @@ func TestManualAdmissionBypassSkipsStateAndRepeatsStayDistinct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bypassed manual admission = %v, want a committed Run", err)
 	}
+	waitForRuns(t, service)
 	if run.ConditionDecision.DecisionMode() != automations.ConditionDecisionBypassed ||
 		!run.ConditionDecision.BypassRequested() {
 		t.Fatalf("bypassed Run decision = %#v", run.ConditionDecision)
@@ -244,7 +270,6 @@ func TestManualAdmissionBypassSkipsStateAndRepeatsStayDistinct(t *testing.T) {
 	if reads := scripted.snapshotRequests(); len(reads) != 0 {
 		t.Fatalf("bypass read State: %v", reads)
 	}
-	waitForRuns(t, service)
 
 	// Repeated blocked manual requests create distinct Skips with no Fact.
 	scripted.setEntityStateSnapshotError(nil)
@@ -256,33 +281,15 @@ func TestManualAdmissionBypassSkipsStateAndRepeatsStayDistinct(t *testing.T) {
 	if first == second {
 		t.Fatalf("repeated blocked manual requests reused Skip %s", first)
 	}
+	for _, id := range []automations.SkipID{first, second} {
+		skip := skipEntry(historyEntry(t, service, record.ID, string(id)))
+		if skip == nil || skip.ID != id || skip.Reason != automations.SkipConditionsFalse ||
+			automations.CauseSource(skip.Cause) != automations.RunSourceManual || causeFact(skip.Cause) != nil {
+			t.Fatalf("committed manual Skip %s = %#v", id, skip)
+		}
+	}
 	if calls := observing.listEnabledCalls.Load(); calls != 0 {
 		t.Fatalf("manual admissions called ListEnabledAutomations %d times, want 0", calls)
-	}
-}
-
-// An unconditioned manual admission does not need a State snapshot or an
-// enabled-definition list read, even though it still pre-reads its own definition.
-func TestManualAdmissionWithoutConditionsSkipsSnapshotAndEnabledList(t *testing.T) {
-	t.Parallel()
-	scripted := newScriptedDevices()
-	database := openAutomationDatabase(t)
-	base := newAutomationRepository(t, database)
-	observing := &observingAdmissionRepository{Repository: base}
-	service := automations.NewService(observing, scripted, runtimeTestDependencies())
-	record := createRuntimeAutomation(t, service, runtimeDefinitionFor(t, newEntityID(t)))
-	scripted.setEntityStateSnapshotError(errors.New("State must not be read for unconditioned manual admission"))
-
-	if _, err := service.StartManualRun(context.Background(), automations.ManualRunInput{
-		AutomationID: record.ID,
-	}); err != nil {
-		t.Fatalf("unconditioned manual admission = %v", err)
-	}
-	if reads := scripted.snapshotRequests(); len(reads) != 0 {
-		t.Fatalf("unconditioned manual admission read State: %v", reads)
-	}
-	if calls := observing.listEnabledCalls.Load(); calls != 0 {
-		t.Fatalf("unconditioned manual admission called ListEnabledAutomations %d times", calls)
 	}
 }
 
@@ -300,7 +307,8 @@ func TestConditionStateCorruptionLogsFixedDiagnosticAndRetainsFact(t *testing.T)
 	record := createRuntimeAutomation(t, service, admissionDefinitionFor(
 		t, entity, admissionConditionTree(conditionEntity, "30"),
 	))
-	scripted.setEntityStateSnapshotError(devices.ErrEntityStateSnapshotCorrupt)
+	const marker = "private-state-marker"
+	scripted.setEntityStateSnapshotError(fmt.Errorf("%s: %w", marker, devices.ErrEntityStateSnapshotCorrupt))
 	fact := newObservationFact(t, entity, runtimeTestNow)
 
 	if _, err := service.ReceiveDeviceFact(context.Background(), fact); !errors.Is(
@@ -312,7 +320,9 @@ func TestConditionStateCorruptionLogsFixedDiagnosticAndRetainsFact(t *testing.T)
 	if len(events) != 1 {
 		t.Fatalf("condition_state_corrupt events = %d, want 1:\n%s", len(events), writer.output())
 	}
-	if strings.Contains(writer.output(), string(conditionEntity)) {
+	requireAutomationLogField(t, events[0], "level", "ERROR")
+	requireAutomationLogField(t, events[0], "msg", "automation condition state is corrupt")
+	if strings.Contains(writer.output(), marker) || strings.Contains(writer.output(), string(conditionEntity)) {
 		t.Fatalf("corruption diagnostic exposed state evidence:\n%s", writer.output())
 	}
 	if history := listHistory(t, service, record.ID); len(history) != 0 {
@@ -330,6 +340,7 @@ func TestConditionStateCorruptionLogsFixedDiagnosticAndRetainsFact(t *testing.T)
 	scripted.setEntityStateSnapshot(admissionSnapshot(
 		admissionState(t, conditionEntity, `{"level":10}`, runtimeTestNow),
 	))
+	defer waitForRuns(t, service)
 	outcome, err := service.ReceiveDeviceFact(context.Background(), fact)
 	if err != nil {
 		t.Fatal(err)
@@ -468,23 +479,7 @@ func TestDrainJoinsConditionSnapshotRead(t *testing.T) {
 		t.Fatal("the Condition State read never started")
 	}
 
-	service.StopAdmission()
-	waited := make(chan error, 1)
-	go func() { waited <- service.Drain(context.Background()) }()
-	select {
-	case err := <-waited:
-		t.Fatalf("Drain returned while the Condition State read was in flight: %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(release)
-	select {
-	case err := <-waited:
-		if err != nil {
-			t.Fatalf("Drain = %v, want nil", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Drain did not join the admitted Run")
-	}
+	requireDrainJoinsAdmission(t, service, release)
 	if err := <-admitted; err != nil {
 		t.Fatalf("ReceiveDeviceFact = %v, want a committed admission", err)
 	}

@@ -175,7 +175,30 @@ func TestTransactionReportsFinalizedRunsOnlyAfterCommit(t *testing.T) {
 	if len(reported) != 0 {
 		t.Fatalf("rollback reported Runs: %#v", reported)
 	}
-	if err := repo.transaction(t.Context(), func(_ *dbsqlc.Queries, collector *runCollector) error {
+	// The insert succeeds; the deferred reference fails only when Commit runs.
+	for _, statement := range []string{
+		`CREATE TABLE report_guard (id INTEGER PRIMARY KEY, parent INTEGER REFERENCES report_guard(id) DEFERRABLE INITIALLY DEFERRED)`,
+		`CREATE TRIGGER fail_report_commit AFTER INSERT ON automation_definition_revisions
+			BEGIN INSERT INTO report_guard VALUES (1, 2); END`,
+	} {
+		if _, err := database.ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	actionFinished := false
+	err := repo.transaction(t.Context(), func(q *dbsqlc.Queries, collector *runCollector) error {
+		collector.Add(rolledBack)
+		if insertErr := insertTransactionRevision(t.Context(), q); insertErr != nil {
+			return insertErr
+		}
+		actionFinished = true
+		return nil
+	})
+	if !actionFinished || err == nil || len(reported) != 0 {
+		t.Fatalf("action finished=%v, commit error=%v, reported=%#v", actionFinished, err, reported)
+	}
+	assertTransactionRows(t, database, 0)
+	if err = repo.transaction(t.Context(), func(_ *dbsqlc.Queries, collector *runCollector) error {
 		collector.Add(committed)
 		return nil
 	}); err != nil {

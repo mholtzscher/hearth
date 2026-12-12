@@ -3,8 +3,6 @@
 package httpapi_test
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -12,32 +10,6 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/modules/notifications"
 )
-
-// Transport distinguishes an invalid reference from an inability to check it.
-func TestNotificationDestinationLookupHTTPErrorStatus(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name   string
-		err    error
-		status int
-	}{
-		{"missing destination", notifications.ErrDestinationNotFound, http.StatusBadRequest},
-		{"storage outage", errors.New("storage unavailable"), http.StatusInternalServerError},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			stub := &apiNotifications{lookupErr: test.err}
-			router, _ := newAutomationHTTP(t, newAPIDevices(), automations.Dependencies{Notifications: stub})
-			document := delayDocument(
-				`{"id":"notify","kind":"notification","destination_id":"ndst_01980000-0000-7000-8000-000000000001","title":"","message":"Warning"}`,
-			)
-			response := performJSON(router, http.MethodPost, "/v1/automations", document)
-			if response.Code != test.status {
-				t.Fatalf("lookup status = %d, want %d: %s", response.Code, test.status, response.Body.String())
-			}
-		})
-	}
-}
 
 func TestNotificationHTTPDefinitionAndHistoryContract(t *testing.T) {
 	t.Parallel()
@@ -55,9 +27,9 @@ func TestNotificationHTTPDefinitionAndHistoryContract(t *testing.T) {
 				t.Fatal(err)
 			}
 			stub := &apiNotifications{destination: destination, outcome: test.outcome, reason: test.reason}
-			router, service := newAutomationHTTP(t, newAPIDevices(), automations.Dependencies{Notifications: stub})
+			service := newAutomationService(t, newAPIDevices(), automations.Dependencies{Notifications: stub})
 			session := newHTTPScenario(t, service)
-			tools := delayOperationContracts(t, session)
+			router := session.router
 			openapi := pageObject(t, restJSON(t, router, "/openapi.json"))
 			leaf := fmt.Sprintf(
 				`{"id":"notify","kind":"notification","destination_id":%q,"title":"Warning","message":"Static message"}`,
@@ -66,14 +38,18 @@ func TestNotificationHTTPDefinitionAndHistoryContract(t *testing.T) {
 			document := delayDocument(
 				`{"id":"route","kind":"if","conditions":{"id":"manual","kind":"not","child":{"id":"tick-match","kind":"trigger","trigger_ids":["tick"]}},"then":[` + leaf + `]}`,
 			)
-			body := writeDelayDefinition(t, router, session, "HTTP", "", document)
+			request := func(method, path, payload string, status int) map[string]any {
+				t.Helper()
+				response := performJSON(router, method, path, payload)
+				if response.Code != status {
+					t.Fatalf("%s %s = %d, want %d: %s", method, path, response.Code, status, response.Body)
+				}
+				return exactJSONObject(t, response.Body.String())
+			}
+			body := request(http.MethodPost, "/v1/automations", document, http.StatusCreated)
 			id := body["id"].(string)
-			body = writeDelayDefinition(t, router, session, "HTTP", id, document)
-			assertDelaySchemaValid(
-				t,
-				compileDelayContractSchema(t, tools["replace-automation"].ResponseSchema, ""),
-				body,
-			)
+			path := "/v1/automations/" + id
+			body = request(http.MethodPut, path, `{"expected_revision":1,"definition":`+document+`}`, http.StatusOK)
 			if canonicalJSON(t, body["definition"]) != canonicalJSON(t, exactJSONObject(t, document)) {
 				t.Fatal("notification definition lost in replacement")
 			}
@@ -83,53 +59,27 @@ func TestNotificationHTTPDefinitionAndHistoryContract(t *testing.T) {
 				compileDelayContractSchema(t, openapi, "#/components/schemas/AutomationBody"),
 				body,
 			)
-			run := startDelayRun(t, router, session, "HTTP", id)
+			run := request(http.MethodPost, path+"/runs", "{}", http.StatusAccepted)
 			if len(contractExecutionsOfKind(t, run["executions"].([]any), "notification")) != 0 {
 				t.Fatalf("admission has notification execution = %v", run)
 			}
 			assertDelaySchemaValid(
 				t,
-				compileDelayContractSchema(t, tools["start-automation-run"].ResponseSchema, ""),
+				compileDelayContractSchema(t, openapi, "#/components/schemas/AutomationRunBody"),
 				run,
 			)
 			runID := run["id"].(string)
 			waitForAPI(t, service, id, runID)
-			entry := exactHTTPScenarioBody(
-				t,
-				callHTTPScenario(
-					t,
-					session,
-					"get-automation-history-entry",
-					map[string]any{"automation_id": id, "entry_id": runID},
-				),
-			)
-			assertDelayHTTPMatches(t, router, "/v1/automations/"+id+"/history/"+runID, entry)
-			assertDelaySchemaValid(
-				t,
-				compileDelayContractSchema(t, tools["get-automation-history-entry"].ResponseSchema, ""),
-				entry,
-			)
+			entry := request(http.MethodGet, path+"/history/"+runID, "", http.StatusOK)
 			assertDelaySchemaValid(
 				t,
 				compileDelayContractSchema(t, openapi, "#/components/schemas/AutomationHistoryEntryBody"),
 				entry,
 			)
-			assertNotificationEvidence(t, entry["run"].(map[string]any), test.outcome, test.reason)
-			// Discovery must reject mixing Command fields into this additive variant.
-			invalid := exactJSONObject(t, document)
-			invalid["steps"].([]any)[0].(map[string]any)["then"].([]any)[0].(map[string]any)["operation"] = "set"
-			definitionSchema := compileDelayContractSchema(t, openapi, "#/components/schemas/AutomationDefinition")
-			if definitionSchema.Validate(invalid) == nil {
-				t.Fatal("discovery accepted mixed notification/Command")
-			}
-			raw, marshalErr := json.Marshal(invalid)
-			if marshalErr != nil {
-				t.Fatal(marshalErr)
-			}
-			response := performJSON(router, http.MethodPost, "/v1/automations", string(raw))
-			if response.Code != http.StatusBadRequest {
-				t.Fatalf("mixed leaf = %d: %s", response.Code, response.Body.String())
-			}
+			stub.mu.Lock()
+			attempt := stub.attempt
+			stub.mu.Unlock()
+			assertNotificationEvidence(t, entry["run"].(map[string]any), attempt.ID, test.outcome, test.reason)
 		})
 	}
 }

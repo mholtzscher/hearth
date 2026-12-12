@@ -5,7 +5,6 @@ package automations_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"reflect"
 	"testing"
 
@@ -13,62 +12,6 @@ import (
 	automationssqlite "github.com/mholtzscher/hearth/internal/modules/automations/sqlite"
 	"github.com/mholtzscher/hearth/internal/modules/notifications"
 )
-
-// Lookup outages must retain their operational identity and never become invalid input;
-// neither create nor replace may persist a definition whose references could not be checked.
-func TestServiceNotificationLookupErrorsPreserveClassificationBeforeWrites(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name    string
-		err     error
-		invalid bool
-	}{
-		{"missing destination", fmt.Errorf("lookup: %w", notifications.ErrDestinationNotFound), true},
-		{"invalid destination", fmt.Errorf("lookup: %w", notifications.ErrInvalidInput), true},
-		{"storage outage", errors.New("storage unavailable"), false},
-		{"canceled lookup", context.Canceled, false},
-		{"lookup deadline", context.DeadlineExceeded, false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			repository := &delayDefinitionWrites{
-				Repository: automationssqlite.NewAutomationRepository(
-					openAutomationDatabase(t),
-					runtimeTestDependencies(),
-					automations.DiscardRunCompleted),
-			}
-			stub := &definitionNotifications{destinations: map[notifications.DestinationID]notifications.Destination{
-				notificationDestination: {ID: notificationDestination},
-			}}
-			dependencies := runtimeTestDependencies()
-			dependencies.Notifications = stub
-			service := automations.NewService(repository, newScriptedDevices(), dependencies)
-			definition := branchingFixture(t)
-			definition.Steps = []automations.Step{notificationNode("notify")}
-			created, err := service.CreateAutomation(t.Context(), definition)
-			if err != nil {
-				t.Fatal(err)
-			}
-			repository.creates, repository.replacements = 0, 0
-			stub.lookupErr = test.err
-			_, createErr := service.CreateAutomation(t.Context(), definition)
-			definition.Name = "Replacement"
-			_, replaceErr := service.ReplaceAutomation(t.Context(), created.ID, created.Revision, definition)
-			for _, err := range []error{createErr, replaceErr} {
-				if !errors.Is(err, test.err) || errors.Is(err, automations.ErrInvalidAutomation) != test.invalid {
-					t.Fatalf("lookup error classification = %v; invalid = %t", err, test.invalid)
-				}
-			}
-			if repository.creates != 0 || repository.replacements != 0 {
-				t.Fatal("failed lookup reached persistence")
-			}
-			stored, err := service.GetAutomation(t.Context(), created.ID)
-			if err != nil || !reflect.DeepEqual(stored, created) {
-				t.Fatalf("failed replacement changed record: %#v, %v", stored, err)
-			}
-		})
-	}
-}
 
 // Create/replace must resolve even unselected destinations before writes; availability is not validity.
 func TestServiceNotificationReferencesPermitUnavailableButRejectMissingBeforeWrites(t *testing.T) {

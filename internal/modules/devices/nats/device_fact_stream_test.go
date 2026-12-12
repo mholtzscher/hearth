@@ -25,6 +25,7 @@ func assertDeviceFactStreamMatchesPinnedSettings(t *testing.T, config jetstream.
 		{"max age", config.MaxAge, 7 * 24 * time.Hour},
 		{"max bytes", config.MaxBytes, int64(1 << 30)},
 		{"max messages", config.MaxMsgs, int64(-1)},
+		{"max messages per subject", config.MaxMsgsPerSubject, int64(-1)},
 		{"max message size", config.MaxMsgSize, int32(-1)},
 		{"discard", config.Discard, jetstream.DiscardOld},
 		{"duplicate window", config.Duplicates, 2 * time.Hour},

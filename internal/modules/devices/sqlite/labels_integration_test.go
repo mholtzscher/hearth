@@ -351,6 +351,8 @@ func TestEntitySelectorMatchesEveryLabelAndAnyType(t *testing.T) {
 		"every label":                      {selector: devices.EntitySelector{Labels: []devices.LabelID{bedtime.ID, kitchen.ID}}, want: []devices.EntityID{power}},
 		"label nobody has":                 {selector: devices.EntitySelector{Labels: []devices.LabelID{kitchen.ID, unused.ID}}, want: []devices.EntityID{}},
 		"type":                             {selector: devices.EntitySelector{Types: []devices.EntityTypeID{devices.EntityTypeBrightnessV1}}, want: []devices.EntityID{brightness}},
+		"either type":                      {selector: devices.EntitySelector{Types: []devices.EntityTypeID{devices.EntityTypePowerV1, devices.EntityTypeBrightnessV1}}, want: both},
+		"label excludes type":              {selector: devices.EntitySelector{Labels: []devices.LabelID{bedtime.ID}, Types: []devices.EntityTypeID{devices.EntityTypeBrightnessV1}}, want: []devices.EntityID{}},
 		"label and type":                   {selector: devices.EntitySelector{Labels: []devices.LabelID{kitchen.ID}, Types: []devices.EntityTypeID{devices.EntityTypePowerV1}}, want: []devices.EntityID{power}},
 		"with device":                      {selector: devices.EntitySelector{Labels: []devices.LabelID{kitchen.ID}}, device: &deviceID, want: both},
 		"with other device":                {selector: devices.EntitySelector{Labels: []devices.LabelID{kitchen.ID}}, device: &otherDevice, want: []devices.EntityID{}},

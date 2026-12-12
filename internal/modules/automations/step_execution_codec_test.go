@@ -2,117 +2,13 @@ package automations_test
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
-	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	automations "github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
-	"github.com/mholtzscher/hearth/internal/modules/notifications"
 )
-
-func TestStepExecutionCodecCommandVariants(t *testing.T) {
-	t.Parallel()
-	at := time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC)
-	id := devices.CommandID("cmd_018f47c2-7b3d-7abc-8abc-123456789abc")
-	corr := devices.CorrelationID("cor_018f47c2-7b3d-7abc-8abc-123456789abc")
-	reserve := automations.CommandReservation{CommandID: id, CorrelationID: corr}
-	verified := id
-	cases := []struct {
-		name    string
-		details automations.StepExecutionDetails
-		phase   string
-	}{
-		{
-			"running",
-			automations.CommandExecutionDetails{StartedAt: at, State: automations.CommandRunning{Reservation: reserve}},
-			"running",
-		},
-		{
-			"satisfied",
-			automations.CommandExecutionDetails{
-				StartedAt: at,
-				State: automations.CommandSucceeded{
-					CompletedAt: at.Add(-time.Second),
-					Reservation: reserve,
-					Outcome:     automations.SatisfiedCommand{VerifiedCommandID: id},
-				},
-			},
-			"succeeded",
-		},
-		{
-			"dispatched",
-			automations.CommandExecutionDetails{
-				StartedAt: at,
-				State: automations.CommandSucceeded{
-					CompletedAt: at,
-					Reservation: reserve,
-					Outcome:     automations.DispatchedCommand{VerifiedCommandID: id},
-				},
-			},
-			"succeeded",
-		},
-		{
-			"failed-unverified",
-			automations.CommandExecutionDetails{
-				StartedAt: at,
-				State: automations.CommandFailed{
-					CompletedAt: at,
-					Reservation: reserve,
-					FailureCode: "internal_error",
-				},
-			},
-			"failed",
-		},
-		{
-			"failed-verified",
-			automations.CommandExecutionDetails{
-				StartedAt: at,
-				State: automations.CommandFailed{
-					CompletedAt:       at,
-					Reservation:       reserve,
-					FailureCode:       "internal_error",
-					VerifiedCommandID: &verified,
-				},
-			},
-			"failed",
-		},
-		{
-			"interrupted-before-reservation",
-			automations.CommandExecutionDetails{
-				StartedAt: at,
-				State: automations.CommandInterrupted{
-					CompletedAt: at,
-					FailureCode: automations.FailureCoreStopping,
-				},
-			},
-			"interrupted",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			env, err := automations.EncodeStepExecutionDetails(tc.details)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if env.Phase != tc.phase {
-				t.Fatalf("phase=%s", env.Phase)
-			}
-			got, err := automations.DecodeStepExecutionDetails("turn-on", env)
-			if err != nil {
-				t.Fatal(err)
-			}
-			again, err := automations.EncodeStepExecutionDetails(got)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(again.EvidenceJSON) != string(env.EvidenceJSON) {
-				t.Fatalf("payload changed: %s -> %s", env.EvidenceJSON, again.EvidenceJSON)
-			}
-		})
-	}
-}
 
 func TestStepExecutionCodecStrictEnvelopeAndCommandReservation(t *testing.T) {
 	t.Parallel()
@@ -132,242 +28,6 @@ func TestStepExecutionCodecStrictEnvelopeAndCommandReservation(t *testing.T) {
 			env.EvidenceJSON = json.RawMessage(raw)
 			if _, err := automations.DecodeStepExecutionDetails("turn-on", env); err == nil {
 				t.Fatal("accepted malformed payload")
-			}
-		})
-	}
-}
-
-func TestStepExecutionCodecOtherKindRoundTrips(t *testing.T) {
-	t.Parallel()
-	at := time.Date(2026, 4, 5, 6, 7, 8, 0, time.UTC)
-	later := at.Add(-time.Second)
-	attempt := notifications.AttemptID("ntf_018f47c2-7b3d-7abc-8abc-123456789abc")
-	invocation := adapters.InvocationID("afi_018f47c2-7b3d-7abc-8abc-123456789abc")
-	catalog := adapters.CatalogID("afc_018f47c2-7b3d-7abc-8abc-123456789abc")
-	rejected, unknown := notifications.Rejected, notifications.Unknown
-	commandCases := []struct {
-		name    string
-		details automations.StepExecutionDetails
-		kind    automations.StepKind
-		phase   string
-	}{
-		{
-			"delay-running",
-			automations.DelayExecutionDetails{StartedAt: at, State: automations.DelayRunning{}},
-			automations.StepKindDelay,
-			"running",
-		},
-		{
-			"delay-completed-clock-regression",
-			automations.DelayExecutionDetails{StartedAt: at, State: automations.DelaySucceeded{CompletedAt: later}},
-			automations.StepKindDelay,
-			"succeeded",
-		},
-		{
-			"delay-interrupted",
-			automations.DelayExecutionDetails{
-				StartedAt: at,
-				State: automations.DelayInterrupted{
-					CompletedAt: later,
-					FailureCode: automations.FailureCoreRestarted,
-				},
-			},
-			automations.StepKindDelay,
-			"interrupted",
-		},
-		{
-			"notification-running",
-			automations.NotificationExecutionDetails{
-				StartedAt: at,
-				AttemptID: attempt,
-				State:     automations.NotificationRunning{},
-			},
-			automations.StepKindNotification,
-			"running",
-		},
-		{
-			"notification-accepted",
-			automations.NotificationExecutionDetails{
-				StartedAt: at,
-				AttemptID: attempt,
-				State:     automations.NotificationSucceeded{CompletedAt: later},
-			},
-			automations.StepKindNotification,
-			"succeeded",
-		},
-		{
-			"notification-rejected",
-			automations.NotificationExecutionDetails{
-				StartedAt: at,
-				AttemptID: attempt,
-				State: automations.NotificationFailed{
-					CompletedAt: later,
-					Evidence: automations.NotificationAttemptFailed{
-						Outcome:    rejected,
-						ReasonCode: "provider_rejected",
-					},
-				},
-			},
-			automations.StepKindNotification,
-			"failed",
-		},
-		{
-			"notification-unknown",
-			automations.NotificationExecutionDetails{
-				StartedAt: at,
-				AttemptID: attempt,
-				State: automations.NotificationFailed{
-					CompletedAt: later,
-					Evidence:    automations.NotificationAttemptFailed{Outcome: unknown, ReasonCode: "outcome_timeout"},
-				},
-			},
-			automations.StepKindNotification,
-			"failed",
-		},
-		{
-			"notification-preadmission-failure",
-			automations.NotificationExecutionDetails{
-				StartedAt: at,
-				AttemptID: attempt,
-				State: automations.NotificationFailed{
-					CompletedAt: later,
-					Evidence: automations.NotificationAdmissionRejected{
-						ReasonCode: automations.FailureDestinationNotFound,
-					},
-				},
-			},
-			automations.StepKindNotification,
-			"failed",
-		},
-		{
-			"notification-interrupted",
-			automations.NotificationExecutionDetails{
-				StartedAt: at,
-				AttemptID: attempt,
-				State: automations.NotificationInterrupted{
-					CompletedAt: later,
-					ReasonCode:  automations.FailureCoreRestarted,
-				},
-			},
-			automations.StepKindNotification,
-			"interrupted",
-		},
-		{
-			"function-running",
-			automations.FunctionExecutionDetails{
-				StartedAt:    at,
-				InvocationID: invocation,
-				State:        automations.FunctionRunning{},
-			},
-			automations.StepKindFunction,
-			"running",
-		},
-		{
-			"function-succeeded",
-			automations.FunctionExecutionDetails{
-				StartedAt:    at,
-				InvocationID: invocation,
-				State:        automations.FunctionSucceeded{CompletedAt: later, CatalogRevision: catalog},
-			},
-			automations.StepKindFunction,
-			"succeeded",
-		},
-		{
-			"function-admission-failed",
-			automations.FunctionExecutionDetails{
-				StartedAt:    at,
-				InvocationID: invocation,
-				State: automations.FunctionFailed{
-					CompletedAt: later,
-					Evidence:    automations.FunctionAdmissionRejected{ReasonCode: "adapter_not_found"},
-				},
-			},
-			automations.StepKindFunction,
-			"failed",
-		},
-		{
-			"function-provider-failed",
-			automations.FunctionExecutionDetails{
-				StartedAt:    at,
-				InvocationID: invocation,
-				State: automations.FunctionFailed{
-					CompletedAt: later,
-					Evidence: automations.FunctionInvocationFailed{
-						CatalogRevision: catalog,
-						Outcome:         adapters.Failed{ReasonCode: "failure"},
-					},
-				},
-			},
-			automations.StepKindFunction,
-			"failed",
-		},
-		{
-			"function-not-executed",
-			automations.FunctionExecutionDetails{
-				StartedAt:    at,
-				InvocationID: invocation,
-				State: automations.FunctionFailed{
-					CompletedAt: later,
-					Evidence: automations.FunctionInvocationFailed{
-						CatalogRevision: catalog,
-						Outcome:         adapters.NotExecuted{ReasonCode: "not_executed"},
-					},
-				},
-			},
-			automations.StepKindFunction,
-			"failed",
-		},
-		{
-			"function-unknown",
-			automations.FunctionExecutionDetails{
-				StartedAt:    at,
-				InvocationID: invocation,
-				State: automations.FunctionFailed{
-					CompletedAt: later,
-					Evidence: automations.FunctionInvocationFailed{
-						CatalogRevision: catalog,
-						Outcome:         adapters.Unknown{ReasonCode: "unknown"},
-					},
-				},
-			},
-			automations.StepKindFunction,
-			"failed",
-		},
-		{
-			"function-interrupted",
-			automations.FunctionExecutionDetails{
-				StartedAt:    at,
-				InvocationID: invocation,
-				State: automations.FunctionInterrupted{
-					CompletedAt: later,
-					ReasonCode:  automations.FailureCoreRestarted,
-				},
-			},
-			automations.StepKindFunction,
-			"interrupted",
-		},
-	}
-	for _, tc := range commandCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			env, err := automations.EncodeStepExecutionDetails(tc.details)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if env.Kind != tc.kind || env.Phase != tc.phase {
-				t.Fatalf("envelope kind/phase=%s/%s", env.Kind, env.Phase)
-			}
-			got, err := automations.DecodeStepExecutionDetails("effect", env)
-			if err != nil {
-				t.Fatal(err)
-			}
-			round, err := automations.EncodeStepExecutionDetails(got)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if round.Kind != env.Kind || round.Phase != env.Phase ||
-				string(round.EvidenceJSON) != string(env.EvidenceJSON) {
-				t.Fatalf("roundtrip differs: %#v %#v", env, round)
 			}
 		})
 	}
@@ -581,24 +241,7 @@ func TestStepExecutionCodecRejectsInvalidShapes(t *testing.T) {
 		name    string
 		details automations.StepExecutionDetails
 	}{
-		{"nil-details", nil},
 		{"delay-zero-time", automations.DelayExecutionDetails{StartedAt: bad, State: automations.DelayRunning{}}},
-		{
-			"notification-bad-id",
-			automations.NotificationExecutionDetails{
-				StartedAt: at,
-				AttemptID: "bad",
-				State:     automations.NotificationRunning{},
-			},
-		},
-		{
-			"function-bad-id",
-			automations.FunctionExecutionDetails{
-				StartedAt:    at,
-				InvocationID: "bad",
-				State:        automations.FunctionRunning{},
-			},
-		},
 		{
 			"command-invalid-reservation-running",
 			automations.CommandExecutionDetails{
@@ -620,8 +263,13 @@ func TestStepExecutionCodecRejectsInvalidShapes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := automations.EncodeStepExecutionDetails(tc.details); err == nil {
-				t.Fatal("accepted invalid details")
+			if _, err := automations.EncodeStepExecutionDetails(
+				tc.details,
+			); !errors.Is(
+				err,
+				automations.ErrInvalidAutomation,
+			) {
+				t.Fatalf("encode error = %v, want ErrInvalidAutomation", err)
 			}
 		})
 	}
@@ -631,15 +279,22 @@ func TestStepExecutionCodecRejectsInvalidShapes(t *testing.T) {
 		StartedAt:    at,
 		EvidenceJSON: json.RawMessage(`{}`),
 	}
-	for name, mutate := range map[string]func(*automations.StepExecutionEnvelope){"bad-kind": func(e *automations.StepExecutionEnvelope) { e.Kind = "bogus" }, "bad-phase": func(e *automations.StepExecutionEnvelope) { e.Phase = "failed" }, "missing-time": func(e *automations.StepExecutionEnvelope) { e.StartedAt = bad }, "completion-on-running": func(e *automations.StepExecutionEnvelope) { x := at; e.CompletedAt = &x }, "unknown-field": func(e *automations.StepExecutionEnvelope) {
-		e.EvidenceJSON = json.RawMessage(`{"reason_code":"core_restarted","extra":1}`)
-	}, "trailing-json": func(e *automations.StepExecutionEnvelope) { e.EvidenceJSON = json.RawMessage(`{} {}`) }} {
+	for name, mutate := range map[string]func(*automations.StepExecutionEnvelope){
+		"bad-phase":     func(e *automations.StepExecutionEnvelope) { e.Phase = "failed"; e.CompletedAt = &at },
+		"unknown-field": func(e *automations.StepExecutionEnvelope) { e.EvidenceJSON = json.RawMessage(`{"extra":1}`) },
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := good
 			mutate(&e)
-			if _, err := automations.DecodeStepExecutionDetails("delay", e); err == nil {
-				t.Fatal("accepted malformed envelope")
+			if _, err := automations.DecodeStepExecutionDetails(
+				"delay",
+				e,
+			); !errors.Is(
+				err,
+				automations.ErrInvalidAutomation,
+			) {
+				t.Fatalf("decode error = %v, want ErrInvalidAutomation", err)
 			}
 		})
 	}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -109,14 +110,40 @@ func (subscriber *deviceFactSubscriber) waitForCausation(
 	}
 }
 
-// assertNone fails when any fact arrives inside a short bounded window, so a
-// forbidden publication is caught without relying on a fixed sleep.
-func (subscriber *deviceFactSubscriber) assertNone(t *testing.T) {
+// Once the outbox settles, Flush fences broker delivery and Barrier fences
+// asynchronous callbacks. Include facts retained by earlier causation waits.
+func (subscriber *deviceFactSubscriber) assertCausations(t *testing.T, want ...string) {
 	t.Helper()
-	select {
-	case message := <-subscriber.messages:
-		t.Fatalf("unexpected Device Fact on %q: %s", message.Subject, message.Data)
-	case <-time.After(300 * time.Millisecond):
+	if err := subscriber.connection.FlushTimeout(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	if err := subscriber.connection.Barrier(func() { close(done) }); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for done != nil {
+		select {
+		case message := <-subscriber.messages:
+			subscriber.received = append(subscriber.received, subscriber.decode(t, message))
+		case <-done:
+			done = nil
+		case <-deadline.C:
+			t.Fatal("Device Fact callbacks did not drain")
+		}
+	}
+	for len(subscriber.messages) > 0 {
+		subscriber.received = append(subscriber.received, subscriber.decode(t, <-subscriber.messages))
+	}
+	got := make([]string, 0, len(subscriber.received))
+	for _, record := range subscriber.received {
+		got = append(got, record.envelope.CausationID)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("Device Fact causations = %q, want %q", got, want)
 	}
 }
 

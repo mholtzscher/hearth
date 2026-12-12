@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/mholtzscher/hearth/internal/modules/adapters"
 )
 
 type enablementRepository struct {
@@ -36,7 +38,7 @@ func TestSetOwnedEntityEnabledFencesToOwnerRuntime(t *testing.T) {
 		t.Fatalf("owner result = %t, %v", confirmed, err)
 	}
 	if repository.params.EntityID != commandTestEntityID || !repository.params.Enabled ||
-		!repository.params.UpdatedAt.Equal(now.UTC()) ||
+		!repository.params.UpdatedAt.Equal(now) || repository.params.UpdatedAt.Location() != time.UTC ||
 		repository.params.RequiredOwner == nil || *repository.params.RequiredOwner != "simulator" ||
 		repository.params.RequiredRuntime == nil || *repository.params.RequiredRuntime != commandTestRuntimeID {
 		t.Fatalf("owner params = %#v", repository.params)
@@ -50,13 +52,15 @@ func TestSetOwnedEntityEnabledValidatesIdentityBeforeRepositoryCall(t *testing.T
 	for _, test := range []struct {
 		name      string
 		adapterID string
+		runtimeID adapters.RuntimeID
 		entityID  EntityID
 	}{
-		{"adapter", "bad.adapter", commandTestEntityID},
-		{"entity", "simulator", "bad"},
+		{"adapter", "bad.adapter", commandTestRuntimeID, commandTestEntityID},
+		{"runtime", "simulator", "bad", commandTestEntityID},
+		{"entity", "simulator", commandTestRuntimeID, "bad"},
 	} {
 		if _, err := service.SetOwnedEntityEnabled(
-			context.Background(), test.adapterID, commandTestRuntimeID, test.entityID, false,
+			context.Background(), test.adapterID, test.runtimeID, test.entityID, false,
 		); err == nil {
 			t.Fatalf("invalid %s ID unexpectedly accepted", test.name)
 		}

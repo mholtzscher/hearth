@@ -7,13 +7,13 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/agent"
+	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 )
 
@@ -21,6 +21,7 @@ import (
 // at the same required-agent stage, without exposing environment data.
 func TestRunFailsAtTheAgentStageWithoutCredential(t *testing.T) {
 	t.Setenv("HEARTH_OPENAI_API_KEY", " \n\t")
+	databasePath := dbtest.MigratedPath(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	server := natstest.StartServer(t)
@@ -28,7 +29,7 @@ func TestRunFailsAtTheAgentStageWithoutCredential(t *testing.T) {
 		HouseholdTimezone: "UTC",
 		HTTPAddr:          "127.0.0.1:8080",
 		NATSURL:           server.ClientURL(),
-		SQLitePath:        filepath.Join(t.TempDir(), "hearth.db"),
+		SQLitePath:        databasePath,
 	}, slog.New(slog.DiscardHandler))
 	if runErr == nil {
 		t.Fatal("Run started the required agent without a credential")

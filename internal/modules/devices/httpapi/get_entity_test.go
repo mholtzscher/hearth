@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humaecho"
 	"github.com/labstack/echo/v5"
+	"github.com/stretchr/testify/require"
 
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
@@ -49,41 +50,6 @@ func TestGetEntityReturnsMetadataAndNullableState(t *testing.T) {
 	}
 }
 
-func TestGetEntityMapsCurrentState(t *testing.T) {
-	t.Parallel()
-	adapterReceivedAt := time.Date(2026, 8, 22, 12, 0, 0, 123, time.UTC)
-	sourceUpdatedAt := adapterReceivedAt.Add(-time.Minute)
-	observedAt := adapterReceivedAt.Add(time.Second)
-	state := &devices.State{
-		EntityID:          apiEntityID,
-		Value:             devices.Value(`true`),
-		ObservationID:     apiObservationID,
-		AdapterReceivedAt: adapterReceivedAt,
-		SourceUpdatedAt:   &sourceUpdatedAt,
-		ObservedAt:        observedAt,
-		ReceiveOrder:      4,
-	}
-	router, _ := testAPI(
-		t,
-		&stubDevices{getEntity: func(context.Context, devices.EntityID) (devices.EntityWithState, error) {
-			return apiEntityWithState(state), nil
-		}},
-	)
-	response := performRequest(router, "/v1/entities/"+string(apiEntityID))
-	if response.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-	}
-	var body PairedEntityBody
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
-	if body.State == nil || body.State.Canonical != true || body.State.Display != true ||
-		body.State.ObservationID != string(apiObservationID) ||
-		body.State.SourceUpdatedAt == nil || *body.State.SourceUpdatedAt != sourceUpdatedAt.Format(time.RFC3339Nano) {
-		t.Fatalf("body = %#v", body)
-	}
-}
-
 func TestGetEntityMapsStandardErrors(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -113,7 +79,7 @@ func TestGetEntityMapsStandardErrors(t *testing.T) {
 			"internal",
 			"/v1/entities/" + string(apiEntityID),
 			&stubDevices{getEntity: func(context.Context, devices.EntityID) (devices.EntityWithState, error) {
-				return devices.EntityWithState{}, errors.New("SQLite unavailable")
+				return devices.EntityWithState{}, errors.New("SQLite unavailable: /var/lib/hearth/hearth.db")
 			}},
 			http.StatusInternalServerError,
 			"internal error",
@@ -122,20 +88,29 @@ func TestGetEntityMapsStandardErrors(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			router, _ := testAPI(t, test.devices)
+			router, api := testAPI(t, test.devices)
 			response := performRequest(router, test.path)
-			if response.Code != test.status {
-				t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-			}
-			var body huma.ErrorModel
-			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-				t.Fatal(err)
-			}
-			if body.Status != test.status || body.Detail != test.detail {
-				t.Fatalf("error body = %#v", body)
-			}
+			assertReadProblem(t, api, response, "/v1/entities/{entity_id}", test.status, test.detail)
 		})
 	}
+}
+
+func assertReadProblem(
+	t *testing.T, api huma.API, response *httptest.ResponseRecorder, path string, status int, detail string,
+) {
+	t.Helper()
+	require.Equal(t, status, response.Code, response.Body.String())
+	require.Equal(t, "application/problem+json", response.Header().Get("Content-Type"))
+	require.Contains(t, response.Header().Get("Link"), "ErrorModel.json")
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	require.Equal(t, map[string]any{
+		"$schema": "https://example.com/schemas/ErrorModel.json",
+		"title":   http.StatusText(status),
+		"status":  float64(status),
+		"detail":  detail,
+	}, body)
+	require.NoError(t, deviceErrorSchema(t, api, path, http.MethodGet, status).Validate(body))
 }
 
 //nolint:paralleltest,reassign // Temporarily replaces the process-wide Huma error factory.

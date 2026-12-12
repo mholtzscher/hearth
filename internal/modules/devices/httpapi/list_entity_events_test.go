@@ -5,10 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/danielgtaylor/huma/v2"
+	"github.com/stretchr/testify/require"
 
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	"github.com/mholtzscher/hearth/internal/modules/devices/internal/apicursor"
@@ -220,17 +221,12 @@ func TestListEntityEventsMapsErrors(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			router, _ := testAPI(t, test.devices)
+			router, api := testAPI(t, test.devices)
 			response := performRequest(router, test.path)
-			if response.Code != test.status {
-				t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-			}
-			var problem huma.ErrorModel
-			if err := json.Unmarshal(response.Body.Bytes(), &problem); err != nil {
-				t.Fatal(err)
-			}
-			if problem.Status != test.status || problem.Detail != test.detail {
-				t.Fatalf("error body = %#v", problem)
+			assertReadProblem(t, api, response, "/v1/entities/{entity_id}/events", test.status, test.detail)
+			require.NotContains(t, response.Body.String(), "SQLite unavailable")
+			for _, values := range response.Header() {
+				require.NotContains(t, strings.Join(values, ","), "SQLite unavailable")
 			}
 		})
 	}

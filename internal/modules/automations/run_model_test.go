@@ -45,13 +45,37 @@ func TestCompletionRejectsInvalidOutcomeValues(t *testing.T) {
 	if commandErr != nil {
 		t.Fatal(commandErr)
 	}
+	correlationID, err := devices.NewCorrelationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reservation := automations.CommandReservation{CommandID: commandID, CorrelationID: correlationID}
+	otherID, err := devices.NewCommandID()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, state := range []automations.CommandExecutionState{
 		nil,
-		automations.CommandSucceeded{CompletedAt: modelTestTime, Outcome: automations.SatisfiedCommand{}},
-		automations.CommandFailed{CompletedAt: modelTestTime},
+		automations.CommandSucceeded{
+			CompletedAt: modelTestTime, Reservation: reservation, Outcome: automations.SatisfiedCommand{},
+		},
+		automations.CommandSucceeded{
+			CompletedAt: modelTestTime, Reservation: reservation,
+			Outcome: automations.SatisfiedCommand{VerifiedCommandID: otherID},
+		},
+		automations.CommandFailed{CompletedAt: modelTestTime, FailureCode: failure},
+		automations.CommandFailed{CompletedAt: modelTestTime, Reservation: reservation},
+		automations.CommandFailed{
+			CompletedAt: modelTestTime, Reservation: reservation, FailureCode: failure, VerifiedCommandID: &otherID,
+		},
 		automations.CommandInterrupted{CompletedAt: modelTestTime},
+		automations.CommandInterrupted{CompletedAt: modelTestTime, Reservation: &reservation},
+		automations.CommandInterrupted{
+			CompletedAt: modelTestTime, Reservation: &reservation,
+			FailureCode: automations.FailureCoreStopping, VerifiedCommandID: &otherID,
+		},
 	} {
-		if err := automations.ValidateCommandExecutionState(state); !errors.Is(
+		if err = automations.ValidateCommandExecutionState(state); !errors.Is(
 			err,
 			automations.ErrInvalidAutomation,
 		) {
@@ -64,20 +88,20 @@ func TestCompletionRejectsInvalidOutcomeValues(t *testing.T) {
 		{Outcome: automations.FailedRun{}},
 		{Outcome: automations.InterruptedRun{}},
 	} {
-		if err := automations.ValidateRunCompletion(completion); !errors.Is(err, automations.ErrInvalidAutomation) {
+		if err = automations.ValidateRunCompletion(completion); !errors.Is(err, automations.ErrInvalidAutomation) {
 			t.Fatalf("run completion %#v: %v, want invalid automation", completion, err)
 		}
 	}
-	correlationID, err := devices.NewCorrelationID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	reservation := automations.CommandReservation{CommandID: commandID, CorrelationID: correlationID}
 	if err = automations.ValidateCommandExecutionState(automations.CommandSucceeded{
 		CompletedAt: modelTestTime, Reservation: reservation,
 		Outcome: automations.SatisfiedCommand{VerifiedCommandID: commandID},
 	}); err != nil {
 		t.Fatalf("valid successful command: %v", err)
+	}
+	if err = automations.ValidateCommandExecutionState(automations.CommandInterrupted{
+		CompletedAt: modelTestTime, FailureCode: automations.FailureCoreStopping,
+	}); err != nil {
+		t.Fatalf("valid interruption before reservation: %v", err)
 	}
 	if err = automations.ValidateRunCompletion(automations.RunCompletion{
 		Outcome: automations.FailedRun{FailureCode: failure},
@@ -141,8 +165,12 @@ func TestNewRunSnapshotInitializesEmptyExecutions(t *testing.T) {
 	matched[0] = "changed"
 	if automations.CauseSource(run.Cause) != automations.RunSourceDeviceFact ||
 		len(run.MatchedTriggerIDs) != 1 || run.MatchedTriggerIDs[0] != "occupied_and_warm" ||
-		automations.RunStateStatus(run.State) != automations.RunRunning || len(run.Executions) != 0 {
+		automations.RunStateStatus(run.State) != automations.RunRunning {
 		t.Fatalf("admitted run = %#v", run)
+	}
+	if steps := run.Snapshot.Steps; len(steps) != 3 ||
+		steps[0].ID != "light_on" || steps[1].ID != "wait" || steps[2].ID != "light_off" {
+		t.Fatalf("snapshot steps = %#v, want light_on, wait, light_off", steps)
 	}
 	if run.Executions == nil || len(run.Executions) != 0 {
 		t.Fatalf("initial sparse executions = %#v", run.Executions)

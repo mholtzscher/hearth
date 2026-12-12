@@ -5,6 +5,9 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	mcptools "github.com/mholtzscher/hearth/internal/platform/mcpapi"
+	"github.com/mholtzscher/hearth/internal/platform/mcpapi/mcptest"
 )
 
 func mcpCallTool(t *testing.T, session *mcp.ClientSession, name string, arguments map[string]any) *mcp.CallToolResult {
@@ -28,4 +31,11 @@ func mcpBody(t *testing.T, result *mcp.CallToolResult, target any) {
 	if decodeErr := json.Unmarshal(encoded, target); decodeErr != nil {
 		t.Fatal(decodeErr)
 	}
+}
+
+func mcpSession(t *testing.T, service Adapters) *mcp.ClientSession {
+	t.Helper()
+	server := mcptools.New(mcptools.Config{Name: "hearth", Version: "1.0.0"})
+	Register(server, service, nil)
+	return mcptest.Connect(t, server)
 }

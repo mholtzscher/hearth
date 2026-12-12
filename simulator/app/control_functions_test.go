@@ -6,8 +6,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	simscripted "github.com/mholtzscher/hearth/simulator/scripted"
@@ -27,123 +28,57 @@ func functionControlRuntime(t *testing.T) *simscripted.FunctionRuntime {
 	return runtime
 }
 
-// Release is the mutating function control. It reports 404 before admission,
-// 204 once a real held handler is running, and 404 again after that handler
-// returns so Core history, not this channel, owns completion evidence.
+// The control channel exposes only pending invocation identities. Core owns history.
 func TestFunctionControlReleasesHeldInvocation(t *testing.T) {
 	t.Parallel()
-	runtime := functionControlRuntime(t)
-	mux := http.NewServeMux()
-	registerFunctionControls(mux, map[string]*simscripted.FunctionRuntime{"functions": runtime})
+	synctest.Test(t, func(t *testing.T) {
+		runtime := functionControlRuntime(t)
+		mux := http.NewServeMux()
+		registerFunctionControls(mux, map[string]*simscripted.FunctionRuntime{"sim-functions": runtime})
 
-	unknown := httptest.NewRecorder()
-	mux.ServeHTTP(
-		unknown,
-		httptest.NewRequest(http.MethodPost, "/v1/sim/functions/invocations/afi_unknown/release", nil),
-	)
-	if unknown.Code != http.StatusNotFound {
-		t.Fatalf("unknown invocation status = %d", unknown.Code)
-	}
-
-	ctx, cancel := context.WithTimeout(t.Context(), sessionFailureWait)
-	defer cancel()
-	done := make(chan adapter.FunctionResult, 1)
-	go func() {
-		done <- runtime.Functions()[0].Handler(ctx, adapter.FunctionRequest{InvocationID: "afi_exact"})
-	}()
-	released := false
-	for !released {
-		response := httptest.NewRecorder()
-		mux.ServeHTTP(
-			response,
-			httptest.NewRequest(http.MethodPost, "/v1/sim/functions/invocations/afi_exact/release", nil),
-		)
-		switch response.Code {
-		case http.StatusNoContent:
-			released = true
-		case http.StatusNotFound:
-			select {
-			case <-ctx.Done():
-				t.Fatal("held invocation was never admitted")
-			case <-time.After(time.Millisecond):
+		const path = "/v1/sim/functions/invocations"
+		assertPending := func(want []map[string]string) {
+			t.Helper()
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+			if response.Code != http.StatusOK {
+				t.Fatalf("pending status = %d", response.Code)
 			}
-		default:
-			t.Fatalf("release status = %d", response.Code)
+			var pending []map[string]string
+			if err := json.Unmarshal(response.Body.Bytes(), &pending); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(pending, want) {
+				t.Fatalf("pending holds = %#v, want %#v", pending, want)
+			}
 		}
-	}
-	select {
-	case result := <-done:
+		release := func(want int) {
+			t.Helper()
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, path+"/afi_exact/release", nil))
+			if response.Code != want {
+				t.Fatalf("release status = %d, want %d", response.Code, want)
+			}
+		}
+
+		assertPending([]map[string]string{})
+		release(http.StatusNotFound)
+		ctx, cancel := context.WithTimeout(t.Context(), sessionFailureWait)
+		defer cancel()
+		done := make(chan adapter.FunctionResult, 1)
+		go func() {
+			done <- runtime.Functions()[0].Handler(ctx, adapter.FunctionRequest{
+				InvocationID: "afi_exact", Arguments: json.RawMessage(`{"private":true}`),
+			})
+		}()
+		synctest.Wait()
+		assertPending([]map[string]string{{"adapter_id": "sim-functions", "invocation_id": "afi_exact"}})
+		release(http.StatusNoContent)
+		result := <-done
 		if _, ok := result.(adapter.FunctionSucceeded); !ok {
 			t.Fatalf("released result = %#v", result)
 		}
-	case <-ctx.Done():
-		t.Fatal("release did not unblock the handler")
-	}
-	completed := httptest.NewRecorder()
-	mux.ServeHTTP(
-		completed,
-		httptest.NewRequest(http.MethodPost, "/v1/sim/functions/invocations/afi_exact/release", nil),
-	)
-	if completed.Code != http.StatusNotFound {
-		t.Fatalf("completed invocation status = %d", completed.Code)
-	}
-}
-
-// Pending holds expose adapter admission without exposing arguments. The
-// integration shutdown test uses this list to wait for a real held handler.
-func TestFunctionControlListsPendingHolds(t *testing.T) {
-	t.Parallel()
-	runtime := functionControlRuntime(t)
-	mux := http.NewServeMux()
-	registerFunctionControls(mux, map[string]*simscripted.FunctionRuntime{"sim-functions": runtime})
-
-	readPending := func() []functionInvocationInfo {
-		t.Helper()
-		response := httptest.NewRecorder()
-		mux.ServeHTTP(
-			response,
-			httptest.NewRequest(http.MethodGet, "/v1/sim/functions/invocations", nil),
-		)
-		if response.Code != http.StatusOK {
-			t.Fatalf("pending status = %d", response.Code)
-		}
-		var pending []functionInvocationInfo
-		if err := json.Unmarshal(response.Body.Bytes(), &pending); err != nil {
-			t.Fatal(err)
-		}
-		return pending
-	}
-	if pending := readPending(); len(pending) != 0 {
-		t.Fatalf("initial pending holds = %+v", pending)
-	}
-
-	ctx, cancel := context.WithTimeout(t.Context(), sessionFailureWait)
-	defer cancel()
-	done := make(chan adapter.FunctionResult, 1)
-	go func() {
-		done <- runtime.Functions()[0].Handler(ctx, adapter.FunctionRequest{InvocationID: "afi_exact"})
-	}()
-	deadline := time.Now().Add(sessionFailureWait)
-	for {
-		pending := readPending()
-		if len(pending) == 1 && pending[0].AdapterID == "sim-functions" &&
-			pending[0].InvocationID == "afi_exact" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("held invocation never appeared: %+v", pending)
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if err := runtime.Release("afi_exact"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-done:
-	case <-ctx.Done():
-		t.Fatal("release did not unblock the handler")
-	}
-	if pending := readPending(); len(pending) != 0 {
-		t.Fatalf("completed invocation remained pending: %+v", pending)
-	}
+		assertPending([]map[string]string{})
+		release(http.StatusNotFound)
+	})
 }

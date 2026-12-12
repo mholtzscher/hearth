@@ -39,22 +39,21 @@ func TestSQLiteListOwnedMappingsScopesOrdersAndPaginatesByCompositePosition(t *t
 	for _, limit := range []int{1, 2, 200} {
 		var got []devices.OwnedMapping
 		var after *devices.OwnedMappingPosition
-		for {
+		for len(got) < len(ownedMappingsFixture) {
 			page, err := repository.ListOwnedMappings(ctx, devices.ListOwnedMappingsParams{
 				AdapterID: "zigbee2mqtt", After: after, Limit: limit,
 			})
 			if err != nil {
 				t.Fatalf("limit %d: %v", limit, err)
 			}
-			if len(page.Items) > limit {
-				t.Fatalf("limit %d returned %d items", limit, len(page.Items))
+			remaining := len(ownedMappingsFixture) - len(got)
+			if len(page.Items) != min(limit, remaining) || page.HasMore != (remaining > limit) {
+				t.Fatalf("limit %d, %d remaining: got %d mappings, hasMore=%t",
+					limit, remaining, len(page.Items), page.HasMore)
 			}
 			got = append(got, page.Items...)
 			if !page.HasMore {
 				break
-			}
-			if len(page.Items) != limit {
-				t.Fatalf("limit %d non-terminal page = %#v", limit, page)
 			}
 			last := page.Items[len(page.Items)-1]
 			after = &devices.OwnedMappingPosition{BindingKey: last.BindingKey, EntityKey: last.EntityKey}

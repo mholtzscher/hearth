@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -178,6 +179,9 @@ func TestDecodeAutomationDefinitionConditionsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !reflect.DeepEqual(second.Conditions, root) {
+		t.Fatalf("round-tripped Conditions = %#v, want %#v", second.Conditions, root)
+	}
 	again, err := automations.EncodeDefinition(second)
 	if err != nil {
 		t.Fatal(err)
@@ -211,7 +215,6 @@ func TestDecodeAutomationDefinitionConditionsRejections(t *testing.T) {
 		name       string
 		conditions string
 	}{
-		{"explicit null", "null"},
 		{"empty all", `{"id":"g","kind":"all","children":[]}`},
 		{"empty any", `{"id":"g","kind":"any","children":[]}`},
 		{
@@ -230,7 +233,8 @@ func TestDecodeAutomationDefinitionConditionsRejections(t *testing.T) {
 		},
 		{
 			"not with children",
-			fmt.Sprintf(`{"id":"g","kind":"not","children":[%s]}`, conditionLeafJSON(entity, "")),
+			fmt.Sprintf(`{"id":"g","kind":"not","child":%s,"children":[%s]}`,
+				conditionLeafJSON(entity, ""), nestedNotConditionObject(entity, 0)),
 		},
 		{
 			"not without child",
@@ -328,52 +332,30 @@ func TestDecodeAutomationDefinitionConditionsAcceptsBoundaries(t *testing.T) {
 	}
 }
 
-// A normalized definition that exceeds its byte limit is rejected even when its tree is
-// structurally valid.
+// Raw size is bounded even when normalization would discard the padding.
 func TestDecodeAutomationDefinitionConditionsRejectsOversizeDefinition(t *testing.T) {
 	t.Parallel()
 	entity := newEntityID(t)
-	huge := fmt.Sprintf(
-		`{"id":"s","kind":"entity_state","entity_id":%q,"value_pointer":"","operator":"eq","operand":%q}`,
-		entity, strings.Repeat("a", 140_000),
-	)
-	if _, err := decodeDefinition(t, conditionDefinitionJSON(entity, huge)); !errors.Is(
+	raw := conditionDefinitionJSON(entity, conditionLeafJSON(entity, ""))
+	if _, err := decodeDefinition(t, strings.Repeat(" ", 131_072)+raw); !errors.Is(
 		err, automations.ErrInvalidAutomation,
 	) {
 		t.Fatalf("oversize definition error = %v, want ErrInvalidAutomation", err)
 	}
 }
 
-// A typed cycle is rejected through the definition codec without runaway
-// recursion.
+// A slice-backed edge points back to the root through the Not child.
 func TestNormalizeAutomationDefinitionRejectsTypedConditionCycle(t *testing.T) {
 	t.Parallel()
-	triggerEntity := newEntityID(t)
-	stepEntity := newEntityID(t)
-	cycle := automations.Condition{ID: "cycle", Body: automations.NotCondition{Child: automations.Condition{}}}
-	notBody := cycle.Body.(automations.NotCondition)
-	notBody.Child = cycle
-	cycle.Body = notBody
-	conditions := conditionNot("root", cycle)
-	definition := automations.Definition{
-		Name:    "Cyclic",
-		Enabled: true,
-		Triggers: []automations.Trigger{
-			{ID: "press", Body: automations.EntityEventTrigger{EntityID: triggerEntity, EventName: "single_press"}},
-		},
-		Conditions: &conditions,
-		Steps: []automations.Step{
-			{
-				ID: "light_on",
-				Body: automations.CommandStep{
-					EntityID:      stepEntity,
-					OperationName: devices.OperationNameSet,
-					Parameters:    literalJSON(`{"value":true}`),
-				},
-			},
-		},
+	definition, err := decodeDefinition(t, conditionDefinitionJSON(newEntityID(t), ""))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := automations.NormalizeDefinition(definition); !errors.Is(
+	children := make([]automations.Condition, 1)
+	root := conditionGroup(automations.ConditionAll, children...)
+	children[0] = conditionNot("cycle", root)
+	definition.Conditions = &root
+	if _, err = automations.NormalizeDefinition(definition); !errors.Is(
 		err, automations.ErrInvalidAutomation,
 	) {
 		t.Fatalf("typed cycle error = %v, want ErrInvalidAutomation", err)

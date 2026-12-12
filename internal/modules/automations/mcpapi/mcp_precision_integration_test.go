@@ -4,42 +4,16 @@ package mcpapi_test
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 
 	automationsapi "github.com/mholtzscher/hearth/internal/modules/automations/mcpapi"
 	mcptools "github.com/mholtzscher/hearth/internal/platform/mcpapi"
 )
 
-// TestAutomationMCPDefinitionNumberSurvivesPersistenceAndToolRead checks exact
-// input, repository storage, and client-visible definition output together.
-func TestAutomationMCPDefinitionNumberSurvivesPersistenceAndToolRead(t *testing.T) {
-	t.Parallel()
-	service := newAutomationService(t, newAPIDevices())
-	session := connectAutomationMCP(t, service)
-	const literal = "9007199254740993"
-
-	created := decodeStructuredInto[AutomationReceiptRead](t, callAutomationTool(
-		t, session, "create_automation",
-		json.RawMessage(`{"definition":`+precisionDefinitionDocument(t, literal)+`}`),
-	))
-	result := callAutomationTool(t, session, "get_automation", map[string]any{"automation_id": created.ID})
-	if result.IsError {
-		t.Fatalf("get_automation failed: %s", toolErrorText(t, result))
-	}
-	body := exactToolBody(t, result)
-	definition := body["definition"].(map[string]any)
-	step := definition["steps"].([]any)[0].(map[string]any)
-	if number := step["parameters"].(map[string]any)["level"]; number != json.Number(
-		literal,
-	) {
-		t.Fatalf("persisted tool output number = %v, want exact %s", number, literal)
-	}
-}
-
 func TestAutomationMCPExactRawSaveReplaceAndPersistedRead(t *testing.T) {
 	t.Parallel()
-	for _, literal := range []string{"9007199254740993", "1.0000000000000001", "1e10000", "1e-10000"} {
+	literals := []string{"9007199254740993", "1.0000000000000001", "1e10000", "1e-10000"}
+	for i, literal := range literals {
 		t.Run(literal, func(t *testing.T) {
 			t.Parallel()
 			service := newAutomationService(t, newAPIDevices())
@@ -54,16 +28,30 @@ func TestAutomationMCPExactRawSaveReplaceAndPersistedRead(t *testing.T) {
 			if err := json.Unmarshal(created.Structured, &receipt); err != nil {
 				t.Fatal(err)
 			}
+			assertPersistedLevel(t, server, receipt.ID, "1", literal)
+			replacement := literals[(i+1)%len(literals)]
+			definition = precisionDefinitionDocument(t, replacement)
 			replaced := callAutomationWireTool(t, server, "replace_automation",
 				`{"automation_id":"`+receipt.ID+`","expected_revision":1e0,"definition":`+definition+`}`)
 			if replaced.IsError {
 				t.Fatalf("replace: %s", replaced.Structured)
 			}
-			read := callAutomationWireTool(t, server, "get_automation", `{"automation_id":"`+receipt.ID+`"}`)
-			if read.IsError || !strings.Contains(string(read.Structured), `"level":`+literal) ||
-				!strings.Contains(string(read.Structured), `"revision":2`) {
-				t.Fatalf("persisted read lost exact input: %s", read.Structured)
-			}
+			assertPersistedLevel(t, server, receipt.ID, "2", replacement)
 		})
+	}
+}
+
+func assertPersistedLevel(t *testing.T, server *mcptools.Server, id, revision, literal string) {
+	t.Helper()
+	read := callAutomationWireTool(t, server, "get_automation", `{"automation_id":"`+id+`"}`)
+	if read.IsError {
+		t.Fatalf("get_automation: %s", read.Structured)
+	}
+	body := exactJSONObject(t, string(read.Structured))
+	definition := body["definition"].(map[string]any)
+	step := definition["steps"].([]any)[0].(map[string]any)
+	if body["revision"] != json.Number(revision) ||
+		step["parameters"].(map[string]any)["level"] != json.Number(literal) {
+		t.Fatalf("want revision %s with exact level %s: %s", revision, literal, read.Structured)
 	}
 }

@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { vi } from "vitest";
 
 class ResizeObserverStub {
@@ -28,6 +28,10 @@ export const stubFlowLayout = () => {
  */
 export const setAutomationName = async (value: string) => {
   if (!screen.queryByLabelText("Name")) {
+    // Let React finish the lazy import before starting the card's DOM wait.
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
     const when = await waitFor(() => {
       const card = document.querySelector('[data-node-id="#start"]');
       if (!card) {

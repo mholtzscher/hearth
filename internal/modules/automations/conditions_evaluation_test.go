@@ -142,7 +142,7 @@ func truthGroupResult(
 	return mustEvaluateCondition(t, root, conditionSnapshot(entries...), conditionTime()).Result
 }
 
-// The nine ordered pairs for binary all and any, plus all-unknown groups, match
+// The nine ordered pairs for binary all and any, plus ternary groups, match
 // the settled truth table. Expectations are written from the contract, not
 // derived from production helpers.
 func TestAutomationConditionTruthTable(t *testing.T) {
@@ -178,12 +178,11 @@ func TestAutomationConditionTruthTable(t *testing.T) {
 			}
 		}
 	}
-	// A true any admits despite an unknown sibling; an all with any false is false.
 	if got := truthGroupResult(
 		t, automations.ConditionAny,
-		automations.ConditionTrue, automations.ConditionUnknown,
+		automations.ConditionFalse, automations.ConditionUnknown, automations.ConditionTrue,
 	); got != automations.ConditionTrue {
-		t.Errorf("any(true, unknown) = %s, want true", got)
+		t.Errorf("any(false, unknown, true) = %s, want true", got)
 	}
 	if got := truthGroupResult(
 		t, automations.ConditionAll,
@@ -194,9 +193,9 @@ func TestAutomationConditionTruthTable(t *testing.T) {
 	}
 	if got := truthGroupResult(
 		t, automations.ConditionAll,
-		automations.ConditionUnknown, automations.ConditionUnknown,
+		automations.ConditionTrue, automations.ConditionTrue, automations.ConditionUnknown,
 	); got != automations.ConditionUnknown {
-		t.Errorf("all(unknown, unknown) = %s, want unknown", got)
+		t.Errorf("all(true, true, unknown) = %s, want unknown", got)
 	}
 }
 
@@ -213,36 +212,23 @@ func TestAutomationConditionNotTruthTable(t *testing.T) {
 		{automations.ConditionUnknown, automations.ConditionUnknown},
 	}
 	for _, testCase := range cases {
-		got := truthNotResult(t, testCase.input)
-		if got != testCase.want {
-			t.Errorf("not(%s) = %s, want %s", testCase.input, got, testCase.want)
+		entity := conditionEntity(1)
+		leaf := conditionLeaf("leaf", entity, "", automations.ComparisonEqual, "true", nil)
+		entry := conditionMissingState(entity)
+		if testCase.input != automations.ConditionUnknown {
+			entry = conditionState(entity, string(testCase.input), conditionTime())
 		}
-		if testCase.input == automations.ConditionUnknown && got == automations.ConditionTrue {
-			t.Error("not(unknown) must not admit")
+		snapshot := conditionSnapshot(entry)
+		original := mustEvaluateCondition(t, leaf, snapshot, conditionTime())
+		got := mustEvaluateCondition(t, conditionNot("root", leaf), snapshot, conditionTime())
+		if got.Result != testCase.want {
+			t.Errorf("not(%s) = %s, want %s", testCase.input, got.Result, testCase.want)
+		}
+		if len(got.Nodes) != 1 || got.Nodes[0].Result() != testCase.input ||
+			!reflect.DeepEqual(got.Nodes, original.Nodes) {
+			t.Errorf("not(%s) changed leaf evidence: %#v, want %#v", testCase.input, got.Nodes, original.Nodes)
 		}
 	}
-}
-
-// truthNotResult evaluates one not node around a leaf that produces input.
-func truthNotResult(
-	t *testing.T,
-	input automations.ConditionResult,
-) automations.ConditionResult {
-	t.Helper()
-	entity := conditionEntity(1)
-	leaf := conditionLeaf("leaf", entity, "", automations.ComparisonEqual, "true", nil)
-	entry := conditionMissingState(entity)
-	switch input {
-	case automations.ConditionTrue:
-		entry = conditionState(entity, "true", conditionTime())
-	case automations.ConditionFalse:
-		entry = conditionState(entity, "false", conditionTime())
-	case automations.ConditionUnknown:
-	default:
-		t.Fatalf("unsupported leaf result %q", input)
-	}
-	root := conditionNot("root", leaf)
-	return mustEvaluateCondition(t, root, conditionSnapshot(entry), conditionTime()).Result
 }
 
 // Evaluation records every node in definition pre-order without short-circuiting,
@@ -253,9 +239,13 @@ func TestAutomationConditionEvaluationIsFullPreOrder(t *testing.T) {
 	t.Parallel()
 	admitting := conditionEntity(1)
 	unknownEntity := conditionEntity(2)
+	nested := conditionGroup(automations.ConditionAll,
+		conditionLeaf("z-leaf", admitting, "", automations.ComparisonEqual, "true", nil),
+	)
+	nested.ID = "nested"
 	tree := conditionGroup(
 		automations.ConditionAny,
-		conditionLeaf("first", admitting, "", automations.ComparisonEqual, "true", nil),
+		nested,
 		conditionLeaf("second", unknownEntity, "", automations.ComparisonEqual, "true", nil),
 	)
 	snapshot := conditionSnapshot(
@@ -269,7 +259,7 @@ func TestAutomationConditionEvaluationIsFullPreOrder(t *testing.T) {
 	if len(evaluation.Nodes) != 2 {
 		t.Fatalf("leaf count = %d, want every leaf evaluated", len(evaluation.Nodes))
 	}
-	wantIDs := []automations.ConditionID{"first", "second"}
+	wantIDs := []automations.ConditionID{"z-leaf", "second"}
 	for index, id := range wantIDs {
 		if evaluation.Nodes[index].ID != id {
 			t.Fatalf("leaf %d = %q, want %q", index, evaluation.Nodes[index].ID, id)
@@ -293,62 +283,77 @@ func TestAutomationConditionUnknownReasons(t *testing.T) {
 		entry     devices.EntityStateSnapshotEntry
 		want      automations.ConditionUnknownReason
 		metadata  bool
+		selected  string
 	}{
 		{
 			"entity missing",
 			conditionLeaf("leaf", entity, "", automations.ComparisonEqual, "true", nil),
 			conditionAbsent(entity),
 			automations.ConditionUnknownEntityMissing,
-			false,
+			false, "",
 		},
 		{
 			"state missing",
 			conditionLeaf("leaf", entity, "", automations.ComparisonEqual, "true", nil),
 			conditionMissingState(entity),
 			automations.ConditionUnknownStateMissing,
-			false,
+			false, "",
 		},
 		{
 			"future evidence",
 			conditionLeaf("leaf", entity, "", automations.ComparisonEqual, "true", conditionAge(300)),
 			conditionState(entity, "true", now.Add(time.Nanosecond)),
 			automations.ConditionUnknownEvidenceInFuture,
-			true,
+			true, "true",
 		},
 		{
 			"expired evidence",
 			conditionLeaf("leaf", entity, "", automations.ComparisonEqual, "true", conditionAge(300)),
 			conditionState(entity, "true", now.Add(-time.Hour)),
 			automations.ConditionUnknownEvidenceExpired,
-			true,
+			true, "true",
 		},
 		{
 			"pointer missing",
 			conditionLeaf("leaf", entity, "/missing", automations.ComparisonEqual, "true", nil),
 			conditionState(entity, `{"present":true}`, now),
 			automations.ConditionUnknownPointerMissing,
-			true,
+			true, "",
 		},
 		{
 			"type mismatch eq",
 			conditionLeaf("leaf", entity, "", automations.ComparisonEqual, `"true"`, nil),
 			conditionState(entity, "true", now),
 			automations.ConditionUnknownTypeMismatch,
-			true,
+			true, "true",
 		},
 		{
 			"type mismatch ne is unknown not true",
 			conditionLeaf("leaf", entity, "", automations.ComparisonNotEqual, `"true"`, nil),
 			conditionState(entity, "true", now),
 			automations.ConditionUnknownTypeMismatch,
-			true,
+			true, "true",
 		},
 		{
 			"non-numeric ordering",
 			conditionLeaf("leaf", entity, "", automations.ComparisonLessThan, "1", nil),
 			conditionState(entity, `"not-a-number"`, now),
 			automations.ConditionUnknownTypeMismatch,
-			true,
+			true, `"not-a-number"`,
+		},
+		{
+			"expired before missing pointer",
+			conditionLeaf("leaf", entity, "/missing", automations.ComparisonEqual, "true", conditionAge(300)),
+			conditionState(entity, `{"present":true}`, now.Add(-time.Hour)),
+			automations.ConditionUnknownEvidenceExpired,
+			true, "",
+		},
+		{
+			"future before type mismatch",
+			conditionLeaf("leaf", entity, "/level", automations.ComparisonEqual, "true", conditionAge(300)),
+			conditionState(entity, `{"level":42}`, now.Add(time.Second)),
+			automations.ConditionUnknownEvidenceInFuture,
+			true, "42",
 		},
 	}
 	for _, testCase := range cases {
@@ -361,6 +366,9 @@ func TestAutomationConditionUnknownReasons(t *testing.T) {
 		node := evaluation.Nodes[len(evaluation.Nodes)-1].Evidence.(automations.UnknownStateEvidence)
 		if node.Reason != testCase.want {
 			t.Errorf("%s: reason = %v, want %q", testCase.name, node.Reason, testCase.want)
+		}
+		if string(node.SelectedValue) != testCase.selected || (testCase.selected == "" && node.SelectedValue != nil) {
+			t.Errorf("%s: selection = %q, want %q", testCase.name, node.SelectedValue, testCase.selected)
 		}
 		if (node.Observation != nil) != testCase.metadata {
 			t.Errorf("%s: metadata presence = %v, want %v", testCase.name, node.Observation != nil, testCase.metadata)

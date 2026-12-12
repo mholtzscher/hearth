@@ -240,18 +240,18 @@ func TestNightLightIlluminanceSeparatesGetFromCommand(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		access  int
-		wantGet bool
+		wantGet []string
 	}{
-		{name: "publish only", access: 1, wantGet: false},
-		{name: "publish and get", access: 5, wantGet: true},
+		{name: "publish only", access: 1},
+		{name: "publish and get", access: 5, wantGet: []string{"illuminance"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			device := mustNightLightDeviceWithIlluminanceAccess(t, test.access)
 			plan := nightLightPlanByKey(t, device, "illuminance")
-			if (len(plan.GetProperties) == 1) != test.wantGet ||
+			if !slices.Equal(plan.GetProperties, test.wantGet) ||
 				plan.TranslateCommand != nil || plan.StatePolicy != entityStateful {
-				t.Fatalf("illuminance access %d plan = %#v, want get=%t read-only", test.access, plan, test.wantGet)
+				t.Fatalf("illuminance access %d plan = %#v, want get=%v read-only", test.access, plan, test.wantGet)
 			}
 		})
 	}

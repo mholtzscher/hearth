@@ -57,14 +57,15 @@ const entity = (
     evidence_at: observedAt,
   },
   support: {
-    state: options.support ?? {},
+    state: structuredClone(options.support ?? {}),
     operations: options.writable ? { set: {} } : {},
   },
-  quantities:
+  quantities: structuredClone(
     options.quantities ??
-    (options.quantity ? { "": options.quantity } : undefined),
+      (options.quantity ? { "": options.quantity } : undefined)
+  ),
   state: {
-    value,
+    value: structuredClone(value),
     observation_id: `obs_story_${number}`,
     adapter_received_at: observedAt,
     observed_at: observedAt,
@@ -599,7 +600,7 @@ export const fixtureEntity = (
   if (!found) {
     throw new Error(`No fixture Entity ${number}`);
   }
-  return { ...found, ...overrides };
+  return { ...found, ...structuredClone(overrides) };
 };
 
 /** Every current catalog element has a typed, reusable example. */

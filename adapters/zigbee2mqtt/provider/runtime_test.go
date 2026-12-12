@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
 // This test protects absolute queue deadlines. It fails if an expired queued command reaches MQTT or blocks later cleanup.
@@ -33,20 +34,22 @@ func TestQueuedCommandDeadlineSkipsMQTT(t *testing.T) {
 		}
 		return nil
 	}
+	first := newFakeResponder(session)
 	firstResult := make(chan error, 1)
 	go func() {
 		firstResult <- z2m.HandleCommand(
 			context.Background(),
 			testCommand(device.entities[0].entityID, `{"value":true}`),
-			newFakeResponder(recorder, session),
+			first,
 		)
 	}()
 	<-firstStarted
 	queued := testCommand(device.entities[1].entityID, `{"value":50}`)
 	queued.Deadline = time.Now().Add(20 * time.Millisecond).UTC().Format(time.RFC3339Nano)
+	queuedResponder := &adaptertest.Responder{}
 	queuedResult := make(chan error, 1)
 	go func() {
-		queuedResult <- z2m.HandleCommand(context.Background(), queued, newFakeResponder(recorder, session))
+		queuedResult <- z2m.HandleCommand(context.Background(), queued, queuedResponder)
 	}()
 	select {
 	case err := <-queuedResult:
@@ -59,10 +62,12 @@ func TestQueuedCommandDeadlineSkipsMQTT(t *testing.T) {
 	if sets.Load() != 1 {
 		t.Fatalf("set count = %d, expired queued command reached MQTT", sets.Load())
 	}
+	requireNoResponse(t, queuedResponder)
 	close(releaseFirst)
 	if err := <-firstResult; err != nil {
 		t.Fatal(err)
 	}
+	first.RequireResponse(t, adaptertest.Accepted)
 }
 
 // This test protects failed acceptance: a held report falls back ordinarily once and no evidence publication starts.
@@ -78,13 +83,14 @@ func TestAcceptanceFailureFallsBackHeldState(t *testing.T) {
 		return nil
 	}
 	acceptErr := errors.New("acceptance publication failed")
-	responder := newFakeResponder(recorder, session)
+	responder := newFakeResponder(session)
 	responder.acceptErr = acceptErr
 	err := z2m.HandleCommand(
 		context.Background(),
 		testCommand(device.entities[0].entityID, `{"value":true}`),
 		responder,
 	)
+	responder.RequireResponse(t, adaptertest.Accepted)
 	if !errors.Is(err, acceptErr) {
 		t.Fatalf("handler error = %v", err)
 	}
@@ -128,19 +134,22 @@ func TestLinkedPublicationFailureNeverFallsBack(t *testing.T) {
 		}
 		return nil
 	}
+	responder := newFakeResponder(session)
 	if err := z2m.HandleCommand(
 		context.Background(),
 		testCommand(device.entities[0].entityID, `{"value":true}`),
-		newFakeResponder(recorder, session),
+		responder,
 	); err != nil {
 		t.Fatal(err)
 	}
+	responder.RequireResponse(t, adaptertest.Accepted)
 	<-linkedStarted
+	queuedResponder := &adaptertest.Responder{}
 	queuedResult := make(chan error, 1)
 	z2m.runtimeEvents <- commandSubmitted{
 		ctx:       context.Background(),
 		command:   testCommand(device.entities[1].entityID, `{"value":50}`),
-		responder: newFakeResponder(recorder, session),
+		responder: queuedResponder,
 		result:    queuedResult,
 	}
 	close(releaseLinked)
@@ -148,6 +157,10 @@ func TestLinkedPublicationFailureNeverFallsBack(t *testing.T) {
 	case <-z2m.runtimeDone:
 	case <-time.After(time.Second):
 		t.Fatal("terminal linked publication did not stop runtime")
+	}
+	requireNoResponse(t, queuedResponder)
+	if linked := responder.Observations(); len(linked) != 0 {
+		t.Fatalf("failed publication recorded successful evidence: %#v", linked)
 	}
 	if len(session.observations) != 0 {
 		t.Fatalf("linked failure produced ordinary duplicate: %#v", session.observations)
@@ -187,7 +200,7 @@ func TestStaleSetCompletionCannotChangeRecoveredRoute(t *testing.T) {
 		}
 		return nil
 	}
-	oldResponder := newFakeResponder(recorder, session)
+	oldResponder := newFakeResponder(session)
 	oldResult := make(chan error, 1)
 	go func() {
 		oldResult <- z2m.HandleCommand(
@@ -222,7 +235,7 @@ func TestStaleSetCompletionCannotChangeRecoveredRoute(t *testing.T) {
 		t.Fatal(result.err)
 	}
 	close(releaseOld)
-	newResponder := newFakeResponder(recorder, session)
+	newResponder := newFakeResponder(session)
 	if err := z2m.HandleCommand(
 		context.Background(),
 		testCommand(device.entities[0].entityID, `{"value":true}`),
@@ -230,7 +243,9 @@ func TestStaleSetCompletionCannotChangeRecoveredRoute(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if oldResponder.accepted != 0 || newResponder.accepted != 1 || sets.Load() != 2 {
+	oldResponder.RequireResponse(t, adaptertest.Unavailable)
+	newResponder.RequireResponse(t, adaptertest.Accepted)
+	if sets.Load() != 2 {
 		t.Fatalf("old=%#v new=%#v sets=%d", oldResponder, newResponder, sets.Load())
 	}
 }
@@ -243,7 +258,7 @@ func TestLateSetCompletionDoesNotAccept(t *testing.T) {
 	z2m := newRuntimeAdapter(t, session, &fakeDialer{})
 	coordinator := newRuntimeCoordinator(context.Background(), z2m)
 	t.Cleanup(coordinator.cancel)
-	responder := newFakeResponder(recorder, session)
+	responder := newFakeResponder(session)
 	result := make(chan error, 1)
 	mqttContext, cancelMQTT := context.WithCancel(context.Background())
 	attempt := &commandAttempt{
@@ -258,9 +273,7 @@ func TestLateSetCompletionDoesNotAccept(t *testing.T) {
 	if err := coordinator.finishSet(setPublishFinished{attemptID: attempt.id}); err != nil {
 		t.Fatal(err)
 	}
-	if responder.accepted != 0 {
-		t.Fatalf("late /set completion accepted %d times", responder.accepted)
-	}
+	requireNoResponse(t, &responder.Responder)
 	if err := <-result; !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("handler error = %v, want deadline exceeded", err)
 	}
@@ -287,7 +300,7 @@ func TestStaleFallbackCompletionCannotFinishPublishingSet(t *testing.T) {
 		}
 		return nil
 	}
-	responder := newFakeResponder(recorder, session)
+	responder := newFakeResponder(session)
 	handlerDone := make(chan error, 1)
 	go func() {
 		handlerDone <- z2m.HandleCommand(
@@ -311,9 +324,7 @@ func TestStaleFallbackCompletionCannotFinishPublishingSet(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("stale fallback completion consumed active attempt")
 	}
-	if responder.accepted != 1 {
-		t.Fatalf("accept count = %d", responder.accepted)
-	}
+	responder.RequireResponse(t, adaptertest.Accepted)
 }
 
 // This test protects shutdown cleanup: handler and MQTT effect both observe cancellation and the coordinator joins the
@@ -364,12 +375,13 @@ func TestCoordinatorShutdownUnblocksHandlerAndJoinsEffects(t *testing.T) {
 		result:     activated,
 	}
 	<-activated
+	responder := &adaptertest.Responder{}
 	handlerDone := make(chan error, 1)
 	go func() {
 		handlerDone <- z2m.HandleCommand(
 			context.Background(),
 			testCommand(route.entityID, `{"value":true}`),
-			newFakeResponder(recorder, session),
+			responder,
 		)
 	}()
 	<-effectStarted
@@ -392,4 +404,5 @@ func TestCoordinatorShutdownUnblocksHandlerAndJoinsEffects(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("handler remained blocked after shutdown")
 	}
+	requireNoResponse(t, responder)
 }

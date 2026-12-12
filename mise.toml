@@ -191,6 +191,15 @@ packages=${GO_PACKAGES:-$(scripts/go-workspace packages)}
 golangci-lint run --build-tags=integration $packages
 '''
 
+[tasks."test-compile"]
+description = "Compile untagged Go tests without running them"
+wait_for = ["tidy"]
+run = '''
+set -ef
+packages=${GO_PACKAGES:-$(scripts/go-workspace tests)}
+go test -race=false -tags= -c -o /dev/null $packages
+'''
+
 [tasks."test"]
 description = "Test Go packages (CI adds all levels and race)"
 wait_for = ["tidy"]
@@ -205,6 +214,14 @@ export GORACE="${GORACE:-} atexit_sleep_ms=0"
 set -x
 go test "${flags[@]}" $packages "$@"
 '''
+
+[tasks."test:integration"]
+description = "Run all Go test levels for GO_PACKAGES or the default workspace"
+run = "mise run test -- -tags=integration"
+
+[tasks."workspace-check"]
+description = "Check tracked Go modules against go.work"
+run = "scripts/go-workspace check"
 
 [tasks."vet"]
 description = "Vet Go packages (GO_PACKAGES defaults to all workspace modules)"
@@ -229,6 +246,27 @@ run = '''pnpm --dir web run typecheck'''
 description = "Typecheck and build the dashboard"
 depends = ["web-typecheck"]
 run = '''pnpm --dir web run bundle'''
+
+[tasks."browser-e2e"]
+description = "Run the production dashboard in Chromium against isolated Core"
+depends = ["web-build"]
+wait_for = ["tidy"]
+run = '''
+#!/usr/bin/env bash
+set -eo pipefail
+HEARTH_BROWSER_E2E=1 GO_PACKAGES=./internal/app/hearthd \
+  mise run --skip-deps test -- -tags=integration -run '^TestBrowserDashboardJourney$' -count=1 -v |
+  awk '
+    { print; fflush() }
+    /^--- PASS: TestBrowserDashboardJourney / { passed = 1 }
+    END {
+      if (!passed) {
+        print "Expected TestBrowserDashboardJourney to run and pass" > "/dev/stderr"
+        exit 1
+      }
+    }
+  '
+'''
 
 [tasks."web-check"]
 description = "Check web lint and formatting with Ultracite"
@@ -289,13 +327,18 @@ exec go run ./tests/agenteval/cmd/agenteval "$@"
 [tasks."homekit-hap-test"]
 description = "Check the pinned HomeKit protocol compatibility copy"
 wait_for = ["tidy"]
-run = '''GO_PACKAGES='github.com/brutella/hap/...' mise run --skip-deps test -- -tags=integration'''
+run = '''
+set -e
+export GO_PACKAGES='github.com/brutella/hap/...'
+mise run --skip-deps test-compile
+mise run --skip-deps test -- -tags=integration
+'''
 
 [tasks."validate"]
 description = "Run all validation"
 depends = [
   "generate", "format", "tidy",
-  "lint", "vet", { task = "test", args = ["-tags=integration"] },
-  "homekit-hap-test",
-  "web-check", "web-test", "web-build", "storybook-test", "storybook-build",
+  "lint", "vet", "test-compile", { task = "test", args = ["-tags=integration"] },
+  "homekit-hap-test", "workspace-check",
+  "web-check", "web-test", "browser-e2e", "storybook-test", "storybook-build",
 ]

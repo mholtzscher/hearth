@@ -27,7 +27,9 @@ func TestStartAutomationRunBodyUnmarshalIsStrict(t *testing.T) {
 		{name: "number bypass", body: `{"bypass_conditions":1}`, valid: false},
 		{name: "string bypass", body: `{"bypass_conditions":"true"}`, valid: false},
 		{name: "capitalized bypass", body: `{"bypass_conditions":True}`, valid: false},
-		{name: "unknown member", body: `{"other":false}`, valid: false},
+		{name: "unknown member", body: `{"sensitive_key":false}`, valid: false},
+		{name: "private scalar", body: `"sensitive_value"`, valid: false},
+		{name: "private bypass", body: `{"bypass_conditions":"sensitive_value"}`, valid: false},
 		{name: "array body", body: `[]`, valid: false},
 		{name: "scalar body", body: `false`, valid: false},
 		{name: "trailing content", body: `{} {}`, valid: false},
@@ -46,7 +48,7 @@ func TestStartAutomationRunBodyUnmarshalIsStrict(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%s: unmarshal succeeded, want a fixed rejection", test.name)
 		}
-		if strings.ContainsAny(err.Error(), "{}\"[]`") {
+		if strings.Contains(err.Error(), "sensitive_") || strings.ContainsAny(err.Error(), "{}\"[]`") {
 			t.Fatalf("%s: error echoed the payload: %v", test.name, err)
 		}
 	}

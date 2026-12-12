@@ -38,16 +38,18 @@ func (notifier *recordingDeviceFactNotifier) count() int {
 type scriptedObservationRepository struct {
 	mutex  sync.Mutex
 	result ProjectionResult
+	trace  DeviceFactTraceContext
 	err    error
 	calls  int
 }
 
 func (repository *scriptedObservationRepository) ProjectObservation(
 	_ context.Context,
-	_ ProjectObservationParams,
+	params ProjectObservationParams,
 ) (ProjectionResult, error) {
 	repository.mutex.Lock()
 	defer repository.mutex.Unlock()
+	repository.trace = params.Observation.Trace
 	repository.calls++
 	return repository.result, repository.err
 }
@@ -67,19 +69,21 @@ func (*scriptedObservationRepository) DeleteExpiredStateChanges(context.Context,
 type scriptedEntityEventRepository struct {
 	mutex   sync.Mutex
 	results []EntityEventRecordResult
+	trace   DeviceFactTraceContext
 	err     error
 	calls   int
 }
 
 func (repository *scriptedEntityEventRepository) RecordEntityEvent(
 	_ context.Context,
-	_ RecordEntityEventParams,
+	params RecordEntityEventParams,
 ) (EntityEventRecordResult, error) {
 	repository.mutex.Lock()
 	defer repository.mutex.Unlock()
 	if repository.err != nil {
 		return EntityEventRecordResult{}, repository.err
 	}
+	repository.trace = params.Event.Trace
 	result := repository.results[repository.calls]
 	repository.calls++
 	return result, nil
@@ -228,49 +232,67 @@ func TestProjectObservationRejectsNoncanonicalCorrelation(t *testing.T) {
 func TestObservationAndEntityEventRejectUnboundedTrace(t *testing.T) {
 	t.Parallel()
 	observedAt := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	atLimit := DeviceFactTraceContext{Traceparent: strings.Repeat("a", 128), Tracestate: strings.Repeat("b", 512)}
+	checkTraceAdmission(t, observedAt, atLimit, true)
 	traces := []DeviceFactTraceContext{
-		{Traceparent: "00-" + strings.Repeat("a", 256) + "-0000000000000001-01"},
+		{Traceparent: strings.Repeat("a", 129)},
 		{Tracestate: strings.Repeat("a", 513)},
 		{Traceparent: "00-00000000000000000000000000000001-0000000000000001-01\n"},
 		{Tracestate: "vendor=value\x00"},
 	}
 	for _, trace := range traces {
-		observationRepository := &scriptedObservationRepository{
-			result: ProjectionResult{Disposition: DispositionApplied, PendingFactID: deviceFactIDPointer()},
-		}
-		notifier := &recordingDeviceFactNotifier{}
-		service := newTestService(
-			observationRepository, nil, nil, Dependencies{DeviceFacts: notifier},
-		)
-		_, err := service.ProjectObservation(
-			context.Background(), "simulator", factScriptRuntimeID(), Observation{
-				ID: factScriptObservationID(), EntityID: factScriptEntityID(), Value: Value(`true`),
-				CorrelationID: factScriptCorrelationID(), AdapterReceivedAt: observedAt, Trace: trace,
-			}, observedAt,
-		)
-		if !errors.Is(err, ErrInvalidDeviceFactTrace) {
-			t.Fatalf("observation trace %#v error = %v", trace, err)
-		}
-		if observationRepository.calls != 0 || notifier.count() != 0 {
-			t.Fatalf("bounded trace rejection still reached persistence or the relay: %#v", trace)
-		}
+		checkTraceAdmission(t, observedAt, trace, false)
+	}
+}
 
-		eventRepository := &scriptedEntityEventRepository{results: []EntityEventRecordResult{{
-			Outcome: EntityEventOutcomeAccepted, RecordedAt: observedAt,
-		}}}
-		eventNotifier := &recordingDeviceFactNotifier{}
-		eventService := newTestService(eventRepository, nil, nil, Dependencies{DeviceFacts: eventNotifier})
-		event := factScriptEntityEvent(observedAt)
-		event.Trace = trace
-		_, eventErr := eventService.RecordEntityEvent(
-			context.Background(), "simulator", factScriptRuntimeID(), event, observedAt,
-		)
-		if !errors.Is(eventErr, ErrInvalidEntityEvent) || !errors.Is(eventErr, ErrInvalidDeviceFactTrace) {
-			t.Fatalf("entity event trace %#v error = %v", trace, eventErr)
+func checkTraceAdmission(t *testing.T, observedAt time.Time, trace DeviceFactTraceContext, valid bool) {
+	t.Helper()
+	observationRepository := &scriptedObservationRepository{
+		result: ProjectionResult{Disposition: DispositionApplied, PendingFactID: deviceFactIDPointer()},
+	}
+	notifier := &recordingDeviceFactNotifier{}
+	service := newTestService(
+		observationRepository, nil, nil, Dependencies{DeviceFacts: notifier},
+	)
+	_, err := service.ProjectObservation(
+		context.Background(), "simulator", factScriptRuntimeID(), Observation{
+			ID: factScriptObservationID(), EntityID: factScriptEntityID(), Value: Value(`true`),
+			CorrelationID: factScriptCorrelationID(), AdapterReceivedAt: observedAt, Trace: trace,
+		}, observedAt,
+	)
+
+	eventRepository := &scriptedEntityEventRepository{results: []EntityEventRecordResult{{
+		Outcome: EntityEventOutcomeAccepted, RecordedAt: observedAt,
+	}}}
+	eventNotifier := &recordingDeviceFactNotifier{}
+	eventService := newTestService(eventRepository, nil, nil, Dependencies{DeviceFacts: eventNotifier})
+	event := factScriptEntityEvent(observedAt)
+	event.Trace = trace
+	_, eventErr := eventService.RecordEntityEvent(
+		context.Background(), "simulator", factScriptRuntimeID(), event, observedAt,
+	)
+	if valid {
+		if err != nil || observationRepository.calls != 1 || observationRepository.trace != trace {
+			t.Fatalf("observation at trace limit: calls=%d trace=%#v err=%v",
+				observationRepository.calls, observationRepository.trace, err)
 		}
-		if eventRepository.calls != 0 || eventNotifier.count() != 0 {
-			t.Fatalf("bounded trace rejection still reached persistence or the relay: %#v", trace)
+		if eventErr != nil || eventRepository.calls != 1 || eventRepository.trace != trace {
+			t.Fatalf("event at trace limit: calls=%d trace=%#v err=%v",
+				eventRepository.calls, eventRepository.trace, eventErr)
 		}
+		return
+	}
+	if !errors.Is(err, ErrInvalidDeviceFactTrace) || errors.Is(err, ErrInvalidEntityEvent) {
+		t.Fatalf("observation trace %#v error = %v", trace, err)
+	}
+	if observationRepository.calls != 0 || notifier.count() != 0 {
+		t.Fatalf("rejected observation trace reached persistence or the relay: %#v", trace)
+	}
+	if !errors.Is(eventErr, ErrInvalidEntityEvent) || !errors.Is(eventErr, ErrInvalidDeviceFactTrace) {
+		t.Fatalf("entity event trace %#v error = %v", trace, eventErr)
+	}
+	if eventRepository.calls != 0 || eventNotifier.count() != 0 {
+		t.Fatalf("bounded trace rejection still reached persistence or the relay: %#v", trace)
 	}
 }
 

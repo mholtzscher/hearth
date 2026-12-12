@@ -10,13 +10,32 @@ import (
 	"github.com/mholtzscher/hearth/internal/process/cmdtest"
 )
 
-// This test protects executable bootstrap and fails if invalid logging flags
-// do not fail fast before configuration load, echo the rejected value, or
-// misreport the configuration failure in either format.
-func TestMainLoggingFlagsAndConfigFailure(t *testing.T) {
+func TestMainCLI(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, ".")
 
+	t.Run("LoggingFlagsAndConfigFailure", func(t *testing.T) {
+		t.Parallel()
+		checkLoggingFlagsAndConfigFailure(t, binary)
+	})
+	t.Run("HelpDoesNotLoadConfiguration", func(t *testing.T) {
+		t.Parallel()
+		checkHelpDoesNotLoadConfiguration(t, binary)
+	})
+	t.Run("TypedFlagErrorsPrecedeStructuredLogging", func(t *testing.T) {
+		t.Parallel()
+		checkTypedFlagErrorsPrecedeStructuredLogging(t, binary)
+	})
+	t.Run("InvalidLoggingOptionPrintedOnce", func(t *testing.T) {
+		t.Parallel()
+		checkInvalidLoggingOptionPrintedOnce(t, binary)
+	})
+}
+
+// This test protects executable bootstrap and fails if invalid logging flags
+// do not fail fast before configuration load, echo the rejected value, or
+// misreport the configuration failure in either format.
+func checkLoggingFlagsAndConfigFailure(t *testing.T, binary string) {
 	t.Run("invalid flags", func(t *testing.T) {
 		t.Parallel()
 		cmdtest.CheckInvalidLogFlags(t, binary)
@@ -46,11 +65,9 @@ func TestMainLoggingFlagsAndConfigFailure(t *testing.T) {
 	})
 }
 
-// TestMainHelpDoesNotLoadConfiguration protects the standard help path; it
+// checkHelpDoesNotLoadConfiguration protects the standard help path; it
 // fails if startup or config-file validation runs before help is rendered.
-func TestMainHelpDoesNotLoadConfiguration(t *testing.T) {
-	t.Parallel()
-	binary := cmdtest.Build(t, ".")
+func checkHelpDoesNotLoadConfiguration(t *testing.T, binary string) {
 	result := cmdtest.Run(t, binary, "--help")
 	if result.ExitCode != 0 {
 		t.Fatalf("help exited %d: %s", result.ExitCode, result.Stderr)
@@ -60,12 +77,10 @@ func TestMainHelpDoesNotLoadConfiguration(t *testing.T) {
 	}
 }
 
-// TestMainTypedFlagErrorsPrecedeStructuredLogging protects urfave's typed
+// checkTypedFlagErrorsPrecedeStructuredLogging protects urfave's typed
 // flag parsing: malformed CLI durations must stop before the application
 // logger starts or configuration is loaded.
-func TestMainTypedFlagErrorsPrecedeStructuredLogging(t *testing.T) {
-	t.Parallel()
-	binary := cmdtest.Build(t, ".")
+func checkTypedFlagErrorsPrecedeStructuredLogging(t *testing.T, binary string) {
 	result := cmdtest.Run(t, binary, "--observation-retention", "not-a-duration")
 	if result.ExitCode == 0 {
 		t.Fatalf("malformed duration exited 0: %q", result.Stderr)
@@ -78,9 +93,7 @@ func TestMainTypedFlagErrorsPrecedeStructuredLogging(t *testing.T) {
 	}
 }
 
-func TestMainInvalidLoggingOptionPrintedOnce(t *testing.T) {
-	t.Parallel()
-	binary := cmdtest.Build(t, ".")
+func checkInvalidLoggingOptionPrintedOnce(t *testing.T, binary string) {
 	for _, tt := range []struct {
 		name, flag, value, diagnostic string
 	}{

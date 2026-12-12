@@ -3,6 +3,7 @@ package mcpapi_test
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"sync"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/notifications"
 	notificationsmcp "github.com/mholtzscher/hearth/internal/modules/notifications/mcpapi"
 	mcptools "github.com/mholtzscher/hearth/internal/platform/mcpapi"
+	"github.com/mholtzscher/hearth/internal/platform/mcpapi/mcptest"
 )
 
 type inputRecorder struct {
@@ -83,19 +85,7 @@ func inputMCP(t *testing.T, service notificationsmcp.Notifications) *mcp.ClientS
 	t.Helper()
 	server := mcptools.New(mcptools.Config{Name: "notification-test", Version: "1"})
 	notificationsmcp.Register(server, service)
-	clientTransport, serverTransport := mcp.NewInMemoryTransports()
-	session, err := server.Raw().Connect(t.Context(), serverTransport, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = session.Close() })
-	client, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).
-		Connect(t.Context(), clientTransport, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = client.Close() })
-	return client
+	return mcptest.Connect(t, server)
 }
 
 func call(
@@ -138,5 +128,35 @@ func (r *inputRecorder) assertSend(t *testing.T, destination notifications.Desti
 		in.Message.Text != message ||
 		in.Message.Title != "" {
 		t.Fatalf("send conversion: %+v", in)
+	}
+}
+
+func invalidArguments(code, path string, allowed ...any) map[string]any {
+	diagnostic := map[string]any{"code": code, "path": path}
+	if len(allowed) > 0 {
+		diagnostic["allowed"] = allowed
+	}
+	return map[string]any{
+		"failure_code": "invalid_arguments",
+		"message":      "invalid tool arguments",
+		"diagnostics":  []any{diagnostic},
+	}
+}
+
+func assertRejectedBeforeService(t *testing.T, name string, args, want map[string]any) {
+	t.Helper()
+	r := &inputRecorder{}
+	result, fields := call(t, inputMCP(t, r), name, args)
+	r.assertCalls(t, 0, 0, 0)
+	if !result.IsError || !reflect.DeepEqual(fields, want) || len(result.Content) != 1 {
+		t.Fatalf("%s: result = %+v, want error %+v", name, result, want)
+	}
+	text, ok := result.Content[0].(*mcp.TextContent)
+	if !ok {
+		t.Fatalf("%s: expected text, got %T", name, result.Content[0])
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(text.Text), &body); err != nil || !reflect.DeepEqual(body, want) {
+		t.Fatalf("%s: error text = %q, want %+v", name, text.Text, want)
 	}
 }

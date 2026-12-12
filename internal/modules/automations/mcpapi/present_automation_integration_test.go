@@ -4,7 +4,6 @@ package mcpapi_test
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
@@ -26,22 +25,28 @@ func TestPresentAutomationIsReadOnlyAndRetainsExactDefinition(t *testing.T) {
 	if err := json.Unmarshal(created.Structured, &receipt); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range []string{
-		`{"mode":"reference","automation_id":"` + receipt.ID + `"}`,
-		`{"mode":"create","definition":` + definition + `}`,
-		`{"mode":"replace","automation_id":"` + receipt.ID + `","expected_revision":1,"definition":` + definition + `}`,
+	id := automations.AutomationID(receipt.ID)
+	for _, test := range []struct {
+		args string
+		want automations.Presentation
+	}{
+		{`{"mode":"reference","automation_id":"` + receipt.ID + `"}`, automations.PresentReference{AutomationID: id}},
+		{`{"mode":"create","definition":` + definition + `}`, automations.PresentCreate{DefinitionJSON: definition}},
+		{
+			`{"mode":"replace","automation_id":"` + receipt.ID + `","expected_revision":1,"definition":` + definition + `}`,
+			automations.PresentReplace{AutomationID: id, ExpectedRevision: 1, DefinitionJSON: definition},
+		},
 	} {
-		result := callAutomationWireTool(t, server, "present_automation", args)
+		result := callAutomationWireTool(t, server, "present_automation", test.args)
 		if result.IsError {
-			t.Fatalf("present %s: %s", args, result.Structured)
+			t.Fatalf("present %s: %s", test.args, result.Structured)
 		}
 		artifact, err := automations.ParseArtifact(result.Structured)
 		if err != nil {
 			t.Fatalf("invalid artifact %s: %v", result.Structured, err)
 		}
-		if !strings.Contains(args, `"mode":"reference"`) &&
-			!strings.Contains(string(result.Structured), "9007199254740993") {
-			t.Fatalf("lost exact value: %+v", artifact)
+		if artifact.Presentation != test.want {
+			t.Fatalf("presentation = %#v, want %#v", artifact.Presentation, test.want)
 		}
 	}
 	assertPresentationExactSources(t, server)
@@ -57,16 +62,22 @@ func TestPresentAutomationIsReadOnlyAndRetainsExactDefinition(t *testing.T) {
 		}
 	}
 	read := callAutomationWireTool(t, server, "get_automation", `{"automation_id":"`+receipt.ID+`"}`)
-	if read.IsError || !strings.Contains(string(read.Structured), `"revision":1`) {
+	var saved AutomationReceiptRead
+	if read.IsError || json.Unmarshal(read.Structured, &saved) != nil || saved != receipt || saved.Revision != 1 {
 		t.Fatalf("presentation modified saved definition: %s", read.Structured)
 	}
 	list := callAutomationWireTool(t, server, "list_automations", `{}`)
-	if list.IsError || strings.Count(string(list.Structured), receipt.ID) != 1 {
+	var page struct {
+		Items      []AutomationReceiptRead `json:"items"`
+		NextCursor *string                 `json:"next_cursor"`
+	}
+	if list.IsError || json.Unmarshal(list.Structured, &page) != nil || len(page.Items) != 1 ||
+		page.Items[0] != receipt || page.NextCursor != nil {
 		t.Fatalf("presentation created a definition: %s", list.Structured)
 	}
 	history, err := service.ListHistory(
 		t.Context(),
-		automations.ListHistoryParams{AutomationID: automations.AutomationID(receipt.ID), Limit: 10},
+		automations.ListHistoryParams{AutomationID: id, Limit: 10},
 	)
 	if err != nil || len(history.Items) != 0 {
 		t.Fatalf("presentation admitted a Run: %+v %v", history, err)
@@ -87,15 +98,5 @@ func assertPresentationExactSources(t *testing.T, server *mcptools.Server) {
 		if err := json.Unmarshal(result.Structured, &output); err != nil || output.DefinitionJSON != source {
 			t.Fatalf("source changed for %s: %s %v", literal, output.DefinitionJSON, err)
 		}
-	}
-}
-
-func TestPresentAutomationExplainsQuotedDefinition(t *testing.T) {
-	t.Parallel()
-	server := mcptools.New(mcptools.Config{Name: "presentation-guidance", Version: "1"})
-	automationsapi.Register(server, nil)
-	result := callAutomationWireTool(t, server, "present_automation", `{"mode":"create","definition":"{}"}`)
-	if !result.IsError || !strings.Contains(string(result.Structured), "definition must be a JSON object") {
-		t.Fatalf("quoted definition did not receive shape guidance: %s", result.Structured)
 	}
 }

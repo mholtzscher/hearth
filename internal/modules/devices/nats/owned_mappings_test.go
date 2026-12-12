@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
@@ -91,44 +90,61 @@ func TestOwnedMappingsServerEnforcesCursorByteLimitBeforeListing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var called atomic.Bool
+	const document = `{"v":1,"resource":"adapter_owned_mappings","adapter_id":"simulator","binding_key":"office-light","entity_key":"power"}`
+	// Raw base64url encodes 1536 bytes as 2048 characters; one extra byte adds two.
+	padded := document + strings.Repeat(" ", 1536-len(document))
+	atLimit := encodeOwnedMappingCursorDocument(padded)
+	oversized := encodeOwnedMappingCursorDocument(padded + " ")
+	if len(atLimit) != 2048 || len(oversized) != 2050 {
+		t.Fatalf("cursor lengths = %d, %d", len(atLimit), len(oversized))
+	}
+	if _, decodeErr := decodeOwnedMappingCursor(oversized, "simulator"); decodeErr != nil {
+		t.Fatalf("oversized fixture must otherwise be valid: %v", decodeErr)
+	}
+	calls := 0
 	lister := ownedMappingListerFunc(func(
-		context.Context,
-		string,
-		adapters.RuntimeID,
-		devices.OwnedMappingPageParams,
+		_ context.Context,
+		_ string,
+		_ adapters.RuntimeID,
+		page devices.OwnedMappingPageParams,
 	) (devices.Page[devices.OwnedMapping], error) {
-		called.Store(true)
+		calls++
+		if page.After == nil || page.After.BindingKey != "office-light" || page.After.EntityKey != "power" {
+			t.Fatalf("position = %#v", page.After)
+		}
 		return devices.Page[devices.OwnedMapping]{}, nil
 	})
-	logger := slog.New(slog.DiscardHandler)
-	atLimit, handled := handleOwnedMappings(
-		context.Background(), subject,
-		natswire.Envelope[ownedMappingsRequest]{
-			ID: ownedMappingsRequestID,
-			Data: ownedMappingsRequest{
-				Cursor: strings.Repeat("a", maximumOwnedMappingsCursorBytes),
-			},
-		},
-		lister, logger,
-	)
-	if !handled || atLimit.Error == nil || atLimit.Error.Code != ownedMappingsInvalidCursorCode {
-		t.Fatalf("cursor at byte limit response = %#v, handled = %t", atLimit, handled)
+	list := func(cursor string) (ownedMappingsResponse, bool) {
+		return handleOwnedMappings(t.Context(), subject, validOwnedMappingsEnvelope(ownedMappingsRequest{
+			Cursor: cursor,
+		}), lister, slog.New(slog.DiscardHandler))
 	}
+	response, handled := list(atLimit)
+	if !handled || response.Status != "accepted" || response.Error != nil || calls != 1 {
+		t.Fatalf("at limit = %#v, handled = %t, calls = %d", response, handled, calls)
+	}
+	response, handled = list(oversized)
+	if !handled || response.Status != "rejected" || response.Error == nil ||
+		response.Error.Code != "invalid_cursor" || calls != 1 {
+		t.Fatalf("oversized = %#v, handled = %t, calls = %d", response, handled, calls)
+	}
+}
 
-	oversized, handled := handleOwnedMappings(
-		context.Background(), subject,
-		natswire.Envelope[ownedMappingsRequest]{
-			ID: ownedMappingsRequestID,
-			Data: ownedMappingsRequest{
-				Cursor: strings.Repeat("é", maximumOwnedMappingsCursorBytes/2+1),
-			},
+func TestOwnedMappingsNextCursorUsesBothKeysFromLastBinding(t *testing.T) {
+	t.Parallel()
+	response, err := acceptedOwnedMappings("simulator", devices.Page[devices.OwnedMapping]{
+		Items: []devices.OwnedMapping{
+			{BindingKey: "hall-light", EntityKey: "power"},
+			{BindingKey: "office-light", EntityKey: "brightness"},
 		},
-		lister, logger,
-	)
-	if !handled || called.Load() || oversized.Error == nil ||
-		oversized.Error.Code != ownedMappingsInvalidCursorCode {
-		t.Fatalf("oversized cursor response = %#v, handled = %t, called = %t", oversized, handled, called.Load())
+		HasMore: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	position, err := decodeOwnedMappingCursor(response.NextCursor, "simulator")
+	if err != nil || position.BindingKey != "office-light" || position.EntityKey != "brightness" {
+		t.Fatalf("next position = %#v, error = %v", position, err)
 	}
 }
 

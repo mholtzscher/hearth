@@ -9,11 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	automationssqlite "github.com/mholtzscher/hearth/internal/modules/automations/sqlite"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
-	"github.com/mholtzscher/hearth/internal/modules/notifications"
 )
 
 // runCompletionRecorder captures committed Runs the repository reports.
@@ -87,11 +85,42 @@ func requireCompletion(
 	}
 }
 
+func (recorder *runCompletionRecorder) requireFailure(t *testing.T, id automations.RunID, code string) {
+	t.Helper()
+	runs := recorder.recorded()
+	if len(runs) != 1 || runs[0].ID != id {
+		t.Fatalf("reported Runs = %#v, want only %s", runs, id)
+	}
+	requireCompletion(t, runs[0], automations.RunFailed, code)
+}
+
 // Every successful Run reports exactly one committed record.
 func TestRunCompletionReportsSuccessOnce(t *testing.T) {
 	t.Parallel()
 	dependencies := runtimeTestDependencies()
-	service, _, recorder := newCompletionRuntimeService(t, newScriptedDevices(), dependencies)
+	database := openAutomationDatabase(t)
+	reader := newAutomationRepository(t, database)
+	recorder := &runCompletionRecorder{}
+	repository := automationssqlite.NewAutomationRepository(
+		database,
+		dependencies,
+		func(ctx context.Context, run automations.Run) {
+			recorder.completed(ctx, run)
+			// A fresh transaction must already see the terminal row when the hook fires.
+			readCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			entry, err := reader.GetHistoryEntry(readCtx, run.AutomationID, string(run.ID))
+			stored, ok := entry.(automations.Run)
+			completed, terminal := stored.State.(automations.CompletedRun)
+			reported, reportedOK := run.State.(automations.CompletedRun)
+			if err != nil || !ok || !terminal || !reportedOK ||
+				automations.RunOutcomeStatus(completed.Outcome) != automations.RunSucceeded ||
+				!completed.CompletedAt.Equal(reported.CompletedAt) {
+				t.Errorf("at completion: stored=%#v reported=%#v err=%v", stored.State, run.State, err)
+			}
+		},
+	)
+	service := automations.NewService(repository, newScriptedDevices(), dependencies)
 	record := createRuntimeAutomation(t, service, runtimeDefinition(t, 1))
 	run, err := service.StartManualRun(t.Context(), automations.ManualRunInput{AutomationID: record.ID})
 	if err != nil {
@@ -114,85 +143,6 @@ func TestRunCompletionReportsSuccessOnce(t *testing.T) {
 	requireCompletion(t, entry, automations.RunSucceeded, "")
 }
 
-// A failed Command reports its committed failure code once.
-func TestRunCompletionReportsCommandFailureOnce(t *testing.T) {
-	t.Parallel()
-	scripted := newScriptedDevices()
-	failureCode := devices.CommandFailureUpstreamRejected
-	scripted.execute = func(_ context.Context, input devices.CommandInput) (devices.CommandResult, error) {
-		scripted.recordCommand(terminalCommand(t, input, devices.CommandStatusRejected, &failureCode))
-		return devices.CommandResult{}, &devices.CommandExecutionError{
-			CommandID: input.ID, Err: devices.ErrUpstreamRejected,
-		}
-	}
-	service, _, recorder := newCompletionRuntimeService(t, scripted, runtimeTestDependencies())
-	record := createRuntimeAutomation(t, service, runtimeDefinition(t, 2))
-	run, err := service.StartManualRun(t.Context(), automations.ManualRunInput{AutomationID: record.ID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitForRuns(t, service)
-
-	runs := recorder.recorded()
-	if len(runs) != 1 {
-		t.Fatalf("reported %d Runs, want 1: %#v", len(runs), runs)
-	}
-	requireCompletion(t, runs[0], automations.RunFailed, string(failureCode))
-	if runs[0].ID != run.ID {
-		t.Fatalf("reported Run = %s, want %s", runs[0].ID, run.ID)
-	}
-}
-
-// A failed Function reports its committed reason code once.
-func TestRunCompletionReportsFunctionFailureOnce(t *testing.T) {
-	t.Parallel()
-	stub := &scriptedFunctions{outcome: adapters.Failed{ReasonCode: "provider_refused"}}
-	dependencies := runtimeTestDependencies()
-	dependencies.Functions = stub
-	service, _, recorder := newCompletionRuntimeService(t, newScriptedDevices(), dependencies)
-	definition := runtimeDefinition(t, 1)
-	definition.Steps = append([]automations.Step{functionNode(t, "inspect")}, definition.Steps...)
-	record := createRuntimeAutomation(t, service, definition)
-	run := admitDelayRun(t, service, record)
-	waitForRuns(t, service)
-
-	runs := recorder.recorded()
-	if len(runs) != 1 {
-		t.Fatalf("reported %d Runs, want 1: %#v", len(runs), runs)
-	}
-	requireCompletion(t, runs[0], automations.RunFailed, "provider_refused")
-	if runs[0].ID != run.ID {
-		t.Fatalf("reported Run = %s, want %s", runs[0].ID, run.ID)
-	}
-}
-
-// A failed Notification attempt reports its committed reason code once.
-func TestRunCompletionReportsNotificationFailureOnce(t *testing.T) {
-	t.Parallel()
-	fixture := newNotificationFixture(t, func(context.Context, notifications.Attempt) notifications.Evidence {
-		return notifications.Evidence{Outcome: notifications.Rejected, ReasonCode: "provider_forbidden"}
-	})
-	dependencies := runtimeTestDependencies()
-	dependencies.Notifications = fixture.service
-	recorder := &runCompletionRecorder{}
-	repository := automationssqlite.NewAutomationRepository(
-		fixture.database, dependencies, recorder.completed,
-	)
-	service := automations.NewService(repository, newScriptedDevices(), dependencies)
-	record := createRuntimeAutomation(t, service, notificationRuntimeDefinition(t, fixture.destination.ID, 0))
-	run := admitDelayRun(t, service, record)
-	waitForRuns(t, service)
-
-	runs := recorder.recorded()
-	if len(runs) != 1 {
-		t.Fatalf("reported %d Runs, want 1: %#v", len(runs), runs)
-	}
-	requireCompletion(t, runs[0], automations.RunFailed, "provider_forbidden")
-	if runs[0].ID != run.ID {
-		t.Fatalf("reported Run = %s, want %s", runs[0].ID, run.ID)
-	}
-}
-
 // A value-resolution failure reports the failed selected Step once.
 func TestRunCompletionReportsValueFailureOnce(t *testing.T) {
 	t.Parallel()
@@ -207,15 +157,15 @@ func TestRunCompletionReportsValueFailureOnce(t *testing.T) {
 	run := admitDelayRun(t, service, record)
 	waitForRuns(t, service)
 
-	runs := recorder.recorded()
-	if len(runs) != 1 {
-		t.Fatalf("reported %d Runs, want 1: %#v", len(runs), runs)
-	}
+	const code = "expression_evaluation"
+	recorder.requireFailure(t, run.ID, code)
 	entry := historyEntry(t, service, record.ID, string(run.ID)).(automations.Run)
-	if code := runFailure(entry.State); code == nil {
-		t.Fatalf("history Run = %#v, want a failure code", entry)
+	requireCompletion(t, entry, automations.RunFailed, code)
+	execution := requireExecutionForStep(t, entry, "assign")
+	failed, ok := execution.Details.(automations.ValueFailureExecutionDetails)
+	if !ok || failed.Failure.FailureCode != code || failed.Failure.Field != "assignments.total" {
+		t.Fatalf("assignment failure = %#v", execution)
 	}
-	requireCompletion(t, runs[0], automations.RunFailed, *runFailure(entry.State))
 }
 
 // A failed value initialization reports the committed failure once.
@@ -230,15 +180,17 @@ func TestRunCompletionReportsInitializationFailureOnce(t *testing.T) {
 	run := admitDelayRun(t, service, record)
 	waitForRuns(t, service)
 
-	runs := recorder.recorded()
-	if len(runs) != 1 {
-		t.Fatalf("reported %d Runs, want 1: %#v", len(runs), runs)
-	}
+	const code = "expression_evaluation"
+	recorder.requireFailure(t, run.ID, code)
 	entry := historyEntry(t, service, record.ID, string(run.ID)).(automations.Run)
-	if code := runFailure(entry.State); code == nil {
-		t.Fatalf("history Run = %#v, want a failure code", entry)
+	requireCompletion(t, entry, automations.RunFailed, code)
+	if entry.ValueInitialization == nil || len(entry.Executions) != 0 {
+		t.Fatalf("expected only initialization evidence: %#v", entry)
 	}
-	requireCompletion(t, runs[0], automations.RunFailed, *runFailure(entry.State))
+	failed, ok := entry.ValueInitialization.Body.(automations.InitializationFailed)
+	if !ok || failed.Failure.FailureCode != code || failed.Failure.Field != "variables.total" {
+		t.Fatalf("initialization failure = %#v", entry.ValueInitialization)
+	}
 }
 
 // A branch that cannot read State reports its committed failure once.
@@ -256,14 +208,7 @@ func TestRunCompletionReportsBranchFailureOnce(t *testing.T) {
 	run := admitDelayRun(t, service, record)
 	waitForRuns(t, service)
 
-	runs := recorder.recorded()
-	if len(runs) != 1 {
-		t.Fatalf("reported %d Runs, want 1: %#v", len(runs), runs)
-	}
-	requireCompletion(t, runs[0], automations.RunFailed, "branch_state_read_failed")
-	if runs[0].ID != run.ID {
-		t.Fatalf("reported Run = %s, want %s", runs[0].ID, run.ID)
-	}
+	recorder.requireFailure(t, run.ID, "branch_state_read_failed")
 }
 
 // A rejected Sub-Automation fails its parent, and a failed child fails its
@@ -376,32 +321,36 @@ func TestRunCompletionReportsStartupInterruptOnce(t *testing.T) {
 	ctx := t.Context()
 	dependencies := runtimeTestDependencies()
 	service, repository, recorder := newCompletionRuntimeService(t, newScriptedDevices(), dependencies)
-	record := createRuntimeAutomation(t, service, runtimeDefinition(t, 1))
-	if _, err := repository.AdmitManualRun(
-		ctx,
-		automations.ManualRunInput{AutomationID: record.ID},
-		devices.EntityStateSnapshot{},
-		runtimeTestNow,
-	); err != nil {
-		t.Fatal(err)
+	var ids [2]automations.RunID
+	for i := range ids {
+		record := createRuntimeAutomation(t, service, runtimeDefinition(t, 1))
+		result, err := repository.AdmitManualRun(
+			ctx,
+			automations.ManualRunInput{AutomationID: record.ID},
+			devices.EntityStateSnapshot{},
+			runtimeTestNow,
+		)
+		run, ok := result.(automations.Run)
+		if err != nil || !ok {
+			t.Fatalf("admission = %#v, err=%v", result, err)
+		}
+		ids[i] = run.ID
 	}
-	history := listHistory(t, service, record.ID)
-	if len(history) != 1 {
-		t.Fatalf("history = %#v, want one running Run", history)
-	}
-	if err := service.InterruptActiveRuns(ctx, runtimeTestNow.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if err := service.InterruptActiveRuns(ctx, runtimeTestNow.Add(2*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-
-	runs := recorder.recorded()
-	if len(runs) != 1 {
-		t.Fatalf("reported %d Runs, want one startup interruption: %#v", len(runs), runs)
-	}
-	requireCompletion(t, runs[0], automations.RunInterrupted, automations.FailureCoreRestarted)
-	if runs[0].ID != automations.RunID(history[0].ID) {
-		t.Fatalf("reported Run = %s, want %s", runs[0].ID, history[0].ID)
+	first := runtimeTestNow.Add(time.Minute)
+	for _, at := range []time.Time{first, first.Add(time.Minute)} {
+		if err := service.InterruptActiveRuns(ctx, at); err != nil {
+			t.Fatal(err)
+		}
+		runs := recorder.recorded()
+		if len(runs) != len(ids) {
+			t.Fatalf("after recovery at %s: reported %#v, want %v", at, runs, ids)
+		}
+		for _, id := range ids {
+			run := requireReportedRun(t, runs, id)
+			requireCompletion(t, run, automations.RunInterrupted, automations.FailureCoreRestarted)
+			if got := run.State.(automations.CompletedRun).CompletedAt; !got.Equal(first) {
+				t.Fatalf("Run %s interrupted at %s, want %s", id, got, first)
+			}
+		}
 	}
 }

@@ -54,20 +54,23 @@ describe(timeTicks, () => {
 
   it("keeps a same-day window free of weekdays", () => {
     const to = new Date(2026, 10, 5, 18, 0).getTime();
-    expect(
-      timeTicks(to - 6 * 3_600_000, to).every(
-        (tick) => !/^\p{L}+ /u.test(tick.label)
-      )
-    ).toBeTruthy();
+    const ticks = timeTicks(to - 6 * 3_600_000, to);
+    expect(ticks.map((tick) => new Date(tick.value).getHours())).toStrictEqual([
+      12, 13, 14, 15, 16, 17, 18,
+    ]);
+    for (const tick of ticks) {
+      expect(tick.label).not.toMatch(/^\p{L}+ /u);
+    }
   });
 
   it("uses at most about six ticks aligned to round local times", () => {
     const to = new Date(2026, 10, 5, 18, 47).getTime();
     const ticks = timeTicks(to - 3_600_000, to);
-    expect(ticks.length).toBeLessThanOrEqual(6);
-    expect(
-      ticks.every((tick) => new Date(tick.value).getMinutes() % 15 === 0)
-    ).toBeTruthy();
+    expect(ticks.map((tick) => tick.value)).toStrictEqual(
+      [0, 15, 30, 45].map((minute) =>
+        new Date(2026, 10, 5, 18, minute).getTime()
+      )
+    );
   });
 });
 

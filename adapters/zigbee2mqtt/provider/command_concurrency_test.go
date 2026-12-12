@@ -5,17 +5,23 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
-// This deterministic integration test protects per-IEEE FIFO across power, brightness, and color temperature until
+// This test protects per-IEEE FIFO across power, brightness, and color temperature until
 // evidence disposition completes, including after the first command handler has returned.
-//
-//nolint:gocognit // One flow must prove three Entity kinds stay in the same Device queue through disposition.
 func TestCommandsForSameIEEEStaySerializedUntilDisposition(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, checkSameIEEEFIFO)
+}
+
+//nolint:gocognit // One flow must prove three Entity kinds stay in the same Device queue through disposition.
+func checkSameIEEEFIFO(t *testing.T) {
+	t.Helper()
 	recorder := &runtimeRecorder{}
 	session := newFakeSession(recorder)
 	z2m, _, connection, device := commandReadyAdapter(t, recorder, session)
@@ -46,14 +52,16 @@ func TestCommandsForSameIEEEStaySerializedUntilDisposition(t *testing.T) {
 		if echo == `{"color_temp":370}` {
 			echo = `{"color_temp":370,"color_mode":"color_temp"}`
 		}
-		return publishState(ctx, z2m, device, echo, time.Now().UTC())
+		// The echo must be strictly newer than dispatch under virtual time.
+		return publishState(ctx, z2m, device, echo, time.Now().Add(time.Nanosecond).UTC())
 	}
-	results := make(chan error, 2)
+	responders := []*fakeResponder{newFakeResponder(session), newFakeResponder(session), newFakeResponder(session)}
+	results := make(chan error, 1)
 	go func() {
 		results <- z2m.HandleCommand(
 			context.Background(),
 			testCommand(device.entities[0].entityID, `{"value":true}`),
-			newFakeResponder(recorder, session),
+			responders[0],
 		)
 	}()
 	select {
@@ -69,16 +77,18 @@ func TestCommandsForSameIEEEStaySerializedUntilDisposition(t *testing.T) {
 	z2m.runtimeEvents <- commandSubmitted{
 		ctx:       context.Background(),
 		command:   testCommand(device.entities[1].entityID, `{"value":50}`),
-		responder: newFakeResponder(recorder, session),
+		responder: responders[1],
 		result:    secondResult,
 	}
 	thirdResult := make(chan error, 1)
 	z2m.runtimeEvents <- commandSubmitted{
 		ctx:       context.Background(),
 		command:   testCommand(device.entities[2].entityID, `{"value":370}`),
-		responder: newFakeResponder(recorder, session),
+		responder: responders[2],
 		result:    thirdResult,
 	}
+	// Drain submissions and runnable effects while the first link is blocked.
+	synctest.Wait()
 	if setCount.Load() != 1 {
 		t.Fatalf("same-IEEE set publications overlapped: %d", setCount.Load())
 	}
@@ -100,6 +110,17 @@ func TestCommandsForSameIEEEStaySerializedUntilDisposition(t *testing.T) {
 		defer session.mutex.Unlock()
 		return setCount.Load() == 3 && len(session.linked) == 3
 	})
+	synctest.Wait()
+	for i, responder := range responders {
+		responder.RequireResponse(t, adaptertest.Accepted)
+		responder.requireLinkedEntity(t, device.entities[i].entityID)
+		if session.linked[i].EntityID != device.entities[i].entityID {
+			t.Fatalf("linked Entity %d = %s, want %s", i, session.linked[i].EntityID, device.entities[i].entityID)
+		}
+	}
+	const set = "mqtt:zigbee2mqtt/fixture-light/set"
+	assertOrdered(t, recorder.snapshot(), set, "accept", "linked-observation",
+		set, "accept", "linked-observation", set, "accept", "linked-observation")
 	connection.mutex.Lock()
 	defer connection.mutex.Unlock()
 	var setPayloads []string
@@ -125,7 +146,7 @@ func TestCommandsForDifferentIEEEDevicesOverlap(t *testing.T) {
 	t.Parallel()
 	recorder := &runtimeRecorder{}
 	session := newFakeSession(recorder)
-	z2m, coordinator, connection, first := commandReadyAdapter(t, recorder, session)
+	z2m, _, connection, first := commandReadyAdapter(t, recorder, session)
 	second := first
 	second.ieeeAddress = "0x0000000000000002"
 	second.friendly = "other-light"
@@ -153,10 +174,10 @@ func TestCommandsForDifferentIEEEDevicesOverlap(t *testing.T) {
 		},
 		result: activation,
 	}
-	if result := <-activation; result.err != nil {
+	result := <-activation
+	if result.err != nil {
 		t.Fatal(result.err)
 	}
-	_ = coordinator
 
 	bothStarted := make(chan struct{})
 	release := make(chan struct{})
@@ -180,12 +201,13 @@ func TestCommandsForDifferentIEEEDevicesOverlap(t *testing.T) {
 		testCommand(first.entities[2].entityID, `{"value":370}`),
 		testCommand(second.entities[1].entityID, `{"value":50}`),
 	}
-	for _, command := range commands {
+	responders := []*fakeResponder{newFakeResponder(session), newFakeResponder(session)}
+	for i, command := range commands {
 		go func() {
 			results <- z2m.HandleCommand(
 				context.Background(),
 				command,
-				newFakeResponder(recorder, session),
+				responders[i],
 			)
 		}()
 	}
@@ -195,10 +217,34 @@ func TestCommandsForDifferentIEEEDevicesOverlap(t *testing.T) {
 		t.Fatal("different-IEEE Commands did not overlap")
 	}
 	close(release)
-	for range 2 {
+	for range commands {
 		if err := <-results; err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, report := range []struct {
+		device  runtimeDevice
+		payload string
+	}{
+		{second, `{"brightness":127}`},
+		{first, `{"color_temp":370,"color_mode":"color_temp"}`},
+	} {
+		if err := z2m.publishDeviceState(context.Background(), 1, result.revision, report.device, mqttMessage{
+			Topic:      "zigbee2mqtt/" + report.device.friendly,
+			Payload:    []byte(report.payload),
+			ReceivedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor(t, func() bool {
+		session.mutex.Lock()
+		defer session.mutex.Unlock()
+		return len(session.linked) == len(commands)
+	})
+	for i, responder := range responders {
+		responder.RequireResponse(t, adaptertest.Accepted)
+		responder.requireLinkedEntity(t, commands[i].EntityID)
 	}
 }
 
@@ -226,7 +272,7 @@ func TestRouteInvalidationRejectsAndFallsBack(t *testing.T) {
 		}
 		return nil
 	}
-	responder := newFakeResponder(recorder, session)
+	responder := newFakeResponder(session)
 	result := make(chan error, 1)
 	go func() {
 		result <- z2m.HandleCommand(
@@ -250,10 +296,11 @@ func TestRouteInvalidationRejectsAndFallsBack(t *testing.T) {
 		defer session.mutex.Unlock()
 		return len(session.observations) == 1
 	})
-	if responder.unavailable != 1 || responder.accepted != 0 || len(session.linked) != 0 {
+	responder.RequireResponse(t, adaptertest.Unavailable)
+	if len(session.linked) != 0 {
 		t.Fatalf("responder=%#v ordinary=%#v linked=%#v", responder, session.observations, session.linked)
 	}
-	missing := newFakeResponder(recorder, session)
+	missing := newFakeResponder(session)
 	if err := z2m.HandleCommand(
 		context.Background(),
 		testCommand(device.entities[0].entityID, `{"value":true}`),
@@ -261,7 +308,5 @@ func TestRouteInvalidationRejectsAndFallsBack(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if missing.unavailable != 1 {
-		t.Fatalf("missing route responder = %#v", missing)
-	}
+	missing.RequireResponse(t, adaptertest.Unavailable)
 }

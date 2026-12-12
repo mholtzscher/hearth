@@ -94,7 +94,7 @@ func TestCommandValidationAndExecutionRejectInvalidInputsWithoutSideEffects(t *t
 			in.Parameters = CommandParameters(`{`)
 		}},
 		{"trailing JSON", func(in *CommandInput) {
-			in.Parameters = CommandParameters(`{} {}`)
+			in.Parameters = CommandParameters(`{"value":true} {}`)
 		}},
 		{"array", func(in *CommandInput) {
 			in.Parameters = CommandParameters(`[]`)

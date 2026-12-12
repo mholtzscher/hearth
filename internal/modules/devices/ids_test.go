@@ -1,6 +1,7 @@
 package devices_test
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 
 func TestTypedIDsGenerateCanonicalUUIDv7(t *testing.T) {
 	t.Parallel()
+	uuidV7 := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 	tests := []struct {
 		name   string
 		prefix string
@@ -26,6 +28,18 @@ func TestTypedIDsGenerateCanonicalUUIDv7(t *testing.T) {
 			"ent_",
 			func() (string, error) { value, err := devices.NewEntityID(); return string(value), err },
 			func(value string) error { _, err := devices.ParseEntityID(value); return err },
+		},
+		{
+			"label",
+			"lbl_",
+			func() (string, error) { value, err := devices.NewLabelID(); return string(value), err },
+			func(value string) error { _, err := devices.ParseLabelID(value); return err },
+		},
+		{
+			"entity event",
+			"evt_",
+			func() (string, error) { value, err := devices.NewEntityEventID(); return string(value), err },
+			func(value string) error { _, err := devices.ParseEntityEventID(value); return err },
 		},
 		{
 			"observation",
@@ -59,8 +73,9 @@ func TestTypedIDsGenerateCanonicalUUIDv7(t *testing.T) {
 			if generationErr != nil {
 				t.Fatal(generationErr)
 			}
-			if !strings.HasPrefix(value, test.prefix) {
-				t.Fatalf("ID %q does not have prefix %q", value, test.prefix)
+			suffix, ok := strings.CutPrefix(value, test.prefix)
+			if !ok || !uuidV7.MatchString(suffix) {
+				t.Fatalf("ID %q: want prefix %q followed by a canonical UUIDv7", value, test.prefix)
 			}
 			if err := test.parse(value); err != nil {
 				t.Fatalf("parse generated ID: %v", err)

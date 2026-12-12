@@ -17,21 +17,30 @@ func TestSendRejectsInvalidArgumentsBeforeService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range []map[string]any{
-		{"destination_id": destination, "message": "ok", "title": nil},
-		{"destination_id": destination, "message": "ok", "attempt_id": "ntf_supplied"},
-		{"destination_id": destination, "message": nil},
-		{"destination_id": destination},
-		{"destination_id": destination, "message": strings.Repeat("x", 2001)},
-		{"destination_id": destination, "message": "ok", "title": strings.Repeat("x", 257)},
+	for _, tc := range []struct {
+		args map[string]any
+		want map[string]any
+	}{
+		{
+			map[string]any{"destination_id": destination, "message": "ok", "title": nil},
+			invalidArguments("type_mismatch", "/title"),
+		},
+		{
+			map[string]any{"destination_id": destination, "message": "ok", "attempt_id": "ntf_supplied"},
+			invalidArguments("unknown_property", "", "destination_id", "message", "title"),
+		},
+		{map[string]any{"destination_id": destination, "message": nil}, invalidArguments("type_mismatch", "/message")},
+		{map[string]any{"destination_id": destination}, invalidArguments("missing_property", "/message")},
+		{
+			map[string]any{"destination_id": destination, "message": strings.Repeat("x", 2001)},
+			invalidArguments("constraint_violation", "/message"),
+		},
+		{
+			map[string]any{"destination_id": destination, "message": "ok", "title": strings.Repeat("x", 257)},
+			invalidArguments("constraint_violation", "/title"),
+		},
 	} {
-		recorder := &inputRecorder{}
-		client := inputMCP(t, recorder)
-		result, callErr := client.CallTool(t.Context(), &mcp.CallToolParams{Name: "send_notification", Arguments: args})
-		if callErr == nil && !result.IsError {
-			t.Fatalf("invalid args accepted: %+v", args)
-		}
-		recorder.assertCalls(t, 0, 0, 0)
+		assertRejectedBeforeService(t, "send_notification", tc.args, tc.want)
 	}
 }
 

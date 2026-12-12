@@ -94,7 +94,7 @@ func acceptedEvidence(t *testing.T, session *Session, deadline time.Time) Comman
 
 func TestResponderEvidenceIsOneShotAndRejectionGrantsNone(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	responder := &commandResponder{
 		context:       context.Background(),
@@ -138,7 +138,7 @@ func TestResponderEvidenceIsOneShotAndRejectionGrantsNone(t *testing.T) {
 
 func TestCommandEvidenceValidatesEntityAndSupportsSeveralObservations(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	publisher := &sequenceJetStreamPublisher{}
 	session.jetstream = publisher
@@ -174,7 +174,7 @@ func TestCommandEvidenceValidatesEntityAndSupportsSeveralObservations(t *testing
 
 func TestCommandEvidenceRetriesOneEncodedEnvelope(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	publisher := &sequenceJetStreamPublisher{errors: []error{natsgo.ErrDisconnected}}
 	session.jetstream = publisher
@@ -196,7 +196,7 @@ func TestCommandEvidenceRetriesOneEncodedEnvelope(t *testing.T) {
 
 func TestCommandEvidenceCallerCancellationAndDeadlinePreventPublication(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	publisher := &cancellationAwareJetStreamPublisher{started: make(chan struct{})}
 	session.jetstream = publisher
@@ -236,7 +236,7 @@ func TestCommandEvidenceStopsAfterSessionTermination(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			server := startServer(t, -1, t.TempDir())
+			server := startPlainNATS(t, -1)
 			session := connectSession(t, server.ClientURL())
 			publisher := &sequenceJetStreamPublisher{}
 			session.jetstream = publisher
@@ -257,12 +257,11 @@ func TestCommandEvidenceStopsAfterSessionTermination(t *testing.T) {
 
 func TestOrdinaryObservationInCommandHandlerHasNoLink(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startFileJetStream(t, -1, t.TempDir())
 	core := connectNATS(t, server.ClientURL())
 	stream := createObservationStream(t, core)
 	session := connectSession(t, server.ClientURL())
 	serveDone := make(chan error, 1)
-	subscriptions := server.NumSubscriptions()
 	go func() {
 		serveDone <- session.ServeCommands(t.Context(), func(ctx context.Context, _ Command, responder Responder) error {
 			if _, err := session.PublishObservation(ctx, Observation{
@@ -274,7 +273,7 @@ func TestOrdinaryObservationInCommandHandlerHasNoLink(t *testing.T) {
 			return err
 		})
 	}()
-	waitForSubscription(t, server, subscriptions, serveDone)
+	waitForCommandSubscription(t, server, session.runtimeID, serveDone)
 
 	reply, err := sendCommand(context.Background(), core, session.runtimeID, true)
 	if err != nil {

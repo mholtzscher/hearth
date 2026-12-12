@@ -69,7 +69,7 @@ func checkFunctionWireOutcome(t *testing.T, scenario string, want adapters.Evide
 
 func newFunctionWireFixture(t *testing.T) functionWireFixture {
 	t.Helper()
-	broker := natstest.StartServer(t)
+	broker := natstest.StartPlainServer(t)
 	connection, err := natsgo.Connect(broker.ClientURL())
 	if err != nil {
 		t.Fatal(err)

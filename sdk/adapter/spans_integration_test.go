@@ -62,7 +62,7 @@ func spanAttributes(span sdktrace.ReadOnlySpan) map[string]string {
 //nolint:paralleltest // Replaces the process-wide TracerProvider.
 func TestLifecycleRequestsUseFixedSpanNamesAndHeartbeatsStayUntraced(t *testing.T) {
 	recorder := installSpanRecorder(t)
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	heartbeats := make(chan string, 4)
@@ -260,7 +260,7 @@ func startSpanLifecycleResponders(
 //nolint:paralleltest // Replaces the process-wide TracerProvider.
 func TestCommandHandleSpanOutcomes(t *testing.T) {
 	recorder := installSpanRecorder(t)
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	connection := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	session := &Session{
@@ -353,7 +353,7 @@ func runCommandHandle(
 //nolint:paralleltest // Replaces the process-wide TracerProvider.
 func TestPublishFailureSpansRecordTransportCode(t *testing.T) {
 	recorder := installSpanRecorder(t)
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	permanent := errors.New("stream not found")
 
@@ -392,7 +392,7 @@ func TestPublishFailureSpansRecordTransportCode(t *testing.T) {
 //nolint:paralleltest // Replaces the process-wide TracerProvider.
 func TestCancelledWorkDoesNotFaultSpans(t *testing.T) {
 	recorder := installSpanRecorder(t)
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	// Swallow these requests so cancellation and timeouts are observed instead
 	// of NATS's no-responders error.
@@ -459,7 +459,7 @@ func TestCancelledWorkDoesNotFaultSpans(t *testing.T) {
 //nolint:paralleltest // Replaces the process-wide TracerProvider.
 func TestCommandDeadlineEndingPublishDoesNotFaultSpan(t *testing.T) {
 	recorder := installSpanRecorder(t)
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	publisher := &alwaysFailingJetStreamPublisher{err: natsgo.ErrDisconnected}
 	session.jetstream = publisher

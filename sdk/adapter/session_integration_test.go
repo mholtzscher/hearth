@@ -8,6 +8,10 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"os"
+	"reflect"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -44,7 +48,7 @@ func TestConnectUsesDefaultLoggerWhenLoggerIsOmitted(t *testing.T) {
 	writer := &lockedWriter{}
 	slog.SetDefault(slog.New(slog.NewJSONHandler(writer, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	// Other parallel tests share the default logger during this window, so
 	// match the claimed record by this session's runtime identity.
@@ -79,7 +83,7 @@ func TestConnectRetriesWhenNATSStartsLater(t *testing.T) {
 		connected <- connectResult{session: session, err: err}
 	}()
 
-	server := startServer(t, port, t.TempDir())
+	server := startPlainNATS(t, port)
 	startTestLifecycleResponder(t, server.ClientURL())
 	result := <-connected
 	if result.err != nil {
@@ -91,7 +95,7 @@ func TestConnectRetriesWhenNATSStartsLater(t *testing.T) {
 
 func TestConnectRetriesLostClaimResponseWithSameEnvelope(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	claimIDs := make(chan string, 2)
@@ -140,7 +144,7 @@ func TestConnectRetriesLostClaimResponseWithSameEnvelope(t *testing.T) {
 
 func TestSetHealthSerializesImmediateHeartbeats(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	startClaimAndReleaseResponders(t, core, validator)
@@ -209,7 +213,7 @@ func TestSetHealthSerializesImmediateHeartbeats(t *testing.T) {
 
 func TestHeartbeatFencingTerminatesSession(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	startClaimAndReleaseResponders(t, core, validator)
@@ -238,13 +242,12 @@ func TestHeartbeatFencingTerminatesSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	serveDone := make(chan error, 1)
-	baselineSubscriptions := server.NumSubscriptions()
 	go func() {
 		serveDone <- session.ServeCommands(context.Background(), func(context.Context, Command, Responder) error {
 			return nil
 		})
 	}()
-	waitForSubscription(t, server, baselineSubscriptions, serveDone)
+	waitForCommandSubscription(t, server, session.runtimeID, serveDone)
 	if healthErr := session.SetHealth(testContext(t), HealthReport{
 		Status: HealthHealthy, SourceObservedAt: time.Now().UTC(),
 	}); !errors.Is(healthErr, ErrRuntimeFenced) {
@@ -265,7 +268,7 @@ func TestHeartbeatFencingTerminatesSession(t *testing.T) {
 
 func TestHeartbeatFencingTerminatesPendingRegisterWithFencedError(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	startClaimAndReleaseResponders(t, core, validator)
@@ -324,7 +327,7 @@ func TestHeartbeatFencingTerminatesPendingRegisterWithFencedError(t *testing.T) 
 
 func TestFencingTerminatesPendingObservationPublishWithFencedError(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	publisher := &blockingJetStreamPublisher{
 		started: make(chan struct{}),
@@ -354,7 +357,7 @@ func TestFencingTerminatesPendingObservationPublishWithFencedError(t *testing.T)
 //nolint:gocognit // Exercise the accepted and permanently rejected SDK wire responses in one session.
 func TestRegisterAcceptedRejectedAndLocalValidation(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	var requests atomic.Int32
@@ -450,7 +453,7 @@ func TestRegisterAcceptedRejectedAndLocalValidation(t *testing.T) {
 
 func TestRegisterRetriesOneEnvelope(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	requestIDs := make(chan string, 2)
@@ -510,7 +513,7 @@ func TestRegisterRetriesOneEnvelope(t *testing.T) {
 
 func TestRegisterRetriesNoResponderUntilContextEnds(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
@@ -522,7 +525,7 @@ func TestRegisterRetriesNoResponderUntilContextEnds(t *testing.T) {
 
 func TestSetEntityEnabledRoundTripsAcceptedAndTypedRejectedResponses(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	var requests atomic.Int32
@@ -593,7 +596,7 @@ func TestSetEntityEnabledRoundTripsAcceptedAndTypedRejectedResponses(t *testing.
 
 func TestPublishObservationWaitsForAcknowledgement(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startFileJetStream(t, -1, t.TempDir())
 	core := connectNATS(t, server.ClientURL())
 	stream := createObservationStream(t, core)
 	session := connectSession(t, server.ClientURL())
@@ -628,7 +631,7 @@ func TestPublishObservationWaitsForAcknowledgement(t *testing.T) {
 func TestPublishObservationRetriesSameIDAfterReconnect(t *testing.T) {
 	t.Parallel()
 	storeDir := t.TempDir()
-	server := startServer(t, -1, storeDir)
+	server := startFileJetStream(t, -1, storeDir)
 	core := connectNATS(t, server.ClientURL())
 	createObservationStream(t, core)
 	session := connectSession(t, server.ClientURL())
@@ -652,7 +655,7 @@ func TestPublishObservationRetriesSameIDAfterReconnect(t *testing.T) {
 		result <- publishResult{id: id, err: err}
 	}()
 
-	restarted := startServer(t, port, storeDir)
+	restarted := startFileJetStream(t, port, storeDir)
 	// Cleanup is LIFO: release before shutting down the restarted server.
 	t.Cleanup(func() { _ = session.Close() })
 	published := <-result
@@ -686,7 +689,7 @@ func TestPublishObservationRetriesSameIDAfterReconnect(t *testing.T) {
 
 func TestServeCommandsInvokesHandlersConcurrentlyAndRespondsOnce(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	session := connectSession(t, server.ClientURL())
 	serveContext, cancelServe := context.WithCancel(context.Background())
@@ -696,7 +699,6 @@ func TestServeCommandsInvokesHandlersConcurrentlyAndRespondsOnce(t *testing.T) {
 	secondReplies := make(chan error, 2)
 	traceIDs := make(chan trace.TraceID, 2)
 	serveDone := make(chan error, 1)
-	subscriptions := server.NumSubscriptions()
 	go func() {
 		serveDone <- session.ServeCommands(serveContext, func(ctx context.Context, command Command, responder Responder) error {
 			traceIDs <- trace.SpanContextFromContext(ctx).TraceID()
@@ -709,7 +711,7 @@ func TestServeCommandsInvokesHandlersConcurrentlyAndRespondsOnce(t *testing.T) {
 			return nil
 		})
 	}()
-	waitForSubscription(t, server, subscriptions, serveDone)
+	waitForCommandSubscription(t, server, session.runtimeID, serveDone)
 
 	spanContext := sampleSpanContext()
 	requestContext := trace.ContextWithSpanContext(context.Background(), spanContext)
@@ -770,7 +772,7 @@ func TestCommandHandlerUsesTransmittedDeadline(t *testing.T) {
 		commandDeadlineLeadTime = 2 * time.Second
 		asyncWaitTimeout        = 5 * time.Second
 	)
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	session := connectSession(t, server.ClientURL())
 	serveContext, cancelServe := context.WithCancel(context.Background())
@@ -782,7 +784,6 @@ func TestCommandHandlerUsesTransmittedDeadline(t *testing.T) {
 	observedDeadline := make(chan deadlineResult, 1)
 	handlerDone := make(chan error, 1)
 	serveDone := make(chan error, 1)
-	subscriptions := server.NumSubscriptions()
 	go func() {
 		serveDone <- session.ServeCommands(serveContext, func(ctx context.Context, _ Command, _ Responder) error {
 			deadline, ok := ctx.Deadline()
@@ -795,7 +796,7 @@ func TestCommandHandlerUsesTransmittedDeadline(t *testing.T) {
 			return nil
 		})
 	}()
-	waitForSubscription(t, server, subscriptions, serveDone)
+	waitForCommandSubscription(t, server, session.runtimeID, serveDone)
 
 	commandDeadline := time.Now().UTC().Add(commandDeadlineLeadTime)
 	requestContext, cancelRequest := context.WithCancel(context.Background())
@@ -844,13 +845,12 @@ func TestCommandHandlerUsesTransmittedDeadline(t *testing.T) {
 
 func TestCommandRejectionsUseSpecificCodes(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	session := connectSession(t, server.ClientURL())
 	serveContext, cancelServe := context.WithCancel(context.Background())
 	defer cancelServe()
 	serveDone := make(chan error, 1)
-	subscriptions := server.NumSubscriptions()
 	go func() {
 		serveDone <- session.ServeCommands(serveContext, func(_ context.Context, command Command, responder Responder) error {
 			if string(command.Parameters) == `{"value":false}` {
@@ -859,7 +859,7 @@ func TestCommandRejectionsUseSpecificCodes(t *testing.T) {
 			return responder.Reject("vendor declined the command")
 		})
 	}()
-	waitForSubscription(t, server, subscriptions, serveDone)
+	waitForCommandSubscription(t, server, session.runtimeID, serveDone)
 
 	for _, test := range []struct {
 		value bool
@@ -892,7 +892,7 @@ func TestCommandRejectionsUseSpecificCodes(t *testing.T) {
 
 func TestCommandPublishFailureDoesNotConsumeResponder(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	responder := &commandResponder{
 		context:       context.Background(),
@@ -922,14 +922,13 @@ func TestCommandPublishFailureDoesNotConsumeResponder(t *testing.T) {
 
 func TestCommandEvidencePublishesAfterHandlerReturnWithAcceptedMetadata(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startFileJetStream(t, -1, t.TempDir())
 	core := connectNATS(t, server.ClientURL())
 	stream := createObservationStream(t, core)
 	session := connectSession(t, server.ClientURL())
 	evidenceReady := make(chan CommandEvidence, 1)
 	handlerReturned := make(chan struct{})
 	serveDone := make(chan error, 1)
-	subscriptions := server.NumSubscriptions()
 	go func() {
 		serveDone <- session.ServeCommands(t.Context(), func(_ context.Context, _ Command, responder Responder) error {
 			defer close(handlerReturned)
@@ -941,7 +940,7 @@ func TestCommandEvidencePublishesAfterHandlerReturnWithAcceptedMetadata(t *testi
 			return nil
 		})
 	}()
-	waitForSubscription(t, server, subscriptions, serveDone)
+	waitForCommandSubscription(t, server, session.runtimeID, serveDone)
 
 	requestContext := trace.ContextWithSpanContext(context.Background(), sampleSpanContext())
 	reply, err := sendCommand(requestContext, core, session.runtimeID, true)
@@ -955,9 +954,13 @@ func TestCommandEvidencePublishesAfterHandlerReturnWithAcceptedMetadata(t *testi
 		SpanID:  trace.SpanID{8, 7, 6, 5, 4, 3, 2, 1},
 	})
 	callerContext := trace.ContextWithSpanContext(context.Background(), callerTrace)
+	sourceUpdatedAt := "2026-01-02T03:04:05Z"
+	started := time.Now().UTC()
 	observationID, publishErr := evidence.PublishObservation(callerContext, Observation{
-		EntityID: testEntityID, Value: json.RawMessage(`true`), AdapterReceivedAt: nowString(),
+		EntityID: testEntityID, Value: json.RawMessage(`true`),
+		AdapterReceivedAt: "2026-01-02T03:04:06Z", SourceUpdatedAt: &sourceUpdatedAt,
 	})
+	finished := time.Now().UTC()
 	if publishErr != nil {
 		t.Fatal(publishErr)
 	}
@@ -975,37 +978,74 @@ func TestCommandEvidencePublishesAfterHandlerReturnWithAcceptedMetadata(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSubject, err := natswire.ObservationSubject(session.adapterID, session.runtimeID, testEntityID)
-	if err != nil {
+	publishedTrace := trace.SpanContextFromContext(natswire.ExtractTrace(context.Background(), stored.Header))
+	if publishedTrace.TraceID() != sampleSpanContext().TraceID() || response.Data.Status != "accepted" {
+		t.Fatalf("published trace = %v; response = %#v", publishedTrace, response)
+	}
+	emittedAt, err := time.Parse(time.RFC3339Nano, observation.EmittedAt)
+	if err != nil || emittedAt.Before(started) || emittedAt.After(finished) {
+		t.Fatalf("emitted_at = %q outside publish interval [%v, %v]", observation.EmittedAt, started, finished)
+	}
+	requireLinkedObservationWire(t, stored, session.runtimeID, observationID, response, emittedAt)
+}
+
+func requireLinkedObservationWire(
+	t *testing.T,
+	stored *jetstream.RawStreamMsg,
+	runtimeID string,
+	observationID ObservationID,
+	response natswire.Envelope[CommandResponse],
+	emittedAt time.Time,
+) {
+	t.Helper()
+	example, readErr := os.ReadFile("../contracts/v1/testdata/observation-linked.json")
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	// Bind the synthetic v1 example to the session, publish receipt, accepted reply and checked clock.
+	bind := strings.NewReplacer(
+		"run_01890f47-7a6b-7c4d-8e9f-0123456789ab", runtimeID,
+		"obs_01890f47-7a6b-7c4d-8e9f-0123456789ab", string(observationID),
+		"cmd_01890f47-7a6b-7c4d-8e9f-0123456789ab", response.Data.CommandID,
+		"cor_01890f47-7a6b-7c4d-8e9f-0123456789ab", response.CorrelationID,
+		"2026-01-02T03:04:07Z", emittedAt.UTC().Format(time.RFC3339Nano),
+	)
+	var want struct {
+		Subject  string         `json:"subject"`
+		Headers  natsgo.Header  `json:"headers"`
+		Envelope map[string]any `json:"envelope"`
+	}
+	if err := json.Unmarshal([]byte(bind.Replace(string(example))), &want); err != nil {
 		t.Fatal(err)
 	}
-	publishedTrace := trace.SpanContextFromContext(natswire.ExtractTrace(context.Background(), stored.Header))
-	if stored.Subject != wantSubject || stored.Header.Get(natsgo.MsgIdHdr) != string(observationID) ||
-		observation.CausationID == nil || *observation.CausationID != response.Data.CommandID ||
-		observation.CorrelationID != response.CorrelationID ||
-		observation.Data.RefreshForCommand == nil ||
-		*observation.Data.RefreshForCommand != *observation.CausationID ||
-		observation.Data.EntityID != testEntityID || publishedTrace.TraceID() != sampleSpanContext().TraceID() {
-		t.Fatalf("linked observation = %#v; response = %#v", observation, response)
+	if stored.Subject != want.Subject ||
+		!reflect.DeepEqual(stored.Header[natsgo.MsgIdHdr], want.Headers[natsgo.MsgIdHdr]) {
+		t.Errorf("subject/header = %q %v, want %q %v", stored.Subject, stored.Header, want.Subject, want.Headers)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(stored.Data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want.Envelope) {
+		t.Errorf("linked observation = %s, want %#v", stored.Data, want.Envelope)
 	}
 }
 
 func TestMissingCommandResponseLetsRequestTimeOut(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	session := connectSession(t, server.ClientURL())
 	serveContext := t.Context()
 	handled := make(chan struct{}, 1)
 	serveDone := make(chan error, 1)
-	subscriptions := server.NumSubscriptions()
 	go func() {
 		serveDone <- session.ServeCommands(serveContext, func(context.Context, Command, Responder) error {
 			handled <- struct{}{}
 			return nil
 		})
 	}()
-	waitForSubscription(t, server, subscriptions, serveDone)
+	waitForCommandSubscription(t, server, session.runtimeID, serveDone)
 
 	_, err := sendCommandWithTimeout(context.Background(), core, session.runtimeID, true, 200*time.Millisecond)
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -1020,14 +1060,15 @@ func TestMissingCommandResponseLetsRequestTimeOut(t *testing.T) {
 
 func TestCloseWaitsForCommandHandlers(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	session := connectSession(t, server.ClientURL())
 	serveContext := t.Context()
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	releaseHandler := sync.OnceFunc(func() { close(release) })
+	defer releaseHandler()
 	serveDone := make(chan error, 1)
-	subscriptions := server.NumSubscriptions()
 	go func() {
 		serveDone <- session.ServeCommands(serveContext, func(_ context.Context, _ Command, responder Responder) error {
 			close(entered)
@@ -1036,24 +1077,35 @@ func TestCloseWaitsForCommandHandlers(t *testing.T) {
 			return err
 		})
 	}()
-	waitForSubscription(t, server, subscriptions, serveDone)
+	waitForCommandSubscription(t, server, session.runtimeID, serveDone)
 
 	requestDone := make(chan error, 1)
 	go func() {
-		_, err := sendCommand(context.Background(), core, session.runtimeID, true)
+		_, err := sendCommand(serveContext, core, session.runtimeID, true)
 		requestDone <- err
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case err := <-requestDone:
+		t.Fatalf("command request finished before handler entry: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("command handler was not invoked")
+	}
 	closeDone := make(chan error, 1)
 	go func() {
 		closeDone <- session.Close()
 	}()
 	select {
+	case <-session.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not signal session shutdown")
+	}
+	select {
 	case err := <-closeDone:
 		t.Fatalf("Close returned while command handler was running: %v", err)
 	case <-time.After(100 * time.Millisecond):
 	}
-	close(release)
+	releaseHandler()
 
 	if err := <-requestDone; err != nil {
 		t.Fatalf("command request failed during Close: %v", err)
@@ -1068,7 +1120,7 @@ func TestCloseWaitsForCommandHandlers(t *testing.T) {
 
 func TestCloseIsIdempotent(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	if err := session.Close(); err != nil {
 		t.Fatal(err)
@@ -1130,7 +1182,7 @@ func sendCommandWithDeadline(
 	if err != nil {
 		return nil, err
 	}
-	subject, err := natswire.CommandSubject("simulator", runtimeID, testEntityID, "set")
+	subject, err := testCommandSubject(runtimeID)
 	if err != nil {
 		return nil, err
 	}
@@ -1163,11 +1215,22 @@ func mustJSON(value bool) string {
 	return `{"value":false}`
 }
 
-func startServer(t *testing.T, port int, storeDir string) *natsserver.Server {
+func startPlainNATS(t *testing.T, port int) *natsserver.Server {
 	t.Helper()
-	server, err := natsserver.NewServer(&natsserver.Options{
-		Host: "127.0.0.1", Port: port, NoSigs: true, NoLog: true, JetStream: true, StoreDir: storeDir,
-	})
+	return startNATSServer(t, &natsserver.Options{Port: port})
+}
+
+func startFileJetStream(t *testing.T, port int, storeDir string) *natsserver.Server {
+	t.Helper()
+	return startNATSServer(t, &natsserver.Options{Port: port, JetStream: true, StoreDir: storeDir})
+}
+
+func startNATSServer(t *testing.T, options *natsserver.Options) *natsserver.Server {
+	t.Helper()
+	options.Host = "127.0.0.1"
+	options.NoSigs = true
+	options.NoLog = true
+	server, err := natsserver.NewServer(options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1409,21 +1472,30 @@ func createObservationStream(t *testing.T, connection *natsgo.Conn) jetstream.St
 	return stream
 }
 
-func waitForSubscription(t *testing.T, server *natsserver.Server, previous uint32, serveDone <-chan error) {
+func testCommandSubject(runtimeID string) (string, error) {
+	return natswire.CommandSubject("simulator", runtimeID, testEntityID, "set")
+}
+
+func waitForCommandSubscription(t *testing.T, server *natsserver.Server, runtimeID string, serveDone <-chan error) {
 	t.Helper()
+	subject, err := testCommandSubject(runtimeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := server.GlobalAccount()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
-		case err := <-serveDone:
-			t.Fatalf("ServeCommands returned before activation: %v", err)
+		case serveErr := <-serveDone:
+			t.Fatalf("ServeCommands returned before activation: %v", serveErr)
 		default:
 		}
-		if server.NumSubscriptions() > previous {
+		if account.SubscriptionInterest(subject) {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("command subscription did not become active")
+	t.Fatalf("command subscription did not become active for %q", subject)
 }
 
 func waitForConnectionStatus(t *testing.T, connection *natsgo.Conn, status natsgo.Status) {

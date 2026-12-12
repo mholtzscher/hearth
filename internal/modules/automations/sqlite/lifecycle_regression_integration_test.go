@@ -94,11 +94,15 @@ func TestFailedStepRequiresPersistedReservation(t *testing.T) {
 	ctx := context.Background()
 	repository := newAutomationRepository(t, openAutomationDatabase(t))
 	record, run := admitStorageRun(t, repository, validDomainDefinition(t), time.Now().UTC())
+	commandID := devices.CommandID(newCommandIDString(t))
+	correlationID := devices.CorrelationID(newCorrelationIDString(t))
+	reservation := automations.CommandReservation{CommandID: commandID, CorrelationID: correlationID}
 	completion := automations.StepExecutionCompletion{
 		RunID:  run.ID,
 		StepID: "light_on",
 		Evidence: automations.CommandFinished{
 			State: automations.CommandFailed{
+				Reservation: reservation,
 				CompletedAt: time.Now().UTC(),
 				FailureCode: automations.FailureInvalidCommand,
 			},
@@ -107,9 +111,6 @@ func TestFailedStepRequiresPersistedReservation(t *testing.T) {
 	if err := repository.CompleteStep(ctx, completion); !errors.Is(err, automations.ErrInvalidAutomation) {
 		t.Fatalf("unreserved failure = %v, want invalid Automation", err)
 	}
-	commandID := devices.CommandID(newCommandIDString(t))
-	correlationID := devices.CorrelationID(newCorrelationIDString(t))
-	reservation := automations.CommandReservation{CommandID: commandID, CorrelationID: correlationID}
 	if err := recordStorageCommand(ctx, repository, run.ID, "light_on", reservation, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
@@ -125,9 +126,6 @@ func TestFailedStepRequiresPersistedReservation(t *testing.T) {
 	if after := retainedStorageRun(t, repository, record, run); !reflect.DeepEqual(after, beforeWrongReservation) {
 		t.Fatal("wrong reservation changed retained evidence")
 	}
-	completion.Evidence = automations.CommandFinished{State: automations.CommandFailed{
-		CompletedAt: time.Now().UTC(), Reservation: reservation, FailureCode: automations.FailureInvalidCommand,
-	}}
 	if err := repository.CompleteStep(ctx, completion); err != nil {
 		t.Fatal(err)
 	}
@@ -160,12 +158,21 @@ func TestHistoryRejectsFailedStepWithoutReservation(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	if err := completeStorageStep(t.Context(), repository, run.ID, "light_on", automations.CommandFinished{
+		State: automations.CommandFailed{
+			CompletedAt: time.Now().UTC(), Reservation: reservation, FailureCode: automations.FailureInvalidCommand,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	retainedStorageRun(t, repository, record, run)
 	// Bypass row checks to prove detail reads still reject malformed typed evidence.
 	mustExec(t, database, `PRAGMA ignore_check_constraints = ON`)
 	mustExec(
 		t,
 		database,
-		`UPDATE automation_step_executions SET phase = 'failed', completed_at = started_at, evidence_json = '{}' WHERE run_id = ? AND step_id = 'light_on'`,
+		`UPDATE automation_step_executions SET evidence_json =
+			json_remove(evidence_json, '$.command_id', '$.correlation_id') WHERE run_id = ? AND step_id = 'light_on'`,
 		string(run.ID),
 	)
 	mustExec(t, database, `PRAGMA ignore_check_constraints = OFF`)

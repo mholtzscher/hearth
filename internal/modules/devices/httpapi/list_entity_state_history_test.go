@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
 
-	"github.com/danielgtaylor/huma/v2"
+	"github.com/stretchr/testify/require"
 
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	"github.com/mholtzscher/hearth/internal/modules/devices/internal/apicursor"
@@ -99,54 +100,53 @@ func TestListEntityStateHistoryReturnsMappedEntries(t *testing.T) {
 // continuation cursor loses its receive-order position.
 func TestListEntityStateHistoryPaginatesWithScopedCursor(t *testing.T) {
 	t.Parallel()
-	calls := 0
-	stub := &stubDevices{listEntityStateHistory: func(
-		_ context.Context,
-		params devices.ListEntityStateHistoryParams,
-	) (devices.Page[devices.EntityStateHistoryEntry], error) {
-		calls++
-		if calls == 1 {
-			if params.BeforeReceiveOrder != nil {
-				t.Fatalf("first history params = %#v", params)
-			}
-			return devices.Page[devices.EntityStateHistoryEntry]{
-				Items:   []devices.EntityStateHistoryEntry{apiStateHistoryEntry(9)},
-				HasMore: true,
-			}, nil
-		}
-		if params.BeforeReceiveOrder == nil || *params.BeforeReceiveOrder != 9 {
-			t.Fatalf("second history params = %#v", params)
-		}
-		return devices.Page[devices.EntityStateHistoryEntry]{
-			Items: []devices.EntityStateHistoryEntry{apiStateHistoryEntry(4)},
-		}, nil
-	}}
-	router, _ := testAPI(t, stub)
+	for _, tc := range []struct {
+		query  string
+		filter devices.EntityStateHistoryFilter
+	}{
+		{"", devices.EntityStateHistoryFilterUpdates},
+		{"&disposition=applied", devices.EntityStateHistoryFilterApplied},
+	} {
+		t.Run(string(tc.filter), func(t *testing.T) {
+			t.Parallel()
+			calls := 0
+			stub := &stubDevices{listEntityStateHistory: func(
+				_ context.Context,
+				params devices.ListEntityStateHistoryParams,
+			) (devices.Page[devices.EntityStateHistoryEntry], error) {
+				calls++
+				require.Equal(t, apiEntityID, params.EntityID)
+				require.Equal(t, tc.filter, params.Filter)
+				require.Equal(t, 2, params.Limit)
+				if calls == 1 {
+					require.Nil(t, params.BeforeReceiveOrder)
+					return devices.Page[devices.EntityStateHistoryEntry]{
+						Items:   []devices.EntityStateHistoryEntry{apiStateHistoryEntry(12), apiStateHistoryEntry(9)},
+						HasMore: true,
+					}, nil
+				}
+				require.Equal(t, new(int64(9)), params.BeforeReceiveOrder)
+				return devices.Page[devices.EntityStateHistoryEntry]{
+					Items: []devices.EntityStateHistoryEntry{apiStateHistoryEntry(4)},
+				}, nil
+			}}
+			router, _ := testAPI(t, stub)
+			path := "/v1/entities/" + string(apiEntityID) + "/state/history?limit=2" + tc.query
+			response := performRequest(router, path)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var first EntityStateHistoryCollectionBody
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &first))
+			require.Len(t, first.Items, 2)
+			require.NotNil(t, first.NextCursor)
 
-	response := performRequest(router, "/v1/entities/"+string(apiEntityID)+"/state/history")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-	}
-	var first EntityStateHistoryCollectionBody
-	if err := json.Unmarshal(response.Body.Bytes(), &first); err != nil {
-		t.Fatal(err)
-	}
-	if len(first.Items) != 1 || first.NextCursor == nil {
-		t.Fatalf("first page = %#v", first)
-	}
-	response = performRequest(router, "/v1/entities/"+string(apiEntityID)+"/state/history?cursor="+*first.NextCursor)
-	if response.Code != http.StatusOK {
-		t.Fatalf("second status = %d, body = %s", response.Code, response.Body.String())
-	}
-	var second EntityStateHistoryCollectionBody
-	if err := json.Unmarshal(response.Body.Bytes(), &second); err != nil {
-		t.Fatal(err)
-	}
-	if len(second.Items) != 1 || second.NextCursor != nil {
-		t.Fatalf("second page = %#v", second)
-	}
-	if calls != 2 {
-		t.Fatalf("service calls = %d", calls)
+			response = performRequest(router, path+"&cursor="+*first.NextCursor)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var second EntityStateHistoryCollectionBody
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &second))
+			require.Len(t, second.Items, 1)
+			require.Nil(t, second.NextCursor)
+			require.Equal(t, 2, calls)
+		})
 	}
 }
 
@@ -164,11 +164,17 @@ func TestListEntityStateHistoryOmitsRejectedValues(t *testing.T) {
 		ObservedAt:        observedAt,
 		ReceiveOrder:      7,
 	}
+	withValue := rejected
+	withValue.ReceiveOrder = 8
+	withValue.Value = devices.Value(`"private_sentinel"`)
 	stub := &stubDevices{listEntityStateHistory: func(
-		context.Context,
-		devices.ListEntityStateHistoryParams,
+		_ context.Context,
+		params devices.ListEntityStateHistoryParams,
 	) (devices.Page[devices.EntityStateHistoryEntry], error) {
-		return devices.Page[devices.EntityStateHistoryEntry]{Items: []devices.EntityStateHistoryEntry{rejected}}, nil
+		require.Equal(t, devices.EntityStateHistoryFilterRejected, params.Filter)
+		return devices.Page[devices.EntityStateHistoryEntry]{
+			Items: []devices.EntityStateHistoryEntry{withValue, rejected},
+		}, nil
 	}}
 	router, _ := testAPI(t, stub)
 	response := performRequest(router, "/v1/entities/"+string(apiEntityID)+"/state/history?disposition=rejected")
@@ -182,10 +188,12 @@ func TestListEntityStateHistoryOmitsRejectedValues(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Items) != 1 || body.Items[0].Disposition != "rejected" ||
-		body.Items[0].RejectionCode == nil || *body.Items[0].RejectionCode != "invalid_value" ||
-		body.Items[0].SourceUpdatedAt != nil {
-		t.Fatalf("rejected body = %#v", body)
+	require.NotContains(t, response.Body.String(), "private_sentinel")
+	require.Len(t, body.Items, 2)
+	for _, item := range body.Items {
+		require.Equal(t, "rejected", item.Disposition)
+		require.Equal(t, new("invalid_value"), item.RejectionCode)
+		require.Nil(t, item.SourceUpdatedAt)
 	}
 
 	broken := apiStateHistoryEntry(6)
@@ -214,6 +222,22 @@ func TestListEntityStateHistoryMapsErrors(t *testing.T) {
 	if cursorErr != nil {
 		t.Fatal(cursorErr)
 	}
+	const path = "/v1/entities/{entity_id}/state/history"
+	t.Run("unsupported filter", func(t *testing.T) {
+		t.Parallel()
+		var filter devices.EntityStateHistoryFilter
+		router, api := testAPI(t, &stubDevices{listEntityStateHistory: func(
+			_ context.Context,
+			params devices.ListEntityStateHistoryParams,
+		) (devices.Page[devices.EntityStateHistoryEntry], error) {
+			filter = params.Filter
+			err := fmt.Errorf("unsupported filter %q: %w", filter, devices.ErrInvalidPage)
+			return devices.Page[devices.EntityStateHistoryEntry]{}, err
+		}})
+		response := performRequest(router, "/v1/entities/"+string(apiEntityID)+"/state/history?disposition=recent")
+		require.Equal(t, devices.EntityStateHistoryFilter("recent"), filter)
+		assertReadProblem(t, api, response, path, http.StatusBadRequest, "invalid page")
+	})
 	for _, test := range []struct {
 		name    string
 		path    string
@@ -243,18 +267,6 @@ func TestListEntityStateHistoryMapsErrors(t *testing.T) {
 			"invalid cursor",
 		},
 		{
-			"unsupported filter",
-			"/v1/entities/" + string(apiEntityID) + "/state/history?disposition=recent",
-			&stubDevices{listEntityStateHistory: func(
-				context.Context,
-				devices.ListEntityStateHistoryParams,
-			) (devices.Page[devices.EntityStateHistoryEntry], error) {
-				return devices.Page[devices.EntityStateHistoryEntry]{}, devices.ErrInvalidPage
-			}},
-			http.StatusBadRequest,
-			"invalid page",
-		},
-		{
 			"not found",
 			"/v1/entities/" + string(apiEntityID) + "/state/history",
 			&stubDevices{listEntityStateHistory: func(
@@ -281,18 +293,9 @@ func TestListEntityStateHistoryMapsErrors(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			router, _ := testAPI(t, test.devices)
+			router, api := testAPI(t, test.devices)
 			response := performRequest(router, test.path)
-			if response.Code != test.status {
-				t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-			}
-			var problem huma.ErrorModel
-			if err := json.Unmarshal(response.Body.Bytes(), &problem); err != nil {
-				t.Fatal(err)
-			}
-			if problem.Status != test.status || problem.Detail != test.detail {
-				t.Fatalf("error body = %#v", problem)
-			}
+			assertReadProblem(t, api, response, path, test.status, test.detail)
 		})
 	}
 }

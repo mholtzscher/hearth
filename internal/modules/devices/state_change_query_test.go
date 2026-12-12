@@ -173,7 +173,10 @@ func TestQueryStateChangesReturnsATimelineAndReportsTheSeed(t *testing.T) {
 		EntityID: historyTestEntity, Field: "/mode", Range: HistoryRange{From: at(0), To: at(60)},
 	})
 	require.NoError(t, err)
-	require.False(t, reader.reads[0].Boolean)
+	require.Equal(t, []StateChangeRead{{
+		EntityID: historyTestEntity, Field: "/mode", Range: HistoryRange{From: at(0), To: at(60)},
+		Boolean: false, Limit: StateChangeMaxRows,
+	}}, reader.reads)
 	require.Equal(t, "/mode", result.Field)
 	require.True(t, result.Seeded)
 	timeline, ok := result.Data.(StateChangeTimeline)

@@ -1,7 +1,6 @@
 package automations_test
 
 import (
-	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -74,21 +73,6 @@ func TestStepExecutionDelayCodecAndCompletion(t *testing.T) {
 	}
 	if completedEnv.Phase != "succeeded" || completedEnv.CompletedAt == nil {
 		t.Fatalf("completed envelope=%+v", completedEnv)
-	}
-}
-
-func TestStepExecutionCodecRejectsEnvelopeDisagreement(t *testing.T) {
-	t.Parallel()
-	if _, err := automations.DecodeStepExecutionDetails(
-		"wait",
-		automations.StepExecutionEnvelope{
-			Kind:         automations.StepKindDelay,
-			Phase:        "failed",
-			StartedAt:    time.Now().UTC(),
-			EvidenceJSON: json.RawMessage(`{}`),
-		},
-	); err == nil {
-		t.Fatal("accepted phase mismatch")
 	}
 }
 

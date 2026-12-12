@@ -79,6 +79,7 @@ type branchWriteRepository struct {
 	commit       bool
 	interruptErr error
 	writes       int
+	cleanup      []string
 }
 
 func (repository *branchWriteRepository) RecordStep(ctx context.Context, record automations.StepExecutionRecord) error {
@@ -101,14 +102,19 @@ func (repository *branchWriteRepository) RecordStep(ctx context.Context, record 
 }
 
 func (repository *branchWriteRepository) CompleteRun(ctx context.Context, completion automations.RunCompletion) error {
-	if repository.interruptErr != nil &&
-		automations.RunOutcomeStatus(completion.Outcome) == automations.RunInterrupted {
-		return repository.interruptErr
+	if interrupted, ok := completion.Outcome.(automations.InterruptedRun); ok {
+		repository.cleanup = append(repository.cleanup, "CompleteRun:"+interrupted.FailureCode)
+		if repository.interruptErr != nil {
+			return repository.interruptErr
+		}
+	} else {
+		repository.cleanup = append(repository.cleanup, "unexpected CompleteRun")
 	}
 	return repository.Repository.CompleteRun(ctx, completion)
 }
 
 func (repository *branchWriteRepository) InterruptRun(ctx context.Context, id automations.RunID, at time.Time) error {
+	repository.cleanup = append(repository.cleanup, "InterruptRun")
 	if repository.interruptErr != nil {
 		return repository.interruptErr
 	}

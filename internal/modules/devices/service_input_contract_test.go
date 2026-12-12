@@ -8,19 +8,26 @@ import (
 
 func TestServiceReadIdentityAndOperationalContracts(t *testing.T) {
 	t.Parallel()
-	for _, operation := range []string{"device", "entity", "command", "metadata"} {
+	for _, operation := range []string{"device", "entity", "command"} {
+		t.Run(operation+"/malformed", func(t *testing.T) {
+			t.Parallel()
+			repo := &inputContractRepository{}
+			service := newTestService(repo, nil, nil, Dependencies{})
+			if err := callInputContract(service, operation, false); err == nil {
+				t.Fatal("malformed identity accepted")
+			}
+			if repo.calls != 0 {
+				t.Fatal("malformed identity reached storage")
+			}
+		})
+	}
+	for _, operation := range []string{"device", "entity", "command", "patch device", "patch entity"} {
 		for _, mode := range []string{"missing", "storage", "canceled"} {
 			t.Run(operation+"/"+mode, func(t *testing.T) {
 				t.Parallel()
 				cause := inputContractFailure(operation, mode)
 				repo := &inputContractRepository{cause: cause}
 				service := newTestService(repo, nil, nil, Dependencies{})
-				if err := callInputContract(service, operation, false); err == nil {
-					t.Fatal("malformed identity accepted")
-				}
-				if repo.calls != 0 {
-					t.Fatal("malformed identity reached storage")
-				}
 				if err := callInputContract(service, operation, true); !errors.Is(err, cause) {
 					t.Fatalf("missing/operational identity lost: %v", err)
 				}
@@ -40,7 +47,7 @@ func inputContractFailure(operation, mode string) error {
 		return context.Canceled
 	}
 	switch operation {
-	case "device":
+	case "device", "patch device":
 		return ErrDeviceNotFound
 	case "command":
 		return ErrCommandNotFound
@@ -62,7 +69,9 @@ func callInputContract(service *Service, operation string, valid bool) error {
 		_, err = service.GetEntity(context.Background(), EntityID("ent_"+id))
 	case "command":
 		_, err = service.GetCommand(context.Background(), CommandID("cmd_"+id))
-	case "metadata":
+	case "patch device":
+		_, err = service.PatchDevice(context.Background(), DeviceID("dev_"+id), DevicePatch{NameEdit: &NameEdit{}})
+	case "patch entity":
 		_, err = service.PatchEntity(context.Background(), EntityID("ent_"+id), EntityPatch{Enabled: new(true)})
 	}
 	return err

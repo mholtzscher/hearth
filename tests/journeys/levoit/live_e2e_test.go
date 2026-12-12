@@ -11,6 +11,7 @@ import (
 
 	levoitapp "github.com/mholtzscher/hearth/adapters/levoit/app"
 	devicesapi "github.com/mholtzscher/hearth/internal/modules/devices/httpapi"
+	"github.com/mholtzscher/hearth/tests/journeys/internal/coretest"
 )
 
 // TestLiveCompanionControls requires explicit permission in addition to credentials.
@@ -22,7 +23,7 @@ func TestLiveCompanionControls(t *testing.T) {
 		t.Skip("live physical control permission and credentials not supplied")
 	}
 	t.Setenv("HEARTH_OPENAI_API_KEY", "synthetic-unused-model-key")
-	base, natsURL := startCore(t)
+	base, natsURL := coretest.Start(t)
 	stop, join := startCompanion(
 		t,
 		levoitapp.Config{AdapterID: "levoit-live-check", NATSURL: natsURL, CredentialsFile: path},

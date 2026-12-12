@@ -8,20 +8,18 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	levoitapp "github.com/mholtzscher/hearth/adapters/levoit/app"
-	"github.com/mholtzscher/hearth/internal/app/hearthd"
 	devicesapi "github.com/mholtzscher/hearth/internal/modules/devices/httpapi"
-	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
-	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
+	"github.com/mholtzscher/hearth/tests/journeys/internal/coretest"
 )
 
 // journeyTransport sends the vendor calls to the synthetic provider and keeps
@@ -149,7 +147,7 @@ func (f *cloudFixture) RoundTrip(request *http.Request) (*http.Response, error) 
 
 func TestLevoitCompanionCoreJourney(t *testing.T) {
 	t.Setenv("HEARTH_OPENAI_API_KEY", "synthetic-unused-model-key")
-	base, natsURL := startCore(t)
+	base, natsURL := coretest.Start(t)
 	credentials := filepath.Join(t.TempDir(), "credentials.json")
 	if err := os.WriteFile(
 		credentials,
@@ -162,7 +160,7 @@ func TestLevoitCompanionCoreJourney(t *testing.T) {
 	cloud := newCloudFixture()
 	stop, join := startCompanion(t, config, cloud)
 	entities := waitEntities(t, base)
-	assertPurifierDevices(t, base)
+	assertPurifierDevices(t, base, entities)
 	for _, entity := range entities {
 		if entity.Name == "PM2.5" && entity.State.Value != 7.5 {
 			t.Fatal("PM2.5 concentration changed")
@@ -240,7 +238,7 @@ func TestLevoitCompanionCoreJourney(t *testing.T) {
 	joinAgain()
 }
 
-func assertPurifierDevices(t *testing.T, base string) {
+func assertPurifierDevices(t *testing.T, base string, entities []devicesapi.EntityBody) {
 	t.Helper()
 	var page struct {
 		Items []devicesapi.DeviceBody `json:"items"`
@@ -249,9 +247,22 @@ func assertPurifierDevices(t *testing.T, base string) {
 	if len(page.Items) != 2 {
 		t.Fatal("expected both purifier Devices")
 	}
+	if page.Items[0].ID == page.Items[1].ID {
+		t.Fatal("purifier Devices share a canonical ID")
+	}
+	roles := make(map[string][]string)
+	for _, entity := range entities {
+		roles[entity.DeviceID] = append(roles[entity.DeviceID], entity.Name)
+	}
+	want := []string{"Child lock", "Display", "Filter life", "Manual fan level", "Mode", "PM2.5", "Power"}
 	for _, device := range page.Items {
 		if device.Kind != "air-purifier" {
 			t.Fatal("incorrect Device kind")
+		}
+		got := roles[device.ID]
+		slices.Sort(got)
+		if device.ID == "" || !slices.Equal(got, want) {
+			t.Fatalf("Device %q roles = %q, want %q", device.ID, got, want)
 		}
 	}
 }
@@ -316,43 +327,6 @@ func assertSensorStateUntouched(t *testing.T, base string, entities []devicesapi
 			t.Fatal("optimistic controls changed sensor State or availability")
 		}
 	}
-}
-
-func startCore(t *testing.T) (string, string) {
-	t.Helper()
-	broker := natstest.StartServer(t)
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	if err = listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	database := dbtest.MigratedPath(t)
-	go func() {
-		done <- hearthd.Run(ctx, hearthd.Config{HouseholdTimezone: "UTC", HTTPAddr: address,
-			NATSURL: broker.ClientURL(), SQLitePath: database}, slog.New(slog.DiscardHandler))
-	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case runErr := <-done:
-			if runErr != nil {
-				t.Error(runErr)
-			}
-		case <-time.After(20 * time.Second):
-			t.Error("Core did not join")
-		}
-	})
-	base := "http://" + address
-	waitCondition(t, func() bool {
-		status, _, requestErr := coreRequest(t.Context(), base, http.MethodGet, "/readyz", "")
-		return requestErr == nil && status == http.StatusOK
-	})
-	return base, broker.ClientURL()
 }
 
 func startCompanion(t *testing.T, config levoitapp.Config, transport http.RoundTripper) (context.CancelFunc, func()) {

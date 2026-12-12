@@ -31,15 +31,8 @@ func TestRunAndStepSpansCarryIDsOnly(t *testing.T) {
 		t.Fatalf("spans = %d, want a Run span and a Step span", len(spans))
 	}
 	for _, span := range spans {
-		attrs := map[attribute.Key]string{}
-		for _, attr := range span.Attributes() {
-			attrs[attr.Key] = attr.Value.String()
-		}
-		if _, present := attrs["hearth.outcome"]; present {
-			t.Fatalf("%s carries hearth.outcome: %v", span.Name(), attrs)
-		}
-		if _, present := attrs["error.type"]; present {
-			t.Fatalf("%s carries error.type: %v", span.Name(), attrs)
+		if len(span.Attributes()) != 2 {
+			t.Fatalf("%s attributes = %v, want exactly two", span.Name(), span.Attributes())
 		}
 		if span.Status().Code != codes.Unset {
 			t.Fatalf("%s status = %v, want Unset", span.Name(), span.Status())

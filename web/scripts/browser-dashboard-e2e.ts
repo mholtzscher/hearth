@@ -1,0 +1,167 @@
+import assert from "node:assert/strict";
+
+import { chromium } from "playwright";
+import type { Page } from "playwright";
+import { preview } from "vite";
+
+import { resolveChromium } from "./storybook-browser";
+
+const [core, dashboardId, entityId] = process.argv.slice(2);
+const dashboard = `/#/dashboards/${dashboardId}`;
+const entity = `/v1/entities/${entityId}`;
+
+const submit = async (
+  page: Page,
+  name: string,
+  path: string,
+  method = "POST"
+) => {
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === path && r.request().method() === method
+    ),
+    page.getByRole("button", { name, exact: true }).click(),
+  ]);
+  assert.ok(response.ok(), `${method} ${path}: ${await response.text()}`);
+  return response.json();
+};
+
+const read = async (page: Page, path: string) => {
+  const response = await page.request.get(path, { failOnStatusCode: true });
+  return response.json();
+};
+
+const power = { name: "Office light power" };
+const waitForOff = (page: Page) =>
+  page
+    .getByRole("switch", { ...power, checked: false })
+    .getByText("Off", { exact: true })
+    .waitFor();
+
+const checkDashboard = async (page: Page) => {
+  await page.goto(dashboard);
+  const view = page.getByRole("region", { name: "View canvas" });
+  await waitForOff(page);
+  const [response] = await Promise.all([
+    page.waitForResponse(`${entity}/commands`),
+    view.getByRole("switch", power).click(),
+  ]);
+  const command = await response.json();
+  assert.equal(command.status, "satisfied");
+  assert.ok(command.observation_id);
+  const { state } = await read(page, entity);
+  assert.equal(state.observation_id, command.observation_id);
+  assert.equal(state.canonical, true);
+  const on = view
+    .getByRole("switch", { ...power, checked: true })
+    .getByText("On", { exact: true });
+  await on.waitFor();
+
+  await view.getByRole("button", { name: "Edit", exact: true }).click();
+  const title = "Office lighting";
+  await view.getByRole("textbox", { name: "Dashboard title" }).fill(title);
+  await view.getByRole("button", { name: "Save changes" }).click();
+  const revision = view.getByText("Dashboard · revision 2");
+  await revision.waitFor();
+  await page.reload();
+  await revision.waitFor();
+  await view.getByRole("heading", { name: title }).waitFor();
+  await on.waitFor();
+};
+
+const editAutomation = async (page: Page, value: boolean) => {
+  await page.getByLabel(/^When:/u).click();
+  const name = "Edit the whole Automation as JSON";
+  await page.getByText(name, { exact: true }).click();
+  await page.getByRole("textbox", { name }).fill(
+    JSON.stringify({
+      name: "Office light control",
+      enabled: false,
+      triggers: [],
+      steps: [
+        {
+          kind: "command",
+          id: "power",
+          entity_id: entityId,
+          operation: "set",
+          parameters: { value },
+        },
+      ],
+    })
+  );
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+};
+
+const checkAutomation = async (page: Page) => {
+  await page.goto("/#/development/automations");
+  await page.getByRole("button", { name: "New Automation" }).click();
+  await editAutomation(page, true);
+  const created = await submit(page, "Save Automation", "/v1/automations");
+  assert.equal(created.revision, 1);
+  await page.getByText("Automation · revision 1").waitFor();
+
+  await page.getByRole("button", { name: "Close Automation" }).click();
+  const path = `/v1/automations/${created.id}`;
+  await page.goto(`/#/automations/${created.id}`);
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await editAutomation(page, false);
+  const saved = await submit(page, "Save", path, "PUT");
+  assert.equal(saved.revision, 2);
+  const started = await submit(page, "Run now", `${path}/runs`);
+  await page
+    .locator('[data-slot="flow-run-summary"]')
+    .filter({ hasText: "Finished" })
+    .waitFor();
+  const { run } = await read(page, `${path}/history/${started.id}`);
+  assert.equal(run.revision, 2);
+  assert.equal(run.status, "succeeded");
+  const [{ evidence }] = run.executions;
+  assert.equal(evidence.command_outcome, "satisfied");
+  const command = await read(
+    page,
+    `/v1/commands/${evidence.verified_command_id}`
+  );
+  assert.equal(command.id, evidence.verified_command_id);
+  assert.equal(command.entity_id, entityId);
+  assert.equal(command.status, "satisfied");
+  assert.ok(command.outcome_observation_id);
+  const { state } = await read(page, entity);
+  assert.equal(state.observation_id, command.outcome_observation_id);
+  assert.equal(state.canonical, false);
+  await page.goto(dashboard);
+  await waitForOff(page);
+};
+
+const server = await preview({
+  configFile: false,
+  preview: {
+    host: "127.0.0.1",
+    port: 0,
+    proxy: { "/v1": core, "/healthz": core, "/readyz": core },
+  },
+});
+try {
+  const browser = await chromium.launch({ executablePath: resolveChromium() });
+  try {
+    const page = await browser.newPage({
+      baseURL: server.resolvedUrls?.local[0],
+    });
+    page.setDefaultTimeout(15_000);
+    try {
+      await checkDashboard(page);
+      await checkAutomation(page);
+    } catch (error) {
+      const snapshot = await page
+        .locator("body")
+        .ariaSnapshot()
+        .catch(() => "Page snapshot unavailable");
+      console.error(snapshot);
+      throw error;
+    }
+  } finally {
+    await browser.close();
+  }
+} finally {
+  await server.close();
+}

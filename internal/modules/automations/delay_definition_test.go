@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"testing"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
+	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
 func delayNode(id string, duration int64) automations.Step {
@@ -108,17 +110,21 @@ func TestDelayDefinitionRejectsInvalidWireFamiliesAndDurations(t *testing.T) {
 	}
 }
 
-func TestDelayDefinitionRejectsInvalidValueBodies(t *testing.T) {
-	t.Parallel()
-	tests := map[string]automations.StepBody{
+func invalidDelayBodies() map[string]automations.StepBody {
+	return map[string]automations.StepBody{
 		"missing payload":   nil,
 		"pointer payload":   &automations.DelayStep{DurationMS: 1},
 		"typed nil payload": (*automations.DelayStep)(nil),
 		"zero":              automations.DelayStep{},
 		"negative":          automations.DelayStep{DurationMS: -1},
 		"above maximum":     automations.DelayStep{DurationMS: 86400001},
+		"overflow":          automations.DelayStep{DurationMS: math.MaxInt64},
 	}
-	for name, body := range tests {
+}
+
+func TestDelayDefinitionRejectsInvalidValueBodies(t *testing.T) {
+	t.Parallel()
+	for name, body := range invalidDelayBodies() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			d := branchingFixture(t)
@@ -164,11 +170,34 @@ func TestNestedDelaysPreserveCommandPositionsAndNeedNoDeviceReferences(t *testin
 	// No Devices method can be called for cron, Trigger predicates, or delays.
 	branch.Then = []automations.Step{delayNode("then-wait", 2)}
 	d.Steps[1].Body = branch
-	stub := &branchingReferenceDevices{commandError: errors.New("delay must not validate a Command")}
-	if _, err = automations.ValidateDefinition(context.Background(), stub, d); err != nil {
+	stub := &delayReferenceDevices{}
+	if _, err = automations.ValidateDefinition(t.Context(), stub, d); err != nil {
 		t.Fatalf("delay-only references rejected: %v", err)
 	}
-	if stub.stateReads != 0 {
-		t.Fatalf("delay-only definition read State %d times", stub.stateReads)
+	if calls := len(stub.commandCalls) + len(stub.conditionCalls) + len(stub.entityEventCalls) +
+		len(stub.observationCalls) + stub.otherCalls; calls != 0 {
+		t.Fatalf("delay-only definition made %d Devices reference calls", calls)
 	}
+}
+
+type delayReferenceDevices struct {
+	stubAutomationDevices
+
+	otherCalls int
+}
+
+func (stub *delayReferenceDevices) ValidateCommandReference(
+	context.Context,
+	devices.EntityID,
+	devices.OperationName,
+) error {
+	stub.otherCalls++
+	return nil
+}
+
+func (stub *delayReferenceDevices) GetEntityStateSnapshot(
+	context.Context, []devices.EntityID,
+) (devices.EntityStateSnapshot, error) {
+	stub.otherCalls++
+	return devices.EntityStateSnapshot{}, nil
 }

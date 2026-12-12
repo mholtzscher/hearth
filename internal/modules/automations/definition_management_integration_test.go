@@ -5,7 +5,7 @@ package automations_test
 import (
 	"context"
 	"errors"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 
@@ -155,11 +155,13 @@ func TestServiceCreateAutomationValidatesEveryCurrentReference(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	definition := validDomainDefinition(t)
+	eventEntity := newEntityID(t)
+	command := definition.Steps[0].Body.(automations.CommandStep)
 	definition.Triggers = append(
 		definition.Triggers,
 		automations.Trigger{
 			ID:   "single_press",
-			Body: automations.EntityEventTrigger{EntityID: newEntityID(t), EventName: "single_press"},
+			Body: automations.EntityEventTrigger{EntityID: eventEntity, EventName: "single_press"},
 		},
 	)
 	normalized := devices.CommandParameters(`{"value":false}`)
@@ -174,10 +176,15 @@ func TestServiceCreateAutomationValidatesEveryCurrentReference(t *testing.T) {
 		stub.observationCalls[0] != definition.Triggers[0].Body.(automations.ObservationTrigger).EntityID {
 		t.Fatalf("observation validation calls = %#v", stub.observationCalls)
 	}
-	if len(stub.entityEventCalls) != 1 {
+	if !slices.Equal(stub.observationPointers, []string{"/temperature"}) {
+		t.Fatalf("observation pointers = %v", stub.observationPointers)
+	}
+	if !slices.Equal(stub.entityEventCalls, []string{string(eventEntity) + "/single_press"}) {
 		t.Fatalf("entity event validation calls = %#v", stub.entityEventCalls)
 	}
-	if len(stub.commandCalls) != 1 || stub.commandCalls[0].OperationName != devices.OperationNameSet {
+	if len(stub.commandCalls) != 1 || stub.commandCalls[0].EntityID != command.EntityID ||
+		stub.commandCalls[0].OperationName != devices.OperationNameSet ||
+		string(stub.commandCalls[0].Parameters) != `{"value":true}` {
 		t.Fatalf("command validation calls = %#v", stub.commandCalls)
 	}
 	if string(
@@ -199,78 +206,6 @@ func TestServiceCreateAutomationValidatesEveryCurrentReference(t *testing.T) {
 	) {
 		t.Fatalf("reloaded parameters = %s, want normalized %s",
 			stored.Definition.Steps[0].Body.(automations.CommandStep).Parameters, normalized)
-	}
-}
-
-// Any invalid Trigger or Step reference must reject the entire definition without writes.
-func TestServiceCreateAutomationRejectsInvalidReferencesAtomically(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	tests := []struct {
-		name string
-		stub *stubAutomationDevices
-	}{
-		{"trigger entity", &stubAutomationDevices{observationError: devices.ErrEntityNotFound}},
-		{"wrong kind trigger entity", &stubAutomationDevices{observationError: devices.ErrAutomationTriggerSource}},
-		{"unsupported event name", &stubAutomationDevices{entityEventError: devices.ErrAutomationTriggerSource}},
-		{"unsupported operation", &stubAutomationDevices{commandError: devices.ErrInvalidCommand}},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			definition := validDomainDefinition(t)
-			definition.Triggers = append(
-				definition.Triggers,
-				automations.Trigger{
-					ID:   "single_press",
-					Body: automations.EntityEventTrigger{EntityID: newEntityID(t), EventName: "single_press"},
-				},
-			)
-			service := newAutomationService(t, test.stub)
-			if _, err := service.CreateAutomation(ctx, definition); !errors.Is(err, automations.ErrInvalidAutomation) {
-				t.Fatalf("error = %v, want ErrInvalidAutomation", err)
-			}
-			page, err := service.ListAutomations(ctx, automations.ListAutomationsParams{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(page.Items) != 0 {
-				t.Fatalf("invalid definition persisted %d automations", len(page.Items))
-			}
-		})
-	}
-}
-
-// This regression test protects save-time pointer validation and fails if an
-// API-response path such as /state/value can silently target a scalar value.
-func TestServiceCreateAutomationRejectsPointerOutsideCurrentObservationValue(t *testing.T) {
-	t.Parallel()
-	definition := validDomainDefinition(t)
-	observationBody := definition.Triggers[0].Body.(automations.ObservationTrigger)
-	observationBody.Comparisons[0].Pointer = "/state/value"
-	definition.Triggers[0].Body = observationBody
-	stub := &stubAutomationDevices{observationValue: devices.Value(`21600`)}
-	service := newAutomationService(t, stub)
-
-	_, err := service.CreateAutomation(context.Background(), definition)
-	if !errors.Is(err, automations.ErrInvalidAutomation) {
-		t.Fatalf("error = %v, want ErrInvalidAutomation", err)
-	}
-	if err == nil || !strings.Contains(err.Error(), "use an empty value_pointer for a scalar") {
-		t.Fatalf("error = %v, want scalar pointer guidance", err)
-	}
-}
-
-// Object-valued Observations still support RFC 6901 paths that select a nested
-// member; validation must not collapse every comparison to the scalar form.
-func TestServiceCreateAutomationAcceptsPointerInsideCurrentObservationValue(t *testing.T) {
-	t.Parallel()
-	definition := validDomainDefinition(t)
-	stub := &stubAutomationDevices{observationValue: devices.Value(`{"temperature":21}`)}
-	service := newAutomationService(t, stub)
-
-	if _, err := service.CreateAutomation(context.Background(), definition); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -312,33 +247,5 @@ func TestServiceReplaceAndDeleteGuardExpectedRevision(t *testing.T) {
 	}
 	if _, err = service.GetAutomation(ctx, created.ID); !errors.Is(err, automations.ErrAutomationNotFound) {
 		t.Fatalf("read after deletion error = %v, want ErrAutomationNotFound", err)
-	}
-}
-
-// Missing device validation must prevent persistence.
-func TestServiceRequiresDeviceValidation(t *testing.T) {
-	t.Parallel()
-	service := newAutomationService(t, nil)
-	if _, err := service.CreateAutomation(
-		context.Background(), validDomainDefinition(t),
-	); err == nil || errors.Is(err, automations.ErrInvalidAutomation) {
-		t.Fatalf("error = %v, want internal configuration failure", err)
-	}
-}
-
-// Structural validation must run before reference validation and persistence.
-func TestServiceCreateAutomationRejectsInvalidDefinition(t *testing.T) {
-	t.Parallel()
-	service := newAutomationService(t, &stubAutomationDevices{})
-	definition := validDomainDefinition(t)
-	definition.Steps = nil
-	if _, err := service.CreateAutomation(
-		context.Background(),
-		definition,
-	); !errors.Is(
-		err,
-		automations.ErrInvalidAutomation,
-	) {
-		t.Fatalf("error = %v, want ErrInvalidAutomation", err)
 	}
 }

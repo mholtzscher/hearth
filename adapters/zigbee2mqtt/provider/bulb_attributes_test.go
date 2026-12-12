@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 	contractenumsettingv1 "github.com/mholtzscher/hearth/sdk/entitytypes/enumsettingv1"
 	contractnumericsettingv1 "github.com/mholtzscher/hearth/sdk/entitytypes/numericsettingv1"
 )
@@ -914,7 +915,7 @@ func translateBulb(
 		context.Background(),
 		commandRoute{entityID: "entity-" + key, entity: byKey[key]},
 		command,
-		newFakeResponder(&runtimeRecorder{}, newFakeSession(&runtimeRecorder{})),
+		&adaptertest.Responder{},
 	)
 }
 

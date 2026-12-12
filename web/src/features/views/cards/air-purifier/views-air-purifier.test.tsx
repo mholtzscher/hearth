@@ -11,6 +11,12 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  deviceId,
+  entityId,
+  fixtureEntity,
+  fixtureNow,
+} from "../../../../../.storybook/fixtures";
 import { pairedEntityResponse } from "../../../../../.storybook/paired-fixtures";
 import type { FieldEntity } from "../../bindings/entity";
 import { ViewDataProvider } from "../../data/provider";
@@ -18,14 +24,11 @@ import { resetDeviceNames } from "../device-name";
 import { BoundAirPurifier } from "./air-purifier";
 import type { AirPurifierProps } from "./schema";
 
-const at = "2026-11-09T10:00:00Z";
-const id = (n: number) =>
-  `ent_019a3e6a-4111-7000-8000-${String(n).padStart(12, "0")}`;
-const device = "dev_019a3e6a-4111-7000-8000-000000000001";
+const device = deviceId(1);
 type Entity = FieldEntity & { device_id: string };
 const binding = (n: number, type: string) => ({
   kind: "entity-state" as const,
-  entity_id: id(n),
+  entity_id: entityId(n),
   entity_type: type,
 });
 const powerBinding = (n: number) => ({
@@ -43,87 +46,24 @@ const numericBinding = (n: number) => ({
 const props: AirPurifierProps = {
   layout: "card",
   label: "Purifier",
-  power: powerBinding(1),
-  pm25: numericBinding(2),
-  filter_life: numericBinding(3),
-  mode: choiceBinding(4),
-  fan_level: choiceBinding(5),
-  display: powerBinding(6),
-  child_lock: powerBinding(7),
+  power: powerBinding(301),
+  pm25: numericBinding(302),
+  filter_life: numericBinding(303),
+  mode: choiceBinding(304),
+  fan_level: choiceBinding(305),
+  display: powerBinding(306),
+  child_lock: powerBinding(307),
 };
-const entity = (
-  n: number,
-  type: string,
-  value: unknown,
-  state: object = {},
-  set = false
-): Entity => ({
-  id: id(n),
-  device_id: device,
-  name: `Entity ${n}`,
-  type,
-  enabled: true,
-  availability: { status: "available" },
-  support: { state, operations: set ? { set: {} } : {} },
-  state: { value, observed_at: at },
-});
-/** EPA's 2024 PM2.5 bands, as Core resolves epa_pm25_2024. */
-const epaPm25 = {
-  kind: "continuous" as const,
-  standard: "epa_pm25_2024",
-  bands: [
-    { from: 0, words: "Good", concern: "normal" as const },
-    { from: 9.1, words: "Moderate", concern: "elevated" as const },
-    {
-      from: 35.5,
-      words: "Unhealthy for sensitive groups",
-      concern: "elevated" as const,
-    },
-    { from: 55.5, words: "Unhealthy", concern: "high" as const },
-    { from: 125.5, words: "Very unhealthy", concern: "high" as const },
-    { from: 225.5, words: "Hazardous", concern: "high" as const },
-  ],
-};
-const numeric = (n: number, value: number, unit: string): Entity => {
-  const pm = unit === "µg/m³";
-  const result = entity(n, "hearth.numericsensor/v1", value, {
-    minimum: 0,
-    maximum: 1000,
-    unit,
-    ...(pm ? { scale: { standard: "epa_pm25_2024" } } : {}),
+const fixture = (): Entity[] =>
+  [301, 302, 303, 304, 305, 306, 307].map((number) => {
+    const value = fixtureEntity(number);
+    const quantity = value.quantities?.[""];
+    if (quantity) {
+      quantity.fraction_digits = 0;
+    }
+    return value;
   });
-  result.quantities = {
-    "": {
-      unit,
-      label: unit,
-      fraction_digits: 0,
-      range: { minimum: 0, maximum: 1000 },
-      ...(pm ? { scale: epaPm25 } : {}),
-    },
-  };
-  return result;
-};
-const fixture = () => [
-  entity(1, "hearth.power/v1", true, {}, true),
-  numeric(2, 7, "µg/m³"),
-  numeric(3, 6, "%"),
-  entity(
-    4,
-    "hearth.enumsetting/v1",
-    "manual",
-    { choices: ["auto", "sleep", "manual"] },
-    true
-  ),
-  entity(
-    5,
-    "hearth.enumsetting/v1",
-    "2",
-    { choices: ["1", "2", "3", "4"] },
-    true
-  ),
-  entity(6, "hearth.power/v1", true, {}, true),
-  entity(7, "hearth.power/v1", false, {}, true),
-];
+
 const autoDisabledFixture = () => {
   const values = fixture();
   if (!values[3].state) {
@@ -138,37 +78,50 @@ const autoDisabledFixture = () => {
 };
 interface Post {
   id: string;
-  body: { parameters: { value: unknown } };
+  body: { operation: string; parameters: { value: unknown } };
   respond: (response: Response) => void;
 }
+const setValue = (number: number, value: boolean | string) => ({
+  id: entityId(number),
+  body: { operation: "set", parameters: { value } },
+  respond: expect.any(Function),
+});
+
 const response = (body: unknown, status = 200) =>
   Response.json(body, { status });
 const core = (values: Entity[]) => {
   const entities = new Map(values.map((value) => [value.id, value]));
+  const commands = new Map<string, string>();
+  for (const value of values) {
+    const { operations } = value.support as { operations: object };
+    if (value.enabled && Object.hasOwn(operations, "set")) {
+      commands.set(`POST /v1/entities/${value.id}/commands`, value.id);
+    }
+  }
   const posts: Post[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
-    const url = String(input);
-    const entityId =
-      new URL(url, "http://hearth.test").pathname.split("/").at(3) ?? "";
-    if (url.includes("/v1/devices/")) {
-      return Promise.resolve(response({ id: entityId, name: "Purifier unit" }));
+    const request = `${init?.method ?? "GET"} ${input}`;
+    if (request === `GET /v1/devices/${device}?entity_limit=1`) {
+      return Promise.resolve(response({ id: device, name: "Purifier unit" }));
     }
-    if (url.endsWith("/commands")) {
-      const answer = Promise.withResolvers<Response>();
-      posts.push({
-        id: entityId,
-        body: JSON.parse(String(init?.body)),
-        respond: answer.resolve,
-      });
-      return answer.promise;
+    for (const value of entities.values()) {
+      const path = `/v1/entities/${value.id}`;
+      if (request === `GET ${path}`) {
+        return Promise.resolve(response(pairedEntityResponse(value, value)));
+      }
     }
-    const value = entities.get(entityId);
-    return Promise.resolve(
-      response(
-        value ? pairedEntityResponse(value, value) : {},
-        value ? 200 : 404
-      )
-    );
+    const id = commands.get(request);
+    if (!id) {
+      expect.soft([...commands.keys()]).toContain(request);
+      throw new Error(`Unexpected request: ${request}`);
+    }
+    const answer = Promise.withResolvers<Response>();
+    posts.push({
+      id,
+      body: JSON.parse(String(init?.body)),
+      respond: answer.resolve,
+    });
+    return answer.promise;
   });
   return {
     entities,
@@ -210,7 +163,7 @@ const mount = async (children: ReactNode) => {
 describe("air purifier view", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-11-09T10:00:30Z"));
+    vi.setSystemTime(new Date(fixtureNow));
   });
   afterEach(() => {
     cleanup();
@@ -282,7 +235,7 @@ describe("air purifier view", () => {
     await mount(<BoundAirPurifier {...props} />);
     fireEvent.click(screen.getByRole("button", { name: "Sleep" }));
     await flush();
-    expect(api.posts[0].body.parameters).toStrictEqual({ value: "sleep" });
+    expect(api.posts).toStrictEqual([setValue(304, "sleep")]);
     expect(
       screen.getByRole("button", { name: "Sleep" }).getAttribute("aria-pressed")
     ).toBe("true");
@@ -297,7 +250,10 @@ describe("air purifier view", () => {
     await flush();
     fireEvent.click(screen.getByRole("button", { name: "Raise fan level" }));
     await flush();
-    expect(api.posts[1].body.parameters).toStrictEqual({ value: "3" });
+    expect(api.posts).toStrictEqual([
+      setValue(304, "sleep"),
+      setValue(305, "3"),
+    ]);
     expect(screen.getByText("Setting fan level to 3…")).toBeTruthy();
     expect(screen.getByText("Manual · fan 2")).toBeTruthy();
     api.satisfy(api.posts[1]);
@@ -326,7 +282,7 @@ describe("air purifier view", () => {
     expect(api.posts).toHaveLength(0);
     fireEvent.click(within(mode).getByRole("button", { name: "Sleep" }));
     await flush();
-    expect(api.posts[0].body.parameters).toStrictEqual({ value: "sleep" });
+    expect(api.posts).toStrictEqual([setValue(304, "sleep")]);
   });
 
   it("keeps the most recent failure until that control is requested again", async () => {
@@ -337,6 +293,7 @@ describe("air purifier view", () => {
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Raise fan level" }));
     await flush();
+    expect(api.posts).toStrictEqual([setValue(305, "3")]);
     api.fail(api.posts[0]);
     await flush();
     expect(
@@ -346,7 +303,13 @@ describe("air purifier view", () => {
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Raise fan level" }));
     await flush();
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect({
+      posts: api.posts,
+      alert: screen.queryByRole("alert"),
+    }).toStrictEqual({
+      posts: [setValue(305, "3"), setValue(305, "3")],
+      alert: null,
+    });
     expect(screen.getByText("Setting fan level to 3…")).toBeTruthy();
   });
 
@@ -355,7 +318,7 @@ describe("air purifier view", () => {
     await mount(<BoundAirPurifier {...props} />);
     fireEvent.click(screen.getByRole("switch", { name: "Purifier power" }));
     await flush();
-    expect(api.posts[0].body.parameters).toStrictEqual({ value: false });
+    expect(api.posts).toStrictEqual([setValue(301, false)]);
     expect(screen.getByText("Turning off…")).toBeTruthy();
   });
 
@@ -366,11 +329,18 @@ describe("air purifier view", () => {
     await flush();
     fireEvent.click(screen.getByRole("switch", { name: "Display" }));
     await flush();
-    expect(api.posts[1].body.parameters).toStrictEqual({ value: false });
+    expect(api.posts).toStrictEqual([
+      setValue(301, false),
+      setValue(306, false),
+    ]);
     expect(screen.getByText("Turning the display off…")).toBeTruthy();
     fireEvent.click(screen.getByRole("switch", { name: "Child lock" }));
     await flush();
-    expect(api.posts[2].body.parameters).toStrictEqual({ value: true });
+    expect(api.posts).toStrictEqual([
+      setValue(301, false),
+      setValue(306, false),
+      setValue(307, true),
+    ]);
     expect(screen.getByText("Locking the controls…")).toBeTruthy();
   });
 
@@ -470,8 +440,7 @@ describe("air purifier view", () => {
     const card = screen.getByRole("article");
     fireEvent.click(within(card).getByRole("switch"));
     await flush();
-    expect(api.posts).toHaveLength(1);
-    expect(api.posts[0].body.parameters).toStrictEqual({ value: false });
+    expect(api.posts).toStrictEqual([setValue(301, false)]);
     expect(within(card).getByText("Turning off…")).toBeTruthy();
   });
 
@@ -488,12 +457,14 @@ describe("air purifier view", () => {
 
   it("states the oldest reading it shows, not a hidden read-only setting", async () => {
     const values = fixture();
+    const oldestVisible = "2026-11-09T09:55:30Z";
+    values[2].state = { value: 6, observed_at: oldestVisible };
     values[6].support = { state: {}, operations: {} };
     values[6].state = { value: false, observed_at: "2026-11-01T10:00:00Z" };
     core(values);
     await mount(<BoundAirPurifier {...props} />);
-    expect(
-      screen.getByRole("article").querySelector("time")?.textContent
-    ).not.toMatch(/d ago/u);
+    expect(screen.getByText("Oldest 5m ago").getAttribute("datetime")).toBe(
+      oldestVisible
+    );
   });
 });

@@ -3,6 +3,7 @@ package devices //nolint:testpackage // Tests exercise package-private domain se
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -312,6 +313,7 @@ func TestExecuteCommandReturnsSatisfiedWhenObservationWinsDispatchFailureRace(t 
 
 func TestExecuteCommandFailureMatrixIsDurablyClassified(t *testing.T) {
 	t.Parallel()
+	sendFailure := errors.New("invalid response")
 	tests := []struct {
 		name       string
 		acceptance CommandAcceptance
@@ -325,6 +327,15 @@ func TestExecuteCommandFailureMatrixIsDurablyClassified(t *testing.T) {
 			"adapter unhealthy",
 			CommandAcceptance{},
 			adapters.ErrAdapterUnhealthy,
+			time.Second,
+			adapters.ErrAdapterUnhealthy,
+			CommandStatusAdapterUnhealthy,
+			CommandFailureAdapterUnhealthy,
+		},
+		{
+			"dispatch deadline",
+			CommandAcceptance{},
+			fmt.Errorf("dispatch: %w", context.DeadlineExceeded),
 			time.Second,
 			adapters.ErrAdapterUnhealthy,
 			CommandStatusAdapterUnhealthy,
@@ -351,9 +362,9 @@ func TestExecuteCommandFailureMatrixIsDurablyClassified(t *testing.T) {
 		{
 			"internal send failure",
 			CommandAcceptance{},
-			errors.New("invalid response"),
+			sendFailure,
 			time.Second,
-			nil,
+			sendFailure,
 			CommandStatusInternalFailure,
 			CommandFailureInternalError,
 		},
@@ -385,17 +396,11 @@ func TestExecuteCommandFailureMatrixIsDurablyClassified(t *testing.T) {
 				OperationName: OperationNameSet,
 				Parameters:    CommandParameters(`{"value":true}`),
 			})
-			if test.wantErr != nil && !errors.Is(err, test.wantErr) {
-				t.Fatalf("error = %v, want %v", err, test.wantErr)
-			}
-			if test.wantErr == nil &&
-				(err == nil || errors.Is(err, adapters.ErrAdapterUnhealthy) || errors.Is(err, ErrEntityUnavailable) ||
+			requireTerminalExecutionError(t, err, test.wantErr)
+			if test.wantStatus == CommandStatusInternalFailure &&
+				(errors.Is(err, adapters.ErrAdapterUnhealthy) || errors.Is(err, ErrEntityUnavailable) ||
 					errors.Is(err, ErrUpstreamRejected) || errors.Is(err, ErrOutcomeTimeout)) {
 				t.Fatalf("error = %v, want internal failure", err)
-			}
-			var executionError *CommandExecutionError
-			if !errors.As(err, &executionError) || executionError.CommandID != commandTestID {
-				t.Fatalf("execution error = %#v", executionError)
 			}
 			stored := repository.command(commandTestID)
 			if stored.Status != test.wantStatus || stored.FailureCode == nil || *stored.FailureCode != test.wantCode ||
@@ -403,44 +408,6 @@ func TestExecuteCommandFailureMatrixIsDurablyClassified(t *testing.T) {
 				t.Fatalf("stored command = %#v", stored)
 			}
 		})
-	}
-}
-
-func TestExecuteCommandRejectsInvalidParametersAndCreationFailureBeforeDispatch(t *testing.T) {
-	t.Parallel()
-	repository := newCommandRepository()
-	dispatches := 0
-	sender := commandSenderFunc(
-		func(context.Context, string, adapters.RuntimeID, CommandRequest) (CommandAcceptance, error) {
-			dispatches++
-			return CommandAcceptance{Accepted: true}, nil
-		},
-	)
-	service := newTestService(repository, sender, commandCatalog(t, time.Second), commandDependencies())
-
-	if _, err := service.ExecuteCommand(context.Background(), CommandInput{
-		EntityID:      commandTestEntityID,
-		OperationName: OperationNameSet,
-		Parameters:    CommandParameters(`{"value":1}`),
-	}); !errors.Is(
-		err,
-		ErrInvalidCommand,
-	) {
-		t.Fatalf("invalid parameters error = %v", err)
-	}
-	repository.createErr = errors.New("SQLite unavailable")
-	if _, err := service.ExecuteCommand(context.Background(), CommandInput{
-		EntityID:      commandTestEntityID,
-		OperationName: OperationNameSet,
-		Parameters:    CommandParameters(`{"value":true}`),
-	}); !errors.Is(
-		err,
-		repository.createErr,
-	) {
-		t.Fatalf("creation error = %v", err)
-	}
-	if dispatches != 0 {
-		t.Fatalf("dispatches = %d", dispatches)
 	}
 }
 
@@ -572,6 +539,8 @@ func TestExecuteCommandKeepsOverlappingCommandsIndependent(t *testing.T) {
 	var service *Service
 	arrived := make(chan struct{}, 2)
 	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
 	sender := commandSenderFunc(
 		func(ctx context.Context, adapterID string, runtimeID adapters.RuntimeID, request CommandRequest) (CommandAcceptance, error) {
 			arrived <- struct{}{}
@@ -583,7 +552,7 @@ func TestExecuteCommandKeepsOverlappingCommandsIndependent(t *testing.T) {
 			observationID := observationIDs[request.ID]
 			_, err := service.ProjectObservation(ctx, adapterID, runtimeID, Observation{
 				ID: observationID, EntityID: request.EntityID, Value: value,
-				CorrelationID:     commandTestCorrelationID,
+				CorrelationID:     request.CorrelationID,
 				AdapterReceivedAt: time.Now().UTC(), RefreshForCommand: &request.ID,
 			}, time.Now().UTC())
 			return CommandAcceptance{Accepted: true}, err
@@ -592,42 +561,70 @@ func TestExecuteCommandKeepsOverlappingCommandsIndependent(t *testing.T) {
 	service = newTestService(repository, sender, catalog, dependencies)
 
 	type result struct {
-		command CommandResult
-		err     error
+		wantValue string
+		command   CommandResult
+		err       error
 	}
 	results := make(chan result, 2)
-	for _, parameters := range []CommandParameters{CommandParameters(`{"value":true}`), CommandParameters(`{"value":false}`)} {
+	for _, value := range []string{"true", "false"} {
 		go func() {
-			command, err := service.ExecuteCommand(context.Background(), CommandInput{
+			command, err := service.ExecuteCommand(t.Context(), CommandInput{
 				EntityID:      commandTestEntityID,
 				OperationName: OperationNameSet,
-				Parameters:    parameters,
+				Parameters:    CommandParameters(`{"value":` + value + `}`),
 			})
-			results <- result{command: command, err: err}
+			results <- result{wantValue: value, command: command, err: err}
 		}()
 	}
-	<-arrived
-	<-arrived
-	close(release)
-	seen := make(map[CommandID]bool)
+	for range 2 {
+		select {
+		case <-arrived:
+		case outcome := <-results:
+			t.Fatalf("set %s returned before both dispatches: %+v", outcome.wantValue, outcome)
+		case <-time.After(5 * time.Second):
+			t.Fatal("both commands did not reach the sender")
+		}
+	}
+	unblock()
 	seenCorrelations := make(map[CorrelationID]bool)
 	for range 2 {
-		outcome := <-results
+		var outcome result
+		select {
+		case outcome = <-results:
+		case <-time.After(5 * time.Second):
+			t.Fatal("overlapping command did not return")
+		}
 		if outcome.err != nil {
 			t.Fatal(outcome.err)
 		}
-		seen[outcome.command.CommandID] = true
-		seenCorrelations[repository.command(outcome.command.CommandID).CorrelationID] = true
+		command := outcome.command
+		stored := repository.command(command.CommandID)
+		requireOverlappingCommand(t, outcome.wantValue, command, stored, observationIDs)
+		seenCorrelations[stored.CorrelationID] = true
 	}
 	if len(seenCorrelations) != 2 {
 		t.Fatalf("correlation IDs = %#v", seenCorrelations)
 	}
-	for _, id := range commandIDs {
-		stored := repository.command(id)
-		if !seen[id] || stored.Status != CommandStatusSatisfied || stored.OutcomeObservationID == nil ||
-			*stored.OutcomeObservationID != observationIDs[id] {
-			t.Fatalf("command %s = %#v, seen = %#v", id, stored, seen)
-		}
+	requireCommandsIdle(t, service)
+}
+
+func requireOverlappingCommand(
+	t *testing.T,
+	wantValue string,
+	command CommandResult,
+	stored CommandRecord,
+	observationIDs map[CommandID]ObservationID,
+) {
+	t.Helper()
+	observationID, ok := observationIDs[command.CommandID]
+	if !ok || command.Outcome != OutcomeObserved || command.ObservationID == nil ||
+		*command.ObservationID != observationID || command.Value == nil || string(*command.Value) != wantValue {
+		t.Fatalf("set %s result = %#v", wantValue, command)
+	}
+	if stored.ID != command.CommandID || string(stored.Parameters) != `{"value":`+wantValue+`}` ||
+		stored.Status != CommandStatusSatisfied || stored.OutcomeObservationID == nil ||
+		*stored.OutcomeObservationID != observationID {
+		t.Fatalf("set %s stored command = %#v", wantValue, stored)
 	}
 }
 
@@ -659,48 +656,6 @@ func TestExecuteCommandIgnoresMismatchedLinkedObservation(t *testing.T) {
 	); stored.Status != CommandStatusOutcomeTimeout ||
 		stored.OutcomeObservationID != nil {
 		t.Fatalf("stored command = %#v", stored)
-	}
-}
-
-func TestExecuteCommandContinuesAfterCallerCancellation(t *testing.T) {
-	t.Parallel()
-	repository := newCommandRepository()
-	dispatched := make(chan CommandRequest, 1)
-	release := make(chan struct{})
-	sender := commandSenderFunc(func(
-		_ context.Context,
-		_ string,
-		_ adapters.RuntimeID,
-		request CommandRequest,
-	) (CommandAcceptance, error) {
-		dispatched <- request
-		<-release
-		return CommandAcceptance{Accepted: false}, nil
-	})
-	service := newTestService(repository, sender, commandCatalog(t, time.Second), commandDependencies())
-	ctx, cancel := context.WithCancel(context.Background())
-	returned := make(chan error, 1)
-	go func() {
-		_, err := service.ExecuteCommand(ctx, CommandInput{
-			EntityID:      commandTestEntityID,
-			OperationName: OperationNameSet,
-			Parameters:    CommandParameters(`{"value":true}`),
-		})
-		returned <- err
-	}()
-	request := <-dispatched
-	cancel()
-	if err := <-returned; !errors.Is(err, context.Canceled) {
-		t.Fatalf("caller error = %v", err)
-	}
-	close(release)
-	drainCtx, cancelDrain := context.WithTimeout(t.Context(), time.Second)
-	defer cancelDrain()
-	if err := service.Drain(drainCtx); err != nil {
-		t.Fatalf("drain after caller cancellation did not finish within 1s: %v", err)
-	}
-	if stored := repository.command(request.ID); stored.Status != CommandStatusRejected {
-		t.Fatalf("command did not finish after cancellation: %#v", stored)
 	}
 }
 

@@ -28,6 +28,7 @@ import (
 	devicessqlite "github.com/mholtzscher/hearth/internal/modules/devices/sqlite"
 	platformdb "github.com/mholtzscher/hearth/internal/platform/db"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
+	"github.com/mholtzscher/hearth/tests/journeys/internal/deliverytest"
 )
 
 const (
@@ -900,7 +901,7 @@ func startCoreTransports(
 	logger *slog.Logger,
 ) {
 	t.Helper()
-	startFixtureHealthDelivery(t, connection, validator, service)
+	deliverytest.StartHealth(t, connection, validator, service.healthStore, service.Service)
 	sessions, err := adaptersnats.StartSessionServer(connection, validator, service, service, logger)
 	if err != nil {
 		t.Fatal(err)

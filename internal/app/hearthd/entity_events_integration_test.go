@@ -7,7 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
-	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,7 +17,6 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	devicesnats "github.com/mholtzscher/hearth/internal/modules/devices/nats"
-	devicessqlite "github.com/mholtzscher/hearth/internal/modules/devices/sqlite"
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
@@ -37,69 +36,35 @@ type entityEventWire struct {
 // to inherit the dependency context, which Run cancels before transports drain,
 // so a report that had already entered RecordEntityEvent returned
 // [context.Canceled] instead of committing.
-//
-//nolint:gocognit // The drain and restart sequence is clearer as one causal test.
 func TestEntityEventDrainCommitsInFlightReportAndLeavesUnreadInputForNextProcess(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	logger := slog.New(slog.DiscardHandler)
-	server := startCoreNATSServer(t)
-	connection, err := natsgo.Connect(server.ClientURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(connection.Close)
-	js, err := jetstream.New(connection)
-	if err != nil {
-		t.Fatal(err)
-	}
-	validator, err := contractsv1.Compile()
-	if err != nil {
-		t.Fatal(err)
-	}
+	harness := startCoreConsumerHarness(
+		ctx, t,
+		"run_01890f47-7a6b-7c4d-8e9f-0123456789ab",
+		"drain-light",
+		eventSourceEntity(),
+	)
+	js, validator := harness.js, harness.validator
+	database, service := harness.database, harness.service
+	runtimeID, entityID := harness.runtimeID, harness.entityID
 	durable, err := devicesnats.ProvisionEntityEventResources(ctx, js)
 	if err != nil {
 		t.Fatal(err)
 	}
-	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "hearth.db"))
-	catalog, err := devices.NewBuiltinTypeCatalog()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stored := testDeviceStores(
-		devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted),
-		database,
-	)
-	service := devices.NewService(stored, nil, catalog, devices.Dependencies{})
-	runtimeID := adapters.RuntimeID("run_01890f47-7a6b-7c4d-8e9f-0123456789ab")
-	if claimErr := adapterServiceForTest(database).ClaimAdapterRuntime(ctx, adapters.ClaimAdapterRuntimeParams{
-		AdapterID: "simulator", RuntimeID: runtimeID,
-		SoftwareName: "hearth-simulator", SoftwareVersion: "0.1.0",
-	}); claimErr != nil {
-		t.Fatal(claimErr)
-	}
-	binding, err := service.Register(ctx, "simulator", runtimeID, devices.Registration{
-		BindingKey: "drain-light",
-		Device:     devices.DeviceDescriptor{Name: "Drain light", Kind: devices.DeviceKindLight},
-		Entities: []devices.EntityDescriptor{{
-			Key: "events", ExternalID: "drain.events", Name: "Events",
-			TypeID:  devices.EntityTypeEnumeventV1,
-			Support: devices.EntitySupport(`{"state":{},"operations":{},"events":{"names":["single_press"]}}`),
-		}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	entityID := binding.Entities[0].EntityID
 
 	// The assembly under test is the production one: dependencies get their own
 	// context and the durable consumers get a detached lifecycle context whose
 	// cancel happens only after they stop.
-	dependencyContext, cancelDependencies := context.WithCancel(context.WithoutCancel(ctx))
-	consumers := newCoreConsumers(ctx)
+	dependencyContext, cancelDependencies := context.WithCancel(ctx)
+	defer cancelDependencies()
+	consumers := newCoreConsumers(dependencyContext)
 	t.Cleanup(consumers.close)
 	inFlight := newGatedCallback()
+	release := sync.OnceFunc(func() { close(inFlight.release) })
+	defer release()
 	recorder := newGatedEntityEventRecorder(service, inFlight)
 	if startErr := consumers.startEntityEvents(durable, validator, recorder, logger); startErr != nil {
 		t.Fatal(startErr)
@@ -127,13 +92,11 @@ func TestEntityEventDrainCommitsInFlightReportAndLeavesUnreadInputForNextProcess
 		consumers.drain()
 		close(drained)
 	}()
-	select {
-	case <-drained:
-		// Drain does not wait for the in-flight callback in this client.
-	case <-time.After(200 * time.Millisecond):
-		// Drain is waiting for the in-flight callback to return.
-	}
-	close(inFlight.release)
+	waitForMatrixCondition(t, 5*time.Second, func() (bool, error) {
+		return !consumers.entityEvents.Active(), nil
+	})
+	inFlight.assertDraining(recorder.callbackContext(), t, drained)
+	release()
 	select {
 	case <-drained:
 	case <-time.After(5 * time.Second):
@@ -208,6 +171,7 @@ func TestEntityEventDrainCommitsInFlightReportAndLeavesUnreadInputForNextProcess
 // existing Entity Event stream is accepted instead of failing the assembly.
 func TestCoreStartupRejectsIncompatibleEntityEventResources(t *testing.T) {
 	t.Parallel()
+	databasePath := dbtest.MigratedPath(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	server := startCoreNATSServer(t)
@@ -233,7 +197,7 @@ func TestCoreStartupRejectsIncompatibleEntityEventResources(t *testing.T) {
 	}
 	runErr := Run(ctx, Config{
 		HouseholdTimezone: "UTC", HTTPAddr: "127.0.0.1:8080",
-		NATSURL: server.ClientURL(), SQLitePath: filepath.Join(t.TempDir(), "hearth.db"),
+		NATSURL: server.ClientURL(), SQLitePath: databasePath,
 		Agent: requiredAgentConfig(t),
 	}, slog.New(slog.DiscardHandler))
 	if runErr == nil {

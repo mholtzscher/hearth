@@ -2,7 +2,9 @@ package automations_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -74,8 +76,19 @@ func TestSubAutomationDefinitionStrictCodecAndLeafLimit(t *testing.T) {
 			},
 		},
 	}
-	if _, err = automations.NormalizeDefinition(definition); err == nil {
-		t.Fatal("accepted 33 SubAutomation leaves across arms")
+	for _, count := range []int{32, 33} {
+		branch := definition.Steps[0].Body.(automations.IfStep)
+		branch.Then = first[:count-len(second)]
+		definition.Steps[0].Body = branch
+		_, wireErr := automations.DecodeDefinition(wireDefinition(t, definition))
+		_, typedErr := automations.NormalizeDefinition(definition)
+		if count == 32 && (wireErr != nil || typedErr != nil) {
+			t.Fatalf("32 split leaves rejected: wire=%v typed=%v", wireErr, typedErr)
+		}
+		if count == 33 && (!errors.Is(wireErr, automations.ErrInvalidAutomation) ||
+			!errors.Is(typedErr, automations.ErrInvalidAutomation)) {
+			t.Fatalf("33 split leaves: wire=%v typed=%v", wireErr, typedErr)
+		}
 	}
 }
 
@@ -83,6 +96,10 @@ func TestSubAutomationExecutionCodecRejectsContradictoryEvidence(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	child := automations.RunID("arn_019a1b2c-3d4e-7000-8000-000000000004")
+	skip, skipErr := automations.NewSkipID()
+	if skipErr != nil {
+		t.Fatal(skipErr)
+	}
 	for _, state := range []automations.SubAutomationExecutionState{
 		automations.SubAutomationRunning{ChildRunID: child},
 		automations.SubAutomationSucceeded{ChildRunID: child, CompletedAt: at},
@@ -90,18 +107,20 @@ func TestSubAutomationExecutionCodecRejectsContradictoryEvidence(t *testing.T) {
 		automations.SubAutomationChildFailed{ChildRunID: child, CompletedAt: at, Outcome: automations.FailedRun{FailureCode: "invalid_command"}},
 		automations.SubAutomationInterrupted{ChildRunID: child, CompletedAt: at, ReasonCode: automations.FailureCoreRestarted},
 	} {
-		env, err := automations.EncodeStepExecutionDetails(
-			automations.SubAutomationExecutionDetails{StartedAt: at, State: state},
-		)
+		want := automations.SubAutomationExecutionDetails{StartedAt: at, State: state}
+		env, err := automations.EncodeStepExecutionDetails(want)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = automations.DecodeStepExecutionDetails("call", env); err != nil {
-			t.Fatalf("%T: %v", state, err)
+		got, err := automations.DecodeStepExecutionDetails("call", env)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("decoded %#v, %v; want %#v", got, err, want)
 		}
-		env.EvidenceJSON = json.RawMessage(`{"child_run_id":"` + string(child) + `","output":true}`)
-		if _, err = automations.DecodeStepExecutionDetails("call", env); err == nil {
-			t.Fatalf("%T accepted output", state)
+		rejectSubAutomationField(t, env, "output", true)
+		rejectSubAutomationField(t, env, "skip_id", skip)
+		if _, failed := state.(automations.SubAutomationChildFailed); failed {
+			rejectSubAutomationField(t, env, "child_status", "interrupted")
+			rejectSubAutomationField(t, env, "reason_code", "automation_run_interrupted")
 		}
 	}
 	if _, err := automations.EncodeStepExecutionDetails(
@@ -111,5 +130,22 @@ func TestSubAutomationExecutionCodecRejectsContradictoryEvidence(t *testing.T) {
 		},
 	); err == nil {
 		t.Fatal("accepted rejection without Skip")
+	}
+}
+
+func rejectSubAutomationField(t *testing.T, env automations.StepExecutionEnvelope, field string, value any) {
+	t.Helper()
+	var payload map[string]any
+	if err := json.Unmarshal(env.EvidenceJSON, &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload[field] = value
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.EvidenceJSON = raw
+	if _, err = automations.DecodeStepExecutionDetails("call", env); err == nil {
+		t.Fatalf("%s accepted contradictory %s: %s", env.Phase, field, raw)
 	}
 }

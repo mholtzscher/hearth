@@ -124,78 +124,89 @@ func TestSQLiteCommandHistoryListsHouseholdWide(t *testing.T) {
 	repository := NewDeviceRepository(database, nil, devices.DiscardCommandCompleted)
 	requestedAt := time.Date(2026, 8, 26, 12, 0, 0, 123, time.UTC)
 	seedResourceReads(t, database, requestedAt)
-	later := requestedAt.Add(time.Minute)
-	newerID := devices.CommandID("cmd_01890f47-7a6b-7c4d-8e9f-0123456789b1")
-	if _, err := database.ExecContext(ctx, `
-		INSERT INTO commands (
-			id, entity_id, adapter_id, operation, parameters_json, correlation_id,
-			status, requested_at, deadline_at, completed_at, outcome_observation_id
-		) VALUES (?, ?, 'simulator', 'set', '{"value":true}',
-			'cor_01890f47-7a6b-7c4d-8e9f-0123456789b1', 'satisfied', ?, ?, ?, ?)`,
-		newerID, readEntityB, formatSortableTime(later), formatTime(later.Add(10*time.Second)),
-		formatTime(later.Add(time.Second)), "obs_01890f47-7a6b-7c4d-8e9f-0123456789b1"); err != nil {
-		t.Fatal(err)
+	// Put both kinds of near miss on each side of the first matching cursor.
+	const (
+		satisfiedB = devices.CommandID("cmd_01890f47-7a6b-7c4d-8e9f-0123456789b1")
+		requestedB = devices.CommandID("cmd_01890f47-7a6b-7c4d-8e9f-0123456789b2")
+		satisfiedA = devices.CommandID("cmd_01890f47-7a6b-7c4d-8e9f-0123456789b3")
+		requestedA = devices.CommandID("cmd_01890f47-7a6b-7c4d-8e9f-0123456789b4")
+		olderB     = devices.CommandID("cmd_01890f47-7a6b-7c4d-8e9f-0123456789b5")
+		olderA     = devices.CommandID("cmd_01890f47-7a6b-7c4d-8e9f-0123456789b6")
+	)
+	rows := []struct {
+		id     devices.CommandID
+		entity devices.EntityID
+		status devices.CommandStatus
+	}{
+		{satisfiedB, readEntityB, devices.CommandStatusSatisfied},
+		{requestedB, readEntityB, devices.CommandStatusRequested},
+		{satisfiedA, readEntityA, devices.CommandStatusSatisfied},
+		{requestedA, readEntityA, devices.CommandStatusRequested},
+		{olderB, readEntityB, devices.CommandStatusRequested},
+		{olderA, readEntityA, devices.CommandStatusSatisfied},
+	}
+	entities := map[devices.CommandID]devices.EntityID{readCommandA: readEntityA, readCommandB: readEntityA}
+	for index, row := range rows {
+		entities[row.id] = row.entity
+		at := requestedAt.Add(time.Duration(len(rows)-index) * time.Second)
+		var completed, observation sql.NullString
+		if row.status == devices.CommandStatusSatisfied {
+			completed = formatNullableTime(at.Add(time.Second))
+			observation = sql.NullString{String: "obs_" + string(row.id)[4:], Valid: true}
+		}
+		if _, err := database.ExecContext(ctx, `
+			INSERT INTO commands (
+				id, entity_id, adapter_id, operation, parameters_json, correlation_id,
+				status, requested_at, deadline_at, completed_at, outcome_observation_id
+			) VALUES (?, ?, 'simulator', 'set', '{"value":true}',
+				'cor_01890f47-7a6b-7c4d-8e9f-0123456789b1', ?, ?, ?, ?, ?)`,
+			row.id, row.entity, row.status, formatSortableTime(at), formatTime(at.Add(10*time.Second)),
+			completed, observation); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	first, err := repository.ListCommands(ctx, devices.ListCommandsParams{Limit: 1})
-	if err != nil {
-		t.Fatal(err)
+	checkPage := func(params devices.ListCommandsParams, more bool, want []devices.CommandID) devices.CommandRecord {
+		t.Helper()
+		page, err := repository.ListCommands(ctx, params)
+		if err != nil || page.HasMore != more || len(page.Items) != len(want) {
+			t.Fatalf("page = %#v, %v; want %v, hasMore=%t", page, err, want, more)
+		}
+		for index, id := range want {
+			if item := page.Items[index]; item.ID != id || item.EntityID != entities[id] {
+				t.Fatalf("page[%d] = %#v; want %s on %s", index, item, id, entities[id])
+			}
+		}
+		return page.Items[0]
 	}
-	if len(first.Items) != 1 || first.Items[0].ID != newerID || !first.HasMore {
-		t.Fatalf("first household page = %#v", first)
+	checkPages := func(params devices.ListCommandsParams, want ...devices.CommandID) {
+		t.Helper()
+		params.Limit = 10
+		checkPage(params, false, want)
+		params.Limit = 1
+		first := checkPage(params, true, want[:1])
+		params.BeforeRequestedAt = &first.RequestedAt
+		params.BeforeID = &first.ID
+		params.Limit = 10
+		checkPage(params, false, want[1:])
 	}
-	second, err := repository.ListCommands(ctx, devices.ListCommandsParams{
-		BeforeRequestedAt: &first.Items[0].RequestedAt, BeforeID: &first.Items[0].ID, Limit: 10,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(second.Items) != 2 || second.Items[0].EntityID != readEntityA || second.HasMore {
-		t.Fatalf("second household page = %#v", second)
-	}
+	checkPages(devices.ListCommandsParams{},
+		satisfiedB, requestedB, satisfiedA, requestedA, olderB, olderA, readCommandB, readCommandA)
+	checkPages(devices.ListCommandsParams{EntityID: new(readEntityB)}, satisfiedB, requestedB, olderB)
+	checkPages(devices.ListCommandsParams{Status: new(devices.CommandStatusSatisfied)}, satisfiedB, satisfiedA, olderA)
+	checkPages(devices.ListCommandsParams{
+		EntityID: new(readEntityA), Status: new(devices.CommandStatusRequested),
+	}, requestedA, readCommandB, readCommandA)
 
-	byEntity, err := repository.ListCommands(ctx, devices.ListCommandsParams{
-		EntityID: new(readEntityB), Limit: 10,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(byEntity.Items) != 1 || byEntity.Items[0].ID != newerID || byEntity.HasMore {
-		t.Fatalf("entity-filtered household page = %#v", byEntity)
-	}
 	unknownEntity := devices.EntityID("ent_01890f47-7a6b-7c4d-8e9f-0123456789ff")
 	empty, err := repository.ListCommands(ctx, devices.ListCommandsParams{
 		EntityID: &unknownEntity, Limit: 10,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if empty.Items == nil || len(empty.Items) != 0 || empty.HasMore {
-		t.Fatalf("unknown entity household page = %#v", empty)
+	if err != nil || empty.Items == nil || len(empty.Items) != 0 || empty.HasMore {
+		t.Fatalf("unknown entity household page = %#v, %v", empty, err)
 	}
 
-	satisfied := devices.CommandStatusSatisfied
-	byStatus, err := repository.ListCommands(ctx, devices.ListCommandsParams{Status: &satisfied, Limit: 10})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(byStatus.Items) != 1 || byStatus.Items[0].ID != newerID || byStatus.HasMore {
-		t.Fatalf("status-filtered household page = %#v", byStatus)
-	}
-	requested := devices.CommandStatusRequested
-	both, err := repository.ListCommands(ctx, devices.ListCommandsParams{
-		EntityID: new(readEntityA), Status: &requested, Limit: 10,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(both.Items) != 2 || both.HasMore {
-		t.Fatalf("entity-and-status household page = %#v", both)
-	}
-	limitErr := func() error {
-		_, innerErr := repository.ListCommands(ctx, devices.ListCommandsParams{Limit: 0})
-		return innerErr
-	}()
+	_, limitErr := repository.ListCommands(ctx, devices.ListCommandsParams{Limit: 0})
 	if !errors.Is(limitErr, devices.ErrInvalidPage) {
 		t.Fatalf("invalid limit error = %v", limitErr)
 	}

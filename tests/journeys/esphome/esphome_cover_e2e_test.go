@@ -21,13 +21,14 @@ import (
 	"github.com/mholtzscher/hearth/internal/app/hearthd"
 	"github.com/mholtzscher/hearth/internal/modules/devices/httpapi"
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
+	"github.com/mholtzscher/hearth/tests/journeys/internal/coretest"
 )
 
 //nolint:tparallel,gocognit // The serial child owns one causal journey and joins its adapter before Core stops.
 func TestESPHomeCoverThroughProductionCore(t *testing.T) {
 	t.Parallel()
 	broker := startCoreNATSServer(t)
-	core := startFunctionCore(t, hearthd.Config{
+	coreAddr := coretest.StartWithConfig(t, hearthd.Config{
 		HouseholdTimezone: "UTC", NATSURL: broker.ClientURL(),
 		SQLitePath: dbtest.MigratedPath(t), Agent: requiredAgentConfig(t),
 	})
@@ -64,7 +65,7 @@ func TestESPHomeCoverThroughProductionCore(t *testing.T) {
 		}
 		var door, lock httpapi.EntityBody
 		waitForMatrixCondition(t, 10*time.Second, func() (bool, error) {
-			raw := successfulFunctionCoreRequest(t, client, core, "/v1/entities?limit=50")
+			raw := successfulFunctionCoreRequest(t, client, coreAddr, "/v1/entities?limit=50")
 			var page httpapi.EntityCollectionBody
 			if err := json.Unmarshal(raw, &page); err != nil {
 				return false, err
@@ -80,13 +81,13 @@ func TestESPHomeCoverThroughProductionCore(t *testing.T) {
 			return door.State != nil && lock.State != nil && door.Availability.Status == "available", nil
 		})
 		require.Equal(t, "Lock remotes", lock.Name)
-		runtime := waitForAdapterRuntime(ctx, t, core.address, "esphome-cover")
+		runtime := waitForAdapterRuntime(ctx, t, coreAddr, "esphome-cover")
 		waitForCommandSubscription(t, broker, "esphome-cover", runtime, door.ID)
 
 		response := coverJourneyCommand(
 			ctx,
 			client,
-			core.address,
+			coreAddr,
 			door.ID,
 			`{"operation":"set","parameters":{"position":100}}`,
 		)
@@ -96,7 +97,7 @@ func TestESPHomeCoverThroughProductionCore(t *testing.T) {
 			Key: 1, Position: 0.42, CurrentOperation: apipb.CoverOperation_COVER_OPERATION_IS_OPENING,
 		}))
 		waitForMatrixCondition(t, 5*time.Second, func() (bool, error) {
-			raw := successfulFunctionCoreRequest(t, client, core, "/v1/entities/"+door.ID)
+			raw := successfulFunctionCoreRequest(t, client, coreAddr, "/v1/entities/"+door.ID)
 			var entity httpapi.PairedEntityBody
 			if err := json.Unmarshal(raw, &entity); err != nil {
 				return false, err
@@ -116,7 +117,7 @@ func TestESPHomeCoverThroughProductionCore(t *testing.T) {
 		require.Equal(t, "satisfied", positionResult.Status)
 		require.NotNil(t, positionResult.ObservationID)
 
-		mcpClient := connectAutomationFunctionsMCP(t, core)
+		mcpClient := connectAutomationFunctionsMCP(t, coreAddr)
 		stopRaw := automationFunctionsMCP(t, mcpClient, "execute_entity_command",
 			`{"entity_id":"`+door.ID+`","operation":"stop","parameters":{}}`)
 		var stopResult struct {
@@ -142,12 +143,12 @@ func TestESPHomeCoverThroughProductionCore(t *testing.T) {
 		require.NoError(t, json.Unmarshal(stateRaw, &read))
 		require.Equal(t, "hearth.cover/v1", read.Type)
 		require.JSONEq(t, `{"position":99,"motion":"opening"}`, string(read.State.Value))
-		afterRaw := successfulFunctionCoreRequest(t, client, core, "/v1/entities/"+door.ID)
+		afterRaw := successfulFunctionCoreRequest(t, client, coreAddr, "/v1/entities/"+door.ID)
 		var after httpapi.PairedEntityBody
 		require.NoError(t, json.Unmarshal(afterRaw, &after))
 		require.Equal(t, *positionResult.ObservationID, after.State.ObservationID)
 
-		lockResponse := coverJourneyCommand(ctx, client, core.address, lock.ID,
+		lockResponse := coverJourneyCommand(ctx, client, coreAddr, lock.ID,
 			`{"operation":"set","parameters":{"value":"locked"}}`)
 		require.True(t, proto.Equal(&apipb.LockCommandRequest{Key: 2, Command: apipb.LockCommand_LOCK_LOCK},
 			awaitCoverJourneyFrame(ctx, t, peer)))
@@ -155,7 +156,7 @@ func TestESPHomeCoverThroughProductionCore(t *testing.T) {
 		require.NoError(t, peer.Push(&apipb.LockStateResponse{Key: 2, State: apipb.LockState_LOCK_STATE_LOCKED}))
 		require.Equal(t, "satisfied", awaitCoverJourneyResult(ctx, t, lockResponse).Status)
 
-		historyRaw := successfulFunctionCoreRequest(t, client, core,
+		historyRaw := successfulFunctionCoreRequest(t, client, coreAddr,
 			"/v1/entities/"+door.ID+"/commands")
 		var history httpapi.CommandCollectionBody
 		require.NoError(t, json.Unmarshal(historyRaw, &history))
@@ -184,7 +185,7 @@ func coverJourneyCommand(
 ) <-chan coverJourneyResponse {
 	response := make(chan coverJourneyResponse, 1)
 	go func() {
-		status, raw, err := functionNetworkRequest(ctx, client, address, http.MethodPost,
+		status, raw, err := coretest.Request(ctx, client, address, http.MethodPost,
 			"/v1/entities/"+entityID+"/commands", body)
 		response <- coverJourneyResponse{status: status, raw: raw, err: err}
 	}()

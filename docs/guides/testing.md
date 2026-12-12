@@ -1,7 +1,14 @@
 # Testing and validation
 
-Choose the smallest boundary that can expose a plausible defect, with an explicit
-expected result. Keep tests with the behavior's owner.
+Keep tests with the behavior's owner. Use these five questions in review:
+
+1. What observable behavior does the test protect?
+2. What plausible defect would this test catch?
+3. What is the smallest boundary that can expose that failure?
+4. What independent source tells us the expected result, without repeating the
+   implementation's calculation?
+5. What deterministic evidence shows the operation finished and produced that
+   result, even when scheduling changes?
 
 ## Test boundaries
 
@@ -28,8 +35,6 @@ independent entry-point safety and error contracts.
 Adapter modules keep executable and provider behavior tests with their owners.
 Tests that assert what Core and an adapter do together live in the separate
 `tests/journeys` module. Keep root tests runnable without those directories.
-Run all journey levels with
-`GO_PACKAGES='./tests/journeys/...' mise run test -- -tags=integration`.
 
 ## Files and helpers
 
@@ -55,12 +60,12 @@ Run all journey levels with
 - Build only what assertions need. Reuse immutable preparation, but isolate each
   test's mutable state, database, connections, and cleanup. Plain NATS suffices
   for request/reply; use file-backed JetStream for stream/recovery guarantees.
-- `dbtest.MigratedPath` gives Core journeys independent current-schema files;
-  startup still performs its production version check. `dbtest.OpenAtVersion`
-  copies an empty image at the requested historical version, including Go-backed
-  migrations. Reuse only the starting schema: execute the upgrade/rollback being
-  asserted in each test. Keep dedicated empty-database/full-history migration and
-  production-startup tests; do not pre-migrate those fixtures.
+- For current-schema SQLite tests, use `dbtest.OpenMigrated` for an open
+  database or `dbtest.MigratedPath` when production Core should open the file
+  and check its version. Fixtures that assemble their own files can copy
+  `dbtest.Image`. For an upgrade or rollback, use `dbtest.OpenAtVersion` for
+  the starting schema and run the transition under test. Start empty when
+  testing first startup or the full migration history.
 - Identify captured, sanitized, or synthetic fixtures and relevant upstream
   versions. Synthetic peers prove scripted contracts, not device compatibility.
   Golden updates need a reviewed contract/example, not regeneration to pass.
@@ -83,16 +88,20 @@ Run all journey levels with
 
 ## Local iteration
 
+### Select packages and flags
+
 Set `GO_PACKAGES` to space-separated package patterns for the owner and affected
 consumers. Use `/...` to include subpackages within a module.
 Shared schema, codec, SDK, and module-contract changes require consumer checks.
 
 ```sh
 GO_PACKAGES='./adapters/ecowitt/...' mise run test
-GO_PACKAGES='./adapters/ecowitt/...' mise run test -- -tags=integration
+GO_PACKAGES='./adapters/ecowitt/...' mise run test-compile
+GO_PACKAGES='./adapters/ecowitt/... ./tests/journeys/ecowitt/...' mise run test:integration
+GO_PACKAGES='./tests/journeys/...' mise run test:integration
 GO_PACKAGES='./sdk/contracts/functionschema' mise run test
 GO_PACKAGES='./sdk/entitytypes' mise run test -- -run '^TestJSONCodec' -count=1
-GO_PACKAGES='./internal/modules/automations ./internal/app/hearthd' mise run test -- -tags=integration
+GO_PACKAGES='./internal/modules/automations ./internal/app/hearthd' mise run test:integration
 GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps lint
 GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps vet
 ```
@@ -100,12 +109,14 @@ GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps vet
 - Local `test` defaults to untagged units, without race instrumentation or
   preparation; normal Go caching applies. Flags follow `--`. Use `-- -race`
   optionally and shuffle/repeat when scheduling or order matters.
-- `-tags=integration` adds both integration and E2E tests to the unit suite.
-  The retired `-tags=e2e` flag can silently skip those tests. Replace it with
-  `-tags=integration` in local commands and scripts.
+- `mise run test:integration` is an alias for `mise run test -- -tags=integration`.
+  It runs unit, integration, and E2E tests. Use `integration`, not `e2e`, as the build tag.
 - Units need neither Docker nor listeners.
   Selected real-Mosquitto tests require Docker and fail without it.
-- Lint/vet analyze all levels, including focused runs. `CI=true` selects every
+- `test-compile` compiles untagged tests without running them or keeping binaries,
+  even under `CI=true`. It catches unit tests and helpers that depend on
+  integration-only declarations.
+- Lint/vet analyze all levels, including focused runs. `CI=true` makes `test` run every
   test level with race detection for the selected packages.
 - Focused Go tasks run independently, with or without `--skip-deps`. Run
   `mise run generate` when needed, `mise run format` to format Go files,
@@ -126,6 +137,16 @@ GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps vet
 The Testcontainers core dependency is pinned to an unreleased commit containing
 the [Ryuk lifecycle fix](https://github.com/testcontainers/testcontainers-go/pull/3868).
 Replace the pseudo-version with a tagged release once it includes that fix.
+
+### Production dashboard browser journey
+
+Run `mise run browser-e2e` with Chromium installed as above. It builds the
+production dashboard, then runs `TestBrowserDashboardJourney` uncached against
+an isolated production Core with a scripted light using the public Adapter SDK.
+The journey is deterministic and uses no hosted model. The dedicated task sets
+`HEARTH_BROWSER_E2E=1`; ordinary tagged Go runs skip the browser journey.
+Both `validate` and the CI web job require an explicit pass for
+`TestBrowserDashboardJourney`. A skipped or missing test fails the task.
 
 ## CI Go caches
 
@@ -174,17 +195,24 @@ the Go write boundary and frontend catalog parser. Keep compatibility reads and
 strict writes distinct in assertions. `views-cache.test.ts` checks shared refresh
 lifecycle; the non-temperature adapter fixture checks numeric-card reuse without
 expanding the production catalog. The production dashboard journey uses Core,
-public HTTP/MCP, the Adapter SDK, and a deterministic model. A separate browser
-journey with a hosted model checks actual generation and interactions; deterministic
-fixtures do not establish model selection quality.
+public HTTP/MCP, the Adapter SDK, and a deterministic model. The Chromium
+journey exercises the built dashboard. Hosted model evaluation is manual;
+deterministic fixtures do not establish model selection quality.
 
 Unset `GO_PACKAGES` and run `mise run validate` after final integration. It covers
 generation, formatting, module tidying, lint, all default test levels, generated
-fixture execution, vet, frontend tests/build, and Storybook tests/build. Browser
+fixture execution, vet, frontend tests/build, the production browser journey,
+and Storybook tests/build. Storybook
 fixtures cover pending `compose_view` calls and new and legacy view history;
 they do not establish backend authoring or provider continuation. Install
 the Storybook browser before this gate. Local Go tests are non-race; CI enables
-race detection.
+race detection. Both `validate` and CI test shards run `test-compile` separately
+from the tagged suite, including for the pinned HomeKit HAP fork. Each test
+runs only in the tagged suite.
+
+Both `validate` and the CI workspace job check that tracked `go.mod` files and
+`go.work` entries match in both directions. The only exception is the pinned
+fork at `adapters/homekit/third_party/hap`, which `homekit-hap-test` covers.
 
 Review the final diff, including generated/formatting/module changes. Revalidate
 later edits at the affected scope and rerun the full gate after final integration.

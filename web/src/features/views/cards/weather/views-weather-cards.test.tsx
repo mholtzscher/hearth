@@ -669,7 +669,7 @@ describe("Weather cards", () => {
       },
     ])
   )(
-    "dims retained Rain conditions for $state $mode",
+    "dims retained Rain conditions for $state $mode and restores them on recovery",
     async ({ state, stormValue, rateValue, number }) => {
       const rate = source(105, "hearth.numericsensor/v1");
       const storm = { ...rate, entity_id: id(107) };
@@ -695,59 +695,15 @@ describe("Weather cards", () => {
             ? "This storm · Rain now, 6.8 mm/h"
             : "This storm · Stopped for now";
       }
-      expect(conditions?.textContent).toBe(conditionsText);
-      expect(conditions?.dataset.value).toBe("dimmed");
+      expect(conditions).toMatchObject({
+        textContent: conditionsText,
+        dataset: { value: "dimmed" },
+      });
       expect(
         within(card("Rain")).getByText(
           state === "unavailable" ? "Unavailable" : "Disabled"
         )
       ).toBeTruthy();
-    }
-  );
-
-  it.each(
-    ["unavailable", "disabled"].flatMap((state) => [
-      {
-        state,
-        mode: "storm rain",
-        stormValue: 18.6,
-        rateValue: 6.8,
-        number: 105,
-      },
-      {
-        state,
-        mode: "storm stopped",
-        stormValue: 18.6,
-        rateValue: 0,
-        number: 105,
-      },
-      { state, mode: "rate only", stormValue: 0, rateValue: 6.8, number: 105 },
-      {
-        state,
-        mode: "storm total",
-        stormValue: 18.6,
-        rateValue: 6.8,
-        number: 107,
-      },
-    ])
-  )(
-    "restores retained Rain conditions for $state $mode on recovery",
-    async ({ state, stormValue, rateValue, number }) => {
-      const rate = source(105, "hearth.numericsensor/v1");
-      const storm = { ...rate, entity_id: id(107) };
-      const api = core(
-        station({
-          105: { state: { value: rateValue, observed_at: at } },
-          107: { state: { value: stormValue, observed_at: at } },
-        })
-      );
-      const failed = entityOf(api, number);
-      if (state === "unavailable") {
-        failed.availability = { status: "unavailable" };
-      } else {
-        failed.enabled = false;
-      }
-      await mount(<BoundRain rate={rate} storm={storm} />);
 
       failed.availability = { status: "available" };
       failed.enabled = true;

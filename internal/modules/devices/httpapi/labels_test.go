@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -77,6 +78,7 @@ func TestCreateLabel(t *testing.T) {
 		err        error
 		status     int
 		code       string
+		detail     string
 		wantParams *devices.CreateLabelParams
 	}{
 		{
@@ -86,11 +88,11 @@ func TestCreateLabel(t *testing.T) {
 		{name: "invalid", body: `{"name":" ","kind":"tag"}`, err: devices.ErrInvalidLabel, status: http.StatusBadRequest},
 		{
 			name: "name conflict", body: `{"name":"Kitchen","kind":"tag"}`, err: devices.ErrLabelNameConflict,
-			status: http.StatusConflict, code: "label_name_conflict",
+			status: http.StatusConflict, code: "label_name_conflict", detail: "a label with this name already exists",
 		},
 		{
 			name: "limit", body: `{"name":"Kitchen","kind":"tag"}`, err: devices.ErrLabelLimitReached,
-			status: http.StatusConflict, code: "label_limit_reached",
+			status: http.StatusConflict, code: "label_limit_reached", detail: "the household label limit has been reached",
 		},
 		{name: "unknown kind", body: `{"name":"Kitchen","kind":"floor"}`, status: http.StatusUnprocessableEntity},
 		{name: "missing kind", body: `{"name":"Kitchen"}`, status: http.StatusUnprocessableEntity},
@@ -100,7 +102,7 @@ func TestCreateLabel(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			var got *devices.CreateLabelParams
-			router, _ := testAPI(t, &stubDevices{createLabel: func(
+			router, api := testAPI(t, &stubDevices{createLabel: func(
 				_ context.Context, params devices.CreateLabelParams,
 			) (devices.Label, error) {
 				got = &params
@@ -113,26 +115,45 @@ func TestCreateLabel(t *testing.T) {
 			if test.wantParams != nil && (got == nil || *got != *test.wantParams) {
 				t.Fatalf("params = %#v", got)
 			}
-			assertCreateLabelBody(t, response, test.status, test.code)
+			switch test.status {
+			case http.StatusCreated:
+				var body LabelBody
+				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.ID != string(apiAreaID) ||
+					body.Kind != "area" || body.Name != "Kitchen" {
+					t.Fatalf("body = %s, %v", response.Body.String(), err)
+				}
+			case http.StatusConflict:
+				assertLabelProblem(t, api, response, "/v1/labels", http.MethodPost, test.detail, test.code)
+			}
 		})
 	}
 }
 
-func assertCreateLabelBody(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
+func assertLabelProblem(
+	t *testing.T, api huma.API, response *httptest.ResponseRecorder, path, method, detail, code string,
+) {
 	t.Helper()
-	if status == http.StatusCreated {
-		var body LabelBody
-		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.ID != string(apiAreaID) ||
-			body.Kind != "area" {
-			t.Fatalf("body = %s, %v", response.Body.String(), err)
-		}
-	}
+	status := http.StatusBadRequest
+	want := map[string]any{"detail": detail}
 	if code != "" {
-		var problem labelConflictError
-		if err := json.Unmarshal(response.Body.Bytes(), &problem); err != nil ||
-			problem.Code != code || problem.Status != http.StatusConflict {
-			t.Fatalf("problem = %s, %v", response.Body.String(), err)
-		}
+		status = http.StatusConflict
+		want["type"] = "about:blank"
+		want["code"] = code
+	} else {
+		want["$schema"] = "https://example.com/schemas/ErrorModel.json"
+	}
+	want["status"] = float64(status)
+	want["title"] = http.StatusText(status)
+	var got map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != status || response.Header().Get("Content-Type") != "application/problem+json" ||
+		!reflect.DeepEqual(got, want) {
+		t.Fatalf("%s %s = %d %v %s, want %v", method, path, response.Code, response.Header(), response.Body, want)
+	}
+	if err := deviceErrorSchema(t, api, path, method, status).Validate(got); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -152,7 +173,10 @@ func TestUpdateLabel(t *testing.T) {
 		{name: "empty reads", path: path, body: `{}`, status: http.StatusOK},
 		{name: "invalid name", path: path, body: `{"name":" "}`, err: devices.ErrInvalidLabel, status: http.StatusBadRequest},
 		{name: "not found", path: path, body: `{"name":"Pantry"}`, err: devices.ErrLabelNotFound, status: http.StatusNotFound},
-		{name: "conflict", path: path, body: `{"name":"Pantry"}`, err: devices.ErrLabelNameConflict, status: http.StatusConflict},
+		{
+			name: "conflict", path: path, body: `{"name":"Pantry"}`, err: devices.ErrLabelNameConflict,
+			status: http.StatusConflict, renamed: "Pantry",
+		},
 		{name: "bad id", path: "/v1/labels/bad", body: `{"name":"Pantry"}`, status: http.StatusBadRequest},
 		{name: "null name", path: path, body: `{"name":null}`, status: http.StatusUnprocessableEntity},
 		{name: "kind rejected", path: path, body: `{"kind":"tag"}`, status: http.StatusUnprocessableEntity},
@@ -162,10 +186,13 @@ func TestUpdateLabel(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			var renamed string
-			router, _ := testAPI(t, &stubDevices{
+			var renamed *string
+			router, api := testAPI(t, &stubDevices{
 				renameLabel: func(_ context.Context, id devices.LabelID, name string) (devices.Label, error) {
-					renamed = name
+					if id != apiAreaID || test.body == "{}" {
+						t.Fatalf("unexpected RenameLabel(%q, %q)", id, name)
+					}
+					renamed = &name
 					return apiLabel(id, name, devices.LabelKindArea), test.err
 				},
 				listLabels: func(context.Context) ([]devices.Label, error) {
@@ -180,28 +207,42 @@ func TestUpdateLabel(t *testing.T) {
 			if response.Code != test.status {
 				t.Fatalf("status = %d: %s", response.Code, response.Body.String())
 			}
-			if test.status == http.StatusOK && renamed != test.renamed {
-				t.Fatalf("renamed = %q, want %q", renamed, test.renamed)
+			if test.renamed != "" && (renamed == nil || *renamed != test.renamed) {
+				t.Fatalf("expected RenameLabel with %q", test.renamed)
 			}
-			if test.name == "empty reads" {
-				var body LabelBody
-				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.Name != "Kitchen" {
-					t.Fatalf("body = %s, %v", response.Body.String(), err)
-				}
-			}
+			assertUpdatedLabel(t, api, response, test.renamed)
 		})
+	}
+}
+
+func assertUpdatedLabel(t *testing.T, api huma.API, response *httptest.ResponseRecorder, wantName string) {
+	t.Helper()
+	switch response.Code {
+	case http.StatusOK:
+		if wantName == "" {
+			wantName = "Kitchen"
+		}
+		var body LabelBody
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.ID != string(apiAreaID) ||
+			body.Name != wantName || body.Kind != "area" {
+			t.Fatalf("body = %s, %v", response.Body.String(), err)
+		}
+	case http.StatusConflict:
+		assertLabelProblem(t, api, response, "/v1/labels/{label_id}", http.MethodPatch,
+			"a label with this name already exists", "label_name_conflict")
 	}
 }
 
 func TestUpdateLabelEmptyPatchOfUnknownLabelIsNotFound(t *testing.T) {
 	t.Parallel()
-	router, _ := testAPI(
-		t,
-		&stubDevices{listLabels: func(context.Context) ([]devices.Label, error) { return nil, nil }},
-	)
-	response := labelRequest(router, http.MethodPatch, "/v1/labels/"+string(apiAreaID), `{}`, mergePatchContentType)
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+	for _, catalog := range [][]devices.Label{nil, {apiLabel(apiTagID, "Lights", devices.LabelKindTag)}} {
+		router, _ := testAPI(t, &stubDevices{listLabels: func(context.Context) ([]devices.Label, error) {
+			return catalog, nil
+		}})
+		response := labelRequest(router, http.MethodPatch, "/v1/labels/"+string(apiAreaID), `{}`, mergePatchContentType)
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("catalog %v: status = %d: %s", catalog, response.Code, response.Body.String())
+		}
 	}
 }
 
@@ -219,11 +260,19 @@ func TestDeleteLabel(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			router, _ := testAPI(
-				t,
-				&stubDevices{deleteLabel: func(context.Context, devices.LabelID) error { return test.err }},
-			)
+			var deleted []devices.LabelID
+			router, _ := testAPI(t, &stubDevices{deleteLabel: func(_ context.Context, id devices.LabelID) error {
+				deleted = append(deleted, id)
+				return test.err
+			}})
 			response := labelRequest(router, http.MethodDelete, test.path, "", "")
+			var want []devices.LabelID
+			if test.status != http.StatusBadRequest {
+				want = []devices.LabelID{apiAreaID}
+			}
+			if !reflect.DeepEqual(deleted, want) {
+				t.Fatalf("deleted = %v, want %v", deleted, want)
+			}
 			if response.Code != test.status || (test.status == http.StatusNoContent && response.Body.Len() != 0) {
 				t.Fatalf("status = %d: %s", response.Code, response.Body.String())
 			}
@@ -318,7 +367,7 @@ func TestPatchLabelFieldValidation(t *testing.T) {
 
 func TestPatchUnknownOrWrongKindLabelIsBadRequest(t *testing.T) {
 	t.Parallel()
-	router, _ := testAPI(t, &stubDevices{
+	router, api := testAPI(t, &stubDevices{
 		patchEntity: func(context.Context, devices.EntityID, devices.EntityPatch) (devices.EntityWithState, error) {
 			return devices.EntityWithState{}, errors.Join(devices.ErrInvalidMetadataPatch, devices.ErrLabelNotFound)
 		},
@@ -327,12 +376,12 @@ func TestPatchUnknownOrWrongKindLabelIsBadRequest(t *testing.T) {
 		},
 	})
 	body := `{"area_id":"` + string(apiAreaID) + `"}`
-	for _, path := range []string{"/v1/entities/" + string(apiEntityID), "/v1/devices/" + string(apiDeviceID)} {
-		response := metadataRequest(router, http.MethodPatch, path, body)
-		var problem huma.ErrorModel
-		if response.Code != http.StatusBadRequest || json.Unmarshal(response.Body.Bytes(), &problem) != nil {
-			t.Fatalf("%s = %d: %s", path, response.Code, response.Body.String())
-		}
+	for _, test := range []struct{ path, schemaPath string }{
+		{"/v1/entities/" + string(apiEntityID), "/v1/entities/{entity_id}"},
+		{"/v1/devices/" + string(apiDeviceID), "/v1/devices/{device_id}"},
+	} {
+		response := metadataRequest(router, http.MethodPatch, test.path, body)
+		assertLabelProblem(t, api, response, test.schemaPath, http.MethodPatch, "invalid metadata patch", "")
 	}
 }
 
@@ -404,56 +453,86 @@ func TestListEntitiesSelectorQuery(t *testing.T) {
 func TestListEntitiesSelectorErrors(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name  string
-		query string
-		err   error
+		name, query, detail string
+		err                 error
 	}{
-		{name: "malformed label id", query: "?label_id=bad"},
-		{name: "unknown label", query: "?label_id=" + string(apiAreaID), err: devices.ErrLabelNotFound},
-		{name: "invalid selector", query: "?type=nonsense", err: devices.ErrInvalidEntitySelector},
+		{"malformed label id", "?label_id=bad", "label_id must be a canonical Hearth Label ID", nil},
+		{"unknown label", "?label_id=" + string(apiAreaID), "label_id names an unknown Label", devices.ErrLabelNotFound},
+		{"invalid selector", "?type=nonsense", "invalid label_id or type filter", devices.ErrInvalidEntitySelector},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			router, _ := testAPI(t, &stubDevices{listEntities: func(
-				context.Context, devices.ListEntitiesParams,
-			) (devices.Page[devices.EntityWithState], error) {
-				return devices.Page[devices.EntityWithState]{}, test.err
-			}})
-			if response := performRequest(router, "/v1/entities"+test.query); response.Code != http.StatusBadRequest {
-				t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+			stub := &stubDevices{}
+			if test.err != nil {
+				stub.listEntities = func(context.Context, devices.ListEntitiesParams) (devices.Page[devices.EntityWithState], error) {
+					return devices.Page[devices.EntityWithState]{}, test.err
+				}
 			}
+			router, api := testAPI(t, stub)
+			response := performRequest(router, "/v1/entities"+test.query)
+			assertLabelProblem(t, api, response, "/v1/entities", http.MethodGet, test.detail, "")
 		})
 	}
 }
 
 func TestListEntitiesCursorIsScopedToSelector(t *testing.T) {
 	t.Parallel()
+	const lastID = devices.EntityID("ent_01890f47-7a6b-7c4d-8e9f-0123456789ac")
+	const nextID = devices.EntityID("ent_01890f47-7a6b-7c4d-8e9f-0123456789ad")
+	var after *devices.EntityID
 	router, _ := testAPI(t, &stubDevices{listEntities: func(
 		_ context.Context, params devices.ListEntitiesParams,
 	) (devices.Page[devices.EntityWithState], error) {
+		after = params.AfterID
+		if after != nil {
+			next := apiEntityWithState(nil)
+			next.Entity.ID = nextID
+			return devices.Page[devices.EntityWithState]{Items: []devices.EntityWithState{next}}, nil
+		}
+		last := apiEntityWithState(nil)
+		last.Entity.ID = lastID
 		return devices.Page[devices.EntityWithState]{
-			Items: []devices.EntityWithState{apiEntityWithState(nil)}, HasMore: params.AfterID == nil,
+			Items: []devices.EntityWithState{apiEntityWithState(nil), last}, HasMore: true,
 		}, nil
 	}})
-	first := performRequest(router, "/v1/entities?label_id="+string(apiAreaID))
+	path := "/v1/entities?limit=2&label_id=" + string(apiAreaID)
+	first := performRequest(router, path)
 	var page EntityCollectionBody
-	if err := json.Unmarshal(first.Body.Bytes(), &page); err != nil || page.NextCursor == nil {
+	if err := json.Unmarshal(first.Body.Bytes(), &page); err != nil || first.Code != http.StatusOK ||
+		page.NextCursor == nil {
 		t.Fatalf("first page = %s, %v", first.Body.String(), err)
 	}
-	same := performRequest(router, "/v1/entities?label_id="+string(apiAreaID)+"&cursor="+*page.NextCursor)
-	if same.Code != http.StatusOK {
-		t.Fatalf("same selector = %d: %s", same.Code, same.Body.String())
+	same := performRequest(router, path+"&cursor="+*page.NextCursor)
+	if after == nil || *after != lastID {
+		t.Fatalf("expected continuation after %s, got %v", lastID, after)
+	}
+	if items := assertTerminalEntityPage(t, same); len(items) != 1 || items[0].ID != string(nextID) {
+		t.Fatalf("continuation = %s", same.Body)
 	}
 	for _, query := range []string{
-		"?cursor=", "?label_id=" + string(apiTagID) + "&cursor=", "?label_id=" + string(apiAreaID) + "&type=hearth.power/v1&cursor=",
+		"&cursor=", "&label_id=" + string(apiTagID) + "&cursor=",
+		"&label_id=" + string(apiAreaID) + "&type=hearth.power/v1&cursor=",
 	} {
 		if response := performRequest(
 			router,
-			"/v1/entities"+query+*page.NextCursor,
+			"/v1/entities?limit=2"+query+*page.NextCursor,
 		); response.Code != http.StatusBadRequest {
 			t.Fatalf("%s = %d: %s", query, response.Code, response.Body.String())
 		}
 	}
+}
+
+func assertTerminalEntityPage(t *testing.T, response *httptest.ResponseRecorder) []EntityBody {
+	t.Helper()
+	var page struct {
+		Items      []EntityBody    `json:"items"`
+		NextCursor json.RawMessage `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || response.Code != http.StatusOK ||
+		page.Items == nil || page.NextCursor != nil {
+		t.Fatalf("terminal page = %d: %s, %v", response.Code, response.Body.String(), err)
+	}
+	return page.Items
 }
 
 func equalAreaEdit(a, b *devices.AreaEdit) bool {

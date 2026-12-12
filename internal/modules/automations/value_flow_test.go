@@ -130,6 +130,7 @@ type flowRepository struct {
 
 	initialization *RunValueInitialization
 	records        []StepExecutionRecord
+	recordAttempts int
 	failure        *ValueFailure
 	writeErr       error
 	snapshot       *Definition
@@ -160,6 +161,7 @@ func (repo *flowRepository) RecordRunValueInitialization(
 	return nil
 }
 func (repo *flowRepository) RecordStep(_ context.Context, record StepExecutionRecord) error {
+	repo.recordAttempts++
 	if repo.writeErr != nil {
 		return repo.writeErr
 	}
@@ -222,6 +224,9 @@ func TestExpressionBranchFailureUsesOneAtomicDecisionGate(t *testing.T) {
 		if service.executeBranch(t.Context(), run, definition.Steps[0], values) {
 			t.Fatal("branch error selected fallback")
 		}
+		if repo.recordAttempts != 1 {
+			t.Fatalf("decision writes = %d", repo.recordAttempts)
+		}
 		if len(values.env.Vars) != 0 {
 			t.Fatal("failed branch advanced context")
 		}
@@ -231,14 +236,17 @@ func TestExpressionBranchFailureUsesOneAtomicDecisionGate(t *testing.T) {
 			}
 			continue
 		}
-		if len(repo.branches) != 1 || repo.failure == nil || repo.branches[0].Outcome() != BranchError {
+		if repo.interrupts != 0 || len(repo.branches) != 1 || repo.failure == nil ||
+			repo.branches[0].Outcome() != BranchError {
 			t.Fatal("expression error was not committed with decision")
 		}
 		failure := *repo.failure
 		if failure.ConditionID != "missing" || failure.FailureCode != "expression_type" {
 			t.Fatalf("failure = %#v", repo.failure)
 		}
-		if len(repo.branches[0].Body.(ChooseDecision).Result.(ChooseError).Evaluations) != 1 {
+		decision := repo.branches[0].Body.(ChooseDecision).Result.(ChooseError)
+		if decision.FailureCode != failure.FailureCode || len(decision.Evaluations) != 1 ||
+			decision.Evaluations[0].BranchID != "first" || decision.Evaluations[0].Evaluation.Result != ConditionFalse {
 			t.Fatal("completed Choose prefix was lost")
 		}
 	}
@@ -429,7 +437,7 @@ func TestResolvedFloatEvidencePreservesLiveValuesAtAssignmentGates(t *testing.T)
 	t.Parallel()
 	for _, binding := range []ValueBinding{flowExpression(`float(9223372036854775807)`), flowLiteral(`0.9999999999999999999`)} {
 		definition := flowDefinition(t, map[VariableName]ValueBinding{"n": binding}, []Step{{
-			ID: "assign", Body: SetVariablesStep{Assignments: map[VariableName]ValueBinding{"n": binding}},
+			ID: "assign", Body: SetVariablesStep{Assignments: map[VariableName]ValueBinding{"assigned": binding}},
 		}})
 		run := flowRun(definition)
 		repo := &flowRepository{snapshot: &definition}
@@ -438,15 +446,23 @@ func TestResolvedFloatEvidencePreservesLiveValuesAtAssignmentGates(t *testing.T)
 		if err != nil || !service.initializeValues(t.Context(), run, values) {
 			t.Fatalf("initialization: %v failure=%#v", err, repo.failure)
 		}
-		if !service.executeAssignment(t.Context(), run, values, "assign", definition.Steps[0].Body.(SetVariablesStep)) {
-			t.Fatalf("assignment failed: %#v", repo.failure)
-		}
 		want := float64(1)
 		if _, expression := binding.Body.(ExpressionValue); expression {
 			want = float64(math.MaxInt64)
 		}
-		if got, ok := values.env.Vars["n"].(float64); !ok || got != want {
-			t.Fatalf("live float: %#v", values.env.Vars["n"])
+		if values.env.Vars["n"] != want {
+			t.Fatalf("initial float: %#v", values.env.Vars["n"])
+		}
+		if !service.executeAssignment(t.Context(), run, values, "assign", definition.Steps[0].Body.(SetVariablesStep)) {
+			t.Fatalf("assignment failed: %#v", repo.failure)
+		}
+		if len(repo.records) != 1 || repo.records[0].StepID != "assign" || values.env.Vars["assigned"] != want {
+			t.Fatalf("assignment: records=%#v live=%#v", repo.records, values.env.Vars)
+		}
+		var recorded map[string]float64
+		if err = json.Unmarshal(repo.records[0].Evidence.(ValuesAssigned).Values, &recorded); err != nil ||
+			recorded["assigned"] != want {
+			t.Fatalf("recorded assignment: %#v, %v", recorded, err)
 		}
 	}
 }
@@ -696,18 +712,18 @@ func TestBranchExpressionGroupsAreEagerAndChooseIsFirstMatch(t *testing.T) {
 type flowReferenceDevices struct {
 	flowDevices
 
-	staticCalls  int
-	literalCalls int
-	stateCalls   int
+	staticCalls  []devices.CommandInput
+	literalCalls []devices.CommandInput
+	stateCalls   []devices.EntityID
 	referenceErr error
 }
 
 func (device *flowReferenceDevices) ValidateCommandReference(
-	context.Context,
-	devices.EntityID,
-	devices.OperationName,
+	_ context.Context,
+	id devices.EntityID,
+	op devices.OperationName,
 ) error {
-	device.staticCalls++
+	device.staticCalls = append(device.staticCalls, devices.CommandInput{EntityID: id, OperationName: op})
 	return device.referenceErr
 }
 
@@ -715,17 +731,19 @@ func (device *flowReferenceDevices) ValidateCommand(
 	_ context.Context,
 	input devices.CommandInput,
 ) (devices.CommandParameters, error) {
-	device.literalCalls++
+	device.literalCalls = append(device.literalCalls, input)
 	return input.Parameters, nil
 }
-func (device *flowReferenceDevices) ValidateConditionEntity(context.Context, devices.EntityID) error {
-	device.stateCalls++
+func (device *flowReferenceDevices) ValidateConditionEntity(_ context.Context, id devices.EntityID) error {
+	device.stateCalls = append(device.stateCalls, id)
 	return nil
 }
 
 func TestSaveValidatesEveryArmWithoutInventingDynamicPayloads(t *testing.T) {
 	t.Parallel()
-	entity := devices.EntityID("ent_01980000-0000-7000-8000-000000000001")
+	dynamic := devices.EntityID("ent_01980000-0000-7000-8000-000000000002")
+	state := devices.EntityID("ent_01980000-0000-7000-8000-000000000003")
+	literal := devices.EntityID("ent_01980000-0000-7000-8000-000000000001")
 	definition := flowDefinition(
 		t,
 		nil,
@@ -735,7 +753,7 @@ func TestSaveValidatesEveryArmWithoutInventingDynamicPayloads(t *testing.T) {
 				{
 					ID: "literal",
 					Body: CommandStep{
-						EntityID:      entity,
+						EntityID:      literal,
 						OperationName: "set",
 						Parameters:    flowLiteral(`{"value":true}`),
 					},
@@ -745,12 +763,12 @@ func TestSaveValidatesEveryArmWithoutInventingDynamicPayloads(t *testing.T) {
 				{
 					ID: "dynamic",
 					Body: CommandStep{
-						EntityID:      entity,
+						EntityID:      dynamic,
 						OperationName: "set",
 						Parameters:    flowExpression(`{value: vars.target}`),
 					},
 				},
-				{ID: "state", Body: ReadStateStep{EntityID: entity}},
+				{ID: "state", Body: ReadStateStep{EntityID: state}},
 			},
 		}}},
 	)
@@ -758,8 +776,14 @@ func TestSaveValidatesEveryArmWithoutInventingDynamicPayloads(t *testing.T) {
 	if _, err := validateDefinition(t.Context(), device, nil, nil, definition); err != nil {
 		t.Fatal(err)
 	}
-	if device.staticCalls != 1 || device.literalCalls != 1 || device.stateCalls != 1 || len(device.requests) != 0 {
+	if len(device.staticCalls) != 1 || len(device.literalCalls) != 1 ||
+		len(device.stateCalls) != 1 || len(device.requests) != 0 {
 		t.Fatalf("validation split: %+v", device)
+	}
+	ref, input := device.staticCalls[0], device.literalCalls[0]
+	if ref.EntityID != dynamic || ref.OperationName != "set" || device.stateCalls[0] != state ||
+		input.EntityID != literal || input.OperationName != "set" || string(input.Parameters) != `{"value":true}` {
+		t.Fatalf("validation inputs: %+v", device)
 	}
 	device.referenceErr = devices.ErrEntityNotFound
 	if _, err := validateDefinition(t.Context(), device, nil, nil, definition); !errors.Is(err, ErrInvalidAutomation) {

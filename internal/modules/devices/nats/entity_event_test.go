@@ -3,6 +3,8 @@ package nats //nolint:testpackage // Tests exercise package-private NATS wire be
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,11 +24,10 @@ const (
 )
 
 type testEntityEventRecorder struct {
-	mutex   sync.Mutex
-	events  []devices.EntityEvent
-	result  devices.EntityEventRecordResult
-	err     error
-	failFor devices.EntityEventID
+	mutex  sync.Mutex
+	events []devices.EntityEvent
+	result devices.EntityEventRecordResult
+	err    error
 }
 
 func (recorder *testEntityEventRecorder) RecordEntityEvent(
@@ -39,9 +40,6 @@ func (recorder *testEntityEventRecorder) RecordEntityEvent(
 	recorder.mutex.Lock()
 	recorder.events = append(recorder.events, event)
 	recorder.mutex.Unlock()
-	if recorder.failFor != "" && event.ID == recorder.failFor {
-		return devices.EntityEventRecordResult{}, errors.New("temporary SQLite failure")
-	}
 	return recorder.result, recorder.err
 }
 
@@ -107,30 +105,6 @@ func entityEventRecordFailures(
 		if failure["entity_event_id"] == eventID {
 			failures = append(failures, failure)
 		}
-	}
-	return failures
-}
-
-// waitForRecordFailures polls until one report has failed recording at least
-// want times. Only a redelivery can produce another failure for an identity
-// that was neither acknowledged nor terminated, so the count also shows which
-// failure policy the handler chose.
-func waitForRecordFailures(
-	t *testing.T,
-	logs *lockedTestLogWriter,
-	eventID string,
-	want int,
-	timeout time.Duration,
-) []map[string]any {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	var failures []map[string]any
-	for time.Now().Before(deadline) {
-		failures = entityEventRecordFailures(t, logs, eventID)
-		if len(failures) >= want {
-			return failures
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	return failures
 }
@@ -275,6 +249,158 @@ func TestDomainEntityEventRequiresCanonicalIdentities(t *testing.T) {
 			envelope, emittedAt, devices.DeviceFactTraceContext{},
 		); mappingErr == nil {
 			t.Fatalf("%s mapping error = nil, want validation failure", test.name)
+		}
+	}
+}
+
+const privateEventName = "private_button_press"
+
+// A failed Term must report both failures without exposing private input.
+func TestEntityEventHandlerLogsFailedTerm(t *testing.T) {
+	t.Parallel()
+	validator := entityEventValidator(t)
+	logs, logger := newTestLogSink()
+	const descriptorError = "private_descriptor_error"
+	recorder := &testEntityEventRecorder{
+		err: fmt.Errorf("%s: %w", descriptorError, devices.ErrEntityEventDescriptorCorrupt),
+	}
+	message := newEntityEventTestMessage(
+		t, testEntityID,
+		entityEventEnvelope(t, testEntityEventID, testEntityID, privateEventName, time.Now().UTC()),
+		nil,
+	)
+	message.termErr = errors.New("private_term_error")
+	handleEntityEventMessage(context.Background(), message, validator, recorder, logger)
+	if got := message.ackCount(); got != 0 {
+		t.Fatalf("Ack calls after a failed Term = %d, want 0", got)
+	}
+	if got := message.termCount(); got != 1 {
+		t.Fatalf("Term calls = %d, want 1", got)
+	}
+	if got := message.nakWithDelayCount(); got != 0 {
+		t.Fatalf("delayed Nak calls after a failed Term = %d, want 0", got)
+	}
+	if got := message.plainNakCount(); got != 0 {
+		t.Fatalf("immediate Nak calls after a failed Term = %d, want 0", got)
+	}
+	assertEntityEventSettlementFailure(t, logs, "term", "term_failed",
+		descriptorError, devices.ErrEntityEventDescriptorCorrupt.Error(), message.termErr.Error())
+}
+
+// A transient failure requests only a delayed Nak, even if the Nak fails.
+func TestEntityEventHandlerDelaysFailedRecordAndLogsFailedNak(t *testing.T) {
+	t.Parallel()
+	validator := entityEventValidator(t)
+	logs, logger := newTestLogSink()
+	recorder := &testEntityEventRecorder{err: errors.New("private_storage_error")}
+	message := newEntityEventTestMessage(
+		t, testEntityID,
+		entityEventEnvelope(t, testEntityEventID, testEntityID, privateEventName, time.Now().UTC()),
+		nil,
+	)
+	message.nakErr = errors.New("private_nak_error")
+	handleEntityEventMessage(context.Background(), message, validator, recorder, logger)
+	if got := message.ackCount(); got != 0 {
+		t.Fatalf("Ack calls for a failed record = %d, want 0", got)
+	}
+	if got := message.termCount(); got != 0 {
+		t.Fatalf("Term calls for a transient failure = %d, want 0", got)
+	}
+	if got := message.plainNakCount(); got != 0 {
+		t.Fatalf("immediate Nak calls for a failed record = %d, want 0", got)
+	}
+	if got := message.nakWithDelayCount(); got != 1 {
+		t.Fatalf("delayed Nak calls for a failed record = %d, want 1", got)
+	}
+	if got := message.nakDelayRequested(); got != EntityEventRedeliveryDelay {
+		t.Fatalf("redelivery delay = %v, want %v", got, EntityEventRedeliveryDelay)
+	}
+	assertEntityEventSettlementFailure(t, logs, "nak", "nak_failed", recorder.err.Error(), message.nakErr.Error())
+}
+
+// This test protects prompt acknowledgement and fails if a slow log
+// destination delays the Ack for a committed Entity Event, or if the committed
+// disposition diagnostic is lost.
+func TestEntityEventHandlerAcknowledgesBeforeRecordedLogsUnderBlockedWriter(t *testing.T) {
+	t.Parallel()
+	validator := entityEventValidator(t)
+	message := newEntityEventTestMessage(
+		t, testEntityID,
+		entityEventEnvelope(t, testEntityEventID, testEntityID, "single_press", time.Now().UTC()),
+		nil,
+	)
+	recorder := &testEntityEventRecorder{
+		result: devices.EntityEventRecordResult{Outcome: devices.EntityEventOutcomeAccepted},
+	}
+	logs, logger, entered, release := newBlockingObservationSink()
+
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		handleEntityEventMessage(
+			context.Background(), message, validator, recorder, logger,
+		)
+	}()
+	select {
+	case <-message.acked:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("Ack was not attempted while recorded diagnostics were blocked")
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("blocked recorded diagnostic was never attempted")
+	}
+	close(release)
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("handler did not finish after the log writer was released")
+	}
+	if got := message.ackCount(); got != 1 {
+		t.Fatalf("Ack calls = %d, want 1", got)
+	}
+	if events := recorder.recorded(); len(events) != 1 || events[0].ID != testEntityEventID {
+		t.Fatalf("recorded events = %#v, want one accepted report", events)
+	}
+	recorded := logEvents(logs.records(t), "entity_event.recorded")
+	if len(recorded) != 1 || recorded[0]["outcome"] != "accepted" {
+		t.Fatalf("entity_event.recorded events = %d, want 1:\n%s", len(recorded), logs.output())
+	}
+}
+
+func assertEntityEventSettlementFailure(
+	t *testing.T,
+	logs *lockedTestLogWriter,
+	stage, code string,
+	privateErrors ...string,
+) {
+	t.Helper()
+	output := logs.output()
+	for _, private := range append(privateErrors, privateEventName, mustEntityEventSubject(t, testEntityID)) {
+		if strings.Contains(output, private) {
+			t.Fatalf("diagnostics exposed %q:\n%s", private, output)
+		}
+	}
+	failures := logEvents(logs.records(t), "entity_event.processing_failed")
+	if len(failures) != 2 {
+		t.Fatalf("entity_event.processing_failed events = %d, want 2:\n%s", len(failures), logs.output())
+	}
+	want := map[string]string{"record": "record_failed", stage: code}
+	for _, failure := range failures {
+		gotStage, _ := failure["stage"].(string)
+		wantCode, ok := want[gotStage]
+		if !ok || failure["error_code"] != wantCode ||
+			failure["level"] != "ERROR" || failure["entity_event_id"] != testEntityEventID {
+			t.Fatalf("unexpected failure diagnostic = %#v, remaining stages = %v", failure, want)
+		}
+		delete(want, gotStage)
+		for _, key := range []string{"subject", "error"} {
+			if _, present := failure[key]; present {
+				t.Fatalf("failure logs unsafe %q (record = %#v)", key, failure)
+			}
 		}
 	}
 }

@@ -21,7 +21,7 @@ import (
 
 func TestOwnedMappingsServerUsesSubjectIdentityAndReturnsEmptyDefaultPage(t *testing.T) {
 	t.Parallel()
-	_, connection, _ := startJetStream(t)
+	_, connection := startPlainNATS(t)
 	validator, err := contractsv1.Compile()
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +58,7 @@ func TestOwnedMappingsServerUsesSubjectIdentityAndReturnsEmptyDefaultPage(t *tes
 
 func TestOwnedMappingsServerMapsLimitAndCursorAndUsesLastReturnedRowForNextCursor(t *testing.T) {
 	t.Parallel()
-	_, connection, _ := startJetStream(t)
+	_, connection := startPlainNATS(t)
 	validator, err := contractsv1.Compile()
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +148,7 @@ func TestOwnedMappingsServerMapsLimitAndCursorAndUsesLastReturnedRowForNextCurso
 
 func TestOwnedMappingsServerMapsOnlyCursorAndFencingRejections(t *testing.T) {
 	t.Parallel()
-	_, connection, _ := startJetStream(t)
+	_, connection := startPlainNATS(t)
 	validator, err := contractsv1.Compile()
 	if err != nil {
 		t.Fatal(err)
@@ -195,7 +195,7 @@ func TestOwnedMappingsServerMapsOnlyCursorAndFencingRejections(t *testing.T) {
 
 func TestOwnedMappingsPublicationFailureDoesNotReply(t *testing.T) {
 	t.Parallel()
-	broker, serverConnection, _ := startJetStream(t)
+	broker, serverConnection := startPlainNATS(t)
 	clientConnection, err := natsgo.Connect(broker.ClientURL())
 	if err != nil {
 		t.Fatal(err)
@@ -205,8 +205,8 @@ func TestOwnedMappingsPublicationFailureDoesNotReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	entered := make(chan struct{})
-	release := make(chan struct{})
+	logs, logger := newTestLogSink()
+	disconnected := make(chan struct{})
 	endpoint, err := StartOwnedMappingsServer(
 		serverConnection,
 		validator,
@@ -216,11 +216,11 @@ func TestOwnedMappingsPublicationFailureDoesNotReply(t *testing.T) {
 			adapters.RuntimeID,
 			devices.OwnedMappingPageParams,
 		) (devices.Page[devices.OwnedMapping], error) {
-			close(entered)
-			<-release
+			serverConnection.Close()
+			close(disconnected)
 			return devices.Page[devices.OwnedMapping]{Items: []devices.OwnedMapping{}}, nil
 		}),
-		slog.New(slog.DiscardHandler),
+		logger,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -237,36 +237,47 @@ func TestOwnedMappingsPublicationFailureDoesNotReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := make(chan error, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-		defer cancel()
-		_, requestErr := clientConnection.RequestMsgWithContext(ctx, &natsgo.Msg{
-			Subject: subject, Header: make(natsgo.Header), Data: payload,
-		})
-		result <- requestErr
-	}()
-	<-entered
-	serverConnection.Close()
-	close(release)
-	if requestErr := <-result; !errors.Is(requestErr, context.DeadlineExceeded) {
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	_, requestErr := clientConnection.RequestMsgWithContext(ctx, &natsgo.Msg{
+		Subject: subject, Header: make(natsgo.Header), Data: payload,
+	})
+	if !errors.Is(requestErr, context.DeadlineExceeded) {
 		t.Fatalf("request error = %v, want no response before deadline", requestErr)
+	}
+	joinCtx, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+	// The client deadline can expire before the server admits the callback.
+	select {
+	case <-disconnected:
+	case <-joinCtx.Done():
+		t.Fatalf("waiting for owned mappings callback to disconnect: %v", joinCtx.Err())
+	}
+	if closeErr := endpoint.Close(joinCtx); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	failures := logEvents(logs.records(t), "transport.response_failed")
+	if len(failures) != 1 || failures[0]["error_code"] != "response_publish_failed" ||
+		failures[0]["stage"] != "publish" || failures[0]["mapping_id"] != ownedMappingsRequestID {
+		t.Fatalf("expected publish failure for %s:\n%s", ownedMappingsRequestID, logs.output())
 	}
 }
 
 func TestOwnedMappingsRepositoryFailureDoesNotReply(t *testing.T) {
 	t.Parallel()
-	_, connection, _ := startJetStream(t)
+	_, connection := startPlainNATS(t)
 	validator, err := contractsv1.Compile()
 	if err != nil {
 		t.Fatal(err)
 	}
+	var calls atomic.Int32
 	server, err := StartOwnedMappingsServer(connection, validator, ownedMappingListerFunc(func(
 		context.Context,
 		string,
 		adapters.RuntimeID,
 		devices.OwnedMappingPageParams,
 	) (devices.Page[devices.OwnedMapping], error) {
+		calls.Add(1)
 		return devices.Page[devices.OwnedMapping]{}, errors.New("SQLite unavailable")
 	}), slog.New(slog.DiscardHandler))
 	if err != nil {
@@ -284,13 +295,9 @@ func TestOwnedMappingsRepositoryFailureDoesNotReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	_, err = connection.RequestMsgWithContext(ctx, &natsgo.Msg{
-		Subject: subject, Header: make(natsgo.Header), Data: payload,
-	})
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("request error = %v", err)
+	assertRequestWithoutReply(t, connection, subject, payload, nil)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("owned mapping lister calls = %d, want 1", got)
 	}
 }
 

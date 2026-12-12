@@ -7,6 +7,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
@@ -152,6 +153,12 @@ func TestStartManualRunRefusesClosedAdmission(t *testing.T) {
 			if history := listHistory(t, service, record.ID); len(history) != 0 {
 				t.Fatalf("closed admission wrote history: %#v", history)
 			}
+			// Refusal at the Command gate must release the Automation reservation.
+			waiting, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if err := service.Drain(waiting); err != nil {
+				t.Fatalf("Drain after refused admission = %v, want nil", err)
+			}
 		})
 	}
 }
@@ -168,5 +175,8 @@ func TestStartManualRunUnknownAutomation(t *testing.T) {
 		context.Background(), automations.ManualRunInput{AutomationID: missing},
 	); !errors.Is(err, automations.ErrAutomationNotFound) {
 		t.Fatalf("unknown automation error = %v, want ErrAutomationNotFound", err)
+	}
+	if history := listHistory(t, service, missing); len(history) != 0 {
+		t.Fatalf("unknown automation wrote history: %#v", history)
 	}
 }

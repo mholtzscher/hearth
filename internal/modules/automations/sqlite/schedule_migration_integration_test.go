@@ -49,9 +49,28 @@ func assertScheduleMigrationIntegrity(t *testing.T, database *sql.DB) {
 	}
 }
 
+func assertScheduleRowsPreserved(t *testing.T, database *sql.DB, direction string) {
+	t.Helper()
+	for _, table := range []struct{ current, expected string }{{"automation_history", "expected_history"}, {"automation_run_steps", "expected_steps"}} {
+		var differences int
+		if err := database.QueryRow(`SELECT count(*) FROM (SELECT * FROM ` + table.current + ` EXCEPT SELECT * FROM ` + table.expected + `)`).
+			Scan(&differences); err != nil {
+			t.Fatal(err)
+		}
+		if differences != 0 {
+			t.Fatalf("%s changed %s rows", direction, table.current)
+		}
+		if err := database.QueryRow(`SELECT count(*) FROM (SELECT * FROM ` + table.expected + ` EXCEPT SELECT * FROM ` + table.current + `)`).
+			Scan(&differences); err != nil {
+			t.Fatal(err)
+		}
+		if differences != 0 {
+			t.Fatalf("%s lost %s rows", direction, table.current)
+		}
+	}
+}
+
 // A13: migration 8 history and every Step column survive both rebuilds without disabling FKs.
-//
-//nolint:gocognit // One ordered upgrade/downgrade sequence protects retained rows at both rebuilds.
 func TestScheduleMigrationPreservesOlderHistoryAndSteps(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -114,23 +133,7 @@ func TestScheduleMigrationPreservesOlderHistoryAndSteps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, table := range []struct{ current, expected string }{{"automation_history", "expected_history"}, {"automation_run_steps", "expected_steps"}} {
-			var differences int
-			if err = database.QueryRow(`SELECT count(*) FROM (SELECT * FROM ` + table.current + ` EXCEPT SELECT * FROM ` + table.expected + `)`).
-				Scan(&differences); err != nil {
-				t.Fatal(err)
-			}
-			if differences != 0 {
-				t.Fatalf("%s changed %s rows", direction, table.current)
-			}
-			if err = database.QueryRow(`SELECT count(*) FROM (SELECT * FROM ` + table.expected + ` EXCEPT SELECT * FROM ` + table.current + `)`).
-				Scan(&differences); err != nil {
-				t.Fatal(err)
-			}
-			if differences != 0 {
-				t.Fatalf("%s lost %s rows", direction, table.current)
-			}
-		}
+		assertScheduleRowsPreserved(t, database, direction)
 		assertScheduleMigrationIntegrity(t, database)
 	}
 	var watermarkTables int
@@ -143,9 +146,22 @@ func TestScheduleMigrationPreservesOlderHistoryAndSteps(t *testing.T) {
 	}
 }
 
+func seedScheduleDowngrade(t *testing.T, database *sql.DB, kind string, at time.Time) {
+	t.Helper()
+	definition := scheduleDefinition(t, "* * * * *")
+	var record automations.Record
+	if kind == "skip" {
+		record, _ = insertHistoricalStorageRun(t, database, definition, at)
+	} else {
+		record = insertHistoricalAutomation(t, database, definition)
+	}
+	insertHistoricalScheduledOutcome(t, database, record, kind, at.Add(time.Minute))
+	mustExec(t, database, `UPDATE automation_run_steps SET status = 'running',
+		reserved_command_id = ?, reserved_correlation_id = ?, started_at = ? WHERE position = 0`,
+		newCommandIDString(t), newCorrelationIDString(t), encodeStoredTimestamp(at.Add(time.Minute)))
+}
+
 // A13: downgrade refusal is atomic for either Run or Skip schedule provenance.
-//
-//nolint:gocognit // One refusal scenario checks version, history, Steps, progress and FK enforcement.
 func TestScheduleMigrationRefusesDowngradeWithoutMutation(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"run", "skip"} {
@@ -162,14 +178,7 @@ func TestScheduleMigrationRefusesDowngradeWithoutMutation(t *testing.T) {
 				t.Fatal(err)
 			}
 			at := scheduleTime(t, "2026-10-02T08:59:00Z")
-			definition := scheduleDefinition(t, "* * * * *")
-			var record automations.Record
-			if kind == "skip" {
-				record, _ = insertHistoricalStorageRun(t, database, definition, at)
-			} else {
-				record = insertHistoricalAutomation(t, database, definition)
-			}
-			insertHistoricalScheduledOutcome(t, database, record, kind, at.Add(time.Minute))
+			seedScheduleDowngrade(t, database, kind, at)
 			//nolint:unqueryvet // Capture every retained history column before the refused downgrade.
 			mustExec(t, database, `CREATE TEMP TABLE expected_history AS SELECT * FROM automation_history`)
 			//nolint:unqueryvet // Capture every retained Step column before the refused downgrade.
@@ -184,31 +193,7 @@ func TestScheduleMigrationRefusesDowngradeWithoutMutation(t *testing.T) {
 			if err != nil || version != 9 {
 				t.Fatalf("refused downgrade version = %d, %v", version, err)
 			}
-			var changed int
-			if err = database.QueryRow(`SELECT count(*) FROM (SELECT * FROM automation_history EXCEPT SELECT * FROM expected_history)`).
-				Scan(&changed); err != nil {
-				t.Fatal(err)
-			}
-			if changed != 0 {
-				t.Fatal("refused downgrade changed history")
-			}
-			if err = database.QueryRow(`SELECT count(*) FROM (SELECT * FROM expected_history EXCEPT SELECT * FROM automation_history)`).
-				Scan(&changed); err != nil {
-				t.Fatal(err)
-			}
-			if changed != 0 {
-				t.Fatal("refused downgrade lost history")
-			}
-			var steps, expectedSteps int
-			if err = database.QueryRow(`SELECT count(*) FROM automation_run_steps`).Scan(&steps); err != nil {
-				t.Fatal(err)
-			}
-			if err = database.QueryRow(`SELECT count(*) FROM expected_steps`).Scan(&expectedSteps); err != nil {
-				t.Fatal(err)
-			}
-			if steps != expectedSteps {
-				t.Fatal("refused downgrade lost Steps")
-			}
+			assertScheduleRowsPreserved(t, database, "refused downgrade")
 			assertWatermark(t, database, at.Add(time.Minute))
 			assertScheduleMigrationIntegrity(t, database)
 		})

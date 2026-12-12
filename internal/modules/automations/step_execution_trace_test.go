@@ -148,42 +148,42 @@ func validateExecutionTrace(snapshot automations.Definition, matches []automatio
 func TestPublicStepExecutionsPreserveGlobalSequenceAndTypedEvidence(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
-	trace := []automations.StepExecution{
-		{
-			StepID:   "first",
-			Sequence: 0,
-			Details: automations.DelayExecutionDetails{
-				StartedAt: at,
-				State:     automations.DelaySucceeded{CompletedAt: at},
+	for _, test := range []struct {
+		execution             automations.StepExecution
+		kind, phase, evidence string
+	}{
+		{automations.StepExecution{
+			StepID: "first", Sequence: 0,
+			Details: automations.DelayExecutionDetails{StartedAt: at, State: automations.DelaySucceeded{CompletedAt: at}},
+		}, "delay", "succeeded", `{}`},
+		{automations.StepExecution{
+			StepID: "second", Sequence: 1,
+			Details: automations.DelayExecutionDetails{StartedAt: at, State: automations.DelayRunning{}},
+		}, "delay", "running", `{}`},
+		{automations.StepExecution{
+			StepID: "send", Sequence: 7,
+			Details: automations.NotificationExecutionDetails{
+				StartedAt: at, AttemptID: "ntf_018f47c2-7b3d-7abc-8abc-123456789abc",
+				State: automations.NotificationRunning{},
 			},
-		},
-		{
-			StepID:   "second",
-			Sequence: 1,
-			Details:  automations.DelayExecutionDetails{StartedAt: at, State: automations.DelayRunning{}},
-		},
-	}
-	for index, execution := range trace {
-		raw, err := automations.EncodePublicStepExecution(execution)
+		}, "notification", "running", `{"attempt_id":"ntf_018f47c2-7b3d-7abc-8abc-123456789abc"}`},
+	} {
+		raw, err := automations.EncodePublicStepExecution(test.execution)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var wire map[string]json.RawMessage
-		if decodeErr := json.Unmarshal(raw, &wire); decodeErr != nil {
-			t.Fatal(decodeErr)
+		var wire struct {
+			StepID   automations.StepID `json:"step_id"`
+			Sequence *int               `json:"sequence"`
+			Kind     string             `json:"kind"`
+			Phase    string             `json:"phase"`
+			Evidence json.RawMessage    `json:"evidence"`
 		}
-		var sequence int
-		var kind, phase string
-		if decodeErr := json.Unmarshal(wire["sequence"], &sequence); decodeErr != nil {
-			t.Fatal(decodeErr)
+		if err = json.Unmarshal(raw, &wire); err != nil {
+			t.Fatal(err)
 		}
-		_ = json.Unmarshal(wire["kind"], &kind)
-		_ = json.Unmarshal(wire["phase"], &phase)
-		wantPhase := "running"
-		if index == 0 {
-			wantPhase = "succeeded"
-		}
-		if sequence != index || kind != "delay" || phase != wantPhase || wire["evidence"] == nil {
+		if wire.StepID != test.execution.StepID || wire.Sequence == nil || *wire.Sequence != test.execution.Sequence ||
+			wire.Kind != test.kind || wire.Phase != test.phase || string(wire.Evidence) != test.evidence {
 			t.Fatalf("public execution = %s", raw)
 		}
 	}

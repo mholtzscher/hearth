@@ -64,6 +64,12 @@ func historyQueryColumns(t *testing.T, capture *historyQueryCapture) []string {
 
 func TestHistoryProjectionPreservesSummaryValuesOnBothPages(t *testing.T) {
 	t.Parallel()
+	for _, outcome := range []string{"running", "conditions_false"} {
+		t.Run("invocation/"+outcome, func(t *testing.T) {
+			t.Parallel()
+			assertProjectionSummaryPages(t, "invocation", outcome)
+		})
+	}
 	for _, source := range []string{"manual", "observation", "event", "held_state", "schedule"} {
 		for _, outcome := range []string{"running", "succeeded", "failed", "interrupted", "automation_busy", "stale_fact", "conditions_false", "conditions_unknown", "bypassed"} {
 			if (source == "manual" && (outcome == "automation_busy" || outcome == "stale_fact")) ||
@@ -116,7 +122,16 @@ func insertProjectionSummary(
 		RecordedAt: at, Cause: automations.ManualCause{}, ConditionSummary: automations.NotConfiguredSummary{},
 	}
 	var factID, family, entity, variant, causation, value, previous, emitted, holdID, start, due any
+	var parentAutomation, parentRun, parentStep any
 	switch source {
+	case "invocation":
+		cause := automations.InvocationCause{
+			ParentAutomationID: automations.AutomationID(newAutomationIDString(t)),
+			ParentRunID:        automations.RunID(newRunIDString(t)),
+			ParentStepID:       "call_child",
+		}
+		want.Cause = cause
+		parentAutomation, parentRun, parentStep = cause.ParentAutomationID, cause.ParentRunID, cause.ParentStepID
 	case "observation", "event":
 		factID, entity, emitted = newFactIDString(t), string(newEntityID(t)), migrationTimestamp
 		if source == "observation" {
@@ -151,6 +166,9 @@ func insertProjectionSummary(
 	kind, mode, bypass := "run", "not_configured", 0
 	var result, definitionRevision, runSource, status, failure, started, completed, matched, skipSource, reason, triggers any
 	definitionRevision, runSource, status, started, completed, matched = 9, source, outcome, migrationTimestamp, migrationTimestamp, `["cron"]`
+	if source == "invocation" {
+		matched = "[]"
+	}
 	want.ID, want.Body = newRunIDString(t), automations.RunHistorySummary{Status: automations.RunStatus(outcome)}
 	switch outcome {
 	case "running":
@@ -168,7 +186,7 @@ func insertProjectionSummary(
 		}, automations.BypassedSummary{}
 	default:
 		kind, skipSource, reason, triggers = "skip", source, outcome, `[{"id":"cron","kind":"cron","expression":"* * * * *"}]`
-		if source == "manual" {
+		if source == "manual" || source == "invocation" {
 			triggers = `[]`
 		}
 		definitionRevision, runSource, status, started, completed, matched = nil, nil, nil, nil, nil, nil
@@ -189,44 +207,88 @@ func insertProjectionSummary(
 	if kind == "run" {
 		insertDefinitionRevision(t, database, parent, 9, `{"triggers":[{"id":"cron","kind":"cron"}]}`)
 	}
-	mustExec(t, database, `INSERT INTO automation_history (
+	mustExec(
+		t,
+		database,
+		`INSERT INTO automation_history (
 		id, automation_id, automation_name, revision, recorded_at, kind,
 		fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id, fact_value_json, fact_previous_value_json, fact_emitted_at,
-		hold_trigger_id, hold_started_at, hold_due_at,
+		hold_trigger_id, hold_started_at, hold_due_at, parent_automation_id, parent_run_id, parent_step_id,
 		definition_revision, run_source, run_status, run_failure_code, run_started_at, run_completed_at, run_matched_trigger_ids_json,
 		skip_source, skip_reason, skip_matched_triggers_json, condition_mode, condition_result, condition_bypassed, condition_decision_json
-	) VALUES (?, ?, 'Retained summary', 9, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		want.ID, parent, migrationTimestamp, kind, factID, family, entity, variant, causation, value, previous, emitted,
-		holdID, start, due, definitionRevision, runSource, status, failure, started, completed, matched,
-		skipSource, reason, triggers, mode, result, bypass, decision)
+	) VALUES (?, ?, 'Retained summary', 9, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		want.ID,
+		parent,
+		migrationTimestamp,
+		kind,
+		factID,
+		family,
+		entity,
+		variant,
+		causation,
+		value,
+		previous,
+		emitted,
+		holdID,
+		start,
+		due,
+		parentAutomation,
+		parentRun,
+		parentStep,
+		definitionRevision,
+		runSource,
+		status,
+		failure,
+		started,
+		completed,
+		matched,
+		skipSource,
+		reason,
+		triggers,
+		mode,
+		result,
+		bypass,
+		decision,
+	)
 	return want
 }
 
 func TestHistoryProjectionRejectsContradictoryProvenanceOnBothPages(t *testing.T) {
 	t.Parallel()
-	for _, assignment := range []string{
-		"run_status = 'unknown'", "revision = 0", "recorded_at = '0000'",
-		"fact_previous_value_json = 'null'", "fact_family = 'observation'",
-		"hold_trigger_id = 'held'", "run_source = 'device_fact'", "run_source = 'held_state'",
-		"hold_trigger_id = 'held', hold_started_at = 'invalid', hold_due_at = 'invalid'",
-		"hold_trigger_id = 'held', hold_started_at = recorded_at, hold_due_at = recorded_at",
-		"run_source = 'schedule', condition_mode = 'bypassed', condition_bypassed = 1",
-		"run_source = 'schedule', condition_mode = 'evaluated', condition_result = 'false'",
-		"condition_mode = 'evaluated', condition_result = NULL",
-		"condition_mode = 'not_configured', condition_result = 'true'",
-		"condition_mode = 'bypassed', condition_bypassed = 0",
-		"condition_mode = 'not_configured', condition_bypassed = 1",
+	for _, test := range []struct{ source, assignment string }{
+		{"manual", "run_status = 'unknown'"},
+		{"manual", "revision = 0"},
+		{"manual", "recorded_at = '0000'"},
+		{"manual", "fact_previous_value_json = 'null'"},
+		{"manual", "fact_family = 'observation'"},
+		{"manual", "hold_trigger_id = 'held'"},
+		{"manual", "run_source = 'device_fact'"},
+		{"manual", "run_source = 'held_state'"},
+		{"held_state", "hold_started_at = 'invalid'"},
+		{"held_state", "hold_due_at = 'invalid'"},
+		{"held_state", "hold_due_at = hold_started_at"},
+		{"manual", "run_source = 'schedule', condition_mode = 'bypassed', condition_bypassed = 1"},
+		{"manual", "run_source = 'schedule', condition_mode = 'evaluated', condition_result = 'false'"},
+		{"manual", "condition_mode = 'evaluated', condition_result = NULL"},
+		{"manual", "condition_mode = 'not_configured', condition_result = 'true'"},
+		{"manual", "condition_mode = 'bypassed', condition_bypassed = 0"},
+		{"manual", "condition_mode = 'not_configured', condition_bypassed = 1"},
 	} {
-		t.Run(assignment, func(t *testing.T) {
+		t.Run(test.assignment, func(t *testing.T) {
 			t.Parallel()
 			database := openAutomationDatabase(t)
 			repository := newAutomationRepository(t, database)
 			parent := newAutomationIDString(t)
-			id := insertRetainedHistoryRun(t, database, parent, "succeeded", admissionNow)
+			var id string
+			if test.source == "held_state" {
+				id = insertProjectionSummary(t, database, parent, "held_state", "running").ID
+			} else {
+				id = insertRetainedHistoryRun(t, database, parent, "succeeded", admissionNow)
+			}
 			// Simulate persisted corruption that bypassed normal write constraints.
 			mustExec(t, database, "PRAGMA ignore_check_constraints = ON")
 			mustExec(t, database, "DROP TRIGGER automation_schedule_history_update")
-			mustExec(t, database, "UPDATE automation_history SET "+assignment+" WHERE id = ?", id)
+			mustExec(t, database, "UPDATE automation_history SET "+test.assignment+" WHERE id = ?", id)
 			params := automations.ListHistoryParams{AutomationID: automations.AutomationID(parent), Limit: 10}
 			for _, continuation := range []bool{false, true} {
 				if continuation {

@@ -5,65 +5,43 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest/scripted"
 )
 
-type fakeEvidence struct {
-	session *fakeSession
-}
-
-func (evidence *fakeEvidence) PublishObservation(
-	_ context.Context,
-	observation adapter.Observation,
-) (adapter.ObservationID, error) {
-	evidence.session.mu.Lock()
-	defer evidence.session.mu.Unlock()
-	evidence.session.linked = append(evidence.session.linked, observation)
-	return adapter.ObservationID(fmt.Sprintf("obs_%d", len(evidence.session.linked))), nil
-}
-
 type fakeResponder struct {
-	session  *fakeSession
-	accepted bool
-	rejected string
+	adaptertest.Responder
+
 	// onAccept runs inside Accept, before the handler sees the outcome, so a
 	// test can land a concurrent write while the responder blocks the handler.
 	onAccept func()
 }
 
 func (responder *fakeResponder) Accept() (adapter.CommandEvidence, error) {
-	responder.accepted = true
+	evidence, err := responder.Responder.Accept()
+	if err != nil {
+		return nil, err
+	}
 	if responder.onAccept != nil {
 		responder.onAccept()
 	}
-	return &fakeEvidence{session: responder.session}, nil
-}
-
-func (responder *fakeResponder) Reject(message string) error {
-	responder.rejected = message
-	return nil
-}
-
-func (responder *fakeResponder) RejectUnavailable(message string) error {
-	responder.rejected = "unavailable:" + message
-	return nil
+	return evidence, nil
 }
 
 type fakeSession struct {
 	mu                    sync.Mutex
 	observations          []adapter.Observation
 	issuedObservationIDs  []adapter.ObservationID
-	linked                []adapter.Observation
 	events                []adapter.EntityEvent
 	issuedEventIDs        []adapter.EntityEventID
 	health                []adapter.HealthReport
 	availability          [][]adapter.EntityAvailabilityReport
-	lastResponder         *fakeResponder
 	observationPublishErr error
 	eventPublishErr       error
 	// rejectAvailabilityUnhealthy emulates Core: once the session holds an
@@ -169,29 +147,26 @@ func (session *fakeSession) ReportEntityAvailability(
 	return nil
 }
 
-func (session *fakeSession) dispatch(
+func dispatch(
 	ctx context.Context,
 	runtime *scripted.Runtime,
 	entityID, operation string,
 	parameters json.RawMessage,
 ) *fakeResponder {
-	return session.dispatchDuringAccept(ctx, runtime, entityID, operation, parameters, nil)
+	return dispatchDuringAccept(ctx, runtime, entityID, operation, parameters, nil)
 }
 
 // dispatchDuringAccept dispatches one Command and runs duringAccept while the
 // handler is blocked in the responder's Accept, so a test can interleave a
 // concurrent write with an in-flight Command.
-func (session *fakeSession) dispatchDuringAccept(
+func dispatchDuringAccept(
 	ctx context.Context,
 	runtime *scripted.Runtime,
 	entityID, operation string,
 	parameters json.RawMessage,
 	duringAccept func(),
 ) *fakeResponder {
-	responder := &fakeResponder{session: session, onAccept: duringAccept}
-	session.mu.Lock()
-	session.lastResponder = responder
-	session.mu.Unlock()
+	responder := &fakeResponder{onAccept: duringAccept}
 	handler := runtime.CommandHandler()
 	err := handler(ctx, adapter.Command{
 		EntityID:      entityID,
@@ -360,14 +335,13 @@ func TestRuntimeCommandAppliesParametersAndPublishes(t *testing.T) {
 	if initErr := runtime.Initialize(context.Background()); initErr != nil {
 		t.Fatal(initErr)
 	}
-	responder := session.dispatch(
+	responder := dispatch(
 		context.Background(), runtime, "ent_power", "set", json.RawMessage(`{"value":false}`),
 	)
-	if !responder.accepted {
-		t.Fatal("set Command was not accepted")
-	}
-	if len(session.linked) != 1 || string(session.linked[0].Value) != "false" {
-		t.Fatalf("linked observations = %+v, want [false]", session.linked)
+	responder.RequireResponse(t, adaptertest.Accepted)
+	linked := responder.Observations()
+	if len(linked) != 1 || string(linked[0].Value) != "false" {
+		t.Fatalf("linked observations = %+v, want [false]", linked)
 	}
 	infos := runtime.Snapshot()
 	if len(infos) != 1 || string(infos[0].Current) != "false" {
@@ -395,7 +369,7 @@ func TestRuntimeCommandPublishesValueCapturedBeforeAccept(t *testing.T) {
 	if initErr := runtime.Initialize(ctx); initErr != nil {
 		t.Fatal(initErr)
 	}
-	responder := session.dispatchDuringAccept(
+	responder := dispatchDuringAccept(
 		ctx, runtime, "ent_power", "set", json.RawMessage(`{"value":false}`),
 		func() {
 			// The interloper: a Tick that lands while Accept is in flight.
@@ -404,13 +378,12 @@ func TestRuntimeCommandPublishesValueCapturedBeforeAccept(t *testing.T) {
 			}
 		},
 	)
-	if !responder.accepted {
-		t.Fatal("set Command was not accepted")
+	responder.RequireResponse(t, adaptertest.Accepted)
+	linked := responder.Observations()
+	if len(linked) != 1 {
+		t.Fatalf("linked observations = %+v, want 1", linked)
 	}
-	if len(session.linked) != 1 {
-		t.Fatalf("linked observations = %+v, want 1", session.linked)
-	}
-	if got := string(session.linked[0].Value); got != "false" {
+	if got := string(linked[0].Value); got != "false" {
 		t.Fatalf("linked observation = %s, want false (the Command-applied value)", got)
 	}
 	// The interloper did land: the snapshot keeps the ticker's value while the
@@ -539,14 +512,16 @@ func TestRuntimeCommandRejectBehavior(t *testing.T) {
 	if initErr := runtime.Initialize(context.Background()); initErr != nil {
 		t.Fatal(initErr)
 	}
-	responder := session.dispatch(
+	responder := dispatch(
 		context.Background(), runtime, "ent_power", "set", json.RawMessage(`{"value":false}`),
 	)
-	if responder.rejected != "simulated upstream rejection" {
-		t.Fatalf("rejection = %q, want the configured reason", responder.rejected)
+	reason := responder.RequireResponse(t, adaptertest.Rejected)
+	if reason != "simulated upstream rejection" {
+		t.Fatalf("rejection = %q, want the configured reason", reason)
 	}
-	if len(session.linked) != 0 {
-		t.Fatalf("rejected Command published %d linked observations", len(session.linked))
+	linked := responder.Observations()
+	if len(linked) != 0 {
+		t.Fatalf("rejected Command published %d linked observations", len(linked))
 	}
 }
 
@@ -565,13 +540,12 @@ func TestRuntimeCommandSilentAcceptPublishesNothing(t *testing.T) {
 	if initErr := runtime.Initialize(context.Background()); initErr != nil {
 		t.Fatal(initErr)
 	}
-	responder := session.dispatch(
+	responder := dispatch(
 		context.Background(), runtime, "ent_power", "set", json.RawMessage(`{"value":false}`),
 	)
-	if !responder.accepted {
-		t.Fatal("silent Command was not accepted")
-	}
-	if len(session.linked) != 0 || len(session.observations) != 1 {
+	responder.RequireResponse(t, adaptertest.Accepted)
+	linked := responder.Observations()
+	if len(linked) != 0 || len(session.observations) != 1 {
 		t.Fatal("silent accept must publish no outcome Observation")
 	}
 }
@@ -829,23 +803,43 @@ func TestRuntimePublishFailuresReturnNoPublicationID(t *testing.T) {
 			t.Fatalf("%s returned IDs %+v alongside error %v", label, result, publishErr)
 		}
 	}
+	observations := session.issuedObservations()
+	events := session.issuedEvents()
 	invalid, invalidErr := runtime.PublishNow(ctx, "ent_power", json.RawMessage(`"on"`))
 	assertNoSuccessID("invalid State", invalid, invalidErr)
 	unknown, unknownErr := runtime.PublishNow(ctx, "ent_missing", json.RawMessage(`true`))
 	assertNoSuccessID("unknown Entity", unknown, unknownErr)
-	session.failObservationPublishes(errors.New("jetstream unavailable"))
+	if !slices.Equal(session.issuedObservations(), observations) || !slices.Equal(session.issuedEvents(), events) {
+		t.Fatalf("invalid publishes issued IDs: observations %v -> %v, events %v -> %v",
+			observations, session.issuedObservations(), events, session.issuedEvents())
+	}
+
+	observationErr := errors.New("observation publisher unavailable")
+	session.failObservationPublishes(observationErr)
 	failed, failedErr := runtime.PublishNow(ctx, "ent_power", json.RawMessage(`false`))
 	assertNoSuccessID("publisher failure", failed, failedErr)
-	observations := session.issuedObservations()
-	if observations[len(observations)-1] == "" {
-		t.Fatal("fake Session minted no Observation ID before failing, so the test proves nothing")
+	if !errors.Is(failedErr, observationErr) {
+		t.Fatalf("observation error = %v, want %v", failedErr, observationErr)
 	}
-	session.failEventPublishes(errors.New("jetstream unavailable"))
+	after := session.issuedObservations()
+	if len(after) != len(observations)+1 || after[len(observations)] == "" ||
+		!slices.Equal(session.issuedEvents(), events) {
+		t.Fatalf("want one new Observation ID: observations %v -> %v, events %v -> %v",
+			observations, after, events, session.issuedEvents())
+	}
+
+	eventErr := errors.New("event publisher unavailable")
+	session.failEventPublishes(eventErr)
 	eventFailed, eventFailedErr := runtime.PublishNow(ctx, "ent_events", json.RawMessage(`{"name":"double_press"}`))
 	assertNoSuccessID("event publisher failure", eventFailed, eventFailedErr)
-	events := session.issuedEvents()
-	if events[len(events)-1] == "" {
-		t.Fatal("fake Session minted no Entity Event ID before failing, so the test proves nothing")
+	if !errors.Is(eventFailedErr, eventErr) {
+		t.Fatalf("event error = %v, want %v", eventFailedErr, eventErr)
+	}
+	afterEvents := session.issuedEvents()
+	if len(afterEvents) != len(events)+1 || afterEvents[len(events)] == "" ||
+		!slices.Equal(session.issuedObservations(), after) {
+		t.Fatalf("want one new Event ID: events %v -> %v, observations %v -> %v",
+			events, afterEvents, after, session.issuedObservations())
 	}
 }
 
@@ -1032,7 +1026,7 @@ func TestRuntimeUnavailableEntitySkipsInitialObservationAndRecoversViaMarkAvaila
 		t.Fatalf("unavailable Entity published %d initial observations, want 0", len(session.observations))
 	}
 	var availabilityDuringAccept int
-	responder := session.dispatchDuringAccept(
+	responder := dispatchDuringAccept(
 		ctx, runtime, "ent_power", "set", json.RawMessage(`{"value":false}`),
 		func() {
 			session.mu.Lock()
@@ -1040,9 +1034,8 @@ func TestRuntimeUnavailableEntitySkipsInitialObservationAndRecoversViaMarkAvaila
 			session.mu.Unlock()
 		},
 	)
-	if !responder.accepted {
-		t.Fatal("set Command was not accepted")
-	}
+	responder.RequireResponse(t, adaptertest.Accepted)
+	linked := responder.Observations()
 	// The re-report happens before Accept: by the time the responder accepted,
 	// the Session had already seen the repairing availability report.
 	if availabilityDuringAccept != 2 {
@@ -1052,8 +1045,8 @@ func TestRuntimeUnavailableEntitySkipsInitialObservationAndRecoversViaMarkAvaila
 		t.Fatalf("availability calls after Command = %d, want 2", len(session.availability))
 	}
 	requireAvailableRepair(t, session.availability[1])
-	if len(session.linked) != 1 || string(session.linked[0].Value) != "false" {
-		t.Fatalf("linked observations = %+v, want [false]", session.linked)
+	if len(linked) != 1 || string(linked[0].Value) != "false" {
+		t.Fatalf("linked observations = %+v, want [false]", linked)
 	}
 }
 
@@ -1098,9 +1091,9 @@ const (
 )
 
 // startOffsetRuntime initializes the offset Device, advances its ticker once,
-// and dispatches one set Command, returning the Session and the start time
+// and dispatches one set Command, returning the Session, linked outcome and start time
 // the clock assertions measure from.
-func startOffsetRuntime(t *testing.T) (*fakeSession, time.Time) {
+func startOffsetRuntime(t *testing.T) (*fakeSession, adapter.Observation, time.Time) {
 	t.Helper()
 	session := &fakeSession{}
 	runtime, err := scripted.New(session, []scripted.DeviceSpec{offsetDevice()})
@@ -1124,11 +1117,13 @@ func startOffsetRuntime(t *testing.T) (*fakeSession, time.Time) {
 	if tickErr := runtime.Tick(ctx, "ent_power"); tickErr != nil {
 		t.Fatal(tickErr)
 	}
-	session.dispatch(ctx, runtime, "ent_power", "set", json.RawMessage(`{"value":false}`))
-	if len(session.observations) != 3 || len(session.linked) != 1 {
-		t.Fatalf("observations = %d, linked = %d, want 3 and 1", len(session.observations), len(session.linked))
+	responder := dispatch(ctx, runtime, "ent_power", "set", json.RawMessage(`{"value":false}`))
+	responder.RequireResponse(t, adaptertest.Accepted)
+	linked := responder.Observations()
+	if len(session.observations) != 3 || len(linked) != 1 {
+		t.Fatalf("observations = %d, linked = %d, want 3 and 1", len(session.observations), len(linked))
 	}
-	return session, start
+	return session, linked[0], start
 }
 
 func parseObservationTime(t *testing.T, raw string) time.Time {
@@ -1175,14 +1170,14 @@ func checkPlainObservation(t *testing.T, plain adapter.Observation, start time.T
 
 func TestRuntimeObservationClockOffsetsApplyUniformly(t *testing.T) {
 	t.Parallel()
-	session, start := startOffsetRuntime(t)
+	session, outcome, start := startOffsetRuntime(t)
 	// observations[0] is the offset Entity's initial value, observations[1] the
 	// offset-free Entity's initial value, observations[2] the offset Entity's
-	// ticker value; linked[0] is the offset Entity's command-linked outcome.
+	// ticker value; outcome is the offset Entity's command-linked outcome.
 	offsetObservations := []adapter.Observation{
 		session.observations[0],
 		session.observations[2],
-		session.linked[0],
+		outcome,
 	}
 	for index, observation := range offsetObservations {
 		if observation.EntityID != "ent_power" {

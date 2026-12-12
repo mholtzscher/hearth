@@ -75,6 +75,9 @@ jobs:
           restore-keys: |
             ${{ env.GO_BUILD_CACHE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache-paths.outputs.version }}-${{ hashFiles('go.work*', '**/go.sum') }}-
             ${{ env.GO_BUILD_CACHE }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache-paths.outputs.version }}-
+      - name: Check workspace module coverage
+        if: matrix.shard == 'workspace'
+        run: mise run workspace-check
       - name: Check generated code, formatting, module metadata, lint, and vet
         if: matrix.shard == 'workspace'
         run: |
@@ -86,7 +89,8 @@ jobs:
         run: |
           read -ra packages <<< "${GO_PACKAGES:?empty module group}"
           go build "${packages[@]}"
-          mise run --skip-deps test -- -tags=integration
+          mise run --skip-deps test-compile
+          mise run --skip-deps test
       - name: Check pinned HomeKit protocol fork
         if: matrix.shard == 'adapters/homekit'
         run: mise run homekit-hap-test
@@ -157,8 +161,10 @@ jobs:
       - name: Check and test the dashboard and scripts
         run: |
           mise run web-check ::: web-test
-      - name: Install Storybook browser
+      - name: Install Chromium for dashboard and Storybook tests
         run: mise run --skip-deps storybook-browser-install -- --with-deps
+      - name: Run production dashboard browser journey
+        run: mise run browser-e2e
       - name: Run story interaction and accessibility checks
         run: mise run --skip-deps storybook-test
       - name: Build Storybook

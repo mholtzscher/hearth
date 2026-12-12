@@ -1,0 +1,30 @@
+[
+  {
+    "name": "eight Unicode notes",
+    "counts": [480, 480, 480, 480, 480, 480, 480, 480],
+    "suffix": "",
+    "bytes": 15884,
+    "valid": true
+  },
+  {
+    "name": "Unicode at 16 KiB",
+    "counts": [480, 480, 480, 480, 480, 480, 480, 480, 114],
+    "suffix": "",
+    "bytes": 16384,
+    "valid": true
+  },
+  {
+    "name": "Unicode one byte over 16 KiB",
+    "counts": [480, 480, 480, 480, 480, 480, 480, 480, 114],
+    "suffix": "a",
+    "bytes": 16385,
+    "valid": false
+  },
+  {
+    "name": "nine Unicode notes",
+    "counts": [480, 480, 480, 480, 480, 480, 480, 480, 480],
+    "suffix": "",
+    "bytes": 17848,
+    "valid": false
+  }
+]

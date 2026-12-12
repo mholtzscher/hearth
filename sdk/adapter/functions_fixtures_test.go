@@ -22,7 +22,7 @@ type functionFixture struct {
 
 func newFunctionFixture(t *testing.T, accept bool) *functionFixture {
 	t.Helper()
-	broker := startServer(t, -1, t.TempDir())
+	broker := startPlainNATS(t, -1)
 	fixture := &functionFixture{
 		session:       connectSession(t, broker.ClientURL()),
 		core:          connectNATS(t, broker.ClientURL()),

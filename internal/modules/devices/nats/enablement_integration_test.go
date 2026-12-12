@@ -4,7 +4,6 @@ package nats //nolint:testpackage // Tests exercise package-private NATS wire be
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"sync/atomic"
 	"testing"
@@ -20,11 +19,12 @@ import (
 
 func TestEntityEnablementServerReturnsCorrelatedAcceptedAndRejectedResponses(t *testing.T) {
 	t.Parallel()
-	_, connection, _ := startJetStream(t)
+	_, connection := startPlainNATS(t)
 	validator, err := contractsv1.Compile()
 	if err != nil {
 		t.Fatal(err)
 	}
+	const staleRuntime = "run_01890f47-7a6b-7c4d-8e9f-0123456789ac"
 	server, err := StartEntityEnablementServer(connection, validator, entityEnablementSetterFunc(func(
 		_ context.Context,
 		adapterID string,
@@ -32,9 +32,14 @@ func TestEntityEnablementServerReturnsCorrelatedAcceptedAndRejectedResponses(t *
 		entityID devices.EntityID,
 		enabled bool,
 	) (bool, error) {
-		if adapterID != "simulator" || runtimeID != adapters.RuntimeID(testRuntimeID) ||
-			entityID != devices.EntityID(testEntityID) {
-			t.Fatalf("setter identity = %q/%q/%q", adapterID, runtimeID, entityID)
+		if adapterID != "simulator" || entityID != devices.EntityID(testEntityID) {
+			t.Errorf("setter identity = %q/%q/%q", adapterID, runtimeID, entityID)
+		}
+		if runtimeID == staleRuntime {
+			return false, adapters.ErrRuntimeFenced
+		}
+		if runtimeID != testRuntimeID {
+			t.Errorf("unexpected runtime = %q", runtimeID)
 		}
 		if enabled {
 			return false, devices.ErrEntityWrongAdapter
@@ -46,32 +51,35 @@ func TestEntityEnablementServerReturnsCorrelatedAcceptedAndRejectedResponses(t *
 	}
 	t.Cleanup(func() { _ = server.Drain() })
 
-	accepted := requestEntityEnablement(t, connection, validator, false)
+	accepted := requestEntityEnablement(t, connection, validator, testRuntimeID, validEntityEnablementEnvelope(false))
 	if accepted.Data.Status != "accepted" || accepted.Data.EntityID != testEntityID ||
-		accepted.Data.Enabled == nil || *accepted.Data.Enabled || accepted.CausationID == nil ||
-		*accepted.CausationID != "ena_01890f47-7a6b-7c4d-8e9f-0123456789ab" ||
-		accepted.CorrelationID != testCorrelationID {
+		accepted.Data.Enabled == nil || *accepted.Data.Enabled {
 		t.Fatalf("accepted response = %#v", accepted)
 	}
-	rejected := requestEntityEnablement(t, connection, validator, true)
+	request := validEntityEnablementEnvelope(true)
+	request.ID = "ena_01890f47-7a6b-7c4d-8e9f-0123456789ac"
+	request.CorrelationID = "cor_01890f47-7a6b-7c4d-8e9f-0123456789ad"
+	rejected := requestEntityEnablement(t, connection, validator, testRuntimeID, request)
 	if rejected.Data.Status != "rejected" || rejected.Data.Error == nil ||
 		rejected.Data.Error.Code != "wrong_adapter" || rejected.Data.Enabled != nil || rejected.Data.EntityID != "" {
 		t.Fatalf("rejected response = %#v", rejected)
 	}
-	fenced, handled := mapEntityEnablementResult(testEntityID, false, adapters.ErrRuntimeFenced)
-	if !handled || fenced.Status != "rejected" || fenced.Error == nil ||
-		fenced.Error.Code != "runtime_fenced" {
-		t.Fatalf("fenced response = %#v, handled = %t", fenced, handled)
+	request.ID = "ena_01890f47-7a6b-7c4d-8e9f-0123456789ae"
+	request.CorrelationID = "cor_01890f47-7a6b-7c4d-8e9f-0123456789af"
+	fenced := requestEntityEnablement(t, connection, validator, staleRuntime, request)
+	if fenced.Data.Status != "rejected" || fenced.Data.Error == nil || fenced.Data.Error.Code != "runtime_fenced" {
+		t.Fatalf("fenced response = %#v", fenced)
 	}
 }
 
 func TestEntityEnablementServerDiscardsRoutePayloadMismatchWithoutInvokingSetter(t *testing.T) {
 	t.Parallel()
-	_, connection, _ := startJetStream(t)
+	_, connection := startPlainNATS(t)
 	validator, err := contractsv1.Compile()
 	if err != nil {
 		t.Fatal(err)
 	}
+	logs, logger := newTestLogSink()
 	var calls atomic.Int32
 	server, err := StartEntityEnablementServer(connection, validator, entityEnablementSetterFunc(func(
 		context.Context,
@@ -82,7 +90,7 @@ func TestEntityEnablementServerDiscardsRoutePayloadMismatchWithoutInvokingSetter
 	) (bool, error) {
 		calls.Add(1)
 		return false, nil
-	}), slog.New(slog.DiscardHandler))
+	}), logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,13 +106,14 @@ func TestEntityEnablementServerDiscardsRoutePayloadMismatchWithoutInvokingSetter
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	_, err = connection.RequestMsgWithContext(ctx, &natsgo.Msg{
-		Subject: subject, Header: make(natsgo.Header), Data: payload,
-	})
-	if !errors.Is(err, context.DeadlineExceeded) || calls.Load() != 0 {
-		t.Fatalf("mismatched request = %v, calls = %d", err, calls.Load())
+	assertRequestWithoutReply(t, connection, subject, payload, nil)
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("setter calls = %d, want 0", got)
+	}
+	discarded := logEvents(logs.records(t), "enablement.request_discarded")
+	if len(discarded) != 1 || discarded[0]["error_code"] != "routing_mismatch" ||
+		discarded[0]["enablement_id"] != request.ID {
+		t.Fatalf("expected routing mismatch for %s:\n%s", request.ID, logs.output())
 	}
 }
 
@@ -112,19 +121,21 @@ func requestEntityEnablement(
 	t *testing.T,
 	connection *natsgo.Conn,
 	validator *contractsv1.Validator,
-	enabled bool,
+	runtimeID string,
+	request natswire.Envelope[entityEnablementRequest],
 ) natswire.Envelope[entityEnablementResponse] {
 	t.Helper()
-	request := validEntityEnablementEnvelope(enabled)
 	payload, err := natswire.Encode(validator, contractsv1.EntityEnablementRequestSchemaID, request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject, err := natswire.EntityEnablementSubject("simulator", testRuntimeID, testEntityID)
+	subject, err := natswire.EntityEnablementSubject("simulator", runtimeID, testEntityID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply, err := connection.RequestMsgWithContext(context.Background(), &natsgo.Msg{
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	reply, err := connection.RequestMsgWithContext(ctx, &natsgo.Msg{
 		Subject: subject, Header: make(natsgo.Header), Data: payload,
 	})
 	if err != nil {
@@ -135,6 +146,10 @@ func requestEntityEnablement(
 	)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if response.CausationID == nil || *response.CausationID != request.ID ||
+		response.CorrelationID != request.CorrelationID {
+		t.Fatalf("response linkage for %s/%s = %#v", request.ID, request.CorrelationID, response)
 	}
 	return response
 }

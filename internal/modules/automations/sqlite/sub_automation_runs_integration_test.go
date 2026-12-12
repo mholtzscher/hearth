@@ -409,8 +409,11 @@ func TestSubAutomationConditionSkipAndMissingTarget(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		reason string
+		result automations.ConditionResult
 	}{
-		{"missing", "automation_not_found"}, {"false", "conditions_false"}, {"unknown", "conditions_unknown"},
+		{"missing", "automation_not_found", ""},
+		{"false", "conditions_false", automations.ConditionFalse},
+		{"unknown", "conditions_unknown", automations.ConditionUnknown},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -472,6 +475,13 @@ func TestSubAutomationConditionSkipAndMissingTarget(t *testing.T) {
 				t.Fatalf("parent = %#v", parentRun)
 			}
 			if test.name == "missing" {
+				history, historyErr := repo.ListHistory(
+					ctx,
+					automations.ListHistoryParams{AutomationID: child.ID, Limit: 1},
+				)
+				if historyErr != nil || len(history.Items) != 0 {
+					t.Fatalf("missing target history = %#v, %v", history, historyErr)
+				}
 				if rejected.SkipID != nil {
 					t.Fatal("missing target produced Skip")
 				}
@@ -485,6 +495,10 @@ func TestSubAutomationConditionSkipAndMissingTarget(t *testing.T) {
 				t.Fatal(err)
 			}
 			skip := entry.(automations.Skip)
+			evaluation := skip.ConditionDecision.DecisionEvaluation()
+			if string(skip.Reason) != test.reason || evaluation == nil || evaluation.Result != test.result {
+				t.Fatalf("skip reason = %s, evaluation = %#v", skip.Reason, evaluation)
+			}
 			cause, ok := skip.Cause.(automations.InvocationCause)
 			if !ok || cause.ParentRunID != run.ID || cause.ParentStepID != "call" ||
 				cause.ParentAutomationID != parent.ID {

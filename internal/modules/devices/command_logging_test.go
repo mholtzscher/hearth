@@ -260,12 +260,14 @@ func TestExecuteCommandFailedPersistenceLogsExecutionFailed(t *testing.T) {
 		return CommandAcceptance{}, ErrEntityUnavailable
 	})
 	service := newTestService(repository, sender, commandCatalog(t, time.Second), commandLogDependencies(logger))
-	if _, err := service.ExecuteCommand(commandOperationContext(), CommandInput{
+	_, err := service.ExecuteCommand(commandOperationContext(), CommandInput{
 		EntityID:      commandTestEntityID,
 		OperationName: OperationNameSet,
 		Parameters:    CommandParameters(`{"value":true}`),
-	}); err == nil {
-		t.Fatal("expected command execution error")
+	})
+	requireTerminalExecutionError(t, err, repository.completeErr)
+	if errors.Is(err, ErrEntityUnavailable) {
+		t.Fatalf("persistence error retained entity unavailability: %v", err)
 	}
 	// Failure diagnostics log from the lifecycle goroutine; wait for the
 	// async emission.
@@ -509,67 +511,6 @@ func newBlockingCommandLogSink() (*lockedCommandLogWriter, *slog.Logger, chan st
 		entered: entered,
 	})
 	return writer, logger, entered, release
-}
-
-// This test protects lifecycle progress under a blocked log destination and
-// fails if a stuck command.created writer delays waiter startup, dispatch,
-// or the waiting caller. The creation record must follow the buffered run
-// outcome instead of gating it.
-func TestExecuteCommandLifecycleProgressesUnderBlockedCreationLog(t *testing.T) {
-	t.Parallel()
-	writer, logger, entered, release := newBlockingCommandLogSink()
-	repository := newCommandRepository()
-	var service *Service
-	sender := commandSenderFunc(
-		func(ctx context.Context, adapterID string, runtimeID adapters.RuntimeID, request CommandRequest) (CommandAcceptance, error) {
-			observation := Observation{
-				ID: commandTestObservationID, EntityID: request.EntityID, Value: Value(`true`),
-				CorrelationID: commandTestCorrelationID, AdapterReceivedAt: time.Now().UTC(),
-				RefreshForCommand: &request.ID,
-			}
-			if _, err := service.ProjectObservation(
-				ctx, adapterID, runtimeID, observation, time.Now().UTC(),
-			); err != nil {
-				return CommandAcceptance{}, err
-			}
-			return CommandAcceptance{Accepted: true}, nil
-		},
-	)
-	service = newTestService(repository, sender, commandCatalog(t, time.Second), commandLogDependencies(logger))
-
-	type outcome struct {
-		result CommandResult
-		err    error
-	}
-	finished := make(chan outcome, 1)
-	go func() {
-		result, err := service.ExecuteCommand(commandOperationContext(), CommandInput{
-			EntityID:      commandTestEntityID,
-			OperationName: OperationNameSet,
-			Parameters:    CommandParameters(`{"value":true}`),
-		})
-		finished <- outcome{result: result, err: err}
-	}()
-	select {
-	case completed := <-finished:
-		if completed.err != nil {
-			close(release)
-			t.Fatalf("ExecuteCommand error = %v", completed.err)
-		}
-		requireObservedResult(t, completed.result)
-	case <-time.After(3 * time.Second):
-		close(release)
-		t.Fatal("ExecuteCommand did not return while command.created writer was blocked")
-	}
-	select {
-	case <-entered:
-	case <-time.After(3 * time.Second):
-		close(release)
-		t.Fatal("blocked command.created emission was never attempted")
-	}
-	close(release)
-	created := waitForCommandEvent(t, writer, "command.created")
-	requireCommandField(t, created, "command_id", string(commandTestID))
 }
 
 // This test protects caller cancellation under a blocked log destination

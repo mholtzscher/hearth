@@ -151,7 +151,14 @@ func TestStateEvidenceRejectsExplicitEmptyReason(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	empty := ConditionUnknownReason("")
-	d := StateExecutionDetails{At: at, ReadAt: at, Output: json.RawMessage(`null`), UnusableReason: &empty}
+	d := StateExecutionDetails{
+		At: at, ReadAt: at, Output: json.RawMessage(`null`),
+		Observation: &ObservationEvidence{ObservationID: "obs_01900000-0000-7000-8000-000000000001", ObservedAt: at},
+	}
+	if _, err := EncodeStepExecutionDetails(d); err != nil {
+		t.Fatalf("usable null: %v", err)
+	}
+	d.UnusableReason = &empty
 	if _, err := EncodeStepExecutionDetails(d); err == nil {
 		t.Fatal("accepted empty State unusable reason")
 	}

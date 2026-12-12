@@ -682,50 +682,43 @@ describe("agent page", () => {
     ).toHaveLength(1);
   });
 
-  it("stays on the active conversation when a background turn finishes", async () => {
-    const { finished, router, streams } = await openTwoConversations();
+  it("keeps B active while A finishes and restores both replies on revisit", async () => {
+    const { fetcher, finished, router, signals, streams } =
+      await openTwoConversations();
+    const revisit = async (id: string) => {
+      await act(async () => {
+        await router.navigate(`/conversations/${id}`);
+      });
+      await expect(screen.findByText(`Reply for ${id}`)).resolves.toBeTruthy();
+    };
+
+    fetcher.mockClear();
     await act(() => {
       finished.add("c-a");
       streamController(streams, "c-a").enqueue(
         new TextEncoder().encode('data: {"type":"turn.finished"}\n\n')
       );
       streamController(streams, "c-a").close();
+    });
+    // The session refreshes the list after reconciling the finished turn.
+    await waitFor(() => {
+      const paths = fetcher.mock.calls.map(([path]) => String(path));
+      const history = "/v1/agent/conversations/c-a/messages";
+      expect(paths).toContain(history);
+      expect(paths.slice(paths.indexOf(history) + 1)).toContain(
+        "/v1/agent/conversations"
+      );
     });
     expect(router.state.location.pathname).toBe("/conversations/c-b");
     expect(screen.getByRole("textbox", { name: "Ask Hearth" })).toHaveProperty(
       "disabled",
       true
     );
-  });
-
-  it("does not show a background conversation's reply in the active conversation", async () => {
-    const { finished, streams } = await openTwoConversations();
-    await act(() => {
-      finished.add("c-a");
-      streamController(streams, "c-a").enqueue(
-        new TextEncoder().encode('data: {"type":"turn.finished"}\n\n')
-      );
-      streamController(streams, "c-a").close();
-    });
     expect(
       within(screen.getByRole("log")).queryByText("Reply for c-a")
     ).toBeNull();
-  });
-
-  it("restores each conversation's reply when its route is revisited", async () => {
-    const { finished, router, signals, streams } = await openTwoConversations();
-    await act(() => {
-      finished.add("c-a");
-      streamController(streams, "c-a").enqueue(
-        new TextEncoder().encode('data: {"type":"turn.finished"}\n\n')
-      );
-      streamController(streams, "c-a").close();
-    });
-    await act(async () => {
-      await router.navigate("/conversations/c-a");
-    });
-    await expect(screen.findByText("Reply for c-a")).resolves.toBeTruthy();
-    expect(signals.get("c-b")?.aborted).toBeFalsy();
+    await revisit("c-a");
+    expect(signals.get("c-b")).toMatchObject({ aborted: false });
     await act(() => {
       finished.add("c-b");
       streamController(streams, "c-b").enqueue(
@@ -733,10 +726,7 @@ describe("agent page", () => {
       );
       streamController(streams, "c-b").close();
     });
-    await act(async () => {
-      await router.navigate("/conversations/c-b");
-    });
-    await expect(screen.findByText("Reply for c-b")).resolves.toBeTruthy();
+    await revisit("c-b");
   });
 
   it("finishes creating a conversation after leaving Home without stealing navigation", async () => {
@@ -1665,7 +1655,7 @@ describe("agent page", () => {
     ).toBeNull();
   });
 
-  it("closes an unedited generated view without asking", async () => {
+  it("closes an unedited generated view without asking and refocuses the composer", async () => {
     stubViewHistory();
     mount("/conversations/conv-1");
     fireEvent.click(
@@ -1682,17 +1672,6 @@ describe("agent page", () => {
     await waitFor(() =>
       expect(screen.queryByRole("region", { name: "View canvas" })).toBeNull()
     );
-  });
-
-  it("returns focus to the composer after closing an unedited generated view", async () => {
-    stubViewHistory();
-    mount("/conversations/conv-1");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Open in canvas" })
-    );
-    const canvas = await screen.findByRole("region", { name: "View canvas" });
-    fireEvent.click(screen.getByRole("button", { name: "Showing in canvas" }));
-    fireEvent.click(within(canvas).getByRole("button", { name: "Close view" }));
     await waitFor(() =>
       expect(document.activeElement).toBe(
         screen.getByRole("textbox", { name: "Ask Hearth" })

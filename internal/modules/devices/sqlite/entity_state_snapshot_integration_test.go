@@ -97,44 +97,22 @@ func TestGetEntityStateSnapshotDistinguishesPresentNeverObservedAndMissing(t *te
 func TestGetEntityStateSnapshotEmptyRequestDoesNotTouchSQLite(t *testing.T) {
 	t.Parallel()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	service, present, _ := registerSnapshotEntities(t, database)
+	repository := NewDeviceRepository(database, firstLightCatalog(t), devices.DiscardCommandCompleted)
 	if err := database.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	snapshot, err := service.GetEntityStateSnapshot(context.Background(), nil)
+	snapshot, err := repository.GetEntityStateSnapshot(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("empty request failed after the database closed: %v", err)
 	}
 	if snapshot.Entries == nil || len(snapshot.Entries) != 0 {
 		t.Fatalf("empty snapshot = %#v", snapshot)
 	}
-	if _, snapshotErr := service.GetEntityStateSnapshot(
-		context.Background(), []devices.EntityID{present},
+	if _, snapshotErr := repository.GetEntityStateSnapshot(
+		context.Background(), []devices.EntityID{newTestEntityID(t)},
 	); snapshotErr == nil {
 		t.Fatal("non-empty request succeeded after the database closed, want SQL failure")
-	}
-}
-
-func TestGetEntityStateSnapshotReturnsOwnedStateBytes(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	service, present, _ := registerSnapshotEntities(t, database)
-	observeSnapshotEntity(t, service, present, `true`)
-
-	first, err := service.GetEntityStateSnapshot(ctx, []devices.EntityID{present})
-	if err != nil {
-		t.Fatal(err)
-	}
-	first.Entries[present].State.Value[0] = 'X'
-
-	second, err := service.GetEntityStateSnapshot(ctx, []devices.EntityID{present})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := string(second.Entries[present].State.Value); got != `true` {
-		t.Fatalf("second snapshot value = %s, want owned bytes", got)
 	}
 }
 
@@ -168,12 +146,9 @@ func TestGetEntityStateSnapshotReportsInvalidStoredStateJSON(t *testing.T) {
 	service, present, _ := registerSnapshotEntities(t, database)
 	observeSnapshotEntity(t, service, present, `true`)
 
-	// The stored-State CHECK normally forbids invalid JSON, so one test turns it
-	// off on the single pooled connection, corrupts the row, and restores it. A
-	// real database can only hold this through repair drift, which is exactly the
-	// evidence the snapshot read must refuse.
+	// Keep both copies identical so only JSON validation can reject the State.
 	if _, err := database.ExecContext(ctx, "PRAGMA ignore_check_constraints = ON"); err != nil {
-		t.Skipf("installed SQLite cannot ignore check constraints: %v", err)
+		t.Fatal(err)
 	}
 	if _, err := database.ExecContext(
 		ctx,
@@ -182,14 +157,18 @@ func TestGetEntityStateSnapshotReportsInvalidStoredStateJSON(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := database.ExecContext(
+		ctx,
+		`UPDATE observations SET state_value_json = 'not json' WHERE entity_id = ?`,
+		string(present),
+	); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := database.ExecContext(ctx, "PRAGMA ignore_check_constraints = OFF"); err != nil {
 		t.Fatal(err)
 	}
 
-	_, err := service.GetEntityStateSnapshot(ctx, []devices.EntityID{present})
-	if !errors.Is(err, devices.ErrEntityStateSnapshotCorrupt) {
-		t.Fatalf("invalid stored State JSON error = %v, want ErrEntityStateSnapshotCorrupt", err)
-	}
+	assertCorruptSnapshot(t, database, service, present)
 }
 
 // A stored State whose Observation identity is prefixed but not a canonical
@@ -214,16 +193,30 @@ func TestGetEntityStateSnapshotReportsNonCanonicalObservationID(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := database.ExecContext(
+		ctx,
+		`UPDATE observations SET observation_id = 'obs_not-canonical' WHERE entity_id = ?`,
+		string(present),
+	); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := database.ExecContext(ctx, "PRAGMA foreign_keys = ON"); err != nil {
 		t.Fatal(err)
 	}
 
-	_, err := service.GetEntityStateSnapshot(ctx, []devices.EntityID{present})
-	if !errors.Is(err, devices.ErrEntityStateSnapshotCorrupt) {
-		t.Fatalf("non-canonical Observation ID error = %v, want ErrEntityStateSnapshotCorrupt", err)
+	assertCorruptSnapshot(t, database, service, present)
+}
+
+func assertCorruptSnapshot(t *testing.T, database *sql.DB, service *devices.Service, ids ...devices.EntityID) {
+	t.Helper()
+	repository := NewDeviceRepository(database, firstLightCatalog(t), devices.DiscardCommandCompleted)
+	snapshot, err := repository.GetEntityStateSnapshot(t.Context(), ids)
+	if !errors.Is(err, devices.ErrEntityStateSnapshotCorrupt) || len(snapshot.Entries) != 0 {
+		t.Errorf("repository snapshot = %+v, error = %v, want no entries and corruption", snapshot, err)
 	}
-	if errors.Is(err, devices.ErrInvalidEntityEvent) {
-		t.Fatalf("non-canonical Observation ID classified as an Entity Event failure: %v", err)
+	_, err = service.GetEntityStateSnapshot(t.Context(), ids)
+	if !errors.Is(err, devices.ErrEntityStateSnapshotCorrupt) || errors.Is(err, devices.ErrInvalidEntityEvent) {
+		t.Errorf("service error = %v, want snapshot corruption without ErrInvalidEntityEvent", err)
 	}
 }
 
@@ -355,7 +348,7 @@ func TestGetEntityStateSnapshotRejectsStateWithoutTrustworthyBackingObservation(
 				// A fresh Observation for the other Entity is unreferenced, so the
 				// State can name it without colliding with that Entity's own State.
 				trespassing := insertSnapshotObservation(
-					ctx, t, database, other, devices.DispositionApplied, `50`, snapshotObservedAt(),
+					ctx, t, database, other, devices.DispositionApplied, `false`, snapshotObservedAt(),
 				)
 				pointStateAtObservation(ctx, t, database, observed, trespassing)
 			},
@@ -453,11 +446,8 @@ func TestGetEntityStateSnapshotRejectsStateWithoutTrustworthyBackingObservation(
 
 			test.corrupt(t, ctx, database, observed, other)
 
-			if _, err := service.GetEntityStateSnapshot(
-				ctx, []devices.EntityID{observed, other},
-			); !errors.Is(err, devices.ErrEntityStateSnapshotCorrupt) {
-				t.Fatalf("corrupt backing evidence error = %v, want ErrEntityStateSnapshotCorrupt", err)
-			}
+			// Read the healthy entry first so a partial result would be visible.
+			assertCorruptSnapshot(t, database, service, other, observed)
 		})
 	}
 }

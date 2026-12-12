@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -282,7 +283,8 @@ func invalidStorageBranchDecision(
 	case "missing node":
 		decision.StepID = "missing"
 	case "kind mismatch":
-		decision.StepID = "route"
+		decision = storageDecision("route", decision.EvaluatedAt)
+		decision.StepID = "fallback"
 	case "missing evaluations":
 		decision.Body = automations.IfDecision{Result: automations.IfSelected{Arm: automations.IfElse}}
 	case "wrong trigger evidence":
@@ -464,25 +466,39 @@ func TestCommandCompletionRequiresMatchingReservationAndFailsParentAtomically(t 
 	if got := retainedStorageRun(t, repository, record, run); !reflect.DeepEqual(got, before) {
 		t.Fatal("wrong reservation changed execution")
 	}
-	if err := completeStorageStep(t.Context(), repository, run.ID, "light_on", automations.CommandFinished{
+	completion := automations.CommandFinished{
 		State: automations.CommandFailed{CompletedAt: at, Reservation: reservation, FailureCode: "device_failed"},
-	}); err != nil {
+	}
+	mustExec(t, database, `CREATE TRIGGER reject_command_failure BEFORE UPDATE OF run_status ON automation_history
+		BEGIN SELECT RAISE(ABORT, 'injected parent failure'); END`)
+	if err := completeStorageStep(t.Context(), repository, run.ID, "light_on", completion); err == nil ||
+		!strings.Contains(err.Error(), "injected parent failure") {
+		t.Fatalf("parent update error = %v", err)
+	}
+	if got := retainedStorageRun(t, repository, record, run); !reflect.DeepEqual(got, before) {
+		t.Fatal("failed parent update changed Run or Command reservation")
+	}
+	mustExec(t, database, `DROP TRIGGER reject_command_failure`)
+	if err := completeStorageStep(t.Context(), repository, run.ID, "light_on", completion); err != nil {
 		t.Fatal(err)
 	}
 	failed := retainedStorageRun(t, repository, record, run)
-	if automations.RunStateStatus(failed.State) != automations.RunFailed || len(failed.Executions) != 1 {
+	if automations.RunStateStatus(failed.State) != automations.RunFailed || len(failed.Executions) != 1 ||
+		runFailure(failed.State) == nil || *runFailure(failed.State) != "device_failed" {
 		t.Fatalf("failed Command did not atomically fail parent: %#v", failed)
+	}
+	command, ok := failed.Executions[0].Details.(automations.CommandExecutionDetails)
+	if !ok || !reflect.DeepEqual(command.State, completion.State) {
+		t.Fatalf("stored Command failure = %#v", failed.Executions[0])
 	}
 }
 
 func assertBranchOrphanRejected(t *testing.T, database *sql.DB) {
 	t.Helper()
 	if _, err := database.Exec(
-		`INSERT INTO automation_step_executions (run_id, step_id, sequence, kind, phase, started_at, completed_at, evidence_json) VALUES (?, 'route', 0, 'choose', 'succeeded', ?, ?, '{}')`,
-		newRunIDString(t),
-		migrationTimestamp,
-		migrationTimestamp,
-	); err == nil {
-		t.Fatal("decision orphan accepted")
+		`INSERT INTO automation_run_branch_decisions (run_id, step_id, position, decision_json)
+		VALUES (?, 'route', 0, '{"outcome":"no_match"}')`, newRunIDString(t),
+	); err == nil || !strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
+		t.Fatalf("orphan decision error = %v, want foreign key failure", err)
 	}
 }

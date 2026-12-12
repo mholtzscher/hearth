@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
 // reconciledRuntime starts one Adapter over the scripted connections and returns it with its dialer. The caller waits
@@ -469,64 +470,63 @@ func TestRuntimeStopsOnLiveObservationFailure(t *testing.T) {
 
 func TestRuntimeConnectionLossInvalidatesRoutesBeforeUnhealthy(t *testing.T) {
 	t.Parallel()
-	recorder := &runtimeRecorder{}
-	session := newRuntimeSession(recorder)
-	node := dimmerNodeFixture(23, "Hallway Dimmer")
-	connection := newFakeConnection(
-		recorder,
-		versionFixture(),
-		snapshotFixture(testHomeID, node),
-	)
-	release := make(chan struct{})
-	connection.setValueHook = func(
-		ctx context.Context,
-		_ int,
-		_ valueID,
-		_ json.RawMessage,
-	) (setValueStatus, error) {
-		select {
-		case <-release:
-		case <-ctx.Done():
+	synctest.Test(t, func(t *testing.T) {
+		recorder := &runtimeRecorder{}
+		session := newRuntimeSession(recorder)
+		node := dimmerNodeFixture(23, "Hallway Dimmer")
+		connection := newFakeConnection(
+			recorder,
+			versionFixture(),
+			snapshotFixture(testHomeID, node),
+		)
+		release := make(chan struct{})
+		connection.setValueHook = func(
+			ctx context.Context,
+			_ int,
+			_ valueID,
+			_ json.RawMessage,
+		) (setValueStatus, error) {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return setValueStatusSuccess, nil
 		}
-		return setValueStatusSuccess, nil
-	}
-	zwave, dialer := reconciledRuntime(t, session, connection)
-	waitForRoutesActivated(t, session)
+		zwave, dialer := reconciledRuntime(t, session, connection)
+		waitForRoutesActivated(t, session)
 
-	powerID := routeEntityID(testNodeID, "power")
-	command := commandFixture(powerID, `{"value":true}`, time.Now().Add(time.Minute))
-	firstResponder := newFakeResponder(recorder, session)
+		powerID := routeEntityID(testNodeID, "power")
+		command := commandFixture(powerID, `{"value":true}`, time.Now().Add(time.Minute))
+		firstResponder := newFakeResponder(recorder, session)
 
-	// The first Command occupies the node's FIFO slot; the second is queued and still unaccepted.
-	first := submitCommand(t, zwave, command, firstResponder)
-	waitFor(t, "first write", func() bool { return len(connection.recordedSetCalls()) == 1 })
-	secondResponder := newFakeResponder(recorder, session)
-	second := submitCommand(t, zwave, command, secondResponder)
-
-	connection.fail(errors.New("socket closed"))
-	for index, result := range []chan error{first, second} {
-		select {
-		case <-result:
-		case <-time.After(harnessTimeout):
-			t.Fatalf("Command %d did not respond", index)
+		// The first Command occupies the node's FIFO slot; the second is queued and still unaccepted.
+		first := submitCommand(t, zwave, command, firstResponder)
+		waitFor(t, "first write", func() bool { return len(connection.recordedSetCalls()) == 1 })
+		secondResponder := newFakeResponder(recorder, session)
+		second := enqueueCommand(t, zwave, command, secondResponder)
+		synctest.Wait()
+		secondResponder.requireNoResponse(t)
+		if got := len(connection.recordedSetCalls()); got != 1 {
+			t.Fatalf("writes before disconnect = %d, want 1", got)
 		}
-	}
 
-	waitFor(t, "unhealthy report", func() bool {
-		return recorder.has("health:unhealthy:" + externalSystemUnavailableReason)
+		connection.fail(errors.New("socket closed"))
+		for index, result := range []chan error{first, second} {
+			if err := awaitCommandHandler(t, result); err == nil {
+				t.Fatalf("Command %d did not return the generation failure", index)
+			}
+		}
+
+		waitFor(t, "unhealthy report", func() bool {
+			return recorder.has("health:unhealthy:" + externalSystemUnavailableReason)
+		})
+		firstResponder.RequireResponse(t, adaptertest.Unavailable)
+		secondResponder.RequireResponse(t, adaptertest.Unavailable)
+		unhealthy := recorder.firstIndex("health:unhealthy:")
+		assertOrdered(t, recorder.snapshot()[:unhealthy], "response:unavailable", "response:unavailable")
+		close(release)
+		waitFor(t, "reconnect dial", func() bool { return dialer.dialCount() >= 2 })
 	})
-	// The in-flight Command's rejection happens while the generation is invalidated, strictly before the unhealthy
-	// report.
-	assertNotBefore(t, recorder, "health:unhealthy:", "response:rejected")
-
-	for index, responder := range []*fakeResponder{firstResponder, secondResponder} {
-		if accepted, rejected, total := responderCounts(responder); accepted != 0 || rejected != 1 || total != 1 {
-			t.Fatalf("Command %d responses = accepted %d rejected %d total %d, want 0/1/1",
-				index, accepted, rejected, total)
-		}
-	}
-	close(release)
-	waitFor(t, "reconnect dial", func() bool { return dialer.dialCount() >= 2 })
 }
 
 func TestRuntimeReconnectsAndReconcilesFully(t *testing.T) {
@@ -634,9 +634,7 @@ func TestRuntimeStopsWithoutLeakingGoroutines(t *testing.T) {
 	case <-time.After(harnessTimeout):
 		t.Fatal("Command did not respond")
 	}
-	if accepted, _, _ := responderCounts(responder); accepted != 1 {
-		t.Fatalf("Command accepted = %d, want 1", accepted)
-	}
+	responder.RequireResponse(t, adaptertest.Accepted)
 
 	cancel()
 	select {
@@ -733,9 +731,7 @@ func TestRuntimeTopologyEventReconnectsAndReconcilesFullSnapshot(t *testing.T) {
 	); err != nil {
 		t.Fatalf("Command error: %v", err)
 	}
-	if accepted, rejected, total := responderCounts(responder); accepted != 1 || rejected != 0 || total != 1 {
-		t.Fatalf("responses = %d/%d/%d, want 1/0/1", accepted, rejected, total)
-	}
+	responder.RequireResponse(t, adaptertest.Accepted)
 }
 
 // A removed node's Entity must become unavailable after the new snapshot.
@@ -847,9 +843,7 @@ func TestRuntimeAssessedNodeUnknownReportsUnavailable(t *testing.T) {
 	), responder); err != nil {
 		t.Fatalf("unknown-node Command error: %v", err)
 	}
-	if accepted, rejected, total := responderCounts(responder); accepted != 0 || rejected != 1 || total != 1 {
-		t.Fatalf("unknown-node Command responses = %d/%d/%d, want 0/1/1", accepted, rejected, total)
-	}
+	responder.RequireResponse(t, adaptertest.Unavailable)
 	if got := len(connection.recordedSetCalls()); got != 0 {
 		t.Fatalf("unknown-node writes = %d, want 0", got)
 	}
@@ -881,9 +875,7 @@ func TestRuntimeDeadSnapshotDoesNotInstallCommandRoutes(t *testing.T) {
 	), responder); err != nil {
 		t.Fatalf("dead-node Command error: %v", err)
 	}
-	if accepted, rejected, total := responderCounts(responder); accepted != 0 || rejected != 1 || total != 1 {
-		t.Fatalf("dead-node Command responses = %d/%d/%d, want 0/1/1", accepted, rejected, total)
-	}
+	responder.RequireResponse(t, adaptertest.Unavailable)
 	if got := len(connection.recordedSetCalls()); got != 0 {
 		t.Fatalf("dead-node writes = %d, want 0", got)
 	}
@@ -907,9 +899,7 @@ func TestRuntimeDeadEventClearsRoutesBeforeReconnect(t *testing.T) {
 	), responder); err != nil {
 		t.Fatalf("Command after dead Event: %v", err)
 	}
-	if accepted, rejected, total := responderCounts(responder); accepted != 0 || rejected != 1 || total != 1 {
-		t.Fatalf("post-dead Command responses = %d/%d/%d, want 0/1/1", accepted, rejected, total)
-	}
+	responder.RequireResponse(t, adaptertest.Unavailable)
 	if got := len(connection.recordedSetCalls()); got != 0 {
 		t.Fatalf("writes after dead Event = %d, want 0", got)
 	}

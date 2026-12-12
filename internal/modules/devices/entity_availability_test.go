@@ -10,8 +10,9 @@ import (
 const testAvailabilityRequestID = "avl_01890f47-7a6b-7c4d-8e9f-0123456789ab"
 
 type availabilityServiceRepository struct {
-	write AvailabilityBatchWrite
-	calls int
+	write   AvailabilityBatchWrite
+	receipt time.Time
+	calls   int
 }
 
 func (repository *availabilityServiceRepository) ReportEntityAvailability(
@@ -20,7 +21,7 @@ func (repository *availabilityServiceRepository) ReportEntityAvailability(
 ) (time.Time, error) {
 	repository.calls++
 	repository.write = write
-	return write.ReportedAt, nil
+	return repository.receipt, nil
 }
 
 func TestReportEntityAvailabilityAllowsReadinessPauseAndOwnsInput(t *testing.T) {
@@ -30,11 +31,13 @@ func TestReportEntityAvailabilityAllowsReadinessPauseAndOwnsInput(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository := &availabilityServiceRepository{}
+	source := now.Add(-2 * time.Minute)
+	receipt := now.Add(-time.Minute) // A retry returns the original report time.
+	repository := &availabilityServiceRepository{receipt: receipt}
 	service := newTestService(repository, nil, nil, Dependencies{Now: func() time.Time { return now }})
 	reports := []EntityAvailabilityReport{{
 		EntityID: entityID, Status: EntityAvailabilityUnavailable,
-		SourceObservedAt: now.In(time.FixedZone("offset", 2*60*60)),
+		SourceObservedAt: source.In(time.FixedZone("offset", 2*60*60)),
 		Reason:           &HealthReason{Code: "adapter.some-other-software.entity_unavailable"},
 	}}
 
@@ -44,14 +47,19 @@ func TestReportEntityAvailabilityAllowsReadinessPauseAndOwnsInput(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reportedAt.Equal(now) || repository.calls != 1 ||
+	if !reportedAt.Equal(receipt) || repository.calls != 1 ||
 		repository.write.RequestID != testAvailabilityRequestID ||
 		repository.write.AdapterID != "simulator" || repository.write.RuntimeID != testRuntimeID ||
 		!repository.write.ReportedAt.Equal(now) ||
-		len(repository.write.Reports) != 1 || repository.write.Reports[0].SourceObservedAt.Location() != time.UTC {
+		len(repository.write.Reports) != 1 {
 		t.Fatalf("availability write = %#v, reported at %v", repository.write, reportedAt)
 	}
 
+	report := repository.write.Reports[0]
+	if report.EntityID != entityID || report.Status != EntityAvailabilityUnavailable ||
+		!report.SourceObservedAt.Equal(source) || report.SourceObservedAt.Location() != time.UTC {
+		t.Fatalf("forwarded report = %#v", report)
+	}
 	reports[0].Reason.Code = "hearth.changed"
 	if repository.write.Reports[0].Reason.Code != "adapter.some-other-software.entity_unavailable" {
 		t.Fatal("repository availability write aliases caller input")
@@ -65,8 +73,6 @@ func TestReportEntityAvailabilityRejectsMalformedBatchesBeforePersistence(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository := &availabilityServiceRepository{}
-	service := newTestService(repository, nil, nil, Dependencies{Now: func() time.Time { return now }})
 	valid := EntityAvailabilityReport{
 		EntityID: entityID, Status: EntityAvailabilityAvailable, SourceObservedAt: now,
 	}
@@ -95,14 +101,16 @@ func TestReportEntityAvailabilityRejectsMalformedBatchesBeforePersistence(t *tes
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
+			repository := &availabilityServiceRepository{}
+			service := newTestService(repository, nil, nil, Dependencies{Now: func() time.Time { return now }})
 			if _, reportErr := service.ReportEntityAvailability(
 				context.Background(), testAvailabilityRequestID, "simulator", testRuntimeID, test.reports,
 			); !errors.Is(reportErr, ErrInvalidAvailabilityRequest) {
 				t.Fatalf("malformed availability batch error = %v", reportErr)
 			}
+			if repository.calls != 0 {
+				t.Fatalf("repository calls = %d, want 0", repository.calls)
+			}
 		})
-	}
-	if repository.calls != 0 {
-		t.Fatalf("repository calls = %d, want 0", repository.calls)
 	}
 }

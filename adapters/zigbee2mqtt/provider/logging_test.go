@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
 // captureHandler is a minimal slog handler for asserting structured records.
@@ -455,52 +455,22 @@ func TestCommandRefreshFailureOmitsErrorText(t *testing.T) {
 	recorder := &runtimeRecorder{}
 	session := newFakeSession(recorder)
 	z2m := newCaptureAdapter(t, session, handler, &fakeDialer{})
-	startCoordinator(t, z2m)
-	connection := newFakeConnection(recorder)
-	device := mustDiscoveredFixtureDevice(t, "bridge-devices-3rcb01057z.json")
-	binding := adapter.Binding{BindingKey: device.Registration.BindingKey, DeviceID: "dev-test"}
-	for _, entity := range device.Entities {
-		binding.Entities = append(binding.Entities, adapter.EntityBinding{
-			Key:      entity.Descriptor.Key,
-			EntityID: "entity-" + entity.Descriptor.Key,
-			Enabled:  true,
-		})
-	}
-	runtime, err := runtimeDeviceFromBinding(device, binding)
-	if err != nil {
-		t.Fatal(err)
-	}
-	routes := make(map[string]commandRoute)
-	for _, entity := range runtime.entities {
-		routes[entity.entityID] = commandRoute{
-			entityID: entity.entityID, ieeeAddress: runtime.ieeeAddress, friendlyName: runtime.friendly,
-			entity: entity, connectionGeneration: 1,
-		}
-	}
-	activation := make(chan routeActivationResult, 1)
-	z2m.runtimeEvents <- routesActivated{
-		generation: 1,
-		connection: connection,
-		disconnect: func(error) {},
-		snapshot:   routeSnapshot{routes: routes, devices: map[string]runtimeDevice{runtime.friendly: runtime}},
-		result:     activation,
-	}
-	if result := <-activation; result.err != nil {
-		t.Fatal(result.err)
-	}
+	_, connection, runtime := activateCommandFixture(t, z2m, recorder, "bridge-devices-3rcb01057z.json")
 	connection.onPublish = func(_ context.Context, _ *fakeConnection, topic string, _ []byte) error {
 		if strings.HasSuffix(topic, "/get") {
 			return errors.New("publish zigbee2mqtt/" + runtime.friendly + "/get: " + refreshSentinel)
 		}
 		return nil
 	}
-	if err = z2m.HandleCommand(
+	responder := newFakeResponder(session)
+	if err := z2m.HandleCommand(
 		context.Background(),
 		testCommand(runtime.entities[0].entityID, `{"value":true}`),
-		newFakeResponder(recorder, session),
+		responder,
 	); err != nil {
 		t.Fatal(err)
 	}
+	responder.RequireResponse(t, adaptertest.Accepted)
 	waitForCapture(t, handler, func() bool {
 		return handler.count(slog.LevelWarn, "adapter.command_refresh_failed") == 1
 	})

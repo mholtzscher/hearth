@@ -1,10 +1,34 @@
 import { describe, expect, it } from "vitest";
 
 import examples from "../../../../../contracts/views/v1/examples.json";
+import sizeCases from "../../../../../contracts/views/v1/size-cases.json";
 import { parseDefinition, readDefinition } from "./compatibility";
 
 describe("view contracts", () => {
   it.each(examples)("$name", ({ definition, valid }) => {
+    expect(parseDefinition(definition) !== null).toBe(valid);
+  });
+
+  it.each(sizeCases)("$name", ({ counts, suffix, bytes, valid }) => {
+    const children = [..."abcdefghi"].slice(0, counts.length);
+    const notes = counts.map((count, i) => {
+      const text = "🌡".repeat(count) + (i === counts.length - 1 ? suffix : "");
+      return [children[i], { type: "Note", props: { text } }];
+    });
+    const definition = {
+      schema_version: 1,
+      catalog_version: "hearth.dashboard/v1",
+      title: "Size",
+      spec: {
+        root: "root",
+        elements: {
+          root: { type: "Stack", props: { gap: "small" }, children },
+          ...Object.fromEntries(notes),
+        },
+      },
+    };
+    const encoded = new TextEncoder().encode(JSON.stringify(definition));
+    expect(encoded).toHaveLength(bytes);
     expect(parseDefinition(definition) !== null).toBe(valid);
   });
 

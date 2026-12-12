@@ -3,12 +3,16 @@
 package simulator_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -128,11 +132,10 @@ func controlEventDevice() scripted.DeviceSpec {
 	}
 }
 
-// startControlServer runs the control channel on addr against a runtime built
+// startControlServer runs the control channel against a runtime built
 // from devices. Every Entity gets the Entity ID "ent_" + its key.
 func startControlServer(
 	t *testing.T,
-	addr string,
 	devices []scripted.DeviceSpec,
 ) (*controlFakeSession, string) {
 	t.Helper()
@@ -155,62 +158,110 @@ func startControlServer(
 	if attachErr := runtime.Attach(bindings); attachErr != nil {
 		t.Fatal(attachErr)
 	}
-	if initErr := runtime.Initialize(context.Background()); initErr != nil {
+	if initErr := runtime.Initialize(t.Context()); initErr != nil {
 		t.Fatal(initErr)
 	}
-	ctx, stop := context.WithCancel(context.Background())
-	t.Cleanup(stop)
-	go func() {
-		_ = appsimulator.ServeControl(ctx, addr, runtime, nil)
-	}()
-	base := "http://" + addr
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		response, getErr := http.Get(base + "/v1/sim/entities")
-		if getErr == nil {
-			_, _ = io.Copy(io.Discard, response.Body)
-			response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				return session, base
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("control channel did not start")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	base := serveControl(t, func(ctx context.Context, addr string, logger *slog.Logger) error {
+		return appsimulator.ServeControl(ctx, addr, runtime, logger)
+	})
+	return session, base
 }
 
-//nolint:unparam // Path is retained for other control GET endpoints.
-func controlGet(t *testing.T, base, path string) (int, []byte) {
+type controlListenerLog struct {
+	slog.Handler
+
+	ready chan string
+}
+
+func (controlListenerLog) Enabled(context.Context, slog.Level) bool { return true }
+
+func (log controlListenerLog) Handle(_ context.Context, record slog.Record) error {
+	var event, address string
+	record.Attrs(func(attr slog.Attr) bool {
+		switch attr.Key {
+		case "event":
+			event = attr.Value.String()
+		case "address":
+			address = attr.Value.String()
+		}
+		return true
+	})
+	if event == "simulator.control_listening" {
+		log.ready <- address
+	}
+	return nil
+}
+
+func serveControl(t *testing.T, serve func(context.Context, string, *slog.Logger) error) string {
 	t.Helper()
-	response, getErr := http.Get(base + path)
-	if getErr != nil {
-		t.Fatal(getErr)
+	ctx, cancel := context.WithCancel(t.Context())
+	ready := make(chan string, 1)
+	logger := slog.New(controlListenerLog{Handler: slog.DiscardHandler, ready: ready})
+	done := make(chan struct{})
+	var serveErr error
+	go func() {
+		defer close(done)
+		serveErr = serve(ctx, "127.0.0.1:0", logger)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+			if serveErr != nil {
+				t.Errorf("serve control: %v", serveErr)
+			}
+		case <-time.After(10 * time.Second):
+			t.Error("control server did not stop")
+		}
+	})
+	select {
+	case address := <-ready:
+		return "http://" + address
+	case <-done:
+		t.Fatalf("control server exited before listening: %v", serveErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("control server did not announce its address")
 	}
-	defer response.Body.Close()
-	body, readErr := io.ReadAll(response.Body)
-	if readErr != nil {
-		t.Fatal(readErr)
+	return ""
+}
+
+func controlList(t *testing.T, base string) []byte {
+	t.Helper()
+	status, body := controlRequest(t, http.MethodGet, base+"/v1/sim/entities", "")
+	if status != http.StatusOK {
+		t.Fatalf("list status = %d, body %s", status, body)
 	}
-	return response.StatusCode, body
+	return body
 }
 
 func controlPost(t *testing.T, base, path, body string) (int, []byte) {
 	t.Helper()
-	response, postErr := http.Post(base+path, "application/json", strings.NewReader(body))
-	if postErr != nil {
-		t.Fatal(postErr)
+	return controlRequest(t, http.MethodPost, base+path, body)
+}
+
+func controlRequest(t *testing.T, method, url, body string) (int, []byte) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if method == http.MethodPost {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	payload, readErr := io.ReadAll(response.Body)
-	if readErr != nil {
-		t.Fatal(readErr)
+	payload, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return response.StatusCode, payload
 }
 
-//nolint:gocognit // Checks inventory ownership and publication routing in one scenario.
 func TestControlChannelRoutesAcrossAdapters(t *testing.T) {
 	t.Parallel()
 	runtimes := make(map[string]*scripted.Runtime)
@@ -227,45 +278,36 @@ func TestControlChannelRoutesAcrossAdapters(t *testing.T) {
 		}}); attachErr != nil {
 			t.Fatal(attachErr)
 		}
-		if initializeErr := runtime.Initialize(context.Background()); initializeErr != nil {
+		if initializeErr := runtime.Initialize(t.Context()); initializeErr != nil {
 			t.Fatal(initializeErr)
 		}
 		runtimes[id], sessions[id] = runtime, session
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	base := "http://127.0.0.1:18091"
-	go func() { _ = appsimulator.ServeAdapterControl(ctx, "127.0.0.1:18091", runtimes, nil) }()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		response, err := http.Get(base + "/v1/sim/entities")
-		if err == nil {
-			response.Body.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("multi-adapter control listener did not start")
-		}
-		time.Sleep(20 * time.Millisecond)
+	base := serveControl(t, func(ctx context.Context, addr string, logger *slog.Logger) error {
+		return appsimulator.ServeAdapterControl(ctx, addr, runtimes, logger)
+	})
+	body := controlList(t, base)
+	var inventory []struct {
+		AdapterID string `json:"adapter_id"`
+		EntityID  string `json:"entity_id"`
 	}
-	_, body := controlGet(t, base, "/v1/sim/entities")
-	var inventory []map[string]json.RawMessage
 	if err := json.Unmarshal(body, &inventory); err != nil {
 		t.Fatal(err)
 	}
-	if len(inventory) != 2 {
-		t.Fatalf("inventory = %s, want both adapters", body)
-	}
+	want := map[string]string{"healthy": "ent_healthy", "faulted": "ent_faulted"}
 	for _, entry := range inventory {
-		var id, entityID string
-		_ = json.Unmarshal(entry["adapter_id"], &id)
-		_ = json.Unmarshal(entry["entity_id"], &entityID)
-		if entityID != "ent_"+id || (id != "healthy" && id != "faulted") {
-			t.Fatalf("incorrect adapter ownership: %s", body)
+		id, ok := want[entry.AdapterID]
+		if !ok || entry.EntityID != id {
+			t.Fatalf("unexpected or duplicate adapter ownership: %s", body)
 		}
+		delete(want, entry.AdapterID)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing inventory entries %v: %s", want, body)
 	}
 	status, published := controlPost(t, base, "/v1/sim/entities/ent_faulted/publish", `{"value":false}`)
-	if status != http.StatusOK || !strings.Contains(string(published), `"adapter_id":"faulted"`) {
+	result := decodeControlPublish(t, published)
+	if status != http.StatusOK || result.AdapterID != "faulted" || result.EntityID != "ent_faulted" {
 		t.Fatalf("faulted adapter publish: status=%d body=%s", status, published)
 	}
 	if len(sessions["faulted"].issuedObservationIDs()) != 2 || len(sessions["healthy"].issuedObservationIDs()) != 1 {
@@ -276,6 +318,7 @@ func TestControlChannelRoutesAcrossAdapters(t *testing.T) {
 // controlPublishBody decodes a control publish response. The ID fields are
 // pointers so a test can tell an absent field from an empty one.
 type controlPublishBody struct {
+	AdapterID     string          `json:"adapter_id"`
 	BindingKey    string          `json:"binding_key"`
 	Key           string          `json:"key"`
 	EntityID      string          `json:"entity_id"`
@@ -339,63 +382,13 @@ func decodeControlObject(t *testing.T, label string, body []byte) map[string]jso
 	return decoded
 }
 
-func TestControlChannelListsPublishesAndPauses(t *testing.T) {
-	t.Parallel()
-	_, base := startControlServer(t, "127.0.0.1:18081", []scripted.DeviceSpec{controlPowerDevice()})
-	status, body := controlGet(t, base, "/v1/sim/entities")
-	if status != http.StatusOK {
-		t.Fatalf("list status = %d, body %s", status, body)
-	}
-	var entities []scripted.EntityInfo
-	if err := json.Unmarshal(body, &entities); err != nil {
-		t.Fatal(err)
-	}
-	if len(entities) != 1 || entities[0].EntityID != "ent_power" || string(entities[0].Current) != "true" {
-		t.Fatalf("entities = %s, want one power Entity with current true", body)
-	}
-	status, body = controlPost(t, base, "/v1/sim/entities/ent_power/publish", `{"value":false}`)
-	if status != http.StatusOK {
-		t.Fatalf("publish status = %d, body %s", status, body)
-	}
-	published := decodeControlPublish(t, body)
-	if string(published.Current) != "false" {
-		t.Fatalf("published current = %s, want false", published.Current)
-	}
-	status, _ = controlPost(t, base, "/v1/sim/entities/ent_power/pause", "")
-	if status != http.StatusOK {
-		t.Fatalf("pause status = %d", status)
-	}
-	status, body = controlGet(t, base, "/v1/sim/entities")
-	if status != http.StatusOK {
-		t.Fatal("list after pause failed")
-	}
-	if err := json.Unmarshal(body, &entities); err != nil {
-		t.Fatal(err)
-	}
-	if !entities[0].Paused {
-		t.Fatal("Entity is not paused after pause")
-	}
-	status, _ = controlPost(t, base, "/v1/sim/entities/ent_power/resume", "")
-	if status != http.StatusOK {
-		t.Fatalf("resume status = %d", status)
-	}
-	status, body = controlPost(t, base, "/v1/sim/entities/ent_missing/publish", `{"value":true}`)
-	if status != http.StatusNotFound {
-		t.Fatalf("unknown Entity publish status = %d, body %s, want 404", status, body)
-	}
-	status, body = controlPost(t, base, "/v1/sim/entities/ent_power/publish", `{"value":"on"}`)
-	if status != http.StatusBadRequest {
-		t.Fatalf("invalid value publish status = %d, body %s, want 400", status, body)
-	}
-}
-
 // TestControlPublishReturnsSessionIssuedObservationID protects that a State
 // publish response keeps the flat snapshot fields and adds exactly the
 // Observation ID the Session issued for that publication, so consecutive
 // publishes differ.
 func TestControlPublishReturnsSessionIssuedObservationID(t *testing.T) {
 	t.Parallel()
-	session, base := startControlServer(t, "127.0.0.1:18082", []scripted.DeviceSpec{controlPowerDevice()})
+	session, base := startControlServer(t, []scripted.DeviceSpec{controlPowerDevice()})
 	status, body := controlPost(t, base, "/v1/sim/entities/ent_power/publish", `{"value":false}`)
 	if status != http.StatusOK {
 		t.Fatalf("publish status = %d, body %s", status, body)
@@ -445,7 +438,7 @@ func TestControlPublishReturnsSessionIssuedObservationID(t *testing.T) {
 // the response adds exactly the Entity Event ID the Session issued.
 func TestControlPublishReturnsSessionIssuedEventID(t *testing.T) {
 	t.Parallel()
-	session, base := startControlServer(t, "127.0.0.1:18083", []scripted.DeviceSpec{controlEventDevice()})
+	session, base := startControlServer(t, []scripted.DeviceSpec{controlEventDevice()})
 	status, body := controlPost(t, base, "/v1/sim/entities/ent_events/publish", `{"name":"single_press"}`)
 	if status != http.StatusOK {
 		t.Fatalf("publish status = %d, body %s", status, body)
@@ -493,7 +486,8 @@ func TestControlPublishReturnsSessionIssuedEventID(t *testing.T) {
 // when the Session minted one before failing.
 func TestControlPublishErrorsCarryNoPublicationIDs(t *testing.T) {
 	t.Parallel()
-	session, base := startControlServer(t, "127.0.0.1:18084", []scripted.DeviceSpec{controlPowerDevice()})
+	session, base := startControlServer(t, []scripted.DeviceSpec{controlPowerDevice()})
+	before := session.issuedObservationIDs()
 	cases := []struct {
 		label  string
 		path   string
@@ -511,6 +505,10 @@ func TestControlPublishErrorsCarryNoPublicationIDs(t *testing.T) {
 				testCase.label, status, body, testCase.status)
 		}
 		assertNoPublicationIDKeys(t, testCase.label, body)
+		if issued := session.issuedObservationIDs(); !slices.Equal(issued, before) {
+			t.Fatalf("%s reached the Session: IDs before %v, after %v", testCase.label, before, issued)
+		}
+		assertPowerList(t, base, false)
 	}
 
 	session.failPublishes(errors.New("jetstream unavailable"))
@@ -520,8 +518,8 @@ func TestControlPublishErrorsCarryNoPublicationIDs(t *testing.T) {
 	}
 	assertNoPublicationIDKeys(t, "publisher failure", body)
 	issued := session.issuedObservationIDs()
-	if len(issued) == 0 || issued[len(issued)-1] == "" {
-		t.Fatal("fake Session minted no Observation ID before failing, so the test proves nothing")
+	if len(issued) != len(before)+1 || issued[len(before)] == "" || slices.Contains(before, issued[len(before)]) {
+		t.Fatalf("failed publish must mint one new Observation ID: before %v, after %v", before, issued)
 	}
 }
 
@@ -533,14 +531,19 @@ func TestControlPublishErrorsCarryNoPublicationIDs(t *testing.T) {
 // the Session, so the broker sees no such event.
 func TestControlEventPublishErrorsCarryNoPublicationIDs(t *testing.T) {
 	t.Parallel()
-	session, base := startControlServer(t, "127.0.0.1:18086", []scripted.DeviceSpec{controlEventDevice()})
+	session, base := startControlServer(t, []scripted.DeviceSpec{controlEventDevice()})
+	initial := controlList(t, base)
+	before := session.issuedEventIDs()
 	status, body := controlPost(t, base, "/v1/sim/entities/ent_events/publish", `{"name":"triple_press"}`)
 	if status != http.StatusBadRequest {
 		t.Fatalf("unsupported event name status = %d, body %s, want 400", status, body)
 	}
 	assertNoPublicationIDKeys(t, "unsupported event name", body)
-	if issued := session.issuedEventIDs(); len(issued) != 0 {
-		t.Fatalf("unsupported event name reached the Session: issued %v", issued)
+	if issued := session.issuedEventIDs(); !slices.Equal(issued, before) {
+		t.Fatalf("unsupported event name reached the Session: IDs before %v, after %v", before, issued)
+	}
+	if after := controlList(t, base); !bytes.Equal(initial, after) {
+		t.Fatalf("unsupported event changed the snapshot: before %s, after %s", initial, after)
 	}
 
 	session.failPublishes(errors.New("jetstream unavailable"))
@@ -550,21 +553,14 @@ func TestControlEventPublishErrorsCarryNoPublicationIDs(t *testing.T) {
 	}
 	assertNoPublicationIDKeys(t, "event publisher failure", body)
 	issued := session.issuedEventIDs()
-	if len(issued) == 0 || issued[len(issued)-1] == "" {
-		t.Fatal("fake Session minted no Entity Event ID before failing, so the test proves nothing")
+	if len(issued) != len(before)+1 || issued[len(before)] == "" || slices.Contains(before, issued[len(before)]) {
+		t.Fatalf("failed publish must mint one new Event ID: before %v, after %v", before, issued)
 	}
 }
 
-// TestControlListPauseResumeCarryNoPublicationIDs protects that the unchanged
-// list, pause, and resume endpoints keep the flat snapshot shape and publish
-// nothing.
-func TestControlListPauseResumeCarryNoPublicationIDs(t *testing.T) {
-	t.Parallel()
-	session, base := startControlServer(t, "127.0.0.1:18085", []scripted.DeviceSpec{controlPowerDevice()})
-	status, body := controlGet(t, base, "/v1/sim/entities")
-	if status != http.StatusOK {
-		t.Fatalf("list status = %d, body %s", status, body)
-	}
+func assertPowerList(t *testing.T, base string, paused bool) {
+	t.Helper()
+	body := controlList(t, base)
 	var rows []map[string]json.RawMessage
 	if err := json.Unmarshal(body, &rows); err != nil {
 		t.Fatalf("list body %s is not a JSON array: %v", body, err)
@@ -573,8 +569,21 @@ func TestControlListPauseResumeCarryNoPublicationIDs(t *testing.T) {
 		t.Fatalf("list body %s has %d rows, want 1", body, len(rows))
 	}
 	assertControlSnapshotShape(t, "list snapshot", rows[0])
+	if string(rows[0]["entity_id"]) != `"ent_power"` || string(rows[0]["current"]) != "true" ||
+		string(rows[0]["paused"]) != strconv.FormatBool(paused) {
+		t.Fatalf("want ent_power with current true and paused %t, got %s", paused, body)
+	}
+}
 
-	status, body = controlPost(t, base, "/v1/sim/entities/ent_power/pause", "")
+// TestControlListPauseResumeCarryNoPublicationIDs protects that the unchanged
+// list, pause, and resume endpoints keep the flat snapshot shape and publish
+// nothing.
+func TestControlListPauseResumeCarryNoPublicationIDs(t *testing.T) {
+	t.Parallel()
+	session, base := startControlServer(t, []scripted.DeviceSpec{controlPowerDevice()})
+	assertPowerList(t, base, false)
+
+	status, body := controlPost(t, base, "/v1/sim/entities/ent_power/pause", "")
 	if status != http.StatusOK {
 		t.Fatalf("pause status = %d, body %s", status, body)
 	}
@@ -583,6 +592,7 @@ func TestControlListPauseResumeCarryNoPublicationIDs(t *testing.T) {
 		t.Fatalf("pause body %s does not report paused true", body)
 	}
 	assertControlSnapshotShape(t, "pause body", paused)
+	assertPowerList(t, base, true)
 
 	status, body = controlPost(t, base, "/v1/sim/entities/ent_power/resume", "")
 	if status != http.StatusOK {
@@ -593,6 +603,7 @@ func TestControlListPauseResumeCarryNoPublicationIDs(t *testing.T) {
 		t.Fatalf("resume body %s does not report paused false", body)
 	}
 	assertControlSnapshotShape(t, "resume body", resumed)
+	assertPowerList(t, base, false)
 
 	if issued := session.issuedObservationIDs(); len(issued) != 1 {
 		t.Fatalf("list, pause, and resume published %d Observations, want the Initialize one only", len(issued))

@@ -5,40 +5,12 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
-
-// recordingResponder is a fake command Responder.
-type recordingResponder struct {
-	mutex       sync.Mutex
-	unavailable []string
-	rejected    []string
-}
-
-// Accept implements adapter.Responder.
-func (*recordingResponder) Accept() (adapter.CommandEvidence, error) {
-	return nil, errors.New("unexpected command acceptance")
-}
-
-// Reject implements adapter.Responder.
-func (responder *recordingResponder) Reject(message string) error {
-	responder.mutex.Lock()
-	defer responder.mutex.Unlock()
-	responder.rejected = append(responder.rejected, message)
-	return nil
-}
-
-// RejectUnavailable implements adapter.Responder.
-func (responder *recordingResponder) RejectUnavailable(message string) error {
-	responder.mutex.Lock()
-	defer responder.mutex.Unlock()
-	responder.unavailable = append(responder.unavailable, message)
-	return nil
-}
 
 // TestNewValidatesConfiguration protects the adapter-package invariants a
 // direct caller needs, and that no validation diagnostic repeats the topic,
@@ -164,20 +136,15 @@ func TestHandleUnexpectedCommandRejectsUnavailable(t *testing.T) {
 	t.Parallel()
 
 	harness := newRuntimeHarness(t, nil)
-	responder := &recordingResponder{}
+	responder := &adaptertest.Responder{}
 	err := harness.adapter.HandleUnexpectedCommand(t.Context(), adapter.Command{
 		EntityID: "ent-anything", OperationName: "set",
 	}, responder)
 	if err != nil {
 		t.Fatalf("HandleUnexpectedCommand: %v", err)
 	}
-	responder.mutex.Lock()
-	defer responder.mutex.Unlock()
-	if len(responder.unavailable) != 1 {
-		t.Fatalf("unavailable rejections = %d, want exactly one", len(responder.unavailable))
-	}
-	if len(responder.rejected) != 0 {
-		t.Fatalf("plain rejections = %d, want none", len(responder.rejected))
+	if message := responder.RequireResponse(t, adaptertest.Unavailable); message != "Ecowitt Entities are read-only" {
+		t.Fatalf("unexpected read-only message: %q", message)
 	}
 	if published := harness.session.published(); len(published) != 0 {
 		t.Fatalf("command handling published %d Observations", len(published))

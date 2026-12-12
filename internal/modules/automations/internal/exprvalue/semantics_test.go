@@ -3,8 +3,8 @@ package exprvalue_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -49,6 +49,7 @@ func TestNativeSemantics(t *testing.T) {
 		`let target = 2; {value: target ** 3}`: `{"value":8}`,
 		`map(filter([{rain: true, temperature: 4}, {rain: false, temperature: 7}], {.rain}), {.temperature})`: `[4]`,
 		`all([1, 2], {# > 0})`: `true`, `map([5, 7], {#index + #})`: `[5,8]`,
+		`map(map([1], {#}), {#})`:                  `[1]`,
 		`all([1], {all([1], {all([1], {true})})})`: `true`,
 		`int("2") + float("2.5")`:                  `4.5`, `upper("hello")`: `"HELLO"`,
 		`split("a,b", ",")`: `["a","b"]`, `1..3`: `[1,2,3]`,
@@ -83,31 +84,41 @@ func TestInitialEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = exprvalue.Evaluate(
+	value, err := exprvalue.Evaluate(
 		program,
 		exprvalue.Environment{Run: map[string]any{"id": "r"}, Trigger: map[string]any{"kind": "manual"}},
 	)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || string(value.JSON) != `{"id":"r","kind":"manual"}` {
+		t.Fatalf("initial roots = %s, %v", value.JSON, err)
 	}
 }
 
 func TestExactJSONIngress(t *testing.T) {
 	t.Parallel()
-	for raw, want := range map[string]any{
-		`9223372036854775807`: int64(math.MaxInt64), `-9223372036854775808`: int64(math.MinInt64),
-		`9007199254740993`: int64(9007199254740993), `1.0`: float64(1), `1e3`: float64(1000),
-		`1.5`: float64(1.5), `0e1000000000`: float64(0), `1.2300`: float64(1.23),
-		`9007199254740993.0`: float64(9007199254740992), `9.007199254740993e15`: float64(9007199254740992),
-		`9223372036854775808.0`: float64(9223372036854775808),
+	for _, test := range []struct {
+		raw  string
+		data any
+		want string
+	}{
+		{`9223372036854775807`, int64(math.MaxInt64), `9223372036854775807`},
+		{`-9223372036854775808`, int64(math.MinInt64), `-9223372036854775808`},
+		{`9007199254740993`, int64(9007199254740993), `9007199254740993`},
+		{`1.0`, float64(1), `1`},
+		{`1e3`, float64(1000), `1000`},
+		{`1.5`, float64(1.5), `1.5`},
+		{`0e1000000000`, float64(0), `0`},
+		{`1.2300`, float64(1.23), `1.23`},
+		{`9007199254740993.0`, float64(9007199254740992), `9007199254740992`},
+		{`9.007199254740993e15`, float64(9007199254740992), `9007199254740992`},
+		{`9223372036854775808.0`, float64(9223372036854775808), `9223372036854776000`},
 	} {
-		value, err := exprvalue.DecodeValue(json.RawMessage(raw))
-		if err != nil || !reflect.DeepEqual(value.Data, want) {
-			t.Fatalf("decode %s = %#v, %v", raw, value.Data, err)
+		value, err := exprvalue.DecodeValue(json.RawMessage(test.raw))
+		if err != nil || value.Data != test.data || string(value.JSON) != test.want {
+			t.Fatalf("decode %s = %T %v, JSON %s, %v", test.raw, value.Data, value.Data, value.JSON, err)
 		}
 		result := evaluate(t, `vars.n`, map[string]any{"n": value.Data})
-		if !reflect.DeepEqual(result.Data, want) || string(result.JSON) != string(value.JSON) {
-			t.Fatalf("lost numeric type/value: %+v", result)
+		if result.Data != test.data || string(result.JSON) != test.want {
+			t.Fatalf("evaluate %s = %T %v, JSON %s", test.raw, result.Data, result.Data, result.JSON)
 		}
 	}
 	for _, raw := range []string{`9223372036854775808`, `-9223372036854775809`, `1e1000000000`, `1e-1000000000`, `1e-400`, `1e309`, `NaN`, `01`, `1 2`, `{"x":1,"x":2}`, `{"a":{"x":1,"x":2}}`} {
@@ -144,11 +155,13 @@ func TestOwnershipAndConcurrentReuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
-	for range 16 {
+	for i := range 16 {
 		wg.Go(func() {
-			got, evalErr := exprvalue.Evaluate(program, exprvalue.Environment{Vars: vars})
-			if evalErr != nil || string(got.JSON) != `[8]` {
-				t.Errorf("concurrent result: %s %v", got.JSON, evalErr)
+			workerVars := map[string]any{"array": []any{map[string]any{"value": int64(i)}}}
+			want := fmt.Sprintf("[%d]", i+1)
+			got, evalErr := exprvalue.Evaluate(program, exprvalue.Environment{Vars: workerVars})
+			if evalErr != nil || string(got.JSON) != want {
+				t.Errorf("concurrent result: %s %v; want %s", got.JSON, evalErr, want)
 			}
 		})
 	}
@@ -164,22 +177,23 @@ func TestCompileFailureSpansUseBytes(t *testing.T) {
 	source := `"é" == "é" ? unknown : nil`
 	_, err := exprvalue.Compile(source)
 	failure := failureCode(t, err, "expression_type")
-	if failure.Start < 0 || failure.End > len(source) || failure.Start >= failure.End ||
-		!strings.Contains(source[failure.Start:failure.End], "unknown") {
-		t.Fatalf("invalid byte span: %+v", failure)
+	if !failure.Located || failure.Start != 15 || failure.End != 22 {
+		t.Fatalf("invalid byte span: %+v", *failure)
 	}
 }
 
 func TestMalformedCorpus(t *testing.T) {
 	t.Parallel()
-	for _, raw := range []string{"", "{", "[", "null x", "\xff", `{"x":}`, `[1,]`} {
-		if _, err := exprvalue.DecodeValue(json.RawMessage(raw)); err == nil {
-			t.Fatalf("accepted malformed JSON %q", raw)
-		}
+	for _, raw := range []string{"", "{", "[", "null x", "\"\xff\"", `{"x":}`, `[1,]`} {
+		_, err := exprvalue.DecodeValue(json.RawMessage(raw))
+		failureCode(t, err, "expression_value_invalid")
 	}
-	for _, source := range []string{"", "  ", "\xff", "(", "[", "vars[", "all([], {", strings.Repeat("(", 100) + "1"} {
-		if _, err := exprvalue.Compile(source); err == nil {
-			t.Fatalf("accepted malformed expression %q", source)
-		}
+	for _, source := range []string{"", "  ", "\xff"} {
+		_, err := exprvalue.Compile(source)
+		failureCode(t, err, "expression_value_invalid")
+	}
+	for _, source := range []string{"(", "[", "vars[", "all([], {", strings.Repeat("(", 100) + "1"} {
+		_, err := exprvalue.Compile(source)
+		failureCode(t, err, "expression_type")
 	}
 }

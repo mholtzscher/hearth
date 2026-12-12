@@ -20,15 +20,16 @@ import (
 // reader.
 func TestProvisionDeviceFactStreamCreatesAndValidatesRequiredConfiguration(t *testing.T) {
 	t.Parallel()
+	ctx := t.Context()
 	_, _, js := startJetStream(t)
-	if err := ProvisionDeviceFactStream(context.Background(), js); err != nil {
+	if err := ProvisionDeviceFactStream(ctx, js); err != nil {
 		t.Fatal(err)
 	}
-	stream, err := js.Stream(context.Background(), DeviceFactStreamName)
+	stream, err := js.Stream(ctx, DeviceFactStreamName)
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := stream.Info(context.Background())
+	info, err := stream.Info(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,10 +37,22 @@ func TestProvisionDeviceFactStreamCreatesAndValidatesRequiredConfiguration(t *te
 	if info.State.Consumers != 0 {
 		t.Fatalf("provisioning created %d consumers, want none", info.State.Consumers)
 	}
-	if secondErr := ProvisionDeviceFactStream(context.Background(), js); secondErr != nil {
+	if secondErr := ProvisionDeviceFactStream(ctx, js); secondErr != nil {
 		t.Fatalf("second provisioning: %v", secondErr)
 	}
-	if validationErr := ValidateDeviceFactStream(context.Background(), js); validationErr != nil {
+	info, err = stream.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.State.Consumers != 0 {
+		t.Fatalf("Core provisioned %d consumers, want none", info.State.Consumers)
+	}
+	if _, consumerErr := stream.Consumer(ctx, "hearthd-device-facts-v1"); !errors.Is(
+		consumerErr, jetstream.ErrConsumerNotFound,
+	) {
+		t.Fatalf("stream reports a Core-owned device fact consumer: %v", consumerErr)
+	}
+	if validationErr := ValidateDeviceFactStream(ctx, js); validationErr != nil {
 		t.Fatal(validationErr)
 	}
 }
@@ -128,12 +141,10 @@ func TestProvisionDeviceFactStreamRejectsMismatchedExistingConfiguration(t *test
 		}},
 		{"storage", func(config *jetstream.StreamConfig) { config.Storage = jetstream.MemoryStorage }},
 		{"retention", func(config *jetstream.StreamConfig) { config.Retention = jetstream.WorkQueuePolicy }},
-		{"max age", func(config *jetstream.StreamConfig) {
-			config.MaxAge = time.Hour
-			config.Duplicates = time.Minute
-		}},
+		{"max age", func(config *jetstream.StreamConfig) { config.MaxAge = 24 * time.Hour }},
 		{"max bytes", func(config *jetstream.StreamConfig) { config.MaxBytes = 1 << 20 }},
 		{"max messages", func(config *jetstream.StreamConfig) { config.MaxMsgs = 16 }},
+		{"max messages per subject", func(config *jetstream.StreamConfig) { config.MaxMsgsPerSubject = 16 }},
 		{"max message size", func(config *jetstream.StreamConfig) { config.MaxMsgSize = 1024 }},
 		{"discard", func(config *jetstream.StreamConfig) { config.Discard = jetstream.DiscardNew }},
 		{"duplicate window", func(config *jetstream.StreamConfig) { config.Duplicates = time.Minute }},

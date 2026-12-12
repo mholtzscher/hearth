@@ -3,39 +3,32 @@ package httpapi_test
 import (
 	"encoding/json"
 	"net/http"
-	"strings"
+	"slices"
 	"testing"
 )
 
-func assertCronScheduleHistory(t *testing.T, router http.Handler, session *httpScenario, id string) {
+func assertCronScheduleHistory(t *testing.T, router http.Handler, id string) {
 	t.Helper()
 	path := "/v1/automations/" + id
-	history := restJSON(t, router, path+"/history")
-	assertScenarioPage(
-		t,
-		"schedule history",
-		callHTTPScenario(t, session, "list-automation-history", map[string]any{"automation_id": id}),
-		history,
-	)
-	items := pageObject(t, history)["items"].([]any)
-	if len(items) != 2 {
-		t.Fatalf("schedule history = %v, want Run and busy Skip", items)
+	history := pageObject(t, restJSON(t, router, path+"/history"))
+	if cursor, present := history["next_cursor"]; present {
+		t.Fatalf("schedule history next_cursor = %#v, want field omitted", cursor)
+	}
+	items, _ := history["items"].([]any)
+	var kinds []string
+	for _, item := range items {
+		kind, _ := pageObject(t, item)["kind"].(string)
+		kinds = append(kinds, kind)
+	}
+	slices.Sort(kinds)
+	if !slices.Equal(kinds, []string{"run", "skip"}) {
+		t.Fatalf("schedule history kinds = %v, want one Run and one Skip", kinds)
 	}
 	for _, item := range items {
 		summary := pageObject(t, item)
 		assertScheduleEvidenceAbsent(t, summary)
 		entryID := summary["id"].(string)
 		detail := restJSON(t, router, path+"/history/"+entryID)
-		assertScenarioMatchesRoute(
-			t,
-			callHTTPScenario(
-				t,
-				session,
-				"get-automation-history-entry",
-				map[string]any{"automation_id": id, "entry_id": entryID},
-			),
-			detail,
-		)
 		kind := summary["kind"].(string)
 		entry := pageObject(t, pageObject(t, detail)[kind])
 		assertScheduleEvidenceAbsent(t, entry)
@@ -107,7 +100,6 @@ func assertScheduleEvidenceAbsent(t *testing.T, body map[string]any) {
 func assertInvalidCronNoWrite(
 	t *testing.T,
 	router http.Handler,
-	session *httpScenario,
 	definition map[string]any,
 	id, baseline string,
 ) {
@@ -130,14 +122,6 @@ func assertInvalidCronNoWrite(
 			t.Fatalf("invalid %s problem = %v", method, problem)
 		}
 	}
-	for _, tool := range []string{"create-automation", "replace-automation"} {
-		arguments := map[string]any{"definition": definition}
-		if tool == "replace-automation" {
-			arguments["automation_id"], arguments["expected_revision"] = id, 1
-		}
-		result := callHTTPScenario(t, session, tool, arguments)
-		assertCronHTTPValidationError(t, result)
-	}
 	if got := canonicalJSON(t, restJSON(t, router, "/v1/automations/"+id)); got != baseline {
 		t.Fatalf("rejected replacement changed definition: %s", got)
 	}
@@ -146,13 +130,5 @@ func assertInvalidCronNoWrite(
 	}
 	if ids := pageItemIDs(t, restJSON(t, router, "/v1/automations/"+id+"/history")); len(ids) != 0 {
 		t.Fatalf("invalid input wrote history: %v", ids)
-	}
-}
-
-func assertCronHTTPValidationError(t *testing.T, result *httpScenarioResult) {
-	t.Helper()
-	text := httpScenarioErrorText(t, result)
-	if !result.Failed || !strings.HasPrefix(text, "invalid_automation: ") {
-		t.Fatalf("HTTP error = %s, want invalid_automation", text)
 	}
 }

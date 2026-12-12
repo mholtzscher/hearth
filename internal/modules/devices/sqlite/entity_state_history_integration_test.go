@@ -5,6 +5,7 @@ package sqlite //nolint:testpackage // Tests exercise package-private SQLite per
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -129,21 +130,11 @@ func openHistoryService(t *testing.T, database *sql.DB) *devices.Service {
 	return newTestService(repository, nil, catalog, devices.Dependencies{})
 }
 
-func registerHistoryEntity(t *testing.T, service *devices.Service) devices.EntityID {
-	t.Helper()
-	binding, err := service.Register(context.Background(), "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return binding.Entities[0].EntityID
-}
-
 func TestSQLiteEntityStateHistoryFiltersOrderAndPaginate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	service := openHistoryService(t, database)
-	entityID := registerHistoryEntity(t, service)
+	_, service, entityID := newRegisteredLight(t, database)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	projected := seedStateHistory(t, service, entityID, base)
 	// Newest-first receive order: 5, 4, 3, 2, 1.
@@ -185,10 +176,14 @@ func TestSQLiteEntityStateHistoryFiltersOrderAndPaginate(t *testing.T) {
 		[]devices.ObservationID{id(4), id(2), id(1), id(0)},
 	)
 
-	if _, filterErr := repository.ListEntityStateHistory(ctx, devices.ListEntityStateHistoryParams{
-		EntityID: entityID, Filter: "recent", Limit: 50,
-	}); filterErr == nil {
-		t.Fatal("unknown adapter filter unexpectedly succeeded")
+	for _, params := range []devices.ListEntityStateHistoryParams{
+		{EntityID: entityID, Filter: "recent", Limit: 50},
+		{EntityID: entityID, Limit: 0},
+		{EntityID: entityID, Limit: 201},
+	} {
+		if _, pageErr := repository.ListEntityStateHistory(ctx, params); !errors.Is(pageErr, devices.ErrInvalidPage) {
+			t.Fatalf("repository history for %+v: got %v, want ErrInvalidPage", params, pageErr)
+		}
 	}
 }
 
@@ -196,8 +191,7 @@ func TestSQLiteEntityStateHistoryMapsOwnedDomainValues(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	service := openHistoryService(t, database)
-	entityID := registerHistoryEntity(t, service)
+	_, service, entityID := newRegisteredLight(t, database)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	projected := seedStateHistory(t, service, entityID, base)
 
@@ -274,8 +268,8 @@ func TestSQLiteEntityStateHistoryListsObservationsForUnknownEntities(t *testing.
 
 	if _, unknownErr := service.ListEntityStateHistory(ctx, devices.ListEntityStateHistoryParams{
 		EntityID: unknownEntityID, Limit: 50,
-	}); unknownErr == nil {
-		t.Fatal("service history for unknown Entity unexpectedly succeeded")
+	}); !errors.Is(unknownErr, devices.ErrEntityNotFound) {
+		t.Fatalf("service history for unknown Entity: got %v, want ErrEntityNotFound", unknownErr)
 	}
 }
 
@@ -283,9 +277,7 @@ func TestSQLiteEntityStateHistorySurvivesInsertsAndPruning(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	service := openHistoryService(t, database)
-	repository := NewDeviceRepository(database, firstLightCatalog(t), devices.DiscardCommandCompleted)
-	entityID := registerHistoryEntity(t, service)
+	repository, service, entityID := newRegisteredLight(t, database)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	projected := seedStateHistory(t, service, entityID, base)
 
@@ -368,42 +360,6 @@ func newerCursor(t *testing.T, database *sql.DB, id devices.ObservationID) int64
 		t.Fatal(err)
 	}
 	return order
-}
-
-func TestSQLiteEntityStateHistoryRetentionKeepsCurrentAnchor(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	service := openHistoryService(t, database)
-	repository := NewDeviceRepository(database, firstLightCatalog(t), devices.DiscardCommandCompleted)
-	entityID := registerHistoryEntity(t, service)
-	base := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
-	first := newObservation(t, entityID, `false`, base)
-	second := newObservation(t, entityID, `true`, base.Add(time.Hour))
-	if _, err := service.ProjectObservation(ctx, "simulator", testRuntimeID, first, base); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.ProjectObservation(
-		ctx, "simulator", testRuntimeID, second, base.Add(time.Hour),
-	); err != nil {
-		t.Fatal(err)
-	}
-
-	// Retention derives from observed_at on each prune, so both rows predate
-	// the cutoff; the prune must still keep the observation backing current
-	// State until a newer State supersedes it.
-	if err := service.DeleteExpiredObservations(
-		ctx, base.Add(30*24*time.Hour+2*time.Hour), 30*24*time.Hour,
-	); err != nil {
-		t.Fatal(err)
-	}
-	page, err := repository.ListEntityStateHistory(ctx, devices.ListEntityStateHistoryParams{
-		EntityID: entityID, Filter: devices.EntityStateHistoryFilterAll, Limit: 50,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertHistoryIDs(t, "retained", historyIDs(page.Items), []devices.ObservationID{second.ID})
 }
 
 // loadObservationHistoryQueries reads the named history queries from the actual
@@ -652,7 +608,7 @@ func TestSQLiteEntityStateHistoryUnchangedHeavyQueryPlans(t *testing.T) {
 	assertAllHistoryQueryPlans(t, database, string(target), 100)
 }
 
-func TestSQLiteEntityStateHistoryRejectedHeavyQueryPlans(t *testing.T) {
+func TestSQLiteEntityStateHistoryRejectedHeavyPagination(t *testing.T) {
 	t.Parallel()
 	database := openMigratedDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	target := devices.EntityID("ent_01890f47-7a6b-7c4d-8e9f-0123456789a1")
@@ -686,7 +642,6 @@ func TestSQLiteEntityStateHistoryRejectedHeavyQueryPlans(t *testing.T) {
 		EntityID: devices.EntityID("ent_01890f47-7a6b-7c4d-8e9f-0123456789ff"),
 		Filter:   devices.EntityStateHistoryFilterApplied, Limit: 50,
 	})
-	assertAllHistoryQueryPlans(t, database, string(target), 100)
 }
 
 func assertStrictReceiveOrder(t *testing.T, entries []devices.EntityStateHistoryEntry) {

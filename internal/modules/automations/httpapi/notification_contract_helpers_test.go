@@ -58,7 +58,13 @@ func (stub *apiNotifications) GetAttempt(_ context.Context, id notifications.Att
 	return stub.attempt, nil
 }
 
-func assertNotificationEvidence(t *testing.T, retained map[string]any, outcome notifications.Outcome, reason string) {
+func assertNotificationEvidence(
+	t *testing.T,
+	retained map[string]any,
+	attemptID notifications.AttemptID,
+	outcome notifications.Outcome,
+	reason string,
+) {
 	t.Helper()
 	executions := contractExecutionsOfKind(t, retained["executions"].([]any), "notification")
 	if len(executions) != 1 {
@@ -72,7 +78,7 @@ func assertNotificationEvidence(t *testing.T, retained map[string]any, outcome n
 	}
 	if notification["step_id"] != "notify" || notification["sequence"] != json.Number("1") ||
 		notification["phase"] != expectedPhase || evidence["outcome"] != string(outcome) ||
-		evidence["attempt_id"] == "" || notification["completed_at"] == nil {
+		attemptID == "" || evidence["attempt_id"] != string(attemptID) || notification["completed_at"] == nil {
 		t.Fatalf("notification evidence = %v", notification)
 	}
 	if reason == "" {

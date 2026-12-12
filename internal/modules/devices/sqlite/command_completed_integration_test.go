@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -53,7 +55,6 @@ type commandCompletionFixture struct {
 
 func newCommandCompletionFixture(t *testing.T) *commandCompletionFixture {
 	t.Helper()
-	ctx := context.Background()
 	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
@@ -62,10 +63,7 @@ func newCommandCompletionFixture(t *testing.T) *commandCompletionFixture {
 	service := newTestService(repository, nil, catalog, devices.Dependencies{
 		Now: func() time.Time { return now },
 	})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := registerSimulatorLight(t, service)
 	claimTestAdapterRuntime(t, repository, now)
 	return &commandCompletionFixture{
 		repository: repository, recorder: recorder,
@@ -237,6 +235,36 @@ func TestCompleteCommandReportsEachTerminalOutcomeOnce(t *testing.T) {
 	}
 }
 
+func TestCompleteCommandReportsNothingOnCommitFailure(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fixture := newCommandCompletionFixture(t)
+	command := fixture.create(t, fixture.now)
+	if _, err := fixture.repository.database.ExecContext(ctx, `
+		CREATE TABLE failed_completion (
+			command_id TEXT REFERENCES commands(id) DEFERRABLE INITIALLY DEFERRED
+		);
+		CREATE TRIGGER fail_completion AFTER UPDATE OF status ON commands
+		BEGIN
+			INSERT INTO failed_completion VALUES ('missing-command');
+		END;`); err != nil {
+		t.Fatal(err)
+	}
+	err := fixture.repository.CompleteCommand(ctx, devices.CommandCompletion{
+		ID: command.ID, Status: devices.CommandStatusDispatched, CompletedAt: fixture.now.Add(time.Second),
+	})
+	if err == nil || !strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
+		t.Fatalf("completion error = %v, want deferred foreign key failure", err)
+	}
+	if got := fixture.recorder.all(); len(got) != 0 {
+		t.Fatalf("reported uncommitted commands: %#v", got)
+	}
+	stored, err := fixture.repository.GetCommand(ctx, command.ID)
+	if err != nil || stored.Status != devices.CommandStatusRequested || !reflect.DeepEqual(stored, command) {
+		t.Fatalf("command after failed commit = %#v, %v, want %#v", stored, err, command)
+	}
+}
+
 // This test protects Observation satisfaction and fails if the satisfying
 // transaction does not report its committed Command, reports a non-match or a
 // duplicate Observation, or reports the wrong duration and Observation link.
@@ -309,10 +337,7 @@ func TestObservationSatisfactionRollsBackWithoutReport(t *testing.T) {
 	service := newTestService(repository, nil, catalog, devices.Dependencies{
 		Now: func() time.Time { return now },
 	})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := registerSimulatorLight(t, service)
 	claimTestAdapterRuntime(t, repository, now)
 	command, err := repository.CreateCommand(ctx, newCommandRecord(t, binding.Entities[0].EntityID, now))
 	if err != nil {

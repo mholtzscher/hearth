@@ -113,19 +113,10 @@ func maximumLegacyCommandDefinition(t *testing.T, commands int) string {
 	return strings.Replace(raw, `"padding":""`, `"padding":"`+strings.Repeat("x", 65536-len(raw))+`"`, 1)
 }
 
-// Both parent rebuilds preserve every cascading child present in their input schema.
+// Migration 17 rebuilds the parent tables; the v13 upgrade above crosses the v14 no-op.
 func TestAutomationParentRebuildsPreserveCascadingEvidence(t *testing.T) {
 	t.Parallel()
-	for _, version := range []int64{14, 17} {
-		t.Run(strconv.FormatInt(version, 10), func(t *testing.T) {
-			t.Parallel()
-			assertAutomationParentRebuild(t, version)
-		})
-	}
-}
-
-func assertAutomationParentRebuild(t *testing.T, version int64) {
-	t.Helper()
+	const version = 17
 	ctx := context.Background()
 	database, err := platformdb.Open(ctx, filepath.Join(t.TempDir(), "current.db"))
 	if err != nil {

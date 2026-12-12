@@ -46,7 +46,20 @@ func TestCursorScopeAndMalformedPositions(t *testing.T) {
 	if historyErr != nil {
 		t.Fatal(historyErr)
 	}
-	for _, bad := range []string{"not-a-cursor", history} {
+	wrongAutomation, err := pagination.EncodeCursor(map[string]any{
+		"v": 1, "resource": "automation_history", "id": string(id),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongHistory, err := pagination.EncodeCursor(map[string]any{
+		"v": 1, "resource": "automations", "automation_id": string(id),
+		"recorded_at": at.Format(time.RFC3339Nano), "id": "entry",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"not-a-cursor", history, wrongAutomation} {
 		if _, decodeErr := apicursor.DecodeAutomations(bad); decodeErr == nil {
 			t.Fatalf("accepted automation cursor %q", bad)
 		}
@@ -54,7 +67,7 @@ func TestCursorScopeAndMalformedPositions(t *testing.T) {
 	for _, test := range []struct {
 		cursor string
 		parent automations.AutomationID
-	}{{history, other}, {encoded, id}, {"not-a-cursor", id}} {
+	}{{history, other}, {wrongHistory, id}, {encoded, id}, {"not-a-cursor", id}} {
 		if _, _, decodeErr := apicursor.DecodeHistory(test.cursor, test.parent); decodeErr == nil {
 			t.Fatalf("accepted history cursor %+v", test)
 		}

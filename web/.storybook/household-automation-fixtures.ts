@@ -61,10 +61,29 @@ const hallwayEntries = [
   hallwayFailed,
 ];
 
-const notFound = () =>
+const problem = (status: number, title: string, detail: string, code: string) =>
   HttpResponse.json(
-    { title: "Not Found", status: 404, code: "not_found" },
-    { status: 404 }
+    { type: "about:blank", title, status, detail, code },
+    { status, headers: { "Content-Type": "application/problem+json" } }
+  );
+
+const notFound = () =>
+  problem(404, "Not Found", "automation resource not found", "not_found");
+
+const revisionConflict = () =>
+  problem(409, "Conflict", "automation revision conflict", "revision_conflict");
+
+// Huma reports query validation before dispatching to the DELETE handler.
+const queryProblem = (url: URL, message: string, value: string | number) =>
+  HttpResponse.json(
+    {
+      $schema: new URL("/schemas/ErrorModel.json", url).href,
+      status: 422,
+      title: "Unprocessable Entity",
+      detail: "validation failed",
+      errors: [{ location: "query.expected_revision", message, value }],
+    },
+    { status: 422, headers: { "Content-Type": "application/problem+json" } }
   );
 
 export interface HouseholdScenario {
@@ -153,13 +172,33 @@ export const householdAutomationHandlers = (
       return HttpResponse.json(run, { status: 202 });
     }),
     http.put("/v1/automations/:id", async ({ params, request }) => {
+      const body = (await request.json()) as {
+        definition: Automation["definition"];
+        expected_revision?: number;
+      };
+      if (!Number.isInteger(body.expected_revision ?? 0)) {
+        return problem(
+          400,
+          "Bad Request",
+          "replacement body is invalid",
+          "invalid_request_body"
+        );
+      }
+      if ((body.expected_revision ?? 0) < 1) {
+        return problem(
+          400,
+          "Bad Request",
+          "expected_revision must be at least 1",
+          "invalid_revision"
+        );
+      }
       const current = automations.get(String(params.id));
       if (!current) {
         return notFound();
       }
-      const body = (await request.json()) as {
-        definition: Automation["definition"];
-      };
+      if (body.expected_revision !== current.revision) {
+        return revisionConflict();
+      }
       const next = {
         ...current,
         revision: current.revision + 1,
@@ -183,8 +222,27 @@ export const householdAutomationHandlers = (
       history.set(automation.id, []);
       return HttpResponse.json(automation, { status: 201 });
     }),
-    http.delete("/v1/automations/:id", ({ params }) => {
-      automations.delete(String(params.id));
+    http.delete("/v1/automations/:id", ({ params, request }) => {
+      const url = new URL(request.url);
+      const raw = url.searchParams.get("expected_revision");
+      if (!raw) {
+        return queryProblem(url, "required query parameter is missing", "");
+      }
+      if (!/^[+-]?\d+$/u.test(raw)) {
+        return queryProblem(url, "invalid integer", raw);
+      }
+      const expected = Number(raw);
+      if (expected < 1) {
+        return queryProblem(url, "expected number >= 1", expected);
+      }
+      const current = automations.get(String(params.id));
+      if (!current) {
+        return notFound();
+      }
+      if (expected !== current.revision) {
+        return revisionConflict();
+      }
+      automations.delete(current.id);
       return new HttpResponse(null, { status: 204 });
     }),
   ];

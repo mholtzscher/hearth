@@ -3,7 +3,9 @@ package devices //nolint:testpackage // Tests exercise the command admission gat
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
@@ -89,18 +91,26 @@ func TestCommandAdmissionGateRejectsDirectWhileAdmittedDrains(t *testing.T) {
 // through Drain before dependencies tear down.
 func TestDrainJoinsDetachedWorkerAfterCallerCancellation(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testDrainJoinsDetachedWorkerAfterCallerCancellation)
+}
+
+func testDrainJoinsDetachedWorkerAfterCallerCancellation(t *testing.T) {
+	t.Helper()
 	repository := newCommandRepository()
 	dispatched := make(chan CommandRequest, 1)
 	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
 	service := newTestService(repository, commandSenderFunc(func(
-		context.Context, string, adapters.RuntimeID, CommandRequest,
+		_ context.Context, _ string, _ adapters.RuntimeID, request CommandRequest,
 	) (CommandAcceptance, error) {
-		dispatched <- CommandRequest{ID: commandTestID}
+		dispatched <- request
 		<-release
 		return CommandAcceptance{Accepted: false}, nil
 	}), commandCatalog(t, time.Minute), commandDependencies())
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	returned := make(chan error, 1)
 	go func() {
 		_, err := service.ExecuteCommand(ctx, CommandInput{
@@ -109,8 +119,12 @@ func TestDrainJoinsDetachedWorkerAfterCallerCancellation(t *testing.T) {
 		})
 		returned <- err
 	}()
+	var request CommandRequest
 	select {
-	case <-dispatched:
+	case request = <-dispatched:
+		if request.ID != commandTestID {
+			t.Fatalf("dispatched command ID = %q, want %q", request.ID, commandTestID)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("command did not enter sender")
 	}
@@ -126,12 +140,13 @@ func TestDrainJoinsDetachedWorkerAfterCallerCancellation(t *testing.T) {
 	service.StopAdmission()
 	waited := make(chan error, 1)
 	go func() { waited <- service.Drain(context.Background()) }()
+	synctest.Wait()
 	select {
 	case err := <-waited:
 		t.Fatalf("wait returned while detached worker blocked: %v", err)
-	case <-time.After(50 * time.Millisecond):
+	default:
 	}
-	close(release)
+	unblock()
 	select {
 	case err := <-waited:
 		if err != nil {
@@ -140,7 +155,7 @@ func TestDrainJoinsDetachedWorkerAfterCallerCancellation(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("detached worker did not drain after release")
 	}
-	if got := repository.command(commandTestID).Status; got != CommandStatusRejected {
+	if got := repository.command(request.ID).Status; got != CommandStatusRejected {
 		t.Fatalf("status = %q, want rejected", got)
 	}
 }
@@ -167,6 +182,11 @@ func TestDrainClosesIdleCommandAdmission(t *testing.T) {
 // Canceling Drain must close admission but leave the blocked worker tracked.
 func TestDrainCanceledWaitKeepsWorkers(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testDrainCanceledWaitKeepsWorkers)
+}
+
+func testDrainCanceledWaitKeepsWorkers(t *testing.T) {
+	t.Helper()
 	repository := newCommandRepository()
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -204,7 +224,7 @@ func TestDrainCanceledWaitKeepsWorkers(t *testing.T) {
 	}); !errors.Is(err, ErrCommandUnavailable) {
 		t.Fatalf("Command admission after canceled Drain = %v", err)
 	}
-	// A second drain must still block on the worker.
+	// The virtual deadline can expire only once Drain blocks on the worker.
 	bounded, cancelBounded := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancelBounded()
 	if err := service.Drain(bounded); !errors.Is(err, context.DeadlineExceeded) {
@@ -233,13 +253,8 @@ func TestDrainCanceledWaitKeepsWorkers(t *testing.T) {
 func TestDrainCompletesWhileCreationLogBlocked(t *testing.T) {
 	t.Parallel()
 	writer, logger, entered, release := newBlockingCommandLogSink()
-	defer func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	}()
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
 	repository := newCommandRepository()
 	var service *Service
 	sender := commandSenderFunc(
@@ -259,15 +274,28 @@ func TestDrainCompletesWhileCreationLogBlocked(t *testing.T) {
 	)
 	service = newTestService(repository, sender, commandCatalog(t, time.Second), commandLogDependencies(logger))
 
-	result, err := service.ExecuteCommand(commandOperationContext(), CommandInput{
-		EntityID:      commandTestEntityID,
-		OperationName: OperationNameSet,
-		Parameters:    CommandParameters(`{"value":true}`),
-	})
-	if err != nil {
-		t.Fatal(err)
+	type outcome struct {
+		result CommandResult
+		err    error
 	}
-	requireObservedResult(t, result)
+	finished := make(chan outcome, 1)
+	go func() {
+		result, err := service.ExecuteCommand(commandOperationContext(), CommandInput{
+			EntityID:      commandTestEntityID,
+			OperationName: OperationNameSet,
+			Parameters:    CommandParameters(`{"value":true}`),
+		})
+		finished <- outcome{result: result, err: err}
+	}()
+	select {
+	case completed := <-finished:
+		if completed.err != nil {
+			t.Fatalf("ExecuteCommand error = %v", completed.err)
+		}
+		requireObservedResult(t, completed.result)
+	case <-time.After(3 * time.Second):
+		t.Fatal("ExecuteCommand did not return while command.created writer was blocked")
+	}
 
 	// The completed worker blocks inside the synchronous creation emission.
 	select {
@@ -279,18 +307,9 @@ func TestDrainCompletesWhileCreationLogBlocked(t *testing.T) {
 	// Shutdown closes admission, then drains: the wait must succeed without
 	// waiting for the still-blocked diagnostic sink.
 	service.StopAdmission()
-	waited := make(chan error, 1)
-	go func() { waited <- service.Drain(context.Background()) }()
-	select {
-	case waitErr := <-waited:
-		if waitErr != nil {
-			t.Fatalf("wait = %v", waitErr)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Drain did not complete while command.created writer was blocked")
-	}
+	requireDrainSucceedsWhileLogBlocked(t, service)
 
-	close(release)
+	unblock()
 	created := waitForCommandEvent(t, writer, "command.created")
 	requireCommandField(t, created, "command_id", string(commandTestID))
 }

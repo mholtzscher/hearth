@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
 // The refresh function must include read-only and disabled Entities without
@@ -34,7 +35,7 @@ func TestRefreshReadableEntitiesAndRejectInvalidTargets(t *testing.T) {
 			t.Fatalf("%s result = %#v", test.name, result)
 		}
 	}
-	responder := newFakeResponder(fixture.session.recorder, fixture.session)
+	responder := newFakeResponder(fixture.session)
 	if err := fixture.z2m.HandleCommand(
 		context.Background(),
 		testCommand(fixture.temperature, `{"value":true}`),
@@ -42,9 +43,7 @@ func TestRefreshReadableEntitiesAndRejectInvalidTargets(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if responder.unavailable != 1 || responder.accepted != 0 {
-		t.Fatal("read-only refresh target became commandable")
-	}
+	responder.RequireResponse(t, adaptertest.Unavailable)
 	fixture.connection.mutex.Lock()
 	defer fixture.connection.mutex.Unlock()
 	if len(fixture.connection.published) != 2 {

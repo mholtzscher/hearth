@@ -633,7 +633,7 @@ adapters/homekit/bridge/
 ├── function_schemas.go             # new — input and output schemas
 ├── runtime.go                      # new — startup order, resync loop, rebuild debounce
 └── *_test.go                       # new — per-file behavior tests
-internal/app/hearthd/
+tests/journeys/homekit/
 ├── homekit_health_e2e_test.go      # existing — startup health through production Core
 └── homekit_journey_e2e_test.go     # existing — hearthd + simulator + adapter through Functions and HTTP
 configs/homekit.example.yaml        # new
@@ -690,16 +690,18 @@ go.mod, go.sum                      # modify — github.com/brutella/hap v0.0.35
 
 ## Validation plan
 
+Run the HomeKit suite with `GO_PACKAGES='./adapters/homekit/... ./tests/journeys/homekit/...' mise run test:integration`.
+
 | Acceptance | Check | Expected result | How to run | Prerequisites |
 | --- | --- | --- | --- | --- |
-| A1 | CLI/config unit tests (`adapters/homekit/cmd/hearth-adapter-homekit/cli_config_test.go`); executable startup cancellation (`cmd/homekitadaptertest/main_integration_test.go`); Session claim/release (`adapters/homekit/app/session_integration_test.go`); journey start/stop (`internal/app/hearthd/homekit_journey_e2e_test.go`) | Validation messages; Session claimed, visible in Adapter health, and released on interrupt with exit 0 | `GO_PACKAGES='./adapters/homekit/cmd/hearth-adapter-homekit ./adapters/homekit/app ./cmd/homekitadaptertest' mise run --skip-deps test -- -tags=integration`; `GO_PACKAGES='./internal/app/hearthd' mise run --skip-deps test -- -tags=e2e` | Loopback network; isolated test NATS |
-| A2 | Local HTTP integration (`adapters/homekit/bridge/core_client_integration_test.go`) covers pagination, canonical units and status/receipt mapping against `httptest`; production 201-Entity read (`internal/app/hearthd/homekit_journey_e2e_test.go:241–267`) uses a real hearthd | All pages read; error mapping per status; all 201 production Core Entities read | `GO_PACKAGES='./adapters/homekit/bridge' mise run --skip-deps test -- -tags=integration`; `GO_PACKAGES='./internal/app/hearthd' mise run --skip-deps test -- -tags=e2e` | Loopback network; isolated test NATS |
-| A3 | Projection unit tests; Fact source integration against real JetStream | Earlier Fact dropped; resync after consumer deletion | `GO_PACKAGES='./adapters/homekit/bridge' mise run --skip-deps test`, plus `-- -tags=integration` | Simulator stack for integration |
-| A4, A5 | Store and setup-code unit tests; subprocess killed at the pre-rename boundary | Previous content intact; no AID reuse; URI round-trip | `GO_PACKAGES='./adapters/homekit/bridge' mise run --skip-deps test -- -tags=integration` | None |
+| A1 | CLI/config unit tests (`adapters/homekit/cmd/hearth-adapter-homekit/cli_config_test.go`, `adapters/homekit/app/config_test.go`); executable startup cancellation (`adapters/homekit/cmd/hearth-adapter-homekit/main_integration_test.go`); Session claim/release (`adapters/homekit/app/session_integration_test.go`); journey start/stop (`tests/journeys/homekit/homekit_journey_e2e_test.go`) | Validation messages; executable exits 0 on startup interrupt; Session claimed and released on cancellation; Adapter health shows the same runtime online then offline | HomeKit suite | Loopback network; isolated test NATS |
+| A2 | Local HTTP integration (`adapters/homekit/bridge/core_client_integration_test.go`) covers pagination, canonical units and status/receipt mapping against `httptest`; `assertPagedHomeKitInventory` in `tests/journeys/homekit/homekit_journey_e2e_test.go` uses a real hearthd | All pages read; error mapping per status; all 201 production Core Entities read | HomeKit suite | Loopback network; isolated test NATS |
+| A3 | Projection unit tests; Fact source integration against real JetStream | Earlier Fact dropped; resync after consumer deletion | `GO_PACKAGES='./adapters/homekit/bridge' mise run test:integration` | Loopback network; tests start isolated JetStream servers |
+| A4, A5 | Store and setup-code unit tests; subprocess killed at the pre-rename boundary | Previous content intact; no AID reuse; URI round-trip | Same as above | None |
 | A6 | Table tests with Entity fixtures shaped like the simulator and Levoit Devices | Expected Proposal per Device | Same as above | None |
 | A7 to A11 | Accessory and runner tests through the built `accessory.A` values and a fake `coreClient` | Specified Commands, order and characteristic values | Same as above | None |
-| A12, A13 | Coordinator test with a real HAP server; startup and running fault tests through production Core | One published generation serves two exposure changes; Core records health and recovery | `GO_PACKAGES='./adapters/homekit/bridge ./internal/app/hearthd' mise run --skip-deps test -- -tags=integration,e2e` | Loopback network and isolated test brokers |
-| A14, A15 | Production Core HTTP and MCP discovery, admission, invocation, and history | Documented outputs and reason codes; successful calls retained for all five Functions | `GO_PACKAGES='./adapters/homekit/bridge ./internal/app/hearthd' mise run --skip-deps test -- -tags=integration,e2e` | Loopback network and isolated test broker |
+| A12, A13 | Coordinator test with a real HAP server; startup and running fault tests through production Core | One published generation serves two exposure changes; Core records health and recovery | HomeKit suite | Loopback network and isolated test brokers |
+| A14, A15 | Production Core HTTP and MCP discovery, admission, invocation, and history | Documented outputs and reason codes; successful calls retained for all five Functions | HomeKit suite | Loopback network and isolated test broker |
 | A16 | Docs review against the implemented behavior | No contradiction | Manual review in the PR | None |
 | A17 | Manual checklist on real hardware; screenshots and notes attached to the PR, not committed | Every listed behavior observed | Run the adapter with host networking; pair from the Home app; follow `docs/guides/homekit.md` | Household iPhone, second household member, Apple home hub, trusted LAN |
 

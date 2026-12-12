@@ -5,8 +5,10 @@ package automations_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	automationssqlite "github.com/mholtzscher/hearth/internal/modules/automations/sqlite"
@@ -31,7 +33,6 @@ func TestNotificationAdmittedSnapshotAndBusySlotSurviveConcurrentEdits(t *testin
 			return notifications.Evidence{Outcome: notifications.Accepted}
 		},
 	)
-	defer close(release)
 	dependencies := runtimeTestDependencies()
 	dependencies.Notifications = fixture.service
 	scripted := newScriptedDevices()
@@ -40,12 +41,17 @@ func TestNotificationAdmittedSnapshotAndBusySlotSurviveConcurrentEdits(t *testin
 		scripted,
 		dependencies,
 	)
+	releaseAndJoin := sync.OnceFunc(func() {
+		close(release)
+		waitForRuns(t, service)
+	})
+	defer releaseAndJoin()
 	record := createRuntimeAutomation(t, service, notificationRuntimeDefinition(t, fixture.destination.ID, 1))
 	run := admitDelayRun(t, service, record)
 	var sent notifications.Attempt
 	select {
 	case sent = <-entered:
-	case <-t.Context().Done():
+	case <-time.After(5 * time.Second):
 		t.Fatal("send did not start")
 	}
 	if _, err := service.StartManualRun(
@@ -82,8 +88,7 @@ func TestNotificationAdmittedSnapshotAndBusySlotSurviveConcurrentEdits(t *testin
 	if _, err = service.ReplaceAutomation(t.Context(), record.ID, record.Revision, definition); err != nil {
 		t.Fatal(err)
 	}
-	release <- struct{}{}
-	waitForRuns(t, service)
+	releaseAndJoin()
 	got := retainedNotificationRun(t, service, record, run)
 	attempt, err := fixture.service.GetAttempt(t.Context(), sent.ID)
 	if err != nil || attempt.DestinationID != fixture.destination.ID || attempt.DestinationName != "Home" ||

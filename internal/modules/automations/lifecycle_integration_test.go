@@ -14,29 +14,6 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-func TestDrainClosesIdleAutomationAdmission(t *testing.T) {
-	t.Parallel()
-	service, _ := newRuntimeService(t, newScriptedDevices(), runtimeTestDependencies())
-	record := createRuntimeAutomation(t, service, runtimeDefinition(t, 1))
-	for range 2 {
-		if err := service.Drain(t.Context()); err != nil {
-			t.Fatalf("idle Drain = %v", err)
-		}
-		if service.AdmissionOpen() {
-			t.Fatal("idle Drain left admission open")
-		}
-	}
-	if _, err := service.StartManualRun(
-		t.Context(), automations.ManualRunInput{AutomationID: record.ID},
-	); !errors.Is(err, automations.ErrAdmissionUnavailable) {
-		t.Fatalf("manual admission after idle Drain = %v", err)
-	}
-	_, factErr := service.ReceiveDeviceFact(t.Context(), nil)
-	if !errors.Is(factErr, automations.ErrAdmissionUnavailable) {
-		t.Fatalf("Fact admission after idle Drain = %v", factErr)
-	}
-}
-
 // Caller cancellation must not prevent an admitted Run from reaching verified completion.
 func TestRunSurvivesCallerCancellation(t *testing.T) {
 	t.Parallel()

@@ -25,6 +25,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices/httpapi"
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
+	"github.com/mholtzscher/hearth/tests/journeys/internal/coretest"
 )
 
 // This synthetic API 1.19 peer models the cached 2026.10.2 capabilities; it
@@ -34,7 +35,7 @@ import (
 func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 	t.Parallel()
 	broker := startCoreNATSServer(t)
-	core := startFunctionCore(t, hearthd.Config{
+	coreAddr := coretest.StartWithConfig(t, hearthd.Config{
 		HouseholdTimezone: "UTC", HouseholdUnitSystem: "us", NATSURL: broker.ClientURL(),
 		SQLitePath: dbtest.MigratedPath(t), Agent: requiredAgentConfig(t),
 	})
@@ -73,7 +74,7 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 
 		entities := make(map[string]httpapi.EntityBody)
 		thermostatJourneyWait(t, 10*time.Second, func() (bool, error) {
-			raw := successfulFunctionCoreRequest(t, client, core, "/v1/entities?limit=50")
+			raw := successfulFunctionCoreRequest(t, client, coreAddr, "/v1/entities?limit=50")
 			var page httpapi.EntityCollectionBody
 			if err := json.Unmarshal(raw, &page); err != nil {
 				return false, err
@@ -102,11 +103,11 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 		require.Equal(t, thermostat.DeviceID, number.DeviceID)
 		require.Equal(t, thermostat.DeviceID, selection.DeviceID)
 		var device httpapi.DeviceBody
-		require.NoError(t, json.Unmarshal(successfulFunctionCoreRequest(t, client, core,
+		require.NoError(t, json.Unmarshal(successfulFunctionCoreRequest(t, client, coreAddr,
 			"/v1/devices/"+thermostat.DeviceID), &device))
 		require.Equal(t, "thermostat", device.Kind)
 
-		canonical := thermostatJourneyRead(t, client, core, thermostat.ID)
+		canonical := thermostatJourneyRead(t, client, coreAddr, thermostat.ID)
 		require.JSONEq(t, `{"mode":"heat_cool","activity":"idle","current_temperature":{"value":20000,"unit":"mCel"},
 			"target_temperature_low":{"value":17000,"unit":"mCel"},"target_temperature_high":{"value":24000,"unit":"mCel"},"fan_mode":"Automatic",
 			"current_humidity":{"value":45,"unit":"%"},"target_humidity":{"value":50,"unit":"%"}}`,
@@ -131,7 +132,7 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 		require.Contains(t, operations, "set_fan_mode")
 		require.Contains(t, operations, "set_humidity")
 
-		mcpClient := connectAutomationFunctionsMCP(t, core)
+		mcpClient := connectAutomationFunctionsMCP(t, coreAddr)
 		mcpRead := automationFunctionsMCP(t, mcpClient, "get_entity",
 			`{"entity_id":"`+thermostat.ID+`","units":"canonical"}`)
 		var mcpEntity struct {
@@ -152,7 +153,7 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 		require.JSONEq(t, `{"mode":"heat_cool","activity":"idle","current_temperature":20000,
 			"target_temperature_low":17000,"target_temperature_high":24000,"fan_mode":"Automatic",
 			"current_humidity":45,"target_humidity":50}`, string(mcpEntity.State.Value))
-		runtime := thermostatJourneyRuntime(ctx, t, core.address)
+		runtime := thermostatJourneyRuntime(ctx, t, coreAddr)
 		thermostatJourneySubscription(t, broker, runtime, thermostat.ID, "set_range")
 		thermostatJourneySubscription(t, broker, runtime, thermostat.ID, "set_fan_mode")
 		thermostatJourneySubscription(t, broker, runtime, thermostat.ID, "set_humidity")
@@ -160,7 +161,7 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 		thermostatJourneySubscription(t, broker, runtime, number.ID, "set")
 		thermostatJourneySubscription(t, broker, runtime, selection.ID, "set")
 
-		response := coverJourneyCommand(ctx, client, core.address, thermostat.ID,
+		response := coverJourneyCommand(ctx, client, coreAddr, thermostat.ID,
 			`{"operation":"set_range","parameters":{"low":18000,"high":22000}}`)
 		thermostatJourneyFrame(ctx, t, peer, &apipb.ClimateCommandRequest{
 			Key: 1, HasTargetTemperatureLow: true, TargetTemperatureLow: 18,
@@ -170,7 +171,7 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 		require.NoError(t, peer.Push(intermediate))
 		var intermediateID string
 		thermostatJourneyWait(t, 5*time.Second, func() (bool, error) {
-			entity := thermostatJourneyRead(t, client, core, thermostat.ID)
+			entity := thermostatJourneyRead(t, client, coreAddr, thermostat.ID)
 			value := entity.State.Canonical.(map[string]any)
 			low := value["target_temperature_low"].(map[string]any)
 			high := value["target_temperature_high"].(map[string]any)
@@ -197,7 +198,7 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 		thermostatJourneyHistory(
 			t,
 			client,
-			core,
+			coreAddr,
 			thermostat.ID,
 			rangeResult.CommandID,
 			rangeResult.ObservationID,
@@ -226,7 +227,7 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 		thermostatJourneyHistory(
 			t,
 			client,
-			core,
+			coreAddr,
 			thermostat.ID,
 			fanResult.CommandID,
 			fanResult.ObservationID,
@@ -237,7 +238,7 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 			"current_humidity":45,"target_humidity":50}`,
 		)
 
-		humidityResponse := coverJourneyCommand(ctx, client, core.address, thermostat.ID,
+		humidityResponse := coverJourneyCommand(ctx, client, coreAddr, thermostat.ID,
 			`{"operation":"set_humidity","parameters":{"humidity":60}}`)
 		thermostatJourneyFrame(ctx, t, peer, &apipb.ClimateCommandRequest{
 			Key: 1, HasTargetHumidity: true, TargetHumidity: 60,
@@ -251,7 +252,7 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 		thermostatJourneyHistory(
 			t,
 			client,
-			core,
+			coreAddr,
 			thermostat.ID,
 			humidityResult.CommandID,
 			humidityResult.ObservationID,
@@ -262,17 +263,17 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 			"current_humidity":45,"target_humidity":60}`,
 		)
 
-		numberResponse := coverJourneyCommand(ctx, client, core.address, number.ID,
+		numberResponse := coverJourneyCommand(ctx, client, coreAddr, number.ID,
 			`{"operation":"set","parameters":{"mode":"value","value":55}}`)
 		thermostatJourneyFrame(ctx, t, peer, &apipb.NumberCommandRequest{Key: 2, State: 55})
 		require.NoError(t, peer.Push(&apipb.NumberStateResponse{Key: 2, State: 55}))
 		numberResult := awaitCoverJourneyResult(ctx, t, numberResponse)
 		require.Equal(t, "satisfied", numberResult.Status)
 		require.NotNil(t, numberResult.ObservationID)
-		thermostatJourneyHistory(t, client, core, number.ID, numberResult.CommandID, numberResult.ObservationID, "set",
-			`{"mode":"value","value":55}`, `{"mode":"value","value":55}`)
+		thermostatJourneyHistory(t, client, coreAddr, number.ID, numberResult.CommandID,
+			numberResult.ObservationID, "set", `{"mode":"value","value":55}`, `{"mode":"value","value":55}`)
 
-		selectResponse := coverJourneyCommand(ctx, client, core.address, selection.ID,
+		selectResponse := coverJourneyCommand(ctx, client, coreAddr, selection.ID,
 			`{"operation":"set","parameters":{"value":"Continuous"}}`)
 		thermostatJourneyFrame(ctx, t, peer, &apipb.SelectCommandRequest{Key: 3, State: "Continuous"})
 		require.NoError(t, peer.Push(&apipb.SelectStateResponse{Key: 3, State: "Continuous"}))
@@ -282,7 +283,7 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 		thermostatJourneyHistory(
 			t,
 			client,
-			core,
+			coreAddr,
 			selection.ID,
 			selectResult.CommandID,
 			selectResult.ObservationID,
@@ -294,8 +295,8 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 		definition := fmt.Sprintf(`{"name":"Thermostat mode","enabled":false,"triggers":[],
 			"steps":[{"id":"mode","kind":"command","entity_id":%q,"operation":"set_mode",
 			"parameters":{"mode":"heat"}}]}`, thermostat.ID)
-		automationID := createBranchingAutomation(ctx, t, core.address, definition)
-		manual := conditionsManualRun(ctx, t, core.address, automationID, "")
+		automationID := createBranchingAutomation(ctx, t, coreAddr, definition)
+		manual := conditionsManualRun(ctx, t, coreAddr, automationID, "")
 		require.Equal(t, http.StatusAccepted, manual.StatusCode)
 		runID := conditionsLocationRunID(t, manual)
 		require.NoError(t, manual.Body.Close())
@@ -306,7 +307,7 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 		modeState.TargetHumidity = 60
 		require.NoError(t, peer.Push(modeState))
 		thermostatJourneyWait(t, 20*time.Second, func() (bool, error) {
-			raw := successfulFunctionCoreRequest(t, client, core,
+			raw := successfulFunctionCoreRequest(t, client, coreAddr,
 				"/v1/automations/"+automationID+"/history")
 			var page struct {
 				Items []struct {
@@ -321,13 +322,13 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 			return len(page.Items) == 1 && page.Items[0].ID == runID &&
 				page.Items[0].Kind == "run" && page.Items[0].Status != "running", nil
 		})
-		run := readBranchingRun(t, sliceRequest(ctx, t, http.MethodGet, core.address,
+		run := readBranchingRun(t, sliceRequest(ctx, t, http.MethodGet, coreAddr,
 			"/v1/automations/"+automationID+"/history/"+runID, nil))
 		require.Equal(t, "succeeded", run.Status)
 		require.Len(t, run.Executions, 1)
 		commandID := requireVerifiedCommandLink(t, run.Executions, "mode")
 		var linked httpapi.CommandRecordBody
-		require.NoError(t, json.Unmarshal(successfulFunctionCoreRequest(t, client, core,
+		require.NoError(t, json.Unmarshal(successfulFunctionCoreRequest(t, client, coreAddr,
 			"/v1/commands/"+commandID), &linked))
 		require.Equal(t, commandID, linked.ID)
 		require.Equal(t, thermostat.ID, linked.EntityID)
@@ -335,7 +336,7 @@ func TestESPHomeThermostatThroughProductionCore(t *testing.T) {
 		require.JSONEq(t, `{"mode":"heat"}`, thermostatJourneyJSON(t, linked.Parameters))
 		require.Equal(t, "satisfied", linked.Status)
 		require.NotNil(t, linked.OutcomeObservationID)
-		thermostatJourneyHistory(t, client, core, thermostat.ID, commandID, linked.OutcomeObservationID,
+		thermostatJourneyHistory(t, client, coreAddr, thermostat.ID, commandID, linked.OutcomeObservationID,
 			"set_mode", `{"mode":"heat"}`, `{"mode":"heat","activity":"idle","current_temperature":20000,
 			"target_temperature_low":18000,"target_temperature_high":22000,"fan_mode":"Speed 1 (Low)",
 			"current_humidity":45,"target_humidity":60}`)
@@ -411,12 +412,12 @@ func thermostatJourneySubscription(t *testing.T, server *natsserver.Server, runt
 func thermostatJourneyRead(
 	t *testing.T,
 	client *http.Client,
-	core *functionCoreRun,
+	coreAddr string,
 	id string,
 ) httpapi.PairedEntityBody {
 	t.Helper()
 	var entity httpapi.PairedEntityBody
-	require.NoError(t, json.Unmarshal(successfulFunctionCoreRequest(t, client, core,
+	require.NoError(t, json.Unmarshal(successfulFunctionCoreRequest(t, client, coreAddr,
 		"/v1/entities/"+id), &entity))
 	require.NotNil(t, entity.State)
 	return entity
@@ -489,14 +490,14 @@ func thermostatJourneyMCPResult(
 	return thermostatJourneyMCPReceipt{}
 }
 
-func thermostatJourneyHistory(t *testing.T, client *http.Client, core *functionCoreRun, entityID string,
+func thermostatJourneyHistory(t *testing.T, client *http.Client, coreAddr, entityID string,
 	commandID string, observationID *string, operation, parameters, state string,
 ) {
 	t.Helper()
 	require.NotEmpty(t, commandID)
 	require.NotNil(t, observationID)
 	var record httpapi.CommandRecordBody
-	require.NoError(t, json.Unmarshal(successfulFunctionCoreRequest(t, client, core,
+	require.NoError(t, json.Unmarshal(successfulFunctionCoreRequest(t, client, coreAddr,
 		"/v1/commands/"+commandID), &record))
 	require.Equal(t, commandID, record.ID)
 	require.Equal(t, entityID, record.EntityID)
@@ -505,7 +506,7 @@ func thermostatJourneyHistory(t *testing.T, client *http.Client, core *functionC
 	require.Equal(t, "satisfied", record.Status)
 	require.Equal(t, observationID, record.OutcomeObservationID)
 	var history httpapi.EntityStateHistoryCollectionBody
-	require.NoError(t, json.Unmarshal(successfulFunctionCoreRequest(t, client, core,
+	require.NoError(t, json.Unmarshal(successfulFunctionCoreRequest(t, client, coreAddr,
 		"/v1/entities/"+entityID+"/state/history"), &history))
 	for _, observation := range history.Items {
 		if observation.ObservationID == *observationID {

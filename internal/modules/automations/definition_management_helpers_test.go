@@ -15,22 +15,24 @@ var _ automations.AutomationDevices = (*devices.Service)(nil)
 var errRuntimePersistenceUnavailable = errors.New("automation runtime persistence is not available in D1 tests")
 
 type stubAutomationDevices struct {
-	observationError  error
-	conditionError    error
-	entityEventError  error
-	commandError      error
-	normalizedCommand devices.CommandParameters
-	observationCalls  []devices.EntityID
-	conditionCalls    []devices.EntityID
-	entityEventCalls  []string
-	commandCalls      []devices.CommandInput
-	observationValue  devices.Value
+	observationError    error
+	conditionError      error
+	entityEventError    error
+	commandError        error
+	normalizedCommand   devices.CommandParameters
+	observationCalls    []devices.EntityID
+	observationPointers []string
+	conditionCalls      []devices.EntityID
+	entityEventCalls    []string
+	commandCalls        []devices.CommandInput
+	observationValue    devices.Value
 }
 
 func (stub *stubAutomationDevices) ValidateObservationTrigger(
 	_ context.Context, entityID devices.EntityID, pointers []string,
 ) error {
 	stub.observationCalls = append(stub.observationCalls, entityID)
+	stub.observationPointers = append(stub.observationPointers, pointers...)
 	if stub.observationError == nil && string(stub.observationValue) == "21600" {
 		for _, pointer := range pointers {
 			if pointer != "" {

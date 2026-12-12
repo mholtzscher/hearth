@@ -73,7 +73,7 @@ func TestHTTPRunDetailPreservesUnifiedValuesAndSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, exact := range []string{`"data_evidence":"recorded"`, `"n":9007199254740993`, `"output":-9223372036854775808`} {
+	for _, exact := range []string{`"data_evidence":"recorded"`, `"output":-9223372036854775808`} {
 		if !strings.Contains(string(raw), exact) {
 			t.Fatalf("missing %s: %s", exact, raw)
 		}
@@ -97,6 +97,12 @@ func TestHTTPRunDetailPreservesUnifiedValuesAndSchema(t *testing.T) {
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)
+	}
+	runObject, _ := value.(map[string]any)
+	initialization, _ := runObject["value_initialization"].(map[string]any)
+	values, _ := initialization["values"].(map[string]any)
+	if values["n"] != json.Number("9007199254740993") {
+		t.Fatalf("recorded initialization lost exact n: %s", raw)
 	}
 	if err = schema.Validate(value); err != nil {
 		t.Fatalf("published response schema: %v", err)
@@ -220,12 +226,13 @@ func TestValueBindingsHTTPSafeDiagnosticsAndEnvelopeLimit(t *testing.T) {
 	service := &valueContractService{}
 	Register(api, service, nil)
 	const prefix = `{"name":"Values","enabled":true,"triggers":[{"id":"tick","kind":"cron","expression":"* * * * *"}],"steps":[`
+	const assignment = `{"id":"set","kind":"set_variables","assignments":{"x":9007199254740993}}`
 	for _, test := range []struct {
 		step   string
 		status int
 		path   string
 	}{
-		{`{"id":"set","kind":"set_variables","assignments":{"x":9007199254740993}}`, 201, ""},
+		{assignment, 201, ""},
 		{`{"id":"wait","kind":"delay","duration_ms":1}`, 201, ""},
 		{`{"id":"wait","kind":"delay","duration_ms":{"literal":1}}`, 400, ""},
 		{`{"id":"wait","kind":"delay","duration_ms_expr":"1"}`, 400, ""},
@@ -238,32 +245,29 @@ func TestValueBindingsHTTPSafeDiagnosticsAndEnvelopeLimit(t *testing.T) {
 		if response.Code != test.status {
 			t.Fatalf("status %d want %d: %s", response.Code, test.status, response.Body.String())
 		}
-		if test.path != "" &&
-			(!strings.Contains(response.Body.String(), test.path) || strings.Contains(response.Body.String(), "private_source") || strings.Contains(response.Body.String(), "private_value")) {
-			t.Fatalf("unsafe or unlocated diagnostics: %s", response.Body.String())
+		var body struct {
+			Definition struct {
+				Steps []struct {
+					Assignments map[string]json.RawMessage `json:"assignments"`
+				} `json:"steps"`
+			} `json:"definition"`
+			Diagnostics []struct {
+				Path string `json:"path"`
+			} `json:"diagnostics"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		steps := body.Definition.Steps
+		if test.step == assignment && (len(steps) != 1 || string(steps[0].Assignments["x"]) != "9007199254740993") {
+			t.Fatalf("assignment lost exact integer: %s", response.Body)
+		}
+		if test.path != "" && (len(body.Diagnostics) != 1 || body.Diagnostics[0].Path != test.path ||
+			strings.Contains(response.Body.String(), "private_source") || strings.Contains(response.Body.String(), "private_value")) {
+			t.Fatalf("unsafe or unlocated diagnostics: %s", response.Body)
 		}
 	}
-	for _, size := range []int{automationRequestMaxBytes + 1, automationRequestMaxBytes + 2} {
-		request := httptest.NewRequest(http.MethodPost, "/automations", strings.NewReader(strings.Repeat(" ", size)))
-		request.Header.Set("Content-Type", "application/json")
-		response := httptest.NewRecorder()
-		router.ServeHTTP(response, request)
-		if response.Code != http.StatusRequestEntityTooLarge {
-			t.Fatalf("%d bytes: status %d", size, response.Code)
-		}
-	}
-	valid := prefix + `{"id":"wait","kind":"delay","duration_ms":1}]}`
-	request := httptest.NewRequest(
-		http.MethodPost,
-		"/automations",
-		strings.NewReader(valid+strings.Repeat(" ", automationRequestMaxBytes-len(valid))),
-	)
-	request.Header.Set("Content-Type", "application/json")
-	response := httptest.NewRecorder()
-	router.ServeHTTP(response, request)
-	if response.Code != http.StatusCreated {
-		t.Fatalf("exact limit: %d %s", response.Code, response.Body.String())
-	}
+	assertValueCreateEnvelopeLimit(t, router, prefix+`{"id":"wait","kind":"delay","duration_ms":1}]}`)
 	if service.writes != 3 {
 		t.Fatalf("invalid requests reached service: %d", service.writes)
 	}
@@ -275,5 +279,29 @@ func TestValueBindingsHTTPSafeDiagnosticsAndEnvelopeLimit(t *testing.T) {
 		strings.Contains(string(raw), "automation-definition:v3") ||
 		!strings.Contains(string(raw), "automation-response:run:v1") {
 		t.Fatal("schema refs do not use v1")
+	}
+}
+
+func assertValueCreateEnvelopeLimit(t *testing.T, router http.Handler, valid string) {
+	t.Helper()
+	for _, size := range []int{automationRequestMaxBytes + 1, automationRequestMaxBytes + 2} {
+		request := httptest.NewRequest(http.MethodPost, "/automations", strings.NewReader(strings.Repeat(" ", size)))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		if response.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("%d bytes: status %d", size, response.Code)
+		}
+	}
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/automations",
+		strings.NewReader(valid+strings.Repeat(" ", automationRequestMaxBytes-len(valid))),
+	)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("exact limit: %d %s", response.Code, response.Body.String())
 	}
 }

@@ -169,32 +169,30 @@ func TestObservationComparisonSemantics(t *testing.T) {
 // Undecodable input is an error, not an ordinary non-match.
 func TestMatchObservationComparisonRejectsUndecodableInput(t *testing.T) {
 	t.Parallel()
-	_, err := automations.MatchObservationComparison(
-		comparison("/a", automations.ComparisonEqual, `1 2`),
-		devices.Value(`{"a":1}`),
-	)
-	if err == nil {
-		t.Fatal("operand with trailing content was accepted")
-	}
-	_, err = automations.MatchObservationComparison(
-		comparison("/a", automations.ComparisonEqual, `1`),
-		devices.Value(`{`),
-	)
-	if err == nil {
-		t.Fatal("undecodable value was accepted")
+	for _, tc := range []struct{ operand, value string }{
+		{`1 2`, `{"a":1}`},
+		{`1`, `{`},
+	} {
+		matched, err := automations.MatchObservationComparison(
+			comparison("/a", automations.ComparisonEqual, tc.operand), devices.Value(tc.value),
+		)
+		if matched || !errors.Is(err, automations.ErrInvalidAutomation) {
+			t.Fatalf("operand %q value %q: matched=%v err=%v", tc.operand, tc.value, matched, err)
+		}
 	}
 }
 
 // Pointer syntax accepts root and RFC 6901 escapes within the 256-byte bound.
 func TestValidateJSONPointer(t *testing.T) {
 	t.Parallel()
-	valid := []string{"", "/", "/a", "/a/b", "/a~0b", "/a~1b", "/0", "/-", "/a~0~1b"}
+	boundary := "/a" + strings.Repeat("é", 127)
+	valid := []string{boundary, "", "/", "/a", "/a/b", "/a~0b", "/a~1b", "/0", "/-", "/a~0~1b"}
 	for _, pointer := range valid {
 		if err := automations.ValidateJSONPointer(pointer); err != nil {
 			t.Fatalf("pointer %q: %v", pointer, err)
 		}
 	}
-	invalid := []string{"a", "a/b", "/a~", "/a~2b", "/~x", "/" + strings.Repeat("a", 256)}
+	invalid := []string{boundary + "x", "a", "a/b", "/a~", "/a~2b", "/~x", "/" + strings.Repeat("a", 256)}
 	for _, pointer := range invalid {
 		err := automations.ValidateJSONPointer(pointer)
 		if err == nil {

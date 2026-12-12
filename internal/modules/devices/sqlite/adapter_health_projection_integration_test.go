@@ -324,6 +324,17 @@ func TestHealthProjectionWriteFailureRollsBackWithoutBecomingCorruption(t *testi
 	}
 }
 
+type rejectingHealthProjection struct {
+	calls int
+}
+
+func (r *rejectingHealthProjection) ApplyAdapterHealth(
+	context.Context, devices.AdapterHealthUpdate, time.Time,
+) (devices.HealthProjectionResult, error) {
+	r.calls++
+	return devices.HealthProjectionResult{}, devices.ErrInvalidAdapterHealthUpdate
+}
+
 //nolint:paralleltest,tparallel // Invalid attempts share one database and final no-mutation assertions.
 func TestHealthProjectionRejectsFreelyConstructedInputsAtServiceAndRepository(t *testing.T) {
 	t.Parallel()
@@ -348,14 +359,11 @@ func TestHealthProjectionRejectsFreelyConstructedInputsAtServiceAndRepository(t 
 		t.Run(test.name, func(t *testing.T) {
 			update := valid
 			test.mutate(&update)
-			if _, err := f.service.ApplyAdapterHealth(
-				context.Background(),
-				update,
-			); !errors.Is(
-				err,
-				devices.ErrInvalidAdapterHealthUpdate,
-			) {
-				t.Fatalf("service input error = %v", err)
+			spy := &rejectingHealthProjection{}
+			service := devices.NewService(devices.Stores{HealthProjection: spy}, nil, nil, devices.Dependencies{})
+			_, serviceErr := service.ApplyAdapterHealth(t.Context(), update)
+			if !errors.Is(serviceErr, devices.ErrInvalidAdapterHealthUpdate) || spy.calls != 0 {
+				t.Fatalf("service input error = %v, repository calls = %d", serviceErr, spy.calls)
 			}
 			if _, err := f.repository.ApplyAdapterHealth(
 				context.Background(),

@@ -89,14 +89,17 @@ func TestGetEntityStateSnapshotKeepsPresentNeverObservedAndMissingDistinct(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if entry := snapshot.Entries[present]; !entry.Exists || entry.State == nil ||
+	if entry, ok := snapshot.Entries[present]; !ok || entry.EntityID != present ||
+		!entry.Exists || entry.State == nil ||
 		string(entry.State.Value) != `true` {
 		t.Fatalf("present entry = %#v", entry)
 	}
-	if entry := snapshot.Entries[neverObserved]; !entry.Exists || entry.State != nil {
+	if entry, ok := snapshot.Entries[neverObserved]; !ok || entry.EntityID != neverObserved ||
+		!entry.Exists || entry.State != nil {
 		t.Fatalf("never-observed entry = %#v", entry)
 	}
-	if entry := snapshot.Entries[missing]; entry.Exists || entry.State != nil {
+	if entry, ok := snapshot.Entries[missing]; !ok || entry.EntityID != missing ||
+		entry.Exists || entry.State != nil {
 		t.Fatalf("missing entry = %#v", entry)
 	}
 }
@@ -131,44 +134,31 @@ func TestGetEntityStateSnapshotOwnsStateBytes(t *testing.T) {
 func TestGetEntityStateSnapshotRejectsInconsistentEvidence(t *testing.T) {
 	t.Parallel()
 	other := EntityID("ent_01890f47-7a6b-7c4d-8e9f-0123456789a2")
-	absentWithState := snapshotEntry(snapshotEntityID, false, "")
-	absentWithState.State = &State{EntityID: snapshotEntityID, Value: Value(`true`)}
-	misidentified := EntityStateSnapshotEntry{
-		EntityID: other, Exists: true,
-		State: &State{EntityID: other, Value: Value(`true`)},
-	}
+	absentWithState := snapshotEntry(snapshotEntityID, false, "true")
+	wrongState := snapshotEntry(snapshotEntityID, true, "true")
+	wrongState.State.EntityID = other
+	wrongObservation := snapshotEntry(snapshotEntityID, true, "true")
+	wrongObservation.State.ObservationID = "obs_not-canonical"
 
 	for _, test := range []struct {
-		name    string
-		entries map[EntityID]EntityStateSnapshotEntry
+		name  string
+		key   EntityID
+		entry EntityStateSnapshotEntry
 	}{
-		{name: "omitted requested entity", entries: make(map[EntityID]EntityStateSnapshotEntry)},
-		{name: "absent entity with state", entries: map[EntityID]EntityStateSnapshotEntry{ //nolint:exhaustive // Only the IDs under test need entries.
-			snapshotEntityID: absentWithState,
-		}},
-		{name: "entry key disagrees with evidence", entries: map[EntityID]EntityStateSnapshotEntry{ //nolint:exhaustive // Only the IDs under test need entries.
-			snapshotEntityID: misidentified,
-		}},
-		{name: "state identity disagrees with key", entries: map[EntityID]EntityStateSnapshotEntry{ //nolint:exhaustive // Only the IDs under test need entries.
-			snapshotEntityID: {
-				EntityID: snapshotEntityID, Exists: true,
-				State: &State{EntityID: other, Value: Value(`true`)},
-			},
-		}},
-		{name: "state has noncanonical Observation identity", entries: map[EntityID]EntityStateSnapshotEntry{ //nolint:exhaustive // Only the IDs under test need entries.
-			snapshotEntityID: {
-				EntityID: snapshotEntityID, Exists: true,
-				State: &State{
-					EntityID: snapshotEntityID, Value: Value(`true`),
-					ObservationID: ObservationID("obs_not-canonical"),
-				},
-			},
-		}},
+		{"omitted requested entity", "", EntityStateSnapshotEntry{}},
+		{"unrequested entity instead", other, snapshotEntry(other, true, "true")},
+		{"absent entity with state", snapshotEntityID, absentWithState},
+		{"entry key disagrees with evidence", snapshotEntityID, snapshotEntry(other, true, "")},
+		{"state identity disagrees with key", snapshotEntityID, wrongState},
+		{"state has noncanonical Observation identity", snapshotEntityID, wrongObservation},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			repository := newReadRepository()
-			repository.snapshot = EntityStateSnapshot{Entries: test.entries}
+			repository.snapshot.Entries = make(map[EntityID]EntityStateSnapshotEntry)
+			if test.key != "" {
+				repository.snapshot.Entries[test.key] = test.entry
+			}
 			service := newTestService(repository, nil, nil, Dependencies{})
 			_, err := service.GetEntityStateSnapshot(context.Background(), []EntityID{snapshotEntityID})
 			if !errors.Is(err, ErrEntityStateSnapshotCorrupt) {

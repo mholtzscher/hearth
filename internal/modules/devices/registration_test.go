@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 )
@@ -12,7 +14,6 @@ import (
 type stubRegistrationRepository struct {
 	binding       Binding
 	err           error
-	runtimeErr    error
 	calls         int
 	runtimeChecks int
 	params        RegisterBindingParams
@@ -32,9 +33,6 @@ func (repository *stubRegistrationRepository) GetAdapter(
 	adapterID string,
 ) (adapters.AdapterInstance, error) {
 	repository.runtimeChecks++
-	if repository.runtimeErr != nil {
-		return adapters.AdapterInstance{}, repository.runtimeErr
-	}
 	return adapters.AdapterInstance{
 		ID: adapterID,
 		Health: adapters.AdapterHealth{Runtime: &adapters.RuntimeEvidence{
@@ -74,13 +72,13 @@ func TestRegisterClassifiesOnlyDescriptorAndIdentityFailuresAsPermanent(t *testi
 
 func TestRegisterPrefersRuntimeFencingToDescriptorRejection(t *testing.T) {
 	t.Parallel()
-	repository := &stubRegistrationRepository{runtimeErr: adapters.ErrRuntimeFenced}
+	repository := &stubRegistrationRepository{}
 	service := newTestService(repository, nil, firstLightCatalog(t), Dependencies{})
 	invalid := validDomainRegistration()
 	invalid.Entities[0].TypeID = "unknown.entity/v1"
 	invalid.Entities[0].Support = EntitySupport(`{}`)
 
-	_, err := service.Register(context.Background(), "zigbee2mqtt", commandTestRuntimeID, invalid)
+	_, err := service.Register(t.Context(), "zigbee2mqtt", testAdapterRuntime("zigbee2mqtt"), invalid)
 	if !errors.Is(err, adapters.ErrRuntimeFenced) {
 		t.Fatalf("registration error = %v", err)
 	}
@@ -264,9 +262,32 @@ func TestRegisterRejectsUnknownDeviceKind(t *testing.T) {
 
 func TestRegistrationOperatorMessagesAreBounded(t *testing.T) {
 	t.Parallel()
-	message := operatorMessage(string(make([]rune, 600)))
-	if len([]rune(message)) != 512 {
-		t.Fatalf("message length = %d, want 512", len([]rune(message)))
+	definition, err := DefineEntityType("test.rejection/v1",
+		compileTestCodec[bool](t, "rejection-state", `{"type":"boolean"}`),
+		compileTestCodec[struct{}](t, "rejection-support", `{"type":"object"}`),
+		func(struct{}) error { return errors.New(strings.Repeat("界", 600)) },
+		func(struct{}, bool) error { return nil },
+		func(a, b bool) bool { return a == b },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := NewTypeCatalog([]EntityTypeDefinition{definition})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := newTestService(&stubRegistrationRepository{}, nil, catalog, Dependencies{})
+	registration := validDomainRegistration()
+	registration.Entities[0].TypeID = "test.rejection/v1"
+	registration.Entities[0].Support = EntitySupport(`{}`)
+	_, err = service.Register(t.Context(), "zigbee2mqtt", commandTestRuntimeID, registration)
+	rejected, ok := errors.AsType[*RegistrationRejectedError](err)
+	if !ok || rejected.Code != RegistrationInvalidDescriptor {
+		t.Fatalf("registration error = %v, want invalid descriptor", err)
+	}
+	message := rejected.Message
+	if !utf8.ValidString(message) || utf8.RuneCountInString(message) != 512 || !strings.HasSuffix(message, "界…") {
+		t.Fatalf("expected 512 valid UTF-8 runes ending in 界…, got %q", message)
 	}
 }
 

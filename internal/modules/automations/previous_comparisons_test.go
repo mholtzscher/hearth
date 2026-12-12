@@ -2,6 +2,9 @@ package automations_test
 
 import (
 	"encoding/json"
+	"errors"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -9,73 +12,24 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-func TestMatchObservationTransitionUsesPreviousAndCurrentValues(t *testing.T) {
-	t.Parallel()
-	entityID, err := devices.ParseEntityID("ent_01890f47-7a6b-7c4d-8e9f-0123456789ab")
-	if err != nil {
-		t.Fatal(err)
-	}
-	triggerID, err := automations.ParseTriggerID("threshold")
-	if err != nil {
-		t.Fatal(err)
-	}
-	factID, err := devices.NewDeviceFactID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	observationID, err := devices.NewObservationID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	definition := automations.Definition{
-		Triggers: []automations.Trigger{{ID: triggerID, Body: automations.ObservationTrigger{
-			EntityID: entityID, Dispositions: []devices.ObservationDisposition{devices.DispositionApplied},
-			PreviousComparisons: []automations.ObservationComparison{{
-				Pointer: "", Operator: automations.ComparisonLessThanOrEqual, Operand: json.RawMessage("25"),
-			}},
-			Comparisons: []automations.ObservationComparison{{
-				Pointer: "", Operator: automations.ComparisonGreaterThan, Operand: json.RawMessage("25"),
-			}},
-		}}},
-	}
-	fact := automations.ObservationFact{
-		FactID:        factID,
-		ObservationID: observationID,
-		EntityID:      entityID, Disposition: devices.DispositionApplied,
-		Value: devices.Value("26"), PreviousValue: devices.Value("25"), EmittedAt: time.Now(),
-	}
-	matched, err := automations.MatchTriggers(fact, definition)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(matched) != 1 || matched[0] != triggerID {
-		t.Fatalf("upward crossing matches = %v, want [%s]", matched, triggerID)
-	}
-	fact.PreviousValue = devices.Value("26")
-	matched, err = automations.MatchTriggers(fact, definition)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(matched) != 0 {
-		t.Fatalf("repeated value matches = %v, want no match", matched)
-	}
-}
-
 func TestPreviousComparisonDefinitionRoundTripAndOwnership(t *testing.T) {
 	t.Parallel()
 	definition := runtimeDefinition(t, 1)
-	comparison := json.RawMessage(`{"x":1}`)
+	operand := json.RawMessage(`{"x":1}`)
 	observationBody := definition.Triggers[0].Body.(automations.ObservationTrigger)
 	observationBody.PreviousComparisons = []automations.ObservationComparison{{
-		Pointer: "/state", Operator: automations.ComparisonEqual, Operand: comparison,
+		Pointer: "/state", Operator: automations.ComparisonEqual, Operand: operand,
 	}}
+	observationBody.Comparisons = []automations.ObservationComparison{
+		comparison("/level", automations.ComparisonGreaterThan, "25"),
+	}
 	definition.Triggers[0].Body = observationBody
 
 	normalized, err := automations.NormalizeDefinition(definition)
 	if err != nil {
 		t.Fatal(err)
 	}
-	comparison[2] = 'y'
+	operand[2] = 'y'
 	if string(
 		normalized.Triggers[0].Body.(automations.ObservationTrigger).PreviousComparisons[0].Operand,
 	) != `{"x":1}` {
@@ -92,41 +46,33 @@ func TestPreviousComparisonDefinitionRoundTripAndOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := decoded.Triggers[0].Body.(automations.ObservationTrigger).PreviousComparisons[0].Pointer; got != "/state" {
-		t.Fatalf("round-trip previous pointer = %q", got)
+	got := decoded.Triggers[0].Body.(automations.ObservationTrigger)
+	if !reflect.DeepEqual(got.PreviousComparisons, []automations.ObservationComparison{
+		comparison("/state", automations.ComparisonEqual, `{"x":1}`),
+	}) || !reflect.DeepEqual(got.Comparisons, []automations.ObservationComparison{
+		comparison("/level", automations.ComparisonGreaterThan, "25"),
+	}) {
+		t.Fatalf("round-trip previous=%+v current=%+v", got.PreviousComparisons, got.Comparisons)
 	}
 }
 
 func TestPreviousComparisonsHaveIndependentEightEntryLimit(t *testing.T) {
 	t.Parallel()
-	definition := runtimeDefinition(t, 1)
-	comparison := automations.ObservationComparison{
-		Pointer: "", Operator: automations.ComparisonEqual, Operand: json.RawMessage("1"),
-	}
-	observationBody := definition.Triggers[0].Body.(automations.ObservationTrigger)
-	observationBody.PreviousComparisons = make([]automations.ObservationComparison, 9)
-	definition.Triggers[0].Body = observationBody
-	for index := range definition.Triggers[0].Body.(automations.ObservationTrigger).PreviousComparisons {
-		observationBody2 := definition.Triggers[0].Body.(automations.ObservationTrigger)
-		observationBody2.PreviousComparisons[index] = comparison
-		definition.Triggers[0].Body = observationBody2
-	}
-	if _, err := automations.NormalizeDefinition(definition); err == nil {
-		t.Fatal("ninth previous comparison was accepted")
-	}
-	observationBody3 := definition.Triggers[0].Body.(automations.ObservationTrigger)
-	observationBody3.PreviousComparisons = nil
-	definition.Triggers[0].Body = observationBody3
-	observationBody4 := definition.Triggers[0].Body.(automations.ObservationTrigger)
-	observationBody4.Comparisons = make([]automations.ObservationComparison, 9)
-	definition.Triggers[0].Body = observationBody4
-	for index := range definition.Triggers[0].Body.(automations.ObservationTrigger).Comparisons {
-		observationBody5 := definition.Triggers[0].Body.(automations.ObservationTrigger)
-		observationBody5.Comparisons[index] = comparison
-		definition.Triggers[0].Body = observationBody5
-	}
-	if _, err := automations.NormalizeDefinition(definition); err == nil {
-		t.Fatal("ninth current comparison was accepted")
+	for _, tc := range []struct{ previous, current int }{{8, 8}, {9, 8}, {8, 9}} {
+		definition := runtimeDefinition(t, 1)
+		body := definition.Triggers[0].Body.(automations.ObservationTrigger)
+		one := []automations.ObservationComparison{comparison("", automations.ComparisonEqual, "1")}
+		body.PreviousComparisons = slices.Repeat(one, tc.previous)
+		body.Comparisons = slices.Repeat(one, tc.current)
+		definition.Triggers[0].Body = body
+		_, err := automations.NormalizeDefinition(definition)
+		if tc.previous == 8 && tc.current == 8 {
+			if err != nil {
+				t.Fatalf("8 previous and 8 current rejected: %v", err)
+			}
+		} else if !errors.Is(err, automations.ErrInvalidAutomation) {
+			t.Fatalf("%d previous and %d current: %v", tc.previous, tc.current, err)
+		}
 	}
 }
 
@@ -184,7 +130,25 @@ func TestMatchObservationTransitionComparisonGroups(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	atMost25 := []automations.ObservationComparison{comparison("", automations.ComparisonLessThanOrEqual, "25")}
+	above25 := []automations.ObservationComparison{comparison("", automations.ComparisonGreaterThan, "25")}
 	tests := []transitionMatchCase{
+		{
+			name: "whole value crosses threshold", previous: "25", current: "26",
+			previousComparisons: atMost25, comparisons: above25, wantMatch: true,
+		},
+		{
+			name: "whole value stays above threshold", previous: "26", current: "26",
+			previousComparisons: atMost25, comparisons: above25,
+		},
+		{
+			name: "previous fails second predicate", previous: "21", current: "26",
+			previousComparisons: []automations.ObservationComparison{
+				comparison("", automations.ComparisonGreaterThanOrEqual, "10"),
+				comparison("", automations.ComparisonLessThanOrEqual, "20"),
+			},
+			comparisons: above25,
+		},
 		{
 			name:     "off to on crossing",
 			previous: `{"active":false}`, current: `{"active":true}`,
@@ -302,7 +266,7 @@ func TestMatchObservationTransitionComparisonGroups(t *testing.T) {
 		},
 		{
 			name:     "invalid runtime array index does not match",
-			previous: `[24]`, current: `[26]`,
+			previous: `[24]`, current: `[24,26]`,
 			comparisons: []automations.ObservationComparison{{
 				Pointer: "/01", Operator: automations.ComparisonEqual, Operand: json.RawMessage("26"),
 			}},
@@ -376,6 +340,9 @@ func matchTransitionCase(
 	matched, err := automations.MatchTriggers(*observation, definition)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(matched) > 0 && (len(matched) != 1 || matched[0] != triggerID) {
+		t.Fatalf("matched = %v, want only %s or no match", matched, triggerID)
 	}
 	return len(matched) == 1
 }

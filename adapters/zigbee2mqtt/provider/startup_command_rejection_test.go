@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
 // This test protects prompt ordinary rejection of adapter-local startup
@@ -28,7 +29,7 @@ func TestStartupFractionalCommandRejectsWithoutPublish(t *testing.T) {
 	if startup.entityID == "" {
 		t.Fatal("startup Entity was not discovered")
 	}
-	responder := newFakeResponder(recorder, session)
+	responder := newFakeResponder(session)
 	start := time.Now()
 	err := z2m.HandleCommand(
 		context.Background(),
@@ -43,10 +44,7 @@ func TestStartupFractionalCommandRejectsWithoutPublish(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Fatalf("fractional startup rejection took %v", elapsed)
 	}
-	if responder.rejected != 1 || responder.unavailable != 0 || responder.accepted != 0 {
-		t.Fatalf("responder rejected=%d unavailable=%d accepted=%d",
-			responder.rejected, responder.unavailable, responder.accepted)
-	}
+	responder.RequireResponse(t, adaptertest.Rejected)
 	connection.mutex.Lock()
 	publications := append([]mqttPublication(nil), connection.published...)
 	connection.mutex.Unlock()

@@ -72,34 +72,17 @@ func delaySemanticInvalidDocuments() []string {
 	return []string{delayDocument(deep), delayDocument(strings.Join(arms, ","))}
 }
 
-func assertDelayDiscoveryRejected(t *testing.T, schemas []*jsonschema.Schema, bad string) {
-	t.Helper()
-	for _, schema := range schemas {
-		if err := schema.Validate(exactJSONObject(t, bad)); err == nil {
-			t.Fatal("discovery accepts invalid definition")
-		}
-	}
-}
-
-func assertDelayWriteRejected(t *testing.T, router http.Handler, session *httpScenario, id, bad string) {
+func assertDefinitionWriteRejected(t *testing.T, router http.Handler, id, bad string) {
 	t.Helper()
 	for _, method := range []string{http.MethodPost, http.MethodPut} {
-		path, body, tool := "/v1/automations", bad, "create-automation"
-		arguments := json.RawMessage(`{"definition":` + bad + `}`)
+		path, body := "/v1/automations", bad
 		if method == http.MethodPut {
 			path += "/" + id
 			body = `{"expected_revision":1,"definition":` + bad + `}`
-			tool = "replace-automation"
-			arguments = json.RawMessage(
-				fmt.Sprintf(`{"automation_id":%q,"expected_revision":1,"definition":%s}`, id, bad),
-			)
 		}
 		response := performJSON(router, method, path, body)
 		if response.Code != http.StatusBadRequest {
 			t.Fatalf("%s accepted invalid definition: %d %s", method, response.Code, response.Body.String())
-		}
-		if result := callHTTPScenario(t, session, tool, arguments); !result.Failed {
-			t.Fatalf("%s accepted invalid definition", tool)
 		}
 	}
 }
@@ -109,14 +92,19 @@ func assertCompletedDelayOnlyRun(t *testing.T, run map[string]any, stub *apiDevi
 	if run["status"] != "succeeded" || stub.executionCount() != 0 {
 		t.Fatalf("delay-only execution = %v, Commands = %d", run, stub.executionCount())
 	}
-	delays := contractExecutionsOfKind(t, run["executions"].([]any), "delay")
-	if len(delays) != 2 {
-		t.Fatalf("reached delays = %v", delays)
+	executions := run["executions"].([]any)
+	if len(executions) != 4 {
+		t.Fatalf("reached executions = %v", executions)
 	}
-	for index, stepID := range []string{"nested-wait", "last-wait"} {
-		sequence := index + 2 // route and choose branch executions precede these Delays.
-		assertDelayMetadata(t, delays[index], stepID, sequence, "succeeded")
+	for index, kind := range []string{"if", "choose", "delay", "delay"} {
+		execution := executions[index].(map[string]any)
+		if execution["kind"] != kind || execution["sequence"] != json.Number(strconv.Itoa(index)) ||
+			execution["phase"] != "succeeded" {
+			t.Fatalf("execution %d, want succeeded %s: %v", index, kind, execution)
+		}
 	}
+	assertDelayMetadata(t, executions[2].(map[string]any), "nested-wait", 2, "succeeded")
+	assertDelayMetadata(t, executions[3].(map[string]any), "last-wait", 3, "succeeded")
 }
 
 func contractExecutionsOfKind(t *testing.T, executions []any, kind string) []map[string]any {
@@ -140,48 +128,6 @@ func assertDelayHTTPMatches(t *testing.T, router http.Handler, path string, body
 	if canonicalJSON(t, body) != canonicalJSON(t, exactJSONObject(t, response.Body.String())) {
 		t.Fatalf("HTTP scenario/read %s differ: %s / %v", path, response.Body.String(), body)
 	}
-}
-
-func writeDelayDefinition(
-	t *testing.T,
-	router http.Handler,
-	session *httpScenario,
-	transport, id, document string,
-) map[string]any {
-	t.Helper()
-	method, path, status := http.MethodPost, "/v1/automations", http.StatusCreated
-	body, tool := document, "create-automation"
-	arguments := json.RawMessage(`{"definition":` + document + `}`)
-	if id != "" {
-		method, path, status = http.MethodPut, path+"/"+id, http.StatusOK
-		body, tool = `{"expected_revision":1,"definition":`+document+`}`, "replace-automation"
-		arguments = json.RawMessage(
-			fmt.Sprintf(`{"automation_id":%q,"expected_revision":1,"definition":%s}`, id, document),
-		)
-	}
-	if transport == "HTTP" {
-		return exactHTTPScenarioBody(t, callHTTPScenario(t, session, tool, arguments))
-	}
-	response := performJSON(router, method, path, body)
-	if response.Code != status {
-		t.Fatalf("%s = %d: %s", method, response.Code, response.Body.String())
-	}
-	return exactJSONObject(t, response.Body.String())
-}
-
-func startDelayRun(t *testing.T, router http.Handler, session *httpScenario, transport, id string) map[string]any {
-	t.Helper()
-	if transport == "HTTP" {
-		return exactHTTPScenarioBody(
-			t,
-			callHTTPScenario(t, session, "start-automation-run", map[string]any{"automation_id": id}),
-		)
-	}
-	response := performJSON(router, http.MethodPost, "/v1/automations/"+id+"/runs", "{}")
-	if response.Code != http.StatusAccepted {
-		t.Fatalf("run = %d: %s", response.Code, response.Body.String())
-	}
-	return exactJSONObject(t, response.Body.String())
 }
 
 func assertDelayMetadata(t *testing.T, delay map[string]any, id string, sequence int, phase string) {

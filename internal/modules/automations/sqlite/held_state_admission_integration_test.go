@@ -21,7 +21,6 @@ func TestHeldStateFactCursorAndDueAdmissionAreAtomic(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openAutomationDatabase(t)
-	installHeldStateAdmissionSchema(t, database)
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	dependencies := automations.Dependencies{Now: func() time.Time { return at }}
 	repository := automationssqlite.NewAutomationRepository(database, dependencies, automations.DiscardRunCompleted)
@@ -63,6 +62,20 @@ func TestHeldStateFactCursorAndDueAdmissionAreAtomic(t *testing.T) {
 		t.Fatalf("redelivery moved due_at from %s to %s", due, unchangedDue)
 	}
 
+	mustExec(t, database, `CREATE TRIGGER abort_consumption BEFORE UPDATE ON automation_holds
+		WHEN NEW.phase = 'consumed' BEGIN SELECT RAISE(ABORT, 'consumption fault'); END`)
+	dueAt := fact.EmittedAt.Add(10 * time.Second)
+	if _, _, err := repository.AdmitDueHeldStates(ctx, stateSnapshotWith(), dueAt, dueAt, 100); err == nil {
+		t.Fatal("consumption fault did not abort admission")
+	}
+	assertHeldState(t, database, "pending", receiveOrder, start, due)
+	var count int
+	if err := database.QueryRowContext(ctx, `SELECT count(*) FROM automation_history`).
+		Scan(&count); err != nil ||
+		count != 0 {
+		t.Fatalf("history after rollback = %d, %v", count, err)
+	}
+	mustExec(t, database, `DROP TRIGGER abort_consumption`)
 	verifyDueHeldStateAdmission(t, repository, database, entityID, fact, at)
 }
 
@@ -72,7 +85,6 @@ func TestHeldStateOlderOutOfOrderFactDoesNotRewindHold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openAutomationDatabase(t)
-	installHeldStateAdmissionSchema(t, database)
 	at := time.Now().UTC().Truncate(time.Second)
 	repository := automationssqlite.NewAutomationRepository(
 		database,
@@ -117,7 +129,6 @@ func TestDueHeldStateConsumesCurrentStateReceiveOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openAutomationDatabase(t)
-	installHeldStateAdmissionSchema(t, database)
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	repository := automationssqlite.NewAutomationRepository(
 		database, automations.Dependencies{Now: func() time.Time { return at }},
@@ -177,7 +188,6 @@ func TestDueHeldStateCurrentNonmatchCancelsWithoutSkip(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openAutomationDatabase(t)
-	installHeldStateAdmissionSchema(t, database)
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	repository := automationssqlite.NewAutomationRepository(
 		database,
@@ -262,7 +272,6 @@ func TestDueHeldStateEvaluatesFreshSnapshotWithoutMovingDueCutoff(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 	database := openAutomationDatabase(t)
-	installHeldStateAdmissionSchema(t, database)
 	base := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	repository := automationssqlite.NewAutomationRepository(database,
 		automations.Dependencies{Now: func() time.Time { return base }}, automations.DiscardRunCompleted)
@@ -324,7 +333,6 @@ func assertDueHeldStateConditionSkip(t *testing.T, test dueHeldStateConditionCas
 	t.Helper()
 	ctx := context.Background()
 	database := openAutomationDatabase(t)
-	installHeldStateAdmissionSchema(t, database)
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	repository := automationssqlite.NewAutomationRepository(
 		database,
@@ -382,7 +390,6 @@ func TestResetPendingHeldStatesPreservesConsumedAndRestartsPendingDuration(t *te
 	t.Parallel()
 	ctx := context.Background()
 	database := openAutomationDatabase(t)
-	installHeldStateAdmissionSchema(t, database)
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	repository := automationssqlite.NewAutomationRepository(
 		database,
@@ -540,28 +547,6 @@ func verifyDueHeldStateAdmission(
 	}
 	if phase != "pending" || start != encodeStoredTimestamp(rearmingFact.EmittedAt) {
 		t.Fatalf("rearmed hold phase=%q start=%q", phase, start)
-	}
-}
-
-func installHeldStateAdmissionSchema(t *testing.T, database *sql.DB) {
-	t.Helper()
-	if _, err := database.Exec(`DROP TABLE automation_holds`); err != nil {
-		t.Fatal(err)
-	}
-	_, err := database.Exec(`CREATE TABLE automation_holds (
-		automation_id TEXT NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
-		revision INTEGER NOT NULL CHECK (revision >= 1),
-		trigger_id TEXT NOT NULL,
-		last_receive_order INTEGER NOT NULL CHECK (last_receive_order > 0),
-		phase TEXT NOT NULL CHECK (phase IN ('idle', 'pending', 'consumed')),
-		started_at TEXT,
-		due_at TEXT,
-		PRIMARY KEY (automation_id, trigger_id),
-		CHECK ((phase = 'pending' AND started_at IS NOT NULL AND due_at IS NOT NULL)
-			OR (phase <> 'pending' AND started_at IS NULL AND due_at IS NULL))
-	)`)
-	if err != nil {
-		t.Fatal(err)
 	}
 }
 

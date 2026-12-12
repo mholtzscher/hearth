@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -312,25 +313,31 @@ func TestUpstreamRejectionPrefersZWaveErrorMessage(t *testing.T) {
 // peer block a poll write forever.
 func TestAbandonableWriteContextIsDetachedAndBounded(t *testing.T) {
 	t.Parallel()
-	parent, cancelParent := context.WithCancel(t.Context())
-	writeContext, cancelWrite := abandonableWriteContext(parent)
-	defer cancelWrite()
+	synctest.Test(t, func(t *testing.T) {
+		parent, cancelParent := context.WithCancel(t.Context())
+		writeContext, cancelWrite := abandonableWriteContext(parent)
+		defer cancelWrite()
 
-	deadline, bounded := writeContext.Deadline()
-	if !bounded {
-		t.Fatal("abandonable write context is unbounded")
-	}
-	if remaining := time.Until(deadline); remaining <= 0 || remaining > pollWriteTimeout {
-		t.Fatalf(
-			"abandonable write bound = %v, want a positive bound within %v",
-			remaining, pollWriteTimeout,
-		)
-	}
+		deadline, bounded := writeContext.Deadline()
+		if !bounded {
+			t.Fatal("abandonable write context is unbounded")
+		}
+		if remaining := time.Until(deadline); remaining <= 0 || remaining > pollWriteTimeout {
+			t.Fatalf(
+				"abandonable write bound = %v, want a positive bound within %v",
+				remaining, pollWriteTimeout,
+			)
+		}
 
-	cancelParent()
-	select {
-	case <-writeContext.Done():
-		t.Fatal("abandonable write context ended with its caller")
-	case <-time.After(testQuietPeriod):
-	}
+		cancelParent()
+		synctest.Wait()
+		if err := writeContext.Err(); err != nil {
+			t.Fatalf("abandonable write context ended with its caller: %v", err)
+		}
+		time.Sleep(time.Until(deadline))
+		synctest.Wait()
+		if err := writeContext.Err(); err != context.DeadlineExceeded {
+			t.Fatalf("write context error at deadline = %v, want deadline exceeded", err)
+		}
+	})
 }

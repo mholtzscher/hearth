@@ -9,6 +9,7 @@ import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { entityId, fixtureNow } from "../../../../../.storybook/fixtures";
 import { pairedEntityResponse } from "../../../../../.storybook/paired-fixtures";
 import { thermostatEntities } from "../../../../../.storybook/thermostat-fixtures";
 import type {
@@ -19,7 +20,7 @@ import { ViewDataProvider } from "../../data/provider";
 import type { ThermostatProps } from "./schema";
 import { BoundThermostat } from "./thermostat";
 
-const id = "ent_019a3e6a-4111-7000-8000-000000000501";
+const id = entityId(501);
 const props: ThermostatProps = {
   label: "Hallway thermostat",
   source: {
@@ -40,10 +41,14 @@ const heatCool: ThermostatState = {
 };
 
 interface Post {
-  operation: string;
-  parameters: Record<string, unknown>;
+  body: { operation: string; parameters: Record<string, unknown> };
   respond: (response: Response) => void;
 }
+
+const command = (operation: string, parameters: Record<string, unknown>) => ({
+  body: { operation, parameters },
+  respond: expect.any(Function),
+});
 
 const core = (fixture: Omit<ThermostatFixture, "id">) => {
   const posts: Post[] = [];
@@ -63,7 +68,7 @@ const core = (fixture: Omit<ThermostatFixture, "id">) => {
           command_id: "cmd",
           status: "satisfied",
           observation_id: "obs",
-          value: post.parameters,
+          value: post.body.parameters,
         })
       );
     },
@@ -72,10 +77,16 @@ const core = (fixture: Omit<ThermostatFixture, "id">) => {
     },
   };
   vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
-    if (String(input).endsWith("/commands")) {
+    const request = `${init?.method ?? "GET"} ${input}`;
+    const path = `/v1/entities/${id}`;
+    if (request === `POST ${path}/commands`) {
       const { promise, resolve } = Promise.withResolvers<Response>();
-      posts.push({ ...JSON.parse(String(init?.body)), respond: resolve });
+      posts.push({ body: JSON.parse(String(init?.body)), respond: resolve });
       return promise;
+    }
+    if (request !== `GET ${path}`) {
+      expect.soft(request).toBe(`GET ${path}`);
+      throw new Error(`Unexpected request: ${request}`);
     }
     const { display, canonical } = thermostatEntities(api.fixture);
     return Promise.resolve(
@@ -115,7 +126,7 @@ const reading = (label: string) =>
 describe(BoundThermostat, () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-11-09T10:00:30Z"));
+    vi.setSystemTime(new Date(fixtureNow));
   });
   afterEach(() => {
     cleanup();
@@ -150,10 +161,8 @@ describe(BoundThermostat, () => {
     await mount();
     fireEvent.click(button(/^Raise heat target/u));
     await flush();
-    expect(
-      api.posts.map(({ operation, parameters }) => ({ operation, parameters }))
-    ).toStrictEqual([
-      { operation: "set_range", parameters: { low: 21_111, high: 24_444 } },
+    expect(api.posts).toStrictEqual([
+      command("set_range", { low: 21_111, high: 24_444 }),
     ]);
     expect(targets()).toStrictEqual(["Heat to70°", "Cool to76°"]);
     expect(reading("Heat to")?.className).toContain("text-violet-text");
@@ -166,6 +175,9 @@ describe(BoundThermostat, () => {
     await mount();
     fireEvent.click(button(/^Raise heat target/u));
     await flush();
+    expect(api.posts).toStrictEqual([
+      command("set_range", { low: 21_111, high: 24_444 }),
+    ]);
     api.report({ target_temperature_low: 21_111 });
     api.satisfy(api.posts[0]);
     await flush();
@@ -184,10 +196,9 @@ describe(BoundThermostat, () => {
     expect(targets()[0]).toBe("Heat to70°");
     fireEvent.click(button(/^Raise heat target/u));
     await flush();
-    expect(api.posts[0]?.parameters).toStrictEqual({
-      low: 21_667,
-      high: 24_444,
-    });
+    expect(api.posts).toStrictEqual([
+      command("set_range", { low: 21_667, high: 24_444 }),
+    ]);
   });
 
   it("returns a rejected target to observed State and says why", async () => {
@@ -195,6 +206,9 @@ describe(BoundThermostat, () => {
     await mount();
     fireEvent.click(button(/^Lower cool target/u));
     await flush();
+    expect(api.posts).toStrictEqual([
+      command("set_range", { low: 21_000, high: 23_889 }),
+    ]);
     api.fail(api.posts[0], 502);
     await flush();
     await flush();
@@ -221,10 +235,9 @@ describe(BoundThermostat, () => {
     expect(targets()).toStrictEqual(["Heat to21°"]);
     fireEvent.click(button(/^Raise heat target/u));
     await flush();
-    expect(api.posts[0]).toMatchObject({
-      operation: "set_target",
-      parameters: { temperature: 21_500 },
-    });
+    expect(api.posts).toStrictEqual([
+      command("set_target", { temperature: 21_500 }),
+    ]);
     expect(
       screen.getByText("Setting heat to 21.5 °C…").textContent
     ).toBeTruthy();
@@ -278,10 +291,7 @@ describe(BoundThermostat, () => {
       target: { value: "cool" },
     });
     await flush();
-    expect(api.posts[0]).toMatchObject({
-      operation: "set_mode",
-      parameters: { mode: "cool" },
-    });
+    expect(api.posts).toStrictEqual([command("set_mode", { mode: "cool" })]);
     expect(targets()).toStrictEqual(["Cool to76°"]);
     expect(detail()).toBe("Heat & cool · Heating");
     expect(screen.getByText("Switching to Cool…").textContent).toBeTruthy();
@@ -294,10 +304,9 @@ describe(BoundThermostat, () => {
       target: { value: "Speed 1" },
     });
     await flush();
-    expect(api.posts[0]).toMatchObject({
-      operation: "set_fan_mode",
-      parameters: { fan_mode: "Speed 1" },
-    });
+    expect(api.posts).toStrictEqual([
+      command("set_fan_mode", { fan_mode: "Speed 1" }),
+    ]);
   });
 
   it("dims a disabled thermostat and disables its controls", async () => {

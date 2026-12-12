@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -36,13 +37,15 @@ func (repo *changingSubAutomationAdmission) AdmitSubAutomationRun(
 	snapshot devices.EntityStateSnapshot,
 	at time.Time,
 ) (*automations.Run, error) {
-	repo.attempts.Add(1)
-	if err := repo.change(ctx); err != nil {
-		repo.result <- err
-		return nil, err
+	first := repo.attempts.Add(1) == 1
+	var run *automations.Run
+	err := repo.change(ctx)
+	if err == nil {
+		run, err = repo.Repository.AdmitSubAutomationRun(ctx, input, snapshot, at)
 	}
-	run, err := repo.Repository.AdmitSubAutomationRun(ctx, input, snapshot, at)
-	repo.result <- err
+	if first {
+		repo.result <- err
+	}
 	return run, err
 }
 
@@ -118,32 +121,6 @@ func TestSubAutomationExecutesChildAndRecordsReciprocalHistory(t *testing.T) {
 	}
 }
 
-func TestSubAutomationSaveRejectsMissingTargetInNestedArm(t *testing.T) {
-	t.Parallel()
-	service, _ := newRuntimeService(t, newScriptedDevices(), runtimeTestDependencies())
-	missing, err := automations.NewAutomationID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	definition := runtimeDefinition(t, 1)
-	definition.Steps = []automations.Step{{ID: "branch", Body: automations.IfStep{
-		Conditions: automations.Condition{
-			ID: "condition",
-			Body: automations.ExpressionCondition{
-				Value: automations.ValueBinding{Body: automations.ExpressionValue{Source: "true"}},
-			},
-		},
-		Then: definition.Steps,
-		Else: []automations.Step{{ID: "call", Body: automations.SubAutomationStep{AutomationID: missing}}},
-	}}}
-	_, err = service.CreateAutomation(t.Context(), definition)
-	var invalid *automations.DefinitionError
-	if !errors.As(err, &invalid) || len(invalid.Issues) != 1 ||
-		invalid.Issues[0].Path != "/steps/0/else/0/automation_id" {
-		t.Fatalf("error = %#v, want located missing target", err)
-	}
-}
-
 func TestSubAutomationDefinitionChangeAfterSnapshotStopsWithoutRetry(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -176,7 +153,12 @@ func TestSubAutomationDefinitionChangeAfterSnapshotStopsWithoutRetry(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	admissionErr := <-repo.result
+	var admissionErr error
+	select {
+	case admissionErr = <-repo.result:
+	case <-time.After(5 * time.Second):
+		t.Fatal("child admission did not return")
+	}
 	if !errors.Is(admissionErr, automations.ErrConditionSnapshotRequired) {
 		t.Fatalf("child admission error = %v, want snapshot coverage error", admissionErr)
 	}
@@ -207,15 +189,48 @@ func TestSubAutomationDefinitionChangeAfterSnapshotStopsWithoutRetry(t *testing.
 	}
 }
 
+func gateChildCommand(t *testing.T, service *automations.Service, scripted *scriptedDevices) (<-chan struct{}, func()) {
+	t.Helper()
+	gate, started := make(chan struct{}), make(chan struct{})
+	scripted.block = gate
+	signal := sync.OnceFunc(func() { close(started) })
+	scripted.onStart = func(devices.CommandInput) { signal() }
+	release := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(func() {
+		release()
+		waitForRuns(t, service)
+	})
+	return started, release
+}
+
+func awaitSubAutomation(t *testing.T, signal <-chan struct{}, event string) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", event)
+	}
+}
+
+func requireCommandEntities(t *testing.T, scripted *scriptedDevices, want ...devices.EntityID) {
+	t.Helper()
+	scripted.mu.Lock()
+	defer scripted.mu.Unlock()
+	var got []devices.EntityID
+	for _, command := range scripted.executions {
+		got = append(got, command.EntityID)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Command entities = %v, want %v", got, want)
+	}
+}
+
 func TestSubAutomationWaitsAndShutdownJoinsChild(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	scripted := newScriptedDevices()
-	gate, started := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	scripted.block = gate
-	scripted.onStart = func(devices.CommandInput) { once.Do(func() { close(started) }) }
 	service, _ := newRuntimeService(t, scripted, runtimeTestDependencies())
+	started, release := gateChildCommand(t, service, scripted)
 	child := createRuntimeAutomation(t, service, runtimeDefinition(t, 1))
 	definition := runtimeDefinition(t, 1)
 	definition.Steps = append(
@@ -226,7 +241,7 @@ func TestSubAutomationWaitsAndShutdownJoinsChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-started
+	awaitSubAutomation(t, started, "child Command")
 	entry, err := service.GetHistoryEntry(ctx, parent.ID, string(run.ID))
 	if err != nil {
 		t.Fatal(err)
@@ -235,7 +250,8 @@ func TestSubAutomationWaitsAndShutdownJoinsChild(t *testing.T) {
 	if automations.RunStateStatus(active.State) != automations.RunRunning || len(active.Executions) != 1 {
 		t.Fatalf("parent while child blocked = %#v", active)
 	}
-	if _, ok := active.Executions[0].Details.(automations.SubAutomationExecutionDetails).State.(automations.SubAutomationRunning); !ok {
+	running, ok := active.Executions[0].Details.(automations.SubAutomationExecutionDetails).State.(automations.SubAutomationRunning)
+	if !ok {
 		t.Fatalf("parent evidence = %#v", active.Executions)
 	}
 	service.StopAdmission()
@@ -244,7 +260,7 @@ func TestSubAutomationWaitsAndShutdownJoinsChild(t *testing.T) {
 	if err = service.Drain(short); err == nil {
 		t.Fatal("Drain returned before blocked child finished")
 	}
-	close(gate)
+	release()
 	deadline, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err = service.Drain(deadline); err != nil {
@@ -258,26 +274,25 @@ func TestSubAutomationWaitsAndShutdownJoinsChild(t *testing.T) {
 	if automations.RunStateStatus(parentRun.State) != automations.RunInterrupted || len(parentRun.Executions) != 1 {
 		t.Fatalf("stopped parent = %#v", parentRun)
 	}
-	if _, ok := parentRun.Executions[0].Details.(automations.SubAutomationExecutionDetails).State.(automations.SubAutomationInterrupted); !ok {
-		t.Fatalf("stopped evidence = %#v", parentRun.Executions)
+	stopped, ok := parentRun.Executions[0].Details.(automations.SubAutomationExecutionDetails).State.(automations.SubAutomationInterrupted)
+	if !ok || stopped.ChildRunID != running.ChildRunID || stopped.ReasonCode != automations.FailureCoreStopping ||
+		runFailure(parentRun.State) == nil || *runFailure(parentRun.State) != automations.FailureCoreStopping {
+		t.Fatalf("stopped parent = %#v", parentRun)
 	}
-	scripted.mu.Lock()
-	count := len(scripted.executions)
-	scripted.mu.Unlock()
-	if count != 1 {
-		t.Fatalf("commands = %d, want only child", count)
+	childRun := runEntry(historyEntry(t, service, child.ID, string(running.ChildRunID)))
+	if childRun == nil || automations.RunStateStatus(childRun.State) != automations.RunInterrupted ||
+		runFailure(childRun.State) == nil || *runFailure(childRun.State) != automations.FailureCoreStopping {
+		t.Fatalf("child after Drain = %#v", childRun)
 	}
+	requireCommandEntities(t, scripted, child.Definition.Steps[0].Body.(automations.CommandStep).EntityID)
 }
 
 func TestSubAutomationWaitsForChildBeforeParentCommand(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	scripted := newScriptedDevices()
-	gate, started := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	scripted.block = gate
-	scripted.onStart = func(devices.CommandInput) { once.Do(func() { close(started) }) }
 	service, _ := newRuntimeService(t, scripted, runtimeTestDependencies())
+	started, release := gateChildCommand(t, service, scripted)
 	child := createRuntimeAutomation(t, service, runtimeDefinition(t, 1))
 	definition := runtimeDefinition(t, 1)
 	definition.Steps = append(
@@ -288,13 +303,10 @@ func TestSubAutomationWaitsForChildBeforeParentCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-started
-	scripted.mu.Lock()
-	count := len(scripted.executions)
-	scripted.mu.Unlock()
-	if count != 1 {
-		t.Fatalf("commands before child completion = %d", count)
-	}
+	awaitSubAutomation(t, started, "child Command")
+	childEntity := child.Definition.Steps[0].Body.(automations.CommandStep).EntityID
+	parentEntity := parent.Definition.Steps[1].Body.(automations.CommandStep).EntityID
+	requireCommandEntities(t, scripted, childEntity)
 	entry, err := service.GetHistoryEntry(ctx, parent.ID, string(run.ID))
 	if err != nil {
 		t.Fatal(err)
@@ -302,14 +314,9 @@ func TestSubAutomationWaitsForChildBeforeParentCommand(t *testing.T) {
 	if len(entry.(automations.Run).Executions) != 1 {
 		t.Fatalf("parent ran ahead: %#v", entry)
 	}
-	close(gate)
+	release()
 	waitForRuns(t, service)
-	scripted.mu.Lock()
-	count = len(scripted.executions)
-	scripted.mu.Unlock()
-	if count != 2 {
-		t.Fatalf("commands after child completion = %d", count)
-	}
+	requireCommandEntities(t, scripted, childEntity, parentEntity)
 	entry, err = service.GetHistoryEntry(ctx, parent.ID, string(run.ID))
 	if err != nil || automations.RunStateStatus(entry.(automations.Run).State) != automations.RunSucceeded {
 		t.Fatalf("completed parent = %#v, %v", entry, err)
@@ -390,10 +397,6 @@ func TestConcurrentCallersRejectBusyChild(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	scripted := newScriptedDevices()
-	gate, started := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	scripted.block = gate
-	scripted.onStart = func(devices.CommandInput) { once.Do(func() { close(started) }) }
 	deps := runtimeTestDependencies()
 	database := openAutomationDatabase(t)
 	repo := &subAutomationAdmissionObserver{
@@ -401,41 +404,69 @@ func TestConcurrentCallersRejectBusyChild(t *testing.T) {
 		rejected:   make(chan struct{}),
 	}
 	service := automations.NewService(repo, scripted, deps)
+	started, release := gateChildCommand(t, service, scripted)
 	child := createRuntimeAutomation(t, service, runtimeDefinition(t, 1))
 	definition := runtimeDefinition(t, 1)
 	definition.Steps = []automations.Step{{ID: "call", Body: automations.SubAutomationStep{AutomationID: child.ID}}}
 	first := createRuntimeAutomation(t, service, definition)
 	second := createRuntimeAutomation(t, service, definition)
-	if _, err := service.StartManualRun(ctx, automations.ManualRunInput{AutomationID: first.ID}); err != nil {
+	firstRun, err := service.StartManualRun(ctx, automations.ManualRunInput{AutomationID: first.ID})
+	if err != nil {
 		t.Fatal(err)
 	}
-	<-started
+	awaitSubAutomation(t, started, "child Command")
 	secondRun, err := service.StartManualRun(ctx, automations.ManualRunInput{AutomationID: second.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-repo.rejected
-	entry, err := service.GetHistoryEntry(ctx, second.ID, string(secondRun.ID))
-	if err != nil {
-		t.Fatal(err)
-	}
-	retained := entry.(automations.Run)
-	rejected, ok := retained.Executions[0].Details.(automations.SubAutomationExecutionDetails).State.(automations.SubAutomationRejected)
-	if !ok || rejected.ReasonCode != "automation_busy" {
+	awaitSubAutomation(t, repo.rejected, "busy child rejection")
+	release()
+	waitForRuns(t, service)
+	retained := runEntry(historyEntry(t, service, second.ID, string(secondRun.ID)))
+	if retained == nil || automations.RunStateStatus(retained.State) != automations.RunFailed ||
+		len(retained.Executions) != 1 {
 		t.Fatalf("second caller = %#v", retained)
 	}
-	close(gate)
-	waitForRuns(t, service)
-	if history := listHistory(t, service, child.ID); len(history) != 1 {
-		t.Fatalf("child history = %#v", history)
+	rejected, ok := retained.Executions[0].Details.(automations.SubAutomationExecutionDetails).State.(automations.SubAutomationRejected)
+	if !ok || rejected.ReasonCode != "automation_busy" || rejected.SkipID != nil {
+		t.Fatalf("second caller = %#v", retained)
 	}
+	winner := runEntry(historyEntry(t, service, first.ID, string(firstRun.ID)))
+	if winner == nil || automations.RunStateStatus(winner.State) != automations.RunSucceeded ||
+		len(winner.Executions) != 1 {
+		t.Fatalf("first caller = %#v", winner)
+	}
+	success, ok := winner.Executions[0].Details.(automations.SubAutomationExecutionDetails).State.(automations.SubAutomationSucceeded)
+	children := listHistory(t, service, child.ID)
+	if !ok || len(children) != 1 || children[0].ID != string(success.ChildRunID) ||
+		children[0].Body != (automations.RunHistorySummary{Status: automations.RunSucceeded}) {
+		t.Fatalf("first caller = %#v, child history = %#v", winner, children)
+	}
+}
+
+type subCompletionObserver struct {
+	automations.Repository
+
+	attempts int
+	err      error
+}
+
+func (repo *subCompletionObserver) CompleteSubAutomationStep(
+	ctx context.Context, input automations.SubAutomationStepInput, at time.Time,
+) (automations.SubAutomationExecutionDetails, error) {
+	repo.attempts++
+	details, err := repo.Repository.CompleteSubAutomationStep(ctx, input, at)
+	repo.err = err
+	return details, err
 }
 
 func TestSubAutomationCompletionFaultStopsParentWithoutReplayingChild(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	scripted := newScriptedDevices()
-	service, database := newRuntimeService(t, scripted, runtimeTestDependencies())
+	database := openAutomationDatabase(t)
+	repo := &subCompletionObserver{Repository: newAutomationRepository(t, database)}
+	service := automations.NewService(repo, scripted, runtimeTestDependencies())
 	child := createRuntimeAutomation(t, service, runtimeDefinition(t, 1))
 	definition := runtimeDefinition(t, 1)
 	definition.Steps = append(
@@ -453,6 +484,9 @@ func TestSubAutomationCompletionFaultStopsParentWithoutReplayingChild(t *testing
 		t.Fatal(err)
 	}
 	waitForRuns(t, service)
+	if repo.attempts != 1 || repo.err == nil || !strings.Contains(repo.err.Error(), "injected") {
+		t.Fatalf("completion attempts = %d, error = %v", repo.attempts, repo.err)
+	}
 	entry, err := service.GetHistoryEntry(ctx, parent.ID, string(run.ID))
 	if err != nil {
 		t.Fatal(err)
@@ -465,14 +499,20 @@ func TestSubAutomationCompletionFaultStopsParentWithoutReplayingChild(t *testing
 	if !ok || interrupted.ReasonCode != automations.FailureExecutorFault {
 		t.Fatalf("SubAutomation = %#v", retained.Executions[0])
 	}
-	scripted.mu.Lock()
-	count := len(scripted.executions)
-	scripted.mu.Unlock()
-	if count != 1 {
-		t.Fatalf("commands = %d, want one child command", count)
-	}
+	requireCommandEntities(t, scripted, child.Definition.Steps[0].Body.(automations.CommandStep).EntityID)
 	children := listHistory(t, service, child.ID)
-	if len(children) != 1 {
-		t.Fatalf("child history = %#v", children)
+	if len(children) != 1 || children[0].ID != string(interrupted.ChildRunID) ||
+		children[0].Body != (automations.RunHistorySummary{Status: automations.RunSucceeded}) {
+		t.Fatalf("child history = %#v, parent link = %#v", children, interrupted)
+	}
+	childRun := runEntry(historyEntry(t, service, child.ID, string(interrupted.ChildRunID)))
+	if childRun == nil || len(childRun.Executions) != 1 {
+		t.Fatalf("child Run = %#v", childRun)
+	}
+	command, ok := childRun.Executions[0].Details.(automations.CommandExecutionDetails).State.(automations.CommandSucceeded)
+	scripted.mu.Lock()
+	defer scripted.mu.Unlock()
+	if !ok || command.Reservation.CommandID != scripted.executions[0].ID {
+		t.Fatalf("child Command = %#v, dispatched = %#v", command, scripted.executions)
 	}
 }

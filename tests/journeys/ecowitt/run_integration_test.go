@@ -34,6 +34,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 	"github.com/mholtzscher/hearth/internal/process/telemetry"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
+	"github.com/mholtzscher/hearth/tests/journeys/internal/deliverytest"
 )
 
 // Constants shared with the sanitized real capture and the example config.
@@ -295,18 +296,22 @@ func assertProjectedValues(t *testing.T, observed []devices.EntityWithState) {
 	for _, entity := range observed {
 		want, present := oracles[entity.Entity.Name]
 		if !present {
-			t.Fatalf("unexpected Entity %q", entity.Entity.Name)
+			t.Fatalf("unexpected or duplicate Entity %q", entity.Entity.Name)
 		}
+		delete(oracles, entity.Entity.Name)
 		if entity.State == nil {
 			t.Fatalf("Entity %s has no State", entity.Entity.Name)
 		}
-		var got float64
+		var got *float64
 		if err := json.Unmarshal([]byte(entity.State.Value), &got); err != nil {
 			t.Fatalf("decode %s State %s: %v", entity.Entity.Name, entity.State.Value, err)
 		}
+		if got == nil {
+			t.Fatalf("%s State = null, want %v", entity.Entity.Name, want)
+		}
 		tolerance := 1e-9 * math.Max(1, math.Abs(want))
-		if math.Abs(got-want) > tolerance {
-			t.Errorf("%s State = %v, want %v", entity.Entity.Name, got, want)
+		if math.Abs(*got-want) > tolerance {
+			t.Errorf("%s State = %v, want %v", entity.Entity.Name, *got, want)
 		}
 		if wantType, ok := types[entity.Entity.Name]; ok && string(entity.Entity.TypeID) != wantType {
 			t.Errorf("%s TypeID = %s, want %s", entity.Entity.Name, entity.Entity.TypeID, wantType)
@@ -790,7 +795,7 @@ func startCoreTransports(
 	logger *slog.Logger,
 ) {
 	t.Helper()
-	startFixtureHealthDelivery(t, connection, validator, service)
+	deliverytest.StartHealth(t, connection, validator, service.healthStore, service.Service)
 	sessions, err := adaptersnats.StartSessionServer(connection, validator, service, service, logger)
 	if err != nil {
 		t.Fatal(err)

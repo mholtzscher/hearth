@@ -3,6 +3,7 @@ package automations_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -88,6 +89,17 @@ func TestBranchDecisionRetainedRoundTrip(t *testing.T) {
 	if string(envelope.EvidenceJSON) != expected {
 		t.Fatalf("retained wire shape = %s", envelope.EvidenceJSON)
 	}
+	requireDecodedBranchDecision(t, envelope, decision, d, []automations.TriggerID{"b"})
+}
+
+func requireDecodedBranchDecision(
+	t *testing.T,
+	envelope automations.StepExecutionEnvelope,
+	decision automations.BranchDecision,
+	d automations.Definition,
+	matches []automations.TriggerID,
+) {
+	t.Helper()
 	details, err := automations.DecodeStepExecutionDetails(decision.StepID, envelope)
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +108,7 @@ func TestBranchDecisionRetainedRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(decoded, decision) {
 		t.Fatalf("decoded = %#v, want %#v", decoded, decision)
 	}
-	if err = validateBranchDecision(decoded, d, []automations.TriggerID{"b"}); err != nil {
+	if err = validateBranchDecision(decoded, d, matches); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -181,17 +193,22 @@ func TestBranchDecisionRejectsIncoherentSnapshotEvidence(t *testing.T) {
 		},
 		{
 			"extra alternative",
-			func(_ *automations.Definition, b *automations.BranchDecision, _ *[]automations.TriggerID) {
-				mutateChooseSelected(b, func(result *automations.ChooseSelected) {
-					result.Evaluations = append(
-						result.Evaluations,
+			func(_ *automations.Definition, b *automations.BranchDecision, ids *[]automations.TriggerID) {
+				*ids = nil
+				b.Body = automations.ChooseDecision{Result: automations.ChooseFallback{
+					Arm: automations.ChooseNoMatch,
+					Evaluations: []automations.ChooseEvaluation{
+						triggerEvaluation("first", b.EvaluatedAt, automations.ConditionFalse),
+						triggerEvaluation("second", b.EvaluatedAt, automations.ConditionFalse),
 						triggerEvaluation("third", b.EvaluatedAt, automations.ConditionFalse),
-					)
-				})
+					},
+				}}
 			},
 		},
-		{"true prefix", func(_ *automations.Definition, b *automations.BranchDecision, _ *[]automations.TriggerID) {
+		{"true prefix", func(_ *automations.Definition, b *automations.BranchDecision, ids *[]automations.TriggerID) {
+			*ids = append(*ids, "a")
 			chooseEvaluations(*b)[0] = triggerEvaluation("first", b.EvaluatedAt, automations.ConditionTrue, "a")
+			chooseEvaluations(*b)[1] = triggerEvaluation("second", b.EvaluatedAt, automations.ConditionTrue, "b", "a")
 		}},
 		{
 			"wrong root composition",
@@ -241,7 +258,7 @@ func TestBranchDecisionRejectsIncoherentSnapshotEvidence(t *testing.T) {
 		{
 			"invalid matches",
 			func(_ *automations.Definition, _ *automations.BranchDecision, ids *[]automations.TriggerID) {
-				*ids = []automations.TriggerID{"absent"}
+				*ids = append(*ids, "absent")
 			},
 		},
 		{
@@ -282,6 +299,17 @@ func TestBranchDecisionStrictRetainedCodec(t *testing.T) {
 	if _, err := automations.DecodeStepExecutionDetails("route", envelope); err != nil {
 		t.Fatal(err)
 	}
+	falseRoot := strings.ReplaceAll(strings.Replace(evaluation, `["b"]`, `[]`, 1), `"true"`, `"false"`)
+	fallback := `{"outcome":"no_match","evaluations":[{"branch_id":"first","evaluation":` + falseRoot + `}]}`
+	control := envelope
+	control.EvidenceJSON = json.RawMessage(fallback)
+	if _, err := automations.DecodeStepExecutionDetails("route", control); err != nil {
+		t.Fatal(err)
+	}
+	missing := strings.Replace(fallback, `,"matched_trigger_ids":[]`, ``, 1)
+	if !json.Valid([]byte(missing)) {
+		t.Fatal("missing intersection fixture must be valid JSON")
+	}
 	for _, tc := range []struct{ name, raw string }{
 		{"null record", `null`}, {"array record", `[]`}, {"trailing", valid + `{}`},
 		{"unknown", strings.Replace(valid, `"outcome":`, `"extra":0,"outcome":`, 1)},
@@ -302,8 +330,8 @@ func TestBranchDecisionStrictRetainedCodec(t *testing.T) {
 		{"missing evaluation time", strings.Replace(valid, `"evaluation":{"evaluated_at":"2026-10-03T12:00:00Z",`, `"evaluation":{`, 1)},
 		{"null nodes", strings.Replace(valid, `[{"id":"match","kind":"trigger","result":"true","matched_trigger_ids":["b"]}]`, `null`, 1)},
 		{"legacy Trigger", strings.Replace(valid, `"matched_trigger_ids":["b"]`, `"trigger":{"matched_trigger_ids":["b"]}`, 1)},
-		{"missing intersection", strings.Replace(valid, `"matched_trigger_ids":["b"]`, ``, 1)},
-		{"null intersection", strings.Replace(valid, `"matched_trigger_ids":["b"]`, `"matched_trigger_ids":null`, 1)},
+		{"missing intersection", missing},
+		{"null intersection", strings.Replace(fallback, `"matched_trigger_ids":[]`, `"matched_trigger_ids":null`, 1)},
 		{"unknown Trigger field", strings.Replace(valid, `"matched_trigger_ids":["b"]`, `"matched_trigger_ids":["b"],"state":true`, 1)},
 		{"missing leaf result", strings.Replace(valid, `"kind":"trigger","result":"true"`, `"kind":"trigger"`, 1)},
 		{"missing leaf kind", strings.Replace(valid, `"kind":"trigger",`, ``, 1)},
@@ -586,14 +614,7 @@ func TestBranchDecisionFallbackAndFailureContracts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			details, err := automations.DecodeStepExecutionDetails(b.StepID, envelope)
-			if err != nil {
-				t.Fatal(err)
-			}
-			decoded := details.(automations.BranchExecutionDetails).Decision
-			if err = validateBranchDecision(decoded, d, nil); err != nil {
-				t.Fatal(err)
-			}
+			requireDecodedBranchDecision(t, envelope, b, d, nil)
 			// A mismatching fallback or failure code must not survive validation.
 			switch tc.outcome {
 			case automations.BranchNoMatch:
@@ -644,6 +665,28 @@ func TestBranchDecisionFallbackAndFailureContracts(t *testing.T) {
 	}
 }
 
+func TestBranchDecisionEncodingLeafBound(t *testing.T) {
+	t.Parallel()
+	_, decision := stateDecisionFixture(t)
+	leaf := ifEvaluation(decision).Nodes[0]
+	for _, count := range []int{64, 65} {
+		mutateIfEvaluation(&decision, func(evaluation *automations.ConditionEvaluation) {
+			evaluation.Nodes = make([]automations.ConditionNodeResult, count)
+			for i := range evaluation.Nodes {
+				evaluation.Nodes[i] = leaf
+				evaluation.Nodes[i].ID = automations.ConditionID(fmt.Sprintf("leaf%d", i))
+			}
+		})
+		_, err := automations.EncodeStepExecutionDetails(automations.BranchExecutionDetails{Decision: decision})
+		if count == 64 && err != nil {
+			t.Fatal(err)
+		}
+		if count == 65 && !errors.Is(err, automations.ErrInvalidAutomation) {
+			t.Fatalf("65 leaves: %v", err)
+		}
+	}
+}
+
 func TestBranchDecisionStateLeafShapeAndBounds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -673,23 +716,6 @@ func TestBranchDecisionStateLeafShapeAndBounds(t *testing.T) {
 			mutateIfEvaluation(b, func(evaluation *automations.ConditionEvaluation) {
 				evaluation.Nodes = []automations.ConditionNodeResult{{ID: "state", Evidence: automations.TriggerMatchEvidence{MatchedTriggerIDs: []automations.TriggerID{"a"}}}}
 			})
-		}},
-		{"leaf bound", func(_ *automations.Definition, b *automations.BranchDecision) {
-			mutateIfEvaluation(b, func(evaluation *automations.ConditionEvaluation) {
-				evaluation.Nodes = make([]automations.ConditionNodeResult, 65)
-			})
-		}},
-		{"cyclic Condition", func(d *automations.Definition, _ *automations.BranchDecision) {
-			children := make([]automations.Condition, 1)
-			children[0] = automations.Condition{ID: "cycle", Body: automations.AllCondition{Children: children}}
-			body := d.Steps[0].Body.(automations.IfStep)
-			body.Conditions = children[0]
-			d.Steps[0].Body = body
-		}},
-		{"cyclic Step", func(d *automations.Definition, _ *automations.BranchDecision) {
-			ifBody := d.Steps[0].Body.(automations.IfStep)
-			ifBody.Then = d.Steps
-			d.Steps[0].Body = ifBody
 		}},
 		{"expired known evidence", func(d *automations.Definition, b *automations.BranchDecision) {
 			ifBody2 := d.Steps[0].Body.(automations.IfStep)
@@ -841,36 +867,32 @@ func TestBranchDecisionComposesAllRetainedLeaves(t *testing.T) {
 
 func TestBranchDecisionConditionDepthBoundary(t *testing.T) {
 	t.Parallel()
-	for _, depth := range []int{8, 9} {
-		t.Run(string(rune('0'+depth)), func(t *testing.T) {
-			t.Parallel()
-			d, b := stateDecisionFixture(t)
-			root := d.Steps[0].Body.(automations.IfStep).Conditions
-			for i := 1; i < depth; i++ {
-				child := root
-				root = automations.Condition{
-					ID:   automations.ConditionID(string(rune('a' + i))),
-					Body: automations.NotCondition{Child: child},
-				}
-			}
-			ifBody := d.Steps[0].Body.(automations.IfStep)
-			ifBody.Conditions = root
-			d.Steps[0].Body = ifBody
-			if depth%2 == 0 {
-				evaluation := ifEvaluation(b)
-				evaluation.Result = automations.ConditionFalse
-				b.Body = automations.IfDecision{
-					Result: automations.IfSelected{Arm: automations.IfNoMatch, Evaluation: evaluation},
-				}
-			}
-			err := validateBranchDecision(b, d, nil)
-			if depth == 8 && err != nil {
-				t.Fatal(err)
-			}
-			if depth == 9 && !errors.Is(err, automations.ErrInvalidAutomation) {
-				t.Fatalf("excessive depth accepted: %v", err)
-			}
-		})
+	d, decision := stateDecisionFixture(t)
+	body := d.Steps[0].Body.(automations.IfStep)
+	for i := 1; i < 8; i++ {
+		body.Conditions = automations.Condition{
+			ID:   automations.ConditionID(fmt.Sprintf("not%d", i)),
+			Body: automations.NotCondition{Child: body.Conditions},
+		}
+	}
+	d.Steps[0].Body = body
+	evaluation := ifEvaluation(decision)
+	evaluation.Result = automations.ConditionFalse
+	correct := decision
+	correct.Body = automations.IfDecision{
+		Result: automations.IfSelected{Arm: automations.IfNoMatch, Evaluation: evaluation},
+	}
+	if err := validateBranchDecision(correct, d, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The original true/Then pair is intrinsically valid but ignores seven negations.
+	if _, err := automations.EncodeStepExecutionDetails(
+		automations.BranchExecutionDetails{Decision: decision},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateBranchDecision(decision, d, nil); !errors.Is(err, automations.ErrInvalidAutomation) {
+		t.Fatalf("incorrect depth-eight composition: %v", err)
 	}
 }
 
@@ -894,7 +916,8 @@ func TestBranchDecisionRejectsUnsupportedValues(t *testing.T) {
 	t.Parallel()
 	d, valid := stateDecisionFixture(t)
 	ifBody := valid.Body.(automations.IfDecision)
-	chooseBody := automations.ChooseDecision{Result: automations.ChooseError{FailureCode: "branch_state_read_failed"}}
+	failed := automations.ChooseError{FailureCode: "branch_state_read_failed"}
+	chooseBody := automations.ChooseDecision{Result: failed}
 	known := ifEvaluation(valid)
 	unknown := automations.ConditionEvaluation{
 		EvaluatedAt: valid.EvaluatedAt,
@@ -903,81 +926,95 @@ func TestBranchDecisionRejectsUnsupportedValues(t *testing.T) {
 			{ID: "state", Evidence: automations.UnknownStateEvidence{Reason: automations.ConditionUnknownStateMissing}},
 		},
 	}
-	falseRoot := automations.ConditionEvaluation{EvaluatedAt: valid.EvaluatedAt, Result: automations.ConditionFalse,
-		Nodes: []automations.ConditionNodeResult{{ID: "match", Evidence: automations.TriggerMatchEvidence{}}}}
+	choose := d
+	state := d.Steps[0].Body.(automations.IfStep)
+	choose.Steps = []automations.Step{{ID: valid.StepID, Body: automations.ChooseStep{
+		Branches: []automations.ChooseBranch{{ID: "a", Conditions: state.Conditions, Steps: state.Then}},
+	}}}
+	selected := automations.ChooseSelected{
+		BranchID: "a", Evaluations: []automations.ChooseEvaluation{{BranchID: "a", Evaluation: known}},
+	}
+	unknownChoice := automations.ChooseUnknown{
+		Evaluations: []automations.ChooseEvaluation{{BranchID: "a", Evaluation: unknown}},
+	}
+	fallbackSnapshot := d
+	fallbackSnapshot.Steps = []automations.Step{{ID: valid.StepID, Body: automations.ChooseStep{
+		Branches: []automations.ChooseBranch{{ID: "a", Conditions: triggerPredicate("a"), Steps: state.Then}},
+	}}}
+	fallback := automations.ChooseFallback{
+		Arm: automations.ChooseNoMatch,
+		Evaluations: []automations.ChooseEvaluation{
+			triggerEvaluation("a", valid.EvaluatedAt, automations.ConditionFalse),
+		},
+	}
 	cases := []struct {
-		name string
-		body automations.BranchDecisionBody
+		name          string
+		snapshot      automations.Definition
+		control, body automations.BranchDecisionBody
 	}{
-		{"nil body", nil},
-		{"If pointer", &ifBody},
-		{"nil If pointer", (*automations.IfDecision)(nil)},
-		{"Choose pointer", &chooseBody},
-		{"nil Choose pointer", (*automations.ChooseDecision)(nil)},
-		{"embedded body", unsupportedBranchBody{valid.Body}},
-		{"nil If result", automations.IfDecision{}},
+		{"nil body", d, ifBody, nil},
+		{"If pointer", d, ifBody, &ifBody},
+		{"nil If pointer", d, ifBody, (*automations.IfDecision)(nil)},
+		{"embedded body", d, ifBody, unsupportedBranchBody{valid.Body}},
+		{"nil If result", d, ifBody, automations.IfDecision{}},
+		{"selected If pointer", d, ifBody,
+			automations.IfDecision{Result: &automations.IfSelected{Arm: automations.IfThen, Evaluation: known}}},
+		{"unknown If pointer", d, automations.IfDecision{Result: automations.IfUnknown{Evaluation: unknown}},
+			automations.IfDecision{Result: &automations.IfUnknown{Evaluation: unknown}}},
+		{"error If pointer", d, automations.IfDecision{Result: automations.IfError{FailureCode: failed.FailureCode}},
+			automations.IfDecision{Result: &automations.IfError{FailureCode: failed.FailureCode}}},
+		{"typed nil If result", d, ifBody, automations.IfDecision{Result: (*automations.IfSelected)(nil)}},
+		{"embedded If result", d, ifBody, automations.IfDecision{Result: unsupportedIfResult{ifBody.Result}}},
+		{"Choose pointer", choose, chooseBody, &chooseBody},
+		{"nil Choose pointer", choose, chooseBody, (*automations.ChooseDecision)(nil)},
+		{"nil Choose result", choose, chooseBody, automations.ChooseDecision{}},
+		{"selected Choose pointer", choose, automations.ChooseDecision{Result: selected},
+			automations.ChooseDecision{Result: &selected}},
+		{"fallback Choose pointer", fallbackSnapshot, automations.ChooseDecision{Result: fallback},
+			automations.ChooseDecision{Result: &fallback}},
+		{"unknown Choose pointer", choose, automations.ChooseDecision{Result: unknownChoice},
+			automations.ChooseDecision{Result: &unknownChoice}},
+		{"error Choose pointer", choose, chooseBody, automations.ChooseDecision{Result: &failed}},
 		{
-			"selected If pointer",
-			automations.IfDecision{Result: &automations.IfSelected{Arm: automations.IfThen, Evaluation: known}},
-		},
-		{"unknown If pointer", automations.IfDecision{Result: &automations.IfUnknown{Evaluation: unknown}}},
-		{
-			"error If pointer",
-			automations.IfDecision{Result: &automations.IfError{FailureCode: "branch_state_read_failed"}},
-		},
-		{"typed nil If result", automations.IfDecision{Result: (*automations.IfSelected)(nil)}},
-		{"embedded If result", automations.IfDecision{Result: unsupportedIfResult{ifBody.Result}}},
-		{"nil Choose result", automations.ChooseDecision{}},
-		{
-			"selected Choose pointer",
-			automations.ChooseDecision{
-				Result: &automations.ChooseSelected{
-					BranchID:    "a",
-					Evaluations: []automations.ChooseEvaluation{{BranchID: "a", Evaluation: known}},
-				},
-			},
-		},
-		{
-			"fallback Choose pointer",
-			automations.ChooseDecision{
-				Result: &automations.ChooseFallback{
-					Arm:         automations.ChooseNoMatch,
-					Evaluations: []automations.ChooseEvaluation{{BranchID: "a", Evaluation: falseRoot}},
-				},
-			},
+			"typed nil Choose result",
+			choose,
+			chooseBody,
+			automations.ChooseDecision{Result: (*automations.ChooseError)(nil)},
 		},
 		{
-			"unknown Choose pointer",
-			automations.ChooseDecision{
-				Result: &automations.ChooseUnknown{
-					Evaluations: []automations.ChooseEvaluation{{BranchID: "a", Evaluation: unknown}},
-				},
-			},
+			"embedded Choose result",
+			choose,
+			chooseBody,
+			automations.ChooseDecision{Result: unsupportedChooseResult{chooseBody.Result}},
 		},
-		{
-			"error Choose pointer",
-			automations.ChooseDecision{Result: &automations.ChooseError{FailureCode: "branch_state_read_failed"}},
-		},
-		{"typed nil Choose result", automations.ChooseDecision{Result: (*automations.ChooseError)(nil)}},
-		{"embedded Choose result", automations.ChooseDecision{Result: unsupportedChooseResult{chooseBody.Result}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			decision := valid
+			decision.Body = tc.control
+			checkBranchRepresentation(t, tc.snapshot, decision, nil, nil)
 			decision.Body = tc.body
-			if _, err := automations.EncodeStepExecutionDetails(
-				automations.BranchExecutionDetails{Decision: decision},
-			); !errors.Is(
-				err,
-				automations.ErrInvalidAutomation,
-			) {
-				t.Fatalf("encoded %T: %v", tc.body, err)
-			}
-			if err := validateBranchDecision(decision, d, nil); !errors.Is(err, automations.ErrInvalidAutomation) {
-				t.Fatalf("validated %T: %v", tc.body, err)
-			}
+			checkBranchRepresentation(t, tc.snapshot, decision, nil, automations.ErrInvalidAutomation)
 		})
+	}
+}
+
+func checkBranchRepresentation(
+	t *testing.T,
+	d automations.Definition,
+	decision automations.BranchDecision,
+	matches []automations.TriggerID,
+	want error,
+) {
+	t.Helper()
+	if _, err := automations.EncodeStepExecutionDetails(
+		automations.BranchExecutionDetails{Decision: decision},
+	); !errors.Is(err, want) {
+		t.Fatalf("encode %T: %v, want %v", decision.Body, err, want)
+	}
+	if err := validateBranchDecision(decision, d, matches); !errors.Is(err, want) {
+		t.Fatalf("validate %T: %v, want %v", decision.Body, err, want)
 	}
 }
 
@@ -987,34 +1024,35 @@ func TestConditionEvidenceBoundariesRejectUnsupportedValues(t *testing.T) {
 	known := ifEvaluation(valid).Nodes[0].Evidence.(automations.KnownStateEvidence)
 	unknown := automations.UnknownStateEvidence{Reason: automations.ConditionUnknownStateMissing}
 	trigger := automations.TriggerMatchEvidence{MatchedTriggerIDs: []automations.TriggerID{"a"}}
-	for _, evidence := range []automations.ConditionEvidence{
-		nil, &known, (*automations.KnownStateEvidence)(nil),
-		&unknown, (*automations.UnknownStateEvidence)(nil),
-		&trigger, (*automations.TriggerMatchEvidence)(nil),
-		unsupportedConditionEvidence{known},
+	for _, tc := range []struct {
+		control, invalid automations.ConditionEvidence
+	}{
+		{known, nil}, {known, &known}, {known, (*automations.KnownStateEvidence)(nil)},
+		{unknown, &unknown}, {unknown, (*automations.UnknownStateEvidence)(nil)},
+		{trigger, &trigger}, {trigger, (*automations.TriggerMatchEvidence)(nil)},
+		{known, unsupportedConditionEvidence{known}},
 	} {
 		d, decision := stateDecisionFixture(t)
+		body := d.Steps[0].Body.(automations.IfStep)
 		evaluation := ifEvaluation(decision)
-		evaluation.Nodes[0].Evidence = evidence
-		root := d.Steps[0].Body.(automations.IfStep).Conditions
+		evaluation.Nodes[0].Evidence = tc.control
+		var matches []automations.TriggerID
+		if _, ok := tc.control.(automations.UnknownStateEvidence); ok {
+			evaluation.Result = automations.ConditionUnknown
+			decision.Body = automations.IfDecision{Result: automations.IfUnknown{Evaluation: evaluation}}
+		} else if _, isTrigger := tc.control.(automations.TriggerMatchEvidence); isTrigger {
+			body.Conditions = triggerPredicate("a")
+			d.Steps[0].Body = body
+			evaluation.Nodes[0].ID = body.Conditions.ID
+			matches = trigger.MatchedTriggerIDs
+		}
+		checkBranchRepresentation(t, d, decision, matches, nil)
+		evaluation.Nodes[0].Evidence = tc.invalid
+		checkBranchRepresentation(t, d, decision, matches, automations.ErrInvalidAutomation)
 		if _, err := automations.EncodeConditionDecision(
-			automations.EvaluatedDecision(root, evaluation),
-		); !errors.Is(
-			err,
-			automations.ErrInvalidAutomation,
-		) {
-			t.Fatalf("admission encoded %T: %v", evidence, err)
-		}
-		if _, err := automations.EncodeStepExecutionDetails(
-			automations.BranchExecutionDetails{Decision: decision},
-		); !errors.Is(
-			err,
-			automations.ErrInvalidAutomation,
-		) {
-			t.Fatalf("branch encoded %T: %v", evidence, err)
-		}
-		if err := validateBranchDecision(decision, d, nil); !errors.Is(err, automations.ErrInvalidAutomation) {
-			t.Fatalf("repository validated %T: %v", evidence, err)
+			automations.EvaluatedDecision(body.Conditions, evaluation),
+		); !errors.Is(err, automations.ErrInvalidAutomation) {
+			t.Fatalf("admission encoded %T: %v", tc.invalid, err)
 		}
 	}
 }

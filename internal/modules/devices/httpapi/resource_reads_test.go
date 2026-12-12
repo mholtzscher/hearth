@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
@@ -46,7 +48,8 @@ func TestListDevicesDefaultsLimitAndReturnsScopedCursor(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &first); err != nil {
 		t.Fatal(err)
 	}
-	if len(first.Items) != 1 || first.NextCursor == nil {
+	if len(first.Items) != 1 || first.NextCursor == nil ||
+		first.Items[0].ID != string(apiDeviceID) || first.Items[0].Name != "Office" {
 		t.Fatalf("first page = %#v", first)
 	}
 	response = performRequest(router, "/v1/devices?cursor="+*first.NextCursor)
@@ -57,7 +60,8 @@ func TestListDevicesDefaultsLimitAndReturnsScopedCursor(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &second); err != nil {
 		t.Fatal(err)
 	}
-	if len(second.Items) != 1 || second.NextCursor != nil {
+	if len(second.Items) != 1 || second.NextCursor != nil ||
+		second.Items[0].ID != string(secondDeviceID) || second.Items[0].Name != "Kitchen" {
 		t.Fatalf("second page = %#v", second)
 	}
 	operation := openapi.OpenAPI().Paths["/v1/devices"].Get
@@ -163,21 +167,23 @@ func TestCommandReadBodiesOmitInternalIdentifiers(t *testing.T) {
 		},
 	}
 	router, _ := testAPI(t, stub)
-	for _, path := range []string{
-		"/v1/commands/" + string(apiCommandID),
-		"/v1/entities/" + string(apiEntityID) + "/commands",
-	} {
+	const history = "/v1/entities/" + string(apiEntityID) + "/commands"
+	for _, path := range []string{"/v1/commands/" + string(apiCommandID), history} {
 		response := performRequest(router, path)
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s status = %d, body = %s", path, response.Code, response.Body.String())
+		require.Equal(t, http.StatusOK, response.Code, path)
+		var raw map[string]any
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &raw))
+		record := raw
+		if path == history {
+			items, _ := raw["items"].([]any)
+			require.Len(t, items, 1, path)
+			record, _ = items[0].(map[string]any)
 		}
-		var raw any
-		if err := json.Unmarshal(response.Body.Bytes(), &raw); err != nil {
-			t.Fatal(err)
-		}
-		encoded, _ := json.Marshal(raw)
-		if containsJSONField(encoded, "adapter_id") || containsJSONField(encoded, "correlation_id") {
-			t.Fatalf("%s leaked an internal identifier: %s", path, encoded)
+		require.Equal(t, string(apiCommandID), record["id"], path)
+		require.Equal(t, "accepted", record["status"], path)
+		require.Equal(t, "2026-08-26T12:00:01.000000123Z", record["accepted_at"], path)
+		if findJSONField(raw, "adapter_id") || findJSONField(raw, "correlation_id") {
+			t.Fatalf("%s leaked an internal identifier: %v", path, raw)
 		}
 	}
 }

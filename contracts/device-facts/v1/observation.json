@@ -1,0 +1,25 @@
+{
+  "subject": "hearth.v1.core.fact.entity.ent_019ef102-0000-7000-8000-000000000001.observation.applied",
+  "headers": {
+    "Nats-Msg-Id": ["fct_019ef102-0000-7000-8000-000000000004"],
+    "Nats-Expected-Stream": ["HEARTH_DEVICE_FACTS_V1"]
+  },
+  "brokerStoredAt": "2026-09-01T12:00:04.000Z",
+  "payload": {
+    "id": "fct_019ef102-0000-7000-8000-000000000004",
+    "schema": "urn:hearth:schema:observation-fact:v1",
+    "emitted_at": "2026-09-01T12:00:03Z",
+    "correlation_id": "cor_019ef102-0000-7000-8000-000000000002",
+    "causation_id": "obs_019ef102-0000-7000-8000-000000000003",
+    "data": {
+      "observation_id": "obs_019ef102-0000-7000-8000-000000000003",
+      "entity_id": "ent_019ef102-0000-7000-8000-000000000001",
+      "disposition": "applied",
+      "value": true,
+      "previous_value": false,
+      "adapter_received_at": "2026-09-01T12:00:01Z",
+      "source_updated_at": "2026-09-01T12:00:00Z",
+      "observed_at": "2026-09-01T12:00:02Z"
+    }
+  }
+}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
@@ -67,8 +68,9 @@ func TestSQLiteRepositoryCreateReplaceDeleteRevisions(t *testing.T) {
 	if created.CreatedAt.IsZero() || !created.CreatedAt.Equal(created.UpdatedAt) {
 		t.Fatalf("created timestamps = %v / %v", created.CreatedAt, created.UpdatedAt)
 	}
-	assertStoredAutomationJSON(t, database, created.ID)
+	assertStoredAutomationJSON(t, database, created.ID, "Office light")
 
+	definition.Name = "  Renamed light  "
 	replaced, err := repository.ReplaceAutomation(ctx, created.ID, 1, definition)
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +78,7 @@ func TestSQLiteRepositoryCreateReplaceDeleteRevisions(t *testing.T) {
 	if replaced.Revision != 2 {
 		t.Fatalf("replaced revision = %d, want 2", replaced.Revision)
 	}
+	assertStoredAutomationJSON(t, database, created.ID, "Renamed light")
 	if !replaced.CreatedAt.Equal(created.CreatedAt) {
 		t.Fatalf("replacement changed created_at: %v -> %v", created.CreatedAt, replaced.CreatedAt)
 	}
@@ -110,20 +113,22 @@ func TestSQLiteRepositoryCreateReplaceDeleteRevisions(t *testing.T) {
 }
 
 // Keyset pages must advance without overlap and reproduce the full ID-ordered set.
-//
-//nolint:gocognit // One ordered pagination sequence proves keyset stability.
 func TestSQLiteRepositoryListIsKeysetStable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openAutomationDatabase(t)
 	repository := newAutomationRepository(t, database)
+	var ids []automations.AutomationID
 	for index := range 5 {
 		definition := validDomainDefinition(t)
 		definition.Name = fmt.Sprintf("Automation %d", index)
-		if _, err := repository.CreateAutomation(ctx, definition); err != nil {
+		created, err := repository.CreateAutomation(ctx, definition)
+		if err != nil {
 			t.Fatal(err)
 		}
+		ids = append(ids, created.ID)
 	}
+	slices.Sort(ids)
 	all, err := repository.ListAutomations(ctx, automations.ListAutomationsParams{})
 	if err != nil {
 		t.Fatal(err)
@@ -134,37 +139,22 @@ func TestSQLiteRepositoryListIsKeysetStable(t *testing.T) {
 
 	var paged []automations.Record
 	var after *automations.AutomationID
-	pages := 0
-	for {
+	for index, size := range []int{2, 2, 1} {
 		page, pageErr := repository.ListAutomations(ctx, automations.ListAutomationsParams{
 			AfterID: after, Limit: 2,
 		})
 		if pageErr != nil {
 			t.Fatal(pageErr)
 		}
-		if len(page.Items) == 0 {
-			break
+		if len(page.Items) != size || page.HasMore != (index < 2) {
+			t.Fatalf("page %d = %d items, HasMore %v", index, len(page.Items), page.HasMore)
 		}
-		pages++
 		paged = append(paged, page.Items...)
-		last := page.Items[len(page.Items)-1].ID
-		after = &last
-		if !page.HasMore {
-			break
-		}
-		if pages > 10 {
-			t.Fatal("pagination did not terminate")
-		}
+		after = &page.Items[size-1].ID
 	}
-	if pages != 3 {
-		t.Fatalf("pages = %d, want 3", pages)
-	}
-	if len(paged) != len(all.Items) {
-		t.Fatalf("paged items = %d, want %d", len(paged), len(all.Items))
-	}
-	for index := range all.Items {
-		if paged[index].ID != all.Items[index].ID {
-			t.Fatalf("paged[%d] = %s, want %s", index, paged[index].ID, all.Items[index].ID)
+	for index, id := range ids {
+		if paged[index].ID != id || all.Items[index].ID != id {
+			t.Fatalf("position %d: paged %s, unpaged %s, want %s", index, paged[index].ID, all.Items[index].ID, id)
 		}
 	}
 
@@ -221,25 +211,6 @@ func TestSQLiteRepositoryListEnabledAutomationsFiltersAndOrders(t *testing.T) {
 	}
 }
 
-// Malformed stored JSON must return a permanent error, not a partially trusted definition.
-func TestSQLiteRepositoryRejectsMalformedStoredDefinition(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := openAutomationDatabase(t)
-	repository := newAutomationRepository(t, database)
-
-	id, err := automations.NewAutomationID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	insertDefinitionRevision(t, database, string(id), 1, `{"name":"only a name"}`)
-	mustExec(t, database, `INSERT INTO automations (id, revision, created_at, updated_at) VALUES (?, 1, ?, ?)`,
-		string(id), migrationTimestamp, migrationTimestamp)
-	if _, err = repository.GetAutomation(ctx, id); !isStoredCorruption(err) {
-		t.Fatalf("malformed stored definition error = %v, want stored corruption", err)
-	}
-}
-
 // Direct writes validate value-only bodies and parameters before persistence.
 func TestSQLiteRepositoryRejectsMalformedTypedDefinitions(t *testing.T) {
 	t.Parallel()
@@ -268,7 +239,12 @@ func TestSQLiteRepositoryRejectsMalformedTypedDefinitions(t *testing.T) {
 			definition.Steps[0].Body = &command
 		}},
 		{"pointer Condition body", func(definition *automations.Definition) {
-			definition.Conditions = &automations.Condition{ID: "invalid", Body: &automations.AllCondition{}}
+			definition.Conditions = &automations.Condition{ID: "all", Body: &automations.AllCondition{
+				Children: []automations.Condition{
+					*conditionLeaf("dark", newEntityID(t), automations.ComparisonLessThan, "30"),
+					*conditionLeaf("warm", newEntityID(t), automations.ComparisonGreaterThan, "20"),
+				},
+			}}
 		}},
 		{
 			"parameters are not an object",
@@ -397,9 +373,37 @@ func TestMigrationEnforcesAutomationStorageInvariants(t *testing.T) {
 		{"execution without run parent", `INSERT INTO automation_step_executions
 			(run_id, step_id, sequence, kind, phase, started_at, evidence_json)
 			VALUES (?, 'wait', 0, 'delay', 'running', ?, '{}')`, []any{newRunIDString(t), migrationTimestamp}},
-		{"invalid payload for kind and phase", `INSERT INTO automation_step_executions
-			(run_id, step_id, sequence, kind, phase, started_at, evidence_json)
-			VALUES (?, 'finish', 1, 'command', 'succeeded', ?, '{}')`, []any{runID, migrationTimestamp}},
+		{
+			"verified Command differs from reservation",
+			`INSERT INTO automation_step_executions
+			(run_id, step_id, sequence, kind, phase, started_at, completed_at, evidence_json)
+			VALUES (?, 'finish', 1, 'command', 'succeeded', ?, ?, json_object(
+				'command_id', ?, 'correlation_id', ?, 'verified_command_id', ?, 'command_outcome', 'satisfied'))`,
+			[]any{
+				runID,
+				migrationTimestamp,
+				migrationTimestamp,
+				newCommandIDString(t),
+				newCorrelationIDString(t),
+				newCommandIDString(t),
+			},
+		},
+		{
+			"duplicate Fact outcome with distinct history ID",
+			insertHistorySkipSQL,
+			[]any{
+				newSkipIDString(t),
+				automationID,
+				migrationTimestamp,
+				factID,
+				factEntityID,
+				factObservationID,
+				`true`,
+				migrationTimestamp,
+				matchedTriggerJSON(t),
+				`{"mode":"not_configured","bypass_requested":false}`,
+			},
+		},
 		{"second running run for same automation", insertHistoryRunSQL,
 			[]any{secondRunID, automationID, "running", nil, nil, `[]`}},
 		{"duplicate fact receipt", `INSERT INTO automation_fact_receipts (fact_id, automation_id) VALUES (?, ?)`,

@@ -3,26 +3,23 @@ package mcpapi //nolint:testpackage // Tests exercise package-private transport 
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-
-	"github.com/mholtzscher/hearth/internal/modules/devices"
-	mcptools "github.com/mholtzscher/hearth/internal/platform/mcpapi"
 )
 
 func mcpLogRecord(t *testing.T, raw []byte) map[string]any {
 	t.Helper()
-	line, _, _ := bytes.Cut(bytes.TrimSpace(raw), []byte("\n"))
-	if len(line) == 0 {
-		t.Fatal("no log record was written")
-	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
 	var record map[string]any
-	if err := json.Unmarshal(line, &record); err != nil {
-		t.Fatalf("decode log record %s: %v", line, err)
+	if err := decoder.Decode(&record); err != nil {
+		t.Fatalf("decode log record %s: %v", raw, err)
+	}
+	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+		t.Fatalf("expected EOF after one log record, got %v: %s", err, raw)
 	}
 	return record
 }
@@ -98,7 +95,7 @@ func mcpAssertInternalFailureLogged(
 	result *mcp.CallToolResult,
 	logs *bytes.Buffer,
 	tool string,
-	cause string,
+	private ...string,
 ) {
 	t.Helper()
 	fields := mcpFailureFields(t, result)
@@ -106,8 +103,10 @@ func mcpAssertInternalFailureLogged(
 	if err != nil {
 		t.Fatalf("marshal structured content: %v", err)
 	}
-	if strings.Contains(string(raw), cause) {
-		t.Fatalf("%s structured content leaked the cause: %s", tool, raw)
+	for _, fragment := range private {
+		if strings.Contains(string(raw), fragment) || strings.Contains(logs.String(), fragment) {
+			t.Fatalf("%s leaked %q: response=%s logs=%s", tool, fragment, raw, logs.Bytes())
+		}
 	}
 	if len(fields) != 2 || fields["failure_code"] != "internal_error" || fields["message"] != "internal error" {
 		t.Fatalf("%s failure = %#v, want generic internal error", tool, fields)
@@ -126,31 +125,5 @@ func mcpAssertInternalFailureLogged(
 	}
 	if _, ok := record["error"]; ok {
 		t.Fatalf("%s log record = %#v, want no raw error field", tool, record)
-	}
-	if strings.Contains(logs.String(), cause) {
-		t.Fatalf("%s logs leaked the cause: %s", tool, logs.Bytes())
-	}
-}
-
-// TestMCPCommandFailureCarriesStructuredCodeAndStatus proves the tool error for a
-// refused Command preserves the durable failure code, Command status, and
-// Command ID that clients receive as structured content.
-func TestMCPCommandFailureCarriesStructuredCodeAndStatus(t *testing.T) {
-	t.Parallel()
-	err := commandFailure(&devices.CommandExecutionError{
-		CommandID: apiCommandID, Err: devices.ErrEntityDisabled,
-	})
-	var toolError *mcptools.ToolError
-	if !errors.As(err, &toolError) {
-		t.Fatalf("commandFailure = %#v, want a ToolError", err)
-	}
-	if toolError.Code != "entity_disabled" || toolError.Message != "entity is disabled" {
-		t.Fatalf("tool error = %#v", toolError)
-	}
-	if toolError.Details["status"] != string(devices.CommandStatusEntityDisabled) {
-		t.Fatalf("tool error status = %#v", toolError.Details)
-	}
-	if toolError.Details["command_id"] != string(apiCommandID) {
-		t.Fatalf("tool error command_id = %#v", toolError.Details)
 	}
 }

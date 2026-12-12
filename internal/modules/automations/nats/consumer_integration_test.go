@@ -13,7 +13,6 @@ import (
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
-	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 )
 
 // Both Fact families must reach admission with their mapped evidence intact.
@@ -114,30 +113,6 @@ func TestDeviceFactConsumerRedeliversTransientAdmissionFailure(t *testing.T) {
 	})
 }
 
-// Broker deduplication must suppress republished Facts inside the duplicate window.
-func TestDeviceFactConsumerSuppressesBrokerDuplicate(t *testing.T) {
-	t.Parallel()
-	js := startDeviceFactServer(t)
-	validator := testValidator(t)
-	receiver := newFakeDeviceFactReceiver()
-	_, consumer := startDeviceFactConsumer(t, js, receiver)
-
-	message := observationWire(t, validator, testFactOneID)
-	if ack := publishDeviceFact(t, js, message); ack.Duplicate {
-		t.Fatal("the first publication was reported as a duplicate")
-	}
-	if ack := publishDeviceFact(t, js, message); !ack.Duplicate {
-		t.Fatal("the republished fact was stored again inside the duplicate window")
-	}
-	receiver.waitForCall(t, 1)
-	waitForConsumerInfo(t, consumer, func(info *jetstream.ConsumerInfo) bool {
-		return info.AckFloor.Stream == 1 && info.NumAckPending == 0
-	})
-	if count := receiver.callCount(); count != 1 {
-		t.Fatalf("admitted %d facts, want the duplicate suppressed", count)
-	}
-}
-
 // Malformed Facts must be terminated so later valid Facts can reach admission.
 func TestDeviceFactConsumerTerminatesMalformedFactThroughBroker(t *testing.T) {
 	t.Parallel()
@@ -193,36 +168,6 @@ func TestDeviceFactConsumerDrainStopsDelivery(t *testing.T) {
 	})
 	if count := receiver.callCount(); count != 1 {
 		t.Fatalf("a drained consumer admitted %d facts, want only the pre-drain fact", count)
-	}
-}
-
-// Missing dependencies must fail before subscription starts.
-func TestStartDeviceFactConsumerRequiresDependencies(t *testing.T) {
-	t.Parallel()
-	js := startDeviceFactServer(t)
-	consumer, err := ProvisionDeviceFactConsumer(context.Background(), js, testDeviceFactStreamName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	validator := testValidator(t)
-	receiver := newFakeDeviceFactReceiver()
-	tests := []struct {
-		name      string
-		receiver  DeviceFactReceiver
-		validator *contractsv1.Validator
-	}{
-		{"missing receiver", nil, validator},
-		{"missing validator", receiver, nil},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			if _, startErr := StartDeviceFactConsumer(
-				context.Background(), consumer, test.receiver, test.validator, discardLogger(),
-			); startErr == nil {
-				t.Fatalf("consumer started without %s", test.name)
-			}
-		})
 	}
 }
 

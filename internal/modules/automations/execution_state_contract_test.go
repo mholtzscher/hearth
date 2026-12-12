@@ -28,41 +28,62 @@ func TestExecutionStateWireContract(t *testing.T) {
 	const attempt = `"attempt_id":"ntf_018f47c2-7b3d-7abc-8abc-123456789abc"`
 	const invocation = `"invocation_id":"afi_018f47c2-7b3d-7abc-8abc-123456789abc"`
 	const catalog = `"catalog_revision":"afc_018f47c2-7b3d-7abc-8abc-123456789abc"`
+	t.Run("command failed verified at start", func(t *testing.T) {
+		t.Parallel()
+		details := automations.CommandExecutionDetails{
+			StartedAt: started,
+			State: automations.CommandFailed{
+				CompletedAt:       started,
+				Reservation:       reservation,
+				VerifiedCommandID: new(commandID),
+				FailureCode:       "internal_error",
+			},
+		}
+		assertExecutionStateWireContract(t, automations.StepKindCommand, details, "failed",
+			`{`+commandReservation+`,`+verified+`,"reason_code":"internal_error"}`, started, started)
+	})
 	for _, test := range []struct {
 		name     string
+		kind     automations.StepKind
 		details  automations.StepExecutionDetails
 		phase    string
 		evidence string
 	}{
-		{"command running", automations.CommandExecutionDetails{StartedAt: started, State: automations.CommandRunning{Reservation: reservation}}, "running", `{` + commandReservation + `}`},
-		{"command satisfied", automations.CommandExecutionDetails{StartedAt: started, State: automations.CommandSucceeded{CompletedAt: completed, Reservation: reservation, Outcome: automations.SatisfiedCommand{VerifiedCommandID: commandID}}}, "succeeded", `{` + commandReservation + `,` + verified + `,"command_outcome":"satisfied"}`},
-		{"command dispatched", automations.CommandExecutionDetails{StartedAt: started, State: automations.CommandSucceeded{CompletedAt: completed, Reservation: reservation, Outcome: automations.DispatchedCommand{VerifiedCommandID: commandID}}}, "succeeded", `{` + commandReservation + `,` + verified + `,"command_outcome":"dispatched"}`},
-		{"command failed", automations.CommandExecutionDetails{StartedAt: started, State: automations.CommandFailed{CompletedAt: completed, Reservation: reservation, FailureCode: "provider_error"}}, "failed", `{` + commandReservation + `,"reason_code":"provider_error"}`},
-		{"command interrupted", automations.CommandExecutionDetails{StartedAt: started, State: automations.CommandInterrupted{CompletedAt: completed, Reservation: &reservation, VerifiedCommandID: new(commandID), FailureCode: "executor_fault"}}, "interrupted", `{` + commandReservation + `,` + verified + `,"reason_code":"executor_fault"}`},
-		{"command unreserved", automations.CommandExecutionDetails{StartedAt: started, State: automations.CommandInterrupted{CompletedAt: completed, FailureCode: "core_stopping"}}, "interrupted", `{"reason_code":"core_stopping"}`},
-		{"delay running", automations.DelayExecutionDetails{StartedAt: started, State: automations.DelayRunning{}}, "running", `{}`},
-		{"delay succeeded", automations.DelayExecutionDetails{StartedAt: started, State: automations.DelaySucceeded{CompletedAt: completed}}, "succeeded", `{}`},
-		{"delay interrupted", automations.DelayExecutionDetails{StartedAt: started, State: automations.DelayInterrupted{CompletedAt: completed, FailureCode: "core_restarted"}}, "interrupted", `{"reason_code":"core_restarted"}`},
-		{"notification running", automations.NotificationExecutionDetails{StartedAt: started, AttemptID: attemptID, State: automations.NotificationRunning{}}, "running", `{` + attempt + `}`},
-		{"notification accepted", automations.NotificationExecutionDetails{StartedAt: started, AttemptID: attemptID, State: automations.NotificationSucceeded{CompletedAt: completed}}, "succeeded", `{` + attempt + `,"outcome":"accepted"}`},
-		{"notification admission rejected", automations.NotificationExecutionDetails{StartedAt: started, AttemptID: attemptID, State: automations.NotificationFailed{CompletedAt: completed, Evidence: automations.NotificationAdmissionRejected{ReasonCode: "destination_not_found"}}}, "failed", `{` + attempt + `,"reason_code":"destination_not_found"}`},
-		{"notification attempt rejected", automations.NotificationExecutionDetails{StartedAt: started, AttemptID: attemptID, State: automations.NotificationFailed{CompletedAt: completed, Evidence: automations.NotificationAttemptFailed{Outcome: notifications.Rejected, ReasonCode: "provider_rejected"}}}, "failed", `{` + attempt + `,"outcome":"rejected","reason_code":"provider_rejected"}`},
-		{"notification interrupted", automations.NotificationExecutionDetails{StartedAt: started, AttemptID: attemptID, State: automations.NotificationInterrupted{CompletedAt: completed, ReasonCode: "executor_fault"}}, "interrupted", `{` + attempt + `,"reason_code":"executor_fault"}`},
-		{"function running", automations.FunctionExecutionDetails{StartedAt: started, InvocationID: invocationID, State: automations.FunctionRunning{}}, "running", `{` + invocation + `}`},
-		{"function succeeded", automations.FunctionExecutionDetails{StartedAt: started, InvocationID: invocationID, State: automations.FunctionSucceeded{CompletedAt: completed, CatalogRevision: catalogID}}, "succeeded", `{` + invocation + `,` + catalog + `,"invocation_outcome":"succeeded"}`},
-		{"function admission rejected", automations.FunctionExecutionDetails{StartedAt: started, InvocationID: invocationID, State: automations.FunctionFailed{CompletedAt: completed, Evidence: automations.FunctionAdmissionRejected{ReasonCode: "function_admission_closed"}}}, "failed", `{` + invocation + `,"reason_code":"function_admission_closed"}`},
-		{"function invocation failed", automations.FunctionExecutionDetails{StartedAt: started, InvocationID: invocationID, State: automations.FunctionFailed{CompletedAt: completed, Evidence: automations.FunctionInvocationFailed{CatalogRevision: catalogID, Outcome: adapters.Unknown{ReasonCode: "outcome_timeout"}}}}, "failed", `{` + invocation + `,` + catalog + `,"invocation_outcome":"unknown","reason_code":"outcome_timeout"}`},
-		{"function interrupted", automations.FunctionExecutionDetails{StartedAt: started, InvocationID: invocationID, State: automations.FunctionInterrupted{CompletedAt: completed, ReasonCode: "core_restarted"}}, "interrupted", `{` + invocation + `,"reason_code":"core_restarted"}`},
+		{"command running", automations.StepKindCommand, automations.CommandExecutionDetails{StartedAt: started, State: automations.CommandRunning{Reservation: reservation}}, "running", `{` + commandReservation + `}`},
+		{"command satisfied", automations.StepKindCommand, automations.CommandExecutionDetails{StartedAt: started, State: automations.CommandSucceeded{CompletedAt: completed, Reservation: reservation, Outcome: automations.SatisfiedCommand{VerifiedCommandID: commandID}}}, "succeeded", `{` + commandReservation + `,` + verified + `,"command_outcome":"satisfied"}`},
+		{"command dispatched", automations.StepKindCommand, automations.CommandExecutionDetails{StartedAt: started, State: automations.CommandSucceeded{CompletedAt: completed, Reservation: reservation, Outcome: automations.DispatchedCommand{VerifiedCommandID: commandID}}}, "succeeded", `{` + commandReservation + `,` + verified + `,"command_outcome":"dispatched"}`},
+		{"command failed", automations.StepKindCommand, automations.CommandExecutionDetails{StartedAt: started, State: automations.CommandFailed{CompletedAt: completed, Reservation: reservation, FailureCode: "provider_error"}}, "failed", `{` + commandReservation + `,"reason_code":"provider_error"}`},
+		{"command interrupted", automations.StepKindCommand, automations.CommandExecutionDetails{StartedAt: started, State: automations.CommandInterrupted{CompletedAt: completed, Reservation: &reservation, VerifiedCommandID: new(commandID), FailureCode: "executor_fault"}}, "interrupted", `{` + commandReservation + `,` + verified + `,"reason_code":"executor_fault"}`},
+		{"command unreserved", automations.StepKindCommand, automations.CommandExecutionDetails{StartedAt: started, State: automations.CommandInterrupted{CompletedAt: completed, FailureCode: "core_stopping"}}, "interrupted", `{"reason_code":"core_stopping"}`},
+		{"delay running", automations.StepKindDelay, automations.DelayExecutionDetails{StartedAt: started, State: automations.DelayRunning{}}, "running", `{}`},
+		{"delay succeeded", automations.StepKindDelay, automations.DelayExecutionDetails{StartedAt: started, State: automations.DelaySucceeded{CompletedAt: completed}}, "succeeded", `{}`},
+		{"delay interrupted", automations.StepKindDelay, automations.DelayExecutionDetails{StartedAt: started, State: automations.DelayInterrupted{CompletedAt: completed, FailureCode: "core_restarted"}}, "interrupted", `{"reason_code":"core_restarted"}`},
+		{"notification running", automations.StepKindNotification, automations.NotificationExecutionDetails{StartedAt: started, AttemptID: attemptID, State: automations.NotificationRunning{}}, "running", `{` + attempt + `}`},
+		{"notification accepted", automations.StepKindNotification, automations.NotificationExecutionDetails{StartedAt: started, AttemptID: attemptID, State: automations.NotificationSucceeded{CompletedAt: completed}}, "succeeded", `{` + attempt + `,"outcome":"accepted"}`},
+		{"notification admission rejected", automations.StepKindNotification, automations.NotificationExecutionDetails{StartedAt: started, AttemptID: attemptID, State: automations.NotificationFailed{CompletedAt: completed, Evidence: automations.NotificationAdmissionRejected{ReasonCode: "destination_not_found"}}}, "failed", `{` + attempt + `,"reason_code":"destination_not_found"}`},
+		{"notification attempt rejected", automations.StepKindNotification, automations.NotificationExecutionDetails{StartedAt: started, AttemptID: attemptID, State: automations.NotificationFailed{CompletedAt: completed, Evidence: automations.NotificationAttemptFailed{Outcome: notifications.Rejected, ReasonCode: "provider_rejected"}}}, "failed", `{` + attempt + `,"outcome":"rejected","reason_code":"provider_rejected"}`},
+		{"notification unknown", automations.StepKindNotification, automations.NotificationExecutionDetails{StartedAt: started, AttemptID: attemptID, State: automations.NotificationFailed{CompletedAt: completed, Evidence: automations.NotificationAttemptFailed{Outcome: notifications.Unknown, ReasonCode: "outcome_timeout"}}}, "failed", `{` + attempt + `,"outcome":"unknown","reason_code":"outcome_timeout"}`},
+		{"notification interrupted", automations.StepKindNotification, automations.NotificationExecutionDetails{StartedAt: started, AttemptID: attemptID, State: automations.NotificationInterrupted{CompletedAt: completed, ReasonCode: "executor_fault"}}, "interrupted", `{` + attempt + `,"reason_code":"executor_fault"}`},
+		{"notification restarted", automations.StepKindNotification, automations.NotificationExecutionDetails{StartedAt: started, AttemptID: attemptID, State: automations.NotificationInterrupted{CompletedAt: completed, ReasonCode: "core_restarted"}}, "interrupted", `{` + attempt + `,"reason_code":"core_restarted"}`},
+		{"function running", automations.StepKindFunction, automations.FunctionExecutionDetails{StartedAt: started, InvocationID: invocationID, State: automations.FunctionRunning{}}, "running", `{` + invocation + `}`},
+		{"function succeeded", automations.StepKindFunction, automations.FunctionExecutionDetails{StartedAt: started, InvocationID: invocationID, State: automations.FunctionSucceeded{CompletedAt: completed, CatalogRevision: catalogID}}, "succeeded", `{` + invocation + `,` + catalog + `,"invocation_outcome":"succeeded"}`},
+		{"function admission rejected", automations.StepKindFunction, automations.FunctionExecutionDetails{StartedAt: started, InvocationID: invocationID, State: automations.FunctionFailed{CompletedAt: completed, Evidence: automations.FunctionAdmissionRejected{ReasonCode: "function_admission_closed"}}}, "failed", `{` + invocation + `,"reason_code":"function_admission_closed"}`},
+		{"function adapter missing", automations.StepKindFunction, automations.FunctionExecutionDetails{StartedAt: started, InvocationID: invocationID, State: automations.FunctionFailed{CompletedAt: completed, Evidence: automations.FunctionAdmissionRejected{ReasonCode: "adapter_not_found"}}}, "failed", `{` + invocation + `,"reason_code":"adapter_not_found"}`},
+		{"function invocation failed", automations.StepKindFunction, automations.FunctionExecutionDetails{StartedAt: started, InvocationID: invocationID, State: automations.FunctionFailed{CompletedAt: completed, Evidence: automations.FunctionInvocationFailed{CatalogRevision: catalogID, Outcome: adapters.Unknown{ReasonCode: "outcome_timeout"}}}}, "failed", `{` + invocation + `,` + catalog + `,"invocation_outcome":"unknown","reason_code":"outcome_timeout"}`},
+		{"function not_executed", automations.StepKindFunction, automations.FunctionExecutionDetails{StartedAt: started, InvocationID: invocationID, State: automations.FunctionFailed{CompletedAt: completed, Evidence: automations.FunctionInvocationFailed{CatalogRevision: catalogID, Outcome: adapters.NotExecuted{ReasonCode: "not_executed"}}}}, "failed", `{` + invocation + `,` + catalog + `,"invocation_outcome":"not_executed","reason_code":"not_executed"}`},
+		{"function failed", automations.StepKindFunction, automations.FunctionExecutionDetails{StartedAt: started, InvocationID: invocationID, State: automations.FunctionFailed{CompletedAt: completed, Evidence: automations.FunctionInvocationFailed{CatalogRevision: catalogID, Outcome: adapters.Failed{ReasonCode: "failure"}}}}, "failed", `{` + invocation + `,` + catalog + `,"invocation_outcome":"failed","reason_code":"failure"}`},
+		{"function interrupted", automations.StepKindFunction, automations.FunctionExecutionDetails{StartedAt: started, InvocationID: invocationID, State: automations.FunctionInterrupted{CompletedAt: completed, ReasonCode: "core_restarted"}}, "interrupted", `{` + invocation + `,"reason_code":"core_restarted"}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			assertExecutionStateWireContract(t, test.details, test.phase, test.evidence, started, completed)
+			assertExecutionStateWireContract(t, test.kind, test.details, test.phase, test.evidence, started, completed)
 		})
 	}
 }
 
 func assertExecutionStateWireContract(
 	t *testing.T,
+	kind automations.StepKind,
 	details automations.StepExecutionDetails,
 	phase, evidence string,
 	started, completed time.Time,
@@ -77,7 +98,7 @@ func assertExecutionStateWireContract(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if envelope.Phase != phase || !envelope.StartedAt.Equal(started) {
+	if envelope.Kind != kind || envelope.Phase != phase || !envelope.StartedAt.Equal(started) {
 		t.Fatalf("unexpected lifecycle: %+v", envelope)
 	}
 	if phase == "running" {

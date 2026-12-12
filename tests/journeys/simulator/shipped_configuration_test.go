@@ -13,43 +13,38 @@ import (
 	appsimulator "github.com/mholtzscher/hearth/simulator/app"
 )
 
-// loadTestConfig decodes a shipped fixture and applies transport overrides
-// before running production validation.
-func loadTestConfig(t *testing.T, path, natsURL, controlAddr string) (appsimulator.Config, error) {
+// Scenarios omit worktree-specific transport settings. First-light must
+// validate on its own, without any fixture defaults.
+func loadTestConfig(t *testing.T, path string, config appsimulator.Config) appsimulator.Config {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return appsimulator.Config{}, err
+		t.Fatal(err)
 	}
-	var config appsimulator.Config
 	if err = yaml.Unmarshal(data, &config); err != nil {
-		return appsimulator.Config{}, err
+		t.Fatal(err)
 	}
-	if natsURL != "" {
-		config.NATSURL = natsURL
+	if err = config.Validate(); err != nil {
+		t.Fatal(err)
 	}
-	if controlAddr != "" {
-		config.ControlAddr = controlAddr
-	}
-	return config, config.Validate()
+	return config
+}
+
+func loadScenario(t *testing.T, path string) appsimulator.Config {
+	t.Helper()
+	return loadTestConfig(t, path, appsimulator.Config{
+		NATSURL: "nats://127.0.0.1:4222", ControlAddr: "127.0.0.1:8181",
+	})
 }
 
 func loadValidationSimulatorExample(t *testing.T) appsimulator.Config {
 	t.Helper()
-	path := filepath.Join("..", "..", "..", "configs", "scripted.simulator.yaml")
-	value, err := loadTestConfig(t, path, "nats://127.0.0.1:4222", "127.0.0.1:8181")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return value
+	return loadScenario(t, filepath.Join("..", "..", "..", "configs", "scripted.simulator.yaml"))
 }
 
 func TestLoadAgentSkillsEvaluationFixture(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join("..", "..", "..", "testdata", "agent-skills-eval.simulator.yaml")
-	if _, err := loadTestConfig(t, path, "nats://127.0.0.1:4222", "127.0.0.1:8181"); err != nil {
-		t.Fatal(err)
-	}
+	loadScenario(t, filepath.Join("..", "..", "..", "testdata", "agent-skills-eval.simulator.yaml"))
 }
 
 func TestLoadScriptedExampleFile(t *testing.T) {
@@ -128,22 +123,6 @@ func TestLoadScriptedExampleFunctions(t *testing.T) {
 	}
 	if len(value.Adapters[0].Functions) != 5 {
 		t.Fatalf("scripted example Functions = %d, want 5", len(value.Adapters[0].Functions))
-	}
-}
-
-func TestSimulatorTransportOverridesBeforeValidation(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join("..", "..", "..", "configs", "scripted.simulator.yaml")
-	config, err := loadTestConfig(t, path, "nats://127.0.0.1:4282", "127.0.0.1:8241")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if config.NATSURL != "nats://127.0.0.1:4282" || config.ControlAddr != "127.0.0.1:8241" ||
-		len(config.Adapters) != 5 {
-		t.Fatalf("simulator scenario changed while overriding transport: %+v", config)
-	}
-	if _, invalidErr := loadTestConfig(t, path, "", "0.0.0.0:8241"); invalidErr == nil {
-		t.Fatal("override bypassed loopback-only control validation")
 	}
 }
 
@@ -345,10 +324,8 @@ func checkFaultCommands(t *testing.T, devices []scripted.DeviceSpec, behavior st
 // scripted schema, for example a Device value the Entity type rejects.
 func TestLoadExampleConfig(t *testing.T) {
 	t.Parallel()
-	value, err := loadTestConfig(t, filepath.Join("..", "..", "..", "configs", "simulator.example.yaml"), "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	path := filepath.Join("..", "..", "..", "configs", "simulator.example.yaml")
+	value := loadTestConfig(t, path, appsimulator.Config{})
 	if len(value.Adapters) != 1 || value.Adapters[0].AdapterID != "simulator" {
 		t.Fatalf("first-light example adapters = %#v, want simulator", value.Adapters)
 	}

@@ -1,0 +1,69 @@
+{
+  "definition": {
+    "name": "Original",
+    "enabled": false,
+    "triggers": [],
+    "steps": [{ "id": "wait", "kind": "delay", "duration_ms": 1000 }]
+  },
+  "problems": {
+    "invalidBody": {
+      "type": "about:blank", "title": "Bad Request", "status": 400,
+      "detail": "replacement body is invalid", "code": "invalid_request_body"
+    },
+    "invalidRevision": {
+      "type": "about:blank", "title": "Bad Request", "status": 400,
+      "detail": "expected_revision must be at least 1", "code": "invalid_revision"
+    },
+    "conflict": {
+      "type": "about:blank", "title": "Conflict", "status": 409,
+      "detail": "automation revision conflict", "code": "revision_conflict"
+    },
+    "notFound": {
+      "type": "about:blank", "title": "Not Found", "status": 404,
+      "detail": "automation resource not found", "code": "not_found"
+    },
+    "missingQuery": {
+      "$schema": "/schemas/ErrorModel.json",
+      "title": "Unprocessable Entity", "status": 422, "detail": "validation failed",
+      "errors": [{ "location": "query.expected_revision", "message": "required query parameter is missing", "value": "" }]
+    },
+    "badQuery": {
+      "$schema": "/schemas/ErrorModel.json",
+      "title": "Unprocessable Entity", "status": 422, "detail": "validation failed",
+      "errors": [{ "location": "query.expected_revision", "message": "invalid integer", "value": "bad" }]
+    },
+    "decimalQuery": {
+      "$schema": "/schemas/ErrorModel.json",
+      "title": "Unprocessable Entity", "status": 422, "detail": "validation failed",
+      "errors": [{ "location": "query.expected_revision", "message": "invalid integer", "value": "3.0" }]
+    },
+    "zeroQuery": {
+      "$schema": "/schemas/ErrorModel.json",
+      "title": "Unprocessable Entity", "status": 422, "detail": "validation failed",
+      "errors": [{ "location": "query.expected_revision", "message": "expected number >= 1", "value": 0 }]
+    },
+    "negativeQuery": {
+      "$schema": "/schemas/ErrorModel.json",
+      "title": "Unprocessable Entity", "status": 422, "detail": "validation failed",
+      "errors": [{ "location": "query.expected_revision", "message": "expected number >= 1", "value": -1 }]
+    }
+  },
+  "steps": [
+    { "method": "PUT", "name": "Future edit", "expected_revision": 7, "status": 409, "problem": "conflict" },
+    { "method": "PUT", "name": "Concurrent edit", "expected_revision": 1, "status": 200, "revision": 2 },
+    { "method": "PUT", "name": "Retry", "status": 400, "problem": "invalidRevision" },
+    { "method": "PUT", "name": "Retry", "expected_revision": "2", "status": 400, "problem": "invalidBody" },
+    { "method": "PUT", "name": "Retry", "expected_revision": 2.5, "status": 400, "problem": "invalidBody" },
+    { "method": "PUT", "name": "Retry", "expected_revision": 0, "status": 400, "problem": "invalidRevision" },
+    { "method": "PUT", "name": "Retry", "expected_revision": -1, "status": 400, "problem": "invalidRevision" },
+    { "method": "PUT", "name": "Retry", "expected_revision": 1, "status": 409, "problem": "conflict" },
+    { "method": "PUT", "name": "Retry", "expected_revision": 2, "status": 200, "revision": 3 },
+    { "method": "DELETE", "status": 422, "problem": "missingQuery" },
+    { "method": "DELETE", "expected_revision": "bad", "status": 422, "problem": "badQuery" },
+    { "method": "DELETE", "expected_revision": "3.0", "status": 422, "problem": "decimalQuery" },
+    { "method": "DELETE", "expected_revision": 0, "status": 422, "problem": "zeroQuery" },
+    { "method": "DELETE", "expected_revision": -1, "status": 422, "problem": "negativeQuery" },
+    { "method": "DELETE", "expected_revision": 2, "status": 409, "problem": "conflict" },
+    { "method": "DELETE", "expected_revision": 3, "status": 204 }
+  ]
+}

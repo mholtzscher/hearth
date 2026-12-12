@@ -216,22 +216,32 @@ func TestDefinitionRevisionsEnforceImmutableReferencedArtifacts(t *testing.T) {
 	database := openAutomationDatabase(t)
 	repository := newAutomationRepository(t, database)
 	record, run := admitStorageRun(t, repository, validDomainDefinition(t), time.Now().UTC())
+	replacement := record.Definition
+	replacement.Enabled = !replacement.Enabled
+	head, err := repository.ReplaceAutomation(t.Context(), record.ID, 1, replacement)
+	if err != nil || head.Revision != 2 {
+		t.Fatalf("replacement head = %#v, %v", head, err)
+	}
+	const deleteRetained = `DELETE FROM automation_definition_revisions WHERE revision = 1`
 	for _, statement := range []string{
-		`UPDATE automation_definition_revisions SET definition_json = '{}'`,
-		`DELETE FROM automation_definition_revisions`,
+		`UPDATE automation_definition_revisions SET definition_json = '{}' WHERE revision = 1`,
+		deleteRetained,
 		`UPDATE automation_history SET definition_revision = NULL`,
 		`UPDATE automation_history SET definition_revision = 2`,
 	} {
-		if _, err := database.ExecContext(t.Context(), statement); err == nil {
+		if _, err = database.ExecContext(t.Context(), statement); err == nil {
 			t.Fatalf("accepted %s", statement)
 		}
 	}
 	// A missing revision in a damaged database must be a corruption error, never
 	// a synthesized snapshot or a fallback to the current head.
 	mustExec(t, database, `PRAGMA foreign_keys = OFF`)
-	mustExec(t, database, `DELETE FROM automation_definition_revisions`)
+	mustExec(t, database, deleteRetained)
 	mustExec(t, database, `PRAGMA foreign_keys = ON`)
-	if _, err := repository.GetHistoryEntry(
+	if current, getErr := repository.GetAutomation(t.Context(), record.ID); getErr != nil || current.Revision != 2 {
+		t.Fatalf("surviving head = %#v, %v", current, getErr)
+	}
+	if _, err = repository.GetHistoryEntry(
 		t.Context(),
 		record.ID,
 		string(run.ID),

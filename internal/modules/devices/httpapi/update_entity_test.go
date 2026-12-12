@@ -23,6 +23,9 @@ func TestPatchEntitySetsEnablementAndReturnsCompleteEntity(t *testing.T) {
 		entityID devices.EntityID,
 		patch devices.EntityPatch,
 	) (devices.EntityWithState, error) {
+		if patch.Enabled == nil || patch.NameEdit != nil || patch.AreaEdit != nil || patch.TagEdit != nil {
+			t.Fatalf("expected only enablement, got %#v", patch)
+		}
 		gotID = entityID
 		gotEnabled = *patch.Enabled
 		view := apiEntityWithState(nil)
@@ -33,6 +36,10 @@ func TestPatchEntitySetsEnablementAndReturnsCompleteEntity(t *testing.T) {
 	response := patchEntityRequest(router, string(apiEntityID), `{"enabled":false}`)
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(response.Body.Bytes(), &raw); err != nil || string(raw["enabled"]) != "false" {
+		t.Fatalf("expected explicit enabled:false, got %s, %v", response.Body, err)
 	}
 	var body EntityBody
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {

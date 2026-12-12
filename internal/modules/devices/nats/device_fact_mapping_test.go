@@ -5,9 +5,45 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	devicefactsv1 "github.com/mholtzscher/hearth/contracts/device-facts/v1"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 )
+
+func TestAppliedObservationPublicationMatchesDashboardContract(t *testing.T) {
+	t.Parallel()
+	var example struct {
+		Subject string          `json:"subject"`
+		Headers natsgo.Header   `json:"headers"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	require.NoError(t, json.Unmarshal(devicefactsv1.Observation, &example))
+	validator, err := contractsv1.Compile()
+	require.NoError(t, err)
+
+	source := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	message, err := mapObservationDeviceFact(validator, devices.ObservationFact{
+		ID:                "fct_019ef102-0000-7000-8000-000000000004",
+		ObservationID:     "obs_019ef102-0000-7000-8000-000000000003",
+		CorrelationID:     "cor_019ef102-0000-7000-8000-000000000002",
+		EntityID:          "ent_019ef102-0000-7000-8000-000000000001",
+		Disposition:       devices.DispositionApplied,
+		Value:             devices.Value(`true`),
+		PreviousValue:     devices.Value(`false`),
+		SourceUpdatedAt:   &source,
+		AdapterReceivedAt: source.Add(time.Second),
+		ObservedAt:        source.Add(2 * time.Second),
+		CreatedAt:         source.Add(3 * time.Second),
+	})
+	require.NoError(t, err)
+	publication := message.natsMessage()
+	require.Equal(t, example.Subject, publication.Subject)
+	require.Equal(t, example.Headers, publication.Header)
+	require.JSONEq(t, string(example.Payload), string(publication.Data))
+}
 
 // TestObservationDeviceFactWirePreservesPreviousValuePresence protects the v1
 // distinction between no predecessor and a predecessor whose value is JSON

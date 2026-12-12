@@ -4,7 +4,10 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
 // This test protects the dispatched effect path and fails if a trigger
@@ -25,7 +28,7 @@ func TestEffectTriggerDispatchesWithoutRefreshOrObservation(t *testing.T) {
 	if effect.entityID == "" {
 		t.Fatal("effect Entity was not discovered")
 	}
-	responder := newFakeResponder(recorder, session)
+	responder := newFakeResponder(session)
 	if err := z2m.HandleCommand(
 		context.Background(),
 		testTriggerCommand(effect.entityID, `{"name":"breathe"}`),
@@ -33,9 +36,7 @@ func TestEffectTriggerDispatchesWithoutRefreshOrObservation(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if responder.accepted != 1 {
-		t.Fatalf("accepted = %d", responder.accepted)
-	}
+	responder.RequireResponse(t, adaptertest.Accepted)
 	connection.mutex.Lock()
 	publications := append([]mqttPublication(nil), connection.published...)
 	connection.mutex.Unlock()
@@ -78,6 +79,11 @@ func TestEffectTriggerDispatchesWithoutRefreshOrObservation(t *testing.T) {
 // linked satisfaction flow.
 func TestEffectJoinsPerIEEEFIFOAndReleasesOnAccept(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, checkEffectFIFO)
+}
+
+func checkEffectFIFO(t *testing.T) {
+	t.Helper()
 	recorder := &runtimeRecorder{}
 	session := newFakeSession(recorder)
 	z2m, _, connection, device := commandReadyAdapterFor(
@@ -89,9 +95,13 @@ func TestEffectJoinsPerIEEEFIFOAndReleasesOnAccept(t *testing.T) {
 	effect := entityByKey(device, "effect")
 	power := entityByKey(device, "power")
 	releaseSet := make(chan struct{})
-	connection.onPublish = func(_ context.Context, _ *fakeConnection, topic string, _ []byte) error {
+	connection.onPublish = func(ctx context.Context, _ *fakeConnection, topic string, _ []byte) error {
 		if strings.HasSuffix(topic, "/set") {
-			<-releaseSet
+			select {
+			case <-releaseSet:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 		return nil
 	}
@@ -106,30 +116,33 @@ func TestEffectJoinsPerIEEEFIFOAndReleasesOnAccept(t *testing.T) {
 		}
 		return sets
 	}
+	effectResponder := newFakeResponder(session)
 	effectResult := make(chan error, 1)
 	go func() {
 		effectResult <- z2m.HandleCommand(
 			context.Background(),
 			testTriggerCommand(effect.entityID, `{"name":"breathe"}`),
-			newFakeResponder(recorder, session),
+			effectResponder,
 		)
 	}()
 	// Queue the observed command only after the effect /set is in flight,
 	// so the effect deterministically heads the per-IEEE queue.
 	waitFor(t, func() bool { return setCount() == 1 })
 	// The queued observed command must wait while the effect /set is in flight.
+	powerResponder := newFakeResponder(session)
 	powerResult := make(chan error, 1)
 	go func() {
 		powerResult <- z2m.HandleCommand(
 			context.Background(),
 			testCommand(power.entityID, `{"value":true}`),
-			newFakeResponder(recorder, session),
+			powerResponder,
 		)
 	}()
+	synctest.Wait()
 	select {
 	case err := <-powerResult:
 		t.Fatalf("queued Command completed before effect disposition: %v", err)
-	case <-time.After(50 * time.Millisecond):
+	default:
 	}
 	if sets := setCount(); sets != 1 {
 		t.Fatalf("same-IEEE set publications overlapped: %d", sets)
@@ -138,23 +151,21 @@ func TestEffectJoinsPerIEEEFIFOAndReleasesOnAccept(t *testing.T) {
 	if err := <-effectResult; err != nil {
 		t.Fatal(err)
 	}
+	effectResponder.RequireResponse(t, adaptertest.Accepted)
 	// The effect slot released on accept: the queued power command publishes
 	// its set and completes its observed flow with no effect observation.
 	if err := <-powerResult; err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, func() bool {
-		connection.mutex.Lock()
-		defer connection.mutex.Unlock()
-		gets := 0
-		for _, publication := range connection.published {
-			if strings.HasSuffix(publication.topic, "/get") {
-				gets++
-			}
-		}
-		return gets == 1
-	})
-	if err := publishState(context.Background(), z2m, device, `{"state":"ON"}`, time.Now().UTC()); err != nil {
+	powerResponder.RequireResponse(t, adaptertest.Accepted)
+	synctest.Wait()
+	events := recorder.snapshot()
+	const get = "mqtt:zigbee2mqtt/synthetic-wanda-bulb/get"
+	if first := indexOf(events, get, 0); first < 0 || indexOf(events, get, first+1) >= 0 {
+		t.Fatalf("want one power refresh, got %v", events)
+	}
+	receivedAt := time.Now().Add(time.Nanosecond).UTC()
+	if err := publishState(context.Background(), z2m, device, `{"state":"ON"}`, receivedAt); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool {
@@ -162,6 +173,10 @@ func TestEffectJoinsPerIEEEFIFOAndReleasesOnAccept(t *testing.T) {
 		defer session.mutex.Unlock()
 		return len(session.linked) == 1
 	})
+	if linked := effectResponder.Observations(); len(linked) != 0 {
+		t.Fatalf("dispatched effect received evidence: %#v", linked)
+	}
+	powerResponder.requireLinkedEntity(t, power.entityID)
 	assertEffectPowerDisposition(t, connection, session, power)
 }
 
@@ -237,7 +252,7 @@ func TestStartupSetSatisfiesViaFreshLinkedObservation(t *testing.T) {
 				}
 				return nil
 			}
-			responder := newFakeResponder(recorder, session)
+			responder := newFakeResponder(session)
 			if err := z2m.HandleCommand(
 				context.Background(),
 				testCommand(startup.entityID, test.parameters),
@@ -266,7 +281,8 @@ func TestStartupSetSatisfiesViaFreshLinkedObservation(t *testing.T) {
 				publications[1].payload != `{"color_temp_startup":""}` {
 				t.Fatalf("MQTT publications = %#v", publications)
 			}
-			if responder.accepted != 1 || session.linked[0].EntityID != startup.entityID ||
+			responder.RequireResponse(t, adaptertest.Accepted)
+			if session.linked[0].EntityID != startup.entityID ||
 				string(session.linked[0].Value) != test.linked {
 				t.Fatalf("responder=%#v linked=%#v", responder, session.linked)
 			}

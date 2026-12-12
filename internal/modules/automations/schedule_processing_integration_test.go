@@ -29,7 +29,8 @@ func TestScheduleServiceActivationAndCurrentMinute(t *testing.T) {
 	scripted := newScriptedDevices()
 	scripted.setEntityStateSnapshotError(errors.New("unconditioned scheduling must not read State"))
 	service, _ := newRuntimeService(t, scripted, dependencies)
-	record := createRuntimeAutomation(t, service, scheduledDefinition(t, "* 13 * * *", nil))
+	missed := createRuntimeAutomation(t, service, scheduledDefinition(t, "0-9 13 * * *", nil))
+	record := createRuntimeAutomation(t, service, scheduledDefinition(t, "10 13 * * *", nil))
 	clock.Store(runtimeTestNow.Add(20 * time.Second).UnixNano())
 	if err := service.InitializeSchedules(context.Background(), dependencies.Now()); err != nil {
 		t.Fatal(err)
@@ -49,9 +50,12 @@ func TestScheduleServiceActivationAndCurrentMinute(t *testing.T) {
 	if err != nil || outcome != (automations.AdmissionOutcome{}) {
 		t.Fatalf("consumed minute = %#v, %v", outcome, err)
 	}
+	if history := listHistory(t, service, missed.ID); len(history) != 0 {
+		t.Fatalf("missed minutes created history = %#v", history)
+	}
 	history := listHistory(t, service, record.ID)
 	if len(history) != 1 || automations.CauseSource(history[0].Cause) != automations.RunSourceSchedule ||
-		scripted.executionCount() != 1 {
+		!history[0].RecordedAt.Equal(dependencies.Now()) || scripted.executionCount() != 1 {
 		t.Fatalf("history = %#v, commands = %d", history, scripted.executionCount())
 	}
 }
@@ -159,42 +163,6 @@ func TestScheduleServiceSamplesPreparationTimeAfterDefinitionLoad(t *testing.T) 
 	if len(listHistory(t, service, old.ID)) != 0 || len(listHistory(t, service, current.ID)) != 1 ||
 		scripted.executionCount() != 1 {
 		t.Fatalf("rollover did not admit only current minute; Commands=%d", scripted.executionCount())
-	}
-}
-
-func TestScheduleServiceRequiresConfiguredLocationAndOpenAdmission(t *testing.T) {
-	t.Parallel()
-	scripted := newScriptedDevices()
-	service, _ := newRuntimeService(t, scripted, runtimeTestDependencies())
-	if err := service.InitializeSchedules(
-		context.Background(),
-		runtimeTestNow,
-	); err == nil || errors.Is(err, automations.ErrInvalidAutomation) {
-		t.Fatalf("activation without location = %v", err)
-	}
-	if _, err := service.ProcessDueSchedules(
-		context.Background(),
-	); err == nil ||
-		errors.Is(err, automations.ErrInvalidAutomation) {
-		t.Fatalf("processing without location = %v", err)
-	}
-	scripted.setCommandAdmissionOpen(false)
-	if _, err := service.ProcessDueSchedules(
-		context.Background(),
-	); !errors.Is(
-		err,
-		automations.ErrAdmissionUnavailable,
-	) {
-		t.Fatalf("closed Command admission = %v", err)
-	}
-	service.StopAdmission()
-	if _, err := service.ProcessDueSchedules(
-		context.Background(),
-	); !errors.Is(
-		err,
-		automations.ErrAdmissionUnavailable,
-	) {
-		t.Fatalf("closed Automation admission = %v", err)
 	}
 }
 
@@ -322,41 +290,6 @@ func TestScheduleServiceRetriesNewlyMatchingRevision(t *testing.T) {
 	if runEntry(entry) == nil || runEntry(entry).Revision != record.Revision+1 ||
 		runEntry(entry).Snapshot.Name != "Current revision" {
 		t.Fatalf("admitted revision = %#v", runEntry(entry))
-	}
-}
-
-// Failed admission cannot launch Commands, and ordinary failures must not retry.
-func TestScheduleServiceDoesNotExecuteOrRetryFailedAdmission(t *testing.T) {
-	t.Parallel()
-	scripted := newScriptedDevices()
-	dependencies := runtimeTestDependencies()
-	dependencies.HouseholdLocation = time.UTC
-	repository := &scheduleAdmissionRepository{Repository: newAutomationRepository(t, openAutomationDatabase(t))}
-	service := automations.NewService(repository, scripted, dependencies)
-	record := createRuntimeAutomation(t, service, scheduledDefinition(t, "* * * * *", nil))
-	wantErr := errors.New("commit failed")
-	runID, err := automations.NewRunID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	run := automations.NewRunSnapshot(record, runID, automations.ScheduleCause{},
-		[]automations.TriggerID{"scheduled"}, automations.NotConfiguredDecision(), runtimeTestNow)
-	if err = service.InitializeSchedules(context.Background(), runtimeTestNow.Add(-time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	calls := 0
-	repository.admit = func(context.Context, devices.EntityStateSnapshot, automations.ScheduleTick) (automations.AdmissionResult, error) {
-		calls++
-		return automations.AdmissionResult{StartedRuns: []automations.Run{run}}, wantErr
-	}
-	if _, admissionErr := service.ProcessDueSchedules(context.Background()); !errors.Is(admissionErr, wantErr) {
-		t.Fatalf("failed admission = %v", admissionErr)
-	}
-	waitForRuns(t, service)
-	if calls != 1 || repository.executorWrites.Load() != 0 || scripted.executionCount() != 0 ||
-		len(listHistory(t, service, record.ID)) != 0 {
-		t.Fatalf("calls = %d, executor persistence attempts = %d, Commands = %d",
-			calls, repository.executorWrites.Load(), scripted.executionCount())
 	}
 }
 

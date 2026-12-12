@@ -153,7 +153,10 @@ export const createCoreHandlers = (
   }: { commandDelayMs?: number; extraDevices?: Device[] } = {}
 ) => {
   const entities = new Map(
-    [...createEntities(), ...overrides].map((entity) => [entity.id, entity])
+    [...createEntities(), ...structuredClone(overrides)].map((entity) => [
+      entity.id,
+      entity,
+    ])
   );
   const retainedStates = new Map(
     [...entities].map(([id, entity]) => [id, canonical(entity).state])
@@ -163,6 +166,7 @@ export const createCoreHandlers = (
     "Hallway lamp",
     "Weather station",
     "Office plug",
+    "Environmental sensors",
   ].map((name, index) => ({
     id: deviceId(index + 1),
     name,
@@ -170,7 +174,7 @@ export const createCoreHandlers = (
     adapter_name: name,
     name_override: null,
   }));
-  devices.push(...extraDevices);
+  devices.push(...structuredClone(extraDevices));
   let commandNumber = 0;
   return [
     artworkHandler,
@@ -332,17 +336,32 @@ export const createCoreHandlers = (
         bucket: query.result.bucket,
         buckets,
       };
-      const working = canonical(entity);
-      const factor = entity.type === "hearth.temperature/v1" ? 1000 : 1;
+      const canonicalQuantity = quantitiesOf(canonical(entity))[
+        query.select_field
+      ];
+      const canonicalMetric = (value: number | null) => {
+        if (value === null || canonicalQuantity.unit !== "mCel") {
+          return value;
+        }
+        if (quantity.unit === "[degF]") {
+          // Held targets are individual settings, not averaged measurements.
+          if (held) {
+            const field = query.select_field.slice(1);
+            return Number(thermostatCanonicalState({ [field]: value })[field]);
+          }
+          return ((value - 32) * 1000) / 1.8;
+        }
+        return quantity.unit === "Cel" ? value * 1000 : value;
+      };
       return HttpResponse.json(
         pairedHistoryResponse(summary, {
-          quantity: quantitiesOf(working)[query.select_field],
+          quantity: canonicalQuantity,
           buckets: buckets.map((bucket) => ({
             range: bucket.range,
             metrics: Object.fromEntries(
               Object.entries(bucket.metrics).map(([name, value]) => [
                 name,
-                value === null ? null : value * factor,
+                canonicalMetric(value),
               ])
             ),
           })),

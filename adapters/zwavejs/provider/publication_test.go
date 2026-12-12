@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
 // A blocked publisher must not accumulate unbounded work, drain stale batches after teardown, or prepare linked
@@ -81,12 +82,7 @@ func checkPublicationOverflowRecovery(t *testing.T, trigger string) {
 		if err := runCommand(t, zwave, command, responder); err != nil {
 			t.Fatal(err)
 		}
-		if accepted, rejected, total := responderCounts(
-			responder,
-		); accepted != 1 || rejected != 0 ||
-			total != 1 {
-			t.Fatalf("responses = %d/%d/%d, want one acceptance", accepted, rejected, total)
-		}
+		responder.RequireResponse(t, adaptertest.Accepted)
 	}
 	awaitSignal(t, cancelled, "overflow to cancel the active publication")
 	waitFor(t, "fresh snapshot after overflow", func() bool {

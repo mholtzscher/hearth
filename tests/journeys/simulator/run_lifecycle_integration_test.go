@@ -22,6 +22,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 	simulatorapp "github.com/mholtzscher/hearth/simulator/app"
+	"github.com/mholtzscher/hearth/tests/journeys/internal/deliverytest"
 )
 
 // lifecycleStore shares records across With-derived handlers. notify wakes
@@ -172,7 +173,7 @@ func startSimulatorTestCore(
 	if _, err = devicesnats.ProvisionObservationResources(ctx, js); err != nil {
 		t.Fatal(err)
 	}
-	startFixtureHealthDelivery(t, coreConnection, validator, service)
+	deliverytest.StartHealth(t, coreConnection, validator, service.healthStore, service.Service)
 	sessions, err := adaptersnats.StartSessionServer(coreConnection, validator, service, service, logger)
 	if err != nil {
 		t.Fatal(err)

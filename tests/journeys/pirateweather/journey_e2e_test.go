@@ -9,10 +9,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,11 +21,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	pirateweatherapp "github.com/mholtzscher/hearth/adapters/pirateweather/app"
-	"github.com/mholtzscher/hearth/internal/app/hearthd"
 	adaptersapi "github.com/mholtzscher/hearth/internal/modules/adapters/httpapi"
+	adaptersmcp "github.com/mholtzscher/hearth/internal/modules/adapters/mcpapi"
 	devicesapi "github.com/mholtzscher/hearth/internal/modules/devices/httpapi"
-	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
-	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
+	"github.com/mholtzscher/hearth/tests/journeys/internal/coretest"
 )
 
 type syntheticTransport func(*http.Request) (*http.Response, error)
@@ -78,7 +77,7 @@ func installProviderTransport(t *testing.T, provider http.RoundTripper) {
 // This is a public production-Core journey, not a hand-assembled module fixture.
 func TestWeatherCompanionCoreJourney(t *testing.T) {
 	t.Setenv("HEARTH_OPENAI_API_KEY", "synthetic-unused-model-key")
-	coreURL, brokerURL := startWeatherCore(t)
+	coreURL, brokerURL := coretest.Start(t)
 	keyPath := filepath.Join(t.TempDir(), "key")
 	if err := os.WriteFile(keyPath, []byte("synthetic-weather-key"), 0o600); err != nil {
 		t.Fatal(err)
@@ -254,8 +253,8 @@ func weatherProviderFixture(mode *atomic.Int32, entered, returned chan struct{})
 		if r.Header.Get("Apikey") != "synthetic-weather-key" {
 			return nil, errors.New("missing test credential")
 		}
-		exclude := r.URL.Query().Get("exclude")
-		if !strings.Contains(exclude, "currently") {
+		exclude := strings.Split(r.URL.Query().Get("exclude"), ",")
+		if !slices.Contains(exclude, "currently") {
 			hourly := `{"time":1794225600,"temperature":12.5,"icon":"rain"}`
 			if mode.Load() == 3 {
 				hourly = `{"time":1794225600,"summary":"no measurement"}`
@@ -278,7 +277,7 @@ func weatherProviderFixture(mode *atomic.Int32, entered, returned chan struct{})
 			close(returned)
 			return nil, r.Context().Err()
 		}
-		if !strings.Contains(exclude, "hourly") {
+		if !slices.Contains(exclude, "hourly") {
 			return weatherResponse(
 				http.StatusOK,
 				`{"flags":{"units":"si"},"timezone":"America/Toronto","hourly":{"data":[{"time":1794225600,"temperature":12.5,"precipProbability":0.2}]}}`,
@@ -291,16 +290,25 @@ func weatherProviderFixture(mode *atomic.Int32, entered, returned chan struct{})
 	}
 }
 
+func assertForecastResult(t *testing.T, status string, result json.RawMessage, field string, want float64) {
+	t.Helper()
+	var forecast struct {
+		Periods []map[string]any `json:"periods"`
+	}
+	if err := json.Unmarshal(result, &forecast); err != nil {
+		t.Fatalf("decode %s forecast (status %q): %v", field, status, err)
+	}
+	if status != "succeeded" || len(forecast.Periods) != 1 || forecast.Periods[0][field] != want {
+		t.Fatalf("forecast %q: %s; want success with one period, %s = %v", status, result, field, want)
+	}
+}
+
 func assertRetainedWeatherForecasts(t *testing.T, coreURL string, mode *atomic.Int32) {
 	t.Helper()
 	hourly := invokeWeather(t, coreURL, "get_hourly_forecast", `{"hours":48}`)
-	if hourly.Status != "succeeded" || !strings.Contains(string(hourly.Result), `"temperature":12.5`) {
-		t.Fatalf("hourly=%+v", hourly)
-	}
+	assertForecastResult(t, hourly.Status, hourly.Result, "temperature", 12.5)
 	daily := invokeWeather(t, coreURL, "get_daily_forecast", `{"days":8}`)
-	if daily.Status != "succeeded" || !strings.Contains(string(daily.Result), `"temperature_min":4`) {
-		t.Fatalf("daily=%+v", daily)
-	}
+	assertForecastResult(t, daily.Status, daily.Result, "temperature_min", 4)
 	var persisted adaptersapi.InvocationBody
 	weatherJSON(t, coreURL, http.MethodGet, "/v1/adapter-function-invocations/"+hourly.ID, "", &persisted)
 	if persisted.Status != "succeeded" || string(persisted.Result) != string(hourly.Result) {
@@ -315,43 +323,6 @@ func assertRetainedWeatherForecasts(t *testing.T, coreURL string, mode *atomic.I
 	if persisted.Status != "failed" || persisted.ReasonCode != "provider_authentication" {
 		t.Fatal("failure not retained")
 	}
-}
-
-func startWeatherCore(t *testing.T) (string, string) {
-	t.Helper()
-	broker := natstest.StartServer(t)
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	if err = listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	databasePath := dbtest.MigratedPath(t)
-	go func() {
-		done <- hearthd.Run(ctx, hearthd.Config{HouseholdTimezone: "UTC", HTTPAddr: address,
-			NATSURL: broker.ClientURL(), SQLitePath: databasePath}, slog.New(slog.DiscardHandler))
-	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case runErr := <-done:
-			if runErr != nil {
-				t.Error(runErr)
-			}
-		case <-time.After(20 * time.Second):
-			t.Error("Core failed to join")
-		}
-	})
-	base := "http://" + address
-	waitWeatherCondition(t, func() bool {
-		status, _, requestErr := weatherRequest(t.Context(), base, http.MethodGet, "/readyz", "")
-		return requestErr == nil && status == http.StatusOK
-	})
-	return base, broker.ClientURL()
 }
 
 func startWeatherCompanion(
@@ -481,20 +452,22 @@ func assertWeatherMCP(t *testing.T, base, adapterID string) {
 	if err != nil || result.IsError {
 		t.Fatalf("MCP discovery: %+v %v", result, err)
 	}
-	encoded, err := json.Marshal(result)
-	if err != nil || !strings.Contains(string(encoded), "get_hourly_forecast") ||
-		!strings.Contains(string(encoded), "hours") {
-		t.Fatalf("MCP omitted forecast contract: %s %v", encoded, err)
-	}
 	var detail struct {
 		CatalogRevision string `json:"catalog_revision"`
+		FunctionKey     string `json:"function_key"`
+		InputSchema     struct {
+			Properties map[string]struct {
+				Type string `json:"type"`
+			} `json:"properties"`
+		} `json:"input_schema"`
 	}
 	data, err := json.Marshal(result.StructuredContent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = json.Unmarshal(data, &detail); err != nil || detail.CatalogRevision == "" {
-		t.Fatalf("MCP revision: %s %v", data, err)
+	if err = json.Unmarshal(data, &detail); err != nil || detail.CatalogRevision == "" ||
+		detail.FunctionKey != "get_hourly_forecast" || detail.InputSchema.Properties["hours"].Type != "integer" {
+		t.Fatalf("MCP forecast contract: %s %v", data, err)
 	}
 	invocation, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: "invoke_adapter_function",
 		Arguments: map[string]any{"adapter_id": adapterID, "function_key": "get_hourly_forecast",
@@ -503,7 +476,12 @@ func assertWeatherMCP(t *testing.T, base, adapterID string) {
 		t.Fatalf("MCP forecast: %+v %v", invocation, err)
 	}
 	data, err = json.Marshal(invocation.StructuredContent)
-	if err != nil || !strings.Contains(string(data), `"temperature":12.5`) {
+	if err != nil {
+		t.Fatal(err)
+	}
+	var success adaptersmcp.InvocationSuccess
+	if err = json.Unmarshal(data, &success); err != nil {
 		t.Fatalf("MCP forecast data: %s %v", data, err)
 	}
+	assertForecastResult(t, success.Status, success.Result, "temperature", 12.5)
 }

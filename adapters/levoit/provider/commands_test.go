@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
 func TestOptimisticControlsPublishOnlyRequestedValuesAndSideEffects(t *testing.T) {
@@ -45,7 +46,7 @@ func TestOptimisticControlsPublishOnlyRequestedValuesAndSideEffects(t *testing.T
 			}
 			before := len(session.observations)
 			availability := maps.Clone(session.availability)
-			responder := &recordingResponder{}
+			responder := &adaptertest.Responder{}
 			if err := a.HandleCommand(
 				t.Context(),
 				controlCommand(runtime.ids[test.key], test.value),
@@ -53,11 +54,13 @@ func TestOptimisticControlsPublishOnlyRequestedValuesAndSideEffects(t *testing.T
 			); err != nil {
 				t.Fatal(err)
 			}
-			if requests != 1 || !responder.accepted || len(responder.linked) != 1 ||
-				responder.linked[0].EntityID != runtime.ids[test.key] || string(responder.linked[0].Value) != test.value {
+			responder.RequireResponse(t, adaptertest.Accepted)
+			linked := responder.Observations()
+			if requests != 1 || len(linked) != 1 ||
+				linked[0].EntityID != runtime.ids[test.key] || string(linked[0].Value) != test.value {
 				t.Fatal("Command did not publish exactly one acknowledged optimistic target")
 			}
-			updates := append([]adapter.Observation{responder.linked[0]}, session.observations[before:]...)
+			updates := append([]adapter.Observation{linked[0]}, session.observations[before:]...)
 			assertControlUpdates(t, runtime, updates, test.want)
 			assertUntouchedAvailability(t, runtime, session, availability, test.want)
 			assertCloudRollback(t, a, runtime, session, baseline)
@@ -115,12 +118,16 @@ func TestUnsuccessfulMutationNeverPublishesOptimismOrRetries(t *testing.T) {
 				return response(test.body), nil
 			}))
 			runtime := registerCommandDevice(t, a)
-			responder := &recordingResponder{}
+			responder := &adaptertest.Responder{}
 			err := a.HandleCommand(t.Context(), controlCommand(runtime.ids["power"], "true"), responder)
-			if test.rejected != (responder.rejected != "") || (!test.rejected && err == nil) {
-				t.Fatal("incorrect failure classification")
+			if test.rejected {
+				if err != nil || responder.RequireResponse(t, adaptertest.Unavailable) == "" {
+					t.Fatalf("expected explicit rejection, got err %v", err)
+				}
+			} else if attempts := responder.Attempts(); err == nil || len(attempts) != 0 {
+				t.Fatalf("expected failure without response, got err %v, attempts %+v", err, attempts)
 			}
-			if requests != 1 || responder.accepted || len(responder.linked) != 0 || len(session.observations) != 0 ||
+			if requests != 1 || len(responder.Observations()) != 0 || len(session.observations) != 0 ||
 				len(session.availability) != 0 {
 				t.Fatal("failed mutation read/retried or changed State/availability optimistically")
 			}

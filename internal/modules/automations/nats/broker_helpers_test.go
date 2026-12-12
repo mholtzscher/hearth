@@ -15,23 +15,22 @@ import (
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
 
-// publishDeviceFact includes Nats-Msg-Id and returns the broker's duplicate indication.
+// publishDeviceFact publishes the Fact with its stable Nats-Msg-Id.
 func publishDeviceFact(
 	t *testing.T,
 	js jetstream.JetStream,
 	message testDeviceFactMessage,
-) *jetstream.PubAck {
+) {
 	t.Helper()
 	headers := make(natsgo.Header)
 	headers.Set(natsgo.MsgIdHdr, message.messageID)
-	ack, err := js.PublishMsg(
+	_, err := js.PublishMsg(
 		context.Background(),
 		&natsgo.Msg{Subject: message.subject, Header: headers, Data: message.payload},
 	)
 	if err != nil {
 		t.Fatalf("publish device fact: %v", err)
 	}
-	return ack
 }
 
 // startDeviceFactServer starts embedded JetStream with the subjects and duplicate

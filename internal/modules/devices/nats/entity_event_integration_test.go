@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"path/filepath"
 	"testing"
 	"time"
@@ -40,17 +41,17 @@ func openCoreEntityEvents(t *testing.T, path string) *coreEntityEvents {
 		t.Fatal(err)
 	}
 	repository := devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
-	core := &coreEntityEvents{
+	return &coreEntityEvents{
 		database: database, path: path, repository: repository,
 		service: devices.NewService(testDeviceStores(repository, database), nil, catalog, devices.Dependencies{}),
 	}
-	core.entityID = core.register(t)
-	return core
 }
 
 func startCoreEntityEvents(t *testing.T) *coreEntityEvents {
 	t.Helper()
-	return openCoreEntityEvents(t, filepath.Join(t.TempDir(), "hearth.db"))
+	core := openCoreEntityEvents(t, filepath.Join(t.TempDir(), "hearth.db"))
+	core.entityID = core.register(t)
+	return core
 }
 
 func (core *coreEntityEvents) register(t *testing.T) devices.EntityID {
@@ -95,7 +96,9 @@ func (core *coreEntityEvents) restart(t *testing.T) *coreEntityEvents {
 	if err := core.database.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return openCoreEntityEvents(t, core.path)
+	restarted := openCoreEntityEvents(t, core.path)
+	restarted.entityID = core.entityID
+	return restarted
 }
 
 func (core *coreEntityEvents) entityEventCount(t *testing.T) int {
@@ -200,6 +203,20 @@ func TestEntityEventConsumerRecordsCommittedInputAndAcknowledges(t *testing.T) {
 	if firstRow.disposition != "accepted" || firstRow.rejection != "" || firstRow.recordedAt == "" {
 		t.Fatalf("stored row = %#v", firstRow)
 	}
+	if validationErr := ValidateEntityEventResources(context.Background(), js); validationErr != nil {
+		t.Fatal(validationErr)
+	}
+
+	running.Stop()
+	select {
+	case <-running.Closed():
+	case <-time.After(3 * time.Second):
+		t.Fatal("entity event consumer did not stop")
+	}
+	if running.Active() {
+		t.Fatal("stopped entity event consumer remains active")
+	}
+
 	recorded := logEvents(logs.records(t), "entity_event.recorded")
 	if len(recorded) != 1 {
 		t.Fatalf("entity_event.recorded events = %d, want 1:\n%s", len(recorded), logs.output())
@@ -219,36 +236,23 @@ func TestEntityEventConsumerRecordsCommittedInputAndAcknowledges(t *testing.T) {
 		skew[0]["entity_event_id"] != testEntityEventID {
 		t.Fatalf("clock skew records = %#v\n%s", skew, logs.output())
 	}
-	if validationErr := ValidateEntityEventResources(context.Background(), js); validationErr != nil {
-		t.Fatal(validationErr)
-	}
-
-	running.Stop()
-	select {
-	case <-running.Closed():
-	case <-time.After(3 * time.Second):
-		t.Fatal("entity event consumer did not stop")
-	}
-	if running.Active() {
-		t.Fatal("stopped entity event consumer remains active")
-	}
 }
 
 // This test protects permanent wire classification and fails if malformed,
-// misrouted, spoofed, or caused input reaches recording, writes a row, blocks
+// misrouted, spoofed, or caused input reaches recording, blocks
 // acknowledgement, exposes raw payloads in logs, or stops valid input behind it.
-//
-//nolint:gocognit // One flow keeps every permanent wire class and its acknowledgement evidence together.
-func TestEntityEventConsumerAcknowledgesPermanentWireErrorsWithoutRows(t *testing.T) {
+func TestEntityEventConsumerAcknowledgesPermanentWireErrorsWithoutRecording(t *testing.T) {
 	t.Parallel()
 	_, _, js := startJetStream(t)
 	consumer, err := ProvisionEntityEventResources(context.Background(), js)
 	if err != nil {
 		t.Fatal(err)
 	}
-	core := startCoreEntityEvents(t)
+	entityID := devices.EntityID(testEntityID)
 	logs, logger := newTestLogSink()
-	recorder := &testEntityEventRecorder{}
+	recorder := &testEntityEventRecorder{
+		result: devices.EntityEventRecordResult{Outcome: devices.EntityEventOutcomeAccepted},
+	}
 	running, err := StartEntityEventConsumer(
 		context.Background(), consumer, entityEventValidator(t), recorder, logger,
 	)
@@ -259,7 +263,7 @@ func TestEntityEventConsumerAcknowledgesPermanentWireErrorsWithoutRows(t *testin
 
 	// Malformed payload.
 	publishEntityEventMessage(
-		t, js, mustEntityEventSubject(t, core.entityID),
+		t, js, mustEntityEventSubject(t, entityID),
 		natsgo.Header{natsgo.MsgIdHdr: []string{newEntityEventID(t)}}, []byte(`{}`),
 	)
 
@@ -267,9 +271,9 @@ func TestEntityEventConsumerAcknowledgesPermanentWireErrorsWithoutRows(t *testin
 	spoofedHeaderID := newEntityEventID(t)
 	spoofedPayloadID := newEntityEventID(t)
 	publishEntityEventMessage(
-		t, js, mustEntityEventSubject(t, core.entityID),
+		t, js, mustEntityEventSubject(t, entityID),
 		natsgo.Header{natsgo.MsgIdHdr: []string{spoofedHeaderID}},
-		entityEventEnvelope(t, spoofedPayloadID, core.entityID, "single_press", time.Now().UTC()),
+		entityEventEnvelope(t, spoofedPayloadID, entityID, "single_press", time.Now().UTC()),
 	)
 
 	// Route mismatch: the subject names another Entity than the payload.
@@ -277,16 +281,16 @@ func TestEntityEventConsumerAcknowledgesPermanentWireErrorsWithoutRows(t *testin
 	publishEntityEventMessage(
 		t, js, mustEntityEventSubject(t, devices.EntityID(testOtherEntityID)),
 		natsgo.Header{natsgo.MsgIdHdr: []string{routedID}},
-		entityEventEnvelope(t, routedID, core.entityID, "single_press", time.Now().UTC()),
+		entityEventEnvelope(t, routedID, entityID, "single_press", time.Now().UTC()),
 	)
 
 	// Missing MsgId: without header identity Core cannot form trustworthy
 	// domain input, so the report is permanent and never recorded.
 	missingIDHeader := newEntityEventID(t)
 	publishEntityEventMessage(
-		t, js, mustEntityEventSubject(t, core.entityID),
+		t, js, mustEntityEventSubject(t, entityID),
 		natsgo.Header{},
-		entityEventEnvelope(t, missingIDHeader, core.entityID, "single_press", time.Now().UTC()),
+		entityEventEnvelope(t, missingIDHeader, entityID, "single_press", time.Now().UTC()),
 	)
 
 	// Unexpected causation: a report never carries causation, and the strict
@@ -297,14 +301,14 @@ func TestEntityEventConsumerAcknowledgesPermanentWireErrorsWithoutRows(t *testin
 		`"emitted_at":"` + time.Now().UTC().Format(time.RFC3339Nano) + `",` +
 		`"correlation_id":"` + testCorrelationID + `",` +
 		`"causation_id":"cmd_01890f47-7a6b-7c4d-8e9f-0123456789ab",` +
-		`"data":{"entity_id":"` + string(core.entityID) + `","name":"single_press"}}`
+		`"data":{"entity_id":"` + string(entityID) + `","name":"single_press"}}`
 	publishEntityEventMessage(
-		t, js, mustEntityEventSubject(t, core.entityID),
+		t, js, mustEntityEventSubject(t, entityID),
 		natsgo.Header{natsgo.MsgIdHdr: []string{causedID}}, []byte(caused),
 	)
 
 	// A permanent rejection must not block valid input behind it.
-	publishEntityEventEnvelope(t, js, core.entityID, testEntityEventID, "double_press", time.Now().UTC())
+	publishEntityEventEnvelope(t, js, entityID, testEntityEventID, "double_press", time.Now().UTC())
 	waitForConsumer(t, consumer, func(info *jetstream.ConsumerInfo) bool {
 		return info.AckFloor.Consumer >= 6 && info.NumAckPending == 0
 	})
@@ -313,18 +317,16 @@ func TestEntityEventConsumerAcknowledgesPermanentWireErrorsWithoutRows(t *testin
 	if len(recorded) != 1 || string(recorded[0].ID) != testEntityEventID {
 		t.Fatalf("recorded events = %#v, want only the valid report", recorded)
 	}
-	if core.entityEventCount(t) != 0 {
-		t.Fatalf("rows written by a fake recorder = %d, want 0", core.entityEventCount(t))
-	}
 	invalid := logEvents(logs.records(t), "entity_event.invalid")
 	if len(invalid) != 5 {
 		t.Fatalf("entity_event.invalid events = %d, want 5:\n%s", len(invalid), logs.output())
 	}
-	wantCodes := map[string]bool{
-		"entity_event_decode_failed":   false,
-		"entity_event_msg_id_mismatch": false,
-		"entity_event_entity_mismatch": false,
+	wantCodes := map[string]int{
+		"entity_event_decode_failed":   2,
+		"entity_event_msg_id_mismatch": 2,
+		"entity_event_entity_mismatch": 1,
 	}
+	codes := make(map[string]int)
 	for _, record := range invalid {
 		if record["level"] != "WARN" {
 			t.Fatalf("invalid level = %#v, want WARN (record = %#v)", record["level"], record)
@@ -333,39 +335,40 @@ func TestEntityEventConsumerAcknowledgesPermanentWireErrorsWithoutRows(t *testin
 		if !ok {
 			t.Fatalf("invalid record lacks error_code (record = %#v)", record)
 		}
-		if _, tracked := wantCodes[code]; tracked {
-			wantCodes[code] = true
-		}
+		codes[code]++
 		for _, key := range []string{"subject", "error", "name"} {
 			if _, present := record[key]; present {
 				t.Fatalf("invalid record logs unsafe %q (record = %#v)", key, record)
 			}
 		}
 	}
-	for code, seen := range wantCodes {
-		if !seen {
-			t.Fatalf("invalid records lack %q:\n%s", code, logs.output())
-		}
+	if !maps.Equal(codes, wantCodes) {
+		t.Fatalf("invalid warning counts = %v, want %v:\n%s", codes, wantCodes, logs.output())
 	}
 }
 
-// This test protects the production retry window and fails if a report Core
-// cannot record is positively acknowledged, persisted, terminated, or retried
-// in a hot loop instead of after the named redelivery delay. It also pins the
-// safe structured diagnostics of the record failure.
-func TestEntityEventConsumerDelaysFailedRecordWithoutAckOrRow(t *testing.T) {
+// The broker advisory distinguishes a Nak from simply leaving the report
+// pending. TestEntityEventOperationalFailuresKeepDelayedRedelivery checks the
+// exact delay, which equals the broker's ordinary AckWait.
+func TestEntityEventConsumerNegativelyAcknowledgesFailedRecord(t *testing.T) {
 	t.Parallel()
-	_, _, js := startJetStream(t)
+	_, connection, js := startJetStream(t)
 	consumer, err := ProvisionEntityEventResources(context.Background(), js)
 	if err != nil {
 		t.Fatal(err)
 	}
-	core := startCoreEntityEvents(t)
-	logs, logger := newTestLogSink()
-	recorder := &testEntityEventRecorder{
-		failFor: devices.EntityEventID(testEntityEventID),
-		result:  devices.EntityEventRecordResult{Outcome: devices.EntityEventOutcomeAccepted},
+	naks, err := connection.SubscribeSync(
+		"$JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED." + EntityEventStreamName + "." + EntityEventConsumerName,
+	)
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = naks.Unsubscribe() })
+	if flushErr := connection.Flush(); flushErr != nil {
+		t.Fatal(flushErr)
+	}
+	logs, logger := newTestLogSink()
+	recorder := &testEntityEventRecorder{err: errors.New("temporary SQLite failure")}
 	running, err := StartEntityEventConsumer(
 		context.Background(), consumer, entityEventValidator(t), recorder, logger,
 	)
@@ -374,8 +377,21 @@ func TestEntityEventConsumerDelaysFailedRecordWithoutAckOrRow(t *testing.T) {
 	}
 	t.Cleanup(running.Stop)
 
-	publishEntityEventEnvelope(t, js, core.entityID, testEntityEventID, "single_press", time.Now().UTC())
-	failures := waitForRecordFailures(t, logs, testEntityEventID, 1, 3*time.Second)
+	publishEntityEventEnvelope(t, js, testEntityID, testEntityEventID, "single_press", time.Now().UTC())
+	advisory, err := naks.NextMsg(3 * time.Second)
+	if err != nil {
+		t.Fatalf("negative acknowledgement advisory: %v\n%s", err, logs.output())
+	}
+	var nak struct {
+		StreamSeq uint64 `json:"stream_seq"`
+	}
+	if unmarshalErr := json.Unmarshal(advisory.Data, &nak); unmarshalErr != nil {
+		t.Fatal(unmarshalErr)
+	}
+	if nak.StreamSeq != 1 {
+		t.Fatalf("negatively acknowledged stream sequence = %d, want 1", nak.StreamSeq)
+	}
+	failures := entityEventRecordFailures(t, logs, testEntityEventID)
 	if len(failures) != 1 {
 		t.Fatalf("entity_event.processing_failed events = %d, want 1:\n%s", len(failures), logs.output())
 	}
@@ -383,15 +399,12 @@ func TestEntityEventConsumerDelaysFailedRecordWithoutAckOrRow(t *testing.T) {
 		t.Fatalf("record failure = %#v, want level ERROR", failures[0])
 	}
 	assertSafeRecordFailures(t, failures)
-	// The delayed negative acknowledgement keeps the report pending but
-	// postpones its redelivery, so Core retries once inside the production
-	// retry window rather than in a hot loop, and never acknowledges it.
-	waitForConsumer(t, consumer, func(info *jetstream.ConsumerInfo) bool {
-		return info.NumAckPending == 1
-	})
 	info, infoErr := consumer.Info(context.Background())
 	if infoErr != nil {
 		t.Fatal(infoErr)
+	}
+	if info.NumAckPending != 1 {
+		t.Fatalf("pending after Nak = %d, want 1", info.NumAckPending)
 	}
 	if info.AckFloor.Consumer != 0 {
 		t.Fatalf("AckFloor after the failed record = %#v, want no acknowledgement", info.AckFloor)
@@ -401,9 +414,6 @@ func TestEntityEventConsumerDelaysFailedRecordWithoutAckOrRow(t *testing.T) {
 	}
 	if attempts := recorder.recorded(); len(attempts) != 1 {
 		t.Fatalf("recording attempts within the production retry window = %d, want 1", len(attempts))
-	}
-	if count := core.entityEventCount(t); count != 0 {
-		t.Fatalf("rows for the failed record = %d, want 0", count)
 	}
 	if !running.Active() {
 		t.Fatal("consumer stopped after a failed record")
@@ -419,7 +429,7 @@ func TestEntityEventConsumerDelaysFailedRecordWithoutAckOrRow(t *testing.T) {
 // acknowledgement that would also free the slot.
 func TestEntityEventConsumerTerminatesCorruptDescriptorWithoutBlockingNextReport(t *testing.T) {
 	t.Parallel()
-	_, connection, js := startJetStream(t)
+	broker, connection, js := startJetStream(t)
 	consumer, err := ProvisionEntityEventResources(context.Background(), js)
 	if err != nil {
 		t.Fatal(err)
@@ -432,6 +442,12 @@ func TestEntityEventConsumerTerminatesCorruptDescriptorWithoutBlockingNextReport
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = terminated.Unsubscribe() })
+	if flushErr := connection.Flush(); flushErr != nil {
+		t.Fatal(flushErr)
+	}
+	if !broker.GlobalAccount().SubscriptionInterest(terminated.Subject) {
+		t.Fatalf("no subscription for termination advisories on %q", terminated.Subject)
+	}
 	core := startCoreEntityEvents(t)
 	poisonEntityID := registerCorruptEventSource(t, core)
 	poisonEventID := newEntityEventID(t)
@@ -484,12 +500,12 @@ func TestEntityEventConsumerTerminatesCorruptDescriptorWithoutBlockingNextReport
 	if termination.StreamSeq != 1 {
 		t.Fatalf("terminated stream sequence = %d, want the corrupt report (1)", termination.StreamSeq)
 	}
-	if _, secondErr := terminated.NextMsg(250 * time.Millisecond); secondErr == nil {
-		t.Fatalf("a second report was terminated:\n%s", logs.output())
+	if _, secondErr := terminated.NextMsg(250 * time.Millisecond); !errors.Is(secondErr, natsgo.ErrTimeout) {
+		t.Fatalf("second termination advisory error = %v, want timeout:\n%s", secondErr, logs.output())
 	}
 	// Termination replaces redelivery, so the corrupt report produced exactly
 	// one record failure even though the valid report behind it completed.
-	poisonFailures := waitForRecordFailures(t, logs, poisonEventID, 1, 3*time.Second)
+	poisonFailures := entityEventRecordFailures(t, logs, poisonEventID)
 	if len(poisonFailures) != 1 {
 		t.Fatalf("corrupt report record failures = %d, want 1:\n%s", len(poisonFailures), logs.output())
 	}
@@ -615,14 +631,24 @@ func TestEntityEventHandlerSurvivesAcknowledgementLossAfterCommit(t *testing.T) 
 		t.Fatalf("entity_event.recorded events = %d, want 1:\n%s", len(recorded), logs.output())
 	}
 
-	// Core restarts and JetStream redelivers the same report.
+	// Both duplicates and identity conflicts are acknowledged without a new row.
 	restarted := core.restart(t)
+	redeliveryLogs, redeliveryLogger := newTestLogSink()
 	redelivered := newEntityEventTestMessage(t, restarted.entityID, payload, nil)
 	handleEntityEventMessage(
-		context.Background(), redelivered, validator, restarted.service, logger,
+		context.Background(), redelivered, validator, restarted.service, redeliveryLogger,
 	)
 	if got := redelivered.ackCount(); got != 1 {
 		t.Fatalf("redelivered Ack calls = %d, want 1", got)
+	}
+	records := redeliveryLogs.records(t)
+	recorded := logEvents(records, "entity_event.recorded")
+	if len(recorded) != 1 || recorded[0]["entity_event_id"] != testEntityEventID ||
+		recorded[0]["entity_id"] != string(core.entityID) || recorded[0]["outcome"] != "duplicate" {
+		t.Fatalf("want one recorded duplicate after redelivery:\n%s", redeliveryLogs.output())
+	}
+	if conflicts := logEvents(records, "entity_event.identity_conflict"); len(conflicts) != 0 {
+		t.Fatalf("unexpected identity conflict after redelivery: %#v", conflicts)
 	}
 	if count := restarted.entityEventCount(t); count != 1 {
 		t.Fatalf("rows after redelivery = %d, want 1", count)
@@ -714,168 +740,6 @@ func TestEntityEventHandlerTerminatesCorruptDescriptorWithoutRowOrAck(t *testing
 	}
 }
 
-// This test protects the failed-Term diagnostic and fails if a Term that the
-// server rejects is silent, logged with the wrong class, or logged with raw
-// payload or error text.
-func TestEntityEventHandlerLogsFailedTerm(t *testing.T) {
-	t.Parallel()
-	core := startCoreEntityEvents(t)
-	validator := entityEventValidator(t)
-	logs, logger := newTestLogSink()
-	if _, err := core.database.ExecContext(context.Background(),
-		"UPDATE entities SET support_json = ? WHERE id = ?",
-		`{"state":{},"operations":{}}`, string(core.entityID),
-	); err != nil {
-		t.Fatal(err)
-	}
-	message := newEntityEventTestMessage(
-		t, core.entityID,
-		entityEventEnvelope(t, testEntityEventID, core.entityID, "single_press", time.Now().UTC()),
-		nil,
-	)
-	message.termErr = errors.New("JetStream unavailable")
-	handleEntityEventMessage(context.Background(), message, validator, core.service, logger)
-	if got := message.ackCount(); got != 0 {
-		t.Fatalf("Ack calls after a failed Term = %d, want 0", got)
-	}
-	if got := message.termCount(); got != 1 {
-		t.Fatalf("Term calls = %d, want 1", got)
-	}
-	if got := message.nakWithDelayCount(); got != 0 {
-		t.Fatalf("delayed Nak calls after a failed Term = %d, want 0", got)
-	}
-	if count := core.entityEventCount(t); count != 0 {
-		t.Fatalf("rows for a terminated report = %d, want 0", count)
-	}
-	failures := logEvents(logs.records(t), "entity_event.processing_failed")
-	if len(failures) != 2 {
-		t.Fatalf("entity_event.processing_failed events = %d, want 2:\n%s", len(failures), logs.output())
-	}
-	stages := map[string]string{}
-	for _, failure := range failures {
-		stage, _ := failure["stage"].(string)
-		code, _ := failure["error_code"].(string)
-		stages[stage] = code
-		for _, key := range []string{"subject", "error"} {
-			if _, present := failure[key]; present {
-				t.Fatalf("failed term logs unsafe %q (record = %#v)", key, failure)
-			}
-		}
-	}
-	if stages["record"] != "record_failed" || stages["term"] != "term_failed" {
-		t.Fatalf("processing failure stages = %#v, want record=record_failed, term=term_failed:\n%s",
-			stages, logs.output())
-	}
-}
-
-// This test protects the transient record-failure policy and fails if a report
-// Core could not record for a storage reason is acknowledged, terminated,
-// redelivered immediately, or redelivered with any wait other than the named
-// bounded delay, and if a negative acknowledgement that itself fails is silent,
-// logged with the wrong class, or logged with raw payload or error text.
-func TestEntityEventHandlerDelaysFailedRecordAndLogsFailedNak(t *testing.T) {
-	t.Parallel()
-	core := startCoreEntityEvents(t)
-	validator := entityEventValidator(t)
-	logs, logger := newTestLogSink()
-	recorder := &testEntityEventRecorder{
-		failFor: devices.EntityEventID(testEntityEventID),
-		result:  devices.EntityEventRecordResult{Outcome: devices.EntityEventOutcomeAccepted},
-	}
-	message := newEntityEventTestMessage(
-		t, core.entityID,
-		entityEventEnvelope(t, testEntityEventID, core.entityID, "single_press", time.Now().UTC()),
-		nil,
-	)
-	message.nakErr = errors.New("JetStream unavailable")
-	handleEntityEventMessage(context.Background(), message, validator, recorder, logger)
-	if got := message.ackCount(); got != 0 {
-		t.Fatalf("Ack calls for a failed record = %d, want 0", got)
-	}
-	if got := message.termCount(); got != 0 {
-		t.Fatalf("Term calls for a transient failure = %d, want 0", got)
-	}
-	if got := message.plainNakCount(); got != 0 {
-		t.Fatalf("immediate Nak calls for a failed record = %d, want 0", got)
-	}
-	if got := message.nakWithDelayCount(); got != 1 {
-		t.Fatalf("delayed Nak calls for a failed record = %d, want 1", got)
-	}
-	if got := message.nakDelayRequested(); got != EntityEventRedeliveryDelay {
-		t.Fatalf("redelivery delay = %v, want %v", got, EntityEventRedeliveryDelay)
-	}
-	failures := logEvents(logs.records(t), "entity_event.processing_failed")
-	if len(failures) != 2 {
-		t.Fatalf("entity_event.processing_failed events = %d, want 2:\n%s", len(failures), logs.output())
-	}
-	stages := map[string]string{}
-	for _, failure := range failures {
-		stage, _ := failure["stage"].(string)
-		code, _ := failure["error_code"].(string)
-		stages[stage] = code
-		for _, key := range []string{"subject", "error"} {
-			if _, present := failure[key]; present {
-				t.Fatalf("failed record logs unsafe %q (record = %#v)", key, failure)
-			}
-		}
-	}
-	if stages["record"] != "record_failed" || stages["nak"] != "nak_failed" {
-		t.Fatalf("processing failure stages = %#v, want record=record_failed, nak=nak_failed:\n%s",
-			stages, logs.output())
-	}
-}
-
-// This test protects prompt acknowledgement and fails if a slow log
-// destination delays the Ack for a committed Entity Event, or if the committed
-// disposition diagnostic is lost.
-func TestEntityEventHandlerAcknowledgesBeforeRecordedLogsUnderBlockedWriter(t *testing.T) {
-	t.Parallel()
-	core := startCoreEntityEvents(t)
-	validator := entityEventValidator(t)
-	message := newEntityEventTestMessage(
-		t, core.entityID,
-		entityEventEnvelope(t, testEntityEventID, core.entityID, "single_press", time.Now().UTC()),
-		nil,
-	)
-	logs, logger, entered, release := newBlockingObservationSink()
-
-	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
-		handleEntityEventMessage(
-			context.Background(), message, validator, core.service, logger,
-		)
-	}()
-	select {
-	case <-message.acked:
-	case <-time.After(3 * time.Second):
-		close(release)
-		t.Fatal("Ack was not attempted while recorded diagnostics were blocked")
-	}
-	select {
-	case <-entered:
-	case <-time.After(3 * time.Second):
-		close(release)
-		t.Fatal("blocked recorded diagnostic was never attempted")
-	}
-	close(release)
-	select {
-	case <-finished:
-	case <-time.After(3 * time.Second):
-		t.Fatal("handler did not finish after the log writer was released")
-	}
-	if got := message.ackCount(); got != 1 {
-		t.Fatalf("Ack calls = %d, want 1", got)
-	}
-	if count := core.entityEventCount(t); count != 1 {
-		t.Fatalf("rows = %d, want 1", count)
-	}
-	recorded := logEvents(logs.records(t), "entity_event.recorded")
-	if len(recorded) != 1 {
-		t.Fatalf("entity_event.recorded events = %d, want 1:\n%s", len(recorded), logs.output())
-	}
-}
-
 // This test protects identity-conflict logging and fails if a changed tuple for
 // a known event ID is acknowledged without the diagnostic, or is recorded.
 func TestEntityEventHandlerLogsIdentityConflictWithoutRecording(t *testing.T) {
@@ -893,6 +757,11 @@ func TestEntityEventHandlerLogsIdentityConflictWithoutRecording(t *testing.T) {
 		),
 		validator, core.service, logger,
 	)
+	recorded := logEvents(logs.records(t), "entity_event.recorded")
+	if len(recorded) != 1 || recorded[0]["entity_event_id"] != testEntityEventID ||
+		recorded[0]["name"] != "single_press" || recorded[0]["outcome"] != "accepted" {
+		t.Fatalf("first delivery records = %#v", recorded)
+	}
 	changed := newEntityEventTestMessage(
 		t, core.entityID,
 		entityEventEnvelope(t, testEntityEventID, core.entityID, "double_press", emittedAt),
@@ -904,6 +773,9 @@ func TestEntityEventHandlerLogsIdentityConflictWithoutRecording(t *testing.T) {
 	}
 	if count := core.entityEventCount(t); count != 1 {
 		t.Fatalf("rows after conflict = %d, want 1", count)
+	}
+	if got := logEvents(logs.records(t), "entity_event.recorded"); len(got) != 1 {
+		t.Fatalf("recorded events after conflict = %#v, want only the first delivery", got)
 	}
 	conflicts := logEvents(logs.records(t), "entity_event.identity_conflict")
 	if len(conflicts) != 1 || conflicts[0]["level"] != "WARN" ||

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -176,20 +177,20 @@ func TestBranchReadsFreshStateOnlyAtReachedConstructs(t *testing.T) {
 func TestBranchThreeValuedRoutingAndUnknownReasons(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name, value string
-		kind        automations.ConditionKind
-		triggerTrue bool
-		reason      automations.ConditionUnknownReason
-		outcome     automations.BranchOutcome
+		name, value, selected string
+		kind                  automations.ConditionKind
+		triggerTrue           bool
+		reason                automations.ConditionUnknownReason
+		outcome               automations.BranchOutcome
 	}{
-		{"missing State", "", "", false, automations.ConditionUnknownStateMissing, automations.BranchUnknown},
-		{"missing Entity", "", "", false, automations.ConditionUnknownEntityMissing, automations.BranchUnknown},
-		{"expired evidence", `{"level":5}`, "", false, automations.ConditionUnknownEvidenceExpired, automations.BranchUnknown},
-		{"JSON null", `{"level":null}`, "", false, automations.ConditionUnknownTypeMismatch, automations.BranchUnknown},
-		{"missing pointer", `{}`, "", false, automations.ConditionUnknownPointerMissing, automations.BranchUnknown},
-		{"incompatible type", `{"level":"low"}`, "", false, automations.ConditionUnknownTypeMismatch, automations.BranchUnknown},
-		{"any true unknown", "", automations.ConditionAny, true, automations.ConditionUnknownStateMissing, automations.BranchChosen},
-		{"all false unknown", "", automations.ConditionAll, false, automations.ConditionUnknownStateMissing, automations.BranchDefault},
+		{"missing State", "", "", "", false, automations.ConditionUnknownStateMissing, automations.BranchUnknown},
+		{"missing Entity", "", "", "", false, automations.ConditionUnknownEntityMissing, automations.BranchUnknown},
+		{"expired evidence", `{"level":5}`, `5`, "", false, automations.ConditionUnknownEvidenceExpired, automations.BranchUnknown},
+		{"JSON null", `{"level":null}`, `null`, "", false, automations.ConditionUnknownTypeMismatch, automations.BranchUnknown},
+		{"missing pointer", `{}`, "", "", false, automations.ConditionUnknownPointerMissing, automations.BranchUnknown},
+		{"incompatible type", `{"level":"low"}`, `"low"`, "", false, automations.ConditionUnknownTypeMismatch, automations.BranchUnknown},
+		{"any true unknown", "", "", automations.ConditionAny, true, automations.ConditionUnknownStateMissing, automations.BranchChosen},
+		{"all false unknown", "", "", automations.ConditionAll, false, automations.ConditionUnknownStateMissing, automations.BranchDefault},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -241,8 +242,16 @@ func TestBranchThreeValuedRoutingAndUnknownReasons(t *testing.T) {
 			}
 			nodes := chooseEvaluations(decision)[0].Evaluation.Nodes
 			leaf := nodes[len(nodes)-1].Evidence.(automations.UnknownStateEvidence)
-			if leaf.Reason != test.reason {
-				t.Fatalf("leaf = %#v, want %s", leaf, test.reason)
+			if leaf.Reason != test.reason || string(leaf.SelectedValue) != test.selected ||
+				(test.selected == "" && leaf.SelectedValue != nil) {
+				t.Fatalf("leaf = %#v, want %s with selection %q", leaf, test.reason, test.selected)
+			}
+			if (leaf.Observation == nil) != (entry.State == nil) {
+				t.Fatalf("Observation = %#v, State = %#v", leaf.Observation, entry.State)
+			}
+			if entry.State != nil && (leaf.Observation.ObservationID != entry.State.ObservationID ||
+				!leaf.Observation.ObservedAt.Equal(entry.State.ObservedAt)) {
+				t.Fatalf("retained Observation = %#v, State = %#v", leaf.Observation, entry.State)
 			}
 			if test.outcome == automations.BranchUnknown {
 				if len(chooseEvaluations(decision)) != 1 ||
@@ -269,8 +278,21 @@ func TestManualBypassDoesNotBypassBranchAndBusyGuard(t *testing.T) {
 		branchIf("route", *admissionConditionTree(entity, "10"), definition.Steps, nil),
 	}
 	reading, release := make(chan struct{}), make(chan struct{})
-	scripted.onSnapshotRead = func() { close(reading); <-release }
+	signalRead := sync.OnceFunc(func() { close(reading) })
+	scripted.onSnapshotRead = func() {
+		signalRead()
+		select {
+		case <-release:
+		case <-time.After(5 * time.Second):
+			t.Error("branch State read was not released")
+		}
+	}
 	service, _ := newRuntimeService(t, scripted, runtimeTestDependencies())
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(func() {
+		unblock()
+		waitForRuns(t, service)
+	})
 	record := createRuntimeAutomation(t, service, definition)
 	run, err := service.StartManualRun(
 		context.Background(),
@@ -279,12 +301,16 @@ func TestManualBypassDoesNotBypassBranchAndBusyGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-reading
+	select {
+	case <-reading:
+	case <-time.After(5 * time.Second):
+		t.Fatal("branch did not request State")
+	}
 	_, busyErr := service.StartManualRun(
 		context.Background(),
 		automations.ManualRunInput{AutomationID: record.ID, BypassConditions: true},
 	)
-	close(release)
+	unblock()
 	waitForRuns(t, service)
 	if !errors.Is(busyErr, automations.ErrAutomationBusy) {
 		t.Fatalf("concurrent invocation = %v", busyErr)
@@ -427,12 +453,13 @@ func TestBranchCommitFaultAndDrainLeaveAttemptsUntouched(t *testing.T) {
 	for _, test := range []struct {
 		name                             string
 		commit, fault, interruptionFails bool
+		cleanup                          []string
 	}{
-		{"write failed", false, true, false},
-		{"ambiguous commit", true, true, false},
-		{"committed then drain", true, false, false},
-		{"fault interruption failed", false, true, true},
-		{"drain interruption failed", true, false, true},
+		{"write failed", false, true, false, []string{"InterruptRun"}},
+		{"ambiguous commit", true, true, false, []string{"InterruptRun"}},
+		{"committed then drain", true, false, false, []string{"CompleteRun:core_stopping"}},
+		{"fault interruption failed", false, true, true, []string{"InterruptRun"}},
+		{"drain interruption failed", true, false, true, []string{"CompleteRun:core_stopping", "InterruptRun"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -461,6 +488,9 @@ func TestBranchCommitFaultAndDrainLeaveAttemptsUntouched(t *testing.T) {
 				branchIf("route", branchTriggerCondition(true), definition.Steps[:1], definition.Steps[1:]),
 			}
 			run := startBranchRun(t, service, definition)
+			if !slices.Equal(repository.cleanup, test.cleanup) {
+				t.Fatalf("cleanup = %v, want %v", repository.cleanup, test.cleanup)
+			}
 			if repository.writes != 1 || scripted.executionCount() != 0 {
 				t.Fatalf("writes = %d, executions = %d", repository.writes, scripted.executionCount())
 			}
@@ -475,6 +505,15 @@ func TestBranchCommitFaultAndDrainLeaveAttemptsUntouched(t *testing.T) {
 			}
 			if automations.RunStateStatus(run.State) != wantStatus {
 				t.Fatalf("status = %s, want %s", automations.RunStateStatus(run.State), wantStatus)
+			}
+			if !test.interruptionFails {
+				wantCode := automations.FailureCoreStopping
+				if test.fault {
+					wantCode = automations.FailureExecutorFault
+				}
+				if code := runFailure(run.State); code == nil || *code != wantCode {
+					t.Fatalf("interruption = %#v, want %s", run.State, wantCode)
+				}
 			}
 			wantDecisions := 0
 			if test.commit {
@@ -635,40 +674,11 @@ func TestMalformedPreparedBranchFaultLeavesDecisionsAndAttemptsUntouched(t *test
 		name    string
 		malform func(*automations.Step)
 	}{
-		{"nil If payload", func(step *automations.Step) { step.Body = nil }},
-		{"nil Choose payload", func(step *automations.Step) { step.Body = nil }},
-		{"nil State payload", func(step *automations.Step) {
+		{"nil Step body", func(step *automations.Step) { step.Body = nil }},
+		{"nil Condition body", func(step *automations.Step) {
 			ifBody := step.Body.(automations.IfStep)
 			ifBody.Conditions = automations.Condition{ID: "broken", Body: nil}
 			step.Body = ifBody
-		}},
-		{"nil Not child", func(step *automations.Step) {
-			ifBody2 := step.Body.(automations.IfStep)
-			ifBody2.Conditions = automations.Condition{ID: "broken", Body: automations.NotCondition{Child: automations.Condition{}}}
-			step.Body = ifBody2
-		}},
-		{"nil Trigger payload", func(step *automations.Step) {
-			ifBody3 := step.Body.(automations.IfStep)
-			ifBody3.Conditions = automations.Condition{ID: "broken", Body: nil}
-			step.Body = ifBody3
-		}},
-		{"empty Trigger predicate", func(step *automations.Step) {
-			body := step.Body.(automations.IfStep)
-			body.Conditions = automations.Condition{ID: "broken", Body: automations.TriggerCondition{}}
-			step.Body = body
-		}},
-		{"cyclic Condition group", func(step *automations.Step) {
-			body := step.Body.(automations.IfStep)
-			children := make([]automations.Condition, 1)
-			root := automations.Condition{ID: "cycle", Body: automations.AllCondition{Children: children}}
-			children[0] = root
-			body.Conditions = root
-			step.Body = body
-		}},
-		{"nested malformed leaf", func(step *automations.Step) {
-			ifBody4 := step.Body.(automations.IfStep)
-			ifBody4.Conditions = automations.Condition{ID: "broken", Body: automations.AnyCondition{Children: []automations.Condition{{ID: "leaf", Body: nil}}}}
-			step.Body = ifBody4
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

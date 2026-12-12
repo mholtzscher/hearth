@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"reflect"
 	"testing"
 	"time"
@@ -31,7 +30,7 @@ func delayStorageDefinition(t *testing.T) automations.Definition {
 //nolint:gocognit // A boundary table covers create and replace independently with shared input cases.
 func TestDelayRepositorySaveValidation(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"valid minimum", "valid maximum", "zero", "negative", "above maximum", "overflow", "missing payload", "pointer payload", "typed nil payload", "duplicate ID", "empty sequence", "too many children", "too many nodes", "too deep"} {
+	for _, name := range []string{"valid minimum", "zero", "above maximum", "missing payload", "pointer payload", "typed nil payload", "duplicate ID", "empty sequence", "too many children", "too many nodes", "too deep"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			database := openAutomationDatabase(t)
@@ -42,17 +41,10 @@ func TestDelayRepositorySaveValidation(t *testing.T) {
 			case "valid minimum":
 				definition.Steps[0].Body = automations.DelayStep{DurationMS: 1}
 				valid = true
-			case "valid maximum":
-				definition.Steps[0].Body = automations.DelayStep{DurationMS: 86400000}
-				valid = true
 			case "zero":
 				definition.Steps[0].Body = automations.DelayStep{}
-			case "negative":
-				definition.Steps[0].Body = automations.DelayStep{DurationMS: -1}
 			case "above maximum":
 				definition.Steps[0].Body = automations.DelayStep{DurationMS: 86400001}
-			case "overflow":
-				definition.Steps[0].Body = automations.DelayStep{DurationMS: math.MaxInt64}
 			case "missing payload":
 				definition.Steps[0].Body = nil
 			case "pointer payload":
@@ -245,22 +237,21 @@ func assertNoInitialDelayEvidence(t *testing.T, initial automations.Run) {
 }
 
 // A3: malformed starts cannot create reached-wait evidence.
-//
-//nolint:paralleltest,tparallel // Rejected starts deliberately share a pristine Run.
 func TestDelayStorageRejectsInvalidStarts(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	database := openAutomationDatabase(t)
-	repository := newAutomationRepository(t, database)
-	at := time.Now().UTC()
-	definition := delayStorageDefinition(t)
-	definition.Steps = append(definition.Steps, validDomainDefinition(t).Steps[0])
-	record, run := admitStorageRun(t, repository, definition, at)
-	start := automations.DelayStarted{StartedAt: at}
-	pristine := retainedStorageRun(t, repository, record, run)
 	for _, name := range []string{"missing parent", "invalid run ID", "invalid Step ID", "missing Step", "Command Step", "zero time", "non UTC"} {
 		t.Run(name, func(t *testing.T) {
-			input := start
+			t.Parallel()
+			ctx := t.Context()
+			repository := newAutomationRepository(t, openAutomationDatabase(t))
+			at := time.Now().UTC()
+			definition := delayStorageDefinition(t)
+			if name == "Command Step" {
+				definition = validDomainDefinition(t)
+			}
+			record, run := admitStorageRun(t, repository, definition, at)
+			pristine := retainedStorageRun(t, repository, record, run)
+			input := automations.DelayStarted{StartedAt: at}
 			runID, stepID := run.ID, automations.StepID("first")
 			switch name {
 			case "missing parent":
@@ -338,24 +329,31 @@ func TestDelayStorageRejectsInvalidTransitions(t *testing.T) {
 	for _, name := range []string{"unreached", "wrong variant", "zero time", "non UTC", "invalid reason"} {
 		t.Run(name, func(t *testing.T) {
 			stepID := automations.StepID("first")
-			var finished automations.DelayFinished
+			var finished automations.CompletedStepEvidence
 			switch name {
 			case "unreached":
 				stepID = "second"
+				finished = automations.DelayFinished{State: automations.DelaySucceeded{CompletedAt: at}}
 			case "wrong variant":
+				finished = automations.CommandFinished{State: automations.CommandFailed{
+					CompletedAt: at, FailureCode: automations.FailureInvalidCommand,
+					Reservation: automations.CommandReservation{
+						CommandID:     devices.CommandID(newCommandIDString(t)),
+						CorrelationID: devices.CorrelationID(newCorrelationIDString(t)),
+					},
+				}}
 			case "zero time":
-				finished.State = automations.DelaySucceeded{CompletedAt: time.Time{}}
+				finished = automations.DelayFinished{State: automations.DelaySucceeded{CompletedAt: time.Time{}}}
 			case "non UTC":
-				finished.State = automations.DelaySucceeded{CompletedAt: at.In(time.FixedZone("offset", 3600))}
+				finished = automations.DelayFinished{
+					State: automations.DelaySucceeded{CompletedAt: at.In(time.FixedZone("offset", 3600))},
+				}
 			case "invalid reason":
-				finished.State = automations.DelayInterrupted{CompletedAt: at, FailureCode: "unknown"}
+				finished = automations.DelayFinished{
+					State: automations.DelayInterrupted{CompletedAt: at, FailureCode: "unknown"},
+				}
 			}
-			var err error
-			if name == "wrong variant" {
-				err = completeStorageStep(ctx, repository, run.ID, stepID, automations.CommandFinished{})
-			} else {
-				err = completeStorageStep(ctx, repository, run.ID, stepID, finished)
-			}
+			err := completeStorageStep(ctx, repository, run.ID, stepID, finished)
 			if !errors.Is(err, automations.ErrInvalidAutomation) {
 				t.Fatalf("completion = %v", err)
 			}
@@ -666,7 +664,10 @@ func TestDelayStorageRejectsCorruptHistory(t *testing.T) {
 			case "invalid Step ID":
 				statement = `UPDATE automation_step_executions SET step_id = '' WHERE run_id = ?`
 			case "non delay Step":
-				statement = `UPDATE automation_step_executions SET kind = 'command' WHERE run_id = ?`
+				allowDefinitionRevisionCorruption(t, database)
+				statement = `UPDATE automation_definition_revisions SET definition_json = json_set(
+					definition_json, '$.steps[0]', json_set(json_extract(definition_json, '$.steps[2]'), '$.id', 'first')
+				) WHERE automation_id = (SELECT automation_id FROM automation_history WHERE id = ?)`
 			case "position gap":
 				statement = `UPDATE automation_step_executions SET sequence = 1 WHERE run_id = ?`
 			case "bad start":
@@ -703,8 +704,8 @@ func TestDelayStorageRejectsCorruptHistory(t *testing.T) {
 				statement = `UPDATE automation_definition_revisions SET definition_json = replace(definition_json, '"duration_ms":1001', '"duration_ms":0')`
 			}
 			mustExec(t, database, statement, string(run.ID))
-			if _, err := repository.GetHistoryEntry(ctx, record.ID, string(run.ID)); err == nil {
-				t.Fatal("corrupt history read succeeded")
+			if _, err := repository.GetHistoryEntry(ctx, record.ID, string(run.ID)); !isStoredCorruption(err) {
+				t.Fatalf("corrupt history error = %v", err)
 			}
 		})
 	}

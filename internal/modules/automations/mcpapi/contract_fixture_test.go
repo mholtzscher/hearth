@@ -317,17 +317,6 @@ func assertScheduleEvidenceAbsent(t *testing.T, body map[string]any) {
 	}
 }
 
-func assertCronMCPValidationError(t *testing.T, result *mcp.CallToolResult, definition map[string]any) {
-	t.Helper()
-	// The canonical decoder owns schema and parser rejections alike.
-	if text := toolErrorText(
-		t,
-		result,
-	); decodeStructuredInto[map[string]any](t, result)["failure_code"] != "invalid_automation" {
-		t.Fatalf("MCP error for %v = %s, want invalid_automation", definition["triggers"], text)
-	}
-}
-
 // canonicalJSON re-encodes one decoded JSON value with sorted object keys, so a
 // route body and an MCP structured content that differ only in key order compare
 // equal.

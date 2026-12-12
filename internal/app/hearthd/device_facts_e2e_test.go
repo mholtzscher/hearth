@@ -176,12 +176,10 @@ func TestCorePublishesDurableDeviceFactsForSDKAndHTTPActivity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	baselineSubscriptions := server.NumSubscriptions()
+	runtimeID := waitForAdapterRuntime(ctx, t, httpAddress, "simulator")
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- session.ServeCommands(serveContext, handler) }()
-	waitForMatrixCondition(t, 5*time.Second, func() (bool, error) {
-		return server.NumSubscriptions() > baselineSubscriptions, nil
-	})
+	waitForCommandSubscription(t, server, "simulator", runtimeID, powerEntity)
 
 	commandStatus, commandBody, err := postFactsCommand(ctx, newNonPoolingHTTPClient(t), httpAddress, powerEntity, true)
 	if err != nil {
@@ -297,7 +295,7 @@ func TestCorePublishesDurableDeviceFactsForSDKAndHTTPActivity(t *testing.T) {
 		t.Fatal("the SDK command server did not stop")
 	}
 	// A satisfied Command produces no Device Fact: no Command fact exists.
-	subscriber.assertNone(t)
+	subscriber.assertCausations(t, string(observationID), string(entityEventID), outcomeObservationID)
 	_ = session.Close()
 	stopDeviceFactsCore(t, stopCore, runErrors)
 	// Only the external subscriber remains connected: shutdown drained and

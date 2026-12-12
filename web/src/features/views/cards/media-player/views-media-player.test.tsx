@@ -15,7 +15,7 @@ import {
 } from "../../../../../.storybook/media-player-fixtures";
 import type { MediaPlayerFixture } from "../../../../../.storybook/media-player-fixtures";
 import { pairedEntityResponse } from "../../../../../.storybook/paired-fixtures";
-import { setBaseUrl } from "../../../../api/client";
+import { getBaseUrl, setBaseUrl } from "../../../../api/client";
 import { ViewDataProvider } from "../../data/provider";
 import { BoundMediaPlayer } from "./media-player";
 import type { MediaPlayerProps } from "./schema";
@@ -36,11 +36,24 @@ const mount = async (
   };
   const posts: unknown[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
-    if (String(input).endsWith("/commands")) {
+    const request = `${init?.method ?? "GET"} ${input}`;
+    const path = `${getBaseUrl()}/v1/entities/${id}`;
+    if (
+      request === `GET ${getBaseUrl()}/v1/devices/dev_fixture?entity_limit=1`
+    ) {
+      return Promise.resolve(
+        Response.json({ id: "dev_fixture", name: "Living room" })
+      );
+    }
+    if (request === `POST ${path}/commands`) {
       posts.push(JSON.parse(String(init?.body)));
       return Promise.resolve(
         Response.json({ command_id: "cmd", status: "dispatched" })
       );
+    }
+    if (request !== `GET ${path}`) {
+      expect.soft(request).toBe(`GET ${path}`);
+      throw new Error(`Unexpected request: ${request}`);
     }
     const { display, canonical } = mediaPlayerEntities(core);
     return Promise.resolve(

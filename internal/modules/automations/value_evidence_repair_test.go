@@ -227,7 +227,7 @@ func TestChooseFailureNamesNextAlternative(t *testing.T) {
 					Branches: []ChooseBranch{
 						{ID: "a", Conditions: first},
 						{ID: "b", Conditions: expr},
-						{ID: "c", Conditions: expr},
+						{ID: "c", Conditions: Condition{ID: "last", Body: expr.Body}},
 					},
 				},
 			},
@@ -256,7 +256,7 @@ func TestChooseFailureNamesNextAlternative(t *testing.T) {
 	if err := ValidateStepValueOwnershipWithPreparedSnapshot(execution, snapshot, true); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []ConditionID{"first", "unknown", ""} {
+	for _, id := range []ConditionID{"first", "last", "unknown", ""} {
 		f := failure
 		f.ConditionID = id
 		bad := d

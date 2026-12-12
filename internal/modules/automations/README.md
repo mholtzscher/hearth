@@ -594,8 +594,9 @@ Run the opt-in bounded measurement without race instrumentation:
 
 ```sh
 HEARTH_SCHEDULE_TIMING=1 \
-  GO_PACKAGES='./internal/modules/automations -run=TestScheduleServiceLargeDefinitionSetAdmission$ -race=false -count=3 -v' \
-  mise run --skip-deps test
+  GO_PACKAGES='./internal/modules/automations' \
+  mise run --skip-deps test -- -tags=integration \
+    -run='^TestScheduleServiceLargeDefinitionSetAdmission$' -race=false -count=3 -v
 ```
 
 The fixture uses migrated file-backed SQLite and the real Service, with 1,000

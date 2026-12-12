@@ -43,6 +43,10 @@ func TestSimulatorConfigSourcePrecedence(t *testing.T) {
 		got.ControlAddr != "127.0.0.1:8182" || len(got.Adapters[0].Devices) != 1 {
 		t.Fatalf("CLI/env result = %#v", got)
 	}
+	got = invokeSimulatorConfig(t, []string{"--control-addr", "127.0.0.1:8183"})
+	if got.ControlAddr != "127.0.0.1:8183" || got.NATSURL != "nats://127.0.0.1:4223" {
+		t.Fatalf("control override result = %#v", got)
+	}
 	got = invokeSimulatorConfig(t, nil)
 	if got.Adapters[0].AdapterID != "yaml-adapter" || got.NATSURL != "nats://127.0.0.1:4223" ||
 		got.ControlAddr != "127.0.0.1:8182" {
@@ -141,13 +145,22 @@ func TestSimulatorStartupValidatesBeforeRun(t *testing.T) {
 		t.Fatalf("run received config %#v", got)
 	}
 
-	path = writeConfig(t, invalidDevicesConfig)
 	called := false
 	stderr.Reset()
-	command = newSimulatorCommand(func(context.Context, simulator.Config, *slog.Logger) error {
+	unexpectedRun := func(context.Context, simulator.Config, *slog.Logger) error {
 		called = true
 		return nil
-	}, io.Discard, &stderr)
+	}
+	command = newSimulatorCommand(unexpectedRun, io.Discard, &stderr)
+	if err := command.Run(t.Context(), []string{"hearth-simulator", "--config", path,
+		"--nats-url", "nats://127.0.0.1:4282", "--control-addr", "0.0.0.0:8241"}); err == nil || called ||
+		!strings.Contains(stderr.String(), "control_addr must be loopback") {
+		t.Fatalf("non-loopback override: err %v, called %v, stderr %s", err, called, stderr.String())
+	}
+
+	path = writeConfig(t, invalidDevicesConfig)
+	stderr.Reset()
+	command = newSimulatorCommand(unexpectedRun, io.Discard, &stderr)
 	if err := command.Run(context.Background(), []string{"hearth-simulator", "--config", path,
 		"--nats-url", "nats://127.0.0.1:4282"}); err == nil || called {
 		t.Fatalf("invalid devices reached run: err %v, called %v", err, called)
