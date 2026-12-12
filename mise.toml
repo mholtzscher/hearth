@@ -188,7 +188,7 @@ run = '''
 set -ef
 go run ./internal/cmd/testboundarylint
 packages=${GO_PACKAGES:-$(scripts/go-workspace packages)}
-golangci-lint run --build-tags=integration,e2e $packages
+golangci-lint run --build-tags=integration $packages
 '''
 
 [tasks."test"]
@@ -199,7 +199,7 @@ run = '''
 set -ef
 packages=${GO_PACKAGES:-$(scripts/go-workspace tests)}
 flags=(-race=false -tags=)
-if [[ ${CI:-} == true ]]; then flags=(-race -tags=integration,e2e); fi
+if [[ ${CI:-} == true ]]; then flags=(-race -tags=integration); fi
 # Remove the race detector's one-second exit sleep from each test binary.
 export GORACE="${GORACE:-} atexit_sleep_ms=0"
 set -x
@@ -212,7 +212,7 @@ wait_for = ["tidy"]
 run = '''
 set -ef
 packages=${GO_PACKAGES:-$(scripts/go-workspace packages)}
-go vet -tags=integration,e2e $packages
+go vet -tags=integration $packages
 '''
 
 [tasks."web-install"]
@@ -295,7 +295,7 @@ run = '''GO_PACKAGES='github.com/brutella/hap/...' mise run --skip-deps test -- 
 description = "Run all validation"
 depends = [
   "generate", "format", "tidy",
-  "lint", "vet", { task = "test", args = ["-tags=integration,e2e"] },
+  "lint", "vet", { task = "test", args = ["-tags=integration"] },
   "homekit-hap-test",
   "web-check", "web-test", "web-build", "storybook-test", "storybook-build",
 ]

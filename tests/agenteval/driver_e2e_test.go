@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build integration
 
 package agenteval //nolint:testpackage // Drives Run with the package's own options and records.
 

@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build integration
 
 package agenteval //nolint:testpackage // The self-test drives the worker with its scripted model.
 

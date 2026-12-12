@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build integration
 
 package hearthd //nolint:testpackage // Drives production Core through public APIs and the SDK.
 

@@ -1,4 +1,4 @@
-//go:build integration || e2e
+//go:build integration
 
 // Package natstest starts isolated JetStream servers for tests. Production
 // runs file-backed JetStream, and tests must too: the stream contracts

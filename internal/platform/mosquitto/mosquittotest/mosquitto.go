@@ -1,4 +1,4 @@
-//go:build integration || e2e
+//go:build integration
 
 // Package mosquittotest starts disposable real broker containers for
 // integration tests, alongside the dbtest and natstest helpers. Tests that

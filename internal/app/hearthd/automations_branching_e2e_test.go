@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build integration
 
 package hearthd //nolint:testpackage // Tests exercise app assembly and lifecycle boundaries.
 

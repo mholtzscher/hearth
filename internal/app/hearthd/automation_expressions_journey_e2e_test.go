@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build integration
 
 package hearthd //nolint:testpackage // Public journeys use production Core, HTTP/MCP and the Adapter SDK.
 

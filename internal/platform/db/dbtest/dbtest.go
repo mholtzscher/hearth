@@ -1,4 +1,4 @@
-//go:build integration || e2e
+//go:build integration
 
 // Package dbtest shares immutable migrated SQLite images while giving each test
 // its own database file. Images are built from the production migration set;

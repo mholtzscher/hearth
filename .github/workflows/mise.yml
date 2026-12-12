@@ -86,7 +86,7 @@ jobs:
         run: |
           read -ra packages <<< "${GO_PACKAGES:?empty module group}"
           go build "${packages[@]}"
-          mise run --skip-deps test -- -tags=integration,e2e
+          mise run --skip-deps test -- -tags=integration
       - name: Check pinned HomeKit protocol fork
         if: matrix.shard == 'adapters/homekit'
         run: mise run homekit-hap-test

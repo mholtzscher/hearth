@@ -215,7 +215,7 @@ discovery and results, shutdown, stable identity, and preserved enablement throu
 public boundaries:
 
 ```sh
-GO_PACKAGES='./adapters/pirateweather/... ./tests/journeys/pirateweather' mise run test -- -tags=integration,e2e
+GO_PACKAGES='./adapters/pirateweather/... ./tests/journeys/pirateweather' mise run test -- -tags=integration
 ```
 
 Synthetic tests do not establish live Pirate Weather compatibility. For a live

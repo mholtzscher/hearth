@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build integration
 
 package hearthd //nolint:testpackage // Public journeys exercise production Core and the Adapter SDK.
 

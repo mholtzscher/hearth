@@ -172,7 +172,7 @@ before releasing the SDK Session.
 Run focused local checks through repository tasks:
 
 ```sh
-GO_PACKAGES='./adapters/levoit/... ./tests/journeys/levoit' mise run test -- -tags=integration,e2e
+GO_PACKAGES='./adapters/levoit/... ./tests/journeys/levoit' mise run test -- -tags=integration
 ```
 
 Synthetic fixtures establish protocol handling and the Core journey, not actual
