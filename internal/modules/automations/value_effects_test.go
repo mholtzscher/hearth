@@ -17,11 +17,12 @@ import (
 type flowEffectRepository struct {
 	flowRepository
 
-	startErr      error
-	startStep     StepID
-	completionErr error
-	inputs        []StepExecutionRecord
-	completions   []FunctionFinished
+	startErr         error
+	startStep        StepID
+	completionErr    error
+	functionAttempts []FunctionFinished
+	inputs           []StepExecutionRecord
+	completions      []FunctionFinished
 }
 
 func (repo *flowEffectRepository) RecordStep(ctx context.Context, record StepExecutionRecord) error {
@@ -44,6 +45,9 @@ func (repo *flowEffectRepository) RecordStep(ctx context.Context, record StepExe
 	return nil
 }
 func (repo *flowEffectRepository) CompleteStep(_ context.Context, completion StepExecutionCompletion) error {
+	if evidence, ok := completion.Evidence.(FunctionFinished); ok {
+		repo.functionAttempts = append(repo.functionAttempts, evidence)
+	}
 	if repo.completionErr != nil {
 		return repo.completionErr
 	}
@@ -289,8 +293,33 @@ func TestDynamicEffectsReserveExactInputsAndFunctionOutputBeforeAdvancement(t *t
 					string(repo.inputs[0].Evidence.(FunctionStarted).Arguments) != `{"seed":9007199254740993}`) {
 				t.Fatal("Function input or static route changed")
 			}
-			if repo.startErr != nil && repo.interrupts != 1 {
-				t.Fatal("failed reservation omitted interruption")
+			attempts, commits, interrupts := 1, 1, 0
+			switch fault {
+			case "function start", "wrong ownership":
+				attempts, commits, interrupts = 0, 0, 1
+			case "output commit":
+				commits, interrupts = 0, 1
+			case "command start", "notification start":
+				interrupts = 1
+			}
+			if len(repo.functionAttempts) != attempts || len(repo.completions) != commits ||
+				repo.interrupts != interrupts {
+				t.Fatalf(
+					"Function attempts=%d commits=%d interruptions=%d",
+					len(repo.functionAttempts),
+					len(repo.completions),
+					repo.interrupts,
+				)
+			}
+			if fault == "output commit" && string(repo.functionAttempts[0].Output) != `{"target":9007199254740993}` {
+				t.Fatal("failed commit did not attempt to persist the resolved output")
+			}
+			if fault == "unknown outcome" {
+				failed, isFailure := repo.completions[0].State.(FunctionFailed)
+				invocation, recorded := failed.Evidence.(FunctionInvocationFailed)
+				if !isFailure || !recorded || invocation.Outcome != (adapters.Unknown{ReasonCode: "reply_lost"}) {
+					t.Fatalf("provider uncertainty lost: %#v", repo.completions[0])
+				}
 			}
 			advanced := fault == "none" || fault == "command start" || fault == "notification start"
 			if advanced {
@@ -332,8 +361,8 @@ func TestDynamicEffectsReserveExactInputsAndFunctionOutputBeforeAdvancement(t *t
 type flowReferenceFunctions struct {
 	AutomationFunctions
 
-	references   int
-	literals     int
+	references   []adapters.ContractReference
+	literals     []adapters.ContractInput
 	referenceErr error
 }
 
@@ -391,8 +420,11 @@ func TestEffectInputResolutionFailsBeforeReservation(t *testing.T) {
 	}
 }
 
-func (functions *flowReferenceFunctions) ValidateContractReference(context.Context, adapters.ContractReference) error {
-	functions.references++
+func (functions *flowReferenceFunctions) ValidateContractReference(
+	_ context.Context,
+	ref adapters.ContractReference,
+) error {
+	functions.references = append(functions.references, ref)
 	return functions.referenceErr
 }
 
@@ -400,7 +432,7 @@ func (functions *flowReferenceFunctions) ValidateContractInput(
 	_ context.Context,
 	input adapters.ContractInput,
 ) (json.RawMessage, error) {
-	functions.literals++
+	functions.literals = append(functions.literals, input)
 	return input.Arguments, nil
 }
 
@@ -424,6 +456,12 @@ func TestFunctionSaveValidatesStaticReferenceWithoutDummyArguments(t *testing.T)
 		Arguments:           flowLiteral(`{"literal":9007199254740993,"expr":"not code"}`),
 	}
 	dynamic := literal
+	descriptor.Key = "forecast"
+	dynamic.FunctionKey = descriptor.Key
+	dynamic.ContractFingerprint, err = adapters.FingerprintDescriptor(descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
 	dynamic.Arguments = flowExpression(`{value: vars.target}`)
 	definition := flowDefinition(
 		t,
@@ -443,7 +481,14 @@ func TestFunctionSaveValidatesStaticReferenceWithoutDummyArguments(t *testing.T)
 	if _, err = validateDefinition(t.Context(), &flowReferenceDevices{}, nil, functions, definition); err != nil {
 		t.Fatal(err)
 	}
-	if functions.references != 1 || functions.literals != 1 {
+	want := adapters.ContractReference{
+		AdapterID: "provider", FunctionKey: "forecast", ContractFingerprint: dynamic.ContractFingerprint,
+	}
+	if len(functions.references) != 1 || functions.references[0] != want || len(functions.literals) != 1 {
+		t.Fatalf("validation split: %+v", functions)
+	}
+	if got := functions.literals[0]; got.AdapterID != "provider" || got.FunctionKey != "inspect" ||
+		got.ContractFingerprint != fingerprint || string(got.Arguments) != `{"expr":"not code","literal":9007199254740993}` {
 		t.Fatalf("validation split: %+v", functions)
 	}
 	functions.referenceErr = adapters.ErrFunctionContractChanged
@@ -451,7 +496,7 @@ func TestFunctionSaveValidatesStaticReferenceWithoutDummyArguments(t *testing.T)
 	if reference, ok := errors.AsType[*FunctionReferenceError](
 		err,
 	); !ok ||
-		reference.ReasonCode != "function_contract_changed" {
+		reference.StepID != "dynamic" || reference.ReasonCode != "function_contract_changed" {
 		t.Fatalf("bad dynamic fingerprint accepted: %v", err)
 	}
 }

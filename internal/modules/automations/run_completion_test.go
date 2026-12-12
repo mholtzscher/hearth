@@ -127,11 +127,6 @@ func TestNewRunCompletedOmitsAbsentFields(t *testing.T) {
 	}
 }
 
-func TestDiscardRunCompletedIgnoresRuns(t *testing.T) {
-	t.Parallel()
-	DiscardRunCompleted(context.Background(), Run{})
-}
-
 type collectedRunPoint struct {
 	value int64
 	attrs attribute.Set

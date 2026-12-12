@@ -81,7 +81,7 @@ func TestRunStopsAtFirstFailureWithoutRetry(t *testing.T) {
 			CommandID: input.ID, Err: devices.ErrUpstreamRejected,
 		}
 	}
-	service, _ := newRuntimeService(t, scripted, runtimeTestDependencies())
+	service, _, recorder := newCompletionRuntimeService(t, scripted, runtimeTestDependencies())
 	record := createRuntimeAutomation(t, service, runtimeDefinition(t, 3))
 
 	run, err := service.StartManualRun(ctx, automations.ManualRunInput{AutomationID: record.ID})
@@ -89,6 +89,7 @@ func TestRunStopsAtFirstFailureWithoutRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForRuns(t, service)
+	recorder.requireFailure(t, run.ID, string(failureCode))
 
 	if scripted.executionCount() != 1 {
 		t.Fatalf("executions = %d, want exactly 1 (no retry, no later Step)", scripted.executionCount())
@@ -117,109 +118,118 @@ func TestRunStopsAtFirstFailureWithoutRetry(t *testing.T) {
 // exposing an unverified link.
 func TestRunLinksCommandOnlyAfterOwnershipVerification(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	scripted := newScriptedDevices()
 	otherCorrelation, err := devices.NewCorrelationID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	scripted.execute = func(_ context.Context, input devices.CommandInput) (devices.CommandResult, error) {
-		record := terminalCommand(t, input, devices.CommandStatusSatisfied, nil)
-		record.CorrelationID = otherCorrelation
-		scripted.recordCommand(record)
-		return devices.CommandResult{CommandID: input.ID, Outcome: devices.OutcomeDispatched}, nil
-	}
-	service, _ := newRuntimeService(t, scripted, runtimeTestDependencies())
-	record := createRuntimeAutomation(t, service, runtimeDefinition(t, 1))
-
-	run, err := service.StartManualRun(ctx, automations.ManualRunInput{AutomationID: record.ID})
+	otherID, err := devices.NewCommandID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitForRuns(t, service)
-
-	entry := historyEntry(t, service, record.ID, string(run.ID))
-	if runEntry(entry) == nil || automations.RunStateStatus(runEntry(entry).State) != automations.RunInterrupted {
-		t.Fatalf("Run = %#v, want interrupted", runEntry(entry))
+	otherEntity := newEntityID(t)
+	for _, test := range []struct {
+		name   string
+		change func(*devices.CommandRecord)
+	}{
+		{"correlation", func(r *devices.CommandRecord) { r.CorrelationID = otherCorrelation }},
+		{"identity", func(r *devices.CommandRecord) { r.ID = otherID }},
+		{"entity", func(r *devices.CommandRecord) { r.EntityID = otherEntity }},
+		{"operation", func(r *devices.CommandRecord) { r.OperationName = "toggle" }},
+		{"parameters", func(r *devices.CommandRecord) { r.Parameters = devices.CommandParameters(`{"value":false}`) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			scripted := newScriptedDevices()
+			var durable devices.CommandRecord
+			scripted.execute = func(_ context.Context, input devices.CommandInput) (devices.CommandResult, error) {
+				durable = terminalCommand(t, input, devices.CommandStatusSatisfied, nil)
+				test.change(&durable)
+				return devices.CommandResult{CommandID: input.ID, Outcome: devices.OutcomeDispatched}, nil
+			}
+			scripted.getCommand = func(context.Context, devices.CommandID) (devices.CommandRecord, error) {
+				return durable, nil
+			}
+			service, _ := newRuntimeService(t, scripted, runtimeTestDependencies())
+			record := createRuntimeAutomation(t, service, runtimeDefinition(t, 2))
+			run := admitDelayRun(t, service, record)
+			waitForRuns(t, service)
+			requireUnverifiedCommandFault(t, service, scripted, run)
+			if _, admissionErr := service.StartManualRun(
+				t.Context(),
+				automations.ManualRunInput{AutomationID: record.ID},
+			); admissionErr != nil {
+				t.Fatalf("independent post-fault Run admission = %v", admissionErr)
+			}
+			waitForRuns(t, service)
+		})
 	}
-	if runFailure(runEntry(entry).State) == nil ||
-		*runFailure(runEntry(entry).State) != automations.FailureExecutorFault {
-		t.Fatalf("Run failure code = %v, want executor_fault", runFailure(runEntry(entry).State))
-	}
-	leaf := automations.CommandLeaves(runEntry(entry).Snapshot.Steps)[0]
-	command := requireExecutionForStep(t, *runEntry(entry), leaf.ID).Details.(automations.CommandExecutionDetails)
-	interrupted, ok := command.State.(automations.CommandInterrupted)
-	if !ok || interrupted.VerifiedCommandID != nil || interrupted.FailureCode != automations.FailureExecutorFault {
-		t.Fatalf("command execution = %#v, want interrupted without a verified link", command)
-	}
-	if !service.AdmissionOpen() {
-		t.Fatal("executor fault closed automation admission")
-	}
-	if _, err = service.StartManualRun(ctx, automations.ManualRunInput{AutomationID: record.ID}); err != nil {
-		t.Fatalf("independent post-fault Run admission = %v", err)
-	}
-	waitForRuns(t, service)
 }
 
-// CommandExecutionError proves creation; missing or nonterminal durable evidence
-// must therefore fault rather than invent an outcome.
+// Neither a successful dispatch nor a creation error substitutes for durable terminal evidence.
 func TestRunTreatsMissingOrNonterminalCommandAsFault(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	for _, test := range []struct {
 		name    string
-		execute func(*scriptedDevices, devices.CommandInput) (devices.CommandResult, error)
+		status  devices.CommandStatus
+		success bool
 	}{
-		{
-			"missing command",
-			func(_ *scriptedDevices, input devices.CommandInput) (devices.CommandResult, error) {
-				return devices.CommandResult{}, &devices.CommandExecutionError{
-					CommandID: input.ID, Err: errors.New("dispatch failed"),
-				}
-			},
-		},
-		{
-			"nonterminal command",
-			func(scripted *scriptedDevices, input devices.CommandInput) (devices.CommandResult, error) {
-				record := terminalCommand(t, input, devices.CommandStatusSatisfied, nil)
-				record.CompletedAt = nil
-				scripted.recordCommand(record)
-				return devices.CommandResult{}, &devices.CommandExecutionError{
-					CommandID: input.ID, Err: errors.New("dispatch failed"),
-				}
-			},
-		},
+		{"missing after creation error", "", false},
+		{"missing after dispatch", "", true},
+		{"missing completion time", devices.CommandStatusSatisfied, false},
+		{"requested with timestamp", devices.CommandStatusRequested, false},
+		{"accepted with timestamp", devices.CommandStatusAccepted, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			scripted := newScriptedDevices()
 			scripted.execute = func(_ context.Context, input devices.CommandInput) (devices.CommandResult, error) {
-				return test.execute(scripted, input)
+				if test.success {
+					return devices.CommandResult{CommandID: input.ID, Outcome: devices.OutcomeDispatched}, nil
+				}
+				if test.status != "" {
+					record := terminalCommand(t, input, test.status, nil)
+					if test.status == devices.CommandStatusSatisfied {
+						record.CompletedAt = nil
+					}
+					scripted.recordCommand(record)
+				}
+				return devices.CommandResult{}, &devices.CommandExecutionError{
+					CommandID: input.ID, Err: errors.New("dispatch failed"),
+				}
 			}
 			service, _ := newRuntimeService(t, scripted, runtimeTestDependencies())
 			record := createRuntimeAutomation(t, service, runtimeDefinition(t, 2))
-
-			run, err := service.StartManualRun(ctx, automations.ManualRunInput{AutomationID: record.ID})
-			if err != nil {
-				t.Fatal(err)
-			}
+			run := admitDelayRun(t, service, record)
 			waitForRuns(t, service)
-
-			entry := historyEntry(t, service, record.ID, string(run.ID))
-			if runEntry(entry) == nil ||
-				automations.RunStateStatus(runEntry(entry).State) != automations.RunInterrupted ||
-				runFailure(runEntry(entry).State) == nil ||
-				*runFailure(runEntry(entry).State) != automations.FailureExecutorFault {
-				t.Fatalf("Run = %#v, want interrupted/executor_fault", runEntry(entry))
-			}
-			leaves := automations.CommandLeaves(runEntry(entry).Snapshot.Steps)
-			if _, reached := executionForStep(*runEntry(entry), leaves[1].ID); reached {
-				t.Fatalf("later command was reached: %#v", runEntry(entry).Executions)
-			}
-			if !service.AdmissionOpen() {
-				t.Fatal("executor fault closed admission")
-			}
+			requireUnverifiedCommandFault(t, service, scripted, run)
 		})
+	}
+}
+
+func requireUnverifiedCommandFault(
+	t *testing.T,
+	service *automations.Service,
+	scripted *scriptedDevices,
+	run automations.Run,
+) {
+	t.Helper()
+	got := historyEntry(t, service, run.AutomationID, string(run.ID)).(automations.Run)
+	requireCompletion(t, got, automations.RunInterrupted, automations.FailureExecutorFault)
+	if len(got.Executions) != 1 || scripted.executionCount() != 1 || !service.AdmissionOpen() {
+		t.Fatalf(
+			"executions=%#v dispatches=%d admission=%t",
+			got.Executions,
+			scripted.executionCount(),
+			service.AdmissionOpen(),
+		)
+	}
+	first := requireExecutionForStep(t, got, run.Snapshot.Steps[0].ID).Details.(automations.CommandExecutionDetails)
+	interrupted, ok := first.State.(automations.CommandInterrupted)
+	input := scripted.executions[0]
+	if !ok || interrupted.VerifiedCommandID != nil || interrupted.FailureCode != automations.FailureExecutorFault ||
+		interrupted.Reservation == nil || interrupted.Reservation.CommandID != input.ID ||
+		interrupted.Reservation.CorrelationID != input.CorrelationID {
+		t.Fatalf("command = %#v, want interrupted with original reservation and no verified link", first)
 	}
 }
 
@@ -247,7 +257,10 @@ func TestRunClassifiesPreCreationFailureWithoutFault(t *testing.T) {
 	leaf := automations.CommandLeaves(runEntry(entry).Snapshot.Steps)[0]
 	command := requireExecutionForStep(t, *runEntry(entry), leaf.ID).Details.(automations.CommandExecutionDetails)
 	failed, ok := command.State.(automations.CommandFailed)
-	if !ok || failed.FailureCode != automations.FailureInvalidCommand || failed.CompletedAt.IsZero() {
+	if !ok || failed.FailureCode != automations.FailureInvalidCommand || failed.CompletedAt.IsZero() ||
+		failed.VerifiedCommandID != nil || len(runEntry(entry).Executions) != 1 || scripted.executionCount() != 1 ||
+		failed.Reservation.CommandID != scripted.executions[0].ID ||
+		failed.Reservation.CorrelationID != scripted.executions[0].CorrelationID {
 		t.Fatalf("command execution = %#v, want invalid_command failure", command)
 	}
 	if !service.AdmissionOpen() {

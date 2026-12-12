@@ -48,16 +48,23 @@ func TestAutomationArtifactVariantsAndRecovery(t *testing.T) {
 	if _, parseErr := ParseArtifact([]byte(future)); parseErr == nil {
 		t.Fatal("accepted unsupported new artifact")
 	}
-	retained, err := ReadArtifact([]byte(future))
+	assertArtifactSizeBoundary(t, string(encoded), ParseArtifact)
+	assertArtifactSizeBoundary(t, future, ReadArtifact)
+}
+
+func assertArtifactSizeBoundary(t *testing.T, raw string, parse func([]byte) (Artifact, error)) {
+	t.Helper()
+	padded := []byte(raw + strings.Repeat(" ", (1<<20)-len(raw)))
+	retained, err := parse(padded)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("1 MiB artifact: %v", err)
 	}
 	got, err := json.Marshal(retained)
-	if err != nil || string(got) != future {
+	if err != nil || string(got) != raw {
 		t.Fatalf("recovery: %s %v", got, err)
 	}
-	if _, err = ReadArtifact([]byte(strings.Repeat(" ", 1<<20+1))); err == nil {
-		t.Fatal("accepted oversized artifact")
+	if _, err = parse(append(padded, ' ')); err == nil {
+		t.Fatalf("accepted oversized artifact: %s", raw)
 	}
 }
 

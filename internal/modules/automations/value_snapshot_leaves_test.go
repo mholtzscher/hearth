@@ -18,13 +18,14 @@ func TestValueLeavesAreTraversedWithoutChildSequences(t *testing.T) {
 			{ID: "assign", Body: SetVariablesStep{Assignments: map[VariableName]ValueBinding{
 				"copy": {Body: ExpressionValue{Source: "steps.read.output"}},
 			}}},
+			{ID: "after", Body: DelayStep{DurationMS: 1}},
 		},
 	}
 	prepared, err := NormalizeDefinition(snapshot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []StepID{"read", "assign"} {
+	for _, id := range []StepID{"read", "assign", "after"} {
 		step, lookupErr := StepWithPreparedSnapshot(prepared, id)
 		if lookupErr != nil || step.ID != id {
 			t.Fatalf("leaf %s: %v", id, lookupErr)

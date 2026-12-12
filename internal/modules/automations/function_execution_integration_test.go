@@ -25,11 +25,12 @@ func TestFunctionExecutionRetainedOutcomesGateCommands(t *testing.T) {
 		outcome  adapters.Evidence
 		want     automations.RunStatus
 		commands int
+		reason   string
 	}{
-		{"success", adapters.Succeeded{Result: json.RawMessage(`{"ok":true}`)}, automations.RunSucceeded, 1},
-		{"failed", adapters.Failed{ReasonCode: "provider_refused"}, automations.RunFailed, 0},
-		{"not executed", adapters.NotExecuted{ReasonCode: "adapter_busy"}, automations.RunFailed, 0},
-		{"unknown", adapters.Unknown{ReasonCode: "transport_error"}, automations.RunFailed, 0},
+		{"success", adapters.Succeeded{Result: json.RawMessage(`{"ok":true}`)}, automations.RunSucceeded, 1, ""},
+		{"failed", adapters.Failed{ReasonCode: "provider_refused"}, automations.RunFailed, 0, "provider_refused"},
+		{"not executed", adapters.NotExecuted{ReasonCode: "adapter_busy"}, automations.RunFailed, 0, "adapter_busy"},
+		{"unknown", adapters.Unknown{ReasonCode: "transport_error"}, automations.RunFailed, 0, "transport_error"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -37,7 +38,7 @@ func TestFunctionExecutionRetainedOutcomesGateCommands(t *testing.T) {
 			dependencies := runtimeTestDependencies()
 			dependencies.Functions = stub
 			scripted := newScriptedDevices()
-			service, _ := newRuntimeService(t, scripted, dependencies)
+			service, _, recorder := newCompletionRuntimeService(t, scripted, dependencies)
 			definition := runtimeDefinition(t, 1)
 			definition.Steps = append([]automations.Step{functionNode(t, "inspect")}, definition.Steps...)
 			record := createRuntimeAutomation(t, service, definition)
@@ -62,6 +63,15 @@ func TestFunctionExecutionRetainedOutcomesGateCommands(t *testing.T) {
 			if automations.RunStateStatus(got.State) != test.want || scripted.executionCount() != test.commands ||
 				len(stub.inputs) != 1 {
 				t.Fatalf("run=%#v commands=%d inputs=%#v", got, scripted.executionCount(), stub.inputs)
+			}
+			if test.want == automations.RunFailed {
+				recorder.requireFailure(t, run.ID, test.reason)
+				failed, ok := function.State.(automations.FunctionFailed)
+				retained, invoked := failed.Evidence.(automations.FunctionInvocationFailed)
+				if !ok || !invoked || retained.CatalogRevision != stub.invocation.CatalogRevision ||
+					!reflect.DeepEqual(retained.Outcome, test.outcome) {
+					t.Fatalf("retained Function failure = %#v, want %#v", function.State, test.outcome)
+				}
 			}
 			input := stub.inputs[0]
 			if input.AdapterID != "test-functions" || input.FunctionKey != "inspect" ||
@@ -144,7 +154,6 @@ func TestFunctionExecutionMatchesInvocationAcrossBackwardClockCorrections(t *tes
 }
 
 func TestFunctionMixedSequenceCommitsEachKindBeforeAdvancing(t *testing.T) {
-	t.Parallel()
 	var trace []string
 	notificationCount := 0
 	var service *automations.Service
@@ -152,31 +161,28 @@ func TestFunctionMixedSequenceCommitsEachKindBeforeAdvancing(t *testing.T) {
 	fixture := newNotificationFixture(t, func(_ context.Context, attempt notifications.Attempt) notifications.Evidence {
 		trace = append(trace, "notification")
 		notificationCount++
+		rejected := notifications.Evidence{Outcome: notifications.Rejected, ReasonCode: "provider_rejected"}
 		if attempt.Message != (notifications.Message{Title: "Sequence", Text: "After Function and delay"}) {
 			t.Errorf("notification payload changed: %#v", attempt.Message)
+			return rejected
 		}
 		page, err := service.ListHistory(t.Context(), automations.ListHistoryParams{AutomationID: record.ID})
 		if err != nil || len(page.Items) != 1 {
 			t.Errorf("reached history: %#v %v", page, err)
-			return notifications.Evidence{Outcome: notifications.Rejected, ReasonCode: "provider_rejected"}
+			return rejected
 		}
 		entry, err := service.GetHistoryEntry(t.Context(), record.ID, page.Items[0].ID)
-		if err != nil {
-			t.Error(err)
-			return notifications.Evidence{Outcome: notifications.Rejected, ReasonCode: "provider_rejected"}
+		run, ok := entry.(automations.Run)
+		if err != nil || !ok {
+			t.Errorf("notification history entry = %T, want Run; err=%v", entry, err)
+			return rejected
 		}
-		run := entry.(automations.Run)
 		functionID, delayID := automations.StepID("inspect"), automations.StepID("wait")
 		if notificationCount == 2 {
 			functionID, delayID = "inspect_again", "wait_again"
 		}
-		function := requireExecutionForStep(t, run, functionID).Details.(automations.FunctionExecutionDetails)
-		delay := requireExecutionForStep(t, run, delayID).Details.(automations.DelayExecutionDetails)
-		if _, succeeded := function.State.(automations.FunctionSucceeded); !succeeded {
-			t.Errorf("notification preceded retained Function/delay success: %#v", run)
-		}
-		if _, succeeded := delay.State.(automations.DelaySucceeded); !succeeded {
-			t.Errorf("notification preceded retained Function/delay success: %#v", run)
+		if !checkCommittedFunctionAndDelay(t, run, functionID, delayID) {
+			return rejected
 		}
 		return notifications.Evidence{Outcome: notifications.Accepted, Receipt: "sequence-receipt"}
 	})
@@ -217,6 +223,11 @@ func TestFunctionMixedSequenceCommitsEachKindBeforeAdvancing(t *testing.T) {
 	record = createRuntimeAutomation(t, service, definition)
 	run := admitDelayRun(t, service, record)
 	waitForRuns(t, service)
+
+	// Only parallelize the final history check. Under -race, competing fixtures
+	// can exhaust the worker join deadline across the 18 serial SQLite Step
+	// writes and two mid-Run history checks above.
+	t.Parallel()
 	retained := historyEntry(t, service, record.ID, string(run.ID)).(automations.Run)
 	want := []string{
 		string(first.Body.(automations.CommandStep).EntityID),
@@ -249,40 +260,63 @@ func TestFunctionMixedSequenceCommitsEachKindBeforeAdvancing(t *testing.T) {
 	}
 }
 
+func checkCommittedFunctionAndDelay(t *testing.T, run automations.Run, functionID, delayID automations.StepID) bool {
+	t.Helper()
+	functionStep, reachedFunction := executionForStep(run, functionID)
+	function, isFunction := functionStep.Details.(automations.FunctionExecutionDetails)
+	if _, succeeded := function.State.(automations.FunctionSucceeded); !reachedFunction || !isFunction || !succeeded {
+		t.Errorf("notification preceded retained Function %q success: %#v", functionID, functionStep)
+		return false
+	}
+	delayStep, reachedDelay := executionForStep(run, delayID)
+	delay, isDelay := delayStep.Details.(automations.DelayExecutionDetails)
+	if _, succeeded := delay.State.(automations.DelaySucceeded); !reachedDelay || !isDelay || !succeeded {
+		t.Errorf("notification preceded retained Delay %q success: %#v", delayID, delayStep)
+		return false
+	}
+	return true
+}
+
 func TestFunctionExecutionRejectsUnverifiableAndPreAdmissionEvidence(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name      string
 		configure func(*scriptedFunctions)
-		status    automations.RunStatus
+		rejection string
 	}{
-		{"missing Function", func(s *scriptedFunctions) { s.invokeErr = adapters.ErrFunctionNotFound }, automations.RunFailed},
-		{"contract changed", func(s *scriptedFunctions) { s.invokeErr = adapters.ErrFunctionContractChanged }, automations.RunFailed},
-		{"offline", func(s *scriptedFunctions) { s.invokeErr = adapters.ErrAdapterUnavailable }, automations.RunFailed},
-		{"catalog changed", func(s *scriptedFunctions) { s.invokeErr = adapters.ErrCatalogChanged }, automations.RunFailed},
-		{"admission closed", func(s *scriptedFunctions) { s.invokeErr = adapters.ErrFunctionAdmissionClosed }, automations.RunFailed},
-		{"persistence", func(s *scriptedFunctions) { s.invokeErr = adapters.ErrFunctionPersistence }, automations.RunInterrupted},
-		{"identity conflict", func(s *scriptedFunctions) { s.invokeErr = adapters.ErrInvocationIDConflict }, automations.RunInterrupted},
-		{"read failure", func(s *scriptedFunctions) { s.readErr = errors.New("read failed") }, automations.RunInterrupted},
-		{"missing", func(s *scriptedFunctions) { s.readErr = adapters.ErrInvocationNotFound }, automations.RunInterrupted},
+		{"missing Function", func(s *scriptedFunctions) { s.invokeErr = adapters.ErrFunctionNotFound }, "function_not_found"},
+		{"contract changed", func(s *scriptedFunctions) { s.invokeErr = adapters.ErrFunctionContractChanged }, "function_contract_changed"},
+		{"offline", func(s *scriptedFunctions) { s.invokeErr = adapters.ErrAdapterUnavailable }, "adapter_unavailable"},
+		{"catalog changed", func(s *scriptedFunctions) { s.invokeErr = adapters.ErrCatalogChanged }, "catalog_changed"},
+		{"admission closed", func(s *scriptedFunctions) { s.invokeErr = adapters.ErrFunctionAdmissionClosed }, "function_admission_closed"},
+		{"persistence", func(s *scriptedFunctions) { s.invokeErr = adapters.ErrFunctionPersistence }, ""},
+		{"identity conflict", func(s *scriptedFunctions) { s.invokeErr = adapters.ErrInvocationIDConflict }, ""},
+		{"persistence with retained success", func(s *scriptedFunctions) {
+			s.invokeErr, s.retainOnError = adapters.ErrFunctionPersistence, true
+		}, ""},
+		{"identity conflict with retained success", func(s *scriptedFunctions) {
+			s.invokeErr, s.retainOnError = adapters.ErrInvocationIDConflict, true
+		}, ""},
+		{"read failure", func(s *scriptedFunctions) { s.readErr = errors.New("read failed") }, ""},
+		{"missing", func(s *scriptedFunctions) { s.readErr = adapters.ErrInvocationNotFound }, ""},
 		{"ID", func(s *scriptedFunctions) {
 			s.changeRead = func(i *adapters.Invocation) { i.ID = "afi_01980000-0000-7000-8000-000000000099" }
-		}, automations.RunInterrupted},
+		}, ""},
 		{"Adapter", func(s *scriptedFunctions) {
 			s.changeRead = func(i *adapters.Invocation) { i.Route.AdapterID = "other" }
-		}, automations.RunInterrupted},
+		}, ""},
 		{"arguments", func(s *scriptedFunctions) {
 			s.changeRead = func(i *adapters.Invocation) { i.Arguments = json.RawMessage(`{"value":1}`) }
-		}, automations.RunInterrupted},
-		{"contract", func(s *scriptedFunctions) { s.changeRead = func(i *adapters.Invocation) { i.Function.TimeoutMS++ } }, automations.RunInterrupted},
-		{"nonterminal", func(s *scriptedFunctions) { s.changeRead = func(i *adapters.Invocation) { i.Completion = nil } }, automations.RunInterrupted},
+		}, ""},
+		{"contract", func(s *scriptedFunctions) { s.changeRead = func(i *adapters.Invocation) { i.Function.TimeoutMS++ } }, ""},
+		{"nonterminal", func(s *scriptedFunctions) { s.changeRead = func(i *adapters.Invocation) { i.Completion = nil } }, ""},
 		{"invalid result", func(s *scriptedFunctions) {
 			s.changeRead = func(i *adapters.Invocation) {
 				c := *i.Completion
 				c.Evidence = adapters.Succeeded{Result: json.RawMessage(`[]`)}
 				i.Completion = &c
 			}
-		}, automations.RunInterrupted},
+		}, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -298,7 +332,21 @@ func TestFunctionExecutionRejectsUnverifiableAndPreAdmissionEvidence(t *testing.
 			run := admitDelayRun(t, service, record)
 			waitForRuns(t, service)
 			got := historyEntry(t, service, record.ID, string(run.ID)).(automations.Run)
-			if automations.RunStateStatus(got.State) != test.status || len(stub.inputs) != 1 ||
+			if errors.Is(stub.invokeErr, adapters.ErrInvocationIDConflict) && stub.reads != 0 {
+				t.Fatalf("read conflicting invocation %d times", stub.reads)
+			}
+			if test.rejection != "" {
+				requireCompletion(t, got, automations.RunFailed, test.rejection)
+				function := requireExecutionForStep(t, got, "inspect").Details.(automations.FunctionExecutionDetails)
+				failed, ok := function.State.(automations.FunctionFailed)
+				rejected, admission := failed.Evidence.(automations.FunctionAdmissionRejected)
+				if !ok || !admission || rejected.ReasonCode != test.rejection {
+					t.Fatalf("retained Function rejection = %#v, want %s", function.State, test.rejection)
+				}
+			} else {
+				requireCompletion(t, got, automations.RunInterrupted, automations.FailureExecutorFault)
+			}
+			if len(stub.inputs) != 1 || len(got.Executions) != 1 ||
 				scripted.executionCount() != 0 ||
 				!service.AdmissionOpen() {
 				t.Fatalf("run=%#v calls=%d commands=%d", got, len(stub.inputs), scripted.executionCount())

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -22,10 +23,15 @@ func TestNormalizeAutomationDefinitionRejectsUnsupportedTriggerBodies(t *testing
 		"nil":                 nil,
 		"observation pointer": typedObservationTrigger(t),
 		"event pointer":       typedEntityEventTrigger(t),
-		"held pointer":        &automations.HeldStateTrigger{},
-		"cron pointer":        &automations.CronTrigger{Expression: "* * * * *"},
-		"typed nil":           (*automations.CronTrigger)(nil),
-		"embedded interface":  unsupportedTriggerBody{},
+		"held pointer": &automations.HeldStateTrigger{
+			EntityID: newEntityID(t), ForSeconds: 60,
+			Comparisons: []automations.ObservationComparison{{
+				Pointer: "/on", Operator: automations.ComparisonEqual, Operand: json.RawMessage(`true`),
+			}},
+		},
+		"cron pointer":       &automations.CronTrigger{Expression: "* * * * *"},
+		"typed nil":          (*automations.CronTrigger)(nil),
+		"embedded interface": unsupportedTriggerBody{},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -73,10 +79,6 @@ func TestNormalizeAutomationDefinitionRejectsMalformedTypedDefinitions(t *testin
 		mutate func(definition *automations.Definition)
 	}{
 		{"empty name", func(definition *automations.Definition) { definition.Name = "" }},
-		{
-			"unknown trigger kind",
-			func(definition *automations.Definition) { definition.Triggers[0].Body = unsupportedTriggerBody{} },
-		},
 		{"whitespace name", func(definition *automations.Definition) { definition.Name = "   " }},
 		{
 			"untrimmed name beyond bound",
@@ -320,16 +322,23 @@ func TestNormalizeAutomationDefinitionMatchesDecodedForm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decodedRaw, err := automations.EncodeDefinition(decoded)
+	if !reflect.DeepEqual(normalized, decoded) {
+		t.Fatalf("normalization changed decoded definition: %#v vs %#v", normalized, decoded)
+	}
+
+	typed := validDomainDefinition(t)
+	typed.Name = "  Button warms the office  "
+	body := typed.Triggers[0].Body.(automations.ObservationTrigger)
+	body.Dispositions = []devices.ObservationDisposition{devices.DispositionUnchanged, devices.DispositionApplied}
+	typed.Triggers[0].Body = body
+	direct, err := automations.NormalizeDefinition(typed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	normalizedRaw, err := automations.EncodeDefinition(normalized)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(decodedRaw) != string(normalizedRaw) {
-		t.Fatalf("direct normalization diverged:\n%s\n%s", decodedRaw, normalizedRaw)
+	got := direct.Triggers[0].Body.(automations.ObservationTrigger).Dispositions
+	want := decoded.Triggers[0].Body.(automations.ObservationTrigger).Dispositions
+	if direct.Name != decoded.Name || !slices.Equal(got, want) {
+		t.Fatalf("typed = %q %v, decoded = %q %v", direct.Name, got, decoded.Name, want)
 	}
 }
 
@@ -368,11 +377,14 @@ func TestNormalizeAutomationDefinitionOwnsCallerMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if dispositions[0] != devices.DispositionUnchanged || dispositions[1] != devices.DispositionApplied {
+		t.Fatalf("normalization reordered caller dispositions: %v", dispositions)
+	}
 	before, err := automations.EncodeDefinition(normalized)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dispositions[0] = devices.DispositionApplied
+	dispositions[0] = "invalid"
 	operand[1] = 'x'
 	parameters[2] = 'x'
 	definition.Triggers[0].Body = nil
@@ -415,6 +427,9 @@ func TestValidateAutomationDefinitionValidatesHeldStateEntityAndPointers(t *test
 	}
 	if len(stub.observationCalls) != 1 || stub.observationCalls[0] != triggerEntity {
 		t.Fatalf("held trigger reference calls = %v, want entity pointer validation", stub.observationCalls)
+	}
+	if !slices.Equal(stub.observationPointers, []string{"/on"}) {
+		t.Fatalf("held comparison pointers = %v", stub.observationPointers)
 	}
 	stub.observationError = devices.ErrAutomationTriggerSource
 	if _, err := automations.ValidateDefinition(

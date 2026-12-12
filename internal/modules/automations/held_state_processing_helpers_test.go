@@ -8,19 +8,22 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-type startupCutoffRepository struct {
+type factAdmissionProbe struct {
 	automations.Repository
 
-	cutoff time.Time
+	listCalls, admitCalls int
+	cutoff                time.Time
 }
 
-func (repository *startupCutoffRepository) AdmitDeviceFact(
-	ctx context.Context,
-	fact automations.DeviceFact,
-	snapshot devices.EntityStateSnapshot,
-	now time.Time,
-	startupAt time.Time,
+func (repository *factAdmissionProbe) ListEnabledAutomations(context.Context) ([]automations.Record, error) {
+	repository.listCalls++
+	return nil, nil
+}
+
+func (repository *factAdmissionProbe) AdmitDeviceFact(
+	_ context.Context, _ automations.DeviceFact, _ devices.EntityStateSnapshot, _ time.Time, startupAt time.Time,
 ) (automations.AdmissionResult, error) {
+	repository.admitCalls++
 	repository.cutoff = startupAt
-	return repository.Repository.AdmitDeviceFact(ctx, fact, snapshot, now, startupAt)
+	return automations.AdmissionResult{}, nil
 }

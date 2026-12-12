@@ -118,12 +118,16 @@ func TestReachedBranchMalformedStepsReturnNoDecision(t *testing.T) {
 			t.Fatalf("invalid prepared shape = %#v, %v", decision, err)
 		}
 	})
+	children := make([]Condition, 1)
+	cycle := Condition{ID: "cycle", Body: AllCondition{Children: children}}
+	children[0] = cycle
 	for _, root := range []Condition{
 		{ID: "state", Body: nil},
 		{ID: "not", Body: NotCondition{Child: Condition{}}},
-		{ID: "trigger", Body: nil},
+		{ID: "trigger", Body: TriggerCondition{}},
 		{ID: "empty", Body: AnyCondition{Children: nil}},
-		{ID: "unknown", Body: nil},
+		cycle,
+		{ID: "nested-any", Body: AnyCondition{Children: []Condition{{ID: "leaf", Body: nil}}}},
 		{ID: "nested", Body: AllCondition{Children: []Condition{{ID: "state", Body: nil}}}},
 	} {
 		t.Run(string(root.ID), func(t *testing.T) {

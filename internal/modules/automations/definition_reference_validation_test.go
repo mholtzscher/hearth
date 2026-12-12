@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
@@ -52,6 +54,9 @@ func checkDefinitionReferenceFailure(t *testing.T, reference string, cause error
 					1,
 					definition,
 				)
+			}
+			if reference == "entity_event" && len(stub.observationCalls) != 1 {
+				t.Fatalf("observation validation before event rejection = %v", stub.observationCalls)
 			}
 			if !errors.Is(err, cause) {
 				t.Fatalf("lost dependency error: %v", err)
@@ -104,7 +109,9 @@ func failingReferenceDefinition(
 		}
 		stub.observationError = cause
 	case "entity_event":
-		definition.Triggers[0].Body = automations.EntityEventTrigger{EntityID: entityID, EventName: "pressed"}
+		definition.Triggers = append(definition.Triggers, automations.Trigger{
+			ID: "press", Body: automations.EntityEventTrigger{EntityID: entityID, EventName: "pressed"},
+		})
 		stub.entityEventError = cause
 	case "literal_command":
 		stub.commandError = cause
@@ -149,4 +156,62 @@ func (repository *referenceValidationWrites) ReplaceAutomation(
 ) (automations.Record, error) {
 	repository.writes++
 	return automations.Record{}, errors.New("unexpected definition write")
+}
+
+func TestServiceCreateAutomationRejectsPointerOutsideCurrentObservationValue(t *testing.T) {
+	t.Parallel()
+	definition := validDomainDefinition(t)
+	observationBody := definition.Triggers[0].Body.(automations.ObservationTrigger)
+	observationBody.Comparisons[0].Pointer = "/state/value"
+	definition.Triggers[0].Body = observationBody
+	stub := &stubAutomationDevices{observationValue: devices.Value(`21600`)}
+	repository := &referenceValidationWrites{}
+	service := automations.NewService(repository, stub, automations.Dependencies{})
+
+	_, err := service.CreateAutomation(t.Context(), definition)
+	if !errors.Is(err, automations.ErrInvalidAutomation) {
+		t.Fatalf("error = %v, want ErrInvalidAutomation", err)
+	}
+	if repository.writes != 0 || !slices.Equal(stub.observationPointers, []string{"/state/value"}) {
+		t.Fatalf("writes = %d, pointers = %v", repository.writes, stub.observationPointers)
+	}
+	if !strings.Contains(err.Error(), "use an empty value_pointer for a scalar") {
+		t.Fatalf("error = %v, want scalar pointer guidance", err)
+	}
+}
+
+func TestServiceRequiresDeviceValidation(t *testing.T) {
+	t.Parallel()
+	repository := &referenceValidationWrites{}
+	service := automations.NewService(repository, nil, automations.Dependencies{})
+	_, err := service.CreateAutomation(t.Context(), validDomainDefinition(t))
+	if err == nil || errors.Is(err, automations.ErrInvalidAutomation) || repository.writes != 0 {
+		t.Fatalf(
+			"error = %v, writes = %d, want internal configuration failure before persistence",
+			err,
+			repository.writes,
+		)
+	}
+}
+
+func TestServiceCreateAutomationRejectsInvalidDefinition(t *testing.T) {
+	t.Parallel()
+	stub := &stubAutomationDevices{}
+	for name, validator := range map[string]automations.AutomationDevices{"configured": stub, "missing": nil} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			repository := &referenceValidationWrites{}
+			service := automations.NewService(repository, validator, automations.Dependencies{})
+			definition := validDomainDefinition(t)
+			definition.Steps = nil
+			_, err := service.CreateAutomation(t.Context(), definition)
+			if !errors.Is(err, automations.ErrInvalidAutomation) || repository.writes != 0 {
+				t.Fatalf("error = %v, writes = %d, want structural rejection", err, repository.writes)
+			}
+			if validator != nil && (len(stub.observationCalls)+len(stub.entityEventCalls)+
+				len(stub.commandCalls)+len(stub.conditionCalls) != 0) {
+				t.Fatalf("invalid definition reached Devices: %+v", stub)
+			}
+		})
+	}
 }

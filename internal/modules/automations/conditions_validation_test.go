@@ -98,10 +98,8 @@ func TestAutomationConditionTreeRejectsInvalidTypedTrees(t *testing.T) {
 	)
 	emptyGroup := conditionGroup(automations.ConditionAny)
 	pointerNot := automations.Condition{ID: "root", Body: &automations.NotCondition{Child: leaf}}
-	pointerState := automations.Condition{
-		ID:   "root",
-		Body: &automations.EntityStateCondition{EntityID: conditionEntity(1)},
-	}
+	state := leaf.Body.(automations.EntityStateCondition)
+	pointerState := automations.Condition{ID: "root", Body: &state}
 	cases := []struct {
 		name string
 		root automations.Condition
@@ -189,47 +187,29 @@ func TestAutomationConditionTreeRejectsInvalidTypedTrees(t *testing.T) {
 func TestNormalizeAutomationConditionsReturnsOwnedCopy(t *testing.T) {
 	t.Parallel()
 	operand := json.RawMessage(`{"a":1}`)
-	input := automations.Condition{ID: "root", Body: automations.AllCondition{Children: []automations.Condition{
+	age := conditionAge(60)
+	children := []automations.Condition{
 		{ID: "leaf", Body: automations.EntityStateCondition{
-			EntityID: conditionEntity(1), Pointer: "", Operator: automations.ComparisonEqual,
-			Operand: operand, MaxAgeSeconds: conditionAge(60),
+			EntityID: conditionEntity(1), Operator: automations.ComparisonEqual,
+			Operand: operand, MaxAgeSeconds: age,
 		}},
-	}}}
+	}
+	input := conditionGroup(automations.ConditionAll, children...)
 	normalized, err := automations.NormalizeConditions(input)
 	if err != nil {
 		t.Fatal(err)
 	}
 	operand[0] = '['
-	allBody := input.Body.(automations.AllCondition)
-	allBody.Children = nil
-	input.Body = allBody
-	input.Body = &automations.EntityStateCondition{EntityID: conditionEntity(2)}
-	if string(
-		normalized.Body.(automations.AllCondition).Children[0].Body.(automations.EntityStateCondition).Operand,
-	) != `{"a":1}` {
-		t.Fatalf(
-			"normalized operand changed with caller mutation: %s",
-			normalized.Body.(automations.AllCondition).Children[0].Body.(automations.EntityStateCondition).Operand,
-		)
+	copied := normalized.Body.(automations.AllCondition).Children
+	state := copied[0].Body.(automations.EntityStateCondition)
+	if string(state.Operand) != `{"a":1}` || state.EntityID != conditionEntity(1) ||
+		state.MaxAgeSeconds == nil || *state.MaxAgeSeconds != 60 {
+		t.Fatalf("normalized State = %#v", state)
 	}
-	if normalized.Body.(automations.AllCondition).Children[0].Body.(automations.EntityStateCondition).EntityID != conditionEntity(
-		1,
-	) {
-		t.Fatalf(
-			"normalized entity changed: %s",
-			normalized.Body.(automations.AllCondition).Children[0].Body.(automations.EntityStateCondition).EntityID,
-		)
-	}
-	allBody2 := normalized.Body.(automations.AllCondition)
-	allBody2.Children[0].ID = "mutated"
-	normalized.Body = allBody2
-	allBody3 := normalized.Body.(automations.AllCondition)
-	stateBody := allBody3.Children[0].Body.(automations.EntityStateCondition)
-	*stateBody.MaxAgeSeconds = 10
-	allBody3.Children[0].Body = stateBody
-	normalized.Body = allBody3
-	if normalized.Body.(automations.AllCondition).Children[0].ID != "mutated" {
-		t.Fatal("returned tree must be independent of the input")
+	copied[0].ID = "mutated"
+	*state.MaxAgeSeconds = 10
+	if children[0].ID != "leaf" || *age != 60 {
+		t.Fatalf("normalization shared storage: original ID = %q, age = %d", children[0].ID, *age)
 	}
 }
 

@@ -71,13 +71,22 @@ func TestPruneHistoryKeepsRunningRunsAndFactReceipts(t *testing.T) {
 	var once sync.Once
 	scripted.block = gate
 	scripted.onStart = func(devices.CommandInput) { once.Do(func() { close(started) }) }
+	release := sync.OnceFunc(func() {
+		close(gate)
+		waitForRuns(t, service)
+	})
+	defer release()
 	runningAutomation := createRuntimeAutomation(t, service, runtimeDefinitionFor(t, newEntityID(t)))
 	if _, err := service.StartManualRun(
 		ctx, automations.ManualRunInput{AutomationID: runningAutomation.ID},
 	); err != nil {
 		t.Fatal(err)
 	}
-	<-started
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("active Command did not start")
+	}
 
 	// A sweep one hour past the retention window makes the fixture's own
 	// terminal Run eligible while leaving the gated Run running.
@@ -102,12 +111,15 @@ func TestPruneHistoryKeepsRunningRunsAndFactReceipts(t *testing.T) {
 	if receipts != 1 {
 		t.Fatalf("matched-Fact receipts = %d, want 1", receipts)
 	}
-	if _, err := service.ReceiveDeviceFact(ctx, fact); err != nil {
-		t.Fatal(err)
+	replay, err := service.ReceiveDeviceFact(ctx, fact)
+	if err != nil || replay.DuplicateOutcomes != 1 || replay.StartedRuns != 0 {
+		t.Fatalf("post-prune replay = %#v, %v", replay, err)
 	}
-	if scripted.executionCount() != 2 {
-		t.Fatalf("executions = %d, want 2 (no post-prune re-execution)", scripted.executionCount())
+	if history := listHistory(t, service, factAutomation.ID); len(history) != 0 {
+		t.Fatalf("replay created history: %#v", history)
 	}
-	close(gate)
-	waitForRuns(t, service)
+	release()
+	if got := scripted.executionCount(); got != 2 {
+		t.Fatalf("executions = %d, want 2 (no post-prune re-execution)", got)
+	}
 }

@@ -8,12 +8,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humaecho"
 	"github.com/labstack/echo/v5"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/automations"
@@ -75,11 +77,45 @@ func assertFunctionSaveHTTP(t *testing.T, service *automations.Service, definiti
 	if err := json.Unmarshal(response.Body.Bytes(), &problem); err != nil {
 		t.Fatal(err)
 	}
-	if response.Code != 500 || problem["code"] != "internal_error" || problem["detail"] != "internal error" ||
-		len(problem) != 5 {
+	want := map[string]any{
+		"type": "about:blank", "title": "Internal Server Error", "status": float64(500),
+		"code": "internal_error", "detail": "internal error",
+	}
+	if response.Code != http.StatusInternalServerError || !reflect.DeepEqual(problem, want) {
 		t.Fatalf("not a safe internal problem: %d %s", response.Code, response.Body.String())
 	}
+	assertSaveProblemSchema(t, api, replace, problem)
 	assertFunctionSavePrivacy(t, response.Body.String(), logs.Bytes(), "automation.http_internal_failure")
+}
+
+func assertSaveProblemSchema(t *testing.T, api huma.API, replace bool, problem map[string]any) {
+	t.Helper()
+	raw, err := json.Marshal(api.OpenAPI())
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const base = "https://hearth.invalid/openapi"
+	compiler := jsonschema.NewCompiler()
+	if err = compiler.AddResource(base, document); err != nil {
+		t.Fatal(err)
+	}
+	operation := "~1automations/post"
+	if replace {
+		operation = "~1automations~1{automation_id}/put"
+	}
+	schema, err := compiler.Compile(
+		base + "#/paths/" + operation + "/responses/500/content/application~1problem+json/schema",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = schema.Validate(problem); err != nil {
+		t.Fatalf("problem violates published schema: %v", err)
+	}
 }
 
 func assertFunctionSaveMCP(t *testing.T, service *automations.Service, definition string, replace bool) {
@@ -114,17 +150,29 @@ func assertFunctionSaveMCP(t *testing.T, service *automations.Service, definitio
 	}
 	var wire struct {
 		Result struct {
-			IsError    bool           `json:"isError"`
-			Structured map[string]any `json:"structuredContent"`
+			Content    []map[string]string `json:"content"`
+			IsError    bool                `json:"isError"`
+			Structured map[string]any      `json:"structuredContent"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal([]byte(payload), &wire); err != nil {
 		t.Fatal(err)
 	}
-	if !wire.Result.IsError || wire.Result.Structured["failure_code"] != "internal_error" ||
-		wire.Result.Structured["message"] != "internal error" ||
-		len(wire.Result.Structured) != 2 {
+	want := map[string]any{"failure_code": "internal_error", "message": "internal error"}
+	if !wire.Result.IsError || !reflect.DeepEqual(wire.Result.Structured, want) {
 		t.Fatalf("not a safe internal MCP failure: %s", payload)
+	}
+	content := wire.Result.Content
+	if len(content) != 1 || len(content[0]) != 2 || content[0]["type"] != "text" {
+		t.Fatalf("unexpected MCP content: %s", payload)
+	}
+	var text map[string]any
+	if err := json.Unmarshal(
+		[]byte(content[0]["text"]),
+		&text,
+	); err != nil ||
+		!reflect.DeepEqual(text, wire.Result.Structured) {
+		t.Fatalf("MCP text disagrees with structured failure: %s", payload)
 	}
 	assertFunctionSavePrivacy(t, response.Body.String(), logs.Bytes(), "mcp.tool_internal_failure")
 }

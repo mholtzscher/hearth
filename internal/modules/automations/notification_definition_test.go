@@ -187,8 +187,8 @@ func TestNotificationDefinitionMessageAndIdentityBounds(t *testing.T) {
 	for _, body := range []automations.StepBody{
 		&automations.NotificationStep{DestinationID: notificationDestination, Title: literalText(""), Message: literalText("x")},
 		(*automations.NotificationStep)(nil),
-		automations.NotificationStep{DestinationID: notificationDestination, Title: literalText("\xff"), Message: literalText("x")},
-		automations.NotificationStep{DestinationID: notificationDestination, Title: literalText(""), Message: literalText("\xff")},
+		automations.NotificationStep{DestinationID: notificationDestination, Title: literalJSON("\"\xff\""), Message: literalText("x")},
+		automations.NotificationStep{DestinationID: notificationDestination, Title: literalText(""), Message: literalJSON("\"\xff\"")},
 	} {
 		definition := branchingFixture(t)
 		definition.Steps = []automations.Step{{ID: "notify", Body: body}}

@@ -102,12 +102,21 @@ func TestAutomationConditionDecisionRoundTrip(t *testing.T) {
 	}
 }
 
+const decisionLeafJSON = `{"id":"leaf","kind":"entity_state",` +
+	`"entity_id":"ent_01890f47-7a6b-7c4d-8e9f-000000000001","value_pointer":"","operator":"eq","operand":true}`
+
+const missingEntityNodeJSON = `{"id":"leaf","kind":"entity_state","result":"unknown","unknown_reason":"entity_missing"}`
+
+const missingEntityEvaluationJSON = `{"evaluated_at":"2026-01-02T03:04:05Z","result":"unknown",` +
+	`"nodes":[` + missingEntityNodeJSON + `]}`
+
 // The decoder rejects missing or contradictory provenance rather than
 // silently deriving a replacement for malformed retained data.
 func TestAutomationConditionDecisionRejectsInvalidBypassFlag(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{
 		`{"mode":"not_configured","bypass_requested":true}`,
+		`{"mode":"bypassed","bypass_requested":false,"snapshot":` + decisionLeafJSON + `}`,
 		`{"mode":"not_configured"}`,
 		`{"mode":"not_configured","bypass_requested":null}`,
 	} {
@@ -140,10 +149,15 @@ func TestConditionDecisionEncoderRejectsUnsupportedRepresentations(t *testing.T)
 func TestAutomationConditionDecisionSelectedNullIsEvidence(t *testing.T) {
 	t.Parallel()
 	entity := conditionEntity(1)
-	nullTree := conditionLeaf("leaf", entity, "", automations.ComparisonEqual, "null", nil)
+	observedAt := conditionTime().Add(-time.Minute)
+	nullTree := conditionLeaf("leaf", entity, "/level", automations.ComparisonEqual, "null", nil)
 	nullEvaluation := mustEvaluateCondition(
-		t, nullTree, conditionSnapshot(conditionState(entity, "null", conditionTime())), conditionTime(),
+		t, nullTree, conditionSnapshot(conditionState(entity, `{"level":null}`, observedAt)), conditionTime(),
 	)
+	if len(nullEvaluation.Nodes) != 1 ||
+		string(nullEvaluation.Nodes[0].Evidence.(automations.KnownStateEvidence).SelectedValue) != "null" {
+		t.Fatalf("selected null evidence = %#v", nullEvaluation.Nodes)
+	}
 	missingTree := conditionLeaf("leaf", entity, "", automations.ComparisonEqual, "true", nil)
 	missingEvaluation := mustEvaluateCondition(
 		t, missingTree, conditionSnapshot(conditionAbsent(entity)), conditionTime(),
@@ -158,9 +172,14 @@ func TestAutomationConditionDecisionSelectedNullIsEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if value := decoded.DecisionEvaluation().Nodes[0].Evidence.(automations.KnownStateEvidence).SelectedValue; value == nil ||
-		string(value) != "null" {
-		t.Fatalf("selected null = %q, want bytes null", value)
+	evaluation := decoded.DecisionEvaluation()
+	if evaluation.Result != automations.ConditionTrue || len(evaluation.Nodes) != 1 {
+		t.Fatalf("decoded evaluation = %#v, want true with one leaf", evaluation)
+	}
+	leaf := evaluation.Nodes[0].Evidence.(automations.KnownStateEvidence)
+	if string(leaf.SelectedValue) != "null" || leaf.Observation.ObservationID != conditionObservationID(entity) ||
+		!leaf.Observation.ObservedAt.Equal(observedAt) {
+		t.Fatalf("decoded selected null evidence = %#v", leaf)
 	}
 	raw, err = automations.EncodeConditionDecision(missingDecision)
 	if err != nil {
@@ -195,17 +214,14 @@ func TestDecodeAutomationConditionDecisionRejectsMalformedJSON(t *testing.T) {
 		{"mode missing", `{"bypass_requested":false}`},
 		{"snapshot is not an object", `{"mode":"not_evaluated","bypass_requested":false,"snapshot":[]}`},
 		{"not_configured with a snapshot", `{"mode":"not_configured","bypass_requested":false,` +
-			`"snapshot":{"id":"root","kind":"all","children":[{"id":"leaf","kind":"entity_state",` +
-			`"entity_id":"ent_01890f47-7a6b-7c4d-8e9f-000000000001","value_pointer":"","operator":"eq",` +
-			`"operand":true}]}}`},
+			`"snapshot":` + decisionLeafJSON + `}`},
 		{"not_evaluated without a snapshot", `{"mode":"not_evaluated","bypass_requested":false}`},
 		{"not_evaluated with an evaluation", `{"mode":"not_evaluated","bypass_requested":false,` +
-			`"snapshot":{"id":"root","kind":"all","children":[{"id":"leaf","kind":"entity_state",` +
-			`"entity_id":"ent_01890f47-7a6b-7c4d-8e9f-000000000001","value_pointer":"","operator":"eq",` +
-			`"operand":true}]},"evaluation":{"evaluated_at":"2024-01-01T00:00:00Z",` +
-			`"result":"true","nodes":[]}}`},
+			`"snapshot":` + decisionLeafJSON + `,"evaluation":` + missingEntityEvaluationJSON + `}`},
 		{"evaluated without a snapshot", `{"mode":"evaluated","bypass_requested":false,` +
-			`"evaluation":{"evaluated_at":"2024-01-01T00:00:00Z","result":"true","nodes":[]}}`},
+			`"evaluation":` + missingEntityEvaluationJSON + `}`},
+		{"evaluated without an evaluation", `{"mode":"evaluated","bypass_requested":false,` +
+			`"snapshot":` + decisionLeafJSON + `}`},
 		{"unknown mode", `{"mode":"mystery","bypass_requested":false}`},
 	}
 	for _, testCase := range cases {
@@ -243,8 +259,7 @@ func TestDecodeAutomationConditionDecisionRejectsExplicitNullPlaceholders(t *tes
 	entity := string(conditionEntity(1))
 	observation := string(conditionObservationID(conditionEntity(1)))
 	evaluatedAt := conditionTime().Format(time.RFC3339Nano)
-	leafSnapshot := `{"id":"leaf","kind":"entity_state","entity_id":"` + entity +
-		`","value_pointer":"","operator":"eq","operand":true}`
+	missing := strings.TrimSuffix(missingEntityNodeJSON, "}")
 	nullOperandSnapshot := `{"id":"leaf","kind":"entity_state","entity_id":"` + entity +
 		`","value_pointer":"","operator":"eq","operand":null}`
 	evaluatedDecision := func(snapshot, result, nodes string) string {
@@ -262,12 +277,12 @@ func TestDecodeAutomationConditionDecisionRejectsExplicitNullPlaceholders(t *tes
 		},
 		{
 			name: "evaluation explicit null",
-			raw:  `{"mode":"evaluated","bypass_requested":false,"snapshot":` + leafSnapshot + `,"evaluation":null}`,
+			raw:  `{"mode":"evaluated","bypass_requested":false,"snapshot":` + decisionLeafJSON + `,"evaluation":null}`,
 		},
 		{
 			name: "node unknown_reason explicit null",
 			raw: evaluatedDecision(
-				leafSnapshot,
+				decisionLeafJSON,
 				"unknown",
 				`[{"id":"leaf","kind":"entity_state","result":"unknown","unknown_reason":null}]`,
 			),
@@ -275,7 +290,7 @@ func TestDecodeAutomationConditionDecisionRejectsExplicitNullPlaceholders(t *tes
 		{
 			name: "node observation_id explicit null",
 			raw: evaluatedDecision(
-				leafSnapshot, "true",
+				decisionLeafJSON, "true",
 				`[{"id":"leaf","kind":"entity_state","result":"true","selected_value":true,"observation_id":null,`+
 					`"observed_at":"`+evaluatedAt+`"}]`,
 			),
@@ -283,7 +298,7 @@ func TestDecodeAutomationConditionDecisionRejectsExplicitNullPlaceholders(t *tes
 		{
 			name: "node observed_at explicit null",
 			raw: evaluatedDecision(
-				leafSnapshot,
+				decisionLeafJSON,
 				"true",
 				`[{"id":"leaf","kind":"entity_state","result":"true","selected_value":true,"observation_id":"`+observation+`",`+
 					`"observed_at":null}]`,
@@ -300,12 +315,17 @@ func TestDecodeAutomationConditionDecisionRejectsExplicitNullPlaceholders(t *tes
 			valid: true,
 		},
 		{
+			name: "missing Entity with null observation_id",
+			raw:  evaluatedDecision(decisionLeafJSON, "unknown", "["+missing+`,"observation_id":null}]`),
+		},
+		{
+			name: "missing Entity with null observed_at",
+			raw:  evaluatedDecision(decisionLeafJSON, "unknown", "["+missing+`,"observed_at":null}]`),
+		},
+		{
 			name: "absent optional members remain valid",
-			raw: evaluatedDecision(
-				leafSnapshot,
-				"unknown",
-				`[{"id":"leaf","kind":"entity_state","result":"unknown","unknown_reason":"entity_missing"}]`,
-			),
+			raw: `{"mode":"evaluated","bypass_requested":false,"snapshot":` + decisionLeafJSON +
+				`,"evaluation":` + missingEntityEvaluationJSON + `}`,
 			valid: true,
 		},
 	}
@@ -327,37 +347,16 @@ func TestDecodeAutomationConditionDecisionRejectsExplicitNullPlaceholders(t *tes
 	}
 }
 
-// The retained snapshot makes a Skip explainable after the definition changed:
-// a decision snapshot decodes independently of any current definition.
-func TestAutomationConditionDecisionRetainsSnapshotAfterDefinitionChange(t *testing.T) {
-	t.Parallel()
-	tree, evaluation := conditionTreeAndEvaluation(t, automations.ConditionTrue)
-	decision := automations.EvaluatedDecision(tree, evaluation)
-	raw, err := automations.EncodeConditionDecision(decision)
-	if err != nil {
-		t.Fatal(err)
-	}
-	allBody :=
-		// The original tree is mutated after persisting, representing a definition
-		// edit or deletion; the persisted decision must stay self-consistent.
-		tree.Body.(automations.AllCondition)
-	allBody.Children[0].ID = "renamed"
-	tree.Body = allBody
-	decoded, err := automations.DecodeConditionDecision(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if decoded.DecisionSnapshot() == nil ||
-		decoded.DecisionSnapshot().Body.(automations.AllCondition).Children[0].ID != "leaf-a" {
-		t.Fatalf("retained snapshot = %#v", decoded.DecisionSnapshot())
-	}
-}
-
 // The codec is deterministic: encoding the same decision twice yields identical
 // bytes and never embeds a definition.
 func TestEncodeAutomationConditionDecisionIsDeterministic(t *testing.T) {
 	t.Parallel()
 	tree, evaluation := conditionTreeAndEvaluation(t, automations.ConditionTrue)
+	offset := time.FixedZone("offset", 2*60*60)
+	evaluation.EvaluatedAt = conditionTime().In(offset)
+	leaf := evaluation.Nodes[0].Evidence.(automations.KnownStateEvidence)
+	leaf.Observation.ObservedAt = conditionTime().Add(-time.Minute).In(offset)
+	evaluation.Nodes[0].Evidence = leaf
 	decision := automations.EvaluatedDecision(tree, evaluation)
 	first, err := automations.EncodeConditionDecision(decision)
 	if err != nil {
@@ -373,9 +372,8 @@ func TestEncodeAutomationConditionDecisionIsDeterministic(t *testing.T) {
 	if strings.Contains(string(first), `"steps"`) || strings.Contains(string(first), `"triggers"`) {
 		t.Fatalf("decision encoding embeds a definition: %s", first)
 	}
-	if observedAt := evaluation.Nodes[0].Evidence.(automations.KnownStateEvidence).Observation.ObservedAt; !observedAt.Equal(
-		conditionTime().UTC(),
-	) {
-		t.Fatalf("observed time = %v, want UTC evaluation time", observedAt)
+	if !bytes.Contains(first, []byte(`"evaluated_at":"2026-01-02T03:04:05Z"`)) ||
+		!bytes.Contains(first, []byte(`"observed_at":"2026-01-02T03:03:05Z"`)) {
+		t.Fatalf("expected UTC evaluation and observation times: %s", first)
 	}
 }

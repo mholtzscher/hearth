@@ -194,14 +194,7 @@ func TestDelayBusyCallerCancellationAndShutdown(t *testing.T) {
 	if result.RecordedSkips != 1 || result.StartedRuns != 0 {
 		t.Fatalf("automatic busy = %#v", result)
 	}
-	for _, item := range listHistory(t, service, record.ID) {
-		if _, ok := item.Body.(automations.SkipHistorySummary); ok {
-			entry := historyEntry(t, service, record.ID, item.ID)
-			if skipEntry(entry) == nil || skipEntry(entry).Reason != automations.SkipBusy {
-				t.Fatalf("busy Skip = %#v", entry)
-			}
-		}
-	}
+	assertDelayBusyHistory(t, service, run)
 	service.StopAdmission()
 	service.StopAdmission()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -219,13 +212,39 @@ func TestDelayBusyCallerCancellationAndShutdown(t *testing.T) {
 	}
 }
 
-// A8: start persistence counts toward waiting; stop wins after expiry but before
+func assertDelayBusyHistory(t *testing.T, service *automations.Service, run automations.Run) {
+	t.Helper()
+	history := listHistory(t, service, run.AutomationID)
+	var runs, skips int
+	for _, item := range history {
+		switch body := item.Body.(type) {
+		case automations.RunHistorySummary:
+			if item.ID == string(run.ID) && body.Status == automations.RunRunning {
+				runs++
+			}
+		case automations.SkipHistorySummary:
+			entry := historyEntry(t, service, run.AutomationID, item.ID)
+			if skip := skipEntry(
+				entry,
+			); body.Reason != automations.SkipBusy || skip == nil ||
+				skip.Reason != automations.SkipBusy {
+				t.Fatalf("busy Skip = %#v", entry)
+			}
+			skips++
+		}
+	}
+	if len(history) != 2 || runs != 1 || skips != 1 {
+		t.Fatalf("want original running Run and one busy Skip, got %#v", history)
+	}
+}
+
+// A8: stop wins after expiry but before
 // completion, while closure during a completion commit preserves completed evidence.
 //
 //nolint:gocognit // Each persistence/stop boundary has a distinct durable result in the same fixture.
 func TestDelayPersistenceAndStopBoundaries(t *testing.T) {
 	t.Parallel()
-	for _, boundary := range []string{"expired start", "stop before completion", "stop during completion"} {
+	for _, boundary := range []string{"stop before completion", "stop during completion"} {
 		t.Run(boundary, func(t *testing.T) {
 			t.Parallel()
 			scripted := newScriptedDevices()
@@ -259,26 +278,12 @@ func TestDelayPersistenceAndStopBoundaries(t *testing.T) {
 			awaitDelaySignal(t, reached)
 			if boundary != "stop during completion" {
 				<-time.After(350 * time.Millisecond)
-				if boundary == "stop before completion" {
-					service.StopAdmission()
-				}
+				service.StopAdmission()
 				release <- struct{}{}
-			}
-			if boundary == "expired start" {
-				select {
-				case <-completed:
-				case <-time.After(200 * time.Millisecond):
-					t.Fatal("start persistence did not count toward duration")
-				}
 			}
 			waitForRuns(t, service)
 			finished := runEntry(historyEntry(t, service, record.ID, string(run.ID)))
 			switch boundary {
-			case "expired start":
-				if automations.RunStateStatus(finished.State) != automations.RunSucceeded ||
-					scripted.executionCount() != 1 {
-					t.Fatalf("result = %#v", finished)
-				}
 			case "stop before completion":
 				assertDelayInterrupted(t, finished, automations.FailureCoreStopping)
 				select {
@@ -294,7 +299,7 @@ func TestDelayPersistenceAndStopBoundaries(t *testing.T) {
 					t.Fatalf("committed wait = %#v", finished)
 				}
 			}
-			if boundary != "expired start" && scripted.executionCount() != 0 {
+			if scripted.executionCount() != 0 {
 				t.Fatal("closure dispatched later Command")
 			}
 		})

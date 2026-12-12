@@ -154,7 +154,7 @@ func TestDecodeAutomationDefinitionRejectsInvalidDocuments(t *testing.T) {
 
 	triggers := func(body string) string {
 		return fmt.Sprintf(
-			`{"name":"n","triggers":[%s],"steps":[{"kind":"command", "id":"s","entity_id":%q,"operation":"set","parameters":{}}]}`,
+			`{"enabled":true,"name":"n","triggers":[%s],"steps":[{"kind":"command", "id":"s","entity_id":%q,"operation":"set","parameters":{}}]}`,
 			body,
 			actionEntity,
 		)
@@ -167,11 +167,23 @@ func TestDecodeAutomationDefinitionRejectsInvalidDocuments(t *testing.T) {
 		)
 	}
 
+	withPointer := func(pointer string) string {
+		return triggers(observationTrigger(fmt.Sprintf(
+			`"comparisons":[{"value_pointer":%q,"operator":"eq","operand":1}]`, pointer,
+		)))
+	}
+	baseline := withPointer("/a")
+	for _, raw := range []string{valid, baseline, withPointer("/" + strings.Repeat("a", 255))} {
+		if _, err := decodeDefinition(t, raw); err != nil {
+			t.Fatalf("valid document: %v", err)
+		}
+	}
+
 	tests := []struct {
 		name string
 		raw  string
 	}{
-		{"unknown root field", `{"name":"n","enabled":true,"triggers":[],"steps":[],"extra":1}`},
+		{"unknown root field", strings.Replace(baseline, "{", `{"extra":1,`, 1)},
 		{
 			"unknown trigger field",
 			triggers(
@@ -184,7 +196,7 @@ func TestDecodeAutomationDefinitionRejectsInvalidDocuments(t *testing.T) {
 		{
 			"unknown step field",
 			fmt.Sprintf(
-				`{"name":"n","triggers":[%s],"steps":[{"kind":"command", "id":"s","entity_id":%q,"operation":"set","parameters":{},"extra":1}]}`,
+				`{"enabled":true,"name":"n","triggers":[%s],"steps":[{"kind":"command", "id":"s","entity_id":%q,"operation":"set","parameters":{},"extra":1}]}`,
 				observationTrigger(`"comparisons":[]`),
 				actionEntity,
 			),
@@ -278,7 +290,8 @@ func TestDecodeAutomationDefinitionRejectsInvalidDocuments(t *testing.T) {
 			"pointer trailing escape",
 			triggers(observationTrigger(`"comparisons":[{"value_pointer":"/trailing~","operator":"eq","operand":1}]`)),
 		},
-		{"pointer too long", triggers(observationTrigger(tooLongPointer()))},
+		{"257-byte pointer", withPointer("/" + strings.Repeat("a", 256))},
+		{"257-byte multibyte pointer", withPointer("/" + strings.Repeat("é", 128))},
 		{
 			"ordering operand not numeric",
 			triggers(observationTrigger(`"comparisons":[{"value_pointer":"/a","operator":"gt","operand":"twenty"}]`)),
@@ -294,11 +307,17 @@ func TestDecodeAutomationDefinitionRejectsInvalidDocuments(t *testing.T) {
 				`{"id":"t","kind":"observation","entity_id":"ent_not-a-uuid","dispositions":["applied"]}`,
 			),
 		},
-		{"no steps", fmt.Sprintf(`{"name":"n","triggers":[%s],"steps":[]}`, observationTrigger(`"comparisons":[]`))},
+		{
+			"no steps",
+			fmt.Sprintf(
+				`{"enabled":true,"name":"n","triggers":[%s],"steps":[]}`,
+				observationTrigger(`"comparisons":[]`),
+			),
+		},
 		{
 			"too many steps",
 			fmt.Sprintf(
-				`{"name":"n","triggers":[%s],"steps":[%s]}`,
+				`{"enabled":true,"name":"n","triggers":[%s],"steps":[%s]}`,
 				observationTrigger(`"comparisons":[]`),
 				tooManySteps(t, actionEntity),
 			),
@@ -306,7 +325,7 @@ func TestDecodeAutomationDefinitionRejectsInvalidDocuments(t *testing.T) {
 		{
 			"duplicate step ids",
 			fmt.Sprintf(
-				`{"name":"n","triggers":[%s],"steps":[{"kind":"command", "id":"s","entity_id":%q,"operation":"set","parameters":{}},{"kind":"command", "id":"s","entity_id":%q,"operation":"set","parameters":{}}]}`,
+				`{"enabled":true,"name":"n","triggers":[%s],"steps":[{"kind":"command", "id":"s","entity_id":%q,"operation":"set","parameters":{}},{"kind":"command", "id":"s","entity_id":%q,"operation":"set","parameters":{}}]}`,
 				observationTrigger(`"comparisons":[]`),
 				actionEntity,
 				actionEntity,
@@ -315,7 +334,7 @@ func TestDecodeAutomationDefinitionRejectsInvalidDocuments(t *testing.T) {
 		{
 			"bad step slug",
 			fmt.Sprintf(
-				`{"name":"n","triggers":[%s],"steps":[{"kind":"command", "id":"S","entity_id":%q,"operation":"set","parameters":{}}]}`,
+				`{"enabled":true,"name":"n","triggers":[%s],"steps":[{"kind":"command", "id":"S","entity_id":%q,"operation":"set","parameters":{}}]}`,
 				observationTrigger(`"comparisons":[]`),
 				actionEntity,
 			),
@@ -323,14 +342,14 @@ func TestDecodeAutomationDefinitionRejectsInvalidDocuments(t *testing.T) {
 		{
 			"parameters not an object",
 			fmt.Sprintf(
-				`{"name":"n","triggers":[%s],"steps":[{"kind":"command", "id":"s","entity_id":%q,"operation":"set","parameters":true}]}`,
+				`{"enabled":true,"name":"n","triggers":[%s],"steps":[{"kind":"command", "id":"s","entity_id":%q,"operation":"set","parameters":true}]}`,
 				observationTrigger(`"comparisons":[]`),
 				actionEntity,
 			),
 		},
 		{
 			"whitespace name",
-			`{"name":"   ","triggers":[` + observationTrigger(
+			`{"enabled":true,"name":"   ","triggers":[` + observationTrigger(
 				`"comparisons":[]`,
 			) + `],"steps":[{"kind":"command", "id":"s","entity_id":"` + string(
 				actionEntity,
@@ -339,7 +358,7 @@ func TestDecodeAutomationDefinitionRejectsInvalidDocuments(t *testing.T) {
 		{
 			"name too long",
 			fmt.Sprintf(
-				`{"name":%q,"triggers":[%s],"steps":[{"kind":"command", "id":"s","entity_id":%q,"operation":"set","parameters":{}}]}`,
+				`{"enabled":true,"name":%q,"triggers":[%s],"steps":[{"kind":"command", "id":"s","entity_id":%q,"operation":"set","parameters":{}}]}`,
 				tooLongName(),
 				observationTrigger(`"comparisons":[]`),
 				actionEntity,
@@ -351,7 +370,7 @@ func TestDecodeAutomationDefinitionRejectsInvalidDocuments(t *testing.T) {
 		{
 			"definition too large",
 			fmt.Sprintf(
-				`{"name":"n","triggers":[%s],"steps":[{"kind":"command", "id":"s","entity_id":%q,"operation":"set","parameters":{"value":%q}}]}`,
+				`{"enabled":true,"name":"n","triggers":[%s],"steps":[{"kind":"command", "id":"s","entity_id":%q,"operation":"set","parameters":{"value":%q}}]}`,
 				observationTrigger(`"comparisons":[]`),
 				actionEntity,
 				tooLongParameter(),
@@ -469,14 +488,6 @@ func tooManyComparisons() string {
 	return "[" + strings.Join(entries, ",") + "]"
 }
 
-// tooLongPointer renders one comparison with a 257-byte pointer.
-func tooLongPointer() string {
-	return fmt.Sprintf(
-		`"comparisons":[{"value_pointer":"/%s","operator":"eq","operand":1}]`,
-		strings.Repeat("a", 257),
-	)
-}
-
 func tooManyTriggers(t *testing.T, entity devices.EntityID) string {
 	t.Helper()
 	triggers := make([]string, 0, tooManyTriggersN)
@@ -546,6 +557,7 @@ func TestCronDefinitionRejectsUnrestrictedExpressions(t *testing.T) {
 		"@daily", "@every 1m", "TZ=UTC 0 7 * * *", "CRON_TZ=UTC 0 7 * * *",
 		"? 7 * * *", "0 7 * * ?", "0 7 * * L", "0 7 * * W", "0 7 * * MON#2",
 		"60 7 * * *", "0 24 * * *", "0 7 * * 7", "0 7 * * 0-7", "0 7 * * SAT-SUN",
+		"0 7 * * 1W", "0 7 * * FRI-MON",
 		"0 7 * * MONDAY", "0 7 * * XYZ", "*/0 7 * * *", "0 7 * * MON/0",
 		"/15 7 * * *", "+1 7 * * *", "-1 7 * * *", "0 7 * * +1",
 		"1,,2 7 * * *", ",1 7 * * *", "1, 7 * * *", "0 7 * * MON,,FRI",

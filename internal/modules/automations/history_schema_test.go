@@ -14,6 +14,9 @@ import (
 func TestHistorySchemaEvidenceVariants(t *testing.T) {
 	t.Parallel()
 	compiler := historySchemaCompiler(t)
+	const failedIf = `{"step_id":"if","sequence":0,"kind":"if","phase":"failed","started_at":"2026-10-04T10:00:00Z","completed_at":"2026-10-04T10:00:00Z","evidence":`
+	const unknown = `[{"evaluation":{"evaluated_at":"2026-10-04T10:00:00Z","result":"unknown","nodes":[{"id":"state","kind":"entity_state","result":"unknown","unknown_reason":"entity_missing"}]}}]`
+
 	for _, test := range []struct {
 		name, definition, value string
 		valid                   bool
@@ -30,12 +33,12 @@ func TestHistorySchemaEvidenceVariants(t *testing.T) {
 		{"manual with fact", "cause", `{"kind":"manual","fact":{}}`, false},
 		{"observation null predecessor", "cause", `{"kind":"device_fact","fact":{"family":"observation","fact_id":"fact_1","entity_id":"ent_1","emitted_at":"2026-10-04T10:00:00Z","observation_id":"obs_1","disposition":"applied","value":9007199254740993,"previous_value":null}}`, true},
 		{"event with observation value", "cause", `{"kind":"device_fact","fact":{"family":"entity_event","fact_id":"fact_1","entity_id":"ent_1","emitted_at":"2026-10-04T10:00:00Z","event_id":"evt_1","name":"pressed","value":null}}`, false},
-		{"if read error", "branchDecision", `{"position":0,"step_id":"if","kind":"if","evaluated_at":"2026-10-04T10:00:00Z","outcome":"error","failure_code":"branch_state_read_failed","evaluations":[]}`, true},
-		{"unknown failure mislabeled error", "branchDecision", `{"position":0,"step_id":"if","kind":"if","evaluated_at":"2026-10-04T10:00:00Z","outcome":"error","failure_code":"branch_condition_unknown","evaluations":[]}`, false},
-		{"if then with false root", "branchDecision", `{"position":0,"step_id":"if","kind":"if","evaluated_at":"2026-10-04T10:00:00Z","outcome":"then","evaluations":[{"evaluation":{"evaluated_at":"2026-10-04T10:00:00Z","result":"false","nodes":[{"id":"match","kind":"trigger","result":"false","matched_trigger_ids":[]}]}}]}`, false},
+		{"if read error", "execution", failedIf + `{"outcome":"error","failure_code":"branch_state_read_failed","evaluations":[]}}`, true},
+		{"unknown failure mislabeled error", "execution", failedIf + `{"outcome":"error","failure_code":"branch_condition_unknown","evaluations":[]}}`, false},
+		{"if unknown", "execution", failedIf + `{"outcome":"unknown","failure_code":"branch_condition_unknown","evaluations":` + unknown + `}}`, true},
+		{"read failure mislabeled unknown", "execution", failedIf + `{"outcome":"unknown","failure_code":"branch_state_read_failed","evaluations":` + unknown + `}}`, false},
 		{"admission with Trigger evidence", "admissionEvaluation", `{"evaluated_at":"2026-10-04T10:00:00Z","result":"false","nodes":[{"id":"match","kind":"trigger","result":"false","matched_trigger_ids":[]}]}`, false},
 		{"invalid Event name", "fact", `{"family":"entity_event","fact_id":"fact_1","entity_id":"ent_1","emitted_at":"2026-10-04T10:00:00Z","event_id":"evt_1","name":"Pressed.With Spaces"}`, false},
-		{"if selected branch", "branchDecision", `{"position":0,"step_id":"if","kind":"if","evaluated_at":"2026-10-04T10:00:00Z","outcome":"branch","selected_branch_id":"other","evaluations":[]}`, false},
 		{"running delay", "execution", `{"step_id":"wait","sequence":0,"kind":"delay","phase":"running","started_at":"2026-10-04T10:00:00Z","evidence":{}}`, true},
 		{"completed delay after clock rollback", "execution", `{"step_id":"wait","sequence":0,"kind":"delay","phase":"succeeded","started_at":"2026-10-04T10:00:00Z","completed_at":"2026-10-03T10:00:00Z","evidence":{}}`, true},
 		{"running delay with completion", "execution", `{"step_id":"wait","sequence":0,"kind":"delay","phase":"running","started_at":"2026-10-04T10:00:00Z","completed_at":"2026-10-04T10:00:00Z","evidence":{}}`, false},

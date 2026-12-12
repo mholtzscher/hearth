@@ -38,8 +38,13 @@ func TestFunctionDefinitionNestedExactRoundTrip(t *testing.T) {
 	t.Parallel()
 	definition := branchingFixture(t)
 	command := definition.Steps[0]
+	const nestedArguments = `{"value":9007199254740995}`
+	nested := functionNode(t, "then")
+	function := nested.Body.(automations.FunctionStep)
+	function.Arguments = literalJSON(nestedArguments)
+	nested.Body = function
 	definition.Steps = []automations.Step{functionNode(t, "top"), {ID: "if", Body: automations.IfStep{
-		Conditions: triggerPredicate("a"), Then: []automations.Step{functionNode(t, "then")},
+		Conditions: triggerPredicate("a"), Then: []automations.Step{nested},
 		Else: []automations.Step{command}}}}
 	raw, err := automations.EncodeDefinition(definition)
 	if err != nil {
@@ -48,6 +53,10 @@ func TestFunctionDefinitionNestedExactRoundTrip(t *testing.T) {
 	decoded, err := automations.DecodeDefinition(raw)
 	if err != nil {
 		t.Fatal(err)
+	}
+	then := decoded.Steps[1].Body.(automations.IfStep).Then[0].Body.(automations.FunctionStep)
+	if got := string(literalBytes(then.Arguments)); got != nestedArguments {
+		t.Fatalf("nested arguments = %s, want %s", got, nestedArguments)
 	}
 	encoded, err := automations.EncodeDefinition(decoded)
 	if err != nil || !bytes.Equal(raw, encoded) || !bytes.Contains(encoded, []byte(`9007199254740993`)) {
@@ -109,9 +118,12 @@ func TestFunctionDefinitionStructuralBounds(t *testing.T) {
 	}
 	definition.Steps = []automations.Step{functionNode(t, "huge")}
 	body := definition.Steps[0].Body.(automations.FunctionStep)
-	body.Arguments = literalJSON(`{"value":"` + strings.Repeat("x", 131072) + `"}`)
-	definition.Steps[0].Body = body
-	if _, err := automations.NormalizeDefinition(definition); err == nil {
-		t.Fatal("oversized arguments accepted")
+	const maxArgumentBytes = 65536
+	for _, size := range []int{maxArgumentBytes, maxArgumentBytes + 1} {
+		body.Arguments = literalJSON(`{"value":"` + strings.Repeat("x", size-len(`{"value":""}`)) + `"}`)
+		definition.Steps[0].Body = body
+		if _, err := automations.NormalizeDefinition(definition); (err == nil) != (size == maxArgumentBytes) {
+			t.Fatalf("%d-byte Function arguments: %v", size, err)
+		}
 	}
 }

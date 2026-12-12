@@ -14,7 +14,7 @@ func TestHeldStateDefinitionRoundTripAndStrictValidation(t *testing.T) {
 	entity := newEntityID(t)
 	raw := json.RawMessage(
 		`{"name":"Held light","enabled":true,"triggers":[{"id":"held","kind":"held_state","entity_id":"` +
-			string(entity) + `","comparisons":[{"value_pointer":"","operator":"eq","operand":true}],` +
+			string(entity) + `","comparisons":[{"value_pointer":"/active","operator":"eq","operand":true}],` +
 			`"for_seconds":60}],"steps":[{"kind":"command", "id":"step","entity_id":"` +
 			string(entity) + `","operation":"set","parameters":{}}]}`,
 	)
@@ -22,10 +22,20 @@ func TestHeldStateDefinitionRoundTripAndStrictValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := definition.Triggers[0].Body.(automations.HeldStateTrigger); got.ForSeconds != 60 ||
-		got.Comparisons[0].Operand == nil {
-		t.Fatalf("decoded held trigger = %#v", got)
+	checkTrigger := func(trigger automations.Trigger) {
+		t.Helper()
+		got, ok := trigger.Body.(automations.HeldStateTrigger)
+		if !ok || trigger.Kind() != automations.TriggerKindHeldState || got.EntityID != entity ||
+			got.ForSeconds != 60 || len(got.Comparisons) != 1 {
+			t.Fatalf("held trigger = %#v", trigger)
+		}
+		comparison := got.Comparisons[0]
+		if comparison.Pointer != "/active" || comparison.Operator != automations.ComparisonEqual ||
+			string(comparison.Operand) != "true" {
+			t.Fatalf("held comparison = %#v", comparison)
+		}
 	}
+	checkTrigger(definition.Triggers[0])
 	encoded, err := automations.EncodeDefinition(definition)
 	if err != nil {
 		t.Fatal(err)
@@ -34,10 +44,7 @@ func TestHeldStateDefinitionRoundTripAndStrictValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decoded.Triggers[0].Kind() != automations.TriggerKindHeldState ||
-		decoded.Triggers[0].Body.(automations.HeldStateTrigger).ForSeconds != 60 {
-		t.Fatalf("round-trip trigger = %#v", decoded.Triggers[0])
-	}
+	checkTrigger(decoded.Triggers[0])
 	for _, invalid := range []string{
 		`"for_seconds":1.5`, `"for_seconds":0`, `"for_seconds":2592001`,
 		`"for_seconds":60,"event_name":"press"`, `"comparisons":[]`,
@@ -51,13 +58,21 @@ func TestHeldStateDefinitionRoundTripAndStrictValidation(t *testing.T) {
 		case `"for_seconds":60,"event_name":"press"`:
 			bad = replaceHeldField(bad, `"for_seconds":60`, invalid)
 		case `"comparisons":[]`:
-			bad = replaceHeldField(bad, `"comparisons":[{"value_pointer":"","operator":"eq","operand":true}]`, invalid)
+			bad = replaceHeldField(
+				bad,
+				`"comparisons":[{"value_pointer":"/active","operator":"eq","operand":true}]`,
+				invalid,
+			)
 		case `"unknown":true`:
 			bad = replaceHeldField(bad, `"for_seconds":60`, `"for_seconds":60,"unknown":true`)
 		case `"comparisons":[{"value_pointer":"bad","operator":"eq","operand":true}]`:
-			bad = replaceHeldField(bad, `"value_pointer":""`, `"value_pointer":"bad"`)
+			bad = replaceHeldField(bad, `"value_pointer":"/active"`, `"value_pointer":"bad"`)
 		case "MISSING_COMPARISONS":
-			bad = replaceHeldField(bad, `,"comparisons":[{"value_pointer":"","operator":"eq","operand":true}]`, "")
+			bad = replaceHeldField(
+				bad,
+				`,"comparisons":[{"value_pointer":"/active","operator":"eq","operand":true}]`,
+				"",
+			)
 		}
 		if _, err = automations.DecodeDefinition(json.RawMessage(bad)); err == nil {
 			t.Errorf("DecodeDefinition accepted invalid held trigger %s", bad)

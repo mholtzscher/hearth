@@ -3,6 +3,7 @@ package automations_test
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -190,16 +191,16 @@ func TestValidateAndMatchScheduledTriggersGroupsInDefinitionOrderWithoutCrossPro
 		definition.Triggers,
 		automations.Trigger{ID: "monday", Body: automations.CronTrigger{Expression: "0 7 * * MON"}},
 		automations.Trigger{ID: "friday", Body: automations.CronTrigger{Expression: "0 9 * * FRI"}},
-		automations.Trigger{ID: "quarter", Body: automations.CronTrigger{Expression: "*/15 * * * *"}},
+		automations.Trigger{ID: "every_quarter", Body: automations.CronTrigger{Expression: "*/15 * * * *"}},
 	)
 	for _, test := range []struct {
 		utc  string
 		want []automations.TriggerID
 	}{
-		{"2026-10-02T07:00:00Z", []automations.TriggerID{"quarter"}},
-		{"2026-10-02T09:00:00Z", []automations.TriggerID{"friday", "quarter"}},
-		{"2026-10-05T07:00:00Z", []automations.TriggerID{"monday", "quarter"}},
-		{"2026-10-05T09:00:00Z", []automations.TriggerID{"quarter"}},
+		{"2026-10-02T07:00:00Z", []automations.TriggerID{"every_quarter"}},
+		{"2026-10-02T09:00:00Z", []automations.TriggerID{"friday", "every_quarter"}},
+		{"2026-10-05T07:00:00Z", []automations.TriggerID{"monday", "every_quarter"}},
+		{"2026-10-05T09:00:00Z", []automations.TriggerID{"every_quarter"}},
 	} {
 		minute, err := time.Parse(time.RFC3339, test.utc)
 		if err != nil {
@@ -235,6 +236,14 @@ func TestValidateAndMatchScheduledTriggersRejectsInvalidInputs(t *testing.T) {
 		}},
 		{"definition", minute, time.UTC, func(d *automations.Definition) { d.Steps = nil }},
 		{"family", minute, time.UTC, func(d *automations.Definition) { d.Triggers[0].Body = typedObservationTrigger(t) }},
+		{"oversized definition", minute, time.UTC, func(d *automations.Definition) {
+			command := d.Steps[0].Body.(automations.CommandStep)
+			// Each literal fits the 64 KiB value limit; together they exceed 128 KiB.
+			command.Parameters = literalJSON(`{"value":"` + strings.Repeat("a", 48*1024) + `"}`)
+			d.Steps = []automations.Step{
+				{ID: "first", Body: command}, {ID: "second", Body: command}, {ID: "third", Body: command},
+			}
+		}},
 		{"duplicate IDs", minute, time.UTC, func(d *automations.Definition) { d.Triggers = append(d.Triggers, d.Triggers[0]) }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -246,6 +255,13 @@ func TestValidateAndMatchScheduledTriggersRejectsInvalidInputs(t *testing.T) {
 			_, err := automations.ValidateAndMatchScheduledTriggers(definition, test.at, test.location)
 			if !errors.Is(err, automations.ErrInvalidAutomation) {
 				t.Fatalf("error = %v, want invalid automation", err)
+			}
+			if test.mutate == nil {
+				prepared := storedCronDefinition(t, "* * * * *")
+				_, err = automations.MatchPreparedScheduledTriggers(prepared, test.at, test.location)
+				if !errors.Is(err, automations.ErrInvalidAutomation) {
+					t.Fatalf("prepared match error = %v, want invalid automation", err)
+				}
 			}
 		})
 	}

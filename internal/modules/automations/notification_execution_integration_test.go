@@ -45,10 +45,11 @@ func TestNotificationExecutionOutcomesGateNextCommand(t *testing.T) {
 			dependencies := runtimeTestDependencies()
 			dependencies.Notifications = fixture.service
 			devices := newScriptedDevices()
+			recorder := &runCompletionRecorder{}
 			repo := automationssqlite.NewAutomationRepository(
 				fixture.database,
 				dependencies,
-				automations.DiscardRunCompleted,
+				recorder.completed,
 			)
 			service := automations.NewService(repo, devices, dependencies)
 			record := createRuntimeAutomation(t, service, notificationRuntimeDefinition(t, fixture.destination.ID, 1))
@@ -75,6 +76,7 @@ func TestNotificationExecutionOutcomesGateNextCommand(t *testing.T) {
 					t.Fatalf("accepted state=%#v", entry.State)
 				}
 			} else {
+				recorder.requireFailure(t, run.ID, evidence.ReasonCode)
 				failed, ok := entry.State.(automations.NotificationFailed)
 				attemptFailure, evidenceOK := failed.Evidence.(automations.NotificationAttemptFailed)
 				if !ok || !evidenceOK || attemptFailure.Outcome != evidence.Outcome ||
@@ -151,7 +153,7 @@ func TestNotificationReconciliationRejectsUnverifiableEvidence(t *testing.T) {
 	for _, fault := range []string{"missing", "read failure", "ID", "destination", "title", "message", "nonterminal", "invalid outcome", "invalid reason", "accepted return rejected row", "Send error accepted row", "completion conflict accepted row"} {
 		t.Run(fault, func(t *testing.T) {
 			t.Parallel()
-			var sends atomic.Int32
+			var sends, calls atomic.Int32
 			fixture := newNotificationFixture(t, func(context.Context, notifications.Attempt) notifications.Evidence {
 				sends.Add(1)
 				if fault == "accepted return rejected row" {
@@ -188,6 +190,7 @@ func TestNotificationReconciliationRejectsUnverifiableEvidence(t *testing.T) {
 				return attempt, nil
 			}
 			seam.send = func(ctx context.Context, in notifications.SendInput) (notifications.Attempt, error) {
+				calls.Add(1)
 				attempt, err := fixture.service.Send(ctx, in)
 				if fault == "Send error accepted row" {
 					return notifications.Attempt{}, notifications.ErrPersistence
@@ -222,14 +225,27 @@ func TestNotificationReconciliationRejectsUnverifiableEvidence(t *testing.T) {
 			want, commands := automations.RunInterrupted, 0
 			if fault == "accepted return rejected row" {
 				want = automations.RunFailed
+				entry := requireNotificationExecution(t, got, "notify")
+				failed, ok := entry.State.(automations.NotificationFailed)
+				rejected, retained := failed.Evidence.(automations.NotificationAttemptFailed)
+				if !ok || !retained || rejected.Outcome != notifications.Rejected ||
+					rejected.ReasonCode != "provider_rejected" {
+					t.Fatalf("retained rejection = %#v", entry.State)
+				}
 			}
 			if fault == "Send error accepted row" {
 				want, commands = automations.RunSucceeded, 1
 			}
 			if automations.RunStateStatus(got.State) != want || scripted.executionCount() != commands ||
-				sends.Load() != 1 ||
+				calls.Load() != 1 || sends.Load() != 1 ||
 				!service.AdmissionOpen() {
-				t.Fatalf("Run=%#v sends=%d Commands=%d", got, sends.Load(), scripted.executionCount())
+				t.Fatalf(
+					"Run=%#v calls=%d sends=%d Commands=%d",
+					got,
+					calls.Load(),
+					sends.Load(),
+					scripted.executionCount(),
+				)
 			}
 			if want == automations.RunInterrupted {
 				entry := requireNotificationExecution(t, got, "notify")

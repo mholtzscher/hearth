@@ -4,7 +4,6 @@ package automations_test
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -71,7 +70,15 @@ func TestReceiveDeviceFactStaleBeforeBusy(t *testing.T) {
 	if _, err := service.ReceiveDeviceFact(ctx, fresh); err != nil {
 		t.Fatal(err)
 	}
-	<-started
+	defer func() {
+		close(gate)
+		waitForRuns(t, service)
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first Command did not start")
+	}
 
 	stale := newObservationFact(t, entity, runtimeTestNow.Add(-31*time.Second))
 	outcome, err := service.ReceiveDeviceFact(ctx, stale)
@@ -85,15 +92,7 @@ func TestReceiveDeviceFactStaleBeforeBusy(t *testing.T) {
 	if len(history) != 2 {
 		t.Fatalf("history entries = %d, want run and skip", len(history))
 	}
-	var skip automations.HistorySummary
-	for _, summary := range history {
-		if _, ok := summary.Body.(automations.SkipHistorySummary); ok {
-			skip = summary
-		}
-	}
-	if skip.Body.(automations.SkipHistorySummary).Reason != automations.SkipStaleFact {
-		t.Fatalf("stale skip = %#v", skip)
-	}
+	skip := requireFactSkip(t, history, stale.FactID, automations.SkipStaleFact)
 	entry := historyEntry(t, service, record.ID, skip.ID)
 	if skipEntry(entry) == nil || skipEntry(entry).Reason != automations.SkipStaleFact {
 		t.Fatalf("skip detail = %#v", entry)
@@ -101,50 +100,33 @@ func TestReceiveDeviceFactStaleBeforeBusy(t *testing.T) {
 	if len(skipEntry(entry).MatchedTriggers) != 1 || skipEntry(entry).MatchedTriggers[0].ID != "trigger" {
 		t.Fatalf("skip matched triggers = %#v", skipEntry(entry).MatchedTriggers)
 	}
-	close(gate)
-	waitForRuns(t, service)
+
+	busy := newObservationFact(t, entity, runtimeTestNow)
+	outcome, err = service.ReceiveDeviceFact(ctx, busy)
+	if err != nil || outcome.RecordedSkips != 1 || outcome.StartedRuns != 0 {
+		t.Fatalf("busy admission outcome = %#v, %v", outcome, err)
+	}
+	history = listHistory(t, service, record.ID)
+	if len(history) != 3 {
+		t.Fatalf("history entries = %d, want run and two skips", len(history))
+	}
+	requireFactSkip(t, history, busy.FactID, automations.SkipBusy)
 }
 
-// A fresh Fact matching a busy Automation records a Skip, not another Run.
-func TestReceiveDeviceFactBusyRecordsSkip(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	scripted := newScriptedDevices()
-	gate := make(chan struct{})
-	started := make(chan struct{})
-	var once sync.Once
-	scripted.block = gate
-	scripted.onStart = func(devices.CommandInput) { once.Do(func() { close(started) }) }
-	service, _ := newRuntimeService(t, scripted, runtimeTestDependencies())
-	entity := newEntityID(t)
-	createRuntimeAutomation(t, service, runtimeDefinitionFor(t, entity))
-
-	if _, err := service.ReceiveDeviceFact(
-		ctx, newObservationFact(t, entity, runtimeTestNow),
-	); err != nil {
-		t.Fatal(err)
+func requireFactSkip(
+	t *testing.T, history []automations.HistorySummary, factID devices.DeviceFactID, reason automations.SkipReason,
+) automations.HistorySummary {
+	t.Helper()
+	for _, summary := range history {
+		cause, ok := summary.Cause.(automations.DeviceFactCause)
+		if !ok || automations.FactID(cause.Fact) != factID {
+			continue
+		}
+		if summary.Body != (automations.SkipHistorySummary{Reason: reason}) {
+			t.Fatalf("Fact %s history = %#v, want skip %s", factID, summary, reason)
+		}
+		return summary
 	}
-	<-started
-	outcome, err := service.ReceiveDeviceFact(
-		ctx, newObservationFact(t, entity, runtimeTestNow),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if outcome.RecordedSkips != 1 || outcome.StartedRuns != 0 {
-		t.Fatalf("busy admission outcome = %#v", outcome)
-	}
-	close(gate)
-	waitForRuns(t, service)
-}
-
-// Contradictory Fact families must return ErrInvalidDeviceFact without writes.
-func TestReceiveDeviceFactRejectsMalformedFact(t *testing.T) {
-	t.Parallel()
-	service, _ := newRuntimeService(t, newScriptedDevices(), runtimeTestDependencies())
-	if _, err := service.ReceiveDeviceFact(context.Background(), automations.ObservationFact{
-		FactID: "fct_not-canonical",
-	}); !errors.Is(err, automations.ErrInvalidDeviceFact) {
-		t.Fatalf("malformed fact error = %v, want ErrInvalidDeviceFact", err)
-	}
+	t.Fatalf("missing %s skip for Fact %s", reason, factID)
+	return automations.HistorySummary{}
 }
