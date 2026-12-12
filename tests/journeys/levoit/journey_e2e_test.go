@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,10 +17,8 @@ import (
 	"time"
 
 	levoitapp "github.com/mholtzscher/hearth/adapters/levoit/app"
-	"github.com/mholtzscher/hearth/internal/app/hearthd"
 	devicesapi "github.com/mholtzscher/hearth/internal/modules/devices/httpapi"
-	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
-	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
+	"github.com/mholtzscher/hearth/tests/journeys/internal/coretest"
 )
 
 // journeyTransport sends the vendor calls to the synthetic provider and keeps
@@ -149,7 +146,7 @@ func (f *cloudFixture) RoundTrip(request *http.Request) (*http.Response, error) 
 
 func TestLevoitCompanionCoreJourney(t *testing.T) {
 	t.Setenv("HEARTH_OPENAI_API_KEY", "synthetic-unused-model-key")
-	base, natsURL := startCore(t)
+	base, natsURL := coretest.Start(t)
 	credentials := filepath.Join(t.TempDir(), "credentials.json")
 	if err := os.WriteFile(
 		credentials,
@@ -316,43 +313,6 @@ func assertSensorStateUntouched(t *testing.T, base string, entities []devicesapi
 			t.Fatal("optimistic controls changed sensor State or availability")
 		}
 	}
-}
-
-func startCore(t *testing.T) (string, string) {
-	t.Helper()
-	broker := natstest.StartServer(t)
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	if err = listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	database := dbtest.MigratedPath(t)
-	go func() {
-		done <- hearthd.Run(ctx, hearthd.Config{HouseholdTimezone: "UTC", HTTPAddr: address,
-			NATSURL: broker.ClientURL(), SQLitePath: database}, slog.New(slog.DiscardHandler))
-	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case runErr := <-done:
-			if runErr != nil {
-				t.Error(runErr)
-			}
-		case <-time.After(20 * time.Second):
-			t.Error("Core did not join")
-		}
-	})
-	base := "http://" + address
-	waitCondition(t, func() bool {
-		status, _, requestErr := coreRequest(t.Context(), base, http.MethodGet, "/readyz", "")
-		return requestErr == nil && status == http.StatusOK
-	})
-	return base, broker.ClientURL()
 }
 
 func startCompanion(t *testing.T, config levoitapp.Config, transport http.RoundTripper) (context.CancelFunc, func()) {

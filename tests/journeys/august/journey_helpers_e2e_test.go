@@ -8,16 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	augustapp "github.com/mholtzscher/hearth/adapters/august/app"
-	"github.com/mholtzscher/hearth/internal/app/hearthd"
-	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
-	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 )
 
 // journeyTransport sends the vendor calls to the synthetic provider and keeps
@@ -49,43 +45,6 @@ func installProviderTransport(t *testing.T, provider http.RoundTripper) {
 	previous := http.DefaultTransport
 	http.DefaultTransport = journeyTransport{previous: previous, provider: provider}
 	t.Cleanup(func() { http.DefaultTransport = previous })
-}
-
-func startCore(t *testing.T) (string, string) {
-	t.Helper()
-	broker := natstest.StartServer(t)
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	if err = listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	database := dbtest.MigratedPath(t)
-	go func() {
-		done <- hearthd.Run(ctx, hearthd.Config{HouseholdTimezone: "UTC", HTTPAddr: address,
-			NATSURL: broker.ClientURL(), SQLitePath: database}, slog.New(slog.DiscardHandler))
-	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case runErr := <-done:
-			if runErr != nil {
-				t.Error(runErr)
-			}
-		case <-time.After(20 * time.Second):
-			t.Error("Core did not join")
-		}
-	})
-	base := "http://" + address
-	waitCondition(t, func() bool {
-		status, _, requestErr := coreRequest(t.Context(), base, http.MethodGet, "/readyz", "")
-		return requestErr == nil && status == http.StatusOK
-	})
-	return base, broker.ClientURL()
 }
 
 func startCompanion(t *testing.T, config augustapp.Config, transport http.RoundTripper) (context.CancelFunc, func()) {

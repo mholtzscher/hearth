@@ -15,6 +15,7 @@ import (
 
 	augustapp "github.com/mholtzscher/hearth/adapters/august/app"
 	devicesapi "github.com/mholtzscher/hearth/internal/modules/devices/httpapi"
+	"github.com/mholtzscher/hearth/tests/journeys/internal/coretest"
 )
 
 const journeyID = "11111111111111111111111111111111"
@@ -81,7 +82,7 @@ func TestMonitoringCoreJourney(
 	t *testing.T,
 ) {
 	t.Setenv("HEARTH_OPENAI_API_KEY", "synthetic-unused-model-key")
-	base, natsURL := startCore(t)
+	base, natsURL := coretest.Start(t)
 	path := filepath.Join(t.TempDir(), "credentials.json")
 	if err := os.WriteFile(
 		path,

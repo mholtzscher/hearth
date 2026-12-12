@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,11 +19,9 @@ import (
 	"gopkg.in/yaml.v3"
 
 	accuweatherapp "github.com/mholtzscher/hearth/adapters/accuweather/app"
-	"github.com/mholtzscher/hearth/internal/app/hearthd"
 	adaptersapi "github.com/mholtzscher/hearth/internal/modules/adapters/httpapi"
 	devicesapi "github.com/mholtzscher/hearth/internal/modules/devices/httpapi"
-	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
-	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
+	"github.com/mholtzscher/hearth/tests/journeys/internal/coretest"
 )
 
 const (
@@ -74,7 +71,7 @@ func TestAllergyCompanionCoreJourney(t *testing.T) {
 	t.Setenv(accuweatherapp.APIKeyVariable, syntheticAPIKey)
 	var withoutMold atomic.Bool
 	installProviderTransport(t, allergyProviderFixture(t, &withoutMold))
-	coreURL, brokerURL := startAllergyCore(t)
+	coreURL, brokerURL := coretest.Start(t)
 	config := journeyConfig(t, brokerURL)
 
 	stop, join := startAllergyCompanion(t, config)
@@ -251,43 +248,6 @@ func assertNoAllergyFunctions(t *testing.T, coreURL, adapterID string) {
 
 func allergyResponse(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
-}
-
-func startAllergyCore(t *testing.T) (string, string) {
-	t.Helper()
-	broker := natstest.StartServer(t)
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	if err = listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	databasePath := dbtest.MigratedPath(t)
-	go func() {
-		done <- hearthd.Run(ctx, hearthd.Config{HouseholdTimezone: "UTC", HTTPAddr: address,
-			NATSURL: broker.ClientURL(), SQLitePath: databasePath}, slog.New(slog.DiscardHandler))
-	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case runErr := <-done:
-			if runErr != nil {
-				t.Error(runErr)
-			}
-		case <-time.After(20 * time.Second):
-			t.Error("Core failed to join")
-		}
-	})
-	base := "http://" + address
-	waitAllergyCondition(t, func() bool {
-		status, _, requestErr := allergyRequest(t.Context(), base, http.MethodGet, "/readyz", "")
-		return requestErr == nil && status == http.StatusOK
-	})
-	return base, broker.ClientURL()
 }
 
 func startAllergyCompanion(t *testing.T, config accuweatherapp.Config) (context.CancelFunc, func()) {

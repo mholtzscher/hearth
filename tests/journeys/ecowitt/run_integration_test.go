@@ -34,6 +34,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 	"github.com/mholtzscher/hearth/internal/process/telemetry"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
+	"github.com/mholtzscher/hearth/tests/journeys/internal/deliverytest"
 )
 
 // Constants shared with the sanitized real capture and the example config.
@@ -790,7 +791,7 @@ func startCoreTransports(
 	logger *slog.Logger,
 ) {
 	t.Helper()
-	startFixtureHealthDelivery(t, connection, validator, service)
+	deliverytest.StartHealth(t, connection, validator, service.healthStore, service.Service)
 	sessions, err := adaptersnats.StartSessionServer(connection, validator, service, service, logger)
 	if err != nil {
 		t.Fatal(err)
