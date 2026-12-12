@@ -8,7 +8,7 @@ import { cn, RADIUS_TOKENS, TEXT_TOKENS } from "./lib/utils.ts";
 
 /**
  * Keep the dashboard on one design system (CODING_STANDARDS.md, Dashboard design
- * system). Only the specialized BrightnessSlider and LightColorPicker inputs
+ * system). Only the specialized LightColorPicker inputs
  * remain outside the low-level field components. Lower a count if an exception
  * disappears; never raise one.
  */
@@ -18,7 +18,7 @@ const CLASS_SELECTORS: Record<string, number> = {};
 
 /** Raw <select>, <textarea>, and <input> elements outside field wrappers, by directory. */
 const RAW_CONTROLS: Record<string, number> = {
-  "src/features": 5,
+  "src/features": 4,
 };
 
 /**

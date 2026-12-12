@@ -125,11 +125,97 @@ export const Touch: Story = {
     );
     await userEvent.keyboard("{Enter}");
     await expect(args.onValueChange).toHaveBeenCalledWith("auto");
-    await userEvent.tab();
+    await userEvent.keyboard("{ArrowRight}");
     await expect(canvas.getByRole("button", { name: "Sleep" })).toHaveFocus();
+    await expect(args.onValueChange).toHaveBeenLastCalledWith("sleep");
+    await expect(auto).toHaveAttribute("aria-pressed", "true");
+    await userEvent.keyboard("{ArrowLeft}");
+    await expect(auto).toHaveFocus();
+    await expect(args.onValueChange).toHaveBeenCalledTimes(2);
     await userEvent.keyboard(" ");
-    await expect(args.onValueChange).toHaveBeenCalledWith("sleep");
+    await expect(args.onValueChange).toHaveBeenCalledTimes(3);
+    await expect(args.onValueChange).toHaveBeenLastCalledWith("auto");
     await expectNoHorizontalOverflow(canvasElement);
+  },
+};
+
+export const Keyboard: Story = {
+  args: {
+    value: "sleep",
+    options: [
+      { value: "off", label: "Off", disabled: true },
+      { value: "auto", label: "Auto" },
+      { value: "manual", label: "Manual", disabled: true },
+      { value: "sleep", label: "Sleep" },
+      { value: "boost", label: "Boost" },
+    ],
+  },
+  render: (args) => <ControlledControl {...args} />,
+  play: async ({ canvas, userEvent }) => {
+    const auto = canvas.getByRole("button", { name: "Auto" });
+    const sleep = canvas.getByRole("button", { name: "Sleep" });
+    const boost = canvas.getByRole("button", { name: "Boost" });
+    await userEvent.tab();
+    await expect(sleep).toHaveFocus();
+    await userEvent.keyboard("{ArrowLeft}");
+    await expect(auto).toHaveFocus();
+    await expect(auto).toHaveAttribute("aria-pressed", "true");
+    await expect(auto.tabIndex).toBe(0);
+    await expect(sleep.tabIndex).toBe(-1);
+    await userEvent.keyboard("{ArrowLeft}");
+    await expect(boost).toHaveFocus();
+    await expect(boost).toHaveAttribute("aria-pressed", "true");
+    await userEvent.keyboard("{ArrowRight}");
+    await expect(auto).toHaveFocus();
+    await userEvent.keyboard("{End}");
+    await expect(boost).toHaveFocus();
+    await expect(boost).toHaveAttribute("aria-pressed", "true");
+    await userEvent.keyboard("{Home}");
+    await expect(auto).toHaveFocus();
+    await expectSelected(auto);
+  },
+};
+
+export const ModifiedNavigation: Story = {
+  args: { value: "" },
+  play: async ({ canvas, userEvent, args }) => {
+    await userEvent.tab();
+    const auto = canvas.getByRole("button", { name: "Auto" });
+    await expect(auto).toHaveFocus();
+    const prevented: string[] = [];
+    for (const modifier of ["altKey", "metaKey", "ctrlKey", "shiftKey"]) {
+      for (const key of ["ArrowLeft", "ArrowRight", "Home", "End"]) {
+        const event = new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key,
+          [modifier]: true,
+        });
+        if (!auto.dispatchEvent(event)) {
+          prevented.push(`${modifier}+${key}`);
+        }
+      }
+    }
+    await expect(prevented).toEqual([]);
+    await expect(auto).toHaveFocus();
+    await expect(args.onValueChange).not.toHaveBeenCalled();
+  },
+};
+
+export const DisabledSelection: Story = {
+  args: { value: "manual" },
+  play: async ({ canvas, userEvent, args }) => {
+    await userEvent.tab();
+    await expect(canvas.getByRole("button", { name: "Auto" })).toHaveFocus();
+    const manual = canvas.getByRole("button", { name: "Manual" });
+    await expect(manual).toBeDisabled();
+    await expect(manual).toHaveAttribute("aria-pressed", "true");
+    await expect(getComputedStyle(selectionOf(manual)).opacity).toBe("0.5");
+    await expect(args.onValueChange).not.toHaveBeenCalled();
+    await userEvent.keyboard("{End}");
+    await expect(canvas.getByRole("button", { name: "Sleep" })).toHaveFocus();
+    await expect(args.onValueChange).toHaveBeenCalledTimes(1);
+    await expect(args.onValueChange).toHaveBeenCalledWith("sleep");
   },
 };
 
@@ -228,8 +314,6 @@ export const LongLabels: Story = {
     await userEvent.keyboard("{Enter}");
     await expect(args.onValueChange).toHaveBeenCalledWith("auto");
     await userEvent.tab();
-    await userEvent.tab();
-    await userEvent.tab();
     await expect(second).toHaveFocus();
     await expect(getComputedStyle(second).outlineWidth).toBe("2px");
     await userEvent.keyboard(" ");
@@ -276,6 +360,8 @@ export const MotionSelectionShift: Story = {
   play: async ({ canvas, userEvent }) => {
     const off = canvas.getByRole("button", { name: "Off" });
     const surface = selectionOf(off);
+    await userEvent.tab();
+    await expect(off).toHaveFocus();
     await expect(getComputedStyle(surface).opacity).toBe("0");
     await Promise.all(
       MODES.map(({ label }) =>

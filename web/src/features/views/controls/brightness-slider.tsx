@@ -1,12 +1,18 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { CSSProperties, ReactNode } from "react";
+import {
+  Slider,
+  SliderControl,
+  SliderIndicator,
+  SliderThumb,
+  SliderTrack,
+} from "@ui-sdk/react/slider";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 
 import { cn } from "../../../lib/utils";
 import type { FieldEntity } from "../bindings/entity";
 import { useControl } from "../data/provider";
 import { useRefusal } from "./command-motion";
 import { ControlStatus } from "./control-status";
-import { sliderClasses, sliderLabelClasses } from "./slider-styles";
 
 /** Keyboard steps send once they settle for this long. */
 export const KEYBOARD_SETTLE_MS = 500;
@@ -35,9 +41,8 @@ export const BrightnessSlider = ({
     operation: "set",
   });
   const [draft, setDraft] = useState<number>();
-  const dragging = useRef(false);
+  const drag = useRef<{ pointerId: number; value: number }>(undefined);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const id = useId();
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const working = state.phase === "pending" || state.phase === "confirming";
@@ -65,60 +70,108 @@ export const BrightnessSlider = ({
     }
   };
 
+  const cancelDrag = () => {
+    drag.current = undefined;
+    commit(undefined);
+  };
+  const settle = (value: number) => {
+    cancelSettle();
+    setDraft(value);
+    timer.current = setTimeout(() => commit(value), KEYBOARD_SETTLE_MS);
+  };
   const position = clamp(shown ?? MIN);
+  const valueText = shown === undefined ? "No value" : `${shown} %`;
   return (
     <div data-slot="brightness-control" className="mt-3">
-      <div className={sliderLabelClasses}>
-        <label htmlFor={id}>Brightness</label>
-        {/* aria-valuetext carries the level; an <output> would announce every step of a drag. */}
-        <span className="text-gray-9" aria-hidden="true">
-          {shown === undefined ? "—" : `${shown} %`}
-        </span>
-      </div>
-      <input
-        id={id}
-        type="range"
-        className={cn(sliderClasses, refusal)}
+      <div className="text-muted-foreground text-label mb-2">Brightness</div>
+      <Slider
+        className={cn(
+          "bg-gray-2 text-foreground text-label has-focus-visible:outline-ring h-16 w-full rounded-md has-focus-visible:outline-2 has-focus-visible:outline-offset-3 data-disabled:opacity-50",
+          refusal
+        )}
         min={MIN}
         max={MAX}
         step={1}
+        largeStep={5}
         value={position}
+        format={() => valueText}
         aria-label={label}
-        aria-valuetext={shown === undefined ? "No value" : `${shown} %`}
         aria-busy={working || undefined}
+        aria-disabled={!entity.enabled || undefined}
         disabled={!entity.enabled}
-        style={
-          {
-            "--fill": `${((position - MIN) / (MAX - MIN)) * 100}%`,
-          } as CSSProperties
-        }
-        onPointerDown={() => {
-          dragging.current = true;
-          cancelSettle();
+        onKeyDownCapture={(event) => {
+          if (!entity.enabled) {
+            return;
+          }
+          if (event.key === "Escape" && drag.current) {
+            cancelDrag();
+          }
+          // The SDK shares largeStep between Shift+Arrow and Page keys.
+          if (event.key === "PageUp" || event.key === "PageDown") {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!drag.current) {
+              settle(clamp(position + (event.key === "PageUp" ? 10 : -10)));
+            }
+          }
         }}
-        onPointerUp={(event) => {
-          dragging.current = false;
-          commit(Number(event.currentTarget.value));
-        }}
-        onPointerCancel={() => {
-          dragging.current = false;
-          commit(undefined);
-        }}
-        onChange={(event) => {
-          const value = Number(event.currentTarget.value);
-          setDraft(value);
-          if (dragging.current) {
+        onPointerDownCapture={(event) => {
+          if (!entity.enabled || !event.isPrimary || event.button !== 0) {
             return;
           }
           cancelSettle();
-          timer.current = setTimeout(() => commit(value), KEYBOARD_SETTLE_MS);
+          drag.current = { pointerId: event.pointerId, value: position };
+          setDraft(position);
+          event.currentTarget.setPointerCapture?.(event.pointerId);
+        }}
+        onPointerCancelCapture={(event) => {
+          if (drag.current?.pointerId === event.pointerId) {
+            cancelDrag();
+          }
+        }}
+        onPointerUp={(event) => {
+          // The SDK skips onValueCommit for presses at the current position.
+          if (drag.current && drag.current.pointerId === event.pointerId) {
+            const { value } = drag.current;
+            drag.current = undefined;
+            commit(entity.enabled ? value : undefined);
+          }
+        }}
+        onValueChange={(value, details) => {
+          if (details.reason === "drag" || details.reason === "track-press") {
+            if (drag.current) {
+              drag.current.value = value;
+              setDraft(value);
+            }
+          } else if (drag.current) {
+            details.cancel();
+          } else {
+            settle(value);
+          }
         }}
         onBlur={() => {
           if (timer.current !== undefined) {
             commit(draft);
           }
         }}
-      />
+      >
+        <SliderControl className="h-full cursor-pointer touch-none select-none data-disabled:cursor-not-allowed">
+          <SliderTrack className="relative grid size-full place-items-center overflow-hidden rounded-md">
+            <SliderIndicator className="bg-violet/40 h-full" />
+            <SliderThumb
+              aria-label={label}
+              className="pointer-events-none size-px"
+            />
+            <span
+              aria-hidden="true"
+              data-slot="level"
+              className="pointer-events-none relative"
+            >
+              {shown === undefined ? "—" : valueText}
+            </span>
+          </SliderTrack>
+        </SliderControl>
+      </Slider>
       {feedback ?? (
         <ControlStatus
           entityId={entity.id}

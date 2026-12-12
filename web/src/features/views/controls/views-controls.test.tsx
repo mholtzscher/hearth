@@ -23,6 +23,27 @@ const deviceId = fixtureDeviceId(2);
 const powerId = entityId(14);
 const brightnessId = entityId(13);
 
+const brightnessTrack = (slider: HTMLElement) => {
+  const track = slider.closest<HTMLElement>('[data-slot="slider-track"]');
+  if (!track) {
+    throw new Error("Missing brightness track");
+  }
+  vi.spyOn(track, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(1, 0, 99, 64)
+  );
+  return track;
+};
+
+const pointer = (clientX: number) => ({
+  clientX,
+  clientY: 32,
+  pointerId: 1,
+  pointerType: "mouse",
+  isPrimary: true,
+  button: 0,
+  buttons: 1,
+});
+
 const setValue = (id: string, value: boolean | number) => ({
   entityId: id,
   body: { operation: "set", parameters: { value } },
@@ -35,6 +56,7 @@ interface Light {
   observedAt: string;
   powerSupport?: unknown;
   powerEnabled?: boolean;
+  brightnessEnabled?: boolean;
   xy?: boolean;
   canonical?: { on: boolean; level: number; fail?: boolean };
 }
@@ -69,6 +91,7 @@ const fakeCore = (light: Light) => {
       },
       {
         ...brightness,
+        enabled: light.brightnessEnabled ?? brightness.enabled,
         state: {
           value:
             canonical && light.canonical ? light.canonical.level : light.level,
@@ -364,6 +387,73 @@ describe("Device light controls", () => {
     expect(power.getAttribute("aria-checked")).toBe("true");
   });
 
+  it("rolls back a cancelled drag and commits a track press only once", async () => {
+    const core = fakeCore({
+      on: true,
+      level: 40,
+      observedAt: "2026-11-06T10:00:00Z",
+    });
+    await renderLight();
+    const slider = screen.getByRole("slider", { name: "Lamp brightness" });
+    const track = brightnessTrack(slider);
+    fireEvent.pointerDown(track, pointer(75));
+    expect(slider.getAttribute("aria-valuetext")).toBe("75 %");
+    fireEvent.pointerCancel(track, pointer(75));
+    await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
+    expect(slider.getAttribute("aria-valuetext")).toBe("40 %");
+    expect(core.posts).toHaveLength(0);
+    fireEvent.pointerDown(track, pointer(60));
+    fireEvent.pointerUp(track, pointer(60));
+    fireEvent.blur(slider);
+    await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
+    expect(core.posts).toStrictEqual([setValue(brightnessId, 60)]);
+    expect(
+      screen
+        .getByRole("group", { name: "Lamp brightness" })
+        .getAttribute("aria-busy")
+    ).toBe("true");
+  });
+
+  it("restores observed zero without a Command when Escape cancels a drag", async () => {
+    const core = fakeCore({
+      on: false,
+      level: 0,
+      observedAt: "2026-11-06T10:00:00Z",
+    });
+    await renderLight();
+    const slider = screen.getByRole("slider", { name: "Lamp brightness" });
+    expect(slider.getAttribute("aria-valuetext")).toBe("0 %");
+    const track = brightnessTrack(slider);
+    fireEvent.pointerDown(track, pointer(50));
+    expect(slider.getAttribute("aria-valuetext")).toBe("50 %");
+    fireEvent.keyDown(slider, { key: "Escape" });
+    fireEvent.pointerUp(track, pointer(50));
+    expect(slider.getAttribute("aria-valuetext")).toBe("0 %");
+    await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
+    expect(core.posts).toHaveLength(0);
+  });
+
+  it("sends only positive brightness on blur after keyboard steps", async () => {
+    const core = fakeCore({
+      on: false,
+      level: 0,
+      observedAt: "2026-11-06T10:00:00Z",
+    });
+    await renderLight();
+    const slider = screen.getByRole("slider", { name: "Lamp brightness" });
+    fireEvent.keyDown(slider, { key: "End" });
+    expect(slider.getAttribute("aria-valuetext")).toBe("100 %");
+    fireEvent.keyDown(slider, { key: "ArrowLeft", shiftKey: true });
+    expect(slider.getAttribute("aria-valuetext")).toBe("95 %");
+    fireEvent.keyDown(slider, { key: "PageDown" });
+    expect(slider.getAttribute("aria-valuetext")).toBe("85 %");
+    fireEvent.keyDown(slider, { key: "Home" });
+    expect(slider.getAttribute("aria-valuetext")).toBe("1 %");
+    fireEvent.blur(slider);
+    await flush();
+    expect(core.posts).toStrictEqual([setValue(brightnessId, 1)]);
+  });
+
   it("sends one brightness Command when a drag ends", async () => {
     const core = fakeCore({
       on: true,
@@ -372,13 +462,14 @@ describe("Device light controls", () => {
     });
     await renderLight();
     const slider = screen.getByRole("slider", { name: "Lamp brightness" });
-    fireEvent.pointerDown(slider);
-    fireEvent.change(slider, { target: { value: "60" } });
-    fireEvent.change(slider, { target: { value: "75" } });
+    const track = brightnessTrack(slider);
+    fireEvent.pointerDown(track, pointer(60));
+    fireEvent.pointerMove(track, pointer(75));
+    await act(() => vi.advanceTimersToNextFrame());
     await flush();
     expect(core.posts).toHaveLength(0);
     expect(slider.getAttribute("aria-valuetext")).toBe("75 %");
-    fireEvent.pointerUp(slider);
+    fireEvent.pointerUp(track, pointer(75));
     await flush();
     expect(core.posts).toStrictEqual([setValue(brightnessId, 75)]);
     expect(statuses()).toStrictEqual(["Setting brightness to 75 %…"]);
@@ -392,18 +483,20 @@ describe("Device light controls", () => {
     });
     await renderLight();
     const slider = screen.getByRole("slider", { name: "Lamp brightness" });
-    fireEvent.pointerDown(slider);
-    fireEvent.change(slider, { target: { value: "60" } });
-    fireEvent.change(slider, { target: { value: "75" } });
+    const track = brightnessTrack(slider);
+    fireEvent.pointerDown(track, pointer(60));
+    fireEvent.pointerMove(track, pointer(75));
+    await act(() => vi.advanceTimersToNextFrame());
     await flush();
-    fireEvent.pointerUp(slider);
+    fireEvent.pointerUp(track, pointer(75));
     await flush();
     core.satisfy(core.posts[0]);
     await flush();
     await flush();
 
-    for (const value of ["76", "77", "78", "79", "80"]) {
-      fireEvent.change(slider, { target: { value } });
+    for (let step = 0; step < 5; step += 1) {
+      fireEvent.keyDown(slider, { key: "ArrowUp" });
+      fireEvent.keyUp(slider, { key: "ArrowUp" });
     }
     await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS - 1));
     expect(core.posts).toHaveLength(1);
@@ -414,6 +507,91 @@ describe("Device light controls", () => {
     ]);
   });
 
+  it.each(["PageUp", "ArrowRight"])(
+    "ignores %s during a drag and sends nothing after cancellation",
+    async (key) => {
+      const core = fakeCore({
+        on: true,
+        level: 40,
+        observedAt: "2026-11-06T10:00:00Z",
+      });
+      await renderLight();
+      const slider = screen.getByRole("slider", { name: "Lamp brightness" });
+      const track = brightnessTrack(slider);
+      fireEvent.pointerDown(track, pointer(60));
+      fireEvent.keyDown(slider, { key });
+      fireEvent.keyUp(slider, { key });
+      await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
+      expect(core.posts).toHaveLength(0);
+      expect(slider.getAttribute("aria-valuetext")).toBe("60 %");
+      fireEvent.pointerCancel(track, pointer(60));
+      await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
+      expect(core.posts).toHaveLength(0);
+      expect(slider.getAttribute("aria-valuetext")).toBe("40 %");
+    }
+  );
+
+  it("commits a keyboard draft on an unchanged press and accepts further keys", async () => {
+    const core = fakeCore({
+      on: true,
+      level: 40,
+      observedAt: "2026-11-06T10:00:00Z",
+    });
+    await renderLight();
+    const slider = screen.getByRole("slider", { name: "Lamp brightness" });
+    const track = brightnessTrack(slider);
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    fireEvent.pointerDown(track, pointer(41));
+    fireEvent.pointerUp(track, pointer(41));
+    await flush();
+    expect(core.posts).toStrictEqual([setValue(brightnessId, 41)]);
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    expect(slider.getAttribute("aria-valuetext")).toBe("42 %");
+  });
+
+  it("requests the minimum from zero only on explicit primary release", async () => {
+    const core = fakeCore({
+      on: false,
+      level: 0,
+      observedAt: "2026-11-06T10:00:00Z",
+    });
+    await renderLight();
+    const slider = screen.getByRole("slider", { name: "Lamp brightness" });
+    const track = brightnessTrack(slider);
+    fireEvent.focus(slider);
+    fireEvent.blur(slider);
+    fireEvent.pointerDown(track, { ...pointer(1), button: 2 });
+    fireEvent.pointerUp(track, { ...pointer(1), button: 2 });
+    fireEvent.pointerDown(track, pointer(1));
+    expect(slider.getAttribute("aria-valuetext")).toBe("1 %");
+    expect(core.posts).toHaveLength(0);
+    fireEvent.pointerCancel(track, pointer(1));
+    await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
+    expect(core.posts).toHaveLength(0);
+    expect(slider.getAttribute("aria-valuetext")).toBe("0 %");
+    fireEvent.pointerDown(track, pointer(1));
+    fireEvent.pointerUp(track, pointer(1));
+    await flush();
+    expect(core.posts).toStrictEqual([setValue(brightnessId, 1)]);
+  });
+
+  it("ignores presses at the minimum when brightness is disabled", async () => {
+    const core = fakeCore({
+      on: false,
+      level: 0,
+      brightnessEnabled: false,
+      observedAt: "2026-11-06T10:00:00Z",
+    });
+    await renderLight();
+    const slider = screen.getByRole("slider", { name: "Lamp brightness" });
+    const track = brightnessTrack(slider);
+    fireEvent.pointerDown(track, pointer(1));
+    fireEvent.pointerUp(track, pointer(1));
+    await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
+    expect(slider.getAttribute("aria-valuetext")).toBe("0 %");
+    expect(core.posts).toHaveLength(0);
+  });
+
   it("lets a drag replace keyboard steps that haven't settled", async () => {
     const core = fakeCore({
       on: true,
@@ -422,13 +600,15 @@ describe("Device light controls", () => {
     });
     await renderLight();
     const slider = screen.getByRole("slider", { name: "Lamp brightness" });
-    fireEvent.change(slider, { target: { value: "41" } });
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
     await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS - 100));
-    fireEvent.pointerDown(slider);
+    const track = brightnessTrack(slider);
+    fireEvent.pointerDown(track, pointer(41));
     await act(() => vi.advanceTimersByTimeAsync(200));
-    fireEvent.change(slider, { target: { value: "70" } });
+    fireEvent.pointerMove(track, pointer(70));
+    await act(() => vi.advanceTimersToNextFrame());
     expect(core.posts).toHaveLength(0);
-    fireEvent.pointerUp(slider);
+    fireEvent.pointerUp(track, pointer(70));
     await flush();
     expect(core.posts).toStrictEqual([setValue(brightnessId, 70)]);
   });

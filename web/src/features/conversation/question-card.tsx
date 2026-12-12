@@ -1,4 +1,6 @@
 import type { DataMessagePartProps } from "@assistant-ui/react";
+import { Toggle, ToggleGroup } from "@ui-sdk/react/toggle";
+import { Toolbar, ToolbarButton } from "@ui-sdk/react/toolbar";
 import {
   CheckIcon,
   ChevronRightIcon,
@@ -9,7 +11,7 @@ import {
   SquareIcon,
 } from "lucide-react";
 import { createContext, useContext, useId, useRef, useState } from "react";
-import type { KeyboardEvent, ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { Button } from "../../components/button";
 import { Card } from "../../components/card";
@@ -63,82 +65,81 @@ const OptionText = ({ option }: { option: Question["options"][number] }) => (
   </span>
 );
 
-/** Arrow keys, Home, and End move between a Question's options. */
-const roveOptions = (event: KeyboardEvent<HTMLButtonElement>) => {
-  const steps: Record<string, number> = { ArrowDown: 1, ArrowUp: -1 };
-  const buttons = [
-    ...(event.currentTarget
-      .closest("fieldset")
-      ?.querySelectorAll<HTMLButtonElement>("[data-slot=question-option]") ??
-      []),
-  ];
-  const current = buttons.indexOf(event.currentTarget);
-  let next: number | undefined;
-  if (event.key in steps && current !== -1) {
-    next = (current + steps[event.key] + buttons.length) % buttons.length;
-  } else if (event.key === "Home") {
-    next = 0;
-  } else if (event.key === "End") {
-    next = buttons.length - 1;
-  }
-  if (next !== undefined) {
-    event.preventDefault();
-    buttons[next]?.focus();
-  }
-};
-
 const OpenOptions = ({
-  data,
+  question,
   labelledBy,
   picked,
-  onToggle,
+  onChange,
   onPick,
 }: {
-  data: QuestionPresentation;
+  question: Question;
   labelledBy: string;
   picked: string[];
-  onToggle: (id: string) => void;
+  onChange: (selected: string[]) => void;
   onPick: (text: string, selected: string[]) => void;
 }) => {
   const { disabled } = useContext(QuestionContext);
-  const { question } = data;
+  const optionButton = (
+    <Button
+      data-slot="question-option"
+      variant="outline"
+      size="touch"
+      disabled={disabled}
+      className={cn(
+        row,
+        "h-auto justify-stretch whitespace-normal",
+        "data-pressed:border-violet/45 data-pressed:bg-violet-soft data-pressed:hover:bg-violet-soft"
+      )}
+    />
+  );
+  if (question.multiple) {
+    return (
+      <ToggleGroup
+        aria-labelledby={labelledBy}
+        className="mt-3 grid gap-2"
+        disabled={disabled}
+        multiple
+        orientation="vertical"
+        value={picked}
+        onValueChange={onChange}
+      >
+        {question.options.map((option) => {
+          const on = picked.includes(option.id);
+          const Icon = on ? SquareCheckIcon : SquareIcon;
+          return (
+            <Toggle key={option.id} render={optionButton} value={option.id}>
+              <Icon
+                aria-hidden="true"
+                className={cn(rowIcon, on ? "text-violet" : "text-gray-7")}
+              />
+              <OptionText option={option} />
+            </Toggle>
+          );
+        })}
+      </ToggleGroup>
+    );
+  }
   return (
-    <fieldset aria-labelledby={labelledBy} className="mt-3 grid gap-2">
-      {question.options.map((option) => {
-        const on = picked.includes(option.id);
-        let Icon = CircleIcon;
-        if (question.multiple) {
-          Icon = on ? SquareCheckIcon : SquareIcon;
-        }
-        return (
-          <Button
-            key={option.id}
-            data-slot="question-option"
-            variant="outline"
-            size="touch"
-            disabled={disabled}
-            aria-pressed={question.multiple ? on : undefined}
-            className={cn(
-              row,
-              "h-auto justify-stretch whitespace-normal",
-              on && "border-violet/45 bg-violet-soft hover:bg-violet-soft"
-            )}
-            onKeyDown={roveOptions}
-            onClick={() =>
-              question.multiple
-                ? onToggle(option.id)
-                : onPick(option.label, [option.id])
-            }
-          >
-            <Icon
-              aria-hidden="true"
-              className={cn(rowIcon, on ? "text-violet" : "text-gray-7")}
-            />
-            <OptionText option={option} />
-          </Button>
-        );
-      })}
-    </fieldset>
+    <Toolbar
+      aria-labelledby={labelledBy}
+      className="mt-3 grid gap-2"
+      disabled={disabled}
+      orientation="vertical"
+    >
+      {question.options.map((option) => (
+        <ToolbarButton
+          key={option.id}
+          render={optionButton}
+          onClick={() => onPick(option.label, [option.id])}
+        >
+          <CircleIcon
+            aria-hidden="true"
+            className={cn(rowIcon, "text-gray-7")}
+          />
+          <OptionText option={option} />
+        </ToolbarButton>
+      ))}
+    </Toolbar>
   );
 };
 
@@ -283,12 +284,6 @@ export const QuestionCard = ({
   };
   const open = data.state === "open";
   const { question } = data;
-  const toggle = (id: string) =>
-    setPicked((current) =>
-      current.includes(id)
-        ? current.filter((value) => value !== id)
-        : [...current, id]
-    );
   if (data.state === "answered" || data.state === "passed") {
     return <DecidedQuestion data={data} />;
   }
@@ -326,10 +321,10 @@ export const QuestionCard = ({
         </div>
         {open ? (
           <OpenOptions
-            data={data}
+            question={question}
             labelledBy={titleId}
             picked={picked}
-            onToggle={toggle}
+            onChange={setPicked}
             onPick={pick}
           />
         ) : (
