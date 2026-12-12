@@ -635,9 +635,8 @@ func TestMalformedPreparedBranchFaultLeavesDecisionsAndAttemptsUntouched(t *test
 		name    string
 		malform func(*automations.Step)
 	}{
-		{"nil If payload", func(step *automations.Step) { step.Body = nil }},
-		{"nil Choose payload", func(step *automations.Step) { step.Body = nil }},
-		{"nil State payload", func(step *automations.Step) {
+		{"nil Step body", func(step *automations.Step) { step.Body = nil }},
+		{"nil Condition body", func(step *automations.Step) {
 			ifBody := step.Body.(automations.IfStep)
 			ifBody.Conditions = automations.Condition{ID: "broken", Body: nil}
 			step.Body = ifBody
@@ -646,11 +645,6 @@ func TestMalformedPreparedBranchFaultLeavesDecisionsAndAttemptsUntouched(t *test
 			ifBody2 := step.Body.(automations.IfStep)
 			ifBody2.Conditions = automations.Condition{ID: "broken", Body: automations.NotCondition{Child: automations.Condition{}}}
 			step.Body = ifBody2
-		}},
-		{"nil Trigger payload", func(step *automations.Step) {
-			ifBody3 := step.Body.(automations.IfStep)
-			ifBody3.Conditions = automations.Condition{ID: "broken", Body: nil}
-			step.Body = ifBody3
 		}},
 		{"empty Trigger predicate", func(step *automations.Step) {
 			body := step.Body.(automations.IfStep)

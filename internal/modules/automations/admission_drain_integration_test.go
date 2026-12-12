@@ -4,6 +4,8 @@ package automations_test
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,24 +44,7 @@ func TestDrainJoinsManualAdmissionInFlightAtStop(t *testing.T) {
 
 	// Admission closes while the transaction is still in flight. The reservation
 	// it already holds must keep Drain blocked until the Run drains.
-	service.StopAdmission()
-	waited := make(chan error, 1)
-	go func() { waited <- service.Drain(context.Background()) }()
-	select {
-	case err := <-waited:
-		t.Fatalf("Drain returned while a manual admission was in flight: %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	close(blocking.release)
-	select {
-	case err := <-waited:
-		if err != nil {
-			t.Fatalf("Drain = %v, want nil", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Drain did not join the in-flight manual admission's Run")
-	}
+	requireDrainJoinsAdmission(t, service, blocking.release)
 	select {
 	case err := <-admitFailed:
 		t.Fatalf("StartManualRun = %v, want a committed Run", err)
@@ -102,24 +87,7 @@ func TestDrainJoinsFactAdmissionInFlightAtStop(t *testing.T) {
 	}()
 	<-blocking.entered
 
-	service.StopAdmission()
-	waited := make(chan error, 1)
-	go func() { waited <- service.Drain(context.Background()) }()
-	select {
-	case err := <-waited:
-		t.Fatalf("Drain returned while a fact admission was in flight: %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	close(blocking.release)
-	select {
-	case err := <-waited:
-		if err != nil {
-			t.Fatalf("Drain = %v, want nil", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Drain did not join the in-flight fact admission's Run")
-	}
+	requireDrainJoinsAdmission(t, service, blocking.release)
 	if err := <-admitFailed; err != nil {
 		t.Fatalf("ReceiveDeviceFact = %v, want a committed admission", err)
 	}
@@ -162,25 +130,7 @@ func TestDrainJoinsFactFanOutAdmissionInFlightAtStop(t *testing.T) {
 	}()
 	<-blocking.entered
 
-	service.StopAdmission()
-	// Drain must cover the transaction and both workers, with no gap.
-	waited := make(chan error, 1)
-	go func() { waited <- service.Drain(context.Background()) }()
-	select {
-	case err := <-waited:
-		t.Fatalf("Drain returned while a fact fan-out admission was in flight: %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-
-	close(blocking.release)
-	select {
-	case err := <-waited:
-		if err != nil {
-			t.Fatalf("Drain = %v, want nil", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Drain did not join every Run the in-flight fact admission started")
-	}
+	requireDrainJoinsAdmission(t, service, blocking.release)
 	if err := <-admitFailed; err != nil {
 		t.Fatalf("ReceiveDeviceFact = %v, want a committed admission", err)
 	}
@@ -220,5 +170,37 @@ func TestDrainReturnsWhenRefusedAdmissionReservationReleases(t *testing.T) {
 	defer cancel()
 	if err := service.Drain(waiting); err != nil {
 		t.Fatalf("Drain after a refused admission = %v, want nil", err)
+	}
+}
+
+type drainWaitContext struct {
+	context.Context
+
+	release func()
+}
+
+// Release the transaction only once Drain has selected the admission group
+// it will wait on. The same waiter must join the resulting Run workers.
+func (ctx drainWaitContext) Done() <-chan struct{} {
+	ctx.release()
+	return ctx.Context.Done()
+}
+
+func requireDrainJoinsAdmission(t *testing.T, service *automations.Service, release chan<- struct{}) {
+	t.Helper()
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	service.StopAdmission()
+	bounded, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	blockedErr := service.Drain(bounded)
+	cancel()
+	if !errors.Is(blockedErr, context.DeadlineExceeded) {
+		t.Fatalf("Drain while admission was blocked = %v, want context.DeadlineExceeded", blockedErr)
+	}
+
+	waiting, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	if err := service.Drain(drainWaitContext{Context: waiting, release: unblock}); err != nil {
+		t.Fatalf("Drain after admission release = %v, want nil", err)
 	}
 }

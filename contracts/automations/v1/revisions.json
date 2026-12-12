@@ -49,6 +49,7 @@
     }
   },
   "steps": [
+    { "method": "PUT", "name": "Future edit", "expected_revision": 7, "status": 409, "problem": "conflict" },
     { "method": "PUT", "name": "Concurrent edit", "expected_revision": 1, "status": 200, "revision": 2 },
     { "method": "PUT", "name": "Retry", "status": 400, "problem": "invalidRevision" },
     { "method": "PUT", "name": "Retry", "expected_revision": "2", "status": 400, "problem": "invalidBody" },

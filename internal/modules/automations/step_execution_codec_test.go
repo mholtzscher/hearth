@@ -631,9 +631,14 @@ func TestStepExecutionCodecRejectsInvalidShapes(t *testing.T) {
 		StartedAt:    at,
 		EvidenceJSON: json.RawMessage(`{}`),
 	}
-	for name, mutate := range map[string]func(*automations.StepExecutionEnvelope){"bad-kind": func(e *automations.StepExecutionEnvelope) { e.Kind = "bogus" }, "bad-phase": func(e *automations.StepExecutionEnvelope) { e.Phase = "failed" }, "missing-time": func(e *automations.StepExecutionEnvelope) { e.StartedAt = bad }, "completion-on-running": func(e *automations.StepExecutionEnvelope) { x := at; e.CompletedAt = &x }, "unknown-field": func(e *automations.StepExecutionEnvelope) {
-		e.EvidenceJSON = json.RawMessage(`{"reason_code":"core_restarted","extra":1}`)
-	}, "trailing-json": func(e *automations.StepExecutionEnvelope) { e.EvidenceJSON = json.RawMessage(`{} {}`) }} {
+	for name, mutate := range map[string]func(*automations.StepExecutionEnvelope){
+		"bad-kind":              func(e *automations.StepExecutionEnvelope) { e.Kind = "bogus" },
+		"bad-phase":             func(e *automations.StepExecutionEnvelope) { e.Phase = "failed" },
+		"missing-time":          func(e *automations.StepExecutionEnvelope) { e.StartedAt = bad },
+		"completion-on-running": func(e *automations.StepExecutionEnvelope) { e.CompletedAt = &at },
+		"unknown-field":         func(e *automations.StepExecutionEnvelope) { e.EvidenceJSON = json.RawMessage(`{"extra":1}`) },
+		"trailing-json":         func(e *automations.StepExecutionEnvelope) { e.EvidenceJSON = json.RawMessage(`{} {}`) },
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := good

@@ -3,6 +3,8 @@ package httpapi_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"slices"
 	"testing"
 )
 
@@ -37,31 +39,25 @@ func canonicalJSON(t *testing.T, value any) string {
 	return string(encoded)
 }
 
-// assertScenarioPage compares the scenario client's decoded HTTP page with a
-// direct route response, including its continuation cursor.
-func assertScenarioPage(t *testing.T, label string, tool *httpScenarioResult, route any) string {
+// assertPageIDs checks both the ordered items and the presence of a usable continuation.
+func assertPageIDs(t *testing.T, router http.Handler, path string, want []string, more bool) string {
 	t.Helper()
-	if tool.Failed {
-		t.Fatalf("%s tool error = %q", label, httpScenarioErrorText(t, tool))
+	page := pageObject(t, restJSON(t, router, path))
+	if got := pageItemIDs(t, page); !slices.Equal(got, want) {
+		t.Fatalf("GET %s IDs = %v, want %v", path, got, want)
 	}
-	if got, want := canonicalJSON(t, tool.Body), canonicalJSON(t, route); got != want {
-		t.Fatalf("%s tool body = %s, route body = %s, want equal", label, got, want)
+	value, present := page["next_cursor"]
+	if !more {
+		if present {
+			t.Fatalf("GET %s next_cursor = %#v, want field omitted", path, value)
+		}
+		return ""
 	}
-	routeCursor := pageCursor(t, route)
-	if toolCursor := pageCursor(t, tool.Body); toolCursor != routeCursor {
-		t.Fatalf(
-			"%s tool next_cursor = %q, route next_cursor = %q, want equal",
-			label, toolCursor, routeCursor,
-		)
+	cursor, ok := value.(string)
+	if !ok || cursor == "" {
+		t.Fatalf("GET %s next_cursor = %#v, want nonempty string", path, value)
 	}
-	return routeCursor
-}
-
-// pageCursor returns one page's next_cursor, or "" when the page published none.
-func pageCursor(t *testing.T, body any) string {
-	t.Helper()
-	cursor, _ := pageObject(t, body)["next_cursor"].(string)
-	return cursor
+	return url.QueryEscape(cursor)
 }
 
 // pageItemIDs returns one page's item IDs in order.

@@ -468,23 +468,7 @@ func TestDrainJoinsConditionSnapshotRead(t *testing.T) {
 		t.Fatal("the Condition State read never started")
 	}
 
-	service.StopAdmission()
-	waited := make(chan error, 1)
-	go func() { waited <- service.Drain(context.Background()) }()
-	select {
-	case err := <-waited:
-		t.Fatalf("Drain returned while the Condition State read was in flight: %v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(release)
-	select {
-	case err := <-waited:
-		if err != nil {
-			t.Fatalf("Drain = %v, want nil", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Drain did not join the admitted Run")
-	}
+	requireDrainJoinsAdmission(t, service, release)
 	if err := <-admitted; err != nil {
 		t.Fatalf("ReceiveDeviceFact = %v, want a committed admission", err)
 	}

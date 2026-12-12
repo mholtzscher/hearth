@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -105,15 +104,6 @@ func callHTTPScenario(t *testing.T, client *httpScenario, operation string, argu
 	default:
 		t.Fatalf("unknown HTTP scenario operation %s", operation)
 	}
-	var query []string
-	for _, key := range []string{"limit", "cursor"} {
-		if value, ok := args[key]; ok {
-			query = append(query, key+"="+strings.Trim(string(value), `"`))
-		}
-	}
-	if len(query) > 0 {
-		path += "?" + strings.Join(query, "&")
-	}
 	response := performJSON(client.router, method, path, body)
 	var value any
 	if err = json.Unmarshal(response.Body.Bytes(), &value); err != nil {
@@ -143,16 +133,4 @@ func httpScenarioErrorText(t *testing.T, result *httpScenarioResult) string {
 	problem := result.Body.(map[string]any)
 	code, _ := problem["code"].(string)
 	return code + ": " + fmt.Sprint(problem["detail"])
-}
-func decodeHTTPScenarioInto[T any](t *testing.T, result *httpScenarioResult) T {
-	t.Helper()
-	raw, err := json.Marshal(result.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var value T
-	if err = json.Unmarshal(raw, &value); err != nil {
-		t.Fatal(err)
-	}
-	return value
 }

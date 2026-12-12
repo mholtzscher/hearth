@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -10,16 +11,19 @@ import (
 func assertCronScheduleHistory(t *testing.T, router http.Handler, session *httpScenario, id string) {
 	t.Helper()
 	path := "/v1/automations/" + id
-	history := restJSON(t, router, path+"/history")
-	assertScenarioPage(
-		t,
-		"schedule history",
-		callHTTPScenario(t, session, "list-automation-history", map[string]any{"automation_id": id}),
-		history,
-	)
-	items := pageObject(t, history)["items"].([]any)
-	if len(items) != 2 {
-		t.Fatalf("schedule history = %v, want Run and busy Skip", items)
+	history := pageObject(t, restJSON(t, router, path+"/history"))
+	if cursor, present := history["next_cursor"]; present {
+		t.Fatalf("schedule history next_cursor = %#v, want field omitted", cursor)
+	}
+	items, _ := history["items"].([]any)
+	var kinds []string
+	for _, item := range items {
+		kind, _ := pageObject(t, item)["kind"].(string)
+		kinds = append(kinds, kind)
+	}
+	slices.Sort(kinds)
+	if !slices.Equal(kinds, []string{"run", "skip"}) {
+		t.Fatalf("schedule history kinds = %v, want one Run and one Skip", kinds)
 	}
 	for _, item := range items {
 		summary := pageObject(t, item)

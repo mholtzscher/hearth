@@ -1,10 +1,8 @@
 package automations_test
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"reflect"
 	"testing"
@@ -237,16 +235,14 @@ func TestExecutionValidationBoundaryCorpus(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			envelope, err := automations.EncodeStepExecutionDetails(test.details)
-			if (err == nil) != test.valid {
-				t.Fatalf("encode error = %v, want valid=%v", err, test.valid)
+			if !test.valid {
+				if !errors.Is(err, automations.ErrInvalidAutomation) {
+					t.Fatalf("encode error = %v, want ErrInvalidAutomation", err)
+				}
+				return
 			}
 			if err != nil {
-				t.Logf(
-					"EQUIVALENCE %s invalid_automation=%t",
-					test.name,
-					errors.Is(err, automations.ErrInvalidAutomation),
-				)
-				return
+				t.Fatal(err)
 			}
 			decoded, err := automations.DecodeStepExecutionDetails("step", envelope)
 			if err != nil {
@@ -259,9 +255,6 @@ func TestExecutionValidationBoundaryCorpus(t *testing.T) {
 			if !reflect.DeepEqual(envelope, reencoded) {
 				t.Fatalf("round trip changed envelope: %+v -> %+v", envelope, reencoded)
 			}
-			wire := fmt.Sprintf("%s|%s|%s|%v|%s", envelope.Kind, envelope.Phase,
-				envelope.StartedAt.Format(time.RFC3339Nano), envelope.CompletedAt, envelope.EvidenceJSON)
-			t.Logf("EQUIVALENCE %s %x", test.name, sha256.Sum256([]byte(wire)))
 			assertExecutionDecodeRejections(t, envelope)
 		})
 	}
@@ -287,19 +280,33 @@ func assertExecutionDecodeRejections(t *testing.T, envelope automations.StepExec
 	if err := json.Unmarshal(envelope.EvidenceJSON, &fields); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"command_id", "correlation_id", "verified_command_id", "attempt_id", "invocation_id", "catalog_revision"} {
+	for field, wantInvalidAutomation := range map[string]bool{
+		// Device ID parsers return plain errors.
+		"command_id":          false,
+		"correlation_id":      false,
+		"verified_command_id": false,
+		"attempt_id":          true,
+		"invocation_id":       true,
+		"catalog_revision":    true,
+	} {
 		if _, present := fields[field]; !present {
 			continue
 		}
 		body := maps.Clone(fields)
 		body[field] = json.RawMessage(`"bad"`)
-		raw, err := json.Marshal(body)
-		if err != nil {
-			t.Fatal(err)
+		raw, marshalErr := json.Marshal(body)
+		if marshalErr != nil {
+			t.Fatal(marshalErr)
 		}
-		mutations["invalid "+field] = func(value *automations.StepExecutionEnvelope) {
-			value.EvidenceJSON = raw
-		}
+		t.Run("invalid "+field, func(t *testing.T) {
+			t.Parallel()
+			malformed := envelope
+			malformed.EvidenceJSON = raw
+			_, err := automations.DecodeStepExecutionDetails("step", malformed)
+			if err == nil || errors.Is(err, automations.ErrInvalidAutomation) != wantInvalidAutomation {
+				t.Fatalf("decode error = %v, want rejection with ErrInvalidAutomation=%t", err, wantInvalidAutomation)
+			}
+		})
 	}
 	for name, mutate := range mutations {
 		t.Run(name, func(t *testing.T) {
@@ -307,11 +314,9 @@ func assertExecutionDecodeRejections(t *testing.T, envelope automations.StepExec
 			malformed := envelope
 			mutate(&malformed)
 			_, err := automations.DecodeStepExecutionDetails("step", malformed)
-			if err == nil {
-				t.Fatalf("accepted malformed envelope %+v", malformed)
+			if !errors.Is(err, automations.ErrInvalidAutomation) {
+				t.Fatalf("decode error = %v, want ErrInvalidAutomation for %+v", err, malformed)
 			}
-			t.Logf("EQUIVALENCE decode %s %s %s invalid_automation=%t", envelope.Kind, envelope.Phase,
-				name, errors.Is(err, automations.ErrInvalidAutomation))
 		})
 	}
 }
@@ -349,11 +354,13 @@ func TestExecutionTraceValidationCorpus(t *testing.T) {
 			err = validateExecutionTrace(prepared, nil,
 				automations.RunRunning, []automations.StepExecution{{StepID: decision.StepID,
 					Details: automations.BranchExecutionDetails{Decision: decision}}})
-			if (err == nil) != test.valid {
-				t.Fatalf("trace error = %v, want valid=%v", err, test.valid)
+			if test.valid {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if !errors.Is(err, automations.ErrInvalidAutomation) {
+				t.Fatalf("trace error = %v, want ErrInvalidAutomation", err)
 			}
-			t.Logf("EQUIVALENCE trace %s accepted=%t invalid_automation=%t", test.name, err == nil,
-				errors.Is(err, automations.ErrInvalidAutomation))
 		})
 	}
 }
