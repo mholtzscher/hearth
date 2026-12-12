@@ -1,0 +1,8 @@
+% Read the import path from syntax: go:import replaces slashes with dots and skips raw literals.
+hearth_import(File, Spec, Line) :-
+    go:file(File),
+    go:node(Import, "import_spec", Line, _, _),
+    go:parent(Path, Import, "path", _),
+    go:parent(Content, Path, _, _),
+    go:text(Content, Spec),
+    matchesRegex(Spec, "^github[.]com/mholtzscher/hearth(/|$)").

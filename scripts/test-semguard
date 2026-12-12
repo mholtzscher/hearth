@@ -3,53 +3,144 @@ set -euo pipefail
 
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
-mkdir -p "$root"/{.semguard,sdk/client,web/src/{components,features}}
+mkdir -p "$root"/{.semguard,web}
 cp web/tsconfig.json "$root/web/"
 cp semguard.toml "$root/"
-cp -R .semguard/rules "$root/.semguard/"
+cp -R .semguard/{lib,rules} "$root/.semguard/"
+
+expected=()
+fixture() {
+  local file=$1 source=$2 rule=${3:-} severity=${4:-error} line=1
+  mkdir -p "$root/${file%/*}"
+  printf '%s\n' "$source" > "$root/$file"
+  if [[ -n $rule ]]; then
+    if [[ $file == *.go ]]; then line=2; fi
+    expected+=("$file $rule $severity $line")
+  fi
+}
+
+go_import() {
+  local file=$1 target=$2 dir=${1%/*}
+  fixture "$file" "package ${dir##*/}
+import _ \"github.com/mholtzscher/hearth/$target\"" "${3:-}"
+}
+
+check() {
+  local status=0 report
+  report=$(semguard --root "$root" --no-cache check --no-server --format json) || status=$?
+  if [[ $status != "$1" ]]; then
+    printf 'Expected Semguard exit %s, got %s\n%s\n' "$1" "$status" "$report" >&2
+    exit 1
+  fi
+
+  # Sort both lists without deduplicating repeated findings.
+  jq -e --args '
+    ($ARGS.positional | map(split(" ") | .[3] |= tonumber) | sort) as $expected
+    | ([.violations[] | [.file, .rule, .severity, .line]] | sort) as $actual
+    | if $actual == $expected then true
+      else error("Semguard expected \($expected), got \($actual)") end
+  ' "${expected[@]}" <<< "$report" > /dev/null
+}
+
+feature=web/src/features
+component=web/src/components
+segmented='import { SegmentedControl } from "@ui-sdk/react/segmented-control";'
+fixture "$feature/control.tsx" "$segmented" prefer-hearth-controls warning
+fixture "$feature/control.stories.tsx" "$segmented"
+fixture "$feature/control.test.tsx" "$segmented"
+fixture "$component/control.tsx" "$segmented"
+fixture "$feature/types.ts" 'import type { SegmentedControl } from "@ui-sdk/react/segmented-control";'
+fixture "$feature/toolbar.tsx" 'import { Toolbar } from "@ui-sdk/react/toolbar";'
+fixture "$feature/toggle.tsx" 'import { Toggle } from "@ui-sdk/react/toggle";'
+fixture "$feature/devices.ts" 'import { Slider } from "@ui-sdk/react/slider";
+export const DeviceSlider = Slider;'
+check 0
 
 for package in internal/app adapters/ecowitt sdk.tools; do
-  printf 'package client\nimport _ "github.com/mholtzscher/hearth/%s"\n' "$package" \
-    > "$root/sdk/client/${package##*/}.go"
+  go_import "sdk/client/${package##*/}.go" "$package" go-sdk-independent
 done
-printf 'package client\nimport _ `github.com/mholtzscher/hearth/internal/app`\n' > "$root/sdk/client/raw.go"
-printf '%s\n' 'package client' 'import (' \
-  '  _ "github.com/mholtzscher/hearth/sdk/entitytypes"' \
-  '  _ "github.com/mholtzscher/hearth.tools"' ')' > "$root/sdk/client/allowed.go"
+fixture sdk/client/raw.go 'package client
+import _ `github.com/mholtzscher/hearth/internal/app`' go-sdk-independent
+fixture sdk/client/allowed.go 'package client
+import (
+  _ "github.com/mholtzscher/hearth/sdk/entitytypes"
+  _ "github.com/mholtzscher/hearth.tools"
+)'
 
-feature="$root/web/src/features"
-component="$root/web/src/components"
-printf '%s\n' 'import { createAgent } from "@ui-sdk/react/agent";' > "$feature/chat.tsx"
-cp "$feature/chat.tsx" "$feature/chat.test.tsx"
-printf '%s\n' 'import { createAgent } from "@ui-sdk/core/agent";' > "$feature/chat.ts"
-cp "$feature/chat.ts" "$feature/chat.test.ts"
-printf '%s\n' 'import type { AgentAction } from "@ui-sdk/core/agent";' > "$feature/action.ts"
-printf '%s\n' 'import { Slider } from "@ui-sdk/react";' > "$feature/react.tsx"
-printf '%s\n' 'import { client } from "@ui-sdk/core";' > "$feature/root.ts"
-printf '%s\n' 'import { client } from "@ui-sdk/core/internal";' > "$feature/internal.ts"
-printf '%s\n' 'import { client } from "@ui-sdk/core/internal/client";' > "$feature/private.ts"
-printf '%s\n' 'import { Slider } from "@ui-sdk/react/slider";' \
-  'export const DeviceSlider = Slider;' > "$feature/devices.ts"
-printf '%s\n' 'import { DeviceSlider } from "@/features/devices";' > "$component/alias.tsx"
-printf '%s\n' 'import { DeviceSlider } from "../features/devices";' > "$component/list.tsx"
-printf '%s\n' 'export const label = "Devices";' > "$component/label.ts"
-printf '%s\n' 'import { label } from "./label";' > "$component/title.tsx"
+devices=internal/modules/devices
+automations=internal/modules/automations
+adapters=internal/modules/adapters
+for mcp in "$devices/mcpapi" internal/modules/notifications/mcpapi internal/platform/mcpapi internal/mcpecho; do
+  go_import "$devices/httpapi/${mcp//\//_}.go" "$mcp" go-transport-isolation
+  go_import "$mcp/http.go" "$devices/httpapi" go-transport-isolation
+done
+go_import internal/app/hearthd/http.go "$devices/httpapi"
+go_import internal/app/hearthd/mcp.go "$devices/mcpapi"
+fixture "$devices/mcpapi/huma.go" 'package mcpapi
+import _ "github.com/danielgtaylor/huma/v2"'
 
-semguard --root "$root" --no-cache check --no-server --format json | jq -er '
-  [
-    ["components-independent-of-features", "web/src/components/alias.tsx"],
-    ["components-independent-of-features", "web/src/components/list.tsx"],
-    ["go-sdk-independent", "sdk/client/app.go"],
-    ["go-sdk-independent", "sdk/client/ecowitt.go"],
-    ["go-sdk-independent", "sdk/client/raw.go"],
-    ["go-sdk-independent", "sdk/client/sdk.tools.go"],
-    ["sdk-agent-tests-only", "web/src/features/chat.ts"],
-    ["sdk-agent-tests-only", "web/src/features/chat.tsx"],
-    ["sdk-public-entries", "web/src/features/internal.ts"],
-    ["sdk-public-entries", "web/src/features/private.ts"],
-    ["sdk-public-entries", "web/src/features/react.tsx"],
-    ["sdk-public-entries", "web/src/features/root.ts"]
-  ] as $expected
-  | [.violations[] | [.rule, .file]] | sort
-  | if . == $expected then "Semguard fixtures passed" else error("Semguard expected \($expected), got \(.)") end
-'
+go_import cmd/hearthd/adapter.go adapters/ecowitt/provider go-core-independent
+go_import cmd/hearthd/simulator.go simulator/client go-core-independent
+go_import cmd/hearthd/journeys_test.go tests/journeys go-core-independent
+go_import contracts/views/v1/schema.go adapters/ecowitt/provider go-core-independent
+server=internal/app/hearthd/server_test.go
+fixture "$server" 'package hearthd
+import (
+  _ "github.com/mholtzscher/hearth/adapters/ecowitt/provider"
+  _ "github.com/mholtzscher/hearth/simulator/client"
+  _ "github.com/mholtzscher/hearth/tests/journeys"
+)'
+# Each denied import must produce a finding, even in the same file.
+for line in 3 4 5; do
+  expected+=("$server go-core-independent error $line")
+done
+
+for dir in adapters/ecowitt/provider simulator/client internal/process/config; do
+  go_import "$dir/core.go" "$devices" go-companions-independent
+  go_import "$dir/logging.go" internal/process/logging
+  go_import "$dir/sdk.go" sdk/entitytypes
+done
+
+go_import "$adapters/sqlite/retire.go" "$devices/sqlite" go-adapters-independent-of-devices
+go_import "$devices/model.go" "$adapters"
+go_import "$devices/service.go" "$automations" go-devices-independent-of-automations
+go_import "$devices/service_test.go" "$automations"
+go_import "$automations/service.go" "$devices"
+
+for domain in "$devices" "$automations"; do
+  for target in httpapi mcpapi nats sqlite; do
+    go_import "$domain/$target.go" "$domain/$target" go-domain-independent
+  done
+  go_import "$domain/store_test.go" "$domain/sqlite"
+done
+for api in httpapi mcpapi; do
+  go_import "$devices/$api/store.go" "$devices/sqlite" go-devices-transport
+  go_import "$devices/$api/bus.go" "$devices/nats" go-devices-transport
+  go_import "$devices/$api/store_test.go" "$devices/sqlite"
+  go_import "$devices/$api/list.go" "$devices/internal/apicursor"
+  go_import "$devices/nats/$api.go" "$devices/$api" go-devices-transport
+done
+go_import "$devices/httpapi/adapters.go" "$adapters/sqlite" go-devices-transport
+go_import "$devices/httpapi/invoker.go" "$adapters/nats" go-devices-transport
+go_import "$devices/nats/tools.go" "$adapters/mcpapi" go-devices-transport
+go_import "$devices/nats/store.go" "$devices/sqlite" go-devices-transport
+go_import "$devices/nats/store_test.go" "$devices/sqlite"
+
+for ext in ts tsx; do
+  sdk=core
+  if [[ $ext == tsx ]]; then sdk=react; fi
+  agent="import { createAgent } from \"@ui-sdk/$sdk/agent\";"
+  fixture "$feature/chat.$ext" "$agent" sdk-agent-tests-only
+  fixture "$feature/chat.test.$ext" "$agent"
+done
+fixture "$feature/action.ts" 'import type { AgentAction } from "@ui-sdk/core/agent";'
+fixture "$feature/react.tsx" 'import { Slider } from "@ui-sdk/react";' sdk-public-entries
+fixture "$feature/root.ts" 'import { client } from "@ui-sdk/core";' sdk-public-entries
+fixture "$feature/internal.ts" 'import { client } from "@ui-sdk/core/internal";' sdk-public-entries
+fixture "$feature/private.ts" 'import { client } from "@ui-sdk/core/internal/client";' sdk-public-entries
+fixture "$component/alias.tsx" 'import { DeviceSlider } from "@/features/devices";' components-independent-of-features
+fixture "$component/list.tsx" 'import { DeviceSlider } from "../features/devices";' components-independent-of-features
+fixture "$component/label.ts" 'export const label = "Devices";'
+fixture "$component/title.tsx" 'import { label } from "./label";'
+check 1
+echo 'Semguard fixtures passed'

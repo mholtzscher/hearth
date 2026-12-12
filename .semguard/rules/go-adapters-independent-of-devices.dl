@@ -1,0 +1,4 @@
+% Core Adapters must receive Device capabilities through assembly rather than importing Devices.
+hearth_import(File, Spec, Line),
+startsWith(File, "internal/modules/adapters/"),
+matchesRegex(Spec, "^github[.]com/mholtzscher/hearth/internal/modules/devices(/|$)")

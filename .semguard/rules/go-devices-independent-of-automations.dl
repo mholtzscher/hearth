@@ -1,0 +1,5 @@
+% Publish Device Facts for Automations to consume instead of importing Automations into Devices.
+hearth_import(File, Spec, Line),
+startsWith(File, "internal/modules/devices/"),
+notEndsWith(File, "_test.go"),
+matchesRegex(Spec, "^github[.]com/mholtzscher/hearth/internal/modules/automations(/|$)")

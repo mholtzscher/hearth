@@ -1,9 +1,4 @@
 % The Go SDK may import Hearth packages only from its own SDK module.
-go:file(File),
+hearth_import(File, Spec, Line),
 startsWith(File, "sdk/"),
-go:node(Import, "import_spec", Line, _, _),
-go:parent(Path, Import, "path", _),
-go:parent(Content, Path, _, _),
-go:text(Content, Spec),
-matchesRegex(Spec, "^github[.]com/mholtzscher/hearth(/|$)"),
 notMatchesRegex(Spec, "^github[.]com/mholtzscher/hearth/sdk(/|$)")

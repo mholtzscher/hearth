@@ -78,7 +78,7 @@ pages, not other Adapter metadata or State.
 Adapter retirement hides an offline Adapter instance that owns nothing by setting
 `retired_at`. Adapters checks runtimes and running Function invocations in one
 transaction; Devices owns the Binding and mapping counts and `hearthd` supplies
-them to Adapters as a port, so neither module imports the other. Retirement
+them through an ownership port so Adapters does not import Devices. Retirement
 deletes no evidence, changes no health, and the next claim of the same Adapter
 ID clears it. The ownership count is read before that transaction, so a rare
 claim and Binding registration in between can hide an owning Adapter until its
@@ -288,9 +288,9 @@ content remains recoverable without automatic rewriting. Eino owns Agent runtime
 and repair, while provider continuation metadata and native call identity remain
 with their providers. A conversation pins its provider; switching requires a new
 conversation. Core owns each turn: it outlives the request that started it and
-ends with its reply, a failure, its own deadline, or Drain. Core assembly reads
-a household digest from Devices and Automations for the Agent's scheduled
-starter questions, so the Agent does not import those modules. See
+ends with its reply, a failure, its own deadline, or Drain. For scheduled starter
+questions, the Agent reads a household digest through its `HouseholdDigestReader`
+port. Core assembly builds the digest from Devices and Automations. See
 [dashboards](../reference/dashboards.md) and
 [Agent skills and continuation](../reference/agent-skills.md).
 
