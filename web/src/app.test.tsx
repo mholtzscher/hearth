@@ -8,7 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { StrictMode } from "react";
-import { createHashRouter } from "react-router-dom";
+import { createHashRouter, Outlet, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App, { appRoutes } from "./app";
@@ -19,6 +19,52 @@ const renderApp = (strict = false) => {
   router = createHashRouter(appRoutes);
   const app = <App router={router} />;
   return render(strict ? <StrictMode>{app}</StrictMode> : app);
+};
+
+const TestShell = () => {
+  if (useLocation().pathname === "/broken-shell") {
+    throw new Error("private diagnostic");
+  }
+  return appRoutes[0].element;
+};
+
+const TestPage = () => {
+  if (useLocation().search === "?fail") {
+    throw new Error("private diagnostic");
+  }
+  return <Outlet />;
+};
+
+const renderFailures = (beforeFailure?: Promise<undefined>) => {
+  const [root] = appRoutes;
+  const pages = root.children?.[0];
+  router = createHashRouter([
+    {
+      ...root,
+      index: false,
+      element: <TestShell />,
+      children: [
+        {
+          ...pages,
+          index: false,
+          element: <TestPage />,
+          children: [
+            ...(pages?.children ?? []),
+            {
+              path: "missing-chunk",
+              lazy: async () => {
+                await beforeFailure;
+                throw new TypeError(
+                  "Failed to fetch dynamically imported module: private-module"
+                );
+              },
+            },
+          ],
+        },
+      ],
+    },
+  ]);
+  render(<App router={router} />);
 };
 
 /** A window of the given width: every max-width query at or above it matches. */
@@ -60,6 +106,9 @@ const stubHouseholdFetch = () => {
     }
     if (path.startsWith("/v1/devices?")) {
       return { items: [] };
+    }
+    if (path.startsWith("/v1/devices/dev_lamp?")) {
+      return { id: "dev_lamp", name: "Hall lamp", kind: "light", entities: [] };
     }
     return null;
   });
@@ -194,7 +243,7 @@ const stubBackgroundConversation = () => {
 };
 
 const stubPhoneDashboardFetch = () => {
-  stubFetch((path) => {
+  stubFetch((path, init) => {
     if (path === "/readyz") {
       return Response.json({ status: "not_ready" }, { status: 503 });
     }
@@ -213,8 +262,10 @@ const stubPhoneDashboardFetch = () => {
     if (path === "/v1/dashboards/dash-1") {
       return {
         id: "dash-1",
-        revision: 1,
-        definition: dashboardDefinition,
+        revision: init?.method === "PUT" ? 2 : 1,
+        definition: init?.body
+          ? JSON.parse(String(init.body)).definition
+          : dashboardDefinition,
         created_at: "",
         updated_at: "",
       };
@@ -252,6 +303,125 @@ describe(App, () => {
     vi.unstubAllGlobals();
     localStorage.clear();
     window.location.hash = "";
+  });
+
+  it("offers a way home from a bad hash without exposing the address", async () => {
+    stubHouseholdFetch();
+    window.location.hash = "#/obsolete/private-address";
+    renderApp();
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByRole("heading", { name: "Page not found" })
+    ).toBeTruthy();
+    expect(screen.queryByText(/private-address/u)).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Go home" }));
+    await screen.findByRole("textbox", { name: "Ask Hearth" });
+    expect(window.location.hash).toBe("#/");
+  });
+
+  it("omits Development navigation on an unknown phone route", async () => {
+    stubHouseholdFetch();
+    stubWidth(390);
+    window.location.hash = "#/devices/obsolete/extra";
+    renderApp();
+    await screen.findByRole("alert");
+    expect(screen.getByRole("banner").textContent).toContain("Page not found");
+    expect(
+      screen.queryByRole("combobox", { name: "Development page" })
+    ).toBeNull();
+    expect(screen.queryByText("Devices")).toBeNull();
+  });
+
+  it("keeps the edited dashboard and leave confirmation after a child throws", async () => {
+    stubPhoneDashboardFetch();
+    renderFailures();
+    const sidebar = await screen.findByRole("navigation", {
+      name: "Main navigation",
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Dashboard title" }), {
+      target: { value: "Evening lights" },
+    });
+    await act(() => router?.navigate("?fail"));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("Could not display this page");
+    expect(screen.queryByText(/private diagnostic/u)).toBeNull();
+    expect(screen.getByRole("navigation", { name: "Main navigation" })).toBe(
+      sidebar
+    );
+    const home = screen.getByRole("link", { name: "Go home" });
+    fireEvent.click(home);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Keep your changes?",
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stay" }));
+    expect(window.location.hash).toBe("#/dashboards/dash-1?fail");
+    fireEvent.click(home);
+    fireEvent.click(await screen.findByRole("button", { name: "Save" }));
+    await screen.findByRole("textbox", { name: "Ask Hearth" });
+    const update = vi
+      .mocked(fetch)
+      .mock.calls.find(([, init]) => init?.method === "PUT");
+    expect(JSON.parse(String(update?.[1]?.body))).toMatchObject({
+      definition: { title: "Evening lights" },
+    });
+  });
+
+  it("shows progress while opening a device directly from its hash", async () => {
+    stubHouseholdFetch();
+    window.location.hash = "#/devices/dev_lamp?source=home";
+    renderApp();
+    expect(screen.getByRole("status").textContent).toBe("Loading page…");
+    await screen.findByText(/dev_lamp · kind=light/u);
+    expect(screen.queryByText("Loading page…")).toBeNull();
+    expect(window.location.hash).toBe("#/devices/dev_lamp?source=home");
+  });
+
+  it("keeps Home visible during navigation and recovers from a failed import", async () => {
+    stubHouseholdFetch();
+    const gate = Promise.withResolvers<undefined>();
+    renderFailures(gate.promise);
+    const prompt = await screen.findByRole("textbox", { name: "Ask Hearth" });
+    act(() => {
+      void router?.navigate("/missing-chunk");
+    });
+    await screen.findByText("Loading page…");
+    expect(prompt.isConnected).toBeTruthy();
+    gate.resolve(undefined);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not load this page");
+    expect(screen.queryByText("Loading page…")).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Go home" }));
+    await screen.findByRole("textbox", { name: "Ask Hearth" });
+  });
+
+  it("warns before a manual reload when a route import rejects", async () => {
+    stubHouseholdFetch();
+    window.location.hash = "#/missing-chunk";
+    renderFailures();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("You may lose unsaved changes");
+    expect(screen.queryByText(/private-module/u)).toBeNull();
+    expect(screen.getByRole("button", { name: "Reload Hearth" })).toBeTruthy();
+    expect(
+      screen.getByRole("navigation", { name: "Main navigation" })
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("link", { name: "Go home" }));
+    await screen.findByRole("textbox", { name: "Ask Hearth" });
+  });
+
+  it("can return home when the shell itself fails", async () => {
+    stubHouseholdFetch();
+    window.location.hash = "#/broken-shell";
+    renderFailures();
+    const main = within(await screen.findByRole("main"));
+    expect(main.getByRole("alert").textContent).toContain(
+      "Could not open Hearth"
+    );
+    expect(screen.queryByRole("navigation")).toBeNull();
+    expect(screen.queryByText(/private diagnostic/u)).toBeNull();
+    fireEvent.click(main.getByRole("link", { name: "Go home" }));
+    await screen.findByRole("navigation", { name: "Main navigation" });
   });
 
   it("shows the Home workspace with server status in the sidebar", async () => {
@@ -383,13 +553,12 @@ describe(App, () => {
     const recent = within(
       await screen.findByRole("region", { name: "Recent" })
     );
+    const link = await recent.findByRole("link", { name: "Kitchen lights" });
     const toggle = screen.getByRole("button", {
       name: "Recent conversation history",
     });
     fireEvent.click(toggle);
-    expect(document.activeElement).toBe(
-      recent.getByRole("link", { name: "Kitchen lights" })
-    );
+    expect(document.activeElement).toBe(link);
     fireEvent.keyDown(document, { key: "Escape" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(toggle);
@@ -550,25 +719,29 @@ describe(App, () => {
     expect(menu.getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("closes the rail's Recent drawer from its own Close button", async () => {
+  it("focuses the Recent heading while loading and restores focus on Close", async () => {
     stubWidth(900);
-    stubFetch((path) => {
-      if (path === "/readyz") {
-        return { status: "ready" };
-      }
-      if (path === "/v1/agent/conversations") {
-        return { conversations: [] };
-      }
-      return null;
-    });
+    const history = Promise.withResolvers<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>((input) =>
+        String(input) === "/v1/agent/conversations"
+          ? history.promise
+          : Promise.resolve(Response.json({ status: "ready" }))
+      )
+    );
     renderApp();
     const toggle = await screen.findByRole("button", {
       name: "Recent conversation history",
     });
     fireEvent.click(toggle);
+    expect(document.activeElement).toBe(
+      screen.getByRole("heading", { name: "Recent" })
+    );
     fireEvent.click(
       screen.getByRole("button", { name: "Close recent conversations" })
     );
+    history.resolve(Response.json({ conversations: [] }));
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(toggle);
   });

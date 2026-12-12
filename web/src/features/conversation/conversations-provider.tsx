@@ -1,3 +1,4 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   useCallback,
@@ -17,14 +18,15 @@ import {
   refreshStarterQuestions as postStarterQuestionRefresh,
 } from "../../api/agent";
 import type { StarterQuestion } from "../../api/agent";
-import { useBaseUrlVersion } from "../../api/client";
-import { useApi } from "../../api/hooks";
+import { getBaseUrl, useBaseUrlVersion } from "../../api/client";
+import { coreRead } from "../../api/core-read";
 import { ConversationSession } from "./conversation-session";
 
 type ConversationSummary = Awaited<
   ReturnType<typeof listConversations>
 >[number];
 interface ConversationsValue {
+  version: number;
   conversations: ConversationSummary[];
   error: Error | null;
   loading: boolean;
@@ -98,41 +100,83 @@ export const ConversationsProvider = ({
   children: ReactNode;
 }) => {
   const version = useBaseUrlVersion();
-  const { data, error, loading, refresh } = useApi("agent-conversations", () =>
-    listConversations()
-  );
-  // Read at mount so generated questions are usually ready before history loads.
-  const {
-    data: starterData,
-    loading: starterQuestionsLoading,
-    error: starterQuestionsError,
-    refresh: reloadStarterQuestions,
-    setData: setStarterData,
-  } = useApi("agent-starter-questions", () => listStarterQuestions());
-  const starterQuestions = starterData?.questions ?? null;
-  const starterQuestionsEnabled = starterData?.enabled ?? false;
-  const starterQuestionsPending =
-    starterData === null &&
-    starterQuestionsLoading &&
-    starterQuestionsError === null;
-  // A refresh answered after the backend changed belongs to the previous
-  // household; dropping it keeps its questions out of the new backend's cache.
+  const client = useQueryClient();
+  const baseUrl = getBaseUrl();
   const backendVersion = useRef(version);
   useLayoutEffect(() => {
     backendVersion.current = version;
   }, [version]);
+  const isCurrent = useCallback(
+    () => backendVersion.current === version && getBaseUrl() === baseUrl,
+    [baseUrl, version]
+  );
+  const readConversations = coreRead(listConversations);
+  const readStarters = coreRead(listStarterQuestions);
+  const checkGeneration = () => {
+    if (backendVersion.current !== version) {
+      throw new DOMException("Core changed", "AbortError");
+    }
+  };
+  const {
+    data,
+    error: listError,
+    isFetching: loading,
+    refetch,
+  } = useQuery({
+    queryKey: ["core", version, "conversations"],
+    queryFn: (context) => {
+      checkGeneration();
+      return readConversations(context);
+    },
+  });
+  const error = loading ? null : listError;
+  // Read at mount so generated questions are usually ready before history loads.
+  const {
+    data: starterData,
+    isPending: starterQuestionsPending,
+    refetch: reloadStarterQuestions,
+  } = useQuery({
+    queryKey: ["core", version, "starters"],
+    queryFn: (context) => {
+      checkGeneration();
+      return readStarters(context);
+    },
+  });
+  const starterQuestions = starterData?.questions ?? null;
+  const starterQuestionsEnabled = starterData?.enabled ?? false;
   const regenerateStarterQuestions = useCallback(async () => {
-    const requestedFrom = backendVersion.current;
-    const next = await postStarterQuestionRefresh();
-    if (backendVersion.current !== requestedFrom) {
+    if (!isCurrent()) {
       return [];
     }
-    setStarterData(next);
-    return next.questions;
-  }, [setStarterData]);
+    try {
+      const next = await postStarterQuestionRefresh();
+      const key = ["core", version, "starters"] as const;
+      await client.cancelQueries({ queryKey: key });
+      if (!isCurrent()) {
+        return [];
+      }
+      client.setQueryData(key, next);
+      return next.questions;
+    } catch (error_) {
+      if (!isCurrent()) {
+        return [];
+      }
+      throw error_;
+    }
+  }, [client, isCurrent, version]);
   const refreshStarterQuestions = useCallback(() => {
-    void reloadStarterQuestions();
-  }, [reloadStarterQuestions]);
+    if (isCurrent()) {
+      void reloadStarterQuestions({ cancelRefetch: false });
+    }
+  }, [isCurrent, reloadStarterQuestions]);
+  const refreshAfterTurn = useCallback(async () => {
+    // Invalidation alone would reuse an in-flight initial list from before the turn.
+    const queryKey = ["core", version, "conversations"] as const;
+    await client.cancelQueries({ queryKey });
+    if (isCurrent()) {
+      await client.invalidateQueries({ queryKey });
+    }
+  }, [client, isCurrent, version]);
   const [newEpoch, setNewEpoch] = useState(0);
   const [created, setCreated] = useState<{
     version: number;
@@ -178,7 +222,7 @@ export const ConversationsProvider = ({
             return owner;
           },
           () => {
-            void refresh();
+            void refreshAfterTurn();
           },
           (unused) => {
             sessions.remove(unused);
@@ -188,7 +232,7 @@ export const ConversationsProvider = ({
       }
       return value;
     },
-    [sessions, refresh, version]
+    [sessions, refreshAfterTurn, version]
   );
   // A just-created conversation is navigable before its first server list refresh.
   const conversations = useMemo(() => {
@@ -210,11 +254,12 @@ export const ConversationsProvider = ({
   const startNew = useCallback(() => setNewEpoch((epoch) => epoch + 1), []);
   const value = useMemo(
     () => ({
+      version,
       conversations,
       error,
       loading,
       refresh: () => {
-        void refresh();
+        void refetch({ cancelRefetch: false });
       },
       newEpoch,
       startNew,
@@ -226,10 +271,11 @@ export const ConversationsProvider = ({
       regenerateStarterQuestions,
     }),
     [
+      version,
       conversations,
       error,
       loading,
-      refresh,
+      refetch,
       newEpoch,
       startNew,
       session,

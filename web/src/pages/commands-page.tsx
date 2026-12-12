@@ -1,8 +1,14 @@
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Link as RouterLink, useSearchParams } from "react-router-dom";
+import {
+  Link as RouterLink,
+  Navigate,
+  useSearchParams,
+} from "react-router-dom";
+import { z } from "zod";
 
 import { apiFetch, useBaseUrlVersion } from "../api/client.ts";
-import { useApi } from "../api/hooks.ts";
+import { coreRead } from "../api/core-read.ts";
 import type { Collection, CommandRecord } from "../api/types.ts";
 import { Button } from "../components/button.tsx";
 import { Card } from "../components/card.tsx";
@@ -73,7 +79,31 @@ const STATUS_OPTIONS = [
   "entity_disabled",
   "internal_failure",
   "interrupted",
-];
+] as const;
+
+const command = z.looseObject({
+  id: z.string(),
+  entity_id: z.string(),
+  operation: z.string(),
+  parameters: z.record(z.string(), z.unknown()),
+  status: z.enum(STATUS_OPTIONS),
+  requested_at: z.string(),
+  deadline_at: z.string(),
+  accepted_at: z.string().optional(),
+  completed_at: z.string().optional(),
+  outcome_observation_id: z.string().optional(),
+  failure_code: z.string().optional(),
+});
+
+const commands = z.looseObject({
+  items: z.array(command),
+  next_cursor: z.string().optional(),
+});
+
+const readCommands = <T,>(path: string, schema: z.ZodType<T>) =>
+  coreRead((signal) =>
+    apiFetch(path, { signal }, (text) => schema.parse(JSON.parse(text)))
+  );
 
 /** Plain-language meaning of a terminal Command status for triage. */
 const statusNote = (record: CommandRecord): string => {
@@ -125,10 +155,16 @@ const durationMs = (from: string, to: string | undefined): number | null => {
 };
 
 const CommandDetail = ({ commandId }: { commandId: string }) => {
-  const { data, error, loading, refresh } = useApi<CommandRecord>(
-    `command-${commandId}`,
-    () => apiFetch<CommandRecord>(`/v1/commands/${commandId}`)
-  );
+  const baseVersion = useBaseUrlVersion();
+  const result = useQuery({
+    queryKey: ["core", baseVersion, "commands", "detail", commandId],
+    queryFn: readCommands<CommandRecord>(
+      `/v1/commands/${encodeURIComponent(commandId)}`,
+      command
+    ),
+  });
+  const { data, isFetching: loading, refetch } = result;
+  const error = loading ? null : result.error;
   useEffect(() => {
     if (data) {
       rememberId(data.id);
@@ -147,7 +183,7 @@ const CommandDetail = ({ commandId }: { commandId: string }) => {
           size="default"
           variant="outline"
           onClick={async () => {
-            await refresh();
+            await refetch({ cancelRefetch: false });
           }}
         >
           Refresh
@@ -157,6 +193,9 @@ const CommandDetail = ({ commandId }: { commandId: string }) => {
         )}
       </div>
       {error && <ErrorBox error={error} />}
+      {error && data && (
+        <output>Command not refreshed. Showing the last result.</output>
+      )}
       {data && (
         <>
           <p className="text-muted-foreground text-label mt-1.5">
@@ -194,7 +233,30 @@ const CommandDetail = ({ commandId }: { commandId: string }) => {
   );
 };
 
+const commandListPath = (input: {
+  limit: number;
+  cursor: string | null;
+  entityId: string | null;
+  status: string | null;
+}) =>
+  `/v1/commands?limit=${input.limit}${input.cursor ? `&cursor=${encodeURIComponent(input.cursor)}` : ""}` +
+  `${input.entityId ? `&entity_id=${encodeURIComponent(input.entityId)}` : ""}` +
+  `${input.status ? `&status=${encodeURIComponent(input.status)}` : ""}`;
+
 const CommandsPage = () => {
+  const [params] = useSearchParams();
+  const version = useBaseUrlVersion();
+  const [server, setServer] = useState(version);
+  if (server !== version) {
+    if (params.get("command_id")) {
+      return <Navigate replace to="/commands" />;
+    }
+    setServer(version);
+  }
+  return <CommandHistory key={version} />;
+};
+
+const CommandHistory = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const baseVersion = useBaseUrlVersion();
   const selectedId = searchParams.get("command_id") ?? "";
@@ -203,17 +265,8 @@ const CommandsPage = () => {
   const [entityFilter, setEntityFilter] = useState("");
   const [appliedEntity, setAppliedEntity] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
-  const [cursorState, setCursorState] = useState<{
-    server: number;
-    value: string | undefined;
-  }>({ server: baseVersion, value: undefined });
+  const [cursor, setCursor] = useState<string>();
   const [listNonce, setListNonce] = useState(0);
-  // Cursors are scoped to one server: restart from the first page there.
-  const cursor =
-    cursorState.server === baseVersion ? cursorState.value : undefined;
-  const setCursor = (value: string | undefined) => {
-    setCursorState({ server: baseVersion, value });
-  };
   const [lastSelectedId, setLastSelectedId] = useState(selectedId);
   if (lastSelectedId !== selectedId) {
     setLastSelectedId(selectedId);
@@ -237,14 +290,22 @@ const CommandsPage = () => {
     setListNonce((n) => n + 1);
   };
 
-  const listQuery =
-    `/v1/commands?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}` +
-    `${appliedEntity ? `&entity_id=${encodeURIComponent(appliedEntity)}` : ""}` +
-    `${statusFilter ? `&status=${encodeURIComponent(statusFilter)}` : ""}`;
-  const { data, error, loading, refresh } = useApi<Collection<CommandRecord>>(
-    `commands-${listQuery}-${listNonce}`,
-    () => apiFetch<Collection<CommandRecord>>(listQuery)
-  );
+  const input = {
+    limit: 50,
+    cursor: cursor ?? null,
+    entityId: appliedEntity || null,
+    status: statusFilter || null,
+    nonce: listNonce,
+  };
+  const result = useQuery({
+    queryKey: ["core", baseVersion, "commands", "list", input],
+    queryFn: readCommands<Collection<CommandRecord>>(
+      commandListPath(input),
+      commands
+    ),
+  });
+  const { data, isFetching: loading, refetch } = result;
+  const error = loading ? null : result.error;
 
   return (
     <div>
@@ -277,7 +338,7 @@ const CommandsPage = () => {
           size="default"
           variant="outline"
           onClick={async () => {
-            await refresh();
+            await refetch({ cancelRefetch: false });
           }}
         >
           Refresh list
@@ -362,6 +423,9 @@ const CommandsPage = () => {
       </div>
 
       {error && <ErrorBox error={error} />}
+      {error && data && (
+        <output>Commands not refreshed. Showing the last result.</output>
+      )}
       {data && (
         <>
           <Table className="mt-3" aria-label="Commands">

@@ -17,13 +17,14 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setBaseUrl } from "../../api/client";
+import { HearthQueryProvider } from "../../api/query-provider";
 import AgentPage from "../../pages/agent-page";
 import { FOLLOW_INTERVAL_MS } from "../conversation/conversation-session";
 import { ConversationsProvider } from "../conversation/conversations-provider";
 import { ViewDataProvider } from "../views/data/provider";
+import { useWorkspace, WorkspaceProvider } from "../workspace/workspace";
 import { Canvas } from "./canvas";
 import { DashboardLibrary } from "./dashboard-library";
-import { useWorkspace, WorkspaceProvider } from "./workspace";
 
 type FetchStub = (
   input: RequestInfo | URL,
@@ -225,17 +226,19 @@ const enqueueStreamedViews = (
 };
 
 const Root = () => (
-  <ViewDataProvider>
-    <ConversationsProvider>
-      <WorkspaceProvider>
-        <nav>
-          <Link to="/dashboards">Library</Link>
-          <Link to="/">Home</Link>
-        </nav>
-        <Outlet />
-      </WorkspaceProvider>
-    </ConversationsProvider>
-  </ViewDataProvider>
+  <HearthQueryProvider>
+    <ViewDataProvider>
+      <ConversationsProvider>
+        <WorkspaceProvider>
+          <nav>
+            <Link to="/dashboards">Library</Link>
+            <Link to="/">Home</Link>
+          </nav>
+          <Outlet />
+        </WorkspaceProvider>
+      </ConversationsProvider>
+    </ViewDataProvider>
+  </HearthQueryProvider>
 );
 const mount = (path: string) => {
   const router = createMemoryRouter(
@@ -1306,7 +1309,9 @@ describe("dashboard workspace", () => {
         ),
       },
     ]);
-    render(<RouterProvider router={router} />);
+    render(<RouterProvider router={router} />, {
+      wrapper: HearthQueryProvider,
+    });
     fireEvent.click(screen.getByText("Load A"));
     await screen.findByText(/dash-1 1/u);
     fireEvent.click(screen.getByText("Start turn"));
@@ -1344,7 +1349,9 @@ describe("dashboard workspace", () => {
           ),
         },
       ]);
-      render(<RouterProvider router={router} />);
+      render(<RouterProvider router={router} />, {
+        wrapper: HearthQueryProvider,
+      });
       fireEvent.click(screen.getByText("Load A"));
       await waitFor(() =>
         expect(screen.getByRole("status").textContent).toBe(
@@ -1401,6 +1408,42 @@ describe("dashboard workspace", () => {
     ).toHaveLength(2);
   });
 
+  it.each(["disconnect", "malformed response"])(
+    "keeps dashboard edits without resubmitting after a %s",
+    async (outcome) => {
+      const fetcher = vi.fn<FetchStub>(() =>
+        outcome === "disconnect"
+          ? Promise.reject(new Error("Connection lost"))
+          : Promise.resolve(new Response("<html>Private proxy error</html>"))
+      );
+      vi.stubGlobal("fetch", fetcher);
+      const router = createMemoryRouter([
+        {
+          path: "/",
+          element: (
+            <WorkspaceProvider>
+              <DraftRaceHarness />
+            </WorkspaceProvider>
+          ),
+        },
+      ]);
+      render(<RouterProvider router={router} />, {
+        wrapper: HearthQueryProvider,
+      });
+      fireEvent.click(screen.getByText("Select B"));
+      fireEvent.click(screen.getByText("Edit"));
+      fireEvent.click(screen.getByText("Save draft"));
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe(
+        "Hearth could not confirm whether the dashboard was saved. Refresh the dashboard list before trying again."
+      );
+      expect(screen.getByRole("status").textContent).toBe(
+        "dash-2 4 view-b Manual edit"
+      );
+      expect(fetcher).toHaveBeenCalledOnce();
+    }
+  );
+
   it("retains the draft chosen for saving when the save conflicts and later artifacts arrive", async () => {
     const saving = createGate<Response>();
     vi.stubGlobal(
@@ -1419,7 +1462,9 @@ describe("dashboard workspace", () => {
         ),
       },
     ]);
-    render(<RouterProvider router={router} />);
+    render(<RouterProvider router={router} />, {
+      wrapper: HearthQueryProvider,
+    });
     fireEvent.click(screen.getByText("Load A"));
     await screen.findByText(/dash-1 1/u);
     fireEvent.click(screen.getByText("Start turn"));

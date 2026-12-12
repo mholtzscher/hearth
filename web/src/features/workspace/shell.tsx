@@ -8,12 +8,17 @@ import {
 } from "react";
 import type { RefObject } from "react";
 import { flushSync } from "react-dom";
-import { Outlet, useLocation, useMatch } from "react-router-dom";
+import {
+  Outlet,
+  useLocation,
+  useMatch,
+  useMatches,
+  useNavigation,
+} from "react-router-dom";
 
 import { Button } from "../../components/button";
 import { cn } from "../../lib/utils";
 import { useConversations } from "../conversation/conversations-provider";
-import { DevelopmentShell } from "./development-shell";
 import { PhoneBarSlot } from "./phone-bar-slot";
 import { serverLabels } from "./server-status";
 import type { ServerState } from "./server-status";
@@ -21,30 +26,20 @@ import { HouseholdSidebar } from "./sidebar";
 import type { NavMode } from "./sidebar";
 import { useWorkspace } from "./workspace";
 
-/** The household area a path belongs to; anything else is Development. */
-type ShellSection = "home" | "dashboards" | "automations" | "development";
-
-const shellSection = (
-  pathname: string,
-  conversation: boolean
-): ShellSection => {
-  if (pathname === "/" || pathname === "/agent" || conversation) {
-    return "home";
+const useSectionTitle = () => {
+  const matches = useMatches();
+  if (matches.some(({ id }) => id === "development")) {
+    return "Development";
   }
-  if (pathname === "/dashboards" || pathname.startsWith("/dashboards/")) {
-    return "dashboards";
+  const page = matches.at(-1);
+  if (page?.id === "not-found") {
+    return "Page not found";
   }
-  if (pathname === "/automations" || pathname.startsWith("/automations/")) {
-    return "automations";
+  const pathname = page?.pathname;
+  if (pathname?.startsWith("/dashboards")) {
+    return "Dashboards";
   }
-  return "development";
-};
-
-const sectionTitles: Record<ShellSection, string> = {
-  home: "Home",
-  dashboards: "Dashboards",
-  automations: "Automations",
-  development: "Development",
+  return pathname?.startsWith("/automations") ? "Automations" : "Home";
 };
 
 /**
@@ -140,6 +135,7 @@ const PhoneNavigationBar = ({
 
 export const HouseholdShell = () => {
   const location = useLocation();
+  const navigation = useNavigation();
   const workspace = useWorkspace();
   const { startNew } = useConversations();
   const conversationId = useMatch("/conversations/:id")?.params.id;
@@ -148,8 +144,7 @@ export const HouseholdShell = () => {
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   const historyButton = useRef<HTMLButtonElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
-  const section = shellSection(location.pathname, !!conversationId);
-  const development = section === "development";
+  const title = useSectionTitle();
   const home = location.pathname === "/" || !!conversationId;
   const nav = useNavMode(home && !!workspace.canvasDraft);
   const routeKey = `${location.pathname}:${nav}`;
@@ -209,7 +204,7 @@ export const HouseholdShell = () => {
           <PhoneNavigationBar
             drawerOpen={drawerOpen}
             server={server}
-            title={sectionTitles[section]}
+            title={title}
             menuButton={menuButton}
             onNewConversation={newConversation}
             onOpenDrawer={() => setDrawerOpen(true)}
@@ -238,8 +233,13 @@ export const HouseholdShell = () => {
           className="flex min-h-0 min-w-0 flex-col overflow-hidden"
           inert={drawerOpen}
         >
-          {development ? <DevelopmentShell /> : <Outlet />}
+          <Outlet />
         </main>
+        {navigation.state === "loading" && (
+          <output className="bg-background text-label pointer-events-none fixed top-2 left-1/2 z-[60] -translate-x-1/2 rounded-md px-3 py-2 shadow-md">
+            Loading page…
+          </output>
+        )}
       </div>
     </PhoneBarSlot.Provider>
   );

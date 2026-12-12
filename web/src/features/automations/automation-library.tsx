@@ -1,16 +1,14 @@
+import { useQuery } from "@tanstack/react-query";
 import { WorkflowIcon } from "lucide-react";
 import { Link } from "react-router-dom";
 
-import { automationFetch } from "../../api/automation-json";
 import { useBaseUrlVersion } from "../../api/client";
-import { useApi } from "../../api/hooks";
+import { coreRead } from "../../api/core-read";
 import { fetchAllCollectionPages } from "../../api/pagination";
 import type {
   Automation,
   AutomationHistorySummary,
   AutomationTrigger,
-  Collection,
-  Entity,
 } from "../../api/types";
 import { Button } from "../../components/button";
 import { Card } from "../../components/card";
@@ -27,7 +25,12 @@ import { useOptionalConversations } from "../conversation/conversations-provider
 import { useHouseholdTime } from "../household/household-settings";
 import { StatusDot } from "../views/controls/status-dot";
 import { useOptionalWorkspace } from "../workspace/workspace";
-import { automationHistoryPath, useEntityLabels } from "./automation-requests";
+import { automationHistoryKey, automationListKey } from "./automation-queries";
+import {
+  checkedAutomationList,
+  fetchAutomationHistoryPage,
+  useAutomationReferences,
+} from "./automation-requests";
 import { historyRowWords } from "./history-wording";
 import { automationPath } from "./paths";
 import { phraseText } from "./plain-run-wording";
@@ -110,11 +113,18 @@ const outcomeTone: Record<RunTone, string> = {
 const LatestOutcome = ({ automationId }: { automationId: string }) => {
   const household = useHouseholdTime();
   const now = useZonedNow(household.zone);
-  const { data } = useApi(`automation-latest-${automationId}`, () =>
-    automationFetch<Collection<AutomationHistorySummary>>(
-      automationHistoryPath(automationId, undefined, 1)
-    )
-  );
+  const version = useBaseUrlVersion();
+  const { data } = useQuery({
+    queryKey: [
+      ...automationHistoryKey(version, automationId),
+      "latest",
+      { limit: 1 },
+    ],
+    queryFn: coreRead((signal) =>
+      fetchAutomationHistoryPage(automationId, undefined, 1, signal)
+    ),
+    structuralSharing: false,
+  });
   // Reserved, so the card keeps its height whether or not the outcome arrives.
   if (!data || household.status === "loading") {
     return <p className="text-label mt-1 min-h-[21px]" />;
@@ -214,21 +224,26 @@ const triggerEntityIds = (automations: readonly Automation[]) =>
 const ConnectedLibrary = () => {
   const workspace = useOptionalWorkspace();
   const conversations = useOptionalConversations();
-  const list = useApi("household-automations", () =>
-    fetchAllCollectionPages<Automation>("/v1/automations")
-  );
-  const entities = useApi("household-automation-entities", () =>
-    fetchAllCollectionPages<Entity>("/v1/entities")
-  );
+  const version = useBaseUrlVersion();
+  const list = useQuery({
+    queryKey: [...automationListKey(version), "all"],
+    queryFn: coreRead(async (signal) =>
+      checkedAutomationList(
+        await fetchAllCollectionPages<Automation>("/v1/automations", signal)
+      )
+    ),
+  });
   const automations = (list.data?.items ?? []).toSorted((a, b) =>
     a.definition.name.localeCompare(b.definition.name)
   );
-  const labels = useEntityLabels(triggerEntityIds(automations));
+  const { entities, labels } = useAutomationReferences(
+    triggerEntityIds(automations)
+  );
   const facts: PlainFacts = {
-    entity: (id) => entities.data?.items.find((entity) => entity.id === id),
+    entity: (id) => entities?.items.find((entity) => entity.id === id),
     destinationName: unnamed,
   };
-  const firstLoad = list.loading && !list.data;
+  const firstLoad = list.isLoading;
   const newAutomation = () => {
     workspace?.startFresh(() => {
       conversations?.startNew();
@@ -247,17 +262,21 @@ const ConnectedLibrary = () => {
           </Button>
         )}
       </PageHeader>
-      {list.error && !list.data && (
+      {list.error && !list.isFetching && (
         <Notice
           role="alert"
           className="mt-0 mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
         >
-          <span className="min-w-0">{copy.loadFailed}</span>
+          <span className="min-w-0">
+            {list.data
+              ? "Automations not refreshed. Showing the last result."
+              : copy.loadFailed}
+          </span>
           <Button
             variant="outline"
             size="touch"
             onClick={() => {
-              void list.refresh();
+              void list.refetch();
             }}
           >
             Try again

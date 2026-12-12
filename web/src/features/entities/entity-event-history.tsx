@@ -1,8 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { apiFetch, useBaseUrlVersion } from "../../api/client.ts";
-import { useApi } from "../../api/hooks.ts";
-import type { Collection, EntityEventEntry } from "../../api/types.ts";
+import { useBaseUrlVersion } from "../../api/client.ts";
+import { eventOptions } from "../../api/device-queries.ts";
 import { Button } from "../../components/button.tsx";
 import { ErrorBox } from "../../components/error-box.tsx";
 import { MonoId } from "../../components/mono-id.tsx";
@@ -16,8 +16,6 @@ import {
   TableRow,
 } from "../../components/table.tsx";
 
-const EVENT_HISTORY_LIMIT = 50;
-
 /** Entity Event history for one event-source Entity: newest-first reports with
     refresh and cursor paging. Owns its request, so a scope change remounts into
     an empty cursor. */
@@ -28,38 +26,16 @@ const EntityEventHistory = ({
   entityId: string;
   supportedNames: string[];
 }) => {
-  const [nonce, setNonce] = useState(0);
   const baseVersion = useBaseUrlVersion();
-  // Remount the scope below on Entity, server, or refresh change: the fresh
-  // instance starts with no cursor and fires exactly one request, so neither a
-  // stale page nor an in-flight request from a previous scope can appear under
-  // the new scope. The nonce makes Latest / Refresh history refetch the first
-  // page even when already on it.
-  const scopeKey = `${entityId}|${baseVersion}|${nonce}`;
   return (
-    <div>
-      <Button
-        size="default"
-        variant="outline"
-        onClick={() => setNonce((n) => n + 1)}
-      >
-        Latest / Refresh history
-      </Button>
-      <p className="text-muted-foreground text-label mt-1.5">
-        Newer events appear after refreshing. Older entries may expire while
-        paging.
-      </p>
-      <EventHistoryScope
-        key={scopeKey}
-        entityId={entityId}
-        supportedNames={supportedNames}
-      />
-    </div>
+    <EventHistoryScope
+      key={`${entityId}|${baseVersion}`}
+      entityId={entityId}
+      supportedNames={supportedNames}
+    />
   );
 };
 
-/** One Entity/server/refresh scope: owns the cursor and the request, so a
-    scope change remounts with an empty cursor and no carried-over rows. */
 const EventHistoryScope = ({
   entityId,
   supportedNames,
@@ -68,22 +44,38 @@ const EventHistoryScope = ({
   supportedNames: string[];
 }) => {
   const [cursor, setCursor] = useState<string | undefined>(undefined);
-  const { data, error, loading } = useApi(
-    `event-history-${entityId}-${cursor ?? "first"}`,
-    () =>
-      apiFetch<Collection<EntityEventEntry>>(
-        `/v1/entities/${entityId}/events?limit=${EVENT_HISTORY_LIMIT}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`
-      )
-  );
+  const [nonce, setNonce] = useState(0);
+  const baseVersion = useBaseUrlVersion();
+  const history = useQuery(eventOptions(baseVersion, entityId, nonce, cursor));
+  const { data, isFetching } = history;
+  const error = isFetching ? null : history.error;
+  const latest = () => {
+    if (cursor) {
+      setCursor(undefined);
+      setNonce((current) => current + 1);
+    } else {
+      void history.refetch({ cancelRefetch: false });
+    }
+  };
 
   return (
     <div>
-      {loading && (
+      <Button size="default" variant="outline" onClick={latest}>
+        Latest / Refresh history
+      </Button>
+      <p className="text-muted-foreground text-label mt-1.5">
+        Newer events appear after refreshing. Older entries may expire while
+        paging.
+      </p>
+      {isFetching && (
         <span className="text-muted-foreground text-label mt-1.5 block">
           Loading…
         </span>
       )}
       {error && <ErrorBox error={error} />}
+      {error && data && (
+        <output>History not refreshed. Showing the last result.</output>
+      )}
       {data && (
         <>
           {data.items.length === 0 ? (

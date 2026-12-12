@@ -1,12 +1,33 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setBaseUrl } from "../../api/client";
+import { HearthQueryProvider } from "../../api/query-provider";
+import { DevelopmentShell } from "./development-shell";
 import { ServerStatus } from "./server-status";
+import { WorkspaceProvider } from "./workspace";
 
 type FetchStub = (input: RequestInfo | URL) => Response | Promise<Response>;
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
+
+const expectStatus = (label: string) => {
+  expect(screen.getByRole("status").textContent).toBe(`Hearth server ${label}`);
+};
+
+const advance = async (ms: number) => {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+};
 
 describe("server status", () => {
   afterEach(() => {
@@ -22,12 +43,15 @@ describe("server status", () => {
       "fetch",
       vi.fn<FetchStub>(() => check.promise)
     );
-    render(<ServerStatus />);
-    expect(screen.getByRole("status").textContent).toBe(
-      "Hearth server Checking…"
-    );
+    render(<ServerStatus />, {
+      reactStrictMode: true,
+      wrapper: HearthQueryProvider,
+    });
+    expectStatus("Checking…");
+    expect(screen.getByRole("status").getAttribute("aria-busy")).toBe("true");
     await act(() => check.resolve(json({ status: "ready" })));
-    expect(screen.getByRole("status").textContent).toBe("Hearth server Ready");
+    await waitFor(() => expectStatus("Ready"));
+    expect(screen.getByRole("status").getAttribute("aria-busy")).toBe("false");
   });
 
   it.each([
@@ -40,12 +64,47 @@ describe("server status", () => {
       json({ status: value }, status)
     );
     vi.stubGlobal("fetch", fetcher);
-    render(<ServerStatus />);
-    await act(() => {});
-    expect(screen.getByRole("status").textContent).toBe(
-      `Hearth server ${label}`
-    );
+    render(<ServerStatus />, {
+      reactStrictMode: true,
+      wrapper: HearthQueryProvider,
+    });
+    await waitFor(() => expectStatus(label));
     expect(fetcher.mock.calls[0][0]).toBe("/readyz");
+  });
+
+  it.each([
+    ['{"status":"not_ready"}', "Not ready", "not_ready"],
+    ["", "Status unavailable", "unreachable"],
+    ["<html>Proxy failure</html>", "Status unavailable", "unreachable"],
+  ])("shows HTTP 503 with %j in both displays", async (body, label, badge) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<FetchStub>((url) =>
+        url === "/readyz"
+          ? new Response(body, { status: 503 })
+          : json({ status: "ok" })
+      )
+    );
+    const router = createMemoryRouter([
+      {
+        path: "/",
+        element: (
+          <WorkspaceProvider>
+            <ServerStatus />
+            <DevelopmentShell />
+          </WorkspaceProvider>
+        ),
+      },
+    ]);
+    render(<RouterProvider router={router} />, {
+      reactStrictMode: true,
+      wrapper: HearthQueryProvider,
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Connection settings" })
+    );
+    await expect(screen.findByText(`readyz: ${badge}`)).resolves.toBeDefined();
+    await waitFor(() => expectStatus(label));
   });
 
   it("does not keep a stale Ready label after a failed check, and recovers", async () => {
@@ -56,22 +115,45 @@ describe("server status", () => {
       .mockRejectedValueOnce(new TypeError("Failed to fetch"))
       .mockResolvedValueOnce(json({ status: "ready" }));
     vi.stubGlobal("fetch", fetcher);
-    render(<ServerStatus />);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
+    render(<ServerStatus />, {
+      reactStrictMode: true,
+      wrapper: HearthQueryProvider,
     });
-    expect(screen.getByRole("status").textContent).toBe("Hearth server Ready");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
-    });
-    expect(screen.getByRole("status").textContent).toBe(
-      "Hearth server Status unavailable"
-    );
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
-    });
-    expect(screen.getByRole("status").textContent).toBe("Hearth server Ready");
+    await advance(1);
+    expectStatus("Ready");
+    await advance(10_000);
+    expectStatus("Status unavailable");
+    await advance(10_000);
+    expectStatus("Ready");
     expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps an initial failure visible through a slow retry", async () => {
+    vi.useFakeTimers();
+    const retry = Promise.withResolvers<Response>();
+    const fetcher = vi
+      .fn<FetchStub>()
+      .mockResolvedValueOnce(json({ status: "not_ready" }, 503))
+      .mockReturnValueOnce(retry.promise);
+    vi.stubGlobal("fetch", fetcher);
+    const { unmount } = render(<ServerStatus />, {
+      reactStrictMode: true,
+      wrapper: HearthQueryProvider,
+    });
+    await advance(1);
+    expectStatus("Not ready");
+    await advance(10_000);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expectStatus("Not ready");
+    await advance(20_000);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expectStatus("Not ready");
+    retry.resolve(json({ status: "ready" }));
+    await advance(1);
+    expectStatus("Ready");
+    unmount();
+    await advance(10_000);
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the last completed check visible while the next poll is pending", async () => {
@@ -85,27 +167,24 @@ describe("server status", () => {
         return next.promise;
       });
     vi.stubGlobal("fetch", fetcher);
-    render(<ServerStatus />);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
+    render(<ServerStatus />, {
+      reactStrictMode: true,
+      wrapper: HearthQueryProvider,
     });
-    expect(screen.getByRole("status").textContent).toBe("Hearth server Ready");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
-    });
-    expect(screen.getByRole("status").textContent).toBe("Hearth server Ready");
-    await act(() => next.resolve(json({ status: "not_ready" }, 503)));
-    expect(screen.getByRole("status").textContent).toBe(
-      "Hearth server Not ready"
-    );
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
-    });
-    expect(screen.getByRole("status").textContent).toBe(
-      "Hearth server Not ready"
-    );
-    await act(() => next.resolve(json({ status: "ready" })));
-    expect(screen.getByRole("status").textContent).toBe("Hearth server Ready");
+    await advance(1);
+    expectStatus("Ready");
+    await advance(10_000);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expectStatus("Ready");
+    next.resolve(json({ status: "not_ready" }, 503));
+    await advance(1);
+    expectStatus("Not ready");
+    await advance(10_000);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expectStatus("Not ready");
+    next.resolve(json({ status: "ready" }));
+    await advance(1);
+    expectStatus("Ready");
   });
 
   it("does not carry a previous server's readiness into a new connection", async () => {
@@ -118,19 +197,17 @@ describe("server status", () => {
         return next.promise;
       });
     vi.stubGlobal("fetch", fetcher);
-    render(<ServerStatus />);
-    await act(() => {});
-    expect(screen.getByRole("status").textContent).toBe("Hearth server Ready");
+    render(<ServerStatus />, {
+      reactStrictMode: true,
+      wrapper: HearthQueryProvider,
+    });
+    await waitFor(() => expectStatus("Ready"));
     await act(() => {
       setBaseUrl("http://new-server");
     });
-    expect(screen.getByRole("status").textContent).toBe(
-      "Hearth server Checking…"
-    );
+    expectStatus("Checking…");
     await act(() => next.resolve(json({ status: "not_ready" }, 503)));
-    expect(screen.getByRole("status").textContent).toBe(
-      "Hearth server Not ready"
-    );
+    await waitFor(() => expectStatus("Not ready"));
     expect(fetcher.mock.calls.map(([url]) => url)).toStrictEqual([
       "/readyz",
       "http://new-server/readyz",

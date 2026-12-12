@@ -1,3 +1,4 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeftIcon, ChevronRightIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -12,10 +13,10 @@ import {
   automationFetch,
   automationJsonSource,
 } from "../../api/automation-json";
-import { deleteAutomation, getAutomation } from "../../api/automations";
+import { deleteAutomation } from "../../api/automations";
 import { ApiError, useBaseUrlVersion } from "../../api/client";
-import { useApi } from "../../api/hooks";
 import { problemCode } from "../../api/problem";
+import { refreshAfterEdit } from "../../api/query-client";
 import type {
   Automation,
   AutomationHistoryEntry,
@@ -45,6 +46,12 @@ import {
   AutomationViewHeader,
 } from "./automation-page-header";
 import type { ActionLine } from "./automation-page-header";
+import {
+  automationDetailOptions,
+  automationListKey,
+  invalidateAutomationHistory,
+  reconcileAutomation,
+} from "./automation-queries";
 import {
   automationHistoryPath,
   automationReferenceIds,
@@ -180,6 +187,7 @@ const useRunHistory = (automationId: string, polling: boolean) => {
   }
   return {
     summaries,
+    stale: Boolean(first.data && first.error),
     status,
     hasMore: Boolean(cursor),
     loadingEarlier: earlier.loading,
@@ -277,18 +285,37 @@ const RemoveDialog = ({
   </DecisionDialog>
 );
 
-/** What the flow says above itself about the selected entry's detail. */
+const ReadFailureNotice = ({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry: () => void;
+}) => (
+  <Notice
+    role="alert"
+    className="mt-0 mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
+  >
+    <span>{message}</span>
+    <Button variant="outline" size="touch" onClick={onRetry}>
+      Try again
+    </Button>
+  </Notice>
+);
+
 const EntryNotice = ({
   error,
+  stale,
   onRetry,
 }: {
   error: Error | null;
+  stale: boolean;
   onRetry: () => void;
 }) => {
   if (!error) {
     return null;
   }
-  if (isNotFound(error)) {
+  if (!stale && isNotFound(error)) {
     return (
       <StatusNotice className="mt-0 mb-4">
         That Run is no longer kept. Showing the plan.
@@ -296,15 +323,10 @@ const EntryNotice = ({
     );
   }
   return (
-    <Notice
-      role="alert"
-      className="mt-0 mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
-    >
-      <span>{failures.entry}</span>
-      <Button variant="outline" size="touch" onClick={onRetry}>
-        Try again
-      </Button>
-    </Notice>
+    <ReadFailureNotice
+      message={stale ? "Couldn't refresh that Run." : failures.entry}
+      onRetry={onRetry}
+    />
   );
 };
 
@@ -340,11 +362,8 @@ const useEditHere = (
   };
 };
 
-/**
- * The header while editing in place. Save leaves editing once it lands, and
- * the page rereads the new revision; Cancel asks first when there are changes.
- */
-const EditingHeader = ({ onSaved }: { onSaved: () => void }) => {
+/** The workspace reconciles the saved revision before we close the editor. */
+const EditingHeader = () => {
   const { workspace, draft, invalid, unsaved, saving } =
     useAutomationDraftState();
   const [saved, setSaved] = useState(false);
@@ -352,9 +371,8 @@ const EditingHeader = ({ onSaved }: { onSaved: () => void }) => {
   useEffect(() => {
     if (saved && !draft.dirty) {
       closeDraft();
-      onSaved();
     }
-  }, [saved, draft.dirty, closeDraft, onSaved]);
+  }, [saved, draft.dirty, closeDraft]);
   return (
     <AutomationEditHeader
       name={draft.document.definition.name}
@@ -504,7 +522,23 @@ const AutomationDrawing = ({
     </Notice>
   );
 
-const AutomationPageContent = ({ automationId }: { automationId: string }) => {
+const useAutomationDetail = (version: number, automationId: string) => {
+  const request = useQuery(automationDetailOptions(version, automationId));
+  return {
+    automation: request.data ?? null,
+    detailError: request.isFetching ? null : request.error,
+    refetch: request.refetch,
+  };
+};
+
+const AutomationPageContent = ({
+  automationId,
+  version,
+}: {
+  automationId: string;
+  version: number;
+}) => {
+  const client = useQueryClient();
   const navigate = useNavigate();
   const workspace = useOptionalWorkspace();
   const phone = usePhoneLayout();
@@ -521,10 +555,13 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
   const [confirming, setConfirming] = useState(false);
   const [removing, setRemoving] = useState(false);
 
-  const automationRequest = useApi(`automation-${automationId}`, () =>
-    getAutomation(automationId)
+  const { automation, detailError, refetch } = useAutomationDetail(
+    version,
+    automationId
   );
-  const automation = automationRequest.data;
+  const retryDetail = () => {
+    void refetch();
+  };
   const [polling, setPolling] = useState(false);
   const history = useRunHistory(automationId, polling);
   const entryRequest = useAutomationHistoryEntry(
@@ -538,7 +575,7 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
   if (running !== polling) {
     setPolling(running);
   }
-  // An action that finishes after the page has gone acts on nothing.
+  // After unmount, completed writes still reconcile the original Core's cache.
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -551,18 +588,6 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
     automationId,
     automation
   );
-  const { refresh: refreshHistory } = history;
-  const { refresh: refreshEntry } = entryRequest;
-  useEffect(() => {
-    // Coming back to the window rereads once; there is no background polling otherwise.
-    const reread = () => {
-      void refreshHistory();
-      void refreshEntry();
-    };
-    window.addEventListener("focus", reread);
-    return () => window.removeEventListener("focus", reread);
-  }, [refreshHistory, refreshEntry]);
-
   const labels = useEntityLabels(
     useMemo(
       () => referenceIds(automation, entry ?? null, history.summaries),
@@ -584,7 +609,7 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
   };
 
   if (!automation) {
-    if (automationRequest.error && isNotFound(automationRequest.error)) {
+    if (isNotFound(detailError)) {
       return (
         <div className={pageFrame}>
           <PageHeader title="This Automation no longer exists" />
@@ -594,24 +619,13 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
         </div>
       );
     }
-    if (automationRequest.error) {
+    if (detailError) {
       return (
         <div className={pageFrame}>
-          <Notice
-            role="alert"
-            className="mt-0 flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
-          >
-            <span>{failures.automation}</span>
-            <Button
-              variant="outline"
-              size="touch"
-              onClick={() => {
-                void automationRequest.refresh();
-              }}
-            >
-              Try again
-            </Button>
-          </Notice>
+          <ReadFailureNotice
+            message={failures.automation}
+            onRetry={retryDetail}
+          />
         </div>
       );
     }
@@ -627,23 +641,28 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
     setLine({ tone: "info", words: "Starting a Run…", pending: true });
     try {
       const run = await startManualRun(automationId);
+      void invalidateAutomationHistory(client, version, automationId);
       if (!mounted.current) {
         return;
       }
       setLine({ tone: "neutral", words: "Run started." });
       select(run.id);
     } catch (error) {
+      const skip = blockedSkipId(error);
+      if (skip) {
+        void invalidateAutomationHistory(client, version, automationId);
+      }
       if (!mounted.current) {
         return;
       }
       setLine(runNowLine(error));
-      const skip = blockedSkipId(error);
       if (skip) {
         select(skip);
+      } else if (!manualRunProblem(error)) {
+        void history.refresh();
       }
     }
     setRunStarting(false);
-    void history.refresh();
   };
 
   const toggle = async (enabled: boolean) => {
@@ -658,21 +677,30 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
     });
     try {
       // The saved Automation, not a reread that may fail, is what the switch shows.
-      automationRequest.setData(await replaceEnablement(automation, enabled));
+      const saved = await replaceEnablement(automation, enabled);
+      await reconcileAutomation(client, version, saved);
       setLine(undefined);
     } catch (error) {
+      if (!mounted.current) {
+        return;
+      }
       if (problemCode(error) === "revision_conflict") {
         setLine({
           tone: "warn",
-          words:
-            "It changed elsewhere, so nothing changed here. Showing the latest.",
+          words: "It changed elsewhere, so nothing changed here.",
         });
-        await automationRequest.refresh();
-      } else {
+        await refetch();
+      } else if (error instanceof ApiError) {
         setLine({
           tone: "error",
           words: enabled ? "Couldn't turn it on." : "Couldn't turn it off.",
         });
+      } else {
+        setLine({
+          tone: "warn",
+          words: "Hearth couldn't confirm the change.",
+        });
+        await refetch();
       }
     }
     setRequested(undefined);
@@ -683,25 +711,29 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
     setRemoving(true);
     try {
       await deleteAutomation(automationId, automation.revision);
+      void refreshAfterEdit(client, automationListKey(version));
       if (mounted.current) {
         navigate(automationsPath);
       }
     } catch (error) {
+      if (!mounted.current) {
+        return;
+      }
       setConfirming(false);
       setRemoving(false);
       setLine({
         tone: "error",
         words:
           problemCode(error) === "revision_conflict"
-            ? "It changed elsewhere, so it wasn't removed. Showing the latest."
-            : "Couldn't remove it.",
+            ? "It changed elsewhere, so it wasn't removed."
+            : "Hearth couldn't confirm removal.",
       });
-      void automationRequest.refresh();
+      retryDetail();
     }
   };
 
   const document = graphDocument(automation);
-  const drawn = entry && !entryRequest.error ? entry : undefined;
+  const drawn = entry ?? undefined;
   const list = (close: ReactNode) => (
     <AutomationRunHistory
       summaries={history.summaries}
@@ -727,6 +759,7 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
     <div className="min-w-0">
       <EntryNotice
         error={selectedId ? entryRequest.error : null}
+        stale={Boolean(entry)}
         onRetry={() => {
           void entryRequest.refresh();
         }}
@@ -754,11 +787,7 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
   return (
     <div className={pageFrame}>
       {editing ? (
-        <EditingHeader
-          onSaved={() => {
-            void automationRequest.refresh();
-          }}
-        />
+        <EditingHeader />
       ) : (
         <AutomationViewHeader
           name={automation.definition.name}
@@ -781,6 +810,12 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
           onRemove={() => setConfirming(true)}
         />
       )}
+      {detailError && (
+        <ReadFailureNotice
+          message="Couldn't refresh this Automation. Showing the last known version."
+          onRetry={retryDetail}
+        />
+      )}
       <div
         className={cn(
           "grid items-start gap-4",
@@ -790,7 +825,19 @@ const AutomationPageContent = ({ automationId }: { automationId: string }) => {
         {graph}
         {showHistory && (
           <HistorySurface phone={phone} onClose={() => setHistoryOpen(false)}>
-            {list}
+            {(close) => (
+              <>
+                {history.stale && (
+                  <ReadFailureNotice
+                    message="Couldn't refresh History."
+                    onRetry={() => {
+                      void history.refresh();
+                    }}
+                  />
+                )}
+                {list(close)}
+              </>
+            )}
           </HistorySurface>
         )}
       </div>
@@ -817,6 +864,7 @@ export const AutomationPage = () => {
       <AutomationPageContent
         key={`${automationId}:${baseVersion}`}
         automationId={automationId}
+        version={baseVersion}
       />
     </section>
   );

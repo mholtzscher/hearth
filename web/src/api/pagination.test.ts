@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { setBaseUrl } from "./client.ts";
 import {
   installCollectionFetch,
   pageCursorForOffset,
@@ -14,7 +15,79 @@ import {
 
 describe(fetchAllCollectionPages, () => {
   afterEach(() => {
+    setBaseUrl("");
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("does not dispatch a cancelled read", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const signal = AbortSignal.abort();
+    await expect(fetchAllCollectionPages("/v1/entities", signal)).rejects.toBe(
+      signal.reason
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("passes the signal to each page and discards a late response after cancellation", async () => {
+    const controller = new AbortController();
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        Response.json({ items: [1], next_cursor: "second" })
+      )
+      .mockImplementationOnce(() => {
+        controller.abort();
+        return Promise.resolve(
+          Response.json({ items: [2], next_cursor: "third" })
+        );
+      });
+
+    await expect(
+      fetchAllCollectionPages("/v1/entities", controller.signal)
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetch.mock.calls.map(([, init]) => init?.signal)).toStrictEqual([
+      controller.signal,
+      controller.signal,
+    ]);
+  });
+
+  it("never forwards a cursor to a different Core even without a signal", async () => {
+    const pending = Promise.withResolvers<Response>();
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockReturnValueOnce(pending.promise);
+    const read = fetchAllCollectionPages("/v1/entities");
+    setBaseUrl("https://other.test");
+    pending.resolve(Response.json({ items: [1], next_cursor: "old" }));
+    await expect(read).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([null, {}, { items: "invalid" }, { items: [], next_cursor: 7 }])(
+    "rejects a malformed later page rather than returning a prefix: %j",
+    async (body) => {
+      const fetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(
+          Response.json({ items: [1], next_cursor: "more" })
+        )
+        .mockResolvedValueOnce(Response.json(body));
+      await expect(
+        fetchAllCollectionPages("/v1/entities")
+      ).rejects.toMatchObject({ kind: "invalid-response" });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it("accepts null as the final cursor", async () => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ items: [1], next_cursor: null }));
+    await expect(
+      fetchAllCollectionPages("/v1/entities")
+    ).resolves.toStrictEqual({ items: [1] });
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it("reads every page and concatenates them in server order", async () => {

@@ -32,6 +32,46 @@ const read = async (page: Page, path: string) => {
   return response.json();
 };
 
+const checkPhoneNavigation = async (page: Page) => {
+  await page.goto("/#/obsolete/bookmark");
+  await page.getByRole("alert").filter({ hasText: "Page not found" }).waitFor();
+  const focused = page.locator(":focus");
+  const home = page.getByRole("link", { name: "Go home" });
+  await home.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await home.and(focused).waitFor();
+  await page.keyboard.press("Enter");
+  const composer = page.getByRole("textbox", { name: "Ask Hearth" });
+  await page.waitForURL("/#/");
+  await composer.waitFor();
+
+  const menu = page.getByRole("button", { name: "Open navigation" });
+  const close = page.getByRole("button", { name: "Close navigation" });
+  await menu.press("Enter");
+  await close.and(focused).waitFor();
+  await page.keyboard.press("Tab");
+  await page
+    .getByRole("button", { name: "New conversation" })
+    .and(focused)
+    .waitFor();
+  await page.keyboard.press("Shift+Tab");
+  await close.and(focused).waitFor();
+  await page.keyboard.press("Escape");
+  await menu.and(focused).waitFor();
+  await close.waitFor({ state: "hidden" });
+
+  await page.keyboard.press("Enter");
+  await close.and(focused).waitFor();
+  await page.getByRole("link", { name: "Automations" }).press("Enter");
+  await page.waitForURL("/#/automations");
+  await page
+    .getByRole("heading", { name: "Automations", exact: true })
+    .waitFor();
+  await page.goBack();
+  await page.waitForURL("/#/");
+  await composer.waitFor();
+};
+
 const power = { name: "Office light power" };
 const waitForOff = (page: Page) =>
   page
@@ -146,9 +186,13 @@ try {
   try {
     const page = await browser.newPage({
       baseURL: server.resolvedUrls?.local[0],
+      viewport: { width: 390, height: 844 },
     });
     page.setDefaultTimeout(15_000);
     try {
+      await checkPhoneNavigation(page);
+      await page.goto("about:blank");
+      await page.setViewportSize({ width: 1280, height: 800 });
       await checkDashboard(page);
       await checkAutomation(page);
     } catch (error) {

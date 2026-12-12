@@ -1,7 +1,9 @@
+import { useQuery } from "@tanstack/react-query";
 import { createContext, useContext, useMemo } from "react";
 import type { ReactNode } from "react";
 
-import { useApi } from "../../api/hooks";
+import { useBaseUrlVersion } from "../../api/client";
+import { coreRead } from "../../api/core-read";
 import { fetchHouseholdSettings } from "../../api/household";
 
 /**
@@ -27,9 +29,12 @@ export const HouseholdSettingsProvider = ({
 }: {
   children: ReactNode;
 }) => {
-  const { data, error } = useApi("household-settings", fetchHouseholdSettings);
+  const version = useBaseUrlVersion();
+  const { data, isError: failed } = useQuery({
+    queryKey: ["core", version, "household"],
+    queryFn: coreRead(fetchHouseholdSettings),
+  });
   const zone = data?.timezone;
-  const failed = error !== null;
   const value = useMemo((): HouseholdTime => {
     if (zone !== undefined) {
       return { status: "ready", zone };

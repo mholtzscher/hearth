@@ -26,8 +26,8 @@ import {
 } from "../features/conversation/thread-messages";
 import { useTurnMessageIds } from "../features/conversation/turn-ids";
 import { Canvas } from "../features/dashboards/canvas";
-import { useWorkspace } from "../features/dashboards/workspace";
 import { usePhoneBarSlot } from "../features/workspace/phone-bar-slot";
+import { useWorkspace } from "../features/workspace/workspace";
 import { canTravel, runTravel } from "../lib/canvas-travel";
 import { cn } from "../lib/utils";
 
@@ -164,6 +164,7 @@ const AgentPage = () => {
   const replies = useMemo(() => groupReplies(allItems), [allItems]);
   const questions = useMemo(() => questionStates(replies), [replies]);
   const {
+    version,
     starterQuestions,
     starterQuestionsEnabled,
     starterQuestionsPending,
@@ -171,6 +172,7 @@ const AgentPage = () => {
     regenerateStarterQuestions,
   } = useConversations();
   const starters = useStarterQuestionSelection({
+    version,
     empty: allItems.length === 0,
     loading,
     served: starterQuestions,

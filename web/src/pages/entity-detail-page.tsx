@@ -1,16 +1,17 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 
-import { apiFetch, useBaseUrlVersion } from "../api/client.ts";
-import { decodeEntityDetail, entityDetailSchema } from "../api/entity-detail";
-import { useApi } from "../api/hooks.ts";
-import type {
-  Collection,
-  CommandRecord,
-  CommandResult,
-  Entity,
-  HealthTransition,
-} from "../api/types.ts";
+import { ApiError, apiFetch, useBaseUrlVersion } from "../api/client.ts";
+import { resultBody } from "../api/commands.ts";
+import {
+  availabilityOptions,
+  commandOptions,
+  entityDetailOptions,
+  reconcileEntity,
+} from "../api/device-queries.ts";
+import { refreshAfterEdit } from "../api/query-client.ts";
+import type { CommandResult, Entity } from "../api/types.ts";
 import { Button } from "../components/button.tsx";
 import { Card } from "../components/card.tsx";
 import { EmptyRow } from "../components/empty-row.tsx";
@@ -444,13 +445,9 @@ const CommandHistory = ({ entityId }: { entityId: string }) => {
     () => ({ version: baseVersion })
   );
   const cursor = page.version === baseVersion ? page.cursor : undefined;
-  const { data, error, loading, refresh } = useApi(
-    `cmds-${entityId}-${cursor ?? "first"}`,
-    () =>
-      apiFetch<Collection<CommandRecord>>(
-        `/v1/entities/${entityId}/commands?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`
-      )
-  );
+  const history = useQuery(commandOptions(baseVersion, entityId, cursor));
+  const { data, isFetching } = history;
+  const error = isFetching ? null : history.error;
   return (
     <div>
       <div className="flex items-center gap-2">
@@ -458,16 +455,23 @@ const CommandHistory = ({ entityId }: { entityId: string }) => {
           size="default"
           variant="outline"
           onClick={() => {
-            refresh();
+            if (cursor) {
+              setPage({ version: baseVersion });
+            } else {
+              void history.refetch({ cancelRefetch: false });
+            }
           }}
         >
           Refresh history
         </Button>
-        {loading && (
+        {isFetching && (
           <span className="text-muted-foreground text-label">Loading…</span>
         )}
       </div>
       {error && <ErrorBox error={error} />}
+      {error && data && (
+        <output>Command history not refreshed. Showing the last result.</output>
+      )}
       {data && (
         <>
           <Table className="mt-3" aria-label="Command history">
@@ -534,18 +538,21 @@ const AvailabilityHistory = ({ entityId }: { entityId: string }) => {
     () => ({ version: baseVersion })
   );
   const cursor = page.version === baseVersion ? page.cursor : undefined;
-  const { data, error, loading } = useApi(
-    `avail-${entityId}-${cursor ?? "first"}`,
-    () =>
-      apiFetch<Collection<HealthTransition>>(
-        `/v1/entities/${entityId}/availability/history?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`
-      )
+  const { data, error, isLoading, refetch } = useQuery(
+    availabilityOptions(baseVersion, entityId, cursor)
   );
-  if (loading) {
+  if (isLoading) {
     return <p className="text-muted-foreground text-label">Loading…</p>;
   }
   if (error) {
-    return <ErrorBox error={error} />;
+    return (
+      <>
+        <ErrorBox error={error} />
+        <Button size="default" variant="outline" onClick={() => refetch()}>
+          Retry
+        </Button>
+      </>
+    );
   }
   return (
     <>
@@ -906,18 +913,19 @@ const EntityHistorySections = ({
 const EntityFormScope = ({
   data,
   entityId,
-  refresh,
 }: {
   data: Entity;
   entityId: string;
-  refresh: () => Promise<void>;
 }) => {
+  const client = useQueryClient();
+  const version = useBaseUrlVersion();
   const [operationDraft, setOperationDraft] = useState<string | null>(null);
   const [paramsDraft, setParamsDraft] = useState<string | null>(null);
   const [paramsError, setParamsError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<CommandResult | null>(null);
   const [sendError, setSendError] = useState<Error | null>(null);
+  const [toggleError, setToggleError] = useState<Error | null>(null);
   const [toggling, setToggling] = useState(false);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -941,53 +949,68 @@ const EntityFormScope = ({
       return;
     }
     setSending(true);
-    let nextResult: CommandResult | null = null;
-    let nextError: Error | null = null;
     try {
-      nextResult = await apiFetch<CommandResult>(
-        `/v1/entities/${entityId}/commands`,
-        {
-          method: "POST",
-          body: JSON.stringify({ operation, parameters: params }),
-        }
+      const body = await apiFetch(`/v1/entities/${entityId}/commands`, {
+        method: "POST",
+        body: JSON.stringify({ operation, parameters: params }),
+      });
+      const outcome = resultBody.parse(body);
+      void refreshAfterEdit(
+        client,
+        entityDetailOptions(version, entityId).queryKey
       );
-    } catch (error_) {
-      nextError = error_ instanceof Error ? error_ : new Error(String(error_));
+      void refreshAfterEdit(client, [
+        "core",
+        version,
+        "entities",
+        "commands",
+        entityId,
+      ]);
+      if (mountedRef.current) {
+        setResult(outcome);
+      }
+    } catch (error) {
+      if (mountedRef.current) {
+        setSendError(
+          error instanceof ApiError && error.status !== 504
+            ? error
+            : new Error(
+                "Hearth could not confirm the Command outcome. Use Refresh history to check before sending another Command."
+              )
+        );
+      }
     }
-    if (!mountedRef.current) {
-      return;
+    if (mountedRef.current) {
+      setSending(false);
     }
-    if (nextError) {
-      setSendError(nextError);
-    }
-    if (nextResult) {
-      setResult(nextResult);
-      refresh();
-    }
-    setSending(false);
   };
 
   const setEnabled = async (enabled: boolean) => {
+    setToggleError(null);
     setToggling(true);
-    let nextError: Error | null = null;
     try {
       await apiFetch(`/v1/entities/${entityId}`, {
         method: "PATCH",
         headers: { "content-type": "application/merge-patch+json" },
         body: JSON.stringify({ enabled }),
       });
-    } catch (error_) {
-      nextError = error_ instanceof Error ? error_ : new Error(String(error_));
+      void reconcileEntity(client, version, entityId, data.device_id, {
+        enabled,
+      });
+    } catch (error) {
+      if (mountedRef.current) {
+        setToggleError(
+          error instanceof ApiError
+            ? error
+            : new Error(
+                "Hearth could not confirm the change. Refresh to check the current status."
+              )
+        );
+      }
     }
-    if (!mountedRef.current) {
-      return;
+    if (mountedRef.current) {
+      setToggling(false);
     }
-    if (nextError) {
-      setSendError(nextError);
-    } else {
-      refresh();
-    }
-    setToggling(false);
   };
 
   const stateSummary = formatStateSummary(
@@ -1009,6 +1032,7 @@ const EntityFormScope = ({
         }}
       />
 
+      {toggleError && <ErrorBox error={toggleError} />}
       {commandable ? (
         <CommandPanel
           type={data.type}
@@ -1040,18 +1064,10 @@ const EntityDetailView = ({
   entityId: string;
   baseVersion: number;
 }) => {
-  const {
-    data: response,
-    error,
-    loading,
-    refresh,
-    setData,
-  } = useApi(`entity-${entityId}`, () =>
-    apiFetch(`/v1/entities/${entityId}`, {}, (text) => {
-      const raw = entityDetailSchema.parse(JSON.parse(text));
-      return { raw, entity: decodeEntityDetail(raw) };
-    })
-  );
+  const client = useQueryClient();
+  const detail = useQuery(entityDetailOptions(baseVersion, entityId));
+  const { data: response, isFetching } = detail;
+  const error = isFetching ? null : detail.error;
   const data = response?.entity;
   const eventNames = eventSourceNames(data?.support);
 
@@ -1060,12 +1076,15 @@ const EntityDetailView = ({
       <EntityHeader
         data={data}
         entityId={entityId}
-        loading={loading}
+        loading={isFetching}
         onRefresh={() => {
-          refresh();
+          void detail.refetch({ cancelRefetch: false });
         }}
       />
       {error && <ErrorBox error={error} />}
+      {error && data && (
+        <output>Entity not refreshed. Showing the last result.</output>
+      )}
       {data && (
         <>
           <NameEditor
@@ -1073,15 +1092,13 @@ const EntityDetailView = ({
             kind="entity"
             metadata={data}
             onUpdated={(metadata) => {
-              setData((current) =>
-                current
-                  ? {
-                      raw: { ...current.raw, ...metadata },
-                      entity: { ...current.entity, ...metadata },
-                    }
-                  : current
+              void reconcileEntity(
+                client,
+                baseVersion,
+                entityId,
+                data.device_id,
+                metadata
               );
-              refresh();
             }}
           />
           <div className="mt-3 grid gap-3 lg:grid-cols-2">
@@ -1089,7 +1106,6 @@ const EntityDetailView = ({
               key={`${entityId}:${baseVersion}`}
               data={data}
               entityId={entityId}
-              refresh={refresh}
             />
           </div>
 

@@ -1,6 +1,12 @@
+import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 
+import { useBaseUrlVersion } from "../api/client.ts";
+import {
+  allDevicesOptions,
+  allEntitiesOptions,
+} from "../api/collection-queries.ts";
 import {
   DEVICE_FACT_SNAPSHOT_LIMIT,
   DEVICE_FACT_STREAM,
@@ -17,11 +23,9 @@ import type {
   EntityEventFactData,
   ObservationFactData,
 } from "../api/device-facts.ts";
-import { useApi } from "../api/hooks.ts";
 import { acquireNatsConnection } from "../api/nats.ts";
 import type { NatsConnectionLease } from "../api/nats.ts";
-import { fetchAllCollectionPages } from "../api/pagination.ts";
-import type { Collection, Device, Entity } from "../api/types.ts";
+import type { Entity } from "../api/types.ts";
 import { Button } from "../components/button.tsx";
 import { EmptyRow } from "../components/empty-row.tsx";
 import { ErrorBox } from "../components/error-box.tsx";
@@ -1174,12 +1178,9 @@ export default function DeviceFactsPage() {
   // landed on a later page would otherwise render as "(unresolved entity)" and
   // lose its name. fetchAllCollectionPages follows next_cursor to the end and
   // fails loudly rather than returning a partial map.
-  const entities = useApi<Collection<Entity>>("device-facts-entities", () =>
-    fetchAllCollectionPages<Entity>("/v1/entities")
-  );
-  const devices = useApi<Collection<Device>>("device-facts-devices", () =>
-    fetchAllCollectionPages<Device>("/v1/devices")
-  );
+  const version = useBaseUrlVersion();
+  const entities = useQuery(allEntitiesOptions(version));
+  const devices = useQuery(allDevicesOptions(version));
   const entityById = useMemo(
     () =>
       new Map(
@@ -1217,8 +1218,8 @@ export default function DeviceFactsPage() {
     setSnapshotState("reading");
     setSnapshotError(null);
     setSnapshotRequest((request) => request + 1);
-    void entities.refresh();
-    void devices.refresh();
+    void entities.refetch({ cancelRefetch: false });
+    void devices.refetch({ cancelRefetch: false });
   };
 
   const enableLive = async () => {
@@ -1491,8 +1492,11 @@ export default function DeviceFactsPage() {
         Entity, device and type names are dashboard enrichment from the devices
         read API; the fact payload and subject carry only the canonical entity
         id.
-        {(entities.error || devices.error) &&
-          " Enrichment is unavailable right now, so rows show raw ids."}
+        {((!entities.isFetching && entities.error) ||
+          (!devices.isFetching && devices.error)) &&
+          (entities.isRefetchError || devices.isRefetchError
+            ? " Enrichment not refreshed. Some names may be out of date."
+            : " Enrichment is unavailable right now, so rows show raw ids.")}
       </p>
 
       <FactSummary

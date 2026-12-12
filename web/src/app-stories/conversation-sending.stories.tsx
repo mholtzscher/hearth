@@ -20,6 +20,7 @@ import {
   queuedConversationId,
   sentReply,
 } from "../../.storybook/application-fixtures";
+import { expectNoHorizontalOverflow } from "../../.storybook/play";
 import App from "../app";
 
 const meta = {
@@ -71,6 +72,66 @@ export const SendMessage: ApplicationStory = {
         context.canvas.queryByText("Looking through your home…")
       ).not.toBeInTheDocument()
     );
+  },
+};
+
+export const KeyboardSendAtPhoneZoom: ApplicationStory = {
+  parameters: {
+    viewport: {
+      options: {
+        zoomedPhone: {
+          name: "Phone at 200% zoom",
+          styles: { width: "195px", height: "422px" },
+        },
+      },
+    },
+  },
+  globals: { viewport: { value: "zoomedPhone", isRotated: false } },
+  play: async ({ canvas, canvasElement, userEvent }) => {
+    const list = await canvas.findByRole("list", {
+      name: "Suggested questions",
+    });
+    const first = await within(list).findByRole("button", {
+      name: "Show me the temperatures",
+    });
+    await canvasElement.ownerDocument.fonts.ready;
+    await expectNoHorizontalOverflow(canvasElement);
+    const log = canvas.getByRole("log");
+    await expect(log.clientWidth).toBeLessThanOrEqual(195);
+    await Promise.all(
+      within(list)
+        .getAllByRole("button")
+        .map(async (button) => {
+          await expect(button.scrollWidth).toBeLessThanOrEqual(
+            button.clientWidth
+          );
+          await expect(button.scrollHeight).toBeLessThanOrEqual(
+            button.clientHeight
+          );
+          await expect(
+            button.getBoundingClientRect().right
+          ).toBeLessThanOrEqual(list.getBoundingClientRect().right);
+        })
+    );
+    first.focus();
+    await userEvent.tab();
+    await expect(
+      within(list).getByRole("button", {
+        name: "Which devices are unavailable?",
+      })
+    ).toHaveFocus();
+    await expect(
+      canvas.queryByRole("button", { name: "Jump to latest" })
+    ).not.toBeInTheDocument();
+    const prompt = canvas.getByRole("textbox", { name: "Ask Hearth" });
+    await userEvent.type(prompt, "What is the living room temperature?");
+    await userEvent.keyboard("{Enter}{Enter}");
+    await waitFor(() => expect(canvas.getByText(sentReply)).toBeVisible());
+    await waitFor(() => expect(prompt).not.toHaveAttribute("readonly"));
+    await expect(prompt).toHaveFocus();
+    await expect(prompt).toHaveValue("");
+    await expect(within(log).getAllByText(sentReply)).toHaveLength(1);
+    await expectNoHorizontalOverflow(canvasElement);
   },
 };
 

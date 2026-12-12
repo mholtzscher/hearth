@@ -1,7 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { z } from "zod";
 
-import { ApiError } from "../api/client.ts";
-import { useApi, usePolling } from "../api/hooks.ts";
+import { ApiError, decodeProblem, ReadFailure } from "../api/client.ts";
 import type {
   NatsConnectionLease,
   NatsMessage,
@@ -13,7 +14,6 @@ import {
   getNatsWsUrl,
   setNatsWsUrl as persistNatsWsUrl,
 } from "../api/nats.ts";
-import type { ProblemDetail } from "../api/types.ts";
 import { Button } from "../components/button.tsx";
 import { Card } from "../components/card.tsx";
 import { EmptyRow } from "../components/empty-row.tsx";
@@ -38,14 +38,34 @@ const MAX_MESSAGES = 200;
 
 /** Monitoring endpoints live on the vite proxy origin, never under the
     toolbar's hearthd base URL (hearthd serves no /nats-monitor routes). */
-const monitorFetch = async <T,>(path: string): Promise<T> => {
-  const res = await fetch(`/nats-monitor${path}`);
-  const text = await res.text();
-  const body = text ? (JSON.parse(text) as T) : (undefined as T);
-  if (!res.ok) {
-    throw new ApiError(res.status, (body as ProblemDetail) ?? res.statusText);
+const monitorFetch = async <T,>(
+  path: string,
+  signal: AbortSignal,
+  schema: z.ZodType<T>
+): Promise<T> => {
+  await Promise.resolve();
+  signal.throwIfAborted();
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetch(`/nats-monitor${path}`, { signal });
+    text = await res.text();
+  } catch (error) {
+    signal.throwIfAborted();
+    throw new ReadFailure("network", "Could not reach NATS monitoring.", error);
   }
-  return body;
+  if (!res.ok) {
+    throw new ApiError(res.status, decodeProblem(text, res.status));
+  }
+  try {
+    return schema.parse(JSON.parse(text));
+  } catch (error) {
+    throw new ReadFailure(
+      "invalid-response",
+      "NATS monitoring returned an invalid response.",
+      error
+    );
+  }
 };
 
 const SUBJECT_PRESETS = [
@@ -302,70 +322,101 @@ const LiveMessages = () => {
   );
 };
 
-interface Varz {
-  version: string;
-  uptime: string;
-  connections: number;
-  total_connections: number;
-  in_msgs: number;
-  out_msgs: number;
-  in_bytes: number;
-  out_bytes: number;
-  mem: number;
-}
+const serverStats = z.looseObject({
+  version: z.string(),
+  uptime: z.string(),
+  connections: z.number(),
+  total_connections: z.number(),
+  in_msgs: z.number(),
+  out_msgs: z.number(),
+  in_bytes: z.number(),
+  out_bytes: z.number(),
+  mem: z.number(),
+});
 
-interface ConnInfo {
-  cid: number;
-  kind: string;
-  ip: string;
-  port: number;
-  subscriptions?: number;
-  subscriptions_list?: string[];
-  in_msgs: number;
-  out_msgs: number;
-}
+const connections = z.looseObject({
+  connections: z
+    .array(
+      z.looseObject({
+        cid: z.number(),
+        kind: z.string().optional(),
+        ip: z.string(),
+        port: z.number(),
+        subscriptions: z.number().optional(),
+        subscriptions_list: z.array(z.string()).nullish(),
+        in_msgs: z.number(),
+        out_msgs: z.number(),
+      })
+    )
+    .nullish(),
+});
 
-interface JetStreamStreamDetail {
-  name: string;
-  state?: Record<string, unknown>;
-  consumer_detail?: Record<string, unknown>[];
-}
+const stream = z.looseObject({
+  name: z.string(),
+  state: z.record(z.string(), z.unknown()).nullish(),
+  consumer_detail: z.array(z.record(z.string(), z.unknown())).nullish(),
+});
+const jetStream = z.looseObject({
+  account_details: z
+    .array(
+      z.looseObject({
+        name: z.string().optional(),
+        account: z.string().optional(),
+        stream_detail: z.array(stream).nullish(),
+      })
+    )
+    .nullish(),
+});
 
-interface JetStreamAccountDetail {
-  name?: string;
-  account?: string;
-  stream_detail?: JetStreamStreamDetail[];
-}
+const monitoringError = ({
+  error,
+  isFetching,
+  isRefetchError,
+}: {
+  error: Error | null;
+  isFetching: boolean;
+  isRefetchError: boolean;
+}) => {
+  if (isFetching || !error) {
+    return null;
+  }
+  return (
+    <>
+      <ErrorBox error={error} />
+      {isRefetchError && (
+        <output>Not refreshed. Showing the last result.</output>
+      )}
+    </>
+  );
+};
 
 const ServerInfo = () => {
-  const varz = usePolling<Varz>(
-    "nats-varz",
-    () => monitorFetch<Varz>("/varz"),
-    10_000
-  );
-  const conns = useApi<{ connections?: ConnInfo[] }>("nats-connz", () =>
-    monitorFetch<{ connections?: ConnInfo[] }>("/connz?subs=1")
-  );
-  const jsz = useApi<{ account_details?: JetStreamAccountDetail[] }>(
-    "nats-jsz",
-    () =>
-      monitorFetch<{ account_details?: JetStreamAccountDetail[] }>(
-        "/jsz?streams=true&consumers=true"
-      )
-  );
+  const varz = useQuery({
+    queryKey: ["nats-monitor", "/varz"],
+    queryFn: ({ queryKey, signal }) =>
+      monitorFetch(queryKey[1], signal, serverStats),
+    refetchInterval: 10_000,
+  });
+  const conns = useQuery({
+    queryKey: ["nats-monitor", "/connz?subs=1"],
+    queryFn: ({ queryKey, signal }) =>
+      monitorFetch(queryKey[1], signal, connections),
+  });
+  const jsz = useQuery({
+    queryKey: ["nats-monitor", "/jsz?streams=true&consumers=true"],
+    queryFn: ({ queryKey, signal }) =>
+      monitorFetch(queryKey[1], signal, jetStream),
+  });
 
-  const streams = (jsz.data?.account_details ?? []).flatMap((a) =>
-    (a.stream_detail ?? []).map((s) => ({
-      account: a.name ?? a.account ?? "",
-      ...s,
-    }))
-  );
-  const observations = streams.find((s) => s.name === "HEARTH_OBSERVATIONS_V1");
+  const observations = jsz.data?.account_details
+    ?.flatMap((account) => account.stream_detail ?? [])
+    .find((entry) => entry.name === "HEARTH_OBSERVATIONS_V1");
+  const rows = conns.data?.connections ?? [];
   const handleRefreshJsz = () => {
-    jsz.refresh();
+    void jsz.refetch({ cancelRefetch: false });
   };
   const handleRefreshConns = () => {
-    conns.refresh();
+    void conns.refetch({ cancelRefetch: false });
   };
 
   return (
@@ -373,11 +424,11 @@ const ServerInfo = () => {
       <Card size="compact">
         <div className="flex items-center gap-2">
           <span className="text-label font-medium">Server</span>
-          {varz.loading && (
+          {varz.isFetching && (
             <span className="text-muted-foreground text-label">Loading…</span>
           )}
         </div>
-        {varz.error && <ErrorBox error={varz.error} />}
+        {monitoringError(varz)}
         {varz.data && (
           <Facts
             rows={[
@@ -411,7 +462,7 @@ const ServerInfo = () => {
             Refresh
           </Button>
         </div>
-        {jsz.error && <ErrorBox error={jsz.error} />}
+        {monitoringError(jsz)}
         {observations?.state && (
           <Facts
             rows={Object.entries(observations.state).map(
@@ -431,7 +482,7 @@ const ServerInfo = () => {
             />
           </div>
         ))}
-        {!jsz.loading && !jsz.error && !observations && (
+        {jsz.data && !observations && (
           <p className="text-muted-foreground text-label mt-2">
             Stream not found (is hearthd running?).
           </p>
@@ -446,7 +497,7 @@ const ServerInfo = () => {
             Refresh
           </Button>
         </div>
-        {conns.error && <ErrorBox error={conns.error} />}
+        {monitoringError(conns)}
         <Table className="mt-2" aria-label="NATS connections">
           <TableHeader>
             <TableRow>
@@ -458,10 +509,10 @@ const ServerInfo = () => {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {(conns.data?.connections ?? []).length === 0 && (
+            {conns.data && rows.length === 0 && (
               <EmptyRow colSpan={5} message="No connections reported." />
             )}
-            {(conns.data?.connections ?? []).map((c) => (
+            {rows.map((c) => (
               <TableRow key={c.cid} className="align-top">
                 <TableCell className="text-label font-mono">{c.cid}</TableCell>
                 <TableCell>{c.kind}</TableCell>

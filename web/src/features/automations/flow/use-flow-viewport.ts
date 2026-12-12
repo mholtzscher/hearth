@@ -16,6 +16,18 @@ const panelMaxHeight = () => Math.min(640, window.innerHeight * 0.7);
 /** Room above the first card: the toolbar in a panel, a margin in a preview. */
 const topRoom = { panel: 64, preview: 16 } as const;
 
+const focusMargin = 8;
+const focusShift = (start: number, end: number, low: number, high: number) => {
+  // A card can be wider than a zoomed phone canvas. Show as much as fits.
+  if (end - start + 2 * focusMargin > high - low) {
+    return (low + high - start - end) / 2;
+  }
+  return Math.max(
+    low + focusMargin - start,
+    Math.min(0, high - focusMargin - end)
+  );
+};
+
 const sameSize = (a: Size | undefined, b: Size) =>
   a !== undefined && a.width === b.width && a.height === b.height;
 
@@ -98,9 +110,11 @@ export const useFlowViewport = (
     const top = Math.min(...boxes.map((card) => card.y));
     const bottom = Math.max(...boxes.map((card) => card.y + card.height));
     const fit = (width - (preview ? 32 : 96)) / (right - left);
+    const widestCard = Math.max(...boxes.map((card) => card.width));
+    const cardFit = (width - 2 * focusMargin) / widestCard;
     const zoom = preview
       ? Math.max(0.5, Math.min(0.85, fit))
-      : Math.max(0.55, Math.min(1, fit));
+      : Math.min(cardFit, Math.max(0.55, Math.min(1, fit)));
     const offset = topRoom[preview ? "preview" : "panel"];
     const full = (bottom - top) * zoom + 2 * offset;
     return {
@@ -121,9 +135,68 @@ export const useFlowViewport = (
     }
   }, [opening, flow]);
 
+  // One focus pan for both cards and insertion points. React Flow's built-in
+  // pan accepts partly visible cards and doesn't account for floating controls.
+  const focusFrame = useRef(0);
+  useEffect(() => {
+    const element = canvas.current;
+    if (!element || preview) {
+      return;
+    }
+    const panTo = (target: HTMLElement) => {
+      if (!target.matches(":focus-visible")) {
+        return;
+      }
+      const frame = element.getBoundingClientRect();
+      const item = target.getBoundingClientRect();
+      const left = Math.max(0, frame.left);
+      const right = Math.min(window.innerWidth, frame.right);
+      const dx = focusShift(item.left, item.right, left, right);
+      let top = Math.max(0, frame.top);
+      let bottom = Math.min(window.innerHeight, frame.bottom);
+      for (const panel of element.querySelectorAll(".react-flow__panel")) {
+        const bounds = panel.getBoundingClientRect();
+        if (
+          bounds.right < item.left + dx - focusMargin ||
+          bounds.left > item.right + dx + focusMargin
+        ) {
+          continue;
+        }
+        if (panel.classList.contains("top")) {
+          top = Math.max(top, bounds.bottom);
+        } else if (panel.classList.contains("bottom")) {
+          bottom = Math.min(bottom, bounds.top);
+        }
+      }
+      const dy = focusShift(item.top, item.bottom, top, bottom);
+      if (dx || dy) {
+        const { x, y, zoom } = flow.getViewport();
+        void flow.setViewport({ x: x + dx, y: y + dy, zoom });
+      }
+    };
+    const revealFocus = ({ target }: FocusEvent) => {
+      if (
+        target instanceof HTMLElement &&
+        target.matches('.react-flow__node, [data-slot="flow-insert"]')
+      ) {
+        // Measure after React Flow resets the browser's native focus scroll.
+        cancelAnimationFrame(focusFrame.current);
+        focusFrame.current = requestAnimationFrame(() => panTo(target));
+      }
+    };
+    element.addEventListener("focusin", revealFocus);
+    return () => {
+      element.removeEventListener("focusin", revealFocus);
+      cancelAnimationFrame(focusFrame.current);
+    };
+  }, [canvas, flow, preview]);
+
   /** Pan just enough that a card, and the panel beside it, are on screen. */
   const bringIntoView = useCallback(
     (id: string, room = panelRoom) => {
+      // Opening a card can follow focus in the same frame. The panel pan
+      // already includes the card, so a later focus pan would interrupt it.
+      cancelAnimationFrame(focusFrame.current);
       const frame = canvas.current?.getBoundingClientRect();
       const card = box(id);
       if (!frame || !card.width) {

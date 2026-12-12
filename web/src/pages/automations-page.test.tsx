@@ -9,6 +9,7 @@ import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { HearthQueryProvider } from "../api/query-provider";
 import type { Automation } from "../api/types.ts";
 import {
   AUTOMATION_ID,
@@ -29,7 +30,7 @@ const NEXT_CURSOR = "page/1+=";
 
 // Existing debug-column contracts remain available in the explicit Table layout.
 const render = (ui: ReactElement) => {
-  const result = baseRender(ui);
+  const result = baseRender(ui, { wrapper: HearthQueryProvider });
   fireEvent.click(screen.getByRole("button", { name: "Table" }));
   return result;
 };
@@ -211,6 +212,31 @@ describe(AutomationsPage, () => {
     expect(
       screen.getByRole("button", { name: "Raw list JSON" })
     ).not.toBeNull();
+  });
+
+  it("retains the last page on a malformed refresh and recovers exact JSON", async () => {
+    const source = JSON.stringify({ items: [automationFixture()] });
+    const page = (value: string) =>
+      new Response(source.replace('"value":true', `"value":${value}`));
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(page("9007199254740992"))
+        .mockResolvedValueOnce(Response.json({ items: [null] }))
+        .mockResolvedValueOnce(page("9007199254740993"))
+    );
+    renderAutomationsPage();
+    await rowForName(AUTOMATION_NAME);
+    fireEvent.click(screen.getByRole("button", { name: "Raw list JSON" }));
+    await screen.findByText(/9007199254740992/u);
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+    fireEvent.click(refresh);
+    await screen.findByText(/Automations not refreshed/u);
+    expect(screen.getByText(/9007199254740992/u)).not.toBeNull();
+    fireEvent.click(refresh);
+    await screen.findByText(/9007199254740993/u);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("pages the ID-ascending keyset with an encoded cursor", async () => {

@@ -36,7 +36,7 @@ export class CommandError extends Error {
   }
 }
 
-const resultBody = z.discriminatedUnion("status", [
+export const resultBody = z.discriminatedUnion("status", [
   z.object({
     command_id: z.string(),
     status: z.literal("satisfied"),

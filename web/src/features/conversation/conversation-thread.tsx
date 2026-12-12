@@ -98,12 +98,12 @@ const ConversationPlaceholder = ({
       >
         <ThreadPrimitive.Suggestions>
           {() => (
-            <li>
+            <li className="max-w-full">
               <SuggestionPrimitive.Trigger send asChild>
                 <Button
                   variant="outline"
                   size="touch"
-                  className="group text-left"
+                  className="group h-auto min-h-11 max-w-full py-2 text-left wrap-anywhere whitespace-normal"
                 >
                   <SuggestionPrimitive.Title />
                   <ArrowRightIcon
@@ -121,6 +121,7 @@ const ConversationPlaceholder = ({
           <Button
             variant="ghost"
             size="touch"
+            className="h-auto min-h-11 max-w-full py-2 text-left wrap-anywhere whitespace-normal"
             disabled={starters.regenerating}
             onClick={() => {
               void starters.onRegenerate();
@@ -341,7 +342,7 @@ export const ConversationThread = ({
                 onRetry={onRetryHistory}
               />
             </ThreadPrimitive.Viewport>
-            <JumpToLatest />
+            {!state.empty && <JumpToLatest />}
           </div>
           <ConversationComposer
             {...composer}

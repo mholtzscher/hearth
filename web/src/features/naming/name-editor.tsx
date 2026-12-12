@@ -1,21 +1,30 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { z } from "zod";
 
-import { apiFetch, getBaseUrl, useBaseUrlVersion } from "../../api/client.ts";
+import {
+  ApiError,
+  apiFetch,
+  getBaseUrl,
+  useBaseUrlVersion,
+} from "../../api/client.ts";
 import type { DevicePatch } from "../../api/types.ts";
 import { Button } from "../../components/button.tsx";
 import { Input } from "../../components/input.tsx";
 import { Label } from "../../components/label.tsx";
 
-interface NamingMetadata {
-  name: string;
-  adapter_name: string;
-  name_override: string | null;
-}
+const namingMetadata = z.object({
+  name: z.string(),
+  adapter_name: z.string(),
+  name_override: z.string().nullable(),
+});
+
+type NamingMetadata = z.infer<typeof namingMetadata>;
 
 interface Props {
   objectId: string;
   kind: "device" | "entity";
   metadata: NamingMetadata;
+  /** Reconcile the initiating resource even when the editor has unmounted. */
   onUpdated: (metadata: NamingMetadata) => void;
 }
 
@@ -44,7 +53,7 @@ const Editor = ({ objectId, kind, metadata, onUpdated }: Props) => {
     setStatus("Saving name…");
     const body: DevicePatch = { name_override: override };
     try {
-      const updated = await apiFetch<NamingMetadata>(
+      const updated = await apiFetch<unknown>(
         `/v1/${kind === "device" ? "devices" : "entities"}/${encodeURIComponent(objectId)}`,
         {
           method: "PATCH",
@@ -52,21 +61,21 @@ const Editor = ({ objectId, kind, metadata, onUpdated }: Props) => {
           body: JSON.stringify(body),
         }
       );
+      onUpdated(namingMetadata.parse(updated));
       if (!active.current || getBaseUrl() !== base) {
         return;
       }
-      onUpdated({
-        name: updated.name,
-        adapter_name: updated.adapter_name,
-        name_override: updated.name_override,
-      });
       setEditing(false);
       setStatus(override === null ? "Name reset." : "Name saved.");
     } catch (error_) {
       if (!active.current || getBaseUrl() !== base) {
         return;
       }
-      setError(error_ instanceof Error ? error_.message : String(error_));
+      setError(
+        error_ instanceof ApiError
+          ? error_.message
+          : "Hearth could not confirm the name change. Refresh to check the current name."
+      );
       setStatus("");
     }
     if (active.current && getBaseUrl() === base) {

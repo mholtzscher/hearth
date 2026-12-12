@@ -1,3 +1,6 @@
+import { setTimeout as delay } from "node:timers/promises";
+
+import { onlineManager } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -13,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentMessage, TurnState } from "../api/agent";
 import { setBaseUrl } from "../api/client";
+import { HearthQueryProvider } from "../api/query-provider";
 import { ConversationHistory } from "../features/conversation/conversation-history";
 import { FOLLOW_INTERVAL_MS } from "../features/conversation/conversation-session";
 import {
@@ -21,8 +25,8 @@ import {
   runningTurn,
 } from "../features/conversation/conversation-test-fixtures";
 import { ConversationsProvider } from "../features/conversation/conversations-provider";
-import { WorkspaceProvider } from "../features/dashboards/workspace";
 import { ViewDataProvider } from "../features/views/data/provider";
+import { WorkspaceProvider } from "../features/workspace/workspace";
 import AgentPage from "./agent-page";
 
 const artifact = {
@@ -131,7 +135,9 @@ const mount = (path: string) => {
   );
   render(
     <StrictMode>
-      <RouterProvider router={router} />
+      <HearthQueryProvider>
+        <RouterProvider router={router} />
+      </HearthQueryProvider>
     </StrictMode>
   );
   return router;
@@ -1158,6 +1164,60 @@ describe("agent page", () => {
     );
   });
 
+  it("keeps the starter questions and never replays a disconnected refresh", async () => {
+    let writes = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>((input, init) => {
+        if (init?.method === "POST") {
+          writes += 1;
+          if (!onlineManager.isOnline()) {
+            return Promise.reject(new TypeError("Disconnected"));
+          }
+          return Promise.resolve(
+            Response.json({
+              starter_questions: [starterQuestion("Is the porch light on?")],
+              enabled: true,
+              generated_at: null,
+            })
+          );
+        }
+        if (String(input).endsWith("/starter-questions")) {
+          return Promise.resolve(
+            Response.json({
+              starter_questions: [starterQuestion("Which doors are open?")],
+              enabled: true,
+              generated_at: null,
+            })
+          );
+        }
+        return Promise.resolve(Response.json({ conversations: [] }));
+      })
+    );
+    mount("/");
+    const refresh = await screen.findByRole("button", {
+      name: "Suggest other questions",
+    });
+    onlineManager.setOnline(false);
+    try {
+      fireEvent.click(refresh);
+      await screen.findByText(/Couldn’t suggest new questions/u);
+    } finally {
+      await act(async () => {
+        onlineManager.setOnline(true);
+        await delay(0);
+      });
+    }
+    expect(writes).toBe(1);
+    expect(
+      screen.getByRole("button", { name: "Which doors are open?" })
+    ).toBeTruthy();
+    fireEvent.click(refresh);
+    await screen.findByRole("button", { name: "Is the porch light on?" });
+    expect(screen.queryByText(/Couldn’t suggest new questions/u)).toBeNull();
+    expect(writes).toBe(2);
+  });
+
   it("drops other starter questions that a previous backend answers after a switch", async () => {
     const pendingRefresh = Promise.withResolvers<Response>();
     const fetcher = vi.fn<
@@ -1194,6 +1254,10 @@ describe("agent page", () => {
     await act(() => {
       setBaseUrl("http://other-core");
     });
+    expect(
+      screen.queryByRole("button", { name: "First house question?" })
+    ).toBeNull();
+    await screen.findByRole("button", { name: "New house question?" });
     await act(async () => {
       pendingRefresh.resolve(
         Response.json({
@@ -1795,9 +1859,13 @@ describe("agent page", () => {
   });
 
   it("does not submit an IME commit or Shift+Enter, and sends ordinary Enter once", async () => {
+    const turn = Promise.withResolvers<Response>();
     let sent: string | undefined;
     const fetcher = vi.fn<
-      (input: RequestInfo | URL, init?: RequestInit) => Response
+      (
+        input: RequestInfo | URL,
+        init?: RequestInit
+      ) => Response | Promise<Response>
     >((input, init) => {
       const path = String(input);
       if (path === "/v1/agent/conversations" && init?.method === "POST") {
@@ -1805,7 +1873,7 @@ describe("agent page", () => {
       }
       if (path.endsWith("/messages/stream")) {
         sent = JSON.parse(String(init?.body)).text;
-        return new Response('data: {"type":"turn.finished"}\n\n');
+        return turn.promise;
       }
       return Response.json(
         path.endsWith("/messages") ? { messages: [] } : { conversations: [] }
@@ -1814,6 +1882,7 @@ describe("agent page", () => {
     vi.stubGlobal("fetch", fetcher);
     mount("/");
     const input = await screen.findByRole("textbox", { name: "Ask Hearth" });
+    act(() => input.focus());
     fireEvent.change(input, { target: { value: "Read the temperature" } });
     fireEvent.keyDown(input, { key: "Enter", isComposing: true, keyCode: 229 });
     fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
@@ -1822,6 +1891,13 @@ describe("agent page", () => {
     ).toBeFalsy();
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(sent).toBe("Read the temperature"));
+    expect(input).toHaveProperty("readOnly", true);
+    expect(input).toHaveProperty("disabled", false);
+    fireEvent.keyDown(input, { key: "Enter" });
+    act(() => input.blur());
+    turn.resolve(new Response('data: {"type":"turn.finished"}\n\n'));
+    await waitFor(() => expect(input).toHaveProperty("readOnly", false));
+    expect(document.activeElement).not.toBe(input);
     expect(
       fetcher.mock.calls.filter(([url]) =>
         String(url).endsWith("/messages/stream")

@@ -1,12 +1,17 @@
-import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useCallback } from "react";
+import { z } from "zod";
 
 import {
   automationFetch,
   serializeAutomationEnablement,
 } from "../../api/automation-json";
-import { ApiError } from "../../api/client";
-import { usePolling } from "../../api/hooks";
-import { fetchAllCollectionPages } from "../../api/pagination";
+import { ApiError, ReadFailure, useBaseUrlVersion } from "../../api/client";
+import {
+  allDevicesOptions,
+  allEntitiesOptions,
+} from "../../api/collection-queries";
+import { coreRead } from "../../api/core-read";
 import { problemCode } from "../../api/problem";
 import type {
   Automation,
@@ -15,9 +20,12 @@ import type {
   AutomationHistorySummary,
   AutomationRun,
   Collection,
-  Device,
-  Entity,
 } from "../../api/types";
+import {
+  automationDetailSchema,
+  automationHistoryKey,
+  automationRowSchema,
+} from "./automation-queries";
 import { entityLabelText } from "./automation-read";
 import { automationEntityIds } from "./definition-tree";
 
@@ -39,6 +47,253 @@ export const automationHistoryPath = (
     cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""
   }`;
 
+const listSchema = z.object({
+  items: z.array(automationRowSchema),
+  next_cursor: z.string().nullish(),
+});
+
+const runStatus = z.enum(["running", "succeeded", "failed", "interrupted"]);
+const skipReason = z.enum([
+  "automation_busy",
+  "stale_fact",
+  "conditions_false",
+  "conditions_unknown",
+]);
+const causeSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.enum(["manual", "schedule"]) }),
+  z.object({
+    kind: z.literal("invocation"),
+    parent_automation_id: z.string(),
+    parent_run_id: z.string(),
+    parent_step_id: z.string(),
+  }),
+  z.object({
+    kind: z.literal("held_state"),
+    evidence: z.object({
+      trigger_id: z.string(),
+      started_at: z.string(),
+      due_at: z.string(),
+    }),
+  }),
+  z.object({
+    kind: z.literal("device_fact"),
+    fact: z.object({
+      family: z.enum(["observation", "entity_event"]),
+      entity_id: z.string(),
+      fact_id: z.string(),
+      emitted_at: z.string(),
+      observation_id: z.string().optional(),
+      disposition: z.string().optional(),
+      event_id: z.string().optional(),
+      name: z.string().optional(),
+    }),
+  }),
+]);
+const summarySchema = z.object({
+  id: z.string(),
+  recorded_at: z.string(),
+  cause: causeSchema,
+});
+const historySchema = z.object({
+  items: z.array(
+    z.discriminatedUnion("kind", [
+      summarySchema.extend({ kind: z.literal("run"), status: z.string() }),
+      summarySchema.extend({ kind: z.literal("skip"), reason: z.string() }),
+    ])
+  ),
+  next_cursor: z.string().nullish(),
+});
+
+const comparisons = z.array(
+  z.object({ value_pointer: z.string(), operator: z.string() })
+);
+const entityTrigger = z.object({ id: z.string(), entity_id: z.string() });
+const triggers = z.array(
+  z.discriminatedUnion("kind", [
+    z.object({
+      id: z.string(),
+      kind: z.literal("cron"),
+      expression: z.string(),
+    }),
+    entityTrigger.extend({
+      kind: z.literal("entity_event"),
+      event_name: z.string(),
+    }),
+    entityTrigger.extend({
+      kind: z.literal("held_state"),
+      comparisons,
+      for_seconds: z.number(),
+    }),
+    entityTrigger.extend({
+      kind: z.literal("observation"),
+      dispositions: z.array(z.string()),
+      comparisons: comparisons.optional(),
+      previous_comparisons: comparisons.optional(),
+    }),
+  ])
+);
+
+const node = z.object({ id: z.string(), result: z.string() });
+const evaluation = z.object({
+  result: z.string(),
+  nodes: z.array(
+    z.discriminatedUnion("kind", [
+      node.extend({ kind: z.literal("expression"), value: z.boolean() }),
+      node.extend({
+        kind: z.literal("trigger"),
+        matched_trigger_ids: z.array(z.string()),
+      }),
+      node.extend({
+        kind: z.literal("entity_state"),
+        unknown_reason: z.string().optional(),
+        observation_id: z.string().optional(),
+        observed_at: z.string().optional(),
+      }),
+    ])
+  ),
+});
+
+// Validate the evidence rendered by the timeline, leaving arbitrary recorded
+// values and exact source spans to the Automation JSON decoder.
+const valueFailure = z.object({
+  failure_code: z.string(),
+  field: z.string().optional(),
+  condition_id: z.string().optional(),
+});
+const evidence = z.object({
+  value_failure: valueFailure.optional(),
+  reason_code: z.string().optional(),
+});
+const execution = z.object({
+  sequence: z.number().int().nonnegative(),
+  step_id: z.string(),
+  phase: runStatus,
+  started_at: z.string().datetime({ offset: true }),
+  completed_at: z.string().optional(),
+});
+const executions = z.array(
+  z.discriminatedUnion("kind", [
+    execution.extend({
+      kind: z.enum(["if", "choose"]),
+      evidence: evidence.extend({
+        outcome: z.string(),
+        selected_branch_id: z.string().optional(),
+        failure_code: z.string().optional(),
+        evaluations: z.array(z.object({ evaluation })),
+      }),
+    }),
+    execution.extend({
+      kind: z.literal("command"),
+      evidence: evidence.extend({
+        command_id: z.string().optional(),
+        verified_command_id: z.string().optional(),
+        command_outcome: z.string().optional(),
+        correlation_id: z.string().optional(),
+      }),
+    }),
+    execution.extend({
+      kind: z.literal("notification"),
+      evidence: evidence.extend({
+        attempt_id: z.string().optional(),
+        outcome: z.string().optional(),
+      }),
+    }),
+    execution.extend({
+      kind: z.literal("function"),
+      evidence: evidence.extend({
+        invocation_id: z.string().optional(),
+        invocation_outcome: z.string().optional(),
+        catalog_revision: z.string().optional(),
+      }),
+    }),
+    execution.extend({
+      kind: z.literal("sub_automation"),
+      evidence: evidence.extend({
+        child_run_id: z.string().optional(),
+        skip_id: z.string().optional(),
+        child_status: z.string().optional(),
+        child_failure_code: z.string().optional(),
+      }),
+    }),
+    execution.extend({
+      kind: z.enum(["delay", "read_state", "set_variables"]),
+      evidence,
+    }),
+  ])
+);
+
+const retained = z.object({
+  id: z.string(),
+  automation_name: z.string(),
+  revision: z.number(),
+  cause: causeSchema,
+  condition_decision: z.discriminatedUnion("mode", [
+    z.object({ mode: z.enum(["not_configured", "not_evaluated", "bypassed"]) }),
+    z.object({ mode: z.literal("evaluated"), evaluation }),
+  ]),
+});
+const runFields = retained.extend({
+  id: z.string().min(1),
+  automation_id: z.string(),
+  started_at: z.string(),
+  matched_trigger_ids: z.array(z.string()),
+  snapshot: automationRowSchema.shape.definition.extend({ triggers }),
+  executions,
+});
+const runSchema = z.discriminatedUnion("status", [
+  runFields.extend({ status: z.literal("running") }),
+  runFields.extend({
+    status: z.literal("succeeded"),
+    completed_at: z.string(),
+  }),
+  runFields.extend({
+    status: z.enum(["failed", "interrupted"]),
+    completed_at: z.string(),
+    failure_code: z.string(),
+  }),
+]);
+const entrySchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("run"), run: runSchema }),
+  z.object({
+    kind: z.literal("skip"),
+    skip: retained.extend({
+      reason: skipReason,
+      matched_triggers: triggers,
+    }),
+  }),
+]);
+
+// Check the envelope without replacing objects carrying exact JSON source.
+const checked = <T>(value: T, schema: z.ZodType, resource: string): T => {
+  const result = schema.safeParse(value);
+  if (!result.success) {
+    throw new ReadFailure(
+      "invalid-response",
+      `Hearth returned an invalid ${resource}.`,
+      result.error
+    );
+  }
+  return value;
+};
+
+export const checkedAutomationList = (page: Collection<Automation>) =>
+  checked(page, listSchema, "Automation list");
+
+export const fetchAutomationHistoryPage = async (
+  automationId: string,
+  cursor: string | undefined,
+  limit: number,
+  signal: AbortSignal
+) =>
+  checked(
+    await automationFetch<Collection<AutomationHistorySummary>>(
+      automationHistoryPath(automationId, cursor, limit),
+      { signal }
+    ),
+    historySchema,
+    "Automation history page"
+  );
+
 /**
  * One page of history summaries; `nonce` restarts it from Core. A polling
  * interval rereads it while something on it can still change.
@@ -53,90 +308,110 @@ export const useAutomationHistoryPage = ({
   cursor: string | undefined;
   nonce: number;
   intervalMs?: number | null;
-}) =>
-  usePolling(
-    `automation-history-${automationId}-${nonce}-${cursor ?? "first"}`,
-    () =>
-      automationFetch<Collection<AutomationHistorySummary>>(
-        automationHistoryPath(automationId, cursor)
-      ),
-    intervalMs
-  );
+}) => {
+  const version = useBaseUrlVersion();
+  const { data, error, isFetching, refetch } = useQuery({
+    queryKey: [
+      ...automationHistoryKey(version, automationId),
+      "summaries",
+      { cursor: cursor ?? null, limit: HISTORY_PAGE_LIMIT, nonce },
+    ],
+    queryFn: coreRead((signal) =>
+      fetchAutomationHistoryPage(
+        automationId,
+        cursor,
+        HISTORY_PAGE_LIMIT,
+        signal
+      )
+    ),
+    refetchInterval: intervalMs ?? false,
+    structuralSharing: false,
+  });
+  const refresh = useCallback(async () => {
+    await refetch();
+  }, [refetch]);
+  return {
+    data: data ?? null,
+    error: isFetching ? null : error,
+    loading: isFetching,
+    refresh,
+  };
+};
 
 /** One retained Run or Skip in full, or null when none is selected; polled while it runs. */
 export const useAutomationHistoryEntry = (
   automationId: string,
   entryId: string | undefined,
   intervalMs: number | null = null
-) =>
-  usePolling<AutomationHistoryEntry | null>(
-    `automation-history-entry-${automationId}-${entryId ?? "none"}`,
-    () =>
-      entryId
-        ? automationFetch<AutomationHistoryEntry>(
-            `/v1/automations/${automationId}/history/${entryId}`
-          )
-        : Promise.resolve(null),
-    intervalMs
+) => {
+  const version = useBaseUrlVersion();
+  const { data, error, isFetching, refetch } = useQuery({
+    queryKey: [
+      ...automationHistoryKey(version, automationId),
+      "detail",
+      entryId ?? null,
+    ],
+    enabled: Boolean(entryId),
+    queryFn: coreRead(async (signal) => {
+      if (!entryId) {
+        return null;
+      }
+      return checked(
+        await automationFetch<AutomationHistoryEntry>(
+          `/v1/automations/${automationId}/history/${entryId}`,
+          { signal }
+        ),
+        entrySchema,
+        "Automation history entry"
+      );
+    }),
+    refetchInterval: intervalMs ?? false,
+    structuralSharing: false,
+  });
+  const refresh = useCallback(async () => {
+    await refetch();
+  }, [refetch]);
+  return {
+    data: data ?? null,
+    error: isFetching ? null : error,
+    loading: isFetching,
+    refresh,
+  };
+};
+
+/** Share the complete Entity collection between trigger wording and labels.
+    Missing Device names leave the Entity name alone; missing Entities fall
+    back to IDs. Changing references only changes the local selection. */
+export const useAutomationReferences = (entityIds: string[]) => {
+  const version = useBaseUrlVersion();
+  const enabled = entityIds.length > 0;
+  const { data: entities } = useQuery({
+    ...allEntitiesOptions(version),
+    enabled,
+  });
+  const { data: devices } = useQuery({
+    ...allDevicesOptions(version),
+    enabled,
+  });
+  const wanted = new Set(entityIds);
+  const deviceNames = new Map(
+    devices?.items.map((device) => [device.id, device.name])
   );
+  const labels = new Map<string, string>();
+  for (const entity of entities?.items ?? []) {
+    if (wanted.has(entity.id)) {
+      labels.set(
+        entity.id,
+        entityLabelText(entity.name, deviceNames.get(entity.device_id))
+      );
+    }
+  }
+  return { entities, labels };
+};
 
-const EMPTY_LABELS: ReadonlyMap<string, string> = new Map();
-
-/** Best-effort Entity labels, "Name (Device)", for the referenced IDs. The
-    lookup reads the Entities and Devices collections once per server and keeps
-    only the referenced IDs. A failed Entities read leaves references labeled by
-    ID; a failed Devices read leaves the name alone. Neither blocks the page.
-    `entityIds` is joined for effect identity, so a re-render with the same IDs
-    does not refetch. */
 export const useEntityLabels = (
   entityIds: string[]
-): ReadonlyMap<string, string> => {
-  const [labels, setLabels] = useState<ReadonlyMap<string, string>>(new Map());
-  const wanted = entityIds.join(",");
-  useEffect(() => {
-    const ids = new Set(wanted ? wanted.split(",") : []);
-    if (ids.size === 0) {
-      return;
-    }
-    let cancelled = false;
-    const devices = fetchAllCollectionPages<Device>("/v1/devices")
-      .then(
-        (collection) =>
-          new Map(collection.items.map((device) => [device.id, device.name]))
-      )
-      .catch(() => new Map<string, string>());
-    const load = async () => {
-      try {
-        const [collection, deviceNames] = await Promise.all([
-          fetchAllCollectionPages<Entity>("/v1/entities"),
-          devices,
-        ]);
-        if (cancelled) {
-          return;
-        }
-        const found = new Map<string, string>();
-        for (const entity of collection.items) {
-          if (ids.has(entity.id)) {
-            found.set(
-              entity.id,
-              entityLabelText(entity.name, deviceNames.get(entity.device_id))
-            );
-          }
-        }
-        setLabels(found);
-      } catch {
-        if (!cancelled) {
-          setLabels(new Map());
-        }
-      }
-    };
-    void load();
-    return () => {
-      cancelled = true;
-    };
-  }, [wanted]);
-  return wanted ? labels : EMPTY_LABELS;
-};
+): ReadonlyMap<string, string> => useAutomationReferences(entityIds).labels;
 
 /** Every Entity a definition, a retained entry or a started Run mentions. */
 export const automationReferenceIds = (
@@ -224,20 +499,47 @@ export const blockedSkipId = (error: unknown): string | undefined => {
  * the endpoint has no idempotency key, so callers never retry an ambiguous
  * failure.
  */
-export const startManualRun = (automationId: string): Promise<AutomationRun> =>
-  automationFetch<AutomationRun>(`/v1/automations/${automationId}/runs`, {
-    method: "POST",
-  });
+export const startManualRun = async (
+  automationId: string
+): Promise<AutomationRun> => {
+  try {
+    const run = await automationFetch<AutomationRun>(
+      `/v1/automations/${automationId}/runs`,
+      { method: "POST" }
+    );
+    runSchema
+      .refine((result) => result.automation_id === automationId)
+      .parse(run);
+    return run;
+  } catch (error) {
+    if (error instanceof ApiError) {
+      throw error;
+    }
+    throw new Error(
+      "Hearth couldn't confirm the Run. Check history before running again.",
+      { cause: error }
+    );
+  }
+};
 
 /**
  * Turns automatic Runs on or off by replacing the definition at its current
  * revision; a stale revision fails with `revision_conflict`.
  */
-export const replaceEnablement = (
+export const replaceEnablement = async (
   automation: Automation,
   enabled: boolean
-): Promise<Automation> =>
-  automationFetch<Automation>(`/v1/automations/${automation.id}`, {
-    method: "PUT",
-    body: serializeAutomationEnablement(automation, enabled),
-  });
+): Promise<Automation> => {
+  const updated = await automationFetch<Automation>(
+    `/v1/automations/${automation.id}`,
+    {
+      method: "PUT",
+      body: serializeAutomationEnablement(automation, enabled),
+    }
+  );
+  return checked(
+    updated,
+    automationDetailSchema.extend({ id: z.literal(automation.id) }),
+    "Automation enablement response"
+  );
+};

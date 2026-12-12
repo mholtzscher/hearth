@@ -264,7 +264,10 @@ const FlowCanvas = ({
       focusable: !preview && !inert.has(node.data.kind),
       draggable: editable && !frozen && !phone && movable(node.data),
       connectable: false,
-      className: carried ? "opacity-30" : undefined,
+      className: cn(
+        "focus-visible:outline-ring! focus-visible:outline-2! focus-visible:-outline-offset-2",
+        carried && "opacity-30"
+      ),
       zIndex: drag.draggedAt?.id === node.id ? 10 : 0,
       ...(size ? { measured: size } : {}),
     };
@@ -374,6 +377,7 @@ const FlowCanvas = ({
               onNodeDragStop={drag.handleDragStop}
               onPaneClick={() => setChosen(null)}
               nodesConnectable={false}
+              autoPanOnNodeFocus={false}
               nodeDragThreshold={4}
               elementsSelectable={!preview}
               deleteKeyCode={null}
@@ -391,6 +395,7 @@ const FlowCanvas = ({
               <Background gap={20} size={1} />
               {!preview && (
                 <FlowChrome
+                  compact={view.width < 232}
                   editable={editable}
                   phone={phone}
                   history={history}

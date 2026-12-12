@@ -1,14 +1,64 @@
 import type { Meta } from "@storybook/react-vite";
+import { createMemoryRouter, Outlet, useLocation } from "react-router-dom";
 import { expect, waitFor, within } from "storybook/test";
 
-import { applicationMeta } from "../../.storybook/application";
+import { applicationMeta, editTitle } from "../../.storybook/application";
 import type { ApplicationStory } from "../../.storybook/application";
 import {
   conversationPrompt,
   conversationReply,
+  dashboardPath,
 } from "../../.storybook/application-fixtures";
 import { expectNoHorizontalOverflow } from "../../.storybook/play";
-import App from "../app";
+import App, { appRoutes } from "../app";
+
+const StoryShell = () => {
+  if (useLocation().pathname === "/broken-shell") {
+    throw new Error("Private shell error");
+  }
+  return appRoutes[0].element;
+};
+
+const StoryPage = () => {
+  if (useLocation().search === "?fail") {
+    throw new Error("Private page error");
+  }
+  return <Outlet />;
+};
+
+const failureRouter = (path: string) => {
+  const [root] = appRoutes;
+  const pages = root.children?.[0];
+  return createMemoryRouter(
+    [
+      {
+        ...root,
+        index: false,
+        element: <StoryShell />,
+        children: [
+          {
+            ...pages,
+            index: false,
+            element: <StoryPage />,
+            children: [
+              ...(pages?.children ?? []),
+              {
+                path: "missing-chunk",
+                lazy: () =>
+                  Promise.reject(
+                    new TypeError(
+                      "Failed to fetch dynamically imported module: private-module"
+                    )
+                  ),
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    { initialEntries: [path] }
+  );
+};
 
 const meta = {
   title: "Application/Navigation",
@@ -17,7 +67,12 @@ const meta = {
   decorators: applicationMeta.decorators,
   parameters: applicationMeta.parameters,
   argTypes: applicationMeta.argTypes,
-  loaders: applicationMeta.loaders,
+  loaders: [
+    (context) =>
+      context.parameters.routeFailure
+        ? { router: failureRouter(context.parameters.appPath) }
+        : applicationMeta.loaders[0](context),
+  ],
   beforeEach: applicationMeta.beforeEach,
   render: (_args, { loaded }) => <App router={loaded.router} />,
 } satisfies Meta<typeof App>;
@@ -190,5 +245,72 @@ export const PhoneHistorySearch: ApplicationStory = {
       recent.getByText("No conversations match “garden”.")
     ).toBeVisible();
     await expectNoHorizontalOverflow(canvasElement);
+  },
+};
+
+export const UnknownBookmark: ApplicationStory = {
+  parameters: { appPath: "/obsolete/bookmark" },
+  globals: { viewport: { value: "phone", isRotated: false } },
+  play: async ({ canvas, canvasElement, userEvent }) => {
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      "Page not found"
+    );
+    await expectNoHorizontalOverflow(canvasElement);
+    const home = canvas.getByRole("link", { name: "Go home" });
+    home.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect(
+      await canvas.findByRole("textbox", { name: "Ask Hearth" })
+    ).toBeVisible();
+  },
+};
+
+export const FailedPageWithDraft: ApplicationStory = {
+  parameters: { appPath: dashboardPath, routeFailure: true },
+  play: async (context) => {
+    const { canvas, canvasElement, loaded, userEvent } = context;
+    await editTitle(context, "Evening lights");
+    await loaded.router.navigate("?fail");
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      "Could not display this page"
+    );
+    await expect(
+      canvas.getByRole("navigation", { name: "Main navigation" })
+    ).toBeVisible();
+    await userEvent.click(canvas.getByRole("link", { name: "Go home" }));
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole(
+      "dialog",
+      { name: "Keep your changes?" }
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Stay" }));
+    await expect(canvas.getByRole("link", { name: "Go home" })).toBeVisible();
+  },
+};
+
+export const FailedChunk: ApplicationStory = {
+  parameters: { appPath: "/missing-chunk", routeFailure: true },
+  play: async ({ canvas, canvasElement }) => {
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      "You may lose unsaved changes"
+    );
+    await expect(
+      canvas.getByRole("button", { name: "Reload Hearth" })
+    ).toBeEnabled();
+    await expect(canvas.getByRole("link", { name: "Go home" })).toBeVisible();
+    await expectNoHorizontalOverflow(canvasElement);
+  },
+};
+
+export const FailedShell: ApplicationStory = {
+  parameters: { appPath: "/broken-shell", routeFailure: true },
+  play: async ({ canvas, userEvent }) => {
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      "Could not open Hearth"
+    );
+    await expect(canvas.queryByRole("navigation")).not.toBeInTheDocument();
+    await userEvent.click(canvas.getByRole("link", { name: "Go home" }));
+    await expect(
+      await canvas.findByRole("navigation", { name: "Main navigation" })
+    ).toBeVisible();
   },
 };

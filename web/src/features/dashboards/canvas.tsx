@@ -27,10 +27,10 @@ import {
   canvasSubtitle,
   phoneSaveInset,
 } from "../workspace/canvas-styles";
+import { useWorkspace } from "../workspace/workspace";
 import { CanvasHeader } from "./canvas-header";
 import type { Draft } from "./draft";
 import { useModalFocus } from "./use-modal-focus";
-import { useWorkspace } from "./workspace";
 
 const surfaceClass = ({
   page,

@@ -1,10 +1,11 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, Navigate, useParams } from "react-router-dom";
 
 import { useBaseUrlVersion } from "../api/client.ts";
-import { useApi } from "../api/hooks.ts";
 import { notificationsApi } from "../api/notifications.ts";
 import type { NotificationAttempt } from "../api/notifications.ts";
+import { refreshAfterEdit } from "../api/query-client.ts";
 import { Button } from "../components/button.tsx";
 import { ErrorBox } from "../components/error-box.tsx";
 import { Input } from "../components/input.tsx";
@@ -25,10 +26,14 @@ const toneForAttempt = (status: NotificationAttempt["status"]) =>
   attemptTone[status];
 
 const DestinationDetail = ({ id }: { id: string }) => {
-  const { data, error, loading, refresh } = useApi(
-    `notification-destination-${id}`,
-    () => notificationsApi.destination(id)
-  );
+  const baseVersion = useBaseUrlVersion();
+  const client = useQueryClient();
+  const result = useQuery({
+    queryKey: ["core", baseVersion, "notification-destinations", "detail", id],
+    queryFn: notificationsApi.destination(id),
+  });
+  const { data, isFetching: loading, refetch } = result;
+  const error = loading ? null : result.error;
   const [title, setTitle] = useState("");
   const [message, setMessage] = useState("");
   const [sending, setSending] = useState(false);
@@ -49,7 +54,21 @@ const DestinationDetail = ({ id }: { id: string }) => {
     setSendError(null);
     setAttempt(null);
     try {
-      setAttempt(await notificationsApi.send(id, title, message));
+      const sent = await notificationsApi.send(id, title, message);
+      setAttempt(sent);
+      void refreshAfterEdit(client, [
+        "core",
+        baseVersion,
+        "notifications",
+        "list",
+      ]);
+      void refreshAfterEdit(client, [
+        "core",
+        baseVersion,
+        "notifications",
+        "detail",
+        sent.id,
+      ]);
     } catch (error_) {
       setSendError(
         error_ instanceof Error ? error_ : new Error(String(error_))
@@ -73,7 +92,7 @@ const DestinationDetail = ({ id }: { id: string }) => {
         <Button
           variant="outline"
           onClick={async () => {
-            await refresh();
+            await refetch({ cancelRefetch: false });
           }}
         >
           Refresh destination
@@ -81,6 +100,9 @@ const DestinationDetail = ({ id }: { id: string }) => {
       </PageHeader>
       {loading && <p>Loading…</p>}
       {error && <ErrorBox error={error} />}
+      {error && data && (
+        <output>Destination not refreshed. Showing the last result.</output>
+      )}
       {data && (
         <>
           <StatusChip status={data.available ? "available" : "unavailable"} />
@@ -167,8 +189,15 @@ const DestinationDetail = ({ id }: { id: string }) => {
 };
 
 const NotificationDestinationDetailPage = () => {
-  const { destinationId = "" } = useParams();
+  const { destinationId } = useParams();
   const version = useBaseUrlVersion();
+  const [selection, setSelection] = useState({ destinationId, version });
+  if (selection.destinationId !== destinationId) {
+    setSelection({ destinationId, version });
+  }
+  if (selection.version !== version || !destinationId) {
+    return <Navigate replace to="/notification-destinations" />;
+  }
   return (
     <DestinationDetail key={`${version}-${destinationId}`} id={destinationId} />
   );

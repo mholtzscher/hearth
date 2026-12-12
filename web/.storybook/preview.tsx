@@ -10,6 +10,7 @@ import { create } from "storybook/theming";
 import type { ThemeVars } from "storybook/theming";
 
 import { setBaseUrl } from "../src/api/client";
+import { HearthQueryProvider } from "../src/api/query-provider";
 import { HouseholdSettingsProvider } from "../src/features/household/household-settings";
 import { ViewDataProvider } from "../src/features/views/data/provider";
 import { cn } from "../src/lib/utils";
@@ -64,28 +65,30 @@ const preview: Preview = {
           key={context.id}
           initialEntries={[context.parameters.route?.entry ?? "/"]}
         >
-          <ViewDataProvider key={context.id}>
-            <HouseholdSettingsProvider>
-              <main
-                className={cn(
-                  "bg-background text-label text-foreground max-tablet:p-3 p-6 *:mx-auto *:max-w-[1080px]",
-                  // An inline docs story takes its content's height, not the viewport's.
-                  context.viewMode !== "docs" && "min-h-screen"
-                )}
-              >
-                {context.parameters.route ? (
-                  <Routes>
-                    <Route
-                      path={context.parameters.route.path}
-                      element={<Story />}
-                    />
-                  </Routes>
-                ) : (
-                  <Story />
-                )}
-              </main>
-            </HouseholdSettingsProvider>
-          </ViewDataProvider>
+          <HearthQueryProvider>
+            <ViewDataProvider key={context.id}>
+              <HouseholdSettingsProvider>
+                <main
+                  className={cn(
+                    "bg-background text-label text-foreground max-tablet:p-3 p-6 *:mx-auto *:max-w-[1080px]",
+                    // An inline docs story takes its content's height, not the viewport's.
+                    context.viewMode !== "docs" && "min-h-screen"
+                  )}
+                >
+                  {context.parameters.route ? (
+                    <Routes>
+                      <Route
+                        path={context.parameters.route.path}
+                        element={<Story />}
+                      />
+                    </Routes>
+                  ) : (
+                    <Story />
+                  )}
+                </main>
+              </HouseholdSettingsProvider>
+            </ViewDataProvider>
+          </HearthQueryProvider>
         </MemoryRouter>
       ),
   ],

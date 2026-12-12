@@ -457,6 +457,7 @@ const NoopNode = ({ data }: NodeProps<FlowNode>) => {
             <button
               type="button"
               aria-label={noopWords[data.side] ?? "Add a Step here"}
+              data-slot="flow-insert"
               className="group/noop nodrag rounded-card focus-visible:outline-ring cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2"
             >
               {card}
@@ -531,7 +532,10 @@ const InsertMenu = ({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent className="w-[220px] gap-0.5 p-1.5" align="center">
+      <PopoverContent
+        className="w-[min(220px,calc(100vw-24px))] scroll-py-1.5 gap-0.5 p-1.5"
+        align="center"
+      >
         {menu.map((item) => {
           const { icon: Icon, tone } = kindLook[item.kind];
           return (
@@ -539,7 +543,7 @@ const InsertMenu = ({
               key={item.kind}
               type="button"
               disabled={!canInsert(item.kind)}
-              className="hover:bg-gray-3 text-label flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-start disabled:cursor-not-allowed disabled:opacity-50"
+              className="hover:bg-gray-3 text-label flex shrink-0 cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-start disabled:cursor-not-allowed disabled:opacity-50"
               onClick={() => {
                 setOpen(false);
                 insert(at, item.kind);

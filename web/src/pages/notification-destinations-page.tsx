@@ -1,8 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
 import { useBaseUrlVersion } from "../api/client.ts";
-import { useApi } from "../api/hooks.ts";
 import { notificationsApi } from "../api/notifications.ts";
 import { Button } from "../components/button.tsx";
 import { EmptyRow } from "../components/empty-row.tsx";
@@ -28,10 +28,13 @@ export default function NotificationDestinationsPage() {
     setCursorServer(baseVersion);
     setCursor("");
   }
-  const { data, error, loading, refresh } = useApi(
-    `notification-destinations-${cursor}`,
-    () => notificationsApi.destinations(cursor)
-  );
+  const input = { cursor: cursor || null, limit: 50 } as const;
+  const result = useQuery({
+    queryKey: ["core", baseVersion, "notification-destinations", "list", input],
+    queryFn: notificationsApi.destinations(input),
+  });
+  const { data, isFetching: loading, refetch } = result;
+  const error = loading ? null : result.error;
   return (
     <div>
       <PageHeader
@@ -44,7 +47,7 @@ export default function NotificationDestinationsPage() {
           onClick={async () => {
             setCursor("");
             if (!cursor) {
-              await refresh();
+              await refetch({ cancelRefetch: false });
             }
           }}
         >
@@ -56,6 +59,9 @@ export default function NotificationDestinationsPage() {
       </PageHeader>
       {loading && <p>Loading…</p>}
       {error && <ErrorBox error={error} />}
+      {error && data && (
+        <output>Destinations not refreshed. Showing the last result.</output>
+      )}
       {data && (
         <>
           <Table aria-label="Notification destinations">

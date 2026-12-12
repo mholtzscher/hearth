@@ -1,18 +1,28 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { HearthQueryProvider } from "../../api/query-provider";
 import { ConversationHistory } from "./conversation-history";
 import {
   ConversationsProvider,
   useConversations,
 } from "./conversations-provider";
+
+const questions = (title: string) =>
+  Response.json({
+    starter_questions: [{ title, prompt: title }],
+    enabled: true,
+    generated_at: null,
+  });
 
 const Controls = () => {
   const { session, refresh } = useConversations();
@@ -42,6 +52,51 @@ describe(ConversationsProvider, () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it("keeps regenerated questions when an older read finishes last", async () => {
+    const pending = Promise.withResolvers<Response>();
+    let reads = 0;
+    let writes = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>((input, init) => {
+        if (String(input).endsWith("/conversations")) {
+          return Promise.resolve(Response.json({ conversations: [] }));
+        }
+        if (init?.method === "POST") {
+          writes += 1;
+          return Promise.resolve(questions("New"));
+        }
+        reads += 1;
+        return reads === 1
+          ? Promise.resolve(questions("First"))
+          : pending.promise;
+      })
+    );
+    const { result } = renderHook(useConversations, {
+      wrapper: ({ children }) => (
+        <HearthQueryProvider>
+          <ConversationsProvider>{children}</ConversationsProvider>
+        </HearthQueryProvider>
+      ),
+    });
+    const title = () => result.current.starterQuestions?.[0]?.title;
+    await waitFor(() => expect(title()).toBe("First"));
+    act(() => result.current.refreshStarterQuestions());
+    await waitFor(() => expect(reads).toBe(2));
+    await act(async () => {
+      await result.current.regenerateStarterQuestions();
+    });
+    await waitFor(() => expect(title()).toBe("New"));
+    await act(async () => {
+      pending.resolve(questions("Stale"));
+      await pending.promise;
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(title()).toBe("New");
+    expect(writes).toBe(1);
+    expect(reads).toBe(2);
   });
 
   it("removes acknowledged creation previews so pruned conversations do not reappear", async () => {
@@ -90,7 +145,9 @@ describe(ConversationsProvider, () => {
         ),
       },
     ]);
-    render(<RouterProvider router={router} />);
+    render(<RouterProvider router={router} />, {
+      wrapper: HearthQueryProvider,
+    });
     fireEvent.click(
       screen.getByRole("button", { name: "Create conversation" })
     );

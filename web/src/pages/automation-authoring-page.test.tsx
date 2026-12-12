@@ -9,6 +9,7 @@ import {
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { HearthQueryProvider } from "../api/query-provider";
 import {
   setAutomationName,
   stubFlowLayout,
@@ -59,7 +60,8 @@ const mount = () => {
         ],
         { initialEntries: [`/development/automations/${id}`] }
       )}
-    />
+    />,
+    { wrapper: HearthQueryProvider }
   );
 };
 const openEditor = async () => {

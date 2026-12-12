@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   useCallback,
@@ -18,7 +19,12 @@ import {
   replaceAutomation,
 } from "../../api/automations";
 import type { AutomationSaveDiagnostic } from "../../api/automations";
-import { ApiError, getBaseUrl, setBaseUrl } from "../../api/client";
+import {
+  ApiError,
+  getBaseUrl,
+  setBaseUrl,
+  useBaseUrlVersion,
+} from "../../api/client";
 import {
   createDashboard,
   getDashboard,
@@ -27,6 +33,7 @@ import {
 import type { Automation } from "../../api/types";
 import { Button } from "../../components/button";
 import { DecisionDialog } from "../../components/decision-dialog";
+import { reconcileAutomation } from "../automations/automation-queries";
 import {
   fromSavedAutomation,
   newAutomationDraft,
@@ -112,6 +119,18 @@ const saveAutomationDraft = (draft: AutomationDraft, asNew: boolean) => {
   return createAutomation(draft.document);
 };
 
+const draftFromAutomationSave = (result: Automation) => {
+  if (
+    typeof result.id !== "string" ||
+    !result.id ||
+    !Number.isSafeInteger(result.revision) ||
+    result.revision < 1
+  ) {
+    throw new Error("Invalid saved Automation identity.");
+  }
+  return fromSavedAutomation(result);
+};
+
 const saveDashboardDraft = (
   draft: Draft,
   definition: ViewDefinition,
@@ -130,7 +149,7 @@ const saveDashboardDraft = (
 const saveErrorMessage = (
   error_: unknown,
   draft: CanvasDraft,
-  asNew: boolean
+  dispatched: boolean
 ) => {
   const noun = isAutomationDraft(draft) ? "Automation" : "dashboard";
   if (error_ instanceof ApiError && error_.status === 409) {
@@ -139,13 +158,19 @@ const saveErrorMessage = (
   if (error_ instanceof ApiError && error_.status === 404) {
     return `The saved ${noun} no longer exists. Save this draft as new.`;
   }
-  const detail =
-    error_ instanceof Error ? error_.message : `Could not save ${noun}.`;
-  const mayHaveSucceeded =
-    isAutomationDraft(draft) &&
-    (draft.mode === "create" || asNew) &&
-    !(error_ instanceof ApiError);
-  return `${detail}${mayHaveSucceeded ? " Creation may have succeeded. Check the Automation library before trying again." : ""}`;
+  if (error_ instanceof ApiError && error_.status < 500) {
+    return error_.message;
+  }
+  if (!dispatched) {
+    return error_ instanceof Error && !(error_ instanceof SyntaxError)
+      ? error_.message
+      : `Check the ${noun} draft before saving.`;
+  }
+  const status = error_ instanceof ApiError ? ` (HTTP ${error_.status})` : "";
+  const advice = isAutomationDraft(draft)
+    ? "Check the Automation library"
+    : "Refresh the dashboard list";
+  return `Hearth could not confirm whether the ${noun} was saved${status}. ${advice} before trying again.`;
 };
 
 const Context = createContext<WorkspaceValue | null>(null);
@@ -159,6 +184,12 @@ export const useWorkspace = () => {
 };
 
 export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
+  const client = useQueryClient();
+  const baseVersion = useBaseUrlVersion();
+  const currentBaseVersion = useRef(baseVersion);
+  useLayoutEffect(() => {
+    currentBaseVersion.current = baseVersion;
+  }, [baseVersion]);
   const [draftState, setDraftState] = useState<{
     draft: CanvasDraft | null;
     version: number;
@@ -498,7 +529,8 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
       if (!draft || !editorValid || savingRef.current) {
         return false;
       }
-      if (draftBackend.current !== getBaseUrl()) {
+      const backend = getBaseUrl();
+      if (draftBackend.current !== backend) {
         setError(
           "The server changed. Return to the original server before saving this draft."
         );
@@ -519,37 +551,50 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
       setSaving(true);
       setError("");
       setDiagnostics([]);
+      const sameCore = () =>
+        currentBaseVersion.current === baseVersion && getBaseUrl() === backend;
       let saved = false;
+      let dispatched = false;
       try {
         if (isAutomationDraft(draft)) {
-          const result = await saveAutomationDraft(draft, asNew);
-          if (draftBackend.current === getBaseUrl()) {
-            setDraft(fromSavedAutomation(result));
+          // Serialization can reject a local edit before a request is sent.
+          const request = saveAutomationDraft(draft, asNew);
+          dispatched = true;
+          const result = await request;
+          if (sameCore()) {
+            const next = draftFromAutomationSave(result);
+            // A library refresh must not delay leaving a saved draft.
+            void reconcileAutomation(client, baseVersion, result);
+            setDraft(next);
             resetEditor();
             navigateAfterAutomationSave(result.id, asNew);
             saved = true;
           }
         } else if (view?.status === "supported") {
-          const result = await saveDashboardDraft(
-            draft,
-            view.definition,
-            asNew
-          );
-          setDraft(fromDashboard(result));
-          navigateAfterDashboardSave(result.id, asNew);
-          saved = true;
+          const request = saveDashboardDraft(draft, view.definition, asNew);
+          dispatched = true;
+          const result = await request;
+          if (sameCore()) {
+            setDraft(fromDashboard(result));
+            navigateAfterDashboardSave(result.id, asNew);
+            saved = true;
+          }
         }
       } catch (error_) {
-        if (isAutomationDraft(draft)) {
-          setDiagnostics(automationSaveDiagnostics(error_));
+        if (sameCore()) {
+          if (isAutomationDraft(draft)) {
+            setDiagnostics(automationSaveDiagnostics(error_));
+          }
+          setError(saveErrorMessage(error_, draft, dispatched));
         }
-        setError(saveErrorMessage(error_, draft, asNew));
       }
       savingRef.current = false;
       setSaving(false);
       return saved;
     },
     [
+      baseVersion,
+      client,
       draft,
       editorValid,
       navigateAfterAutomationSave,

@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { HearthQueryProvider } from "../api/query-provider";
 import DevicesPage from "./devices-page";
 import EntitiesPage from "./entities-page";
 
@@ -17,12 +18,22 @@ describe("state display", () => {
       type: "hearth.textsensor/v1",
       name: "VOC Quality",
       adapter_id: "esphome",
+      adapter_name: "VOC Quality",
+      device_id: "dev_sensor",
+      name_override: null,
+      support: { state: {}, operations: {} },
       enabled: true,
-      availability: { status: "available" },
+      availability: {
+        status: "available",
+        source: "adapter",
+        since: "2026-11-04T12:00:00Z",
+        evidence_at: "2026-11-04T12:00:00Z",
+      },
       state: {
         value: "Good <safe>",
         observation_id: "obs",
         observed_at: "2026-11-04T12:00:00Z",
+        adapter_received_at: "2026-11-04T12:00:00Z",
       },
     };
     const device = { id: "dev_sensor", name: "Sensor", kind: "sensor" };
@@ -41,7 +52,12 @@ describe("state display", () => {
         return Promise.resolve(Response.json(response));
       })
     );
-    render(<EntitiesPage />, { wrapper: MemoryRouter });
+    render(
+      <MemoryRouter>
+        <EntitiesPage />
+      </MemoryRouter>,
+      { wrapper: HearthQueryProvider }
+    );
     await expect(
       screen.findByRole("cell", { name: "Good <safe>" })
     ).resolves.toBeTruthy();
@@ -52,7 +68,8 @@ describe("state display", () => {
         <Routes>
           <Route path="/devices/:deviceId?" element={<DevicesPage />} />
         </Routes>
-      </MemoryRouter>
+      </MemoryRouter>,
+      { wrapper: HearthQueryProvider }
     );
     fireEvent.click(await screen.findByRole("button", { name: "Sensor" }));
     await expect(

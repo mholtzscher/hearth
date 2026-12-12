@@ -1,4 +1,6 @@
+import { onlineManager } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { fixtureEntity } from "../../.storybook/fixtures";
 import { pairedEntityResponse } from "../../.storybook/paired-fixtures";
+import { HearthQueryProvider } from "../api/query-provider.tsx";
 import EntityDetailPage from "./entity-detail-page";
 
 const renderEntity = (entityId: string) => {
@@ -18,7 +21,8 @@ const renderEntity = (entityId: string) => {
       <Routes>
         <Route path="/entities/:entityId" element={<EntityDetailPage />} />
       </Routes>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: HearthQueryProvider }
   );
 };
 
@@ -117,7 +121,205 @@ const isReadOnlyRequest = ([, init]: [RequestInfo | URL, RequestInit?]) =>
 describe(EntityDetailPage, () => {
   afterEach(() => {
     cleanup();
+    onlineManager.setOnline(true);
     vi.unstubAllGlobals();
+  });
+
+  it("restarts filtered State history and retains the page on refresh failure", async () => {
+    const pages: [string | null, string | null][] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>((input) => {
+        const { pathname, searchParams } = new URL(
+          String(input),
+          "http://localhost"
+        );
+        if (pathname === "/v1/entities/ent_brightness") {
+          return Promise.resolve(
+            Response.json(
+              pairedEntityResponse(brightnessEntity, brightnessEntity)
+            )
+          );
+        }
+        if (!pathname.endsWith("/state/history")) {
+          return Promise.resolve(Response.json({ items: [] }));
+        }
+        pages.push([
+          searchParams.get("disposition"),
+          searchParams.get("cursor"),
+        ]);
+        if (pages.length === 4) {
+          return Promise.resolve(new Response(null, { status: 503 }));
+        }
+        return Promise.resolve(
+          Response.json({
+            items: [
+              {
+                observation_id: `history_${pages.length}`,
+                disposition: "applied",
+                observed_at: brightnessEntity.state.observed_at,
+                adapter_received_at: brightnessEntity.state.observed_at,
+                value: 51,
+              },
+            ],
+            next_cursor: "older+page",
+          })
+        );
+      })
+    );
+    renderEntity("ent_brightness");
+    await screen.findByText("history_1");
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    await screen.findByText("history_2");
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    await screen.findByText("history_3");
+    const latest = screen.getByRole("button", {
+      name: "Latest / Refresh history",
+    });
+    fireEvent.click(latest);
+    await screen.findByText(/History not refreshed/u);
+    expect(screen.getByText("history_3")).toBeTruthy();
+    fireEvent.click(latest);
+    await screen.findByText("history_5");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(pages).toStrictEqual([
+      ["state-updates", null],
+      ["state-updates", "older+page"],
+      ["all", null],
+      ["all", null],
+      ["all", null],
+    ]);
+  });
+
+  it("checks enablement with one GET after reconnect without replaying the PATCH", async () => {
+    const requests = mountBrightness();
+    await screen.findByRole("cell", { name: "51%" });
+    const patch = Promise.withResolvers<Response>();
+    requests.mockReturnValueOnce(patch.promise);
+    fireEvent.click(screen.getByRole("switch", { name: "Enabled" }));
+    onlineManager.setOnline(false);
+    patch.reject(new TypeError("Disconnected"));
+    await screen.findByText(/could not confirm/u);
+    const beforeReconnect = requests.mock.calls.length;
+    await act(async () => {
+      onlineManager.setOnline(true);
+      await Promise.resolve();
+    });
+    expect(requests).toHaveBeenCalledTimes(beforeReconnect);
+    const changed = { ...brightnessEntity, enabled: false };
+    requests.mockResolvedValueOnce(
+      Response.json(pairedEntityResponse(changed, changed))
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("switch", { name: "Enabled" })
+          .getAttribute("aria-checked")
+      ).toBe("false")
+    );
+    const writes = requests.mock.calls.filter(
+      (call) => !isReadOnlyRequest(call)
+    );
+    expect(writes.map(([, init]) => init?.method)).toStrictEqual(["PATCH"]);
+    expect(requests).toHaveBeenCalledTimes(beforeReconnect + 1);
+    expect(
+      requests.mock.calls
+        .slice(beforeReconnect)
+        .filter(isReadOnlyRequest)
+        .map(([url]) => url)
+    ).toStrictEqual(["/v1/entities/ent_brightness"]);
+  });
+
+  it.each([
+    { status: "dispatched", message: /accepted with no observation/u },
+    { status: "satisfied", message: /obs=obs_new value=50/u },
+    { status: "disconnect", message: /could not confirm.*Refresh history/u },
+  ])(
+    "checks Command history without replay after $status",
+    async ({ status, message }) => {
+      let posts = 0;
+      let historyReads = 0;
+      let detailReads = 0;
+      const record = {
+        id: "cmd_new",
+        operation: "set",
+        parameters: { value: 50 },
+        status: status === "disconnect" ? "dispatched" : status,
+        requested_at: brightnessEntity.state.observed_at,
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>((input, init) => {
+          const path = new URL(String(input), "http://localhost").pathname;
+          if (init?.method === "POST") {
+            posts += 1;
+            if (status === "disconnect") {
+              return Promise.reject(new TypeError("Disconnected"));
+            }
+            const receipt = { command_id: record.id, status };
+            return Promise.resolve(
+              Response.json(
+                status === "satisfied"
+                  ? { ...receipt, observation_id: "obs_new", value: 50 }
+                  : receipt
+              )
+            );
+          }
+          if (path.endsWith("/commands")) {
+            historyReads += 1;
+            return Promise.resolve(
+              Response.json({ items: posts ? [record] : [] })
+            );
+          }
+          if (path === "/v1/entities/ent_brightness") {
+            detailReads += 1;
+            return Promise.resolve(
+              Response.json(
+                pairedEntityResponse(brightnessEntity, brightnessEntity)
+              )
+            );
+          }
+          return Promise.resolve(Response.json({ items: [] }));
+        })
+      );
+      renderEntity("ent_brightness");
+      await screen.findByText("No commands sent yet.");
+      fireEvent.click(screen.getByRole("button", { name: "Send command" }));
+      await screen.findByText(message);
+      if (status === "disconnect") {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Refresh history" })
+        );
+      }
+      await screen.findByText("cmd_new");
+      expect(detailReads).toBe(status === "disconnect" ? 1 : 2);
+      expect(historyReads).toBe(2);
+      expect(posts).toBe(1);
+    }
+  );
+
+  it.each([
+    { reason: "empty", body: null },
+    { reason: "missing status", body: {} },
+    { reason: "missing Command ID", body: { status: "dispatched" } },
+    {
+      reason: "missing evidence",
+      body: { command_id: "cmd_new", status: "satisfied" },
+    },
+  ])("reports an unconfirmed Command: $reason", async ({ body }) => {
+    const requests = mountBrightness();
+    await screen.findByText("No commands sent yet.");
+    requests.mockResolvedValueOnce(
+      body === null ? new Response(null) : Response.json(body)
+    );
+    const before = requests.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Send command" }));
+    await screen.findByText(/could not confirm.*Refresh history/u);
+    expect(screen.queryByText("Command result JSON")).toBeNull();
+    expect(
+      requests.mock.calls.slice(before).map(([, init]) => init?.method)
+    ).toStrictEqual(["POST"]);
   });
 
   it("offers canonical brightness percentages without support maximum or step", async () => {

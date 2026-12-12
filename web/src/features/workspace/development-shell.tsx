@@ -1,9 +1,12 @@
+import { useQuery } from "@tanstack/react-query";
 import { SettingsIcon } from "lucide-react";
 import { useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { z } from "zod";
 
-import { api, ApiError, getBaseUrl, useBaseUrlVersion } from "../../api/client";
-import { usePolling } from "../../api/hooks";
+import { apiFetch, getBaseUrl, useBaseUrlVersion } from "../../api/client";
+import { coreRead } from "../../api/core-read";
+import { readyOptions } from "../../api/queries";
 import { Button } from "../../components/button";
 import { Input } from "../../components/input";
 import { Label } from "../../components/label";
@@ -29,42 +32,27 @@ const NAV_ITEMS = [
   { to: "/device-facts", label: "Device facts" },
 ];
 
-/** Preserve an expected 503 readiness status; only transport/parse failures are unreachable. */
-const readyStatus = (
-  dataStatus: string | undefined,
-  error: Error | null
-): string => {
-  if (dataStatus) {
-    return dataStatus;
-  }
-  if (
-    error instanceof ApiError &&
-    error.status === 503 &&
-    typeof error.detail === "object"
-  ) {
-    const { status } = error.detail as { status?: unknown };
-    if (typeof status === "string") {
-      return status;
-    }
-  }
-  if (error) {
-    return "unreachable";
-  }
-  return "unknown";
-};
-
 const HealthBadges = () => {
-  const health = usePolling("healthz", api.health, 10_000);
-  const ready = usePolling("readyz", api.ready, 10_000);
+  const version = useBaseUrlVersion();
+  const health = useQuery({
+    queryKey: ["core", version, "healthz"],
+    queryFn: coreRead((signal) =>
+      apiFetch("/healthz", { signal }, (text) =>
+        z.object({ status: z.string() }).parse(JSON.parse(text))
+      )
+    ),
+    refetchInterval: 10_000,
+  });
+  const ready = useQuery(readyOptions(version));
   return (
     <div className="flex items-center gap-1.5">
       <StatusChip
         label="healthz"
-        status={readyStatus(health.data?.status, health.error)}
+        status={health.error ? "unreachable" : health.data?.status || "unknown"}
       />
       <StatusChip
         label="readyz"
-        status={readyStatus(ready.data?.status, ready.error)}
+        status={ready.error ? "unreachable" : ready.data?.status || "unknown"}
       />
     </div>
   );
