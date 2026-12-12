@@ -1,31 +1,34 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-package rtp
+package rtp_test
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/characteristic"
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/rtp"
 	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/tlv8"
 )
 
 func TestSelectedStreamConfiguration(t *testing.T) {
+	t.Parallel()
+
 	c := characteristic.NewSelectedStreamConfiguration()
 	c.Val = "ARUCAQABEHW8tiJ9E0F4tLlvOURdFCc="
 
 	b := c.Value()
 
-	var cfg StreamConfiguration
+	var cfg rtp.StreamConfiguration
 	err := tlv8.Unmarshal(b, &cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	fmt.Printf("%+v", cfg)
+	t.Logf("%+v", cfg)
 }
 
 func TestRTPParams(t *testing.T) {
+	t.Parallel()
 
 	videoBuf := []byte{
 		// tag, len, data
@@ -36,7 +39,7 @@ func TestRTPParams(t *testing.T) {
 		5, 2, 98, 5,
 	}
 
-	var videoParam RTPParams
+	var videoParam rtp.Params
 	if err := tlv8.Unmarshal(videoBuf, &videoParam); err != nil {
 		t.Error(err)
 	}
@@ -70,7 +73,7 @@ func TestRTPParams(t *testing.T) {
 		6, 1, 13,
 	}
 
-	var audioParam RTPParams
+	var audioParam rtp.Params
 	if err := tlv8.Unmarshal(audioBuf, &audioParam); err != nil {
 		t.Error(err)
 	}

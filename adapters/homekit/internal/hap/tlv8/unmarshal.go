@@ -1,12 +1,11 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package tlv8
 
-import (
-	"io"
-	"io/ioutil"
-)
+import "io"
 
-func UnmarshalReader(r io.Reader, v interface{}) error {
-	b, err := ioutil.ReadAll(r)
+func UnmarshalReader(r io.Reader, v any) error {
+	b, err := io.ReadAll(r)
 	if err != nil {
 		return err
 	}
@@ -14,11 +13,11 @@ func UnmarshalReader(r io.Reader, v interface{}) error {
 	return unmarshal(b, v)
 }
 
-func Unmarshal(data []byte, v interface{}) error {
+func Unmarshal(data []byte, v any) error {
 	return unmarshal(data, v)
 }
 
-func unmarshal(data []byte, v interface{}) error {
+func unmarshal(data []byte, v any) error {
 	d, err := newDecoder(data)
 	if err != nil {
 		return err

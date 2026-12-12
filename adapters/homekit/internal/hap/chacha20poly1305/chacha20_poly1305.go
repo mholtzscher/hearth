@@ -1,49 +1,49 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package chacha20poly1305
 
 import (
 	"errors"
 
 	"golang.org/x/crypto/chacha20poly1305"
-	"golang.org/x/crypto/poly1305"
 )
 
-// DecryptAndVerify returns the chacha20 decrypted messages.
-// An error is returned when the poly1305 message authenticator (seal) could not be verified.
-// Nonce should be 8 byte.
+const hapNonceSize = 8
+
+// DecryptAndVerify verifies the Poly1305 tag and decrypts the message using an 8-byte HAP nonce.
 func DecryptAndVerify(key, nonce, message []byte, mac [16]byte, add []byte) ([]byte, error) {
-	if len(key) != 32 {
+	if len(key) != chacha20poly1305.KeySize {
 		return nil, errors.New("chacha20poly1305: invalid key size")
 	}
-	if len(nonce) != 8 {
+	if len(nonce) != hapNonceSize {
 		return nil, errors.New("chacha20poly1305: invalid nonce size")
 	}
 
 	var (
-		Nonce   [12]byte
+		buf     [chacha20poly1305.NonceSize]byte
 		aeadOut = make([]byte, len(message))
 	)
-	copy(Nonce[4:], nonce)
+	copy(buf[4:], nonce)
 
 	aead, err := chacha20poly1305.New(key)
 	if err != nil {
 		return nil, err
 	}
 
-	return aead.Open(aeadOut[:0], Nonce[:], append(message, mac[:]...), add)
+	return aead.Open(aeadOut[:0], buf[:], append(message, mac[:]...), add)
 }
 
-// EncryptAndSeal returns the chacha20 encrypted message and poly1305 message authentictor (also referred as seals)
-// Nonce should be 8 byte
+// EncryptAndSeal encrypts the message using an 8-byte HAP nonce and returns its Poly1305 tag.
 func EncryptAndSeal(key, nonce, message []byte, add []byte) ([]byte /*encrypted*/, [16]byte /*mac*/, error) {
-	var mac [poly1305.TagSize]byte
-	if len(key) != 32 {
+	var mac [chacha20poly1305.Overhead]byte
+	if len(key) != chacha20poly1305.KeySize {
 		return nil, mac, errors.New("chacha20poly1305: invalid key size")
 	}
-	if len(nonce) != 8 {
+	if len(nonce) != hapNonceSize {
 		return nil, mac, errors.New("chacha20poly1305: invalid nonce size")
 	}
 
-	var buf [12]byte
+	var buf [chacha20poly1305.NonceSize]byte
 	copy(buf[4:], nonce)
 
 	aead, err := chacha20poly1305.New(key)
@@ -51,7 +51,7 @@ func EncryptAndSeal(key, nonce, message []byte, add []byte) ([]byte /*encrypted*
 		return nil, mac, err
 	}
 
-	var aeadOut = make([]byte, len(message)+poly1305.TagSize)
+	var aeadOut = make([]byte, len(message)+chacha20poly1305.Overhead)
 	aeadOut = aead.Seal(aeadOut[:0], buf[:], message, add)
 	copy(mac[:], aeadOut[len(message):])
 	return aeadOut[:len(message)], mac, nil

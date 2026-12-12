@@ -1,11 +1,13 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package rtp
 
 const (
-	VideoCodecType_H264 byte = 0
+	VideoCodecTypeH264 byte = 0
 
-	VideoCodecProfileConstrainedBaseline byte = 0
-	VideoCodecProfileMain                     = 1
-	VideoCodecProfileHigh                     = 2
+	VideoCodecProfileConstrainedBaseline = byte(0)
+	VideoCodecProfileMain                = 1
+	VideoCodecProfileHigh                = 2
 
 	VideoCodecLevel3_1 byte = 0
 	VideoCodecLevel3_2 byte = 1
@@ -13,8 +15,8 @@ const (
 
 	VideoCodecPacketizationModeNonInterleaved byte = 0
 
-	VideoCodecCvoNotSuppported byte = 0
-	VideoCodecCvoSuppported         = 1
+	VideoCodecCvoNotSuppported = byte(0)
+	VideoCodecCvoSuppported    = 1
 )
 
 type VideoStreamConfiguration struct {
@@ -36,7 +38,7 @@ type VideoCodecParameters struct {
 }
 
 type VideoCodecProfile struct {
-	Id byte `tlv8:"1"`
+	ID byte `tlv8:"1"`
 }
 
 type VideoCodecLevel struct {
@@ -63,7 +65,7 @@ func DefaultVideoStreamConfiguration() VideoStreamConfiguration {
 
 func NewH264VideoCodecConfiguration() VideoCodecConfiguration {
 	return VideoCodecConfiguration{
-		Type: VideoCodecType_H264,
+		Type: VideoCodecTypeH264,
 		Parameters: VideoCodecParameters{
 			Profiles: []VideoCodecProfile{
 				VideoCodecProfile{VideoCodecProfileConstrainedBaseline},

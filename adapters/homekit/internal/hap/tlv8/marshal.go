@@ -1,7 +1,13 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package tlv8
 
-func Marshal(v interface{}) ([]byte, error) {
-	e := newEncoder()
-	e.encode(v)
-	return e.wr.bytes(), e.err
+import "reflect"
+
+func Marshal(v any) ([]byte, error) {
+	value := reflect.ValueOf(v)
+	if value.Kind() == reflect.Slice {
+		return slicePayload(value)
+	}
+	return structPayload(interfaceOf(value))
 }

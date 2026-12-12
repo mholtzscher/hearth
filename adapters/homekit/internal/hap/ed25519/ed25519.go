@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package ed25519
 
 import (
@@ -6,9 +8,7 @@ import (
 	"fmt"
 )
 
-// ValidateSignature return true when the  signature
-// is a valid signature of data based on the provided
-// key. Otherwise false is returned.
+// ValidateSignature reports whether the signature is valid for the data and public key.
 func ValidateSignature(key, data, signature []byte) bool {
 	if len(key) != ed25519.PublicKeySize || len(signature) != ed25519.SignatureSize {
 		return false
@@ -20,19 +20,22 @@ func ValidateSignature(key, data, signature []byte) bool {
 // Signature returns the signature of data using the provided key.
 func Signature(key, data []byte) ([]byte, error) {
 	if len(key) != ed25519.PrivateKeySize {
-		return nil, fmt.Errorf("Invalid size of key (%v)", len(key))
+		return nil, fmt.Errorf("invalid size of key (%v)", len(key))
 	}
 
 	signature := ed25519.Sign(ed25519.PrivateKey(key), data)
 
-	return signature[:], nil
+	return signature, nil
 }
 
-// GenerateKey return a public and private key pair from the provided str.
-func GenerateKey(str string) (public [32]byte, private [64]byte, err error) {
-	b := bytes.NewBuffer([]byte(str))
-	if len(str) < 32 {
-		zeros := make([]byte, 32-len(str))
+// GenerateKey returns a key pair from the provided string, zero-padded if shorter than a seed.
+func GenerateKey(str string) ([32]byte, [64]byte, error) {
+	var public [32]byte
+	var private [64]byte
+
+	b := bytes.NewBufferString(str)
+	if len(str) < ed25519.SeedSize {
+		zeros := make([]byte, ed25519.SeedSize-len(str))
 		b.Write(zeros)
 	}
 
