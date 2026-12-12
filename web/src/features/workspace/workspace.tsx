@@ -1,39 +1,22 @@
-import { useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import type { ReactNode } from "react";
-import { useBlocker, useLocation, useNavigate } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 
-import {
-  automationSaveDiagnostics,
-  createAutomation,
-  getAutomation,
-  replaceAutomation,
-} from "../../api/automations";
+import { getAutomation } from "../../api/automations";
 import type { AutomationSaveDiagnostic } from "../../api/automations";
-import {
-  ApiError,
-  getBaseUrl,
-  setBaseUrl,
-  useBaseUrlVersion,
-} from "../../api/client";
-import {
-  createDashboard,
-  getDashboard,
-  updateDashboard,
-} from "../../api/dashboards";
+import { getBaseUrl, setBaseUrl } from "../../api/client";
+import { getDashboard } from "../../api/dashboards";
 import type { Automation } from "../../api/types";
 import { Button } from "../../components/button";
 import { DecisionDialog } from "../../components/decision-dialog";
-import { reconcileAutomation } from "../automations/automation-queries";
 import {
   fromSavedAutomation,
   newAutomationDraft,
@@ -42,32 +25,29 @@ import type {
   AutomationDocument,
   AutomationDraft,
 } from "../automations/document";
-import {
-  automationPath,
-  automationsPath,
-  developmentAutomationPath,
-  developmentAutomationsPath,
-  developmentNewAutomationPath,
-} from "../automations/paths";
+import { developmentNewAutomationPath } from "../automations/paths";
 import type { PresentedArtifact } from "../conversation/runtime";
 import {
+  fromDashboard,
   draftContext,
   editDraft,
-  fromArtifact,
-  fromDashboard,
   isUneditedGeneratedView,
 } from "../dashboards/draft";
 import type { Draft } from "../dashboards/draft";
 import type { ViewDefinition } from "../views/catalog";
-import { readDefinition } from "../views/catalog/compatibility";
+import {
+  selectedArtifactDraft,
+  streamedArtifactDraft,
+} from "./artifact-selection";
 import {
   automationDraftContext,
   editAutomationDraft,
-  fromAutomationArtifact,
   isAutomationDraft,
 } from "./draft";
 import type { CanvasDraft } from "./draft";
+import { useDraftPersistence } from "./draft-persistence";
 import { SaveDiagnostics } from "./save-diagnostics";
+import { useNavigationGuard } from "./use-navigation-guard";
 
 interface WorkspaceValue {
   draft: Draft | null;
@@ -108,71 +88,6 @@ interface WorkspaceValue {
   context: ReturnType<typeof draftContext>;
 }
 
-const saveAutomationDraft = (draft: AutomationDraft, asNew: boolean) => {
-  if (!asNew && draft.mode === "replace") {
-    return replaceAutomation(
-      draft.base.automation_id,
-      draft.base.revision,
-      draft.document
-    );
-  }
-  return createAutomation(draft.document);
-};
-
-const draftFromAutomationSave = (result: Automation) => {
-  if (
-    typeof result.id !== "string" ||
-    !result.id ||
-    !Number.isSafeInteger(result.revision) ||
-    result.revision < 1
-  ) {
-    throw new Error("Invalid saved Automation identity.");
-  }
-  return fromSavedAutomation(result);
-};
-
-const saveDashboardDraft = (
-  draft: Draft,
-  definition: ViewDefinition,
-  asNew: boolean
-) => {
-  if (!asNew && draft.base) {
-    return updateDashboard(
-      draft.base.dashboard_id,
-      draft.base.revision,
-      definition
-    );
-  }
-  return createDashboard(definition);
-};
-
-const saveErrorMessage = (
-  error_: unknown,
-  draft: CanvasDraft,
-  dispatched: boolean
-) => {
-  const noun = isAutomationDraft(draft) ? "Automation" : "dashboard";
-  if (error_ instanceof ApiError && error_.status === 409) {
-    return `This ${noun} changed elsewhere. Reload the saved version or save this draft as new.`;
-  }
-  if (error_ instanceof ApiError && error_.status === 404) {
-    return `The saved ${noun} no longer exists. Save this draft as new.`;
-  }
-  if (error_ instanceof ApiError && error_.status < 500) {
-    return error_.message;
-  }
-  if (!dispatched) {
-    return error_ instanceof Error && !(error_ instanceof SyntaxError)
-      ? error_.message
-      : `Check the ${noun} draft before saving.`;
-  }
-  const status = error_ instanceof ApiError ? ` (HTTP ${error_.status})` : "";
-  const advice = isAutomationDraft(draft)
-    ? "Check the Automation library"
-    : "Refresh the dashboard list";
-  return `Hearth could not confirm whether the ${noun} was saved${status}. ${advice} before trying again.`;
-};
-
 const Context = createContext<WorkspaceValue | null>(null);
 export const useOptionalWorkspace = () => useContext(Context);
 export const useWorkspace = () => {
@@ -184,17 +99,12 @@ export const useWorkspace = () => {
 };
 
 export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
-  const client = useQueryClient();
-  const baseVersion = useBaseUrlVersion();
-  const currentBaseVersion = useRef(baseVersion);
-  useLayoutEffect(() => {
-    currentBaseVersion.current = baseVersion;
-  }, [baseVersion]);
   const [draftState, setDraftState] = useState<{
     draft: CanvasDraft | null;
     version: number;
   }>({ draft: null, version: 0 });
   const { draft, version: draftVersion } = draftState;
+  const loadSequence = useRef(0);
   const draftBackend = useRef(getBaseUrl());
   const draftVersionRef = useRef(draftVersion);
   useLayoutEffect(() => {
@@ -219,7 +129,6 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
   const [diagnostics, setDiagnostics] = useState<AutomationSaveDiagnostic[]>(
     []
   );
-  const [saving, setSaving] = useState(false);
   const [editorValid, setEditorValid] = useState(true);
   const [editorEpoch, setEditorEpoch] = useState(0);
   const [composerFocusRequested, setComposerFocusRequested] = useState(false);
@@ -228,74 +137,18 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     []
   );
   const editorValidRef = useRef(true);
-  const updateEditorValid = useCallback((valid: boolean) => {
-    if (!valid && editorValidRef.current) {
-      setDraftState((current) => ({
-        ...current,
-        version: current.version + 1,
-      }));
-    }
-    editorValidRef.current = valid;
-    setEditorValid(valid);
+  const invalidateTurn = useCallback(() => {
+    setDraftState((current) => ({ ...current, version: current.version + 1 }));
   }, []);
-  const savingRef = useRef(false);
-  useLayoutEffect(() => {
-    savingRef.current = saving;
-  }, [saving]);
-  const [pending, setPending] = useState<(() => void) | null>(null);
-  const allowNavigation = useRef(false);
-  const loadSequence = useRef(0);
-  const navigate = useNavigate();
-  const location = useLocation();
-  const locationRef = useRef(location.pathname);
-  useLayoutEffect(() => {
-    locationRef.current = location.pathname;
-  }, [location.pathname]);
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
-    if (allowNavigation.current) {
-      allowNavigation.current = false;
-      return false;
-    }
-    return (
-      (!!draft?.dirty || !editorValid || saving) &&
-      currentLocation.pathname !== nextLocation.pathname
-    );
-  });
-  const blocked = blocker.state === "blocked";
-  useEffect(() => {
-    if (!draft?.dirty && editorValid && !saving) {
-      return;
-    }
-    const beforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", beforeUnload);
-    return () => window.removeEventListener("beforeunload", beforeUnload);
-  }, [draft?.dirty, editorValid, saving]);
-
-  const navigateRetainingDraft = useCallback(
-    (path: string) => {
-      if (location.pathname === path) {
-        return;
+  const updateEditorValid = useCallback(
+    (valid: boolean) => {
+      if (!valid && editorValidRef.current) {
+        invalidateTurn();
       }
-      allowNavigation.current = true;
-      navigate(path);
+      editorValidRef.current = valid;
+      setEditorValid(valid);
     },
-    [navigate, location.pathname]
-  );
-  const choose = useCallback(
-    (action: () => void) => {
-      if (saving) {
-        return;
-      }
-      if (draft?.dirty || !editorValid) {
-        setPending(() => action);
-      } else {
-        action();
-      }
-    },
-    [draft?.dirty, editorValid, saving]
+    [invalidateTurn]
   );
   const resetEditor = useCallback(() => {
     updateEditorValid(true);
@@ -307,25 +160,11 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     resetEditor();
     setError("");
   }, [resetEditor, setDraft]);
-  const closeDraft = useCallback(
-    (transition?: (action: () => void) => void) => {
-      if (saving) {
-        return;
-      }
-      const close = transition ? () => transition(clearDraft) : clearDraft;
-      if (
-        draft &&
-        !isAutomationDraft(draft) &&
-        editorValid &&
-        isUneditedGeneratedView(draft)
-      ) {
-        close();
-      } else {
-        choose(close);
-      }
-    },
-    [choose, clearDraft, draft, editorValid, saving]
-  );
+  const location = useLocation();
+  const locationRef = useRef(location.pathname);
+  useLayoutEffect(() => {
+    locationRef.current = location.pathname;
+  }, [location.pathname]);
   const openDashboard = useCallback(
     async (id: string) => {
       loadSequence.current += 1;
@@ -361,6 +200,69 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
       }
     },
     [draft, location.pathname, resetEditor, setDraft]
+  );
+  const {
+    saving,
+    savingRef,
+    save: persist,
+    reload,
+    discard,
+  } = useDraftPersistence({
+    openDashboard,
+    draftBackend,
+    draft,
+    setDraft,
+    invalidateTurn,
+    resetEditor,
+    clearDraft,
+    setDiagnostics,
+    setError,
+  });
+  const {
+    choose,
+    navigateRetainingDraft,
+    navigateAfterAutomationSave,
+    navigateAfterDashboardSave,
+    confirming,
+    proceed,
+    stay,
+  } = useNavigationGuard(draft?.dirty, editorValid, saving);
+  const save = useCallback(
+    (asNew = false) => {
+      if (!draft || !editorValid) {
+        return Promise.resolve(false);
+      }
+      const navigateAfterSave = isAutomationDraft(draft)
+        ? navigateAfterAutomationSave
+        : navigateAfterDashboardSave;
+      return persist(asNew, (id) => navigateAfterSave(id, asNew));
+    },
+    [
+      draft,
+      editorValid,
+      navigateAfterAutomationSave,
+      navigateAfterDashboardSave,
+      persist,
+    ]
+  );
+  const closeDraft = useCallback(
+    (transition?: (action: () => void) => void) => {
+      if (saving) {
+        return;
+      }
+      const close = transition ? () => transition(clearDraft) : clearDraft;
+      if (
+        draft &&
+        !isAutomationDraft(draft) &&
+        editorValid &&
+        isUneditedGeneratedView(draft)
+      ) {
+        close();
+      } else {
+        choose(close);
+      }
+    },
+    [choose, clearDraft, draft, editorValid, saving]
   );
   const selectArtifact = useCallback(
     (
@@ -420,13 +322,7 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
         try {
           loadSequence.current += 1;
           draftBackend.current = getBaseUrl();
-          const next =
-            artifact.kind === "hearth.automation"
-              ? fromAutomationArtifact(
-                  artifact,
-                  isAutomationDraft(draft) ? draft : null
-                )
-              : fromArtifact(item, isAutomationDraft(draft) ? null : draft);
+          const next = selectedArtifactDraft(item, draft);
           const apply = () => {
             setDraft(next);
             resetEditor();
@@ -461,207 +357,12 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
         ) {
           return current;
         }
-        if (item.artifact.kind === "hearth.automation") {
-          if (
-            !isAutomationDraft(current.draft) ||
-            item.artifact.mode === "reference"
-          ) {
-            return current;
-          }
-          if (item.artifact.mode !== current.draft.mode) {
-            return current;
-          }
-          if (
-            item.artifact.mode === "replace" &&
-            (current.draft.mode !== "replace" ||
-              current.draft.base.automation_id !==
-                item.artifact.automation_id ||
-              current.draft.base.revision !== item.artifact.expected_revision)
-          ) {
-            return current;
-          }
-          return {
-            ...current,
-            draft: fromAutomationArtifact(item.artifact, current.draft),
-          };
-        }
-        if (
-          item.artifact.kind !== "hearth.view" ||
-          isAutomationDraft(current.draft)
-        ) {
-          return current;
-        }
-        return { ...current, draft: fromArtifact(item, current.draft) };
+        const next = streamedArtifactDraft(item, current.draft);
+        return next ? { ...current, draft: next } : current;
       });
     },
-    []
+    [savingRef]
   );
-  const navigateAfterAutomationSave = useCallback(
-    (id: string, asNew: boolean) => {
-      if (pending || blocker.state === "blocked") {
-        return;
-      }
-      if (location.pathname.startsWith(`${developmentAutomationsPath}/`)) {
-        navigateRetainingDraft(developmentAutomationPath(id));
-      } else if (asNew && location.pathname.startsWith(`${automationsPath}/`)) {
-        // A copy saved from an Automation's page is shown on its own page.
-        navigateRetainingDraft(automationPath(id));
-      }
-    },
-    [blocker.state, location.pathname, navigateRetainingDraft, pending]
-  );
-  const navigateAfterDashboardSave = useCallback(
-    (id: string, asNew: boolean) => {
-      if (
-        !asNew ||
-        pending ||
-        blocker.state === "blocked" ||
-        !location.pathname.startsWith("/dashboards/")
-      ) {
-        return;
-      }
-      navigateRetainingDraft(`/dashboards/${encodeURIComponent(id)}`);
-    },
-    [blocker.state, location.pathname, navigateRetainingDraft, pending]
-  );
-  const save = useCallback(
-    async (asNew = false): Promise<boolean> => {
-      if (!draft || !editorValid || savingRef.current) {
-        return false;
-      }
-      const backend = getBaseUrl();
-      if (draftBackend.current !== backend) {
-        setError(
-          "The server changed. Return to the original server before saving this draft."
-        );
-        return false;
-      }
-      const view = isAutomationDraft(draft)
-        ? null
-        : readDefinition(draft.definition);
-      if (view && view.status !== "supported") {
-        setError("This view contains unsupported content and cannot be saved.");
-        return false;
-      }
-      setDraftState((current) => ({
-        ...current,
-        version: current.version + 1,
-      }));
-      savingRef.current = true;
-      setSaving(true);
-      setError("");
-      setDiagnostics([]);
-      const sameCore = () =>
-        currentBaseVersion.current === baseVersion && getBaseUrl() === backend;
-      let saved = false;
-      let dispatched = false;
-      try {
-        if (isAutomationDraft(draft)) {
-          // Serialization can reject a local edit before a request is sent.
-          const request = saveAutomationDraft(draft, asNew);
-          dispatched = true;
-          const result = await request;
-          if (sameCore()) {
-            const next = draftFromAutomationSave(result);
-            // A library refresh must not delay leaving a saved draft.
-            void reconcileAutomation(client, baseVersion, result);
-            setDraft(next);
-            resetEditor();
-            navigateAfterAutomationSave(result.id, asNew);
-            saved = true;
-          }
-        } else if (view?.status === "supported") {
-          const request = saveDashboardDraft(draft, view.definition, asNew);
-          dispatched = true;
-          const result = await request;
-          if (sameCore()) {
-            setDraft(fromDashboard(result));
-            navigateAfterDashboardSave(result.id, asNew);
-            saved = true;
-          }
-        }
-      } catch (error_) {
-        if (sameCore()) {
-          if (isAutomationDraft(draft)) {
-            setDiagnostics(automationSaveDiagnostics(error_));
-          }
-          setError(saveErrorMessage(error_, draft, dispatched));
-        }
-      }
-      savingRef.current = false;
-      setSaving(false);
-      return saved;
-    },
-    [
-      baseVersion,
-      client,
-      draft,
-      editorValid,
-      navigateAfterAutomationSave,
-      navigateAfterDashboardSave,
-      resetEditor,
-      setDraft,
-    ]
-  );
-  const reload = useCallback(async () => {
-    if (!draft?.base) {
-      return;
-    }
-    setSaving(true);
-    try {
-      if (isAutomationDraft(draft)) {
-        setDraft(
-          fromSavedAutomation(await getAutomation(draft.base.automation_id))
-        );
-        resetEditor();
-        setError("");
-      } else {
-        await openDashboard(draft.base.dashboard_id);
-      }
-    } catch (error_) {
-      setError(
-        error_ instanceof Error
-          ? error_.message
-          : "Could not reload saved definition."
-      );
-    }
-    setSaving(false);
-  }, [draft, openDashboard, resetEditor, setDraft]);
-  const discard = useCallback(async () => {
-    if (!draft?.base) {
-      clearDraft();
-      return;
-    }
-    setSaving(true);
-    try {
-      setDraft(
-        isAutomationDraft(draft)
-          ? fromSavedAutomation(await getAutomation(draft.base.automation_id))
-          : fromDashboard(await getDashboard(draft.base.dashboard_id))
-      );
-      resetEditor();
-      setError("");
-    } catch (error_) {
-      setError(
-        error_ instanceof Error ? error_.message : "Could not reload dashboard."
-      );
-    }
-    setSaving(false);
-  }, [clearDraft, draft, resetEditor, setDraft]);
-  const proceed = useCallback(() => {
-    if (blocked) {
-      blocker.proceed();
-    } else if (pending) {
-      pending();
-    }
-    setPending(null);
-  }, [blocked, blocker, pending]);
-  const stay = useCallback(() => {
-    if (blocked) {
-      blocker.reset();
-    }
-    setPending(null);
-  }, [blocked, blocker]);
   const newAutomation = useCallback(() => {
     choose(() => {
       loadSequence.current += 1;
@@ -807,7 +508,7 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
   return (
     <Context.Provider value={value}>
       {children}
-      {(blocked || pending) && (
+      {confirming && (
         <DecisionDialog
           title="Keep your changes?"
           onClose={() => {
