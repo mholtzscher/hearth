@@ -135,16 +135,47 @@ func TestVMBudgetAndSafeRuntimeFailure(t *testing.T) {
 		items[i] = int64(1)
 	}
 	_, err = exprvalue.Evaluate(program, map[string]any{"items": items})
-	var failure *exprvalue.Failure
-	if !errors.As(err, &failure) || failure.Code != "expression_limit" {
-		t.Fatalf("VM budget failure: %v", err)
-	}
+	failureCode(t, err, "expression_limit")
 	program, err = exprvalue.Compile(`sample.value + 1`, map[string]any{"sample": map[string]any{}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = exprvalue.Evaluate(program, map[string]any{"sample": map[string]any{"value": "private"}})
-	if !errors.As(err, &failure) || failure.Code != "expression_evaluation" || err.Error() != "expression_evaluation" {
-		t.Fatalf("runtime failure: %v", err)
+	failureCode(t, err, "expression_evaluation")
+}
+
+func failureCode(t *testing.T, err error, code string) {
+	t.Helper()
+	var failure *exprvalue.Failure
+	if !errors.As(err, &failure) || failure.Code != code || err.Error() != code {
+		t.Fatalf("error = %v; want safe failure %s", err, code)
+	}
+}
+
+func TestOwnedValueEncodedSize(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name  string
+		data  any
+		valid bool
+	}{
+		{"escaped string fits", strings.Repeat("<", 10922), true},
+		{"escaped string exceeds", strings.Repeat("<", 10923), false},
+		{"escaped key exceeds", map[string]any{strings.Repeat("\x00", 10923): nil}, false},
+		{"aggregate strings exceed", []any{strings.Repeat("x", 32768), strings.Repeat("y", 32769)}, false},
+		{"keys and values share bound", map[string]any{strings.Repeat("k", 32768): strings.Repeat("v", 32769)}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			value, err := exprvalue.OwnValue(test.data)
+			if !test.valid {
+				failureCode(t, err, "expression_limit")
+				return
+			}
+			want, marshalErr := json.Marshal(test.data)
+			if err != nil || marshalErr != nil || string(value.JSON) != string(want) {
+				t.Fatalf("owned value differs from JSON encoding: %v %v", err, marshalErr)
+			}
+		})
 	}
 }
