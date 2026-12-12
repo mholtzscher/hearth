@@ -9,7 +9,7 @@ import {
   fixtureEntity,
   observedAt,
 } from "../../../../.storybook/fixtures";
-import { createCoreHandlers } from "../../../../.storybook/msw-handlers";
+import { coreFixture } from "../../../../.storybook/msw-handlers";
 import { expectNoHorizontalOverflow } from "../../../../.storybook/play";
 import { useObservedEntity } from "../../../../.storybook/use-observed-entity";
 import { colorHex, lightColorControls, readColor } from "./light-color";
@@ -36,6 +36,8 @@ const Picker = (args: ComponentProps<typeof LightColorPicker>) => {
     />
   );
 };
+
+const unobserved = fixtureEntity(12, { state: null });
 
 const meta = {
   title: "Components/Controls/LightColorPicker",
@@ -87,9 +89,7 @@ export const Open: Story = {
 };
 export const ColorNeverObserved: Story = {
   args: { controls: lightColorControls([fixtureEntity(12, { state: null })]) },
-  beforeEach: ({ msw }) => {
-    msw.use(...createCoreHandlers([fixtureEntity(12, { state: null })]));
-  },
+  parameters: coreFixture({ entities: [unobserved] }),
   play: async ({ canvas, canvasElement, userEvent }) => {
     await userEvent.click(
       canvas.getByRole("button", { name: /Adjust color/u })
@@ -120,9 +120,7 @@ export const SetRed: Story = {
 };
 export const FirstObservation: Story = {
   args: { controls: lightColorControls([fixtureEntity(12, { state: null })]) },
-  beforeEach: ({ msw }) => {
-    msw.use(...createCoreHandlers([fixtureEntity(12, { state: null })]));
-  },
+  parameters: coreFixture({ entities: [unobserved] }),
   play: async ({ canvas, canvasElement, userEvent }) => {
     await userEvent.click(
       canvas.getByRole("button", { name: /Adjust color/u })

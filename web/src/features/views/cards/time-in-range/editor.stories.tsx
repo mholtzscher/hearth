@@ -1,41 +1,20 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useState } from "react";
 import type { ComponentProps } from "react";
 import { expect, fn } from "storybook/test";
 
 import { entityId } from "../../../../../.storybook/fixtures";
+import { editorGrid, useEditorDraft } from "../editor-story-helpers";
 import { TimeInRangeEditor } from "./editor";
 
-const Draft = (args: ComponentProps<typeof TimeInRangeEditor>) => {
-  const [value, setValue] = useState(args.value);
-  const [syncedValue, setSyncedValue] = useState(args.value);
-  if (args.value !== syncedValue) {
-    setSyncedValue(args.value);
-    setValue(args.value);
-  }
-  return (
-    <TimeInRangeEditor
-      {...args}
-      value={value}
-      onChange={(next) => {
-        args.onChange(next);
-        setValue(next);
-      }}
-    />
-  );
-};
+const Draft = (args: ComponentProps<typeof TimeInRangeEditor>) => (
+  <TimeInRangeEditor {...args} {...useEditorDraft(args)} />
+);
 
 const meta = {
   title: "Components/Editors/TimeInRangeEditor",
   component: TimeInRangeEditor,
   tags: ["ai-generated"],
-  decorators: [
-    (Story) => (
-      <div className="text-label grid gap-3">
-        <Story />
-      </div>
-    ),
-  ],
+  decorators: [editorGrid],
   args: {
     value: {
       label: "Living room",

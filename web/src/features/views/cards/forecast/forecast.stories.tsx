@@ -2,15 +2,12 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import MockDate from "mockdate";
 import { expect, within } from "storybook/test";
 
+import { entityId, fixtureNow } from "../../../../../.storybook/fixtures";
 import {
-  entityId,
-  fixtureEntity,
-  fixtureNow,
-} from "../../../../../.storybook/fixtures";
-import {
-  createCoreHandlers,
+  coreFixture,
   entityScenario,
 } from "../../../../../.storybook/msw-handlers";
+import type { Entity } from "../../../../api/types";
 import { BoundForecast } from "./forecast";
 import { localDate } from "./upcoming";
 
@@ -20,7 +17,7 @@ const nextMidnight = () => {
   return midnight;
 };
 
-const stateOf = (entity: ReturnType<typeof fixtureEntity>) => {
+const stateOf = (entity: Entity) => {
   const { state } = entity;
   if (!state) {
     throw new Error("Fixture Entity has no State");
@@ -75,21 +72,27 @@ export const NeverObserved: Story = {
     await expect(await canvas.findByText("Never observed")).toBeVisible();
   },
 };
+const nearMidnight = () => nextMidnight().getTime() - 2 * 3_600_000 + 30_000;
+
 export const CrossingMidnight: Story = {
-  beforeEach: ({ msw }) => {
-    const now = nextMidnight().getTime() - 2 * 3_600_000 + 30_000;
-    MockDate.set(now);
-    const forecast = fixtureEntity(201);
-    const state = stateOf(forecast);
-    state.observed_at = new Date(now).toISOString();
-    state.adapter_received_at = new Date(now).toISOString();
-    const value = state.value as { periods: { starts_at: string }[] };
-    // Forecast periods start on the UTC hour, even in fractional-offset zones.
-    const start = Math.floor(now / 3_600_000) * 3_600_000;
-    for (const [index, period] of value.periods.entries()) {
-      period.starts_at = new Date(start + index * 3_600_000).toISOString();
-    }
-    msw.use(...createCoreHandlers([forecast]));
+  parameters: coreFixture({
+    entities: (entity) => {
+      const now = nearMidnight();
+      const forecast = entity(201);
+      const state = stateOf(forecast);
+      state.observed_at = new Date(now).toISOString();
+      state.adapter_received_at = new Date(now).toISOString();
+      const value = state.value as { periods: { starts_at: string }[] };
+      // Forecast periods start on the UTC hour, even in fractional-offset zones.
+      const start = Math.floor(now / 3_600_000) * 3_600_000;
+      for (const [index, period] of value.periods.entries()) {
+        period.starts_at = new Date(start + index * 3_600_000).toISOString();
+      }
+      return [forecast];
+    },
+  }),
+  beforeEach: () => {
+    MockDate.set(nearMidnight());
     return () => MockDate.set(fixtureNow);
   },
   play: async ({ canvas }) => {
@@ -107,15 +110,17 @@ export const CrossingMidnight: Story = {
 };
 export const PartialUnavailableForecast: Story = {
   args: Daily.args,
-  beforeEach: ({ msw }) => {
-    const forecast = fixtureEntity(202);
-    const value = stateOf(forecast).value as { periods: { date: string }[] };
-    const yesterday = new Date(fixtureNow);
-    yesterday.setDate(yesterday.getDate() - 1);
-    value.periods[0].date = localDate(yesterday.getTime());
-    forecast.availability.status = "unavailable";
-    msw.use(...createCoreHandlers([forecast]));
-  },
+  parameters: coreFixture({
+    entities: (entity) => {
+      const forecast = entity(202);
+      const value = stateOf(forecast).value as { periods: { date: string }[] };
+      const yesterday = new Date(fixtureNow);
+      yesterday.setDate(yesterday.getDate() - 1);
+      value.periods[0].date = localDate(yesterday.getTime());
+      forecast.availability.status = "unavailable";
+      return [forecast];
+    },
+  }),
   play: async ({ canvas }) => {
     await expect(
       await canvas.findByText(/Showing the remaining days of a forecast/u)

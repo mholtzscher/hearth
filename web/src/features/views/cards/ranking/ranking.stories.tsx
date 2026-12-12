@@ -1,9 +1,11 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { http, HttpResponse } from "msw";
 import { expect, waitFor } from "storybook/test";
 
 import { entityId } from "../../../../../.storybook/fixtures";
-import { entityScenario } from "../../../../../.storybook/msw-handlers";
+import {
+  entityScenario,
+  historyUnavailable,
+} from "../../../../../.storybook/msw-handlers";
 import { expectNoHorizontalOverflow } from "../../../../../.storybook/play";
 import { BoundRanking } from "./ranking";
 
@@ -165,11 +167,7 @@ export const IncompatibleUnits: Story = {
 export const HistoryUnavailable: Story = {
   args: { ...RangePlot.args, range: "24h" },
   beforeEach: ({ msw }) => {
-    msw.use(
-      http.post("/v1/entities/:id/state/history", () =>
-        HttpResponse.json({ detail: "History unavailable" }, { status: 503 })
-      )
-    );
+    msw.use(historyUnavailable("history"));
   },
   // The current readings still draw; each row says its history failed.
   play: async ({ canvas }) => {

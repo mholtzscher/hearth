@@ -55,6 +55,8 @@ export const DesktopHome: ApplicationStory = {
 };
 
 export const PhoneNavigation: ApplicationStory = {
+  name: "Motion · Phone navigation drawer",
+  tags: ["motion"],
   globals: { viewport: { value: "phone", isRotated: false } },
   play: async ({ canvas, canvasElement, userEvent }) => {
     const menu = await canvas.findByRole("button", { name: "Open navigation" });
@@ -83,6 +85,8 @@ export const PhoneNavigation: ApplicationStory = {
 };
 
 export const TabletRecentDrawer: ApplicationStory = {
+  name: "Motion · Tablet Recent drawer",
+  tags: ["motion"],
   globals: { viewport: { value: "tablet", isRotated: false } },
   play: async ({ canvas, userEvent }) => {
     // Recent is display:none while the rail drawer is closed; wait for its data before testing focus.
@@ -187,16 +191,4 @@ export const PhoneHistorySearch: ApplicationStory = {
     ).toBeVisible();
     await expectNoHorizontalOverflow(canvasElement);
   },
-};
-
-export const MotionTabletDrawer: ApplicationStory = {
-  ...TabletRecentDrawer,
-  name: "Motion · Tablet Recent drawer",
-  tags: ["motion"],
-};
-
-export const MotionPhoneDrawer: ApplicationStory = {
-  ...PhoneNavigation,
-  name: "Motion · Phone navigation drawer",
-  tags: ["motion"],
 };

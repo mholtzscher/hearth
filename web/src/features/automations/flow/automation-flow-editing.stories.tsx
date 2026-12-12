@@ -1,7 +1,14 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
 import type { ComponentProps } from "react";
-import { expect, fn, userEvent, waitFor, within } from "storybook/test";
+import {
+  expect,
+  fireEvent,
+  fn,
+  userEvent,
+  waitFor,
+  within,
+} from "storybook/test";
 
 import {
   goodnightDocument,
@@ -27,6 +34,7 @@ const meta = {
     showHeading: true,
   },
   parameters: {
+    ...flowMeta.parameters,
     docs: {
       description: {
         component:
@@ -150,6 +158,105 @@ export const FillAnEmptySide: Story = {
       await body.findByRole("button", { name: /^Message/u })
     );
     await waitFor(() => expect(cards(canvasElement)).toBe(before + 1));
+  },
+};
+
+const center = (element: HTMLElement) => {
+  const box = element.getBoundingClientRect();
+  return {
+    clientX: box.left + box.width / 2,
+    clientY: box.top + box.height / 2,
+  };
+};
+
+const dragBefore = async (root: HTMLElement, from: string, before: string) => {
+  const canvas = within(root);
+  // A reveal can start panning on the next frame, even after Undo.
+  const geometry = async () => {
+    const frame = Promise.withResolvers<number>();
+    requestAnimationFrame(frame.resolve);
+    await frame.promise;
+    return [from, before].map((id) =>
+      node(root, id).getBoundingClientRect().toJSON()
+    );
+  };
+  await waitFor(async () => {
+    const first = await geometry();
+    expect(await geometry()).toStrictEqual(first);
+    expect(await geometry()).toStrictEqual(first);
+  });
+  const card = node(root, from);
+  const start = center(card);
+  const target = node(root, before).getBoundingClientRect();
+  // The insertion button immediately above this card becomes a drop zone.
+  const [plus] = canvas
+    .getAllByRole("button", { name: "Add a Step here" })
+    .map(center)
+    .filter(
+      ({ clientX, clientY }) =>
+        clientX > target.left && clientX < target.right && clientY < target.top
+    )
+    .toSorted((a, b) => b.clientY - a.clientY);
+  if (!plus) {
+    throw new Error(`No insertion point before ${before}`);
+  }
+
+  const mouse = { view: window, buttons: 1 };
+  await fireEvent.mouseDown(card, { ...mouse, ...start });
+  await fireEvent.mouseMove(card, {
+    ...mouse,
+    ...start,
+    clientX: start.clientX + 12,
+  });
+  await canvas.findAllByText("Move here");
+  await fireEvent.mouseMove(card, { ...mouse, ...plus });
+  const drop = await canvas.findByText("Drop here");
+  await expect(drop).toBeVisible();
+  await fireEvent.mouseUp(drop, { view: window, ...plus });
+};
+
+/** Move the Wait into the nested Yes path, undo, then try to empty that path. */
+export const DragAcrossBranches: Story = {
+  args: { document: porchDocument },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    const hold = () => node(canvasElement, "hold").getBoundingClientRect();
+    const message = () =>
+      node(canvasElement, "motion-alert").getBoundingClientRect();
+    await waitFor(() => expect(hold().right).toBeLessThan(message().left));
+    const { width } = hold();
+    await userEvent.click(canvas.getByRole("button", { name: /zoom out/iu }));
+    await waitFor(() => expect(hold().width).toBeLessThan(width));
+
+    await dragBefore(canvasElement, "hold", "motion-alert");
+    const definition = structuredClone(porchDocument.definition);
+    const [dark] = definition.steps;
+    if (dark.kind !== "if" || dark.else?.[0]?.kind !== "if") {
+      throw new Error("Expected the nested porch check");
+    }
+    const [wait] = dark.then.splice(1, 1);
+    dark.else[0].then.unshift(wait);
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ definition })
+      )
+    );
+
+    const undo = canvas.getByRole("button", { name: "Undo" });
+    await userEvent.click(undo);
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(porchDocument)
+    );
+    await waitFor(() => expect(hold().right).toBeLessThan(message().left));
+
+    await dragBefore(canvasElement, "motion-alert", "hold");
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      "A path needs at least one Step"
+    );
+    await expect(args.onChange).toHaveBeenCalledTimes(2);
+    await expect(undo).toBeDisabled();
+    await expect(canvas.getByRole("button", { name: "Redo" })).toBeEnabled();
+    await expect(hold().right).toBeLessThan(message().left);
   },
 };
 

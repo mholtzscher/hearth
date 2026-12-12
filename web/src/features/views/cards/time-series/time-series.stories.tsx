@@ -3,6 +3,7 @@ import { http, HttpResponse } from "msw";
 import { expect, waitFor } from "storybook/test";
 
 import { entityId } from "../../../../../.storybook/fixtures";
+import { historyUnavailable } from "../../../../../.storybook/msw-handlers";
 import { expectNoHorizontalOverflow } from "../../../../../.storybook/play";
 import { BoundTimeSeries } from "./time-series";
 
@@ -102,11 +103,7 @@ export const OneSeries: Story = {
 };
 export const HistoryUnavailable: Story = {
   beforeEach: ({ msw }) => {
-    msw.use(
-      http.post("/v1/entities/:id/state/history", () =>
-        HttpResponse.json({ detail: "History unavailable" }, { status: 503 })
-      )
-    );
+    msw.use(historyUnavailable("history"));
   },
   // Each series reports its own failure, and the two requests settle separately.
   play: async ({ canvas }) => {

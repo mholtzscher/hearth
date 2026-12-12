@@ -1,40 +1,20 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useState } from "react";
+import type { ComponentProps } from "react";
 import { expect, fn } from "storybook/test";
 
 import { entityId } from "../../../../../.storybook/fixtures";
+import { editorGrid, useEditorDraft } from "../editor-story-helpers";
 import { MetricEditor } from "./editor";
 
-const Draft = (args: Parameters<typeof MetricEditor>[0]) => {
-  const [value, setValue] = useState(args.value);
-  const [previous, setPrevious] = useState(args.value);
-  if (args.value !== previous) {
-    setPrevious(args.value);
-    setValue(args.value);
-  }
-  return (
-    <MetricEditor
-      {...args}
-      value={value}
-      onChange={(next) => {
-        args.onChange(next);
-        setValue(next);
-      }}
-    />
-  );
-};
+const Draft = (args: ComponentProps<typeof MetricEditor>) => (
+  <MetricEditor {...args} {...useEditorDraft(args)} />
+);
 
 const meta = {
   title: "Components/Editors/MetricEditor",
   component: MetricEditor,
   tags: ["ai-generated"],
-  decorators: [
-    (Story) => (
-      <div className="text-label grid gap-3">
-        <Story />
-      </div>
-    ),
-  ],
+  decorators: [editorGrid],
   args: {
     value: {
       label: "Outdoor humidity",
@@ -48,7 +28,7 @@ const meta = {
     },
     onChange: fn(),
   },
-  render: Draft,
+  render: (args) => <Draft {...args} />,
   parameters: {
     docs: {
       description: {

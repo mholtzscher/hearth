@@ -7,11 +7,18 @@ import type {
   ApplicationStory,
 } from "../../.storybook/application";
 import { createApplicationHandlers } from "../../.storybook/application-fixtures";
-import { automationGraphHandlers } from "../../.storybook/automation-graph-fixtures";
+import {
+  automationGraphHandlers,
+  graphHousehold,
+  graphWithHallwayLamp,
+} from "../../.storybook/automation-graph-fixtures";
 import {
   goodnightLockFailedId,
   hallwayFailedId,
+  hallwayRunningId,
+  hallwayWeek,
 } from "../../.storybook/automation-history-fixtures";
+import { idleHallwayLamp } from "../../.storybook/automation-run-fixtures";
 import {
   goodnightAutomationId,
   hallwayAutomationId,
@@ -25,13 +32,17 @@ const meta = {
   component: App,
   tags: ["ai-generated", "!autodocs"],
   decorators: applicationMeta.decorators,
-  parameters: { ...applicationMeta.parameters, appPath: "/automations" },
+  parameters: {
+    ...applicationMeta.parameters,
+    ...graphHousehold,
+    appPath: "/automations",
+  },
   argTypes: applicationMeta.argTypes,
   loaders: applicationMeta.loaders,
-  beforeEach: ({ msw, loaded }) => {
+  beforeEach: ({ msw, loaded, parameters }) => {
     // The household handlers come first, so they answer before the generic ones.
     msw.use(
-      ...householdAutomationHandlers(),
+      ...householdAutomationHandlers(parameters.householdScenario),
       ...automationGraphHandlers(),
       ...createApplicationHandlers()
     );
@@ -50,13 +61,18 @@ const pathOf = ({ loaded }: Pick<ApplicationContext, "loaded">) =>
 export const ListToPage: ApplicationStory = {
   play: async ({ canvas, userEvent }) => {
     const link = await canvas.findByRole("link", { name: "Goodnight routine" });
-    // Each card's latest outcome, in household time.
-    await expect(
-      await canvas.findByText(/^Ran yesterday at 11:12\sPM$/u)
-    ).toBeVisible();
-    await expect(
-      canvas.getAllByText(/^Running, started today at \d+:\d{2}\sAM$/u)
-    ).toHaveLength(2);
+    // Each card loads its own latest outcome, in household time.
+    const latest = [
+      ["Goodnight routine", /^Running, started today at 4:58\sAM$/u],
+      ["Hallway light at dusk", /^Running, started today at 4:56\sAM$/u],
+      ["Porch light on motion", /^Ran yesterday at 11:12\sPM$/u],
+    ] as const;
+    await Promise.all(
+      latest.map(async ([name, outcome]) => {
+        const card = await canvas.findByRole("article", { name });
+        await expect(await within(card).findByText(outcome)).toBeVisible();
+      })
+    );
     await userEvent.click(link);
     await expect(
       await canvas.findByRole("heading", {
@@ -182,16 +198,76 @@ export const RunLinkDrawsTheRun: ApplicationStory = {
 
 /** Run now starts a Run and selects it, so it draws as it goes. */
 export const RunNowSelectsTheRun: ApplicationStory = {
+  parameters: {
+    ...graphWithHallwayLamp(idleHallwayLamp),
+    appPath: `/automations/${hallwayAutomationId}`,
+    householdScenario: {
+      history: {
+        [hallwayAutomationId]: hallwayWeek.filter(
+          (entry) => entry.id !== hallwayRunningId
+        ),
+      },
+    },
+  },
+  play: async ({ canvas, canvasElement, loaded, userEvent }) => {
+    const newId = "arn_01950000-0000-7000-8000-000000000001";
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "History" })
+    );
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Run now" })
+    );
+    await expect(await canvas.findByText("Run started.")).toBeVisible();
+    await expect(await canvas.findByText("Yes · was off")).toBeVisible();
+    await waitFor(() =>
+      expect(pathOf({ loaded })).toBe(
+        `/automations/${hallwayAutomationId}?history_id=${newId}`
+      )
+    );
+    const history = await canvas.findByRole("region", { name: "History" });
+    await waitFor(() => {
+      const entry = history.querySelector<HTMLElement>(
+        `[data-slot="timeline-entry"][data-entry-id="${newId}"]`
+      );
+      if (!entry) {
+        throw new Error(`Missing new Run ${newId}`);
+      }
+      const row = within(entry).getByRole("button", { pressed: true });
+      expect(row).toHaveTextContent(/Running\s*·\s*started by hand/u);
+    });
+    await waitFor(() =>
+      expect(summaryText(canvasElement)).toMatch(
+        /^5:00\sAM · Running\. 0 of 4 steps so far\.$/u
+      )
+    );
+  },
+};
+
+/** A busy Automation keeps its existing Run and leaves the plan selected. */
+export const RunNowWhileBusy: ApplicationStory = {
   parameters: { appPath: `/automations/${hallwayAutomationId}` },
   play: async ({ canvas, canvasElement, loaded, userEvent }) => {
     await userEvent.click(
       await canvas.findByRole("button", { name: "Run now" })
     );
-    await expect(await canvas.findByText("Run started.")).toBeVisible();
-    await waitFor(() => expect(pathOf({ loaded })).toMatch(/history_id=arn_/u));
-    await waitFor(() =>
-      expect(summaryText(canvasElement)).toMatch(/· Running/u)
+    await expect(
+      await canvas.findByText("It's already running, so no new Run started.")
+    ).toBeVisible();
+    await userEvent.click(canvas.getByRole("button", { name: "History" }));
+    const history = await canvas.findByRole("region", { name: "History" });
+    const row = await within(history).findByRole("button", {
+      name: /Running/u,
+      pressed: false,
+    });
+    await expect(row.closest("[data-entry-id]")).toHaveAttribute(
+      "data-entry-id",
+      hallwayRunningId
     );
+    await expect(pathOf({ loaded })).toBe(
+      `/automations/${hallwayAutomationId}`
+    );
+    await expect(summaryText(canvasElement)).toBeUndefined();
+    await expect(canvas.queryByText("Run started.")).toBeNull();
   },
 };
 

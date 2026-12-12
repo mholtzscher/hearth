@@ -2,9 +2,10 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { delay, http, HttpResponse } from "msw";
 import { expect, waitFor } from "storybook/test";
 
-import { entityId, fixtureEntity } from "../../../../../.storybook/fixtures";
+import { withPendingCommand } from "../../../../../.storybook/command-gate";
+import { entityId } from "../../../../../.storybook/fixtures";
 import {
-  createCoreHandlers,
+  coreFixture,
   entityScenario,
 } from "../../../../../.storybook/msw-handlers";
 import { watchHeight } from "../../../../../.storybook/play";
@@ -55,31 +56,45 @@ export const NeverObserved: Story = {
     await expect(await canvas.findByText("Never observed")).toBeVisible();
   },
 };
-const writableCover = () => {
-  const cover = fixtureEntity(401);
-  return {
-    ...cover,
-    support: { ...cover.support, operations: { set: {}, stop: {} } },
-  };
-};
+const writableCover = coreFixture({
+  entities: (entity) => {
+    const cover = entity(401);
+    cover.support.operations = { set: {}, stop: {} };
+    return [cover];
+  },
+});
 
 export const MotionCoverTile: Story = {
   name: "Motion · Tile opens",
   tags: ["motion"],
   args: { layout: "tile", confirm_open: false },
-  beforeEach: ({ msw }) => {
-    msw.use(...createCoreHandlers([writableCover()], { commandDelayMs: 400 }));
-  },
-  play: async ({ canvas, userEvent }) => {
+  parameters: writableCover,
+  play: async ({ canvas, msw, userEvent }) => {
     const tile = canvas.getByRole("article", { name: "Garage door" });
     const control = await canvas.findByRole("button", {
       name: /Garage door, Closed/u,
     });
     await watchHeight(tile, async () => {
-      await userEvent.click(control);
-      await expect(tile).not.toHaveAttribute("data-on");
-      await expect(await canvas.findByText("100 % open")).toBeVisible();
-      await expect(tile).toHaveAttribute("data-on", "true");
+      await withPendingCommand(
+        msw,
+        entityId(401),
+        { operation: "set", parameters: { position: 100 } },
+        {
+          pending: async () => {
+            await userEvent.click(control);
+            await expect(control).toHaveAttribute("aria-busy", "true");
+            await expect(canvas.getByText("0 % open")).toBeVisible();
+            await expect(tile).not.toHaveAttribute("data-on");
+          },
+          settled: async () => {
+            await expect(await canvas.findByText("100 % open")).toBeVisible();
+            await waitFor(() =>
+              expect(control).not.toHaveAttribute("aria-busy")
+            );
+            await expect(tile).toHaveAttribute("data-on", "true");
+          },
+        }
+      );
     });
   },
 };
@@ -95,12 +110,12 @@ export const ConfirmOpening: Story = {
       </div>
     ),
   ],
+  parameters: writableCover,
   beforeEach: ({ msw }) => {
     msw.use(
       http.post(`/v1/entities/${entityId(401)}/commands`, () =>
         HttpResponse.json({ detail: "Rejected" }, { status: 502 })
-      ),
-      ...createCoreHandlers([writableCover()])
+      )
     );
   },
   play: async ({ canvas, userEvent }) => {
@@ -130,12 +145,12 @@ export const ConfirmOpeningCard: Story = {
       </div>
     ),
   ],
+  parameters: writableCover,
   beforeEach: ({ msw }) => {
     msw.use(
       http.post(`/v1/entities/${entityId(401)}/commands`, () =>
         HttpResponse.json({ detail: "Rejected" }, { status: 502 })
-      ),
-      ...createCoreHandlers([writableCover()])
+      )
     );
   },
   play: async ({ canvas, userEvent }) => {
@@ -161,13 +176,13 @@ export const ConfirmOpeningCard: Story = {
 };
 export const RequestedPosition: Story = {
   args: { confirm_open: false },
+  parameters: writableCover,
   beforeEach: ({ msw }) => {
     msw.use(
       http.post(`/v1/entities/${entityId(401)}/commands`, async () => {
         await delay("infinite");
         return HttpResponse.json({});
-      }),
-      ...createCoreHandlers([writableCover()])
+      })
     );
   },
   play: async ({ canvas, userEvent }) => {

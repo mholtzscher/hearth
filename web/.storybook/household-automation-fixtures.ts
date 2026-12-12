@@ -24,6 +24,7 @@ import {
   hallwayRunning,
   hallwaySkipped,
   hallwaySucceeded,
+  manualAdmission,
   porchDark,
   porchLight,
 } from "./automation-run-fixtures";
@@ -143,33 +144,62 @@ export const householdAutomationHandlers = (
       });
     }),
     http.get("/v1/automations/:id/history/:entryId", ({ params }) => {
-      const found = entries.get(String(params.entryId));
+      const id = String(params.id);
+      const key = String(params.entryId);
+      if (
+        !history
+          .get(id)
+          ?.some((item) => item.id === key && item.automation_id === id)
+      ) {
+        return notFound();
+      }
+      const found = entries.get(key);
       return found ? HttpResponse.json(found) : notFound();
     }),
     http.post("/v1/automations/:id/runs", ({ params }) => {
       const id = String(params.id);
       const automation = automations.get(id);
-      if (!automation || hallwayRunning.kind !== "run") {
+      if (!automation) {
         return notFound();
       }
+      const previous = history.get(id) ?? [];
+      if (
+        previous.some(
+          (item) => item.kind === "run" && item.status === "running"
+        )
+      ) {
+        return problem(
+          409,
+          "Conflict",
+          "automation already has a running run",
+          "automation_busy"
+        );
+      }
       started += 1;
-      // A fresh Run of this Automation, still in its first Step.
+      // Admission precedes value initialization and the first Step.
+      const startedAt = new Date().toISOString();
       const run: AutomationRun = {
-        ...hallwayRunning.run,
         id: `arn_01950000-0000-7000-8000-${String(started).padStart(12, "0")}`,
         automation_id: id,
         automation_name: automation.definition.name,
         revision: automation.revision,
         snapshot: automation.definition,
         cause: { kind: "manual" },
-        started_at: new Date().toISOString(),
+        matched_trigger_ids: [],
+        started_at: startedAt,
+        condition_decision: manualAdmission(id, startedAt),
+        data_evidence: "recorded",
+        value_initialization: null,
         executions: [],
         status: "running",
       };
       const entry: AutomationHistoryEntry = { kind: "run", run };
       entries.set(run.id, entry);
-      history.set(id, [summaryOf(entry), ...(history.get(id) ?? [])]);
-      return HttpResponse.json(run, { status: 202 });
+      history.set(id, [summaryOf(entry), ...previous]);
+      return HttpResponse.json(run, {
+        status: 202,
+        headers: { Location: `/v1/automations/${id}/history/${run.id}` },
+      });
     }),
     http.put("/v1/automations/:id", async ({ params, request }) => {
       const body = (await request.json()) as {

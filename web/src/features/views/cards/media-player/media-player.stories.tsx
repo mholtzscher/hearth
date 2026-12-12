@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, fireEvent, userEvent, waitFor } from "storybook/test";
 
+import { withPendingCommand } from "../../../../../.storybook/command-gate";
 import { entityId } from "../../../../../.storybook/fixtures";
 import {
   mediaPlayerCore,
@@ -67,7 +68,7 @@ const card = (canvasElement: HTMLElement) => {
   return article;
 };
 
-/** A playing track: pausing and muting never change the card's height. */
+/** A playing track shows its artwork, credits, and elapsed playback time. */
 export const Playing: Story = {
   play: async ({ canvas, canvasElement }) => {
     await expect(
@@ -86,6 +87,7 @@ export const Playing: Story = {
 const exerciseTransport: NonNullable<Story["play"]> = async ({
   canvas,
   canvasElement,
+  msw,
 }) => {
   await canvas.findByText("Nocturne in F-Sharp Minor");
   const frame = card(canvasElement);
@@ -102,13 +104,28 @@ const exerciseTransport: NonNullable<Story["play"]> = async ({
     const seek = canvas.getByRole("slider", {
       name: "Living room playback position",
     });
-    await fireEvent.pointerDown(seek);
-    await fireEvent.input(seek, { target: { value: "45" } });
-    await fireEvent.pointerUp(seek);
-    await waitFor(async () => {
-      await expect(seek).toHaveAttribute("aria-valuetext", "0:45 of 4:44");
-      await expect(canvas.getByText("0:45")).toBeVisible();
-    });
+    await withPendingCommand(
+      msw,
+      id,
+      { operation: "seek", parameters: { position_seconds: 45 } },
+      {
+        pending: async () => {
+          await fireEvent.pointerDown(seek);
+          await fireEvent.input(seek, { target: { value: "45" } });
+          await fireEvent.pointerUp(seek);
+          await expect(
+            await canvas.findByText("Seeking to 0:45…")
+          ).toBeVisible();
+          await expect(seek).toHaveAttribute("aria-valuetext", "0:45 of 4:44");
+          await expect(canvas.getByText("0:45")).toBeVisible();
+        },
+        settled: async () => {
+          // The speaker lands a second later than requested on the refreshed read.
+          await expect(await canvas.findByText("0:46")).toBeVisible();
+          await expect(seek).toHaveAttribute("aria-valuetext", "0:46 of 4:44");
+        },
+      }
+    );
     await userEvent.click(
       canvas.getByRole("button", { name: "Next track on Living room" })
     );
@@ -134,12 +151,22 @@ const exerciseTransport: NonNullable<Story["play"]> = async ({
 };
 
 /** Controls keep the same height at the full Transport Deck width. */
-export const StableHeight: Story = { play: exerciseTransport };
+export const StableHeight: Story = {
+  beforeEach: ({ msw }) => {
+    msw.use(
+      ...mediaPlayerCore(speaker({ state: playingTrack }), "apply", {
+        requested: 45,
+        observed: 46,
+      })
+    );
+  },
+  play: exerciseTransport,
+};
 
 /** The same controls fit the 248px minimum grid width. */
 export const NarrowStableHeight: Story = {
+  ...StableHeight,
   parameters: { cardWidth: 248 },
-  play: exerciseTransport,
 };
 
 /** Paused playback keeps the anchor and offers Play to resume. */

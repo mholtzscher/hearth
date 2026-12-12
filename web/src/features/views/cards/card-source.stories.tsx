@@ -41,30 +41,37 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+type StoryContext = Parameters<NonNullable<Story["play"]>>[0];
+
+const openSource = async (
+  { canvas, canvasElement, userEvent }: StoryContext,
+  name = "Reading details"
+) => {
+  const trigger = canvas.getByRole("button", { name: "Source" });
+  await userEvent.click(trigger);
+  const body = within(canvasElement.ownerDocument.body);
+  const panel = await body.findByRole("dialog", { name });
+  await expect(panel).toBeVisible();
+  const details = within(panel);
+  await expect(details.getByRole("heading", { name })).toBeVisible();
+  return { trigger, panel, details };
+};
+
 export const SingleSource: Story = {
-  play: async ({ canvas, canvasElement, userEvent }) => {
-    await userEvent.click(canvas.getByRole("button", { name: "Source" }));
-    const body = within(canvasElement.ownerDocument.body);
+  play: async (context) => {
+    const { details, panel } = await openSource(context);
+    await expect(panel).not.toHaveAttribute("aria-modal", "true");
     await expect(
-      await body.findByRole("heading", { name: "Reading details" })
-    ).toBeVisible();
-    await expect(
-      body.getByRole("link", { name: "Living room" })
+      details.getByRole("link", { name: "Living room" })
     ).toHaveAttribute("href", `/entities/${entityId(15)}`);
-    await expect(body.getByText("Available")).toBeVisible();
-  },
-};
-/** The Device's name is read once the sheet opens and links to the Device page. */
-export const WithDeviceName: Story = {
-  play: async ({ canvas, canvasElement, userEvent }) => {
-    await userEvent.click(canvas.getByRole("button", { name: "Source" }));
-    const body = within(canvasElement.ownerDocument.body);
+    await expect(details.getByText("Available")).toBeVisible();
     await expect(
-      await body.findByRole("link", { name: "Hallway lamp" })
+      await details.findByRole("link", { name: "Hallway lamp" })
     ).toHaveAttribute("href", `/devices/${deviceId(2)}`);
-    await expect(body.getByText(deviceId(2))).toBeVisible();
+    await expect(details.getByText(deviceId(2))).toBeVisible();
   },
 };
+
 /** An Entity without a Device shows no Device row. */
 export const WithoutDevice: Story = {
   args: {
@@ -77,15 +84,11 @@ export const WithoutDevice: Story = {
       },
     ],
   },
-  play: async ({ canvas, canvasElement, userEvent }) => {
-    await userEvent.click(canvas.getByRole("button", { name: "Source" }));
-    const body = within(canvasElement.ownerDocument.body);
+  play: async (context) => {
+    const { details } = await openSource(context);
+    await expect(details.queryByText("Device")).not.toBeInTheDocument();
     await expect(
-      await body.findByRole("heading", { name: "Reading details" })
-    ).toBeVisible();
-    await expect(body.queryByText("Device")).not.toBeInTheDocument();
-    await expect(
-      body.queryByRole("link", { name: /Hallway lamp|Device details/u })
+      details.queryByRole("link", { name: /Hallway lamp|Device details/u })
     ).not.toBeInTheDocument();
   },
 };
@@ -111,94 +114,42 @@ export const SeveralSources: Story = {
       },
     ],
   },
-  play: async ({ canvas, canvasElement, userEvent }) => {
-    await userEvent.click(canvas.getByRole("button", { name: "Source" }));
-    const body = within(canvasElement.ownerDocument.body);
+  play: async (context) => {
+    const { details } = await openSource(context);
     await expect(
-      await body.findByRole("heading", { name: "Sources" })
+      await details.findByRole("heading", { name: "Sources" })
     ).toBeVisible();
-    await expect(body.getByText("Unavailable")).toBeVisible();
-    await expect(body.getByText("Disabled")).toBeVisible();
+    await expect(details.getByText("Unavailable")).toBeVisible();
+    await expect(details.getByText("Disabled")).toBeVisible();
     await expect(
-      await body.findByRole("link", { name: "Hallway lamp" })
+      await details.findByRole("link", { name: "Hallway lamp" })
     ).toBeVisible();
     await expect(
-      await body.findByRole("link", { name: "Weather station" })
+      await details.findByRole("link", { name: "Weather station" })
     ).toBeVisible();
   },
 };
+
 export const NeverObserved: Story = {
   args: { observedAt: undefined },
-  play: async ({ canvas, canvasElement, userEvent }) => {
-    await userEvent.click(canvas.getByRole("button", { name: "Source" }));
+  play: async (context) => {
+    const { details } = await openSource(context, "Source details");
+    await expect(details.queryByText("Observed at")).not.toBeInTheDocument();
     await expect(
-      await within(canvasElement.ownerDocument.body).findByRole("heading", {
-        name: "Source details",
-      })
-    ).toBeVisible();
+      details.queryByText("Observation age")
+    ).not.toBeInTheDocument();
   },
 };
+
 export const PhoneSheet: Story = {
   globals: { viewport: { value: "phone", isRotated: false } },
-  play: async ({ canvas, canvasElement, userEvent }) => {
-    await userEvent.click(canvas.getByRole("button", { name: "Source" }));
-    const body = within(canvasElement.ownerDocument.body);
-    await expect(
-      await body.findByRole("dialog", { name: "Reading details" })
-    ).toBeVisible();
-    await expect(
-      await body.findByRole("link", { name: "Hallway lamp" })
-    ).toBeVisible();
-    await expectNoHorizontalOverflow(canvasElement);
-    await userEvent.click(body.getByRole("button", { name: "Close details" }));
-    await expect(
-      body.queryByRole("dialog", { name: "Reading details" })
-    ).not.toBeInTheDocument();
-    await expect(canvas.getByRole("button", { name: "Source" })).toHaveFocus();
-  },
-};
-
-export const DesktopClose: Story = {
-  play: async ({ canvas, canvasElement, userEvent }) => {
-    const trigger = canvas.getByRole("button", { name: "Source" });
-    await userEvent.click(trigger);
-    const body = within(canvasElement.ownerDocument.body);
-    const panel = await body.findByRole("dialog", { name: "Reading details" });
-    await expect(panel).not.toHaveAttribute("aria-modal", "true");
-    await userEvent.click(
-      within(panel).getByRole("button", { name: "Close details" })
-    );
-    await expect(
-      body.queryByRole("dialog", { name: "Reading details" })
-    ).not.toBeInTheDocument();
-    await expect(trigger).toHaveFocus();
-  },
-};
-
-export const DesktopEscape: Story = {
-  play: async ({ canvas, canvasElement, userEvent }) => {
-    const trigger = canvas.getByRole("button", { name: "Source" });
-    await userEvent.click(trigger);
-    const body = within(canvasElement.ownerDocument.body);
-    await expect(
-      await body.findByRole("dialog", { name: "Reading details" })
-    ).toBeVisible();
-    await userEvent.keyboard("{Escape}");
-    await expect(
-      body.queryByRole("dialog", { name: "Reading details" })
-    ).not.toBeInTheDocument();
-    await expect(trigger).toHaveFocus();
-  },
-};
-
-export const PhoneEscape: Story = {
-  globals: { viewport: { value: "phone", isRotated: false } },
-  play: async ({ canvas, canvasElement, userEvent }) => {
-    const trigger = canvas.getByRole("button", { name: "Source" });
-    await userEvent.click(trigger);
-    const body = within(canvasElement.ownerDocument.body);
-    const panel = await body.findByRole("dialog", { name: "Reading details" });
+  play: async (context) => {
+    const { canvasElement } = context;
+    const { panel, details } = await openSource(context);
     await expect(panel).toHaveAttribute("aria-modal", "true");
+    await expect(
+      await details.findByRole("link", { name: "Hallway lamp" })
+    ).toBeVisible();
     const view = canvasElement.ownerDocument.defaultView;
     if (!view) {
       throw new Error("The story canvas has no window");
@@ -208,10 +159,31 @@ export const PhoneEscape: Story = {
       0
     );
     await expectNoHorizontalOverflow(canvasElement);
-    await userEvent.keyboard("{Escape}");
-    await expect(
-      body.queryByRole("dialog", { name: "Reading details" })
-    ).not.toBeInTheDocument();
-    await expect(trigger).toHaveFocus();
+  },
+};
+
+const dismissSource = async (context: StoryContext) => {
+  const { trigger, panel, details } = await openSource(context);
+  await context.userEvent.click(
+    details.getByRole("button", { name: "Close details" })
+  );
+  await expect(panel).not.toBeInTheDocument();
+  await expect(trigger).toHaveFocus();
+
+  const reopened = await openSource(context);
+  await context.userEvent.keyboard("{Escape}");
+  await expect(reopened.panel).not.toBeInTheDocument();
+  await expect(trigger).toHaveFocus();
+};
+
+export const DesktopDismissal: Story = {
+  play: dismissSource,
+};
+
+export const PhoneDismissal: Story = {
+  globals: { viewport: { value: "phone", isRotated: false } },
+  play: async (context) => {
+    await dismissSource(context);
+    await expectNoHorizontalOverflow(context.canvasElement);
   },
 };

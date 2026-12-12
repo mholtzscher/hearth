@@ -1,7 +1,12 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect } from "storybook/test";
 
-import { expectFieldFocus, expectFieldSize } from "./field-story-assertions.ts";
+import {
+  expectDisabledField,
+  expectFieldFocus,
+  expectFieldSize,
+  expectInvalidField,
+} from "./field-story-assertions.ts";
 import { Textarea } from "./textarea.tsx";
 
 const meta = {
@@ -26,17 +31,13 @@ export const Editable: Story = {
 export const Invalid: Story = {
   args: { "aria-invalid": true },
   play: async ({ canvas }) => {
-    await expect(
-      getComputedStyle(canvas.getByRole("textbox")).borderColor
-    ).toBe("rgb(255, 92, 122)");
+    await expectInvalidField(canvas.getByRole("textbox"));
   },
 };
 export const Disabled: Story = {
   args: { disabled: true, defaultValue: "No changes allowed." },
   play: async ({ canvas }) => {
-    const input = canvas.getByRole("textbox");
-    await expect(input).toBeDisabled();
-    await expect(getComputedStyle(input).opacity).toBe("0.5");
+    await expectDisabledField(canvas.getByRole("textbox"));
   },
 };
 

@@ -1,10 +1,9 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { delay, http, HttpResponse } from "msw";
 import type { ComponentProps } from "react";
 import { expect, waitFor } from "storybook/test";
 
+import { withPendingCommand } from "../../../../.storybook/command-gate";
 import { entityId, fixtureEntity } from "../../../../.storybook/fixtures";
-import { createCoreHandlers } from "../../../../.storybook/msw-handlers";
 import { useObservedEntity } from "../../../../.storybook/use-observed-entity";
 import { ControlStatus } from "./control-status";
 import { PowerSwitch } from "./power-switch";
@@ -52,65 +51,103 @@ export const Idle: Story = {
     await expect(canvas.getByRole("status")).toHaveTextContent("Since 3:20 AM");
   },
 };
+
+// Snapshot the handoff at insertion: a later assertion can miss the entire fade.
+const readExit = (root: HTMLElement, status: HTMLElement) => {
+  const leaving = root.querySelector('[data-slot="pending-status-exit"]');
+  if (!leaving) {
+    return;
+  }
+  return {
+    hidden: leaving.getAttribute("aria-hidden"),
+    words: getComputedStyle(leaving, "::before").content,
+    animation: getComputedStyle(leaving).animationName,
+    statusOpacity: getComputedStyle(status).opacity,
+  };
+};
+
 export const MotionPending: Story = {
   name: "Motion · Pending dot",
   tags: ["motion"],
-  beforeEach: ({ msw }) => {
-    msw.use(...createCoreHandlers([], { commandDelayMs: 700 }));
-  },
-  play: async ({ canvas, canvasElement, userEvent }) => {
+  play: async ({ args, canvas, canvasElement, msw, userEvent }) => {
     const control = canvas.getByRole("switch");
-    await userEvent.click(control);
-    await expect(await canvas.findByText("Turning on…")).toBeVisible();
-    const dot = canvasElement.querySelector(
-      '[data-slot="pending-command-dot"]'
-    );
-    await expect(dot).toBeInTheDocument();
-    if (dot) {
-      await expect(getComputedStyle(dot).animationName).toBe(
-        matchMedia("(prefers-reduced-motion: reduce)").matches
-          ? "none"
-          : "view-pending"
+    const status = canvas.getByRole("status");
+    let exit: ReturnType<typeof readExit>;
+    const observer = new MutationObserver(() => {
+      exit ??= readExit(canvasElement, status);
+    });
+    observer.observe(canvasElement, { childList: true, subtree: true });
+    try {
+      await withPendingCommand(
+        msw,
+        args.entityId,
+        { operation: "set", parameters: { value: true } },
+        {
+          pending: async () => {
+            await userEvent.click(control);
+            await expect(await canvas.findByText("Turning on…")).toBeVisible();
+            const dot = canvasElement.querySelector(
+              '[data-slot="pending-command-dot"]'
+            );
+            await expect(dot).toBeInTheDocument();
+            await expect(dot && getComputedStyle(dot).animationName).toBe(
+              matchMedia("(prefers-reduced-motion: reduce)").matches
+                ? "none"
+                : "view-pending"
+            );
+          },
+          settled: async () => {
+            await waitFor(() =>
+              expect(control).not.toHaveAttribute("aria-busy")
+            );
+            await expect(control).toHaveAttribute("aria-checked", "true");
+            await expect(
+              canvasElement.querySelector('[data-slot="pending-command-dot"]')
+            ).toBeNull();
+            await expect(status).toHaveTextContent("Since 3:20 AM");
+            // Reduced motion keeps opacity fades, including this handoff.
+            await expect(exit).toStrictEqual({
+              hidden: "true",
+              words: '"Turning on…"',
+              animation: "motion-fade-out",
+              statusOpacity: "0",
+            });
+            await waitFor(() =>
+              expect(
+                canvasElement.querySelector('[data-slot="pending-status-exit"]')
+              ).toBeNull()
+            );
+            await expect(status).toBeVisible();
+          },
+        }
       );
+    } finally {
+      observer.disconnect();
     }
-    await waitFor(() => expect(control).not.toHaveAttribute("aria-busy"));
-    await expect(control).toHaveAttribute("aria-checked", "true");
-    await expect(dot).not.toBeInTheDocument();
-    await expect(canvas.getByRole("status")).toHaveTextContent("Since 3:20 AM");
-    const leaving = canvasElement.querySelector(
-      '[data-slot="pending-status-exit"]'
-    );
-    await expect(leaving).toHaveAttribute("aria-hidden", "true");
-    await expect(leaving && getComputedStyle(leaving, "::before").content).toBe(
-      '"Turning on…"'
-    );
-    await expect(canvas.getByRole("status")).toHaveStyle({ opacity: "0" });
-    await expect(
-      leaving
-        ?.getAnimations()
-        .map((animation) =>
-          animation instanceof CSSAnimation ? animation.animationName : ""
-        )
-    ).toContain("motion-fade-out");
-    await waitFor(() => expect(leaving).not.toBeInTheDocument());
-    await expect(canvas.getByRole("status")).toBeVisible();
   },
 };
 export const Rejected: Story = {
   name: "Motion · Rejection status",
   tags: ["motion"],
-  beforeEach: ({ msw }) => {
-    msw.use(
-      http.post("/v1/entities/:id/commands", async () => {
-        await delay(700);
-        return HttpResponse.json({ detail: "Rejected" }, { status: 502 });
-      })
-    );
-  },
-  play: async ({ canvas, userEvent }) => {
-    await userEvent.click(canvas.getByRole("switch"));
-    await expect(await canvas.findByRole("alert")).toHaveTextContent(
-      "Change rejected. Try again."
+  play: async ({ args, canvas, msw, userEvent }) => {
+    const control = canvas.getByRole("switch");
+    await withPendingCommand(
+      msw,
+      args.entityId,
+      { operation: "set", parameters: { value: true } },
+      {
+        outcome: "reject",
+        pending: async () => {
+          await userEvent.click(control);
+          await expect(await canvas.findByText("Turning on…")).toBeVisible();
+        },
+        settled: async () => {
+          await expect(await canvas.findByRole("alert")).toHaveTextContent(
+            "Change rejected. Try again."
+          );
+          await expect(control).toHaveAttribute("aria-checked", "false");
+        },
+      }
     );
   },
 };
