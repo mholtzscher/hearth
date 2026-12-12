@@ -42,6 +42,11 @@ formatters:
       # Default: 100
       max-len: 120
 
+  exclusions:
+    # Preserve upstream formatting in the imported HAP protocol code.
+    paths:
+      - '^adapters/homekit/internal/hap/'
+
 linters:
   enable:
     - asasalint # checks for pass []any as any in variadic func(...any)
@@ -437,6 +442,9 @@ linters:
       os-temp-dir: true
 
   exclusions:
+    # The imported HAP protocol code follows upstream lint conventions.
+    paths:
+      - '^adapters/homekit/internal/hap/'
     # Log a warning if an exclusion rule is unused.
     # Default: false
     warn-unused: true
@@ -448,9 +456,9 @@ linters:
     # Excluding configuration per-path, per-linter, per-text and per-source.
     rules:
       # gomoddirectives reports paths relative to each module. Allow only the
-      # local first-party workspace modules and the pinned HAP fork.
+      # local first-party workspace modules.
       - path: '(^|/)go\.mod$'
-        text: '^local replacement are not allowed: github\.com/(mholtzscher/hearth(/adapters/[a-z0-9-]+|/internal/process|/simulator|/sdk)?|brutella/hap)$'
+        text: '^local replacement are not allowed: github\.com/mholtzscher/hearth(/adapters/[a-z0-9-]+|/internal/process|/simulator|/sdk)?$'
         linters: [ gomoddirectives ]
       - source: 'TODO'
         linters: [ godot ]

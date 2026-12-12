@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/brutella/hap/accessory"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/accessory"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 )
 

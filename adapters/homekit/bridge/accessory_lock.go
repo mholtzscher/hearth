@@ -4,8 +4,8 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/brutella/hap/characteristic"
-	"github.com/brutella/hap/service"
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/characteristic"
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/service"
 )
 
 const (

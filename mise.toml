@@ -324,21 +324,11 @@ run = '''
 exec go run ./tests/agenteval/cmd/agenteval "$@"
 '''
 
-[tasks."homekit-hap-test"]
-description = "Check the pinned HomeKit protocol compatibility copy"
-wait_for = ["tidy"]
-run = '''
-set -e
-export GO_PACKAGES='github.com/brutella/hap/...'
-mise run --skip-deps test-compile
-mise run --skip-deps test -- -tags=integration
-'''
-
 [tasks."validate"]
 description = "Run all validation"
 depends = [
   "generate", "format", "tidy",
   "lint", "vet", "test-compile", { task = "test", args = ["-tags=integration"] },
-  "homekit-hap-test", "workspace-check",
+  "workspace-check",
   "web-check", "web-test", "browser-e2e", "storybook-test", "storybook-build",
 ]

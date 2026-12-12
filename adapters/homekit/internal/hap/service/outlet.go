@@ -1,0 +1,30 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
+// THIS FILE IS AUTO-GENERATED
+package service
+
+import (
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/characteristic"
+)
+
+const TypeOutlet = "47"
+
+type Outlet struct {
+	*S
+
+	On          *characteristic.On
+	OutletInUse *characteristic.OutletInUse
+}
+
+func NewOutlet() *Outlet {
+	s := Outlet{}
+	s.S = New(TypeOutlet)
+
+	s.On = characteristic.NewOn()
+	s.AddC(s.On.C)
+
+	s.OutletInUse = characteristic.NewOutletInUse()
+	s.AddC(s.OutletInUse.C)
+
+	return &s
+}

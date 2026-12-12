@@ -207,12 +207,10 @@ fixtures cover pending `compose_view` calls and new and legacy view history;
 they do not establish backend authoring or provider continuation. Install
 the Storybook browser before this gate. Local Go tests are non-race; CI enables
 race detection. Both `validate` and CI test shards run `test-compile` separately
-from the tagged suite, including for the pinned HomeKit HAP fork. Each test
-runs only in the tagged suite.
+from the tagged suite. Each test runs only in the tagged suite.
 
 Both `validate` and the CI workspace job check that tracked `go.mod` files and
-`go.work` entries match in both directions. The only exception is the pinned
-fork at `adapters/homekit/third_party/hap`, which `homekit-hap-test` covers.
+`go.work` entries match in both directions.
 
 Review the final diff, including generated/formatting/module changes. Revalidate
 later edits at the affected scope and rerun the full gate after final integration.

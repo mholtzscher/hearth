@@ -91,9 +91,6 @@ jobs:
           go build "${packages[@]}"
           mise run --skip-deps test-compile
           mise run --skip-deps test
-      - name: Check pinned HomeKit protocol fork
-        if: matrix.shard == 'adapters'
-        run: mise run homekit-hap-test
       - name: Verify clean working tree
         run: |
           git diff --exit-code
