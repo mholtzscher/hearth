@@ -23,7 +23,7 @@ jobs:
         id: groups
         run: |
           set -o pipefail
-          matrix=$(go work edit -json | jq -ce -f .github/scripts/go-ci-matrix.jq)
+          matrix=$(scripts/go-workspace tests | jq -Rce -f .github/scripts/go-ci-matrix.jq)
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   go:
@@ -78,7 +78,7 @@ jobs:
       - name: Check generated code, formatting, module metadata, lint, and vet
         if: matrix.shard == 'workspace'
         run: |
-          mise run lint ::: vet
+          mise run generate ::: format ::: tidy ::: lint ::: vet
       - name: Build and test module group
         if: matrix.shard != 'workspace'
         env:
@@ -154,12 +154,9 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           cache: true
-      - name: Check dashboard lint and formatting
-        run: mise run web-check
-      - name: Run dashboard tests
-        run: mise run web-test
-      - name: Check managed Storybook startup
-        run: mise run --skip-deps storybook-start-test
+      - name: Check and test the dashboard and scripts
+        run: |
+          mise run web-check ::: web-test
       - name: Install Storybook browser
         run: mise run --skip-deps storybook-browser-install -- --with-deps
       - name: Run story interaction and accessibility checks
@@ -172,7 +169,7 @@ jobs:
           name: storybook
           path: web/storybook-static/
           retention-days: 14
-      - name: Build dashboard image
+      - name: Typecheck and build dashboard image
         run: docker build -f web/Dockerfile . --tag hearth-web:ci
       - name: Verify clean working tree
         run: |

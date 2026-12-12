@@ -31,7 +31,7 @@
 | Start simulator stack          | `mise run simulator-start`           |
 | Stop simulator stack           | `mise run simulator-stop`            |
 
-Set `GO_PACKAGES` to space-separated Go package paths for focused checks, for example `GO_PACKAGES='./adapters/zwavejs/provider ./adapters/zwavejs/app' mise run test`. The `lint`, `test`, and `vet` tasks support this selection with `--skip-deps`. Local `test` defaults to untagged unit tests; add `-- -tags=integration` for real-boundary tests or `-- -tags=integration,e2e` for every level. Lint and vet analyze every level and package. Unset `GO_PACKAGES` for full validation, which runs every default level locally without race detection; CI runs every default level with race detection.
+Focused Go tasks run independently. Run `mise run generate` first when generated files need updating. For `lint`, `test`, and `vet`, set `GO_PACKAGES` to space-separated Go package patterns, for example `GO_PACKAGES='./adapters/ecowitt/...' mise run test`. Local `test` defaults to untagged unit tests; add `-- -tags=integration` for real-boundary tests or `-- -tags=integration,e2e` for every level. Lint and vet analyze every level in the selected packages. Unset `GO_PACKAGES` for full validation, which runs every default level locally without race detection; CI runs every default level with race detection.
 
 ## External References
 

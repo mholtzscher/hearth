@@ -14,10 +14,10 @@ mise run simulator-start
 
 Use the printed worktree-local web URL. This starts Core, NATS, and simulated Devices; it requires the simulator's selected model-provider credential. The checked-in simulator selects OpenCode Go (`HEARTH_OPENCODE_GO_API_KEY`). Standalone Core defaults to OpenAI (`HEARTH_OPENAI_API_KEY`). Supply the selected key through a supervisor or secret manager, never the browser. See [Core setup](../README.md#try-it-with-simulated-devices) and [provider compatibility](../docs/reference/agent-skills.md). Stop the managed stack with `mise run simulator-stop`.
 
-To use an already running Core instead:
+To use an already running Core and NATS monitor, set the proxy targets to their local or remote URLs:
 
 ```sh
-HEARTHD_URL=http://127.0.0.1:8080 mise run web-dev
+HEARTHD_URL=http://127.0.0.1:8080 NATS_MONITOR_URL=http://127.0.0.1:8222 mise run web-dev
 ```
 
 Open `http://127.0.0.1:5173`. Leave the toolbar's base URL empty to use Vite's same-origin proxy for `/v1`, `/healthz`, `/readyz`, and `/openapi.json`. The Core API has no authentication or CORS headers. Keep it on loopback or a trusted private network. A toolbar override is stored in `localStorage`, but cross-origin browser reads fail without CORS; an override needs a same-origin deployment, not merely a reachable Core.
@@ -41,7 +41,7 @@ Follow [Storybook development](../docs/guides/storybook.md) for synthetic, crede
 mise run web-fix
 mise run web-check
 mise run --skip-deps web-test
-mise run --skip-deps web-build
+mise run web-build
 ```
 
 Review safe fixes before rerunning checks. Ultracite's default rules apply; build output, dependencies, and the generated MSW worker are excluded. Use [the testing guide](../docs/guides/testing.md) for final validation.

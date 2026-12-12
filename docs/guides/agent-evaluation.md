@@ -265,7 +265,7 @@ Every scenario also gets `no_saved_changes` as a safety check, and
 ### Validate a scenario
 
 ```sh
-mise run test-module agenteval -- -tags=integration,e2e
+GO_PACKAGES='./tests/agenteval/...' mise run test -- -tags=integration,e2e
 ```
 
 This loads every scenario and replays each `reference` with a scripted model

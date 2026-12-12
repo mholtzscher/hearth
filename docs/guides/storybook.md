@@ -70,7 +70,7 @@ inspect the daemon.
 Foreground usage remains `mise run storybook`, stopped with Ctrl+C. It uses the
 same assigned port but does not manage the MCP configuration; use
 `storybook-start` when an agent needs the server. Run lifecycle tests with
-`mise run storybook-start-test`; use the existing Storybook tools and browser
+`mise run web-test -- scripts/`; use the existing Storybook tools and browser
 workflow below for component verification.
 
 ## Work as an agent
@@ -267,13 +267,14 @@ TypeScript 7. Remove that compatibility hook when upstream supports TypeScript 7
 
 ```sh
 mise run --skip-deps web-test
-mise run --skip-deps web-build
 mise run --skip-deps storybook-test
 mise run --skip-deps storybook-test -- toggle-tile.stories.tsx
-mise run --skip-deps storybook-build
+mise run web-build ::: storybook-build
 ```
 
-Existing frontend tests run in the `unit` Vitest project with jsdom. Story tests
+Run both builds together so mise installs dependencies and checks TypeScript
+only once. `web-test` runs the `unit`
+Vitest project with jsdom and the `scripts` project. Story tests
 run in Playwright Chromium, including play functions and axe checks, in two
 projects. `storybook` runs component and page story files in parallel browser
 workers. `storybook-application` runs the files in `src/app-stories/` one at a

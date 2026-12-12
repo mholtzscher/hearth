@@ -136,7 +136,7 @@ Choose focused checks using the [testing guide](docs/guides/testing.md), then
 run the completion gate with `GO_PACKAGES` unset:
 
 ```sh
-mise run test-module ecowitt
+GO_PACKAGES='./adapters/ecowitt/...' mise run test
 GO_PACKAGES='./sdk/contracts/functionschema' mise run test
 mise run validate
 ```
