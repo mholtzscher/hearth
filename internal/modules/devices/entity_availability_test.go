@@ -65,8 +65,6 @@ func TestReportEntityAvailabilityRejectsMalformedBatchesBeforePersistence(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository := &availabilityServiceRepository{}
-	service := newTestService(repository, nil, nil, Dependencies{Now: func() time.Time { return now }})
 	valid := EntityAvailabilityReport{
 		EntityID: entityID, Status: EntityAvailabilityAvailable, SourceObservedAt: now,
 	}
@@ -95,14 +93,16 @@ func TestReportEntityAvailabilityRejectsMalformedBatchesBeforePersistence(t *tes
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
+			repository := &availabilityServiceRepository{}
+			service := newTestService(repository, nil, nil, Dependencies{Now: func() time.Time { return now }})
 			if _, reportErr := service.ReportEntityAvailability(
 				context.Background(), testAvailabilityRequestID, "simulator", testRuntimeID, test.reports,
 			); !errors.Is(reportErr, ErrInvalidAvailabilityRequest) {
 				t.Fatalf("malformed availability batch error = %v", reportErr)
 			}
+			if repository.calls != 0 {
+				t.Fatalf("repository calls = %d, want 0", repository.calls)
+			}
 		})
-	}
-	if repository.calls != 0 {
-		t.Fatalf("repository calls = %d, want 0", repository.calls)
 	}
 }

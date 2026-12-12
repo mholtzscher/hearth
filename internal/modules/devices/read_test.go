@@ -106,66 +106,64 @@ func (repository *readRepository) ListEntityStateHistory(
 
 func TestReadServiceValidatesPagesBeforeRepositoryCalls(t *testing.T) {
 	t.Parallel()
-	repository := newReadRepository()
-	service := newTestService(repository, nil, nil, Dependencies{})
 	invalidDeviceID := DeviceID("bad")
 	invalidEntityID := EntityID("bad")
 	invalidCommandID := CommandID("bad")
 
 	for _, test := range []struct {
 		name string
-		call func() error
+		call func(*Service) error
 	}{
-		{"device limit", func() error {
+		{"device limit", func(service *Service) error {
 			_, err := service.ListDevices(context.Background(), ListDevicesParams{Limit: 0})
 			return err
 		}},
-		{"device position", func() error {
+		{"device position", func(service *Service) error {
 			_, err := service.ListDevices(context.Background(), ListDevicesParams{AfterID: &invalidDeviceID, Limit: 1})
 			return err
 		}},
-		{"device entity limit", func() error {
+		{"device entity limit", func(service *Service) error {
 			_, err := service.GetDevice(context.Background(), GetDeviceParams{ID: commandTestDeviceID})
 			return err
 		}},
-		{"device entity position", func() error {
+		{"device entity position", func(service *Service) error {
 			_, err := service.GetDevice(context.Background(), GetDeviceParams{
 				ID: commandTestDeviceID, AfterEntityID: &invalidEntityID, EntityLimit: 1,
 			})
 			return err
 		}},
-		{"entity filter", func() error {
+		{"entity filter", func(service *Service) error {
 			_, err := service.ListEntities(context.Background(), ListEntitiesParams{DeviceID: &invalidDeviceID, Limit: 1})
 			return err
 		}},
-		{"entity position", func() error {
+		{"entity position", func(service *Service) error {
 			_, err := service.ListEntities(context.Background(), ListEntitiesParams{AfterID: &invalidEntityID, Limit: 1})
 			return err
 		}},
-		{"partial command position", func() error {
+		{"partial command position", func(service *Service) error {
 			now := time.Now()
 			_, err := service.ListEntityCommands(context.Background(), ListEntityCommandsParams{EntityID: commandTestEntityID, BeforeRequestedAt: &now, Limit: 1})
 			return err
 		}},
-		{"partial household command position", func() error {
+		{"partial household command position", func(service *Service) error {
 			now := time.Now()
 			_, err := service.ListCommands(context.Background(), ListCommandsParams{BeforeRequestedAt: &now, Limit: 1})
 			return err
 		}},
-		{"household command entity filter", func() error {
+		{"household command entity filter", func(service *Service) error {
 			_, err := service.ListCommands(context.Background(), ListCommandsParams{EntityID: &invalidEntityID, Limit: 1})
 			return err
 		}},
-		{"household command status filter", func() error {
+		{"household command status filter", func(service *Service) error {
 			status := CommandStatus("exploded")
 			_, err := service.ListCommands(context.Background(), ListCommandsParams{Status: &status, Limit: 1})
 			return err
 		}},
-		{"household command limit", func() error {
+		{"household command limit", func(service *Service) error {
 			_, err := service.ListCommands(context.Background(), ListCommandsParams{Limit: 0})
 			return err
 		}},
-		{"invalid command position", func() error {
+		{"invalid command position", func(service *Service) error {
 			now := time.Now()
 			_, err := service.ListEntityCommands(context.Background(), ListEntityCommandsParams{EntityID: commandTestEntityID, BeforeRequestedAt: &now, BeforeID: &invalidCommandID, Limit: 1})
 			return err
@@ -173,16 +171,20 @@ func TestReadServiceValidatesPagesBeforeRepositoryCalls(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			if err := test.call(); !errors.Is(err, ErrInvalidPage) {
+			repository := newReadRepository()
+			service := newTestService(repository, nil, nil, Dependencies{})
+			if err := test.call(service); !errors.Is(err, ErrInvalidPage) {
 				t.Fatalf("error = %v, want ErrInvalidPage", err)
 			}
+			if repository.getDeviceCalls != 0 || repository.getEntityCalls != 0 ||
+				repository.listEntityCalls != 0 || repository.listCommandsCalls != 0 {
+				t.Fatalf(
+					"repository calls = device %d, entity %d, entities %d, commands %d",
+					repository.getDeviceCalls, repository.getEntityCalls,
+					repository.listEntityCalls, repository.listCommandsCalls,
+				)
+			}
 		})
-	}
-	if repository.getDeviceCalls != 0 || repository.listEntityCalls != 0 || repository.listCommandsCalls != 0 {
-		t.Fatalf(
-			"repository calls = device %d, entities %d, commands %d",
-			repository.getDeviceCalls, repository.listEntityCalls, repository.listCommandsCalls,
-		)
 	}
 }
 

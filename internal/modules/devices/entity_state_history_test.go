@@ -9,8 +9,6 @@ import (
 
 func TestListEntityStateHistoryValidatesBeforeRepositoryCalls(t *testing.T) {
 	t.Parallel()
-	repository := newReadRepository()
-	service := newTestService(repository, nil, nil, Dependencies{})
 	invalidEntityID := EntityID("bad")
 	beforeZero := int64(0)
 
@@ -34,16 +32,18 @@ func TestListEntityStateHistoryValidatesBeforeRepositoryCalls(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
+			repository := newReadRepository()
+			service := newTestService(repository, nil, nil, Dependencies{})
 			if _, err := service.ListEntityStateHistory(context.Background(), test.params); !errors.Is(
 				err,
 				ErrInvalidPage,
 			) {
 				t.Fatalf("error = %v, want ErrInvalidPage", err)
 			}
+			if repository.getEntityCalls != 0 || repository.historyCalls != 0 {
+				t.Fatalf("repository calls = entity %d, history %d", repository.getEntityCalls, repository.historyCalls)
+			}
 		})
-	}
-	if repository.getEntityCalls != 0 || repository.historyCalls != 0 {
-		t.Fatalf("repository calls = entity %d, history %d", repository.getEntityCalls, repository.historyCalls)
 	}
 }
 

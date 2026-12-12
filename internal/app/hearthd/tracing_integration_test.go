@@ -70,17 +70,37 @@ func TestTracingFollowsCommandAcrossCoreAndAdapter(t *testing.T) {
 	}
 
 	var spans []sdktrace.ReadOnlySpan
+	var ingest sdktrace.ReadOnlySpan
 	waitForMatrixCondition(t, 5*time.Second, func() (bool, error) {
 		spans = recorder.Ended()
-		return findSpan(spans, "adapter.command.handle") != nil &&
-			findSpan(spans, "devices.observation.ingest") != nil &&
+		ingest = findCommandIngest(spans)
+		return ingest != nil && findSpan(spans, "adapter.command.handle") != nil &&
 			findSpanWithPrefix(spans, "POST /v1/entities/") != nil, nil
 	})
 
 	route := assertCommandTrace(t, spans)
-	assertObservationIngestLinked(t, spans, route)
+	assertObservationIngestLinked(t, spans, route, ingest)
 	assertNoUntracedWork(t, spans)
 	assertSpansAreSafe(t, spans)
+}
+
+// Core notifies the Command waiter before the consumer ends its span. The
+// initial State's ingest can already be in the recorder when HTTP returns.
+func findCommandIngest(spans []sdktrace.ReadOnlySpan) sdktrace.ReadOnlySpan {
+	execute := findSpan(spans, "devices.execute_command")
+	if execute == nil {
+		return nil
+	}
+	commandID := spanAttribute(execute, "hearth.command.id")
+	if commandID == "" {
+		return nil
+	}
+	for _, span := range spans {
+		if span.Name() == "devices.observation.ingest" && spanAttribute(span, "hearth.command.id") == commandID {
+			return span
+		}
+	}
+	return nil
 }
 
 // assertCommandTrace checks the request/reply chain inside one trace and
@@ -112,7 +132,7 @@ func assertCommandTrace(t *testing.T, spans []sdktrace.ReadOnlySpan) sdktrace.Re
 // assertObservationIngestLinked checks that the Command's evidence Observation
 // is published inside the Command trace and ingested by Core in a new trace
 // that links back to it.
-func assertObservationIngestLinked(t *testing.T, spans []sdktrace.ReadOnlySpan, route sdktrace.ReadOnlySpan) {
+func assertObservationIngestLinked(t *testing.T, spans []sdktrace.ReadOnlySpan, route, ingest sdktrace.ReadOnlySpan) {
 	t.Helper()
 	var publish sdktrace.ReadOnlySpan
 	for _, span := range spans {
@@ -131,16 +151,19 @@ func assertObservationIngestLinked(t *testing.T, spans []sdktrace.ReadOnlySpan, 
 		if span.Parent().IsValid() {
 			t.Fatal("devices.observation.ingest has a parent, want a new root")
 		}
-		if linksTo(span, publish) {
-			return
-		}
 	}
-	t.Fatal("no devices.observation.ingest span links to the Command's Observation publish")
+	if ingest.SpanContext().TraceID() == route.SpanContext().TraceID() {
+		t.Fatal("devices.observation.ingest reused the Command trace")
+	}
+	if !linksTo(ingest, publish) {
+		t.Fatal("devices.observation.ingest does not link to the Command's Observation publish")
+	}
 }
 
 func linksTo(span, target sdktrace.ReadOnlySpan) bool {
 	for _, link := range span.Links() {
-		if link.SpanContext.SpanID() == target.SpanContext().SpanID() {
+		if link.SpanContext.TraceID() == target.SpanContext().TraceID() &&
+			link.SpanContext.SpanID() == target.SpanContext().SpanID() {
 			return true
 		}
 	}

@@ -40,17 +40,17 @@ func openCoreEntityEvents(t *testing.T, path string) *coreEntityEvents {
 		t.Fatal(err)
 	}
 	repository := devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
-	core := &coreEntityEvents{
+	return &coreEntityEvents{
 		database: database, path: path, repository: repository,
 		service: devices.NewService(testDeviceStores(repository, database), nil, catalog, devices.Dependencies{}),
 	}
-	core.entityID = core.register(t)
-	return core
 }
 
 func startCoreEntityEvents(t *testing.T) *coreEntityEvents {
 	t.Helper()
-	return openCoreEntityEvents(t, filepath.Join(t.TempDir(), "hearth.db"))
+	core := openCoreEntityEvents(t, filepath.Join(t.TempDir(), "hearth.db"))
+	core.entityID = core.register(t)
+	return core
 }
 
 func (core *coreEntityEvents) register(t *testing.T) devices.EntityID {
@@ -95,7 +95,9 @@ func (core *coreEntityEvents) restart(t *testing.T) *coreEntityEvents {
 	if err := core.database.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return openCoreEntityEvents(t, core.path)
+	restarted := openCoreEntityEvents(t, core.path)
+	restarted.entityID = core.entityID
+	return restarted
 }
 
 func (core *coreEntityEvents) entityEventCount(t *testing.T) int {
@@ -615,14 +617,24 @@ func TestEntityEventHandlerSurvivesAcknowledgementLossAfterCommit(t *testing.T) 
 		t.Fatalf("entity_event.recorded events = %d, want 1:\n%s", len(recorded), logs.output())
 	}
 
-	// Core restarts and JetStream redelivers the same report.
+	// Both duplicates and identity conflicts are acknowledged without a new row.
 	restarted := core.restart(t)
+	redeliveryLogs, redeliveryLogger := newTestLogSink()
 	redelivered := newEntityEventTestMessage(t, restarted.entityID, payload, nil)
 	handleEntityEventMessage(
-		context.Background(), redelivered, validator, restarted.service, logger,
+		context.Background(), redelivered, validator, restarted.service, redeliveryLogger,
 	)
 	if got := redelivered.ackCount(); got != 1 {
 		t.Fatalf("redelivered Ack calls = %d, want 1", got)
+	}
+	records := redeliveryLogs.records(t)
+	recorded := logEvents(records, "entity_event.recorded")
+	if len(recorded) != 1 || recorded[0]["entity_event_id"] != testEntityEventID ||
+		recorded[0]["entity_id"] != string(core.entityID) || recorded[0]["outcome"] != "duplicate" {
+		t.Fatalf("want one recorded duplicate after redelivery:\n%s", redeliveryLogs.output())
+	}
+	if conflicts := logEvents(records, "entity_event.identity_conflict"); len(conflicts) != 0 {
+		t.Fatalf("unexpected identity conflict after redelivery: %#v", conflicts)
 	}
 	if count := restarted.entityEventCount(t); count != 1 {
 		t.Fatalf("rows after redelivery = %d, want 1", count)

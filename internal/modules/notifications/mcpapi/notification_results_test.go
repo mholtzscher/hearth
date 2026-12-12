@@ -5,8 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"github.com/mholtzscher/hearth/internal/modules/notifications"
 )
 
@@ -92,14 +90,18 @@ func TestNotificationDiscoveryPaginationAndRunningNull(t *testing.T) {
 
 func TestNotificationPageAndReadFailures(t *testing.T) {
 	t.Parallel()
-	for _, args := range []map[string]any{{"limit": 0}, {"limit": 201}, {"limit": nil}, {"cursor": nil}, {"destination_id": nil}} {
-		r := &inputRecorder{}
-		client := inputMCP(t, r)
-		result, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_notifications", Arguments: args})
-		if err == nil && !result.IsError {
-			t.Fatalf("invalid page accepted: %+v", args)
-		}
-		r.assertCalls(t, 0, 0, 0)
+	invalidLimit := map[string]any{"failure_code": "invalid_input", "message": "invalid notification input"}
+	for _, tc := range []struct {
+		args map[string]any
+		want map[string]any
+	}{
+		{map[string]any{"limit": 0}, invalidLimit},
+		{map[string]any{"limit": 201}, invalidLimit},
+		{map[string]any{"limit": nil}, invalidLimit},
+		{map[string]any{"cursor": nil}, invalidArguments("type_mismatch", "/cursor")},
+		{map[string]any{"destination_id": nil}, invalidArguments("type_mismatch", "/destination_id")},
+	} {
+		assertRejectedBeforeService(t, "list_notifications", tc.args, tc.want)
 	}
 	r := &inputRecorder{getErr: notifications.ErrAttemptNotFound, listErr: notifications.ErrInvalidInput}
 	client := inputMCP(t, r)
