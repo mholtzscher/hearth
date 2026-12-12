@@ -29,14 +29,25 @@ proxy = false
 ready_cmd = "curl -fsS http://127.0.0.1:$(($PORT + 4000))/healthz?js-enabled-only=true"
 
 [daemons.sim-core]
-run = "OTEL_EXPORTER_OTLP_ENDPOINT=$([ -f .data/clickstack/otlp-headers ] && echo http://127.0.0.1:$(($SIM_CLICKSTACK_PORT + 1))) OTEL_EXPORTER_OTLP_HEADERS=$(cat .data/clickstack/otlp-headers 2>/dev/null) OTEL_RESOURCE_ATTRIBUTES=deployment.environment=simulator exec go run ./cmd/hearthd --config configs/hearthd.simulator.yaml --http-addr 127.0.0.1:$SIM_CORE_PORT --nats-url nats://127.0.0.1:$SIM_NATS_PORT --sqlite-path .data/simulator-stack/storage/hearthd.db"
+run = """
+exec scripts/simulator-go ./cmd/hearthd \
+  --config configs/hearthd.simulator.yaml \
+  --http-addr 127.0.0.1:$SIM_CORE_PORT \
+  --nats-url nats://127.0.0.1:$SIM_NATS_PORT \
+  --sqlite-path .data/simulator-stack/storage/hearthd.db
+"""
 port = { auto = true, base = 8080, stride = 10 }
 proxy = false
 depends = ["sim-nats"]
 ready_cmd = "curl -fsS http://127.0.0.1:$PORT/readyz"
 
 [daemons.simulator]
-run = "OTEL_EXPORTER_OTLP_ENDPOINT=$([ -f .data/clickstack/otlp-headers ] && echo http://127.0.0.1:$(($SIM_CLICKSTACK_PORT + 1))) OTEL_EXPORTER_OTLP_HEADERS=$(cat .data/clickstack/otlp-headers 2>/dev/null) OTEL_RESOURCE_ATTRIBUTES=deployment.environment=simulator exec go run ./simulator/cmd/hearth-simulator -config configs/scripted.simulator.yaml -nats-url nats://127.0.0.1:$SIM_NATS_PORT -control-addr 127.0.0.1:$SIMULATOR_PORT"
+run = """
+exec scripts/simulator-go ./simulator/cmd/hearth-simulator \
+  -config configs/scripted.simulator.yaml \
+  -nats-url nats://127.0.0.1:$SIM_NATS_PORT \
+  -control-addr 127.0.0.1:$SIMULATOR_PORT
+"""
 port = { auto = true, base = 8181, stride = 10 }
 proxy = false
 depends = ["sim-core"]
@@ -67,7 +78,7 @@ retry = 0
 ready_cmd = { run = "node web/scripts/storybook-server.ts ready", timeout = "45s" }
 
 [daemons.zwave-adapter]
-run = "mkdir -p .data/simulator-stack && sed 's|^nats_url:.*$|nats_url: nats://127.0.0.1:'\"$SIM_NATS_PORT\"'|' configs/zwavejs.yaml > .data/simulator-stack/zwavejs.yaml && OTEL_EXPORTER_OTLP_ENDPOINT=$([ -f .data/clickstack/otlp-headers ] && echo http://127.0.0.1:$(($SIM_CLICKSTACK_PORT + 1))) OTEL_EXPORTER_OTLP_HEADERS=$(cat .data/clickstack/otlp-headers 2>/dev/null) OTEL_RESOURCE_ATTRIBUTES=deployment.environment=simulator exec go run ./adapters/zwavejs/cmd/hearth-adapter-zwavejs -config .data/simulator-stack/zwavejs.yaml"
+run = "exec scripts/simulator-adapter zwavejs"
 depends = ["sim-core"]
 ready_cmd = "bash adapters/zwavejs/cmd/hearth-adapter-zwavejs/ready.sh"
 
@@ -81,7 +92,7 @@ mise daemons start simulator-stack
 '''
 
 [daemons.esphome-adapter]
-run = "mkdir -p .data/simulator-stack && sed 's|^nats_url:.*$|nats_url: nats://127.0.0.1:'\"$SIM_NATS_PORT\"'|' configs/esphome.yaml > .data/simulator-stack/esphome.yaml && OTEL_EXPORTER_OTLP_ENDPOINT=$([ -f .data/clickstack/otlp-headers ] && echo http://127.0.0.1:$(($SIM_CLICKSTACK_PORT + 1))) OTEL_EXPORTER_OTLP_HEADERS=$(cat .data/clickstack/otlp-headers 2>/dev/null) OTEL_RESOURCE_ATTRIBUTES=deployment.environment=simulator exec go run ./adapters/esphome/cmd/hearth-adapter-esphome --config .data/simulator-stack/esphome.yaml"
+run = "exec scripts/simulator-adapter esphome"
 depends = ["sim-core"]
 ready_cmd = "bash adapters/esphome/cmd/hearth-adapter-esphome/ready.sh"
 

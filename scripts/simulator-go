@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# == 0 ]]; then
+  echo "usage: $0 <package> [args...]" >&2
+  exit 2
+fi
+
+export OTEL_RESOURCE_ATTRIBUTES=deployment.environment=simulator
+headers=.data/clickstack/otlp-headers
+if [[ -f $headers ]]; then
+  export OTEL_EXPORTER_OTLP_ENDPOINT="http://127.0.0.1:$((SIM_CLICKSTACK_PORT + 1))"
+  OTEL_EXPORTER_OTLP_HEADERS=$(cat "$headers" 2>/dev/null || true)
+  export OTEL_EXPORTER_OTLP_HEADERS
+else
+  unset OTEL_EXPORTER_OTLP_ENDPOINT OTEL_EXPORTER_OTLP_HEADERS
+fi
+
+exec go run "$@"
