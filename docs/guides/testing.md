@@ -83,6 +83,33 @@ Run all journey levels with
 
 ## Local iteration
 
+### Select an owner and its consumers
+
+`mise run test:affected -- adapters/ecowitt` runs all Go test levels for
+`./adapters/ecowitt/...` and `./tests/journeys/ecowitt/...`. Pass one owner.
+The task sets `GO_PACKAGES` itself, prints the selected packages in the test
+command, and uses the usual cache and race settings. It does not inspect Git.
+
+| Owner | Scope |
+| --- | --- |
+| `adapters/<name>` | Workspace adapter and matching journey. Music Assistant currently has no journey, so the task reports owner-only coverage. |
+| `simulator` | Simulator and `tests/journeys/simulator` |
+| `.` or `core` | Root module and all journeys |
+| `sdk` or `internal/process` | Entire default Go test workspace, including Core, adapters, simulator and journeys |
+| `tests/journeys` | All journeys |
+
+Even `mise run test:affected -- sdk` excludes `tests/agenteval` and never
+starts [hosted evaluation](#agent-evaluation). Update the selector when adding
+cross-owner journeys or an adapter without a matching journey.
+
+`mise run test:selection` checks every workspace adapter, shared-owner scope,
+invalid targets and retired tags. It compares tracked `go.mod` files with
+`go.work` in both directions. The only exception is the pinned HomeKit fork
+at `adapters/homekit/third_party/hap`, covered by `homekit-hap-test`.
+Both `validate` and the CI workspace shard run these checks.
+
+### Select packages and flags
+
 Set `GO_PACKAGES` to space-separated package patterns for the owner and affected
 consumers. Use `/...` to include subpackages within a module.
 Shared schema, codec, SDK, and module-contract changes require consumer checks.
@@ -102,8 +129,8 @@ GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps vet
   preparation; normal Go caching applies. Flags follow `--`. Use `-- -race`
   optionally and shuffle/repeat when scheduling or order matters.
 - `-tags=integration` adds both integration and E2E tests to the unit suite.
-  The retired `-tags=e2e` flag can silently skip those tests. Replace it with
-  `-tags=integration` in local commands and scripts.
+  The `test` task rejects the retired `e2e` build tag because it can silently
+  skip those tests. Replace `-tags=e2e` with `-tags=integration`.
 - Units need neither Docker nor listeners.
   Selected real-Mosquitto tests require Docker and fail without it.
 - `test-compile` compiles untagged tests without running them or keeping binaries,
@@ -130,6 +157,15 @@ GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps vet
 The Testcontainers core dependency is pinned to an unreleased commit containing
 the [Ryuk lifecycle fix](https://github.com/testcontainers/testcontainers-go/pull/3868).
 Replace the pseudo-version with a tagged release once it includes that fix.
+
+### Production dashboard browser journey
+
+Run `mise run browser-e2e` with Chromium installed as above. It builds the
+production dashboard, then runs `TestBrowserDashboardJourney` uncached against
+an isolated production Core with a scripted light using the public Adapter SDK.
+The journey is deterministic and uses no hosted model. The dedicated task sets
+`HEARTH_BROWSER_E2E=1`; ordinary tagged Go runs skip the browser journey.
+Both `validate` and the CI web job run the task.
 
 ## CI Go caches
 
@@ -178,13 +214,14 @@ the Go write boundary and frontend catalog parser. Keep compatibility reads and
 strict writes distinct in assertions. `views-cache.test.ts` checks shared refresh
 lifecycle; the non-temperature adapter fixture checks numeric-card reuse without
 expanding the production catalog. The production dashboard journey uses Core,
-public HTTP/MCP, the Adapter SDK, and a deterministic model. A separate browser
-journey with a hosted model checks actual generation and interactions; deterministic
-fixtures do not establish model selection quality.
+public HTTP/MCP, the Adapter SDK, and a deterministic model. The Chromium
+journey exercises the built dashboard. Hosted model evaluation is manual;
+deterministic fixtures do not establish model selection quality.
 
 Unset `GO_PACKAGES` and run `mise run validate` after final integration. It covers
 generation, formatting, module tidying, lint, all default test levels, generated
-fixture execution, vet, frontend tests/build, and Storybook tests/build. Browser
+fixture execution, vet, frontend tests/build, test selection, the production
+browser journey, and Storybook tests/build. Storybook
 fixtures cover pending `compose_view` calls and new and legacy view history;
 they do not establish backend authoring or provider continuation. Install
 the Storybook browser before this gate. Local Go tests are non-race; CI enables

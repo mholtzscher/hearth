@@ -297,7 +297,7 @@ Each card's rendering code starts from its prototype in `web/src/features/views/
 | A1, A3, A5, A8, A10 | Unit tests of the folds: step points, typical band, ranking mark rule, band counts, period sums | Pass | `mise run --skip-deps web-test` | None |
 | A2, A4, A11 | Go tests of binding checks, compilers, and `EditView` | Pass | `GO_PACKAGES='./internal/modules/dashboards ./internal/modules/agent' mise run test` | None |
 | A9 | Story that switches the unit system for a saved `TimeInRange` | Labels change, shares do not | `mise run --skip-deps storybook-test -- time-in-range.stories.tsx` | Chromium |
-| A11 | End-to-end dashboards journey presents and saves a view with each new card | Pass | `GO_PACKAGES='./internal/app/hearthd' mise run test -- -tags=integration,e2e` | None |
+| A11 | End-to-end dashboards journey presents and saves a view with each new card | Pass | `GO_PACKAGES='./internal/app/hearthd' mise run test -- -tags=integration` | None |
 | A12 | Offline replay of the reference trajectories | Pass | Command per `docs/guides/agent-evaluation.md`; confirm during D7 | None offline; a hosted run needs model credentials |
 | A13 | Generated contract and docs are current | No diff after regeneration; docs name each card | `mise run --skip-deps generate`, then `git diff --exit-code contracts/` | None |
 | All | Completion gate | Pass | `mise run validate` | Docker for the real-Mosquitto tests |

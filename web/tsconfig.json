@@ -24,6 +24,7 @@
     "vite.config.ts",
     "vitest.config.ts",
     ".storybook",
+    "scripts/browser-dashboard-e2e.ts",
     "scripts/check-storybook-manifest.ts",
     "scripts/clickstack-*.ts",
     "scripts/storybook-*.ts"

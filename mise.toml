@@ -207,13 +207,39 @@ run = '''
 #!/usr/bin/env bash
 set -ef
 packages=${GO_PACKAGES:-$(scripts/go-workspace tests)}
+set -- $packages "$@"
+previous=
+for arg in "$@"; do
+  if [[ $previous == -tags || $previous == --tags || $arg == -tags=* || $arg == --tags=* ]]; then
+    if [[ ${arg#*=} =~ (^|[[:space:],])e2e($|[[:space:],]) ]]; then
+      echo "The e2e build tag is retired; use -tags=integration instead." >&2
+      exit 2
+    fi
+  fi
+  previous=$arg
+done
 flags=(-race=false -tags=)
 if [[ ${CI:-} == true ]]; then flags=(-race -tags=integration); fi
 # Remove the race detector's one-second exit sleep from each test binary.
 export GORACE="${GORACE:-} atexit_sleep_ms=0"
 set -x
-go test "${flags[@]}" $packages "$@"
+go test "${flags[@]}" "$@"
 '''
+
+[tasks."test:affected"]
+description = "Run all Go test levels for one owner and its affected consumers"
+run = '''
+#!/usr/bin/env bash
+set -e
+GO_PACKAGES=$(scripts/test-affected "$@")
+export GO_PACKAGES
+exec mise run --skip-deps test -- -tags=integration
+'''
+
+[tasks."test:selection"]
+description = "Check workspace coverage, affected test selection and retired tag rejection"
+wait_for = ["tidy"]
+run = "scripts/test-selection-test"
 
 [tasks."vet"]
 description = "Vet Go packages (GO_PACKAGES defaults to all workspace modules)"
@@ -238,6 +264,27 @@ run = '''pnpm --dir web run typecheck'''
 description = "Typecheck and build the dashboard"
 depends = ["web-typecheck"]
 run = '''pnpm --dir web run bundle'''
+
+[tasks."browser-e2e"]
+description = "Run the production dashboard in Chromium against isolated Core"
+depends = ["web-build"]
+wait_for = ["tidy"]
+run = '''
+#!/usr/bin/env bash
+set -eo pipefail
+HEARTH_BROWSER_E2E=1 GO_PACKAGES=./internal/app/hearthd \
+  mise run --skip-deps test -- -tags=integration -run '^TestBrowserDashboardJourney$' -count=1 -v |
+  awk '
+    { print; fflush() }
+    /^--- PASS: TestBrowserDashboardJourney / { passed = 1 }
+    END {
+      if (!passed) {
+        print "Expected TestBrowserDashboardJourney to run and pass" > "/dev/stderr"
+        exit 1
+      }
+    }
+  '
+'''
 
 [tasks."web-check"]
 description = "Check web lint and formatting with Ultracite"
@@ -310,6 +357,6 @@ description = "Run all validation"
 depends = [
   "generate", "format", "tidy",
   "lint", "vet", "test-compile", { task = "test", args = ["-tags=integration"] },
-  "homekit-hap-test",
-  "web-check", "web-test", "web-build", "storybook-test", "storybook-build",
+  "homekit-hap-test", "test:selection",
+  "web-check", "web-test", "browser-e2e", "storybook-test", "storybook-build",
 ]
