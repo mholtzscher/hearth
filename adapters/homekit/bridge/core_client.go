@@ -139,7 +139,7 @@ func (client *CoreClient) ExecuteCommand(ctx context.Context, entityID, operatio
 	if err != nil {
 		return fmt.Errorf("encode Core Command: %w", err)
 	}
-	path := client.baseURL.JoinPath("v1", "entities", entityID, "commands")
+	path := client.baseURL.JoinPath("v1", "entities", url.PathEscape(entityID), "commands")
 	status, payload, err := client.request(ctx, http.MethodPost, path, body)
 	if err != nil {
 		return fmt.Errorf("send Core Command: %w", err)
@@ -191,7 +191,7 @@ func readCollection[W, T any](
 ) (map[string]T, error) {
 	q := url.Values{"limit": {inventoryPageSize}}
 	maps.Copy(q, filters)
-	u := client.baseURL.JoinPath("v1", resource)
+	u := client.baseURL.JoinPath("v1", url.PathEscape(resource))
 	result := make(map[string]T)
 	seen := make(map[string]bool)
 	for {

@@ -10,6 +10,12 @@ import (
 
 const hapNonceSize = 8
 
+func paddedNonce(nonce []byte) [chacha20poly1305.NonceSize]byte {
+	var buf [chacha20poly1305.NonceSize]byte
+	copy(buf[4:], nonce)
+	return buf
+}
+
 // DecryptAndVerify verifies the Poly1305 tag and decrypts the message using an 8-byte HAP nonce.
 func DecryptAndVerify(key, nonce, message []byte, mac [16]byte, add []byte) ([]byte, error) {
 	if len(key) != chacha20poly1305.KeySize {
@@ -19,11 +25,8 @@ func DecryptAndVerify(key, nonce, message []byte, mac [16]byte, add []byte) ([]b
 		return nil, errors.New("chacha20poly1305: invalid nonce size")
 	}
 
-	var (
-		buf     [chacha20poly1305.NonceSize]byte
-		aeadOut = make([]byte, len(message))
-	)
-	copy(buf[4:], nonce)
+	buf := paddedNonce(nonce)
+	aeadOut := make([]byte, len(message))
 
 	aead, err := chacha20poly1305.New(key)
 	if err != nil {
@@ -43,8 +46,7 @@ func EncryptAndSeal(key, nonce, message []byte, add []byte) ([]byte /*encrypted*
 		return nil, mac, errors.New("chacha20poly1305: invalid nonce size")
 	}
 
-	var buf [chacha20poly1305.NonceSize]byte
-	copy(buf[4:], nonce)
+	buf := paddedNonce(nonce)
 
 	aead, err := chacha20poly1305.New(key)
 	if err != nil {
