@@ -523,8 +523,7 @@ components rendered from the live CSS.
 
 **The One Focus Ring Rule.** Every focusable control shows the same 2px violet
 outline with a 3px offset, from the global `:focus-visible` rule. A component
-may move the ring to the part that takes input, as the brightness slider does
-with its thumb, but never restyles it.
+may move the ring to the part that takes input but never restyles it.
 
 **The Stable Height Rule.** At a given width, interacting with a card never
 changes its height or its grid row's height, even briefly. This includes
@@ -570,8 +569,8 @@ line height. Invalid fields use a `destructive` border, and disabled fields use
   sets the initial height; it does not grow with content. Callers may override
   typography for diagnostic JSON and identifiers.
 
-The brightness slider and the light color picker's range and exact-value inputs
-are specialized native controls, not shared fields.
+The light color picker's range and exact-value inputs are specialized native
+controls, not shared fields.
 
 ### Switches
 
@@ -586,10 +585,14 @@ track stays a pill.
 
 ### Segmented controls
 
-`SegmentedControl` from `components/segmented-control.tsx` renders native
-`aria-pressed` buttons in an accessibly named group. The caller supplies the
-current value; a value that matches no option leaves every segment unselected.
-Each enabled segment stays in the Tab order.
+`SegmentedControl` from `components/segmented-control.tsx` groups toggle buttons
+from `@ui-sdk/react/toggle` under one accessible name. The button matching the
+current value has `aria-pressed="true"`. If no option matches, none is pressed.
+
+The group has one roving Tab stop. Left and Right Arrow move focus and select
+the previous or next enabled segment, wrapping at either end. Home and End
+focus and select the first and last enabled segments. The browser handles
+these keys when a modifier is held.
 
 The frame is the card surface with a 1px `gray-4` border and 2px padding.
 Segments have 4px corners and a 32px minimum height by default, or 44px with
@@ -1061,9 +1064,17 @@ Controls appear on a card when its Entities support them. A light composite adds
 a power switch at the end of the reading row and a brightness slider below it.
 
 - The switch is the shared Switch at its 44px touch size.
-- The slider spans the body below a row naming **Brightness** and its level. Its
-  4px track is `gray-4`, its level violet, and its 18px thumb `gray-10`, with a
-  44px-tall target. It runs from 1 to 100 %; only the switch turns a light off.
+- The horizontal **Brightness** slider spans the body. Its 64px-tall track
+  fills with violet up to the current level, with the percentage centered
+  across the track. An unknown level reads `—`; an observed 0 % reads **0 %**.
+  The slider sends only 1 to 100 %. Only the separate power switch turns a
+  light off.
+- A press or drag previews the level locally. Releasing sends one Command;
+  canceling restores the previous level without sending.
+- Arrow keys adjust brightness by 1 percentage point, Shift+Arrow by 5, and
+  Page Up or Page Down by 10. Home and End select 1 % and 100 %. Keyboard
+  changes preview immediately and send one Command 500ms after the last
+  change, or sooner if the slider loses focus.
 - A disabled control uses the shared 50% opacity, and the card's **Disabled**
   status says why.
 - The reading keeps showing observed State. While a Command is pending, the

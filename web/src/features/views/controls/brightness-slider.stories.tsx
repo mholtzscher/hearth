@@ -35,6 +35,7 @@ type Story = StoryObj<typeof meta>;
 
 export const Observed: Story = {
   play: async ({ canvas }) => {
+    await expect(canvas.getByText("64 %")).toBeVisible();
     await expect(
       canvas.getByRole("slider", { name: "Hallway lamp brightness" })
     ).toHaveAttribute("aria-valuetext", "64 %");
@@ -43,28 +44,35 @@ export const Observed: Story = {
 export const SetBrightness: Story = {
   play: async ({ canvas }) => {
     const slider = canvas.getByRole("slider");
-    await fireEvent.change(slider, { target: { value: "65" } });
+    await fireEvent.keyDown(slider, { key: "ArrowRight" });
     await fireEvent.focusOut(slider);
     await waitFor(() =>
-      expect(slider).not.toHaveAttribute("aria-busy", "true")
+      expect(canvas.getByRole("group")).not.toHaveAttribute("aria-busy", "true")
     );
     await expect(slider).toHaveAttribute("aria-valuetext", "65 %");
   },
 };
 /** An input change shows at once and sends one Command after it settles. */
 export const SettledChange: Story = {
-  play: async ({ args, canvas, msw }) => {
+  play: async ({ args, canvas, msw, userEvent }) => {
     const slider = canvas.getByRole("slider");
     let refreshed = false;
     const expected = { operation: "set", parameters: { value: 65 } };
     await withPendingCommand(msw, args.entity.id, expected, {
       pending: async () => {
-        await fireEvent.change(slider, { target: { value: "66" } });
-        await fireEvent.change(slider, { target: { value: "65" } });
+        slider.focus();
+        await expect(canvas.getByRole("group")).toHaveStyle({
+          outlineOffset: "3px",
+        });
+        await userEvent.keyboard("{ArrowRight}{ArrowRight}{ArrowLeft}");
         await expect(slider).toHaveAttribute("aria-valuetext", "65 %");
         await expect(
           await canvas.findByText("Setting brightness to 65 %…")
         ).toBeVisible();
+        await expect(canvas.getByRole("group")).toHaveAttribute(
+          "aria-busy",
+          "true"
+        );
         msw.use(
           http.get(`/v1/entities/${args.entity.id}`, () => {
             refreshed = true;
@@ -74,7 +82,10 @@ export const SettledChange: Story = {
       settled: async () => {
         await waitFor(() => {
           expect(refreshed).toBe(true);
-          expect(slider).not.toHaveAttribute("aria-busy", "true");
+          expect(canvas.getByRole("group")).not.toHaveAttribute(
+            "aria-busy",
+            "true"
+          );
           expect(slider).toHaveAttribute("aria-valuetext", "65 %");
           expect(canvas.queryByText(/^Setting brightness/u)).toBeNull();
         });
@@ -93,6 +104,43 @@ export const NeverObserved: Story = {
   },
 };
 
+export const MinimumFromUnknown: Story = {
+  args: { entity: unobserved },
+  parameters: coreFixture({ entities: [unobserved] }),
+  play: async ({ args, canvas, msw, userEvent }) => {
+    const slider = canvas.getByRole("slider");
+    const group = canvas.getByRole("group");
+    const track = slider.closest('[data-slot="slider-track"]');
+    if (!track) {
+      throw new Error("Missing brightness track");
+    }
+    const { left, top } = track.getBoundingClientRect();
+    await withPendingCommand(
+      msw,
+      args.entity.id,
+      { operation: "set", parameters: { value: 1 } },
+      {
+        pending: async () => {
+          await userEvent.pointer({
+            target: track,
+            coords: { clientX: left, clientY: top + 32 },
+            keys: "[MouseLeft]",
+          });
+          await expect(
+            await canvas.findByText("Setting brightness to 1 %…")
+          ).toBeVisible();
+        },
+        settled: async () => {
+          await waitFor(() => {
+            expect(group).not.toHaveAttribute("aria-busy", "true");
+            expect(slider).toHaveAttribute("aria-valuetext", "1 %");
+          });
+        },
+      }
+    );
+  },
+};
+
 export const MotionRefuse: Story = {
   name: "Motion · Rejected brightness",
   tags: ["motion"],
@@ -105,7 +153,7 @@ export const MotionRefuse: Story = {
       {
         outcome: "reject",
         pending: async () => {
-          await fireEvent.change(slider, { target: { value: "65" } });
+          await fireEvent.keyDown(slider, { key: "ArrowRight" });
           await fireEvent.focusOut(slider);
           await expect(
             await canvas.findByText("Setting brightness to 65 %…")
@@ -127,11 +175,14 @@ export const FirstObservation: Story = {
   play: async ({ canvas }) => {
     const slider = canvas.getByRole("slider");
     await expect(slider).toHaveAttribute("aria-valuetext", "No value");
-    await fireEvent.change(slider, { target: { value: "40" } });
+    await fireEvent.keyDown(slider, { key: "PageUp" });
     await fireEvent.focusOut(slider);
     await waitFor(() => {
-      expect(slider).not.toHaveAttribute("aria-busy", "true");
-      expect(slider).toHaveAttribute("aria-valuetext", "40 %");
+      expect(canvas.getByRole("group")).not.toHaveAttribute(
+        "aria-busy",
+        "true"
+      );
+      expect(slider).toHaveAttribute("aria-valuetext", "11 %");
     });
   },
 };
@@ -139,5 +190,6 @@ export const Disabled: Story = {
   args: { entity: fixtureEntity(13, { enabled: false }) },
   play: async ({ canvas }) => {
     await expect(canvas.getByRole("slider")).toBeDisabled();
+    await expect(canvas.getByRole("group")).toHaveStyle({ opacity: "0.5" });
   },
 };

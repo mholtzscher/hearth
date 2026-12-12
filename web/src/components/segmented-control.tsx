@@ -1,3 +1,4 @@
+import { Toggle } from "@ui-sdk/react/toggle";
 import { useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 
@@ -59,6 +60,27 @@ const selectionState = (selected: boolean, disabled: boolean) => {
   return disabled ? "disabled" : "selected";
 };
 
+// ToggleGroup focuses disabled items and waits for activation. Segments select on move.
+const navigationIndex = (key: string, current: number, count: number) => {
+  switch (key) {
+    case "Home": {
+      return 0;
+    }
+    case "End": {
+      return count - 1;
+    }
+    case "ArrowLeft": {
+      return (current + count - 1) % count;
+    }
+    case "ArrowRight": {
+      return (current + 1) % count;
+    }
+    default: {
+      return -1;
+    }
+  }
+};
+
 export const SegmentedControl = <T extends string>({
   label,
   value,
@@ -69,6 +91,9 @@ export const SegmentedControl = <T extends string>({
 }: SegmentedControlProps<T>) => {
   const index = options.findIndex((option) => option.value === value);
   const { resting, appearing } = useSelection(index);
+  const enabled = options.filter((option) => !(disabled || option.disabled));
+  const tabStop =
+    enabled.find((option) => option.value === value) ?? enabled[0];
   return (
     <fieldset
       data-slot="segmented-control"
@@ -93,18 +118,46 @@ export const SegmentedControl = <T extends string>({
         className={selectionClasses}
       />
       {options.map((option) => (
-        <button
+        <Toggle
           key={option.value}
           data-slot="segment"
           data-reduced-motion="fade"
-          type="button"
-          aria-pressed={value === option.value}
+          pressed={value === option.value}
           disabled={disabled || option.disabled}
-          onClick={() => onValueChange(option.value)}
+          tabIndex={option === tabStop ? 0 : -1}
+          onPressedChange={() => onValueChange(option.value)}
+          onKeyDown={(event) => {
+            if (
+              event.altKey ||
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey
+            ) {
+              return;
+            }
+            const target = navigationIndex(
+              event.key,
+              enabled.indexOf(option),
+              enabled.length
+            );
+            if (target < 0) {
+              return;
+            }
+            event.preventDefault();
+            const buttons =
+              event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+                "button:enabled"
+              );
+            buttons?.[target]?.focus();
+            const next = enabled[target];
+            if (next && next.value !== value) {
+              onValueChange(next.value);
+            }
+          }}
           className={`${segmentClasses} ${size === "touch" ? "min-h-11" : "min-h-8"}`}
         >
           {option.label}
-        </button>
+        </Toggle>
       ))}
     </fieldset>
   );
