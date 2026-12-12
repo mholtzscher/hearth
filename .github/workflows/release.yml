@@ -49,18 +49,7 @@ jobs:
         run: |
           ko build --base-import-paths --tags "${TAG}" --tags latest \
             ./cmd/hearthd \
-            ./adapters/zigbee2mqtt/cmd/hearth-adapter-zigbee2mqtt \
-            ./adapters/ecowitt/cmd/hearth-adapter-ecowitt \
-            ./adapters/zwavejs/cmd/hearth-adapter-zwavejs \
-            ./adapters/esphome/cmd/hearth-adapter-esphome \
-            ./adapters/discord/cmd/hearth-adapter-discord \
-            ./adapters/whatsapp/cmd/hearth-adapter-whatsapp \
-            ./adapters/pirateweather/cmd/hearth-adapter-pirateweather \
-            ./adapters/accuweather/cmd/hearth-adapter-accuweather \
-            ./adapters/levoit/cmd/hearth-adapter-levoit \
-            ./adapters/august/cmd/hearth-adapter-august \
-            ./adapters/homekit/cmd/hearth-adapter-homekit \
-            ./adapters/musicassistant/cmd/hearth-adapter-music-assistant \
+            ./adapters/*/cmd/hearth-adapter-* \
             ./simulator/cmd/hearth-simulator
       - name: Log in to GHCR
         uses: docker/login-action@v4

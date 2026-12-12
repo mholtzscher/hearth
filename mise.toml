@@ -160,18 +160,6 @@ run = '''set -e
 modules=$(go work edit -json | jq -er '.Use[].DiskPath')
 for module in $modules; do (cd "$module" && go mod tidy); done'''
 
-[tasks."ko-build"]
-description = "Build container images locally"
-depends = ["tidy"]
-run = '''
-KO_DOCKER_REPO=example.invalid/hearth ko build --base-import-paths --tags validation --push=false \
-  ./cmd/hearthd ./adapters/zigbee2mqtt/cmd/hearth-adapter-zigbee2mqtt \
-  ./adapters/ecowitt/cmd/hearth-adapter-ecowitt ./adapters/zwavejs/cmd/hearth-adapter-zwavejs ./simulator/cmd/hearth-simulator ./adapters/discord/cmd/hearth-adapter-discord \
-  ./adapters/pirateweather/cmd/hearth-adapter-pirateweather ./adapters/levoit/cmd/hearth-adapter-levoit ./adapters/august/cmd/hearth-adapter-august ./adapters/esphome/cmd/hearth-adapter-esphome \
-  ./adapters/whatsapp/cmd/hearth-adapter-whatsapp \
-  ./adapters/homekit/cmd/hearth-adapter-homekit ./adapters/musicassistant/cmd/hearth-adapter-music-assistant ./adapters/accuweather/cmd/hearth-adapter-accuweather
-'''
-
 [tasks."web-docker-build"]
 description = "Build the dashboard container image locally"
 run = '''docker build -f web/Dockerfile . --tag hearth-web:dev'''
