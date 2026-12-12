@@ -67,7 +67,7 @@ func createEntityEventStream(t *testing.T, connection *natsgo.Conn) jetstream.St
 // subject, and if the Session waits for anything beyond JetStream storage.
 func TestPublishEntityEventWaitsForStorageAcknowledgement(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startFileJetStream(t, -1, t.TempDir())
 	core := connectNATS(t, server.ClientURL())
 	stream := createEntityEventStream(t, core)
 	session := connectSession(t, server.ClientURL())
@@ -129,7 +129,7 @@ func TestPublishEntityEventWaitsForStorageAcknowledgement(t *testing.T) {
 // or drops the trace metadata.
 func TestPublishEntityEventRetriesOneEncodedReport(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	publisher := &sequenceJetStreamPublisher{errors: []error{natsgo.ErrDisconnected}}
 	session.jetstream = publisher
@@ -171,7 +171,7 @@ func TestPublishEntityEventRetriesOneEncodedReport(t *testing.T) {
 func TestPublishEntityEventRetriesSameIDAfterReconnect(t *testing.T) {
 	t.Parallel()
 	storeDir := t.TempDir()
-	server := startServer(t, -1, storeDir)
+	server := startFileJetStream(t, -1, storeDir)
 	core := connectNATS(t, server.ClientURL())
 	createEntityEventStream(t, core)
 	session := connectSession(t, server.ClientURL())
@@ -195,7 +195,7 @@ func TestPublishEntityEventRetriesSameIDAfterReconnect(t *testing.T) {
 		result <- publishResult{id: id, err: err}
 	}()
 
-	restarted := startServer(t, port, storeDir)
+	restarted := startFileJetStream(t, port, storeDir)
 	// Cleanup is LIFO: release the Session before shutting down the restarted server.
 	t.Cleanup(func() { _ = session.Close() })
 	published := <-result
@@ -240,7 +240,7 @@ func TestPublishEntityEventRetriesSameIDAfterReconnect(t *testing.T) {
 // is hidden behind a permanent publication failure.
 func TestPublishEntityEventReturnsMintedIdentityOnPermanentFailure(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	permanent := errors.New("stream not found")
 	publisher := &sequenceJetStreamPublisher{errors: []error{permanent}}
@@ -262,7 +262,7 @@ func TestPublishEntityEventReturnsMintedIdentityOnPermanentFailure(t *testing.T)
 // the minted ID, or publish after the caller gave up.
 func TestPublishEntityEventCallerCancellationStopsRetries(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	publisher := &cancellationAwareJetStreamPublisher{started: make(chan struct{})}
 	session.jetstream = publisher
@@ -294,7 +294,7 @@ func TestPublishEntityEventCallerCancellationStopsRetries(t *testing.T) {
 // retries past the deadline or loses the minted identity.
 func TestPublishEntityEventCallerDeadlineStopsRetries(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	publisher := &alwaysFailingJetStreamPublisher{err: natsgo.ErrDisconnected}
 	session.jetstream = publisher
@@ -325,7 +325,7 @@ func TestPublishEntityEventStopsAfterSessionTermination(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			server := startServer(t, -1, t.TempDir())
+			server := startPlainNATS(t, -1)
 			session := connectSession(t, server.ClientURL())
 			publisher := &sequenceJetStreamPublisher{}
 			session.jetstream = publisher
@@ -351,7 +351,7 @@ func TestPublishEntityEventStopsAfterSessionTermination(t *testing.T) {
 // report whose envelope is invalid, or claims support knowledge it cannot have.
 func TestPublishEntityEventValidatesEnvelopeBeforePublishing(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 
 	for name, event := range map[string]EntityEvent{
@@ -408,7 +408,7 @@ func TestPublishEntityEventValidatesEnvelopeBeforePublishing(t *testing.T) {
 // bounded identity or logs the encoded envelope.
 func TestPublishEntityEventLogsIdentityWithoutEnvelope(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startFileJetStream(t, -1, t.TempDir())
 	core := connectNATS(t, server.ClientURL())
 	createEntityEventStream(t, core)
 	writer := &lockedWriter{}

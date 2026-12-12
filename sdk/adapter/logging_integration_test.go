@@ -203,7 +203,7 @@ func checkUniqueRootKeys(t *testing.T, writer *lockedWriter) {
 
 func TestLoggingCanonicalSessionAndRegistration(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	startLoggingRegistrationResponder(t, core, compileValidator(t))
 
@@ -239,7 +239,7 @@ func TestLoggingCanonicalSessionAndRegistration(t *testing.T) {
 
 func TestLoggingRejectionsHideRemoteDetail(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	startLoggingRegistrationResponder(t, core, compileValidator(t))
 
@@ -301,7 +301,7 @@ func TestLoggingRejectionsHideRemoteDetail(t *testing.T) {
 
 func TestLoggingDiscardedCommandHidesPayload(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	writer := &lockedWriter{}
 	session := connectSessionWithLogger(t, server.ClientURL(), recordingLogger(t, writer))
@@ -378,7 +378,7 @@ func valueRecordingLogger(writer *lockedWriter, key any) *slog.Logger {
 
 func TestLoggingReleasePreservesContext(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	startTestLifecycleResponder(t, server.ClientURL())
 	writer := &lockedWriter{}
 	config := testConfig(server.ClientURL())
@@ -406,7 +406,7 @@ func TestLoggingReleasePreservesContext(t *testing.T) {
 
 func TestLoggingAcceptedHandlerFailure(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	writer := &lockedWriter{}
 	session := connectSessionWithLogger(t, server.ClientURL(), recordingLogger(t, writer))
@@ -461,7 +461,7 @@ func TestLoggingAcceptedHandlerFailure(t *testing.T) {
 
 func TestLoggingNATSDiagnosticsHideDetail(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	writer := &lockedWriter{}
 	session := connectSessionWithLogger(t, server.ClientURL(), recordingLogger(t, writer))
 
@@ -536,7 +536,7 @@ func (handler *blockingOptionalCommandLogHandler) WithGroup(name string) slog.Ha
 // removed optional debug events return and stall on a blocked log sink.
 func TestLoggingCommandProgressWithBlockedOptionalEvents(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	writer := &lockedWriter{}
 	base := recordingLogger(t, writer)
@@ -651,7 +651,7 @@ func (handler *claimGateLogHandler) WithGroup(name string) slog.Handler {
 // session claim log gates the heartbeat goroutine launch.
 func TestConnectHeartbeatStartsBeforeClaimAnnouncement(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	startClaimAndReleaseResponders(t, core, validator)
@@ -791,7 +791,7 @@ func (handler *spanCapturingLogHandler) spanFor(event string) (trace.SpanContext
 // publication context carrying the restored span.
 func TestLoggingObservationPublishedCarriesRestoredCommandSpan(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	writer := &lockedWriter{}
 	base := recordingLogger(t, writer)
 	capture := &spanCapturingLogHandler{base: base.Handler(), shared: &spanCaptureShared{}}

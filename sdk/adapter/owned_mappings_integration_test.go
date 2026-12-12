@@ -28,7 +28,7 @@ type testOwnedMappingsRequest struct {
 
 func TestListOwnedMappingsReturnsOneExplicitPageAndEncodesLimit(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	requests := make(chan natswire.Envelope[testOwnedMappingsRequest], 3)
@@ -83,7 +83,7 @@ func TestListOwnedMappingsReturnsOneExplicitPageAndEncodesLimit(t *testing.T) {
 
 func TestListOwnedMappingsRejectsInvalidLimitsLocally(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	var requests atomic.Int32
 	if _, err := core.Subscribe(natswire.OwnedMappingsWildcard(), func(*natsgo.Msg) {
@@ -109,7 +109,7 @@ func TestListOwnedMappingsRejectsInvalidLimitsLocally(t *testing.T) {
 
 func TestListOwnedMappingsRetriesByteIdenticalEnvelope(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	payloads := make(chan []byte, 2)
@@ -166,8 +166,7 @@ func TestListOwnedMappingsRetriesByteIdenticalEnvelope(t *testing.T) {
 
 func TestListOwnedMappingsRetriesAfterReconnect(t *testing.T) {
 	t.Parallel()
-	storeDir := t.TempDir()
-	server := startServer(t, -1, storeDir)
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	port := server.Addr().(*net.TCPAddr).Port
 
@@ -189,7 +188,7 @@ func TestListOwnedMappingsRetriesAfterReconnect(t *testing.T) {
 		result <- listResult{page: page, err: err}
 	}()
 
-	restarted := startServer(t, port, storeDir)
+	restarted := startPlainNATS(t, port)
 	// connectSession's lifecycle responder reconnects with the original Core
 	// connection; a second responder would race to reply during cleanup.
 	core := connectNATS(t, restarted.ClientURL())
@@ -231,7 +230,7 @@ func TestListOwnedMappingsRetriesAfterReconnect(t *testing.T) {
 
 func TestListOwnedMappingsInvalidCursorIsPermanentAndDoesNotFence(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	var attempts atomic.Int32
@@ -275,7 +274,7 @@ func TestListOwnedMappingsInvalidCursorIsPermanentAndDoesNotFence(t *testing.T) 
 
 func TestListOwnedMappingsRuntimeFencingTerminatesSession(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	var attempts atomic.Int32
@@ -319,7 +318,7 @@ func TestListOwnedMappingsRuntimeFencingTerminatesSession(t *testing.T) {
 
 func TestListOwnedMappingsCancellationEndsRetry(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
@@ -353,7 +352,7 @@ func TestListOwnedMappingsValidatesResponseIdentity(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			server := startServer(t, -1, t.TempDir())
+			server := startPlainNATS(t, -1)
 			core := connectNATS(t, server.ClientURL())
 			validator := compileValidator(t)
 			var attempts atomic.Int32

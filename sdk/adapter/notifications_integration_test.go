@@ -22,7 +22,7 @@ const testDestinationID = "ndst_01890f47-7a6b-7c4d-8e9f-0123456789ab"
 
 func notificationHarness(t *testing.T) (*Session, *natsgo.Conn) {
 	t.Helper()
-	broker := startServer(t, -1, t.TempDir())
+	broker := startPlainNATS(t, -1)
 	session := connectSession(t, broker.ClientURL())
 	core := connectNATS(t, broker.ClientURL())
 	_, err := core.Subscribe(natswire.NotificationRegistrationWildcard(), func(message *natsgo.Msg) {
@@ -221,7 +221,7 @@ type notificationRegistrationResult struct {
 
 func pendingNotificationHarness(t *testing.T) (*Session, *natsgo.Conn, <-chan *natsgo.Msg, *NotificationServer) {
 	t.Helper()
-	broker := startServer(t, -1, t.TempDir())
+	broker := startPlainNATS(t, -1)
 	session := connectSession(t, broker.ClientURL())
 	core := connectNATS(t, broker.ClientURL())
 	requests := make(chan *natsgo.Msg, 4)
@@ -570,7 +570,7 @@ func TestNotificationWaitCancellationLeavesHandlersRunningAndAllowsLaterJoin(t *
 
 func TestNotificationRegistrationRetriesIdenticalBytesAndFencesSession(t *testing.T) {
 	t.Parallel()
-	broker := startServer(t, -1, t.TempDir())
+	broker := startPlainNATS(t, -1)
 	session := connectSession(t, broker.ClientURL())
 	core := connectNATS(t, broker.ClientURL())
 	var calls atomic.Int32

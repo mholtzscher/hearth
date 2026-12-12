@@ -45,7 +45,7 @@ func TestConnectUsesDefaultLoggerWhenLoggerIsOmitted(t *testing.T) {
 	writer := &lockedWriter{}
 	slog.SetDefault(slog.New(slog.NewJSONHandler(writer, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	// Other parallel tests share the default logger during this window, so
 	// match the claimed record by this session's runtime identity.
@@ -80,7 +80,7 @@ func TestConnectRetriesWhenNATSStartsLater(t *testing.T) {
 		connected <- connectResult{session: session, err: err}
 	}()
 
-	server := startServer(t, port, t.TempDir())
+	server := startPlainNATS(t, port)
 	startTestLifecycleResponder(t, server.ClientURL())
 	result := <-connected
 	if result.err != nil {
@@ -92,7 +92,7 @@ func TestConnectRetriesWhenNATSStartsLater(t *testing.T) {
 
 func TestConnectRetriesLostClaimResponseWithSameEnvelope(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	claimIDs := make(chan string, 2)
@@ -141,7 +141,7 @@ func TestConnectRetriesLostClaimResponseWithSameEnvelope(t *testing.T) {
 
 func TestSetHealthSerializesImmediateHeartbeats(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	startClaimAndReleaseResponders(t, core, validator)
@@ -210,7 +210,7 @@ func TestSetHealthSerializesImmediateHeartbeats(t *testing.T) {
 
 func TestHeartbeatFencingTerminatesSession(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	startClaimAndReleaseResponders(t, core, validator)
@@ -265,7 +265,7 @@ func TestHeartbeatFencingTerminatesSession(t *testing.T) {
 
 func TestHeartbeatFencingTerminatesPendingRegisterWithFencedError(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	startClaimAndReleaseResponders(t, core, validator)
@@ -324,7 +324,7 @@ func TestHeartbeatFencingTerminatesPendingRegisterWithFencedError(t *testing.T) 
 
 func TestFencingTerminatesPendingObservationPublishWithFencedError(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	publisher := &blockingJetStreamPublisher{
 		started: make(chan struct{}),
@@ -354,7 +354,7 @@ func TestFencingTerminatesPendingObservationPublishWithFencedError(t *testing.T)
 //nolint:gocognit // Exercise the accepted and permanently rejected SDK wire responses in one session.
 func TestRegisterAcceptedRejectedAndLocalValidation(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	var requests atomic.Int32
@@ -450,7 +450,7 @@ func TestRegisterAcceptedRejectedAndLocalValidation(t *testing.T) {
 
 func TestRegisterRetriesOneEnvelope(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	requestIDs := make(chan string, 2)
@@ -510,7 +510,7 @@ func TestRegisterRetriesOneEnvelope(t *testing.T) {
 
 func TestRegisterRetriesNoResponderUntilContextEnds(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 	defer cancel()
@@ -522,7 +522,7 @@ func TestRegisterRetriesNoResponderUntilContextEnds(t *testing.T) {
 
 func TestSetEntityEnabledRoundTripsAcceptedAndTypedRejectedResponses(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	var requests atomic.Int32
@@ -593,7 +593,7 @@ func TestSetEntityEnabledRoundTripsAcceptedAndTypedRejectedResponses(t *testing.
 
 func TestPublishObservationWaitsForAcknowledgement(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startFileJetStream(t, -1, t.TempDir())
 	core := connectNATS(t, server.ClientURL())
 	stream := createObservationStream(t, core)
 	session := connectSession(t, server.ClientURL())
@@ -628,7 +628,7 @@ func TestPublishObservationWaitsForAcknowledgement(t *testing.T) {
 func TestPublishObservationRetriesSameIDAfterReconnect(t *testing.T) {
 	t.Parallel()
 	storeDir := t.TempDir()
-	server := startServer(t, -1, storeDir)
+	server := startFileJetStream(t, -1, storeDir)
 	core := connectNATS(t, server.ClientURL())
 	createObservationStream(t, core)
 	session := connectSession(t, server.ClientURL())
@@ -652,7 +652,7 @@ func TestPublishObservationRetriesSameIDAfterReconnect(t *testing.T) {
 		result <- publishResult{id: id, err: err}
 	}()
 
-	restarted := startServer(t, port, storeDir)
+	restarted := startFileJetStream(t, port, storeDir)
 	// Cleanup is LIFO: release before shutting down the restarted server.
 	t.Cleanup(func() { _ = session.Close() })
 	published := <-result
@@ -686,7 +686,7 @@ func TestPublishObservationRetriesSameIDAfterReconnect(t *testing.T) {
 
 func TestServeCommandsInvokesHandlersConcurrentlyAndRespondsOnce(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	session := connectSession(t, server.ClientURL())
 	serveContext, cancelServe := context.WithCancel(context.Background())
@@ -769,7 +769,7 @@ func TestCommandHandlerUsesTransmittedDeadline(t *testing.T) {
 		commandDeadlineLeadTime = 2 * time.Second
 		asyncWaitTimeout        = 5 * time.Second
 	)
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	session := connectSession(t, server.ClientURL())
 	serveContext, cancelServe := context.WithCancel(context.Background())
@@ -842,7 +842,7 @@ func TestCommandHandlerUsesTransmittedDeadline(t *testing.T) {
 
 func TestCommandRejectionsUseSpecificCodes(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	session := connectSession(t, server.ClientURL())
 	serveContext, cancelServe := context.WithCancel(context.Background())
@@ -889,7 +889,7 @@ func TestCommandRejectionsUseSpecificCodes(t *testing.T) {
 
 func TestCommandPublishFailureDoesNotConsumeResponder(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	responder := &commandResponder{
 		context:       context.Background(),
@@ -919,7 +919,7 @@ func TestCommandPublishFailureDoesNotConsumeResponder(t *testing.T) {
 
 func TestCommandEvidencePublishesAfterHandlerReturnWithAcceptedMetadata(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startFileJetStream(t, -1, t.TempDir())
 	core := connectNATS(t, server.ClientURL())
 	stream := createObservationStream(t, core)
 	session := connectSession(t, server.ClientURL())
@@ -988,7 +988,7 @@ func TestCommandEvidencePublishesAfterHandlerReturnWithAcceptedMetadata(t *testi
 
 func TestMissingCommandResponseLetsRequestTimeOut(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	session := connectSession(t, server.ClientURL())
 	serveContext := t.Context()
@@ -1015,7 +1015,7 @@ func TestMissingCommandResponseLetsRequestTimeOut(t *testing.T) {
 
 func TestCloseWaitsForCommandHandlers(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	session := connectSession(t, server.ClientURL())
 	serveContext := t.Context()
@@ -1075,7 +1075,7 @@ func TestCloseWaitsForCommandHandlers(t *testing.T) {
 
 func TestCloseIsIdempotent(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	if err := session.Close(); err != nil {
 		t.Fatal(err)
@@ -1170,11 +1170,22 @@ func mustJSON(value bool) string {
 	return `{"value":false}`
 }
 
-func startServer(t *testing.T, port int, storeDir string) *natsserver.Server {
+func startPlainNATS(t *testing.T, port int) *natsserver.Server {
 	t.Helper()
-	server, err := natsserver.NewServer(&natsserver.Options{
-		Host: "127.0.0.1", Port: port, NoSigs: true, NoLog: true, JetStream: true, StoreDir: storeDir,
-	})
+	return startNATSServer(t, &natsserver.Options{Port: port})
+}
+
+func startFileJetStream(t *testing.T, port int, storeDir string) *natsserver.Server {
+	t.Helper()
+	return startNATSServer(t, &natsserver.Options{Port: port, JetStream: true, StoreDir: storeDir})
+}
+
+func startNATSServer(t *testing.T, options *natsserver.Options) *natsserver.Server {
+	t.Helper()
+	options.Host = "127.0.0.1"
+	options.NoSigs = true
+	options.NoLog = true
+	server, err := natsserver.NewServer(options)
 	if err != nil {
 		t.Fatal(err)
 	}

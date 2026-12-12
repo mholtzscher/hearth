@@ -17,7 +17,7 @@ import (
 
 func TestReportEntityAvailabilityRetriesOneEnvelope(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	requestIDs := make(chan string, 2)
@@ -60,7 +60,7 @@ func TestReportEntityAvailabilityRetriesOneEnvelope(t *testing.T) {
 
 func TestReportEntityAvailabilityRejectsInvalidReportsLocally(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	session := connectSession(t, server.ClientURL())
 	now := time.Now().UTC()
 	valid := EntityAvailabilityReport{
@@ -83,7 +83,7 @@ func TestReportEntityAvailabilityRejectsInvalidReportsLocally(t *testing.T) {
 
 func TestAcknowledgedAvailabilityIsNotReplayedByHeartbeat(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	startClaimAndReleaseResponders(t, core, validator)
@@ -156,7 +156,7 @@ func TestAcknowledgedAvailabilityIsNotReplayedByHeartbeat(t *testing.T) {
 
 func TestEntityAvailabilityFencingTerminatesSession(t *testing.T) {
 	t.Parallel()
-	server := startServer(t, -1, t.TempDir())
+	server := startPlainNATS(t, -1)
 	core := connectNATS(t, server.ClientURL())
 	validator := compileValidator(t)
 	if _, err := core.Subscribe(natswire.EntityAvailabilityWildcard(), func(message *natsgo.Msg) {
