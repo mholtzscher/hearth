@@ -6,9 +6,9 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/accessory"
-	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/characteristic"
-	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/service"
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/accessory"
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/characteristic"
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/service"
 )
 
 type accessoryBuilder struct {

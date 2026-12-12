@@ -1,0 +1,26 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
+// THIS FILE IS AUTO-GENERATED
+package service
+
+import (
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/characteristic"
+)
+
+const TypeSpeaker = "113"
+
+type Speaker struct {
+	*S
+
+	Mute *characteristic.Mute
+}
+
+func NewSpeaker() *Speaker {
+	s := Speaker{}
+	s.S = New(TypeSpeaker)
+
+	s.Mute = characteristic.NewMute()
+	s.AddC(s.Mute.C)
+
+	return &s
+}

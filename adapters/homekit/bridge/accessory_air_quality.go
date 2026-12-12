@@ -3,8 +3,8 @@ package homekit
 import (
 	"math"
 
-	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/characteristic"
-	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/service"
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/characteristic"
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/service"
 )
 
 // mapAirQuality combines a sensor's AQI and particulate roles into one

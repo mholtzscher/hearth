@@ -43,9 +43,9 @@ formatters:
       max-len: 120
 
   exclusions:
-    # Keep third-party HAP source outside first-party formatting and lint checks.
+    # Preserve upstream formatting in the imported HAP protocol code.
     paths:
-      - '^adapters/homekit/third_party/hap/'
+      - '^adapters/homekit/internal/hap/'
 
 linters:
   enable:
@@ -442,8 +442,9 @@ linters:
       os-temp-dir: true
 
   exclusions:
+    # The imported HAP protocol code follows upstream lint conventions.
     paths:
-      - '^adapters/homekit/third_party/hap/'
+      - '^adapters/homekit/internal/hap/'
     # Log a warning if an exclusion rule is unused.
     # Default: false
     warn-unused: true

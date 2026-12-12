@@ -13,8 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/characteristic"
-	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/service"
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/characteristic"
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/service"
 )
 
 func TestHAPWriteUsesCanonicalStateAndReturnsLocalRejections(t *testing.T) {

@@ -1,6 +1,6 @@
 package homekit
 
-import "github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/service"
+import "github.com/mholtzscher/hearth/adapters/homekit/internal/hap/service"
 
 func mapSwitch(b *accessoryBuilder) error {
 	primary := true

@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap"
-	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/accessory"
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap"
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/accessory"
 )
 
 const hapStartupLimit = 8 * time.Second

@@ -3,8 +3,8 @@ package homekit
 import (
 	"math"
 
-	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/characteristic"
-	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/service"
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/characteristic"
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/service"
 )
 
 func mapSensor(b *accessoryBuilder) error {

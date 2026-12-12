@@ -36,7 +36,7 @@ iPhone / Apple home hub
 1. **Adapter Session.** It claims an Adapter instance, reports Adapter health, and registers five Functions: `list_accessories`, `expose_device`, `unexpose_device`, `pairing_info` and `reset_pairing`. It registers no Devices or Entities.
 2. **Core client.** It reads Devices and Entities over HTTP with canonical units. It applies live State and button presses from an ephemeral JetStream consumer on observation and Entity Event Facts. It sends iPhone writes as Commands over HTTP.
 
-The HomeKit Adapter module includes a [compatibility copy](../adapters/homekit/third_party/hap/HEARTH.md) of [`github.com/brutella/hap`](https://github.com/brutella/hap) v0.0.35 (Apache-2.0). At selection time, the last upstream commit was October 2024, with open reports about bridged state synchronization and pairing listing.
+The HomeKit Adapter owns the [private Go packages in `internal/hap`](../adapters/homekit/internal/hap/HEARTH.md) that implement HAP. They derive from [`github.com/brutella/hap`](https://github.com/brutella/hap) v0.0.35 and retain its [Apache-2.0 license](../adapters/homekit/internal/hap/LICENSE). The Adapter builds these packages as part of its own module, without a separate HAP dependency. At selection time, the last upstream commit was October 2024, with open reports about bridged state synchronization and pairing listing.
 
 The process keeps one data directory that only it writes. It holds HAP pairing keys, the setup code, the exposure list, and accessory and service identifier allocations. Back up the directory with Hearth. This is an explicit exception to the stateless-companion rule, recorded in a new ADR (D1).
 
@@ -140,7 +140,7 @@ The data directory has two parts:
 
 ```text
 /var/lib/hearth-adapter-homekit/
-├── hap/            # brutella/hap FsStore: bridge identity, long-term keys, paired controllers, config version
+├── hap/            # hap.FsStore: bridge identity, long-term keys, paired controllers, config version
 └── bridge.json     # exposures, AID and service-slot allocations, setup code and setup ID
 ```
 
@@ -336,7 +336,7 @@ for an earlier one. When the limit is reached, a new batch returns `-70403`
 
 ## Accessory reloads
 
-`brutella/hap` cannot add or remove accessories while it runs. Exposure changes and rebuilds therefore stop the HAP server and start a new one with the same store. The library hashes the accessory database and increases the configuration number, which makes controllers reload it. Rebuild requests within 2 seconds are combined. During a reload, accessories show "No Response" briefly.
+The HAP server cannot add or remove accessories while it runs. Exposure changes and rebuilds therefore stop the HAP server and start a new one with the same store. The server hashes the accessory database and increases the configuration number, which makes controllers reload it. Rebuild requests within 2 seconds are combined. During a reload, accessories show "No Response" briefly.
 
 A Device or Entity that disappears from Core stays exposed with every characteristic unreachable. `list_accessories` reports it as `missing`. The bridge never removes an exposure on its own.
 
@@ -416,7 +416,7 @@ Input `{"confirm": "reset_all_homekit_pairings"}`, a required constant. Removes 
 
 ## Module interfaces and implementation shape
 
-The `bridge` package is flat, following `adapters/zigbee2mqtt/provider`. File prefixes group responsibilities, and no subpackage boundary exists without a dependency reason. Outside the compatibility copy, only `bridge` imports `github.com/mholtzscher/hearth/adapters/homekit/third_party/hap` or its subpackages for accessory construction and server lifecycle.
+The `bridge` package is flat, following `adapters/zigbee2mqtt/provider`. File prefixes group responsibilities, and no subpackage boundary exists without a dependency reason. Only `bridge` imports `github.com/mholtzscher/hearth/adapters/homekit/internal/hap` and its subpackages from outside the protocol implementation. `internal/hap` handles pairing, encrypted sessions and characteristic transport. `bridge` maps Hearth Entities to accessories, submits Commands and manages the HAP server lifecycle.
 
 ### Types
 
@@ -627,7 +627,7 @@ adapters/homekit/bridge/
 ├── accessory_sensor.go             # new
 ├── convert.go                      # new — mCel/Celsius, speed and air-quality bands
 ├── command_runner.go               # new — batches, 25 ms window, bounded background Commands, revert
-├── hap_server.go                   # new — brutella/hap lifecycle and reload
+├── hap_server.go                   # new — HAP server lifecycle and reload
 ├── health.go                       # new — serialized SetHealth
 ├── functions.go                    # new — catalog and handlers
 ├── function_schemas.go             # new — input and output schemas
@@ -646,7 +646,7 @@ README.md                           # modify — Adapter table
 mise.toml                           # modify — ko-build list
 .ko.yaml                            # modify — build entry
 .github/workflows/release.yml       # modify — ko build list
-adapters/homekit/go.mod, go.sum     # dependencies of the Adapter and its HAP copy
+adapters/homekit/go.mod, go.sum     # Adapter module dependencies
 ```
 
 `GLOSSARY.md` does not change. The existing Adapter definition, "a process translating between one configured external system and Hearth's wire protocol", covers a bridge whose external system is HomeKit.
@@ -666,7 +666,7 @@ adapters/homekit/go.mod, go.sum     # dependencies of the Adapter and its HAP co
 | D9 | Five Functions with schemas and reason codes | M | `functions.go`, `function_schemas.go` | D5, D8 | A14, A15 |
 | D10 | Guide, Function reference, README and docs index | M | `docs/guides/homekit.md`, `docs/reference/adapter-functions.md`, `README.md`, `docs/README.md` | D9 | A16 |
 | D11 | Real-device acceptance on the household iPhone and home hub, with evidence attached to the PR | M | none in the tree | D9 | A17 |
-| D12 | Fix HAP defects found during D6 to D11 in the Adapter's local compatibility copy | M to L | `adapters/homekit/third_party/hap/` | finding | A17 |
+| D12 | Fix HAP defects found during D6 to D11 in the Adapter's private protocol packages | M to L | `adapters/homekit/internal/hap/` | finding | A17 |
 
 ## Acceptance criteria
 
@@ -713,7 +713,7 @@ CI exercises the HAP lifecycle and managed characteristic boundary. An independe
 
 | Risk | Likelihood | Impact | Mitigation |
 | --- | --- | --- | --- |
-| `brutella/hap` defects in pairing management or bridged notifications | High | Pairing failures or stale tiles | A17 covers shared homes and 4-hour notifications; D12 fixes defects in the local HAP copy |
+| HAP protocol defects in pairing management or bridged notifications | High | Pairing failures or stale tiles | A17 covers shared homes and 4-hour notifications; D12 fixes defects in `internal/hap` |
 | mDNS fails across Docker, VLANs or IGMP snooping | Medium | Bridge not discoverable, or "No Response" from the hub | Host networking only; the guide documents separate mDNS and TCP checks |
 | Identifier drift loses rooms and scenes | Low | Household reconfigures Home | Persisted AIDs and slots, never reused; A4 and A17 restart checks; back up `data_dir` |
 | Losing `data_dir` | Low | Re-pair and reconfigure Home | Backup guidance; ADR records the exception |
@@ -733,7 +733,7 @@ CI exercises the HAP lifecycle and managed characteristic boundary. An independe
 | Exposure only through Functions | A YAML allowlist as well | One owner and one way to change it |
 | Explicit roles for ambiguous Entities | Name matching | Names are not identity, and a wrong guess would control the wrong Entity |
 | Prompt write success with revert | Waiting for the Command outcome | Lock and cover deadlines exceed what HomeKit will wait |
-| Restarting the HAP server on changes | Live accessory changes | The library has no live add or remove API |
+| Restarting the HAP server on changes | Live accessory changes | The HAP server has no live add or remove API |
 | An ephemeral Fact consumer plus resync | A named durable consumer | The bridge needs current State, not history; resync covers gaps without broker state |
 | A flat package | Subpackages per concern | No dependency boundary justifies a split (`CODING_STANDARDS.md`, "Justify package splits with dependency boundaries") |
 
