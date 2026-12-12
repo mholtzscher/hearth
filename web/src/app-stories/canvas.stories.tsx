@@ -58,22 +58,23 @@ export const PhoneCanvas: ApplicationStory = {
       await view.findByRole("switch", { name: "Hallway lamp power" })
     ).toHaveAttribute("aria-checked", "true");
     const panels = within(
-      canvas.getByRole("group", { name: "Workspace panels" })
+      canvas.getByRole("radiogroup", { name: "Workspace panels" })
     );
-    await expect(
-      panels.getByRole("button", { name: "Canvas" })
-    ).toHaveAttribute("aria-pressed", "true");
+    await expect(panels.getByRole("radio", { name: "Canvas" })).toHaveAttribute(
+      "aria-checked",
+      "true"
+    );
     await expect(
       canvasElement.querySelector('[data-slot="phone-bar-title"]')
     ).not.toBeVisible();
     await expectNoHorizontalOverflow(canvasElement);
     await editTitle(context, longSelectedTitle);
-    await userEvent.click(panels.getByRole("button", { name: "Conversation" }));
+    await userEvent.click(panels.getByRole("radio", { name: "Conversation" }));
     await waitFor(() =>
       expect(canvas.getByText(conversationReply)).toBeVisible()
     );
     await expectSelectedContextFits(context);
-    await userEvent.click(panels.getByRole("button", { name: "Canvas" }));
+    await userEvent.click(panels.getByRole("radio", { name: "Canvas" }));
     await expectNoHorizontalOverflow(canvasElement);
   },
 };

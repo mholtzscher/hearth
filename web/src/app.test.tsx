@@ -709,8 +709,10 @@ describe(App, () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Ask Hearth to change" })
     );
-    const panels = await bar.findByRole("group", { name: "Workspace panels" });
-    expect(within(panels).getByRole("button", { name: "Canvas" })).toBeTruthy();
+    const panels = await bar.findByRole("radiogroup", {
+      name: "Workspace panels",
+    });
+    expect(within(panels).getByRole("radio", { name: "Canvas" })).toBeTruthy();
     fireEvent.click(menu);
     const drawer = within(
       screen.getByRole("complementary", { name: "Hearth navigation" })

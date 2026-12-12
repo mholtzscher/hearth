@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { KEYBOARD_SETTLE_MS } from "../../../components/level-slider";
 import type { FieldEntity } from "../bindings/entity";
 import { useControl } from "../data/provider";
-import { KEYBOARD_SETTLE_MS } from "./brightness-slider";
 import { useRefusal } from "./command-motion";
 import type { ControlValue } from "./queue";
 

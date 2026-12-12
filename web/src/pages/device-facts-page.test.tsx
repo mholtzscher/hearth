@@ -355,24 +355,24 @@ describe(DeviceFactsPage, () => {
     });
     render(<DeviceFactsPage />, { wrapper: HearthQueryProvider });
     await screen.findByText(fixtures.targetEntityName);
-    const family = screen.getByRole("group", { name: "Family" });
-    const dispositions = screen.getByRole("group", {
+    const family = screen.getByRole("radiogroup", { name: "Family" });
+    const dispositions = screen.getByRole("radiogroup", {
       name: "Disposition (observations only)",
     });
     fireEvent.click(
-      within(dispositions).getByRole("button", { name: "Unchanged" })
+      within(dispositions).getByRole("radio", { name: "Unchanged" })
     );
     expect(
       within(dispositions)
-        .getByRole("button", { name: "Unchanged" })
-        .getAttribute("aria-pressed")
+        .getByRole("radio", { name: "Unchanged" })
+        .getAttribute("aria-checked")
     ).toBe("true");
     expect(screen.queryByText(fixtures.targetEntityName)).toBeNull();
     fireEvent.click(
-      within(family).getByRole("button", { name: "Entity events" })
+      within(family).getByRole("radio", { name: "Entity events" })
     );
-    for (const button of within(dispositions).getAllByRole("button")) {
-      expect((button as HTMLButtonElement).disabled).toBeTruthy();
+    for (const radio of within(dispositions).getAllByRole("radio")) {
+      expect((radio as HTMLButtonElement).disabled).toBeTruthy();
     }
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     await expect(
@@ -380,8 +380,8 @@ describe(DeviceFactsPage, () => {
     ).resolves.toBeTruthy();
     expect(
       within(family)
-        .getByRole("button", { name: "All" })
-        .getAttribute("aria-pressed")
+        .getByRole("radio", { name: "All" })
+        .getAttribute("aria-checked")
     ).toBe("true");
     fireEvent.change(screen.getByRole("combobox", { name: "Row cap" }), {
       target: { value: "25" },

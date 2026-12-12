@@ -171,7 +171,7 @@ describe(EntityDetailPage, () => {
     await screen.findByText("history_1");
     fireEvent.click(screen.getByRole("button", { name: "Next page" }));
     await screen.findByText("history_2");
-    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    fireEvent.click(screen.getByRole("radio", { name: "All" }));
     await screen.findByText("history_3");
     const latest = screen.getByRole("button", {
       name: "Latest / Refresh history",

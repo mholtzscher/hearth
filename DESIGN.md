@@ -585,9 +585,9 @@ track stays a pill.
 
 ### Segmented controls
 
-`SegmentedControl` from `components/segmented-control.tsx` groups toggle buttons
-from `@ui-sdk/react/toggle` under one accessible name. The button matching the
-current value has `aria-pressed="true"`. If no option matches, none is pressed.
+`SegmentedControl` presents its options as one named radio group.
+Each segment is a radio. Only the radio matching the current value is checked.
+If no option matches, none is checked.
 
 The group has one roving Tab stop. Left and Right Arrow move focus and select
 the previous or next enabled segment, wrapping at either end. Home and End

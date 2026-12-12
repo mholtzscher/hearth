@@ -24,7 +24,7 @@ type Story = StoryObj<typeof meta>;
 const selectionOf = (button: HTMLElement) => {
   const surface = button
     .closest('[data-slot="segmented-control"]')
-    ?.querySelector<HTMLElement>('[data-slot="segment-selection"]');
+    ?.querySelector<HTMLElement>('[data-slot="segmented-control-indicator"]');
   if (!surface) {
     throw new Error("The segmented control has no selection surface.");
   }
@@ -66,6 +66,7 @@ const ControlledControl = (args: ComponentProps<typeof SegmentedControl>) => {
   const [value, setValue] = useState(args.value);
   return (
     <form
+      onReset={() => setValue(args.value)}
       onSubmit={(event) => {
         event.preventDefault();
         args.onValueChange("submitted");
@@ -78,31 +79,36 @@ const ControlledControl = (args: ComponentProps<typeof SegmentedControl>) => {
 
 export const Default: Story = {
   play: async ({ canvas, userEvent, args }) => {
-    const group = within(canvas.getByRole("group", { name: "Purifier mode" }));
-    await expect(group.getByRole("button", { name: "Auto" })).toHaveAttribute(
-      "aria-pressed",
+    const group = within(
+      canvas.getByRole("radiogroup", { name: "Purifier mode" })
+    );
+    await expect(group.getByRole("radio", { name: "Auto" })).toHaveAttribute(
+      "aria-checked",
       "true"
     );
-    await expect(group.getByRole("button", { name: "Sleep" })).toHaveAttribute(
-      "aria-pressed",
+    await expect(group.getByRole("radio", { name: "Sleep" })).toHaveAttribute(
+      "aria-checked",
       "false"
     );
-    await expect(group.getByRole("button", { name: "Manual" })).toBeDisabled();
+    await expect(group.getByRole("radio", { name: "Manual" })).toBeDisabled();
     await expect(
-      getComputedStyle(group.getByRole("button", { name: "Auto" })).height
+      getComputedStyle(group.getByRole("radio", { name: "Auto" })).height
     ).toBe("32px");
-    await expectSelected(group.getByRole("button", { name: "Auto" }));
+    await expectSelected(group.getByRole("radio", { name: "Auto" }));
     await expect(
-      getComputedStyle(group.getByRole("button", { name: "Sleep" }))
+      getComputedStyle(group.getByRole("radio", { name: "Sleep" }))
         .backgroundColor
     ).toBe("rgba(0, 0, 0, 0)");
     await expect(
-      getComputedStyle(group.getByRole("button", { name: "Manual" })).opacity
+      getComputedStyle(group.getByRole("radio", { name: "Manual" })).opacity
     ).toBe("0.5");
-    await userEvent.click(group.getByRole("button", { name: "Sleep" }));
+    await userEvent.click(group.getByRole("radio", { name: "Sleep" }));
     await expect(args.onValueChange).toHaveBeenCalledWith("sleep");
-    await expect(group.getByRole("button", { name: "Auto" })).toHaveAttribute(
-      "aria-pressed",
+    await userEvent.click(group.getByRole("radio", { name: "Auto" }));
+    await expect(args.onValueChange).toHaveBeenCalledTimes(2);
+    await expect(args.onValueChange).toHaveBeenLastCalledWith("auto");
+    await expect(group.getByRole("radio", { name: "Auto" })).toHaveAttribute(
+      "aria-checked",
       "true"
     );
   },
@@ -112,7 +118,7 @@ export const Touch: Story = {
   args: { size: "touch" },
   play: async ({ canvas, userEvent, args, canvasElement }) => {
     await userEvent.tab();
-    const auto = canvas.getByRole("button", { name: "Auto" });
+    const auto = canvas.getByRole("radio", { name: "Auto" });
     await expect(auto).toHaveFocus();
     const style = getComputedStyle(auto);
     await expect(style.height).toBe("44px");
@@ -126,9 +132,9 @@ export const Touch: Story = {
     await userEvent.keyboard("{Enter}");
     await expect(args.onValueChange).toHaveBeenCalledWith("auto");
     await userEvent.keyboard("{ArrowRight}");
-    await expect(canvas.getByRole("button", { name: "Sleep" })).toHaveFocus();
+    await expect(canvas.getByRole("radio", { name: "Sleep" })).toHaveFocus();
     await expect(args.onValueChange).toHaveBeenLastCalledWith("sleep");
-    await expect(auto).toHaveAttribute("aria-pressed", "true");
+    await expect(auto).toHaveAttribute("aria-checked", "true");
     await userEvent.keyboard("{ArrowLeft}");
     await expect(auto).toHaveFocus();
     await expect(args.onValueChange).toHaveBeenCalledTimes(2);
@@ -152,24 +158,24 @@ export const Keyboard: Story = {
   },
   render: (args) => <ControlledControl {...args} />,
   play: async ({ canvas, userEvent }) => {
-    const auto = canvas.getByRole("button", { name: "Auto" });
-    const sleep = canvas.getByRole("button", { name: "Sleep" });
-    const boost = canvas.getByRole("button", { name: "Boost" });
+    const auto = canvas.getByRole("radio", { name: "Auto" });
+    const sleep = canvas.getByRole("radio", { name: "Sleep" });
+    const boost = canvas.getByRole("radio", { name: "Boost" });
     await userEvent.tab();
     await expect(sleep).toHaveFocus();
     await userEvent.keyboard("{ArrowLeft}");
     await expect(auto).toHaveFocus();
-    await expect(auto).toHaveAttribute("aria-pressed", "true");
+    await expect(auto).toHaveAttribute("aria-checked", "true");
     await expect(auto.tabIndex).toBe(0);
     await expect(sleep.tabIndex).toBe(-1);
     await userEvent.keyboard("{ArrowLeft}");
     await expect(boost).toHaveFocus();
-    await expect(boost).toHaveAttribute("aria-pressed", "true");
+    await expect(boost).toHaveAttribute("aria-checked", "true");
     await userEvent.keyboard("{ArrowRight}");
     await expect(auto).toHaveFocus();
     await userEvent.keyboard("{End}");
     await expect(boost).toHaveFocus();
-    await expect(boost).toHaveAttribute("aria-pressed", "true");
+    await expect(boost).toHaveAttribute("aria-checked", "true");
     await userEvent.keyboard("{Home}");
     await expect(auto).toHaveFocus();
     await expectSelected(auto);
@@ -177,10 +183,14 @@ export const Keyboard: Story = {
 };
 
 export const ModifiedNavigation: Story = {
-  args: { value: "" },
+  args: { value: "unmatched" },
   play: async ({ canvas, userEvent, args }) => {
     await userEvent.tab();
-    const auto = canvas.getByRole("button", { name: "Auto" });
+    const auto = canvas.getByRole("radio", { name: "Auto" });
+    await expect(auto).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect(auto).toHaveFocus();
+    await userEvent.keyboard("{ArrowUp}");
     await expect(auto).toHaveFocus();
     const prevented: string[] = [];
     for (const modifier of ["altKey", "metaKey", "ctrlKey", "shiftKey"]) {
@@ -206,14 +216,14 @@ export const DisabledSelection: Story = {
   args: { value: "manual" },
   play: async ({ canvas, userEvent, args }) => {
     await userEvent.tab();
-    await expect(canvas.getByRole("button", { name: "Auto" })).toHaveFocus();
-    const manual = canvas.getByRole("button", { name: "Manual" });
+    await expect(canvas.getByRole("radio", { name: "Auto" })).toHaveFocus();
+    const manual = canvas.getByRole("radio", { name: "Manual" });
     await expect(manual).toBeDisabled();
-    await expect(manual).toHaveAttribute("aria-pressed", "true");
+    await expect(manual).toHaveAttribute("aria-checked", "true");
     await expect(getComputedStyle(selectionOf(manual)).opacity).toBe("0.5");
     await expect(args.onValueChange).not.toHaveBeenCalled();
     await userEvent.keyboard("{End}");
-    await expect(canvas.getByRole("button", { name: "Sleep" })).toHaveFocus();
+    await expect(canvas.getByRole("radio", { name: "Sleep" })).toHaveFocus();
     await expect(args.onValueChange).toHaveBeenCalledTimes(1);
     await expect(args.onValueChange).toHaveBeenCalledWith("sleep");
   },
@@ -222,18 +232,20 @@ export const DisabledSelection: Story = {
 export const Controlled: Story = {
   render: (args) => <ControlledControl {...args} />,
   play: async ({ canvas, userEvent, args }) => {
-    await userEvent.click(canvas.getByRole("button", { name: "Sleep" }));
-    await expect(canvas.getByRole("button", { name: "Sleep" })).toHaveAttribute(
-      "aria-pressed",
+    await userEvent.tab();
+    await userEvent.keyboard("{Enter}");
+    await userEvent.click(canvas.getByRole("radio", { name: "Sleep" }));
+    await expect(canvas.getByRole("radio", { name: "Sleep" })).toHaveAttribute(
+      "aria-checked",
       "true"
     );
-    await expect(canvas.getByRole("button", { name: "Auto" })).toHaveAttribute(
-      "aria-pressed",
+    await expect(canvas.getByRole("radio", { name: "Auto" })).toHaveAttribute(
+      "aria-checked",
       "false"
     );
-    await expectSelected(canvas.getByRole("button", { name: "Sleep" }));
+    await expectSelected(canvas.getByRole("radio", { name: "Sleep" }));
     await expect(
-      getComputedStyle(canvas.getByRole("button", { name: "Auto" }))
+      getComputedStyle(canvas.getByRole("radio", { name: "Auto" }))
         .backgroundColor
     ).toBe("rgba(0, 0, 0, 0)");
     await expect(args.onValueChange).not.toHaveBeenCalled();
@@ -273,13 +285,15 @@ export const LongLabels: Story = {
     await canvasElement.ownerDocument.fonts.ready;
     const labelChecks: Promise<unknown>[] = [];
     for (const size of ["default", "touch"]) {
-      const group = within(canvas.getByRole("group", { name: `${size} mode` }));
+      const group = within(
+        canvas.getByRole("radiogroup", { name: `${size} mode` })
+      );
       for (const name of [
         "Automatic air quality monitoring",
         "Quiet night-time operation",
         "Manual fan speed control",
       ]) {
-        const button = group.getByRole("button", { name });
+        const button = group.getByRole("radio", { name });
         const label = within(button).getByText(name);
         const bounds = button.getBoundingClientRect();
         const text = label.getBoundingClientRect();
@@ -303,11 +317,11 @@ export const LongLabels: Story = {
     }
     await Promise.all(labelChecks);
     const first = within(
-      canvas.getByRole("group", { name: "default mode" })
-    ).getByRole("button", { name: "Automatic air quality monitoring" });
+      canvas.getByRole("radiogroup", { name: "default mode" })
+    ).getByRole("radio", { name: "Automatic air quality monitoring" });
     const second = within(
-      canvas.getByRole("group", { name: "touch mode" })
-    ).getByRole("button", { name: "Automatic air quality monitoring" });
+      canvas.getByRole("radiogroup", { name: "touch mode" })
+    ).getByRole("radio", { name: "Automatic air quality monitoring" });
     await userEvent.tab();
     await expect(first).toHaveFocus();
     await expect(getComputedStyle(first).outlineWidth).toBe("2px");
@@ -325,16 +339,17 @@ export const LongLabels: Story = {
 export const Disabled: Story = {
   args: { disabled: true },
   play: async ({ canvas, userEvent, args }) => {
-    const buttons = canvas.getAllByRole("button");
+    const buttons = canvas.getAllByRole("radio");
     await Promise.all(buttons.map((button) => expect(button).toBeDisabled()));
-    const selected = canvas.getByRole("button", { name: "Auto" });
-    await expect(selected).toHaveAttribute("aria-pressed", "true");
+    const selected = canvas.getByRole("radio", { name: "Auto" });
+    await expect(selected).toHaveAttribute("aria-checked", "true");
     await expectSelected(selected);
     await expect(getComputedStyle(selected).opacity).toBe("0.5");
     await expect(getComputedStyle(selectionOf(selected)).opacity).toBe("0.5");
     await expect(
-      getComputedStyle(canvas.getByRole("button", { name: "Sleep" })).opacity
+      getComputedStyle(canvas.getByRole("radio", { name: "Sleep" })).opacity
     ).toBe("0.5");
+    await userEvent.click(selected);
     await userEvent.click(buttons[1]);
     await expect(args.onValueChange).not.toHaveBeenCalled();
   },
@@ -347,7 +362,7 @@ const MODES = [
   { value: "auto", label: "Auto" },
 ];
 
-/** The selection slides between segments and fades in where nothing was selected. */
+/** The selection slides between segments and fades in and out in place. */
 export const MotionSelectionShift: Story = {
   name: "Motion · Selection shifts",
   tags: ["motion"],
@@ -358,31 +373,66 @@ export const MotionSelectionShift: Story = {
     </div>
   ),
   play: async ({ canvas, userEvent }) => {
-    const off = canvas.getByRole("button", { name: "Off" });
+    const off = canvas.getByRole("radio", { name: "Off" });
     const surface = selectionOf(off);
     await userEvent.tab();
     await expect(off).toHaveFocus();
     await expect(getComputedStyle(surface).opacity).toBe("0");
     await Promise.all(
       MODES.map(({ label }) =>
-        expect(canvas.getByRole("button", { name: label })).toHaveAttribute(
-          "aria-pressed",
+        expect(canvas.getByRole("radio", { name: label })).toHaveAttribute(
+          "aria-checked",
           "false"
         )
       )
     );
 
-    await userEvent.click(canvas.getByRole("button", { name: "Heat" }));
+    await userEvent.click(canvas.getByRole("radio", { name: "Heat" }));
     await expect(getComputedStyle(surface).transitionProperty).toBe("opacity");
-    await expectSelected(canvas.getByRole("button", { name: "Heat" }));
+    await expectSelected(canvas.getByRole("radio", { name: "Heat" }));
 
-    await userEvent.click(canvas.getByRole("button", { name: "Auto" }));
+    const auto = canvas.getByRole("radio", { name: "Auto" });
+    await userEvent.click(auto);
     const moving = getComputedStyle(surface);
     await expect(moving.transitionProperty).toBe("translate, opacity");
     await expect(moving.transitionDuration).toBe("0.24s");
-    await expectSelected(canvas.getByRole("button", { name: "Auto" }));
+    await Promise.all(
+      surface.getAnimations().map((animation) => animation.finished)
+    );
+    await expectSelected(auto);
     await expect(
-      getComputedStyle(canvas.getByRole("button", { name: "Heat" })).color
+      getComputedStyle(canvas.getByRole("radio", { name: "Heat" })).color
     ).not.toBe("rgb(196, 168, 255)");
+
+    // Seek every transition together so the delayed geometry reset is tested too.
+    auto.closest("form")?.reset();
+    const transitions = await waitFor(() => {
+      const animations = surface.getAnimations();
+      const fade = animations.find(
+        (animation) =>
+          animation instanceof CSSTransition &&
+          animation.transitionProperty === "opacity"
+      );
+      if (!fade?.effect) {
+        throw new Error(
+          "Clearing the selection did not start an opacity fade."
+        );
+      }
+      const midpoint = Number(fade.effect.getComputedTiming().endTime) / 2;
+      for (const animation of animations) {
+        animation.pause();
+        animation.currentTime = midpoint;
+      }
+      return animations;
+    });
+    await expect(canvas.queryByRole("radio", { checked: true })).toBeNull();
+    const opacity = Number(getComputedStyle(surface).opacity);
+    await expect(opacity).toBeGreaterThan(0);
+    await expect(opacity).toBeLessThan(1);
+    await expectSelectionOn(auto);
+    for (const transition of transitions) {
+      transition.play();
+    }
+    await waitFor(() => expect(getComputedStyle(surface).opacity).toBe("0"));
   },
 };

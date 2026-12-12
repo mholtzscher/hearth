@@ -31,7 +31,7 @@ const NEXT_CURSOR = "page/1+=";
 // Existing debug-column contracts remain available in the explicit Table layout.
 const render = (ui: ReactElement) => {
   const result = baseRender(ui, { wrapper: HearthQueryProvider });
-  fireEvent.click(screen.getByRole("button", { name: "Table" }));
+  fireEvent.click(screen.getByRole("radio", { name: "Table" }));
   return result;
 };
 

@@ -1136,18 +1136,18 @@ describe("dashboard workspace", () => {
     expect(router.state.location.pathname).toBe("/");
     expect(
       screen
-        .getByRole("button", { name: "Conversation" })
-        .getAttribute("aria-pressed")
+        .getByRole("radio", { name: "Conversation" })
+        .getAttribute("aria-checked")
     ).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: "Canvas" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Canvas" }));
     fireEvent.click(
       screen.getByRole("button", { name: "Ask Hearth to change" })
     );
     await waitFor(() =>
       expect(
         screen
-          .getByRole("button", { name: "Conversation" })
-          .getAttribute("aria-pressed")
+          .getByRole("radio", { name: "Conversation" })
+          .getAttribute("aria-checked")
       ).toBe("true")
     );
     expect(document.activeElement).toBe(screen.getByLabelText("Ask Hearth"));
@@ -1194,16 +1194,14 @@ describe("dashboard workspace", () => {
     );
     const chip = screen.getByRole("group", { name: "Selected view" });
     expect(chip.textContent).toBe("Warm house");
-    fireEvent.click(screen.getByRole("button", { name: "Conversation" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Conversation" }));
     fireEvent.click(
       within(chip).getByRole("button", {
         name: "Show selected view: Warm house",
       })
     );
     expect(
-      screen
-        .getByRole("button", { name: "Canvas" })
-        .getAttribute("aria-pressed")
+      screen.getByRole("radio", { name: "Canvas" }).getAttribute("aria-checked")
     ).toBe("true");
     await waitFor(() =>
       expect(document.activeElement).toBe(

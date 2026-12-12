@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -241,9 +242,10 @@ describe(BoundThermostat, () => {
     expect(
       screen.getByText("Setting heat to 21.5 °C…").textContent
     ).toBeTruthy();
-    expect(screen.getByRole("group", { name: "Mode" }).tagName).toBe(
-      "FIELDSET"
-    );
+    const mode = screen.getByRole("radiogroup", { name: "Mode" });
+    expect(
+      within(mode).getByRole("radio", { name: "Heat", checked: true })
+    ).toBeTruthy();
     expect(screen.queryByRole("combobox", { name: "Fan" })).toBeNull();
   });
 

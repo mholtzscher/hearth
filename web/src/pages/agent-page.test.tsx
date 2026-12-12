@@ -1448,7 +1448,7 @@ describe("agent page", () => {
     ).toBe(" in canvas");
     expect(screen.queryByRole("region", { name: "View canvas" })).toBeNull();
     expect(
-      screen.queryByRole("group", { name: "Workspace panels" })
+      screen.queryByRole("radiogroup", { name: "Workspace panels" })
     ).toBeNull();
     expect(
       within(screen.getByRole("log")).getByText("Hello home")
@@ -1484,7 +1484,7 @@ describe("agent page", () => {
     );
     const canvas = await screen.findByRole("region", { name: "View canvas" });
     expect(
-      screen.getByRole("group", { name: "Workspace panels" })
+      screen.getByRole("radiogroup", { name: "Workspace panels" })
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Showing in canvas" }));
     expect(screen.queryByRole("dialog")).toBeNull();

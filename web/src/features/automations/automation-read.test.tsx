@@ -116,7 +116,7 @@ describe("Automation read views", () => {
     setup();
     render(<AutomationCard document={readAutomationDocument(definition)} />);
     await screen.findByRole("button", { name: "Inspect child Entry lights" });
-    fireEvent.click(screen.getByRole("button", { name: "Steps" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Steps" }));
     const [stack] = screen.getAllByLabelText("Step stack sequence");
     expect(stack.tagName).toBe("OL");
     expect(
@@ -132,7 +132,7 @@ describe("Automation read views", () => {
     setup();
     render(<AutomationCard document={readAutomationDocument(definition)} />);
     await screen.findByRole("button", { name: "Inspect child Entry lights" });
-    fireEvent.click(screen.getByRole("button", { name: "Steps" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Steps" }));
     const [stack] = screen.getAllByLabelText("Step stack sequence");
     const [entityLink] = within(stack).getAllByRole("link", {
       name: "Hall sensor (Hallway multisensor)",
@@ -155,8 +155,8 @@ describe("Automation read views", () => {
     setup();
     render(<AutomationCard document={readAutomationDocument(definition)} />);
     await screen.findByRole("button", { name: "Inspect child Entry lights" });
-    fireEvent.click(screen.getByRole("button", { name: "Steps" }));
-    fireEvent.click(screen.getByRole("button", { name: "Sentence" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Steps" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Sentence" }));
     expect(
       screen.getAllByLabelText("Sentence sequence")[0].textContent
     ).toContain('"level":9007199254740993');

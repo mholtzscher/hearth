@@ -10,10 +10,10 @@ import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { KEYBOARD_SETTLE_MS } from "../../../components/level-slider";
 import type { FieldEntity } from "../bindings/entity";
 import { BoundDevice } from "../cards/device/device";
 import { ViewDataProvider } from "../data/provider";
-import { KEYBOARD_SETTLE_MS } from "./brightness-slider";
 
 const at = "2026-11-13T10:00:00Z";
 const settable = { state: {}, operations: { set: {} } };
@@ -199,7 +199,7 @@ describe("Light color picker", () => {
       entity("colorhs", { active: false, hue: 205, saturation: 80 }),
     ]);
     const picker = open();
-    fireEvent.click(within(picker).getByRole("button", { name: "Color" }));
+    fireEvent.click(within(picker).getByRole("radio", { name: "Color" }));
     await act(() => vi.advanceTimersByTimeAsync(20_000));
     expect(core.posts).toHaveLength(0);
     expect(
@@ -337,7 +337,7 @@ describe("Light color picker", () => {
       entity("colorhs", { active: false, hue: 359, saturation: 100 }),
     ]);
     const picker = open();
-    fireEvent.click(within(picker).getByRole("button", { name: "Color" }));
+    fireEvent.click(within(picker).getByRole("radio", { name: "Color" }));
     const hue = within(picker).getByRole("slider", { name: "Hue" });
     for (const value of ["0", "1", "2"]) {
       fireEvent.change(hue, { target: { value } });
@@ -388,12 +388,12 @@ describe("Light color picker", () => {
       entity("colorhs", { active: false, hue: 200, saturation: 80 }),
     ]);
     const picker = open();
-    fireEvent.click(within(picker).getByRole("button", { name: "Color" }));
+    fireEvent.click(within(picker).getByRole("radio", { name: "Color" }));
     fireEvent.change(within(picker).getByRole("slider", { name: "Hue" }), {
       target: { value: "210" },
     });
     await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
-    fireEvent.click(within(picker).getByRole("button", { name: "White" }));
+    fireEvent.click(within(picker).getByRole("radio", { name: "White" }));
     submit(picker, "Set white");
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(
@@ -487,7 +487,7 @@ describe("Light color picker", () => {
     const picker = open();
     expect(picker.getAttribute("aria-modal")).toBe("true");
     expect(picker.dataset.placement).toBe("bottom");
-    expect(within(picker).queryByRole("button", { name: "Color" })).toBeNull();
+    expect(within(picker).queryByRole("radio", { name: "Color" })).toBeNull();
   });
 
   it("places the wheel beside On and leaves the swatch passive", async () => {
@@ -542,7 +542,7 @@ describe("Light color picker", () => {
       { target: { value: "250" } }
     );
     submit(picker, "Set white");
-    fireEvent.click(within(picker).getByRole("button", { name: "Color" }));
+    fireEvent.click(within(picker).getByRole("radio", { name: "Color" }));
     fireEvent.change(within(picker).getByRole("slider", { name: "Hue" }), {
       target: { value: "210" },
     });
@@ -579,7 +579,7 @@ describe("Light color picker", () => {
       { target: { value: "250" } }
     );
     submit(picker, "Set white");
-    fireEvent.click(within(picker).getByRole("button", { name: "Color" }));
+    fireEvent.click(within(picker).getByRole("radio", { name: "Color" }));
     fireEvent.change(within(picker).getByRole("slider", { name: "Hue" }), {
       target: { value: "210" },
     });
@@ -651,8 +651,8 @@ describe("Light color picker", () => {
     );
     expect(
       within(screen.getByRole("dialog"))
-        .getByRole("button", { name: "Color" })
-        .getAttribute("aria-pressed")
+        .getByRole("radio", { name: "Color" })
+        .getAttribute("aria-checked")
     ).toBe("true");
   });
 
