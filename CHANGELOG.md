@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.39.0](https://github.com/mholtzscher/hearth/compare/v0.38.0...v0.39.0) (2026-12-12)
+
+
+### Features
+
+* **web:** isolate Core reads and recover failed routes without losing drafts ([#585](https://github.com/mholtzscher/hearth/issues/585)) ([b0fbeee](https://github.com/mholtzscher/hearth/commit/b0fbeee4fe173252b65c93dff465df38378b333e))
+
+
+### Bug Fixes
+
+* report the release version instead of a hard-coded 0.1.0 ([#568](https://github.com/mholtzscher/hearth/issues/568)) ([599c33c](https://github.com/mholtzscher/hearth/commit/599c33c6650dad7ce43113a8a22cee1c2228bd36)), closes [#562](https://github.com/mholtzscher/hearth/issues/562)
+
 ## [0.38.0](https://github.com/mholtzscher/hearth/compare/v0.37.0...v0.38.0) (2026-12-11)
 
 
