@@ -54,6 +54,9 @@ func TestEffectsCheckPowerAtDispatchWithoutImplicitTurnOn(t *testing.T) {
 		if err := <-effectDone; err != nil {
 			t.Fatal(err)
 		}
+		if got := accepted.result(); got != "accepted" {
+			t.Fatalf("effect after power on = %q, want accepted", got)
+		}
 		request := nextLightFrame(t, peer)
 		if !request.GetHasEffect() || request.GetEffect() != "Fast Pulse" || request.GetHasState() ||
 			request.GetHasBrightness() {
@@ -64,6 +67,12 @@ func TestEffectsCheckPowerAtDispatchWithoutImplicitTurnOn(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
+		linked := callsOfKind(session.snapshot(), "linked")
+		if len(linked) != 2 || linked[0].linkedTo != "power_on" || linked[0].observation.EntityID != power ||
+			linked[1].linkedTo != "effect_after_on" || linked[1].observation.EntityID != effect ||
+			string(linked[1].observation.Value) != `"Fast Pulse"` {
+			t.Fatalf("expected power then Fast Pulse evidence for their respective commands, got %+v", linked)
+		}
 
 		_, powerDone = command(t, instance, session, power, "power_off", `{"value":false}`)
 		synctest.Wait()

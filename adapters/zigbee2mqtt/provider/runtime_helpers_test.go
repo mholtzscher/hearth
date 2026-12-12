@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
 type runtimeRecorder struct {
@@ -124,14 +125,24 @@ func (session *fakeSession) PublishObservation(
 	return "obs-test", nil
 }
 
-func (session *fakeSession) publishLinked(
+type fakeEvidence struct {
+	session *fakeSession
+	command adapter.CommandEvidence
+}
+
+func (evidence fakeEvidence) PublishObservation(
 	ctx context.Context,
 	observation adapter.Observation,
 ) (adapter.ObservationID, error) {
+	session := evidence.session
 	if session.publishHook != nil {
 		if err := session.publishHook(ctx, observation, true); err != nil {
 			return "obs-linked", err
 		}
+	}
+	// Make successful command evidence visible before the session signals completion.
+	if _, err := evidence.command.PublishObservation(ctx, observation); err != nil {
+		return "obs-linked", err
 	}
 	session.mutex.Lock()
 	session.linked = append(session.linked, observation)
@@ -154,15 +165,6 @@ func (session *fakeSession) PublishEntityEvent(
 	session.mutex.Unlock()
 	session.recorder.add("entity-event")
 	return "evt-test", nil
-}
-
-type fakeEvidence struct{ session *fakeSession }
-
-func (evidence fakeEvidence) PublishObservation(
-	ctx context.Context,
-	observation adapter.Observation,
-) (adapter.ObservationID, error) {
-	return evidence.session.publishLinked(ctx, observation)
 }
 
 type fakeDialer struct {
@@ -248,47 +250,54 @@ func (connection *fakeConnection) emit(topic string, payload []byte, retained bo
 	connection.receive(mqttMessage{Topic: topic, Payload: payload, Retained: retained, ReceivedAt: receivedAt})
 }
 
+// Keep MQTT, response and session evidence on one timeline. The SDK fake
+// enforces single response ownership; the session owns linked publication hooks.
 type fakeResponder struct {
-	mutex       sync.Mutex
-	recorder    *runtimeRecorder
-	evidence    adapter.CommandEvidence
-	acceptErr   error
-	accepted    int
-	rejected    int
-	unavailable int
+	adaptertest.Responder
+
+	session   *fakeSession
+	acceptErr error
 }
 
-func newFakeResponder(recorder *runtimeRecorder, session *fakeSession) *fakeResponder {
-	return &fakeResponder{recorder: recorder, evidence: fakeEvidence{session: session}}
+func newFakeResponder(session *fakeSession) *fakeResponder {
+	return &fakeResponder{session: session}
 }
 
 func (responder *fakeResponder) Accept() (adapter.CommandEvidence, error) {
-	responder.mutex.Lock()
-	responder.accepted++
-	err := responder.acceptErr
-	evidence := responder.evidence
-	responder.mutex.Unlock()
-	responder.recorder.add("accept")
+	command, err := responder.Responder.Accept()
 	if err != nil {
 		return nil, err
 	}
-	return evidence, nil
+	responder.session.recorder.add("accept")
+	if responder.acceptErr != nil {
+		return nil, responder.acceptErr
+	}
+	return fakeEvidence{session: responder.session, command: command}, nil
 }
 
-func (responder *fakeResponder) Reject(string) error {
-	responder.mutex.Lock()
-	responder.rejected++
-	responder.mutex.Unlock()
-	responder.recorder.add("reject")
-	return nil
+func (responder *fakeResponder) requireLinkedEntity(t *testing.T, entityID string) {
+	t.Helper()
+	linked := responder.Observations()
+	if len(linked) != 1 || linked[0].EntityID != entityID {
+		t.Fatalf("command evidence = %#v, want one Observation for %s", linked, entityID)
+	}
 }
 
-func (responder *fakeResponder) RejectUnavailable(string) error {
-	responder.mutex.Lock()
-	responder.unavailable++
-	responder.mutex.Unlock()
-	responder.recorder.add("unavailable")
-	return nil
+func (responder *fakeResponder) Reject(message string) error {
+	responder.session.recorder.add("reject")
+	return responder.Responder.Reject(message)
+}
+
+func (responder *fakeResponder) RejectUnavailable(message string) error {
+	responder.session.recorder.add("unavailable")
+	return responder.Responder.RejectUnavailable(message)
+}
+
+func requireNoResponse(t *testing.T, responder *adaptertest.Responder) {
+	t.Helper()
+	if attempts := responder.Attempts(); len(attempts) != 0 {
+		t.Fatalf("unexpected response attempts: %+v", attempts)
+	}
 }
 
 func newRuntimeAdapter(t *testing.T, session *fakeSession, dialer mqttDialer) *Adapter {
@@ -373,6 +382,17 @@ func commandReadyAdapterFor(
 ) (*Adapter, *runtimeCoordinator, *fakeConnection, runtimeDevice) {
 	t.Helper()
 	z2m := newRuntimeAdapter(t, session, &fakeDialer{})
+	coordinator, connection, device := activateCommandFixture(t, z2m, recorder, fixture)
+	return z2m, coordinator, connection, device
+}
+
+func activateCommandFixture(
+	t *testing.T,
+	z2m *Adapter,
+	recorder *runtimeRecorder,
+	fixture string,
+) (*runtimeCoordinator, *fakeConnection, runtimeDevice) {
+	t.Helper()
 	coordinator := startCoordinator(t, z2m)
 	connection := newFakeConnection(recorder)
 	device := mustDiscoveredFixtureDevice(t, fixture)
@@ -410,7 +430,7 @@ func commandReadyAdapterFor(
 	if result.err != nil {
 		t.Fatal(result.err)
 	}
-	return z2m, coordinator, connection, runtime
+	return coordinator, connection, runtime
 }
 
 func publishState(

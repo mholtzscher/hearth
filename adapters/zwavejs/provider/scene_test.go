@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 	contractenumeventv1 "github.com/mholtzscher/hearth/sdk/entitytypes/enumeventv1"
 )
 
@@ -344,12 +345,10 @@ func TestRuntimePublishesSceneEntityEvents(t *testing.T) {
 		commandFixture(sceneEntityID("scene_001"), "{\"value\":true}", deadline),
 		responder,
 	)
-	if err := <-result; err != nil {
+	if err := awaitCommandHandler(t, result); err != nil {
 		t.Fatalf("scene Command result: %v", err)
 	}
-	if _, rejected, _ := responderCounts(responder); rejected != 1 {
-		t.Fatalf("scene Command rejections = %d, want 1", rejected)
-	}
+	responder.RequireResponse(t, adaptertest.Rejected)
 }
 
 func TestRuntimeScenePublishesNothingForOtherFrames(t *testing.T) {

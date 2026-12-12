@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
 const (
@@ -673,73 +674,66 @@ func (session *runtimeSession) lastAvailability(
 	return adapter.EntityAvailabilityReport{}, false
 }
 
-// linkedEvidence is the CommandEvidence one attempt retains.
-type linkedEvidence struct{ session *runtimeSession }
+// linkedEvidence records only successful Session publications on the accepting Command.
+type linkedEvidence struct {
+	session *runtimeSession
+	command adapter.CommandEvidence
+}
 
 func (evidence linkedEvidence) PublishObservation(
 	ctx context.Context,
 	observation adapter.Observation,
 ) (adapter.ObservationID, error) {
-	return evidence.session.publishLinked(ctx, observation)
+	id, err := evidence.session.publishLinked(ctx, observation)
+	if err != nil {
+		return id, err
+	}
+	_, err = evidence.command.PublishObservation(ctx, observation)
+	return id, err
 }
 
-// fakeResponder is a Responder that refuses a second response, so a test can assert exactly one Hearth response per
-// Command.
+// fakeResponder records every attempt with the SDK while routing accepted evidence through the runtime Session.
 type fakeResponder struct {
-	recorder  *runtimeRecorder
-	mutex     sync.Mutex
-	evidence  adapter.CommandEvidence
-	accepted  int
-	rejected  int
-	responded int
+	adaptertest.Responder
+
+	recorder *runtimeRecorder
+	session  *runtimeSession
 }
 
 func newFakeResponder(recorder *runtimeRecorder, session *runtimeSession) *fakeResponder {
-	return &fakeResponder{recorder: recorder, evidence: linkedEvidence{session: session}}
+	return &fakeResponder{recorder: recorder, session: session}
 }
 
 func (responder *fakeResponder) Accept() (adapter.CommandEvidence, error) {
-	responder.mutex.Lock()
-	defer responder.mutex.Unlock()
-	if responder.responded > 0 {
-		return nil, adapter.ErrAlreadyResponded
+	command, err := responder.Responder.Accept()
+	if err != nil {
+		return nil, err
 	}
-	responder.responded++
-	responder.accepted++
 	responder.recorder.add("response:accepted")
-	return responder.evidence, nil
+	return linkedEvidence{session: responder.session, command: command}, nil
 }
 
-func (responder *fakeResponder) Reject(string) error {
-	responder.mutex.Lock()
-	defer responder.mutex.Unlock()
-	if responder.responded > 0 {
-		return adapter.ErrAlreadyResponded
+func (responder *fakeResponder) Reject(message string) error {
+	if err := responder.Responder.Reject(message); err != nil {
+		return err
 	}
-	responder.responded++
-	responder.rejected++
 	responder.recorder.add("response:rejected")
 	return nil
 }
 
-func (responder *fakeResponder) RejectUnavailable(string) error {
-	responder.mutex.Lock()
-	defer responder.mutex.Unlock()
-	if responder.responded > 0 {
-		return adapter.ErrAlreadyResponded
+func (responder *fakeResponder) RejectUnavailable(message string) error {
+	if err := responder.Responder.RejectUnavailable(message); err != nil {
+		return err
 	}
-	responder.responded++
-	responder.rejected++
-	responder.recorder.add("response:rejected")
+	responder.recorder.add("response:unavailable")
 	return nil
 }
 
-// responderCounts reports how many accept responses, reject responses, and total responses one responder produced. A
-// Command must produce exactly one response.
-func responderCounts(responder *fakeResponder) (int, int, int) {
-	responder.mutex.Lock()
-	defer responder.mutex.Unlock()
-	return responder.accepted, responder.rejected, responder.responded
+func (responder *fakeResponder) requireNoResponse(t *testing.T) {
+	t.Helper()
+	if attempts := responder.Attempts(); len(attempts) != 0 {
+		t.Fatalf("response attempts = %+v, want none", attempts)
+	}
 }
 
 // setValueCall records one correlated node.set_value request.

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 	contractnumericsettingv1 "github.com/mholtzscher/hearth/sdk/entitytypes/numericsettingv1"
 )
 
@@ -87,7 +88,7 @@ func plugTranslate(
 		context.Background(),
 		commandRoute{entityID: "entity-" + key, entity: byKey[key]},
 		command,
-		newFakeResponder(&runtimeRecorder{}, newFakeSession(&runtimeRecorder{})),
+		&adaptertest.Responder{},
 	)
 }
 
@@ -412,12 +413,11 @@ func TestCapturedSmartPlugPowerCommand(t *testing.T) {
 		{parameters: `{"value":true}`, payload: `{"state":"ON"}`, value: true},
 		{parameters: `{"value":false}`, payload: `{"state":"OFF"}`, value: false},
 	} {
-		recorder := &runtimeRecorder{}
 		payload, planned, err := translateCommand(
 			context.Background(),
 			route,
 			testCommand("entity-power", test.parameters),
-			newFakeResponder(recorder, newFakeSession(recorder)),
+			&adaptertest.Responder{},
 		)
 		if err != nil {
 			t.Fatal(err)
@@ -438,12 +438,11 @@ func TestCapturedSmartPlugPowerCommand(t *testing.T) {
 	if err != nil || len(captured) != 1 {
 		t.Fatalf("captured power report did not decode: %#v, err %v", captured, err)
 	}
-	recorder := &runtimeRecorder{}
 	_, planned, err := translateCommand(
 		context.Background(),
 		route,
 		testCommand("entity-power", `{"value":true}`),
-		newFakeResponder(recorder, newFakeSession(recorder)),
+		&adaptertest.Responder{},
 	)
 	if err != nil {
 		t.Fatal(err)

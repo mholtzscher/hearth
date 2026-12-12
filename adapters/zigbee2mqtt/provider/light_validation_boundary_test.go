@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
 // This test protects Hearth-range command rejection through the translator:
@@ -23,13 +25,15 @@ func TestLightBrightnessCommandRejectsOutOfRangeBeforePublish(t *testing.T) {
 				session,
 				"bridge-devices-color-dual.json",
 			)
+			responder := &adaptertest.Responder{}
 			if err := z2m.HandleCommand(
 				context.Background(),
 				testCommand(entityByKey(device, "brightness").entityID, parameters),
-				newFakeResponder(recorder, session),
+				responder,
 			); err == nil {
 				t.Fatal("out-of-range brightness command was accepted")
 			}
+			requireNoResponse(t, responder)
 			connection.mutex.Lock()
 			defer connection.mutex.Unlock()
 			if len(connection.published) != 0 {
@@ -56,13 +60,15 @@ func TestLightColorTempCommandRejectsOutOfRangeBeforePublish(t *testing.T) {
 				session,
 				"bridge-devices-color-dual.json",
 			)
+			responder := &adaptertest.Responder{}
 			if err := z2m.HandleCommand(
 				context.Background(),
 				testCommand(entityByKey(device, "colortemp").entityID, parameters),
-				newFakeResponder(recorder, session),
+				responder,
 			); err == nil {
 				t.Fatal("out-of-range color-temperature command was accepted")
 			}
+			requireNoResponse(t, responder)
 			connection.mutex.Lock()
 			defer connection.mutex.Unlock()
 			if len(connection.published) != 0 {

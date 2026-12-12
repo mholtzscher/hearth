@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest/scripted"
 )
 
@@ -52,15 +53,17 @@ func TestThermostatCommandAppliesState(t *testing.T) {
 				t.Fatal(err)
 			}
 			attachOne(t, runtime, "hallway-thermostat", "thermostat", "ent_thermostat")
-			responder := session.dispatch(
+			responder := dispatch(
 				context.Background(),
 				runtime,
 				"ent_thermostat",
 				tc.operation,
 				json.RawMessage(tc.parameters),
 			)
-			if !responder.accepted || len(session.linked) != 1 {
-				t.Fatalf("response = %+v; linked = %+v", responder, session.linked)
+			responder.RequireResponse(t, adaptertest.Accepted)
+			linked := responder.Observations()
+			if len(linked) != 1 {
+				t.Fatalf("linked = %+v, want one observation", linked)
 			}
 			want := map[string]any{"mode": "heat", "activity": "idle", "current_temperature": float64(18500),
 				"target_temperature": float64(19000), "current_humidity": float64(42)}
@@ -71,11 +74,11 @@ func TestThermostatCommandAppliesState(t *testing.T) {
 			maps.Copy(want, changes)
 			var got map[string]any
 			if decodeErr := json.Unmarshal(
-				session.linked[0].Value,
+				linked[0].Value,
 				&got,
 			); decodeErr != nil ||
 				!reflect.DeepEqual(got, want) {
-				t.Fatalf("linked state = %s, want %+v: %v", session.linked[0].Value, want, decodeErr)
+				t.Fatalf("linked state = %s, want %+v: %v", linked[0].Value, want, decodeErr)
 			}
 		})
 	}
@@ -102,16 +105,18 @@ func TestThermostatCommandRejectsInvalidParametersAndUnsupportedOperations(t *te
 			}
 			attachOne(t, runtime, "hallway-thermostat", "thermostat", "ent_thermostat")
 			before := string(runtime.Snapshot()[0].Current)
-			responder := session.dispatch(
+			responder := dispatch(
 				context.Background(),
 				runtime,
 				"ent_thermostat",
 				tc.operation,
 				json.RawMessage(tc.parameters),
 			)
-			if responder.accepted || responder.rejected == "" || len(session.linked) != 0 ||
-				string(runtime.Snapshot()[0].Current) != before {
-				t.Fatalf("invalid command mutated state or was accepted: %+v", responder)
+			reason := responder.RequireResponse(t, adaptertest.Rejected)
+			linked := responder.Observations()
+			after := string(runtime.Snapshot()[0].Current)
+			if reason == "" || len(linked) != 0 || after != before {
+				t.Fatalf("invalid command: reason = %q, linked = %+v, state = %s -> %s", reason, linked, before, after)
 			}
 		})
 	}
@@ -130,14 +135,16 @@ func TestThermostatCommandCanPublishUnchangedState(t *testing.T) {
 	}
 	attachOne(t, runtime, "hallway-thermostat", "thermostat", "ent_thermostat")
 	before := string(runtime.Snapshot()[0].Current)
-	responder := session.dispatch(
+	responder := dispatch(
 		context.Background(),
 		runtime,
 		"ent_thermostat",
 		"set_target",
 		json.RawMessage(`{"temperature":21000}`),
 	)
-	if !responder.accepted || len(session.linked) != 1 || string(session.linked[0].Value) != before {
-		t.Fatalf("unchanged command response = %+v, observations = %+v", responder, session.linked)
+	responder.RequireResponse(t, adaptertest.Accepted)
+	linked := responder.Observations()
+	if len(linked) != 1 || string(linked[0].Value) != before {
+		t.Fatalf("unchanged command observations = %+v, want [%s]", linked, before)
 	}
 }

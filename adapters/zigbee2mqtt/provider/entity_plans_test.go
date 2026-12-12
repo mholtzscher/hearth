@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
 var errTestInvalid = errors.New("invalid test State")
@@ -332,7 +333,7 @@ func TestMultiPropertyCommandPlansEveryProperty(t *testing.T) {
 		context.Background(),
 		route,
 		testCommand("entity-combo", `{}`),
-		newFakeResponder(&runtimeRecorder{}, newFakeSession(&runtimeRecorder{})),
+		&adaptertest.Responder{},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -385,13 +386,12 @@ func TestRelayPowerUsesDiscoveredScalars(t *testing.T) {
 	); err == nil || present {
 		t.Fatalf("relay accepted undiscovered scalar: present=%t, err=%v", present, err)
 	}
-	recorder := &runtimeRecorder{}
 	route := commandRoute{entityID: "entity-power", entity: runtimeEntity{plan: plan}}
 	payload, planned, err := translateCommand(
 		context.Background(),
 		route,
 		testCommand("entity-power", `{"value":true}`),
-		newFakeResponder(recorder, newFakeSession(recorder)),
+		&adaptertest.Responder{},
 	)
 	if err != nil {
 		t.Fatal(err)

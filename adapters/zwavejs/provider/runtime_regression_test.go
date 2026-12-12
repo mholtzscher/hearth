@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
 // Pre-activation Event overflow must terminate the incoming generation, not just the active one. Otherwise, the
@@ -212,9 +213,7 @@ func TestRuntimeUnrelatedValueAddedKeepsCommandsOnTheActiveConnection(t *testing
 		), responder); err != nil {
 			t.Fatalf("Command after unrelated Value addition: %v", err)
 		}
-		if accepted, rejected, total := responderCounts(responder); accepted != 1 || rejected != 0 || total != 1 {
-			t.Fatalf("Command responses = %d/%d/%d, want 1/0/1", accepted, rejected, total)
-		}
+		responder.RequireResponse(t, adaptertest.Accepted)
 		if got := len(first.recordedSetCalls()); got != 1 {
 			t.Fatalf("writes on original connection = %d, want 1", got)
 		}

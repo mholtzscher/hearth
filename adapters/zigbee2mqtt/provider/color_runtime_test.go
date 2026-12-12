@@ -7,6 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 	contractcolorhsv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colorhsv1"
 	contractcolortempv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colortempv1"
 	contractcolorxyv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colorxyv1"
@@ -54,7 +55,7 @@ func TestColorXYCommandExactPayloadAndRefresh(t *testing.T) {
 		}
 		return publishState(ctx, z2m, device, echoColorState(string(payload)), time.Now().UTC())
 	}
-	responder := newFakeResponder(recorder, session)
+	responder := newFakeResponder(session)
 	if err := z2m.HandleCommand(
 		context.Background(),
 		testCommand(entityByKey(device, "colorxy").entityID, `{"x":3125,"y":3291}`),
@@ -62,7 +63,8 @@ func TestColorXYCommandExactPayloadAndRefresh(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	// The satisfying set echo links before the mandatory get is published,
+	responder.RequireResponse(t, adaptertest.Accepted)
+	// The satisfying set echo can link before the mandatory get is published,
 	// so wait for both the link and the refresh publication.
 	waitFor(t, func() bool {
 		session.mutex.Lock()
@@ -80,7 +82,7 @@ func TestColorXYCommandExactPayloadAndRefresh(t *testing.T) {
 		publications[1].payload != `{"color":""}` {
 		t.Fatalf("MQTT publications = %#v", publications)
 	}
-	if responder.accepted != 1 || string(session.linked[0].Value) != `{"active":true,"x":3125,"y":3291}` ||
+	if string(session.linked[0].Value) != `{"active":true,"x":3125,"y":3291}` ||
 		session.linked[0].EntityID != entityByKey(device, "colorxy").entityID {
 		t.Fatalf("responder=%#v linked=%#v", responder, session.linked)
 	}
@@ -99,7 +101,7 @@ func TestColorHSCommandExactPayloadAndRefresh(t *testing.T) {
 		}
 		return publishState(ctx, z2m, device, echoColorState(string(payload)), time.Now().UTC())
 	}
-	responder := newFakeResponder(recorder, session)
+	responder := newFakeResponder(session)
 	if err := z2m.HandleCommand(
 		context.Background(),
 		testCommand(entityByKey(device, "colorhs").entityID, `{"hue":120,"saturation":80}`),
@@ -107,6 +109,7 @@ func TestColorHSCommandExactPayloadAndRefresh(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	responder.RequireResponse(t, adaptertest.Accepted)
 	waitFor(t, func() bool {
 		session.mutex.Lock()
 		defer session.mutex.Unlock()
@@ -145,13 +148,15 @@ func TestColorCommandValidationRejectsBeforePublish(t *testing.T) {
 			recorder := &runtimeRecorder{}
 			session := newFakeSession(recorder)
 			z2m, _, connection, device := commandReadyAdapterFor(t, recorder, session, "bridge-devices-color-dual.json")
+			responder := &adaptertest.Responder{}
 			if err := z2m.HandleCommand(
 				context.Background(),
 				testCommand(entityByKey(device, test.entity).entityID, test.parameters),
-				newFakeResponder(recorder, session),
+				responder,
 			); err == nil {
 				t.Fatal("invalid color command was accepted")
 			}
+			requireNoResponse(t, responder)
 			connection.mutex.Lock()
 			defer connection.mutex.Unlock()
 			if len(connection.published) != 0 {
@@ -186,7 +191,7 @@ func TestColorHSCommandIgnoresWrongModeAndLinksOnActive(t *testing.T) {
 			}
 			return nil
 		}
-		responder := newFakeResponder(recorder, session)
+		responder := newFakeResponder(session)
 		result := make(chan error, 1)
 		go func() {
 			result <- z2m.HandleCommand(
@@ -203,6 +208,7 @@ func TestColorHSCommandIgnoresWrongModeAndLinksOnActive(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("handler did not return after acceptance")
 		}
+		responder.RequireResponse(t, adaptertest.Accepted)
 		// Wait drains every runtime effect started before the handler returned,
 		// including a link a wrong-mode match could start after its result.
 		synctest.Wait()
@@ -259,7 +265,7 @@ func TestColorTempCommandRequiresActiveModeReport(t *testing.T) {
 			}
 			return nil
 		}
-		responder := newFakeResponder(recorder, session)
+		responder := newFakeResponder(session)
 		if err := z2m.HandleCommand(
 			context.Background(),
 			testCommand(entityByKey(device, "colortemp").entityID, `{"value":370}`),
@@ -267,6 +273,7 @@ func TestColorTempCommandRequiresActiveModeReport(t *testing.T) {
 		); err != nil {
 			t.Fatal(err)
 		}
+		responder.RequireResponse(t, adaptertest.Accepted)
 		// Wait drains every runtime effect started before the handler returned,
 		// including a link a wrong-mode match could start after its result.
 		synctest.Wait()
@@ -327,9 +334,10 @@ func TestColorCommandLeavesRetainedReportOrdinary(t *testing.T) {
 		return nil
 	}
 	command := testCommand(entityByKey(device, "colorxy").entityID, `{"x":3125,"y":3291}`)
+	responder := newFakeResponder(session)
 	result := make(chan error, 1)
 	go func() {
-		result <- z2m.HandleCommand(context.Background(), command, newFakeResponder(recorder, session))
+		result <- z2m.HandleCommand(context.Background(), command, responder)
 	}()
 	<-setStarted
 	var attempt *commandAttempt
@@ -363,6 +371,7 @@ func TestColorCommandLeavesRetainedReportOrdinary(t *testing.T) {
 	if err = <-result; err != nil {
 		t.Fatal(err)
 	}
+	responder.RequireResponse(t, adaptertest.Accepted)
 	// The live report still links after the retained one stayed ordinary.
 	if publishErr := publishState(
 		context.Background(),
@@ -387,7 +396,7 @@ func TestColorModeEntityHasNoCommandRoute(t *testing.T) {
 	recorder := &runtimeRecorder{}
 	session := newFakeSession(recorder)
 	z2m, _, connection, device := commandReadyAdapterFor(t, recorder, session, "bridge-devices-color-dual.json")
-	responder := newFakeResponder(recorder, session)
+	responder := newFakeResponder(session)
 	if err := z2m.HandleCommand(
 		context.Background(),
 		testCommand(entityByKey(device, "colormode").entityID, `{"operation":"set"}`),
@@ -395,9 +404,7 @@ func TestColorModeEntityHasNoCommandRoute(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if responder.unavailable != 1 || responder.accepted != 0 {
-		t.Fatalf("responder=%#v", responder)
-	}
+	responder.RequireResponse(t, adaptertest.Unavailable)
 	connection.mutex.Lock()
 	defer connection.mutex.Unlock()
 	if len(connection.published) != 0 {
@@ -415,16 +422,14 @@ func TestColorCommandTimesOutWithoutReports(t *testing.T) {
 		session := newFakeSession(recorder)
 		z2m, _, connection, device := commandReadyAdapterFor(t, recorder, session, "bridge-devices-color-dual.json")
 		connection.onPublish = func(context.Context, *fakeConnection, string, []byte) error { return nil }
-		responder := newFakeResponder(recorder, session)
+		responder := newFakeResponder(session)
 		command := testCommand(entityByKey(device, "colorxy").entityID, `{"x":3125,"y":3291}`)
 		deadline := time.Now().Add(2 * time.Second)
 		command.Deadline = deadline.UTC().Format(time.RFC3339Nano)
 		if err := z2m.HandleCommand(context.Background(), command, responder); err != nil {
 			t.Fatal(err)
 		}
-		if responder.accepted != 1 {
-			t.Fatalf("accepted = %d", responder.accepted)
-		}
+		responder.RequireResponse(t, adaptertest.Accepted)
 		if !time.Now().Before(deadline) {
 			t.Fatal("command was not accepted before its deadline")
 		}
@@ -488,14 +493,18 @@ func TestColorCommandsForSameIEEEStaySerialized(t *testing.T) {
 		{entity: "colorxy", parameters: `{"x":3125,"y":3291}`},
 		{entity: "colorhs", parameters: `{"hue":120,"saturation":80}`},
 	}
-	for _, command := range commands {
+	responders := make([]*fakeResponder, len(commands))
+	for i, command := range commands {
+		responder := newFakeResponder(session)
+		responders[i] = responder
 		if err := z2m.HandleCommand(
 			context.Background(),
 			testCommand(entityByKey(device, command.entity).entityID, command.parameters),
-			newFakeResponder(recorder, session),
+			responder,
 		); err != nil {
 			t.Fatalf("command %s: %v", command.entity, err)
 		}
+		responder.RequireResponse(t, adaptertest.Accepted)
 	}
 	waitFor(t, func() bool {
 		session.mutex.Lock()
@@ -504,6 +513,9 @@ func TestColorCommandsForSameIEEEStaySerialized(t *testing.T) {
 		defer connection.mutex.Unlock()
 		return len(session.linked) == len(commands) && len(connection.published) == 2*len(commands)
 	})
+	for i, responder := range responders {
+		responder.requireLinkedEntity(t, entityByKey(device, commands[i].entity).entityID)
+	}
 	connection.mutex.Lock()
 	defer connection.mutex.Unlock()
 	var setPayloads []string
@@ -583,7 +595,7 @@ func TestColorUnsupportedRepresentationHasNoRoute(t *testing.T) {
 	if entityByKey(device, "colorhs").entityID != "" {
 		t.Fatal("XY-only bulb planned an HS Entity")
 	}
-	responder := newFakeResponder(recorder, session)
+	responder := newFakeResponder(session)
 	if err := z2m.HandleCommand(
 		context.Background(),
 		testCommand("entity-colorhs", `{"hue":120,"saturation":80}`),
@@ -591,9 +603,7 @@ func TestColorUnsupportedRepresentationHasNoRoute(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if responder.unavailable != 1 || responder.accepted != 0 {
-		t.Fatalf("responder=%#v", responder)
-	}
+	responder.RequireResponse(t, adaptertest.Unavailable)
 	connection.mutex.Lock()
 	defer connection.mutex.Unlock()
 	if len(connection.published) != 0 {
@@ -617,7 +627,7 @@ func TestColorMatcherRejectsForeignSemantics(t *testing.T) {
 			context.Background(),
 			"entity-test",
 			testCommand("entity-test", parameters),
-			newFakeResponder(&runtimeRecorder{}, newFakeSession(&runtimeRecorder{})),
+			&adaptertest.Responder{},
 		)
 		if err != nil {
 			t.Fatal(err)
@@ -663,7 +673,7 @@ func TestColorEndpointCommandUsesDiscoveredProperties(t *testing.T) {
 		echo = echo[:len(echo)-1] + `,"color_mode_left":"xy"}`
 		return publishState(ctx, z2m, device, echo, time.Now().UTC())
 	}
-	responder := newFakeResponder(recorder, session)
+	responder := newFakeResponder(session)
 	if err := z2m.HandleCommand(
 		context.Background(),
 		testCommand(entityByKey(device, "colorxy-ep1").entityID, `{"x":3125,"y":3291}`),
@@ -671,6 +681,7 @@ func TestColorEndpointCommandUsesDiscoveredProperties(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	responder.RequireResponse(t, adaptertest.Accepted)
 	waitFor(t, func() bool {
 		session.mutex.Lock()
 		defer session.mutex.Unlock()

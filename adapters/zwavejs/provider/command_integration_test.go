@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
 // startScriptedAdapter runs one Adapter over the production WebSocket client against a scripted server, so a regression
@@ -105,7 +107,7 @@ func TestCommandSlowPollAtDeadlineKeepsTheGenerationHealthy(t *testing.T) {
 	}
 
 	// Let the absolute deadline pass while that poll is still outstanding.
-	time.Sleep(max(time.Until(deadline), 0) + 100*time.Millisecond)
+	time.Sleep(time.Until(deadline))
 
 	secondResponder := newFakeResponder(recorder, session)
 	second := submitCommand(
@@ -118,10 +120,12 @@ func TestCommandSlowPollAtDeadlineKeepsTheGenerationHealthy(t *testing.T) {
 		t.Fatalf("second Command error = %v, want the generation to still serve Commands", err)
 	}
 	awaitSignal(t, secondPollRead, "the generation to keep polling")
-	waitFor(t, "second linked evidence", func() bool { return len(session.recordedLinked()) == 1 })
-	time.Sleep(testQuietPeriod)
+	waitFor(t, "second Command evidence", func() bool { return len(secondResponder.Observations()) > 0 })
+	requireCommandEvidence(t, responder.Observations(), entityID)
+	requireCommandEvidence(t, secondResponder.Observations(), entityID, "40")
 	assertHealthyGeneration(t, session)
-	assertSingleAcceptance(t, responder, secondResponder)
+	responder.RequireResponse(t, adaptertest.Accepted)
+	secondResponder.RequireResponse(t, adaptertest.Accepted)
 }
 
 // scriptLatePollAnswerThenSecondCommand leaves the first accepted Command's poll unanswered past its deadline and
@@ -186,17 +190,20 @@ func TestCommandLateAnswerToAnAbandonedPollIsIgnored(t *testing.T) {
 	}
 	// The script read the second Command's set request before it answered the abandoned poll, and it answered that poll
 	// before the second Command's result, so reaching this evidence proves the late answer was processed and ignored.
-	waitFor(t, "the second linked evidence", func() bool { return len(session.recordedLinked()) == 1 })
+	waitFor(t, "second Command evidence", func() bool { return len(secondResponder.Observations()) > 0 })
+	requireCommandEvidence(t, firstResponder.Observations(), entityID)
+	requireCommandEvidence(t, secondResponder.Observations(), entityID, "40")
 
 	if got, want := linkedValues(session.recordedLinked()), []string{"40"}; !equalStrings(got, want) {
 		t.Fatalf("linked values = %v, want only the answered poll %v", got, want)
 	}
 	assertHealthyGeneration(t, session)
-	assertSingleAcceptance(t, firstResponder, secondResponder)
+	firstResponder.RequireResponse(t, adaptertest.Accepted)
+	secondResponder.RequireResponse(t, adaptertest.Accepted)
 }
 
 // scriptPollRejectionThenSecondCommand rejects the first poll and then serves a second Command on the same generation.
-func scriptPollRejectionThenSecondCommand(session *scriptedSession) {
+func scriptPollRejectionThenSecondCommand(session *scriptedSession, recordSecondSet func()) {
 	if !session.completeHandshake() {
 		return
 	}
@@ -217,6 +224,7 @@ func scriptPollRejectionThenSecondCommand(session *scriptedSession) {
 	if !ok {
 		return
 	}
+	recordSecondSet()
 	session.replySuccess(secondSet.messageID(), setValueSuccessResult())
 	secondPoll, ok := awaitScriptedCommand(session, commandPollValue)
 	if !ok {
@@ -230,16 +238,21 @@ func scriptPollRejectionThenSecondCommand(session *scriptedSession) {
 // deadline without losing the connection.
 func TestCommandUpstreamPollRejectionKeepsTheGenerationHealthy(t *testing.T) {
 	t.Parallel()
-	server := startScriptedServer(t, scriptPollRejectionThenSecondCommand)
+	secondSet := make(chan time.Time, 1)
+	recordSecondSet := sync.OnceFunc(func() { secondSet <- time.Now() })
+	server := startScriptedServer(t, func(session *scriptedSession) {
+		scriptPollRejectionThenSecondCommand(session, recordSecondSet)
+	})
 	session, recorder, zwave := startScriptedAdapter(t, server)
 	waitForRoutesActivated(t, session)
 
 	entityID := routeEntityID(testNodeID, "brightness")
 	firstResponder := newFakeResponder(recorder, session)
+	deadline := time.Now().Add(350 * time.Millisecond)
 	first := submitCommand(
 		t,
 		zwave,
-		commandFixture(entityID, `{"value":40}`, time.Now().Add(350*time.Millisecond)),
+		commandFixture(entityID, `{"value":40}`, deadline),
 		firstResponder,
 	)
 	if err := awaitCommandHandler(t, first); err != nil {
@@ -254,17 +267,22 @@ func TestCommandUpstreamPollRejectionKeepsTheGenerationHealthy(t *testing.T) {
 		secondResponder,
 	)
 	select {
-	case err := <-second:
-		t.Fatalf("second Command advanced past rejected poll before deadline: %v", err)
-	case <-time.After(100 * time.Millisecond):
+	case at := <-secondSet:
+		if at.Before(deadline) {
+			t.Fatalf("second write arrived %v before the rejected poll's deadline", deadline.Sub(at))
+		}
+	case <-time.After(harnessTimeout):
+		t.Fatal("second write never arrived")
 	}
 	if err := awaitCommandHandler(t, second); err != nil {
 		t.Fatalf("second Command error: %v", err)
 	}
-	waitFor(t, "second linked evidence", func() bool { return len(session.recordedLinked()) == 1 })
-	time.Sleep(testQuietPeriod)
+	waitFor(t, "second Command evidence", func() bool { return len(secondResponder.Observations()) > 0 })
+	requireCommandEvidence(t, firstResponder.Observations(), entityID)
+	requireCommandEvidence(t, secondResponder.Observations(), entityID, "40")
 	assertHealthyGeneration(t, session)
-	assertSingleAcceptance(t, firstResponder, secondResponder)
+	firstResponder.RequireResponse(t, adaptertest.Accepted)
+	secondResponder.RequireResponse(t, adaptertest.Accepted)
 }
 
 // scriptSetValueRejectionThenSecondCommand rejects the first node.set_value and then serves a second Command on the
@@ -302,7 +320,7 @@ func TestCommandUpstreamSetValueRejectionKeepsTheGenerationHealthy(t *testing.T)
 	waitForRoutesActivated(t, session)
 
 	entityID := routeEntityID(testNodeID, "brightness")
-	rejectedResponder := &recordingRejectionResponder{}
+	rejectedResponder := newFakeResponder(recorder, session)
 	rejected := submitCommand(
 		t,
 		zwave,
@@ -312,12 +330,7 @@ func TestCommandUpstreamSetValueRejectionKeepsTheGenerationHealthy(t *testing.T)
 	if err := awaitCommandHandler(t, rejected); err != nil {
 		t.Fatalf("rejected Command error = %v, want a plain rejection", err)
 	}
-	if rejectedResponder.rejected != 1 || rejectedResponder.unavailable != 0 {
-		t.Fatalf(
-			"rejected Command responses = rejected %d unavailable %d, want a deterministic rejection",
-			rejectedResponder.rejected, rejectedResponder.unavailable,
-		)
-	}
+	rejectedResponder.RequireResponse(t, adaptertest.Rejected)
 
 	secondResponder := newFakeResponder(recorder, session)
 	second := submitCommand(
@@ -329,11 +342,9 @@ func TestCommandUpstreamSetValueRejectionKeepsTheGenerationHealthy(t *testing.T)
 	if err := awaitCommandHandler(t, second); err != nil {
 		t.Fatalf("second Command error = %v, want the generation to keep serving", err)
 	}
-	waitFor(t, "second linked evidence", func() bool { return len(session.recordedLinked()) == 1 })
-	time.Sleep(testQuietPeriod)
+	waitFor(t, "second Command evidence", func() bool { return len(secondResponder.Observations()) > 0 })
+	requireCommandEvidence(t, rejectedResponder.Observations(), entityID)
+	requireCommandEvidence(t, secondResponder.Observations(), entityID, "40")
 	assertHealthyGeneration(t, session)
-	accepted, rejectedCount, total := responderCounts(secondResponder)
-	if accepted != 1 || rejectedCount != 0 || total != 1 {
-		t.Fatalf("second Command responses = %d/%d/%d, want a single acceptance", accepted, rejectedCount, total)
-	}
+	secondResponder.RequireResponse(t, adaptertest.Accepted)
 }

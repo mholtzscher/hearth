@@ -13,6 +13,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
 // This test protects the captured relay proof Device and fails on hard-coded
@@ -128,12 +130,11 @@ func TestCapturedRelayPlugCommandTranslation(t *testing.T) {
 		{parameters: `{"value":true}`, payload: `{"state":"ON"}`, value: true},
 		{parameters: `{"value":false}`, payload: `{"state":"OFF"}`, value: false},
 	} {
-		recorder := &runtimeRecorder{}
 		payload, planned, err := translateCommand(
 			context.Background(),
 			route,
 			testCommand("entity-power", test.parameters),
-			newFakeResponder(recorder, newFakeSession(recorder)),
+			&adaptertest.Responder{},
 		)
 		if err != nil {
 			t.Fatal(err)

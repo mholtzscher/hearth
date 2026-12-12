@@ -3,11 +3,13 @@ package zigbee2mqtt //nolint:testpackage // Command tests exercise the private r
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
 // This test protects the asynchronous boundary: /set must receive PUBACK and acceptance must publish before the handler
@@ -44,7 +46,7 @@ func TestCommandReturnsAfterSetAndAcceptBeforeRefreshOrEvidence(t *testing.T) {
 		return nil
 	}
 
-	responder := newFakeResponder(recorder, session)
+	responder := newFakeResponder(session)
 	result := make(chan error, 1)
 	go func() {
 		result <- z2m.HandleCommand(
@@ -61,9 +63,7 @@ func TestCommandReturnsAfterSetAndAcceptBeforeRefreshOrEvidence(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("handler waited for /get")
 	}
-	if responder.accepted != 1 {
-		t.Fatalf("accepted = %d", responder.accepted)
-	}
+	responder.RequireResponse(t, adaptertest.Accepted)
 	select {
 	case <-getStarted:
 	case <-time.After(time.Second):
@@ -105,7 +105,7 @@ func TestCommandClaimsEarlyMatchExactlyOnceAfterAccept(t *testing.T) {
 		}
 		return nil
 	}
-	responder := newFakeResponder(recorder, session)
+	responder := newFakeResponder(session)
 	if err := z2m.HandleCommand(
 		context.Background(),
 		testCommand(device.entities[0].entityID, `{"value":true}`),
@@ -113,6 +113,7 @@ func TestCommandClaimsEarlyMatchExactlyOnceAfterAccept(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	responder.RequireResponse(t, adaptertest.Accepted)
 	waitFor(t, func() bool {
 		session.mutex.Lock()
 		defer session.mutex.Unlock()
@@ -122,6 +123,9 @@ func TestCommandClaimsEarlyMatchExactlyOnceAfterAccept(t *testing.T) {
 		session.observations[0].EntityID != device.entities[1].entityID {
 		t.Fatalf("linked=%#v ordinary=%#v", session.linked, session.observations)
 	}
+	waitFor(t, func() bool {
+		return indexOf(recorder.snapshot(), "linked-observation", 0) >= 0
+	})
 	events := recorder.snapshot()
 	assertOrdered(
 		t,
@@ -151,7 +155,7 @@ func TestBrightnessCommandUsesNearestNativeLevelAndActualState(t *testing.T) {
 		}
 		return nil
 	}
-	responder := newFakeResponder(recorder, session)
+	responder := newFakeResponder(session)
 	if err := z2m.HandleCommand(
 		context.Background(),
 		testCommand(device.entities[1].entityID, `{"value":25}`),
@@ -159,6 +163,7 @@ func TestBrightnessCommandUsesNearestNativeLevelAndActualState(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	responder.RequireResponse(t, adaptertest.Accepted)
 	waitFor(t, func() bool {
 		session.mutex.Lock()
 		defer session.mutex.Unlock()
@@ -196,7 +201,7 @@ func TestColorTempCommandPassesThroughAndRequiresExactReport(t *testing.T) {
 			return nil
 		}
 	}
-	responder := newFakeResponder(recorder, session)
+	responder := newFakeResponder(session)
 	if err := z2m.HandleCommand(
 		context.Background(),
 		testCommand(device.entities[2].entityID, `{"value":370}`),
@@ -204,6 +209,7 @@ func TestColorTempCommandPassesThroughAndRequiresExactReport(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	responder.RequireResponse(t, adaptertest.Accepted)
 	waitFor(t, func() bool {
 		session.mutex.Lock()
 		defer session.mutex.Unlock()
@@ -218,8 +224,7 @@ func TestColorTempCommandPassesThroughAndRequiresExactReport(t *testing.T) {
 		publications[1].payload != `{"color_temp":""}` || publications[1].qos != mqttQoS || publications[1].retained {
 		t.Fatalf("MQTT publications = %#v", publications)
 	}
-	if responder.accepted != 1 ||
-		string(session.observations[0].Value) != `{"active":true,"value":369}` ||
+	if string(session.observations[0].Value) != `{"active":true,"value":369}` ||
 		string(session.observations[1].Value) != `"color_temp"` ||
 		string(session.observations[2].Value) != `"color_temp"` ||
 		string(session.linked[0].Value) != `{"active":true,"value":370}` ||
@@ -286,9 +291,10 @@ func TestCommandLeavesIneligibleStateOrdinary(t *testing.T) {
 				return nil
 			}
 			command := testCommand(device.entities[0].entityID, `{"value":true}`)
+			responder := newFakeResponder(session)
 			result := make(chan error, 1)
 			go func() {
-				result <- z2m.HandleCommand(context.Background(), command, newFakeResponder(recorder, session))
+				result <- z2m.HandleCommand(context.Background(), command, responder)
 			}()
 			<-setStarted
 			var attempt *commandAttempt
@@ -328,6 +334,7 @@ func TestCommandLeavesIneligibleStateOrdinary(t *testing.T) {
 			if err = <-result; err != nil {
 				t.Fatal(err)
 			}
+			responder.RequireResponse(t, adaptertest.Accepted)
 			waitFor(t, func() bool {
 				session.mutex.Lock()
 				defer session.mutex.Unlock()
@@ -379,7 +386,7 @@ func TestCommandSetFailureRejectsAndFallsBack(t *testing.T) {
 		}
 		return nil
 	}
-	responder := newFakeResponder(recorder, session)
+	responder := newFakeResponder(session)
 	if err := z2m.HandleCommand(
 		context.Background(),
 		testCommand(device.entities[0].entityID, `{"value":true}`),
@@ -392,10 +399,11 @@ func TestCommandSetFailureRejectsAndFallsBack(t *testing.T) {
 		defer session.mutex.Unlock()
 		return len(session.observations) == 1
 	})
-	if responder.unavailable != 1 || responder.accepted != 0 || len(session.linked) != 0 {
+	responder.RequireResponse(t, adaptertest.Unavailable)
+	if len(session.linked) != 0 {
 		t.Fatalf("responder=%#v ordinary=%#v linked=%#v", responder, session.observations, session.linked)
 	}
-	missing := newFakeResponder(recorder, session)
+	missing := newFakeResponder(session)
 	if err := z2m.HandleCommand(
 		context.Background(),
 		testCommand(device.entities[0].entityID, `{"value":true}`),
@@ -403,9 +411,7 @@ func TestCommandSetFailureRejectsAndFallsBack(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if missing.unavailable != 1 || missing.accepted != 0 {
-		t.Fatalf("route remained dispatchable after /set failure: %#v", missing)
-	}
+	missing.RequireResponse(t, adaptertest.Unavailable)
 	cause := context.Cause(connectionContext)
 	if cause == nil || !strings.Contains(cause.Error(), "set PUBACK failed") {
 		t.Fatalf("connection cancellation cause = %v", cause)
@@ -417,10 +423,10 @@ func TestCommandGetFailureStillAllowsNaturalMatch(t *testing.T) {
 	t.Parallel()
 	recorder := &runtimeRecorder{}
 	session := newFakeSession(recorder)
-	z2m, _, connection, device := commandReadyAdapter(t, recorder, session)
-	connection.onPublish = func(context.Context, *fakeConnection, string, []byte) error {
-		return nil
-	}
+	handler := newCaptureHandler()
+	z2m := newCaptureAdapter(t, session, handler, &fakeDialer{})
+	_, connection, device := activateCommandFixture(t, z2m, recorder, "bridge-devices-3rcb01057z.json")
+	responder := newFakeResponder(session)
 	connection.onPublish = func(_ context.Context, _ *fakeConnection, topic string, _ []byte) error {
 		if strings.HasSuffix(topic, "/get") {
 			return errors.New("refresh PUBACK failed")
@@ -430,10 +436,14 @@ func TestCommandGetFailureStillAllowsNaturalMatch(t *testing.T) {
 	if err := z2m.HandleCommand(
 		context.Background(),
 		testCommand(device.entities[0].entityID, `{"value":true}`),
-		newFakeResponder(recorder, session),
+		responder,
 	); err != nil {
 		t.Fatal(err)
 	}
+	responder.RequireResponse(t, adaptertest.Accepted)
+	waitForCapture(t, handler, func() bool {
+		return handler.count(slog.LevelWarn, "adapter.command_refresh_failed") == 1
+	})
 	if err := publishState(context.Background(), z2m, device, `{"state":"ON"}`, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}

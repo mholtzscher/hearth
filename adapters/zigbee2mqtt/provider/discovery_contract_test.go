@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 	contractcolorhsv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colorhsv1"
 	contractcolortempv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colortempv1"
 	contractcolorxyv1 "github.com/mholtzscher/hearth/sdk/entitytypes/colorxyv1"
@@ -65,10 +66,9 @@ func contractTranslate(t *testing.T, plan entityPlan, operation, parameters stri
 		t.Fatalf("unknown contract operation %q", operation)
 	}
 	route := commandRoute{entityID: "entity-test", entity: runtimeEntity{plan: plan, entityID: "entity-test"}}
-	payload, planned, err := translateCommand(
-		context.Background(), route, command,
-		newFakeResponder(&runtimeRecorder{}, newFakeSession(&runtimeRecorder{})),
-	)
+	responder := &adaptertest.Responder{}
+	payload, planned, err := translateCommand(context.Background(), route, command, responder)
+	requireNoResponse(t, responder)
 	if err != nil {
 		t.Fatalf("contract translate %s %s failed: %v", operation, parameters, err)
 	}
@@ -381,21 +381,22 @@ func TestDiscoveryContractLightCommands(t *testing.T) {
 	// Out-of-range values, off-choice options, fractional startup, and the
 	// wrong effect operation are rejected before MQTT.
 	for _, testCase := range []struct {
-		name       string
-		key        string
-		operation  string
-		parameters string
-		bulb       bool
+		name        string
+		key         string
+		operation   string
+		parameters  string
+		bulb        bool
+		localReject bool
 	}{
-		{"brightness out of range", "brightness", "set", `{"value":101}`, false},
-		{"colortemp out of range", "colortemp", "set", `{"value":1}`, false},
-		{"xy out of range", "colorxy", "set", `{"x":10001,"y":3291}`, false},
-		{"hs out of range", "colorhs", "set", `{"hue":400,"saturation":80}`, false},
-		{"startup fractional", "startupcolortemp", "set", `{"mode":"value","value":250.5}`, true},
-		{"startup out of range", "startupcolortemp", "set", `{"mode":"value","value":141}`, true},
-		{"behavior off choices", "poweronbehavior", "set", `{"value":"turbo"}`, true},
-		{"effect off values", "effect", "trigger", `{"name":"party"}`, true},
-		{"effect wrong operation", "effect", "set", `{"name":"breathe"}`, true},
+		{"brightness out of range", "brightness", "set", `{"value":101}`, false, false},
+		{"colortemp out of range", "colortemp", "set", `{"value":1}`, false, false},
+		{"xy out of range", "colorxy", "set", `{"x":10001,"y":3291}`, false, false},
+		{"hs out of range", "colorhs", "set", `{"hue":400,"saturation":80}`, false, false},
+		{"startup fractional", "startupcolortemp", "set", `{"mode":"value","value":250.5}`, true, true},
+		{"startup out of range", "startupcolortemp", "set", `{"mode":"value","value":141}`, true, false},
+		{"behavior off choices", "poweronbehavior", "set", `{"value":"turbo"}`, true, false},
+		{"effect off values", "effect", "trigger", `{"name":"party"}`, true, false},
+		{"effect wrong operation", "effect", "set", `{"name":"breathe"}`, true, false},
 	} {
 		plans := byKey
 		if testCase.bulb {
@@ -409,10 +410,15 @@ func TestDiscoveryContractLightCommands(t *testing.T) {
 		if testCase.operation == "trigger" {
 			command = testTriggerCommand("entity-test", testCase.parameters)
 		}
-		_, _, translateErr := translateCommand(context.Background(), route, command,
-			newFakeResponder(&runtimeRecorder{}, newFakeSession(&runtimeRecorder{})))
+		responder := &adaptertest.Responder{}
+		_, _, translateErr := translateCommand(context.Background(), route, command, responder)
 		if translateErr == nil {
 			t.Fatalf("contract accepted %s, want rejection", testCase.name)
+		}
+		if testCase.localReject {
+			responder.RequireResponse(t, adaptertest.Rejected)
+		} else {
+			requireNoResponse(t, responder)
 		}
 	}
 }
@@ -562,11 +568,12 @@ func TestDiscoveryContractPlugCommands(t *testing.T) {
 		if testCase.operation == "trigger" {
 			command = testTriggerCommand("entity-test", testCase.parameters)
 		}
-		_, _, translateErr := translateCommand(context.Background(), route, command,
-			newFakeResponder(&runtimeRecorder{}, newFakeSession(&runtimeRecorder{})))
+		responder := &adaptertest.Responder{}
+		_, _, translateErr := translateCommand(context.Background(), route, command, responder)
 		if translateErr == nil {
 			t.Fatalf("contract accepted %s, want rejection", testCase.name)
 		}
+		requireNoResponse(t, responder)
 	}
 }
 
