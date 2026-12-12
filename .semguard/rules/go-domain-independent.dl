@@ -1,0 +1,13 @@
+% Keep HTTP, MCP, NATS, and SQLite implementations out of the Devices and Automations domain packages.
+domain_implementation(File, Spec, Line) :-
+    hearth_import(File, Spec, Line),
+    matchesRegex(File, "^internal/modules/devices/[^/]+[.]go$"),
+    matchesRegex(Spec, "^github[.]com/mholtzscher/hearth/internal/modules/devices/(httpapi|mcpapi|nats|sqlite)(/|$)").
+
+domain_implementation(File, Spec, Line) :-
+    hearth_import(File, Spec, Line),
+    matchesRegex(File, "^internal/modules/automations/[^/]+[.]go$"),
+    matchesRegex(Spec, "^github[.]com/mholtzscher/hearth/internal/modules/automations/(httpapi|mcpapi|nats|sqlite)(/|$)").
+
+domain_implementation(File, Spec, Line),
+notEndsWith(File, "_test.go")

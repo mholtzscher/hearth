@@ -1,0 +1,4 @@
+% Shared components must not import feature-owned code.
+ts:import_kind(File, Spec, Target, _),
+startsWith(File, "web/src/components/"),
+startsWith(Target, "web/src/features/")

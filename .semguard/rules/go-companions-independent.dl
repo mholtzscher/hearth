@@ -1,0 +1,4 @@
+% Use the SDK or shared process helpers instead of importing Core into adapters, the simulator, or internal/process.
+hearth_import(File, Spec, Line),
+matchesRegex(File, "^(adapters/[^/]+|simulator|internal/process)/"),
+notMatchesRegex(Spec, "^github[.]com/mholtzscher/hearth/(sdk|internal/process|adapters|simulator|tests/journeys)(/|$)")

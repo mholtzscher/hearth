@@ -4,6 +4,7 @@
 
 - When calling the `Agent` tool, always specify `agent` explicitly (including `"general-purpose"`) so its configured model and thinking settings are honored.
 
+- For each lasting engineering decision, consider Semguard rules for deterministic import or source constraints, advisory prompts for judgment calls, tests for observable behavior, and agent instructions for required approvals. Combine them where useful without duplicating existing checks.
 - For focused formatting, generation, module tidying, linting, testing, and vetting, always use the mise tasks below instead of invoking the underlying tools directly.
 - When adding or changing tests, reviewing test boundaries, or choosing validation scope, read [docs/guides/testing.md](docs/guides/testing.md).
 - For dashboard UI development, story authoring, or browser component verification, read [docs/guides/storybook.md](docs/guides/storybook.md) and start this checkout's managed server with `mise run storybook-start`; it writes the MCP endpoint to the ignored `.opencode/opencode.json`. Use the `hearth-storybook` MCP server to discover existing components and verify the affected stories.
@@ -28,6 +29,7 @@
 | Format Go files                | `mise run --skip-deps format`         |
 | Regenerate checked-in code     | `mise run --skip-deps generate`       |
 | Lint                           | `mise run --skip-deps lint`           |
+| Test and run Semguard rules    | `mise run semguard`                   |
 | Tidy module metadata           | `mise run --skip-deps tidy`           |
 | Test                          | `mise run --skip-deps test`           |
 | Vet                            | `mise run --skip-deps vet`            |

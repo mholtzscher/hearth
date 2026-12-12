@@ -1,0 +1,3 @@
+% Use public UI SDK entry points instead of package roots or Core internals.
+ts:import_kind(File, Spec, _, _),
+matchesRegex(Spec, "^@ui-sdk/(react|core|core/internal(/.*)?)$")

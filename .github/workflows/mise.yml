@@ -13,6 +13,15 @@ env:
   MISE_JOBS: 1
 
 jobs:
+  semguard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: github:leostera/semguard
+      - run: mise run --skip-tools semguard
+
   matrix:
     runs-on: ubuntu-latest
     outputs:

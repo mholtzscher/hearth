@@ -1,0 +1,4 @@
+% Import UI SDK agent values only in .test.ts or .test.tsx files.
+ts:import_kind(File, Spec, _, value),
+matchesRegex(Spec, "^@ui-sdk/(core|react)/agent$"),
+notMatchesRegex(File, "[.]test[.]tsx?$")

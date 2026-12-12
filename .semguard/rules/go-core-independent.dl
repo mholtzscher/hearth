@@ -1,0 +1,4 @@
+% Keep Core and shared process helpers independent of vendor adapters, the simulator, and journey tests.
+hearth_import(File, Spec, Line),
+matchesRegex(File, "^(cmd/|contracts/|internal/|[^/]+[.]go$)"),
+matchesRegex(Spec, "^github[.]com/mholtzscher/hearth/(adapters|simulator|tests/journeys)(/|$)")

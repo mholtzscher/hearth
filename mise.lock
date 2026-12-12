@@ -91,6 +91,52 @@ checksum_source = "mise-versions"
 url = "https://github.com/pressly/goose/releases/download/v3.29.0/goose_windows_x86_64.exe"
 url_api = "https://api.github.com/repos/pressly/goose/releases/assets/631395877"
 
+[[tools."github:leostera/semguard"]]
+version = "0.8"
+backend = "github:leostera/semguard"
+
+[tools."github:leostera/semguard"."platforms.linux-arm64"]
+checksum = "sha256:9ebc3874ebe8a658a9ab9bea1c306ee28a204e84416726c51e4f1320927aff4f"
+url = "https://github.com/leostera/semguard/releases/download/v0.8/semguard-aarch64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/leostera/semguard/releases/assets/846024797"
+provenance = "github-attestations"
+
+[tools."github:leostera/semguard"."platforms.linux-arm64-musl"]
+checksum = "sha256:9ebc3874ebe8a658a9ab9bea1c306ee28a204e84416726c51e4f1320927aff4f"
+url = "https://github.com/leostera/semguard/releases/download/v0.8/semguard-aarch64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/leostera/semguard/releases/assets/846024797"
+provenance = "github-attestations"
+
+[tools."github:leostera/semguard"."platforms.linux-x64"]
+checksum = "sha256:6767ea85fa9f48759029c7905f77a1cff9ac4d7bb482cd35b6e538631a7fca15"
+url = "https://github.com/leostera/semguard/releases/download/v0.8/semguard-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/leostera/semguard/releases/assets/846024891"
+provenance = "github-attestations"
+
+[tools."github:leostera/semguard"."platforms.linux-x64-musl"]
+checksum = "sha256:6767ea85fa9f48759029c7905f77a1cff9ac4d7bb482cd35b6e538631a7fca15"
+url = "https://github.com/leostera/semguard/releases/download/v0.8/semguard-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/leostera/semguard/releases/assets/846024891"
+provenance = "github-attestations"
+
+[tools."github:leostera/semguard"."platforms.macos-arm64"]
+checksum = "sha256:3170bb2cc4a25c52359beb16c2bd6d91b12fbb5700db9a6695e463e803bf1e37"
+url = "https://github.com/leostera/semguard/releases/download/v0.8/semguard-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/leostera/semguard/releases/assets/846024794"
+provenance = "github-attestations"
+
+[tools."github:leostera/semguard"."platforms.macos-x64"]
+checksum = "sha256:fd0bce7baed86ac114cfe3a0a0c85aa8768c3826d0f7218c576f57e5bbdc7a90"
+url = "https://github.com/leostera/semguard/releases/download/v0.8/semguard-x86_64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/leostera/semguard/releases/assets/846024849"
+provenance = "github-attestations"
+
+[tools."github:leostera/semguard"."platforms.windows-x64"]
+checksum = "sha256:21f2a99b9531dc6fc3fcd9ebf98d9af70856b04f6e37bfad47e6c0cecdc8500b"
+url = "https://github.com/leostera/semguard/releases/download/v0.8/semguard-x86_64-pc-windows-msvc.zip"
+url_api = "https://api.github.com/repos/leostera/semguard/releases/assets/846024843"
+provenance = "github-attestations"
+
 [[tools."github:nats-io/nats-server"]]
 version = "2.15.3"
 backend = "github:nats-io/nats-server"

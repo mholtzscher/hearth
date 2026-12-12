@@ -191,6 +191,20 @@ packages=${GO_PACKAGES:-$(scripts/go-workspace packages)}
 golangci-lint run --build-tags=integration $packages
 '''
 
+[tasks."semguard"]
+description = "Test Semguard rules and check Go and TypeScript"
+tools = { "github:leostera/semguard" = "0.8" }
+wait_for = ["tidy"]
+run = '''
+set -e
+bash scripts/test-semguard
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  semguard check --no-server --format github
+else
+  semguard check --no-server
+fi
+'''
+
 [tasks."test-compile"]
 description = "Compile untagged Go tests without running them"
 wait_for = ["tidy"]
@@ -322,6 +336,6 @@ description = "Run all validation"
 depends = [
   "generate", "format", "tidy",
   "lint", "vet", "test-compile", { task = "test", args = ["-tags=integration"] },
-  "workspace-check",
+  "workspace-check", "semguard",
   "web-check", "web-test", "browser-e2e", "storybook-test", "storybook-build",
 ]

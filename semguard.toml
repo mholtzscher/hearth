@@ -1,0 +1,19 @@
+[project]
+languages = ["go", "typescript"]
+
+[rules]
+packs = []
+deny = [
+    "go-sdk-independent",
+    "go-core-independent",
+    "go-companions-independent",
+    "go-transport-isolation",
+    "go-adapters-independent-of-devices",
+    "go-devices-independent-of-automations",
+    "go-domain-independent",
+    "go-devices-transport",
+    "sdk-agent-tests-only",
+    "sdk-public-entries",
+    "components-independent-of-features",
+]
+warn = ["prefer-hearth-controls"]

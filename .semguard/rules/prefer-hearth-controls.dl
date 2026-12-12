@@ -1,0 +1,6 @@
+% Prefer the matching Hearth control. If it falls short, discuss SDK alternatives before bypassing it.
+ts:import_kind(File, Spec, _, value),
+startsWith(File, "web/src/"),
+notStartsWith(File, "web/src/components/"),
+notMatchesRegex(File, "[.](test|stories)[.]tsx?$"),
+matchesRegex(Spec, "^@ui-sdk/react/(accordion|button|dialog|input|label|popover|segmented-control|separator|switch|textarea)$")
