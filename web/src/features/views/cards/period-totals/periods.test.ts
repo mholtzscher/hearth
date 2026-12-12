@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { hourTotalsStart, readHourTotals } from "../../bindings/changes";

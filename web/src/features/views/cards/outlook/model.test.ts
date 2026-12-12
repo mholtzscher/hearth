@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 
 import type { OutlookCell, OutlookReading } from "../../bindings/outlook";
