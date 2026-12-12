@@ -1,0 +1,103 @@
+{
+  "satisfied": {
+    "status": 200,
+    "body": {
+      "$schema": "https://example.com/schemas/CommandResultBody.json",
+      "command_id": "cmd_01890f47-7a6b-7c4d-8e9f-0123456789ab",
+      "status": "satisfied",
+      "observation_id": "obs_01890f47-7a6b-7c4d-8e9f-0123456789ab",
+      "value": true
+    }
+  },
+  "dispatched": {
+    "status": 200,
+    "body": {
+      "$schema": "https://example.com/schemas/CommandResultBody.json",
+      "command_id": "cmd_01890f47-7a6b-7c4d-8e9f-0123456789ab",
+      "status": "dispatched"
+    }
+  },
+  "disabled": {
+    "status": 409,
+    "body": {
+      "type": "about:blank",
+      "title": "Conflict",
+      "status": 409,
+      "detail": "entity is disabled",
+      "code": "entity_disabled",
+      "command_id": "cmd_01890f47-7a6b-7c4d-8e9f-0123456789ab"
+    }
+  },
+  "admissionClosed": {
+    "status": 503,
+    "body": {
+      "$schema": "https://example.com/schemas/ErrorModel.json",
+      "title": "Service Unavailable",
+      "status": 503,
+      "detail": "command admission is unavailable"
+    }
+  },
+  "adapterUnhealthy": {
+    "status": 503,
+    "body": {
+      "$schema": "https://example.com/schemas/ErrorModel.json",
+      "title": "Service Unavailable",
+      "status": 503,
+      "detail": "adapter unhealthy"
+    }
+  },
+  "unavailable": {
+    "status": 503,
+    "body": {
+      "$schema": "https://example.com/schemas/ErrorModel.json",
+      "title": "Service Unavailable",
+      "status": 503,
+      "detail": "entity unavailable"
+    }
+  },
+  "rejected": {
+    "status": 502,
+    "body": {
+      "$schema": "https://example.com/schemas/ErrorModel.json",
+      "title": "Bad Gateway",
+      "status": 502,
+      "detail": "upstream rejected command"
+    }
+  },
+  "timeout": {
+    "status": 504,
+    "body": {
+      "$schema": "https://example.com/schemas/ErrorModel.json",
+      "title": "Gateway Timeout",
+      "status": 504,
+      "detail": "command outcome timed out"
+    }
+  },
+  "invalid": {
+    "status": 400,
+    "body": {
+      "$schema": "https://example.com/schemas/ErrorModel.json",
+      "title": "Bad Request",
+      "status": 400,
+      "detail": "invalid command"
+    }
+  },
+  "notFound": {
+    "status": 404,
+    "body": {
+      "$schema": "https://example.com/schemas/ErrorModel.json",
+      "title": "Not Found",
+      "status": 404,
+      "detail": "entity not found"
+    }
+  },
+  "internal": {
+    "status": 500,
+    "body": {
+      "$schema": "https://example.com/schemas/ErrorModel.json",
+      "title": "Internal Server Error",
+      "status": 500,
+      "detail": "internal error"
+    }
+  }
+}

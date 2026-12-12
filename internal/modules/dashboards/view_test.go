@@ -1,6 +1,7 @@
 package dashboards_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -348,39 +349,87 @@ func TestReadDefinitionChecksEnvelopeButPreservesInvalidGraph(t *testing.T) {
 
 func TestDefinitionSizeLimitWithOtherwiseValidUnicodeNodes(t *testing.T) {
 	t.Parallel()
-	children := []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"}
+	var cases []struct {
+		Name   string `json:"name"`
+		Counts []int  `json:"counts"`
+		Suffix string `json:"suffix"`
+		Bytes  int    `json:"bytes"`
+		Valid  bool   `json:"valid"`
+	}
+	if err := json.Unmarshal(viewsv1.SizeCases, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			t.Parallel()
+			raw := noteDefinition(t, "🌡", tc.Counts, tc.Suffix)
+			if len(raw) != tc.Bytes {
+				t.Fatalf("UTF-8 bytes = %d, want %d", len(raw), tc.Bytes)
+			}
+			checkDefinitionSize(t, raw, tc.Valid)
+		})
+	}
+}
+
+func TestDefinitionSizeLimitAfterEscaping(t *testing.T) {
+	t.Parallel()
+	for _, suffix := range []string{"", "a"} {
+		escaped := noteDefinition(t, "&", []int{500, 500, 500, 500, 500, 158}, suffix)
+		if want := 16384 + len(suffix); len(escaped) != want {
+			t.Fatalf("escaped bytes = %d, want %d", len(escaped), want)
+		}
+		// Submit literal ampersands so only normalization can exceed the limit.
+		raw := bytes.ReplaceAll(escaped, []byte(`\u0026`), []byte("&"))
+		if len(raw) >= dashboards.MaxDefinitionBytes {
+			t.Fatalf("expected a short raw definition, got %d bytes", len(raw))
+		}
+		checkDefinitionSize(t, raw, suffix == "")
+
+		got, err := dashboards.ReadDefinition(raw)
+		if err != nil || !bytes.Equal(got, raw) {
+			t.Fatalf("compatibility read did not preserve %d raw bytes: %v", len(raw), err)
+		}
+	}
+}
+
+func checkDefinitionSize(t *testing.T, raw json.RawMessage, valid bool) {
+	t.Helper()
+	_, err := dashboards.ParseDefinition(raw)
+	if valid {
+		if err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	var rejected dashboards.DefinitionError
+	if !errors.As(err, &rejected) || rejected.Reason != "a definition is at most 16 KiB" {
+		t.Fatalf("parse error = %v, want size rejection", err)
+	}
+}
+
+func noteDefinition(t *testing.T, text string, counts []int, suffix string) json.RawMessage {
+	t.Helper()
+	children := strings.Split("abcdefghi"[:len(counts)], "")
 	elements := map[string]any{
 		"root": map[string]any{"type": "Stack", "props": map[string]any{"gap": "small"}, "children": children},
 	}
-	for _, key := range children {
-		elements[key] = map[string]any{"type": "Note", "props": map[string]any{"text": strings.Repeat("🌡", 480)}}
+	for i, key := range children {
+		note := strings.Repeat(text, counts[i])
+		if i == len(children)-1 {
+			note += suffix
+		}
+		elements[key] = map[string]any{"type": "Note", "props": map[string]any{"text": note}}
 	}
-	value := map[string]any{
+	raw, err := json.Marshal(map[string]any{
 		"schema_version":  1,
 		"catalog_version": "hearth.dashboard/v1",
 		"title":           "Size",
 		"spec":            map[string]any{"root": "root", "elements": elements},
-	}
-	raw, err := json.Marshal(value)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(raw) <= dashboards.MaxDefinitionBytes {
-		t.Fatalf("fixture is not oversized: %d", len(raw))
-	}
-	if _, parseErr := dashboards.ParseDefinition(raw); parseErr == nil {
-		t.Fatal("oversized valid graph accepted")
-	}
-	children = children[:8]
-	elements["root"].(map[string]any)["children"] = children
-	delete(elements, "i")
-	raw, err = json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, parseErr := dashboards.ParseDefinition(raw); parseErr != nil {
-		t.Fatalf("under-limit control: %v", parseErr)
-	}
+	return raw
 }
 
 func TestSharedReferenceLimitFixtureHasValidSixteenEntityControl(t *testing.T) {

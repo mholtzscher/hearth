@@ -1,13 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import outcomes from "../../../contracts/commands/v1/outcomes.json";
 import { CommandError, executeCommand } from "./commands";
 import type { CommandFailure } from "./commands";
 
-const problem = (status: number, body: Record<string, unknown> = {}) =>
-  Response.json(
-    { title: "Problem", status, detail: "detail", ...body },
-    { status, headers: { "content-type": "application/problem+json" } }
-  );
+const commandId = "cmd_01890f47-7a6b-7c4d-8e9f-0123456789ab";
+
+const responseFor = ({ status, body }: { status: number; body: unknown }) =>
+  Response.json(body, {
+    status,
+    headers: {
+      "content-type":
+        status === 200 ? "application/json" : "application/problem+json",
+    },
+  });
 
 const failureOf = async (response: () => Response): Promise<CommandFailure> => {
   vi.stubGlobal("fetch", response);
@@ -33,16 +39,9 @@ const failureOf = async (response: () => Response): Promise<CommandFailure> => {
 describe(executeCommand, () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("posts the operation and parameters and returns the satisfied outcome", async () => {
+  it("posts the operation and parameters and returns the satisfied evidence", async () => {
     const fetcher = vi.fn<typeof fetch>(() =>
-      Promise.resolve(
-        Response.json({
-          command_id: "cmd_1",
-          status: "satisfied",
-          observation_id: "obs_1",
-          value: true,
-        })
-      )
+      Promise.resolve(responseFor(outcomes.satisfied))
     );
     vi.stubGlobal("fetch", fetcher);
     await expect(
@@ -51,9 +50,9 @@ describe(executeCommand, () => {
         parameters: { value: true },
       })
     ).resolves.toStrictEqual({
-      command_id: "cmd_1",
+      command_id: commandId,
       status: "satisfied",
-      observation_id: "obs_1",
+      observation_id: "obs_01890f47-7a6b-7c4d-8e9f-0123456789ab",
       value: true,
     });
     expect(fetcher).toHaveBeenCalledWith(
@@ -65,23 +64,39 @@ describe(executeCommand, () => {
     );
   });
 
+  it("returns a dispatched receipt without observation evidence", async () => {
+    vi.stubGlobal("fetch", () => responseFor(outcomes.dispatched));
+    await expect(
+      executeCommand("ent_one", {
+        operation: "trigger",
+        parameters: { name: "blink" },
+      })
+    ).resolves.toStrictEqual({ command_id: commandId, status: "dispatched" });
+  });
+
   it.each([
-    [
-      409,
-      { code: "entity_disabled", command_id: "cmd_9" },
-      { kind: "disabled", commandId: "cmd_9" },
-    ],
-    [503, {}, { kind: "unreachable" }],
-    [502, {}, { kind: "rejected" }],
-    [504, {}, { kind: "unconfirmed" }],
-    [400, {}, { kind: "invalid" }],
-    [404, {}, { kind: "not-found" }],
-    [500, {}, { kind: "internal" }],
-    [413, {}, { kind: "internal" }],
-  ])("maps status %i to its failure", async (status, body, expected) => {
-    await expect(failureOf(() => problem(status, body))).resolves.toStrictEqual(
-      expected
-    );
+    ["disabled", { kind: "disabled", commandId }],
+    ["admissionClosed", { kind: "unreachable" }],
+    ["adapterUnhealthy", { kind: "unreachable" }],
+    ["unavailable", { kind: "unreachable" }],
+    ["rejected", { kind: "rejected" }],
+    ["timeout", { kind: "unconfirmed" }],
+    ["invalid", { kind: "invalid" }],
+    ["notFound", { kind: "not-found" }],
+    ["internal", { kind: "internal" }],
+  ] satisfies [keyof typeof outcomes, CommandFailure][])(
+    "maps the %s problem to its failure",
+    async (name, expected) => {
+      await expect(
+        failureOf(() => responseFor(outcomes[name]))
+      ).resolves.toStrictEqual(expected);
+    }
+  );
+
+  it("treats an unexpected status as an internal failure", async () => {
+    await expect(
+      failureOf(() => Response.json({ status: 413 }, { status: 413 }))
+    ).resolves.toStrictEqual({ kind: "internal" });
   });
 
   it("reports a request that never completed as a network failure", async () => {

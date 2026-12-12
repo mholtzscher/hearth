@@ -2,6 +2,12 @@
 !web/
 !web/**
 !contracts/
+!contracts/automations/
+!contracts/automations/**
+!contracts/commands/
+!contracts/commands/**
+!contracts/state-fields/
+!contracts/state-fields/**
 !contracts/views/
 !contracts/views/**
 !contracts/operation-parameters/

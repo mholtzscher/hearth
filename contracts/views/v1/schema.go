@@ -12,3 +12,8 @@ var Schema []byte
 //
 //go:embed examples.json
 var Examples []byte
+
+// SizeCases describes shared Unicode Note fixtures for strict parsing.
+//
+//go:embed size-cases.json
+var SizeCases []byte
