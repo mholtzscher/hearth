@@ -1,18 +1,18 @@
 import { Link as RouterLink } from "react-router-dom";
 
-import { automationJsonFieldText } from "../api/automation-json.ts";
+import { automationJsonFieldText } from "../../../api/automation-json.ts";
 import type {
   AutomationBranchCondition,
   AutomationStep,
-} from "../api/types.ts";
-import { linkClass } from "../components/link-styles.ts";
-import { developmentAutomationPath } from "../features/automations/paths";
+} from "../../../api/types.ts";
+import { linkClass } from "../../../components/link-styles.ts";
 import {
   assertNever,
   automationDurationText,
   describeAutomationCondition,
   describeAutomationSteps,
-} from "./automation-step-tree.ts";
+} from "../definition-tree";
+import { developmentAutomationPath } from "../paths";
 
 const BindingView = ({
   owner,

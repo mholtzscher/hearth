@@ -31,13 +31,13 @@ import {
 import { AutomationCard } from "../features/automations/automation-card";
 import { automationListKey } from "../features/automations/automation-queries";
 import { checkedAutomationList } from "../features/automations/automation-requests";
+import { describeAutomationSteps } from "../features/automations/definition-tree";
 import { readAutomationDocument } from "../features/automations/document";
 import {
   developmentAutomationPath,
   developmentNewAutomationPath,
 } from "../features/automations/paths";
 import { useOptionalWorkspace } from "../features/workspace/workspace";
-import { describeAutomationSteps } from "./automation-step-tree.ts";
 
 type Layout = "cards" | "table";
 

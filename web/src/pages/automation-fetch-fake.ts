@@ -9,8 +9,8 @@ import type {
   AutomationSkip,
   Entity,
 } from "../api/types.ts";
+import { assertNever } from "../features/automations/definition-tree";
 import { readAutomationDocument } from "../features/automations/document.ts";
-import { assertNever } from "./automation-step-tree.ts";
 
 /**
  * Test-only fake `fetch` for the Automation HTTP API, plus the Automation
