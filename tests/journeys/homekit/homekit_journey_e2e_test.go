@@ -33,6 +33,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/process/telemetry"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest/scripted"
+	"github.com/mholtzscher/hearth/tests/journeys/internal/coretest"
 )
 
 const homekitJourneyAdapter = "homekit-journey"
@@ -63,7 +64,7 @@ type homekitJourneyList struct {
 func TestHomeKitFunctionsThroughProductionCore(t *testing.T) {
 	t.Parallel()
 	broker := startLifecycleNATSServer(t)
-	core := startFunctionCore(t, hearthd.Config{
+	coreAddr := coretest.StartWithConfig(t, hearthd.Config{
 		HouseholdTimezone: "UTC", NATSURL: broker.ClientURL(),
 		SQLitePath: dbtest.MigratedPath(t), Agent: requiredAgentConfig(t),
 	})
@@ -99,7 +100,7 @@ func TestHomeKitFunctionsThroughProductionCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	powerID := string(bindingEntityID(t, binding, "power"))
-	assertPagedHomeKitInventory(t, session, core, powerID)
+	assertPagedHomeKitInventory(t, session, coreAddr, powerID)
 
 	_, portText, err := net.SplitHostPort(freeSimulatorControlAddr(t))
 	if err != nil {
@@ -119,7 +120,7 @@ func TestHomeKitFunctionsThroughProductionCore(t *testing.T) {
 	var runErr error
 	go func() {
 		runErr = homekitapp.Run(ctx, homekitapp.Config{
-			AdapterID: homekitJourneyAdapter, NATSURL: &natsURL, CoreURL: "http://" + core.address,
+			AdapterID: homekitJourneyAdapter, NATSURL: &natsURL, CoreURL: "http://" + coreAddr,
 			DataDir: dataDir, BridgeName: &name, ListenPort: &port, Interfaces: []string{"lo"},
 		}, logger)
 		close(finished)
@@ -145,28 +146,28 @@ func TestHomeKitFunctionsThroughProductionCore(t *testing.T) {
 	}
 	t.Cleanup(stop)
 
-	revision := homekitJourneyCatalog(t, client, core, finished, &runErr)
+	revision := homekitJourneyCatalog(t, client, coreAddr, finished, &runErr)
 	waitForMatrixCondition(t, 5*time.Second, func() (bool, error) {
-		raw := homekitJourneyRequest(t, client, core, http.MethodGet, "/v1/adapters/"+homekitJourneyAdapter, "")
+		raw := homekitJourneyRequest(t, client, coreAddr, http.MethodGet, "/v1/adapters/"+homekitJourneyAdapter, "")
 		var status adaptersapi.AdapterBody
 		homekitJourneyDecode(t, raw, &status)
 		return status.Health.Status == "healthy", nil
 	})
-	runtimeID := assertHomeKitRuntimeOnline(t, client, core)
-	info := assertHomeKitInventoryJourney(t, client, core, revision, binding, powerID)
-	assertHomeKitFunctionAdmission(t, client, core, revision)
-	reset := homekitJourneyInvoke(t, client, core, revision, "reset_pairing",
+	runtimeID := assertHomeKitRuntimeOnline(t, client, coreAddr)
+	info := assertHomeKitInventoryJourney(t, client, coreAddr, revision, binding, powerID)
+	assertHomeKitFunctionAdmission(t, client, coreAddr, revision)
+	reset := homekitJourneyInvoke(t, client, coreAddr, revision, "reset_pairing",
 		`{"confirm":"reset_all_homekit_pairings"}`, "succeeded", "")
 	var replacement homekitJourneyPairing
 	homekitJourneyDecode(t, reset.Result, &replacement)
 	if replacement.Paired || replacement.SetupURI == "" || replacement.SetupURI == info.SetupURI {
 		t.Fatal("reset_pairing did not rotate the unpaired setup identity")
 	}
-	assertHomeKitExposureSurvivedReset(t, client, core, revision, binding.DeviceID)
-	assertHomeKitListThroughMCP(t, core, revision, binding.DeviceID)
-	assertHomeKitReconcilesAfterFactConsumerLoss(t, client, core, broker.ClientURL(), revision, powerID)
+	assertHomeKitExposureSurvivedReset(t, client, coreAddr, revision, binding.DeviceID)
+	assertHomeKitListThroughMCP(t, coreAddr, revision, binding.DeviceID)
+	assertHomeKitReconcilesAfterFactConsumerLoss(t, client, coreAddr, broker.ClientURL(), revision, powerID)
 	stop()
-	assertHomeKitRuntimeOffline(t, client, core, runtimeID)
+	assertHomeKitRuntimeOffline(t, client, coreAddr, runtimeID)
 	if completed && (hasHomeKitCredential(logs.String(), info) || hasHomeKitCredential(logs.String(), replacement)) {
 		t.Error("HomeKit process logs contain a pairing credential")
 	}
@@ -175,11 +176,11 @@ func TestHomeKitFunctionsThroughProductionCore(t *testing.T) {
 // assertHomeKitRuntimeOnline proves production Core records the running HomeKit
 // process with its executable identity and returns the runtime identity later
 // observed offline.
-func assertHomeKitRuntimeOnline(t *testing.T, client *http.Client, core *functionCoreRun) string {
+func assertHomeKitRuntimeOnline(t *testing.T, client *http.Client, coreAddr string) string {
 	t.Helper()
 	var runtime *adaptersapi.AdapterRuntimeEvidenceBody
 	waitForMatrixCondition(t, 5*time.Second, func() (bool, error) {
-		raw := homekitJourneyRequest(t, client, core, http.MethodGet, "/v1/adapters/"+homekitJourneyAdapter, "")
+		raw := homekitJourneyRequest(t, client, coreAddr, http.MethodGet, "/v1/adapters/"+homekitJourneyAdapter, "")
 		var body adaptersapi.AdapterBody
 		homekitJourneyDecode(t, raw, &body)
 		runtime = body.Health.Runtime
@@ -198,12 +199,12 @@ func assertHomeKitRuntimeOnline(t *testing.T, client *http.Client, core *functio
 // assertHomeKitRuntimeOffline proves the released Session ends the same runtime
 // it claimed, rather than leaving an online identity behind.
 func assertHomeKitRuntimeOffline(
-	t *testing.T, client *http.Client, core *functionCoreRun, runtimeID string,
+	t *testing.T, client *http.Client, coreAddr, runtimeID string,
 ) {
 	t.Helper()
 	var runtime *adaptersapi.AdapterRuntimeEvidenceBody
 	waitForMatrixCondition(t, 5*time.Second, func() (bool, error) {
-		raw := homekitJourneyRequest(t, client, core, http.MethodGet, "/v1/adapters/"+homekitJourneyAdapter, "")
+		raw := homekitJourneyRequest(t, client, coreAddr, http.MethodGet, "/v1/adapters/"+homekitJourneyAdapter, "")
 		var body adaptersapi.AdapterBody
 		homekitJourneyDecode(t, raw, &body)
 		runtime = body.Health.Runtime
@@ -216,7 +217,7 @@ func assertHomeKitRuntimeOffline(
 }
 
 func assertHomeKitReconcilesAfterFactConsumerLoss(
-	t *testing.T, client *http.Client, core *functionCoreRun, natsURL, revision, powerID string,
+	t *testing.T, client *http.Client, coreAddr, natsURL, revision, powerID string,
 ) {
 	t.Helper()
 	conn, err := natsgo.Connect(natsURL)
@@ -242,18 +243,18 @@ func assertHomeKitReconcilesAfterFactConsumerLoss(
 	if err = consumers.Err(); err != nil || homekitConsumer == "" {
 		t.Fatalf("find HomeKit's Device Fact consumer: %v", err)
 	}
-	before := homekitJourneyInvoke(t, client, core, revision, "list_accessories", `{}`, "succeeded", "")
+	before := homekitJourneyInvoke(t, client, coreAddr, revision, "list_accessories", `{}`, "succeeded", "")
 	var previous homekitJourneyList
 	homekitJourneyDecode(t, before.Result, &previous)
 	if len(previous.Accessories) != 1 || previous.Accessories[0].Status != "reachable" {
 		t.Fatal("synthetic light must be reachable before disabling it")
 	}
-	disableHomeKitFixtureEntity(t, core, client, powerID)
+	disableHomeKitFixtureEntity(t, coreAddr, client, powerID)
 	if err = stream.DeleteConsumer(t.Context(), homekitConsumer); err != nil {
 		t.Fatal(err)
 	}
 	waitForMatrixCondition(t, 5*time.Second, func() (bool, error) {
-		raw := homekitJourneyRequest(t, client, core, http.MethodPost,
+		raw := homekitJourneyRequest(t, client, coreAddr, http.MethodPost,
 			"/v1/adapters/"+homekitJourneyAdapter+"/functions/list_accessories/invocations",
 			`{"catalog_revision":`+strconv.Quote(revision)+`,"arguments":{}}`)
 		var invocation adaptersapi.InvocationBody
@@ -267,9 +268,9 @@ func assertHomeKitReconcilesAfterFactConsumerLoss(
 	})
 }
 
-func disableHomeKitFixtureEntity(t *testing.T, core *functionCoreRun, client *http.Client, id string) {
+func disableHomeKitFixtureEntity(t *testing.T, coreAddr string, client *http.Client, id string) {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, "http://"+core.address+"/v1/entities/"+id,
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, "http://"+coreAddr+"/v1/entities/"+id,
 		strings.NewReader(`{"enabled":false}`))
 	if err != nil {
 		t.Fatal(err)
@@ -285,7 +286,7 @@ func disableHomeKitFixtureEntity(t *testing.T, core *functionCoreRun, client *ht
 	}
 }
 
-func assertPagedHomeKitInventory(t *testing.T, session *adapter.Session, core *functionCoreRun, powerID string) {
+func assertPagedHomeKitInventory(t *testing.T, session *adapter.Session, coreAddr, powerID string) {
 	t.Helper()
 	// These synthetic pressure sensors fill HTTP pages without adding a mapped role.
 	for device := range 4 {
@@ -300,7 +301,7 @@ func assertPagedHomeKitInventory(t *testing.T, session *adapter.Session, core *f
 			t.Fatal(err)
 		}
 	}
-	client, err := homekitbridge.NewCoreClient("http://" + core.address)
+	client, err := homekitbridge.NewCoreClient("http://" + coreAddr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,10 +338,10 @@ func hasHomeKitCredential(logs string, pairing homekitJourneyPairing) bool {
 }
 
 func assertHomeKitExposureSurvivedReset(
-	t *testing.T, client *http.Client, core *functionCoreRun, revision, deviceID string,
+	t *testing.T, client *http.Client, coreAddr, revision, deviceID string,
 ) {
 	t.Helper()
-	after := homekitJourneyInvoke(t, client, core, revision, "list_accessories", `{}`, "succeeded", "")
+	after := homekitJourneyInvoke(t, client, coreAddr, revision, "list_accessories", `{}`, "succeeded", "")
 	var list homekitJourneyList
 	homekitJourneyDecode(t, after.Result, &list)
 	if list.AccessoryCount != 1 || len(list.Accessories) != 1 || list.Accessories[0].DeviceID != deviceID ||
@@ -349,9 +350,9 @@ func assertHomeKitExposureSurvivedReset(
 	}
 }
 
-func assertHomeKitListThroughMCP(t *testing.T, core *functionCoreRun, revision, deviceID string) {
+func assertHomeKitListThroughMCP(t *testing.T, coreAddr, revision, deviceID string) {
 	t.Helper()
-	client := connectAutomationFunctionsMCP(t, core)
+	client := connectAutomationFunctionsMCP(t, coreAddr)
 	catalog := decodeNotification[adaptersmcp.FunctionPage](t, automationFunctionsMCP(t, client,
 		"list_adapter_functions", fmt.Sprintf(`{"adapter_id":%q}`, homekitJourneyAdapter)))
 	var keys []string
@@ -409,13 +410,13 @@ func assertHomeKitListThroughMCP(t *testing.T, core *functionCoreRun, revision, 
 func assertHomeKitInventoryJourney(
 	t *testing.T,
 	client *http.Client,
-	core *functionCoreRun,
+	coreAddr string,
 	revision string,
 	binding adapter.Binding,
 	powerID string,
 ) homekitJourneyPairing {
 	t.Helper()
-	initial := homekitJourneyInvoke(t, client, core, revision, "list_accessories", `{}`, "succeeded", "")
+	initial := homekitJourneyInvoke(t, client, coreAddr, revision, "list_accessories", `{}`, "succeeded", "")
 	var list homekitJourneyList
 	homekitJourneyDecode(t, initial.Result, &list)
 	if list.Paired || list.AccessoryCount != 0 || list.AccessoryLimit != 149 || len(list.Accessories) != 0 ||
@@ -423,7 +424,7 @@ func assertHomeKitInventoryJourney(
 		t.Fatal("initial list did not contain the unexposed synthetic light")
 	}
 
-	pairing := homekitJourneyInvoke(t, client, core, revision, "pairing_info", `{}`, "succeeded", "")
+	pairing := homekitJourneyInvoke(t, client, coreAddr, revision, "pairing_info", `{}`, "succeeded", "")
 	var info homekitJourneyPairing
 	homekitJourneyDecode(t, pairing.Result, &info)
 	if info.Paired || !regexp.MustCompile(`^\d{3}-\d{2}-\d{3}$`).MatchString(info.SetupCode) ||
@@ -433,8 +434,9 @@ func assertHomeKitInventoryJourney(
 
 	args := fmt.Sprintf(`{"device_id":%q}`, binding.DeviceID)
 	incompatible := fmt.Sprintf(`{"device_id":%q,"kind":"lock"}`, binding.DeviceID)
-	homekitJourneyInvoke(t, client, core, revision, "expose_device", incompatible, "not_executed", "kind_incompatible")
-	first := homekitJourneyInvoke(t, client, core, revision, "expose_device", args, "succeeded", "")
+	homekitJourneyInvoke(t, client, coreAddr, revision, "expose_device", incompatible,
+		"not_executed", "kind_incompatible")
+	first := homekitJourneyInvoke(t, client, coreAddr, revision, "expose_device", args, "succeeded", "")
 	var accessory homekitJourneyAccessory
 	homekitJourneyDecode(t, first.Result, &accessory)
 	if accessory.DeviceID != binding.DeviceID || accessory.Kind != "lightbulb" || accessory.AID < 2 ||
@@ -444,12 +446,12 @@ func assertHomeKitInventoryJourney(
 		t.Fatal("expose_device did not return the expected synthetic light allocation")
 	}
 	firstAID := accessory.AID
-	listing := homekitJourneyInvoke(t, client, core, revision, "list_accessories", `{}`, "succeeded", "")
+	listing := homekitJourneyInvoke(t, client, coreAddr, revision, "list_accessories", `{}`, "succeeded", "")
 	homekitJourneyDecode(t, listing.Result, &list)
 	if list.AccessoryCount != 1 || len(list.Accessories) != 1 || list.Accessories[0].AID != firstAID {
 		t.Fatal("list_accessories did not retain the exposed accessory")
 	}
-	removed := homekitJourneyInvoke(t, client, core, revision, "unexpose_device", args, "succeeded", "")
+	removed := homekitJourneyInvoke(t, client, coreAddr, revision, "unexpose_device", args, "succeeded", "")
 	var removal struct {
 		DeviceID string `json:"device_id"`
 		Status   string `json:"status"`
@@ -458,12 +460,12 @@ func assertHomeKitInventoryJourney(
 	if removal.DeviceID != binding.DeviceID || removal.Status != "unexposed" {
 		t.Fatal("unexpose_device did not remove the synthetic light")
 	}
-	afterRemoval := homekitJourneyInvoke(t, client, core, revision, "list_accessories", `{}`, "succeeded", "")
+	afterRemoval := homekitJourneyInvoke(t, client, coreAddr, revision, "list_accessories", `{}`, "succeeded", "")
 	homekitJourneyDecode(t, afterRemoval.Result, &list)
 	if list.AccessoryCount != 0 || len(list.Accessories) != 0 || !list.hasCandidate(binding.DeviceID) {
 		t.Fatal("unexposed light did not return to the candidate list")
 	}
-	again := homekitJourneyInvoke(t, client, core, revision, "expose_device", args, "succeeded", "")
+	again := homekitJourneyInvoke(t, client, coreAddr, revision, "expose_device", args, "succeeded", "")
 	homekitJourneyDecode(t, again.Result, &accessory)
 	if accessory.DeviceID != binding.DeviceID || accessory.AID != firstAID {
 		t.Fatal("re-exposing the light did not restore its AID")
@@ -480,7 +482,7 @@ func (list homekitJourneyList) hasCandidate(id string) bool {
 	return false
 }
 
-func assertHomeKitFunctionAdmission(t *testing.T, client *http.Client, core *functionCoreRun, revision string) {
+func assertHomeKitFunctionAdmission(t *testing.T, client *http.Client, coreAddr, revision string) {
 	t.Helper()
 	for _, tc := range []struct{ key, invalid string }{
 		{"list_accessories", `{"unexpected":true}`},
@@ -490,7 +492,7 @@ func assertHomeKitFunctionAdmission(t *testing.T, client *http.Client, core *fun
 		{"reset_pairing", `{}`},
 		{"reset_pairing", `{"confirm":"wrong"}`},
 	} {
-		status, _, requestErr := functionNetworkRequest(t.Context(), client, core.address, http.MethodPost,
+		status, _, requestErr := coretest.Request(t.Context(), client, coreAddr, http.MethodPost,
 			"/v1/adapters/"+homekitJourneyAdapter+"/functions/"+tc.key+"/invocations",
 			`{"catalog_revision":`+strconv.Quote(revision)+`,"arguments":`+tc.invalid+`}`)
 		if requestErr != nil || status != http.StatusUnprocessableEntity {
@@ -498,7 +500,7 @@ func assertHomeKitFunctionAdmission(t *testing.T, client *http.Client, core *fun
 		}
 	}
 	// Read history without printing it: pairing_info intentionally retains secrets.
-	history := homekitJourneyRequest(t, client, core, http.MethodGet,
+	history := homekitJourneyRequest(t, client, coreAddr, http.MethodGet,
 		"/v1/adapters/"+homekitJourneyAdapter+"/function-invocations?function_key=reset_pairing&limit=50", "")
 	var resets adaptersapi.InvocationCollectionBody
 	homekitJourneyDecode(t, history, &resets)
@@ -508,7 +510,7 @@ func assertHomeKitFunctionAdmission(t *testing.T, client *http.Client, core *fun
 }
 
 func homekitJourneyCatalog(
-	t *testing.T, client *http.Client, core *functionCoreRun, finished <-chan struct{}, runErr *error,
+	t *testing.T, client *http.Client, coreAddr string, finished <-chan struct{}, runErr *error,
 ) string {
 	t.Helper()
 	var revision string
@@ -521,7 +523,7 @@ func homekitJourneyCatalog(
 			return false, fmt.Errorf("HomeKit exited before catalog registration: %w", *runErr)
 		default:
 		}
-		status, raw, err := functionNetworkRequest(t.Context(), client, core.address, http.MethodGet,
+		status, raw, err := coretest.Request(t.Context(), client, coreAddr, http.MethodGet,
 			"/v1/adapters/"+homekitJourneyAdapter+"/functions?limit=50", "")
 		if err != nil {
 			return false, err
@@ -558,10 +560,10 @@ func completeHomeKitCatalog(page adaptersapi.FunctionCollectionBody) string {
 }
 
 func homekitJourneyInvoke(
-	t *testing.T, client *http.Client, core *functionCoreRun, revision, key, args, status, reason string,
+	t *testing.T, client *http.Client, coreAddr, revision, key, args, status, reason string,
 ) adaptersapi.InvocationBody {
 	t.Helper()
-	raw := homekitJourneyRequest(t, client, core, http.MethodPost,
+	raw := homekitJourneyRequest(t, client, coreAddr, http.MethodPost,
 		"/v1/adapters/"+homekitJourneyAdapter+"/functions/"+key+"/invocations",
 		`{"catalog_revision":`+strconv.Quote(revision)+`,"arguments":`+args+`}`)
 	var invocation adaptersapi.InvocationBody
@@ -579,13 +581,13 @@ func homekitJourneyInvoke(
 		)
 	}
 	var retained adaptersapi.InvocationBody
-	homekitJourneyDecode(t, homekitJourneyRequest(t, client, core, http.MethodGet,
+	homekitJourneyDecode(t, homekitJourneyRequest(t, client, coreAddr, http.MethodGet,
 		"/v1/adapter-function-invocations/"+invocation.ID, ""), &retained)
 	if !reflect.DeepEqual(invocation, retained) {
 		t.Fatalf("%s invocation differs from retained history", key)
 	}
 	var page adaptersapi.InvocationCollectionBody
-	homekitJourneyDecode(t, homekitJourneyRequest(t, client, core, http.MethodGet,
+	homekitJourneyDecode(t, homekitJourneyRequest(t, client, coreAddr, http.MethodGet,
 		"/v1/adapters/"+homekitJourneyAdapter+"/function-invocations?function_key="+key+"&limit=50", ""), &page)
 	found := false
 	for _, entry := range page.Items {
@@ -599,9 +601,9 @@ func homekitJourneyInvoke(
 	return invocation
 }
 
-func homekitJourneyRequest(t *testing.T, client *http.Client, core *functionCoreRun, method, path, body string) []byte {
+func homekitJourneyRequest(t *testing.T, client *http.Client, coreAddr, method, path, body string) []byte {
 	t.Helper()
-	status, raw, err := functionNetworkRequest(t.Context(), client, core.address, method, path, body)
+	status, raw, err := coretest.Request(t.Context(), client, coreAddr, method, path, body)
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("%s %s: HTTP %d, error %v", method, path, status, err)
 	}

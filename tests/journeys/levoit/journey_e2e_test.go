@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -159,7 +160,7 @@ func TestLevoitCompanionCoreJourney(t *testing.T) {
 	cloud := newCloudFixture()
 	stop, join := startCompanion(t, config, cloud)
 	entities := waitEntities(t, base)
-	assertPurifierDevices(t, base)
+	assertPurifierDevices(t, base, entities)
 	for _, entity := range entities {
 		if entity.Name == "PM2.5" && entity.State.Value != 7.5 {
 			t.Fatal("PM2.5 concentration changed")
@@ -237,7 +238,7 @@ func TestLevoitCompanionCoreJourney(t *testing.T) {
 	joinAgain()
 }
 
-func assertPurifierDevices(t *testing.T, base string) {
+func assertPurifierDevices(t *testing.T, base string, entities []devicesapi.EntityBody) {
 	t.Helper()
 	var page struct {
 		Items []devicesapi.DeviceBody `json:"items"`
@@ -246,9 +247,22 @@ func assertPurifierDevices(t *testing.T, base string) {
 	if len(page.Items) != 2 {
 		t.Fatal("expected both purifier Devices")
 	}
+	if page.Items[0].ID == page.Items[1].ID {
+		t.Fatal("purifier Devices share a canonical ID")
+	}
+	roles := make(map[string][]string)
+	for _, entity := range entities {
+		roles[entity.DeviceID] = append(roles[entity.DeviceID], entity.Name)
+	}
+	want := []string{"Child lock", "Display", "Filter life", "Manual fan level", "Mode", "PM2.5", "Power"}
 	for _, device := range page.Items {
 		if device.Kind != "air-purifier" {
 			t.Fatal("incorrect Device kind")
+		}
+		got := roles[device.ID]
+		slices.Sort(got)
+		if device.ID == "" || !slices.Equal(got, want) {
+			t.Fatalf("Device %q roles = %q, want %q", device.ID, got, want)
 		}
 	}
 }

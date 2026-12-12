@@ -18,6 +18,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 	simulatorapp "github.com/mholtzscher/hearth/simulator/app"
 	simscripted "github.com/mholtzscher/hearth/simulator/scripted"
+	"github.com/mholtzscher/hearth/tests/journeys/internal/coretest"
 )
 
 const simulatorFunctionAdapterID = "sim-functions"
@@ -30,7 +31,7 @@ const simulatorFunctionAdapterID = "sim-functions"
 func TestSimulatorAdapterFunctionsEndToEnd(t *testing.T) {
 	t.Parallel()
 	broker := startLifecycleNATSServer(t)
-	core := startFunctionCore(t, hearthd.Config{
+	coreAddr := coretest.StartWithConfig(t, hearthd.Config{
 		HouseholdTimezone: "UTC",
 		NATSURL:           broker.ClientURL(),
 		SQLitePath:        dbtest.MigratedPath(t),
@@ -81,11 +82,11 @@ func TestSimulatorAdapterFunctionsEndToEnd(t *testing.T) {
 		}},
 	})
 
-	revision := waitForSimulatorCatalog(t, client, core, len(specs))
+	revision := waitForSimulatorCatalog(t, client, coreAddr, len(specs))
 	// Catalog registration precedes the control listener, so discovery alone
 	// does not establish that control requests can connect yet.
 	waitForSimulatorControlReady(t, client, simulator)
-	inspect := invokeSimulatorFunction(t, client, core, revision, "inspect", functionExactObject)
+	inspect := invokeSimulatorFunction(t, client, coreAddr, revision, "inspect", functionExactObject)
 	assertSimulatorInvocation(t, inspect, simulatorInvocationWant{
 		id: inspect.ID, key: "inspect", revision: revision, status: "succeeded",
 		arguments: functionExactObject, result: functionExactObject,
@@ -95,24 +96,24 @@ func TestSimulatorAdapterFunctionsEndToEnd(t *testing.T) {
 		"not-executed": {"not_executed", "simulated_unavailable"},
 		"unknown":      {"unknown", "simulated_unknown"},
 	} {
-		invocation := invokeSimulatorFunction(t, client, core, revision, key, `{}`)
+		invocation := invokeSimulatorFunction(t, client, coreAddr, revision, key, `{}`)
 		expected := simulatorInvocationWant{
 			id: invocation.ID, key: key, revision: revision, status: want.status,
 			reason: want.reason, arguments: `{}`,
 		}
 		assertSimulatorInvocation(t, invocation, expected)
 		// The response and retained history must agree on the exact outcome.
-		assertSimulatorInvocation(t, retainedSimulatorInvocation(t, client, core, invocation.ID), expected)
+		assertSimulatorInvocation(t, retainedSimulatorInvocation(t, client, coreAddr, invocation.ID), expected)
 	}
 
 	invokeCtx, cancelInvoke := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancelInvoke()
 	held := make(chan simulatorInvocationResult, 1)
 	go func() {
-		status, raw, err := functionNetworkRequest(
+		status, raw, err := coretest.Request(
 			invokeCtx,
 			client,
-			core.address,
+			coreAddr,
 			http.MethodPost,
 			"/v1/adapters/"+simulatorFunctionAdapterID+"/functions/hold/invocations",
 			`{"catalog_revision":`+strconv.Quote(revision)+`,"arguments":{}}`,
@@ -121,10 +122,10 @@ func TestSimulatorAdapterFunctionsEndToEnd(t *testing.T) {
 	}()
 	var invocationID string
 	waitForMatrixCondition(t, 15*time.Second, func() (bool, error) {
-		status, raw, err := functionNetworkRequest(
+		status, raw, err := coretest.Request(
 			t.Context(),
 			client,
-			core.address,
+			coreAddr,
 			http.MethodGet,
 			"/v1/adapters/"+simulatorFunctionAdapterID+"/function-invocations?function_key=hold&limit=50",
 			"",
@@ -148,7 +149,7 @@ func TestSimulatorAdapterFunctionsEndToEnd(t *testing.T) {
 	// exact invocation to become releasable, then issue one release instead of
 	// mutating the control request with 404 retries.
 	waitForSimulatorPendingInvocation(t, client, simulator, invocationID)
-	releaseStatus, releaseRaw, releaseErr := functionNetworkRequest(
+	releaseStatus, releaseRaw, releaseErr := coretest.Request(
 		t.Context(),
 		client,
 		simulator.controlAddr,
@@ -172,7 +173,7 @@ func TestSimulatorAdapterFunctionsEndToEnd(t *testing.T) {
 	case <-invokeCtx.Done():
 		t.Fatal("held invocation never finished after release")
 	}
-	assertSimulatorInvocation(t, retainedSimulatorInvocation(t, client, core, invocationID), expected)
+	assertSimulatorInvocation(t, retainedSimulatorInvocation(t, client, coreAddr, invocationID), expected)
 	// Join the simulator while Core keeps running: the process would otherwise
 	// release its SDK Session concurrently with Core's test-context teardown.
 	if err := simulator.stopAndJoin(20 * time.Second); err != nil {
@@ -186,7 +187,7 @@ func TestSimulatorAdapterFunctionsEndToEnd(t *testing.T) {
 func TestSimulatorFunctionHoldJoinsShutdown(t *testing.T) {
 	t.Parallel()
 	broker := startLifecycleNATSServer(t)
-	core := startFunctionCore(t, hearthd.Config{
+	coreAddr := coretest.StartWithConfig(t, hearthd.Config{
 		HouseholdTimezone: "UTC",
 		NATSURL:           broker.ClientURL(),
 		SQLitePath:        dbtest.MigratedPath(t),
@@ -228,7 +229,7 @@ func TestSimulatorFunctionHoldJoinsShutdown(t *testing.T) {
 			t.Errorf("simulator shutdown: %v", err)
 		}
 	})
-	revision := waitForSimulatorCatalog(t, client, core, 1)
+	revision := waitForSimulatorCatalog(t, client, coreAddr, 1)
 	// Catalog registration precedes the control listener, so discovery alone
 	// does not establish that control requests can connect yet.
 	waitForSimulatorControlReady(t, client, simulator)
@@ -236,10 +237,10 @@ func TestSimulatorFunctionHoldJoinsShutdown(t *testing.T) {
 	defer cancelInvoke()
 	held := make(chan simulatorInvocationResult, 1)
 	go func() {
-		status, raw, err := functionNetworkRequest(
+		status, raw, err := coretest.Request(
 			invokeCtx,
 			client,
-			core.address,
+			coreAddr,
 			http.MethodPost,
 			"/v1/adapters/"+simulatorFunctionAdapterID+"/functions/hold/invocations",
 			`{"catalog_revision":`+strconv.Quote(revision)+`,"arguments":{}}`,
@@ -248,10 +249,10 @@ func TestSimulatorFunctionHoldJoinsShutdown(t *testing.T) {
 	}()
 	var invocationID string
 	waitForMatrixCondition(t, 15*time.Second, func() (bool, error) {
-		status, raw, err := functionNetworkRequest(
+		status, raw, err := coretest.Request(
 			t.Context(),
 			client,
-			core.address,
+			coreAddr,
 			http.MethodGet,
 			"/v1/adapters/"+simulatorFunctionAdapterID+"/function-invocations?function_key=hold&limit=50",
 			"",
@@ -296,7 +297,7 @@ func TestSimulatorFunctionHoldJoinsShutdown(t *testing.T) {
 	}
 	assertSimulatorInvocation(t, decodeNotification[adaptersapi.InvocationBody](t, result.raw), expected)
 	// Core, not the departing simulator, retains the authoritative outcome.
-	assertSimulatorInvocation(t, retainedSimulatorInvocation(t, client, core, invocationID), expected)
+	assertSimulatorInvocation(t, retainedSimulatorInvocation(t, client, coreAddr, invocationID), expected)
 }
 
 type simulatorInvocationResult struct {
@@ -388,7 +389,7 @@ func waitForSimulatorControl(
 			fail(waitCtx.Err())
 		default:
 		}
-		status, raw, err := functionNetworkRequest(
+		status, raw, err := coretest.Request(
 			waitCtx,
 			client,
 			run.controlAddr,
@@ -477,7 +478,7 @@ func assertSimulatorInvocation(
 func retainedSimulatorInvocation(
 	t *testing.T,
 	client *http.Client,
-	core *functionCoreRun,
+	coreAddr string,
 	invocationID string,
 ) adaptersapi.InvocationBody {
 	t.Helper()
@@ -486,7 +487,7 @@ func retainedSimulatorInvocation(
 		successfulFunctionCoreRequest(
 			t,
 			client,
-			core,
+			coreAddr,
 			http.MethodGet,
 			"/v1/adapter-function-invocations/"+invocationID,
 			"",
@@ -497,16 +498,16 @@ func retainedSimulatorInvocation(
 func waitForSimulatorCatalog(
 	t *testing.T,
 	client *http.Client,
-	core *functionCoreRun,
+	coreAddr string,
 	want int,
 ) string {
 	t.Helper()
 	revision := ""
 	waitForMatrixCondition(t, 15*time.Second, func() (bool, error) {
-		status, raw, err := functionNetworkRequest(
+		status, raw, err := coretest.Request(
 			t.Context(),
 			client,
-			core.address,
+			coreAddr,
 			http.MethodGet,
 			"/v1/adapters/"+simulatorFunctionAdapterID+"/functions?limit="+strconv.Itoa(want),
 			"",
@@ -535,14 +536,14 @@ func waitForSimulatorCatalog(
 func invokeSimulatorFunction(
 	t *testing.T,
 	client *http.Client,
-	core *functionCoreRun,
+	coreAddr string,
 	revision, key, arguments string,
 ) adaptersapi.InvocationBody {
 	t.Helper()
-	status, raw, err := functionNetworkRequest(
+	status, raw, err := coretest.Request(
 		t.Context(),
 		client,
-		core.address,
+		coreAddr,
 		http.MethodPost,
 		"/v1/adapters/"+simulatorFunctionAdapterID+"/functions/"+key+"/invocations",
 		`{"catalog_revision":`+strconv.Quote(revision)+`,"arguments":`+arguments+`}`,
