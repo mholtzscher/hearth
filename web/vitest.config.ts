@@ -5,6 +5,7 @@ import { playwright } from "@vitest/browser-playwright";
 import { defineConfig } from "vitest/config";
 
 import { resolveChromium } from "./scripts/storybook-browser.ts";
+import { skippedStoryTags } from "./scripts/storybook-coverage.ts";
 
 /** Story tests in Playwright Chromium; the plugin includes the stories from `.storybook/main.ts`. */
 const storybookProject = (test: {
@@ -16,7 +17,7 @@ const storybookProject = (test: {
   plugins: [
     storybookTest({
       configDir: path.resolve(import.meta.dirname, ".storybook"),
-      tags: { skip: ["needs-work"] },
+      tags: { skip: skippedStoryTags },
     }),
   ],
   test: {
@@ -50,7 +51,7 @@ const storybookProjects =
         }),
         storybookProject({
           name: "storybook-application",
-          exclude: ["src/!(app-stories)/**", "src/*.stories.tsx"],
+          exclude: ["src/!(app-stories)/**", "src/*.stories.*"],
           fileParallelism: false,
         }),
       ];

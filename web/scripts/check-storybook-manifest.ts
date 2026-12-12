@@ -1,6 +1,24 @@
 import { readFile } from "node:fs/promises";
+import path from "node:path";
 
+import { createVitest, parseCLI } from "vitest/node";
 import { z } from "zod";
+
+import pkg from "../package.json" with { type: "json" };
+import {
+  checkManifestCoverage,
+  checkProjectCoverage,
+  storyIndex,
+} from "./storybook-coverage.ts";
+
+const root = path.resolve(import.meta.dirname, "..");
+const manifestPath =
+  process.argv[2] ??
+  path.join(root, "storybook-static/manifests/components.json");
+const indexPath = path.resolve(path.dirname(manifestPath), "../index.json");
+const stories = storyIndex.parse(
+  JSON.parse(await readFile(indexPath, "utf-8"))
+);
 
 const manifest = z
   .object({
@@ -24,18 +42,7 @@ const manifest = z
       })
     ),
   })
-  .parse(
-    JSON.parse(
-      await readFile(
-        process.argv[2] ??
-          new URL(
-            "../storybook-static/manifests/components.json",
-            import.meta.url
-          ),
-        "utf-8"
-      )
-    )
-  );
+  .parse(JSON.parse(await readFile(manifestPath, "utf-8")));
 
 const components = Object.entries(manifest.components);
 // These routed pages take no props, so docgen emits no prop metadata. Keep the
@@ -52,7 +59,11 @@ const parameterlessPages = new Set([
 if (components.length === 0) {
   throw new Error("Storybook published no component documentation");
 }
+const ids = new Set<string>();
 for (const [id, component] of components) {
+  if (component.stories.length === 0) {
+    throw new Error(`${id}: no story snippets in the agent manifest`);
+  }
   const noPropsPage = parameterlessPages.has(id);
   if (
     component.error &&
@@ -73,6 +84,7 @@ for (const [id, component] of components) {
     );
   }
   for (const story of component.stories) {
+    ids.add(story.id);
     if (story.error !== undefined) {
       throw new Error(`${story.id}: story extraction failed`);
     }
@@ -81,6 +93,28 @@ for (const [id, component] of components) {
     }
   }
 }
+checkManifestCoverage(stories, ids);
+
+// Use the CLI's resolved files, including Storybook's globs and project
+// exclusions, without launching Chromium.
+const { options, filter } = parseCLI(pkg.scripts["test-storybook"]);
+// Unlike the CLI, createVitest doesn't set VITEST. Without it the Storybook
+// plugin opts out before it can register the story globs.
+process.env.VITEST = "true";
+const vitest = await createVitest({ ...options, root, watch: false });
+try {
+  const specs = await vitest.globTestSpecifications(filter);
+  checkProjectCoverage(
+    stories,
+    specs.map(({ moduleId, project }) => ({
+      file: `./${path.relative(root, moduleId).split(path.sep).join("/")}`,
+      project: project.name.split(" (")[0],
+    }))
+  );
+} finally {
+  await vitest.close();
+}
+
 const pageCount = components.filter(([id]) =>
   parameterlessPages.has(id)
 ).length;

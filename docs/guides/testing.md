@@ -17,7 +17,7 @@ Keep tests with the behavior's owner. Use these five questions in review:
 | Unit | One owner's decisions, conversions, handlers, or transitions | Real owner with narrow doubles; in-process routers/decoders and response recorders allowed |
 | Integration | Persistence, protocols, executable lifecycle, or selected assembly | Real SQLite, brokers, sockets, subprocesses, or hand-assembled systems |
 | E2E | Public journeys through production Core | HTTP/MCP or public Adapter SDK; simulated devices allowed |
-| Frontend unit/component | Parsing, interaction, loading/error states, display contracts | Vitest/jsdom with contract-shaped responses; not browser E2E |
+| Frontend unit/component | Parsing, interaction, loading/error states, display contracts | Vitest in Node or jsdom with contract-shaped responses |
 
 Units may use temporary files, controlled goroutines/time, codecs, and plain
 fixtures, but must not start real databases, brokers, listeners, or applications.
@@ -127,6 +127,9 @@ GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps vet
   `mise run --skip-deps web-check` for Ultracite lint and formatting,
   `mise run --skip-deps web-test -- <filter>` and
   `mise run web-build` for typecheck/build.
+  The `unit` project defaults to jsdom. If a test file needs no DOM, put
+  `// @vitest-environment node` at the top to run it in Node. The `scripts`
+  project already uses Node.
 - Storybook: use system `chromium` or `chromium-browser` on `PATH`, or install
   Playwright's bundled Chromium once with `mise run storybook-browser-install`.
   Use `mise run --skip-deps storybook-test -- <story-file>` for real-browser
