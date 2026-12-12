@@ -3,27 +3,27 @@
 package hap
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/accessory"
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/log"
 )
 
 func (srv *Server) getAccessories(res http.ResponseWriter, req *http.Request) {
 	if !srv.IsAuthorized(req) {
-		log.Info.Printf("request from %s not authorized\n", req.RemoteAddr)
-		JsonError(res, JsonStatusInsufficientPrivileges)
+		_ = JSONError(res, JSONStatusInsufficientPrivileges)
 		return
 	}
 
 	var as []*accessory.A
 	as = append(as, srv.a)
-	as = append(as, srv.as[:]...)
+	as = append(as, srv.as...)
 
 	p := struct {
 		Accessories []*accessory.A `json:"accessories"`
 	}{as}
 
-	log.Debug.Println(toJSON(p))
-	JsonOK(res, p)
+	// Preserve the initial read pass: marshaling invokes characteristic value callbacks.
+	_, _ = json.Marshal(p)
+	_ = JSONOK(res, p)
 }

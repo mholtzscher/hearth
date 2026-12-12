@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -16,8 +15,7 @@ type ContactSensor struct {
 }
 
 func NewContactSensor() *ContactSensor {
-	s := ContactSensor{}
-	s.S = New(TypeContactSensor)
+	s := ContactSensor{S: New(TypeContactSensor)}
 
 	s.ContactSensorState = characteristic.NewContactSensorState()
 	s.AddC(s.ContactSensorState.C)

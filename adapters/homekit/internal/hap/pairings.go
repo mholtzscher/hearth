@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"reflect"
 
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/log"
 	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/tlv8"
 )
 
@@ -16,131 +15,47 @@ type pairingPayload struct {
 	Permission byte   `tlv8:"11"`
 }
 
+type pairingRequest struct {
+	Method     byte   `tlv8:"0"`
+	Identifier string `tlv8:"1"`
+	PublicKey  []byte `tlv8:"3,optional"`
+	Permission byte   `tlv8:"11,optional"`
+	State      byte   `tlv8:"6"`
+}
+
 func (srv *Server) pairings(res http.ResponseWriter, req *http.Request) {
 	if !srv.IsAuthorized(req) {
-		log.Info.Printf("request from %s not authorized\n", req.RemoteAddr)
-		JsonError(res, JsonStatusInsufficientPrivileges)
+		_ = JSONError(res, JSONStatusInsufficientPrivileges)
 		return
 	}
 
 	ss, err := srv.getSession(req.RemoteAddr)
 	if err != nil {
-		log.Info.Println(err)
 		res.WriteHeader(http.StatusInternalServerError)
-		tlv8Error(res, M2, TlvErrorUnknown)
+		_ = tlv8Error(res, M2, TlvErrorUnknown)
 		return
 	}
 
-	d := struct {
-		Method     byte   `tlv8:"0"`
-		Identifier string `tlv8:"1"`
-		PublicKey  []byte `tlv8:"3,optional"`
-		Permission byte   `tlv8:"11,optional"`
-		State      byte   `tlv8:"6"`
-	}{}
+	var d pairingRequest
 
-	if err := tlv8.UnmarshalReader(req.Body, &d); err != nil {
-		log.Info.Println("tlv8:", err)
+	if err = tlv8.UnmarshalReader(req.Body, &d); err != nil {
 		res.WriteHeader(http.StatusBadRequest)
-		tlv8Error(res, M2, TlvErrorUnknown)
+		_ = tlv8Error(res, M2, TlvErrorUnknown)
 		return
 	}
 
 	switch d.Method {
-	case MethodAddPairing:
-		log.Debug.Println("add pairing", d.Identifier)
-
+	case MethodAddPairing, MethodDeletePairing:
 		if ss.Pairing.Permission != PermissionAdmin {
-			log.Info.Println("operation not allowed for non-admin controllers")
-			tlv8Error(res, M2, TlvErrorAuthentication)
+			_ = tlv8Error(res, M2, TlvErrorAuthentication)
 			return
 		}
-
-		p, err := srv.st.Pairing(d.Identifier)
-		if err != nil {
-			p = Pairing{
-				Name:       d.Identifier,
-				PublicKey:  d.PublicKey,
-				Permission: d.Permission,
-			}
+		if d.Method == MethodAddPairing {
+			srv.addController(res, d)
 		} else {
-			if !reflect.DeepEqual(p.PublicKey, d.PublicKey) {
-				log.Info.Println("invalid public key")
-				tlv8Error(res, M2, TlvErrorUnknown)
-				return
-			}
-			// Update permission
-			p.Permission = d.Permission
+			srv.removeController(res, d.Identifier)
 		}
-
-		err = srv.savePairing(p)
-		if err != nil {
-			log.Info.Println(err)
-			tlv8Error(res, M2, TlvErrorUnknown)
-			return
-		}
-
-		resp := struct {
-			State byte `tlv8:"6"`
-		}{
-			State: M2,
-		}
-		tlv8OK(res, resp)
-
-	case MethodDeletePairing:
-		log.Debug.Println("delete pairing", d.Identifier)
-
-		if ss.Pairing.Permission != PermissionAdmin {
-			log.Info.Println("operation not allowed for non-admin controllers")
-			tlv8Error(res, M2, TlvErrorAuthentication)
-			return
-		}
-
-		p, err := srv.st.Pairing(d.Identifier)
-		if err != nil {
-			log.Info.Println(err)
-			tlv8Error(res, M2, TlvErrorUnknown)
-			return
-		}
-
-		if err = srv.deletePairing(p); err != nil {
-			log.Info.Println(err)
-			tlv8Error(res, M2, TlvErrorUnknown)
-			return
-		}
-
-		resp := struct {
-			State byte `tlv8:"6"`
-		}{
-			State: 2,
-		}
-		tlv8OK(res, resp)
-
-		// If no admin controller is paired anymore,
-		// close all connections and delete all pairings
-		if !srv.pairedWithAdmin() {
-			for addr, conn := range conns() {
-				log.Debug.Println("Closing connection to", addr)
-				conn.Close()
-			}
-			srv.deleteAllPairings()
-		}
-
-		// Close connection of deleted controller
-		for addr, conn := range conns() {
-			ss, err := srv.getSession(addr)
-			if err != nil {
-				log.Debug.Println("no session for", addr, err)
-				continue
-			}
-			if ss.Pairing.Name == p.Name {
-				log.Debug.Println("closing connection of removed controller", d.Identifier)
-				conn.Close()
-			}
-		}
-
 	case MethodListPairings:
-		log.Debug.Println("list pairings")
 		ps := srv.st.Pairings()
 		resp := make([]pairingPayload, len(ps))
 		for i, p := range ps {
@@ -150,6 +65,77 @@ func (srv *Server) pairings(res http.ResponseWriter, req *http.Request) {
 				Permission: p.Permission,
 			}
 		}
-		tlv8OK(res, resp)
+		_ = tlv8OK(res, resp)
+	}
+}
+
+func (srv *Server) addController(res http.ResponseWriter, d pairingRequest) {
+	p, err := srv.st.Pairing(d.Identifier)
+	if err != nil {
+		p = Pairing{
+			Name:       d.Identifier,
+			PublicKey:  d.PublicKey,
+			Permission: d.Permission,
+		}
+	} else {
+		if !reflect.DeepEqual(p.PublicKey, d.PublicKey) {
+			_ = tlv8Error(res, M2, TlvErrorUnknown)
+			return
+		}
+		// Update permission
+		p.Permission = d.Permission
+	}
+
+	err = srv.savePairing(p)
+	if err != nil {
+		_ = tlv8Error(res, M2, TlvErrorUnknown)
+		return
+	}
+
+	resp := struct {
+		State byte `tlv8:"6"`
+	}{
+		State: M2,
+	}
+	_ = tlv8OK(res, resp)
+}
+
+func (srv *Server) removeController(res http.ResponseWriter, identifier string) {
+	p, err := srv.st.Pairing(identifier)
+	if err != nil {
+		_ = tlv8Error(res, M2, TlvErrorUnknown)
+		return
+	}
+
+	if err = srv.deletePairing(p); err != nil {
+		_ = tlv8Error(res, M2, TlvErrorUnknown)
+		return
+	}
+
+	resp := struct {
+		State byte `tlv8:"6"`
+	}{
+		State: M2,
+	}
+	_ = tlv8OK(res, resp)
+
+	// If no admin controller is paired anymore,
+	// close all connections and delete all pairings
+	if !srv.pairedWithAdmin() {
+		for _, conn := range srv.conns() {
+			_ = conn.Close()
+		}
+		srv.deleteAllPairings()
+	}
+
+	// Close connection of deleted controller
+	for addr, conn := range srv.conns() {
+		ss, sessionErr := srv.getSession(addr)
+		if sessionErr != nil {
+			continue
+		}
+		if ss.Pairing.Name == p.Name {
+			_ = conn.Close()
+		}
 	}
 }

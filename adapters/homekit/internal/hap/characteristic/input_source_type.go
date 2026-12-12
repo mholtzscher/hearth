@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 // THIS FILE IS AUTO-GENERATED
@@ -27,9 +29,9 @@ func NewInputSourceType() *InputSourceType {
 	c.Format = FormatUInt8
 	c.Permissions = []string{PermissionRead, PermissionEvents}
 	c.SetMinValue(0)
-	c.SetMaxValue(10)
+	c.SetMaxValue(InputSourceTypeApplication)
 	c.SetStepValue(1)
-	c.SetValue(0)
+	c.mustSetInitialValue(0)
 
 	return &InputSourceType{c}
 }

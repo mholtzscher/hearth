@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -18,8 +17,7 @@ type Window struct {
 }
 
 func NewWindow() *Window {
-	s := Window{}
-	s.S = New(TypeWindow)
+	s := Window{S: New(TypeWindow)}
 
 	s.CurrentPosition = characteristic.NewCurrentPosition()
 	s.AddC(s.CurrentPosition.C)

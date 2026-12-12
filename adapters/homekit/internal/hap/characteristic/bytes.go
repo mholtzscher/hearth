@@ -5,8 +5,6 @@ package characteristic
 import (
 	"encoding/base64"
 	"net/http"
-
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/log"
 )
 
 type Bytes struct {
@@ -14,11 +12,7 @@ type Bytes struct {
 }
 
 func NewBytes(t string) *Bytes {
-	s := New()
-	s.Type = t
-	s.Format = FormatTLV8
-
-	return &Bytes{s}
+	return &Bytes{newFormatted(t, FormatTLV8)}
 }
 
 func (c *Bytes) SetValue(v []byte) {
@@ -27,22 +21,21 @@ func (c *Bytes) SetValue(v []byte) {
 
 // Value returns the value of c as byte array.
 func (c *Bytes) Value() []byte {
-	str := c.C.Value().(string)
-	if b, err := base64.StdEncoding.DecodeString(str); err != nil {
+	str := mustValue[string](c.C.Value())
+	b, err := base64.StdEncoding.DecodeString(str)
+	if err != nil {
 		return []byte{}
-	} else {
-		return b
 	}
+	return b
 }
 
-// OnSetRemoteValue set c.SetValueRequestFunc and calls fn.
+// OnSetRemoteValue sets c.SetValueRequestFunc and calls fn.
 // If the function returns an error, the code -70402 is
 // included in the HTTP response.
 func (c *Bytes) OnSetRemoteValue(fn func(v []byte) error) {
-	c.SetValueRequestFunc = func(v interface{}, r *http.Request) (interface{}, int) {
-		str, _ := base64.StdEncoding.DecodeString(v.(string))
+	c.SetValueRequestFunc = func(v any, _ *http.Request) (any, int) {
+		str, _ := base64.StdEncoding.DecodeString(mustValue[string](v))
 		if err := fn(str); err != nil {
-			log.Debug.Println(err)
 			return nil, -70402
 		}
 		return nil, 0
@@ -52,18 +45,18 @@ func (c *Bytes) OnSetRemoteValue(fn func(v []byte) error) {
 // OnValueRemoteUpdate calls fn when the value of the characteristic was updated.
 // If the provided http request is not nil, the value was updated by a paired controller (ex. iOS device).
 func (c *Bytes) OnValueRemoteUpdate(fn func(v []byte)) {
-	c.OnValueUpdate(func(new, old []byte, r *http.Request) {
+	c.OnValueUpdate(func(next, _ []byte, r *http.Request) {
 		if r != nil {
-			fn(new)
+			fn(next)
 		}
 	})
 }
 
-// OnValueRemoteUpdate calls fn when the value of the C was updated by a paired controller (ex. iOS device).
-func (c *Bytes) OnValueUpdate(fn func(old, new []byte, r *http.Request)) {
-	c.OnCValueUpdate(func(c *C, new, old interface{}, r *http.Request) {
-		newVal, _ := base64.StdEncoding.DecodeString(new.(string))
-		oldVal, _ := base64.StdEncoding.DecodeString(old.(string))
+// OnValueUpdate calls fn with the updated and previous values.
+func (c *Bytes) OnValueUpdate(fn func(next, old []byte, r *http.Request)) {
+	c.OnCValueUpdate(func(_ *C, next, old any, r *http.Request) {
+		newVal, _ := base64.StdEncoding.DecodeString(mustValue[string](next))
+		oldVal, _ := base64.StdEncoding.DecodeString(mustValue[string](old))
 		fn(newVal, oldVal, r)
 	})
 }

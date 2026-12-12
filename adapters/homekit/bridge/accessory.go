@@ -41,7 +41,7 @@ func buildAccessory(
 	a := accessory.New(accessory.Info{
 		Name: name, SerialNumber: exposure.DeviceID, Manufacturer: "Hearth", Model: string(exposure.Kind),
 	}, accessory.TypeOther)
-	a.Id = exposure.AID
+	a.ID = exposure.AID
 	if err := assignServiceIDs(a.Info.S, 0); err != nil {
 		return nil, err
 	}
@@ -215,16 +215,16 @@ func (v *boundValue) complete(serial uint64, failed bool) {
 func assignServiceIDs(s *service.S, slot uint16) error {
 	const stride, characteristicStart = 100, 2
 	base := uint64(slot) * stride
-	s.Id = base
+	s.ID = base
 	if slot == 0 {
-		s.Id = 1
+		s.ID = 1
 	}
 	for _, c := range s.Cs {
 		offset := slices.Index(characteristicIDs(), c.Type)
 		if offset < 0 || offset+characteristicStart >= stride {
 			return errors.New("HomeKit characteristic has no identifier allocation")
 		}
-		c.Id = base + uint64(offset+characteristicStart)
+		c.ID = base + uint64(offset+characteristicStart)
 	}
 	return nil
 }

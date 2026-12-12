@@ -4,10 +4,11 @@ package characteristic
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/log"
 	"github.com/xiam/to"
 )
 
@@ -31,6 +32,14 @@ const (
 )
 
 const (
+	maxPercentage       = 100
+	maxPollutantDensity = 1000
+	maxTiltDegrees      = 90
+	temperatureStep     = 0.1
+	maxDurationSeconds  = 3600
+)
+
+const (
 	FormatString = "string"
 	FormatBool   = "bool"
 	FormatFloat  = "float"
@@ -44,12 +53,12 @@ const (
 )
 
 // ValueUpdateFunc is the value updated function for a characteristic.
-type ValueUpdateFunc func(c *C, new, old interface{}, req *http.Request)
+type ValueUpdateFunc func(c *C, next, old any, req *http.Request)
 
-// C is a characteristic
+// C is a characteristic.
 type C struct {
-	// Id is the unique identifier
-	Id uint64
+	// ID is the unique identifier
+	ID uint64
 
 	// Type is the characteristic type (ex. "8" for brightness)
 	Type string
@@ -61,7 +70,7 @@ type C struct {
 	Description string
 
 	// Val is the stored value
-	Val interface{}
+	Val any
 
 	// Format is the value format (FormatString, FormatBool, ...)
 	Format string
@@ -73,13 +82,13 @@ type C struct {
 	MaxLen int
 
 	// MaxVal is the maximum value of Val (only for integers and floats)
-	MaxVal interface{}
+	MaxVal any
 
 	// MinVal is the minimum value of Val (only for integers and floats)
-	MinVal interface{}
+	MinVal any
 
 	// StepVal is the step value of Val (only for integers and floats)
-	StepVal interface{}
+	StepVal any
 
 	// ValidVals are the valid values for integer characteristics.
 	ValidVals []int
@@ -91,26 +100,24 @@ type C struct {
 	// paired controller via an HTTP request.
 	// If the value of C represents the state of a remote object, you can use
 	// this function to communicate with that object (ex. over the network).
-	// If the communication fails, you can return a code != 0.
-	// In this case, the server responds with the HTTP status code 500 and the code
-	// in the response body (as defined in HAP-R2 6.7.1.4 HAP Status Codes).
-	ValueRequestFunc func(request *http.Request) (value interface{}, code int)
+	// On failure, return a nonzero HAP status code (HAP-R2 6.7.1.4).
+	// The server reports it for this characteristic in an HTTP 207 response.
+	ValueRequestFunc func(request *http.Request) (value any, code int)
 
 	// SetValueRequestFunc is called when the value of C is updated by an
 	// HTTP request coming from a paired controller.
 	// If the value of C represents the state of a remote object, you can use
 	// this function to communicate with that object (ex. over the network).
-	// If the communication fails, you can return a code != 0.
-	// In this case, the server responds with the HTTP status code 500 and the code
-	// in the response body (as defined in HAP-R2 6.7.1.4 HAP Status Codes).
-	SetValueRequestFunc func(value interface{}, request *http.Request) (response interface{}, code int)
+	// On failure, return a nonzero HAP status code (HAP-R2 6.7.1.4).
+	// The server reports it for this characteristic in an HTTP 207 response.
+	SetValueRequestFunc func(value any, request *http.Request) (response any, code int)
 
 	// ManagedSetValueRequestFunc handles remote writes without changing the cached
 	// value or emitting an update. It receives the decoded request value before
 	// conversion, clamping, equality checks, or validation; the caller must
 	// validate it and return a HAP status. It takes precedence over
 	// SetValueRequestFunc. Configure it before serving requests.
-	ManagedSetValueRequestFunc func(value interface{}, request *http.Request) (response interface{}, code int)
+	ManagedSetValueRequestFunc func(value any, request *http.Request) (response any, code int)
 
 	// A list of update value functions.
 	// There are called when the value of the characteristic is updated.
@@ -135,6 +142,13 @@ func New() *C {
 	}
 }
 
+func newFormatted(typ, format string) *C {
+	c := New()
+	c.Type = typ
+	c.Format = format
+	return c
+}
+
 // OnCValueUpdate register the given function which is called
 // when the value of the characteristic is updated.
 func (c *C) OnCValueUpdate(fn ValueUpdateFunc) {
@@ -155,12 +169,11 @@ func (c *C) NotifyValue() {
 	}
 }
 
-// Sets the value of c to val and returns a status code.
+// SetValueRequest sets the value of c to val and returns a status code.
 // The server invokes this function when the value is updated by an http request.
-func (c *C) SetValueRequest(val interface{}, req *http.Request) (interface{}, int) {
+func (c *C) SetValueRequest(val any, req *http.Request) (any, int) {
 	// check write permission
 	if req != nil && !c.IsWritable() {
-		log.Info.Printf("writing %v by %s not allowed\n", val, req.RemoteAddr)
 		return val, -70404
 	}
 
@@ -171,15 +184,15 @@ func (c *C) SetValueRequest(val interface{}, req *http.Request) (interface{}, in
 	return c.setValue(val, req)
 }
 
-func (c *C) setValue(v interface{}, req *http.Request) (interface{}, int) {
+func (c *C) setValue(v any, req *http.Request) (any, int) {
 	newVal := c.convert(v)
 	response := newVal
 	// Value must be within min and max
 	switch c.Format {
 	case FormatFloat:
-		newVal = c.clampFloat(newVal.(float64))
+		newVal = c.clampFloat(mustValue[float64](newVal))
 	case FormatUInt8, FormatUInt16, FormatUInt32, FormatUInt64, FormatInt32:
-		newVal = c.clampInt(newVal.(int))
+		newVal = c.clampInt(mustValue[int](newVal))
 	}
 
 	c.m.Lock()
@@ -198,13 +211,13 @@ func (c *C) setValue(v interface{}, req *http.Request) (interface{}, int) {
 	}
 
 	if c.SetValueRequestFunc != nil && req != nil {
-		v, c := c.SetValueRequestFunc(newVal, req)
-		if c != 0 {
-			return v, c
+		result, code := c.SetValueRequestFunc(newVal, req)
+		if code != 0 {
+			return result, code
 		}
 
-		if v != nil {
-			response = v
+		if result != nil {
+			response = result
 		}
 	}
 
@@ -225,10 +238,11 @@ func (c *C) setValue(v interface{}, req *http.Request) (interface{}, int) {
 // ValueRequest returns the value of C and a status code.
 // If the value of c cannot be read (because it is writeonly),
 // the status code -70405 is returned.
-func (c *C) ValueRequest(req *http.Request) (interface{}, int) {
-	// check write permission
+func (c *C) ValueRequest(req *http.Request) (any, int) {
 	if !c.IsReadable() {
-		log.Info.Printf("reading %d by %s not allowed\n", c.Id, req.RemoteAddr)
+		// A denied read requires a request, as in the original HAP handler.
+		_ = req.RemoteAddr
+
 		return nil, -70405
 	}
 
@@ -239,8 +253,8 @@ func (c *C) ValueRequest(req *http.Request) (interface{}, int) {
 	return c.Value(), 0
 }
 
-// Value returns the value of C
-func (c *C) Value() interface{} {
+// Value returns the value of C.
+func (c *C) Value() any {
 	c.m.Lock()
 	defer c.m.Unlock()
 	return c.Val
@@ -266,64 +280,34 @@ func (c *C) HasEventsEnabled(remoteAddr string) bool {
 // IsWritable returns true if clients are allowed
 // to update the value of the characteristic.
 func (c *C) IsWritable() bool {
-	for _, p := range c.Permissions {
-		if p == PermissionWrite {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(c.Permissions, PermissionWrite)
 }
 
 // IsReadable returns true if clients are allowed
 // to read the value of the characteristic.
 func (c *C) IsReadable() bool {
-	for _, p := range c.Permissions {
-		if p == PermissionRead {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(c.Permissions, PermissionRead)
 }
 
 // RequiresTimedWrite returns true if the value can
 // only be set with a timed write procedure.
 func (c *C) RequiresTimedWrite() bool {
-	for _, p := range c.Permissions {
-		if p == PermissionTimedWrite {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(c.Permissions, PermissionTimedWrite)
 }
 
 // IsWriteResponse returns true if the value can
-// return a response on write
+// return a response on write.
 func (c *C) IsWriteResponse() bool {
-	for _, p := range c.Permissions {
-		if p == PermissionWriteResponse {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(c.Permissions, PermissionWriteResponse)
 }
 
 // IsObservable returns true if clients are allowed
 // to observe the value of the characteristic.
 func (c *C) IsObservable() bool {
-	for _, p := range c.Permissions {
-		if p == PermissionEvents {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(c.Permissions, PermissionEvents)
 }
 
-// IsObservable returns true if the value of the
+// IsWriteOnly returns true if the value of the
 // characteristic can only be updated, but not read.
 func (c *C) IsWriteOnly() bool {
 	return len(c.Permissions) == 1 && c.Permissions[0] == PermissionWrite
@@ -331,22 +315,22 @@ func (c *C) IsWriteOnly() bool {
 
 func (c *C) MarshalJSON() ([]byte, error) {
 	d := struct {
-		Id          uint64   `json:"iid"` // managed by accessory
+		ID          uint64   `json:"iid"` // managed by accessory
 		Type        string   `json:"type"`
 		Permissions []string `json:"perms"`
 		Format      string   `json:"format"`
 
-		Value       *V          `json:"value,omitempty"`
-		Description string      `json:"description,omitempty"` // manufacturer description (optional)
-		Unit        string      `json:"unit,omitempty"`
-		MaxLen      int         `json:"maxLen,omitempty"`
-		MaxValue    interface{} `json:"maxValue,omitempty"`
-		MinValue    interface{} `json:"minValue,omitempty"`
-		StepValue   interface{} `json:"minStep,omitempty"`
-		ValidValues []int       `json:"valid-values,omitempty"`
-		ValidRange  []int       `json:"valid-values-range,omitempty"`
+		Value       *V     `json:"value,omitempty"`
+		Description string `json:"description,omitempty"` // manufacturer description (optional)
+		Unit        string `json:"unit,omitempty"`
+		MaxLen      int    `json:"maxLen,omitempty"`
+		MaxValue    any    `json:"maxValue,omitempty"`
+		MinValue    any    `json:"minValue,omitempty"`
+		StepValue   any    `json:"minStep,omitempty"`
+		ValidValues []int  `json:"valid-values,omitempty"`
+		ValidRange  []int  `json:"valid-values-range,omitempty"`
 	}{
-		Id:          c.Id,
+		ID:          c.ID,
 		Type:        c.Type,
 		Permissions: c.Permissions,
 		Description: c.Description,
@@ -375,43 +359,43 @@ func (c *C) MarshalJSON() ([]byte, error) {
 }
 
 type V struct {
-	Value interface{}
+	Value any
 }
 
 func (v V) MarshalJSON() ([]byte, error) {
 	return json.Marshal(v.Value)
 }
 
-func (c *C) clampFloat(value float64) interface{} {
-	min, minOK := c.MinVal.(float64)
-	max, maxOK := c.MaxVal.(float64)
-	if maxOK == true && value > max {
-		value = max
-	} else if minOK == true && value < min {
-		value = min
+func (c *C) clampFloat(value float64) any {
+	minimum, minOK := c.MinVal.(float64)
+	maximum, maxOK := c.MaxVal.(float64)
+	if maxOK && value > maximum {
+		value = maximum
+	} else if minOK && value < minimum {
+		value = minimum
 	}
 
 	return value
 }
 
-func (c *C) clampInt(value int) interface{} {
-	min, minOK := c.MinVal.(int)
-	max, maxOK := c.MaxVal.(int)
-	if maxOK == true && value > max {
-		value = max
-	} else if minOK == true && value < min {
-		value = min
+func (c *C) clampInt(value int) any {
+	minimum, minOK := c.MinVal.(int)
+	maximum, maxOK := c.MaxVal.(int)
+	if maxOK && value > maximum {
+		value = maximum
+	} else if minOK && value < minimum {
+		value = minimum
 	}
 
 	return value
 }
 
-func (c *C) convert(v interface{}) interface{} {
+func (c *C) convert(v any) any {
 	switch c.Format {
 	case FormatFloat:
 		return to.Float64(v)
 	case FormatUInt8, FormatUInt16, FormatUInt32, FormatInt32:
-		return int(to.Uint64(v))
+		return int(to.Uint64(v)) //nolint:gosec // Keep native int wraparound for signed HAP values.
 	case FormatUInt64:
 		return to.Uint64(v)
 	case FormatBool:
@@ -421,25 +405,54 @@ func (c *C) convert(v interface{}) interface{} {
 	}
 }
 
-func (c *C) validVal(v interface{}) bool {
+func (c *C) validVal(v any) bool {
 	iv, ok := v.(int)
 	if !ok {
 		return true
 	}
 
 	if len(c.ValidVals) > 0 {
-		for _, val := range c.ValidVals {
-			if val == v {
-				return true
-			}
-		}
-
-		return false
+		return slices.Contains(c.ValidVals, iv)
 	}
 
-	if len(c.ValidRange) == 2 {
+	const rangeEndpoints = 2
+	if len(c.ValidRange) == rangeEndpoints {
 		return c.ValidRange[0] <= iv && c.ValidRange[1] >= iv
 	}
 
 	return true
+}
+
+// mustValue enforces the stored type expected by a typed characteristic.
+func mustValue[T any](value any) T {
+	typed, ok := value.(T)
+	if !ok {
+		panic(fmt.Sprintf("characteristic: got %T, want %T", value, typed))
+	}
+	return typed
+}
+
+func onSetRemoteValue[T any](c *C, fn func(T) error) {
+	c.SetValueRequestFunc = func(v any, _ *http.Request) (any, int) {
+		if err := fn(mustValue[T](v)); err != nil {
+			return nil, -70402
+		}
+		return nil, 0
+	}
+}
+
+type valueUpdate[T any] = func(next, old T, req *http.Request)
+
+func onValueUpdate[T any](c *C, fn valueUpdate[T]) {
+	c.OnCValueUpdate(func(_ *C, next, old any, r *http.Request) {
+		fn(mustValue[T](next), mustValue[T](old), r)
+	})
+}
+
+func onValueRemoteUpdate[T any](c *C, fn func(T)) {
+	c.OnCValueUpdate(func(_ *C, next, _ any, r *http.Request) {
+		if r != nil {
+			fn(mustValue[T](next))
+		}
+	})
 }

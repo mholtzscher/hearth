@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 // THIS FILE IS AUTO-GENERATED
@@ -25,11 +27,13 @@ type RemoteKey struct {
 }
 
 func NewRemoteKey() *RemoteKey {
+	const maximum = 16
+
 	c := NewInt(TypeRemoteKey)
 	c.Format = FormatUInt8
 	c.Permissions = []string{PermissionWrite}
 	c.SetMinValue(0)
-	c.SetMaxValue(16)
+	c.SetMaxValue(maximum)
 	c.SetStepValue(1)
 
 	return &RemoteKey{c}

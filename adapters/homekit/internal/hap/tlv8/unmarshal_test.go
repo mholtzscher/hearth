@@ -1,7 +1,11 @@
-package tlv8
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
+package tlv8_test
 
 import (
 	"testing"
+
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/tlv8"
 )
 
 type person struct {
@@ -13,16 +17,17 @@ type alias struct {
 	Name string `tlv8:"3"`
 }
 
-var p = person{"Matthias", []alias{alias{"brutella"}, alias{"adsf"}}}
-
 func TestUnmarshalPerson(t *testing.T) {
-	tlv8, err := Marshal(p)
+	t.Parallel()
+
+	p := person{"Matthias", []alias{{"brutella"}, {"adsf"}}}
+	encoded, err := tlv8.Marshal(p)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	var pers person
-	err = Unmarshal(tlv8, &pers)
+	err = tlv8.Unmarshal(encoded, &pers)
 	if err != nil {
 		t.Fatal(err)
 	}

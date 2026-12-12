@@ -8,7 +8,7 @@ import (
 	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/tlv8"
 )
 
-func tlv8OK(res http.ResponseWriter, body interface{}) error {
+func tlv8OK(res http.ResponseWriter, body any) error {
 	b, err := tlv8.Marshal(body)
 	if err != nil {
 		return err

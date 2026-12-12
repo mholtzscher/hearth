@@ -2,16 +2,11 @@
 
 package hap
 
-import (
-	"net/http"
-
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/log"
-)
+import "net/http"
 
 func (srv *Server) identify(res http.ResponseWriter, req *http.Request) {
 	if srv.IsPaired() {
-		log.Info.Printf("request only valid if unpaired")
-		JsonError(res, JsonStatusInsufficientPrivileges)
+		_ = JSONError(res, JSONStatusInsufficientPrivileges)
 		return
 	}
 

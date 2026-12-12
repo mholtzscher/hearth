@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -19,8 +18,7 @@ type InputSource struct {
 }
 
 func NewInputSource() *InputSource {
-	s := InputSource{}
-	s.S = New(TypeInputSource)
+	s := InputSource{S: New(TypeInputSource)}
 
 	s.ConfiguredName = characteristic.NewConfiguredName()
 	s.AddC(s.ConfiguredName.C)

@@ -1,12 +1,15 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package tlv8
 
 import (
 	"bytes"
-	"reflect"
 	"testing"
 )
 
 func TestWriteBytes(t *testing.T) {
+	t.Parallel()
+
 	wr := newWriter()
 
 	buf := make([]byte, 256)
@@ -18,7 +21,7 @@ func TestWriteBytes(t *testing.T) {
 	expected[257] = 0x1
 	expected[258] = 0x1
 
-	if is, want := wr.bytes(), expected; !reflect.DeepEqual(is, want) {
+	if is, want := wr.bytes(), expected; !bytes.Equal(is, want) {
 		t.Fatalf("%v != %v", is, want)
 	}
 
@@ -31,7 +34,7 @@ func TestWriteBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if is, want := read, buf; !reflect.DeepEqual(is, want) {
+	if is, want := read, buf; !bytes.Equal(is, want) {
 		t.Fatalf("%v len(%d) != %v len(%d)", is, len(is), want, len(want))
 	}
 }

@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -16,8 +15,7 @@ type SmokeSensor struct {
 }
 
 func NewSmokeSensor() *SmokeSensor {
-	s := SmokeSensor{}
-	s.S = New(TypeSmokeSensor)
+	s := SmokeSensor{S: New(TypeSmokeSensor)}
 
 	s.SmokeDetected = characteristic.NewSmokeDetected()
 	s.AddC(s.SmokeDetected.C)

@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 // THIS FILE IS AUTO-GENERATED
@@ -9,13 +11,16 @@ type ColorTemperature struct {
 }
 
 func NewColorTemperature() *ColorTemperature {
+	const minimum = 140
+	const maximum = 500
+
 	c := NewInt(TypeColorTemperature)
 	c.Format = FormatUInt32
 	c.Permissions = []string{PermissionRead, PermissionWrite, PermissionEvents}
-	c.SetMinValue(140)
-	c.SetMaxValue(500)
+	c.SetMinValue(minimum)
+	c.SetMaxValue(maximum)
 	c.SetStepValue(1)
-	c.SetValue(140)
+	c.mustSetInitialValue(minimum)
 
 	return &ColorTemperature{c}
 }

@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package rtp
 
 type Configuration struct {
@@ -15,7 +17,7 @@ type SupportedCryptoSuite struct {
 }
 
 const (
-	CryptoSuite_AES_CM_128_HMAC_SHA1_80 byte = 0
-	CryptoSuite_AES_256_CM_HMAC_SHA1_80      = 1
-	CryptoSuiteNone                          = 2
+	CryptoSuiteAESCM128HMACSHA1_80 = byte(0)
+	CryptoSuiteAES256CMHMACSHA1_80 = 1
+	CryptoSuiteNone                = 2
 )

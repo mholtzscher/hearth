@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -9,15 +8,14 @@ import (
 
 const TypeServiceLabel = "CC"
 
-type ServiceLabel struct {
+type Label struct {
 	*S
 
 	ServiceLabelNamespace *characteristic.ServiceLabelNamespace
 }
 
-func NewServiceLabel() *ServiceLabel {
-	s := ServiceLabel{}
-	s.S = New(TypeServiceLabel)
+func NewServiceLabel() *Label {
+	s := Label{S: New(TypeServiceLabel)}
 
 	s.ServiceLabelNamespace = characteristic.NewServiceLabelNamespace()
 	s.AddC(s.ServiceLabelNamespace.C)

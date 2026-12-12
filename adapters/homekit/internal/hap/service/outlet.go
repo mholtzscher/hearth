@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -17,8 +16,7 @@ type Outlet struct {
 }
 
 func NewOutlet() *Outlet {
-	s := Outlet{}
-	s.S = New(TypeOutlet)
+	s := Outlet{S: New(TypeOutlet)}
 
 	s.On = characteristic.NewOn()
 	s.AddC(s.On.C)

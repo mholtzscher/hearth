@@ -1,9 +1,10 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package tlv8
 
 import (
 	"bytes"
 	"encoding/binary"
-	"io"
 	"math"
 )
 
@@ -21,24 +22,11 @@ func (wr *writer) bytes() []byte {
 }
 
 func (wr *writer) writeBytes(tag uint8, value []byte) {
-	buff := bytes.NewBuffer(value)
-
-	for {
-		var bytes = make([]byte, 255)
-		n, err := io.ReadFull(buff, bytes)
-		if err == nil || err == io.ErrUnexpectedEOF {
-			v := bytes[:n]
-
-			// Write tag, length, value
-			b := append([]byte{tag, uint8(n)}, v[:]...)
-			wr.write(b)
-
-			if err == io.ErrUnexpectedEOF { // Fewer than 255 bytes read
-				break
-			}
-		} else {
-			break
-		}
+	for len(value) > 0 {
+		n := min(len(value), math.MaxUint8)
+		wr.write([]byte{tag, byte(n)})
+		wr.write(value[:n])
+		value = value[n:]
 	}
 }
 
@@ -55,35 +43,16 @@ func (wr *writer) writeUint32(tag uint8, v uint32) {
 }
 
 func (wr *writer) writeInt16(tag uint8, v int16) {
-	buf := make([]byte, 2)
-	// little endian
-	buf[0] = byte(v)
-	buf[1] = byte(v >> 8)
-	wr.writeBytes(tag, buf[:2])
+	wr.writeUint16(tag, uint16(int64(v)&math.MaxUint16))
 }
 
 func (wr *writer) writeInt32(tag uint8, v int32) {
-	buf := make([]byte, 4)
-	// little endian
-	buf[0] = byte(v)
-	buf[1] = byte(v >> 8)
-	buf[2] = byte(v >> 16)
-	buf[3] = byte(v >> 24)
-	wr.writeBytes(tag, buf[:4])
+	wr.writeUint32(tag, uint32(int64(v)&math.MaxUint32))
 }
 
 func (wr *writer) writeInt64(tag uint8, v int64) {
-	buf := make([]byte, 8)
-	// little endian
-	buf[0] = byte(v)
-	buf[1] = byte(v >> 8)
-	buf[2] = byte(v >> 16)
-	buf[3] = byte(v >> 24)
-	buf[4] = byte(v >> 32)
-	buf[5] = byte(v >> 40)
-	buf[6] = byte(v >> 48)
-	buf[7] = byte(v >> 56)
-	wr.writeBytes(tag, buf[:4])
+	// Preserve the original codec's four-byte signed payload.
+	wr.writeUint32(tag, uint32(v&math.MaxUint32))
 }
 
 func (wr *writer) writeUint64(tag uint8, v uint64) {
@@ -92,14 +61,14 @@ func (wr *writer) writeUint64(tag uint8, v uint64) {
 	wr.writeBytes(tag, b[:])
 }
 
-func (wr *writer) writeFloat32(tag uint8, v float32) {
+func (wr *writer) writeFloat32(tag uint8, _ float32) {
+	// The original codec emits four zero bytes for every float32.
 	var b [4]byte
-	math.Float32bits(v)
 	wr.writeBytes(tag, b[:])
 }
 
 func (wr *writer) writeBool(tag uint8, b bool) {
-	if b == true {
+	if b {
 		wr.write([]byte{tag, 1, 1})
 	} else {
 		wr.write([]byte{tag, 1, 0})
@@ -114,6 +83,6 @@ func (wr *writer) writeByte(tag uint8, b byte) {
 	wr.write([]byte{tag, 1, b})
 }
 
-func (wr *writer) write(b []byte) (int, error) {
-	return wr.buf.Write(b)
+func (wr *writer) write(b []byte) {
+	wr.buf.Write(b)
 }

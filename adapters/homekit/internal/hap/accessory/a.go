@@ -10,7 +10,7 @@ import (
 )
 
 type A struct {
-	Id   uint64
+	ID   uint64
 	Type byte
 	Info *service.AccessoryInformation
 	Ss   []*service.S
@@ -62,7 +62,7 @@ func New(info Info, typ byte) *A {
 	}
 }
 
-// Adds a service to the accessory and updates the ids of the service and the corresponding characteristics
+// AddS appends a service to the accessory.
 func (a *A) AddS(s *service.S) {
 	a.Ss = append(a.Ss, s)
 }
@@ -73,10 +73,10 @@ func (a *A) Name() string {
 
 func (a *A) MarshalJSON() ([]byte, error) {
 	return json.Marshal(&struct {
-		Id uint64       `json:"aid"`
+		ID uint64       `json:"aid"`
 		Ss []*service.S `json:"services"`
 	}{
-		Id: a.Id,
+		ID: a.ID,
 		Ss: a.Ss,
 	})
 }

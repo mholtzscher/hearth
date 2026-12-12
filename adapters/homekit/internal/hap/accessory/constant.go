@@ -1,4 +1,5 @@
-// THIS FILE IS AUTO-GENERATED
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package accessory
 
 const (

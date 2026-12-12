@@ -7,8 +7,8 @@ subpackages. The nested `internal/dnssd` packages are private to HAP.
 
 This implementation is based on `github.com/brutella/hap` v0.0.35. The upstream
 Apache-2.0 license is in `LICENSE`. Upstream CI, generators, command and image
-assets are omitted. First-party formatting and linting exclude this subtree.
-Normal vet and test runs include it.
+assets are omitted. These packages follow the adapter's formatting, lint,
+vet and test rules.
 
 The managed remote setter, explicit notification, server readiness and lifecycle,
 timed-write nil handling, and selected persistence error paths are Hearth changes.

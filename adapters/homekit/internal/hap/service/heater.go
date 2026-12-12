@@ -17,31 +17,18 @@ type Heater struct {
 }
 
 func NewHeater() *Heater {
-	s := Heater{}
-	s.S = New(TypeHeaterCooler)
-
-	s.Active = characteristic.NewActive()
-	s.AddC(s.Active.C)
-
-	s.CurrentHeaterCoolerState = characteristic.NewCurrentHeaterCoolerState()
-	s.CurrentHeaterCoolerState.ValidVals = []int{
-		characteristic.CurrentHeaterCoolerStateInactive,
-		characteristic.CurrentHeaterCoolerStateIdle,
+	base := newSingleModeHeaterCooler(
 		characteristic.CurrentHeaterCoolerStateHeating,
-	}
-	s.AddC(s.CurrentHeaterCoolerState.C)
-
-	s.TargetHeaterCoolerState = characteristic.NewTargetHeaterCoolerState()
-	s.TargetHeaterCoolerState.ValidVals = []int{
-		characteristic.TargetHeaterCoolerStateAuto,
 		characteristic.TargetHeaterCoolerStateHeat,
+	)
+	s := Heater{
+		S:                           base.S,
+		Active:                      base.Active,
+		CurrentHeaterCoolerState:    base.CurrentHeaterCoolerState,
+		TargetHeaterCoolerState:     base.TargetHeaterCoolerState,
+		CurrentTemperature:          base.CurrentTemperature,
+		HeatingThresholdTemperature: characteristic.NewHeatingThresholdTemperature(),
 	}
-	s.AddC(s.TargetHeaterCoolerState.C)
-
-	s.CurrentTemperature = characteristic.NewCurrentTemperature()
-	s.AddC(s.CurrentTemperature.C)
-
-	s.HeatingThresholdTemperature = characteristic.NewHeatingThresholdTemperature()
 	s.AddC(s.HeatingThresholdTemperature.C)
 
 	return &s

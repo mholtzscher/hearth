@@ -5,23 +5,21 @@ package hap
 import (
 	"bytes"
 	"encoding/json"
-	"io/ioutil"
+	"io"
 	"net/http"
-	"strings"
 
 	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/accessory"
 	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/characteristic"
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/log"
 )
 
-func sendNotification(a *accessory.A, c *characteristic.C, req *http.Request) error {
+func (s *Server) sendNotification(a *accessory.A, c *characteristic.C, req *http.Request) error {
 	pl := struct {
 		Cs []characteristicData `json:"characteristics"`
 	}{
 		Cs: []characteristicData{
-			characteristicData{
-				Aid:   a.Id,
-				Iid:   c.Id,
+			{
+				Aid:   a.ID,
+				Iid:   c.ID,
 				Value: &characteristic.V{Value: c.Value()},
 			},
 		},
@@ -40,33 +38,29 @@ func sendNotification(a *accessory.A, c *characteristic.C, req *http.Request) er
 	resp.StatusCode = http.StatusOK
 	resp.ProtoMajor = 1
 	resp.ProtoMinor = 0
-	resp.Body = ioutil.NopCloser(body)
+	resp.Body = io.NopCloser(body)
 	resp.ContentLength = int64(body.Len())
 	resp.Header = map[string][]string{}
-	resp.Header.Set("Content-Type", HTTPContentTypeHAPJson)
+	resp.Header.Set("Content-Type", HTTPContentTypeHAPJSON)
 
-	// Will be ignored unfortunately and won't be fixed https://github.com/golang/go/issues/9304
-	// Make sure to call FixProtocolSpecifier() instead
-	// resp.Proto = "EVENT/1.0"
+	// http.Response.Write derives the protocol from the version numbers.
+	var buffer bytes.Buffer
+	if err = resp.Write(&buffer); err != nil {
+		return err
+	}
+	b := bytes.Replace(buffer.Bytes(), []byte("HTTP/1.0"), []byte("EVENT/1.0"), 1)
 
-	// Set protocol of message to "EVENT/1.0".
-	var buffer = new(bytes.Buffer)
-	resp.Write(buffer)
-	b, err := ioutil.ReadAll(buffer)
-	b = []byte(strings.Replace(string(b), "HTTP/1.0", "EVENT/1.0", 1))
-
-	for _, conn := range conns() {
-		if req != nil && req.RemoteAddr == conn.RemoteAddr().String() {
+	for addr, conn := range s.conns() {
+		if req != nil && req.RemoteAddr == addr {
 			// Don't send notification to the client
 			// who updated the value.
-			log.Debug.Printf("skip notification for %s\n", conn.RemoteAddr())
 			continue
 		}
 
 		// Check which connection has events enabled.
-		if c.HasEventsEnabled(conn.RemoteAddr().String()) {
-			log.Debug.Printf("send event to %s:\n%s\n", conn.RemoteAddr(), string(b))
-			conn.Write(b)
+		if c.HasEventsEnabled(addr) {
+			// One failed write must not interrupt delivery to other subscribers.
+			_, _ = conn.Write(b)
 		}
 	}
 

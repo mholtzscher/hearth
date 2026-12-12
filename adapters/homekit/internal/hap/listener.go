@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package hap
 
 import (
@@ -8,27 +10,11 @@ type listener struct {
 	*net.TCPListener
 }
 
-func (ln *listener) Accept() (con net.Conn, err error) {
-	con, err = ln.AcceptTCP()
+func (ln *listener) Accept() (net.Conn, error) {
+	c, err := ln.AcceptTCP()
 	if err != nil {
-		return
+		return nil, err
 	}
-
-	// disable TCP keepalives
-	if tcpconn, ok := con.(*net.TCPConn); ok {
-		tcpconn.SetKeepAlive(false)
-	}
-
-	conn := newConn(con)
-	setConn(conn.RemoteAddr().String(), conn)
-
-	return conn, err
-}
-
-func (ln *listener) Close() error {
-	return ln.TCPListener.Close()
-}
-
-func (ln *listener) Addr() net.Addr {
-	return ln.TCPListener.Addr()
+	_ = c.SetKeepAlive(false)
+	return newConn(c), nil
 }

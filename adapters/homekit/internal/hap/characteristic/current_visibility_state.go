@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 // THIS FILE IS AUTO-GENERATED
@@ -14,13 +16,15 @@ type CurrentVisibilityState struct {
 }
 
 func NewCurrentVisibilityState() *CurrentVisibilityState {
+	const maximum = 3
+
 	c := NewInt(TypeCurrentVisibilityState)
 	c.Format = FormatUInt8
 	c.Permissions = []string{PermissionRead, PermissionEvents}
 	c.SetMinValue(0)
-	c.SetMaxValue(3)
+	c.SetMaxValue(maximum)
 	c.SetStepValue(1)
-	c.SetValue(0)
+	c.mustSetInitialValue(0)
 
 	return &CurrentVisibilityState{c}
 }

@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package rtp
 
 import (
@@ -6,7 +8,7 @@ import (
 )
 
 type SetupEndpoints struct {
-	SessionId      []byte      `tlv8:"1"`
+	SessionID      []byte      `tlv8:"1"`
 	ControllerAddr Addr        `tlv8:"3"`
 	Video          CryptoSuite `tlv8:"4"`
 	Audio          CryptoSuite `tlv8:"5"`
@@ -15,15 +17,15 @@ type SetupEndpoints struct {
 func (s *SetupEndpoints) String() string {
 	return fmt.Sprintf(
 		"SessionId: %v\nController\n\tAddr:%v\n\tVideo Port:%v\n\tAudio Port:%v",
-		s.SessionId,
+		s.SessionID,
 		s.ControllerAddr.IPAddr,
-		s.ControllerAddr.VideoRtpPort,
-		s.ControllerAddr.AudioRtpPort,
+		s.ControllerAddr.VideoRTPPort,
+		s.ControllerAddr.AudioRTPPort,
 	)
 }
 
 type SetupEndpointsResponse struct {
-	SessionId     []byte      `tlv8:"1"`
+	SessionID     []byte      `tlv8:"1"`
 	Status        byte        `tlv8:"2"`
 	AccessoryAddr Addr        `tlv8:"3"` // AccessoryAddr.IPVersion must be the same as in SetupEndpoints.ControllerAddr.IPVersion
 	Video         CryptoSuite `tlv8:"4"`
@@ -41,8 +43,8 @@ const (
 type Addr struct {
 	IPVersion    byte   `tlv8:"1"`
 	IPAddr       string `tlv8:"2"`
-	VideoRtpPort uint16 `tlv8:"3"`
-	AudioRtpPort uint16 `tlv8:"4"`
+	VideoRTPPort uint16 `tlv8:"3"`
+	AudioRTPPort uint16 `tlv8:"4"`
 }
 
 type CryptoSuite struct {
@@ -52,7 +54,8 @@ type CryptoSuite struct {
 }
 
 func (c *CryptoSuite) SrtpKey() string {
-	key := append(c.MasterKey, c.MasterSalt[:]...)
+	key := c.MasterKey
+	key = append(key, c.MasterSalt...)
 	return base64.StdEncoding.EncodeToString(key)
 }
 

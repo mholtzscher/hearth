@@ -1,10 +1,12 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 // THIS FILE IS AUTO-GENERATED
 
 const (
-	AirParticulateSize2_5Μm int = 0
-	AirParticulateSize10Μm  int = 1
+	AirParticulateSize2_5Micrometers int = 0
+	AirParticulateSize10Micrometers  int = 1
 )
 
 const TypeAirParticulateSize = "65"
@@ -18,7 +20,7 @@ func NewAirParticulateSize() *AirParticulateSize {
 	c.Format = FormatUInt8
 	c.Permissions = []string{PermissionRead, PermissionEvents}
 
-	c.SetValue(0)
+	c.mustSetInitialValue(0)
 
 	return &AirParticulateSize{c}
 }

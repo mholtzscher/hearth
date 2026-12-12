@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package curve25519
 
 import (
@@ -6,16 +8,20 @@ import (
 	"golang.org/x/crypto/curve25519"
 )
 
-func GenerateKeyPair() (public, private [32]byte) {
+func GenerateKeyPair() ([32]byte, [32]byte) {
+	var public, private [32]byte
 	rand.Read(private[:])
 	curve25519.ScalarBaseMult(&public, &private)
-	return
+	return public, private
 }
 
 // SharedSecret returns a Curve25519 shared secret derived from privateKey and otherPublicKey.
 func SharedSecret(privateKey, otherPublicKey [32]byte) [32]byte {
-	var k [32]byte
-	curve25519.ScalarMult(&k, &privateKey, &otherPublicKey)
+	secret, err := curve25519.X25519(privateKey[:], otherPublicKey[:])
+	if err != nil {
+		// Preserve ScalarMult's all-zero result for low-order points.
+		return [32]byte{}
+	}
 
-	return k
+	return [32]byte(secret)
 }

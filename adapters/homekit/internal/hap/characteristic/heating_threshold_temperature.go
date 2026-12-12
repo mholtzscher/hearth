@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 // THIS FILE IS AUTO-GENERATED
@@ -9,12 +11,14 @@ type HeatingThresholdTemperature struct {
 }
 
 func NewHeatingThresholdTemperature() *HeatingThresholdTemperature {
+	const maximum = 25
+
 	c := NewFloat(TypeHeatingThresholdTemperature)
 	c.Format = FormatFloat
 	c.Permissions = []string{PermissionRead, PermissionWrite, PermissionEvents}
 	c.SetMinValue(0)
-	c.SetMaxValue(25)
-	c.SetStepValue(0.1)
+	c.SetMaxValue(maximum)
+	c.SetStepValue(temperatureStep)
 	c.SetValue(0)
 	c.Unit = UnitCelsius
 

@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -16,8 +15,7 @@ type Switch struct {
 }
 
 func NewSwitch() *Switch {
-	s := Switch{}
-	s.S = New(TypeSwitch)
+	s := Switch{S: New(TypeSwitch)}
 
 	s.On = characteristic.NewOn()
 	s.AddC(s.On.C)

@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 // THIS FILE IS AUTO-GENERATED
@@ -14,7 +16,7 @@ func NewActiveIdentifier() *ActiveIdentifier {
 	c.Permissions = []string{PermissionRead, PermissionWrite, PermissionEvents}
 	c.SetMinValue(0)
 
-	c.SetValue(0)
+	c.mustSetInitialValue(0)
 
 	return &ActiveIdentifier{c}
 }

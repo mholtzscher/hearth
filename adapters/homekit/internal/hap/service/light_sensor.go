@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -16,8 +15,7 @@ type LightSensor struct {
 }
 
 func NewLightSensor() *LightSensor {
-	s := LightSensor{}
-	s.S = New(TypeLightSensor)
+	s := LightSensor{S: New(TypeLightSensor)}
 
 	s.CurrentAmbientLightLevel = characteristic.NewCurrentAmbientLightLevel()
 	s.AddC(s.CurrentAmbientLightLevel.C)

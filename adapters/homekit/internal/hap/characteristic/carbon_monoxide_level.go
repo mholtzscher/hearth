@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 // THIS FILE IS AUTO-GENERATED
@@ -9,11 +11,13 @@ type CarbonMonoxideLevel struct {
 }
 
 func NewCarbonMonoxideLevel() *CarbonMonoxideLevel {
+	const maximum = 100
+
 	c := NewFloat(TypeCarbonMonoxideLevel)
 	c.Format = FormatFloat
 	c.Permissions = []string{PermissionRead, PermissionEvents}
 	c.SetMinValue(0)
-	c.SetMaxValue(100)
+	c.SetMaxValue(maximum)
 
 	c.SetValue(0)
 

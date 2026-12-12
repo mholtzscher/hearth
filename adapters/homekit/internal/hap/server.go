@@ -9,6 +9,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"net"
 	"net/http"
 	"reflect"
@@ -17,17 +19,17 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/accessory"
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/characteristic"
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/internal/dnssd"
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/log"
 	"github.com/go-chi/chi"
 	"github.com/go-chi/chi/middleware"
 	"github.com/xiam/to"
 	godiacritics "gopkg.in/Regis24GmbH/go-diacritics.v2"
+
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/accessory"
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/characteristic"
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/internal/dnssd"
 )
 
-// A server handles incoming HTTP request for an accessory.
+// A Server handles incoming HTTP requests for an accessory.
 // The server uses dnssd to announce the accessory on the local network.
 type Server struct {
 	// Pin specifies the pincode used to pair
@@ -50,7 +52,7 @@ type Server struct {
 
 	MfiCompliant bool   // default false
 	Protocol     string // default "1.0"
-	SetupId      string
+	SetupID      string
 	Key          KeyPair // public and private key (generated and stored on disk)
 
 	st *storer        // stores data
@@ -69,8 +71,9 @@ type Server struct {
 	handle       dnssd.ServiceHandle
 	newResponder func() (dnssd.Responder, error) // test seam
 
-	mux  *sync.Mutex
-	sess map[string]interface{}
+	mux         *sync.Mutex
+	sess        map[string]any
+	connections map[string]*conn
 }
 
 // A ServeMux lets you attach handlers to http url paths.
@@ -87,7 +90,6 @@ type ServeMux interface {
 // If more than one accessory is added to the server, *a* acts as a bridge.
 func NewServer(store Store, a *accessory.A, as ...*accessory.A) (*Server, error) {
 	r := chi.NewRouter()
-	r.Use(middleware.RequestLogger(&middleware.DefaultLogFormatter{Logger: log.Debug, NoColor: true}))
 
 	st := &storer{store}
 	if err := migrate(st); err != nil {
@@ -95,13 +97,14 @@ func NewServer(store Store, a *accessory.A, as ...*accessory.A) (*Server, error)
 	}
 
 	s := &Server{
-		st:   st,
-		a:    a,
-		as:   as,
-		mux:  &sync.Mutex{},
-		sess: make(map[string]interface{}),
+		st:          st,
+		a:           a,
+		as:          as,
+		mux:         &sync.Mutex{},
+		sess:        make(map[string]any),
+		connections: make(map[string]*conn),
 	}
-	s.ss = &http.Server{
+	s.ss = &http.Server{ // #nosec G112 -- HAP controllers keep event subscriptions open across long idle periods.
 		Handler:   r,
 		ConnState: s.connStateEvent,
 	}
@@ -111,7 +114,7 @@ func NewServer(store Store, a *accessory.A, as ...*accessory.A) (*Server, error)
 		uuid, err := s.st.Get("uuid")
 		if err != nil {
 			uuid = []byte(mac48Address(randHex()))
-			if err := s.st.Set("uuid", uuid); err != nil {
+			if err = s.st.Set("uuid", uuid); err != nil {
 				return nil, err
 			}
 		}
@@ -123,14 +126,14 @@ func NewServer(store Store, a *accessory.A, as ...*accessory.A) (*Server, error)
 	if s.version == 0 {
 		b, err := s.st.Get("version")
 		if err == nil {
-			s.version = uint16(to.Uint64(string(b)))
+			s.version = uint16(to.Uint64(string(b)) & math.MaxUint16)
 		} else {
 			s.version = 1
 		}
 	}
 
 	arr := []*accessory.A{a}
-	arr = append(arr, as[:]...)
+	arr = append(arr, as...)
 	if err := s.add(arr); err != nil {
 		return nil, err
 	}
@@ -147,7 +150,7 @@ func NewServer(store Store, a *accessory.A, as ...*accessory.A) (*Server, error)
 	// The json encoded content is encrypted. The encryption keys
 	// are stored in a session. The de-/encryption is done by a Conn.
 	r.Group(func(r chi.Router) {
-		r.Use(middleware.SetHeader("Content-Type", HTTPContentTypeHAPJson))
+		r.Use(middleware.SetHeader("Content-Type", HTTPContentTypeHAPJSON))
 		r.Get("/accessories", s.getAccessories)
 		r.Get("/characteristics", s.getCharacteristics)
 		r.Put("/characteristics", s.putCharacteristics)
@@ -159,7 +162,11 @@ func NewServer(store Store, a *accessory.A, as ...*accessory.A) (*Server, error)
 
 // ServeMux returns the http handler.
 func (s *Server) ServeMux() ServeMux {
-	return s.ss.Handler.(*chi.Mux)
+	router, ok := s.ss.Handler.(*chi.Mux)
+	if !ok {
+		panic("unexpected HAP router")
+	}
+	return router
 }
 
 // IsAuthorized returns true if the provided
@@ -179,7 +186,7 @@ func (s *Server) TimedWrite(request *http.Request) *TimedWrite {
 
 func (s *Server) SetTimedWrite(ttl, pid uint64, request *http.Request) {
 	if ss, _ := s.getSession(request.RemoteAddr); ss != nil {
-		t := time.Now().Add(time.Duration(ttl) * time.Millisecond)
+		t := time.Now().Add(time.Duration(ttl) * time.Millisecond) // #nosec G115 -- Preserve TTL wraparound.
 		ss.twr = &TimedWrite{t, pid}
 	}
 }
@@ -207,23 +214,76 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 
 func (s *Server) listenAndServe(ctx context.Context) error {
 	// Listen with a tcp socket on a given addr/port.
-	tcpLn, err := net.Listen("tcp", s.Addr)
+	var lc net.ListenConfig
+	tcpLn, err := lc.Listen(ctx, "tcp", s.Addr)
 	if err != nil {
 		return err
 	}
-	ln := &listener{tcpLn.(*net.TCPListener)}
-	s.ln = ln.TCPListener
-	defer ln.Close()
-
-	// Get the port from the listener address because it
-	// it might be different than specified in Port.
-	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	i, err := strconv.Atoi(port)
-	if err != nil {
+	defer func() { _ = tcpLn.Close() }()
+	tcp, ok := tcpLn.(*net.TCPListener)
+	if !ok {
+		return errors.New("expected a TCP listener")
+	}
+	ln := &listener{tcp}
+	s.ln = tcp
+	addr, ok := tcp.Addr().(*net.TCPAddr)
+	if !ok {
+		return errors.New("expected a TCP address")
+	}
+	s.port = addr.Port
+	if err = s.registerService(); err != nil {
 		return err
 	}
-	s.port = i
+	dnsCtx, dnsCancel := context.WithCancel(ctx)
+	defer dnsCancel()
 
+	dnsReady := make(chan struct{})
+	dnsStop := make(chan struct{})
+	var dnsErr error
+	go func() {
+		dnsErr = s.responder.RespondReady(dnsCtx, func() { close(dnsReady) })
+		close(dnsStop)
+	}()
+
+	select {
+	case <-dnsReady:
+	case <-dnsStop:
+		return fmt.Errorf("dnssd: %w", dnsErr)
+	case <-ctx.Done():
+		<-dnsStop
+		return ctx.Err()
+	}
+
+	serverStop := make(chan struct{})
+	shutdownDone := make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
+		select {
+		case <-ctx.Done():
+		case <-dnsStop:
+		case <-serverStop:
+			return
+		}
+		_ = s.ss.Close()
+		_ = ln.Close()
+	}()
+
+	if ctx.Err() == nil && s.Ready != nil {
+		s.Ready()
+	}
+	err = s.ss.Serve(ln)
+	close(serverStop)
+	dnsCancel()
+	<-shutdownDone
+	<-dnsStop
+
+	if ctx.Err() == nil && dnsErr != nil && !errors.Is(dnsErr, context.Canceled) {
+		return fmt.Errorf("dnssd: %w", dnsErr)
+	}
+	return err
+}
+
+func (s *Server) registerService() error {
 	service, err := s.service()
 	if err != nil {
 		return fmt.Errorf("dnssd: %w", err)
@@ -247,58 +307,7 @@ func (s *Server) listenAndServe(ctx context.Context) error {
 	}
 	s.handle = h
 
-	dnsCtx, dnsCancel := context.WithCancel(ctx)
-	defer dnsCancel()
-
-	dnsReady := make(chan struct{})
-	dnsStop := make(chan struct{})
-	var dnsErr error
-	go func() {
-		dnsErr = resp.RespondReady(dnsCtx, func() { close(dnsReady) })
-		log.Debug.Println("dnssd responder stopped")
-		close(dnsStop)
-	}()
-
-	select {
-	case <-dnsReady:
-	case <-dnsStop:
-		return fmt.Errorf("dnssd: %w", dnsErr)
-	case <-ctx.Done():
-		<-dnsStop
-		return ctx.Err()
-	}
-
-	log.Debug.Println("listening at", ln.Addr())
-
-	serverStop := make(chan struct{})
-	shutdownDone := make(chan struct{})
-	go func() {
-		defer close(shutdownDone)
-		select {
-		case <-ctx.Done():
-			s.ss.Close()
-			ln.Close()
-			log.Debug.Println("http server stopped")
-		case <-dnsStop:
-			s.ss.Close()
-			ln.Close()
-		case <-serverStop:
-		}
-	}()
-
-	if ctx.Err() == nil && s.Ready != nil {
-		s.Ready()
-	}
-	err = s.ss.Serve(ln)
-	close(serverStop)
-	dnsCancel()
-	<-shutdownDone
-	<-dnsStop
-
-	if ctx.Err() == nil && dnsErr != nil && !errors.Is(dnsErr, context.Canceled) {
-		return fmt.Errorf("dnssd: %w", dnsErr)
-	}
-	return err
+	return nil
 }
 
 func (s *Server) add(as []*accessory.A) error {
@@ -308,55 +317,13 @@ func (s *Server) add(as []*accessory.A) error {
 			return errors.New("invalid accessory name")
 		}
 
-		if a.Id == 0 {
-			a.Id = aid
+		if a.ID == 0 {
+			a.ID = aid
 			aid++
 		}
 
-		iids := map[uint64]interface{}{}
-		var iid uint64 = 1
-		for _, s := range a.Ss {
-			if s.Id == 0 {
-				s.Id = iid
-				iid++
-			}
-
-			if _, alreadyExists := iids[s.Id]; alreadyExists {
-				return fmt.Errorf("service id %d already exists (%s)", s.Id, a.Name())
-			}
-			iids[s.Id] = struct{}{}
-
-			for _, c := range s.Cs {
-				// Create a local variable before
-				// capturing them in a function.
-				a := a
-
-				if c.Id == 0 {
-					c.Id = iid
-					iid++
-				}
-
-				if _, alreadyExists := iids[c.Id]; alreadyExists {
-					return fmt.Errorf("characteristic id %d already exists (%s)", c.Id, a.Name())
-				}
-
-				iids[c.Id] = struct{}{}
-
-				// If the value of a characteristic changes, we notify all connected clients.
-				// The identify characteristic is a special case where we all accessory.IdentifyFunc.
-				if c.Type == characteristic.TypeIdentify {
-					c.OnCValueUpdate(func(c *characteristic.C, new, old interface{}, req *http.Request) {
-						if b, ok := new.(bool); ok && b && a.IdentifyFunc != nil {
-							a.IdentifyFunc(req)
-						}
-					})
-				} else {
-					c.OnCValueUpdate(func(c *characteristic.C, new, old interface{}, req *http.Request) {
-						// send notification to all subscribed clients
-						sendNotification(a, c, req)
-					})
-				}
-			}
+		if err := s.addServices(a); err != nil {
+			return err
 		}
 	}
 
@@ -370,8 +337,8 @@ func (s *Server) add(as []*accessory.A) error {
 	}
 	newHash = configHash(as)
 	if !reflect.DeepEqual(oldHash, newHash) {
-		s.version += 1
-		if err := s.st.Set("version", []byte(fmt.Sprintf("%d", s.version))); err != nil {
+		s.version++
+		if err := s.st.Set("version", []byte(strconv.FormatUint(uint64(s.version), 10))); err != nil {
 			return fmt.Errorf("save configuration version: %w", err)
 		}
 		if err := s.st.Set("configHash", newHash); err != nil {
@@ -382,21 +349,56 @@ func (s *Server) add(as []*accessory.A) error {
 	return nil
 }
 
+func (s *Server) addServices(a *accessory.A) error {
+	iids := map[uint64]struct{}{}
+	var iid uint64 = 1
+	for _, service := range a.Ss {
+		if service.ID == 0 {
+			service.ID = iid
+			iid++
+		}
+
+		if _, alreadyExists := iids[service.ID]; alreadyExists {
+			return fmt.Errorf("service id %d already exists (%s)", service.ID, a.Name())
+		}
+		iids[service.ID] = struct{}{}
+
+		for _, c := range service.Cs {
+			if c.ID == 0 {
+				c.ID = iid
+				iid++
+			}
+
+			if _, alreadyExists := iids[c.ID]; alreadyExists {
+				return fmt.Errorf("characteristic id %d already exists (%s)", c.ID, a.Name())
+			}
+
+			iids[c.ID] = struct{}{}
+
+			s.onUpdate(a, c)
+		}
+	}
+	return nil
+}
+
+func (s *Server) onUpdate(a *accessory.A, c *characteristic.C) {
+	if c.Type == characteristic.TypeIdentify {
+		c.OnCValueUpdate(func(_ *characteristic.C, value, _ any, req *http.Request) {
+			if identify, ok := value.(bool); ok && identify && a.IdentifyFunc != nil {
+				a.IdentifyFunc(req)
+			}
+		})
+		return
+	}
+	c.OnCValueUpdate(func(c *characteristic.C, _, _ any, req *http.Request) {
+		_ = s.sendNotification(a, c, req)
+	})
+}
+
 func (s *Server) prepare() error {
-	if allZero(s.Key.Public[:]) || allZero(s.Key.Private[:]) {
-		// Load keypair or generate a new one.
-		keypair, err := s.st.KeyPair()
-		if err != nil {
-			keypair, err := generateKeyPair()
-			if err != nil {
-				return fmt.Errorf("generating keypair failed: %v", err)
-			}
-			s.Key = keypair
-			if err := s.st.SaveKeyPair(keypair); err != nil {
-				return fmt.Errorf("saving keypair failed: %v", err)
-			}
-		} else {
-			s.Key = keypair
+	if allZero(s.Key.Public) || allZero(s.Key.Private) {
+		if err := s.loadKeyPair(); err != nil {
+			return err
 		}
 	}
 
@@ -408,30 +410,70 @@ func (s *Server) prepare() error {
 		s.Protocol = "1.0"
 	}
 
-	if len(s.Pin) != 8 {
+	const pinLength = 8
+	if len(s.Pin) != pinLength {
 		return fmt.Errorf("invald pin length %d", len(s.Pin))
-	} else if _, found := InvalidPins[s.Pin]; found {
+	}
+	switch s.Pin {
+	case "00000000", "11111111", "22222222", "33333333", "44444444", "55555555",
+		"66666666", "77777777", "88888888", "99999999", "12345678", "87654321":
 		return errors.New("insecure pin")
 	}
 
 	return nil
 }
 
-func (s *Server) connStateEvent(conn net.Conn, event http.ConnState) {
-	if event == http.StateClosed {
-		addr := conn.RemoteAddr().String()
-		s.mux.Lock()
-		delete(s.sess, addr)
-		s.mux.Unlock()
-		removeConn(addr, conn)
+func (s *Server) loadKeyPair() error {
+	keypair, err := s.st.KeyPair()
+	if err == nil {
+		s.Key = keypair
+		return nil
 	}
+	keypair, err = generateKeyPair()
+	if err != nil {
+		return fmt.Errorf("generating keypair failed: %w", err)
+	}
+	s.Key = keypair
+	if err = s.st.SaveKeyPair(keypair); err != nil {
+		return fmt.Errorf("saving keypair failed: %w", err)
+	}
+	return nil
+}
+
+func (s *Server) connStateEvent(c net.Conn, event http.ConnState) {
+	if event != http.StateNew && event != http.StateClosed {
+		return
+	}
+	addr := c.RemoteAddr().String()
+	s.mux.Lock()
+	defer s.mux.Unlock()
+	delete(s.sess, addr)
+	if event == http.StateNew {
+		if client, ok := c.(*conn); ok {
+			s.connections[addr] = client
+		}
+	} else if s.connections[addr] == c {
+		delete(s.connections, addr)
+	}
+}
+
+func (s *Server) getConn(addr string) *conn {
+	s.mux.Lock()
+	defer s.mux.Unlock()
+	return s.connections[addr]
+}
+
+func (s *Server) conns() map[string]*conn {
+	s.mux.Lock()
+	defer s.mux.Unlock()
+	return maps.Clone(s.connections)
 }
 
 func (s *Server) getSession(addr string) (*session, error) {
 	s.mux.Lock()
 	defer s.mux.Unlock()
 
-	if v, ok := s.sess[addr]; ok {
+	if v, found := s.sess[addr]; found {
 		if s, ok := v.(*session); ok {
 			return s, nil
 		}
@@ -445,7 +487,7 @@ func (s *Server) getPairVerifySession(addr string) (*pairVerifySession, error) {
 	s.mux.Lock()
 	defer s.mux.Unlock()
 
-	if v, ok := s.sess[addr]; ok {
+	if v, found := s.sess[addr]; found {
 		if s, ok := v.(*pairVerifySession); ok {
 			return s, nil
 		}
@@ -459,7 +501,7 @@ func (s *Server) getPairSetupSession(addr string) (*pairSetupSession, error) {
 	s.mux.Lock()
 	defer s.mux.Unlock()
 
-	if v, ok := s.sess[addr]; ok {
+	if v, found := s.sess[addr]; found {
 		if s, ok := v.(*pairSetupSession); ok {
 			return s, nil
 		}
@@ -469,21 +511,16 @@ func (s *Server) getPairSetupSession(addr string) (*pairSetupSession, error) {
 	return nil, fmt.Errorf("no session for %s", addr)
 }
 
-func (s *Server) setSession(addr string, v interface{}) {
+func (s *Server) setSession(addr string, v any) {
 	s.mux.Lock()
 	s.sess[addr] = v
 	s.mux.Unlock()
 }
 
-func (s *Server) sessions() map[string]interface{} {
-	copy := map[string]interface{}{}
+func (s *Server) sessions() map[string]any {
 	s.mux.Lock()
-	for k, v := range s.sess {
-		copy[k] = v
-	}
-	s.mux.Unlock()
-
-	return copy
+	defer s.mux.Unlock()
+	return maps.Clone(s.sess)
 }
 
 func (s *Server) savePairing(p Pairing) error {
@@ -508,7 +545,7 @@ func (s *Server) deletePairing(p Pairing) error {
 
 func (s *Server) deleteAllPairings() {
 	for _, p := range s.st.Pairings() {
-		s.st.DeletePairing(p.Name)
+		_ = s.st.DeletePairing(p.Name)
 	}
 	s.updateTxtRecords()
 }
@@ -527,18 +564,18 @@ func (s *Server) txtRecords() map[string]string {
 	return map[string]string{
 		"pv": s.Protocol,
 		"id": s.uuid,
-		"c#": fmt.Sprintf("%d", s.version),
+		"c#": strconv.FormatUint(uint64(s.version), 10),
 		"s#": "1",
-		"sf": fmt.Sprintf("%d", to.Int64(!s.IsPaired())),
-		"ff": fmt.Sprintf("%d", to.Int64(s.MfiCompliant)),
+		"sf": strconv.FormatInt(to.Int64(!s.IsPaired()), 10),
+		"ff": strconv.FormatInt(to.Int64(s.MfiCompliant), 10),
 		"md": s.a.Name(),
-		"ci": fmt.Sprintf("%d", s.a.Type),
+		"ci": strconv.FormatUint(uint64(s.a.Type), 10),
 		"sh": s.setupHash(),
 	}
 }
 
 func (s *Server) setupHash() string {
-	hashvalue := fmt.Sprintf("%s%s", s.SetupId, s.uuid)
+	hashvalue := fmt.Sprintf("%s%s", s.SetupID, s.uuid)
 	sum := sha512.Sum512([]byte(hashvalue))
 	// use only first 4 bytes
 	code := []byte{sum[0], sum[1], sum[2], sum[3]}
@@ -558,33 +595,18 @@ func (s *Server) service() (dnssd.Service, error) {
 	// produces by iOS.
 	//
 	// [Radar] http://openradar.appspot.com/radar?id=4931940373233664
-	stripped := strings.Replace(s.a.Info.Name.Value(), " ", "_", -1)
+	stripped := strings.ReplaceAll(s.a.Info.Name.Value(), " ", "_")
 	cfg := dnssd.Config{
 		Name:   normalize(stripped),
 		Type:   "_hap._tcp",
 		Domain: "local",
-		Host:   strings.Replace(s.uuid, ":", "", -1), // use the id (without the colons) to get unique hostnames
+		Host:   strings.ReplaceAll(s.uuid, ":", ""), // use the id (without the colons) to get unique hostnames
 		Text:   s.txtRecords(),
 		Port:   s.port,
 		Ifaces: s.Ifaces,
 	}
 
 	return dnssd.NewService(cfg)
-}
-
-var InvalidPins = map[string]bool{
-	"00000000": true,
-	"11111111": true,
-	"22222222": true,
-	"33333333": true,
-	"44444444": true,
-	"55555555": true,
-	"66666666": true,
-	"77777777": true,
-	"88888888": true,
-	"99999999": true,
-	"12345678": true,
-	"87654321": true,
 }
 
 func (s *Server) fmtPin() string {

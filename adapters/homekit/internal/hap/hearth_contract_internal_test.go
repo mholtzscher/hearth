@@ -14,6 +14,8 @@ import (
 )
 
 func TestHearthManagedWriteAuthorizationAndTimedWrite(t *testing.T) {
+	t.Parallel()
+
 	a := accessory.NewOutlet(accessory.Info{Name: "ABC"})
 	c := a.Outlet.On
 	c.Permissions = append(c.Permissions, characteristic.PermissionTimedWrite)
@@ -22,7 +24,7 @@ func TestHearthManagedWriteAuthorizationAndTimedWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	c.ManagedSetValueRequestFunc = func(value interface{}, _ *http.Request) (interface{}, int) {
+	c.ManagedSetValueRequestFunc = func(value any, _ *http.Request) (any, int) {
 		calls++
 		if value != true {
 			t.Fatalf("raw value = %#v", value)
@@ -30,7 +32,7 @@ func TestHearthManagedWriteAuthorizationAndTimedWrite(t *testing.T) {
 		return nil, 0
 	}
 	put := func(pid int) *httptest.ResponseRecorder {
-		body := fmt.Sprintf(`{"characteristics":[{"aid":%d,"iid":%d,"value":true}],"pid":%d}`, a.Id, c.Id, pid)
+		body := fmt.Sprintf(`{"characteristics":[{"aid":%d,"iid":%d,"value":true}],"pid":%d}`, a.ID, c.ID, pid)
 		req := httptest.NewRequest(http.MethodPut, "/characteristics", strings.NewReader(body))
 		w := httptest.NewRecorder()
 		s.ss.Handler.ServeHTTP(w, req)
@@ -41,7 +43,7 @@ func TestHearthManagedWriteAuthorizationAndTimedWrite(t *testing.T) {
 		t.Fatalf("unauthorized write: status=%d calls=%d", w.Code, calls)
 	}
 	s.setSession("192.0.2.1:1234", &session{})
-	subscribe := fmt.Sprintf(`{"characteristics":[{"aid":%d,"iid":%d,"ev":true}]}`, a.Id, c.Id)
+	subscribe := fmt.Sprintf(`{"characteristics":[{"aid":%d,"iid":%d,"ev":true}]}`, a.ID, c.ID)
 	w = httptest.NewRecorder()
 	s.ss.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/characteristics", strings.NewReader(subscribe)))
 	if w.Code != http.StatusNoContent || calls != 0 {
@@ -63,7 +65,10 @@ func TestHearthManagedWriteAuthorizationAndTimedWrite(t *testing.T) {
 		t.Fatalf("valid timed write: status=%d calls=%d value=%v", w.Code, calls, c.Value())
 	}
 	s.SetTimedWrite(1, 42, req)
-	ss, _ := s.getSession(req.RemoteAddr)
+	ss, err := s.getSession(req.RemoteAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ss.twr.deadline = time.Now().Add(-time.Second)
 	w = put(42)
 	if !strings.Contains(w.Body.String(), "-70410") || calls != 1 {
@@ -72,6 +77,8 @@ func TestHearthManagedWriteAuthorizationAndTimedWrite(t *testing.T) {
 }
 
 func TestHearthManagedWriteReceivesDecodedNull(t *testing.T) {
+	t.Parallel()
+
 	a := accessory.NewOutlet(accessory.Info{Name: "ABC"})
 	s, err := NewServer(NewMemStore(), a.A)
 	if err != nil {
@@ -79,21 +86,21 @@ func TestHearthManagedWriteReceivesDecodedNull(t *testing.T) {
 	}
 	s.setSession("192.0.2.1:1234", &session{})
 	calls := 0
-	a.Outlet.On.ManagedSetValueRequestFunc = func(value interface{}, _ *http.Request) (interface{}, int) {
+	a.Outlet.On.ManagedSetValueRequestFunc = func(value any, _ *http.Request) (any, int) {
 		calls++
 		if value != nil {
 			t.Fatalf("value = %#v", value)
 		}
 		return nil, -70410
 	}
-	body := fmt.Sprintf(`{"characteristics":[{"aid":%d,"iid":%d,"value":null}]}`, a.Id, a.Outlet.On.Id)
+	body := fmt.Sprintf(`{"characteristics":[{"aid":%d,"iid":%d,"value":null}]}`, a.ID, a.Outlet.On.ID)
 	req := httptest.NewRequest(http.MethodPut, "/characteristics", strings.NewReader(body))
 	w := httptest.NewRecorder()
 	s.ss.Handler.ServeHTTP(w, req)
 	if calls != 1 || !strings.Contains(w.Body.String(), "-70410") {
 		t.Fatalf("null write: status=%d body=%s calls=%d", w.Code, w.Body, calls)
 	}
-	body = fmt.Sprintf(`{"characteristics":[{"aid":%d,"iid":%d,"ev":true}]}`, a.Id, a.Outlet.On.Id)
+	body = fmt.Sprintf(`{"characteristics":[{"aid":%d,"iid":%d,"ev":true}]}`, a.ID, a.Outlet.On.ID)
 	req = httptest.NewRequest(http.MethodPut, "/characteristics", strings.NewReader(body))
 	w = httptest.NewRecorder()
 	s.ss.Handler.ServeHTTP(w, req)
@@ -104,6 +111,7 @@ func TestHearthManagedWriteReceivesDecodedNull(t *testing.T) {
 
 type hearthFailStore struct {
 	Store
+
 	key string
 	err error
 }
@@ -116,8 +124,12 @@ func (s hearthFailStore) Set(key string, value []byte) error {
 }
 
 func TestHearthConfigPersistenceFailure(t *testing.T) {
+	t.Parallel()
+
 	for _, key := range []string{"schema", "version", "configHash"} {
 		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+
 			failure := errors.New("store failed")
 			store := hearthFailStore{Store: NewMemStore(), key: key, err: failure}
 			_, err := NewServer(store, accessory.NewOutlet(accessory.Info{Name: "ABC"}).A)
@@ -129,12 +141,14 @@ func TestHearthConfigPersistenceFailure(t *testing.T) {
 }
 
 func TestHearthInvalidPinDoesNotExposePin(t *testing.T) {
+	t.Parallel()
+
 	s, err := NewServer(NewMemStore(), accessory.NewOutlet(accessory.Info{Name: "ABC"}).A)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.Pin = "12345678"
-	if err := s.prepare(); err == nil || strings.Contains(err.Error(), s.Pin) {
+	if err = s.prepare(); err == nil || strings.Contains(err.Error(), s.Pin) {
 		t.Fatalf("error = %v", err)
 	}
 }

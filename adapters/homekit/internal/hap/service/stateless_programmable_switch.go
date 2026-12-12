@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -16,8 +15,7 @@ type StatelessProgrammableSwitch struct {
 }
 
 func NewStatelessProgrammableSwitch() *StatelessProgrammableSwitch {
-	s := StatelessProgrammableSwitch{}
-	s.S = New(TypeStatelessProgrammableSwitch)
+	s := StatelessProgrammableSwitch{S: New(TypeStatelessProgrammableSwitch)}
 
 	s.ProgrammableSwitchEvent = characteristic.NewProgrammableSwitchEvent()
 	s.AddC(s.ProgrammableSwitchEvent.C)

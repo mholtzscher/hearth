@@ -9,6 +9,7 @@ import (
 // Camera provides RTP video streaming.
 type Camera struct {
 	*A
+
 	Control           *service.CameraControl
 	StreamManagement1 *service.CameraRTPStreamManagement
 	StreamManagement2 *service.CameraRTPStreamManagement
@@ -16,8 +17,7 @@ type Camera struct {
 
 // NewCamera returns an IP camera accessory.
 func NewCamera(info Info) *Camera {
-	a := Camera{}
-	a.A = New(info, TypeIPCamera)
+	a := Camera{A: New(info, TypeIPCamera)}
 
 	a.Control = service.NewCameraControl()
 	a.AddS(a.Control.S)

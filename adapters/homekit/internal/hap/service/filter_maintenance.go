@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -16,8 +15,7 @@ type FilterMaintenance struct {
 }
 
 func NewFilterMaintenance() *FilterMaintenance {
-	s := FilterMaintenance{}
-	s.S = New(TypeFilterMaintenance)
+	s := FilterMaintenance{S: New(TypeFilterMaintenance)}
 
 	s.FilterChangeIndication = characteristic.NewFilterChangeIndication()
 	s.AddC(s.FilterChangeIndication.C)

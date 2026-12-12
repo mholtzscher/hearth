@@ -1,13 +1,15 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package rtp
 
 const (
-	AudioCodecType_PCMU    byte = 0
-	AudioCodecType_PCMA         = 1
-	AudioCodecType_AAC_ELD      = 2
-	AudioCodecType_Opus         = 3
-	AudioCodecType_MSBC         = 4
-	AudioCodecType_AMR          = 5
-	AudioCodecType_ARM_WB       = 6
+	AudioCodecTypePCMU   = byte(0)
+	AudioCodecTypePCMA   = 1
+	AudioCodecTypeAACELD = 2
+	AudioCodecTypeOpus   = 3
+	AudioCodecTypeMSBC   = 4
+	AudioCodecTypeAMR    = 5
+	AudioCodecTypeARMWB  = 6
 
 	AudioCodecBitrateVariable byte = 0
 	AudioCodecBitrateConstant byte = 1
@@ -48,7 +50,7 @@ func DefaultAudioStreamConfiguration() AudioStreamConfiguration {
 
 func NewOpusAudioCodecConfiguration() AudioCodecConfiguration {
 	return AudioCodecConfiguration{
-		Type: AudioCodecType_Opus,
+		Type: AudioCodecTypeOpus,
 		Parameters: AudioCodecParameters{
 			Channels:   1,
 			Bitrate:    AudioCodecBitrateVariable,
@@ -59,7 +61,7 @@ func NewOpusAudioCodecConfiguration() AudioCodecConfiguration {
 
 func NewAacEldAudioCodecConfiguration() AudioCodecConfiguration {
 	return AudioCodecConfiguration{
-		Type: AudioCodecType_AAC_ELD,
+		Type: AudioCodecTypeAACELD,
 		Parameters: AudioCodecParameters{
 			Channels:   1,
 			Bitrate:    AudioCodecBitrateVariable,

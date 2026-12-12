@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -21,26 +20,23 @@ type CameraRTPStreamManagement struct {
 }
 
 func NewCameraRTPStreamManagement() *CameraRTPStreamManagement {
-	s := CameraRTPStreamManagement{}
-	s.S = New(TypeCameraRTPStreamManagement)
-
-	s.SupportedVideoStreamConfiguration = characteristic.NewSupportedVideoStreamConfiguration()
-	s.AddC(s.SupportedVideoStreamConfiguration.C)
-
-	s.SupportedAudioStreamConfiguration = characteristic.NewSupportedAudioStreamConfiguration()
-	s.AddC(s.SupportedAudioStreamConfiguration.C)
-
-	s.SupportedRTPConfiguration = characteristic.NewSupportedRTPConfiguration()
-	s.AddC(s.SupportedRTPConfiguration.C)
-
-	s.SelectedRTPStreamConfiguration = characteristic.NewSelectedRTPStreamConfiguration()
-	s.AddC(s.SelectedRTPStreamConfiguration.C)
-
-	s.StreamingStatus = characteristic.NewStreamingStatus()
-	s.AddC(s.StreamingStatus.C)
-
-	s.SetupEndpoints = characteristic.NewSetupEndpoints()
-	s.AddC(s.SetupEndpoints.C)
+	s := CameraRTPStreamManagement{
+		S:                                 New(TypeCameraRTPStreamManagement),
+		SupportedVideoStreamConfiguration: characteristic.NewSupportedVideoStreamConfiguration(),
+		SupportedAudioStreamConfiguration: characteristic.NewSupportedAudioStreamConfiguration(),
+		SupportedRTPConfiguration:         characteristic.NewSupportedRTPConfiguration(),
+		SelectedRTPStreamConfiguration:    characteristic.NewSelectedRTPStreamConfiguration(),
+		StreamingStatus:                   characteristic.NewStreamingStatus(),
+		SetupEndpoints:                    characteristic.NewSetupEndpoints(),
+	}
+	s.Cs = append(s.Cs,
+		s.SupportedVideoStreamConfiguration.C,
+		s.SupportedAudioStreamConfiguration.C,
+		s.SupportedRTPConfiguration.C,
+		s.SelectedRTPStreamConfiguration.C,
+		s.StreamingStatus.C,
+		s.SetupEndpoints.C,
+	)
 
 	return &s
 }

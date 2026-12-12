@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -16,8 +15,7 @@ type Lightbulb struct {
 }
 
 func NewLightbulb() *Lightbulb {
-	s := Lightbulb{}
-	s.S = New(TypeLightbulb)
+	s := Lightbulb{S: New(TypeLightbulb)}
 
 	s.On = characteristic.NewOn()
 	s.AddC(s.On.C)

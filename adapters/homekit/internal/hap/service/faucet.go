@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -16,8 +15,7 @@ type Faucet struct {
 }
 
 func NewFaucet() *Faucet {
-	s := Faucet{}
-	s.S = New(TypeFaucet)
+	s := Faucet{S: New(TypeFaucet)}
 
 	s.Active = characteristic.NewActive()
 	s.AddC(s.Active.C)

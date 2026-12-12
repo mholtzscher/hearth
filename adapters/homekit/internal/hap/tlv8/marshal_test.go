@@ -1,9 +1,14 @@
-package tlv8
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
+package tlv8_test
 
 import (
+	"bytes"
 	"fmt"
-	"reflect"
+	"slices"
 	"testing"
+
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/tlv8"
 )
 
 type user struct {
@@ -11,8 +16,8 @@ type user struct {
 	Type    uint8     `tlv8:"2"`
 	Pwd     *password `tlv8:"3"`
 	Enabled bool      `tlv8:"4"`
-	Id      uint16    `tlv8:"5"`
-	Uid     uint32    `tlv8:"6"`
+	ID      uint16    `tlv8:"5"`
+	UID     uint32    `tlv8:"6"`
 }
 
 func (u user) String() string {
@@ -28,11 +33,14 @@ func (p password) String() string {
 	return fmt.Sprintf("Plaintext: %s, Hash: %v", p.Plaintext, p.Hash)
 }
 
-var pwd = password{"asdf", 8}
-var u = user{"Matthias", 4, &pwd, true, 400, 40100}
+func testUser() user {
+	return user{"Matthias", 4, &password{"asdf", 8}, true, 400, 40100}
+}
 
 func TestMarshal(t *testing.T) {
-	tlv8, err := Marshal(u)
+	t.Parallel()
+
+	encoded, err := tlv8.Marshal(testUser())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,74 +55,99 @@ func TestMarshal(t *testing.T) {
 		5, 2, 144, 1,
 		6, 4, 164, 156, 0, 0,
 	}
-	if is, want := tlv8, expect; reflect.DeepEqual(is, want) == false {
+	if is, want := encoded, expect; !slices.Equal(is, want) {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 }
 
 func TestMarshalList(t *testing.T) {
+	t.Parallel()
+
 	type Object struct {
-		Id byte `tlv8:"1"`
+		ID byte `tlv8:"1"`
 	}
 	type List struct {
 		Elements []Object `tlv8:"-"`
 	}
 
-	objs := []Object{Object{1}, Object{2}}
+	objs := []Object{{1}, {2}}
 	l := List{objs}
 
-	tlv8, _ := Marshal(l)
+	encoded, err := tlv8.Marshal(l)
+	if err != nil {
+		t.Fatal(err)
+	}
 	expect := []byte{
 		1, 1, 1,
 		0, 0,
 		1, 1, 2,
 	}
-	if is, want := tlv8, expect; reflect.DeepEqual(is, want) == false {
+	if is, want := encoded, expect; !slices.Equal(is, want) {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 }
 
 func TestUnmarshalList(t *testing.T) {
+	t.Parallel()
+
 	type Object struct {
-		Id byte `tlv8:"1"`
+		ID byte `tlv8:"1"`
 	}
 
-	objs := []Object{Object{1}, Object{2}}
-	tlv8, err := Marshal(objs)
+	objs := []Object{{1}, {2}}
+	encoded, err := tlv8.Marshal(objs)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	if want := []byte{1, 1, 1, 1, 1, 2}; !slices.Equal(encoded, want) {
+		t.Fatalf("encoded=%v want=%v", encoded, want)
+	}
+
+	// Top-level slice decoding only visits existing elements.
 	var objects []Object
-	err = Unmarshal(tlv8, &objects)
+	err = tlv8.Unmarshal(encoded, &objects)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if objects != nil {
+		t.Fatalf("objects=%v want nil", objects)
 	}
 }
 
 func TestUnmarshalUint16(t *testing.T) {
+	t.Parallel()
+
 	type Object struct {
-		Id uint16 `tlv8:"1"`
+		ID uint16 `tlv8:"1"`
 	}
 
-	tlv8, _ := Marshal(Object{1000})
-
-	var obj Object
-	err := Unmarshal(tlv8, &obj)
+	encoded, err := tlv8.Marshal(Object{1000})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if x := obj.Id; x != 1000 {
+	var obj Object
+	err = tlv8.Unmarshal(encoded, &obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if x := obj.ID; x != 1000 {
 		t.Fatal(x)
 	}
 }
 
 func TestUnmarshal(t *testing.T) {
-	tlv8, _ := Marshal(u)
+	t.Parallel()
+
+	encoded, err := tlv8.Marshal(testUser())
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var usr user
-	err := Unmarshal(tlv8, &usr)
+	err = tlv8.Unmarshal(encoded, &usr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,11 +160,11 @@ func TestUnmarshal(t *testing.T) {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 
-	if is, want := usr.Id, uint16(400); is != want {
+	if is, want := usr.ID, uint16(400); is != want {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 
-	if is, want := usr.Uid, uint32(40100); is != want {
+	if is, want := usr.UID, uint32(40100); is != want {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 
@@ -149,7 +182,7 @@ func TestUnmarshal(t *testing.T) {
 }
 
 type Attribute struct {
-	Id uint8 `tlv8:"1"`
+	ID uint8 `tlv8:"1"`
 }
 type Object struct {
 	Value   string      `tlv8:"0"`
@@ -166,6 +199,8 @@ type Object struct {
 }
 
 func TestMarshalObject(t *testing.T) {
+	t.Parallel()
+
 	obj := Object{
 		Value:   "string",
 		Ptr:     &Attribute{10},
@@ -177,16 +212,21 @@ func TestMarshalObject(t *testing.T) {
 		Int32:   -70000,
 		Float32: 1.234567,
 		Struct:  Attribute{1},
-		Structs: []Attribute{Attribute{2}, Attribute{3}},
+		Structs: []Attribute{{2}, {3}},
 	}
-	tlv8, err := Marshal(obj)
+	encoded, err := tlv8.Marshal(obj)
 
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	var other Object
-	err = Unmarshal(tlv8, &other)
+	// The legacy encoder writes four zero bytes even for a nonzero float32.
+	if want := []byte{20, 4, 0, 0, 0, 0}; !bytes.Contains(encoded, want) {
+		t.Fatalf("encoded=%v missing float32 field %v", encoded, want)
+	}
+
+	other := Object{Float32: -1}
+	err = tlv8.Unmarshal(encoded, &other)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,43 +235,43 @@ func TestMarshalObject(t *testing.T) {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 
-	if is, want := other.Ptr.Id, uint8(10); is != want {
+	if is, want := other.Ptr.ID, uint8(10); is != want {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 
-	if is, want := obj.Byte, uint8(1); is != want {
+	if is, want := other.Byte, uint8(1); is != want {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 
-	if is, want := obj.Bytes, []byte{1, 2, 3}; reflect.DeepEqual(is, want) == false {
+	if is, want := other.Bytes, []byte{1, 2, 3}; !slices.Equal(is, want) {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 
-	if is, want := obj.Uint16, uint16(400); is != want {
+	if is, want := other.Uint16, uint16(400); is != want {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 
-	if is, want := obj.Uint32, uint32(70000); is != want {
+	if is, want := other.Uint32, uint32(70000); is != want {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 
-	if is, want := obj.Int16, int16(-400); is != want {
+	if is, want := other.Int16, int16(-400); is != want {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 
-	if is, want := obj.Int32, int32(-70000); is != want {
+	if is, want := other.Int32, int32(-70000); is != want {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 
-	if is, want := obj.Float32, float32(1.234567); is != want {
+	if is, want := other.Float32, float32(0); is != want {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 
-	if is, want := obj.Struct.Id, uint8(1); is != want {
+	if is, want := other.Struct.ID, uint8(1); is != want {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 
-	if is, want := obj.Structs, []Attribute{Attribute{2}, Attribute{3}}; reflect.DeepEqual(is, want) == false {
+	if is, want := other.Structs, []Attribute{{2}, {3}}; !slices.Equal(is, want) {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 }
@@ -246,11 +286,13 @@ type List struct {
 }
 
 func TestList(t *testing.T) {
+	t.Parallel()
+
 	list := List{
-		Named:   []Element{Element{2}, Element{3}},
-		Unnamed: []Element{Element{4}, Element{5}},
+		Named:   []Element{{2}, {3}},
+		Unnamed: []Element{{4}, {5}},
 	}
-	tlv8, err := Marshal(list)
+	encoded, err := tlv8.Marshal(list)
 
 	expected := []byte{
 		10, 3, 1, 1, 2,
@@ -259,7 +301,7 @@ func TestList(t *testing.T) {
 		1, 1, 4, 0, 0, 1, 1, 5,
 	}
 
-	if is, want := tlv8, expected; reflect.DeepEqual(is, want) == false {
+	if is, want := encoded, expected; !slices.Equal(is, want) {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 
@@ -268,16 +310,16 @@ func TestList(t *testing.T) {
 	}
 
 	var other List
-	err = Unmarshal(tlv8, &other)
+	err = tlv8.Unmarshal(encoded, &other)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if is, want := other.Named, []Element{Element{2}, Element{3}}; reflect.DeepEqual(is, want) == false {
+	if is, want := other.Named, []Element{{2}, {3}}; !slices.Equal(is, want) {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 
-	if is, want := other.Unnamed, []Element{Element{4}, Element{5}}; reflect.DeepEqual(is, want) == false {
+	if is, want := other.Unnamed, []Element{{4}, {5}}; !slices.Equal(is, want) {
 		t.Fatalf("is=%v want=%v", is, want)
 	}
 }

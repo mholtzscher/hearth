@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 // THIS FILE IS AUTO-GENERATED
@@ -9,11 +11,13 @@ type LinkQuality struct {
 }
 
 func NewLinkQuality() *LinkQuality {
+	const maximum = 4
+
 	c := NewInt(TypeLinkQuality)
 	c.Format = FormatUInt8
 	c.Permissions = []string{PermissionRead, PermissionEvents}
 	c.SetMinValue(1)
-	c.SetMaxValue(4)
+	c.SetMaxValue(maximum)
 	c.SetStepValue(1)
 	c.Val = 1
 

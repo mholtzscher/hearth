@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -17,8 +16,7 @@ type LockManagement struct {
 }
 
 func NewLockManagement() *LockManagement {
-	s := LockManagement{}
-	s.S = New(TypeLockManagement)
+	s := LockManagement{S: New(TypeLockManagement)}
 
 	s.LockControlPoint = characteristic.NewLockControlPoint()
 	s.AddC(s.LockControlPoint.C)

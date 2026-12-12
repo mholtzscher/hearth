@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 // THIS FILE IS AUTO-GENERATED
@@ -20,7 +22,7 @@ func NewSleepDiscoveryMode() *SleepDiscoveryMode {
 	c.SetMinValue(0)
 	c.SetMaxValue(1)
 
-	c.SetValue(0)
+	c.mustSetInitialValue(0)
 
 	return &SleepDiscoveryMode{c}
 }

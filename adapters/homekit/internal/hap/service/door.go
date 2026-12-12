@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -18,8 +17,7 @@ type Door struct {
 }
 
 func NewDoor() *Door {
-	s := Door{}
-	s.S = New(TypeDoor)
+	s := Door{S: New(TypeDoor)}
 
 	s.CurrentPosition = characteristic.NewCurrentPosition()
 	s.AddC(s.CurrentPosition.C)

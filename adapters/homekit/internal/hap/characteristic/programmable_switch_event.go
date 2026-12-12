@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 import (
@@ -20,10 +22,10 @@ func NewProgrammableSwitchEvent() *ProgrammableSwitchEvent {
 	c := NewInt(TypeProgrammableSwitchEvent)
 	c.Format = FormatUInt8
 	c.Permissions = []string{PermissionRead, PermissionEvents}
-	c.SetValue(0)
+	c.mustSetInitialValue(0)
 
 	// always return nil (HAP 9.75)
-	c.ValueRequestFunc = func(*http.Request) (interface{}, int) {
+	c.ValueRequestFunc = func(*http.Request) (any, int) {
 		return nil, 0
 	}
 

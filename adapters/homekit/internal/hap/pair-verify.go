@@ -9,7 +9,6 @@ import (
 	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/curve25519"
 	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/ed25519"
 	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/hkdf"
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/log"
 	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/tlv8"
 )
 
@@ -33,8 +32,7 @@ type pairVerifySession struct {
 func (srv *Server) pairVerify(res http.ResponseWriter, req *http.Request) {
 	data := pairVerifyPayload{}
 	if err := tlv8.UnmarshalReader(req.Body, &data); err != nil {
-		log.Info.Println("tlv8:", err)
-		tlv8Error(res, data.State+1, TlvErrorUnknown)
+		_ = tlv8Error(res, data.State+1, TlvErrorUnknown)
 		return
 	}
 
@@ -46,16 +44,13 @@ func (srv *Server) pairVerify(res http.ResponseWriter, req *http.Request) {
 		case M3:
 			srv.pairVerifyM3(res, req, data)
 		default:
-			log.Info.Println("invalid state", data.State)
 			res.WriteHeader(http.StatusBadRequest)
-			tlv8Error(res, data.State+1, TlvErrorUnknown)
+			_ = tlv8Error(res, data.State+1, TlvErrorUnknown)
 		}
 	default:
-		log.Info.Println("pair verify: invalid method", data.Method)
 		res.WriteHeader(http.StatusBadRequest)
-		tlv8Error(res, 0, TlvErrorInvalidRequest)
+		_ = tlv8Error(res, 0, TlvErrorInvalidRequest)
 	}
-
 }
 
 func (srv *Server) pairVerifyM1(res http.ResponseWriter, req *http.Request, data pairVerifyPayload) {
@@ -67,20 +62,18 @@ func (srv *Server) pairVerifyM1(res http.ResponseWriter, req *http.Request, data
 	sharedKey := curve25519.SharedSecret(privateKey, otherPublicKey)
 	encKey, err := hkdf.Sha512(sharedKey[:], []byte("Pair-Verify-Encrypt-Salt"), []byte("Pair-Verify-Encrypt-Info"))
 	if err != nil {
-		log.Info.Println(err)
 		res.WriteHeader(http.StatusInternalServerError)
-		tlv8Error(res, M2, TlvErrorUnknown)
+		_ = tlv8Error(res, M2, TlvErrorUnknown)
 		return
 	}
 
 	var buf []byte
 	buf = append(buf, publicKey[:]...)
 	buf = append(buf, srv.uuid...)
-	buf = append(buf, data.PublicKey[:]...)
-	signature, err := ed25519.Signature(srv.Key.Private[:], buf)
+	buf = append(buf, data.PublicKey...)
+	signature, err := ed25519.Signature(srv.Key.Private, buf)
 	if err != nil {
-		log.Info.Println(err)
-		tlv8Error(res, M2, TlvErrorUnknown)
+		_ = tlv8Error(res, M2, TlvErrorUnknown)
 		return
 	}
 
@@ -94,9 +87,8 @@ func (srv *Server) pairVerifyM1(res http.ResponseWriter, req *http.Request, data
 
 	b, err := tlv8.Marshal(enData)
 	if err != nil {
-		log.Info.Println("tlv8:", err)
 		res.WriteHeader(http.StatusBadRequest)
-		tlv8Error(res, M2, TlvErrorUnknown)
+		_ = tlv8Error(res, M2, TlvErrorUnknown)
 		return
 	}
 
@@ -110,7 +102,7 @@ func (srv *Server) pairVerifyM1(res http.ResponseWriter, req *http.Request, data
 		PublicKey:     publicKey[:],
 		EncryptedData: append(encBuf, mac[:]...),
 	}
-	tlv8OK(res, resp)
+	_ = tlv8OK(res, resp)
 
 	// Save the keys in a session and store the session for the request.
 	ses := &pairVerifySession{
@@ -127,9 +119,8 @@ func (srv *Server) pairVerifyM3(res http.ResponseWriter, req *http.Request, data
 	// Get the session for the request.
 	ses, err := srv.getPairVerifySession(req.RemoteAddr)
 	if err != nil {
-		log.Info.Println(err)
 		res.WriteHeader(http.StatusInternalServerError)
-		tlv8Error(res, M4, TlvErrorUnknown)
+		_ = tlv8Error(res, M4, TlvErrorUnknown)
 		return
 	}
 
@@ -139,33 +130,29 @@ func (srv *Server) pairVerifyM3(res http.ResponseWriter, req *http.Request, data
 
 	enc, err := chacha20poly1305.DecryptAndVerify(ses.EncryptionKey[:], []byte("PV-Msg03"), msg, mac, nil)
 	if err != nil {
-		log.Info.Println(err)
-		tlv8Error(res, M4, TlvErrorAuthentication)
+		_ = tlv8Error(res, M4, TlvErrorAuthentication)
 		return
 	}
 
 	encData := pairVerifyPayload{}
-	if err := tlv8.Unmarshal(enc, &encData); err != nil {
-		log.Info.Println("tlv8:", err)
-		tlv8Error(res, M4, TlvErrorUnknown)
+	if err = tlv8.Unmarshal(enc, &encData); err != nil {
+		_ = tlv8Error(res, M4, TlvErrorUnknown)
 		return
 	}
 
 	pairing, err := srv.st.Pairing(encData.Identifier)
 	if err != nil {
-		log.Info.Printf("not paired with %s yet\n", encData.Identifier)
-		tlv8Error(res, M4, TlvErrorAuthentication)
+		_ = tlv8Error(res, M4, TlvErrorAuthentication)
 		return
 	}
 
 	var buf []byte
-	buf = append(buf, ses.OtherPublicKey[:]...)
-	buf = append(buf, []byte(encData.Identifier)...)
+	buf = append(buf, ses.OtherPublicKey...)
+	buf = append(buf, encData.Identifier...)
 	buf = append(buf, ses.PublicKey[:]...)
 
-	if !ed25519.ValidateSignature(pairing.PublicKey[:], buf, encData.Signature) {
-		log.Info.Println("signature is invalid")
-		tlv8Error(res, M4, TlvErrorUnknownPeer)
+	if !ed25519.ValidateSignature(pairing.PublicKey, buf, encData.Signature) {
+		_ = tlv8Error(res, M4, TlvErrorUnknownPeer)
 		return
 	}
 
@@ -174,21 +161,19 @@ func (srv *Server) pairVerifyM3(res http.ResponseWriter, req *http.Request, data
 	}{
 		State: M4,
 	}
-	tlv8OK(res, resp)
+	_ = tlv8OK(res, resp)
 
 	// Store the negotiated keys in a session.
 	ss, err := newSession(ses.SharedKey, pairing)
 	if err != nil {
-		log.Info.Println(err)
 		return
 	}
 
 	// Store the session for the request.
 	srv.setSession(req.RemoteAddr, ss)
 
-	conn := getConn(req)
+	conn := srv.getConn(req.RemoteAddr)
 	if conn == nil {
-		log.Info.Printf("no connection for %s\n", req.RemoteAddr)
 		return
 	}
 

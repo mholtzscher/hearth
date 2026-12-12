@@ -7,12 +7,9 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"io/ioutil"
 	"net"
 	"sync"
 	"time"
-
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/log"
 )
 
 type conn struct {
@@ -64,33 +61,26 @@ func (c *conn) Write(b []byte) (int, error) {
 	if err := c.Conn.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
 		return 0, err
 	}
-	defer c.Conn.SetWriteDeadline(time.Time{})
+	defer func() { _ = c.Conn.SetWriteDeadline(time.Time{}) }()
 	var buf bytes.Buffer
 	buf.Write(b)
 	enc, err := session.Encrypt(&buf)
-
 	if err != nil {
-		log.Debug.Println("encryption failed:", err)
-		err = c.Conn.Close()
-		return 0, err
+		return 0, c.Conn.Close()
 	}
 
-	encB, err := ioutil.ReadAll(enc)
+	encB, err := io.ReadAll(enc)
 	if err != nil {
 		return 0, err
 	}
 	_, err = c.Conn.Write(encB)
 	if err != nil {
-		c.Conn.Close()
+		_ = c.Conn.Close()
 		return 0, err
 	}
 
 	return len(b), nil
 }
-
-const (
-	packetSize = 0x400
-)
 
 // Read reads bytes from the connection.
 // The read bytes are decrypted when possible.
@@ -110,13 +100,10 @@ func (c *conn) Read(b []byte) (int, error) {
 		r := bufio.NewReader(c.Conn)
 		buf, err := c.ss.Decrypt(r)
 		if err != nil {
-			if neterr, ok := err.(net.Error); ok && neterr.Timeout() {
-				// Ignore timeout error #77
-			} else if errors.Is(err, net.ErrClosed) {
-				// Ignore close errors
-			} else {
-				log.Debug.Println("decryption failed:", err)
-				c.Conn.Close()
+			var netErr net.Error
+			timeout := errors.As(err, &netErr) && netErr.Timeout()
+			if !errors.Is(err, net.ErrClosed) && !timeout {
+				_ = c.Conn.Close()
 			}
 			return 0, err
 		}
@@ -126,7 +113,7 @@ func (c *conn) Read(b []byte) (int, error) {
 
 	n, err := c.readBuf.Read(b)
 
-	if n < len(b) || err == io.EOF {
+	if n < len(b) || errors.Is(err, io.EOF) {
 		c.readBuf = nil
 	}
 

@@ -5,12 +5,9 @@ package hap
 import (
 	"encoding/hex"
 	"encoding/json"
-	"io/ioutil"
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/log"
 )
 
 type fsStore struct {
@@ -21,16 +18,17 @@ func NewFsStore(dir string) Store {
 	// Prepare filesystem directory
 	// Ensure that execute permission bit is set on all created dirs
 	// Read http://unix.stackexchange.com/questions/21251/why-do-directories-need-the-executable-x-permission-to-be-opened
-	err := os.MkdirAll(dir, 0750)
+	err := os.MkdirAll(dir, 0o750)
 	if err != nil {
-		log.Info.Panic(err)
+		panic(err.Error())
 	}
 
 	return &fsStore{dir}
 }
 
 func (fs *fsStore) Set(key string, value []byte) error {
-	return os.WriteFile(fs.filePathToFile(key), value, 0640)
+	//nolint:gosec // Preserve group read access for new HAP store files.
+	return os.WriteFile(fs.filePathToFile(key), value, 0o640)
 }
 
 func (fs *fsStore) Get(key string) ([]byte, error) {
@@ -42,18 +40,19 @@ func (fs *fsStore) Delete(key string) error {
 	return os.Remove(fs.filePathToFile(key))
 }
 
-func (fs *fsStore) KeysWithSuffix(suffix string) (keys []string, err error) {
-	var infos []os.FileInfo
-
-	if infos, err = ioutil.ReadDir(fs.Path); err == nil {
-		for _, info := range infos {
-			if info.IsDir() == false && strings.HasSuffix(info.Name(), suffix) == true {
-				keys = append(keys, info.Name())
-			}
-		}
+func (fs *fsStore) KeysWithSuffix(suffix string) ([]string, error) {
+	entries, err := os.ReadDir(fs.Path)
+	if err != nil {
+		return nil, err
 	}
 
-	return
+	var keys []string
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), suffix) {
+			keys = append(keys, entry.Name())
+		}
+	}
+	return keys, nil
 }
 
 func (fs *fsStore) filePathToFile(file string) string {
@@ -69,8 +68,7 @@ func migrate(st *storer) error {
 	s, _ := st.GetString("schema")
 	switch s {
 	case "": // schema is not set by previous hc version
-		err := migrateFromHc(st)
-		if err != nil {
+		if err := migrateFromHc(st); err != nil {
 			return err
 		}
 		if err := st.SetString("schema", "1"); err != nil {
@@ -84,9 +82,9 @@ func migrate(st *storer) error {
 }
 
 func migrateFromHc(st *storer) error {
-	ks, err := st.KeysWithSuffix(".entity")
-	if err != nil {
-		return err
+	ks, listErr := st.KeysWithSuffix(".entity")
+	if listErr != nil {
+		return listErr
 	}
 
 	for _, k := range ks {
@@ -105,7 +103,7 @@ func migrateFromHc(st *storer) error {
 				Public:  e.PublicKey,
 				Private: e.PrivateKey,
 			}
-			if err := st.SaveKeyPair(kp); err != nil {
+			if err = st.SaveKeyPair(kp); err != nil {
 				return err
 			}
 		} else {
@@ -114,7 +112,7 @@ func migrateFromHc(st *storer) error {
 				PublicKey:  e.PublicKey,
 				Permission: PermissionAdmin, // best guess
 			}
-			if err := st.SavePairing(p); err != nil {
+			if err = st.SavePairing(p); err != nil {
 				return err
 			}
 		}
@@ -153,7 +151,7 @@ func (st *storer) SaveKeyPair(kp KeyPair) error {
 	return st.Set("keypair", b)
 }
 
-func (st *storer) DeleteKeyPair(name string) error {
+func (st *storer) DeleteKeyPair(_ string) error {
 	return st.Delete("keypair")
 }
 
@@ -182,7 +180,7 @@ func (st *storer) Pairings() []Pairing {
 	var arr []Pairing
 	if ks, err := st.KeysWithSuffix(".pairing"); err == nil {
 		for _, k := range ks {
-			if p, err := st.pairingForKey(k); err == nil {
+			if p, readErr := st.pairingForKey(k); readErr == nil {
 				arr = append(arr, p)
 			}
 		}
@@ -191,42 +189,38 @@ func (st *storer) Pairings() []Pairing {
 	return arr
 }
 
-// eneity is used in older versions to store public & private keys
+// entity is used in older versions to store public & private keys
 // of the accessory and paired clients.
 // Use Keypair and Pairing instead.
 type entity struct {
-	Name       string
-	PublicKey  []byte
-	PrivateKey []byte
+	Name       string `json:"Name"`
+	PublicKey  []byte `json:"PublicKey"`
+	PrivateKey []byte `json:"PrivateKey"`
 }
 
-func (st *storer) pairingForKey(key string) (p Pairing, err error) {
-	var b []byte
-	if b, err = st.Get(key); err == nil {
+func (st *storer) pairingForKey(key string) (Pairing, error) {
+	var p Pairing
+	b, err := st.Get(key)
+	if err == nil {
 		err = json.Unmarshal(b, &p)
 	}
-	return
+	return p, err
 }
 
-func (st *storer) entityForKey(key string) (e entity, err error) {
-	var b []byte
-
-	if b, err = st.Get(key); err == nil {
+func (st *storer) entityForKey(key string) (entity, error) {
+	var e entity
+	b, err := st.Get(key)
+	if err == nil {
 		err = json.Unmarshal(b, &e)
 	}
-
-	return
-}
-
-func keyForName(s string) string {
-	return hex.EncodeToString([]byte(s)) + ".entity"
+	return e, err
 }
 
 func keyForPairingName(s string) string {
 	return hex.EncodeToString([]byte(s)) + ".pairing"
 }
 
-// sanitizeFilename returns a valid file name by removing invalidcharacters (e.g. colon ":" which is not allowed in file names on Window)
+// sanitizeFilename removes colons, which Windows disallows in file names.
 func sanitizeFilename(filename string) string {
-	return strings.Replace(filename, ":", "", -1)
+	return strings.ReplaceAll(filename, ":", "")
 }

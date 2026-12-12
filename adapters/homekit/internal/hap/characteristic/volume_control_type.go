@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 // THIS FILE IS AUTO-GENERATED
@@ -20,9 +22,9 @@ func NewVolumeControlType() *VolumeControlType {
 	c.Format = FormatUInt8
 	c.Permissions = []string{PermissionRead, PermissionEvents}
 	c.SetMinValue(0)
-	c.SetMaxValue(3)
+	c.SetMaxValue(VolumeControlTypeAbsolute)
 	c.SetStepValue(1)
-	c.SetValue(0)
+	c.mustSetInitialValue(0)
 
 	return &VolumeControlType{c}
 }

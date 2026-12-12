@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -16,8 +15,7 @@ type Fan struct {
 }
 
 func NewFan() *Fan {
-	s := Fan{}
-	s.S = New(TypeFan)
+	s := Fan{S: New(TypeFan)}
 
 	s.On = characteristic.NewOn()
 	s.AddC(s.On.C)

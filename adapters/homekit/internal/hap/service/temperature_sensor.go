@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -16,8 +15,7 @@ type TemperatureSensor struct {
 }
 
 func NewTemperatureSensor() *TemperatureSensor {
-	s := TemperatureSensor{}
-	s.S = New(TypeTemperatureSensor)
+	s := TemperatureSensor{S: New(TypeTemperatureSensor)}
 
 	s.CurrentTemperature = characteristic.NewCurrentTemperature()
 	s.AddC(s.CurrentTemperature.C)

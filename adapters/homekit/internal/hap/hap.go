@@ -1,18 +1,20 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package hap
 
 // Status codes for json communication.
 const (
-	JsonStatusSuccess                     = 0
-	JsonStatusInsufficientPrivileges      = -70401
-	JsonStatusServiceCommunicationFailure = -70402
-	JsonStatusResourceBusy                = -70403
-	JsonStatusReadOnlyCharacteristic      = -70404
-	JsonStatusWriteOnlyCharacteristic     = -70405
-	JsonStatusNotificationNotSupported    = -70406
-	JsonStatusOutOfResource               = -70407
-	JsonStatusOperationTimedOut           = -70408
-	JsonStatusResourceDoesNotExist        = -70409
-	JsonStatusInvalidValueInRequest       = -70410
+	JSONStatusSuccess                     = 0
+	JSONStatusInsufficientPrivileges      = -70401
+	JSONStatusServiceCommunicationFailure = -70402
+	JSONStatusResourceBusy                = -70403
+	JSONStatusReadOnlyCharacteristic      = -70404
+	JSONStatusWriteOnlyCharacteristic     = -70405
+	JSONStatusNotificationNotSupported    = -70406
+	JSONStatusOutOfResource               = -70407
+	JSONStatusOperationTimedOut           = -70408
+	JSONStatusResourceDoesNotExist        = -70409
+	JSONStatusInvalidValueInRequest       = -70410
 )
 
 // Error codes for TLV8 communication.
@@ -29,11 +31,11 @@ const (
 )
 
 const (
-	// HTTPContentTypePairingTLV8 is the HTTP content type for tlv8 data
+	// HTTPContentTypePairingTLV8 is the HTTP content type for TLV8 data.
 	HTTPContentTypePairingTLV8 = "application/pairing+tlv8"
 
-	// HTTPContentTypeHAPJson is the HTTP content type for json data
-	HTTPContentTypeHAPJson = "application/hap+json"
+	// HTTPContentTypeHAPJSON is the HTTP content type for JSON data.
+	HTTPContentTypeHAPJSON = "application/hap+json"
 )
 
 const (

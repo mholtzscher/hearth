@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -17,8 +16,7 @@ type LockMechanism struct {
 }
 
 func NewLockMechanism() *LockMechanism {
-	s := LockMechanism{}
-	s.S = New(TypeLockMechanism)
+	s := LockMechanism{S: New(TypeLockMechanism)}
 
 	s.LockCurrentState = characteristic.NewLockCurrentState()
 	s.AddC(s.LockCurrentState.C)

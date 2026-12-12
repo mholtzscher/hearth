@@ -1,6 +1,7 @@
 package dnssd
 
 import (
+	"net"
 	"sort"
 	"strings"
 	"time"
@@ -31,97 +32,61 @@ func (c *Cache) Services() []*Service {
 
 // UpdateFrom updates the cache from resource records in msg.
 // TODO consider the cache-flush bit to make records as to be deleted in one second
-func (c *Cache) UpdateFrom(req *Request) (adds []*Service, rmvs []*Service) {
+func (c *Cache) UpdateFrom(req *Request) ([]*Service, []*Service) {
 	answers := filterRecords(req, nil)
 	sort.Sort(byType(answers))
 
+	var adds []*Service
 	for _, answer := range answers {
 		switch rr := answer.(type) {
 		case *dns.PTR:
-			ttl := time.Duration(rr.Hdr.Ttl) * time.Second
-
-			var entry *Service
-			if e, ok := c.services[rr.Ptr]; !ok {
-				if ttl == 0 {
-					// Ignore new records with no ttl
-					break
-				}
-				entry = newService(rr.Ptr)
-				adds = append(adds, entry)
-				c.services[entry.EscapedServiceInstanceName()] = entry
-			} else {
-				entry = e
-			}
-
-			entry.TTL = ttl
-			entry.expiration = time.Now().Add(ttl)
-
+			c.refresh(rr.Ptr, rr.Hdr.Ttl, &adds)
 		case *dns.SRV:
-			ttl := time.Duration(rr.Hdr.Ttl) * time.Second
-			var entry *Service
-			if e, ok := c.services[rr.Hdr.Name]; !ok {
-				if ttl == 0 {
-					// Ignore new records with no ttl
-					break
-				}
-				entry = newService(rr.Hdr.Name)
-				adds = append(adds, entry)
-				c.services[entry.EscapedServiceInstanceName()] = entry
-			} else {
-				entry = e
+			if entry := c.refresh(rr.Hdr.Name, rr.Hdr.Ttl, &adds); entry != nil {
+				entry.SetHostname(rr.Target)
+				entry.Port = int(rr.Port)
 			}
-
-			entry.SetHostname(rr.Target)
-			entry.TTL = ttl
-			entry.expiration = time.Now().Add(ttl)
-			entry.Port = int(rr.Port)
-
 		case *dns.A:
-			for _, entry := range c.services {
-				if entry.Hostname() == rr.Hdr.Name {
-					entry.addIP(rr.A, req.iface)
-				}
-			}
-
+			c.addIP(rr.Hdr.Name, rr.A, req.iface)
 		case *dns.AAAA:
-			for _, entry := range c.services {
-				if entry.Hostname() == rr.Hdr.Name {
-					entry.addIP(rr.AAAA, req.iface)
-				}
-			}
-
+			c.addIP(rr.Hdr.Name, rr.AAAA, req.iface)
 		case *dns.TXT:
 			if entry, ok := c.services[rr.Hdr.Name]; ok {
-				text := make(map[string]string)
+				entry.Text = make(map[string]string)
 				for _, txt := range rr.Txt {
-					elems := strings.SplitN(txt, "=", 2)
-					if len(elems) == 2 {
-						key := elems[0]
-						value := elems[1]
-
-						// Don't override existing keys
-						// TODO make txt records case insensitive
-						if _, ok := text[key]; !ok {
-							text[key] = value
-						}
-
-						text[key] = value
+					if key, value, found := strings.Cut(txt, "="); found {
+						entry.Text[key] = value
 					}
 				}
-
-				entry.Text = text
 				entry.TTL = time.Duration(rr.Hdr.Ttl) * time.Second
 				entry.expiration = time.Now().Add(entry.TTL)
 			}
-		default:
-			// ignore
 		}
 	}
+	return adds, c.removeExpired()
+}
 
-	// TODO remove outdated services regularly
-	rmvs = c.removeExpired()
+func (c *Cache) refresh(name string, seconds uint32, adds *[]*Service) *Service {
+	entry, ok := c.services[name]
+	if !ok {
+		if seconds == 0 {
+			return nil
+		}
+		entry = newService(name)
+		*adds = append(*adds, entry)
+		c.services[entry.EscapedServiceInstanceName()] = entry
+	}
+	entry.TTL = time.Duration(seconds) * time.Second
+	entry.expiration = time.Now().Add(entry.TTL)
+	return entry
+}
 
-	return
+func (c *Cache) addIP(host string, ip net.IP, iface *net.Interface) {
+	for _, entry := range c.services {
+		if entry.Hostname() == host {
+			entry.addIP(ip, iface)
+		}
+	}
 }
 
 func (c *Cache) removeExpired() []*Service {
@@ -141,7 +106,7 @@ type byType []dns.RR
 
 func (a byType) Len() int      { return len(a) }
 func (a byType) Swap(i, j int) { a[i], a[j] = a[j], a[i] }
-func (a byType) Less(i, j int) bool {
+func (a byType) Less(i, _ int) bool {
 	// Sort in the following order
 	// 1. SRV or PTR
 	// 2. Anything else
@@ -157,7 +122,7 @@ func (a byType) Less(i, j int) bool {
 
 // filterRecords returns
 // - A and AAAA records for the same hostname as in defined by the service
-// - SRV records related to the same service instance name
+// - SRV records related to the same service instance name.
 func filterRecords(req *Request, service *Service) []dns.RR {
 	if req.iface != nil && service != nil && len(service.Ifaces) > 0 {
 		if !service.IsVisibleAtInterface(req.iface.Name) {
@@ -177,44 +142,22 @@ func filterRecords(req *Request, service *Service) []dns.RR {
 
 	var answers []dns.RR
 	for _, answer := range all {
-		switch rr := answer.(type) {
-		case *dns.SRV:
-			if rr.Target == service.Hostname() {
-				// Ignore records coming from ourself
-				continue
-			}
-			if rr.Hdr.Name != service.EscapedServiceInstanceName() {
-				// Ignore records from other service instances
-				continue
-			}
-		case *dns.A:
-			if rr.Hdr.Name != service.Hostname() {
-				// Ignore IPv4 address from other hosts
-				continue
-			}
-
-			ip := rr.A.To4()
-			if service.HasIPOnAnyInterface(ip) {
-				// Ignore this record because we know that the service
-				// has this ip address but on a different interface.
-				continue
-			}
-
-		case *dns.AAAA:
-			if rr.Hdr.Name != service.Hostname() {
-				// Ignore IPv6 address from other hosts
-				continue
-			}
-
-			ip := rr.AAAA.To16()
-			if service.HasIPOnAnyInterface(ip) {
-				// Ignore this record because we know that the service
-				// has this ip address but on a different interface.
-				continue
-			}
+		if matchesService(answer, service) {
+			answers = append(answers, answer)
 		}
-		answers = append(answers, answer)
 	}
-
 	return answers
+}
+
+func matchesService(answer dns.RR, service *Service) bool {
+	switch rr := answer.(type) {
+	case *dns.SRV:
+		return rr.Target != service.Hostname() && rr.Hdr.Name == service.EscapedServiceInstanceName()
+	case *dns.A:
+		return rr.Hdr.Name == service.Hostname() && !service.HasIPOnAnyInterface(rr.A.To4())
+	case *dns.AAAA:
+		return rr.Hdr.Name == service.Hostname() && !service.HasIPOnAnyInterface(rr.AAAA.To16())
+	default:
+		return true
+	}
 }

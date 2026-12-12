@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 // THIS FILE IS AUTO-GENERATED
@@ -9,11 +11,13 @@ type Hue struct {
 }
 
 func NewHue() *Hue {
+	const maximum = 360
+
 	c := NewFloat(TypeHue)
 	c.Format = FormatFloat
 	c.Permissions = []string{PermissionRead, PermissionWrite, PermissionEvents}
 	c.SetMinValue(0)
-	c.SetMaxValue(360)
+	c.SetMaxValue(maximum)
 	c.SetStepValue(1)
 	c.SetValue(0)
 	c.Unit = UnitArcDegrees

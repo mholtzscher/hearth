@@ -3,15 +3,15 @@
 package hap
 
 import (
-	"crypto/md5"
+	"crypto/md5" //nolint:gosec // Preserve existing HAP configuration hashes and accessory IDs.
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"strings"
 
 	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/accessory"
 	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/ed25519"
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/log"
 )
 
 func configHash(as []*accessory.A) []byte {
@@ -23,61 +23,46 @@ func configHash(as []*accessory.A) []byte {
 
 	b, err := json.Marshal(data)
 	if err != nil {
-		log.Info.Panic(err)
+		panic(err.Error())
 	}
 
-	val := map[string]interface{}{}
-	if err := json.Unmarshal(b, &val); err != nil {
-		log.Info.Panic(err)
+	val := map[string]any{}
+	if err = json.Unmarshal(b, &val); err != nil {
+		panic(err.Error())
 	}
 
-	deleteFieldFromDict(&val, "value")
+	deleteField(val, "value")
 
 	if b, err = json.Marshal(val); err != nil {
-		log.Info.Panic(err)
+		panic(err.Error())
 	}
 
-	h := md5.New()
-	h.Write(b)
-	return h.Sum(nil)
+	digest := md5.Sum(b) //nolint:gosec // Must match persisted configuration hashes across upgrades.
+	return digest[:]
 }
 
-func deleteFieldFromDict(val *map[string]interface{}, field string) {
-	for k, v := range *val {
-		if k == field {
-			delete(*val, k)
-		} else {
-			deleteFieldFromInterface(&v, field)
+func deleteField(val any, field string) {
+	switch v := val.(type) {
+	case map[string]any:
+		delete(v, field)
+		for _, item := range v {
+			deleteField(item, field)
+		}
+	case []any:
+		for _, item := range v {
+			deleteField(item, field)
 		}
 	}
 }
 
-func deleteFieldFromArray(val *[]interface{}, field string) {
-	for _, v := range *val {
-		deleteFieldFromInterface(&v, field)
-	}
-}
-
-func deleteFieldFromInterface(val *interface{}, field string) {
-	v := *val
-
-	if dict, ok := v.(map[string]interface{}); ok == true {
-		deleteFieldFromDict(&dict, field)
-	}
-
-	if array, ok := v.([]interface{}); ok == true {
-		deleteFieldFromArray(&array, field)
-	}
-}
-
-// generateKeyPair generates random public and private key pair
+// generateKeyPair generates a random public and private key pair.
 func generateKeyPair() (KeyPair, error) {
 	str := randHex()
 	public, private, err := ed25519.GenerateKey(str)
 	return KeyPair{public[:], private[:]}, err
 }
 
-// randomHex returns a random hex string.
+// randHex returns a random hex string.
 func randHex() string {
 	var b [16]byte
 	// Read might block
@@ -87,39 +72,12 @@ func randHex() string {
 	if err != nil {
 		panic(err)
 	}
-	var out [32]byte
-	for i := 0; i < len(b); i++ {
-		out[i*2] = btoh((b[i] >> 4) & 0xF)
-		out[i*2+1] = btoh(b[i] & 0xF)
-	}
-	return string(out[:])
+	return hex.EncodeToString(b[:])
 }
 
-func btoh(i byte) byte {
-	if i > 9 {
-		return 0x61 + (i - 10)
-	}
-	return 0x30 + i
-}
-
-// mac48Address returns a MAC-48-like address from the argument string
+// mac48Address returns a MAC-48-like address from the argument string.
 func mac48Address(input string) string {
-	h := md5.New()
-	h.Write([]byte(input))
-	result := h.Sum(nil)
-
-	var c []string
-	c = append(c, toHex(result[0]))
-	c = append(c, toHex(result[1]))
-	c = append(c, toHex(result[2]))
-	c = append(c, toHex(result[3]))
-	c = append(c, toHex(result[4]))
-	c = append(c, toHex(result[5]))
-
-	// setup id needs the mac address in upper case
-	return strings.ToUpper(strings.Join(c, ":"))
-}
-
-func toHex(b byte) string {
-	return hex.EncodeToString([]byte{b})
+	const addressBytes = 6
+	digest := md5.Sum([]byte(input)) //nolint:gosec // Paired controllers rely on the existing accessory ID.
+	return strings.ToUpper(net.HardwareAddr(digest[:addressBytes]).String())
 }

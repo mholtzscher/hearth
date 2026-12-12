@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 // THIS FILE IS AUTO-GENERATED
@@ -19,9 +21,9 @@ func NewTargetMediaState() *TargetMediaState {
 	c.Format = FormatUInt8
 	c.Permissions = []string{PermissionRead, PermissionWrite, PermissionEvents}
 	c.SetMinValue(0)
-	c.SetMaxValue(2)
+	c.SetMaxValue(TargetMediaStateStop)
 	c.SetStepValue(1)
-	c.SetValue(0)
+	c.mustSetInitialValue(0)
 
 	return &TargetMediaState{c}
 }

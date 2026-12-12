@@ -3,7 +3,6 @@ package dnssd
 import (
 	"context"
 
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/internal/dnssd/log"
 	"github.com/miekg/dns"
 )
 
@@ -19,7 +18,7 @@ func LookupInstance(ctx context.Context, instance string) (Service, error) {
 	return lookupInstance(ctx, instance, conn)
 }
 
-func lookupInstance(ctx context.Context, instance string, conn MDNSConn) (srv Service, err error) {
+func lookupInstance(ctx context.Context, instance string, conn MDNSConn) (Service, error) {
 	var cache = NewCache()
 
 	m := new(dns.Msg)
@@ -47,7 +46,6 @@ func lookupInstance(ctx context.Context, instance string, conn MDNSConn) (srv Se
 	qs := make(chan *Query)
 	go func() {
 		for _, iface := range MulticastInterfaces() {
-			iface := iface
 			q := &Query{msg: m, iface: iface}
 			qs <- q
 		}
@@ -56,18 +54,14 @@ func lookupInstance(ctx context.Context, instance string, conn MDNSConn) (srv Se
 	for {
 		select {
 		case q := <-qs:
-			if err := conn.SendQuery(q); err != nil {
-				log.Info.Println("dnssd:", err)
-			}
+			_ = conn.SendQuery(q)
 		case req := <-ch:
 			cache.UpdateFrom(req)
 			if s, ok := cache.services[instance]; ok {
-				srv = *s
-				return
+				return *s, nil
 			}
 		case <-ctx.Done():
-			err = ctx.Err()
-			return
+			return Service{}, ctx.Err()
 		}
 	}
 }

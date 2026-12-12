@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 // THIS FILE IS AUTO-GENERATED
@@ -9,13 +11,16 @@ type TargetTemperature struct {
 }
 
 func NewTargetTemperature() *TargetTemperature {
+	const minimum = 10
+	const maximum = 38
+
 	c := NewFloat(TypeTargetTemperature)
 	c.Format = FormatFloat
 	c.Permissions = []string{PermissionRead, PermissionWrite, PermissionEvents}
-	c.SetMinValue(10)
-	c.SetMaxValue(38)
-	c.SetStepValue(0.1)
-	c.SetValue(10)
+	c.SetMinValue(minimum)
+	c.SetMaxValue(maximum)
+	c.SetStepValue(temperatureStep)
+	c.SetValue(minimum)
 	c.Unit = UnitCelsius
 
 	return &TargetTemperature{c}

@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -18,8 +17,7 @@ type BatteryService struct {
 }
 
 func NewBatteryService() *BatteryService {
-	s := BatteryService{}
-	s.S = New(TypeBatteryService)
+	s := BatteryService{S: New(TypeBatteryService)}
 
 	s.BatteryLevel = characteristic.NewBatteryLevel()
 	s.AddC(s.BatteryLevel.C)
