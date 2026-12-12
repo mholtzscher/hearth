@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -18,8 +17,7 @@ type IrrigationSystem struct {
 }
 
 func NewIrrigationSystem() *IrrigationSystem {
-	s := IrrigationSystem{}
-	s.S = New(TypeIrrigationSystem)
+	s := IrrigationSystem{S: New(TypeIrrigationSystem)}
 
 	s.Active = characteristic.NewActive()
 	s.AddC(s.Active.C)

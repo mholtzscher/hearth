@@ -13,8 +13,7 @@ type AccessoryRuntimeInformation struct {
 }
 
 func NewAccessoryRuntimeInformation() *AccessoryRuntimeInformation {
-	s := AccessoryRuntimeInformation{}
-	s.S = New(TypeAccessoryRuntimeInformation)
+	s := AccessoryRuntimeInformation{S: New(TypeAccessoryRuntimeInformation)}
 
 	s.Ping = characteristic.NewPing()
 	s.AddC(s.Ping.C)

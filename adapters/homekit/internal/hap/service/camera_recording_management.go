@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -19,8 +18,7 @@ type CameraRecordingManagement struct {
 }
 
 func NewCameraRecordingManagement() *CameraRecordingManagement {
-	s := CameraRecordingManagement{}
-	s.S = New(TypeCameraRecordingManagement)
+	s := CameraRecordingManagement{S: New(TypeCameraRecordingManagement)}
 
 	s.SupportedCameraRecordingConfiguration = characteristic.NewSupportedCameraRecordingConfiguration()
 	s.AddC(s.SupportedCameraRecordingConfiguration.C)

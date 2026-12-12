@@ -5,10 +5,9 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
-
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/internal/dnssd/log"
 )
 
 type Config struct {
@@ -67,7 +66,7 @@ func isWhitespace(r rune) bool {
 
 // validHostname returns a valid hostname as specified in RFC-952 and RFC1123.
 func validHostname(host string) string {
-	result := ""
+	var result strings.Builder
 	z := len(host) - 1
 	for i, r := range host {
 		if isWhitespace(r) {
@@ -75,28 +74,25 @@ func validHostname(host string) string {
 		}
 		// hostname must start with an alpha [RFC-952 ASSUMPTIONS] or digit [RFC1123 2.1] character.
 		if i == 0 && (!isDigit(r) && !isAlpha(r)) {
-			log.Debug.Printf(`hostname "%s" starts with "%s"`, host, string(r))
 			continue
 		}
 
 		// [RFC-952 ASSUMPTIONS] The last character must not be a minus sign or period.
 		if i == z && (r == '-' || r == '.') {
-			log.Debug.Printf(`hostname "%s" ends with "%s"`, host, string(r))
 			continue
 		}
 
 		if !isDigit(r) && !isAlpha(r) && r != '-' && r != '.' {
-			log.Debug.Printf(`hostname "%s" contains "%s"`, host, string(r))
 			continue
 		}
 
-		result += string(r)
+		result.WriteRune(r)
 	}
 
-	return result
+	return result.String()
 }
 
-// Service represents a DNS-SD service instance
+// Service represents a DNS-SD service instance.
 type Service struct {
 	Name   string
 	Type   string
@@ -114,24 +110,21 @@ type Service struct {
 }
 
 // NewService returns a new service for the given config.
-func NewService(cfg Config) (s Service, err error) {
+func NewService(cfg Config) (Service, error) {
 	name := cfg.Name
 	typ := cfg.Type
 	port := cfg.Port
 
 	if len(name) == 0 {
-		err = fmt.Errorf("invalid name \"%s\"", name)
-		return
+		return Service{}, fmt.Errorf("invalid name \"%s\"", name)
 	}
 
 	if len(typ) == 0 {
-		err = fmt.Errorf("invalid type \"%s\"", typ)
-		return
+		return Service{}, fmt.Errorf("invalid type \"%s\"", typ)
 	}
 
 	if port == 0 {
-		err = fmt.Errorf("invalid port \"%d\"", port)
-		return
+		return Service{}, fmt.Errorf("invalid port \"%d\"", port)
 	}
 
 	domain := cfg.Domain
@@ -152,11 +145,11 @@ func NewService(cfg Config) (s Service, err error) {
 	ips := []net.IP{}
 	var ifaces []string
 
-	if cfg.IPs != nil && len(cfg.IPs) > 0 {
+	if len(cfg.IPs) > 0 {
 		ips = cfg.IPs
 	}
 
-	if cfg.Ifaces != nil && len(cfg.Ifaces) > 0 {
+	if len(cfg.Ifaces) > 0 {
 		ifaces = cfg.Ifaces
 	}
 
@@ -193,17 +186,7 @@ func (s *Service) Interfaces() []*net.Interface {
 // IsVisibleAtInterface returns true, if the service is published
 // at the network interface with name n.
 func (s *Service) IsVisibleAtInterface(n string) bool {
-	if len(s.Ifaces) == 0 {
-		return true
-	}
-
-	for _, name := range s.Ifaces {
-		if name == n {
-			return true
-		}
-	}
-
-	return false
+	return len(s.Ifaces) == 0 || slices.Contains(s.Ifaces, n)
 }
 
 // IPsAtInterface returns the ip address at a specific interface.
@@ -227,10 +210,8 @@ func (s *Service) IPsAtInterface(iface *net.Interface) []net.IP {
 
 	ips := []net.IP{}
 	for _, addr := range addrs {
-		if ip, _, err := net.ParseCIDR(addr.String()); err == nil {
+		if ip, _, parseErr := net.ParseCIDR(addr.String()); parseErr == nil {
 			ips = append(ips, ip)
-		} else {
-			log.Debug.Println(err)
 		}
 	}
 
@@ -253,7 +234,7 @@ func (s *Service) HasIPOnAnyInterface(ip net.IP) bool {
 }
 
 // Copy returns a copy of the service.
-func (s Service) Copy() *Service {
+func (s *Service) Copy() *Service {
 	return &Service{
 		Name:       s.Name,
 		Type:       s.Type,
@@ -269,8 +250,16 @@ func (s Service) Copy() *Service {
 	}
 }
 
-func (s Service) EscapedName() string {
-	return escape.Replace(s.Name)
+func (s *Service) EscapedName() string {
+	const escapedCharacters = ". '@;()\"\\"
+	var result strings.Builder
+	for i := range len(s.Name) {
+		if strings.IndexByte(escapedCharacters, s.Name[i]) >= 0 {
+			result.WriteByte('\\')
+		}
+		result.WriteByte(s.Name[i])
+	}
+	return result.String()
 }
 
 func incrementHostname(name string, count int) string {
@@ -302,16 +291,16 @@ func trimHostNameSuffixRight(name string) string {
 // trimServiceNameSuffixRight removes any suffix with the format " (%d)".
 func trimServiceNameSuffixRight(name string) string {
 	open := strings.LastIndex(name, "(")
-	close := strings.LastIndex(name, ")")
-	if open == -1 || close == -1 || /* not found*/
-		open >= close || /* wrong order */
+	closing := strings.LastIndex(name, ")")
+	if open == -1 || closing == -1 || /* not found*/
+		open >= closing || /* wrong order */
 		open == 0 || /* at the beginning */
-		close != len(name)-1 /* not at the end */ {
+		closing != len(name)-1 /* not at the end */ {
 		return name
 	}
 
 	// between brackets are only numbers
-	between := name[open+1 : close-1]
+	between := name[open+1 : closing-1]
 	for _, r := range between {
 		if !isDigit(r) {
 			return name
@@ -337,21 +326,21 @@ func incrementServiceName(name string, count int) string {
 
 // EscapedServiceInstanceName returns the same as `ServiceInstanceName()`
 // but escapes any special characters.
-func (s Service) EscapedServiceInstanceName() string {
+func (s *Service) EscapedServiceInstanceName() string {
 	return fmt.Sprintf("%s.%s.%s.", s.EscapedName(), s.Type, s.Domain)
 }
 
 // ServiceInstanceName returns the service instance name
 // in the form of <instance name>.<service>.<domain>.
 // (Note the trailing dot.)
-func (s Service) ServiceInstanceName() string {
+func (s *Service) ServiceInstanceName() string {
 	return fmt.Sprintf("%s.%s.%s.", s.Name, s.Type, s.Domain)
 }
 
 // ServiceName returns the service name in the
 // form of "<service>.<domain>."
 // (Note the trailing dot.)
-func (s Service) ServiceName() string {
+func (s *Service) ServiceName() string {
 	return fmt.Sprintf("%s.%s.", s.Type, s.Domain)
 }
 
@@ -359,7 +348,7 @@ func (s Service) ServiceName() string {
 // form of "<hostname>.<domain>."
 // (Note the trailing dot.)
 
-func (s Service) Hostname() string {
+func (s *Service) Hostname() string {
 	return fmt.Sprintf("%s.%s.", s.Host, s.Domain)
 }
 
@@ -377,18 +366,14 @@ func (s *Service) SetHostname(hostname string) {
 // ServicesMetaQueryName returns the name of the meta query
 // for the service domain in the form of "_services._dns-sd._udp.<domain.".
 // (Note the trailing dot.)
-func (s Service) ServicesMetaQueryName() string {
+func (s *Service) ServicesMetaQueryName() string {
 	return fmt.Sprintf("_services._dns-sd._udp.%s.", s.Domain)
 }
 
 func (s *Service) addIP(ip net.IP, iface *net.Interface) {
 	s.IPs = append(s.IPs, ip)
 	if iface != nil {
-		ifaceIPs := []net.IP{ip}
-		if ips, ok := s.ifaceIPs[iface.Name]; ok {
-			ifaceIPs = append(ips, ip)
-		}
-		s.ifaceIPs[iface.Name] = ifaceIPs
+		s.ifaceIPs[iface.Name] = append(s.ifaceIPs[iface.Name], ip)
 	}
 }
 
@@ -405,19 +390,6 @@ func newService(instance string) *Service {
 	}
 }
 
-var unescape = strings.NewReplacer("\\", "")
-var escape *strings.Replacer
-
-func init() {
-	specialChars := []byte{'.', ' ', '\'', '@', ';', '(', ')', '"', '\\'}
-	replaces := make([]string, 2*len(specialChars))
-	for i, char := range specialChars {
-		replaces[2*i] = string(char)
-		replaces[2*i+1] = "\\" + string(char)
-	}
-	escape = strings.NewReplacer(replaces...)
-}
-
 func reverse(s string) string {
 	r := []rune(s)
 	for i, j := 0, len(r)-1; i < len(r)/2; i, j = i+1, j-1 {
@@ -427,32 +399,30 @@ func reverse(s string) string {
 }
 
 // parseServiceInstanceName parses str to get the instance, service and domain name.
-func parseServiceInstanceName(str string) (name string, service string, domain string) {
+func parseServiceInstanceName(str string) (string, string, string) {
 	r := bytes.NewBufferString(reverse(strings.Trim(str, ".")))
 	l, err := r.ReadString('.')
 	if err != nil {
-		return
+		return "", "", ""
 	}
-	domain = strings.Trim(l, ".")
+	domain := strings.Trim(l, ".")
 	domain = reverse(domain)
 
 	proto, err := r.ReadString('.')
 	if err != nil {
-		return
+		return "", "", domain
 	}
 	typee, err := r.ReadString('.')
 	if err != nil {
-		return
+		return "", "", domain
 	}
-	service = fmt.Sprintf("%s.%s", strings.Trim(reverse(typee), "."), strings.Trim(reverse(proto), "."))
-	name = reverse(r.String())
-	name = unescape.Replace(name)
+	service := fmt.Sprintf("%s.%s", strings.Trim(reverse(typee), "."), strings.Trim(reverse(proto), "."))
+	name := strings.ReplaceAll(reverse(r.String()), "\\", "")
 
-	return
+	return name, service, domain
 }
 
-// Get Fully Qualified Domain Name
-// returns "unknown" or hostanme in case of error
+// hostname returns the local host name or "unknown" on error.
 func hostname() string {
 	hostname, err := os.Hostname()
 	if err != nil {
@@ -463,17 +433,10 @@ func hostname() string {
 	return name
 }
 
-func parseHostname(str string) (name string, domain string) {
-	elems := strings.Split(str, ".")
-	if len(elems) > 0 {
-		name = elems[0]
-	}
-
-	if len(elems) > 1 {
-		domain = elems[1]
-	}
-
-	return
+func parseHostname(str string) (string, string) {
+	name, rest, _ := strings.Cut(str, ".")
+	domain, _, _ := strings.Cut(rest, ".")
+	return name, domain
 }
 
 // MulticastInterfaces returns a list of all active multicast network interfaces.
@@ -485,7 +448,6 @@ func MulticastInterfaces(filters ...string) []*net.Interface {
 	}
 
 	for _, iface := range ifaces {
-		iface := iface
 		if (iface.Flags & net.FlagUp) == 0 {
 			continue
 		}
@@ -499,12 +461,12 @@ func MulticastInterfaces(filters ...string) []*net.Interface {
 		}
 
 		// check for a valid ip at that interface
-		addrs, err := iface.Addrs()
-		if err != nil {
+		addrs, addrErr := iface.Addrs()
+		if addrErr != nil {
 			continue
 		}
 		for _, addr := range addrs {
-			if _, _, err := net.ParseCIDR(addr.String()); err == nil {
+			if _, _, parseErr := net.ParseCIDR(addr.String()); parseErr == nil {
 				tmp = append(tmp, &iface)
 				break
 			}
@@ -515,15 +477,5 @@ func MulticastInterfaces(filters ...string) []*net.Interface {
 }
 
 func containsIfaces(iface string, filters []string) bool {
-	if filters == nil || len(filters) <= 0 {
-		return true
-	}
-
-	for _, ifn := range filters {
-		if ifn == iface {
-			return true
-		}
-	}
-
-	return false
+	return len(filters) == 0 || slices.Contains(filters, iface)
 }

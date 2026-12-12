@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -18,8 +17,7 @@ type AirPurifier struct {
 }
 
 func NewAirPurifier() *AirPurifier {
-	s := AirPurifier{}
-	s.S = New(TypeAirPurifier)
+	s := AirPurifier{S: New(TypeAirPurifier)}
 
 	s.Active = characteristic.NewActive()
 	s.AddC(s.Active.C)

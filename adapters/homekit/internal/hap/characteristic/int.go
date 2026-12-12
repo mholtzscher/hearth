@@ -2,12 +2,7 @@
 
 package characteristic
 
-import (
-	"fmt"
-	"net/http"
-
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/log"
-)
+import "fmt"
 
 type Int struct {
 	*C
@@ -19,7 +14,7 @@ func NewInt(t string) *Int {
 	return &Int{c}
 }
 
-// SetValue sets a value
+// SetValue sets a value.
 func (c *Int) SetValue(v int) error {
 	_, code := c.setValue(v, nil)
 	switch code {
@@ -46,47 +41,42 @@ func (c *Int) SetStepValue(v int) {
 
 // Value returns the value of c as integer.
 func (c *Int) Value() int {
-	return c.C.Value().(int)
+	return mustValue[int](c.C.Value())
 }
 
 func (c *Int) MinValue() int {
-	return c.MinVal.(int)
+	return mustValue[int](c.MinVal)
 }
 
 func (c *Int) MaxValue() int {
-	return c.MaxVal.(int)
+	return mustValue[int](c.MaxVal)
 }
 
 func (c *Int) StepValue() int {
-	return c.StepVal.(int)
+	return mustValue[int](c.StepVal)
 }
 
-// OnSetRemoteValue set c.SetValueRequestFunc and calls fn.
+// OnSetRemoteValue sets c.SetValueRequestFunc and calls fn.
 // If the function returns an error, the code -70402 is
 // included in the HTTP response.
-func (c *Int) OnSetRemoteValue(fn func(v int) error) {
-	c.SetValueRequestFunc = func(v interface{}, r *http.Request) (interface{}, int) {
-		if err := fn(v.(int)); err != nil {
-			log.Debug.Println(err)
-			return nil, -70402
-		}
-		return nil, 0
-	}
+func (c *Int) OnSetRemoteValue(fn func(int) error) {
+	onSetRemoteValue(c.C, fn)
 }
 
-// OnValueRemoteUpdate calls fn when the value of the characteristic was updated.
+// OnValueUpdate calls fn when the value of the characteristic was updated.
 // If the provided http request is not nil, the value was updated by a paired controller (ex. iOS device).
-func (c *Int) OnValueUpdate(fn func(new, old int, r *http.Request)) {
-	c.OnCValueUpdate(func(c *C, new, old interface{}, r *http.Request) {
-		fn(new.(int), old.(int), r)
-	})
+func (c *Int) OnValueUpdate(fn valueUpdate[int]) {
+	onValueUpdate(c.C, fn)
 }
 
 // OnValueRemoteUpdate calls fn when the value of the C was updated by a paired controller (ex. iOS device).
-func (c *Int) OnValueRemoteUpdate(fn func(v int)) {
-	c.OnCValueUpdate(func(c *C, new, old interface{}, r *http.Request) {
-		if r != nil {
-			fn(new.(int))
-		}
-	})
+func (c *Int) OnValueRemoteUpdate(fn func(int)) {
+	onValueRemoteUpdate(c.C, fn)
+}
+
+// Constructor defaults must satisfy the characteristic's constraints.
+func (c *Int) mustSetInitialValue(value int) {
+	if err := c.SetValue(value); err != nil {
+		panic(err)
+	}
 }

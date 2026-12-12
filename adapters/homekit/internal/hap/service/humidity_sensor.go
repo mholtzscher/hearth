@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -16,8 +15,7 @@ type HumiditySensor struct {
 }
 
 func NewHumiditySensor() *HumiditySensor {
-	s := HumiditySensor{}
-	s.S = New(TypeHumiditySensor)
+	s := HumiditySensor{S: New(TypeHumiditySensor)}
 
 	s.CurrentRelativeHumidity = characteristic.NewCurrentRelativeHumidity()
 	s.AddC(s.CurrentRelativeHumidity.C)

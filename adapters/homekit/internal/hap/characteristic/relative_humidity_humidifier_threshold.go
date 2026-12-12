@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 // THIS FILE IS AUTO-GENERATED
@@ -13,7 +15,7 @@ func NewRelativeHumidityHumidifierThreshold() *RelativeHumidityHumidifierThresho
 	c.Format = FormatFloat
 	c.Permissions = []string{PermissionRead, PermissionWrite, PermissionEvents}
 	c.SetMinValue(0)
-	c.SetMaxValue(100)
+	c.SetMaxValue(maxPercentage)
 	c.SetStepValue(1)
 	c.SetValue(0)
 	c.Unit = UnitPercentage

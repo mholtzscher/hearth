@@ -8,7 +8,6 @@ import (
 	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/chacha20poly1305"
 	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/ed25519"
 	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/hkdf"
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/log"
 	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/tlv8"
 )
 
@@ -41,25 +40,22 @@ type pairSetupPayload struct {
 func (srv *Server) pairSetup(res http.ResponseWriter, req *http.Request) {
 	// pairing is only allowed if the accessory is not paired yet
 	if srv.IsPaired() {
-		log.Info.Println("pairing is not allowed")
-		tlv8Error(res, M2, TlvErrorUnavailable)
+		_ = tlv8Error(res, M2, TlvErrorUnavailable)
 		return
 	}
 
 	// pair-setup can only be run by one controller simultaneously
-	for addr, _ := range srv.sessions() {
+	for addr := range srv.sessions() {
 		if addr != req.RemoteAddr {
-			log.Info.Printf("simulatenous pairings are not allowed")
-			tlv8Error(res, M2, TlvErrorBusy)
+			_ = tlv8Error(res, M2, TlvErrorBusy)
 			return
 		}
 	}
 
 	data := pairSetupPayload{}
 	if err := tlv8.UnmarshalReader(req.Body, &data); err != nil {
-		log.Info.Println("tlv8:", err)
 		res.WriteHeader(http.StatusBadRequest)
-		tlv8Error(res, M2, TlvErrorUnknown)
+		_ = tlv8Error(res, M2, TlvErrorUnknown)
 		return
 	}
 
@@ -67,23 +63,21 @@ func (srv *Server) pairSetup(res http.ResponseWriter, req *http.Request) {
 	case MethodPair:
 		switch data.State {
 		case M1:
-			srv.pairSetupM1(res, req, data)
+			srv.pairSetupM1(res, req)
 		case M3:
 			srv.pairSetupM3(res, req, data)
 		case M5:
 			srv.pairSetupM5(res, req, data)
 		default:
-			log.Info.Println("invalid state", data.State)
 			res.WriteHeader(http.StatusBadRequest)
-			tlv8Error(res, data.State+1, TlvErrorUnknown)
+			_ = tlv8Error(res, data.State+1, TlvErrorUnknown)
 		}
 	case MethodPairMFi:
 		res.WriteHeader(http.StatusBadRequest)
-		tlv8Error(res, M2, TlvErrorInvalidRequest)
+		_ = tlv8Error(res, M2, TlvErrorInvalidRequest)
 	default:
-		log.Info.Println("pair setup: invalid method", data.Method)
 		res.WriteHeader(http.StatusBadRequest)
-		tlv8Error(res, 0, TlvErrorInvalidRequest)
+		_ = tlv8Error(res, 0, TlvErrorInvalidRequest)
 	}
 }
 
@@ -109,12 +103,12 @@ type pairSetupM6Payload struct {
 	State         byte   `tlv8:"6"`
 }
 
-func (srv *Server) pairSetupM1(res http.ResponseWriter, req *http.Request, data pairSetupPayload) {
+func (srv *Server) pairSetupM1(res http.ResponseWriter, req *http.Request) {
 	// Create a new session.
 	ss, err := newPairSetupSession(srv.uuid, srv.fmtPin())
 	if err != nil {
 		res.WriteHeader(http.StatusInternalServerError)
-		tlv8Error(res, M2, TlvErrorUnknown)
+		_ = tlv8Error(res, M2, TlvErrorUnknown)
 		return
 	}
 	srv.setSession(req.RemoteAddr, ss)
@@ -124,35 +118,31 @@ func (srv *Server) pairSetupM1(res http.ResponseWriter, req *http.Request, data 
 		PublicKey: ss.PublicKey,
 		State:     M2,
 	}
-	tlv8OK(res, resp)
+	_ = tlv8OK(res, resp)
 }
 
 func (srv *Server) pairSetupM3(res http.ResponseWriter, req *http.Request, data pairSetupPayload) {
 	ses, err := srv.getPairSetupSession(req.RemoteAddr)
 	if err != nil {
-		log.Info.Println(err)
 		res.WriteHeader(http.StatusInternalServerError)
-		tlv8Error(res, M2, TlvErrorUnknown)
+		_ = tlv8Error(res, M2, TlvErrorUnknown)
 		return
 	}
 
 	err = ses.SetupPrivateKeyFromClientPublicKey(data.PublicKey)
 	if err != nil {
-		log.Info.Println(err)
-		tlv8Error(res, M4, TlvErrorInvalidRequest)
+		_ = tlv8Error(res, M4, TlvErrorInvalidRequest)
 		return
 	}
 	proof, err := ses.ProofFromClientProof(data.Proof)
 	if err != nil {
-		log.Info.Println(err)
-		tlv8Error(res, M4, TlvErrorInvalidRequest)
+		_ = tlv8Error(res, M4, TlvErrorInvalidRequest)
 		return
 	}
 
 	err = ses.SetupEncryptionKey([]byte("Pair-Setup-Encrypt-Salt"), []byte("Pair-Setup-Encrypt-Info"))
 	if err != nil {
-		log.Info.Println("pair-setup:", err)
-		tlv8Error(res, M4, TlvErrorInvalidRequest)
+		_ = tlv8Error(res, M4, TlvErrorInvalidRequest)
 		return
 	}
 
@@ -160,15 +150,14 @@ func (srv *Server) pairSetupM3(res http.ResponseWriter, req *http.Request, data 
 		Proof: proof,
 		State: M4,
 	}
-	tlv8OK(res, resp)
+	_ = tlv8OK(res, resp)
 }
 
 func (srv *Server) pairSetupM5(res http.ResponseWriter, req *http.Request, data pairSetupPayload) {
 	ses, err := srv.getPairSetupSession(req.RemoteAddr)
 	if err != nil {
-		log.Info.Println(err)
 		res.WriteHeader(http.StatusInternalServerError)
-		tlv8Error(res, M6, TlvErrorUnknown)
+		_ = tlv8Error(res, M6, TlvErrorUnknown)
 		return
 	}
 
@@ -180,7 +169,7 @@ func (srv *Server) pairSetupM5(res http.ResponseWriter, req *http.Request, data 
 
 	if err != nil {
 		res.WriteHeader(http.StatusInternalServerError)
-		tlv8Error(res, M6, TlvErrorUnknown)
+		_ = tlv8Error(res, M6, TlvErrorUnknown)
 		return
 	}
 
@@ -189,14 +178,11 @@ func (srv *Server) pairSetupM5(res http.ResponseWriter, req *http.Request, data 
 		PublicKey  []byte `tlv8:"3"`
 		Signature  []byte `tlv8:"10"`
 	}{}
-	if err := tlv8.Unmarshal(decrypted, &encData); err != nil {
-		log.Info.Println("tlv8:", err)
+	if err = tlv8.Unmarshal(decrypted, &encData); err != nil {
 		res.WriteHeader(http.StatusBadRequest)
-		tlv8Error(res, M6, TlvErrorUnknown)
+		_ = tlv8Error(res, M6, TlvErrorUnknown)
 		return
 	}
-
-	log.Debug.Println(toJSON(encData))
 
 	hash, _ := hkdf.Sha512(
 		ses.PrivateKey,
@@ -205,50 +191,59 @@ func (srv *Server) pairSetupM5(res http.ResponseWriter, req *http.Request, data 
 	)
 	var buf []byte
 	buf = append(buf, hash[:]...)
-	buf = append(buf, encData.Identifier[:]...)
-	buf = append(buf, encData.PublicKey[:]...)
+	buf = append(buf, encData.Identifier...)
+	buf = append(buf, encData.PublicKey...)
 
-	if !ed25519.ValidateSignature(encData.PublicKey[:], buf, encData.Signature) {
-		log.Info.Println("ed25519 signature invalid")
-		tlv8Error(res, M6, TlvErrorInvalidRequest)
+	if !ed25519.ValidateSignature(encData.PublicKey, buf, encData.Signature) {
+		_ = tlv8Error(res, M6, TlvErrorInvalidRequest)
 		return
 	}
 
-	log.Debug.Println("ed25519 signature valid")
+	resp, err := srv.pairSetupM6(ses)
+	if err != nil {
+		_ = tlv8Error(res, M6, TlvErrorInvalidRequest)
+		return
+	}
+	p := Pairing{
+		Name:       encData.Identifier,
+		PublicKey:  encData.PublicKey,
+		Permission: PermissionAdmin, // controller is admin by default
+	}
+	if err = srv.savePairing(p); err != nil {
+		_ = tlv8Error(res, M6, TlvErrorUnknown)
+		return
+	}
+	_ = tlv8OK(res, resp)
+}
 
-	hash, err = hkdf.Sha512(
+func (srv *Server) pairSetupM6(ses *pairSetupSession) (pairSetupM6Payload, error) {
+	hash, err := hkdf.Sha512(
 		ses.PrivateKey,
 		[]byte("Pair-Setup-Accessory-Sign-Salt"),
 		[]byte("Pair-Setup-Accessory-Sign-Info"),
 	)
 	if err != nil {
-		log.Info.Println(err)
-		tlv8Error(res, M6, TlvErrorInvalidRequest)
-		return
+		return pairSetupM6Payload{}, err
 	}
 
-	buf = make([]byte, 0)
+	var buf []byte
 	buf = append(buf, hash[:]...)
-	buf = append(buf, ses.Identifier[:]...)
-	buf = append(buf, srv.Key.Public[:]...)
+	buf = append(buf, ses.Identifier...)
+	buf = append(buf, srv.Key.Public...)
 
-	signature, err := ed25519.Signature(srv.Key.Private[:], buf)
+	signature, err := ed25519.Signature(srv.Key.Private, buf)
 	if err != nil {
-		log.Info.Println(err)
-		tlv8Error(res, M6, TlvErrorInvalidRequest)
-		return
+		return pairSetupM6Payload{}, err
 	}
 
 	privateData := pairSetupM6EncryptedPayload{
 		Identifier: ses.Identifier,
-		PublicKey:  srv.Key.Public[:],
+		PublicKey:  srv.Key.Public,
 		Signature:  signature,
 	}
 	b, err := tlv8.Marshal(privateData)
 	if err != nil {
-		log.Info.Println(err)
-		tlv8Error(res, M6, TlvErrorInvalidRequest)
-		return
+		return pairSetupM6Payload{}, err
 	}
 
 	encrypted, mac, _ := chacha20poly1305.EncryptAndSeal(ses.EncryptionKey[:], []byte("PS-Msg06"), b, nil)
@@ -257,14 +252,5 @@ func (srv *Server) pairSetupM5(res http.ResponseWriter, req *http.Request, data 
 		State:         M6,
 		EncryptedData: append(encrypted, mac[:]...),
 	}
-	p := Pairing{
-		Name:       encData.Identifier,
-		PublicKey:  encData.PublicKey,
-		Permission: PermissionAdmin, // controller is admin by default
-	}
-	if err := srv.savePairing(p); err != nil {
-		tlv8Error(res, M6, TlvErrorUnknown)
-		return
-	}
-	tlv8OK(res, resp)
+	return resp, nil
 }

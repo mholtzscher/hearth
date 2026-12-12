@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 // THIS FILE IS AUTO-GENERATED
@@ -13,7 +15,7 @@ func NewAccessoryFlags() *AccessoryFlags {
 	c.Format = FormatUInt32
 	c.Permissions = []string{PermissionRead, PermissionEvents}
 
-	c.SetValue(0)
+	c.mustSetInitialValue(0)
 
 	return &AccessoryFlags{c}
 }

@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -20,8 +19,7 @@ type Thermostat struct {
 }
 
 func NewThermostat() *Thermostat {
-	s := Thermostat{}
-	s.S = New(TypeThermostat)
+	s := Thermostat{S: New(TypeThermostat)}
 
 	s.CurrentHeatingCoolingState = characteristic.NewCurrentHeatingCoolingState()
 	s.AddC(s.CurrentHeatingCoolingState.C)

@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -16,8 +15,7 @@ type CarbonMonoxideSensor struct {
 }
 
 func NewCarbonMonoxideSensor() *CarbonMonoxideSensor {
-	s := CarbonMonoxideSensor{}
-	s.S = New(TypeCarbonMonoxideSensor)
+	s := CarbonMonoxideSensor{S: New(TypeCarbonMonoxideSensor)}
 
 	s.CarbonMonoxideDetected = characteristic.NewCarbonMonoxideDetected()
 	s.AddC(s.CarbonMonoxideDetected.C)

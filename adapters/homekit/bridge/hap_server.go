@@ -32,7 +32,6 @@ func launchHAP(
 	data storeFile,
 	children []*accessory.A,
 ) (*runningHAP, error) {
-	hap.DisableLogging()
 	disk, err := openHAPStore(pairingPath(config.DataDir, data.PairEpoch))
 	if err != nil {
 		return nil, err
@@ -40,7 +39,7 @@ func launchHAP(
 	root := accessory.NewBridge(
 		accessory.Info{Name: config.BridgeName, Manufacturer: "Hearth", Model: "HomeKit Bridge"},
 	)
-	root.Id = 1
+	root.ID = 1
 	if err = assignServiceIDs(root.Info.S, 0); err != nil {
 		return nil, err
 	}
@@ -48,7 +47,7 @@ func launchHAP(
 	if err != nil {
 		return nil, fmt.Errorf("prepare HAP bridge: %w", err)
 	}
-	server.Pin, server.SetupId = data.Setup.Code, data.Setup.ID
+	server.Pin, server.SetupID = data.Setup.Code, data.Setup.ID
 	server.Addr = net.JoinHostPort("", strconv.Itoa(config.ListenPort))
 	server.Ifaces = config.Interfaces
 	ctx, cancel := context.WithCancel(ctx)

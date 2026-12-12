@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -16,8 +15,7 @@ type OccupancySensor struct {
 }
 
 func NewOccupancySensor() *OccupancySensor {
-	s := OccupancySensor{}
-	s.S = New(TypeOccupancySensor)
+	s := OccupancySensor{S: New(TypeOccupancySensor)}
 
 	s.OccupancyDetected = characteristic.NewOccupancyDetected()
 	s.AddC(s.OccupancyDetected.C)

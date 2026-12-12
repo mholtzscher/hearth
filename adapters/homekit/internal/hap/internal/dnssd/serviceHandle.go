@@ -4,7 +4,6 @@ import (
 	"net"
 	"time"
 
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/internal/dnssd/log"
 	"github.com/miekg/dns"
 )
 
@@ -28,19 +27,16 @@ func (h *serviceHandle) UpdateText(text map[string]string, r Responder) {
 
 	setAnswerCacheFlushBit(msg)
 
-	log.Debug.Println("Reannounce TXT", text)
-
-	rr := r.(*responder)
+	rr, ok := r.(*responder)
+	if !ok {
+		panic("dnssd: UpdateText requires a *responder")
+	}
 	for _, iface := range h.service.Interfaces() {
 		resp := &Response{msg: msg, iface: iface}
 		go func() {
-			if err := rr.conn.SendResponse(resp); err != nil {
-				log.Debug.Println("1st reannounce:", err)
-			}
+			_ = rr.conn.SendResponse(resp)
 			time.Sleep(1 * time.Second)
-			if err := rr.conn.SendResponse(resp); err != nil {
-				log.Debug.Println("2nd reannounce:", err)
-			}
+			_ = rr.conn.SendResponse(resp)
 		}()
 	}
 }

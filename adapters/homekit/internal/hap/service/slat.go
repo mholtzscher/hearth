@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -17,8 +16,7 @@ type Slat struct {
 }
 
 func NewSlat() *Slat {
-	s := Slat{}
-	s.S = New(TypeSlat)
+	s := Slat{S: New(TypeSlat)}
 
 	s.SlatType = characteristic.NewSlatType()
 	s.AddC(s.SlatType.C)

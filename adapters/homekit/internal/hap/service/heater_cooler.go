@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -19,8 +18,7 @@ type HeaterCooler struct {
 }
 
 func NewHeaterCooler() *HeaterCooler {
-	s := HeaterCooler{}
-	s.S = New(TypeHeaterCooler)
+	s := HeaterCooler{S: New(TypeHeaterCooler)}
 
 	s.Active = characteristic.NewActive()
 	s.AddC(s.Active.C)
@@ -35,4 +33,16 @@ func NewHeaterCooler() *HeaterCooler {
 	s.AddC(s.CurrentTemperature.C)
 
 	return &s
+}
+
+func newSingleModeHeaterCooler(current, target int) *HeaterCooler {
+	s := NewHeaterCooler()
+	s.CurrentHeaterCoolerState.ValidVals = []int{
+		characteristic.CurrentHeaterCoolerStateInactive,
+		characteristic.CurrentHeaterCoolerStateIdle,
+		current,
+	}
+	s.TargetHeaterCoolerState.ValidVals = []int{characteristic.TargetHeaterCoolerStateAuto, target}
+
+	return s
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/internal/dnssd/log"
 	"github.com/vishvananda/netlink"
 )
 
@@ -19,29 +18,18 @@ func (r *responder) linkSubscribe(ctx context.Context) {
 		return
 	}
 
-	log.Debug.Println("waiting for link updates...")
-
 	for {
 		select {
 		case update := <-ch:
 			iface, err := net.InterfaceByIndex(int(update.Index))
 			if err != nil {
-				log.Info.Println(err)
 				continue
 			}
 
 			if isInterfaceUpAndRunning(iface) {
-				log.Debug.Printf("interface %s is up", iface.Name)
-
-				addrs, err := iface.Addrs()
-				if err == nil {
-					log.Debug.Printf("addrs %+v", addrs)
-				}
-			} else {
-				log.Debug.Printf("interface %s is down", iface.Name)
+				_, _ = iface.Addrs()
 			}
 
-			log.Debug.Println("announcing services after link update")
 			r.mutex.Lock()
 			r.announce(services(r.managed))
 			r.mutex.Unlock()

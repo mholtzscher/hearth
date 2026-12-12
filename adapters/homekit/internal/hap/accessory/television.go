@@ -8,14 +8,14 @@ import (
 
 type Television struct {
 	*A
+
 	Television *service.Television
 	Speaker    *service.Speaker
 }
 
 // NewTelevision returns a television accessory.
 func NewTelevision(info Info) *Television {
-	a := Television{}
-	a.A = New(info, TypeTelevision)
+	a := Television{A: New(info, TypeTelevision)}
 
 	a.Television = service.NewTelevision()
 	a.AddS(a.Television.S)

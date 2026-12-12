@@ -2,6 +2,7 @@ package dnssd
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"reflect"
 	"sort"
@@ -22,7 +23,7 @@ func PTR(srv Service) *dns.PTR {
 	}
 }
 
-func DNSSDServicesPTR(srv Service) *dns.PTR {
+func ServicesPTR(srv Service) *dns.PTR {
 	return &dns.PTR{
 		Hdr: dns.RR_Header{
 			Name:   srv.ServicesMetaQueryName(),
@@ -45,7 +46,7 @@ func SRV(srv Service) *dns.SRV {
 		},
 		Priority: 0,
 		Weight:   0,
-		Port:     uint16(srv.Port),
+		Port:     uint16(srv.Port & math.MaxUint16),
 		Target:   srv.Hostname(),
 	}
 }
@@ -187,7 +188,10 @@ func AAAA(srv Service, iface *net.Interface) []*dns.AAAA {
 	return aaaas
 }
 
-func splitRecords(records []dns.RR) (as []*dns.A, aaaas []*dns.AAAA, srvs []*dns.SRV) {
+func splitRecords(records []dns.RR) ([]*dns.A, []*dns.AAAA, []*dns.SRV) {
+	var as []*dns.A
+	var aaaas []*dns.AAAA
+	var srvs []*dns.SRV
 	for _, record := range records {
 		switch rr := record.(type) {
 		case *dns.A:
@@ -203,7 +207,7 @@ func splitRecords(records []dns.RR) (as []*dns.A, aaaas []*dns.AAAA, srvs []*dns
 			srvs = append(srvs, rr)
 		}
 	}
-	return
+	return as, aaaas, srvs
 }
 
 // Returns true if ips contains IPv4 addresses.
@@ -234,26 +238,8 @@ func remove(this []dns.RR, that []dns.RR) []dns.RR {
 	for _, thatRr := range that {
 		isUnknown := true
 		for _, thisRr := range this {
-			switch a := thisRr.(type) {
-			case *dns.PTR:
-				if ptr, ok := thatRr.(*dns.PTR); ok {
-					if a.Ptr == ptr.Ptr && a.Hdr.Name == ptr.Hdr.Name && a.Hdr.Ttl > ptr.Hdr.Ttl/2 {
-						isUnknown = false
-					}
-				}
-			case *dns.SRV:
-				if srv, ok := thatRr.(*dns.SRV); ok {
-					if a.Target == srv.Target && a.Port == srv.Port && a.Hdr.Name == srv.Hdr.Name &&
-						a.Hdr.Ttl > srv.Hdr.Ttl/2 {
-						isUnknown = false
-					}
-				}
-			case *dns.TXT:
-				if txt, ok := thatRr.(*dns.TXT); ok {
-					if reflect.DeepEqual(a.Txt, txt.Txt) && a.Hdr.Ttl > txt.Hdr.Ttl/2 {
-						isUnknown = false
-					}
-				}
+			if suppressesAnswer(thisRr, thatRr) {
+				isUnknown = false
 			}
 		}
 
@@ -263,6 +249,23 @@ func remove(this []dns.RR, that []dns.RR) []dns.RR {
 	}
 
 	return result
+}
+
+func suppressesAnswer(known, answer dns.RR) bool {
+	switch a := known.(type) {
+	case *dns.PTR:
+		ptr, ok := answer.(*dns.PTR)
+		return ok && a.Ptr == ptr.Ptr && a.Hdr.Name == ptr.Hdr.Name && a.Hdr.Ttl > ptr.Hdr.Ttl/2
+	case *dns.SRV:
+		srv, ok := answer.(*dns.SRV)
+		return ok && a.Target == srv.Target && a.Port == srv.Port && a.Hdr.Name == srv.Hdr.Name &&
+			a.Hdr.Ttl > srv.Hdr.Ttl/2
+	case *dns.TXT:
+		txt, ok := answer.(*dns.TXT)
+		return ok && reflect.DeepEqual(a.Txt, txt.Txt) && a.Hdr.Ttl > txt.Hdr.Ttl/2
+	default:
+		return false
+	}
 }
 
 // mergeMsgs merges the records in msgs into one message.

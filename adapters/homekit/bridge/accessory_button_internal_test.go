@@ -58,10 +58,10 @@ func TestHAPButtonsAreNumberedInSlotOrderUnderOneServiceLabel(t *testing.T) {
 		button := services[i+2]
 		require.Equal(t, service.TypeStatelessProgrammableSwitch, button.Type)
 		assert.False(t, button.Primary)
-		assert.Equal(t, want.iid, button.Id)
+		assert.Equal(t, want.iid, button.ID)
 		assert.Equal(t, want.index, button.C(characteristic.TypeServiceLabelIndex).Value())
 		event := button.C(characteristic.TypeProgrammableSwitchEvent)
-		assert.Equal(t, want.iid+47+2, event.Id)
+		assert.Equal(t, want.iid+47+2, event.ID)
 		assert.Equal(t, want.valid, event.ValidVals)
 		value, status := event.ValueRequest(nil)
 		assert.Zero(t, status)
@@ -69,7 +69,7 @@ func TestHAPButtonsAreNumberedInSlotOrderUnderOneServiceLabel(t *testing.T) {
 	}
 	label := services[4]
 	require.Equal(t, service.TypeServiceLabel, label.Type)
-	assert.Equal(t, uint64(serviceLabelSlot)*100, label.Id)
+	assert.Equal(t, uint64(serviceLabelSlot)*100, label.ID)
 	assert.Equal(t, characteristic.ServiceLabelNamespaceArabicNumerals,
 		label.C(characteristic.TypeServiceLabelNamespace).Value())
 }
@@ -82,7 +82,7 @@ func TestHeldRepeatsBecomeOneLongPressAndRepeatedPressesAllNotify(t *testing.T) 
 	r := Runtime{accessors: []*accessoryBuilder{built}, presses: pressFilter{now: func() time.Time { return current }}}
 	presses := map[string][]any{}
 	for _, button := range built.accessory.Ss[2:4] {
-		entity := map[uint64]string{200: "up", 300: "down"}[button.Id]
+		entity := map[uint64]string{200: "up", 300: "down"}[button.ID]
 		button.C(characteristic.TypeProgrammableSwitchEvent).OnCValueUpdate(
 			func(_ *characteristic.C, next, _ any, _ *http.Request) {
 				presses[entity] = append(presses[entity], next)

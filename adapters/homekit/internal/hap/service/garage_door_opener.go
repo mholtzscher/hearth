@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -18,8 +17,7 @@ type GarageDoorOpener struct {
 }
 
 func NewGarageDoorOpener() *GarageDoorOpener {
-	s := GarageDoorOpener{}
-	s.S = New(TypeGarageDoorOpener)
+	s := GarageDoorOpener{S: New(TypeGarageDoorOpener)}
 
 	s.CurrentDoorState = characteristic.NewCurrentDoorState()
 	s.AddC(s.CurrentDoorState.C)

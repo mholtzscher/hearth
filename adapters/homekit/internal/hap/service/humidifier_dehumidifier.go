@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -19,8 +18,7 @@ type HumidifierDehumidifier struct {
 }
 
 func NewHumidifierDehumidifier() *HumidifierDehumidifier {
-	s := HumidifierDehumidifier{}
-	s.S = New(TypeHumidifierDehumidifier)
+	s := HumidifierDehumidifier{S: New(TypeHumidifierDehumidifier)}
 
 	s.CurrentRelativeHumidity = characteristic.NewCurrentRelativeHumidity()
 	s.AddC(s.CurrentRelativeHumidity.C)
@@ -46,4 +44,17 @@ func NewHumidifierDehumidifier() *HumidifierDehumidifier {
 	s.AddC(s.Active.C)
 
 	return &s
+}
+
+func newSingleModeHumidifierDehumidifier(current, target int) *HumidifierDehumidifier {
+	s := NewHumidifierDehumidifier()
+	s.CurrentHumidifierDehumidifierState.ValidVals = []int{
+		characteristic.CurrentHumidifierDehumidifierStateInactive,
+		characteristic.CurrentHumidifierDehumidifierStateIdle,
+		current,
+	}
+	s.TargetHumidifierDehumidifierState.ValidVals = []int{target}
+	s.TargetHumidifierDehumidifierState.Val = target
+
+	return s
 }

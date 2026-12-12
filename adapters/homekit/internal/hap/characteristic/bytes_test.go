@@ -1,15 +1,21 @@
-package characteristic
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
+package characteristic_test
 
 import (
 	"encoding/base64"
 	"reflect"
 	"testing"
+
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/characteristic"
 )
 
 func TestBytesEncoding(t *testing.T) {
+	t.Parallel()
+
 	val := []byte{0xFA, 0xAA}
-	b := NewBytes(TypeLogs)
-	b.Permissions = []string{PermissionWrite, PermissionRead}
+	b := characteristic.NewBytes(characteristic.TypeLogs)
+	b.Permissions = []string{characteristic.PermissionWrite, characteristic.PermissionRead}
 	b.SetValue(val)
 
 	expect := base64.StdEncoding.EncodeToString(val)

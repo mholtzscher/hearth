@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package accessory
 
 type Bridge struct {
@@ -6,8 +8,7 @@ type Bridge struct {
 
 // NewBridge returns a bridge which implements model.Bridge.
 func NewBridge(info Info) *Bridge {
-	a := Bridge{}
-	a.A = New(info, TypeBridge)
+	a := Bridge{A: New(info, TypeBridge)}
 
 	return &a
 }

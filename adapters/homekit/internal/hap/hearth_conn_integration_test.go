@@ -1,6 +1,6 @@
 //go:build integration
 
-package hap
+package hap //nolint:testpackage // Exercises private connection and session state for encrypted writes.
 
 import (
 	"bytes"
@@ -15,6 +15,8 @@ import (
 // One encrypted connection transports both HTTP responses and asynchronous
 // events. The peer must be able to authenticate every frame in socket order.
 func TestHearthConsecutiveEncryptedWritesDoNotInterleave(t *testing.T) {
+	t.Parallel()
+
 	server, peer := net.Pipe()
 	defer server.Close()
 	defer peer.Close()
@@ -29,13 +31,10 @@ func TestHearthConsecutiveEncryptedWritesDoNotInterleave(t *testing.T) {
 	var writes sync.WaitGroup
 	writeErrors := make(chan error, len(payloads))
 	for _, payload := range payloads {
-		payload := payload
-		writes.Add(1)
-		go func() {
-			defer writes.Done()
+		writes.Go(func() {
 			_, err := conn.Write([]byte(payload))
 			writeErrors <- err
-		}()
+		})
 	}
 	seen := map[string]bool{}
 	for range payloads {

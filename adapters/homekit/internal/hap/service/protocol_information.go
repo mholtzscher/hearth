@@ -15,8 +15,7 @@ type ProtocolInformation struct {
 }
 
 func NewProtocolInformation() *ProtocolInformation {
-	s := ProtocolInformation{}
-	s.S = New(TypeProtocolInformation)
+	s := ProtocolInformation{S: New(TypeProtocolInformation)}
 
 	s.Version = characteristic.NewVersion()
 	s.AddC(s.Version.C)

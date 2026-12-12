@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -17,8 +16,7 @@ type SecuritySystem struct {
 }
 
 func NewSecuritySystem() *SecuritySystem {
-	s := SecuritySystem{}
-	s.S = New(TypeSecuritySystem)
+	s := SecuritySystem{S: New(TypeSecuritySystem)}
 
 	s.SecuritySystemCurrentState = characteristic.NewSecuritySystemCurrentState()
 	s.AddC(s.SecuritySystemCurrentState.C)

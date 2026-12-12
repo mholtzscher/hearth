@@ -17,31 +17,18 @@ type Humidifier struct {
 }
 
 func NewHumidifier() *Humidifier {
-	s := Humidifier{}
-	s.S = New(TypeHumidifierDehumidifier)
-
-	s.CurrentRelativeHumidity = characteristic.NewCurrentRelativeHumidity()
-	s.AddC(s.CurrentRelativeHumidity.C)
-
-	s.CurrentHumidifierDehumidifierState = characteristic.NewCurrentHumidifierDehumidifierState()
-	s.CurrentHumidifierDehumidifierState.ValidVals = []int{
-		characteristic.CurrentHumidifierDehumidifierStateInactive,
-		characteristic.CurrentHumidifierDehumidifierStateIdle,
+	base := newSingleModeHumidifierDehumidifier(
 		characteristic.CurrentHumidifierDehumidifierStateHumidifying,
-	}
-	s.AddC(s.CurrentHumidifierDehumidifierState.C)
-
-	s.TargetHumidifierDehumidifierState = characteristic.NewTargetHumidifierDehumidifierState()
-	s.TargetHumidifierDehumidifierState.ValidVals = []int{
 		characteristic.TargetHumidifierDehumidifierStateHumidifier,
+	)
+	s := Humidifier{
+		S:                                   base.S,
+		CurrentRelativeHumidity:             base.CurrentRelativeHumidity,
+		CurrentHumidifierDehumidifierState:  base.CurrentHumidifierDehumidifierState,
+		TargetHumidifierDehumidifierState:   base.TargetHumidifierDehumidifierState,
+		Active:                              base.Active,
+		RelativeHumidityHumidifierThreshold: characteristic.NewRelativeHumidityHumidifierThreshold(),
 	}
-	s.TargetHumidifierDehumidifierState.SetValue(characteristic.TargetHumidifierDehumidifierStateHumidifier)
-	s.AddC(s.TargetHumidifierDehumidifierState.C)
-
-	s.Active = characteristic.NewActive()
-	s.AddC(s.Active.C)
-
-	s.RelativeHumidityHumidifierThreshold = characteristic.NewRelativeHumidityHumidifierThreshold()
 	s.AddC(s.RelativeHumidityHumidifierThreshold.C)
 
 	return &s

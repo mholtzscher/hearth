@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -18,8 +17,7 @@ type WindowCovering struct {
 }
 
 func NewWindowCovering() *WindowCovering {
-	s := WindowCovering{}
-	s.S = New(TypeWindowCovering)
+	s := WindowCovering{S: New(TypeWindowCovering)}
 
 	s.CurrentPosition = characteristic.NewCurrentPosition()
 	s.AddC(s.CurrentPosition.C)

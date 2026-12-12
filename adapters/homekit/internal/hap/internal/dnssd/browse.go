@@ -2,10 +2,9 @@ package dnssd
 
 import (
 	"context"
-	"fmt"
 	"net"
+	"slices"
 
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/internal/dnssd/log"
 	"github.com/miekg/dns"
 )
 
@@ -24,11 +23,11 @@ type BrowseEntry struct {
 // AddFunc is called when a service instance was found.
 type AddFunc func(BrowseEntry)
 
-// RmvFunc is called when a service instance disappared.
+// RmvFunc is called when a service instance disappeared.
 type RmvFunc func(BrowseEntry)
 
-// LookupType browses for service instanced with a specified service type.
-func LookupType(ctx context.Context, service string, add AddFunc, rmv RmvFunc) (err error) {
+// LookupType browses for service instances with a specified service type.
+func LookupType(ctx context.Context, service string, add AddFunc, rmv RmvFunc) error {
 	conn, err := newMDNSConn()
 	if err != nil {
 		return err
@@ -38,20 +37,19 @@ func LookupType(ctx context.Context, service string, add AddFunc, rmv RmvFunc) (
 	return lookupType(ctx, service, conn, add, rmv)
 }
 
-// ServiceInstanceName returns the service instance name
-// in the form of <instance name>.<service>.<domain>.
-// (Note the trailing dot.)
+// EscapedServiceInstanceName returns the fully qualified name with special characters escaped.
 func (e BrowseEntry) EscapedServiceInstanceName() string {
-	return fmt.Sprintf("%s.%s.%s.", escape.Replace(e.Name), e.Type, e.Domain)
+	srv := Service{Name: e.Name, Type: e.Type, Domain: e.Domain}
+	return srv.EscapedServiceInstanceName()
 }
 
-// ServiceInstanceName returns the same as `ServiceInstanceName()`
-// but removes any escape characters.
+// ServiceInstanceName returns the fully qualified name without escaping special characters.
 func (e BrowseEntry) ServiceInstanceName() string {
-	return fmt.Sprintf("%s.%s.%s.", e.Name, e.Type, e.Domain)
+	srv := Service{Name: e.Name, Type: e.Type, Domain: e.Domain}
+	return srv.ServiceInstanceName()
 }
 
-func lookupType(ctx context.Context, service string, conn MDNSConn, add AddFunc, rmv RmvFunc) (err error) {
+func lookupType(ctx context.Context, service string, conn MDNSConn, add AddFunc, rmv RmvFunc) error {
 	var cache = NewCache()
 
 	m := new(dns.Msg)
@@ -74,74 +72,65 @@ func lookupType(ctx context.Context, service string, conn MDNSConn, add AddFunc,
 	qs := make(chan *Query)
 	go func() {
 		for _, iface := range MulticastInterfaces() {
-			iface := iface
 			q := &Query{msg: m, iface: iface}
 			qs <- q
 		}
 	}()
 
-	es := []*BrowseEntry{}
+	var entries []BrowseEntry
 	for {
 		select {
 		case q := <-qs:
-			log.Debug.Printf("Send browsing query at %s\n%s\n", q.IfaceName(), q.msg)
-			if err := conn.SendQuery(q); err != nil {
-				log.Debug.Println("SendQuery:", err)
-			}
-
+			// A failed send on one interface does not end browsing on the others.
+			_ = conn.SendQuery(q)
 		case req := <-ch:
-			log.Debug.Printf("Receive message at %s\n%s\n", req.IfaceName(), req.msg)
 			cache.UpdateFrom(req)
-			for _, srv := range cache.Services() {
-				if srv.ServiceName() != service {
-					continue
-				}
-
-				for ifaceName, ips := range srv.ifaceIPs {
-					var found = false
-					for _, e := range es {
-						if e.Name == srv.Name && e.IfaceName == ifaceName {
-							found = true
-							break
-						}
-					}
-					if !found {
-						e := BrowseEntry{
-							IPs:       ips,
-							Host:      srv.Host,
-							Port:      srv.Port,
-							IfaceName: ifaceName,
-							Name:      srv.Name,
-							Type:      srv.Type,
-							Domain:    srv.Domain,
-							Text:      srv.Text,
-						}
-						es = append(es, &e)
-						add(e)
-					}
-				}
-			}
-
-			tmp := []*BrowseEntry{}
-			for _, e := range es {
-				var found = false
-				for _, srv := range cache.Services() {
-					if srv.ServiceInstanceName() == e.ServiceInstanceName() {
-						found = true
-						break
-					}
-				}
-
-				if found {
-					tmp = append(tmp, e)
-				} else {
-					// TODO
-					rmv(*e)
-				}
-			}
-			es = tmp
+			entries = updateBrowseEntries(entries, cache.Services(), service, add, rmv)
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
+}
+
+func updateBrowseEntries(
+	entries []BrowseEntry,
+	services []*Service,
+	service string,
+	add AddFunc,
+	rmv RmvFunc,
+) []BrowseEntry {
+	for _, srv := range services {
+		if srv.ServiceName() != service {
+			continue
+		}
+		for ifaceName, ips := range srv.ifaceIPs {
+			if slices.ContainsFunc(entries, func(e BrowseEntry) bool {
+				return e.Name == srv.Name && e.IfaceName == ifaceName
+			}) {
+				continue
+			}
+			e := BrowseEntry{
+				IPs:       ips,
+				Host:      srv.Host,
+				Port:      srv.Port,
+				IfaceName: ifaceName,
+				Name:      srv.Name,
+				Type:      srv.Type,
+				Domain:    srv.Domain,
+				Text:      srv.Text,
+			}
+			entries = append(entries, e)
+			add(e)
+		}
+	}
+
+	return slices.DeleteFunc(entries, func(e BrowseEntry) bool {
+		if slices.ContainsFunc(services, func(srv *Service) bool {
+			return srv.ServiceInstanceName() == e.ServiceInstanceName()
+		}) {
+			return false
+		}
+		rmv(e)
+		return true
+	})
 }

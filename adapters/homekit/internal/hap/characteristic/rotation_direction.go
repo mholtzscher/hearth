@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 // THIS FILE IS AUTO-GENERATED
@@ -18,7 +20,7 @@ func NewRotationDirection() *RotationDirection {
 	c.Format = FormatInt32
 	c.Permissions = []string{PermissionRead, PermissionWrite, PermissionEvents}
 
-	c.SetValue(0)
+	c.mustSetInitialValue(0)
 
 	return &RotationDirection{c}
 }

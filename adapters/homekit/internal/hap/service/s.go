@@ -9,7 +9,7 @@ import (
 )
 
 type S struct {
-	Id      uint64
+	ID      uint64
 	Type    string
 	Hidden  bool
 	Primary bool
@@ -48,18 +48,18 @@ func (s *S) C(typ string) *characteristic.C {
 func (s *S) MarshalJSON() ([]byte, error) {
 	linked := []uint64{}
 	for _, s := range s.Linked {
-		linked = append(linked, s.Id)
+		linked = append(linked, s.ID)
 	}
 
 	d := struct {
-		Id      uint64              `json:"iid"`
+		ID      uint64              `json:"iid"`
 		Type    string              `json:"type"`
 		Cs      []*characteristic.C `json:"characteristics"`
 		Hidden  *bool               `json:"hidden,omitempty"`
 		Primary *bool               `json:"primary,omitempty"`
 		Linked  []uint64            `json:"linked,omitempty"`
 	}{
-		Id:     s.Id,
+		ID:     s.ID,
 		Type:   s.Type,
 		Cs:     s.Cs,
 		Linked: linked,

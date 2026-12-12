@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -17,8 +16,7 @@ type Microphone struct {
 }
 
 func NewMicrophone() *Microphone {
-	s := Microphone{}
-	s.S = New(TypeMicrophone)
+	s := Microphone{S: New(TypeMicrophone)}
 
 	s.Volume = characteristic.NewVolume()
 	s.AddC(s.Volume.C)

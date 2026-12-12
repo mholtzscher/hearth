@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -16,8 +15,7 @@ type CameraControl struct {
 }
 
 func NewCameraControl() *CameraControl {
-	s := CameraControl{}
-	s.S = New(TypeCameraControl)
+	s := CameraControl{S: New(TypeCameraControl)}
 
 	s.On = characteristic.NewOn()
 	s.AddC(s.On.C)

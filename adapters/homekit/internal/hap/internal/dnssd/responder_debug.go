@@ -5,12 +5,10 @@ import (
 )
 
 func (r *responder) Debug(ctx context.Context, fn ReadFunc) {
-	conn := r.conn.(*mdnsConn)
-
 	readCtx, readCancel := context.WithCancel(ctx)
 	defer readCancel()
 
-	ch := conn.read(readCtx)
+	ch := r.conn.Read(readCtx)
 
 	for {
 		select {

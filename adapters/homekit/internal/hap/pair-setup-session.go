@@ -6,8 +6,9 @@ import (
 	"crypto/sha512"
 	"errors"
 
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/hkdf"
 	"github.com/tadglines/go-pkgs/crypto/srp"
+
+	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/hkdf"
 )
 
 type pairSetupSession struct {
@@ -22,15 +23,14 @@ type pairSetupSession struct {
 
 // newPairSetupSession return a new setup server session.
 func newPairSetupSession(id, pin string) (*pairSetupSession, error) {
-	var err error
 	pairName := []byte("Pair-Setup")
-	srp, err := srp.NewSRP(srpGroup, sha512.New, keyDerivativeFuncRFC2945(sha512.New, []byte(pairName)))
+	srp, err := srp.NewSRP(srpGroup, sha512.New, keyDerivativeFuncRFC2945(sha512.New, pairName))
 
 	if err == nil {
 		srp.SaltLength = 16
-		salt, v, err := srp.ComputeVerifier([]byte(pin))
-		if err == nil {
-			session := srp.NewServerSession([]byte(pairName), salt, v)
+		salt, v, verifierErr := srp.ComputeVerifier([]byte(pin))
+		if verifierErr == nil {
+			session := srp.NewServerSession(pairName, salt, v)
 			pairing := pairSetupSession{
 				session:    session,
 				Salt:       salt,
@@ -53,7 +53,7 @@ func (p *pairSetupSession) ProofFromClientProof(clientProof []byte) ([]byte, err
 	return p.session.ComputeAuthenticator(clientProof), nil
 }
 
-// SetupPrivateKeyFromClientPublicKey calculates and internally sets secret key `S` based on client public key `A`
+// SetupPrivateKeyFromClientPublicKey calculates and internally sets secret key `S` based on client public key `A`.
 func (p *pairSetupSession) SetupPrivateKeyFromClientPublicKey(key []byte) error {
 	key, err := p.session.ComputeKey(key) // S
 	if err == nil {
@@ -63,9 +63,9 @@ func (p *pairSetupSession) SetupPrivateKeyFromClientPublicKey(key []byte) error 
 	return err
 }
 
-// SetupEncryptionKey calculates and internally sets encryption key `K` based on salt and info
+// SetupEncryptionKey calculates and internally sets encryption key `K` based on salt and info.
 //
-// Only 32 bytes are used from HKDF-SHA512
+// Only 32 bytes are used from HKDF-SHA512.
 func (p *pairSetupSession) SetupEncryptionKey(salt []byte, info []byte) error {
 	hash, err := hkdf.Sha512(p.PrivateKey, salt, info)
 	if err == nil {

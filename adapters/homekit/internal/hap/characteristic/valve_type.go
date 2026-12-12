@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 // THIS FILE IS AUTO-GENERATED
@@ -20,7 +22,7 @@ func NewValveType() *ValveType {
 	c.Format = FormatUInt8
 	c.Permissions = []string{PermissionRead, PermissionEvents}
 
-	c.SetValue(0)
+	c.mustSetInitialValue(0)
 
 	return &ValveType{c}
 }

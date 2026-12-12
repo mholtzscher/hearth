@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package hap
 
 import (
@@ -31,12 +33,13 @@ func (fs memStore) Delete(key string) error {
 	return nil
 }
 
-func (fs memStore) KeysWithSuffix(s string) (keys []string, err error) {
-	for k, _ := range fs {
+func (fs memStore) KeysWithSuffix(s string) ([]string, error) {
+	var keys []string
+	for k := range fs {
 		if strings.HasSuffix(k, s) {
 			keys = append(keys, k)
 		}
 	}
 
-	return
+	return keys, nil
 }

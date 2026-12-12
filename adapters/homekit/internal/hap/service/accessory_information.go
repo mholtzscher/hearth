@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -21,26 +20,23 @@ type AccessoryInformation struct {
 }
 
 func NewAccessoryInformation() *AccessoryInformation {
-	s := AccessoryInformation{}
-	s.S = New(TypeAccessoryInformation)
-
-	s.Identify = characteristic.NewIdentify()
-	s.AddC(s.Identify.C)
-
-	s.Manufacturer = characteristic.NewManufacturer()
-	s.AddC(s.Manufacturer.C)
-
-	s.Model = characteristic.NewModel()
-	s.AddC(s.Model.C)
-
-	s.Name = characteristic.NewName()
-	s.AddC(s.Name.C)
-
-	s.SerialNumber = characteristic.NewSerialNumber()
-	s.AddC(s.SerialNumber.C)
-
-	s.FirmwareRevision = characteristic.NewFirmwareRevision()
-	s.AddC(s.FirmwareRevision.C)
+	s := AccessoryInformation{
+		S:                New(TypeAccessoryInformation),
+		Identify:         characteristic.NewIdentify(),
+		Manufacturer:     characteristic.NewManufacturer(),
+		Model:            characteristic.NewModel(),
+		Name:             characteristic.NewName(),
+		SerialNumber:     characteristic.NewSerialNumber(),
+		FirmwareRevision: characteristic.NewFirmwareRevision(),
+	}
+	s.Cs = append(s.Cs,
+		s.Identify.C,
+		s.Manufacturer.C,
+		s.Model.C,
+		s.Name.C,
+		s.SerialNumber.C,
+		s.FirmwareRevision.C,
+	)
 
 	return &s
 }

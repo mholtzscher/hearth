@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -16,8 +15,7 @@ type Speaker struct {
 }
 
 func NewSpeaker() *Speaker {
-	s := Speaker{}
-	s.S = New(TypeSpeaker)
+	s := Speaker{S: New(TypeSpeaker)}
 
 	s.Mute = characteristic.NewMute()
 	s.AddC(s.Mute.C)

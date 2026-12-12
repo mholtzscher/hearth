@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -19,8 +18,7 @@ type Television struct {
 }
 
 func NewTelevision() *Television {
-	s := Television{}
-	s.S = New(TypeTelevision)
+	s := Television{S: New(TypeTelevision)}
 
 	s.Active = characteristic.NewActive()
 	s.AddC(s.Active.C)

@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -18,8 +17,7 @@ type Valve struct {
 }
 
 func NewValve() *Valve {
-	s := Valve{}
-	s.S = New(TypeValve)
+	s := Valve{S: New(TypeValve)}
 
 	s.Active = characteristic.NewActive()
 	s.AddC(s.Active.C)

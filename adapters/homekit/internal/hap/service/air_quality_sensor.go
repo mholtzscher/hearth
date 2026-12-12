@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -16,8 +15,7 @@ type AirQualitySensor struct {
 }
 
 func NewAirQualitySensor() *AirQualitySensor {
-	s := AirQualitySensor{}
-	s.S = New(TypeAirQualitySensor)
+	s := AirQualitySensor{S: New(TypeAirQualitySensor)}
 
 	s.AirQuality = characteristic.NewAirQuality()
 	s.AddC(s.AirQuality.C)

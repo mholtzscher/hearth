@@ -16,8 +16,7 @@ type ColoredLightbulb struct {
 }
 
 func NewColoredLightbulb() *ColoredLightbulb {
-	s := ColoredLightbulb{}
-	s.S = New(TypeLightbulb)
+	s := ColoredLightbulb{S: New(TypeLightbulb)}
 
 	s.On = characteristic.NewOn()
 	s.AddC(s.On.C)

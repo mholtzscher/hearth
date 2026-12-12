@@ -1,6 +1,5 @@
 // Modified by Hearth; see HEARTH.md in the HAP source root.
 
-// THIS FILE IS AUTO-GENERATED
 package service
 
 import (
@@ -16,8 +15,7 @@ type MotionSensor struct {
 }
 
 func NewMotionSensor() *MotionSensor {
-	s := MotionSensor{}
-	s.S = New(TypeMotionSensor)
+	s := MotionSensor{S: New(TypeMotionSensor)}
 
 	s.MotionDetected = characteristic.NewMotionDetected()
 	s.AddC(s.MotionDetected.C)

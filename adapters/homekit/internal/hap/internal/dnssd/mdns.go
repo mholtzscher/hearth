@@ -6,38 +6,27 @@ import (
 	"net"
 	"time"
 
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/internal/dnssd/log"
 	"github.com/miekg/dns"
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
 )
 
-var (
-	// IPv4LinkLocalMulticast is the IPv4 link-local multicast address.
-	IPv4LinkLocalMulticast = net.ParseIP("224.0.0.251")
-	// IPv6LinkLocalMulticast is the IPv6 link-local multicast address.
-	IPv6LinkLocalMulticast = net.ParseIP("ff02::fb")
-
-	// AddrIPv4LinkLocalMulticast is the IPv4 link-local multicast UDP address.
-	AddrIPv4LinkLocalMulticast = &net.UDPAddr{
-		IP:   IPv4LinkLocalMulticast,
-		Port: 5353,
-	}
-
-	// AddrIPv6LinkLocalMulticast is the IPv5 link-local multicast UDP address.
-	AddrIPv6LinkLocalMulticast = &net.UDPAddr{
-		IP:   IPv6LinkLocalMulticast,
-		Port: 5353,
-	}
+const (
+	mdnsPort         = 5353
+	mdnsHopLimit     = 255
+	classTopBit      = 1 << 15
+	packetBufferSize = 1 << 16
+	ipv4Group        = "224.0.0.251"
+	ipv6Group        = "ff02::fb"
 
 	// TTLDefault is the default time-to-live for mDNS resource records.
 	TTLDefault uint32 = 75 * 6
 
-	// TTLHostname is the default time-to-livefor mDNS hostname records.
+	// TTLHostname is the default time-to-live for mDNS hostname records.
 	TTLHostname uint32 = 120
 )
 
-// Query is a mDNS query
+// Query is an mDNS query.
 type Query struct {
 	msg   *dns.Msg       // The query message
 	iface *net.Interface // The network interface to which the message is sent
@@ -53,14 +42,14 @@ func (q Query) IfaceName() string {
 	return "?"
 }
 
-// Response is a mDNS response
+// Response is an mDNS response.
 type Response struct {
 	msg   *dns.Msg       // The response message
 	addr  *net.UDPAddr   // Is nil for multicast response
 	iface *net.Interface // The network interface to which the message is sent
 }
 
-// Request represents an incoming mDNS message
+// Request represents an incoming mDNS message.
 type Request struct {
 	msg   *dns.Msg       // The message
 	from  *net.UDPAddr   // The source addr of the message
@@ -94,7 +83,7 @@ func (r Request) IfaceName() string {
 // IsLegacyUnicast returns `true` if the request came from a non-5353 port and thus, the resolver is a simple resolver by https://datatracker.ietf.org/doc/html/rfc6762#section-6.7).
 // For legacy unicast requests, the response needs to look like a normal unicast DNS response.
 func isLegacyUnicastSource(addr *net.UDPAddr) bool {
-	return addr != nil && addr.Port != 5353
+	return addr != nil && addr.Port != mdnsPort
 }
 
 // MDNSConn represents a mDNS connection. It encapsulates an IPv4 and IPv6 UDP connection.
@@ -102,7 +91,7 @@ type MDNSConn interface {
 	// SendQuery sends a mDNS query.
 	SendQuery(q *Query) error
 
-	// SendResponse sends a mDNS response
+	// SendResponse sends an mDNS response.
 	SendResponse(resp *Response) error
 
 	// Read returns a channel which receives mDNS messages
@@ -148,11 +137,9 @@ func (c *mdnsConn) Read(ctx context.Context) <-chan *Request {
 
 // Drain drains the incoming requests channel.
 func (c *mdnsConn) Drain(ctx context.Context) {
-	log.Debug.Println("Draining connection")
 	for {
 		select {
-		case req := <-c.Read(ctx):
-			log.Debug.Println("Ignoring msg from", req.from.IP)
+		case <-c.Read(ctx):
 		default:
 			return
 		}
@@ -164,84 +151,49 @@ func (c *mdnsConn) Close() {
 	c.close()
 }
 
+func multicastAddr(group string) *net.UDPAddr {
+	return &net.UDPAddr{IP: net.ParseIP(group), Port: mdnsPort}
+}
+
 func newMDNSConn(ifs ...string) (*mdnsConn, error) {
-	var errs []error
-	var connIPv4 *ipv4.PacketConn
-	var connIPv6 *ipv6.PacketConn
-
-	if conn, err := net.ListenUDP("udp4", AddrIPv4LinkLocalMulticast); err != nil {
-		errs = append(errs, err)
-	} else {
-		connIPv4 = ipv4.NewPacketConn(conn)
-		if err := connIPv4.SetControlMessage(ipv4.FlagInterface, true); err != nil {
-			log.Debug.Printf("IPv4 interface socket opt: %v", err)
-		}
-		// Enable multicast loopback to receive all sent data
-		if err := connIPv4.SetMulticastLoopback(true); err != nil {
-			log.Debug.Println("IPv4 set multicast loopback:", err)
-		}
-		// Set TTL to 255 (rfc6762)
-		if err := connIPv4.SetTTL(255); err != nil {
-			log.Debug.Println("IPv4 set TTL:", err)
-		}
-		if err := connIPv4.SetMulticastTTL(255); err != nil {
-			log.Debug.Println("IPv4 set multicast TTL:", err)
-		}
-
+	conn := &mdnsConn{ch: make(chan *Request)}
+	udp4, err4 := net.ListenUDP("udp4", multicastAddr(ipv4Group))
+	// Socket options and group membership are best effort per family and interface.
+	if err4 == nil {
+		conn.ipv4 = ipv4.NewPacketConn(udp4)
+		_ = conn.ipv4.SetControlMessage(ipv4.FlagInterface, true)
+		_ = conn.ipv4.SetMulticastLoopback(true)
+		_ = conn.ipv4.SetTTL(mdnsHopLimit)
+		_ = conn.ipv4.SetMulticastTTL(mdnsHopLimit)
 		for _, iface := range MulticastInterfaces(ifs...) {
-			if err := connIPv4.JoinGroup(iface, &net.UDPAddr{IP: IPv4LinkLocalMulticast}); err != nil {
-				log.Debug.Printf("Failed joining IPv4 %v: %v", iface.Name, err)
-			} else {
-				log.Debug.Printf("Joined IPv4 %v", iface.Name)
-			}
+			_ = conn.ipv4.JoinGroup(iface, &net.UDPAddr{IP: net.ParseIP(ipv4Group)})
 		}
 	}
 
-	if conn, err := net.ListenUDP("udp6", AddrIPv6LinkLocalMulticast); err != nil {
-		errs = append(errs, err)
-	} else {
-		connIPv6 = ipv6.NewPacketConn(conn)
-		if err := connIPv6.SetControlMessage(ipv6.FlagInterface, true); err != nil {
-			log.Debug.Printf("IPv6 interface socket opt: %v", err)
-		}
-		// Enable multicast loopback to receive all sent data
-		if err := connIPv6.SetMulticastLoopback(true); err != nil {
-			log.Debug.Println("IPv6 set multicast loopback:", err)
-		}
-		// Set TTL to 255 (rfc6762)
-		if err := connIPv6.SetHopLimit(255); err != nil {
-			log.Debug.Println("IPv4 set TTL:", err)
-		}
-		if err := connIPv6.SetMulticastHopLimit(255); err != nil {
-			log.Debug.Println("IPv4 set multicast TTL:", err)
-		}
+	udp6, err6 := net.ListenUDP("udp6", multicastAddr(ipv6Group))
+	if err6 == nil {
+		conn.ipv6 = ipv6.NewPacketConn(udp6)
+		_ = conn.ipv6.SetControlMessage(ipv6.FlagInterface, true)
+		_ = conn.ipv6.SetMulticastLoopback(true)
+		_ = conn.ipv6.SetHopLimit(mdnsHopLimit)
+		_ = conn.ipv6.SetMulticastHopLimit(mdnsHopLimit)
 		for _, iface := range MulticastInterfaces(ifs...) {
-			if err := connIPv6.JoinGroup(iface, &net.UDPAddr{IP: IPv6LinkLocalMulticast}); err != nil {
-				log.Debug.Printf("Failed joining IPv6 %v: %v", iface.Name, err)
-			} else {
-				log.Debug.Printf("Joined IPv6 %v", iface.Name)
-			}
+			_ = conn.ipv6.JoinGroup(iface, &net.UDPAddr{IP: net.ParseIP(ipv6Group)})
 		}
 	}
-
-	if err := first(errs...); connIPv4 == nil && connIPv6 == nil {
-		return nil, fmt.Errorf("Failed setting up UDP server: %v", err)
+	if err4 != nil && err6 != nil {
+		return nil, fmt.Errorf("failed setting up UDP server: %w", err4)
 	}
-
-	return &mdnsConn{
-		ipv4: connIPv4,
-		ipv6: connIPv6,
-		ch:   make(chan *Request),
-	}, nil
+	return conn, nil
 }
 
 func (c *mdnsConn) close() {
 	if c.ipv4 != nil {
-		c.ipv4.Close()
+		_ = c.ipv4.Close()
 	}
 
 	if c.ipv6 != nil {
-		c.ipv6.Close()
+		_ = c.ipv6.Close()
 	}
 }
 
@@ -251,98 +203,58 @@ func (c *mdnsConn) read(ctx context.Context) <-chan *Request {
 }
 
 func (c *mdnsConn) readInto(ctx context.Context, ch chan *Request) {
-
-	isDone := func(ctx context.Context) bool {
-		return ctx.Err() == context.Canceled
-	}
-
+	// Windows may not supply a control message. Fall back to the source
+	// network for IPv4 and the address zone for IPv6.
 	if c.ipv4 != nil {
-		go func() {
-			buf := make([]byte, 65536)
-			for {
-				if isDone(ctx) {
-					return
-				}
-
-				n, cm, from, err := c.ipv4.ReadFrom(buf)
-				if err != nil {
-					continue
-				}
-
-				udpAddr, ok := from.(*net.UDPAddr)
-				if !ok {
-					log.Info.Println("dnssd: invalid source address")
-					continue
-				}
-
-				var iface *net.Interface
+		go readPackets(
+			ctx,
+			ch,
+			c.ipv4.ReadFrom,
+			func(cm *ipv4.ControlMessage, addr *net.UDPAddr) (*net.Interface, error) {
 				if cm != nil {
-					iface, err = net.InterfaceByIndex(cm.IfIndex)
-					if err != nil {
-						continue
-					}
-				} else {
-					//On Windows, the ControlMessage for ReadFrom and WriteTo methods of PacketConn is not implemented.
-					//ref https://pkg.go.dev/golang.org/x/net/ipv4#pkg-note-BUG
-					iface, err = getInterfaceByIp(udpAddr.IP)
-					if err != nil {
-						continue
-					}
+					return net.InterfaceByIndex(cm.IfIndex)
 				}
-
-				if n > 0 {
-					m := new(dns.Msg)
-					if err := m.Unpack(buf); err == nil && !shouldIgnore(m) {
-						ch <- &Request{m, udpAddr, iface}
-					}
-				}
-			}
-		}()
+				return getInterfaceByIP(addr.IP)
+			},
+		)
 	}
-
 	if c.ipv6 != nil {
-		go func() {
-			buf := make([]byte, 65536)
-			for {
-				if isDone(ctx) {
-					return
-				}
-
-				n, cm, from, err := c.ipv6.ReadFrom(buf)
-				if err != nil {
-					continue
-				}
-
-				udpAddr, ok := from.(*net.UDPAddr)
-				if !ok {
-					log.Info.Println("dnssd: invalid source address")
-					continue
-				}
-
-				var iface *net.Interface
+		go readPackets(
+			ctx,
+			ch,
+			c.ipv6.ReadFrom,
+			func(cm *ipv6.ControlMessage, addr *net.UDPAddr) (*net.Interface, error) {
 				if cm != nil {
-					iface, err = net.InterfaceByIndex(cm.IfIndex)
-					if err != nil {
-						continue
-					}
-				} else {
-					//On Windows, the ControlMessage for ReadFrom and WriteTo methods of PacketConn is not implemented.
-					//ref https://pkg.go.dev/golang.org/x/net/ipv6#pkg-note-BUG
-					//The zone specifies the scope of the literal IPv6 address as defined in RFC 4007.
-					iface, err = net.InterfaceByName(udpAddr.Zone)
-					if err != nil {
-						continue
-					}
+					return net.InterfaceByIndex(cm.IfIndex)
 				}
+				return net.InterfaceByName(addr.Zone)
+			},
+		)
+	}
+}
 
-				if n > 0 {
-					m := new(dns.Msg)
-					if err := m.Unpack(buf); err == nil && !shouldIgnore(m) {
-						ch <- &Request{m, udpAddr, iface}
-					}
-				}
-			}
-		}()
+func readPackets[C any](ctx context.Context, ch chan<- *Request,
+	readFrom func([]byte) (int, *C, net.Addr, error),
+	interfaceFor func(*C, *net.UDPAddr) (*net.Interface, error),
+) {
+	buf := make([]byte, packetBufferSize)
+	for ctx.Err() != context.Canceled {
+		n, cm, from, err := readFrom(buf)
+		if err != nil {
+			continue
+		}
+		addr, ok := from.(*net.UDPAddr)
+		if !ok {
+			continue
+		}
+		iface, err := interfaceFor(cm, addr)
+		if err != nil || n <= 0 {
+			continue
+		}
+		m := new(dns.Msg)
+		if m.Unpack(buf) == nil && !shouldIgnore(m) {
+			ch <- &Request{m, addr, iface}
+		}
 	}
 }
 
@@ -370,11 +282,11 @@ func (c *mdnsConn) sendResponseTo(m *dns.Msg, iface *net.Interface, addr *net.UD
 func (c *mdnsConn) writeMsg(m *dns.Msg, iface *net.Interface) error {
 	var err error
 	if c.ipv4 != nil {
-		err = c.writeMsgTo(m, iface, AddrIPv4LinkLocalMulticast)
+		err = c.writeMsgTo(m, iface, multicastAddr(ipv4Group))
 	}
 
 	if c.ipv6 != nil {
-		err = c.writeMsgTo(m, iface, AddrIPv6LinkLocalMulticast)
+		err = c.writeMsgTo(m, iface, multicastAddr(ipv6Group))
 	}
 
 	return err
@@ -386,37 +298,34 @@ func (c *mdnsConn) writeMsgTo(m *dns.Msg, iface *net.Interface, addr *net.UDPAdd
 		sanitizeMsg(m)
 	}
 
-	if c.ipv4 != nil && addr.IP.To4() != nil {
-		if out, err := m.Pack(); err == nil {
-			var ctrl *ipv4.ControlMessage
-			if iface != nil {
-				ctrl = &ipv4.ControlMessage{
-					IfIndex: iface.Index,
-				}
-			}
-			c.ipv4.PacketConn.SetWriteDeadline(time.Now().Add(time.Second))
-			if _, err = c.ipv4.WriteTo(out, ctrl, addr); err != nil {
-				return err
-			}
-		}
+	isIPv4 := addr.IP.To4() != nil
+	if (isIPv4 && c.ipv4 == nil) || (!isIPv4 && c.ipv6 == nil) {
+		return nil
 	}
-
-	if c.ipv6 != nil && addr.IP.To4() == nil {
-		if out, err := m.Pack(); err == nil {
-			var ctrl *ipv6.ControlMessage
-			if iface != nil {
-				ctrl = &ipv6.ControlMessage{
-					IfIndex: iface.Index,
-				}
-			}
-			c.ipv6.PacketConn.SetWriteDeadline(time.Now().Add(time.Second))
-			if _, err = c.ipv6.WriteTo(out, ctrl, addr); err != nil {
-				return err
-			}
-		}
+	// Only socket write failures propagate to the caller.
+	if out, err := m.Pack(); err == nil {
+		return c.writePacket(out, iface, addr)
 	}
-
 	return nil
+}
+
+func (c *mdnsConn) writePacket(out []byte, iface *net.Interface, addr *net.UDPAddr) error {
+	if addr.IP.To4() != nil {
+		var ctrl *ipv4.ControlMessage
+		if iface != nil {
+			ctrl = &ipv4.ControlMessage{IfIndex: iface.Index}
+		}
+		_ = c.ipv4.PacketConn.SetWriteDeadline(time.Now().Add(time.Second))
+		_, err := c.ipv4.WriteTo(out, ctrl, addr)
+		return err
+	}
+	var ctrl *ipv6.ControlMessage
+	if iface != nil {
+		ctrl = &ipv6.ControlMessage{IfIndex: iface.Index}
+	}
+	_ = c.ipv6.PacketConn.SetWriteDeadline(time.Now().Add(time.Second))
+	_, err := c.ipv6.WriteTo(out, ctrl, addr)
+	return err
 }
 
 func shouldIgnore(m *dns.Msg) bool {
@@ -432,95 +341,27 @@ func shouldIgnore(m *dns.Msg) bool {
 }
 
 func sanitizeResponse(m *dns.Msg) {
-	if m.Question != nil && len(m.Question) > 0 {
-		log.Info.Println(
-			"dnssd: Multicast DNS responses MUST NOT contain any questions in the Question Section.  (RFC6762 6)",
-		)
+	if len(m.Question) > 0 {
 		m.Question = nil
 	}
 
-	if !m.Response {
-		log.Info.Println("dnssd: In response messages the QR bit MUST be one (RFC6762 18.2)")
-		m.Response = true
-	}
-
-	if !m.Authoritative {
-		log.Info.Println("dnssd: AA Bit bit MUST be set to one in response messages (RFC6762 18.4)")
-		m.Authoritative = true
-	}
-
-	if m.Truncated {
-		log.Info.Println(
-			"dnssd: In multicast response messages, the TC bit MUST be zero on transmission. (RFC6762 18.5)",
-		)
-		m.Truncated = false
-	}
+	m.Response = true
+	m.Authoritative = true
+	m.Truncated = false
 }
 
 func sanitizeQuery(m *dns.Msg) {
-	if m.Response {
-		log.Info.Println("dnssd: In query messages the QR bit MUST be zero (RFC6762 18.2)")
-		m.Response = false
-	}
-
-	if m.Authoritative {
-		log.Info.Println("dnssd: AA Bit MUST be zero in query messages (RFC6762 18.4)")
-		m.Authoritative = false
-	}
+	m.Response = false
+	m.Authoritative = false
 }
 
 func sanitizeMsg(m *dns.Msg) {
-	if m.Opcode != 0 {
-		log.Info.Println(
-			"dnssd: In both multicast query and multicast response messages, the OPCODE MUST be zero on transmission (RFC6762 18.3)",
-		)
-		m.Opcode = 0
-	}
-
-	if m.RecursionDesired {
-		log.Info.Println(
-			"dnssd: In both multicast query and multicast response messages, the Recursion Available bit MUST be zero on transmission. (RFC6762 18.7)",
-		)
-		m.RecursionDesired = false
-	}
-
-	if m.Zero {
-		log.Info.Println(
-			"dnssd: In both query and response messages, the Zero bit MUST be zero on transmission (RFC6762 18.8)",
-		)
-		m.Zero = false
-	}
-
-	if m.AuthenticatedData {
-		log.Info.Println(
-			"dnssd: In both multicast query and multicast response messages, the Authentic Data bit MUST be zero on transmission (RFC6762 18.9)",
-		)
-		m.AuthenticatedData = false
-	}
-
-	if m.CheckingDisabled {
-		log.Info.Println(
-			"dnssd: In both multicast query and multicast response messages, the Checking Disabled bit MUST be zero on transmission (RFC6762 18.10)",
-		)
-		m.CheckingDisabled = false
-	}
-
-	if m.Rcode != 0 {
-		log.Info.Println(
-			"dnssd: In both multicast query and multicast response messages, the Response Code MUST be zero on transmission. (RFC6762 18.11)",
-		)
-		m.Rcode = 0
-	}
-}
-
-func first(errs ...error) error {
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
-	}
-
-	return nil
+	m.Opcode = 0
+	m.RecursionDesired = false
+	m.Zero = false
+	m.AuthenticatedData = false
+	m.CheckingDisabled = false
+	m.Rcode = 0
 }
 
 // Sets the Top Bit of rrclass for all answer records (except PTR) to trigger a cache flush in the receivers.
@@ -535,14 +376,14 @@ func setAnswerCacheFlushBit(msg *dns.Msg) {
 		case *dns.PTR:
 			continue
 		default:
-			a.Header().Class |= (1 << 15)
+			a.Header().Class |= classTopBit
 		}
 	}
 }
 
 // Sets the Top Bit of class to indicate the unicast responses are preferred for this question.
 func setQuestionUnicast(q *dns.Question) {
-	q.Qclass |= (1 << 15)
+	q.Qclass |= classTopBit
 }
 
 // Returns true if q requires unicast responses.
@@ -553,10 +394,10 @@ func isUnicastQuestion(q dns.Question) bool {
 	//    In the Question Section of a Multicast DNS query, the top bit of the
 	//    qclass field is used to indicate that unicast responses are preferred
 	//    for this particular question.  (See Section 5.4.)
-	return q.Qclass&(1<<15) != 0
+	return q.Qclass&classTopBit != 0
 }
 
-func getInterfaceByIp(ip net.IP) (*net.Interface, error) {
+func getInterfaceByIP(ip net.IP) (*net.Interface, error) {
 	interfaces, err := net.Interfaces()
 	if err != nil {
 		return nil, err

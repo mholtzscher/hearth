@@ -2,12 +2,7 @@
 
 package dnssd
 
-import (
-	"context"
+import "context"
 
-	"github.com/mholtzscher/hearth/adapters/homekit/internal/hap/internal/dnssd/log"
-)
-
-func (r *responder) linkSubscribe(context.Context) {
-	log.Info.Println("dnssd: unable to wait for link updates")
-}
+// Link subscriptions are only supported on Linux.
+func (r *responder) linkSubscribe(context.Context) {}
