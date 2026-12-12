@@ -2,7 +2,6 @@ package mcpapi //nolint:testpackage // Exercises the registered Label tools over
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -26,21 +25,6 @@ func labelServer(stub *stubDevices) http.Handler {
 	server := mcptools.New(mcptools.Config{Name: "test", Version: "1.0.0"})
 	Register(server, stub, testPresenter())
 	return server.HTTPHandler()
-}
-
-type wireFailure struct {
-	Code    string `json:"failure_code"`
-	Message string `json:"message"`
-}
-
-func failureOf(t *testing.T, result wireResult) wireFailure {
-	t.Helper()
-	var failure wireFailure
-	if !result.IsError || len(result.Content) != 1 || string(result.Structured) != result.Content[0].Text ||
-		json.Unmarshal(result.Structured, &failure) != nil {
-		t.Fatalf("result = %+v, want a structured tool failure", result)
-	}
-	return failure
 }
 
 func TestLabelToolsReturnTheCatalogAndReceipts(t *testing.T) {
@@ -169,6 +153,9 @@ func TestLabelToolsRejectMalformedInputBeforeTheService(t *testing.T) {
 // metadataStub records the patch an update tool builds and serves a baseline
 // record for the no-op read.
 type metadataStub struct {
+	deviceID devices.DeviceID
+	entityID devices.EntityID
+	readArgs devices.GetDeviceParams
 	device   devices.DevicePatch
 	entity   devices.EntityPatch
 	patches  int
@@ -178,21 +165,23 @@ type metadataStub struct {
 
 func (recorder *metadataStub) stub() *stubDevices {
 	return &stubDevices{
-		patchDevice: func(_ context.Context, _ devices.DeviceID, patch devices.DevicePatch) (devices.Device, error) {
+		patchDevice: func(_ context.Context, id devices.DeviceID, patch devices.DevicePatch) (devices.Device, error) {
 			recorder.patches++
-			recorder.device = patch
+			recorder.deviceID, recorder.device = id, patch
 			return metadataDevice(), recorder.patchErr
 		},
-		getDevice: func(context.Context, devices.GetDeviceParams) (devices.DeviceAggregate, error) {
+		getDevice: func(_ context.Context, params devices.GetDeviceParams) (devices.DeviceAggregate, error) {
+			recorder.readArgs = params
 			recorder.reads++
 			return devices.DeviceAggregate{Device: metadataDevice()}, nil
 		},
-		patchEntity: func(_ context.Context, _ devices.EntityID, patch devices.EntityPatch) (devices.EntityWithState, error) {
+		patchEntity: func(_ context.Context, id devices.EntityID, patch devices.EntityPatch) (devices.EntityWithState, error) {
 			recorder.patches++
-			recorder.entity = patch
+			recorder.entityID, recorder.entity = id, patch
 			return metadataEntity(), recorder.patchErr
 		},
-		getEntity: func(context.Context, devices.EntityID) (devices.EntityWithState, error) {
+		getEntity: func(_ context.Context, id devices.EntityID) (devices.EntityWithState, error) {
+			recorder.entityID = id
 			recorder.reads++
 			return metadataEntity(), nil
 		},
@@ -258,6 +247,7 @@ func TestUpdateDeviceDistinguishesOmittedFromNull(t *testing.T) {
 			require.Equal(t, 1, recorder.patches)
 			require.Zero(t, recorder.reads)
 			normalizeEmptyTags(&test.want.TagEdit, &recorder.device.TagEdit)
+			require.Equal(t, apiDeviceID, recorder.deviceID)
 			require.Equal(t, test.want, recorder.device)
 		})
 	}
@@ -266,10 +256,12 @@ func TestUpdateDeviceDistinguishesOmittedFromNull(t *testing.T) {
 func TestUpdateEntityDistinguishesOmittedFromNull(t *testing.T) {
 	t.Parallel()
 	disabled := false
+	override := "  Reading lamp "
 	for _, test := range []struct {
 		name, arguments string
 		want            devices.EntityPatch
 	}{
+		{"name only", `{"name_override":"  Reading lamp "}`, devices.EntityPatch{NameEdit: &devices.NameEdit{Override: &override}}},
 		{"enablement only", `{"enabled":false}`, devices.EntityPatch{Enabled: &disabled}},
 		{"null name restores", `{"name_override":null}`, devices.EntityPatch{NameEdit: &devices.NameEdit{}}},
 		{"null area inherits", `{"area_id":null}`, devices.EntityPatch{AreaEdit: &devices.AreaEdit{}}},
@@ -298,6 +290,7 @@ func TestUpdateEntityDistinguishesOmittedFromNull(t *testing.T) {
 			require.Equal(t, 1, recorder.patches)
 			require.Zero(t, recorder.reads)
 			normalizeEmptyTags(&test.want.TagEdit, &recorder.entity.TagEdit)
+			require.Equal(t, apiEntityID, recorder.entityID)
 			require.Equal(t, test.want, recorder.entity)
 		})
 	}
@@ -333,6 +326,11 @@ func TestUpdateToolsWithoutEditableFieldsReadTheCurrentReceipt(t *testing.T) {
 			recorder := &metadataStub{}
 			assertWireJSON(t, callWire(t, labelServer(recorder.stub()), test.tool, test.arguments), test.want)
 			require.Equal(t, 1, recorder.reads)
+			if test.tool == "update_device" {
+				require.Equal(t, devices.GetDeviceParams{ID: apiDeviceID, EntityLimit: 1}, recorder.readArgs)
+			} else {
+				require.Equal(t, apiEntityID, recorder.entityID)
+			}
 			require.Zero(t, recorder.patches)
 		})
 	}
@@ -462,33 +460,41 @@ func TestListEntitiesMapsSelectorFailures(t *testing.T) {
 // and a cursor from another selector is rejected before the service runs.
 func TestEntityCursorsAreScopedToTheSelector(t *testing.T) {
 	t.Parallel()
-	calls := 0
+	var calls []devices.ListEntitiesParams
 	handler := labelServer(&stubDevices{
 		listEntities: func(_ context.Context, params devices.ListEntitiesParams) (devices.Page[devices.EntityWithState], error) {
-			calls++
-			if calls == 1 {
+			calls = append(calls, params)
+			if len(calls) == 1 {
 				return devices.Page[devices.EntityWithState]{
-					Items: []devices.EntityWithState{apiEntityWithState(nil)}, HasMore: true,
+					Items: []devices.EntityWithState{metadataEntity()}, HasMore: true,
 				}, nil
 			}
-			require.NotNil(t, params.AfterID)
-			require.Equal(t, []devices.LabelID{apiAreaLabelID}, params.Selector.Labels)
 			return devices.Page[devices.EntityWithState]{}, nil
 		},
 	})
-	filter := `"label_ids":["` + string(apiAreaLabelID) + `"]`
+	filter := `"label_ids":["` + string(apiAreaLabelID) + `"],"types":["hearth.power/v1"]`
 	continueWirePage(t, handler, "list_entities", `{`+filter+`,"limit":1}`, "next_cursor", `{"items":[]}`)
 
+	require.Len(t, calls, 2)
+	require.Nil(t, calls[0].AfterID)
+	require.Equal(t, new(apiEntityID), calls[1].AfterID)
+	for _, params := range calls {
+		require.Equal(t, []devices.LabelID{apiAreaLabelID}, params.Selector.Labels)
+		require.Equal(t, []devices.EntityTypeID{devices.EntityTypePowerV1}, params.Selector.Types)
+	}
 	foreign, err := apicursor.EncodeEntitiesCursor(apiEntityID, nil, devices.EntitySelector{
-		Labels: []devices.LabelID{apiTagLabelID},
+		Labels: []devices.LabelID{apiTagLabelID}, Types: []devices.EntityTypeID{devices.EntityTypePowerV1},
 	})
 	require.NoError(t, err)
 	unfiltered, err := apicursor.EncodeEntitiesCursor(apiEntityID, nil, devices.EntitySelector{})
 	require.NoError(t, err)
-	before := calls
-	for _, cursor := range []string{foreign, unfiltered} {
+	changedType, err := apicursor.EncodeEntitiesCursor(apiEntityID, nil, devices.EntitySelector{
+		Labels: []devices.LabelID{apiAreaLabelID}, Types: []devices.EntityTypeID{devices.EntityTypeBrightnessV1},
+	})
+	require.NoError(t, err)
+	for _, cursor := range []string{foreign, unfiltered, changedType} {
 		result := callWire(t, handler, "list_entities", `{`+filter+`,"cursor":"`+cursor+`"}`)
 		require.Equal(t, "invalid_request", failureOf(t, result).Code)
 	}
-	require.Equal(t, before, calls)
+	require.Len(t, calls, 2)
 }

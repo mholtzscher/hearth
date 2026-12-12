@@ -16,6 +16,13 @@ func TestReadSuccessContractsPreserveNullabilityAndClosedRecords(t *testing.T) {
 	t.Parallel()
 	const summary = `{"entity_id":"e","device_id":"d","name":"n","type":"t","enabled":true,"availability":{"status":"online"},"state":null,"area":null,"tags":[],"quantities":{}}`
 	const detail = `{"entity_id":"e","device_id":"d","name":"n","type":"t","enabled":true,"adapter_id":"a","support":{},"availability":{"status":"online","source":"s","since":"t","evidence_at":"t"},"state":null,"area":null,"tags":[],"quantities":{},"operations":{"set":{"type":"object"}}}`
+	const value = `{"n":9007199254740993,"tiny":1e-10000,"huge":1e10000,"nullable":null}`
+	withState := strings.Replace(summary, `"state":null`, `"state":{"value":`+value+`,"observed_at":"t"}`, 1)
+	const area = `{"label_id":"l","name":"Kitchen","source":"device"}`
+	const tags = `[{"label_id":"t","name":"Lamps"}]`
+	withLabels := strings.Replace(summary, `"area":null,"tags":[]`, `"area":`+area+`,"tags":`+tags, 1)
+	const state = `"state":{"value":null,"observed_at":"t","observation_id":"o","adapter_received_at":"t","source_updated_at":"t"}`
+	detailWithState := strings.Replace(detail, `"state":null`, state, 1)
 	const command = `{"command_id":"c","entity_id":"e","operation":"set","status":"succeeded","requested_at":"t","parameters":{},"deadline_at":"t"}`
 	const history = `"kind":"summary","entity_id":"e","range":{"from":"2026-11-01T09:00:00Z","to":"2026-11-01T10:00:00Z"},"time_axis":"observed_at","coverage":{"basis":"retained_observations","completeness":"unverified"},"quantity":{"unit":"mCel","label":"mCel","fraction_digits":0}`
 	for _, test := range []struct {
@@ -33,17 +40,18 @@ func TestReadSuccessContractsPreserveNullabilityAndClosedRecords(t *testing.T) {
 			`{` + history + `,"bucket":{"duration":"1h","alignment":"range_start"},"buckets":null}`,
 		}},
 		{"entity summary", generatedSuccessSchema[EntitySummary](t), summary, []string{
-			`{"entity_id":"e","device_id":"d","name":"n","type":"t","enabled":true,"availability":{"status":"online"}}`,
-			`{"entity_id":"e","device_id":"d","name":"n","type":"t","enabled":true,"availability":{"status":"online","reason_code":null},"state":null}`,
+			strings.Replace(summary, `,"state":null`, ``, 1),
+			strings.Replace(summary, `"status":"online"`, `"status":"online","reason_code":null`, 1),
+			strings.Replace(summary, `,"quantities":{}`, ``, 1),
 		}},
-		{"entity state", generatedSuccessSchema[EntitySummary](t), `{"entity_id":"e","device_id":"d","name":"n","type":"t","enabled":true,"availability":{"status":"online"},"state":{"value":{"n":9007199254740993,"tiny":1e-10000,"huge":1e10000,"nullable":null},"observed_at":"t"},"area":null,"tags":[],"quantities":{}}`, []string{
-			`{"entity_id":"e","device_id":"d","name":"n","type":"t","enabled":true,"availability":{"status":"online"},"state":{"observed_at":"t"}}`,
+		{"entity state", generatedSuccessSchema[EntitySummary](t), withState, []string{
+			strings.Replace(withState, `"value":`+value+`,`, ``, 1),
 		}},
-		{"entity summary labels", generatedSuccessSchema[EntitySummary](t), `{"entity_id":"e","device_id":"d","name":"n","type":"t","enabled":true,"availability":{"status":"online"},"state":null,"area":{"label_id":"l","name":"Kitchen","source":"device"},"tags":[{"label_id":"t","name":"Lamps"}],"quantities":{}}`, []string{
-			`{"entity_id":"e","device_id":"d","name":"n","type":"t","enabled":true,"availability":{"status":"online"},"state":null,"tags":[],"quantities":{}}`,
-			`{"entity_id":"e","device_id":"d","name":"n","type":"t","enabled":true,"availability":{"status":"online"},"state":null,"area":null,"quantities":{}}`,
-			`{"entity_id":"e","device_id":"d","name":"n","type":"t","enabled":true,"availability":{"status":"online"},"state":null,"area":null,"tags":null,"quantities":{}}`,
-			`{"entity_id":"e","device_id":"d","name":"n","type":"t","enabled":true,"availability":{"status":"online"},"state":null,"area":{"label_id":"l","name":"Kitchen","source":"label"},"tags":[],"quantities":{}}`,
+		{"entity summary labels", generatedSuccessSchema[EntitySummary](t), withLabels, []string{
+			strings.Replace(withLabels, `,"area":`+area, ``, 1),
+			strings.Replace(withLabels, `,"tags":`+tags, ``, 1),
+			strings.Replace(withLabels, tags, `null`, 1),
+			strings.Replace(withLabels, `"source":"device"`, `"source":"label"`, 1),
 		}},
 		{"device labels", generatedSuccessSchema[DeviceDetail](t), `{"device_id":"d","name":"n","kind":"k","area":{"label_id":"l","name":"Kitchen"},"tags":[{"label_id":"t","name":"Lamps"}],"entities":[]}`, []string{
 			`{"device_id":"d","name":"n","kind":"k","tags":[],"entities":[]}`,
@@ -60,9 +68,11 @@ func TestReadSuccessContractsPreserveNullabilityAndClosedRecords(t *testing.T) {
 		}},
 		{"entity detail", generatedSuccessSchema[EntityDetail](t), detail, []string{
 			strings.Replace(detail, `,"operations":{"set":{"type":"object"}}`, ``, 1),
-			`{"entity_id":"e","device_id":"d","name":"n","type":"t","enabled":true,"adapter_id":"a","support":[],"availability":{"status":"online","source":"s","since":"t","evidence_at":"t"},"state":null}`,
-			`{"entity_id":"e","device_id":"d","name":"n","type":"t","enabled":true,"adapter_id":"a","support":{},"availability":{"status":"online","source":"s","since":"t","evidence_at":"t","source_observed_at":null},"state":null}`,
-			`{"entity_id":"e","device_id":"d","name":"n","type":"t","enabled":true,"adapter_id":"a","support":{},"availability":{"status":"online","source":"s","since":"t","evidence_at":"t"},"state":{"value":null,"observed_at":"t","observation_id":"o","adapter_received_at":"t","source_updated_at":null}}`,
+			strings.Replace(detail, `"support":{}`, `"support":[]`, 1),
+			strings.Replace(detail, `"evidence_at":"t"`, `"evidence_at":"t","source_observed_at":null`, 1),
+		}},
+		{"entity detail state", generatedSuccessSchema[EntityDetail](t), detailWithState, []string{
+			strings.Replace(detailWithState, `"source_updated_at":"t"`, `"source_updated_at":null`, 1),
 		}},
 		{"command", generatedSuccessSchema[CommandDetail](t), command, []string{
 			`{"command_id":"c","entity_id":"e","operation":"set","status":"succeeded","requested_at":"t","parameters":[],"deadline_at":"t"}`,

@@ -8,8 +8,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/danielgtaylor/huma/v2"
-
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
@@ -25,16 +23,6 @@ func TestExecuteCommandRegistersOpenAPI(t *testing.T) {
 	}
 	if _, ok := operation.Responses["422"]; !ok {
 		t.Fatalf("POST operation is missing standard 422 response: %#v", operation.Responses)
-	}
-}
-
-func TestDisabledCommandWithoutDurableRecordIsInternal(t *testing.T) {
-	t.Parallel()
-	err := mapCommandError(devices.ErrEntityDisabled)
-	var status huma.StatusError
-	if !errors.As(err, &status) || status.GetStatus() != http.StatusInternalServerError ||
-		status.Error() != "internal error" {
-		t.Fatalf("disabled Command without a record = %#v", err)
 	}
 }
 
@@ -67,22 +55,23 @@ func TestCommandResultBodyMapsObservedOutcome(t *testing.T) {
 func TestCommandResultBodyReportsUnrepresentableEvidence(t *testing.T) {
 	t.Parallel()
 	observationID := apiObservationID
+	valid := devices.Value(`true`)
 	malformed := devices.Value(`{`)
 	tests := []struct {
-		name   string
-		result devices.CommandResult
+		name string
+		id   *devices.ObservationID
+		data *devices.Value
 	}{
-		{"missing evidence", devices.CommandResult{CommandID: apiCommandID, Outcome: devices.OutcomeObserved}},
-		{
-			"malformed evidence",
-			devices.CommandResult{
-				CommandID: apiCommandID, Outcome: devices.OutcomeObserved,
-				ObservationID: &observationID, Value: &malformed,
-			},
-		},
+		{"missing evidence", nil, nil},
+		{"missing observation ID", nil, &valid},
+		{"missing value", &observationID, nil},
+		{"malformed evidence", &observationID, &malformed},
 	}
 	for _, test := range tests {
-		body, err := commandResultBody(test.result)
+		body, err := commandResultBody(devices.CommandResult{
+			CommandID: apiCommandID, Outcome: devices.OutcomeObserved,
+			ObservationID: test.id, Value: test.data,
+		})
 		if !errors.Is(err, errCommandResultMapping) {
 			t.Errorf("%s error = %v, want errCommandResultMapping", test.name, err)
 		}
@@ -98,7 +87,7 @@ func TestExecuteCommandHTTPRejectsReservedIdentityFields(t *testing.T) {
 		t.Run(field, func(t *testing.T) {
 			t.Parallel()
 			// An unexpected service call panics: identity fields are rejected at the HTTP boundary.
-			router, _ := testAPI(t, &stubDevices{})
+			router, api := testAPI(t, &stubDevices{})
 			body := map[string]any{
 				"operation": "set", "parameters": map[string]any{"value": true}, field: string(apiCommandID),
 			}
@@ -112,9 +101,20 @@ func TestExecuteCommandHTTPRejectsReservedIdentityFields(t *testing.T) {
 			request.Header.Set("Content-Type", "application/json")
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, request)
-			if response.Code != http.StatusUnprocessableEntity {
-				t.Fatalf("reserved identity status = %d, body = %s", response.Code, response.Body.String())
-			}
+			assertCommandResponse(t, api, response, commandExample{
+				Status: http.StatusUnprocessableEntity,
+				Body: map[string]any{
+					"$schema": "https://example.com/schemas/ErrorModel.json",
+					"title":   http.StatusText(http.StatusUnprocessableEntity),
+					"status":  float64(http.StatusUnprocessableEntity),
+					"detail":  "validation failed",
+					"errors": []any{map[string]any{
+						"location": "body." + field,
+						"message":  "unexpected property",
+						"value":    body,
+					}},
+				},
+			})
 		})
 	}
 }

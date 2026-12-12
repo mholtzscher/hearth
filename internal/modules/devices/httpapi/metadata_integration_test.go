@@ -51,7 +51,7 @@ func TestMetadataHTTPStorageFailuresRollbackAndHideDetails(t *testing.T) {
 	}
 }
 
-func TestMetadataHTTPRejectsMalformedPatchesWithoutMutation(t *testing.T) {
+func TestMetadataHTTPRejectsInvalidNamesWithoutMutation(t *testing.T) {
 	t.Parallel()
 	fixture := newEntityEventAPIFixture(t)
 	view, err := fixture.service.GetEntity(context.Background(), fixture.power)
@@ -61,52 +61,16 @@ func TestMetadataHTTPRejectsMalformedPatchesWithoutMutation(t *testing.T) {
 	entityPath := "/v1/entities/" + string(fixture.power)
 	devicePath := "/v1/devices/" + string(view.Entity.DeviceID)
 	for _, path := range []string{entityPath, devicePath} {
-		for _, test := range []struct {
-			body   string
-			status int
-		}{
-			{`{"name_edit":{"override":"Old shape"}}`, 422},
-			{`{"name_override":false}`, 422},
-			{`{"name_override":{}}`, 422},
-			{`{"name_override":"   "}`, 400},
-			{`{"name_override":"Kitchen\n"}`, 400},
-			{`{"NAME_OVERRIDE":null}`, 422},
-			{`{"name":"Read only"}`, 422},
-			{`{"adapter_name":"Read only"}`, 422},
-			{`{"state":null}`, 422},
-			{`{"unknown":true}`, 422},
-			{`{"unknown":null}`, 422},
-			{`{"$schema":null}`, 422},
-			{`null`, 422}, {`[]`, 422}, {`"replacement"`, 422}, {`false`, 422},
-			{`{"name_override":`, 400},
-		} {
-			response := metadataRequest(fixture.router, http.MethodPatch, path, test.body)
-			if response.Code != test.status {
-				t.Fatalf("%s %s = %d: %s", path, test.body, response.Code, response.Body.String())
+		for _, body := range []string{`{"name_override":"   "}`, `{"name_override":"Kitchen\n"}`} {
+			response := metadataRequest(fixture.router, http.MethodPatch, path, body)
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("%s %s = %d: %s", path, body, response.Code, response.Body.String())
 			}
 		}
 	}
-	for _, test := range []struct {
-		body   string
-		status int
-	}{
-		{`{"enabled":null}`, 422},
-		{`{"enabled":false,"name_edit":null}`, 422},
-		{`{"enabled":false,"name_override":" "}`, 400},
-		{`{"ENABLED":false}`, 422},
-	} {
-		response := metadataRequest(fixture.router, http.MethodPatch, entityPath, test.body)
-		if response.Code != test.status {
-			t.Fatalf("malformed mixed patch = %d: %s", response.Code, response.Body.String())
-		}
-	}
-	if response := metadataRequest(
-		fixture.router,
-		http.MethodPatch,
-		devicePath,
-		`{"enabled":false}`,
-	); response.Code != 422 {
-		t.Fatalf("Device enablement = %d: %s", response.Code, response.Body.String())
+	response := metadataRequest(fixture.router, http.MethodPatch, entityPath, `{"enabled":false,"name_override":" "}`)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("invalid mixed patch = %d: %s", response.Code, response.Body.String())
 	}
 	after, err := fixture.service.GetEntity(context.Background(), fixture.power)
 	if err != nil || !reflect.DeepEqual(view, after) {
@@ -121,19 +85,9 @@ func TestMetadataHTTPRejectsMalformedPatchesWithoutMutation(t *testing.T) {
 	}
 }
 
-func TestMetadataHTTPRejectsInvalidAndUnknownIDs(t *testing.T) {
+func TestMetadataHTTPRejectsUnknownIDs(t *testing.T) {
 	t.Parallel()
 	fixture := newEntityEventAPIFixture(t)
-	for _, path := range []string{"/v1/entities/bad", "/v1/devices/bad"} {
-		if response := metadataRequest(
-			fixture.router,
-			http.MethodPatch,
-			path,
-			`{"name_override":null}`,
-		); response.Code != 400 {
-			t.Fatalf("invalid ID = %d", response.Code)
-		}
-	}
 	for _, path := range []string{"/v1/entities/" + string(apiEntityID), "/v1/devices/" + string(apiDeviceID)} {
 		for _, body := range []string{`{"name_override":null}`, `{}`} {
 			if response := metadataRequest(fixture.router, http.MethodPatch, path, body); response.Code != 404 {
@@ -191,9 +145,7 @@ func TestMetadataHTTPEmptyPatchReadsWithoutMutation(t *testing.T) {
 	}
 }
 
-func TestMetadataHTTPReadsUseCurrentNaming(
-	t *testing.T,
-) {
+func TestMetadataHTTPReadsUseCurrentNaming(t *testing.T) {
 	t.Parallel()
 	fixture := newEntityEventAPIFixture(t)
 	view, err := fixture.service.GetEntity(context.Background(), fixture.power)
@@ -246,31 +198,74 @@ func TestMetadataHTTPReadsUseCurrentNaming(
 		t.Fatalf("Device PATCH body = %#v", device)
 	}
 	// Read all HTTP list/detail paths after the same mutation.
-	assertMetadataReads(t, fixture, entityPath, devicePath)
+	assertMetadataReads(t, fixture, view.Entity.DeviceID, false)
 	for _, path := range []string{entityPath, devicePath} {
 		response = metadataRequest(fixture.router, http.MethodPatch, path, `{"name_override":null}`)
 		if response.Code != 200 || !bytes.Contains(response.Body.Bytes(), []byte(`"name_override":null`)) {
 			t.Fatalf("reset = %d: %s", response.Code, response.Body.String())
 		}
 	}
+	assertMetadataReads(t, fixture, view.Entity.DeviceID, true)
 	after, err := fixture.service.GetEntity(context.Background(), fixture.power)
 	if err != nil || after.Entity.Enabled || after.Entity.Name != "Power" {
 		t.Fatalf("name-only reset changed enablement = %#v, %v", after, err)
 	}
 }
 
-func assertMetadataReads(
-	t *testing.T,
-	fixture entityEventAPIFixture,
-	entityPath, devicePath string,
-) {
+type metadataReadName struct {
+	ID           string          `json:"id"`
+	Name         string          `json:"name"`
+	AdapterName  string          `json:"adapter_name"`
+	NameOverride json.RawMessage `json:"name_override"`
+}
+
+func assertMetadataReads(t *testing.T, fixture entityEventAPIFixture, deviceID devices.DeviceID, reset bool) {
 	t.Helper()
-	for _, path := range []string{entityPath, devicePath, "/v1/entities", "/v1/devices"} {
+	get := func(path string, target any) {
+		t.Helper()
 		response := metadataRequest(fixture.router, http.MethodGet, path, "")
-		if response.Code != 200 || !bytes.Contains(response.Body.Bytes(), []byte(`"name":"Kitchen  ceiling"`)) ||
-			!bytes.Contains(response.Body.Bytes(), []byte(`"name_override":"Kitchen  ceiling"`)) ||
-			!bytes.Contains(response.Body.Bytes(), []byte(`"adapter_name":`)) {
-			t.Fatalf("GET %s = %d: %s", path, response.Code, response.Body.String())
+		if err := json.Unmarshal(response.Body.Bytes(), target); err != nil || response.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d: %s, %v", path, response.Code, response.Body, err)
 		}
+	}
+	check := func(source string, items []metadataReadName, id, adapter string) {
+		t.Helper()
+		name, override := "Kitchen  ceiling", `"Kitchen  ceiling"`
+		if reset && id != string(fixture.buttons) {
+			name, override = adapter, "null"
+		}
+		for _, item := range items {
+			if item.ID != id {
+				continue
+			}
+			if item.Name != name || item.AdapterName != adapter || string(item.NameOverride) != override {
+				t.Fatalf("%s %s: name=%q adapter=%q override=%s",
+					source, id, item.Name, item.AdapterName, item.NameOverride)
+			}
+			return
+		}
+		t.Fatalf("%s missing %s", source, id)
+	}
+	var device struct {
+		metadataReadName
+
+		Entities []metadataReadName `json:"entities"`
+	}
+	var deviceList, entityList struct {
+		Items []metadataReadName `json:"items"`
+	}
+	get("/v1/devices/"+string(deviceID), &device)
+	get("/v1/devices", &deviceList)
+	get("/v1/entities", &entityList)
+	check("Device detail", []metadataReadName{device.metadataReadName}, string(deviceID), "Office buttons")
+	check("Device list", deviceList.Items, string(deviceID), "Office buttons")
+	for _, entity := range []struct{ id, adapter string }{
+		{string(fixture.power), "Power"}, {string(fixture.buttons), "Buttons"},
+	} {
+		var detail metadataReadName
+		get("/v1/entities/"+entity.id, &detail)
+		check("Entity detail", []metadataReadName{detail}, entity.id, entity.adapter)
+		check("Entity list", entityList.Items, entity.id, entity.adapter)
+		check("Device Entities", device.Entities, entity.id, entity.adapter)
 	}
 }

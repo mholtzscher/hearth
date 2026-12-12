@@ -83,53 +83,50 @@ func TestGetEntityArtworkWildcardStillNeedsArtwork(t *testing.T) {
 	}
 }
 
-func TestEtagMatchesOnlyAWholeWildcard(t *testing.T) {
-	t.Parallel()
-	if etagMatches(`"stale", *`, `"0123456789abcdef"`) {
-		t.Fatal("a wildcard inside a list matched")
-	}
-}
-
 func TestGetEntityArtworkFetchesWhenTheETagChanged(t *testing.T) {
 	t.Parallel()
 	stub := &stubDevices{
 		artworkETag: func(context.Context, devices.EntityID) (string, error) { return "fedcba9876543210", nil },
 		fetchArtwork: func(context.Context, devices.EntityID) (devices.Artwork, error) {
-			return devices.Artwork{ContentType: "image/jpeg", Data: []byte(artworkJPEG), ETag: "fedcba9876543210"}, nil
+			return devices.Artwork{ContentType: "image/jpeg", Data: []byte(artworkJPEG), ETag: "abcd1234abcd1234"}, nil
 		},
 	}
 	router, _ := testAPI(t, stub)
-	if response := artworkRequest(router, `"0123456789abcdef"`); response.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 for a stale ETag", response.Code)
+	for _, header := range []string{`"0123456789abcdef"`, `"stale", *`} {
+		response := artworkRequest(router, header)
+		if response.Code != http.StatusOK || response.Body.String() != artworkJPEG ||
+			response.Header().Get("ETag") != `"abcd1234abcd1234"` {
+			t.Fatalf("If-None-Match %s: status = %d, headers %v, body %q", header, response.Code,
+				response.Header(), response.Body.String())
+		}
 	}
 }
 
 func TestGetEntityArtworkMapsErrors(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		err  error
-		want int
+		name   string
+		err    error
+		want   int
+		detail string
 	}{
-		{name: "not found", err: devices.ErrArtworkNotFound, want: http.StatusNotFound},
-		{name: "unavailable", err: devices.ErrArtworkUnavailable, want: http.StatusBadGateway},
-		{name: "timeout", err: devices.ErrArtworkTimeout, want: http.StatusGatewayTimeout},
-		{name: "internal", err: errors.New("database closed"), want: http.StatusInternalServerError},
+		{"not found", devices.ErrArtworkNotFound, http.StatusNotFound, "artwork not found"},
+		{"unavailable", devices.ErrArtworkUnavailable, http.StatusBadGateway, "artwork unavailable"},
+		{"timeout", devices.ErrArtworkTimeout, http.StatusGatewayTimeout, "artwork fetch timed out"},
+		{"internal", errors.New("database closed"), http.StatusInternalServerError, "internal error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			stub := &stubDevices{
+			const path = "/v1/entities/{entity_id}/artwork"
+			router, api := testAPI(t, &stubDevices{
 				fetchArtwork: func(context.Context, devices.EntityID) (devices.Artwork, error) { return devices.Artwork{}, tc.err },
-				artworkETag:  func(context.Context, devices.EntityID) (string, error) { return "", tc.err },
-			}
-			router, _ := testAPI(t, stub)
-			for _, ifNoneMatch := range []string{"", `"0123456789abcdef"`} {
-				response := artworkRequest(router, ifNoneMatch)
-				if response.Code != tc.want || response.Header().Get("Content-Type") != "application/problem+json" {
-					t.Fatalf("If-None-Match %q: status = %d, type %q", ifNoneMatch, response.Code,
-						response.Header().Get("Content-Type"))
-				}
-			}
+			})
+			assertReadProblem(t, api, artworkRequest(router, ""), path, tc.want, tc.detail)
+
+			router, api = testAPI(t, &stubDevices{
+				artworkETag: func(context.Context, devices.EntityID) (string, error) { return "", tc.err },
+			})
+			assertReadProblem(t, api, artworkRequest(router, `"0123456789abcdef"`), path, tc.want, tc.detail)
 		})
 	}
 }

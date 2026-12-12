@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -27,9 +28,13 @@ const (
 )
 
 func historyPost(router http.Handler, body string) *httptest.ResponseRecorder {
+	return historyPostWithQuery(router, body, "")
+}
+
+func historyPostWithQuery(router http.Handler, body, query string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(
 		http.MethodPost,
-		"/v1/entities/"+string(apiEntityID)+"/state/history",
+		"/v1/entities/"+string(apiEntityID)+"/state/history"+query,
 		strings.NewReader(body),
 	)
 	req.Header.Set("Content-Type", "application/json")
@@ -270,13 +275,23 @@ func TestHistoryQueryNormalizesExplicitOffsetsToUTC(t *testing.T) {
 	require.True(t, called)
 }
 
+const (
+	historySummaryEnvelope = `"kind":"summary","entity_id":"ent_01890f47-7a6b-7c4d-8e9f-0123456789ab",` +
+		`"range":{"from":"2026-11-01T09:00:00Z","to":"2026-11-01T10:00:00Z"},"time_axis":"observed_at",` +
+		`"coverage":{"basis":"retained_observations","completeness":"unverified"}`
+	historySummaryJSON = `{` + historySummaryEnvelope +
+		`,"canonical":{"unit":"mCel","metrics":{"min":9007199254740993,"mean":null}},` +
+		`"display":{"unit":"Cel","label":"°C","fraction_digits":1,"metrics":{"min":9007199254740.992,"mean":null}}}`
+	historyBucketsJSON = `{` + historySummaryEnvelope + `,"bucket":{"duration":"1h0m0s","alignment":"range_start"},` +
+		`"buckets":[{"range":{"from":"2026-11-01T09:00:00Z","to":"2026-11-01T10:00:00Z"},` +
+		`"canonical":{"unit":"mCel","metrics":{"min":null}},` +
+		`"display":{"unit":"Cel","label":"°C","fraction_digits":1,"metrics":{"min":null}}}]}`
+)
+
 func TestHistoryQuerySummaryWireVariants(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
 	window := devices.HistoryRange{From: start, To: start.Add(time.Hour)}
-	const envelope = `"kind":"summary","entity_id":"ent_01890f47-7a6b-7c4d-8e9f-0123456789ab",` +
-		`"range":{"from":"2026-11-01T09:00:00Z","to":"2026-11-01T10:00:00Z"},"time_axis":"observed_at",` +
-		`"coverage":{"basis":"retained_observations","completeness":"unverified"}`
 	for _, tc := range []struct {
 		name string
 		data devices.HistoryResult
@@ -287,8 +302,7 @@ func TestHistoryQuerySummaryWireVariants(t *testing.T) {
 			data: devices.HistorySummaryResult{Metrics: devices.HistoryMetricValues{
 				"min": json.RawMessage(`9007199254740993`), "mean": json.RawMessage(`null`),
 			}},
-			want: `{` + envelope + `,"canonical":{"unit":"mCel","metrics":{"min":9007199254740993,"mean":null}},` +
-				`"display":{"unit":"Cel","label":"°C","fraction_digits":1,"metrics":{"min":9007199254740.992,"mean":null}}}`,
+			want: historySummaryJSON,
 		},
 		{
 			name: "buckets",
@@ -298,17 +312,14 @@ func TestHistoryQuerySummaryWireVariants(t *testing.T) {
 					Range: window, Metrics: devices.HistoryMetricValues{"min": json.RawMessage(`null`)},
 				}},
 			},
-			want: `{` + envelope + `,"bucket":{"duration":"1h0m0s","alignment":"range_start"},` +
-				`"buckets":[{"range":{"from":"2026-11-01T09:00:00Z","to":"2026-11-01T10:00:00Z"},` +
-				`"canonical":{"unit":"mCel","metrics":{"min":null}},` +
-				`"display":{"unit":"Cel","label":"°C","fraction_digits":1,"metrics":{"min":null}}}]}`,
+			want: historyBucketsJSON,
 		},
 		{
 			name: "empty buckets",
 			data: devices.HistoryBucketedSummaryResult{
 				Bucket: devices.HistoryBucket{Duration: time.Hour, Alignment: "range_start"},
 			},
-			want: `{` + envelope + `,"bucket":{"duration":"1h0m0s","alignment":"range_start"},"buckets":[]}`,
+			want: `{` + historySummaryEnvelope + `,"bucket":{"duration":"1h0m0s","alignment":"range_start"},"buckets":[]}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -363,55 +374,102 @@ func TestHistoryQueryProjectsAfterAggregation(t *testing.T) {
 		},
 	}
 	router, _ := testAPI(t, stub)
-	body := strings.Replace(historyRequestBody, `"select_field":""`, `"select_field":"/x"`, 1)
-	for _, tc := range []struct{ query, value, unit string }{{"", `"min":0.1`, `"unit":"1"`}, {"?units=canonical", `"min":1000`, `"unit":"10*-4"`}} {
-		req := httptest.NewRequest(
-			http.MethodPost,
-			"/v1/entities/"+string(apiEntityID)+"/state/history"+tc.query,
-			strings.NewReader(body),
-		)
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, req)
+	const body = `{` + historyRangeJSON + `,"select_field":"/x","result":{"kind":"summary",` +
+		`"metrics":{"min":{"operation":"min"},"mean":{"operation":"sample_mean"}}}}`
+	var baseline string
+	for _, query := range []string{"", "?units=canonical", "?units=private_sentinel"} {
+		rec := historyPostWithQuery(router, body, query)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		require.Contains(t, rec.Body.String(), tc.value)
-		require.Contains(t, rec.Body.String(), tc.unit)
-		require.Contains(t, rec.Body.String(), `"mean":null`)
+		require.NotContains(t, rec.Body.String(), "private_sentinel")
+		if query == "" {
+			var got pairedHistorySummary
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+			require.Equal(t, "10*-4", got.Canonical.Unit)
+			require.Equal(t, "1", got.Display.Unit)
+			require.Equal(t, map[string]json.RawMessage{
+				"min": []byte("1000"), "mean": []byte("null"),
+			}, got.Canonical.Metrics)
+			require.Equal(t, map[string]json.RawMessage{
+				"min": []byte("0.1"), "mean": []byte("null"),
+			}, got.Display.Metrics)
+			baseline = rec.Body.String()
+		} else {
+			require.JSONEq(t, baseline, rec.Body.String())
+		}
 	}
-	req := httptest.NewRequest(
-		http.MethodPost,
-		"/v1/entities/"+string(apiEntityID)+"/state/history?units=private_sentinel",
-		strings.NewReader(body),
-	)
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Contains(t, rec.Body.String(), `"canonical":{"unit":"10*-4"`)
-	require.Contains(t, rec.Body.String(), `"display":{"unit":"1"`)
-	require.NotContains(t, rec.Body.String(), "private_sentinel")
 }
 
 func TestHistoryQueryPublishedSchemaRejectsContradictoryResults(t *testing.T) {
 	t.Parallel()
 	_, api := testAPI(t, &stubDevices{})
 	schema := historyPublishedSchema(t, api, "responses/200/content/application~1json/schema")
-	const envelope = `"kind":"summary","entity_id":"x",` +
-		`"range":{"from":"2026-11-01T09:00:00Z","to":"2026-11-01T10:00:00Z"},"time_axis":"observed_at"`
-	for _, body := range []string{
-		`{` + envelope + `,"coverage":{"basis":"retained_observations","completeness":"unverified"},` +
-			`"quantity":{"unit":"mCel","label":"mCel","fraction_digits":0},"metrics":{"min":1}}`,
-		`{` + envelope + `,"coverage":{"basis":"retained_observations","completeness":"unverified"},` +
-			`"metrics":{},"bucket":{"duration":"1h","alignment":"range_start"},"buckets":[]}`,
-		`{"kind":"timeline",` + envelope[len(`"kind":"summary",`):] +
-			`,"coverage":{"basis":"retained_observations","completeness":"unverified"},"intervals":[]}`,
-		`{` + envelope + `,"coverage":{"basis":"retained_observations","completeness":"unverified",` +
-			`"seed_available":false,"inferred_known_seconds":0,"unknown_seconds":3600},"metrics":{}}`,
-	} {
+	valid := func(body string) map[string]any {
+		t.Helper()
 		value, err := jsonschema.UnmarshalJSON(strings.NewReader(body))
 		require.NoError(t, err)
-		require.Error(t, schema.Validate(value), "schema accepted %s", body)
+		require.NoError(t, schema.Validate(value))
+		return value.(map[string]any)
 	}
+	summary := valid(historySummaryJSON)
+	bucketed := valid(historyBucketsJSON)
+	for _, key := range []string{"canonical", "display"} {
+		missing := maps.Clone(summary)
+		delete(missing, key)
+		require.Error(t, schema.Validate(missing), "accepted summary without %s", key)
+		extra := maps.Clone(bucketed)
+		extra[key] = summary[key]
+		require.Error(t, schema.Validate(extra), "accepted bucketed result with top-level %s", key)
+	}
+	for key, value := range map[string]any{
+		"kind":      "timeline",
+		"intervals": []any{},
+		"quantity":  map[string]any{"unit": "mCel", "label": "mCel", "fraction_digits": 0},
+		"metrics":   map[string]any{"min": 1},
+		"bucket":    bucketed["bucket"],
+		"buckets":   bucketed["buckets"],
+	} {
+		mutated := maps.Clone(summary)
+		mutated[key] = value
+		require.Error(t, schema.Validate(mutated), "accepted summary with %s", key)
+	}
+	for key, value := range map[string]any{"seed_available": false, "inferred_known_seconds": 0, "unknown_seconds": 3600} {
+		mutated := maps.Clone(summary)
+		coverage := maps.Clone(summary["coverage"].(map[string]any))
+		coverage[key] = value
+		mutated["coverage"] = coverage
+		require.Error(t, schema.Validate(mutated), "accepted coverage with %s", key)
+	}
+	bucketed["canonical"], bucketed["display"] = summary["canonical"], summary["display"]
+	require.Error(t, schema.Validate(bucketed), "accepted both bucketed and unbucketed metrics")
+}
+
+func requireQueryProblem(
+	t *testing.T, api huma.API, path string, rec *httptest.ResponseRecorder, status int, code, field string,
+) {
+	t.Helper()
+	require.Equal(t, status, rec.Code, rec.Body.String())
+	require.Equal(t, "application/problem+json", rec.Header().Get("Content-Type"))
+	require.NotContains(t, rec.Body.String(), "private")
+	value, err := jsonschema.UnmarshalJSON(strings.NewReader(rec.Body.String()))
+	require.NoError(t, err)
+	require.NoError(t, deviceErrorSchema(t, api, path, http.MethodPost, status).Validate(value))
+	detail := map[int]string{
+		404: "Entity not found.",
+		422: "History query failed.",
+		500: "Internal error.",
+		503: "Query canceled.",
+	}[status]
+	if status == 422 && strings.HasSuffix(path, "/changes") {
+		detail = "State change query failed."
+	}
+	var got historyProblemError
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Equal(t, code, got.Code)
+	want := huma.ErrorModel{Title: http.StatusText(status), Status: status, Detail: detail}
+	if field != "" {
+		want.Errors = []*huma.ErrorDetail{{Location: "body." + field, Message: "Invalid query field."}}
+	}
+	require.Equal(t, want, got.ErrorModel)
 }
 
 func TestHistoryQueryErrorClassification(t *testing.T) {
@@ -434,46 +492,46 @@ func TestHistoryQueryErrorClassification(t *testing.T) {
 	} {
 		t.Run(tc.code+"/"+tc.field, func(t *testing.T) {
 			t.Parallel()
-			router, _ := testAPI(t, &stubDevices{
+			router, api := testAPI(t, &stubDevices{
 				queryHistory: func(context.Context, devices.HistoryQuery) (devices.HistoryQueryResult, error) {
 					return devices.HistoryQueryResult{}, fmt.Errorf("private-state: %w", tc.err)
 				},
 			})
 			rec := historyPost(router, historyRequestBody)
-			require.Equal(t, tc.status, rec.Code)
-			var got historyProblemError
-			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
-			require.Equal(t, tc.code, got.Code)
-			if tc.field == "" {
-				require.Empty(t, got.Errors)
-			} else {
-				require.Len(t, got.Errors, 1)
-				require.Equal(t, "body."+tc.field, got.Errors[0].Location)
-				require.Nil(t, got.Errors[0].Value)
-			}
-			require.NotContains(t, rec.Body.String(), "private")
+			requireQueryProblem(t, api, "/v1/entities/{entity_id}/state/history", rec, tc.status, tc.code, tc.field)
 			require.NotContains(t, rec.Body.String(), "sentinel_secret")
+			require.NotContains(t, rec.Body.String(), "expression_type")
 		})
 	}
 }
 
 func TestHistoryQueryCallerCancellation(t *testing.T) {
 	t.Parallel()
-	router, _ := testAPI(t, &stubDevices{
+	var serviceContextErr error
+	router, api := testAPI(t, &stubDevices{
 		queryHistory: func(ctx context.Context, _ devices.HistoryQuery) (devices.HistoryQueryResult, error) {
-			return devices.HistoryQueryResult{}, fmt.Errorf("private: %w", ctx.Err())
+			serviceContextErr = ctx.Err()
+			return devices.HistoryQueryResult{}, fmt.Errorf("private: %w", context.Canceled)
 		},
 	})
+	const path = "/v1/entities/{entity_id}/state/history"
+	live := historyPost(router, historyRequestBody)
+	require.NoError(t, serviceContextErr)
+	requireQueryProblem(t, api, path, live, http.StatusInternalServerError, "internal_error", "")
+	canceled := canceledQueryPost(router, "/state/history", historyRequestBody)
+	require.ErrorIs(t, serviceContextErr, context.Canceled)
+	requireQueryProblem(t, api, path, canceled, http.StatusServiceUnavailable, "query_canceled", "")
+}
+
+func canceledQueryPost(router http.Handler, suffix, body string) *httptest.ResponseRecorder {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	request := httptest.NewRequest(http.MethodPost, "/v1/entities/"+string(apiEntityID)+"/state/history",
-		strings.NewReader(historyRequestBody)).WithContext(ctx)
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/entities/"+string(apiEntityID)+suffix,
+		strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, request)
-	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
-	require.Contains(t, rec.Body.String(), "query_canceled")
-	require.NotContains(t, rec.Body.String(), "private")
+	return rec
 }
 
 func TestHistoryQueryExactEncodedResultLimit(t *testing.T) {
@@ -543,10 +601,7 @@ func TestHistoryQueryMediaTypeAndRequestSize(t *testing.T) {
 		})
 	}
 	router, _ := testAPI(t, &stubDevices{})
-	rec := historyPost(router, strings.Repeat(" ", 1024*1024)+historyRequestBody)
-	require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
-	require.NotContains(t, rec.Body.String(), historyRequestBody)
-	rec = historyPost(router, strings.Replace(historyRequestBody, `"range"`, `"range":{},"range"`, 1))
+	rec := historyPost(router, strings.Replace(historyRequestBody, `"range"`, `"range":{},"range"`, 1))
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 }
 
@@ -563,6 +618,7 @@ func TestHistoryQueryRequestSizeBoundary(t *testing.T) {
 				require.True(t, called)
 			} else {
 				require.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+				require.NotContains(t, rec.Body.String(), historyRequestBody)
 				require.False(t, called)
 			}
 		})

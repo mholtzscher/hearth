@@ -2,7 +2,7 @@ package mcpapi //nolint:testpackage // Exercises shared input decoding through t
 
 import (
 	"context"
-	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/mholtzscher/hearth/internal/modules/devices"
@@ -21,13 +21,8 @@ func TestOptionalIDNullRejectionsCarryFieldCodes(t *testing.T) {
 			// Any service call panics; null cannot become an omitted filter.
 			Register(server, &stubDevices{}, testPresenter())
 			result := callWire(t, server.HTTPHandler(), test.tool, test.arguments)
-			var failure struct {
-				Code    string `json:"failure_code"`
-				Message string `json:"message"`
-			}
-			if !result.IsError || len(result.Content) != 1 || string(result.Structured) != result.Content[0].Text ||
-				json.Unmarshal(result.Structured, &failure) != nil || failure.Code != test.code ||
-				failure.Message != test.message {
+			failure := failureOf(t, result)
+			if failure.Code != test.code || failure.Message != test.message {
 				t.Fatalf("rejection=%+v, want %q / %q", result, test.code, test.message)
 			}
 		})
@@ -48,52 +43,16 @@ func TestTypeMismatchRejectionsIdentifyFields(t *testing.T) {
 			// Every service call panics; type mismatches must stop at the boundary.
 			Register(server, &stubDevices{}, testPresenter())
 			result := callWire(t, server.HTTPHandler(), test.tool, test.arguments)
-			var failure struct {
-				Code        string `json:"failure_code"`
-				Diagnostics []struct {
-					Code string `json:"code"`
-					Path string `json:"path"`
-				} `json:"diagnostics"`
+			failure := failureOf(t, result)
+			if strings.Contains(result.Content[0].Text, "PRIVATE-value") {
+				t.Fatalf("unexpected rejection content: %+v", result)
 			}
-			if !result.IsError || json.Unmarshal(result.Structured, &failure) != nil ||
-				failure.Code != "invalid_arguments" {
-				t.Fatalf("unexpected failure: %+v", result)
+			if failure.Code != "invalid_arguments" || failure.Message == "" {
+				t.Fatalf("failure = %+v, want invalid_arguments and a nonempty message", failure)
 			}
 			if len(failure.Diagnostics) != 1 || failure.Diagnostics[0].Code != "type_mismatch" ||
 				failure.Diagnostics[0].Path != test.path {
 				t.Fatalf("diagnostics=%+v, want type_mismatch at %s", failure.Diagnostics, test.path)
-			}
-		})
-	}
-}
-
-func TestOptionalIDFilterOmissionRemainsUnfiltered(t *testing.T) {
-	t.Parallel()
-	for _, tool := range []string{"list_entities", "list_commands"} {
-		t.Run(tool, func(t *testing.T) {
-			t.Parallel()
-			calls := 0
-			service := &stubDevices{
-				listEntities: func(_ context.Context, params devices.ListEntitiesParams) (devices.Page[devices.EntityWithState], error) {
-					calls++
-					if params.DeviceID != nil || params.Limit != 50 {
-						t.Fatalf("changed omitted-filter query: %+v", params)
-					}
-					return devices.Page[devices.EntityWithState]{}, nil
-				},
-				listCommands: func(_ context.Context, params devices.ListCommandsParams) (devices.Page[devices.CommandRecord], error) {
-					calls++
-					if params.EntityID != nil || params.Limit != 50 {
-						t.Fatalf("changed omitted-filter query: %+v", params)
-					}
-					return devices.Page[devices.CommandRecord]{}, nil
-				},
-			}
-			server := mcptools.New(mcptools.Config{Name: "test", Version: "1.0.0"})
-			Register(server, service, testPresenter())
-			assertWireJSON(t, callWire(t, server.HTTPHandler(), tool, `{}`), `{"items":[]}`)
-			if calls != 1 {
-				t.Fatalf("service calls=%d, want=1", calls)
 			}
 		})
 	}
@@ -115,7 +74,7 @@ func TestPageLimitExactIntegerSpellings(t *testing.T) {
 			) (devices.Page[devices.EntityWithState], error) {
 				calls++
 				if params.Limit != 1 {
-					t.Fatalf("limit = %d, want 1", params.Limit)
+					t.Errorf("limit = %d, want 1", params.Limit)
 				}
 				return devices.Page[devices.EntityWithState]{}, nil
 			}}

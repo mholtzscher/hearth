@@ -89,7 +89,7 @@ func TestMCPEntityToolsTranslateToServiceCalls(t *testing.T) {
 	t.Parallel()
 	var listParams devices.ListEntitiesParams
 	var requestedEntityID devices.EntityID
-	var enabled bool
+	var patchedIDs []devices.EntityID
 	var commandInput devices.CommandInput
 	stub := &stubDevices{
 		listEntities: func(
@@ -110,14 +110,14 @@ func TestMCPEntityToolsTranslateToServiceCalls(t *testing.T) {
 			entityID devices.EntityID,
 			patch devices.EntityPatch,
 		) (devices.EntityWithState, error) {
-			if patch.Enabled == nil || patch.NameEdit != nil {
+			if patch.Enabled == nil || *patch.Enabled || patch.NameEdit != nil {
 				t.Errorf("update_entity patch = %+v", patch)
 				return devices.EntityWithState{}, errors.New("unexpected patch")
 			}
-			requestedEntityID = entityID
-			enabled = *patch.Enabled
+			patchedIDs = append(patchedIDs, entityID)
 			view := apiEntityWithState(nil)
-			view.Entity.Enabled = enabled
+			view.Entity.ID = entityID
+			view.Entity.Enabled = *patch.Enabled
 			return view, nil
 		},
 		executeCommand: func(_ context.Context, input devices.CommandInput) (devices.CommandResult, error) {
@@ -155,13 +155,17 @@ func TestMCPEntityToolsTranslateToServiceCalls(t *testing.T) {
 		t.Fatalf("GetEntity ID = %q", requestedEntityID)
 	}
 
+	const patchID = devices.EntityID("ent_01890f47-7a6b-7c4d-8e9f-0123456789ac")
 	patched := mcpCallTool(t, session, "update_entity", map[string]any{
-		"entity_id": string(apiEntityID), "enabled": false,
+		"entity_id": string(patchID), "enabled": false,
 	})
-	var updated EntityReceipt
+	var updated map[string]any
 	mcpBody(t, patched, &updated)
-	if updated.EntityID != string(apiEntityID) || enabled || requestedEntityID != apiEntityID {
-		t.Fatalf("update_entity body = %#v, enabled = %v", updated, enabled)
+	if len(patchedIDs) != 1 || patchedIDs[0] != patchID {
+		t.Fatalf("PatchEntity IDs = %v, want [%s]", patchedIDs, patchID)
+	}
+	if updated["entity_id"] != string(patchID) || updated["enabled"] != false {
+		t.Fatalf("update_entity body = %#v", updated)
 	}
 
 	executed := mcpCallTool(t, session, "execute_entity_command", map[string]any{
@@ -433,8 +437,6 @@ func TestMCPRejectsMalformedArgumentsBeforeTheService(t *testing.T) {
 		code      string
 	}{
 		{"malformed entity ID", "get_entity", map[string]any{"entity_id": "not-an-id"}, "invalid_entity_id"},
-		{"null optional device ID", "list_entities", map[string]any{"device_id": nil}, "invalid_device_id"},
-		{"null optional entity ID", "list_commands", map[string]any{"entity_id": nil}, "invalid_entity_id"},
 		{
 			"malformed entity ID in a command",
 			"execute_entity_command",
@@ -474,7 +476,6 @@ func TestMCPRejectsMalformedArgumentsBeforeTheService(t *testing.T) {
 			"unknown argument", "get_entity", map[string]any{"entity_id": string(apiEntityID), "verbose": true},
 			"invalid_arguments",
 		},
-		{"wrong argument type", "list_entities", map[string]any{"cursor": 5}, "invalid_arguments"},
 		{
 			"reserved command identity",
 			"execute_entity_command",
@@ -492,7 +493,8 @@ func TestMCPRejectsMalformedArgumentsBeforeTheService(t *testing.T) {
 			session := mcpSession(t, &stubDevices{})
 			result := mcpCallTool(t, session, test.tool, test.arguments)
 			fields := mcpFailureFields(t, result)
-			if fields["failure_code"] != test.code || fields["message"] == "" {
+			message, _ := fields["message"].(string)
+			if fields["failure_code"] != test.code || message == "" {
 				t.Fatalf("%s failure = %#v, want code %q and a message", test.tool, fields, test.code)
 			}
 		})
@@ -558,13 +560,13 @@ func TestMCPMapsReadFailuresToStableFailureCodes(t *testing.T) {
 			"list_entities", map[string]any{"cursor": "not-a-cursor"}, "invalid_request",
 		},
 		{
-			"internal failure",
-			&stubDevices{getEntity: func(context.Context, devices.EntityID) (devices.EntityWithState, error) {
-				return devices.EntityWithState{}, unavailable
+			"command collection unavailable",
+			&stubDevices{listCommands: func(
+				context.Context, devices.ListCommandsParams,
+			) (devices.Page[devices.CommandRecord], error) {
+				return devices.Page[devices.CommandRecord]{}, unavailable
 			}},
-			"get_entity",
-			map[string]any{"entity_id": string(apiEntityID)},
-			"internal_error",
+			"list_commands", map[string]any{}, "internal_error",
 		},
 	}
 	for _, test := range tests {
@@ -584,20 +586,24 @@ func TestMCPMapsReadFailuresToStableFailureCodes(t *testing.T) {
 // outcome crosses as the durable Command failure code.
 func TestMCPMapsEveryCommandFailureToItsDurableCode(t *testing.T) {
 	t.Parallel()
+	execution := func(err error) error {
+		return &devices.CommandExecutionError{CommandID: apiCommandID, Err: err}
+	}
 	tests := []struct {
-		name  string
-		cause error
-		code  string
+		name   string
+		cause  error
+		code   string
+		status string
 	}{
-		{"disabled Entity", devices.ErrEntityDisabled, "entity_disabled"},
-		{"unhealthy Adapter", adapters.ErrAdapterUnhealthy, "adapter_unhealthy"},
-		{"unavailable Entity", devices.ErrEntityUnavailable, "entity_unavailable"},
-		{"upstream rejection", devices.ErrUpstreamRejected, "upstream_rejected"},
-		{"outcome timeout", devices.ErrOutcomeTimeout, "outcome_timeout"},
-		{"closed Command admission", devices.ErrCommandUnavailable, "command_unavailable"},
-		{"invalid Command", devices.ErrInvalidCommand, "invalid_request"},
-		{"unknown Entity", devices.ErrEntityNotFound, "entity_not_found"},
-		{"internal failure", errors.New("SQLite unavailable"), "internal_error"},
+		{"disabled Entity", execution(devices.ErrEntityDisabled), "entity_disabled", "entity_disabled"},
+		{"unhealthy Adapter", execution(adapters.ErrAdapterUnhealthy), "adapter_unhealthy", "adapter_unhealthy"},
+		{"unavailable Entity", execution(devices.ErrEntityUnavailable), "entity_unavailable", "entity_unavailable"},
+		{"upstream rejection", execution(devices.ErrUpstreamRejected), "upstream_rejected", "rejected"},
+		{"outcome timeout", execution(devices.ErrOutcomeTimeout), "outcome_timeout", "outcome_timeout"},
+		{"closed Command admission", devices.ErrCommandUnavailable, "command_unavailable", ""},
+		{"invalid Command", devices.ErrInvalidCommand, "invalid_request", ""},
+		{"unknown Entity", devices.ErrEntityNotFound, "entity_not_found", ""},
+		{"internal failure", execution(errors.New("SQLite unavailable")), "internal_error", ""},
 	}
 	arguments := map[string]any{
 		"entity_id": string(apiEntityID), "operation": "set", "parameters": map[string]any{"value": true},
@@ -609,14 +615,24 @@ func TestMCPMapsEveryCommandFailureToItsDurableCode(t *testing.T) {
 				context.Context,
 				devices.CommandInput,
 			) (devices.CommandResult, error) {
-				return devices.CommandResult{}, &devices.CommandExecutionError{
-					CommandID: apiCommandID, Err: test.cause,
-				}
+				return devices.CommandResult{}, test.cause
 			}})
 			result := mcpCallTool(t, session, "execute_entity_command", arguments)
 			fields := mcpFailureFields(t, result)
 			if fields["failure_code"] != test.code {
 				t.Fatalf("failure %v error = %#v, want the %q code", test.cause, fields, test.code)
+			}
+			if test.status == "" {
+				_, hasID := fields["command_id"]
+				_, hasStatus := fields["status"]
+				if hasID || hasStatus {
+					t.Fatalf("unexpected Command details: %#v", fields)
+				}
+			} else if fields["status"] != test.status || fields["command_id"] != string(apiCommandID) {
+				t.Fatalf("failure = %#v, want status %q and command %s", fields, test.status, apiCommandID)
+			}
+			if test.code == "entity_disabled" && fields["message"] != "entity is disabled" {
+				t.Fatalf("disabled Entity message = %#v", fields["message"])
 			}
 		})
 	}
@@ -662,23 +678,22 @@ func TestMCPReadLogsInternalServiceCauseWithoutLeakingIt(t *testing.T) {
 }
 
 // TestMCPReadLogsInternalMappingCauseWithoutLeakingIt proves a response-mapping
-// failure also
-// reaches the diagnostic log as safe metadata with its raw cause absent.
+// failure reaches the diagnostic log as safe metadata with its raw cause absent.
 func TestMCPReadLogsInternalMappingCauseWithoutLeakingIt(t *testing.T) {
 	t.Parallel()
-	const cause = "decode entity support"
+	const sentinel = "PRIVATE-malformed-support"
 	var logs bytes.Buffer
 	session := mcpSessionWithLogs(t, &stubDevices{getEntity: func(
 		context.Context,
 		devices.EntityID,
 	) (devices.EntityWithState, error) {
 		entity := apiEntityWithState(nil)
-		entity.Entity.Support = devices.EntitySupport("{not a support document")
+		entity.Entity.Support = devices.EntitySupport("{" + sentinel)
 		return entity, nil
 	}}, &logs)
 
 	result := mcpCallTool(t, session, "get_entity", map[string]any{"entity_id": string(apiEntityID)})
-	mcpAssertInternalFailureLogged(t, result, &logs, "get_entity", cause)
+	mcpAssertInternalFailureLogged(t, result, &logs, "get_entity", "marshal tool output", "invalid character", sentinel)
 }
 
 // TestMCPExecuteEntityCommandBlocksUntilTheTerminalOutcome proves the tool

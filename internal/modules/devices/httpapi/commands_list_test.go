@@ -22,17 +22,24 @@ func listableCommand() devices.CommandRecord {
 	}
 }
 
+func commandPage() []devices.CommandRecord {
+	newer, older := listableCommand(), listableCommand()
+	older.ID = "cmd_01890f47-7a6b-7c4d-8e9f-0123456789ac"
+	older.RequestedAt = newer.RequestedAt.Add(-time.Minute)
+	older.DeadlineAt = newer.DeadlineAt.Add(-time.Minute)
+	return []devices.CommandRecord{newer, older}
+}
+
 func TestListCommandsReturnsNewestFirstPageAndRegistersOpenAPI(t *testing.T) {
 	t.Parallel()
+	page := commandPage()
 	var requested devices.ListCommandsParams
 	stub := &stubDevices{listCommands: func(
 		_ context.Context,
 		params devices.ListCommandsParams,
 	) (devices.Page[devices.CommandRecord], error) {
 		requested = params
-		return devices.Page[devices.CommandRecord]{Items: []devices.CommandRecord{
-			listableCommand(),
-		}}, nil
+		return devices.Page[devices.CommandRecord]{Items: page}, nil
 	}}
 	router, openapi := testAPI(t, stub)
 
@@ -44,7 +51,9 @@ func TestListCommandsReturnsNewestFirstPageAndRegistersOpenAPI(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Items) != 1 || body.Items[0].ID != string(apiCommandID) ||
+	if len(body.Items) != 2 || body.Items[0].ID != string(page[0].ID) || body.Items[1].ID != string(page[1].ID) ||
+		body.Items[0].RequestedAt != "2026-08-26T12:00:00.000000123Z" ||
+		body.Items[1].RequestedAt != "2026-08-26T11:59:00.000000123Z" ||
 		body.Items[0].Status != "satisfied" || body.NextCursor != nil {
 		t.Fatalf("body = %#v", body)
 	}
@@ -65,32 +74,36 @@ func TestListCommandsForwardsFiltersAndCursor(t *testing.T) {
 	status := devices.CommandStatusSatisfied
 	entityID := apiEntityID
 	first := listableCommand()
+	first.ID = "cmd_01890f47-7a6b-7c4d-8e9f-0123456789ad"
+	first.RequestedAt = first.RequestedAt.Add(time.Minute)
+	first.DeadlineAt = first.DeadlineAt.Add(time.Minute)
 	cursor, err := apicursor.EncodeCommandListCursor(first, &entityID, &status)
 	if err != nil {
 		t.Fatal(err)
 	}
+	page := commandPage()
+	last := page[1]
 	var requested devices.ListCommandsParams
 	stub := &stubDevices{listCommands: func(
 		_ context.Context,
 		params devices.ListCommandsParams,
 	) (devices.Page[devices.CommandRecord], error) {
 		requested = params
-		last := listableCommand()
-		return devices.Page[devices.CommandRecord]{Items: []devices.CommandRecord{last}, HasMore: true}, nil
+		return devices.Page[devices.CommandRecord]{Items: page, HasMore: true}, nil
 	}}
 	router, _ := testAPI(t, stub)
 
 	response := performRequest(
 		router,
-		"/v1/commands?limit=10&entity_id="+string(apiEntityID)+"&status=satisfied&cursor="+cursor,
+		"/v1/commands?limit=2&entity_id="+string(apiEntityID)+"&status=satisfied&cursor="+cursor,
 	)
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
 	}
-	if requested.EntityID == nil || *requested.EntityID != apiEntityID ||
+	if requested.Limit != 2 || requested.EntityID == nil || *requested.EntityID != apiEntityID ||
 		requested.Status == nil || *requested.Status != devices.CommandStatusSatisfied ||
-		requested.BeforeRequestedAt == nil || requested.BeforeID == nil ||
-		*requested.BeforeID != apiCommandID {
+		requested.BeforeRequestedAt == nil || !requested.BeforeRequestedAt.Equal(first.RequestedAt) ||
+		requested.BeforeID == nil || *requested.BeforeID != first.ID {
 		t.Fatalf("ListCommands params = %#v", requested)
 	}
 	var body CommandCollectionBody
@@ -100,9 +113,12 @@ func TestListCommandsForwardsFiltersAndCursor(t *testing.T) {
 	if body.NextCursor == nil {
 		t.Fatal("HasMore page omitted next_cursor")
 	}
-	_, _, cursorErr := apicursor.DecodeCommandListCursor(*body.NextCursor, requested.EntityID, requested.Status)
+	at, id, cursorErr := apicursor.DecodeCommandListCursor(*body.NextCursor, requested.EntityID, requested.Status)
 	if cursorErr != nil {
 		t.Fatalf("next cursor does not decode under request filters: %v", cursorErr)
+	}
+	if at == nil || !at.Equal(last.RequestedAt) || id == nil || *id != last.ID {
+		t.Fatalf("next cursor = (%v, %v), want (%v, %s)", at, id, last.RequestedAt, last.ID)
 	}
 }
 

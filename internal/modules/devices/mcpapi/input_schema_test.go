@@ -27,10 +27,16 @@ func TestInputSchemasPreserveOptionalIDsAndPageArguments(t *testing.T) {
 			t.Parallel()
 			var schema struct {
 				Properties map[string]map[string]any `json:"properties"`
+				Required   []string                  `json:"required"`
 			}
 			if decodeErr := json.Unmarshal(inputs[test.tool], &schema); decodeErr != nil {
 				t.Fatal(decodeErr)
 			}
+			if test.tool == "list_commands" {
+				require.Empty(t, schema.Required)
+				require.Equal(t, "string", schema.Properties["status"]["type"])
+			}
+			// The catalog admits null; the argument decoder returns an ID-specific failure for it.
 			wantID := map[string]any{
 				"description": test.description,
 				"anyOf":       []any{map[string]any{"type": "null"}, map[string]any{"type": "string"}},

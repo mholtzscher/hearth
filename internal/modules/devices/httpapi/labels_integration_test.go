@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 )
 
@@ -129,7 +130,8 @@ func TestLabelsHTTPAssignmentSelectorAndCursorAgainstSQLite(t *testing.T) {
 	}
 	var detail DeviceDetailBody
 	response = performRequest(fixture.router, "/v1/devices/"+string(view.Entity.DeviceID))
-	if err = json.Unmarshal(response.Body.Bytes(), &detail); err != nil || detail.Area != nil {
+	if err = json.Unmarshal(response.Body.Bytes(), &detail); err != nil || response.Code != http.StatusOK ||
+		detail.ID != string(view.Entity.DeviceID) || detail.Area != nil {
 		t.Fatalf("device after delete = %s, %v", response.Body.String(), err)
 	}
 }
@@ -149,14 +151,18 @@ func assertSelectorErrorsAndCursorScope(t *testing.T, fixture entityEventAPIFixt
 	// A cursor from one selector is rejected under another.
 	response = performRequest(fixture.router, "/v1/entities?limit=1&label_id="+officeID)
 	var page EntityCollectionBody
-	if err = json.Unmarshal(response.Body.Bytes(), &page); err != nil || page.NextCursor == nil {
+	if err = json.Unmarshal(response.Body.Bytes(), &page); err != nil || response.Code != http.StatusOK ||
+		len(page.Items) != 1 || page.NextCursor == nil {
 		t.Fatalf("first page = %s, %v", response.Body.String(), err)
 	}
-	if response = performRequest(
-		fixture.router,
-		"/v1/entities?limit=1&label_id="+officeID+"&cursor="+*page.NextCursor,
-	); response.Code != http.StatusOK {
-		t.Fatalf("same selector = %d: %s", response.Code, response.Body.String())
+	response = performRequest(fixture.router, "/v1/entities?limit=1&label_id="+officeID+"&cursor="+*page.NextCursor)
+	last := assertTerminalEntityPage(t, response)
+	if len(last) != 1 {
+		t.Fatalf("last page = %s", response.Body)
+	}
+	ids := []string{page.Items[0].ID, last[0].ID}
+	if !slices.Contains(ids, string(fixture.power)) || !slices.Contains(ids, string(fixture.buttons)) {
+		t.Fatalf("paginated Entity IDs = %v", ids)
 	}
 	if response = performRequest(
 		fixture.router,

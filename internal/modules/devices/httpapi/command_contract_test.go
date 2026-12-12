@@ -88,6 +88,7 @@ func TestExecuteCommandHTTPOutcomes(t *testing.T) {
 	for name, test := range tests {
 		run(name, "", test.result, test.err)
 	}
+	run("internal", "/disabledWithoutRecord", devices.CommandResult{}, devices.ErrEntityDisabled)
 	// A wrapped failure must keep its classification without exposing the Command ID.
 	for _, name := range []string{"invalid", "notFound", "admissionClosed"} {
 		run(name, "/wrapped", devices.CommandResult{}, recorded(tests[name].err))

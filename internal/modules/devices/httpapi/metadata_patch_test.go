@@ -3,27 +3,37 @@ package httpapi //nolint:testpackage // Tests exercise request decoding and expo
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"slices"
 	"testing"
 )
 
 func TestMetadataPatchDecodingClearsPreviousPresence(t *testing.T) {
 	t.Parallel()
-	for _, body := range []any{&PatchDeviceBody{}, &PatchEntityBody{}} {
-		for _, input := range []string{`{"name_override":"Kitchen"}`, `{"name_override":null}`, `{}`} {
-			if err := json.Unmarshal([]byte(input), body); err != nil {
-				t.Fatal(err)
-			}
+	var device PatchDeviceBody
+	var entity PatchEntityBody
+	for _, step := range []struct {
+		input   string
+		present bool
+		value   *string
+	}{
+		{`{"name_override":"Kitchen"}`, true, new("Kitchen")},
+		{`{"name_override":null}`, true, nil},
+		{`{}`, false, nil},
+		{`{"name_override":"Hall"}`, true, new("Hall")},
+		{`{}`, false, nil},
+	} {
+		if err := json.Unmarshal([]byte(step.input), &device); err != nil {
+			t.Fatal(err)
 		}
-		switch decoded := body.(type) {
-		case *PatchDeviceBody:
-			if decoded.nameOverridePresent || decoded.NameOverride != nil {
-				t.Fatalf("omission retained a previous edit: %#v", decoded)
-			}
-		case *PatchEntityBody:
-			if decoded.nameOverridePresent || decoded.NameOverride != nil {
-				t.Fatalf("omission retained a previous edit: %#v", decoded)
-			}
+		if device.nameOverridePresent != step.present || !reflect.DeepEqual(device.NameOverride, step.value) {
+			t.Fatalf("Device after %s: %#v", step.input, device)
+		}
+		if err := json.Unmarshal([]byte(step.input), &entity); err != nil {
+			t.Fatal(err)
+		}
+		if entity.nameOverridePresent != step.present || !reflect.DeepEqual(entity.NameOverride, step.value) {
+			t.Fatalf("Entity after %s: %#v", step.input, entity)
 		}
 	}
 }

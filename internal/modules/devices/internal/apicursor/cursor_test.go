@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	"github.com/mholtzscher/hearth/internal/platform/pagination"
 )
@@ -69,12 +71,20 @@ func TestCursorCodecsRoundTripAndEnforceScope(t *testing.T) {
 		t.Fatal("command cursor accepted for another Entity")
 	}
 
-	healthCursor, err := encodeHealthCursor("adapter_health", apiAdapterID, 42)
+	availability, err := EncodeEntityAvailabilityCursor(apiEntityID, 42)
+	require.NoError(t, err)
+	order, err := DecodeEntityAvailabilityCursor(availability, apiEntityID)
+	require.NoError(t, err)
+	require.Equal(t, new(int64(42)), order)
+	if _, decodeErr := DecodeEntityAvailabilityCursor(availability, otherEntity); decodeErr == nil {
+		t.Fatal("availability cursor accepted for another Entity")
+	}
+	event, err := EncodeEntityEventCursor(apiEntityID, 42)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, decodeErr := DecodeEntityAvailabilityCursor(healthCursor, apiEntityID); decodeErr == nil {
-		t.Fatal("Adapter health cursor accepted for Entity availability")
+	if _, decodeErr := DecodeEntityAvailabilityCursor(event, apiEntityID); decodeErr == nil {
+		t.Fatal("Entity Event cursor accepted for Entity availability")
 	}
 }
 
@@ -90,14 +100,18 @@ func TestCommandListCursorRoundTripAndEnforcesScope(t *testing.T) {
 	if err != nil || *commandID != apiCommandID || !decodedAt.Equal(requestedAt) {
 		t.Fatalf("command list cursor = %q, %v", listCursor, err)
 	}
-	if _, _, decodeErr := DecodeCommandCursor(listCursor, apiEntityID); decodeErr == nil {
+	scoped, err := EncodeCommandListCursor(record, &record.EntityID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, decodeErr := DecodeCommandCursor(scoped, apiEntityID); decodeErr == nil {
 		t.Fatal("household command cursor accepted by the per-Entity endpoint")
 	}
 	perEntity, err := EncodeCommandCursor(record)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, decodeErr := DecodeCommandListCursor(perEntity, nil, nil); decodeErr == nil {
+	if _, _, decodeErr := DecodeCommandListCursor(perEntity, &record.EntityID, nil); decodeErr == nil {
 		t.Fatal("per-Entity command cursor accepted by the household endpoint")
 	}
 	listEntityID := apiEntityID
@@ -112,6 +126,9 @@ func TestCommandListCursorRoundTripAndEnforcesScope(t *testing.T) {
 		t.Fatal("filtered command cursor accepted with a dropped status filter")
 	}
 	status := devices.CommandStatusSatisfied
+	if _, _, decodeErr := DecodeCommandListCursor(filteredCursor, nil, &status); decodeErr == nil {
+		t.Fatal("filtered command cursor accepted with a dropped Entity filter")
+	}
 	if _, _, decodeErr := DecodeCommandListCursor(filteredCursor, &listEntityID, &status); decodeErr != nil {
 		t.Fatalf("filtered command cursor rejected under its filters: %v", decodeErr)
 	}
@@ -126,7 +143,7 @@ func TestCursorCodecsRejectMalformedDocuments(t *testing.T) {
 		[]byte(`{"v":1,"resource":"devices","id":"` + string(apiDeviceID) + `"}{}`),
 	)
 	wrongVersion, _ := pagination.EncodeCursor(idCursor{Version: 2, Resource: "devices", ID: string(apiDeviceID)})
-	wrongResource, _ := pagination.EncodeCursor(idCursor{Version: 1, Resource: "entities", ID: string(apiEntityID)})
+	wrongResource, _ := pagination.EncodeCursor(idCursor{Version: 1, Resource: "entities", ID: string(apiDeviceID)})
 	invalidID, _ := pagination.EncodeCursor(idCursor{Version: 1, Resource: "devices", ID: "dev_bad"})
 	valid, _ := EncodeDevicesCursor(apiDeviceID)
 	for _, value := range []string{"not base64!", valid + "=", unknownField, trailing, wrongVersion, wrongResource, invalidID} {
@@ -141,6 +158,12 @@ func TestCursorCodecsRejectMalformedDocuments(t *testing.T) {
 	})
 	if _, _, err := DecodeCommandCursor(nonUTC, apiEntityID); err == nil {
 		t.Fatal("command cursor accepted a non-UTC timestamp")
+	}
+	household, _ := pagination.EncodeCursor(commandListCursor{
+		Version: 1, Resource: "commands", RequestedAt: "2026-08-26T07:00:00-05:00", ID: string(apiCommandID),
+	})
+	if _, _, err := DecodeCommandListCursor(household, nil, nil); err == nil {
+		t.Fatal("household command cursor accepted a non-UTC timestamp")
 	}
 }
 
@@ -218,9 +241,19 @@ func TestEntityStateHistoryCursorRejectsOutOfScopeDocuments(t *testing.T) {
 		Version: 1, Resource: "entity_state_history", ParentID: "bad",
 		ReceiveOrder: 9, Filter: "state-updates",
 	})
+	if _, err := DecodeEntityStateHistoryCursor(
+		invalidParent,
+		"bad",
+		devices.EntityStateHistoryFilterUpdates,
+	); err == nil {
+		t.Fatal("State history cursor accepted an invalid Entity ID")
+	}
+	if _, err := DecodeEntityStateHistoryCursor(wrongFilter, apiEntityID, "recent"); err == nil {
+		t.Fatal("State history cursor accepted an unknown filter")
+	}
 	for _, value := range []string{
 		"not base64!", valid + "=", unknownField, trailing,
-		wrongVersion, wrongResource, wrongFilter, zeroOrder, invalidParent,
+		wrongVersion, wrongResource, zeroOrder,
 	} {
 		if _, decodeErr := DecodeEntityStateHistoryCursor(
 			value,
@@ -233,7 +266,6 @@ func TestEntityStateHistoryCursorRejectsOutOfScopeDocuments(t *testing.T) {
 }
 
 const (
-	apiAdapterID = "simulator"
 	apiEntityID  = devices.EntityID("ent_01890f47-7a6b-7c4d-8e9f-0123456789ab")
 	apiDeviceID  = devices.DeviceID("dev_01890f47-7a6b-7c4d-8e9f-0123456789ab")
 	apiCommandID = devices.CommandID("cmd_01890f47-7a6b-7c4d-8e9f-0123456789ab")
@@ -298,9 +330,12 @@ func TestEntityEventCursorRoundTripAndEnforcesScope(t *testing.T) {
 	invalidParent, _ := pagination.EncodeCursor(entityEventCursor{
 		Version: 1, Resource: "entity_events", ParentID: "bad", ReceiveOrder: 9,
 	})
+	if _, decodeErr := DecodeEntityEventCursor(invalidParent, "bad"); decodeErr == nil {
+		t.Fatal("Entity Event cursor accepted an invalid Entity ID")
+	}
 	for _, value := range []string{
 		"not base64!", cursor + "=", unknownField, trailing,
-		wrongVersion, wrongResource, zeroOrder, invalidParent,
+		wrongVersion, wrongResource, zeroOrder,
 	} {
 		if _, decodeErr := DecodeEntityEventCursor(value, apiEntityID); decodeErr == nil {
 			t.Fatalf("DecodeEntityEventCursor(%q) succeeded", value)

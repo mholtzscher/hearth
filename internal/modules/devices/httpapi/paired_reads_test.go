@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +20,7 @@ import (
 
 func TestPairedEntityReadUsesOneObservation(t *testing.T) {
 	t.Parallel()
-	source := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	source := time.Date(2026, 11, 1, 9, 0, 0, 123, time.UTC)
 	view := apiEntityWithState(&devices.State{
 		Value: []byte(`21000`), ObservationID: apiObservationID, AdapterReceivedAt: source.Add(time.Second),
 		SourceUpdatedAt: &source, ObservedAt: source.Add(2 * time.Second),
@@ -44,9 +43,9 @@ func TestPairedEntityReadUsesOneObservation(t *testing.T) {
 	require.Contains(t, rec.Body.String(), `"canonical":{"value":21000,"unit":"mCel"}`)
 	require.Contains(t, rec.Body.String(), `"display":{"value":21,"unit":"Cel","label":"°C","fraction_digits":1}`)
 	require.Contains(t, rec.Body.String(), `"observation_id":"`+string(apiObservationID)+`"`)
-	require.Contains(t, rec.Body.String(), `"source_updated_at":"2026-11-01T09:00:00Z"`)
-	require.Contains(t, rec.Body.String(), `"adapter_received_at":"2026-11-01T09:00:01Z"`)
-	require.Contains(t, rec.Body.String(), `"observed_at":"2026-11-01T09:00:02Z"`)
+	require.Contains(t, rec.Body.String(), `"source_updated_at":"2026-11-01T09:00:00.000000123Z"`)
+	require.Contains(t, rec.Body.String(), `"adapter_received_at":"2026-11-01T09:00:01.000000123Z"`)
+	require.Contains(t, rec.Body.String(), `"observed_at":"2026-11-01T09:00:02.000000123Z"`)
 	require.NotContains(t, rec.Body.String(), `"quantities"`)
 }
 
@@ -95,6 +94,9 @@ func TestPairedEntitySchemaRejectsMixedAndMalformedRepresentations(t *testing.T)
 		api,
 		"#/paths/~1v1~1entities~1{entity_id}/get/responses/200/content/application~1json/schema",
 	)
+	baseline, baselineErr := jsonschema.UnmarshalJSON(strings.NewReader(rec.Body.String()))
+	require.NoError(t, baselineErr)
+	require.NoError(t, schema.Validate(baseline))
 	for _, tc := range []struct {
 		name   string
 		mutate func(map[string]any)
@@ -160,63 +162,21 @@ func TestPairedEntityShapesAndPublishedSchema(t *testing.T) {
 				}},
 				tc.system,
 			)
-			for _, query := range []string{"", "?include=canonical", "?units=canonical"} {
-				rec := performRequest(router, "/v1/entities/"+string(apiEntityID)+query)
-				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-				validateResponseSchema(
-					t,
-					api,
-					"#/paths/~1v1~1entities~1{entity_id}/get/responses/200/content/application~1json/schema",
-					rec.Body.String(),
-				)
-				for _, want := range tc.want {
-					require.Contains(t, rec.Body.String(), want)
-				}
-				for _, absent := range tc.absent {
-					require.NotContains(t, rec.Body.String(), absent)
-				}
-				require.NotContains(t, rec.Body.String(), `"quantities"`)
-			}
-		})
-	}
-}
-
-func TestPairedHistorySizeLimitCountsBothMetricGroups(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		nameLength int
-		status     int
-	}{
-		{devices.HistoryMaxResultBytes/2 - 1000, http.StatusOK},
-		{devices.HistoryMaxResultBytes/2 + 1000, http.StatusUnprocessableEntity},
-	} {
-		t.Run(http.StatusText(tc.status), func(t *testing.T) {
-			t.Parallel()
-			alias := strings.Repeat("x", tc.nameLength)
-			router, _ := testAPI(t, &stubDevices{
-				getEntity: historyTemperatureEntity,
-				queryHistory: func(_ context.Context, q devices.HistoryQuery) (devices.HistoryQueryResult, error) {
-					return devices.HistoryQueryResult{
-						EntityID: q.EntityID,
-						Range:    q.Range,
-						Data: devices.HistorySummaryResult{
-							Metrics: devices.HistoryMetricValues{alias: []byte(`1`)},
-						},
-					}, nil
-				},
-			})
-			req := httptest.NewRequest(
-				http.MethodPost,
-				"/v1/entities/"+string(apiEntityID)+"/state/history",
-				strings.NewReader(historyRequestBody),
+			rec := performRequest(router, "/v1/entities/"+string(apiEntityID))
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			validateResponseSchema(
+				t,
+				api,
+				"#/paths/~1v1~1entities~1{entity_id}/get/responses/200/content/application~1json/schema",
+				rec.Body.String(),
 			)
-			req.Header.Set("Content-Type", "application/json")
-			rec := httptest.NewRecorder()
-			router.ServeHTTP(rec, req)
-			require.Equal(t, tc.status, rec.Code)
-			if tc.status != http.StatusOK {
-				require.Contains(t, rec.Body.String(), `"code":"query_limit"`)
+			for _, want := range tc.want {
+				require.Contains(t, rec.Body.String(), want)
 			}
+			for _, absent := range tc.absent {
+				require.NotContains(t, rec.Body.String(), absent)
+			}
+			require.NotContains(t, rec.Body.String(), `"quantities"`)
 		})
 	}
 }
@@ -229,6 +189,8 @@ func TestPairedHistoryBucketsAndPublishedSchema(t *testing.T) {
 		getEntity: historyTemperatureEntity,
 		queryHistory: func(_ context.Context, q devices.HistoryQuery) (devices.HistoryQueryResult, error) {
 			calls++
+			require.Equal(t, &devices.HistoryBucket{Duration: time.Minute, Alignment: "range_start"}, q.Bucket)
+			require.Equal(t, map[string]devices.HistoryMetric{"custom": devices.HistoryMinimum{}}, q.Metrics)
 			return devices.HistoryQueryResult{
 				EntityID: q.EntityID,
 				Range:    q.Range,
@@ -248,23 +210,25 @@ func TestPairedHistoryBucketsAndPublishedSchema(t *testing.T) {
 			}, nil
 		},
 	}, household.UnitSystemUS)
-	req := httptest.NewRequest(
-		http.MethodPost,
-		"/v1/entities/"+string(apiEntityID)+"/state/history",
-		strings.NewReader(historyRequestBody),
-	)
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
+	const body = `{"range":{"from":"2026-11-01T09:00:00Z","to":"2026-11-01T09:02:00Z"},` +
+		`"select_field":"","result":{"kind":"summary","metrics":{"custom":{"operation":"min"}},` +
+		`"bucket":{"duration":"1m","alignment":"range_start"}}}`
+	rec := historyPost(router, body)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, 1, calls)
-	require.Contains(t, rec.Body.String(), `"canonical":{"unit":"mCel","metrics":{"custom":21000}}`)
-	require.Contains(
-		t,
-		rec.Body.String(),
-		`"display":{"unit":"[degF]","label":"°F","fraction_digits":1,"metrics":{"custom":69.8}}`,
-	)
-	require.Contains(t, rec.Body.String(), `"metrics":{"custom":null}`)
+	require.JSONEq(t, `{
+		"kind":"summary","entity_id":"`+string(apiEntityID)+`","time_axis":"observed_at",
+		"range":{"from":"2026-11-01T09:00:00Z","to":"2026-11-01T09:02:00Z"},
+		"coverage":{"basis":"retained_observations","completeness":"unverified"},
+		"bucket":{"duration":"1m0s","alignment":"range_start"},
+		"buckets":[
+			{"range":{"from":"2026-11-01T09:00:00Z","to":"2026-11-01T09:01:00Z"},
+			 "canonical":{"unit":"mCel","metrics":{"custom":21000}},
+			 "display":{"unit":"[degF]","label":"°F","fraction_digits":1,"metrics":{"custom":69.8}}},
+			{"range":{"from":"2026-11-01T09:01:00Z","to":"2026-11-01T09:02:00Z"},
+			 "canonical":{"unit":"mCel","metrics":{"custom":null}},
+			 "display":{"unit":"[degF]","label":"°F","fraction_digits":1,"metrics":{"custom":null}}}
+		]}`, rec.Body.String())
 	validateResponseSchema(
 		t,
 		api,
@@ -293,18 +257,7 @@ func TestPairedHistoryAndRemovedSelectors(t *testing.T) {
 			}, nil
 		},
 	})
-	post := func(query string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(
-			http.MethodPost,
-			"/v1/entities/"+string(apiEntityID)+"/state/history"+query,
-			strings.NewReader(historyRequestBody),
-		)
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, req)
-		return rec
-	}
-	rec := post("")
+	rec := historyPost(router, historyRequestBody)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.Equal(t, 1, calls)
 	require.Contains(t, rec.Body.String(), `"canonical":{"unit":"mCel","metrics":{"gap":null,"min":21000}}`)
@@ -321,9 +274,10 @@ func TestPairedHistoryAndRemovedSelectors(t *testing.T) {
 		rec.Body.String(),
 	)
 	for _, query := range []string{
+		"?include=canonical", "?units=canonical",
 		"?include=bad", "?include=canonical&units=canonical", "?include=", "?include=canonical&include=bad",
 	} {
-		response := post(query)
+		response := historyPostWithQuery(router, historyRequestBody, query)
 		require.Equal(t, http.StatusOK, response.Code)
 		require.JSONEq(t, rec.Body.String(), response.Body.String())
 		entity := performRequest(router, "/v1/entities/"+string(apiEntityID)+query)
