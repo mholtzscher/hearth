@@ -1,8 +1,10 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { ReactNode } from "react";
+import { z } from "zod";
 
 import { apiFetch, useBaseUrlVersion } from "../api/client.ts";
-import { useApi } from "../api/hooks.ts";
+import { coreRead } from "../api/core-read.ts";
 import type { Adapter, Collection, HealthTransition } from "../api/types.ts";
 import { Button } from "../components/button.tsx";
 import { Card } from "../components/card.tsx";
@@ -24,30 +26,89 @@ import {
   TableRow,
 } from "../components/table.tsx";
 
-const AdapterHealthHistory = ({ adapterId }: { adapterId: string }) => {
+const healthFields = {
+  status: z.string(),
+  source: z.string(),
+  reason: z.looseObject({ code: z.string() }).optional(),
+};
+const adapter = z.looseObject({
+  id: z.string(),
+  health: z.looseObject({
+    ...healthFields,
+    since: z.string(),
+    evidence_at: z.string(),
+    runtime: z
+      .looseObject({
+        id: z.string(),
+        status: z.string(),
+        software_name: z.string(),
+        software_version: z.string(),
+        claimed_at: z.string(),
+        lease_expires_at: z.string(),
+      })
+      .optional(),
+  }),
+});
+const adapterList = z.looseObject({
+  items: z.array(adapter),
+  next_cursor: z
+    .string()
+    .nullish()
+    .transform((cursor) => cursor ?? undefined),
+});
+const history = adapterList.extend({
+  items: z.array(z.looseObject({ ...healthFields, observed_at: z.string() })),
+});
+
+interface AdapterSelection {
+  adapterId: string;
+}
+
+const AdapterHealthHistory = ({ adapterId }: AdapterSelection) => {
   const baseVersion = useBaseUrlVersion();
   const [cursor, setCursor] = useState<string | undefined>(undefined);
-  const [cursorServer, setCursorServer] = useState(baseVersion);
-  // Cursors are scoped to one server: restart from the first page there.
-  if (cursorServer !== baseVersion) {
-    setCursorServer(baseVersion);
-    setCursor(undefined);
-  }
-  const { data, error, loading } = useApi(
-    `adapter-health-${adapterId}-${cursor ?? "first"}`,
-    () =>
+  const { data, error, isLoading, isFetching, refetch } = useQuery({
+    queryKey: [
+      "core",
+      baseVersion,
+      "adapters",
+      "health",
+      adapterId,
+      { limit: 50, cursor: cursor ?? null },
+    ],
+    queryFn: coreRead((signal) =>
       apiFetch<Collection<HealthTransition>>(
-        `/v1/adapters/${adapterId}/health/history?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`
+        `/v1/adapters/${adapterId}/health/history?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+        { signal },
+        (text) => history.parse(JSON.parse(text))
       )
-  );
-  if (loading) {
+    ),
+  });
+  if (isLoading) {
     return <p className="text-muted-foreground text-label">Loading history…</p>;
   }
-  if (error) {
-    return <ErrorBox error={error} />;
+  const warning = !isFetching && error && (
+    <>
+      <ErrorBox error={error} />
+      {data && (
+        <output>Health history not refreshed. Showing the last result.</output>
+      )}
+      <Button
+        variant="outline"
+        onClick={() => {
+          void refetch({ cancelRefetch: false });
+        }}
+      >
+        Retry health history
+      </Button>
+    </>
+  );
+  if (!data) {
+    return warning;
   }
   return (
     <>
+      {warning}
       <Table aria-label="Adapter health history">
         <TableHeader>
           <TableRow>
@@ -58,10 +119,10 @@ const AdapterHealthHistory = ({ adapterId }: { adapterId: string }) => {
           </TableRow>
         </TableHeader>
         <TableBody>
-          {(data?.items ?? []).length === 0 && (
+          {data.items.length === 0 && (
             <EmptyRow colSpan={4} message="No health transitions recorded." />
           )}
-          {data?.items.map((t, i) => (
+          {data.items.map((t, i) => (
             <TableRow key={i}>
               <TableCell>
                 <StatusChip status={t.status} />
@@ -77,7 +138,7 @@ const AdapterHealthHistory = ({ adapterId }: { adapterId: string }) => {
           ))}
         </TableBody>
       </Table>
-      {data?.next_cursor && (
+      {data.next_cursor && (
         <Button
           size="default"
           variant="outline"
@@ -91,34 +152,41 @@ const AdapterHealthHistory = ({ adapterId }: { adapterId: string }) => {
   );
 };
 
-const AdapterDetail = ({ adapterId }: { adapterId: string }) => {
-  const { data, error, loading, refresh } = useApi(`adapter-${adapterId}`, () =>
-    apiFetch<Adapter>(`/v1/adapters/${adapterId}`)
-  );
-  if (loading) {
+const AdapterDetail = ({ adapterId }: AdapterSelection) => {
+  const version = useBaseUrlVersion();
+  const { data, error, isLoading, isFetching, refetch } = useQuery({
+    queryKey: ["core", version, "adapters", "detail", adapterId],
+    queryFn: coreRead((signal) =>
+      apiFetch<Adapter>(`/v1/adapters/${adapterId}`, { signal }, (text) =>
+        adapter.parse(JSON.parse(text))
+      )
+    ),
+  });
+  if (isLoading) {
     return <p className="text-muted-foreground text-label">Loading…</p>;
   }
-  if (error) {
-    return (
-      <>
-        <ErrorBox error={error} />
-        <Button
-          size="default"
-          variant="outline"
-          onClick={async () => {
-            await refresh();
-          }}
-        >
-          Retry
-        </Button>
-      </>
-    );
-  }
+  const warning = !isFetching && error && (
+    <>
+      <ErrorBox error={error} />
+      {data && (
+        <output>Adapter details not refreshed. Showing the last result.</output>
+      )}
+      <Button
+        variant="outline"
+        onClick={() => {
+          void refetch({ cancelRefetch: false });
+        }}
+      >
+        Retry adapter details
+      </Button>
+    </>
+  );
   if (!data) {
-    return null;
+    return warning;
   }
   return (
     <Card className="mt-3" size="compact">
+      {warning}
       <div className="flex items-center gap-2">
         <span className="font-medium">{data.id}</span>
         <StatusChip label="health" status={data.health.status} />
@@ -147,7 +215,7 @@ const AdapterDetail = ({ adapterId }: { adapterId: string }) => {
         ]}
       />
       <Section title="Health history">
-        <AdapterHealthHistory key={adapterId} adapterId={adapterId} />
+        <AdapterHealthHistory adapterId={adapterId} />
       </Section>
       <RawJson value={data} />
     </Card>
@@ -160,19 +228,31 @@ const AdaptersPage = () => {
   const [cursorServer, setCursorServer] = useState(baseVersion);
   const [selected, setSelected] = useState("");
   const [filter, setFilter] = useState("");
-  const [detailNonce, setDetailNonce] = useState(0);
+  const queryClient = useQueryClient();
   // Cursors are scoped to one server: restart from the first page there.
   if (cursorServer !== baseVersion) {
     setCursorServer(baseVersion);
+    setSelected("");
     setCursor(undefined);
   }
-  const { data, error, loading, refresh } = useApi(
-    `adapters-${cursor ?? "first"}`,
-    () =>
+  const result = useQuery({
+    queryKey: [
+      "core",
+      baseVersion,
+      "adapters",
+      "list",
+      { limit: 50, cursor: cursor ?? null },
+    ],
+    queryFn: coreRead((signal) =>
       apiFetch<Collection<Adapter>>(
-        `/v1/adapters?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`
+        `/v1/adapters?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+        { signal },
+        (text) => adapterList.parse(JSON.parse(text))
       )
-  );
+    ),
+  });
+  const { data, isFetching: loading } = result;
+  const error = loading ? null : result.error;
   const items = (data?.items ?? []).filter(
     (a) => !filter || a.id.includes(filter)
   );
@@ -191,8 +271,10 @@ const AdaptersPage = () => {
           size="default"
           variant="outline"
           onClick={() => {
-            refresh().catch(() => null);
-            setDetailNonce((n) => n + 1);
+            void queryClient.refetchQueries(
+              { queryKey: ["core", baseVersion, "adapters"], type: "active" },
+              { cancelRefetch: false }
+            );
           }}
         >
           Refresh
@@ -212,6 +294,9 @@ const AdaptersPage = () => {
         )}
       </PageHeader>
       {error && <ErrorBox error={error} />}
+      {error && data && (
+        <output>Adapters not refreshed. Showing the last result.</output>
+      )}
       {data && (
         <>
           <Table aria-label="Adapters">
@@ -263,12 +348,7 @@ const AdaptersPage = () => {
           <RawJson value={data} title="Raw list JSON" />
         </>
       )}
-      {selected && (
-        <AdapterDetail
-          key={`${selected}-${detailNonce}`}
-          adapterId={selected}
-        />
-      )}
+      {selected && <AdapterDetail key={selected} adapterId={selected} />}
     </div>
   );
 };

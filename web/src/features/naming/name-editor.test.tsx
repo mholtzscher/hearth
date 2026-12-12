@@ -6,12 +6,20 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import {
+  createMemoryRouter,
+  MemoryRouter,
+  Route,
+  RouterProvider,
+  Routes,
+} from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { pairedEntityResponse } from "../../../.storybook/paired-fixtures";
 import { setBaseUrl } from "../../api/client.ts";
+import { HearthQueryProvider } from "../../api/query-provider.tsx";
 import DevicesPage from "../../pages/devices-page.tsx";
+import EntitiesPage from "../../pages/entities-page.tsx";
 import EntityDetailPage from "../../pages/entity-detail-page.tsx";
 import NameEditor from "./name-editor.tsx";
 
@@ -117,6 +125,40 @@ describe(NameEditor, () => {
     );
   });
 
+  it.each(["network", "invalid JSON", "missing metadata"])(
+    "retains the draft when a rename is unconfirmed: %s",
+    async (failure) => {
+      const fetch = vi.fn<FetchMock>();
+      if (failure === "network") {
+        fetch.mockRejectedValueOnce(new TypeError("Disconnected"));
+      } else {
+        fetch.mockResolvedValueOnce(
+          failure === "invalid JSON" ? new Response("<html>") : response({})
+        );
+      }
+      vi.stubGlobal("fetch", fetch);
+      const updated = vi.fn<Parameters<typeof NameEditor>[0]["onUpdated"]>();
+      render(
+        <NameEditor
+          objectId="dev_a"
+          kind="device"
+          metadata={naming}
+          onUpdated={updated}
+        />
+      );
+      rename("Kitchen");
+      fireEvent.click(screen.getByRole("button", { name: "Save name" }));
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe(
+        "Hearth could not confirm the name change. Refresh to check the current name."
+      );
+      const input = screen.getByLabelText<HTMLInputElement>("Display name");
+      expect(input.value).toBe("Kitchen");
+      expect(updated).not.toHaveBeenCalled();
+      expect(fetch).toHaveBeenCalledOnce();
+    }
+  );
+
   it("resets to the Adapter name", async () => {
     const fetch = vi.fn<FetchMock>().mockResolvedValueOnce(
       response({
@@ -153,7 +195,7 @@ describe(NameEditor, () => {
       [200, 500].map((status) => ({ scope, status }))
     )
   )(
-    "ignores a pending $status response after switching $scope away and back",
+    "protects the new draft from a pending $status response after switching $scope away and back",
     async ({ scope, status }) => {
       const { promise, resolve } = Promise.withResolvers<Response>();
       vi.stubGlobal(
@@ -203,7 +245,7 @@ describe(NameEditor, () => {
         );
         return Promise.resolve();
       });
-      expect(updated).not.toHaveBeenCalled();
+      expect(updated).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
       expect(
         (screen.getByLabelText("Display name") as HTMLInputElement).value
       ).toBe("New draft");
@@ -211,8 +253,9 @@ describe(NameEditor, () => {
     }
   );
 
-  it("Device detail ignores a rename after selecting away and back", async () => {
+  it("reconciles a late Device rename without replacing a new draft", async () => {
     const { promise, resolve } = Promise.withResolvers<Response>();
+    let device = { ...naming, id: "dev_a", kind: "light" };
     vi.stubGlobal(
       "fetch",
       vi.fn<FetchMock>((url, init) => {
@@ -222,7 +265,7 @@ describe(NameEditor, () => {
         if (url.includes("/v1/devices/")) {
           return Promise.resolve(
             response({
-              ...naming,
+              ...device,
               id: url.includes("dev_b") ? "dev_b" : "dev_a",
               kind: "light",
               entities: [],
@@ -232,7 +275,7 @@ describe(NameEditor, () => {
         return Promise.resolve(
           response({
             items: [
-              { ...naming, id: "dev_a", kind: "light" },
+              device,
               { ...naming, name: "Other lamp", id: "dev_b", kind: "light" },
             ],
           })
@@ -244,7 +287,8 @@ describe(NameEditor, () => {
         <Routes>
           <Route path="/devices/:deviceId?" element={<DevicesPage />} />
         </Routes>
-      </MemoryRouter>
+      </MemoryRouter>,
+      { wrapper: HearthQueryProvider }
     );
     fireEvent.click(
       await screen.findByRole("button", { name: "Adapter lamp" })
@@ -257,16 +301,14 @@ describe(NameEditor, () => {
     fireEvent.click(screen.getByRole("button", { name: "Adapter lamp" }));
     await screen.findByRole("button", { name: "Rename" });
     rename("Current draft");
-    await act(() => {
-      resolve(
-        response({ ...naming, name: "Old rename", name_override: "Old rename" })
-      );
-      return Promise.resolve();
-    });
+    device = { ...device, name: "Old rename" };
+    resolve(response({ ...device, name_override: "Old rename" }));
+    await screen.findByRole("button", { name: "Old rename" });
+    await screen.findByText("Display name: Old rename");
     expect(
       (screen.getByLabelText("Display name") as HTMLInputElement).value
     ).toBe("Current draft");
-    expect(screen.queryByText("Display name: Old rename")).toBeNull();
+    expect(screen.queryByText("Name saved.")).toBeNull();
   });
 
   const entity = {
@@ -289,11 +331,15 @@ describe(NameEditor, () => {
   };
 
   it("Device detail merges PATCH metadata, preserves Entities while refetching and preserves drafts on refresh", async () => {
+    const stale = Promise.withResolvers<Response>();
+    const original = { ...naming, id: "dev_a", kind: "light" };
+    let saved = false;
     let detailReads = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn<FetchMock>((url, init) => {
         if (init?.method === "PATCH") {
+          saved = true;
           return Promise.resolve(
             response({
               ...naming,
@@ -306,6 +352,9 @@ describe(NameEditor, () => {
         }
         if (url.includes("/dev_a?")) {
           detailReads += 1;
+          if (detailReads === 2) {
+            return stale.promise;
+          }
           if (detailReads > 2) {
             return Promise.withResolvers<Response>().promise;
           }
@@ -319,7 +368,9 @@ describe(NameEditor, () => {
           );
         }
         return Promise.resolve(
-          response({ items: [{ ...naming, id: "dev_a", kind: "light" }] })
+          response({
+            items: [{ ...original, name: saved ? "Kitchen" : original.name }],
+          })
         );
       })
     );
@@ -328,7 +379,8 @@ describe(NameEditor, () => {
         <Routes>
           <Route path="/devices/:deviceId?" element={<DevicesPage />} />
         </Routes>
-      </MemoryRouter>
+      </MemoryRouter>,
+      { wrapper: HearthQueryProvider }
     );
     fireEvent.click(
       await screen.findByRole("button", { name: "Adapter lamp" })
@@ -341,6 +393,11 @@ describe(NameEditor, () => {
       (screen.getByLabelText("Display name") as HTMLInputElement).value
     ).toBe("Kitchen");
     fireEvent.click(screen.getByRole("button", { name: "Save name" }));
+    await screen.findByRole("button", { name: "Kitchen" });
+    await act(async () => {
+      stale.resolve(response({ ...original, entities: [] }));
+      await stale.promise;
+    });
     await screen.findByText("Display name: Kitchen");
     expect(screen.getByRole("link", { name: "Power" })).toBeTruthy();
     expect(screen.queryByText("No entities on this device.")).toBeNull();
@@ -373,7 +430,8 @@ describe(NameEditor, () => {
         <Routes>
           <Route path="/entities/:entityId" element={<EntityDetailPage />} />
         </Routes>
-      </MemoryRouter>
+      </MemoryRouter>,
+      { wrapper: HearthQueryProvider }
     );
     await screen.findByRole("button", { name: "Rename" });
     rename("Reading room");
@@ -402,6 +460,117 @@ describe(NameEditor, () => {
     ).toBe("false");
   });
 
+  it("refreshes the Entity list when enablement settles after navigation", async () => {
+    const patch = Promise.withResolvers<Response>();
+    let current = entity;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<FetchMock>((url, init) => {
+        if (init.method === "PATCH") {
+          return patch.promise;
+        }
+        if (url === "/v1/entities/ent_a") {
+          return Promise.resolve(
+            response(pairedEntityResponse(entity, entity))
+          );
+        }
+        return Promise.resolve(
+          response({ items: url.startsWith("/v1/entities?") ? [current] : [] })
+        );
+      })
+    );
+    const router = createMemoryRouter(
+      [
+        { path: "/entities/:entityId", element: <EntityDetailPage /> },
+        { path: "/entities", element: <EntitiesPage /> },
+      ],
+      { initialEntries: ["/entities/ent_a"] }
+    );
+    render(<RouterProvider router={router} />, {
+      wrapper: HearthQueryProvider,
+    });
+    fireEvent.click(await screen.findByRole("switch", { name: "Enabled" }));
+    await act(() => router.navigate("/entities"));
+    await screen.findByRole("cell", { name: "no" });
+    current = { ...entity, enabled: true };
+    patch.resolve(response(current));
+    await expect(
+      screen.findByRole("cell", { name: "yes" })
+    ).resolves.toBeTruthy();
+  });
+
+  it("reconciles enablement with the Entity list and parent despite a late read", async () => {
+    const stale = Promise.withResolvers<Response>();
+    const device = { ...naming, id: "dev_a", kind: "light" };
+    let current = entity;
+    let reads = 0;
+    let patches = 0;
+    let signal: AbortSignal | null | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<FetchMock>((url, init) => {
+        if (init.method === "PATCH") {
+          patches += 1;
+          current = { ...entity, enabled: true };
+          return Promise.resolve(response(current));
+        }
+        if (url === "/v1/entities/ent_a") {
+          reads += 1;
+          if (reads === 2) {
+            ({ signal } = init);
+            return stale.promise;
+          }
+          return Promise.resolve(
+            response(pairedEntityResponse(current, current))
+          );
+        }
+        if (url.startsWith("/v1/devices/dev_a?")) {
+          return Promise.resolve(response({ ...device, entities: [current] }));
+        }
+        if (url.startsWith("/v1/entities?")) {
+          return Promise.resolve(response({ items: [current] }));
+        }
+        return Promise.resolve(response({ items: [] }));
+      })
+    );
+    render(
+      <MemoryRouter initialEntries={["/devices/dev_a/ent_a"]}>
+        <Routes>
+          <Route
+            path="/devices/:deviceId/:entityId"
+            element={
+              <>
+                <EntityDetailPage />
+                <DevicesPage />
+                <EntitiesPage />
+              </>
+            }
+          />
+        </Routes>
+      </MemoryRouter>,
+      { wrapper: HearthQueryProvider }
+    );
+    await waitFor(() =>
+      expect(screen.getAllByRole("cell", { name: "no" })).toHaveLength(2)
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: "Refresh" })[0]);
+    await waitFor(() => expect(reads).toBe(2));
+    const toggle = screen.getByRole("switch", { name: "Enabled" });
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(screen.getAllByRole("cell", { name: "yes" })).toHaveLength(2)
+    );
+    expect(signal?.aborted).toBeTruthy();
+    await act(async () => {
+      stale.resolve(response(pairedEntityResponse(entity, entity)));
+      await stale.promise;
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(reads).toBe(3);
+    expect(patches).toBe(1);
+  });
+
   it("Entity enablement uses merge patch without adding a content type to reads", async () => {
     const enabledEntity = { ...entity, enabled: true };
     const fetch = vi.fn<FetchMock>((url, init) => {
@@ -421,7 +590,8 @@ describe(NameEditor, () => {
         <Routes>
           <Route path="/entities/:entityId" element={<EntityDetailPage />} />
         </Routes>
-      </MemoryRouter>
+      </MemoryRouter>,
+      { wrapper: HearthQueryProvider }
     );
     fireEvent.click(await screen.findByRole("switch", { name: "Enabled" }));
     await waitFor(() =>

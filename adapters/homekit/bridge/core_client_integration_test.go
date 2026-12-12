@@ -72,6 +72,21 @@ func TestCoreClientReadsAllPagesInCanonicalUnits(t *testing.T) {
 	assert.True(t, last.Enabled)
 }
 
+func TestCoreClientRejectsInvalidEntityIDsBeforeSendingCommands(t *testing.T) {
+	t.Parallel()
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		t.Errorf("unexpected Command request: %s", req.RequestURI)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer api.Close()
+	client, err := homekit.NewCoreClient(api.URL)
+	require.NoError(t, err)
+	for _, id := range []string{testDeviceID, testEntityID + "/../other", testEntityID + "%2Fother"} {
+		err = client.ExecuteCommand(t.Context(), id, "set", map[string]bool{"value": true})
+		require.ErrorContains(t, err, "canonical Entity ID", "id: %q", id)
+	}
+}
+
 func TestCoreClientPreservesOnlyReceiptsCoreSends(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -95,7 +110,7 @@ func TestCoreClientPreservesOnlyReceiptsCoreSends(t *testing.T) {
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				calls.Add(1)
 				assert.Equal(t, http.MethodPost, req.Method)
-				assert.Equal(t, "/v1/entities/"+testEntityID+"/commands", req.URL.Path)
+				assert.Equal(t, "/v1/entities/"+testEntityID+"/commands", req.RequestURI)
 				assert.Equal(t, "application/json", req.Header.Get("Content-Type"))
 				var request json.RawMessage
 				assert.NoError(t, json.NewDecoder(req.Body).Decode(&request))

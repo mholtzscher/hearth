@@ -1,22 +1,42 @@
-import { ApiError } from "../api/client.ts";
+import { z } from "zod";
+
+import { ApiError, ReadFailure } from "../api/client.ts";
 import { Notice } from "./notice.tsx";
 
-/** Problem details carry the useful text in title/detail; showing the raw JSON
-    buries it. ApiError.message already resolves detail ?? title ?? status. */
+const errorText = (error: Error) => {
+  if (error instanceof ApiError) {
+    const title =
+      typeof error.detail === "object" ? error.detail.title : undefined;
+    const status = `HTTP ${error.status}`;
+    return {
+      heading: title ? `${error.status} ${title}` : status,
+      message:
+        error.message === title || error.message === status
+          ? ""
+          : error.message,
+    };
+  }
+  if (error instanceof ReadFailure) {
+    return { heading: "Could not load data", message: error.message };
+  }
+  if (error instanceof SyntaxError || error instanceof z.ZodError) {
+    return {
+      heading: "Could not load data",
+      message: "Hearth returned an invalid response.",
+    };
+  }
+  return { heading: error.name || "Error", message: error.message };
+};
+
 export const ErrorBox = ({ error }: { error: Error }) => {
-  const problem =
-    error instanceof ApiError && typeof error.detail === "object"
-      ? error.detail
-      : null;
-  const heading =
-    error instanceof ApiError
-      ? [error.status, problem?.title].filter(Boolean).join(" ")
-      : error.name || "Error";
-  const message = error.message || String(error);
+  if (error.name === "AbortError") {
+    return null;
+  }
+  const { heading, message } = errorText(error);
   return (
     <Notice role="alert" className="flex flex-wrap items-baseline gap-x-2">
       <span className="font-medium">{heading}</span>
-      {message !== problem?.title && <span>{message}</span>}
+      {message && <span>{message}</span>}
     </Notice>
   );
 };

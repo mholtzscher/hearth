@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 import {
   act,
   cleanup,
@@ -24,6 +26,7 @@ import {
   vi,
 } from "vitest";
 
+import { HearthQueryProvider } from "../../api/query-provider";
 import {
   AUTOMATION_ID,
   AUTOMATION_REVISION,
@@ -96,15 +99,16 @@ const Location = () => {
     <output aria-label="Location">{location.pathname + location.search}</output>
   );
 };
-const renderPage = () =>
+const renderPage = (search = "") =>
   render(
-    <MemoryRouter initialEntries={[`/automations/${AUTOMATION_ID}`]}>
+    <MemoryRouter initialEntries={[`/automations/${AUTOMATION_ID}${search}`]}>
       <Location />
       <Routes>
         <Route path="/automations" element={<h1>Automations</h1>} />
         <Route path="/automations/:automationId" element={<AutomationPage />} />
       </Routes>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: HearthQueryProvider }
   );
 
 /** Check the log outside fetch: the page can catch a rejected request. */
@@ -175,6 +179,7 @@ describe("Automation page", () => {
   beforeEach(stubFlowLayout);
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -227,6 +232,94 @@ describe("Automation page", () => {
       expect(errors).not.toHaveBeenCalled();
     }
   );
+
+  it("starts one Run, selects it and refreshes History", async () => {
+    const run = runFixture();
+    const entryPath = `${automationPath}/history/${run.id}`;
+    const requests = installPageFetch([
+      {
+        method: "POST",
+        path: runsPath,
+        respond: () => ({ status: 202, body: run }),
+      },
+      {
+        method: "GET",
+        path: entryPath,
+        respond: () => ({ body: { kind: "run", run } }),
+      },
+    ]);
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Run now" }));
+    await screen.findByText("Run started.");
+    await waitFor(() =>
+      expect(requestsFor(requests, "GET", entryPath)).toHaveLength(1)
+    );
+    expect(screen.getByLabelText("Location").textContent).toBe(
+      `/automations/${AUTOMATION_ID}?history_id=${run.id}`
+    );
+    expect(requestsFor(requests, "POST", runsPath)).toHaveLength(1);
+    expect(
+      requestsFor(requests, "GET", `${automationPath}/history`)
+    ).toHaveLength(2);
+  });
+
+  it("stops polling both History and the selected Run once it succeeds", async () => {
+    // Control the polling clock while the fetch fake delivers on real timers.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let run = runFixture({ status: "running", executions: [] });
+    const historyPath = `${automationPath}/history`;
+    const entryPath = `${historyPath}/${run.id}`;
+    const requests = installPageFetch([
+      {
+        method: "GET",
+        path: historyPath,
+        respond: () => ({
+          body: {
+            items: [
+              {
+                id: run.id,
+                kind: "run",
+                automation_id: run.automation_id,
+                automation_name: run.automation_name,
+                revision: run.revision,
+                recorded_at: run.started_at,
+                status: run.status,
+                cause: run.cause,
+                condition_mode: run.condition_decision.mode,
+                bypass_requested: false,
+              },
+            ],
+          },
+        }),
+      },
+      {
+        method: "GET",
+        path: entryPath,
+        respond: () => ({ body: { kind: "run", run } }),
+      },
+    ]);
+    const reads = () => ({
+      history: requestsFor(requests, "GET", historyPath).length,
+      entry: requestsFor(requests, "GET", entryPath).length,
+    });
+    renderPage(`?history_id=${run.id}`);
+    await screen.findByRole("button", { name: /Running.*started by hand/u });
+    await screen.findByText(/Running.*so far\./u);
+    expect(reads()).toStrictEqual({ history: 1, entry: 1 });
+
+    run = runFixture({ status: "succeeded" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    await screen.findByRole("button", { name: /Ran.*started by hand/u });
+    await screen.findByText(/Finished\. .* ran\./u);
+    expect(reads()).toStrictEqual({ history: 2, entry: 2 });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(reads()).toStrictEqual({ history: 2, entry: 2 });
+  });
 
   it("does not leave the page opened while Remove was finishing", async () => {
     const removal = deferredRoute("DELETE", automationPath);
@@ -321,23 +414,61 @@ describe("Automation page", () => {
     ]);
   });
 
-  it("restores the last known switch when a conflict refresh fails", async () => {
+  it("checks an unconfirmed change without replaying it on reconnect", async () => {
+    const requests = installPageFetch([
+      {
+        method: "PUT",
+        path: automationPath,
+        respond: () => {
+          throw new TypeError("Connection lost");
+        },
+      },
+    ]);
+    renderPage();
+    const automatic = await openAutomaticRuns();
+    fireEvent(window, new Event("offline"));
+    fireEvent.click(automatic);
+    await screen.findByText("Hearth couldn't confirm the change.");
+    await waitFor(() =>
+      expect(switchState(automatic)).toStrictEqual({
+        checked: "true",
+        disabled: false,
+      })
+    );
+    await act(async () => {
+      fireEvent(window, new Event("online"));
+      await delay(0);
+    });
+    expect(requestsFor(requests, "PUT", automationPath)).toHaveLength(1);
+    expect(requestsFor(requests, "GET", automationPath)).toHaveLength(2);
+  });
+
+  it("keeps the last known switch on refresh failure and ignores a retry older than a save", async () => {
+    const retry = deferredRoute("GET", automationPath);
+    const saved = automationFixture({
+      revision: AUTOMATION_REVISION + 1,
+      definition: { ...automationFixture().definition, enabled: false },
+    });
     const refresh = deferredRoute("GET", automationPath);
     const requests = installPageFetch([
       {
         ...refresh.route,
         respond: vi
-          .fn<AutomationRoute["respond"]>(refresh.route.respond)
-          .mockReturnValueOnce({ body: automationFixture() }),
+          .fn<AutomationRoute["respond"]>(retry.route.respond)
+          .mockReturnValueOnce({ body: automationFixture() })
+          .mockImplementationOnce(refresh.route.respond),
       },
       {
         method: "PUT",
         path: automationPath,
-        respond: () =>
-          problemResponse(
-            409,
-            "revision_conflict",
-            "automation revision conflict"
+        respond: vi
+          .fn<AutomationRoute["respond"]>(() => ({ body: saved }))
+          .mockReturnValueOnce(
+            problemResponse(
+              409,
+              "revision_conflict",
+              "automation revision conflict"
+            )
           ),
       },
     ]);
@@ -345,9 +476,7 @@ describe("Automation page", () => {
     const automatic = await openAutomaticRuns();
     fireEvent.click(automatic);
     const finish = await refresh.sent(requests, automationPath, 1);
-    await screen.findByText(
-      "It changed elsewhere, so nothing changed here. Showing the latest."
-    );
+    await screen.findByText("It changed elsewhere, so nothing changed here.");
     expect(switchState(automatic)).toStrictEqual({
       checked: "false",
       disabled: true,
@@ -355,12 +484,26 @@ describe("Automation page", () => {
 
     await finish(problemResponse(503, "unavailable", "Core is busy"));
 
+    const warning =
+      "Couldn't refresh this Automation. Showing the last known version.";
+    await screen.findByText(warning);
     expect(switchState(automatic)).toStrictEqual({
       checked: "true",
       disabled: false,
     });
-    expect(screen.getByText("On · runs by itself")).toBeTruthy();
-    expect(requestsFor(requests, "PUT", automationPath)).toHaveLength(1);
-    expect(requestsFor(requests, "GET", automationPath)).toHaveLength(2);
+
+    fireEvent.click(screen.getByText("Try again"));
+    const finishRetry = await retry.sent(requests, automationPath, 2);
+    expect(screen.queryByText(warning)).toBeNull();
+    fireEvent.click(automatic);
+    await waitFor(() =>
+      expect(switchState(automatic)).toStrictEqual({
+        checked: "false",
+        disabled: false,
+      })
+    );
+    await finishRetry({ body: automationFixture() });
+    await screen.findByText("Off · runs only by hand");
+    expect(requestsFor(requests, "PUT", automationPath)).toHaveLength(2);
   });
 });

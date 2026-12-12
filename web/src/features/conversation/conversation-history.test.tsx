@@ -8,6 +8,7 @@ import {
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { HearthQueryProvider } from "../../api/query-provider";
 import { ConversationHistory } from "./conversation-history";
 import { ConversationsProvider } from "./conversations-provider";
 
@@ -38,11 +39,13 @@ const renderHistory = (conversations: unknown[]) => {
     })
   );
   render(
-    <MemoryRouter>
-      <ConversationsProvider>
-        <ConversationHistory id="history" open={false} />
-      </ConversationsProvider>
-    </MemoryRouter>
+    <HearthQueryProvider>
+      <MemoryRouter>
+        <ConversationsProvider>
+          <ConversationHistory id="history" open={false} />
+        </ConversationsProvider>
+      </MemoryRouter>
+    </HearthQueryProvider>
   );
   return within(screen.getByRole("region", { name: "Recent" }));
 };

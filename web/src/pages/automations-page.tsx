@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link as RouterLink } from "react-router-dom";
 
@@ -7,7 +8,7 @@ import {
   automationJsonText,
 } from "../api/automation-json.ts";
 import { useBaseUrlVersion } from "../api/client.ts";
-import { useApi } from "../api/hooks.ts";
+import { coreRead } from "../api/core-read.ts";
 import type { Automation, Collection } from "../api/types.ts";
 import { Button } from "../components/button.tsx";
 import { EmptyRow } from "../components/empty-row.tsx";
@@ -28,6 +29,8 @@ import {
   TableRow,
 } from "../components/table.tsx";
 import { AutomationCard } from "../features/automations/automation-card";
+import { automationListKey } from "../features/automations/automation-queries";
+import { checkedAutomationList } from "../features/automations/automation-requests";
 import { readAutomationDocument } from "../features/automations/document";
 import {
   developmentAutomationPath,
@@ -51,10 +54,23 @@ const AutomationsLibrary = ({
 }) => {
   const workspace = useOptionalWorkspace();
   const [cursor, setCursor] = useState<string | undefined>(undefined);
-  const path = automationsPagePath(cursor);
-  const { data, error, loading, refresh } = useApi(`automations-${path}`, () =>
-    automationFetch<Collection<Automation>>(path)
-  );
+  const version = useBaseUrlVersion();
+  const { data, error, isFetching, refetch } = useQuery({
+    queryKey: [
+      ...automationListKey(version),
+      "page",
+      { cursor: cursor ?? null, limit: 50 },
+    ],
+    queryFn: coreRead(async (signal) =>
+      checkedAutomationList(
+        await automationFetch<Collection<Automation>>(
+          automationsPagePath(cursor),
+          { signal }
+        )
+      )
+    ),
+    structuralSharing: false,
+  });
 
   return (
     <div>
@@ -86,16 +102,19 @@ const AutomationsLibrary = ({
           size="default"
           variant="outline"
           onClick={() => {
-            void refresh();
+            void refetch();
           }}
         >
           Refresh
         </Button>
-        {loading && (
+        {isFetching && (
           <span className="text-muted-foreground text-label">Loading…</span>
         )}
       </PageHeader>
-      {error && <ErrorBox error={error} />}
+      {error && !isFetching && <ErrorBox error={error} />}
+      {error && !isFetching && data && (
+        <output>Automations not refreshed. Showing the last result.</output>
+      )}
       {data && (
         <>
           {layout === "cards" ? (

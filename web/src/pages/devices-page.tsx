@@ -1,10 +1,14 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link as RouterLink, useNavigate, useParams } from "react-router-dom";
 
-import { apiFetch, useBaseUrlVersion } from "../api/client.ts";
+import { useBaseUrlVersion } from "../api/client.ts";
+import {
+  deviceDetailOptions,
+  deviceListOptions,
+  reconcileDevice,
+} from "../api/device-queries.ts";
 import { formatEntityState } from "../api/entity-state";
-import { useApi } from "../api/hooks.ts";
-import type { Collection, Device, DeviceDetail } from "../api/types.ts";
 import { Button } from "../components/button.tsx";
 import { EmptyRow } from "../components/empty-row.tsx";
 import { ErrorBox } from "../components/error-box.tsx";
@@ -34,25 +38,15 @@ export default function DevicesPage() {
     setCursorServer(baseVersion);
     setCursor(undefined);
   }
-  const { data, error, loading, refresh } = useApi(
-    `devices-${cursor ?? "first"}`,
-    () =>
-      apiFetch<Collection<Device>>(
-        `/v1/devices?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`
-      )
-  );
+  const client = useQueryClient();
+  const list = useQuery(deviceListOptions(baseVersion, cursor));
+  const { data } = list;
+  const listError = list.isFetching ? null : list.error;
   const { deviceId } = useParams();
   const navigate = useNavigate();
   const selected = deviceId ?? null;
-  const detail = useApi<DeviceDetail | null>(
-    `device-${selected ?? "none"}`,
-    () =>
-      selected
-        ? apiFetch<DeviceDetail>(
-            `/v1/devices/${encodeURIComponent(selected)}?entity_limit=200`
-          )
-        : Promise.resolve(null)
-  );
+  const detail = useQuery(deviceDetailOptions(baseVersion, selected));
+  const detailError = detail.isFetching ? null : detail.error;
 
   return (
     <div>
@@ -61,17 +55,22 @@ export default function DevicesPage() {
           size="default"
           variant="outline"
           onClick={() => {
-            void refresh();
-            void detail.refresh();
+            void list.refetch({ cancelRefetch: false });
+            if (selected) {
+              void detail.refetch({ cancelRefetch: false });
+            }
           }}
         >
           Refresh
         </Button>
-        {loading && (
+        {list.isFetching && (
           <span className="text-muted-foreground text-label">Loading…</span>
         )}
       </PageHeader>
-      {error && <ErrorBox error={error} />}
+      {listError && <ErrorBox error={listError} />}
+      {listError && data && (
+        <output>Devices not refreshed. Showing the last result.</output>
+      )}
       {data && (
         <>
           <Table aria-label="Devices">
@@ -122,10 +121,13 @@ export default function DevicesPage() {
       )}
       {selected && (
         <Section title="Device detail">
-          {detail.loading && (
+          {detail.isFetching && (
             <p className="text-muted-foreground text-label">Loading detail…</p>
           )}
-          {detail.error && <ErrorBox error={detail.error} />}
+          {detailError && <ErrorBox error={detailError} />}
+          {detailError && detail.data && (
+            <output>Device not refreshed. Showing the last result.</output>
+          )}
           {detail.data && (
             <>
               <p className="text-label">
@@ -139,11 +141,7 @@ export default function DevicesPage() {
                 kind="device"
                 metadata={detail.data}
                 onUpdated={(metadata) => {
-                  detail.setData((current) =>
-                    current ? { ...current, ...metadata } : current
-                  );
-                  void refresh();
-                  void detail.refresh();
+                  void reconcileDevice(client, baseVersion, selected, metadata);
                 }}
               />
               <Table className="mt-3" aria-label="Device Entities">

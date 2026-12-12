@@ -18,6 +18,8 @@ export const FALLBACK_STARTER_QUESTIONS: readonly ThreadSuggestion[] = [
 ];
 
 interface StarterQuestionSelectionInput {
+  /** Core generation that served these questions. */
+  version: number;
   /** The thread has no stored, optimistic, live, or queued item. */
   empty: boolean;
   /** Conversation history is still loading. */
@@ -46,11 +48,15 @@ export interface StarterQuestionSelection {
 
 const NO_STARTER_QUESTIONS: readonly ThreadSuggestion[] = [];
 
-type RegenerateState = "idle" | "regenerating" | "failed";
+interface Selection {
+  version: number;
+  questions: readonly ThreadSuggestion[];
+  status: "idle" | "regenerating" | "failed";
+}
 
 /**
  * Picks the starter questions when the empty state first appears and keeps
- * them until it closes, so a chip never changes under a finger. Generated
+ * them until it closes or Core changes, so a refresh never moves a chip. Generated
  * questions win when there are any. Until the first read of Core's questions
  * answers, no chips are offered, because the choice cannot change once shown.
  * Closing the empty state reads Core again, so the next empty conversation
@@ -58,6 +64,7 @@ type RegenerateState = "idle" | "regenerating" | "failed";
  * only when Core returns some, and only while the empty state is still open.
  */
 export const useStarterQuestionSelection = ({
+  version,
   empty,
   loading,
   served,
@@ -67,53 +74,49 @@ export const useStarterQuestionSelection = ({
   regenerate,
 }: StarterQuestionSelectionInput): StarterQuestionSelection => {
   const open = empty && !loading && !pending;
-  const [selection, setSelection] = useState<
-    readonly ThreadSuggestion[] | null
-  >(null);
-  const [regenerateState, setRegenerateState] =
-    useState<RegenerateState>("idle");
-  if (open && selection === null) {
-    setSelection(served?.length ? served : FALLBACK_STARTER_QUESTIONS);
-  } else if (!empty && selection !== null) {
+  const [selection, setSelection] = useState<Selection | null>(null);
+  if (open && selection?.version !== version) {
+    setSelection({
+      version,
+      questions: served?.length ? served : FALLBACK_STARTER_QUESTIONS,
+      status: "idle",
+    });
+  } else if (selection && (!empty || selection.version !== version)) {
     setSelection(null);
-    setRegenerateState("idle");
   }
-  const shown = useRef(false);
-  // Counts closed empty states, so a request answered after its empty state
-  // closed changes nothing in the next one.
-  const closures = useRef(0);
+  const shown = useRef<number | null>(null);
   useEffect(() => {
     if (open) {
-      shown.current = true;
-    } else if (!empty && shown.current) {
-      shown.current = false;
-      closures.current += 1;
+      shown.current = version;
+    } else if (!empty && shown.current === version) {
+      shown.current = null;
       refresh();
     }
-  }, [open, empty, refresh]);
+  }, [open, empty, refresh, version]);
   const requestOther = useCallback(async () => {
-    const requestedIn = closures.current;
-    setRegenerateState("regenerating");
+    if (!selection) {
+      return;
+    }
+    // Only the selection that started this request can accept its result.
+    const request: Selection = { ...selection, status: "regenerating" };
+    setSelection(request);
     try {
       const next = await regenerate();
-      if (closures.current !== requestedIn) {
-        return;
-      }
-      if (next.length) {
-        setSelection(next);
-      }
-      setRegenerateState("idle");
+      const questions = next.length ? next : selection.questions;
+      setSelection((current) =>
+        current === request ? { version, questions, status: "idle" } : current
+      );
     } catch {
-      if (closures.current === requestedIn) {
-        setRegenerateState("failed");
-      }
+      setSelection((current) =>
+        current === request ? { ...selection, status: "failed" } : current
+      );
     }
-  }, [regenerate]);
+  }, [regenerate, selection, version]);
   return {
-    questions: selection ?? NO_STARTER_QUESTIONS,
+    questions: selection?.questions ?? NO_STARTER_QUESTIONS,
     canRegenerate: enabled && selection !== null,
-    regenerating: regenerateState === "regenerating",
-    regenerateFailed: regenerateState === "failed",
+    regenerating: selection?.status === "regenerating",
+    regenerateFailed: selection?.status === "failed",
     regenerate: requestOther,
   };
 };

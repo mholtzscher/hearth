@@ -1,6 +1,7 @@
 // Router blockers and deferred fetch updates settle across a full event-loop turn.
 import { setTimeout as delay } from "node:timers/promises";
 
+import { useQuery } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -11,12 +12,19 @@ import {
   within,
 } from "@testing-library/react";
 import { useRef } from "react";
+import type { ReactNode } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AutomationArtifact } from "../../api/agent";
 import { parseAutomationResponse } from "../../api/automation-json";
+import { setBaseUrl, useBaseUrlVersion } from "../../api/client";
+import { HearthQueryProvider } from "../../api/query-provider";
 import type { Automation } from "../../api/types";
+import {
+  automationDetailOptions,
+  automationListKey,
+} from "../automations/automation-queries";
 import { editAutomationDocument } from "../automations/document";
 import {
   setAutomationName,
@@ -186,19 +194,41 @@ const ProposalControls = () => {
     </>
   );
 };
-const mount = (canvas = false) => {
+const Library = ({ refresh }: { refresh: () => Promise<Automation[]> }) => {
+  const version = useBaseUrlVersion();
+  const detail = useQuery({
+    ...automationDetailOptions(version, id),
+    enabled: false,
+    initialData: saved,
+  });
+  const list = useQuery({
+    queryKey: [...automationListKey(version), "all"],
+    queryFn: refresh,
+    initialData: [saved()],
+    staleTime: Infinity,
+  });
+  return (
+    <p>
+      Revision {detail.data.revision} · {list.status}
+    </p>
+  );
+};
+const mount = (canvas = false, library?: ReactNode) => {
   const router = createMemoryRouter([
     {
       path: "*",
       element: (
         <WorkspaceProvider>
+          {library}
           <ProposalControls />
           <Harness canvas={canvas} />
         </WorkspaceProvider>
       ),
     },
   ]);
-  render(<RouterProvider router={router} />);
+  render(<RouterProvider router={router} />, {
+    wrapper: HearthQueryProvider,
+  });
   return router;
 };
 const openProposalWithEdit = async () => {
@@ -403,6 +433,65 @@ describe("automation workspace", () => {
     );
   });
 
+  it("publishes the saved detail and proceeds before a failed library refresh", async () => {
+    const pending = Promise.withResolvers<Automation[]>();
+    const refresh = vi.fn<() => Promise<Automation[]>>(() => pending.promise);
+    const fetcher = vi.fn<() => Promise<Response>>(() =>
+      Promise.resolve(json(committed()))
+    );
+    vi.stubGlobal("fetch", fetcher);
+    const router = mount(false, <Library refresh={refresh} />);
+    fireEvent.click(screen.getByText("Open proposal"));
+    await act(() => router.navigate("/elsewhere"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Revision 4 · success");
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(router.state.location.pathname).toBe("/elsewhere");
+    pending.reject(new Error("Library unavailable"));
+    await screen.findByText("Revision 4 · error");
+    expect(screen.getByRole("status").textContent).toBe("Proposed · 4 · clean");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it.each([200, 422])(
+    "keeps pending navigation and ignores a late %i save after switching Core and back",
+    async (status) => {
+      const pending = Promise.withResolvers<Response>();
+      vi.stubGlobal("fetch", () => pending.promise);
+      const refresh = vi.fn<() => Promise<Automation[]>>(() =>
+        Promise.resolve([committed()])
+      );
+      const router = mount(false, <Library refresh={refresh} />);
+      fireEvent.click(screen.getByText("Open proposal"));
+      await act(() => router.navigate("/elsewhere"));
+      const save = screen.getByRole("button", { name: "Save" });
+      fireEvent.click(save);
+      act(() => {
+        setBaseUrl("https://other.example");
+        setBaseUrl("");
+      });
+      const failure = {
+        title: "Invalid Automation",
+        diagnostics: [{ code: "invalid_name", path: "/definition/name" }],
+      };
+      await act(async () => {
+        pending.resolve(json(status === 200 ? committed() : failure, status));
+        await delay(0);
+      });
+      expect(router.state.location.pathname).toBe("/");
+      expect(screen.getByRole("dialog").textContent).not.toContain(
+        "invalid_name"
+      );
+      expect(screen.queryByRole("alert")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Stay" }));
+      expect(screen.getByRole("status").textContent).toBe(
+        "Proposed · 3 · dirty"
+      );
+      expect(refresh).not.toHaveBeenCalled();
+    }
+  );
+
   it("invalidates automatic replacements after manual edits or a target/base mismatch", () => {
     mount();
     fireEvent.click(screen.getByText("Open saved"));
@@ -447,10 +536,43 @@ describe("automation workspace", () => {
     fireEvent.click(screen.getByText("New draft"));
     fireEvent.click(screen.getByText("Persist"));
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Creation may have succeeded");
+    expect(alert.textContent).toBe(
+      "Hearth could not confirm whether the Automation was saved. Check the Automation library before trying again."
+    );
     expect(fetcher).toHaveBeenCalledOnce();
     expect(screen.getByRole("status").textContent).toContain("New Automation");
   });
+
+  it.each([
+    [200, "<html>Private proxy error</html>"],
+    [200, `{"definition":${raw}}`],
+    [502, "<html>Private proxy error</html>"],
+  ] as const)(
+    "keeps the draft and avoids replay after an unreadable HTTP %i save: %s",
+    async (status, body) => {
+      const fetcher = vi.fn<() => Promise<Response>>(() =>
+        Promise.resolve(new Response(body, { status }))
+      );
+      vi.stubGlobal("fetch", fetcher);
+      const refresh = vi.fn<() => Promise<Automation[]>>(() =>
+        Promise.resolve([committed()])
+      );
+      mount(false, <Library refresh={refresh} />);
+      fireEvent.click(screen.getByText("Open proposal"));
+      fireEvent.click(screen.getByText("Persist"));
+      const alert = await screen.findByRole("alert");
+      const code = status === 502 ? " (HTTP 502)" : "";
+      expect(alert.textContent).toBe(
+        `Hearth could not confirm whether the Automation was saved${code}. Check the Automation library before trying again.`
+      );
+      expect(screen.getByRole("status").textContent).toBe(
+        "Proposed · 3 · dirty"
+      );
+      expect(screen.getByText("Revision 3 · success")).toBeTruthy();
+      expect(refresh).not.toHaveBeenCalled();
+      expect(fetcher).toHaveBeenCalledOnce();
+    }
+  );
 
   it("does not replace edits made while a saved reference is loading", async () => {
     const { promise: pending, resolve: finish } =

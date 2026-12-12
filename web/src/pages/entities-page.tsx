@@ -1,10 +1,10 @@
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link as RouterLink } from "react-router-dom";
 
-import { apiFetch, useBaseUrlVersion } from "../api/client.ts";
+import { useBaseUrlVersion } from "../api/client.ts";
 import { formatEntityState } from "../api/entity-state";
-import { useApi } from "../api/hooks.ts";
-import type { Collection, Entity } from "../api/types.ts";
+import { entityListOptions } from "../api/queries.ts";
 import { Button } from "../components/button.tsx";
 import { EmptyRow } from "../components/empty-row.tsx";
 import { ErrorBox } from "../components/error-box.tsx";
@@ -35,10 +35,20 @@ export default function EntitiesPage() {
   }
   const [deviceId, setDeviceId] = useState("");
   const [appliedDeviceId, setAppliedDeviceId] = useState("");
-  const query = `/v1/entities?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}${appliedDeviceId ? `&device_id=${encodeURIComponent(appliedDeviceId)}` : ""}`;
-  const { data, error, loading, refresh } = useApi(`entities-${query}`, () =>
-    apiFetch<Collection<Entity>>(query)
+  const result = useQuery(
+    entityListOptions(baseVersion, {
+      cursor: cursor ?? null,
+      deviceId: appliedDeviceId || null,
+      limit: 50,
+    })
   );
+  const { data, isFetching, refetch } = result;
+  const error = isFetching ? null : result.error;
+
+  const applyFilter = () => {
+    setAppliedDeviceId(deviceId.trim());
+    setCursor(undefined);
+  };
 
   return (
     <div>
@@ -51,35 +61,30 @@ export default function EntitiesPage() {
           onChange={(e) => setDeviceId(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
-              setAppliedDeviceId(deviceId.trim());
-              setCursor(undefined);
+              applyFilter();
             }
           }}
         />
-        <Button
-          size="default"
-          variant="outline"
-          onClick={() => {
-            setAppliedDeviceId(deviceId.trim());
-            setCursor(undefined);
-          }}
-        >
+        <Button size="default" variant="outline" onClick={applyFilter}>
           Apply
         </Button>
         <Button
           size="default"
           variant="outline"
           onClick={async () => {
-            await refresh();
+            await refetch({ cancelRefetch: false });
           }}
         >
           Refresh
         </Button>
-        {loading && (
+        {isFetching && (
           <span className="text-muted-foreground text-label">Loading…</span>
         )}
       </PageHeader>
       {error && <ErrorBox error={error} />}
+      {error && data && (
+        <output>Entities not refreshed. Showing the last result.</output>
+      )}
       {data && (
         <>
           <Table aria-label="Entities">

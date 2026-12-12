@@ -1,7 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
-import { api, ApiError, useBaseUrlVersion } from "../../api/client";
-import { usePolling } from "../../api/hooks";
+import { useBaseUrlVersion } from "../../api/client";
+import { readyOptions } from "../../api/queries";
 import { cn } from "../../lib/utils";
 
 export const serverLabels = {
@@ -14,24 +15,17 @@ export const serverLabels = {
 
 export type ServerState = keyof typeof serverLabels;
 
-type ReadyStatus = Awaited<ReturnType<typeof api.ready>>;
-
-interface SettledCheck {
-  data: ReadyStatus | null;
-  error: Error | null;
-}
-
-const stateForCheck = ({ data, error }: SettledCheck): ServerState => {
-  if (error instanceof ApiError && error.status === 503) {
-    return "not-ready";
-  }
+const stateForCheck = (
+  status: string | undefined,
+  error: Error | null
+): ServerState => {
   if (error) {
     return "unavailable";
   }
-  if (data?.status === "ready") {
+  if (status === "ready") {
     return "ready";
   }
-  if (data?.status === "not_ready") {
+  if (status === "not_ready") {
     return "not-ready";
   }
   return "unknown";
@@ -51,21 +45,23 @@ const toneForState = (state: ServerState) => {
 };
 
 const ConnectedServerStatus = ({
+  version,
   onChange,
   rail,
   className,
 }: {
   onChange?: (state: ServerState) => void;
+  version: number;
   rail: boolean;
   className?: string;
 }) => {
-  const { data, error, loading } = usePolling("readyz", api.ready, 10_000);
-  const [settled, setSettled] = useState<SettledCheck | null>(null);
-  // Retain the last completed check during polling, including a failed check.
-  if (!loading && (settled?.data !== data || settled?.error !== error)) {
-    setSettled({ data, error });
+  const { data, error, isPending } = useQuery(readyOptions(version));
+  // Retrying a failed first check returns the query to pending without data.
+  const [settled, setSettled] = useState<ServerState>("checking");
+  const state = isPending ? settled : stateForCheck(data?.status, error);
+  if (state !== settled) {
+    setSettled(state);
   }
-  const state = settled ? stateForCheck(settled) : "checking";
   useEffect(() => onChange?.(state), [onChange, state]);
 
   const tone = toneForState(state);
@@ -94,7 +90,7 @@ const ConnectedServerStatus = ({
   );
 };
 
-/** The one readiness poller; onChange lets the phone bar reflect a problem without polling again. */
+/** onChange lets the phone bar reflect a problem without polling again. */
 export const ServerStatus = ({
   onChange,
   rail = false,
@@ -108,6 +104,7 @@ export const ServerStatus = ({
   return (
     <ConnectedServerStatus
       key={version}
+      version={version}
       onChange={onChange}
       rail={rail}
       className={className}

@@ -220,12 +220,17 @@ const readStarterQuestions = (text: string): StarterQuestions => {
 export const listStarterQuestions = (signal?: AbortSignal) =>
   apiFetch("/v1/agent/starter-questions", { signal }, readStarterQuestions);
 /** Asks Core to generate starter questions now; joins a pass already running. */
-export const refreshStarterQuestions = (signal?: AbortSignal) =>
-  apiFetch(
+export const refreshStarterQuestions = async (signal?: AbortSignal) => {
+  const result = await apiFetch(
     "/v1/agent/starter-questions/refresh",
     { method: "POST", signal },
     readStarterQuestions
   );
+  if (!result) {
+    throw new Error("Hearth did not return starter questions.");
+  }
+  return result;
+};
 export const createConversation = async (signal?: AbortSignal) => {
   const response = await apiFetch(
     "/v1/agent/conversations",

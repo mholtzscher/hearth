@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { Dispatch, ReactNode, SetStateAction } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { flushSync } from "react-dom";
 import {
   Link as RouterLink,
   useParams,
@@ -7,21 +9,17 @@ import {
 } from "react-router-dom";
 
 import {
-  automationFetch,
   automationJsonFieldText,
   automationJsonText,
 } from "../api/automation-json.ts";
-import { useBaseUrlVersion } from "../api/client.ts";
-import { useApi } from "../api/hooks.ts";
+import { ApiError, useBaseUrlVersion } from "../api/client.ts";
 import { problemCode } from "../api/problem.ts";
 import type {
   Automation,
   AutomationComparison,
   AutomationAdmissionCause,
   AutomationConditionDecision,
-  AutomationConditionEvaluation,
   AutomationDefinition,
-  AutomationStepExecution,
   AutomationHistoryEntry,
   AutomationHistorySummary,
   AutomationRun,
@@ -37,7 +35,6 @@ import { ErrorBox } from "../components/error-box.tsx";
 import { Facts } from "../components/facts.tsx";
 import { Label } from "../components/label.tsx";
 import { linkClass } from "../components/link-styles.ts";
-import { MonoId } from "../components/mono-id.tsx";
 import { PageHeader } from "../components/page-header.tsx";
 import { RawJson } from "../components/raw-json.tsx";
 import { Section } from "../components/section.tsx";
@@ -53,27 +50,32 @@ import {
 } from "../components/table.tsx";
 import { AutomationCard } from "../features/automations/automation-card";
 import {
+  automationDetailOptions,
+  automationDetailSchema,
+  invalidateAutomationHistory,
+  reconcileAutomation,
+} from "../features/automations/automation-queries";
+import {
   automationReferenceIds,
+  blockedSkipId,
   manualRunProblem,
   replaceEnablement,
   startManualRun,
-  useAutomationHistoryEntry,
-  useAutomationHistoryPage,
   useEntityLabels,
 } from "../features/automations/automation-requests";
+import { ConditionEvaluationView } from "../features/automations/detail/execution-evidence";
+import { StepExecutionTimeline } from "../features/automations/detail/execution-timeline";
+import { useAutomationHistory } from "../features/automations/detail/use-automation-history";
 import { fromSavedAutomation } from "../features/automations/document";
 import { developmentAutomationPath } from "../features/automations/paths";
 import {
-  delayDueAt,
   skipReasonNote,
-  snapshotStep,
   valueFailureLabel,
 } from "../features/automations/run-evidence";
 import { Canvas } from "../features/dashboards/canvas";
 import { useOptionalWorkspace } from "../features/workspace/workspace";
 import {
   assertNever,
-  automationDurationText,
   describeAutomationSteps,
 } from "./automation-step-tree.ts";
 import AutomationStepTree, {
@@ -191,410 +193,6 @@ const AutomationTriggerList = ({
     </ul>
   );
 };
-
-type ExecutionOf<Kind extends AutomationStepExecution["kind"]> = Extract<
-  AutomationStepExecution,
-  { kind: Kind }
->;
-
-const ConditionEvaluationView = ({
-  evaluation,
-}: {
-  evaluation: AutomationConditionEvaluation;
-}) => (
-  <ul className="text-label">
-    {evaluation.nodes.map((node) => {
-      switch (node.kind) {
-        case "expression": {
-          return (
-            <li key={node.id}>
-              {node.id}: {node.result} · expression value {String(node.value)}
-            </li>
-          );
-        }
-        case "trigger": {
-          return (
-            <li key={node.id}>
-              {node.id}: {node.result} · matched triggers{" "}
-              {node.matched_trigger_ids.join(", ") || "none"}
-            </li>
-          );
-        }
-        case "entity_state": {
-          return (
-            <li key={node.id}>
-              {node.id}: {node.result}
-              {node.result === "unknown" && <> · {node.unknown_reason}</>}
-              {"selected_value" in node && (
-                <>
-                  {" "}
-                  · selected value{" "}
-                  {automationJsonFieldText(node, "selected_value")}
-                </>
-              )}
-              {"observation_id" in node && (
-                <>
-                  {" "}
-                  · observation {node.observation_id} at {node.observed_at}
-                </>
-              )}
-            </li>
-          );
-        }
-        default: {
-          return assertNever(node);
-        }
-      }
-    })}
-  </ul>
-);
-
-const CommandExecutionEvidence = ({
-  execution,
-}: {
-  execution: ExecutionOf<"command">;
-}) => {
-  const { evidence } = execution;
-  return (
-    <>
-      <p>
-        Command outcome:{" "}
-        {evidence.command_outcome ?? "— (no confirmed Command outcome)"}
-      </p>
-      {evidence.verified_command_id && (
-        <RouterLink
-          className={linkClass}
-          to={`/commands?command_id=${evidence.verified_command_id}`}
-        >
-          <MonoId value={evidence.verified_command_id} />
-        </RouterLink>
-      )}
-      {evidence.command_id && (
-        <p className="text-label font-mono break-all">
-          Reserved Command: {evidence.command_id}
-        </p>
-      )}
-      {evidence.correlation_id && (
-        <p className="text-label font-mono break-all">
-          Correlation: {evidence.correlation_id}
-        </p>
-      )}
-      {!evidence.verified_command_id && (
-        <p className="text-label">No ownership-verified Command link.</p>
-      )}
-      {evidence.reason_code && (
-        <p className="text-label font-mono">{evidence.reason_code}</p>
-      )}
-    </>
-  );
-};
-
-const DelayExecutionEvidence = ({
-  execution,
-  snapshot,
-}: {
-  execution: ExecutionOf<"delay">;
-  snapshot: AutomationDefinition;
-}) => {
-  const step = snapshotStep(snapshot, execution.step_id);
-  const duration = step?.kind === "delay" ? step.duration_ms : undefined;
-  const due = delayDueAt(execution, snapshot);
-  return (
-    <>
-      {duration !== undefined && due !== undefined && (
-        <>
-          <p>Duration: {automationDurationText(duration)}</p>
-          <p className="text-label font-mono">
-            Expected due (diagnostic): {new Date(due).toISOString()}
-          </p>
-        </>
-      )}
-      <p className="text-label">No wait resumes after interruption.</p>
-      {execution.evidence.reason_code && (
-        <p className="text-label font-mono">{execution.evidence.reason_code}</p>
-      )}
-    </>
-  );
-};
-
-const SubAutomationExecutionEvidence = ({
-  execution,
-  snapshot,
-}: {
-  execution: ExecutionOf<"sub_automation">;
-  snapshot: AutomationDefinition;
-}) => {
-  const row = snapshotStep(snapshot, execution.step_id);
-  const target = row?.kind === "sub_automation" ? row.automation_id : undefined;
-  const { evidence } = execution;
-  return (
-    <>
-      {"child_run_id" in evidence && (
-        <p>
-          Child Run:{" "}
-          {target ? (
-            <RouterLink
-              className={linkClass}
-              to={developmentAutomationPath(target, evidence.child_run_id)}
-            >
-              {evidence.child_run_id}
-            </RouterLink>
-          ) : (
-            evidence.child_run_id
-          )}
-        </p>
-      )}
-      {"skip_id" in evidence && (
-        <p>
-          Condition Skip:{" "}
-          {target ? (
-            <RouterLink
-              className={linkClass}
-              to={developmentAutomationPath(target, evidence.skip_id)}
-            >
-              {evidence.skip_id}
-            </RouterLink>
-          ) : (
-            evidence.skip_id
-          )}
-        </p>
-      )}
-      {"reason_code" in evidence && (
-        <p className="text-label font-mono">{evidence.reason_code}</p>
-      )}
-      {"child_status" in evidence && (
-        <p>
-          Child outcome: {evidence.child_status} · {evidence.child_failure_code}
-        </p>
-      )}
-    </>
-  );
-};
-
-const NotificationExecutionEvidence = ({
-  execution,
-}: {
-  execution: ExecutionOf<"notification">;
-}) => {
-  const { evidence } = execution;
-  return (
-    <>
-      {evidence.attempt_id && (
-        <RouterLink
-          className={linkClass}
-          to={`/notifications/${evidence.attempt_id}`}
-        >
-          {evidence.attempt_id}
-        </RouterLink>
-      )}
-      <p>
-        Provider outcome:{" "}
-        {evidence.outcome ?? "— (no confirmed attempt outcome)"}
-      </p>
-      {evidence.outcome === "unknown" && (
-        <p className="text-label">
-          Submission may have occurred; acceptance is unproven. Do not
-          automatically resend.
-        </p>
-      )}
-      {evidence.outcome === "accepted" && (
-        <p className="text-label">
-          Provider acceptance, not recipient delivery.
-        </p>
-      )}
-      {evidence.reason_code && (
-        <p className="text-label font-mono">{evidence.reason_code}</p>
-      )}
-    </>
-  );
-};
-
-const FunctionExecutionEvidence = ({
-  execution,
-}: {
-  execution: ExecutionOf<"function">;
-}) => {
-  const { evidence } = execution;
-  return (
-    <>
-      {evidence.invocation_id && (
-        <p className="text-label font-mono break-all">
-          Reserved invocation: {evidence.invocation_id}
-        </p>
-      )}
-      <p>
-        Invocation outcome:{" "}
-        {evidence.invocation_outcome ?? "— (no terminal invocation evidence)"}
-      </p>
-      {evidence.catalog_revision && (
-        <p className="text-label font-mono">
-          Catalog revision: {evidence.catalog_revision}
-        </p>
-      )}
-      {evidence.invocation_outcome === "unknown" && (
-        <p className="text-label">
-          Effects may have occurred; success is unproven. Do not automatically
-          retry.
-        </p>
-      )}
-      {evidence.reason_code && (
-        <p className="text-label font-mono">{evidence.reason_code}</p>
-      )}
-    </>
-  );
-};
-
-const BranchExecutionEvidence = ({
-  execution,
-}: {
-  execution: ExecutionOf<"if" | "choose">;
-}) => {
-  const { evidence } = execution;
-  return (
-    <>
-      <p>
-        Selection:{" "}
-        {evidence.outcome === "branch"
-          ? `Alternative ${evidence.selected_branch_id}`
-          : evidence.outcome}
-      </p>
-      <p className="text-label">
-        Selection only; does not establish child completion.
-      </p>
-      {"failure_code" in evidence && (
-        <p className="text-label font-mono">{evidence.failure_code}</p>
-      )}
-      <details>
-        <summary className="cursor-pointer">
-          Evidence for {execution.step_id}
-        </summary>
-        <pre className="text-label mt-2 overflow-auto font-mono whitespace-pre-wrap">
-          {automationJsonText(execution)}
-        </pre>
-        {evidence.evaluations.map((item, index) => (
-          <ConditionEvaluationView key={index} evaluation={item.evaluation} />
-        ))}
-      </details>
-    </>
-  );
-};
-
-const StepExecutionEvidence = ({
-  execution,
-  snapshot,
-}: {
-  execution: AutomationStepExecution;
-  snapshot: AutomationDefinition;
-}) => {
-  switch (execution.kind) {
-    case "command": {
-      return <CommandExecutionEvidence execution={execution} />;
-    }
-    case "delay": {
-      return (
-        <DelayExecutionEvidence execution={execution} snapshot={snapshot} />
-      );
-    }
-    case "sub_automation": {
-      return (
-        <SubAutomationExecutionEvidence
-          execution={execution}
-          snapshot={snapshot}
-        />
-      );
-    }
-    case "notification": {
-      return <NotificationExecutionEvidence execution={execution} />;
-    }
-    case "function": {
-      return <FunctionExecutionEvidence execution={execution} />;
-    }
-    case "if":
-    case "choose": {
-      return <BranchExecutionEvidence execution={execution} />;
-    }
-    case "read_state":
-    case "set_variables": {
-      return execution.phase === "succeeded" ? (
-        <p>Value evidence recorded in execution.</p>
-      ) : null;
-    }
-    default: {
-      return assertNever(execution);
-    }
-  }
-};
-
-const StepExecutionTimeline = ({ run }: { run: AutomationRun }) => (
-  <Table className="mt-1" aria-label="Step execution timeline">
-    <TableHeader>
-      <TableRow>
-        <TableHead>Sequence</TableHead>
-        <TableHead>Step id</TableHead>
-        <TableHead>Kind</TableHead>
-        <TableHead>Phase</TableHead>
-        <TableHead>Evidence</TableHead>
-        <TableHead>Started</TableHead>
-        <TableHead>Completed</TableHead>
-      </TableRow>
-    </TableHeader>
-    <TableBody>
-      {run.executions.length === 0 && (
-        <EmptyRow
-          colSpan={7}
-          message="This Run has no durably reached Steps."
-        />
-      )}
-      {[...run.executions]
-        .toSorted((a, b) => a.sequence - b.sequence)
-        .map((execution) => (
-          <TableRow key={execution.step_id}>
-            <TableCell>{execution.sequence}</TableCell>
-            <TableCell className="text-label font-mono">
-              {execution.step_id}
-            </TableCell>
-            <TableCell>
-              {execution.kind === "sub_automation"
-                ? "Sub-automation"
-                : execution.kind}
-            </TableCell>
-            <TableCell>
-              <StatusChip status={execution.phase} />
-            </TableCell>
-            <TableCell>
-              <StepExecutionEvidence
-                execution={execution}
-                snapshot={run.snapshot}
-              />
-              {"value_failure" in execution.evidence &&
-                execution.evidence.value_failure && (
-                  <p>
-                    Step value failure:{" "}
-                    {valueFailureLabel(execution.evidence.value_failure)}
-                  </p>
-                )}
-              {execution.kind !== "if" && execution.kind !== "choose" && (
-                <details>
-                  <summary className="cursor-pointer">
-                    Exact execution JSON for {execution.step_id}
-                  </summary>
-                  <pre className="text-label max-h-96 overflow-auto font-mono break-all whitespace-pre-wrap">
-                    {automationJsonText(execution)}
-                  </pre>
-                </details>
-              )}
-            </TableCell>
-            <TableCell className="text-label font-mono">
-              {execution.started_at}
-            </TableCell>
-            <TableCell className="text-label font-mono">
-              {execution.completed_at ?? "—"}
-            </TableCell>
-          </TableRow>
-        ))}
-    </TableBody>
-  </Table>
-);
 
 /** Retained Fact evidence rows, shared by a Run and a Skip. An Entity Event
     Fact reports its event name and carries no Observation value. */
@@ -926,6 +524,9 @@ const AutomationHistoryEntryView = ({
 /** Plain-language explanation for a failed manual Run POST. The POST is
     non-idempotent, so the caller needs to know whether a Run may exist. */
 const manualRunFailure = (error: unknown): string | null => {
+  if (blockedSkipId(error)) {
+    return "This Run was blocked. Hearth recorded a Skip in history.";
+  }
   switch (manualRunProblem(error)) {
     case "busy": {
       return "This Automation already has a running Run, so no Run was created (409 automation_busy).";
@@ -990,6 +591,9 @@ const AutomationDetailHeader = ({
       )}
     </PageHeader>
     {error && <ErrorBox error={error} />}
+    {error && automation && (
+      <output>Automation not refreshed. Showing the last result.</output>
+    )}
     {editing && <Canvas automationEditing onClose={onCloseDraft} />}
   </>
 );
@@ -1016,6 +620,7 @@ const AutomationEnablementCard = ({
   toggling: boolean;
 }) => {
   const { definition } = automation;
+  const uncertain = toggleError !== null && !(toggleError instanceof ApiError);
   return (
     <Card size="compact">
       <Facts
@@ -1036,10 +641,10 @@ const AutomationEnablementCard = ({
         <Switch
           id="automation-enabled"
           checked={definition.enabled}
-          // Disabled through the PUT and its authoritative reload
-          // (`toggling`), and whenever the definition is loading or
-          // failed: a stale revision must not stay actionable.
-          disabled={editing || toggling || loading || error !== null}
+          // A stale revision must not stay actionable.
+          disabled={
+            editing || toggling || loading || error !== null || uncertain
+          }
           onCheckedChange={onToggle}
         />
         <Label htmlFor="automation-enabled" className="text-label">
@@ -1215,6 +820,9 @@ const AutomationHistorySection = ({
         recorded detail.
       </p>
       {historyError && <ErrorBox error={historyError} />}
+      {historyError && history && (
+        <output>History not refreshed. Showing the last result.</output>
+      )}
       {history && (
         <>
           <Table className="mt-3" aria-label="Automation history">
@@ -1293,6 +901,9 @@ const AutomationHistorySection = ({
             <p className="text-muted-foreground text-label">Loading entry…</p>
           )}
           {entryError && <ErrorBox error={entryError} />}
+          {entryError && entry && (
+            <output>Entry not refreshed. Showing the last result.</output>
+          )}
           {entry && (
             <AutomationHistoryEntryView entry={entry} labels={labels} />
           )}
@@ -1301,6 +912,11 @@ const AutomationHistorySection = ({
     </Section>
   );
 };
+
+// Development walks every Step. Keep the original exact-JSON object when
+// supported, and clear any earlier actionable definition on an unknown Step.
+const selectDevelopmentAutomation = (automation: Automation) =>
+  automationDetailSchema.safeParse(automation).success ? automation : null;
 
 const visibleAutomation = (
   data: Automation | null,
@@ -1313,36 +929,6 @@ const historyIsVisible = (
   history: Collection<AutomationHistorySummary> | null,
   historyError: Error | null
 ): boolean => data !== null || history !== null || historyError !== null;
-
-const useDraftRefresh = ({
-  automation,
-  editing,
-  refresh,
-  workspace,
-}: {
-  automation: Automation | null;
-  editing: boolean;
-  refresh: () => Promise<void>;
-  workspace: ReturnType<typeof useOptionalWorkspace>;
-}) => {
-  const savedDraftRevision = editing
-    ? workspace?.automationDraft?.base?.revision
-    : undefined;
-  useEffect(() => {
-    if (
-      savedDraftRevision !== undefined &&
-      savedDraftRevision !== automation?.revision &&
-      !workspace?.automationDraft?.dirty
-    ) {
-      void refresh();
-    }
-  }, [
-    savedDraftRevision,
-    automation?.revision,
-    workspace?.automationDraft?.dirty,
-    refresh,
-  ]);
-};
 
 const AutomationDefinitionView = ({
   automation,
@@ -1422,99 +1008,22 @@ const AutomationDefinitionView = ({
   </>
 );
 
-const useAutomationHistory = ({
-  automationId,
-  linkedEntryId,
-}: {
-  automationId: string;
-  linkedEntryId: string | undefined;
-}) => {
-  const [historyCursor, setHistoryCursor] = useState<string | undefined>(
-    undefined
-  );
-  const [historyNonce, setHistoryNonce] = useState(0);
-  const selectionScope = `${automationId}:${linkedEntryId ?? ""}`;
-  const [selection, setSelection] = useState<{
-    scope: string;
-    entryId: string | undefined;
-  }>({ scope: selectionScope, entryId: linkedEntryId });
-  if (selection.scope !== selectionScope) {
-    setSelection({ scope: selectionScope, entryId: linkedEntryId });
-  }
-  const selectedEntryId =
-    selection.scope === selectionScope ? selection.entryId : linkedEntryId;
-  const selectEntry = (entryId: string | undefined) => {
-    setSelection({ scope: selectionScope, entryId });
-  };
-
-  const {
-    data: history,
-    error: historyError,
-    loading: historyLoading,
-    refresh: refreshHistory,
-  } = useAutomationHistoryPage({
-    automationId,
-    cursor: historyCursor,
-    nonce: historyNonce,
-  });
-
-  const {
-    data: entry,
-    error: entryError,
-    loading: entryLoading,
-    refresh: refreshEntry,
-  } = useAutomationHistoryEntry(automationId, selectedEntryId);
-
-  /** Refetch the history summaries and, when an entry is selected, that
-      entry's recorded detail too: a Run still executing changes its Step
-      statuses after the summary row was read, so refreshing only the list would
-      leave the visible detail stale. Explicit user action only; never polled. */
-  const refreshHistoryAndSelection = () => {
-    void refreshHistory();
-    if (selectedEntryId) {
-      void refreshEntry();
-    }
-  };
-
-  /** Move to the next history page and drop the previous page's selection: the
-      selected entry belongs to the page being left, so keeping it selected
-      would show a detail row that no longer appears in the list. */
-  const goToNextHistoryPage = (cursor: string) => {
-    setHistoryCursor(cursor);
-    selectEntry(undefined);
-  };
-
-  return {
-    entry,
-    entryError,
-    entryLoading,
-    goToNextHistoryPage,
-    history,
-    historyError,
-    historyLoading,
-    refreshHistoryAndSelection,
-    selectEntry,
-    selectedEntryId,
-    setHistoryCursor,
-    setHistoryNonce,
-  };
-};
-
 const useAutomationActions = ({
   automation,
   automationId,
+  baseVersion,
   refresh,
   selectEntry,
   setHistoryCursor,
-  setHistoryNonce,
 }: {
   automation: Automation | null;
   automationId: string;
-  refresh: () => Promise<void>;
+  baseVersion: number;
+  refresh: () => Promise<boolean>;
   selectEntry: (entryId: string | undefined) => void;
   setHistoryCursor: (cursor: string | undefined) => void;
-  setHistoryNonce: Dispatch<SetStateAction<number>>;
 }) => {
+  const client = useQueryClient();
   const [runStarting, setRunStarting] = useState(false);
   const [startedRun, setStartedRun] = useState<AutomationRun | null>(null);
   const [runError, setRunError] = useState<Error | null>(null);
@@ -1522,12 +1031,15 @@ const useAutomationActions = ({
   const [toggleError, setToggleError] = useState<Error | null>(null);
   const [conflictNotice, setConflictNotice] = useState<string | null>(null);
   const active = useRef(true);
-  useEffect(() => {
+  // The user can navigate history while a manual Run is being admitted.
+  const latestSelectEntry = useRef(selectEntry);
+  useLayoutEffect(() => {
+    latestSelectEntry.current = selectEntry;
     active.current = true;
     return () => {
       active.current = false;
     };
-  }, []);
+  }, [selectEntry]);
 
   /** Start exactly one manual Run. Each accepted POST creates a distinct Run
       and the endpoint has no idempotency key, so this issues at most one
@@ -1543,16 +1055,19 @@ const useAutomationActions = ({
     } catch (error_) {
       failure = error_ instanceof Error ? error_ : new Error(String(error_));
     }
+    if (run || blockedSkipId(failure)) {
+      if (active.current) {
+        // Detach the old page before refetching active history.
+        flushSync(() => {
+          setStartedRun(run);
+          setHistoryCursor(undefined);
+        });
+        latestSelectEntry.current(undefined);
+      }
+      void invalidateAutomationHistory(client, baseVersion, automationId);
+    }
     if (!active.current) {
       return;
-    }
-    if (run) {
-      setStartedRun(run);
-      // The new Run is the newest history row: restart the history at page one.
-      setHistoryCursor(undefined);
-      setHistoryNonce((nonce) => nonce + 1);
-      selectEntry(undefined);
-      void refresh();
     }
     setRunStarting(false);
     if (failure) {
@@ -1575,15 +1090,8 @@ const useAutomationActions = ({
     setConflictNotice(null);
     let failure: Error | null = null;
     try {
-      await replaceEnablement(current, enabled);
-      if (!active.current) {
-        return;
-      }
-      // Reload the authoritative definition and hold the switch disabled until
-      // that read settles: the PUT response is not the truth shown, and a stale
-      // revision must not stay actionable while the reload is pending or after
-      // it fails.
-      await refresh();
+      const updated = await replaceEnablement(current, enabled);
+      await reconcileAutomation(client, baseVersion, updated);
     } catch (error_) {
       failure = error_ instanceof Error ? error_ : new Error(String(error_));
     }
@@ -1593,20 +1101,31 @@ const useAutomationActions = ({
     if (failure && problemCode(failure) === "revision_conflict") {
       setConflictNotice(
         "Revision conflict (409 revision_conflict): another writer replaced this Automation, so " +
-          "enablement was not changed. The current definition was reloaded."
+          "enablement was not changed."
       );
       await refresh();
       if (!active.current) {
         return;
       }
     } else if (failure) {
-      setToggleError(failure);
+      setToggleError(
+        failure instanceof ApiError
+          ? failure
+          : new Error(
+              "Hearth couldn't confirm the enablement change. Refresh to check the current definition before trying again."
+            )
+      );
     }
     setToggling(false);
   };
 
   return {
     conflictNotice,
+    refreshDefinition: async () => {
+      if ((await refresh()) && active.current) {
+        setToggleError(null);
+      }
+    },
     runError,
     runNow,
     runStarting,
@@ -1619,17 +1138,25 @@ const useAutomationActions = ({
 
 const AutomationDetailContent = ({
   automationId,
+  baseVersion,
 }: {
   automationId: string;
+  baseVersion: number;
 }) => {
   const workspace = useOptionalWorkspace();
   const [searchParams] = useSearchParams();
   const linkedEntryId = searchParams.get("history_id") ?? undefined;
 
-  const { data, error, loading, refresh } = useApi(
-    `automation-${automationId}`,
-    () => automationFetch<Automation>(`/v1/automations/${automationId}`)
-  );
+  const result = useQuery({
+    ...automationDetailOptions(baseVersion, automationId),
+    select: selectDevelopmentAutomation,
+  });
+  const { data = null, isFetching: loading, refetch } = result;
+  const error = loading ? null : result.error;
+  const refresh = async () => {
+    const { isSuccess } = await refetch({ cancelRefetch: false });
+    return isSuccess;
+  };
 
   const {
     entry,
@@ -1643,7 +1170,6 @@ const AutomationDetailContent = ({
     selectEntry,
     selectedEntryId,
     setHistoryCursor,
-    setHistoryNonce,
   } = useAutomationHistory({ automationId, linkedEntryId });
 
   // A failed definition refresh keeps the previous read in `data`, but a
@@ -1655,6 +1181,7 @@ const AutomationDetailContent = ({
 
   const {
     conflictNotice,
+    refreshDefinition,
     runError,
     runNow,
     runStarting,
@@ -1665,10 +1192,10 @@ const AutomationDetailContent = ({
   } = useAutomationActions({
     automation,
     automationId,
+    baseVersion,
     refresh,
     selectEntry,
     setHistoryCursor,
-    setHistoryNonce,
   });
 
   // A definition 404 must not hide retained history, so the History section
@@ -1687,7 +1214,6 @@ const AutomationDetailContent = ({
   );
   const editing =
     workspace?.automationDraft?.base?.automation_id === automationId;
-  useDraftRefresh({ automation, editing, refresh, workspace });
 
   return (
     <div>
@@ -1697,9 +1223,14 @@ const AutomationDetailContent = ({
         editing={editing}
         error={error}
         loading={loading}
-        onRefresh={refresh}
+        onRefresh={refreshDefinition}
         onCloseDraft={workspace?.closeDraft}
       />
+      {result.data === null && !loading && !error && (
+        <p role="alert">
+          This Automation cannot be shown here. It contains an unsupported Step.
+        </p>
+      )}
       {automation && definition && (
         <AutomationDefinitionView
           automation={automation}
@@ -1752,6 +1283,7 @@ const AutomationDetailPage = () => {
   return (
     <AutomationDetailContent
       key={`${automationId}:${baseVersion}`}
+      baseVersion={baseVersion}
       automationId={automationId}
     />
   );

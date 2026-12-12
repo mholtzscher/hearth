@@ -22,6 +22,7 @@ import type {
 import type * as deviceFactsApi from "../api/device-facts.ts";
 import { readDeviceFactSnapshot } from "../api/device-facts.ts";
 import type * as natsApi from "../api/nats.ts";
+import { HearthQueryProvider } from "../api/query-provider.tsx";
 import type { Availability, Device, Entity } from "../api/types.ts";
 import DeviceFactsPage from "./device-facts-page.tsx";
 
@@ -221,7 +222,9 @@ describe("DeviceFactsPage entity and device enrichment", () => {
     read.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
     render(
       <StrictMode>
-        <DeviceFactsPage />
+        <HearthQueryProvider>
+          <DeviceFactsPage />
+        </HearthQueryProvider>
       </StrictMode>
     );
     await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
@@ -246,7 +249,7 @@ describe("DeviceFactsPage entity and device enrichment", () => {
       "/v1/entities": pagedCollection(buildEntityFixtures(), PAGE_SIZE),
       "/v1/devices": pagedCollection(buildDeviceFixtures(), PAGE_SIZE),
     });
-    render(<DeviceFactsPage />);
+    render(<DeviceFactsPage />, { wrapper: HearthQueryProvider });
     await screen.findByText(fixtures.targetEntityName);
     const family = screen.getByRole("group", { name: "Family" });
     const dispositions = screen.getByRole("group", {
@@ -291,7 +294,7 @@ describe("DeviceFactsPage entity and device enrichment", () => {
       "/v1/devices": pagedCollection(buildDeviceFixtures(), PAGE_SIZE),
     });
 
-    render(<DeviceFactsPage />);
+    render(<DeviceFactsPage />, { wrapper: HearthQueryProvider });
 
     const entityCell = await screen.findByText(fixtures.targetEntityName);
     const factRow = entityCell.closest("tr");
@@ -318,7 +321,7 @@ describe("DeviceFactsPage entity and device enrichment", () => {
       "/v1/devices": pagedCollection(buildDeviceFixtures(), PAGE_SIZE),
     });
 
-    render(<DeviceFactsPage />);
+    render(<DeviceFactsPage />, { wrapper: HearthQueryProvider });
 
     await screen.findByText(fixtures.targetEntityName);
 
@@ -333,6 +336,37 @@ describe("DeviceFactsPage entity and device enrichment", () => {
     ]);
   });
 
+  it.each([null, { ...fillerEntity(0), type: {} }])(
+    "keeps facts visible when a later Entity page has a malformed row %#",
+    async (row) => {
+      installCollectionFetch({
+        "/v1/entities": pagedCollection(
+          [buildEntityFixtures()[TARGET_INDEX], row],
+          1
+        ),
+        "/v1/devices": pagedCollection(buildDeviceFixtures(), PAGE_SIZE),
+      });
+      render(<DeviceFactsPage />, { wrapper: HearthQueryProvider });
+      await screen.findByText(/Enrichment is unavailable right now/u);
+      expect(screen.getByText("(unresolved entity)")).not.toBeNull();
+      expect(screen.queryByText(fixtures.targetEntityName)).toBeNull();
+    }
+  );
+
+  it.each([null, { id: fixtures.targetDeviceId, name: {} }])(
+    "keeps Entity enrichment when a Device row is malformed %#",
+    async (row) => {
+      installCollectionFetch({
+        "/v1/entities": pagedCollection(buildEntityFixtures(), PAGE_SIZE),
+        "/v1/devices": () => ({ items: [row] }),
+      });
+      render(<DeviceFactsPage />, { wrapper: HearthQueryProvider });
+      await screen.findByText(/Enrichment is unavailable right now/u);
+      await screen.findByText(fixtures.targetEntityName);
+      expect(screen.queryByText(fixtures.targetDeviceName)).toBeNull();
+    }
+  );
+
   it("shows an unresolved row and a failed-enrichment note when a cursor repeats", async () => {
     const { requests } = installCollectionFetch({
       "/v1/entities": () => ({
@@ -342,7 +376,7 @@ describe("DeviceFactsPage entity and device enrichment", () => {
       "/v1/devices": pagedCollection(buildDeviceFixtures(), PAGE_SIZE),
     });
 
-    render(<DeviceFactsPage />);
+    render(<DeviceFactsPage />, { wrapper: HearthQueryProvider });
 
     // No partial map: the repeated cursor fails the read, so the id stays raw.
     await expect(

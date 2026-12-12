@@ -9,9 +9,10 @@ import { createMemoryRouter, Outlet, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { pairedEntityResponse } from "../../../.storybook/paired-fixtures";
+import { HearthQueryProvider } from "../../api/query-provider";
 import { ViewDataProvider } from "../views/data/provider";
+import { WorkspaceProvider } from "../workspace/workspace";
 import { Canvas } from "./canvas";
-import { WorkspaceProvider } from "./workspace";
 
 const id = "ent_019a3e6a-4111-7000-8000-000000000001";
 const entity = {
@@ -103,7 +104,9 @@ const mount = () => {
     ],
     { initialEntries: ["/dashboards/dash-1"] }
   );
-  render(<RouterProvider router={router} />);
+  render(<RouterProvider router={router} />, {
+    wrapper: HearthQueryProvider,
+  });
   return router;
 };
 

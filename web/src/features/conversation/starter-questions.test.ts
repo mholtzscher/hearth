@@ -18,6 +18,7 @@ const newer = [
 ];
 
 interface Props {
+  version?: number;
   empty: boolean;
   loading: boolean;
   served: typeof served | null;
@@ -33,6 +34,7 @@ const renderSelection = (
   const hook = renderHook(
     (props: Props) =>
       useStarterQuestionSelection({
+        version: 0,
         pending: false,
         enabled: true,
         ...props,
@@ -89,6 +91,40 @@ describe(useStarterQuestionSelection, () => {
     expect(result.current.questions).toBe(FALLBACK_STARTER_QUESTIONS);
     rerender({ empty: true, loading: false, served: newer });
     expect(result.current.questions).toBe(FALLBACK_STARTER_QUESTIONS);
+  });
+
+  it("ignores an older Core's answer while the new Core regenerates", async () => {
+    const first = Promise.withResolvers<typeof served>();
+    const second = Promise.withResolvers<typeof served>();
+    const open = { empty: true, loading: false };
+    const { result, rerender, regenerate } = renderSelection({
+      ...open,
+      served,
+    });
+    regenerate
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    act(() => {
+      void result.current.regenerate();
+    });
+    rerender({ ...open, version: 1, served: null, pending: true });
+    expect(result.current.questions).toHaveLength(0);
+    expect(result.current.regenerating).toBeFalsy();
+    rerender({ ...open, version: 1, served: newer });
+    act(() => {
+      void result.current.regenerate();
+    });
+    await act(async () => {
+      first.resolve(served);
+      await first.promise;
+    });
+    expect(result.current.questions).toBe(newer);
+    expect(result.current.regenerating).toBeTruthy();
+    await act(async () => {
+      second.resolve([]);
+      await second.promise;
+    });
+    expect(result.current.regenerating).toBeFalsy();
   });
 
   it("waits for history to load before choosing", () => {

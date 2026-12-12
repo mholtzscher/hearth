@@ -1,13 +1,10 @@
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { ReactNode } from "react";
 
-import { apiFetch, useBaseUrlVersion } from "../../api/client.ts";
-import { useApi } from "../../api/hooks.ts";
-import type {
-  Collection,
-  Entity,
-  EntityStateHistoryEntry,
-} from "../../api/types.ts";
+import { useBaseUrlVersion } from "../../api/client.ts";
+import { stateOptions } from "../../api/device-queries.ts";
+import type { Entity, EntityStateHistoryEntry } from "../../api/types.ts";
 import { Button } from "../../components/button.tsx";
 import { ErrorBox } from "../../components/error-box.tsx";
 import { MonoId } from "../../components/mono-id.tsx";
@@ -24,8 +21,6 @@ import {
 import { outlookType } from "../views/cards/outlook/schema";
 import { forecastSummary } from "./forecast-summary.ts";
 import { historyScales, outlookSummary } from "./outlook-summary.ts";
-
-const HISTORY_LIMIT = 50;
 
 const FILTERS: { value: string; label: string }[] = [
   { value: "state-updates", label: "State updates" },
@@ -723,38 +718,70 @@ const HistoryValueCell = ({
   );
 };
 
-/** One Entity/filter/server scope: owns the cursor and the request, so a
-    scope change remounts with an empty cursor and no carried-over rows. */
-const HistoryScope = ({
+const EntityStateHistory = ({
   entityId,
   entityType,
   support,
   quantities,
-  filter,
 }: {
   entityId: string;
   entityType: string | undefined;
   support: Record<string, unknown> | undefined;
-  quantities: Entity["quantities"];
-  filter: string;
+  /** The current State's metadata, which expands the standard scales support only names. */
+  quantities?: Entity["quantities"];
 }) => {
+  const [filter, setFilter] = useState("state-updates");
   const [cursor, setCursor] = useState<string | undefined>(undefined);
-  const { data, error, loading } = useApi(
-    `state-history-${entityId}-${filter}-${cursor ?? "first"}`,
-    () =>
-      apiFetch<Collection<EntityStateHistoryEntry>>(
-        `/v1/entities/${entityId}/state/history?limit=${HISTORY_LIMIT}&disposition=${encodeURIComponent(filter)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`
-      )
+  const [nonce, setNonce] = useState(0);
+  const baseVersion = useBaseUrlVersion();
+  const [server, setServer] = useState(baseVersion);
+  if (server !== baseVersion) {
+    setServer(baseVersion);
+    setCursor(undefined);
+  }
+  const history = useQuery(
+    stateOptions(baseVersion, entityId, nonce, filter, cursor)
   );
+  const { data, isFetching } = history;
+  const error = isFetching ? null : history.error;
+  const latest = () => {
+    if (cursor) {
+      setCursor(undefined);
+      setNonce((current) => current + 1);
+    } else {
+      void history.refetch({ cancelRefetch: false });
+    }
+  };
 
   return (
     <div>
-      {loading && (
+      <div className="flex flex-wrap items-center gap-2">
+        <SegmentedControl
+          label="State history filter"
+          value={filter}
+          onValueChange={(value) => {
+            setFilter(value);
+            setCursor(undefined);
+          }}
+          options={FILTERS}
+        />
+        <Button size="default" variant="outline" onClick={latest}>
+          Latest / Refresh history
+        </Button>
+      </div>
+      <p className="text-muted-foreground text-label mt-1.5">
+        Newer observations appear after refreshing. Older entries may expire
+        while paging.
+      </p>
+      {isFetching && (
         <span className="text-muted-foreground text-label mt-1.5 block">
           Loading…
         </span>
       )}
       {error && <ErrorBox error={error} />}
+      {error && data && (
+        <output>History not refreshed. Showing the last result.</output>
+      )}
       {data && (
         <>
           {data.items.length === 0 ? (
@@ -832,60 +859,6 @@ const HistoryScope = ({
           )}
         </>
       )}
-    </div>
-  );
-};
-
-const EntityStateHistory = ({
-  entityId,
-  entityType,
-  support,
-  quantities,
-}: {
-  entityId: string;
-  entityType: string | undefined;
-  support: Record<string, unknown> | undefined;
-  /** The current State's metadata, which expands the standard scales support only names. */
-  quantities?: Entity["quantities"];
-}) => {
-  const [filter, setFilter] = useState("state-updates");
-  const [nonce, setNonce] = useState(0);
-  const baseVersion = useBaseUrlVersion();
-  // Remount the scope below on Entity, filter, or server change: the fresh
-  // instance starts with no rows and fires exactly one request, so neither
-  // stale rows nor an in-flight request from a previous scope can appear
-  // under the new scope. The nonce makes Latest / Refresh history refetch
-  // the first page even when already on it.
-  const scopeKey = `${entityId}|${filter}|${baseVersion}|${nonce}`;
-  return (
-    <div>
-      <div className="flex flex-wrap items-center gap-2">
-        <SegmentedControl
-          label="State history filter"
-          value={filter}
-          onValueChange={setFilter}
-          options={FILTERS}
-        />
-        <Button
-          size="default"
-          variant="outline"
-          onClick={() => setNonce((current) => current + 1)}
-        >
-          Latest / Refresh history
-        </Button>
-      </div>
-      <p className="text-muted-foreground text-label mt-1.5">
-        Newer observations appear after refreshing. Older entries may expire
-        while paging.
-      </p>
-      <HistoryScope
-        key={scopeKey}
-        entityId={entityId}
-        entityType={entityType}
-        support={support}
-        quantities={quantities}
-        filter={filter}
-      />
     </div>
   );
 };

@@ -15,6 +15,7 @@ import {
   hallwayDocument,
   porchDocument,
 } from "../../../../.storybook/automation-graph-fixtures";
+import { expectNoHorizontalOverflow } from "../../../../.storybook/play";
 import { readAutomationDocument } from "../document";
 import { AutomationFlow } from "./automation-flow";
 import { cards, flowMeta, node, phone, placed } from "./flow-story-helpers";
@@ -69,6 +70,124 @@ export const Hallway: Story = {
     });
     await expect(pluses.length).toBeGreaterThan(3);
     await expect(canvas.getByRole("button", { name: "Undo" })).toBeDisabled();
+  },
+};
+
+/** Tab down a long plan at the width of a 390px phone zoomed to 200%. */
+export const KeyboardInsertion: Story = {
+  args: { document: goodnightDocument },
+  render: (args) => (
+    <div className="h-[480px] w-[155px] max-w-full">
+      <AutomationFlow {...args} />
+    </div>
+  ),
+  parameters: {
+    viewport: {
+      options: {
+        zoomedPhone: {
+          name: "Zoomed phone",
+          styles: { width: "195px", height: "422px" },
+        },
+      },
+    },
+  },
+  globals: { viewport: { value: "zoomedPhone", isRotated: false } },
+  play: async ({ canvas, canvasElement }) => {
+    await placed(canvasElement);
+    const doc = canvasElement.ownerDocument;
+    const frame = canvasElement.querySelector(
+      '[data-slot="automation-flow-canvas"]'
+    );
+    if (!frame) {
+      throw new Error("Missing Automation canvas");
+    }
+    const expectInside = (element: Element) => {
+      const bounds = frame.getBoundingClientRect();
+      const rect = element.getBoundingClientRect();
+      expect(rect.left).toBeGreaterThanOrEqual(bounds.left);
+      expect(rect.right).toBeLessThanOrEqual(bounds.right);
+    };
+    await expectNoHorizontalOverflow(canvasElement);
+    const json = canvas.getByRole("button", { name: "JSON" });
+    await waitFor(() => {
+      expectInside(canvas.getByRole("button", { name: "Undo" }));
+      expectInside(canvas.getByRole("button", { name: "Redo" }));
+      expectInside(json);
+    });
+    canvas.getByRole("button", { name: "Fit View" }).focus();
+    await userEvent.tab();
+    await expect(json).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect(json).toHaveAttribute("aria-pressed", "true");
+    const source = canvasElement.querySelector('[data-slot="flow-json"]');
+    if (!source) {
+      throw new Error("Missing JSON view");
+    }
+    expectInside(source);
+    await expectNoHorizontalOverflow(canvasElement);
+    await userEvent.keyboard("{Enter}");
+    const pluses = await canvas.findAllByRole("button", {
+      name: "Add a Step here",
+    });
+    const [previous, last] = pluses.slice(-2);
+    await expect(last.getBoundingClientRect().top).toBeGreaterThan(
+      canvas.getByRole("region").getBoundingClientRect().bottom
+    );
+    previous.focus();
+    await userEvent.tab();
+    await expect(last).toHaveFocus();
+    await waitFor(() => {
+      const rect = last.getBoundingClientRect();
+      const hit = doc.elementFromPoint(
+        rect.left + rect.width / 2,
+        rect.top + rect.height / 2
+      );
+      expect(last.contains(hit)).toBe(true);
+    });
+    await userEvent.keyboard("{Enter}");
+    const picker = await within(doc.body).findByRole("dialog");
+    await waitFor(() => {
+      const rect = picker.getBoundingClientRect();
+      expect(rect.left).toBeGreaterThanOrEqual(0);
+      expect(rect.right).toBeLessThanOrEqual(window.innerWidth);
+      expect(rect.top).toBeGreaterThanOrEqual(0);
+      expect(rect.bottom).toBeLessThanOrEqual(window.innerHeight);
+    });
+    await userEvent.keyboard("{Tab}{Tab}{Tab}{Tab}");
+    const choose = within(picker).getByRole("button", { name: /^Choose/u });
+    await expect(choose).toHaveFocus();
+    await waitFor(() => {
+      expect(choose.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        picker.getBoundingClientRect().bottom
+      );
+    });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(last).toHaveFocus());
+    node(canvasElement, "living-off")
+      .closest<HTMLElement>('[role="group"]')
+      ?.focus();
+    await userEvent.tab();
+    const kitchen = node(canvasElement, "kitchen-off");
+    await waitFor(() => {
+      expect(doc.activeElement).toContainElement(kitchen);
+      const rect = kitchen.getBoundingClientRect();
+      const bounds = frame.getBoundingClientRect();
+      expect(rect.left).toBeGreaterThanOrEqual(bounds.left + 2);
+      expect(rect.right).toBeLessThanOrEqual(bounds.right - 2);
+      expect(rect.top).toBeGreaterThanOrEqual(bounds.top);
+      expect(rect.bottom).toBeLessThanOrEqual(
+        Math.min(bounds.bottom, window.innerHeight)
+      );
+      expect(
+        kitchen.contains(
+          doc.elementFromPoint(
+            rect.left + rect.width / 2,
+            rect.top + rect.height / 2
+          )
+        )
+      ).toBe(true);
+    });
+    await expectNoHorizontalOverflow(canvasElement);
   },
 };
 

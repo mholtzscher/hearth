@@ -14,9 +14,10 @@ import {
 } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { HearthQueryProvider } from "../../api/query-provider";
 import { ViewDataProvider } from "../views/data/provider";
+import { WorkspaceProvider } from "../workspace/workspace";
 import { Canvas } from "./canvas";
-import { WorkspaceProvider } from "./workspace";
 
 // Simulates D5's optional validity callback while keeping its implementation in D5.
 vi.mock(import("../views/editor/view-editor"), () => ({
@@ -75,7 +76,9 @@ const mount = () => {
     ],
     { initialEntries: ["/dashboards/dash-1"] }
   );
-  render(<RouterProvider router={router} />);
+  render(<RouterProvider router={router} />, {
+    wrapper: HearthQueryProvider,
+  });
   return router;
 };
 

@@ -1,4 +1,6 @@
-import { apiFetch } from "./client.ts";
+import { z } from "zod";
+
+import { apiFetch, getBaseUrl, ReadFailure } from "./client.ts";
 import type { Collection } from "./types.ts";
 
 /** Largest page hearthd accepts on a collection read (see the `limit` maximum
@@ -19,6 +21,11 @@ export const MAX_COLLECTION_PAGES = 100;
 export class CollectionPaginationError extends Error {
   name = "CollectionPaginationError";
 }
+
+const collectionPage = z.object({
+  items: z.array(z.unknown()),
+  next_cursor: z.string().nullish(),
+});
 
 /** Path for one page of a collection read: always the maximum page size, plus
     the continuation cursor (URL-encoded, since cursors are opaque and may carry
@@ -46,8 +53,10 @@ const collectionPagePath = (
     instead of a silently truncated one. The returned Collection carries no
     `next_cursor`: every page was consumed. */
 export const fetchAllCollectionPages = <T>(
-  path: string
+  path: string,
+  signal?: AbortSignal
 ): Promise<Collection<T>> => {
+  const baseUrl = getBaseUrl();
   const items: T[] = [];
   const followedCursors = new Set<string>();
 
@@ -55,13 +64,28 @@ export const fetchAllCollectionPages = <T>(
     cursor: string | undefined,
     previousPages: number
   ): Promise<Collection<T>> => {
-    const page = await apiFetch<Collection<T>>(
-      collectionPagePath(path, cursor)
-    );
+    signal?.throwIfAborted();
+    const body = await apiFetch<unknown>(collectionPagePath(path, cursor), {
+      signal,
+    });
+    // A transport may finish after cancellation. Never forward its cursor
+    // to another Core or publish a partial result.
+    signal?.throwIfAborted();
+    if (getBaseUrl() !== baseUrl) {
+      throw new DOMException("Core changed", "AbortError");
+    }
+    const page = collectionPage.safeParse(body);
+    if (!page.success) {
+      throw new ReadFailure(
+        "invalid-response",
+        "Hearth returned an invalid collection page.",
+        page.error
+      );
+    }
     const pagesFetched = previousPages + 1;
-    items.push(...page.items);
+    items.push(...(page.data.items as T[]));
 
-    const next = page.next_cursor;
+    const next = page.data.next_cursor;
     // Core omits the cursor on the last page; an explicit null means the same.
     if (next === undefined || next === null || next === "") {
       return { items };

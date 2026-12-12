@@ -1,5 +1,6 @@
 import { ComposerPrimitive } from "@assistant-ui/react";
 import { ArrowUpIcon, PanelsTopLeftIcon, XIcon } from "lucide-react";
+import { useState } from "react";
 import type { RefObject } from "react";
 
 import { Button } from "../../components/button";
@@ -75,6 +76,8 @@ export const ConversationComposer = ({
   onShow,
   onCloseDraft,
 }: ComposerProps) => {
+  // Disabling a focused textarea drops keyboard focus when Enter starts a turn.
+  const [focused, setFocused] = useState(false);
   let selected: { kind: string; title: string } | undefined;
   if (automationName !== undefined) {
     selected = { kind: "Automation", title: automationName };
@@ -97,7 +100,10 @@ export const ConversationComposer = ({
           minRows={1}
           maxRows={6}
           maxLength={4000}
-          disabled={busy || loading}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          disabled={loading || (busy && !focused)}
+          readOnly={busy}
           submitMode="enter"
           cancelOnEscape={false}
           addAttachmentOnPaste={false}

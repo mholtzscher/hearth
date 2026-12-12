@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
 import { expect, waitFor } from "storybook/test";
 
-import { deviceId, entityId } from "../../.storybook/fixtures";
+import { deviceId, entityId, fixtureEntity } from "../../.storybook/fixtures";
 import EntitiesPage from "./entities-page";
 
 const meta = {
@@ -78,5 +78,31 @@ export const ReadFailed: Story = {
     await expect(await canvas.findByRole("alert")).toHaveTextContent(
       "Entity list unavailable"
     );
+  },
+};
+
+export const RefreshFailed: Story = {
+  beforeEach: ({ msw }) => {
+    let loaded = false;
+    msw.use(
+      http.get("/v1/entities", () => {
+        if (loaded) {
+          return new HttpResponse(null, { status: 503 });
+        }
+        loaded = true;
+        return HttpResponse.json({ items: [fixtureEntity(4)] });
+      })
+    );
+  },
+  play: async ({ canvas, userEvent }) => {
+    await canvas.findByRole("link", { name: "Office plug" });
+    await userEvent.click(canvas.getByRole("button", { name: "Refresh" }));
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      "HTTP 503"
+    );
+    await expect(canvas.getByText(/Entities not refreshed/u)).toBeVisible();
+    await expect(
+      canvas.getByRole("link", { name: "Office plug" })
+    ).toBeVisible();
   },
 };

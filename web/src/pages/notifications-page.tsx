@@ -1,8 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
 
 import { ApiError, useBaseUrlVersion } from "../api/client.ts";
-import { useApi } from "../api/hooks.ts";
 import { notificationsApi } from "../api/notifications.ts";
 import type { NotificationAttempt } from "../api/notifications.ts";
 import { Button } from "../components/button.tsx";
@@ -54,9 +54,13 @@ const attemptOutcome = (status: NotificationAttempt["status"]) => {
 };
 
 const AttemptDetail = ({ id }: { id: string }) => {
-  const { data, error, loading, refresh } = useApi(`notification-${id}`, () =>
-    notificationsApi.attempt(id)
-  );
+  const baseVersion = useBaseUrlVersion();
+  const result = useQuery({
+    queryKey: ["core", baseVersion, "notifications", "detail", id],
+    queryFn: notificationsApi.attempt(id),
+  });
+  const { data, isFetching: loading, refetch } = result;
+  const error = loading ? null : result.error;
   const missing = error instanceof ApiError && error.status === 404;
   return (
     <Card asChild size="compact" className="mt-4">
@@ -66,7 +70,7 @@ const AttemptDetail = ({ id }: { id: string }) => {
           variant="outline"
           size="default"
           onClick={() => {
-            void refresh();
+            void refetch({ cancelRefetch: false });
           }}
         >
           Refresh attempt
@@ -80,7 +84,10 @@ const AttemptDetail = ({ id }: { id: string }) => {
         ) : (
           error && <ErrorBox error={error} />
         )}
-        {data && !error && (
+        {data && error && (
+          <output>Attempt not refreshed. Showing the last result.</output>
+        )}
+        {data && (
           <>
             <StatusChip status={data.status} tone={attemptTone(data.status)} />
             <p className="text-label mt-2">{attemptOutcome(data.status)}</p>
@@ -128,10 +135,18 @@ const NotificationsHistory = ({
 }) => {
   const [filter, setFilter] = useState(destination);
   const [cursor, setCursor] = useState("");
-  const { data, error, loading, refresh } = useApi(
-    `notifications-${destination}-${cursor}`,
-    () => notificationsApi.attempts(destination, cursor)
-  );
+  const baseVersion = useBaseUrlVersion();
+  const input = {
+    destinationId: destination || null,
+    cursor: cursor || null,
+    limit: 50,
+  } as const;
+  const result = useQuery({
+    queryKey: ["core", baseVersion, "notifications", "list", input],
+    queryFn: notificationsApi.attempts(input),
+  });
+  const { data, isFetching: loading, refetch } = result;
+  const error = loading ? null : result.error;
   const nextCursor = data?.next_cursor ?? "";
   // Event-time latest callback: the header owns the button, this scope owns the
   // cursor and refresh identity. Assignment happens in the commit phase.
@@ -139,10 +154,10 @@ const NotificationsHistory = ({
     refreshRef.current = () => {
       setCursor("");
       if (!cursor) {
-        void refresh();
+        void refetch({ cancelRefetch: false });
       }
     };
-  }, [cursor, refresh, refreshRef]);
+  }, [cursor, refetch, refreshRef]);
   return (
     <>
       <form
@@ -178,6 +193,9 @@ const NotificationsHistory = ({
       </form>
       {loading && <p>Loading…</p>}
       {error && <ErrorBox error={error} />}
+      {error && data && (
+        <output>History not refreshed. Showing the last result.</output>
+      )}
       {data && (
         <>
           <Table aria-label="Notification history">
@@ -245,6 +263,18 @@ export default function NotificationsPage() {
   const destination = params.get("destination_id") ?? "";
   const baseVersion = useBaseUrlVersion();
   const refreshRef = useRef<(() => void) | null>(null);
+  const [server, setServer] = useState(baseVersion);
+  if (server !== baseVersion) {
+    if (attemptId) {
+      return (
+        <Navigate
+          replace
+          to={{ pathname: "/notifications", search: params.toString() }}
+        />
+      );
+    }
+    setServer(baseVersion);
+  }
   return (
     <div>
       <PageHeader

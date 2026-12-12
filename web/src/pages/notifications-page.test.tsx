@@ -10,6 +10,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { NotificationAttempt } from "../api/notifications.ts";
+import { HearthQueryProvider } from "../api/query-provider.tsx";
 import NotificationDestinationDetailPage from "./notification-destination-detail-page.tsx";
 import NotificationDestinationsPage from "./notification-destinations-page.tsx";
 import NotificationsPage from "./notifications-page.tsx";
@@ -58,7 +59,8 @@ const mount = (path: string) => {
           element={<NotificationsPage />}
         />
       </Routes>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: HearthQueryProvider }
   );
 };
 
@@ -138,6 +140,59 @@ describe(NotificationsPage, () => {
     expect(post?.[0]).toBe(
       `/v1/notification-destinations/${destination.id}/notifications`
     );
+  });
+
+  it("restarts pending first history and attempt reads after a send", async () => {
+    const history = Promise.withResolvers<Response>();
+    const detail = Promise.withResolvers<Response>();
+    const signals: AbortSignal[] = [];
+    let sends = 0;
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+      if (init.method === "POST") {
+        sends += 1;
+        return respond(attempt, 201);
+      }
+      if (url === `/v1/notification-destinations/${destination.id}`) {
+        return respond(destination);
+      }
+      const list = url === "/v1/notifications?limit=50";
+      if (!list && url !== `/v1/notifications/${attempt.id}`) {
+        throw new Error(`Unexpected read ${url}`);
+      }
+      if (!sends && init.signal) {
+        signals.push(init.signal);
+        return list ? history.promise : detail.promise;
+      }
+      return respond(list ? { items: [attempt], next_cursor: null } : attempt);
+    });
+    render(
+      <MemoryRouter initialEntries={[`/${destination.id}/${attempt.id}`]}>
+        <Routes>
+          <Route
+            path="/:destinationId/:attemptId"
+            element={
+              <>
+                <NotificationDestinationDetailPage />
+                <NotificationsPage />
+              </>
+            }
+          />
+        </Routes>
+      </MemoryRouter>,
+      { wrapper: HearthQueryProvider }
+    );
+    fireEvent.change(
+      await screen.findByLabelText("Message (required, up to 2000 characters)"),
+      { target: { value: "Too warm" } }
+    );
+    expect(signals).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Send test message" }));
+    await screen.findByRole("link", { name: attempt.id });
+    await screen.findByText("provider-123");
+    expect(sends).toBe(1);
+    expect(signals.every((signal) => signal.aborted)).toBeTruthy();
+    history.resolve(respond({ items: [], next_cursor: null }));
+    detail.resolve(respond({ ...attempt, receipt: "stale" }));
   });
 
   it("posts the entered title and message to the destination", async () => {
@@ -283,6 +338,33 @@ describe(NotificationsPage, () => {
     await waitFor(() =>
       expect(fetcher.mock.calls.at(-1)?.[0]).toBe("/v1/notifications?limit=50")
     );
+  });
+
+  it("retains attempt detail through a failed refresh and retries only that read", async () => {
+    const fetcher = vi.fn<FetchMock>((url) =>
+      url.includes("?")
+        ? respond({ items: [], next_cursor: null })
+        : respond(attempt)
+    );
+    vi.stubGlobal("fetch", fetcher);
+    mount(`/notifications/${attempt.id}`);
+    await screen.findByText("provider-123");
+    await screen.findByRole("table");
+    const refresh = screen.getByRole("button", { name: "Refresh attempt" });
+    fetcher.mockResolvedValueOnce(Response.json({ message: {} }));
+    fireEvent.click(refresh);
+    await screen.findByText(/Attempt not refreshed/u);
+    expect(screen.getByText("provider-123")).toBeTruthy();
+    const retry = Promise.withResolvers<Response>();
+    fetcher.mockReturnValueOnce(retry.promise);
+    fireEvent.click(refresh);
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    retry.resolve(Response.json({ ...attempt, receipt: "provider-456" }));
+    await screen.findByText("provider-456");
+    expect(fetcher.mock.calls.slice(2).map(([url]) => url)).toStrictEqual([
+      `/v1/notifications/${attempt.id}`,
+      `/v1/notifications/${attempt.id}`,
+    ]);
   });
 
   it("explains pruned detail while retaining notification history", async () => {
