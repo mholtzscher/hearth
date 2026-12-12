@@ -1,10 +1,12 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package accessory
 
 import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/brutella/hap/service"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/service"
 )
 
 type A struct {

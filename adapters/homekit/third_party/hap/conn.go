@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package hap
 
 import (
@@ -10,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/brutella/hap/log"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/log"
 )
 
 type conn struct {

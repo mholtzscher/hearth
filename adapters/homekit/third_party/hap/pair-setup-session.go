@@ -1,10 +1,12 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package hap
 
 import (
 	"crypto/sha512"
 	"errors"
 
-	"github.com/brutella/hap/hkdf"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/hkdf"
 	"github.com/tadglines/go-pkgs/crypto/srp"
 )
 

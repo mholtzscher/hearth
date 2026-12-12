@@ -7,10 +7,9 @@ if [[ $# != 1 || ! $1 =~ ^(modules|packages|tests|check)$ ]]; then
 fi
 
 if [[ $1 == check ]]; then
-  # The pinned HAP fork is tested separately by homekit-hap-test.
-  tracked=$(git ls-files -- ':(glob)**/go.mod' ':!adapters/homekit/third_party/hap/go.mod' | sort)
+  tracked=$(git ls-files -- ':(glob)**/go.mod' | sort)
   workspace_files=$("$0" modules | sed 's|$|/go.mod|; s|^\./||' | sort)
-  diff -u --label 'tracked go.mod files (excluding HAP)' --label go.work \
+  diff -u --label 'tracked go.mod files' --label go.work \
     <(echo "$tracked") <(echo "$workspace_files")
   exit
 fi

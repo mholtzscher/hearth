@@ -1,9 +1,11 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package hap
 
 import (
 	"net/http"
 
-	"github.com/brutella/hap/tlv8"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/tlv8"
 )
 
 func tlv8OK(res http.ResponseWriter, body interface{}) error {

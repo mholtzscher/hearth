@@ -36,7 +36,6 @@ require (
 	github.com/antithesishq/antithesis-sdk-go v0.9.0-default-no-op // indirect
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
 	github.com/bmatcuk/doublestar/v4 v4.10.0 // indirect
-	github.com/brutella/hap v0.0.35 // indirect
 	github.com/buger/jsonparser v1.6.1 // indirect
 	github.com/bytedance/gopkg v0.1.4 // indirect
 	github.com/bytedance/sonic v1.15.5 // indirect
@@ -176,8 +175,6 @@ require (
 replace github.com/mholtzscher/hearth => ../..
 
 replace github.com/mholtzscher/hearth/adapters/homekit => ../../adapters/homekit
-
-replace github.com/brutella/hap => ../../adapters/homekit/third_party/hap
 
 replace github.com/mholtzscher/hearth/sdk => ../../sdk
 

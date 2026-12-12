@@ -1,8 +1,8 @@
 package hap
 
 import (
-	dnslog "github.com/brutella/hap/internal/dnssd/log"
-	"github.com/brutella/hap/log"
+	dnslog "github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/internal/dnssd/log"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/log"
 )
 
 // DisableLogging suppresses HAP and DNS-SD package logs process-wide. Call it

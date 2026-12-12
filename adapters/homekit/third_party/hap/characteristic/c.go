@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 import (
@@ -5,7 +7,7 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/brutella/hap/log"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/log"
 	"github.com/xiam/to"
 )
 

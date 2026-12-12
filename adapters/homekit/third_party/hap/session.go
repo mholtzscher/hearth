@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package hap
 
 import (
@@ -10,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/brutella/hap/chacha20poly1305"
-	"github.com/brutella/hap/hkdf"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/chacha20poly1305"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/hkdf"
 )
 
 var mux = &sync.Mutex{}

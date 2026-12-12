@@ -1,11 +1,13 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package hap
 
 import (
 	"net/http"
 	"reflect"
 
-	"github.com/brutella/hap/log"
-	"github.com/brutella/hap/tlv8"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/log"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/tlv8"
 )
 
 type pairingPayload struct {

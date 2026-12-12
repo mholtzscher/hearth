@@ -36,7 +36,7 @@ iPhone / Apple home hub
 1. **Adapter Session.** It claims an Adapter instance, reports Adapter health, and registers five Functions: `list_accessories`, `expose_device`, `unexpose_device`, `pairing_info` and `reset_pairing`. It registers no Devices or Entities.
 2. **Core client.** It reads Devices and Entities over HTTP with canonical units. It applies live State and button presses from an ephemeral JetStream consumer on observation and Entity Event Facts. It sends iPhone writes as Commands over HTTP.
 
-Use [`github.com/brutella/hap`](https://github.com/brutella/hap) v0.0.35 (Apache-2.0). Its last commit was October 2024, and it has open reports about bridged state synchronization and pairing listing. If the implementation or real-device acceptance hits a library defect, copy the library into `adapters/homekit/third_party/hap` with its license and notice, rewrite the imports, and fix it there. The household expects this to happen.
+The HomeKit Adapter module includes a [compatibility copy](../adapters/homekit/third_party/hap/HEARTH.md) of [`github.com/brutella/hap`](https://github.com/brutella/hap) v0.0.35 (Apache-2.0). At selection time, the last upstream commit was October 2024, with open reports about bridged state synchronization and pairing listing.
 
 The process keeps one data directory that only it writes. It holds HAP pairing keys, the setup code, the exposure list, and accessory and service identifier allocations. Back up the directory with Hearth. This is an explicit exception to the stateless-companion rule, recorded in a new ADR (D1).
 
@@ -416,7 +416,7 @@ Input `{"confirm": "reset_all_homekit_pairings"}`, a required constant. Removes 
 
 ## Module interfaces and implementation shape
 
-The package is flat, following `adapters/zigbee2mqtt/provider`. File prefixes group responsibilities, and no subpackage boundary exists without a dependency reason. Only files prefixed `accessory_` and `hap_` import `brutella/hap`, so copying the library into the repository changes only their imports.
+The `bridge` package is flat, following `adapters/zigbee2mqtt/provider`. File prefixes group responsibilities, and no subpackage boundary exists without a dependency reason. Outside the compatibility copy, only `bridge` imports `github.com/mholtzscher/hearth/adapters/homekit/third_party/hap` or its subpackages for accessory construction and server lifecycle.
 
 ### Types
 
@@ -646,7 +646,7 @@ README.md                           # modify — Adapter table
 mise.toml                           # modify — ko-build list
 .ko.yaml                            # modify — build entry
 .github/workflows/release.yml       # modify — ko build list
-go.mod, go.sum                      # modify — github.com/brutella/hap v0.0.35
+adapters/homekit/go.mod, go.sum     # dependencies of the Adapter and its HAP copy
 ```
 
 `GLOSSARY.md` does not change. The existing Adapter definition, "a process translating between one configured external system and Hearth's wire protocol", covers a bridge whose external system is HomeKit.
@@ -666,7 +666,7 @@ go.mod, go.sum                      # modify — github.com/brutella/hap v0.0.35
 | D9 | Five Functions with schemas and reason codes | M | `functions.go`, `function_schemas.go` | D5, D8 | A14, A15 |
 | D10 | Guide, Function reference, README and docs index | M | `docs/guides/homekit.md`, `docs/reference/adapter-functions.md`, `README.md`, `docs/README.md` | D9 | A16 |
 | D11 | Real-device acceptance on the household iPhone and home hub, with evidence attached to the PR | M | none in the tree | D9 | A17 |
-| D12 | Copy `brutella/hap` into `adapters/homekit/third_party/hap` and fix defects, only if D6 to D11 find a library defect | M to L | `adapters/homekit/third_party/hap/` | finding | A17 |
+| D12 | Fix HAP defects found during D6 to D11 in the Adapter's local compatibility copy | M to L | `adapters/homekit/third_party/hap/` | finding | A17 |
 
 ## Acceptance criteria
 
@@ -713,7 +713,7 @@ CI exercises the HAP lifecycle and managed characteristic boundary. An independe
 
 | Risk | Likelihood | Impact | Mitigation |
 | --- | --- | --- | --- |
-| `brutella/hap` defects in pairing management or bridged notifications | High | Pairing failures or stale tiles | A17 covers shared homes and 4-hour notifications; D12 copies and fixes the library |
+| `brutella/hap` defects in pairing management or bridged notifications | High | Pairing failures or stale tiles | A17 covers shared homes and 4-hour notifications; D12 fixes defects in the local HAP copy |
 | mDNS fails across Docker, VLANs or IGMP snooping | Medium | Bridge not discoverable, or "No Response" from the hub | Host networking only; the guide documents separate mDNS and TCP checks |
 | Identifier drift loses rooms and scenes | Low | Household reconfigures Home | Persisted AIDs and slots, never reused; A4 and A17 restart checks; back up `data_dir` |
 | Losing `data_dir` | Low | Re-pair and reconfigure Home | Backup guidance; ADR records the exception |
@@ -740,7 +740,7 @@ CI exercises the HAP lifecycle and managed characteristic boundary. An independe
 ## Open questions
 
 - [ ] Does iOS accept `ColorTemperature` props outside 140 to 500 mireds, and does it apply them? → Owner: implementer, resolved in A17.
-- [ ] Does `brutella/hap` expose paired-controller state for `pairing_info`, or must the code read the store? → Owner: implementer during D8.
+- [x] `pairing_info` reads persisted controller state from the active HAP store. [`controllerCount`](../adapters/homekit/bridge/hap_server.go) counts `.pairing` records only after each decodes as a `hap.Pairing` with a nonempty `Name`.
 - [ ] Should `TemperatureDisplayUnits` follow the household unit system instead of configuration once a Core read exists for it? → Owner: Michael, after v1.
 - [ ] Are the PM2.5 bands and the 10% filter threshold right for this household? → Owner: Michael, adjustable after A17.
 

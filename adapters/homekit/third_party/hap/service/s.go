@@ -1,9 +1,11 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package service
 
 import (
 	"encoding/json"
 
-	"github.com/brutella/hap/characteristic"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/characteristic"
 )
 
 type S struct {

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/brutella/hap/accessory"
-	"github.com/brutella/hap/characteristic"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/accessory"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/characteristic"
 )
 
 func TestHearthManagedWriteAuthorizationAndTimedWrite(t *testing.T) {

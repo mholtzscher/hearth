@@ -1,6 +1,8 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package service
 
-import "github.com/brutella/hap/characteristic"
+import "github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/characteristic"
 
 const TypeAccessoryRuntimeInformation = "239"
 

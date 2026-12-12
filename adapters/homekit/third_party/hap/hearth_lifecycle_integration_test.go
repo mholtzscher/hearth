@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/brutella/hap/accessory"
-	"github.com/brutella/hap/internal/dnssd"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/accessory"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/internal/dnssd"
 )
 
 type hearthResponder struct {

@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package hap
 
 import (
@@ -15,10 +17,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/brutella/hap/accessory"
-	"github.com/brutella/hap/characteristic"
-	"github.com/brutella/hap/internal/dnssd"
-	"github.com/brutella/hap/log"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/accessory"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/characteristic"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/internal/dnssd"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/log"
 	"github.com/go-chi/chi"
 	"github.com/go-chi/chi/middleware"
 	"github.com/xiam/to"

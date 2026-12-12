@@ -1,7 +1,9 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package accessory
 
 import (
-	"github.com/brutella/hap/service"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/service"
 )
 
 type GarageDoorOpener struct {

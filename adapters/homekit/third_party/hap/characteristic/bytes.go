@@ -1,10 +1,12 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package characteristic
 
 import (
 	"encoding/base64"
 	"net/http"
 
-	"github.com/brutella/hap/log"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/log"
 )
 
 type Bytes struct {

@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package hap
 
 import (
@@ -7,9 +9,9 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/brutella/hap/accessory"
-	"github.com/brutella/hap/ed25519"
-	"github.com/brutella/hap/log"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/accessory"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/ed25519"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/log"
 )
 
 func configHash(as []*accessory.A) []byte {

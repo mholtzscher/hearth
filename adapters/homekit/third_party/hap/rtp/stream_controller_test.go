@@ -1,10 +1,12 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package rtp
 
 import (
 	"testing"
 
-	"github.com/brutella/hap/characteristic"
-	"github.com/brutella/hap/tlv8"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/characteristic"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/tlv8"
 )
 
 func TestStreamController(t *testing.T) {

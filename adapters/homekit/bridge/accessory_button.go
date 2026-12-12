@@ -7,8 +7,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/brutella/hap/characteristic"
-	"github.com/brutella/hap/service"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/characteristic"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/service"
 )
 
 const (

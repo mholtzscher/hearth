@@ -1,13 +1,15 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package hap
 
 import (
 	"net/http"
 
-	"github.com/brutella/hap/chacha20poly1305"
-	"github.com/brutella/hap/ed25519"
-	"github.com/brutella/hap/hkdf"
-	"github.com/brutella/hap/log"
-	"github.com/brutella/hap/tlv8"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/chacha20poly1305"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/ed25519"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/hkdf"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/log"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/tlv8"
 )
 
 const (

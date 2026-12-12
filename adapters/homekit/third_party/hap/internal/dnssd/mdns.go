@@ -6,7 +6,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/brutella/hap/internal/dnssd/log"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/internal/dnssd/log"
 	"github.com/miekg/dns"
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"

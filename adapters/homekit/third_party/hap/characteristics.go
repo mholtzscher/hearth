@@ -1,3 +1,5 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package hap
 
 import (
@@ -6,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/brutella/hap/accessory"
-	"github.com/brutella/hap/characteristic"
-	"github.com/brutella/hap/log"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/accessory"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/characteristic"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/log"
 	"github.com/xiam/to"
 )
 

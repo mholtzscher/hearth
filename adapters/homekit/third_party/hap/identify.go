@@ -1,9 +1,11 @@
+// Modified by Hearth; see HEARTH.md in the HAP source root.
+
 package hap
 
 import (
 	"net/http"
 
-	"github.com/brutella/hap/log"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/log"
 )
 
 func (srv *Server) identify(res http.ResponseWriter, req *http.Request) {

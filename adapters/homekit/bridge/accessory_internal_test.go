@@ -10,10 +10,11 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/brutella/hap/characteristic"
-	"github.com/brutella/hap/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/characteristic"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/service"
 )
 
 func TestHAPWriteUsesCanonicalStateAndReturnsLocalRejections(t *testing.T) {

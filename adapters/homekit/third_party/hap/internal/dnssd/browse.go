@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net"
 
-	"github.com/brutella/hap/internal/dnssd/log"
+	"github.com/mholtzscher/hearth/adapters/homekit/third_party/hap/internal/dnssd/log"
 	"github.com/miekg/dns"
 )
 
