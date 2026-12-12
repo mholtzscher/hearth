@@ -38,13 +38,13 @@ export const Sentence: Story = {
 export const StepsAndExactDefinition: Story = {
   play: async ({ canvas, userEvent }) => {
     await canvas.findByText("Household");
-    await userEvent.click(canvas.getByRole("button", { name: "Steps" }));
+    await userEvent.click(canvas.getByRole("radio", { name: "Steps" }));
     await userEvent.click(canvas.getByText("Exact definition"));
     await expect(
       canvas.getAllByRole("list", { name: "Step stack sequence" })
     ).toHaveLength(2);
-    await expect(canvas.getByRole("button", { name: "Steps" })).toHaveAttribute(
-      "aria-pressed",
+    await expect(canvas.getByRole("radio", { name: "Steps" })).toHaveAttribute(
+      "aria-checked",
       "true"
     );
   },

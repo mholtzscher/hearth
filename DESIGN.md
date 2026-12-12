@@ -464,7 +464,7 @@ One fixed timing sits outside the scale: the pending pulse breathes on a
 | Confirm | An icon swap: the old icon shrinks to 50% and fades, and the new icon grows from 50% and a 2px blur, or a check draws its stroke | feedback | Fade |
 | Roll | A single changed digit rolls inside a fixed line, up for a rise and down for a fall; a change to more than one digit, or to the value's length, replaces the value at once | layout | None |
 | Spread | A selected surface spreads from the press point, or from the center for a keyboard press; deselection fades | travel, state to deselect | Fade |
-| Shift | One surface slides from the selected option to the newly selected sibling; a first selection fades in where it lands, and clearing the selection fades it out | layout, state to appear, feedback to clear | Fade |
+| Shift | The indicator fades in on the first selection, slides between options, and disappears immediately when the selection clears | state to appear, layout to slide | Fade on first selection only |
 | Give | A whole-card press target shrinks to 98.5% while pressed | feedback | None |
 | Refuse | A control shakes 3px sideways, one and a half times | layout | None |
 
@@ -523,8 +523,7 @@ components rendered from the live CSS.
 
 **The One Focus Ring Rule.** Every focusable control shows the same 2px violet
 outline with a 3px offset, from the global `:focus-visible` rule. A component
-may move the ring to the part that takes input, as the brightness slider does
-with its thumb, but never restyles it.
+may move the ring to the part that takes input but never restyles it.
 
 **The Stable Height Rule.** At a given width, interacting with a card never
 changes its height or its grid row's height, even briefly. This includes
@@ -570,8 +569,8 @@ line height. Invalid fields use a `destructive` border, and disabled fields use
   sets the initial height; it does not grow with content. Callers may override
   typography for diagnostic JSON and identifiers.
 
-The brightness slider and the light color picker's range and exact-value inputs
-are specialized native controls, not shared fields.
+The light color picker's range and exact-value inputs are specialized native
+controls, not shared fields.
 
 ### Switches
 
@@ -586,10 +585,16 @@ track stays a pill.
 
 ### Segmented controls
 
-`SegmentedControl` from `components/segmented-control.tsx` renders native
-`aria-pressed` buttons in an accessibly named group. The caller supplies the
-current value; a value that matches no option leaves every segment unselected.
-Each enabled segment stays in the Tab order.
+`SegmentedControl` presents its options as one named radio group.
+Each segment is a radio. Only the radio matching the current value is checked.
+If no option matches, none is checked.
+
+The group has one roving Tab stop. Left or Up Arrow focuses and selects the
+previous enabled segment; Right or Down Arrow selects and focuses the next.
+Both directions wrap. Space checks the focused segment. Enter submits the
+enclosing form. Home and End have no group shortcuts. Only a change of
+selection triggers `onValueChange`; activating the checked segment again
+does nothing.
 
 The frame is the card surface with a 1px `gray-4` border and 2px padding.
 Segments have 4px corners and a 32px minimum height by default, or 44px with
@@ -597,10 +602,9 @@ Segments have 4px corners and a 32px minimum height by default, or 44px with
 uses `violet-soft`, `violet-text`, and a 1px inset violet line. Disabled
 segments use 50% opacity.
 
-One surface marks the selected segment. Choosing another segment slides it
-there while the labels change color in place (Shift, see Motion). A control
-with no selected segment fades the surface in without sliding, and clearing the
-value fades it out where it was.
+The indicator fades in on the first selection, then slides between segments
+while the labels change color in place (Shift, see Motion). Clearing the
+selection removes the indicator immediately.
 
 ### Dialogs and popovers
 
@@ -1061,9 +1065,17 @@ Controls appear on a card when its Entities support them. A light composite adds
 a power switch at the end of the reading row and a brightness slider below it.
 
 - The switch is the shared Switch at its 44px touch size.
-- The slider spans the body below a row naming **Brightness** and its level. Its
-  4px track is `gray-4`, its level violet, and its 18px thumb `gray-10`, with a
-  44px-tall target. It runs from 1 to 100 %; only the switch turns a light off.
+- The horizontal **Brightness** slider spans the body. Its 64px-tall track
+  fills with violet up to the current level, with the percentage centered
+  across the track. An unknown level reads `—`; an observed 0 % reads **0 %**.
+  The slider sends only 1 to 100 %. Only the separate power switch turns a
+  light off.
+- A press or drag previews the level locally. Releasing sends one Command;
+  canceling restores the previous level without sending.
+- Arrow keys adjust brightness by 1 percentage point. Shift+Arrow, Page Up
+  and Page Down adjust it by 10. Home and End select 1 % and 100 %. Keyboard
+  changes preview immediately and send one Command 500ms after the last
+  change, or sooner if the slider loses focus.
 - A disabled control uses the shared 50% opacity, and the card's **Disabled**
   status says why.
 - The reading keeps showing observed State. While a Command is pending, the

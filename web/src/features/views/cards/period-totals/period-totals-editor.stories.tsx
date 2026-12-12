@@ -43,7 +43,7 @@ export const ChangePeriod: Story = {
 };
 export const ChangeStyle: Story = {
   play: async ({ canvas, userEvent, args }) => {
-    await userEvent.click(canvas.getByRole("button", { name: "Ledger" }));
+    await userEvent.click(canvas.getByRole("radio", { name: "Ledger" }));
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ style: "ledger" })
     );

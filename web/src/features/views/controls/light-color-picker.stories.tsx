@@ -211,7 +211,7 @@ export const WhiteAndColor: Story = {
       canvas.getByRole("button", { name: /Adjust white or color/u })
     );
     const body = within(canvasElement.ownerDocument.body);
-    await userEvent.click(await body.findByRole("button", { name: "White" }));
+    await userEvent.click(await body.findByRole("radio", { name: "White" }));
     await expect(body.getByText(/Warm ·/u)).toBeVisible();
     await expect(body.getByText(/Cool ·/u)).toBeVisible();
   },

@@ -86,6 +86,7 @@ const config: StorybookConfig = {
       ...viteConfig.optimizeDeps,
       include: [
         ...(viteConfig.optimizeDeps?.include ?? []),
+        "@ui-sdk/react/segmented-control",
         "prism-react-renderer",
         "cn/config",
       ],

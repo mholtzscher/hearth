@@ -13,6 +13,7 @@ import type { CSSProperties } from "react";
 
 import { Button } from "../../../../components/button";
 import { Input } from "../../../../components/input";
+import { KEYBOARD_SETTLE_MS } from "../../../../components/level-slider";
 import { cn } from "../../../../lib/utils";
 import { sliderClasses } from "../../controls/slider-styles";
 import { pressTarget } from "./data";
@@ -20,19 +21,14 @@ import type { MediaPlayer } from "./data";
 import { formatDuration } from "./playhead";
 import type { PlaybackRequest } from "./words";
 
-/** Keyboard steps send once they settle for this long, as the brightness slider does. */
-const KEYBOARD_SETTLE_MS = 500;
 /** The timeline is a 24px track on a fine pointer and a 44px target on touch. */
 const timelineHeight = "h-6 pointer-coarse:h-11";
 
 const clamp = (value: number, min: number, max: number) =>
   Math.min(max, Math.max(min, value));
 
-/**
- * A native range on the shared Input with BrightnessSlider geometry. The
- * value follows the pointer locally and is sent once on release; keyboard
- * steps send after they settle.
- */
+// Preview locally so a drag sends one Command on release and keyboard
+// steps send one Command after they settle.
 const RangeTrack = ({
   label,
   value,

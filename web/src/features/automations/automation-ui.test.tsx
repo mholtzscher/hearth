@@ -39,9 +39,9 @@ describe("Automation card", () => {
   it("switches styles without changing a definition and restores focus after a missing child", async () => {
     installFetch();
     render(<AutomationCard document={readAutomationDocument(source)} />);
-    fireEvent.click(screen.getByRole("button", { name: "Steps" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Steps" }));
     expect(
-      screen.getByRole("button", { name: "Steps" }).getAttribute("aria-pressed")
+      screen.getByRole("radio", { name: "Steps" }).getAttribute("aria-checked")
     ).toBe("true");
     const opener = screen.getByRole("button", {
       name: `Inspect child ${childID}`,

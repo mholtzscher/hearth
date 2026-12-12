@@ -171,7 +171,10 @@ export const PickOne: Story = {
       scope.getByText("Or type your own answer below.")
     ).toBeVisible();
     const lamps = scope.getByRole("button", { name: /Lamps only/u });
-    // Arrow keys move between options.
+    await expect(lamps).not.toHaveAttribute("aria-pressed");
+    await expect(lamps).toHaveAccessibleName(
+      "Lamps only Floor lamp and reading lamp"
+    );
     lamps.focus();
     await userEvent.keyboard("{ArrowDown}");
     await expect(
@@ -182,7 +185,12 @@ export const PickOne: Story = {
       scope.getByRole("button", { name: /Ceiling light only/u })
     ).toHaveFocus();
     await watchHeight(card, async () => {
-      await userEvent.click(lamps);
+      await userEvent.keyboard("{ArrowDown}");
+      await expect(lamps).toHaveFocus();
+      await userEvent.keyboard("{ArrowUp}{Home}");
+      await expect(lamps).toHaveFocus();
+      await expect(card).toHaveAttribute("data-state", "open");
+      await userEvent.keyboard("{Enter}");
       await expect(card).toHaveAttribute("data-state", "sending");
     });
     await expect(scope.queryByRole("button")).toBeNull();
@@ -201,19 +209,51 @@ export const PickSeveral: Story = {
     const send = scope.getByRole("button", { name: "Send" });
     await expect(send).toBeDisabled();
     await watchHeight(card, async () => {
-      await userEvent.click(scope.getByRole("button", { name: "Hallway" }));
-      await userEvent.click(scope.getByRole("button", { name: "Living room" }));
+      const group = within(
+        scope.getByRole("group", { name: multiple.question })
+      );
+      const living = group.getByRole("button", { name: "Living room" });
+      const hall = group.getByRole("button", { name: "Hallway" });
+      living.focus();
+      await userEvent.keyboard("{ArrowUp}");
+      await expect(hall).toHaveFocus();
+      await userEvent.keyboard("{ArrowDown}");
+      await expect(living).toHaveFocus();
+      await userEvent.keyboard("{End}");
+      await expect(hall).toHaveFocus();
+      await expect(send).toBeDisabled();
+      await userEvent.keyboard(" ");
+      await expect(hall).toHaveAttribute("aria-pressed", "true");
+      await userEvent.keyboard("{Home}");
+      await expect(living).toHaveFocus();
+      await expect(living).toHaveAttribute("aria-pressed", "false");
+      await userEvent.keyboard("{Enter}");
       await expect(scope.getByText("2 selected")).toBeVisible();
-      await expect(
-        scope.getByRole("button", { name: "Hallway" })
-      ).toHaveAttribute("aria-pressed", "true");
-      await userEvent.click(send);
+      await userEvent.click(living);
+      await expect(scope.getByText("1 selected")).toBeVisible();
+      await userEvent.click(living);
+      await userEvent.tab();
+      await expect(send).toHaveFocus();
+      await userEvent.keyboard("{Enter}");
       await expect(card).toHaveAttribute("data-state", "sending");
     });
     // The sent text lists the picks in the order offered; it arrives with a fade.
     const sent = within(canvasElement).getByText("Living room, Hallway");
     await waitFor(() => expect(sent).toBeVisible());
     await expect(card.querySelectorAll("[data-chosen]")).toHaveLength(2);
+  },
+};
+
+export const SendBlocked: Story = {
+  parameters: { conversation: { history: askedHistory(multiple), busy: true } },
+  play: async ({ canvasElement }) => {
+    const scope = within(await findCard(canvasElement));
+    await Promise.all(
+      multiple.options.map(({ label }) =>
+        expect(scope.getByRole("button", { name: label })).toBeDisabled()
+      )
+    );
+    await expect(scope.getByRole("button", { name: "Send" })).toBeDisabled();
   },
 };
 

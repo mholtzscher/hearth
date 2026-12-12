@@ -6,6 +6,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { createAgent } from "@ui-sdk/react/agent";
 import { StrictMode } from "react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -183,7 +184,7 @@ describe("air purifier view", () => {
   it("offers writable controls and switches", async () => {
     core(fixture());
     await mount(<BoundAirPurifier {...props} />);
-    expect(screen.getByRole("group", { name: "Mode" })).toBeTruthy();
+    expect(screen.getByRole("radiogroup", { name: "Mode" })).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Raise fan level" })
     ).toBeTruthy();
@@ -212,7 +213,7 @@ describe("air purifier view", () => {
     );
     expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.queryByText("Filter life")).toBeNull();
-    expect(screen.queryByRole("group", { name: "Mode" })).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "Mode" })).toBeNull();
   });
 
   it("keeps bound read-only roles in Source without rendering their controls", async () => {
@@ -224,20 +225,39 @@ describe("air purifier view", () => {
     core(values);
     await mount(<BoundAirPurifier {...props} />);
     expect(screen.queryByRole("switch")).toBeNull();
-    expect(screen.queryByRole("group", { name: "Mode" })).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "Mode" })).toBeNull();
     expect(screen.queryByRole("group", { name: "Fan level" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Source" }));
     expect(screen.getAllByRole("link")).toHaveLength(14);
   });
 
+  it("lets an agent send a mode Command by name", async () => {
+    const agent = createAgent();
+    const api = core(fixture());
+    await mount(<BoundAirPurifier {...props} />);
+    const mode = agent.snapshot().find((entry) => entry.label === "Mode");
+    expect(mode).toMatchObject({
+      component: "segmented-control",
+      actions: ["setValue"],
+    });
+    const sleep = mode?.items?.find((item) => item.label === "Sleep");
+    expect(sleep).toBeDefined();
+    vi.useRealTimers();
+    const result = await agent.act({
+      steps: [{ ref: "Mode", action: "setValue", args: [sleep?.label] }],
+    });
+    expect(result.ok).toBeTruthy();
+    expect(api.posts).toStrictEqual([setValue(304, "sleep")]);
+  });
+
   it("sends a mode string and shows the requested mode without changing the observed reading", async () => {
     const api = core(fixture());
     await mount(<BoundAirPurifier {...props} />);
-    fireEvent.click(screen.getByRole("button", { name: "Sleep" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Sleep" }));
     await flush();
     expect(api.posts).toStrictEqual([setValue(304, "sleep")]);
     expect(
-      screen.getByRole("button", { name: "Sleep" }).getAttribute("aria-pressed")
+      screen.getByRole("radio", { name: "Sleep" }).getAttribute("aria-checked")
     ).toBe("true");
     expect(screen.getByText("Switching to Sleep…")).toBeTruthy();
     expect(screen.getByText("Manual · fan 2")).toBeTruthy();
@@ -246,7 +266,7 @@ describe("air purifier view", () => {
   it("sends a fan string while a mode change is pending", async () => {
     const api = core(fixture());
     await mount(<BoundAirPurifier {...props} />);
-    fireEvent.click(screen.getByRole("button", { name: "Sleep" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Sleep" }));
     await flush();
     fireEvent.click(screen.getByRole("button", { name: "Raise fan level" }));
     await flush();
@@ -273,14 +293,14 @@ describe("air purifier view", () => {
     Reflect.deleteProperty(values[3], "state");
     const api = core(values);
     await mount(<BoundAirPurifier {...props} />);
-    const mode = screen.getByRole("group", { name: "Mode" });
+    const mode = screen.getByRole("radiogroup", { name: "Mode" });
     expect(
       within(mode)
-        .getAllByRole("button")
-        .map((button) => button.getAttribute("aria-pressed"))
+        .getAllByRole("radio")
+        .map((radio) => radio.getAttribute("aria-checked"))
     ).toStrictEqual(["false", "false", "false"]);
     expect(api.posts).toHaveLength(0);
-    fireEvent.click(within(mode).getByRole("button", { name: "Sleep" }));
+    fireEvent.click(within(mode).getByRole("radio", { name: "Sleep" }));
     await flush();
     expect(api.posts).toStrictEqual([setValue(304, "sleep")]);
   });
@@ -364,7 +384,7 @@ describe("air purifier view", () => {
         .disabled
     ).toBeTruthy();
     expect(
-      (screen.getByRole("button", { name: "Sleep" }) as HTMLButtonElement)
+      (screen.getByRole("radio", { name: "Sleep" }) as HTMLButtonElement)
         .disabled
     ).toBeTruthy();
     expect(

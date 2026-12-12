@@ -170,7 +170,7 @@ export const ProblemsFilter: Story = {
   args: { summaries: goodnightWeek },
   play: async ({ canvas, canvasElement }) => {
     await rowsReady(canvasElement);
-    const problems = canvas.getByRole("button", { name: "Problems 3" });
+    const problems = canvas.getByRole("radio", { name: "Problems 3" });
     await userEvent.click(problems);
     await expect(problems).toHaveFocus();
     const rows = [
@@ -211,9 +211,7 @@ export const PagingHasMore: Story = {
   args: { summaries: goodnightWeek, hasMore: true },
   play: async ({ args, canvas, canvasElement }) => {
     await rowsReady(canvasElement);
-    await expect(
-      canvas.getByRole("button", { name: "Problems" })
-    ).toBeVisible();
+    await expect(canvas.getByRole("radio", { name: "Problems" })).toBeVisible();
     await userEvent.click(
       canvas.getByRole("button", { name: "Show earlier runs" })
     );
@@ -255,7 +253,7 @@ export const NoProblemsLoaded: Story = {
   },
   play: async ({ canvas, canvasElement }) => {
     await rowsReady(canvasElement);
-    await userEvent.click(canvas.getByRole("button", { name: "Problems" }));
+    await userEvent.click(canvas.getByRole("radio", { name: "Problems" }));
     await expect(
       canvas.getByText("No problems in what's loaded.")
     ).toBeVisible();
@@ -287,7 +285,7 @@ export const NeverRun: Story = {
   play: async ({ canvas, canvasElement }) => {
     await rowsReady(canvasElement);
     await expect(canvas.getByText("Hasn't run yet")).toBeVisible();
-    await expect(canvas.queryByRole("group", { name: "Show" })).toBeNull();
+    await expect(canvas.queryByRole("radiogroup", { name: "Show" })).toBeNull();
   },
 };
 
