@@ -262,7 +262,6 @@ func TestOrdinaryObservationInCommandHandlerHasNoLink(t *testing.T) {
 	stream := createObservationStream(t, core)
 	session := connectSession(t, server.ClientURL())
 	serveDone := make(chan error, 1)
-	subscriptions := server.NumSubscriptions()
 	go func() {
 		serveDone <- session.ServeCommands(t.Context(), func(ctx context.Context, _ Command, responder Responder) error {
 			if _, err := session.PublishObservation(ctx, Observation{
@@ -274,7 +273,7 @@ func TestOrdinaryObservationInCommandHandlerHasNoLink(t *testing.T) {
 			return err
 		})
 	}()
-	waitForSubscription(t, server, subscriptions, serveDone)
+	waitForCommandSubscription(t, server, session.runtimeID, serveDone)
 
 	reply, err := sendCommand(context.Background(), core, session.runtimeID, true)
 	if err != nil {

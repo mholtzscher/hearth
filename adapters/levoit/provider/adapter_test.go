@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
 type recordingSession struct {
@@ -101,30 +102,6 @@ func (s *recordingSession) PublishObservation(
 	defer s.mu.Unlock()
 	s.observations = append(s.observations, report)
 	return "obs-synthetic", nil
-}
-
-type recordingResponder struct {
-	accepted bool
-	rejected string
-	linked   []adapter.Observation
-}
-
-func (r *recordingResponder) Accept() (adapter.CommandEvidence, error) {
-	r.accepted = true
-	return r, nil
-}
-func (r *recordingResponder) Reject(message string) error { r.rejected = message; return nil }
-func (r *recordingResponder) RejectUnavailable(message string) error {
-	r.rejected = message
-	return nil
-}
-
-func (r *recordingResponder) PublishObservation(
-	_ context.Context,
-	observation adapter.Observation,
-) (adapter.ObservationID, error) {
-	r.linked = append(r.linked, observation)
-	return "obs-linked", nil
 }
 
 func newTestAdapter(t *testing.T, session *recordingSession, transport http.RoundTripper) *Adapter {
@@ -302,7 +279,7 @@ func TestAcknowledgedCommandPublishesOptimisticTargetWithoutReading(t *testing.T
 		t.Fatal(err)
 	}
 	id := a.devices[bindingKey("purifier")].ids["power"]
-	responder := &recordingResponder{}
+	responder := &adaptertest.Responder{}
 	command := adapter.Command{
 		EntityID:      id,
 		OperationName: "set",
@@ -312,16 +289,19 @@ func TestAcknowledgedCommandPublishesOptimisticTargetWithoutReading(t *testing.T
 	if err := a.HandleCommand(t.Context(), command, responder); err != nil {
 		t.Fatal(err)
 	}
-	if writes != 1 || reads != 1 || !responder.accepted || len(responder.linked) != 1 ||
-		responder.linked[0].EntityID != id ||
-		string(responder.linked[0].Value) != "true" {
-		t.Fatalf("command evidence = %+v", responder)
+	responder.RequireResponse(t, adaptertest.Accepted)
+	linked := responder.Observations()
+	if writes != 1 || reads != 1 || len(linked) != 1 ||
+		linked[0].EntityID != id ||
+		string(linked[0].Value) != "true" {
+		t.Fatalf("command evidence = %+v", linked)
 	}
 	if err := a.CloseCommands(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	stopped := &recordingResponder{}
-	if err := a.HandleCommand(t.Context(), command, stopped); err != nil || stopped.accepted || stopped.rejected == "" {
+	stopped := &adaptertest.Responder{}
+	if err := a.HandleCommand(t.Context(), command, stopped); err != nil ||
+		stopped.RequireResponse(t, adaptertest.Unavailable) == "" {
 		t.Fatal("accepted command after admission closed")
 	}
 }
@@ -343,7 +323,7 @@ func TestDeviceGateDoesNotSpendExpiredCommandOrLeaveUnjoinedWork(t *testing.T) {
 		ctx,
 		runtime,
 		"power",
-		&recordingResponder{},
+		&adaptertest.Responder{},
 		func(device) error { mutated = true; return nil },
 		status{},
 	); !errors.Is(err, context.Canceled) ||
@@ -361,7 +341,7 @@ func TestAmbiguousMutationDoesNotClaimRejection(t *testing.T) {
 		{code: reasonProviderUnavailable, uncertain: true},
 		{code: reasonInvalidResponse, uncertain: true},
 	} {
-		responder := &recordingResponder{}
+		responder := &adaptertest.Responder{}
 		calls := 0
 		err := a.execute(
 			t.Context(),
@@ -371,11 +351,12 @@ func TestAmbiguousMutationDoesNotClaimRejection(t *testing.T) {
 			func(device) error { calls++; return failure },
 			status{},
 		)
-		if err == nil || responder.accepted || responder.rejected != "" || calls != 1 || len(responder.linked) != 0 {
-			t.Fatal("ambiguous mutation acquired false outcome evidence")
+		if attempts := responder.Attempts(); err == nil || len(attempts) != 0 || calls != 1 ||
+			len(responder.Observations()) != 0 {
+			t.Fatalf("ambiguous mutation: err %v, attempts %+v, calls %d", err, attempts, calls)
 		}
 	}
-	definite := &recordingResponder{}
+	definite := &adaptertest.Responder{}
 	if err := a.execute(
 		t.Context(),
 		runtime,
@@ -384,7 +365,7 @@ func TestAmbiguousMutationDoesNotClaimRejection(t *testing.T) {
 		func(device) error { return &providerError{code: "device_offline"} },
 		status{},
 	); err != nil ||
-		definite.rejected == "" {
+		definite.RequireResponse(t, adaptertest.Unavailable) == "" {
 		t.Fatal("explicit provider rejection was lost")
 	}
 }
@@ -403,13 +384,13 @@ func TestMembershipWithdrawsRoutesBeforeDeviceGateWait(t *testing.T) {
 	if len(missing) != 1 || runtime.active || len(a.routes) != 0 {
 		t.Fatal("omitted membership waited for the Device gate")
 	}
-	responder := &recordingResponder{}
+	responder := &adaptertest.Responder{}
 	if err := a.HandleCommand(
 		t.Context(),
 		adapter.Command{EntityID: "old-entity"},
 		responder,
 	); err != nil ||
-		responder.rejected == "" {
+		responder.RequireResponse(t, adaptertest.Unavailable) == "" {
 		t.Fatal("new command reached omitted Device")
 	}
 	<-runtime.gate

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
+	"github.com/mholtzscher/hearth/sdk/adapter/adaptertest"
 )
 
 const commandEntity = "ent_bedroom"
@@ -19,26 +20,12 @@ type rpcCall struct {
 	status              int
 }
 
-// fakeResponder records how a Command ended. Dispatched operations never
-// publish evidence, so Accept returns none.
-type fakeResponder struct {
-	accepted, rejected, unavailable bool
-	message                         string
-}
-
-func (r *fakeResponder) Accept() (adapter.CommandEvidence, error) {
-	r.accepted = true
-	return nil, nil //nolint:nilnil // Dispatched controls take no evidence.
-}
-
-func (r *fakeResponder) Reject(message string) error {
-	r.rejected, r.message = true, message
-	return nil
-}
-
-func (r *fakeResponder) RejectUnavailable(message string) error {
-	r.unavailable, r.message = true, message
-	return nil
+func requireDispatched(t *testing.T, responder *adaptertest.Responder) {
+	t.Helper()
+	responder.RequireResponse(t, adaptertest.Accepted)
+	if linked := responder.Observations(); len(linked) != 0 {
+		t.Fatalf("dispatched control published linked evidence: %+v", linked)
+	}
 }
 
 func routedPlayers(t *testing.T, calls ...rpcCall) *Players {
@@ -111,12 +98,12 @@ func TestTransportCommandsDispatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			players := routedPlayers(t, readBedroom(playingMedia), tc.upstream)
-			responder := &fakeResponder{}
+			responder := &adaptertest.Responder{}
 			err := players.HandleCommand(t.Context(), transportCommand(tc.operation, tc.parameters), responder)
-			if err != nil || !responder.accepted || responder.rejected {
-				t.Fatalf("err %v, accepted %v, rejected %v (%s); want dispatched", err, responder.accepted,
-					responder.rejected, responder.message)
+			if err != nil {
+				t.Fatal(err)
 			}
+			requireDispatched(t, responder)
 		})
 	}
 }
@@ -126,30 +113,32 @@ func TestTransportCommandsRefuseBeforeWriting(t *testing.T) {
 	externalSource := mediaWith(t, `"active_source":"bedroom-player"`, `"active_source":"spotify"`)
 	for _, tc := range []struct {
 		name, operation, parameters, player string
-		wantUnavailable                     bool
+		want                                adaptertest.ResponseKind
 	}{
-		{name: "skip on a source that cannot", operation: "next_track", parameters: `{}`, player: externalSource},
+		{name: "skip on a source that cannot", operation: "next_track", parameters: `{}`,
+			player: externalSource, want: adaptertest.Rejected},
 		{name: "seek without duration", operation: "seek", parameters: `{"position_seconds":10}`,
-			player: mediaWith(t, `"duration":284`, `"duration":null`)},
-		{name: "seek past the end", operation: "seek", parameters: `{"position_seconds":285}`, player: playingMedia},
+			player: mediaWith(t, `"duration":284`, `"duration":null`), want: adaptertest.Rejected},
+		{name: "seek past the end", operation: "seek", parameters: `{"position_seconds":285}`,
+			player: playingMedia, want: adaptertest.Rejected},
 		{name: "seek past a fractional end", operation: "seek", parameters: `{"position_seconds":284}`,
-			player: mediaWith(t, `"duration":284`, `"duration":283.6`)},
-		{name: "seek on a source that cannot", operation: "seek", parameters: `{"position_seconds":10}`, player: externalSource},
+			player: mediaWith(t, `"duration":284`, `"duration":283.6`), want: adaptertest.Rejected},
+		{name: "seek on a source that cannot", operation: "seek", parameters: `{"position_seconds":10}`,
+			player: externalSource, want: adaptertest.Rejected},
 		{name: "grouped speaker", operation: "previous_track", parameters: `{}`,
-			player: mediaWith(t, `"group_members":[]`, `"group_members":["kitchen"]`)},
-		{name: "unavailable speaker", operation: "next_track", parameters: `{}`, wantUnavailable: true,
-			player: mediaWith(t, `"available":true`, `"available":false`)},
+			player: mediaWith(t, `"group_members":[]`, `"group_members":["kitchen"]`), want: adaptertest.Rejected},
+		{name: "unavailable speaker", operation: "next_track", parameters: `{}`,
+			player: mediaWith(t, `"available":true`, `"available":false`), want: adaptertest.Unavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			players := routedPlayers(t, readBedroom(tc.player))
-			responder := &fakeResponder{}
+			responder := &adaptertest.Responder{}
 			err := players.HandleCommand(t.Context(), transportCommand(tc.operation, tc.parameters), responder)
-			if err != nil || responder.accepted || responder.unavailable != tc.wantUnavailable ||
-				responder.rejected == tc.wantUnavailable {
-				t.Fatalf("err %v, accepted %v, rejected %v, unavailable %v", err, responder.accepted,
-					responder.rejected, responder.unavailable)
+			if err != nil {
+				t.Fatal(err)
 			}
+			responder.RequireResponse(t, tc.want)
 		})
 	}
 }
@@ -160,15 +149,15 @@ func TestSkipNativelyWithoutTheQueue(t *testing.T) {
 		`"active_source":"line-in","supported_features":["next_previous"]`)
 	players := routedPlayers(t, readBedroom(native),
 		rpcCall{command: "players/cmd/next", args: `{"player_id":"bedroom-player"}`, body: "null"})
-	responder := &fakeResponder{}
+	responder := &adaptertest.Responder{}
 	if err := players.HandleCommand(
 		t.Context(),
 		transportCommand("next_track", `{}`),
 		responder,
-	); err != nil ||
-		!responder.accepted {
-		t.Fatalf("err %v, accepted %v; want dispatched", err, responder.accepted)
+	); err != nil {
+		t.Fatal(err)
 	}
+	requireDispatched(t, responder)
 }
 
 func TestTransportCommandUpstreamFailures(t *testing.T) {
@@ -177,30 +166,25 @@ func TestTransportCommandUpstreamFailures(t *testing.T) {
 		t.Parallel()
 		players := routedPlayers(t, readBedroom(playingMedia),
 			rpcCall{command: "players/cmd/next", status: http.StatusBadRequest})
-		responder := &fakeResponder{}
+		responder := &adaptertest.Responder{}
 		if err := players.HandleCommand(
 			t.Context(),
 			transportCommand("next_track", `{}`),
 			responder,
-		); err != nil || !responder.rejected ||
-			responder.accepted {
-			t.Fatalf("err %v, rejected %v, accepted %v; want rejected", err, responder.rejected, responder.accepted)
+		); err != nil {
+			t.Fatal(err)
 		}
+		responder.RequireResponse(t, adaptertest.Rejected)
 	})
 	t.Run("server error fails without accepting", func(t *testing.T) {
 		t.Parallel()
 		players := routedPlayers(t, readBedroom(playingMedia),
 			rpcCall{command: "players/cmd/seek", status: http.StatusInternalServerError})
-		responder := &fakeResponder{}
+		responder := &adaptertest.Responder{}
 		err := players.HandleCommand(t.Context(), transportCommand("seek", `{"position_seconds":5}`), responder)
 		var status statusError
-		if !errors.As(err, &status) || responder.accepted || responder.rejected {
-			t.Fatalf(
-				"err %v, accepted %v, rejected %v; want the upstream error",
-				err,
-				responder.accepted,
-				responder.rejected,
-			)
+		if attempts := responder.Attempts(); !errors.As(err, &status) || len(attempts) != 0 {
+			t.Fatalf("err %v, attempts %+v; want upstream error without a response", err, attempts)
 		}
 	})
 }

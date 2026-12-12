@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -238,13 +239,12 @@ func TestHeartbeatFencingTerminatesSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	serveDone := make(chan error, 1)
-	baselineSubscriptions := server.NumSubscriptions()
 	go func() {
 		serveDone <- session.ServeCommands(context.Background(), func(context.Context, Command, Responder) error {
 			return nil
 		})
 	}()
-	waitForSubscription(t, server, baselineSubscriptions, serveDone)
+	waitForCommandSubscription(t, server, session.runtimeID, serveDone)
 	if healthErr := session.SetHealth(testContext(t), HealthReport{
 		Status: HealthHealthy, SourceObservedAt: time.Now().UTC(),
 	}); !errors.Is(healthErr, ErrRuntimeFenced) {
@@ -696,7 +696,6 @@ func TestServeCommandsInvokesHandlersConcurrentlyAndRespondsOnce(t *testing.T) {
 	secondReplies := make(chan error, 2)
 	traceIDs := make(chan trace.TraceID, 2)
 	serveDone := make(chan error, 1)
-	subscriptions := server.NumSubscriptions()
 	go func() {
 		serveDone <- session.ServeCommands(serveContext, func(ctx context.Context, command Command, responder Responder) error {
 			traceIDs <- trace.SpanContextFromContext(ctx).TraceID()
@@ -709,7 +708,7 @@ func TestServeCommandsInvokesHandlersConcurrentlyAndRespondsOnce(t *testing.T) {
 			return nil
 		})
 	}()
-	waitForSubscription(t, server, subscriptions, serveDone)
+	waitForCommandSubscription(t, server, session.runtimeID, serveDone)
 
 	spanContext := sampleSpanContext()
 	requestContext := trace.ContextWithSpanContext(context.Background(), spanContext)
@@ -782,7 +781,6 @@ func TestCommandHandlerUsesTransmittedDeadline(t *testing.T) {
 	observedDeadline := make(chan deadlineResult, 1)
 	handlerDone := make(chan error, 1)
 	serveDone := make(chan error, 1)
-	subscriptions := server.NumSubscriptions()
 	go func() {
 		serveDone <- session.ServeCommands(serveContext, func(ctx context.Context, _ Command, _ Responder) error {
 			deadline, ok := ctx.Deadline()
@@ -795,7 +793,7 @@ func TestCommandHandlerUsesTransmittedDeadline(t *testing.T) {
 			return nil
 		})
 	}()
-	waitForSubscription(t, server, subscriptions, serveDone)
+	waitForCommandSubscription(t, server, session.runtimeID, serveDone)
 
 	commandDeadline := time.Now().UTC().Add(commandDeadlineLeadTime)
 	requestContext, cancelRequest := context.WithCancel(context.Background())
@@ -850,7 +848,6 @@ func TestCommandRejectionsUseSpecificCodes(t *testing.T) {
 	serveContext, cancelServe := context.WithCancel(context.Background())
 	defer cancelServe()
 	serveDone := make(chan error, 1)
-	subscriptions := server.NumSubscriptions()
 	go func() {
 		serveDone <- session.ServeCommands(serveContext, func(_ context.Context, command Command, responder Responder) error {
 			if string(command.Parameters) == `{"value":false}` {
@@ -859,7 +856,7 @@ func TestCommandRejectionsUseSpecificCodes(t *testing.T) {
 			return responder.Reject("vendor declined the command")
 		})
 	}()
-	waitForSubscription(t, server, subscriptions, serveDone)
+	waitForCommandSubscription(t, server, session.runtimeID, serveDone)
 
 	for _, test := range []struct {
 		value bool
@@ -929,7 +926,6 @@ func TestCommandEvidencePublishesAfterHandlerReturnWithAcceptedMetadata(t *testi
 	evidenceReady := make(chan CommandEvidence, 1)
 	handlerReturned := make(chan struct{})
 	serveDone := make(chan error, 1)
-	subscriptions := server.NumSubscriptions()
 	go func() {
 		serveDone <- session.ServeCommands(t.Context(), func(_ context.Context, _ Command, responder Responder) error {
 			defer close(handlerReturned)
@@ -941,7 +937,7 @@ func TestCommandEvidencePublishesAfterHandlerReturnWithAcceptedMetadata(t *testi
 			return nil
 		})
 	}()
-	waitForSubscription(t, server, subscriptions, serveDone)
+	waitForCommandSubscription(t, server, session.runtimeID, serveDone)
 
 	requestContext := trace.ContextWithSpanContext(context.Background(), sampleSpanContext())
 	reply, err := sendCommand(requestContext, core, session.runtimeID, true)
@@ -998,14 +994,13 @@ func TestMissingCommandResponseLetsRequestTimeOut(t *testing.T) {
 	serveContext := t.Context()
 	handled := make(chan struct{}, 1)
 	serveDone := make(chan error, 1)
-	subscriptions := server.NumSubscriptions()
 	go func() {
 		serveDone <- session.ServeCommands(serveContext, func(context.Context, Command, Responder) error {
 			handled <- struct{}{}
 			return nil
 		})
 	}()
-	waitForSubscription(t, server, subscriptions, serveDone)
+	waitForCommandSubscription(t, server, session.runtimeID, serveDone)
 
 	_, err := sendCommandWithTimeout(context.Background(), core, session.runtimeID, true, 200*time.Millisecond)
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -1026,8 +1021,9 @@ func TestCloseWaitsForCommandHandlers(t *testing.T) {
 	serveContext := t.Context()
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	releaseHandler := sync.OnceFunc(func() { close(release) })
+	defer releaseHandler()
 	serveDone := make(chan error, 1)
-	subscriptions := server.NumSubscriptions()
 	go func() {
 		serveDone <- session.ServeCommands(serveContext, func(_ context.Context, _ Command, responder Responder) error {
 			close(entered)
@@ -1036,24 +1032,35 @@ func TestCloseWaitsForCommandHandlers(t *testing.T) {
 			return err
 		})
 	}()
-	waitForSubscription(t, server, subscriptions, serveDone)
+	waitForCommandSubscription(t, server, session.runtimeID, serveDone)
 
 	requestDone := make(chan error, 1)
 	go func() {
-		_, err := sendCommand(context.Background(), core, session.runtimeID, true)
+		_, err := sendCommand(serveContext, core, session.runtimeID, true)
 		requestDone <- err
 	}()
-	<-entered
+	select {
+	case <-entered:
+	case err := <-requestDone:
+		t.Fatalf("command request finished before handler entry: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("command handler was not invoked")
+	}
 	closeDone := make(chan error, 1)
 	go func() {
 		closeDone <- session.Close()
 	}()
 	select {
+	case <-session.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not signal session shutdown")
+	}
+	select {
 	case err := <-closeDone:
 		t.Fatalf("Close returned while command handler was running: %v", err)
 	case <-time.After(100 * time.Millisecond):
 	}
-	close(release)
+	releaseHandler()
 
 	if err := <-requestDone; err != nil {
 		t.Fatalf("command request failed during Close: %v", err)
@@ -1130,7 +1137,7 @@ func sendCommandWithDeadline(
 	if err != nil {
 		return nil, err
 	}
-	subject, err := natswire.CommandSubject("simulator", runtimeID, testEntityID, "set")
+	subject, err := testCommandSubject(runtimeID)
 	if err != nil {
 		return nil, err
 	}
@@ -1409,21 +1416,30 @@ func createObservationStream(t *testing.T, connection *natsgo.Conn) jetstream.St
 	return stream
 }
 
-func waitForSubscription(t *testing.T, server *natsserver.Server, previous uint32, serveDone <-chan error) {
+func testCommandSubject(runtimeID string) (string, error) {
+	return natswire.CommandSubject("simulator", runtimeID, testEntityID, "set")
+}
+
+func waitForCommandSubscription(t *testing.T, server *natsserver.Server, runtimeID string, serveDone <-chan error) {
 	t.Helper()
+	subject, err := testCommandSubject(runtimeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := server.GlobalAccount()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
-		case err := <-serveDone:
-			t.Fatalf("ServeCommands returned before activation: %v", err)
+		case serveErr := <-serveDone:
+			t.Fatalf("ServeCommands returned before activation: %v", serveErr)
 		default:
 		}
-		if server.NumSubscriptions() > previous {
+		if account.SubscriptionInterest(subject) {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("command subscription did not become active")
+	t.Fatalf("command subscription did not become active for %q", subject)
 }
 
 func waitForConnectionStatus(t *testing.T, connection *natsgo.Conn, status natsgo.Status) {
