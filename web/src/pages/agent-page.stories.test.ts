@@ -28,6 +28,7 @@ const queuedHistory = {
       role: "assistant",
       content: "",
       created_at: "2026-11-09T10:00:30Z",
+      tool_calls: ["get_entity"],
       calls: [
         {
           id: "read-temperature",
@@ -46,7 +47,11 @@ const automationModes = [
       mode: "replace",
       automation_id: automationId,
       expected_revision: 3,
-      definition,
+      definition: {
+        ...definition,
+        name: "Hallway light before dinner",
+        triggers: [{ id: "evening", kind: "cron", expression: "0 17 * * *" }],
+      },
     },
   ],
   ["automation-reference", { mode: "reference", automation_id: automationId }],
@@ -174,82 +179,39 @@ describe("agent page story API", () => {
     });
   });
 
-  it("streams the turn start and the tool call before the turn finishes", async () => {
-    const { handlers } = queuedHandlers();
-    const reader = await queuedTurnReader(handlers);
-    await expect(readEvent(reader)).resolves.toStrictEqual({
-      type: "turn.started",
-    });
-    await expect(readEvent(reader)).resolves.toStrictEqual({
-      type: "tool.started",
-      call_id: "read-temperature",
-      name: "get_entity",
-      arguments: toolArguments,
-    });
-  });
-
-  it("records the user turn and its tool call in the conversation history", async () => {
-    const { handlers } = queuedHandlers();
-    const reader = await queuedTurnReader(handlers);
-    await expect(readEvent(reader)).resolves.toStrictEqual({
-      type: "turn.started",
-    });
-    const historyResponse = await request(handlers, `${queuedPath}/messages`);
-    const history = await historyResponse.json();
-    expect(history).toStrictEqual(queuedHistory);
-  });
-
-  it("fails the pending turn and closes the stream", async () => {
+  it("reports the running tool call, then the failed turn with the same stored messages", async () => {
     const { handlers, failTurn } = queuedHandlers();
     const reader = await queuedTurnReader(handlers);
-    await expect(readEvent(reader)).resolves.toStrictEqual({
-      type: "turn.started",
+    const readHistory = async () => {
+      const response = await request(handlers, `${queuedPath}/messages`);
+      return response.json();
+    };
+    const events = [await readEvent(reader), await readEvent(reader)];
+    const running = await readHistory();
+    expect({ events, running }).toStrictEqual({
+      events: [
+        { type: "turn.started" },
+        {
+          type: "tool.started",
+          call_id: "read-temperature",
+          name: "get_entity",
+          arguments: toolArguments,
+        },
+      ],
+      running: {
+        ...queuedHistory,
+        turn: { state: "running", started_at: "2026-11-09T10:00:30Z" },
+      },
     });
-    await expect(readEvent(reader)).resolves.toStrictEqual({
-      type: "tool.started",
-      call_id: "read-temperature",
-      name: "get_entity",
-      arguments: toolArguments,
-    });
-    failTurn(undefined);
-    await expect(readEvent(reader)).resolves.toStrictEqual({
-      type: "turn.failed",
-      error: "agent turn failed",
-    });
-    const final = await reader.read();
-    expect(final.done).toBeTruthy();
-  });
-
-  it("keeps the stored history unchanged after the turn fails", async () => {
-    const { handlers, failTurn } = queuedHandlers();
-    const reader = await queuedTurnReader(handlers);
-    failTurn(undefined);
-    await reader.read();
-    await reader.read();
-    await readEvent(reader);
-    const historyResponse = await request(handlers, `${queuedPath}/messages`);
-    const reconciled = await historyResponse.json();
-    expect(reconciled).toStrictEqual(queuedHistory);
-  });
-
-  it("projects the tool call without a result while the turn is unfinished", async () => {
-    const { handlers } = queuedHandlers();
-    await queuedTurnReader(handlers);
-    const historyResponse = await request(handlers, `${queuedPath}/messages`);
-    const reconciled = await historyResponse.json();
-    const [, assistant] = projectHistory(reconciled.messages);
-    const [activity] = assistant.activities;
-    expect(activity).toMatchObject({
-      id: "read-temperature",
-      name: "get_entity",
-      arguments: toolArguments,
-    });
-    expect(activity).not.toHaveProperty("result");
-  });
-
-  it("summarizes the queued conversation after its first turn is recorded", async () => {
-    const { handlers } = queuedHandlers();
-    await queuedTurnReader(handlers);
+    const [, assistant] = projectHistory(running.messages);
+    expect(assistant.activities).toMatchObject([
+      {
+        id: "read-temperature",
+        name: "get_entity",
+        arguments: toolArguments,
+      },
+    ]);
+    expect(assistant.activities[0]).not.toHaveProperty("result");
     const listResponse = await request(handlers, "/v1/agent/conversations");
     const updated = await listResponse.json();
     expect(updated.conversations).toContainEqual({
@@ -259,28 +221,47 @@ describe("agent page story API", () => {
       message_count: 2,
       preview: "Check the hallway.",
     });
+
+    failTurn(undefined);
+    const failure = await readEvent(reader);
+    const { done } = await reader.read();
+    const history = await readHistory();
+    expect({ failure, done, history }).toStrictEqual({
+      failure: { type: "turn.failed", error: "agent turn failed" },
+      done: true,
+      history: {
+        ...queuedHistory,
+        turn: {
+          state: "failed",
+          started_at: "2026-11-09T10:00:30Z",
+          error: "agent turn failed",
+          prompt: "Check the hallway.",
+        },
+      },
+    });
   });
 
   it.each(automationModes)(
-    "returns a matching present_automation call for %s",
-    async (messages, argumentsValue) => {
-      const { call } = await presentAutomationExchange(messages);
-      expect(call.name).toBe("present_automation");
-      expect(JSON.parse(call.arguments)).toStrictEqual(argumentsValue);
-    }
-  );
-
-  it.each(automationModes)(
-    "returns a present_automation tool result for %s",
+    "returns a matching present_automation call and result for %s",
     async (messages, argumentsValue) => {
       const { call, result } = await presentAutomationExchange(messages);
-      expect(result.tool_call_id).toBe(call.id);
-      expect(result.tool_name).toBe(call.name);
-      expect(JSON.parse(result.content)).toStrictEqual(result.artifacts[0]);
-      expect(result.artifacts[0]).toMatchObject({
+      expect(call.name).toBe("present_automation");
+      expect(JSON.parse(call.arguments)).toStrictEqual(argumentsValue);
+      const [artifact] = result.artifacts;
+      expect(result).toMatchObject({
+        tool_call_id: call.id,
+        tool_name: call.name,
+      });
+      expect(JSON.parse(result.content)).toStrictEqual(artifact);
+      const { definition_json, ...metadata } = artifact;
+      expect({
+        ...metadata,
+        ...(definition_json && { definition: JSON.parse(definition_json) }),
+      }).toStrictEqual({
         kind: "hearth.automation",
+        artifact_id: expect.stringMatching(/.+/u),
         schema_version: 1,
-        mode: argumentsValue.mode,
+        ...argumentsValue,
       });
     }
   );

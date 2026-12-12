@@ -1,14 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { TurnState } from "../../api/agent";
 import {
   ConversationSession,
   FOLLOW_INTERVAL_MS,
 } from "./conversation-session";
+import {
+  completedMessages,
+  failedTurn,
+  runningTurn,
+} from "./conversation-test-fixtures";
 
 const options = { context: undefined, draftVersion: 0, onCreated: () => {} };
 const json = (value: unknown) => Response.json(value);
 
-const failedTurn = async (historyFailure: boolean) => {
+const queueDuringTurn = async () => {
+  let turn: TurnState | undefined;
   let controller!: ReadableStreamDefaultController<Uint8Array>;
   let failHistory = false;
   const sent: string[] = [];
@@ -22,8 +29,12 @@ const failedTurn = async (historyFailure: boolean) => {
       if (path.endsWith("/messages/stream")) {
         sent.push(JSON.parse(String(init?.body)).text);
         if (sent.length > 1) {
-          return new Response('data: {"type":"turn.finished"}\n\n');
+          turn = undefined;
+          return new Response(
+            'data: {"type":"turn.finished","reply":"Queued reply"}\n\n'
+          );
         }
+        turn = runningTurn;
         return new Response(
           new ReadableStream({
             start(value) {
@@ -34,7 +45,11 @@ const failedTurn = async (historyFailure: boolean) => {
       }
       return failHistory
         ? new Response('{"detail":"History unavailable"}', { status: 503 })
-        : json({ messages: [] });
+        : json({
+            messages:
+              sent.length > 1 ? completedMessages(sent[1], "Queued reply") : [],
+            turn,
+          });
     })
   );
   const owner: ConversationSession = new ConversationSession(
@@ -54,11 +69,12 @@ const failedTurn = async (historyFailure: boolean) => {
     () => {}
   );
   const handedOff = creating.send("Original queued prompt", options);
-  const fail = async () => {
+  const fail = async (historyFailure: boolean) => {
     failHistory = historyFailure;
+    turn = failedTurn(sent[0]);
     controller.enqueue(
       new TextEncoder().encode(
-        'data: {"type":"turn.failed","error":"Model failed"}\n\n'
+        `data: ${JSON.stringify({ type: "turn.failed", error: turn.error })}\n\n`
       )
     );
     controller.close();
@@ -69,8 +85,9 @@ const failedTurn = async (historyFailure: boolean) => {
     owner,
     sent,
     fail,
-    setHistoryFailure: (value: boolean) => {
-      failHistory = value;
+    recover: () => {
+      failHistory = false;
+      return owner.load();
     },
   };
 };
@@ -171,39 +188,40 @@ describe(ConversationSession, () => {
   });
 
   it.each([false, true])(
-    "preserves both prompts after a failed canonical turn (history failure: %s)",
+    "preserves both prompts and blocks the queue until discard (history unavailable: %s)",
     async (historyFailure) => {
-      const { owner, sent, fail } = await failedTurn(historyFailure);
+      const { owner, sent, fail, recover } = await queueDuringTurn();
       await vi.waitFor(() =>
         expect(owner.getSnapshot().queued?.text).toBe("Original queued prompt")
       );
-      await fail();
-      expect(owner.getSnapshot().failedPrompt).toBe("First prompt");
-      expect(owner.getSnapshot().queued?.text).toBe("Original queued prompt");
-      expect(sent).toStrictEqual(["First prompt"]);
-    }
-  );
-
-  it.each([false, true])(
-    "keeps a failed prompt until discarded, then sends the queued prompt (history failure: %s)",
-    async (historyFailure) => {
-      const { owner, sent, fail, setHistoryFailure } =
-        await failedTurn(historyFailure);
-      await vi.waitFor(() =>
-        expect(owner.getSnapshot().queued?.text).toBe("Original queued prompt")
-      );
-      await fail();
+      await fail(historyFailure);
+      const blocked = {
+        sent: ["First prompt"],
+        failedPrompt: "First prompt",
+        queued: { text: "Original queued prompt" },
+      };
+      expect({ ...owner.getSnapshot(), sent }).toMatchObject({
+        ...blocked,
+        needsRecovery: historyFailure,
+      });
       if (historyFailure) {
-        setHistoryFailure(false);
-        await owner.load();
+        await recover();
       }
       await owner.sendQueued();
-      expect(sent).toStrictEqual(["First prompt"]);
-      expect(owner.getSnapshot().failedPrompt).toBe("First prompt");
+      expect({ ...owner.getSnapshot(), sent }).toMatchObject({
+        ...blocked,
+        needsRecovery: false,
+        error: "agent turn failed",
+        failedTurn: historyFailure ? "2026-11-09T10:00:30Z" : "",
+      });
       owner.discardFailedPrompt();
       await owner.sendQueued();
-      expect(sent).toStrictEqual(["First prompt", "Original queued prompt"]);
-      expect(owner.getSnapshot().queued).toBeNull();
+      expect({ ...owner.getSnapshot(), sent }).toMatchObject({
+        sent: ["First prompt", "Original queued prompt"],
+        queued: null,
+        failedPrompt: "",
+        error: "",
+      });
     }
   );
 
