@@ -13,31 +13,14 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	automationsapi "github.com/mholtzscher/hearth/internal/modules/automations/mcpapi"
 	mcptools "github.com/mholtzscher/hearth/internal/platform/mcpapi"
+	"github.com/mholtzscher/hearth/internal/platform/mcpapi/mcptest"
 )
 
-func connectRecordingMCP(t *testing.T, service *recordingAutomations, logger *slog.Logger) *mcp.ClientSession {
+func connectRecordingMCP(t *testing.T, service automationsapi.Automations, logger *slog.Logger) *mcp.ClientSession {
 	t.Helper()
 	server := mcptools.New(mcptools.Config{Name: "hearth", Version: "1.0.0", Logger: logger})
 	automationsapi.Register(server, service)
-	clientTransport, serverTransport := mcp.NewInMemoryTransports()
-	serverSession, err := server.Raw().Connect(t.Context(), serverTransport, nil)
-	if err != nil {
-		t.Fatalf("connect MCP server: %v", err)
-	}
-	t.Cleanup(func() { _ = serverSession.Close() })
-	session, err := mcp.NewClient(
-		&mcp.Implementation{Name: "hearth-automations-test", Version: "1.0.0"},
-		nil,
-	).Connect(t.Context(), clientTransport, nil)
-	if err != nil {
-		t.Fatalf("connect MCP client: %v", err)
-	}
-	t.Cleanup(func() {
-		if closeErr := session.Close(); closeErr != nil {
-			t.Errorf("close MCP session: %v", closeErr)
-		}
-	})
-	return session
+	return mcptest.Connect(t, server)
 }
 
 // TestAutomationMCPExposesExactToolNames proves the spec tool names list

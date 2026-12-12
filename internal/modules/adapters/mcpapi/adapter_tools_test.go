@@ -1,5 +1,3 @@
-//go:build integration
-
 package mcpapi //nolint:testpackage // MCP request mapping is owned by this transport.
 
 import (

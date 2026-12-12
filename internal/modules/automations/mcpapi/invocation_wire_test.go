@@ -1,5 +1,3 @@
-//go:build integration
-
 package mcpapi_test
 
 import (
@@ -57,7 +55,7 @@ func TestInvocationMCPWireHistory(t *testing.T) {
 			StartedAt: at, State: automations.SubAutomationRunning{ChildRunID: nestedRun},
 		}},
 	}
-	session := connectAutomationMCP(t, &invocationHistoryService{run: run})
+	session := connectRecordingMCP(t, &invocationHistoryService{run: run}, nil)
 	result := callAutomationTool(
 		t,
 		session,

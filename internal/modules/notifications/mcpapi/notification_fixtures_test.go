@@ -12,6 +12,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/notifications"
 	notificationsmcp "github.com/mholtzscher/hearth/internal/modules/notifications/mcpapi"
 	mcptools "github.com/mholtzscher/hearth/internal/platform/mcpapi"
+	"github.com/mholtzscher/hearth/internal/platform/mcpapi/mcptest"
 )
 
 type inputRecorder struct {
@@ -84,19 +85,7 @@ func inputMCP(t *testing.T, service notificationsmcp.Notifications) *mcp.ClientS
 	t.Helper()
 	server := mcptools.New(mcptools.Config{Name: "notification-test", Version: "1"})
 	notificationsmcp.Register(server, service)
-	clientTransport, serverTransport := mcp.NewInMemoryTransports()
-	session, err := server.Raw().Connect(t.Context(), serverTransport, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = session.Close() })
-	client, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).
-		Connect(t.Context(), clientTransport, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = client.Close() })
-	return client
+	return mcptest.Connect(t, server)
 }
 
 func call(

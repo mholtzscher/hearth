@@ -1,5 +1,3 @@
-//go:build integration
-
 package mcpapi //nolint:testpackage // Tests exercise package-private transport mappings and fixtures.
 
 import (
@@ -7,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -17,6 +14,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	"github.com/mholtzscher/hearth/internal/modules/devices/internal/apicursor"
 	mcptools "github.com/mholtzscher/hearth/internal/platform/mcpapi"
+	"github.com/mholtzscher/hearth/internal/platform/mcpapi/mcptest"
 )
 
 func mcpSession(t *testing.T, service Devices) *mcp.ClientSession {
@@ -35,20 +33,7 @@ func mcpSessionWithLogs(t *testing.T, service Devices, logs *bytes.Buffer) *mcp.
 func mcpSessionWithServer(t *testing.T, server *mcptools.Server, service Devices) *mcp.ClientSession {
 	t.Helper()
 	Register(server, service, testPresenter())
-	httpServer := httptest.NewServer(server.HTTPHandler())
-	t.Cleanup(httpServer.Close)
-	session, err := mcp.NewClient(
-		&mcp.Implementation{Name: "hearth-devices-api-test", Version: "1.0.0"}, nil,
-	).Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: httpServer.URL}, nil)
-	if err != nil {
-		t.Fatalf("connect MCP client: %v", err)
-	}
-	t.Cleanup(func() {
-		if closeErr := session.Close(); closeErr != nil {
-			t.Errorf("close MCP session: %v", closeErr)
-		}
-	})
-	return session
+	return mcptest.Connect(t, server)
 }
 
 // TestDevicesToolCatalog preserves Devices and Adapters tool names,
@@ -701,53 +686,83 @@ func TestMCPReadLogsInternalMappingCauseWithoutLeakingIt(t *testing.T) {
 // service reports the Command's terminal outcome.
 func TestMCPExecuteEntityCommandBlocksUntilTheTerminalOutcome(t *testing.T) {
 	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	started := make(chan struct{})
-	released := make(chan struct{})
+	terminal := make(chan devices.CommandResult)
 	stub := &stubDevices{executeCommand: func(
 		_ context.Context,
 		_ devices.CommandInput,
 	) (devices.CommandResult, error) {
 		close(started)
-		<-released
-		observationID := apiObservationID
-		value := devices.Value(`true`)
-		return devices.CommandResult{
-			CommandID: apiCommandID, Outcome: devices.OutcomeObserved,
-			ObservationID: &observationID, Value: &value,
-		}, nil
+		select {
+		case outcome := <-terminal:
+			return outcome, nil
+		case <-ctx.Done():
+			return devices.CommandResult{}, ctx.Err()
+		}
 	}}
 	session := mcpSession(t, stub)
-	done := make(chan *mcp.CallToolResult, 1)
+	type response struct {
+		result *mcp.CallToolResult
+		err    error
+	}
+	done := make(chan response, 1)
 	go func() {
-		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		result, err := session.CallTool(ctx, &mcp.CallToolParams{
 			Name: "execute_entity_command",
 			Arguments: map[string]any{
 				"entity_id": string(apiEntityID), "operation": "set",
 				"parameters": map[string]any{"value": true},
 			},
 		})
-		if err != nil {
-			t.Errorf("call execute_entity_command: %v", err)
-			done <- nil
-			return
-		}
-		done <- result
+		done <- response{result, err}
 	}()
 
-	<-started
 	select {
-	case <-done:
-		t.Fatal("execute_entity_command returned before the Command reached its terminal outcome")
-	default:
+	case <-started:
+	case reply := <-done:
+		t.Fatalf("execute_entity_command returned before service entry: %+v, %v", reply.result, reply.err)
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for ExecuteCommand to start")
 	}
-	close(released)
-	result := <-done
+	// Only the terminal handoff supplies these IDs, even if an early reply is still in transit.
+	commandID, err := devices.NewCommandID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	observationID, err := devices.NewObservationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := devices.Value(`true`)
+	select {
+	case terminal <- devices.CommandResult{
+		CommandID: commandID, Outcome: devices.OutcomeObserved,
+		ObservationID: &observationID, Value: &value,
+	}:
+	case reply := <-done:
+		t.Fatalf("execute_entity_command returned before the terminal outcome: %+v, %v", reply.result, reply.err)
+	case <-ctx.Done():
+		t.Fatal("timed out releasing ExecuteCommand")
+	}
+	var result *mcp.CallToolResult
+	select {
+	case reply := <-done:
+		if reply.err != nil {
+			t.Fatalf("call execute_entity_command: %v", reply.err)
+		}
+		result = reply.result
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for execute_entity_command after release")
+	}
 	if result == nil {
 		t.Fatal("execute_entity_command returned no result")
 	}
 	var body CommandReceipt
 	mcpBody(t, result, &body)
-	if body.CommandID != string(apiCommandID) || body.Status != "satisfied" {
-		t.Fatalf("execute_entity_command body = %#v", body)
+	if body.CommandID != string(commandID) || body.Status != "satisfied" ||
+		body.ObservationID == nil || *body.ObservationID != string(observationID) {
+		t.Fatalf("receipt = %#v, want command %s and observation %s", body, commandID, observationID)
 	}
 }

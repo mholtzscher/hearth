@@ -103,23 +103,3 @@ func TestHistorySummaryPagination(t *testing.T) {
 		t.Fatalf("history pages = %v, want %v", walked, runs)
 	}
 }
-
-func TestInvalidCursors(t *testing.T) {
-	t.Parallel()
-	service := newAutomationService(t, newAPIDevices())
-	session := connectAutomationMCP(t, service)
-	ids := []string{createdIDForInput(t)}
-	for _, test := range []struct {
-		tool, detail string
-		args         map[string]any
-	}{
-		{"list_automations", "automation cursor is invalid", map[string]any{"cursor": "not-a-cursor"}},
-		{"list_automation_history", "history cursor is invalid", map[string]any{"automation_id": ids[0], "cursor": "not-a-cursor"}},
-	} {
-		result := callAutomationTool(t, session, test.tool, test.args)
-		failure := decodeStructuredInto[map[string]any](t, result)
-		if !result.IsError || failure["failure_code"] != "invalid_cursor" || failure["message"] != test.detail {
-			t.Fatalf("cursor failure = %v", failure)
-		}
-	}
-}

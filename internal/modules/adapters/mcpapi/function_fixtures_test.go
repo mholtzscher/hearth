@@ -9,10 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	mcptools "github.com/mholtzscher/hearth/internal/platform/mcpapi"
+	"github.com/mholtzscher/hearth/internal/platform/mcpapi/mcptest"
 )
 
 const (
@@ -165,4 +167,11 @@ func functionToolWire(t *testing.T, server *mcptools.Server, name, arguments str
 		t.Fatalf("structured/text mismatch: %s", payload)
 	}
 	return envelope.Result.Structured
+}
+
+func functionMCP(t *testing.T, service Functions) (*mcp.ClientSession, *mcptools.Server) {
+	t.Helper()
+	server := mcptools.New(mcptools.Config{Name: "functions-test", Version: "1"})
+	Register(server, nil, service)
+	return mcptest.Connect(t, server), server
 }

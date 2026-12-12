@@ -188,6 +188,6 @@ identities, and execution/retry policy are unchanged.
 ## Verification owners
 
 - [Devices wire contracts](../../internal/modules/devices/mcpapi/result_contract_test.go) and [argument rejection](../../internal/modules/devices/mcpapi/argument_rejection_test.go) cover null rejection, omission, and exact result projections.
-- [Devices official-client contracts](../../internal/modules/devices/mcpapi/tool_contract_integration_test.go) cover coded typed rejection, shared schema rejection, modeled failures, and retained Command identities.
+- [Devices official-client contracts](../../internal/modules/devices/mcpapi/tool_contract_test.go) cover coded typed rejection, shared schema rejection, modeled failures, and retained Command identities.
 - [Shared MCP contracts](../../internal/platform/mcpapi/tool_integration_test.go) cover structured modeled failures, generic unmodeled failures, and JSON-RPC errors.
 - [Exact output contracts](../../internal/platform/mcpapi/exact_output_test.go) cover opaque numbers and text/structured agreement.
