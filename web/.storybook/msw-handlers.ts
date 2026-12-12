@@ -145,19 +145,34 @@ const commandedValue = (
 /** The fixture household's time zone; Run fixtures fall on its wall-clock times. */
 export const fixtureHouseholdZone = "America/New_York";
 
-export const createCoreHandlers = (
-  overrides: Entity[] = [],
-  {
-    commandDelayMs,
-    extraDevices = [],
-  }: { commandDelayMs?: number; extraDevices?: Device[] } = {}
-) => {
+interface CoreOverrides {
+  /** Supply complete Entities or derive replacements from copies of this household's defaults. */
+  entities?: Entity[] | ((entity: (number: number) => Entity) => Entity[]);
+  extraDevices?: Device[];
+}
+
+/** Story parameters seed the preview's single Core before endpoint overrides run. */
+export const coreFixture = (core: CoreOverrides) => ({ core });
+
+export const createCoreHandlers = ({
+  entities: overrides = [],
+  extraDevices = [],
+}: CoreOverrides = {}) => {
   const entities = new Map(
-    [...createEntities(), ...structuredClone(overrides)].map((entity) => [
-      entity.id,
-      entity,
-    ])
+    createEntities().map((entity) => [entity.id, entity])
   );
+  const lookup = (number: number) => {
+    const entity = entities.get(entityId(number));
+    if (!entity) {
+      throw new Error(`Missing fixture Entity ${number}`);
+    }
+    return structuredClone(entity);
+  };
+  const replacements =
+    typeof overrides === "function" ? overrides(lookup) : overrides;
+  for (const entity of structuredClone(replacements)) {
+    entities.set(entity.id, entity);
+  }
   const retainedStates = new Map(
     [...entities].map(([id, entity]) => [id, canonical(entity).state])
   );
@@ -478,9 +493,6 @@ export const createCoreHandlers = (
           { status: 400 }
         );
       }
-      if (commandDelayMs !== undefined) {
-        await delay(commandDelayMs);
-      }
       commandNumber += 1;
       const observation_id = `obs_story_command_${commandNumber}`;
       entity.state = {
@@ -498,6 +510,11 @@ export const createCoreHandlers = (
     }),
   ];
 };
+
+export const historyUnavailable = (endpoint: "history" | "changes") =>
+  http.post(`/v1/entities/:id/state/${endpoint}`, () =>
+    HttpResponse.json({ detail: "History unavailable" }, { status: 503 })
+  );
 
 /** Override one real endpoint to explore a named lifecycle state. */
 export const entityScenario = (

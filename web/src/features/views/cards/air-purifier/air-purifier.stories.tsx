@@ -1,10 +1,11 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { delay, http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw";
 import { expect, waitFor } from "storybook/test";
 
-import { entityId, fixtureEntity } from "../../../../../.storybook/fixtures";
+import { withPendingCommand } from "../../../../../.storybook/command-gate";
+import { entityId } from "../../../../../.storybook/fixtures";
 import {
-  createCoreHandlers,
+  coreFixture,
   entityScenario,
 } from "../../../../../.storybook/msw-handlers";
 import { watchHeight } from "../../../../../.storybook/play";
@@ -118,29 +119,42 @@ export const MotionPurifierTile: Story = {
   ...Tile,
   name: "Motion · Tile powers on",
   tags: ["motion"],
-  beforeEach: ({ msw }) => {
-    const power = fixtureEntity(301);
-    if (!power.state) {
-      throw new Error("Expected purifier power State");
-    }
-    msw.use(
-      ...createCoreHandlers(
-        [{ ...power, state: { ...power.state, value: false } }],
-        { commandDelayMs: 400 }
-      )
-    );
-  },
-  play: async ({ canvas, userEvent }) => {
+  parameters: coreFixture({
+    entities: (entity) => {
+      const power = entity(301);
+      if (!power.state) {
+        throw new Error("Expected purifier power State");
+      }
+      power.state.value = false;
+      return [power];
+    },
+  }),
+  play: async ({ canvas, msw, userEvent }) => {
     const tile = canvas.getByRole("article", { name: "Living room purifier" });
     const control = await canvas.findByRole("switch", { name: /power/iu });
     await expect(await canvas.findByText("Good")).toBeVisible();
     await watchHeight(tile, async () => {
-      await userEvent.click(control);
-      await expect(control).toHaveAttribute("aria-checked", "false");
-      await expect(
-        await canvas.findByText("On", { exact: true })
-      ).toBeVisible();
-      await expect(tile).toHaveAttribute("data-on", "true");
+      await withPendingCommand(
+        msw,
+        entityId(301),
+        { operation: "set", parameters: { value: true } },
+        {
+          pending: async () => {
+            await userEvent.click(control);
+            await expect(await canvas.findByText("Turning on…")).toBeVisible();
+            await expect(control).toHaveAttribute("aria-checked", "false");
+          },
+          settled: async () => {
+            await expect(
+              await canvas.findByText("On", { exact: true })
+            ).toBeVisible();
+            await waitFor(() =>
+              expect(control).not.toHaveAttribute("aria-busy")
+            );
+            await expect(tile).toHaveAttribute("data-on", "true");
+          },
+        }
+      );
     });
   },
 };
@@ -157,29 +171,33 @@ export const MotionRejectedTile: Story = {
   ...Tile,
   name: "Motion · Rejected tile power",
   tags: ["motion"],
-  beforeEach: ({ msw }) => {
-    msw.use(
-      http.post(`/v1/entities/${entityId(301)}/commands`, async () => {
-        await delay(450);
-        return HttpResponse.json({ detail: "Rejected" }, { status: 502 });
-      })
-    );
-  },
-  play: async ({ canvas, canvasElement, userEvent }) => {
+  play: async ({ canvas, canvasElement, msw, userEvent }) => {
     const control = await canvas.findByRole("switch", { name: /power/iu });
     const tile = canvas.getByRole("article");
     await canvas.findByText("Good");
     await watchHeight(tile, async () => {
-      await userEvent.click(control);
-      await expect(await canvas.findByText("Turning off…")).toBeVisible();
-      await expect(
-        canvasElement.querySelector('[data-slot="pending-command-dot"]')
-      ).toBeInTheDocument();
-      await expect(await canvas.findByRole("alert")).toHaveTextContent(
-        "Change rejected. Try again."
+      await withPendingCommand(
+        msw,
+        entityId(301),
+        { operation: "set", parameters: { value: false } },
+        {
+          outcome: "reject",
+          pending: async () => {
+            await userEvent.click(control);
+            await expect(await canvas.findByText("Turning off…")).toBeVisible();
+            await expect(
+              canvasElement.querySelector('[data-slot="pending-command-dot"]')
+            ).toBeInTheDocument();
+          },
+          settled: async () => {
+            await expect(await canvas.findByRole("alert")).toHaveTextContent(
+              "Change rejected. Try again."
+            );
+            await expect(control).toHaveAttribute("aria-checked", "true");
+            await expect(tile).toHaveAttribute("data-on", "true");
+          },
+        }
       );
-      await expect(control).toHaveAttribute("aria-checked", "true");
-      await expect(tile).toHaveAttribute("data-on", "true");
     });
   },
 };

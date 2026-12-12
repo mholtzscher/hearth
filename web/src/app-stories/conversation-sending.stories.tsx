@@ -1,5 +1,5 @@
 import type { Meta } from "@storybook/react-vite";
-import { expect, waitFor } from "storybook/test";
+import { expect, waitFor, within } from "storybook/test";
 
 import {
   applicationMeta,
@@ -17,6 +17,7 @@ import {
   conversationPath,
   conversationReply,
   createApplicationHandlers,
+  queuedConversationId,
   sentReply,
 } from "../../.storybook/application-fixtures";
 import App from "../app";
@@ -144,6 +145,27 @@ export const QueuedAfterFailedReply: ApplicationStory = {
     const release = () => {
       resolve(undefined);
     };
+    const listener = new AbortController();
+    const sends: Promise<unknown>[] = [];
+    msw.events.on(
+      "request:start",
+      ({ request }: { request: Request }) => {
+        const { pathname } = new URL(request.url);
+        if (
+          request.method === "POST" &&
+          pathname.endsWith("/messages/stream")
+        ) {
+          sends.push(
+            request
+              .clone()
+              .json()
+              .then(({ text }) => ({ pathname, text }))
+          );
+        }
+      },
+      { signal: listener.signal }
+    );
+    parameters.queuedSends = sends;
     parameters.releaseQueuedTurn = release;
     msw.use(
       ...createApplicationHandlers({
@@ -152,6 +174,8 @@ export const QueuedAfterFailedReply: ApplicationStory = {
       })
     );
     return () => {
+      listener.abort();
+      delete parameters.queuedSends;
       delete parameters.releaseQueuedTurn;
     };
   },
@@ -179,6 +203,17 @@ export const QueuedAfterFailedReply: ApplicationStory = {
     await expect(
       context.canvas.getByRole("textbox", { name: "Ask Hearth" })
     ).toHaveValue("Check the hallway.");
+    const log = within(context.canvas.getByRole("log"));
+    await expect(log.getAllByText("Check the hallway.")).toHaveLength(1);
+    await expect(
+      log.getByText("Show me the temperatures throughout the house.")
+    ).toBeVisible();
+    await expect(Promise.all(context.parameters.queuedSends)).resolves.toEqual([
+      {
+        pathname: `/v1/agent/conversations/${queuedConversationId}/messages/stream`,
+        text: "Check the hallway.",
+      },
+    ]);
   },
 };
 

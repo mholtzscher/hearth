@@ -198,10 +198,12 @@ export const artworkHandler = http.get("/v1/entities/:id/artwork", async () => {
  */
 export const mediaPlayerCore = (
   fixture: MediaPlayerFixture,
-  outcome: "apply" | "reject" | "hold" = "apply"
+  outcome: "apply" | "reject" | "hold" = "apply",
+  scriptedSeek?: { requested: number; observed: number }
 ) => {
   let current = fixture;
   let sequence = 0;
+  let pendingSeek = scriptedSeek;
   return [
     artworkHandler,
     http.get(`/v1/entities/${fixture.id}`, () => {
@@ -231,6 +233,14 @@ export const mediaPlayerCore = (
         );
       if (!next) {
         return HttpResponse.json({ detail: "Unsupported" }, { status: 400 });
+      }
+      if (
+        pendingSeek &&
+        body.operation === "seek" &&
+        body.parameters.position_seconds === pendingSeek.requested
+      ) {
+        next.state = { ...next.state, position_seconds: pendingSeek.observed };
+        pendingSeek = undefined;
       }
       current = {
         ...current,

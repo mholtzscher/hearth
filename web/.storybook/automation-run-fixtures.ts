@@ -17,7 +17,7 @@ import {
   porchDocument,
   porchOffAutomationId,
 } from "./automation-graph-fixtures";
-import { entityId } from "./fixtures";
+import { entityId, observedAt } from "./fixtures";
 
 /**
  * Synthetic retained history for the graph stories, shaped exactly like Core's
@@ -302,7 +302,8 @@ const admission = (
   condition: AutomationCondition | undefined,
   evaluatedAt: string,
   result: "true" | "false",
-  leaves: Omit<Leaf, "observedAt" | "result">[]
+  leaves: Omit<Leaf, "observedAt" | "result">[],
+  observed = at(evaluatedAt, -120)
 ): AutomationConditionDecision =>
   condition
     ? {
@@ -315,7 +316,7 @@ const admission = (
           leaves.map((leaf) => ({
             ...leaf,
             result,
-            observedAt: at(evaluatedAt, -120),
+            observedAt: observed,
           }))
         ),
       }
@@ -365,10 +366,22 @@ const hallway = {
   id: hallwayId,
   snapshot: hallwayDocument.definition,
 };
-const hallwayAdmission = (time: string, lampOn: boolean) =>
-  admission(hallway.snapshot.conditions, time, lampOn ? "false" : "true", [
-    { id: "lamp-off", entity: 14, value: lampOn },
-  ]);
+const hallwayAdmission = (time: string, lampOn: boolean, observed?: string) =>
+  admission(
+    hallway.snapshot.conditions,
+    time,
+    lampOn ? "false" : "true",
+    [{ id: "lamp-off", entity: 14, value: lampOn }],
+    observed
+  );
+
+/** The idle story reads the same lamp observation that admitted its Run. */
+export const idleHallwayLamp = {
+  value: false,
+  observation_id: id("obs", 14),
+  observed_at: observedAt,
+  adapter_received_at: observedAt,
+};
 
 /** Last evening's scheduled Run: every Step confirmed or accepted. */
 export const hallwaySucceeded = (() => {
@@ -615,6 +628,21 @@ const goodnightAdmission = (time: string) =>
   admission(goodnight.snapshot.conditions, time, "true", [
     { id: "someone-home", entity: 713, value: false },
   ]);
+
+export const manualAdmission = (automation: string, startedAt: string) => {
+  if (automation === hallwayId) {
+    return hallwayAdmission(
+      startedAt,
+      idleHallwayLamp.value,
+      idleHallwayLamp.observed_at
+    );
+  }
+  if (automation === goodnightId) {
+    return goodnightAdmission(startedAt);
+  }
+  return admission(undefined, startedAt, "true", []);
+};
+
 const outdoor = (celsius: number) => ({
   id: "below-zero",
   entity: 101,

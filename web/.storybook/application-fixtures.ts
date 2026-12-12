@@ -5,9 +5,14 @@ import type {
   AgentMessage,
   AutomationArtifact,
   TurnEvent,
+  TurnState,
 } from "../src/api/agent";
 import { viewContextSchema } from "../src/api/agent";
 import type { Dashboard } from "../src/api/dashboards";
+import {
+  failedTurn,
+  runningTurn,
+} from "../src/features/conversation/conversation-test-fixtures";
 import type { ViewDefinition } from "../src/features/views/catalog";
 import {
   automation,
@@ -184,6 +189,11 @@ const automationHeader = {
   schema_version: 1,
   artifact_id: "aart_01920000-0000-7000-8000-000000000001",
 } as const;
+const replacementDefinition: typeof automationDefinition = {
+  ...automationDefinition,
+  name: "Hallway light before dinner",
+  triggers: [{ id: "evening", kind: "cron", expression: "0 17 * * *" }],
+};
 export const automationArtifacts = {
   create: {
     ...automationHeader,
@@ -195,7 +205,7 @@ export const automationArtifacts = {
     mode: "replace",
     automation_id: automationId,
     expected_revision: 3,
-    definition_json: JSON.stringify(automationDefinition),
+    definition_json: JSON.stringify(replacementDefinition),
   },
   reference: {
     ...automationHeader,
@@ -209,7 +219,7 @@ const automationArguments = {
     mode: "replace",
     automation_id: automationId,
     expected_revision: 3,
-    definition: automationDefinition,
+    definition: replacementDefinition,
   },
   reference: { mode: "reference", automation_id: automationId },
 } as const;
@@ -418,7 +428,6 @@ export const conversationHistory = (
   }
   const automationMode = automationModeFor(messages);
   if (automationMode) {
-    // Synthetic tool result using the same definition and saved record as the Automation stories.
     history = [
       {
         message_id: 1,
@@ -593,6 +602,7 @@ export const createApplicationHandlers = (
   let conflicted = false;
   let attempts = 0;
   let created = 0;
+  let queuedTurn: TurnState | undefined;
   const canonicalStarted = Promise.withResolvers<undefined>();
   const creationCommitted = Promise.withResolvers<undefined>();
   return [
@@ -684,6 +694,7 @@ export const createApplicationHandlers = (
       }
       const messages = histories.get(String(params.id)) ?? [];
       return HttpResponse.json({
+        turn: params.id === queuedConversationId ? queuedTurn : undefined,
         messages: messages.map((message) => ({
           ...message,
           artifacts: message.artifacts?.map((item) =>
@@ -746,6 +757,7 @@ export const createApplicationHandlers = (
               role: "assistant",
               content: "",
               created_at: fixtureNow,
+              tool_calls: [toolStarted.name],
               calls: [
                 {
                   id: toolStarted.call_id,
@@ -755,6 +767,7 @@ export const createApplicationHandlers = (
               ],
             },
           ]);
+          queuedTurn = runningTurn;
           canonicalStarted.resolve(undefined);
         }
         if (outcome) {
@@ -777,18 +790,17 @@ export const createApplicationHandlers = (
             emit(events);
             if (
               scenario.turn === "queue-collision" &&
+              params.id === queuedConversationId &&
               scenario.queuedTurnFailure
             ) {
               void (async () => {
                 await scenario.queuedTurnFailure;
+                const failure = failedTurn(text);
+                queuedTurn = failure;
                 if (canceled || request.signal.aborted) {
                   return;
                 }
-                controller.enqueue(
-                  encoder.encode(
-                    'data: {"type":"turn.failed","error":"agent turn failed"}\n\n'
-                  )
-                );
+                emit([{ type: "turn.failed", error: failure.error }]);
                 controller.close();
               })();
             }

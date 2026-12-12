@@ -1,6 +1,6 @@
 import { http, HttpResponse } from "msw";
 
-import type { Automation, Device, Entity } from "../src/api/types";
+import type { Automation, Device, Entity, EntityState } from "../src/api/types";
 import { readAutomationDocument } from "../src/features/automations/document";
 import type { AutomationDocument } from "../src/features/automations/document";
 import {
@@ -9,7 +9,7 @@ import {
   destinationId,
 } from "./automation-fixtures";
 import { deviceId, entityId, fixtureEntity } from "./fixtures";
-import { createCoreHandlers } from "./msw-handlers";
+import { coreFixture } from "./msw-handlers";
 
 /**
  * Synthetic Automations for the graph stories: a short line, a branching
@@ -38,6 +38,7 @@ const devices: Device[] = [
   name_override: null,
 }));
 
+const graphBase = fixtureEntity(1);
 const graphEntity = (
   number: number,
   device: number,
@@ -53,7 +54,7 @@ const graphEntity = (
     quantities?: Entity["quantities"];
   } = {}
 ): Entity => {
-  const base = fixtureEntity(1);
+  const base = structuredClone(graphBase);
   return {
     ...base,
     id: entityId(number),
@@ -644,9 +645,19 @@ const porchOff: Automation = {
   },
 };
 
-/** Core reads the graph makes for names: Entities, Devices, destinations and child Automations. */
+export const graphHousehold = coreFixture({
+  entities: graphEntities,
+  extraDevices: devices,
+});
+
+export const graphWithHallwayLamp = (state: EntityState) =>
+  coreFixture({
+    entities: (entity) => [...graphEntities, { ...entity(14), state }],
+    extraDevices: devices,
+  });
+
+/** Destination and child Automation reads made by the graph. */
 export const automationGraphHandlers = () => [
-  ...createCoreHandlers(graphEntities, { extraDevices: devices }),
   ...automationHandlers(),
   http.get(`/v1/automations/${porchOffAutomationId}`, () =>
     HttpResponse.json(porchOff)

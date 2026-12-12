@@ -123,6 +123,17 @@ transport-error cases. An unhandled Core API request receives a 500 response and
 fails its story. The preview's Vite configuration has no live backend proxies.
 Keep assertions about observed State distinct from Command outcomes.
 
+For Entity or Device overrides, use `parameters: coreFixture({ entities, extraDevices })` instead of registering a second Core.
+
+To test pending feedback, use [`withPendingCommand`](../../web/.storybook/command-gate.ts)
+in the play function. Pass `msw`, the Entity ID, the expected Command body, and
+an object with two async callbacks. In `pending`, trigger the interaction and
+assert the pending UI. The helper checks the exact POST body before releasing
+the request to the fixture. Set `outcome: "reject"` to reject that request
+instead. In `settled`, wait for the refreshed State or failure UI. The helper
+checks that the Entity received only one Command through settlement and stops
+matching requests on exit. Start the next interaction after it returns.
+
 Use `Meta<typeof Component>` and `StoryObj<typeof meta>`, real component imports,
 and object-literal args so the manifest can extract complete snippets. Set an
 explicit `title` for the catalog category, independent of the source folder:
@@ -273,8 +284,8 @@ mise run web-build ::: storybook-build
 ```
 
 Run both builds together so mise installs dependencies and checks TypeScript
-only once. `web-test` runs the `unit`
-Vitest project with jsdom and the `scripts` project. Story tests
+only once. `web-test` runs the [`unit` and `scripts` projects](testing.md#select-packages-and-flags).
+Command-line story tests
 run in Playwright Chromium, including play functions and axe checks, in two
 projects. `storybook` runs component and page story files in parallel browser
 workers. `storybook-application` runs the files in `src/app-stories/` one at a
@@ -290,9 +301,14 @@ artifact named `storybook` retained for 14 days. Download it to inspect the stat
 build locally; it is not a hosted preview and has no MCP server. No paid visual
 regression service is configured.
 
-The Storybook build also checks the generated agent manifest for missing props,
-docgen errors, empty snippets, and extraction errors. A rendered story can pass while its agent
-documentation is broken, so both checks are required.
+The Storybook build compares the story index with two outputs:
+
+- The agent manifest must include every story tagged `manifest`. The build also
+  checks for missing props, docgen errors, empty snippets, and extraction errors.
+- Vitest must collect each file with a non-skipped `test`-tagged story
+  (`needs-work` excluded) exactly once in the expected command-line project.
+  Both projects need eligible files. The build
+  checks Vitest's resolved file list without running the stories in Chromium.
 
 If Chromium cannot launch on Linux, inspect the reported missing libraries.
 On supported Debian/Ubuntu systems, use:

@@ -2,7 +2,7 @@ import { setupServer } from "msw/node";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { Entity } from "../src/api/types";
-import { automationGraphHandlers } from "./automation-graph-fixtures";
+import { graphHousehold } from "./automation-graph-fixtures";
 import { createEntities, deviceId, entityId, fixtureEntity } from "./fixtures";
 import { createCoreHandlers } from "./msw-handlers";
 
@@ -46,7 +46,6 @@ describe(createCoreHandlers, () => {
   const server = setupServer();
   beforeEach(() => {
     server.listen({ onUnhandledRequest: "error" });
-    server.resetHandlers(...createCoreHandlers());
   });
   afterEach(() => server.close());
 
@@ -59,8 +58,9 @@ describe(createCoreHandlers, () => {
       name_override: null,
     };
     const plug = fixtureEntity(4, { device_id: device.id });
-    const first = createCoreHandlers([plug], { extraDevices: [device] });
-    const second = createCoreHandlers([plug], { extraDevices: [device] });
+    const overrides = { entities: [plug], extraDevices: [device] };
+    const first = createCoreHandlers(overrides);
+    const second = createCoreHandlers(overrides);
     device.name = "Renamed";
     plug.availability.status = "unavailable";
     const path = `entities/${plug.id}`;
@@ -89,7 +89,30 @@ describe(createCoreHandlers, () => {
     });
   });
 
+  it("derives a new Entity without changing its source or the next household", async () => {
+    const id = entityId(901);
+    server.resetHandlers(
+      ...createCoreHandlers({
+        entities: (entity) => {
+          const spare = entity(4);
+          spare.availability.status = "unavailable";
+          return [{ ...spare, id }];
+        },
+      })
+    );
+    await expect(request(`entities/${id}`)).resolves.toMatchObject({
+      availability: { status: "unavailable" },
+    });
+    await expect(request(`entities/${entityId(4)}`)).resolves.toMatchObject({
+      availability: { status: "available" },
+    });
+    server.resetHandlers(...createCoreHandlers());
+    const { items }: { items: Entity[] } = await request("entities");
+    expect(items.map((entity) => entity.id)).not.toContain(id);
+  });
+
   it("resolves every default Entity through its Device", async () => {
+    server.resetHandlers(...createCoreHandlers());
     const { items }: { items: Entity[] } = await request("entities");
     const ids = new Set(items.map((entity) => entity.device_id));
     expect(ids).toContain(deviceId(5));
@@ -106,10 +129,13 @@ describe(createCoreHandlers, () => {
 
   it("scopes the graph's overlapping IDs to its household", async () => {
     const path = `entities/${entityId(701)}`;
-    server.use(...automationGraphHandlers());
+    server.resetHandlers(...createCoreHandlers(graphHousehold.core));
     await expect(request(path)).resolves.toMatchObject({
       name: "Motion",
       device_id: deviceId(701),
+    });
+    await expect(request(`devices/${deviceId(701)}`)).resolves.toMatchObject({
+      name: "Porch sensor",
     });
     server.resetHandlers(...createCoreHandlers());
     await expect(request(path)).resolves.toMatchObject({
@@ -127,6 +153,7 @@ describe(createCoreHandlers, () => {
   ] as const)(
     "pairs State and history for Entity %i field '%s'",
     async (id, field, unit, shown, canonicalUnit, value) => {
+      server.resetHandlers(...createCoreHandlers());
       const path = `entities/${entityId(id)}`;
       const { state } = await request(path);
       const key = field.slice(1);

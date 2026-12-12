@@ -2,7 +2,10 @@ import type { Meta } from "@storybook/react-vite";
 import { expect, waitFor, within } from "storybook/test";
 
 import { applicationMeta, editTitle } from "../../.storybook/application";
-import type { ApplicationStory } from "../../.storybook/application";
+import type {
+  ApplicationContext,
+  ApplicationStory,
+} from "../../.storybook/application";
 import {
   dashboardId,
   dashboardPath,
@@ -152,19 +155,26 @@ export const InvalidDashboard: ApplicationStory = {
   },
 };
 
+const conflictParameters = {
+  appPath: dashboardPath,
+  applicationScenario: { saveConflict: true },
+};
+
+const triggerSaveConflict = async (context: ApplicationContext) => {
+  const view = await editTitle(context, "Keep my changes");
+  await context.userEvent.click(
+    view.getByRole("button", { name: "Save changes" })
+  );
+  await expect(await view.findByRole("alert")).toHaveTextContent(
+    "This dashboard changed elsewhere."
+  );
+  return view;
+};
+
 export const SaveConflict: ApplicationStory = {
-  parameters: {
-    appPath: dashboardPath,
-    applicationScenario: { saveConflict: true },
-  },
+  parameters: conflictParameters,
   play: async (context) => {
-    const view = await editTitle(context, "Keep my changes");
-    await context.userEvent.click(
-      view.getByRole("button", { name: "Save changes" })
-    );
-    await expect(await view.findByRole("alert")).toHaveTextContent(
-      "This dashboard changed elsewhere."
-    );
+    const view = await triggerSaveConflict(context);
     await expect(
       view.getByRole("textbox", { name: "Dashboard title" })
     ).toHaveValue("Keep my changes");
@@ -172,16 +182,9 @@ export const SaveConflict: ApplicationStory = {
 };
 
 export const RecoverSaveConflict: ApplicationStory = {
-  parameters: {
-    appPath: dashboardPath,
-    applicationScenario: { saveConflict: true },
-  },
+  parameters: conflictParameters,
   play: async (context) => {
-    const view = await editTitle(context, "Keep my changes");
-    await context.userEvent.click(
-      view.getByRole("button", { name: "Save changes" })
-    );
-    await view.findByRole("alert");
+    const view = await triggerSaveConflict(context);
     await context.userEvent.click(
       view.getByRole("button", { name: "Reload saved version" })
     );
@@ -231,32 +234,28 @@ export const SaveAsNew: ApplicationStory = {
   },
 };
 
+const requestHomeNavigation = async ({
+  canvas,
+  canvasElement,
+  userEvent,
+}: ApplicationContext) => {
+  await userEvent.click(canvas.getByRole("link", { name: "Home" }));
+  const body = within(canvasElement.ownerDocument.body);
+  return within(
+    await body.findByRole("dialog", { name: "Keep your changes?" })
+  );
+};
+
 export const UnsavedNavigation: ApplicationStory = {
   parameters: { appPath: dashboardPath },
   play: async (context) => {
     await editTitle(context, "Unfinished changes");
-    await context.userEvent.click(
-      context.canvas.getByRole("link", { name: "Home" })
-    );
-    const dialog = within(
-      await within(context.canvasElement.ownerDocument.body).findByRole(
-        "dialog",
-        { name: "Keep your changes?" }
-      )
-    );
+    const dialog = await requestHomeNavigation(context);
     await context.userEvent.click(dialog.getByRole("button", { name: "Stay" }));
     await expect(
       context.canvas.getByRole("textbox", { name: "Dashboard title" })
     ).toHaveValue("Unfinished changes");
-    await context.userEvent.click(
-      context.canvas.getByRole("link", { name: "Home" })
-    );
-    const reopened = within(
-      await within(context.canvasElement.ownerDocument.body).findByRole(
-        "dialog",
-        { name: "Keep your changes?" }
-      )
-    );
+    const reopened = await requestHomeNavigation(context);
     await expect(
       reopened.getByRole("button", { name: "Discard" })
     ).toBeVisible();
@@ -267,15 +266,7 @@ export const DiscardUnsavedNavigation: ApplicationStory = {
   parameters: { appPath: dashboardPath },
   play: async (context) => {
     await editTitle(context, "Unfinished changes");
-    await context.userEvent.click(
-      context.canvas.getByRole("link", { name: "Home" })
-    );
-    const dialog = within(
-      await within(context.canvasElement.ownerDocument.body).findByRole(
-        "dialog",
-        { name: "Keep your changes?" }
-      )
-    );
+    const dialog = await requestHomeNavigation(context);
     await context.userEvent.click(
       dialog.getByRole("button", { name: "Discard" })
     );

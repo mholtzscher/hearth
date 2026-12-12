@@ -2,7 +2,10 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
 import { expect } from "storybook/test";
 
-import { automationGraphHandlers } from "../../../.storybook/automation-graph-fixtures";
+import {
+  automationGraphHandlers,
+  graphHousehold,
+} from "../../../.storybook/automation-graph-fixtures";
 import {
   goodnightAutomationId,
   householdAutomationHandlers,
@@ -15,6 +18,7 @@ const meta = {
   component: AutomationLibrary,
   tags: ["ai-generated"],
   parameters: {
+    ...graphHousehold,
     route: { path: "/automations", entry: "/automations" },
     docs: {
       description: {
@@ -23,8 +27,11 @@ const meta = {
       },
     },
   },
-  beforeEach({ msw }) {
-    msw.use(...householdAutomationHandlers(), ...automationGraphHandlers());
+  beforeEach({ msw, parameters }) {
+    msw.use(
+      ...householdAutomationHandlers(parameters.householdScenario),
+      ...automationGraphHandlers()
+    );
   },
 } satisfies Meta<typeof AutomationLibrary>;
 export default meta;
@@ -100,9 +107,7 @@ export const LoadFailure: Story = {
 };
 
 export const Empty: Story = {
-  beforeEach({ msw }) {
-    msw.use(...householdAutomationHandlers({ automations: [] }));
-  },
+  parameters: { householdScenario: { automations: [] } },
   play: async ({ canvas }) => {
     await expect(
       await canvas.findByText("Your first Automation starts with a question.")

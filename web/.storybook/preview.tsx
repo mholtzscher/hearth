@@ -121,7 +121,7 @@ const preview: Preview = {
     const previousBase = localStorage.getItem("hearth.baseUrl");
     setBaseUrl("");
     MockDate.set(fixtureNow);
-    msw.use(...createCoreHandlers());
+    msw.use(...createCoreHandlers(context.parameters.core));
     unhandledCoreRequests.length = 0;
     return () => {
       MockDate.reset();

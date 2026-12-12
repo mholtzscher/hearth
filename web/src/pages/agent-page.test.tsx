@@ -11,9 +11,15 @@ import { StrictMode } from "react";
 import { createMemoryRouter, Outlet, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { AgentMessage, TurnState } from "../api/agent";
 import { setBaseUrl } from "../api/client";
 import { ConversationHistory } from "../features/conversation/conversation-history";
 import { FOLLOW_INTERVAL_MS } from "../features/conversation/conversation-session";
+import {
+  completedMessages,
+  failedTurn,
+  runningTurn,
+} from "../features/conversation/conversation-test-fixtures";
 import { ConversationsProvider } from "../features/conversation/conversations-provider";
 import { WorkspaceProvider } from "../features/dashboards/workspace";
 import { ViewDataProvider } from "../features/views/data/provider";
@@ -265,7 +271,30 @@ const stubCollisionConversation = () => {
   };
   const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
   const sent: string[] = [];
-  const state = { completed: 0 };
+  const messages: AgentMessage[] = [];
+  let turn: TurnState | undefined;
+  const finish = (reply: string) => {
+    const index = sent.length - 1;
+    messages.push(
+      ...completedMessages(sent[index], reply, messages.length + 1)
+    );
+    turn = undefined;
+    streams[index].enqueue(
+      new TextEncoder().encode(
+        `data: ${JSON.stringify({ type: "turn.finished", reply })}\n\n`
+      )
+    );
+    streams[index].close();
+  };
+  const fail = () => {
+    turn = failedTurn(sent[0]);
+    streams[0].enqueue(
+      new TextEncoder().encode(
+        `data: ${JSON.stringify({ type: "turn.failed", error: turn.error })}\n\n`
+      )
+    );
+    streams[0].close();
+  };
   const fetcher = vi.fn<
     (
       input: RequestInfo | URL,
@@ -284,6 +313,7 @@ const stubCollisionConversation = () => {
       return deferred.promise;
     }
     if (path.endsWith("/messages/stream")) {
+      turn = runningTurn;
       sent.push(JSON.parse(String(init?.body)).text);
       return new Response(
         new ReadableStream({
@@ -293,49 +323,16 @@ const stubCollisionConversation = () => {
         })
       );
     }
-    return Response.json({
-      messages: [
-        ...(state.completed >= 1
-          ? [
-              {
-                message_id: 1,
-                role: "user",
-                content: "An already running prompt",
-                created_at: "",
-              },
-              {
-                message_id: 2,
-                role: "assistant",
-                content: "First reply",
-                created_at: "",
-              },
-            ]
-          : []),
-        ...(state.completed >= 2
-          ? [
-              {
-                message_id: 3,
-                role: "user",
-                content: "Show me the temperatures throughout the house.",
-                created_at: "",
-              },
-              {
-                message_id: 4,
-                role: "assistant",
-                content: "Original reply",
-                created_at: "",
-              },
-            ]
-          : []),
-      ],
-    });
+    return Response.json({ messages, turn });
   });
   vi.stubGlobal("fetch", fetcher);
-  return { create, fetcher, list, sent, state, streams };
+  return { create, fail, finish, list, sent };
 };
 
 /** Opens the Home starter, reaches the empty conversation, and sends a prompt. */
-const openCollisionConversation = async () => {
+const openCollisionConversation = async (
+  prompt = "An already running prompt"
+) => {
   const conversation = stubCollisionConversation();
   const router = mount("/");
   fireEvent.click(
@@ -359,74 +356,27 @@ const openCollisionConversation = async () => {
   fireEvent.click(
     await screen.findByRole("link", { name: "Empty conversation" })
   );
-  await sendMessage("An already running prompt");
-  return { ...conversation, router };
-};
-
-/** Serves a first turn the test fails and a queued turn that succeeds. */
-const stubQueuedFailure = () => {
-  const create = {
-    resolve: undefined as ((value: Response) => void) | undefined,
-  };
-  const stream = conversationStream();
-  const sent: string[] = [];
-  const fetcher = vi.fn<
-    (
-      input: RequestInfo | URL,
-      init?: RequestInit
-    ) => Response | Promise<Response>
-  >((input, init) => {
-    const path = String(input);
-    if (path === "/v1/agent/conversations" && init?.method === "POST") {
-      const deferred = Promise.withResolvers<Response>();
-      create.resolve = deferred.resolve;
-      return deferred.promise;
-    }
-    if (path === "/v1/agent/conversations") {
-      return Response.json({
-        conversations: [
-          {
-            id: "c-collision",
-            created_at: "",
-            message_count: 0,
-            preview: "",
-          },
-        ],
-      });
-    }
-    if (path.endsWith("/messages/stream")) {
-      sent.push(JSON.parse(String(init?.body)).text);
-      if (sent.length === 1) {
-        return new Response(stream.body);
-      }
-      return new Response(
-        'data: {"type":"turn.finished","reply":"Queued reply"}\n\n'
-      );
-    }
-    return Response.json({ messages: [] });
-  });
-  vi.stubGlobal("fetch", fetcher);
-  return { create, fetcher, sent, stream: stream.controller };
-};
-
-/** Opens the queued-failure conversation and leaves its first turn running. */
-const openQueuedFailure = async () => {
-  const conversation = stubQueuedFailure();
-  mount("/");
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Show me the temperatures" })
-  );
-  await waitFor(() => expect(conversation.create.resolve).toBeDefined());
-  fireEvent.click(
-    await screen.findByRole("link", { name: "Empty conversation" })
-  );
-  await sendMessage("First prompt");
+  await sendMessage(prompt);
   await act(() =>
     pendingResolver(() => conversation.create.resolve)(
       Response.json({ id: "c-collision" })
     )
   );
-  return conversation;
+  return { ...conversation, router };
+};
+
+const expectBlockedQueue = async (sent: string[]) => {
+  await expect(
+    screen.findByText("Queued message has not been sent.")
+  ).resolves.toBeTruthy();
+  expect(sent).toStrictEqual(["First prompt"]);
+  expect(
+    screen.getByRole("button", { name: "Send queued message" })
+  ).toHaveProperty("disabled", true);
+  expect(screen.getByRole("textbox", { name: "Ask Hearth" })).toHaveProperty(
+    "value",
+    "First prompt"
+  );
 };
 
 const historyWithViewReply = (reply: string) => ({
@@ -536,6 +486,39 @@ const openCommittedView = async (reply: string) => {
     },
     stream,
   };
+};
+
+type CommittedViewRun = Awaited<ReturnType<typeof openCommittedView>>;
+
+const expectSendDisabled = () => {
+  expect(screen.getByRole("button", { name: "Send message" })).toHaveProperty(
+    "disabled",
+    true
+  );
+};
+
+const expectCommittedMessages = ({ log }: CommittedViewRun, reply: string) => {
+  expect(log.getAllByText("Hello home")).toHaveLength(1);
+  const markdown = screen
+    .getByRole("log")
+    .querySelectorAll('[data-slot="message-markdown"]');
+  expect(Array.from(markdown, (message) => message.textContent)).toStrictEqual(
+    reply ? [reply] : []
+  );
+};
+
+const retryCommittedHistory = async (run: CommittedViewRun, reply: string) => {
+  await expect(screen.findByRole("alert")).resolves.toHaveProperty(
+    "textContent",
+    expect.stringContaining("Could not reconcile history")
+  );
+  expectSendDisabled();
+  expectCommittedMessages(run, reply);
+  run.recover();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Retry loading history" })
+  );
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 };
 
 const stubViewHistory = () => {
@@ -828,130 +811,36 @@ describe("agent page", () => {
     ).toHaveProperty("disabled", false);
   });
 
-  it("adopts a delayed creation that collides with an existing conversation", async () => {
-    const conversation = await openCollisionConversation();
-    await act(() =>
-      pendingResolver(() => conversation.create.resolve)(
-        Response.json({ id: "c-collision" })
-      )
-    );
-    expect(conversation.router.state.location.pathname).toBe(
-      "/conversations/c-collision"
-    );
-    expect(conversation.sent).toStrictEqual(["An already running prompt"]);
-  });
-
-  it("queues the new prompt until the active reply finishes", async () => {
-    const conversation = await openCollisionConversation();
-    await act(() =>
-      pendingResolver(() => conversation.create.resolve)(
-        Response.json({ id: "c-collision" })
-      )
-    );
+  it("adopts the existing conversation, queues the new prompt and keeps both replies", async () => {
+    const { router, sent, finish } = await openCollisionConversation();
+    expect({ path: router.state.location.pathname, sent }).toStrictEqual({
+      path: "/conversations/c-collision",
+      sent: ["An already running prompt"],
+    });
     await expect(
       screen.findByText("Message queued until the current reply finishes.")
     ).resolves.toBeTruthy();
-    await act(() => {
-      conversation.state.completed = 1;
-      conversation.streams[0].enqueue(
-        new TextEncoder().encode('data: {"type":"turn.finished"}\n\n')
-      );
-      conversation.streams[0].close();
-    });
+    await act(() => finish("First reply"));
     await waitFor(() =>
-      expect(conversation.sent).toStrictEqual([
+      expect(sent).toStrictEqual([
         "An already running prompt",
         "Show me the temperatures throughout the house.",
       ])
     );
     await expect(screen.findByText(/First reply/u)).resolves.toBeTruthy();
-    await act(() => {
-      conversation.streams[1].close();
-    });
-  });
-
-  it("keeps both replies after the queued turn finishes", async () => {
-    const conversation = await openCollisionConversation();
-    await act(() =>
-      pendingResolver(() => conversation.create.resolve)(
-        Response.json({ id: "c-collision" })
-      )
-    );
-    await screen.findByText("Message queued until the current reply finishes.");
-    await act(() => {
-      conversation.state.completed = 1;
-      conversation.streams[0].enqueue(
-        new TextEncoder().encode('data: {"type":"turn.finished"}\n\n')
-      );
-      conversation.streams[0].close();
-    });
-    await waitFor(() =>
-      expect(conversation.sent).toStrictEqual([
-        "An already running prompt",
-        "Show me the temperatures throughout the house.",
-      ])
-    );
-    await act(() => {
-      conversation.state.completed = 2;
-      conversation.streams[1].enqueue(
-        new TextEncoder().encode('data: {"type":"turn.finished"}\n\n')
-      );
-      conversation.streams[1].close();
-    });
+    await act(() => finish("Original reply"));
     await expect(screen.findByText(/Original reply/u)).resolves.toBeTruthy();
+    expect(screen.getByText(/First reply/u)).toBeTruthy();
   });
 
-  it("keeps a queued prompt after the current reply fails", async () => {
-    const { stream } = await openQueuedFailure();
+  it("keeps the queue blocked until the failed prompt is discarded, then sends it", async () => {
+    const { sent, fail, finish } =
+      await openCollisionConversation("First prompt");
     await expect(
       screen.findByText("Message queued until the current reply finishes.")
     ).resolves.toBeTruthy();
-    await act(() => {
-      stream.enqueue(
-        new TextEncoder().encode(
-          'data: {"type":"turn.failed","error":"Model failed"}\n\n'
-        )
-      );
-      stream.close();
-    });
-    await expect(
-      screen.findByText("Queued message has not been sent.")
-    ).resolves.toBeTruthy();
-  });
-
-  it("keeps the failed prompt and blocks sending it until it is discarded", async () => {
-    const { stream } = await openQueuedFailure();
-    await screen.findByText("Message queued until the current reply finishes.");
-    await act(() => {
-      stream.enqueue(
-        new TextEncoder().encode(
-          'data: {"type":"turn.failed","error":"Model failed"}\n\n'
-        )
-      );
-      stream.close();
-    });
-    await screen.findByText("Queued message has not been sent.");
-    expect(
-      screen.getByRole("button", { name: "Send queued message" })
-    ).toHaveProperty("disabled", true);
-    expect(screen.getByRole("textbox", { name: "Ask Hearth" })).toHaveProperty(
-      "value",
-      "First prompt"
-    );
-  });
-
-  it("discards the failed prompt and sends the queued message", async () => {
-    const { sent, stream } = await openQueuedFailure();
-    await screen.findByText("Message queued until the current reply finishes.");
-    await act(() => {
-      stream.enqueue(
-        new TextEncoder().encode(
-          'data: {"type":"turn.failed","error":"Model failed"}\n\n'
-        )
-      );
-      stream.close();
-    });
-    await screen.findByText("Queued message has not been sent.");
+    await act(fail);
+    await expectBlockedQueue(sent);
     fireEvent.click(
       screen.getByRole("button", { name: "Discard failed prompt" })
     );
@@ -969,6 +858,8 @@ describe("agent page", () => {
         "Show me the temperatures throughout the house.",
       ])
     );
+    await act(() => finish("Queued reply"));
+    await expect(screen.findByText("Queued reply")).resolves.toBeTruthy();
     await waitFor(() =>
       expect(screen.queryByText("Queued message has not been sent.")).toBeNull()
     );
@@ -1436,174 +1327,40 @@ describe("agent page", () => {
     ).toHaveLength(1);
   });
 
-  it("keeps the composer disabled while history reconciliation is pending", async () => {
-    const reply = "The view is ready for your decision.";
-    const run = await openCommittedView(reply);
-    await enqueueStreamEvents(run.stream, presentViewEvents(reply));
-    await act(() => run.stream.close());
-    await waitFor(() => expect(run.reconcile()).toBeDefined());
-    expect(screen.getByRole("button", { name: "Send message" })).toHaveProperty(
-      "disabled",
-      true
-    );
-    expect(run.input).toHaveProperty("disabled", true);
-  });
-
-  it("keeps the composer disabled after a failed reconciliation", async () => {
-    const reply = "The view is ready for your decision.";
-    const run = await openCommittedView(reply);
-    await enqueueStreamEvents(run.stream, presentViewEvents(reply));
-    await act(() => run.stream.close());
-    await waitFor(() => expect(run.reconcile()).toBeDefined());
-    await act(() =>
-      pendingResolver(run.reconcile)(
-        new Response("Unavailable", { status: 503 })
-      )
-    );
-    await expect(screen.findByRole("alert")).resolves.toHaveProperty(
-      "textContent",
-      expect.stringContaining("Could not reconcile history")
-    );
-    expect(run.log.getAllByText(reply)).toHaveLength(1);
-    expect(run.log.getAllByText("Hello home")).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "Send message" })).toHaveProperty(
-      "disabled",
-      true
-    );
-  });
-
-  it("reconciles a committed reply without duplicating it", async () => {
-    const reply = "The view is ready for your decision.";
-    const run = await openCommittedView(reply);
-    await enqueueStreamEvents(run.stream, presentViewEvents(reply));
-    await act(() => run.stream.close());
-    await waitFor(() => expect(run.reconcile()).toBeDefined());
-    await act(() => pendingResolver(run.reconcile)(Response.json(run.history)));
-    await waitFor(() => expect(run.input).toHaveProperty("disabled", false));
-    expect(run.log.getAllByText(reply)).toHaveLength(1);
-    expect(run.log.getAllByText("Hello home")).toHaveLength(1);
-    expect(run.log.getAllByText("Hearth")).toHaveLength(1);
-  });
-
   it.each([
     {
-      name: "with a committed reply",
+      path: "on first read",
+      retry: false,
       reply: "The view is ready for your decision.",
     },
-    { name: "without reply text", reply: "" },
+    { path: "on first read", retry: false, reply: "" },
+    {
+      path: "after retry",
+      retry: true,
+      reply: "The view is ready for your decision.",
+    },
+    { path: "after retry", retry: true, reply: "" },
   ])(
-    "reconciles a committed view without retaining hidden tool narration ($name)",
-    async ({ reply }) => {
+    'reconciles a committed view once $path (reply: "$reply")',
+    async ({ reply, retry }) => {
       const run = await openCommittedView(reply);
       await enqueueStreamEvents(run.stream, presentViewEvents(reply));
       await act(() => run.stream.close());
       await waitFor(() => expect(run.reconcile()).toBeDefined());
-      await act(() =>
-        pendingResolver(run.reconcile)(Response.json(run.history))
-      );
-      await waitFor(() => expect(run.input).toHaveProperty("disabled", false));
-      expect(run.log.queryByText("Hidden tool narration")).toBeNull();
-      expect(
-        run.fetcher.mock.calls.filter(([path]) =>
-          String(path).endsWith("/messages/stream")
-        )
-      ).toHaveLength(1);
-    }
-  );
-
-  it("reconciles a committed view without reply text", async () => {
-    const run = await openCommittedView("");
-    await enqueueStreamEvents(run.stream, presentViewEvents(""));
-    await act(() => run.stream.close());
-    await waitFor(() => expect(run.reconcile()).toBeDefined());
-    await act(() => pendingResolver(run.reconcile)(Response.json(run.history)));
-    await waitFor(() => expect(run.input).toHaveProperty("disabled", false));
-    expect(run.log.getAllByText("Hello home")).toHaveLength(1);
-    expect(run.log.getAllByText("Hearth")).toHaveLength(1);
-    expect(run.log.queryByText("Hidden tool narration")).toBeNull();
-    expect(
-      screen.getByRole("log").querySelectorAll('[data-slot="message-markdown"]')
-    ).toHaveLength(0);
-  });
-
-  it("recovers history after a failed reconciliation with a committed reply", async () => {
-    const reply = "The view is ready for your decision.";
-    const run = await openCommittedView(reply);
-    await enqueueStreamEvents(run.stream, presentViewEvents(reply));
-    await act(() => run.stream.close());
-    await waitFor(() => expect(run.reconcile()).toBeDefined());
-    await act(() =>
-      pendingResolver(run.reconcile)(
-        new Response("Unavailable", { status: 503 })
-      )
-    );
-    await expect(screen.findByRole("alert")).resolves.toHaveProperty(
-      "textContent",
-      expect.stringContaining("Could not reconcile history")
-    );
-    run.recover();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Retry loading history" })
-    );
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-    await waitFor(() => expect(run.input).toHaveProperty("disabled", false));
-    expect(run.log.getAllByText(reply)).toHaveLength(1);
-  });
-
-  it("recovers history after a failed reconciliation without reply text", async () => {
-    const run = await openCommittedView("");
-    await enqueueStreamEvents(run.stream, presentViewEvents(""));
-    await act(() => run.stream.close());
-    await waitFor(() => expect(run.reconcile()).toBeDefined());
-    await act(() =>
-      pendingResolver(run.reconcile)(
-        new Response("Unavailable", { status: 503 })
-      )
-    );
-    await expect(screen.findByRole("alert")).resolves.toHaveProperty(
-      "textContent",
-      expect.stringContaining("Could not reconcile history")
-    );
-    run.recover();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Retry loading history" })
-    );
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-    await waitFor(() => expect(run.input).toHaveProperty("disabled", false));
-    expect(
-      screen.getByRole("log").querySelectorAll('[data-slot="message-markdown"]')
-    ).toHaveLength(0);
-  });
-
-  it.each([
-    {
-      name: "with a committed reply",
-      reply: "The view is ready for your decision.",
-    },
-    { name: "without reply text", reply: "" },
-  ])(
-    "reconciles history on retry without losing the committed view ($name)",
-    async ({ reply }) => {
-      const run = await openCommittedView(reply);
-      await enqueueStreamEvents(run.stream, presentViewEvents(reply));
-      await act(() => run.stream.close());
-      await waitFor(() => {
-        if (run.reconcile() === undefined) {
-          throw new Error("History reconciliation is still pending");
-        }
-      });
+      expectSendDisabled();
+      expect(run.input).toHaveProperty("disabled", true);
       await act(() =>
         pendingResolver(run.reconcile)(
-          new Response("Unavailable", { status: 503 })
+          retry
+            ? new Response("Unavailable", { status: 503 })
+            : Response.json(run.history)
         )
       );
-      await screen.findByRole("alert");
-      run.recover();
-      fireEvent.click(
-        screen.getByRole("button", { name: "Retry loading history" })
-      );
-      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-      expect(run.log.getAllByText("Hello home")).toHaveLength(1);
+      if (retry) {
+        await retryCommittedHistory(run, reply);
+      }
+      await waitFor(() => expect(run.input).toHaveProperty("disabled", false));
+      expectCommittedMessages(run, reply);
       expect(run.log.getAllByText("Hearth")).toHaveLength(1);
       expect(run.log.queryByText("Hidden tool narration")).toBeNull();
       expect(

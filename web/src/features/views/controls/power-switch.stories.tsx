@@ -3,6 +3,7 @@ import { delay, http, HttpResponse } from "msw";
 import type { ComponentProps } from "react";
 import { expect, waitFor } from "storybook/test";
 
+import { withPendingCommand } from "../../../../.storybook/command-gate";
 import { fixtureEntity } from "../../../../.storybook/fixtures";
 import { useObservedEntity } from "../../../../.storybook/use-observed-entity";
 import { PowerSwitch } from "./power-switch";
@@ -87,26 +88,31 @@ export const Disabled: Story = {
 export const MotionRefuse: Story = {
   name: "Motion · Rejected switch",
   tags: ["motion"],
-  beforeEach: ({ msw }) => {
-    msw.use(
-      http.post("/v1/entities/:id/commands", async () => {
-        await delay(450);
-        return HttpResponse.json({ detail: "Rejected" }, { status: 502 });
-      })
-    );
-  },
-  play: async ({ canvas, userEvent }) => {
+  play: async ({ args, canvas, msw, userEvent }) => {
     const control = canvas.getByRole("switch");
-    await userEvent.click(control);
-    await expect(control).toHaveAttribute("aria-checked", "true");
-    await waitFor(() =>
-      expect(control).toHaveAttribute("aria-checked", "false")
+    await withPendingCommand(
+      msw,
+      args.entity.id,
+      { operation: "set", parameters: { value: true } },
+      {
+        outcome: "reject",
+        pending: async () => {
+          await userEvent.click(control);
+          await expect(control).toHaveAttribute("aria-checked", "true");
+          await expect(control).toHaveAttribute("aria-busy", "true");
+        },
+        settled: async () => {
+          await waitFor(() =>
+            expect(control).toHaveAttribute("aria-checked", "false")
+          );
+          await expect(getComputedStyle(control).animationName).toBe(
+            matchMedia("(prefers-reduced-motion: reduce)").matches
+              ? "none"
+              : "motion-refuse"
+          );
+          await expect(control).toHaveFocus();
+        },
+      }
     );
-    await expect(getComputedStyle(control).animationName).toBe(
-      matchMedia("(prefers-reduced-motion: reduce)").matches
-        ? "none"
-        : "motion-refuse"
-    );
-    await expect(control).toHaveFocus();
   },
 };

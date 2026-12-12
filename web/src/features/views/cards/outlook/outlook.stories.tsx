@@ -10,7 +10,7 @@ import {
 } from "../../../../../.storybook/fixtures";
 import type { OutlookSeriesFixture } from "../../../../../.storybook/fixtures";
 import {
-  createCoreHandlers,
+  coreFixture,
   entityScenario,
 } from "../../../../../.storybook/msw-handlers";
 import {
@@ -130,13 +130,9 @@ export const Allergy: Story = {
 /** Continuous scales: the bar adds a tick where the value sits in its band. */
 export const AirQualityAndUv: Story = {
   args: { label: "Air and sun outlook" },
-  beforeEach: ({ msw }) => {
-    msw.use(
-      ...createCoreHandlers([
-        outlookEntity(801, "Air and sun outlook", airSeries),
-      ])
-    );
-  },
+  parameters: coreFixture({
+    entities: [outlookEntity(801, "Air and sun outlook", airSeries)],
+  }),
   play: async ({ canvas }) => {
     await expect(
       await canvas.findByRole("button", {
@@ -151,11 +147,9 @@ export const AirQualityAndUv: Story = {
 
 /** Nothing elevated: no tab is underlined, and the peak line is plain text. */
 export const CalmWeek: Story = {
-  beforeEach: ({ msw }) => {
-    msw.use(
-      ...createCoreHandlers([outlookEntity(801, "Allergy outlook", calmSeries)])
-    );
-  },
+  parameters: coreFixture({
+    entities: [outlookEntity(801, "Allergy outlook", calmSeries)],
+  }),
   play: async ({ canvas, canvasElement }) => {
     await expect(await canvas.findByText("No elevated days")).toBeVisible();
     await expect(marks(canvasElement)).toHaveLength(0);
@@ -206,11 +200,9 @@ export const KeyboardPastMissingSeries: Story = {
 
 export const EightByEight: Story = {
   args: { label: "Outdoor outlook" },
-  beforeEach: ({ msw }) => {
-    msw.use(
-      ...createCoreHandlers([outlookEntity(801, "Outdoor outlook", fullSeries)])
-    );
-  },
+  parameters: coreFixture({
+    entities: [outlookEntity(801, "Outdoor outlook", fullSeries)],
+  }),
   play: async ({ canvas, canvasElement }) => {
     await expect(await canvas.findAllByRole("tab")).toHaveLength(8);
     await expect(

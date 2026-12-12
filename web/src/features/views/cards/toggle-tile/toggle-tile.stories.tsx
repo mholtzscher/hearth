@@ -2,9 +2,10 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
 import { expect, waitFor, within } from "storybook/test";
 
-import { createEntities, entityId } from "../../../../../.storybook/fixtures";
+import { withPendingCommand } from "../../../../../.storybook/command-gate";
+import { entityId } from "../../../../../.storybook/fixtures";
 import {
-  createCoreHandlers,
+  coreFixture,
   entityScenario,
 } from "../../../../../.storybook/msw-handlers";
 import { watchHeight } from "../../../../../.storybook/play";
@@ -52,13 +53,9 @@ type Story = StoryObj<typeof meta>;
 
 export const DeviceName: Story = {
   args: { label: undefined, metric: undefined },
-  beforeEach: ({ msw }) => {
-    const entity = createEntities().find((item) => item.id === entityId(4));
-    if (!entity) {
-      throw new Error("Missing power Entity fixture");
-    }
-    msw.use(...createCoreHandlers([{ ...entity, name: "Power" }]));
-  },
+  parameters: coreFixture({
+    entities: (entity) => [{ ...entity(4), name: "Power" }],
+  }),
   play: async ({ canvas }) => {
     await expect(
       await canvas.findByRole("article", { name: "Office plug" })
@@ -91,28 +88,42 @@ export const MotionObservedSpread: Story = {
   name: "Motion · Press and observe",
   tags: ["motion"],
   args: { metric: undefined },
-  beforeEach: ({ msw }) => {
-    msw.use(...createCoreHandlers([], { commandDelayMs: 550 }));
-  },
-  play: async ({ canvas, userEvent }) => {
+  play: async ({ canvas, msw, userEvent }) => {
     const control = await canvas.findByRole("switch", {
       name: "Office plug power",
     });
     const tile = canvas.getByRole("article", { name: "Office plug" });
     const { left, top, width, height } = tile.getBoundingClientRect();
     await watchHeight(tile, async () => {
-      await userEvent.pointer({
-        keys: "[MouseLeft]",
-        target: control,
-        coords: { clientX: left + width * 0.25, clientY: top + height * 0.65 },
-      });
-      await expect(await canvas.findByText("Turning on…")).toBeVisible();
-      await expect(control).toHaveAttribute("aria-checked", "false");
-      await expect(tile).not.toHaveAttribute("data-on");
-      await waitFor(() => expect(tile).toHaveAttribute("data-on", "true"));
-      await expect(control).toHaveAttribute("aria-checked", "true");
-      await expect(tile.style.getPropertyValue("--tile-origin")).toMatch(
-        /^25% 65%$/u
+      await withPendingCommand(
+        msw,
+        entityId(4),
+        { operation: "set", parameters: { value: true } },
+        {
+          pending: async () => {
+            await userEvent.pointer({
+              keys: "[MouseLeft]",
+              target: control,
+              coords: {
+                clientX: left + width * 0.25,
+                clientY: top + height * 0.65,
+              },
+            });
+            await expect(await canvas.findByText("Turning on…")).toBeVisible();
+            await expect(control).toHaveAttribute("aria-checked", "false");
+            await expect(tile).not.toHaveAttribute("data-on");
+          },
+          settled: async () => {
+            await waitFor(() =>
+              expect(control).not.toHaveAttribute("aria-busy")
+            );
+            await expect(tile).toHaveAttribute("data-on", "true");
+            await expect(control).toHaveAttribute("aria-checked", "true");
+            await expect(tile.style.getPropertyValue("--tile-origin")).toMatch(
+              /^25% 65%$/u
+            );
+          },
+        }
       );
     });
   },
@@ -121,19 +132,33 @@ export const MotionObservedSpread: Story = {
 export const MotionKeyboardSpread: Story = {
   ...MotionObservedSpread,
   name: "Motion · Keyboard press",
-  play: async ({ canvas, userEvent }) => {
+  play: async ({ canvas, msw, userEvent }) => {
     const control = await canvas.findByRole("switch", {
       name: "Office plug power",
     });
     const tile = canvas.getByRole("article", { name: "Office plug" });
     await watchHeight(tile, async () => {
-      control.focus();
-      await userEvent.keyboard("{Enter}");
-      await expect(await canvas.findByText("Turning on…")).toBeVisible();
-      await expect(control).toHaveAttribute("aria-checked", "false");
-      await waitFor(() => expect(tile).toHaveAttribute("data-on", "true"));
-      await expect(tile.style.getPropertyValue("--tile-origin")).toBe("");
-      await expect(control).toHaveFocus();
+      await withPendingCommand(
+        msw,
+        entityId(4),
+        { operation: "set", parameters: { value: true } },
+        {
+          pending: async () => {
+            control.focus();
+            await userEvent.keyboard("{Enter}");
+            await expect(await canvas.findByText("Turning on…")).toBeVisible();
+            await expect(control).toHaveAttribute("aria-checked", "false");
+          },
+          settled: async () => {
+            await waitFor(() =>
+              expect(control).not.toHaveAttribute("aria-busy")
+            );
+            await expect(tile).toHaveAttribute("data-on", "true");
+            await expect(tile.style.getPropertyValue("--tile-origin")).toBe("");
+            await expect(control).toHaveFocus();
+          },
+        }
+      );
     });
   },
 };

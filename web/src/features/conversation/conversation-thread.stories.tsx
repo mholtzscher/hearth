@@ -289,7 +289,7 @@ export const AutomationReplacePreview: Story = {
     ).toBeVisible();
     await expect(
       await log.findByRole("heading", {
-        name: "Hallway light at dusk",
+        name: "Hallway light before dinner",
         level: 4,
       })
     ).toBeVisible();

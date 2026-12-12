@@ -1,36 +1,20 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useState } from "react";
 import type { ComponentProps } from "react";
 import { expect, fn } from "storybook/test";
 
 import { entityId } from "../../../../../.storybook/fixtures";
+import { editorGrid, useEditorDraft } from "../editor-story-helpers";
 import { PeriodTotalsEditor } from "./editor";
 
-const Draft = (args: ComponentProps<typeof PeriodTotalsEditor>) => {
-  const [value, setValue] = useState(args.value);
-  return (
-    <PeriodTotalsEditor
-      {...args}
-      value={value}
-      onChange={(next) => {
-        args.onChange(next);
-        setValue(next);
-      }}
-    />
-  );
-};
+const Draft = (args: ComponentProps<typeof PeriodTotalsEditor>) => (
+  <PeriodTotalsEditor {...args} {...useEditorDraft(args)} />
+);
 
 const meta = {
   title: "Components/Editors/PeriodTotalsEditor",
   component: PeriodTotalsEditor,
   tags: ["ai-generated"],
-  decorators: [
-    (Story) => (
-      <div className="text-label grid gap-3">
-        <Story />
-      </div>
-    ),
-  ],
+  decorators: [editorGrid],
   args: {
     value: {
       label: "Front door",

@@ -53,35 +53,63 @@ const openSavedAutomationEditor = async ({
   );
 };
 
+const openAutomationPreview = async (
+  { canvas, userEvent }: ApplicationContext,
+  name: string,
+  status: "· Saved" | "· Unsaved changes"
+) => {
+  const log = within(await canvas.findByRole("log"));
+  await expect(
+    await log.findByRole("heading", { name, level: 4 })
+  ).toBeVisible();
+  await userEvent.click(log.getByRole("button", { name: "Open in canvas" }));
+  await expect(
+    await log.findByRole("button", { name: "Showing in canvas" })
+  ).toBeVisible();
+  const automationCanvas = await canvas.findByRole("region", {
+    name: "Automation canvas",
+  });
+  await waitFor(() => expect(automationCanvas).toBeVisible());
+  const editor = within(automationCanvas);
+  await expect(
+    await editor.findByRole("heading", { name, level: 2 })
+  ).toBeVisible();
+  await expect(editor.getByText(status)).toBeVisible();
+};
+
 export const AutomationShowingInCanvas: ApplicationStory = {
   parameters: {
     appPath: conversationPath,
     applicationScenario: { messages: "automation-create" },
   },
-  play: async ({ canvas, userEvent }) => {
-    const log = within(await canvas.findByRole("log"));
-    await expect(
-      await log.findByRole("heading", {
-        name: "Hallway light at dusk",
-        level: 4,
-      })
-    ).toBeVisible();
-    // The proposal draws as a flow preview, its cards named in household words.
-    await expect(
-      await log.findByRole("article", { name: /^Message: Tell Household/u })
-    ).toBeInTheDocument();
-    await expect(
-      await log.findByRole("article", { name: /^Action: .*Office plug/u })
-    ).toBeInTheDocument();
-    await userEvent.click(log.getByRole("button", { name: "Open in canvas" }));
-    await expect(
-      await log.findByRole("button", { name: "Showing in canvas" })
-    ).toBeVisible();
-    const automationCanvas = await canvas.findByRole("region", {
-      name: "Automation canvas",
-    });
-    await waitFor(() => expect(automationCanvas).toBeVisible());
+  play: (context) =>
+    openAutomationPreview(
+      context,
+      "Hallway light at dusk",
+      "· Unsaved changes"
+    ),
+};
+
+export const ReplacementInCanvas: ApplicationStory = {
+  parameters: {
+    appPath: conversationPath,
+    applicationScenario: { messages: "automation-replace" },
   },
+  play: (context) =>
+    openAutomationPreview(
+      context,
+      "Hallway light before dinner",
+      "· Unsaved changes"
+    ),
+};
+
+export const SavedReferenceInCanvas: ApplicationStory = {
+  parameters: {
+    appPath: conversationPath,
+    applicationScenario: { messages: "automation-reference" },
+  },
+  play: (context) =>
+    openAutomationPreview(context, "Hallway light at dusk", "· Saved"),
 };
 
 export const CloseUnchangedAutomationFromDetail: ApplicationStory = {

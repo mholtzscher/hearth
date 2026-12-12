@@ -7,7 +7,10 @@ import {
   expectSelectedContextFits,
   longSelectedTitle,
 } from "../../.storybook/application";
-import type { ApplicationStory } from "../../.storybook/application";
+import type {
+  ApplicationContext,
+  ApplicationStory,
+} from "../../.storybook/application";
 import {
   conversationPath,
   conversationReply,
@@ -30,6 +33,8 @@ const meta = {
 export default meta;
 
 export const PhoneCanvas: ApplicationStory = {
+  name: "Motion · Phone canvas without travel",
+  tags: ["motion"],
   parameters: { appPath: conversationPath },
   globals: { viewport: { value: "phone", isRotated: false } },
   play: async (context) => {
@@ -94,20 +99,33 @@ export const TabletConversationCanvas: ApplicationStory = {
   },
 };
 
+const expandCanvas = async ({ canvas, userEvent }: ApplicationContext) => {
+  const expand = canvas.getByRole("button", { name: "Expand" });
+  await userEvent.click(expand);
+  const expanded = canvas.getByRole("dialog", { name: "View canvas" });
+  await expect(expanded).toBeVisible();
+  await expect(expanded).toHaveFocus();
+  return { expand, expanded };
+};
+
+const collapseCanvas = async (
+  { canvas, userEvent }: ApplicationContext,
+  expand: HTMLElement
+) => {
+  await userEvent.keyboard("{Escape}");
+  await expect(expand).toHaveFocus();
+  await expect(
+    canvas.getByRole("region", { name: "View canvas" })
+  ).toBeVisible();
+};
+
 export const ExpandedCanvas: ApplicationStory = {
   parameters: { appPath: dashboardPath },
-  play: async ({ canvas, userEvent }) => {
+  play: async (context) => {
+    const { canvas, userEvent } = context;
     await canvas.findByRole("heading", { name: "Morning overview" });
-    const expand = canvas.getByRole("button", { name: "Expand" });
-    await userEvent.click(expand);
-    await expect(
-      canvas.getByRole("dialog", { name: "View canvas" })
-    ).toBeVisible();
-    await userEvent.keyboard("{Escape}");
-    await expect(expand).toHaveFocus();
-    await expect(
-      canvas.getByRole("region", { name: "View canvas" })
-    ).toBeVisible();
+    const { expand } = await expandCanvas(context);
+    await collapseCanvas(context, expand);
     await userEvent.click(expand);
     await expect(
       canvas.getByRole("dialog", { name: "View canvas" })
@@ -118,23 +136,20 @@ export const ExpandedCanvas: ApplicationStory = {
 /** Invalid editor input lives locally until corrected; expanding must not remount it. */
 export const ExpandedCanvasRetainsInvalidInput: ApplicationStory = {
   parameters: { appPath: dashboardPath },
-  play: async ({ canvas, userEvent }) => {
+  play: async (context) => {
+    const { canvas, userEvent } = context;
     await canvas.findByRole("heading", { name: "Morning overview" });
     await userEvent.click(canvas.getByRole("button", { name: "Edit" }));
     const title = canvas.getByRole("textbox", { name: "Dashboard title" });
     await userEvent.clear(title);
     await expect(title).toHaveAttribute("aria-invalid", "true");
-    const expand = canvas.getByRole("button", { name: "Expand" });
-    await userEvent.click(expand);
-    const expanded = canvas.getByRole("dialog", { name: "View canvas" });
-    await expect(expanded).toHaveFocus();
+    const { expand, expanded } = await expandCanvas(context);
     await expect(
       within(expanded).getByRole("textbox", { name: "Dashboard title" })
     ).toBe(title);
     await expect(title).toHaveValue("");
     await expect(title).toHaveAttribute("aria-invalid", "true");
-    await userEvent.keyboard("{Escape}");
-    await expect(expand).toHaveFocus();
+    await collapseCanvas(context, expand);
     await expect(canvas.getByRole("textbox", { name: "Dashboard title" })).toBe(
       title
     );
@@ -146,12 +161,10 @@ export const ExpandedCanvasRetainsInvalidInput: ApplicationStory = {
 /** Escape closes a nested Source before closing the expanded canvas. */
 export const ExpandedCanvasNestedSource: ApplicationStory = {
   parameters: { appPath: dashboardPath },
-  play: async ({ canvas, canvasElement, userEvent }) => {
+  play: async (context) => {
+    const { canvas, canvasElement, userEvent } = context;
     await canvas.findByRole("heading", { name: "Morning overview" });
-    const expand = canvas.getByRole("button", { name: "Expand" });
-    await userEvent.click(expand);
-    const expanded = canvas.getByRole("dialog", { name: "View canvas" });
-    await expect(expanded).toHaveFocus();
+    const { expand, expanded } = await expandCanvas(context);
     const [source] = within(expanded).getAllByRole("button", {
       name: "Source",
     });
@@ -173,11 +186,7 @@ export const ExpandedCanvasNestedSource: ApplicationStory = {
       canvas.getByRole("dialog", { name: "View canvas" })
     ).toBeVisible();
     await expect(source).toHaveFocus();
-    await userEvent.keyboard("{Escape}");
-    await expect(expand).toHaveFocus();
-    await expect(
-      canvas.getByRole("region", { name: "View canvas" })
-    ).toBeVisible();
+    await collapseCanvas(context, expand);
   },
 };
 
@@ -203,10 +212,4 @@ export const MotionCanvasTravel: ApplicationStory = {
       await canvas.findByRole("button", { name: "Open in canvas" })
     ).toBeVisible();
   },
-};
-
-export const MotionPhoneCanvas: ApplicationStory = {
-  ...PhoneCanvas,
-  name: "Motion · Phone canvas without travel",
-  tags: ["motion"],
 };

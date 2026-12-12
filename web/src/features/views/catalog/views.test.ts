@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 
 import examples from "../../../../../contracts/views/v1/examples.json";

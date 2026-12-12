@@ -1,9 +1,12 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
-import { expect } from "storybook/test";
+import { expect, within } from "storybook/test";
 
 import { entityId } from "../../../../../.storybook/fixtures";
-import { entityScenario } from "../../../../../.storybook/msw-handlers";
+import {
+  entityScenario,
+  historyUnavailable,
+} from "../../../../../.storybook/msw-handlers";
 import { expectNoHorizontalOverflow } from "../../../../../.storybook/play";
 import { BoundPeriodTotals } from "./period-totals";
 
@@ -39,33 +42,39 @@ const hours = { name: "Front door, last 24 hours" };
 
 export const DaysAsColumns: Story = {
   play: async ({ canvas }) => {
-    await expect(await canvas.findByRole("region", days)).toHaveTextContent(
-      "Daily average"
+    const plot = await canvas.findByRole("region", days);
+    await expect(plot).toHaveTextContent("Daily average");
+    const labels = within(plot);
+    await expect(labels.getByText("Today")).toContainElement(
+      labels.getByText("so far")
     );
   },
 };
 export const DaysAsLedger: Story = {
   args: { style: "ledger" },
   play: async ({ canvas }) => {
-    await expect(await canvas.findByRole("region", days)).toHaveTextContent(
-      "so far"
-    );
+    const labels = within(await canvas.findByRole("region", days));
+    await expect(labels.getByText("Today")).toHaveTextContent(/^Today$/u);
+    await expect(labels.getByText("so far")).toBeVisible();
   },
 };
 export const HoursAsColumns: Story = {
   args: { period: "hour" },
   play: async ({ canvas }) => {
-    await expect(await canvas.findByRole("region", hours)).toHaveTextContent(
-      "open so far"
-    );
+    const plot = await canvas.findByRole("region", hours);
+    await expect(plot).toHaveTextContent("open so far");
+    await expect(
+      within(plot).getByText("The latest hour is still being counted.")
+    ).toBeVisible();
   },
 };
 export const HoursAsLedger: Story = {
   args: { period: "hour", style: "ledger" },
   play: async ({ canvas }) => {
-    await expect(await canvas.findByRole("region", hours)).toHaveTextContent(
-      "open so far"
-    );
+    const plot = await canvas.findByRole("region", hours);
+    await expect(plot).toHaveTextContent("open so far");
+    await expect(within(plot).getByText(/^avg /u)).toBeVisible();
+    await expect(within(plot).getByText("so far")).toBeVisible();
   },
 };
 
@@ -140,11 +149,7 @@ export const EntityUnavailable: Story = {
 };
 export const HistoryError: Story = {
   beforeEach: ({ msw }) => {
-    msw.use(
-      http.post("/v1/entities/:id/state/changes", () =>
-        HttpResponse.json({ detail: "History unavailable" }, { status: 503 })
-      )
-    );
+    msw.use(historyUnavailable("changes"));
   },
   play: async ({ canvas }) => {
     await expect(

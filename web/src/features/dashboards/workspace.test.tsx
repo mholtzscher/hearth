@@ -133,26 +133,16 @@ const startDashboardListRace = async (request: RaceRequest) => {
   return race;
 };
 
-const settleDashboardListRace = async (
-  race: ReturnType<typeof dashboardListRace>,
-  outcome: RaceOutcome,
-  order: "before" | "after"
-) => {
-  if (order === "after") {
-    await act(() => {
-      race.finishNew();
-    });
-    await act(() => {
-      race.finishOld(outcome);
-    });
-    return;
-  }
-  await act(() => {
-    race.finishOld(outcome);
-  });
-  await act(() => {
-    race.finishNew();
-  });
+const expectNoStaleDashboards = () => {
+  expect(screen.queryByRole("heading", { name: "Old first page" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Stale response" })).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+};
+
+const expectDashboardListLoading = () => {
+  expectNoStaleDashboards();
+  expect(screen.getByRole("status").textContent).toBe("Loading dashboards…");
+  expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
 };
 
 const streamedViews = (count: number) => {
@@ -667,72 +657,34 @@ describe("dashboard workspace", () => {
     ).not.toHaveProperty("disabled", true);
   });
 
-  it.each<[RaceRequest, RaceOutcome]>([
-    ["initial", "success"],
-    ["initial", "failure"],
-    ["pagination", "success"],
-    ["pagination", "failure"],
-  ])(
-    "isolates an old backend's %s %s response while the new list loads",
-    async (request, outcome) => {
-      const race = await startDashboardListRace(request);
-      await act(() => {
-        race.finishOld(outcome);
-      });
-      expect(
-        screen.queryByRole("heading", { name: "Old first page" })
-      ).toBeNull();
-      expect(
-        screen.queryByRole("heading", { name: "Stale response" })
-      ).toBeNull();
-      expect(screen.queryByRole("alert")).toBeNull();
-      expect(screen.getByRole("status").textContent).toBe(
-        "Loading dashboards…"
-      );
-      expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
-      await act(() => {
-        race.finishNew();
-      });
-    }
-  );
-
   it.each<[RaceRequest, RaceOutcome, "before" | "after"]>([
     ["initial", "success", "before"],
     ["initial", "failure", "before"],
     ["pagination", "success", "before"],
     ["pagination", "failure", "before"],
     ["initial", "success", "after"],
+    ["initial", "failure", "after"],
     ["pagination", "success", "after"],
+    ["pagination", "failure", "after"],
   ])(
     "isolates an old backend's %s %s response arriving %s the new list",
     async (request, outcome, order) => {
       const race = await startDashboardListRace(request);
-      await settleDashboardListRace(race, outcome, order);
+      if (order === "after") {
+        await act(race.finishNew);
+        await screen.findByRole("heading", { name: "New backend" });
+      }
+      await act(() => {
+        race.finishOld(outcome);
+      });
+      if (order === "before") {
+        expectDashboardListLoading();
+        await act(race.finishNew);
+      }
       await screen.findByRole("heading", { name: "New backend" });
-      expect(
-        screen.queryByRole("heading", { name: "Old first page" })
-      ).toBeNull();
-      expect(
-        screen.queryByRole("heading", { name: "Stale response" })
-      ).toBeNull();
-      expect(screen.queryByRole("alert")).toBeNull();
+      expectNoStaleDashboards();
       expect(screen.queryByRole("status")).toBeNull();
-    }
-  );
 
-  it.each<[RaceRequest, RaceOutcome, "before" | "after"]>([
-    ["initial", "success", "before"],
-    ["initial", "failure", "before"],
-    ["pagination", "success", "before"],
-    ["pagination", "failure", "before"],
-    ["initial", "success", "after"],
-    ["pagination", "success", "after"],
-  ])(
-    "paginates the new backend after an old backend's %s %s response arriving %s the list",
-    async (request, outcome, order) => {
-      const race = await startDashboardListRace(request);
-      await settleDashboardListRace(race, outcome, order);
-      await screen.findByRole("heading", { name: "New backend" });
       fireEvent.click(screen.getByRole("button", { name: "Load more" }));
       await expect(
         screen.findByRole("heading", { name: "New second page" })
@@ -990,21 +942,6 @@ describe("dashboard workspace", () => {
         )
       ).toBeTruthy()
     );
-  });
-
-  it("reports a failed library load without claiming there are no dashboards", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<FetchStub>(() => json({ detail: "Core is unavailable" }, 503))
-    );
-    mount("/dashboards");
-    const alert = await screen.findByRole("alert");
-    expect(within(alert).getByRole("button", { name: "Reload" })).toBeTruthy();
-    expect(
-      screen.queryByRole("heading", {
-        name: "Your first dashboard starts with a question.",
-      })
-    ).toBeNull();
   });
 
   it("locks the delete decision until the request settles", async () => {

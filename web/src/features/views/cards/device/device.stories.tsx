@@ -2,12 +2,8 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
 import { expect, waitFor, within } from "storybook/test";
 
-import {
-  deviceId,
-  entityId,
-  fixtureEntity,
-} from "../../../../../.storybook/fixtures";
-import { createCoreHandlers } from "../../../../../.storybook/msw-handlers";
+import { deviceId, entityId } from "../../../../../.storybook/fixtures";
+import { coreFixture } from "../../../../../.storybook/msw-handlers";
 import {
   expectNoHorizontalOverflow,
   watchHeight,
@@ -52,14 +48,18 @@ export const NarrowLampFailure: Story = {
       </div>
     ),
   ],
+  parameters: coreFixture({
+    entities: (entity) => {
+      const color = entity(12);
+      color.support.operations = {};
+      return [color];
+    },
+  }),
   beforeEach: ({ msw }) => {
-    const color = fixtureEntity(12);
-    color.support.operations = {};
     msw.use(
       http.post(`/v1/entities/${entityId(14)}/commands`, () =>
         HttpResponse.json({ detail: "Unreachable" }, { status: 503 })
-      ),
-      ...createCoreHandlers([color])
+      )
     );
   },
   play: async ({ canvas, userEvent }) => {
@@ -121,27 +121,28 @@ export const PhoneColorSheet: Story = {
   },
 };
 export const ColorModeUnavailable: Story = {
-  beforeEach: ({ msw }) => {
-    const mode = fixtureEntity(11);
-    mode.availability.status = "unavailable";
-    msw.use(...createCoreHandlers([mode]));
-  },
+  parameters: coreFixture({
+    entities: (entity) => {
+      const mode = entity(11);
+      mode.availability.status = "unavailable";
+      return [mode];
+    },
+  }),
   play: async ({ canvas }) => {
     await expect(await canvas.findByText("Unavailable")).toBeVisible();
     await expect(canvas.getByText("Lamp color mode")).toBeVisible();
   },
 };
 export const AdditionalReadingsTruncated: Story = {
-  beforeEach: ({ msw }) => {
-    const readings = Array.from({ length: 13 }, (_, index) =>
-      fixtureEntity(6, {
+  parameters: coreFixture({
+    entities: (entity) =>
+      Array.from({ length: 13 }, (_, index) => ({
+        ...entity(6),
         id: entityId(500 + index),
         device_id: deviceId(2),
         name: `Circuit ${index + 1}`,
-      })
-    );
-    msw.use(...createCoreHandlers(readings));
-  },
+      })),
+  }),
   play: async ({ canvas }) => {
     await expect(
       await canvas.findByText(

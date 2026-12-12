@@ -24,6 +24,7 @@ const meta = {
     showHeading: true,
   },
   parameters: {
+    ...flowMeta.parameters,
     docs: {
       description: {
         component:

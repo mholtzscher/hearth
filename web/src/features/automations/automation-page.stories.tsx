@@ -2,7 +2,10 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
 import { expect, waitFor, within } from "storybook/test";
 
-import { automationGraphHandlers } from "../../../.storybook/automation-graph-fixtures";
+import {
+  automationGraphHandlers,
+  graphHousehold,
+} from "../../../.storybook/automation-graph-fixtures";
 import {
   goodnightLockFailedId,
   hallwayRunningId,
@@ -21,6 +24,7 @@ const meta = {
   component: AutomationPage,
   tags: ["ai-generated"],
   parameters: {
+    ...graphHousehold,
     route: {
       path: "/automations/:automationId",
       entry: `/automations/${goodnightAutomationId}`,
@@ -32,8 +36,11 @@ const meta = {
       },
     },
   },
-  beforeEach({ msw }) {
-    msw.use(...householdAutomationHandlers(), ...automationGraphHandlers());
+  beforeEach({ msw, parameters }) {
+    msw.use(
+      ...householdAutomationHandlers(parameters.householdScenario),
+      ...automationGraphHandlers()
+    );
   },
 } satisfies Meta<typeof AutomationPage>;
 export default meta;
@@ -106,11 +113,7 @@ export const NeverRun: Story = {
       path: "/automations/:automationId",
       entry: `/automations/${porchAutomationId}`,
     },
-  },
-  beforeEach({ msw }) {
-    msw.use(
-      ...householdAutomationHandlers({ history: { [porchAutomationId]: [] } })
-    );
+    householdScenario: { history: { [porchAutomationId]: [] } },
   },
   play: async ({ canvas, userEvent }) => {
     await userEvent.click(

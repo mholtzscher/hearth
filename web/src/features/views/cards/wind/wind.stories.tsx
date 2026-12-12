@@ -1,8 +1,8 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect } from "storybook/test";
 
-import { entityId, fixtureEntity } from "../../../../../.storybook/fixtures";
-import { createCoreHandlers } from "../../../../../.storybook/msw-handlers";
+import { entityId } from "../../../../../.storybook/fixtures";
+import { coreFixture } from "../../../../../.storybook/msw-handlers";
 import { expectNoHorizontalOverflow } from "../../../../../.storybook/play";
 import { BoundWind } from "./wind";
 
@@ -63,15 +63,16 @@ export const Phone: Story = {
   },
 };
 export const Calm: Story = {
-  beforeEach: ({ msw }) => {
-    const speed = fixtureEntity(103);
-    if (!speed.state) {
-      throw new Error("Wind fixture State is missing");
-    }
-    msw.use(
-      ...createCoreHandlers([{ ...speed, state: { ...speed.state, value: 0 } }])
-    );
-  },
+  parameters: coreFixture({
+    entities: (entity) => {
+      const speed = entity(103);
+      if (!speed.state) {
+        throw new Error("Wind fixture State is missing");
+      }
+      speed.state.value = 0;
+      return [speed];
+    },
+  }),
   play: async ({ canvas }) => {
     await expect(await canvas.findByText("Calm")).toBeVisible();
     await expect(canvas.getByText("0.0")).toBeVisible();

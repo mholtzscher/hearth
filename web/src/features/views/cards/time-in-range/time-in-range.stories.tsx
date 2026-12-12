@@ -3,7 +3,10 @@ import { http, HttpResponse } from "msw";
 import { expect, waitFor } from "storybook/test";
 
 import { fixtureEntity, entityId } from "../../../../../.storybook/fixtures";
-import { entityScenario } from "../../../../../.storybook/msw-handlers";
+import {
+  entityScenario,
+  historyUnavailable,
+} from "../../../../../.storybook/msw-handlers";
 import {
   pairedEntityResponse,
   pairedHistoryResponse,
@@ -54,17 +57,23 @@ const at = (value: number | null, scale: number, plus: number) =>
   value === null ? null : value * scale + plus;
 
 /** The same living room read in °F: display values are paired with the canonical ones. */
+const temperature = fixtureEntity(15);
 const fahrenheit = () => {
-  const display = fixtureEntity(15, {
-    state: { ...fixtureEntity(15).state, value: 70.7 } as never,
+  if (!temperature.state) {
+    throw new Error("Missing temperature fixture State");
+  }
+  const display = {
+    ...temperature,
+    state: { ...temperature.state, value: 70.7 },
     quantities: {
       "": { unit: "[degF]", label: "°F", fraction_digits: 1 },
     },
-  });
-  const canonical = fixtureEntity(15, {
-    state: { ...fixtureEntity(15).state, value: 21_500 } as never,
+  };
+  const canonical = {
+    ...temperature,
+    state: { ...temperature.state, value: 21_500 },
     quantities: { "": { unit: "mCel", label: "mCel", fraction_digits: 0 } },
-  });
+  };
   return [
     http.get(`/v1/entities/${entityId(15)}`, () =>
       HttpResponse.json(pairedEntityResponse(display, canonical))
@@ -229,11 +238,7 @@ export const EntityUnavailable: Story = {
 };
 export const HistoryUnavailable: Story = {
   beforeEach: ({ msw }) => {
-    msw.use(
-      http.post("/v1/entities/:id/state/history", () =>
-        HttpResponse.json({ detail: "History unavailable" }, { status: 503 })
-      )
-    );
+    msw.use(historyUnavailable("history"));
   },
   play: async ({ canvas }) => {
     await expect(

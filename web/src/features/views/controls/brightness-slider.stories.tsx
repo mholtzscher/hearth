@@ -1,9 +1,10 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { delay, http, HttpResponse } from "msw";
+import { http } from "msw";
 import { expect, fireEvent, waitFor } from "storybook/test";
 
+import { withPendingCommand } from "../../../../.storybook/command-gate";
 import { fixtureEntity } from "../../../../.storybook/fixtures";
-import { createCoreHandlers } from "../../../../.storybook/msw-handlers";
+import { coreFixture } from "../../../../.storybook/msw-handlers";
 import { useObservedEntity } from "../../../../.storybook/use-observed-entity";
 import { BrightnessSlider } from "./brightness-slider";
 
@@ -11,6 +12,8 @@ const ObservedStory = (args: Parameters<typeof BrightnessSlider>[0]) => {
   const entity = useObservedEntity(args.entity) ?? args.entity;
   return <BrightnessSlider {...args} entity={entity} />;
 };
+
+const unobserved = fixtureEntity(13, { state: null });
 
 const meta = {
   title: "Components/Controls/BrightnessSlider",
@@ -52,47 +55,36 @@ export const SetBrightness: Story = {
 export const SettledChange: Story = {
   play: async ({ args, canvas, msw }) => {
     const slider = canvas.getByRole("slider");
-    const commands: unknown[] = [];
     let refreshed = false;
-    const release = Promise.withResolvers<undefined>();
-    const path = `/v1/entities/${args.entity.id}`;
-    // Let the shared Core apply the Command after checking pending feedback.
-    msw.use(
-      http.post(`${path}/commands`, async ({ request }) => {
-        commands.push(await request.clone().json());
-        await release.promise;
-      }),
-      http.get(path, () => {
-        refreshed = commands.length > 0;
-      })
-    );
-    try {
-      await fireEvent.change(slider, { target: { value: "66" } });
-      await fireEvent.change(slider, { target: { value: "65" } });
-      await expect(slider).toHaveAttribute("aria-valuetext", "65 %");
-      await expect(
-        await canvas.findByText("Setting brightness to 65 %…")
-      ).toBeVisible();
-      await waitFor(() => expect(commands).toHaveLength(1));
-    } finally {
-      release.resolve(undefined);
-    }
-    await waitFor(() => {
-      expect(refreshed).toBe(true);
-      expect(slider).not.toHaveAttribute("aria-busy", "true");
-      expect(slider).toHaveAttribute("aria-valuetext", "65 %");
-      expect(canvas.queryByText(/^Setting brightness/u)).toBeNull();
+    const expected = { operation: "set", parameters: { value: 65 } };
+    await withPendingCommand(msw, args.entity.id, expected, {
+      pending: async () => {
+        await fireEvent.change(slider, { target: { value: "66" } });
+        await fireEvent.change(slider, { target: { value: "65" } });
+        await expect(slider).toHaveAttribute("aria-valuetext", "65 %");
+        await expect(
+          await canvas.findByText("Setting brightness to 65 %…")
+        ).toBeVisible();
+        msw.use(
+          http.get(`/v1/entities/${args.entity.id}`, () => {
+            refreshed = true;
+          })
+        );
+      },
+      settled: async () => {
+        await waitFor(() => {
+          expect(refreshed).toBe(true);
+          expect(slider).not.toHaveAttribute("aria-busy", "true");
+          expect(slider).toHaveAttribute("aria-valuetext", "65 %");
+          expect(canvas.queryByText(/^Setting brightness/u)).toBeNull();
+        });
+      },
     });
-    await expect(commands).toStrictEqual([
-      { operation: "set", parameters: { value: 65 } },
-    ]);
   },
 };
 export const NeverObserved: Story = {
-  args: { entity: fixtureEntity(13, { state: null }) },
-  beforeEach: ({ msw }) => {
-    msw.use(...createCoreHandlers([fixtureEntity(13, { state: null })]));
-  },
+  args: { entity: unobserved },
+  parameters: coreFixture({ entities: [unobserved] }),
   play: async ({ canvas }) => {
     await expect(canvas.getByRole("slider")).toHaveAttribute(
       "aria-valuetext",
@@ -104,32 +96,34 @@ export const NeverObserved: Story = {
 export const MotionRefuse: Story = {
   name: "Motion · Rejected brightness",
   tags: ["motion"],
-  beforeEach: ({ msw }) => {
-    msw.use(
-      http.post("/v1/entities/:id/commands", async () => {
-        await delay(450);
-        return HttpResponse.json({ detail: "Rejected" }, { status: 502 });
-      })
-    );
-  },
-  play: async ({ canvas }) => {
+  play: async ({ args, canvas, msw }) => {
     const slider = canvas.getByRole("slider");
-    await fireEvent.change(slider, { target: { value: "65" } });
-    await fireEvent.focusOut(slider);
-    await expect(
-      await canvas.findByText("Setting brightness to 65 %…")
-    ).toBeVisible();
-    await expect(await canvas.findByRole("alert")).toHaveTextContent(
-      "The light rejected the change."
+    await withPendingCommand(
+      msw,
+      args.entity.id,
+      { operation: "set", parameters: { value: 65 } },
+      {
+        outcome: "reject",
+        pending: async () => {
+          await fireEvent.change(slider, { target: { value: "65" } });
+          await fireEvent.focusOut(slider);
+          await expect(
+            await canvas.findByText("Setting brightness to 65 %…")
+          ).toBeVisible();
+        },
+        settled: async () => {
+          await expect(await canvas.findByRole("alert")).toHaveTextContent(
+            "The light rejected the change."
+          );
+          await expect(slider).toHaveAttribute("aria-valuetext", "64 %");
+        },
+      }
     );
-    await expect(slider).toHaveAttribute("aria-valuetext", "64 %");
   },
 };
 export const FirstObservation: Story = {
-  args: { entity: fixtureEntity(13, { state: null }) },
-  beforeEach: ({ msw }) => {
-    msw.use(...createCoreHandlers([fixtureEntity(13, { state: null })]));
-  },
+  args: { entity: unobserved },
+  parameters: coreFixture({ entities: [unobserved] }),
   play: async ({ canvas }) => {
     const slider = canvas.getByRole("slider");
     await expect(slider).toHaveAttribute("aria-valuetext", "No value");

@@ -2,8 +2,11 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
 import { expect, waitFor } from "storybook/test";
 
-import { createEntities, entityId } from "../../../../../.storybook/fixtures";
-import { entityScenario } from "../../../../../.storybook/msw-handlers";
+import { entityId, fixtureEntity } from "../../../../../.storybook/fixtures";
+import {
+  entityScenario,
+  historyUnavailable,
+} from "../../../../../.storybook/msw-handlers";
 import { expectNoHorizontalOverflow } from "../../../../../.storybook/play";
 import { stateFields } from "../../bindings/state-fields";
 import { BoundWeekGrid } from "./week-grid";
@@ -15,6 +18,7 @@ const source = {
 } as const;
 
 const iso = (milliseconds: number) => new Date(milliseconds).toISOString();
+const display = fixtureEntity(15).quantities?.[""];
 const unit = stateFields["hearth.temperature/v1"][""];
 const canonicalUnit =
   "quantity" in unit && typeof unit.quantity.unit === "string"
@@ -33,9 +37,6 @@ const threeHourWeek = (gaps = true) =>
     const from = Date.parse(query.range.from);
     const to = Date.parse(query.range.to);
     const step = 3_600_000;
-    const display = createEntities().find(
-      (entity) => entity.id === entityId(15)
-    )?.quantities?.[""];
     const buckets = Array.from(
       { length: Math.ceil((to - from) / step) },
       (_, index) => {
@@ -151,11 +152,7 @@ export const EntityUnavailable: Story = {
 };
 export const HistoryError: Story = {
   beforeEach: ({ msw }) => {
-    msw.use(
-      http.post("/v1/entities/:id/state/history", () =>
-        HttpResponse.json({ detail: "History unavailable" }, { status: 503 })
-      )
-    );
+    msw.use(historyUnavailable("history"));
   },
   play: async ({ canvas }) => {
     await expect(

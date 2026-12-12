@@ -1,7 +1,10 @@
 import type { Meta } from "@storybook/react-vite";
 import { expect, waitFor } from "storybook/test";
 
-import { automationGraphHandlers } from "../../../../.storybook/automation-graph-fixtures";
+import {
+  automationGraphHandlers,
+  graphHousehold,
+} from "../../../../.storybook/automation-graph-fixtures";
 import type { AutomationFlow } from "./automation-flow";
 
 /**
@@ -10,6 +13,7 @@ import type { AutomationFlow } from "./automation-flow";
  * them statically.
  */
 export const flowMeta = {
+  parameters: graphHousehold,
   decorators: [
     (Story, { args }) => (
       <div

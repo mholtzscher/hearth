@@ -20,3 +20,13 @@ export const expectFieldFocus = async (field: HTMLElement) => {
     expect(getComputedStyle(field).outlineColor).toBe("rgb(167, 123, 255)")
   );
 };
+
+export const expectInvalidField = async (field: HTMLElement) => {
+  await expect(field).toBeInvalid();
+  await expect(getComputedStyle(field).borderColor).toBe("rgb(255, 92, 122)");
+};
+
+export const expectDisabledField = async (field: HTMLElement) => {
+  await expect(field).toBeDisabled();
+  await expect(getComputedStyle(field).opacity).toBe("0.5");
+};
