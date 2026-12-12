@@ -151,17 +151,22 @@ func TestHistoryProjectionPreservesGapsAndCanonicalResult(t *testing.T) {
 	t.Parallel()
 	presenter := devices.NewPresenter(household.UnitSystemUS, devices.TableConverter{})
 	view := quantityView(devices.EntityTypeTemperatureV1, `{}`, "")
-	metrics := devices.HistoryMetricValues{
-		"low":  json.RawMessage(`20000`),
-		"high": json.RawMessage(`30000`),
-		"mean": json.RawMessage(`25000`),
+	canonicalResults := func() []devices.HistoryQueryResult {
+		metrics := devices.HistoryMetricValues{
+			"low":  json.RawMessage(`20000`),
+			"high": json.RawMessage(`30000`),
+			"mean": json.RawMessage(`25000`),
+		}
+		return []devices.HistoryQueryResult{
+			{Data: devices.HistorySummaryResult{Metrics: metrics}},
+			{Data: devices.HistoryBucketedSummaryResult{Buckets: []devices.HistorySummaryBucket{
+				{Metrics: metrics},
+				{Metrics: devices.HistoryMetricValues{"low": json.RawMessage(`null`), "mean": json.RawMessage(`null`)}},
+			}}},
+		}
 	}
-	for _, data := range []devices.HistoryResult{
-		devices.HistorySummaryResult{Metrics: metrics},
-		devices.HistoryBucketedSummaryResult{Buckets: []devices.HistorySummaryBucket{{Metrics: metrics}, {Metrics: devices.HistoryMetricValues{"low": json.RawMessage(`null`), "mean": json.RawMessage(`null`)}}}},
-	} {
-		original := devices.HistoryQueryResult{Data: data}
-		snapshot := string(metrics["low"]) + string(metrics["high"]) + string(metrics["mean"])
+	snapshot := canonicalResults()
+	for i, original := range canonicalResults() {
 		got, quantity, err := presenter.History(view, "", original, "")
 		if err != nil || quantity.Unit != "[degF]" {
 			t.Fatalf("projection: %+v %v", quantity, err)
@@ -182,12 +187,11 @@ func TestHistoryProjectionPreservesGapsAndCanonicalResult(t *testing.T) {
 				t.Fatalf("%s = %s, want %s", label, projected[label], want)
 			}
 		}
-		after := string(metrics["low"]) + string(metrics["high"]) + string(metrics["mean"])
-		if snapshot != after {
-			t.Fatal("canonical result mutated")
+		if !reflect.DeepEqual(original, snapshot[i]) {
+			t.Fatalf("canonical result mutated: %+v", original)
 		}
 		canonical, _, err := presenter.History(view, "", original, devices.UnitsCanonical)
-		if err != nil || !reflect.DeepEqual(canonical, original) {
+		if err != nil || !reflect.DeepEqual(canonical, snapshot[i]) || !reflect.DeepEqual(original, snapshot[i]) {
 			t.Fatalf("canonical history changed: %v", err)
 		}
 	}
@@ -275,17 +279,31 @@ func TestQuantitySingleValueExtentIsOmittedAcrossRepresentations(t *testing.T) {
 		`{"state":{"unit":"mm","quantity_kind":"precipitation_depth","minimum":2.54,"maximum":2.54}}`,
 		`2.54`,
 	)
-	for _, units := range []devices.ReadUnits{"", devices.UnitsCanonical} {
-		result, metadata, err := presenter.Entity(view, units)
-		if err != nil || result.State == nil || metadata[""].Range != nil {
-			t.Fatalf("valid single-value extent made State unreadable: %+v %+v %v", result, metadata, err)
+	for _, test := range []struct {
+		units devices.ReadUnits
+		unit  string
+		want  float64
+	}{
+		{"", "[in_i]", 0.1},
+		{devices.UnitsCanonical, "mm", 2.54},
+	} {
+		result, metadata, err := presenter.Entity(view, test.units)
+		if err != nil || result.State == nil || metadata[""].Unit != test.unit || metadata[""].Range != nil {
+			t.Fatalf("single-value State: %+v %+v %v", result, metadata, err)
 		}
 		history := devices.HistoryQueryResult{
 			Data: devices.HistorySummaryResult{Metrics: devices.HistoryMetricValues{"low": json.RawMessage(`2.54`)}},
 		}
-		_, quantity, historyErr := presenter.History(view, "", history, units)
-		if historyErr != nil || quantity.Range != nil {
-			t.Fatalf("single-value history extent: %+v %v", quantity, historyErr)
+		projected, quantity, historyErr := presenter.History(view, "", history, test.units)
+		summary, ok := projected.Data.(devices.HistorySummaryResult)
+		if historyErr != nil || !ok || quantity.Unit != test.unit || quantity.Range != nil {
+			t.Fatalf("single-value history: %+v %+v %v", projected, quantity, historyErr)
+		}
+		for _, raw := range [][]byte{result.State.Value, summary.Metrics["low"]} {
+			var value float64
+			if decodeErr := json.Unmarshal(raw, &value); decodeErr != nil || math.Abs(value-test.want) > 1e-10 {
+				t.Fatalf("reading = %s (%v), want %g %s", raw, decodeErr, test.want, test.unit)
+			}
 		}
 	}
 }

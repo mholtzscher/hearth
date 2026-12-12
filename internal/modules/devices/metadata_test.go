@@ -53,11 +53,16 @@ func TestMetadataServicePreparesInputsAndOwnsReturnedNames(t *testing.T) {
 		*capture.entity.Patch.Enabled {
 		t.Fatalf("prepared inputs = %#v, %#v", capture.device, capture.entity)
 	}
+	if device.NameOverride == nil || *device.NameOverride != "Pinned" ||
+		entity.Entity.NameOverride == nil || *entity.Entity.NameOverride != "Pinned" {
+		t.Fatal("expected both returned name overrides to be Pinned")
+	}
 	*device.NameOverride = "changed by caller"
 	*entity.Entity.NameOverride = "changed by caller"
 	name = "changed input"
 	disabled = true
 	if capture.name != "Pinned" || *capture.entity.Patch.Enabled ||
+		*capture.device.Patch.NameEdit.Override != "Kitchen  light" ||
 		*capture.entity.Patch.NameEdit.Override != "Kitchen  light" {
 		t.Fatal("metadata boundary shares mutable pointers")
 	}

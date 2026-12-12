@@ -52,7 +52,7 @@ func TestAcceptedObservationCommitsExactlyOnePendingDeviceFact(t *testing.T) {
 	trace := devices.DeviceFactTraceContext{Traceparent: factSQLiteTraceparent, Tracestate: factSQLiteTracestate}
 
 	applied := newFactObservationWithTrace(
-		t, entityID, `true`, correlationID, adapterReceivedAt, &sourceUpdatedAt, trace,
+		t, entityID, `  true  `, correlationID, adapterReceivedAt, &sourceUpdatedAt, trace,
 	)
 	result, err := service.ProjectObservation(ctx, "simulator", testRuntimeID, applied, observedAt)
 	if err != nil {
@@ -62,6 +62,9 @@ func TestAcceptedObservationCommitsExactlyOnePendingDeviceFact(t *testing.T) {
 		t.Fatalf("first projection result = %#v", result)
 	}
 	committedValue := readCommittedStateValue(t, database, entityID)
+	if committedValue != `true` {
+		t.Fatalf("committed value = %q, want canonical true", committedValue)
+	}
 	pending := listPendingDeviceFacts(t, repository)
 	if len(pending) != 1 {
 		t.Fatalf("pending facts after applied observation = %#v", pending)
@@ -95,7 +98,7 @@ func TestAcceptedObservationCommitsExactlyOnePendingDeviceFact(t *testing.T) {
 	}
 
 	unchangedObservation := newFactObservationWithTrace(
-		t, entityID, `true`, correlationID, adapterReceivedAt, &sourceUpdatedAt, trace,
+		t, entityID, `  true  `, correlationID, adapterReceivedAt, &sourceUpdatedAt, trace,
 	)
 	unchanged, err := service.ProjectObservation(
 		ctx, "simulator", testRuntimeID, unchangedObservation, observedAt.Add(2*time.Second),
@@ -387,7 +390,6 @@ func TestDeviceFactOutboxRejectsMixedFamilyRows(t *testing.T) {
         reported_at, received_at, recorded_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	observationRow := outboxInsert{
-		factID: "fct_01890f47-7a6b-7c4d-8e9f-0123456789ab",
 		family: "observation", entityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab",
 		variant: "applied", sourceID: "obs_01890f47-7a6b-7c4d-8e9f-0123456789ab",
 		correlationID: "cor_01890f47-7a6b-7c4d-8e9f-0123456789ab",
@@ -395,58 +397,71 @@ func TestDeviceFactOutboxRejectsMixedFamilyRows(t *testing.T) {
 		valueJSON:     `true`, adapterReceivedAt: "2026-09-01T12:00:00Z", observedAt: "2026-09-01T12:00:00Z",
 	}
 	tests := []struct {
-		name         string
-		row          outboxInsert
-		wantAccepted bool
+		name      string
+		row       outboxInsert
+		wantCheck string
 	}{
-		{name: "observation row", row: observationRow, wantAccepted: true},
+		{name: "observation row", row: observationRow},
 		{
-			name: "observation row with event times",
+			name:      "observation row with event times",
+			wantCheck: "reported_at IS NULL",
 			row: mutateOutboxInsert(observationRow, func(row *outboxInsert) {
 				row.reportedAt = "2026-09-01T12:00:00Z"
 			}),
 		},
 		{
-			name: "observation row without committed value",
-			row:  mutateOutboxInsert(observationRow, func(row *outboxInsert) { row.valueJSON = nil }),
+			name:      "observation row without committed value",
+			wantCheck: "value_json IS NOT NULL",
+			row:       mutateOutboxInsert(observationRow, func(row *outboxInsert) { row.valueJSON = nil }),
 		},
 		{
-			name: "observation row with unknown disposition",
-			row:  mutateOutboxInsert(observationRow, func(row *outboxInsert) { row.variant = "rejected" }),
+			name:      "observation row with unknown disposition",
+			wantCheck: "variant IN",
+			row:       mutateOutboxInsert(observationRow, func(row *outboxInsert) { row.variant = "rejected" }),
 		},
 		{
-			name: "observation row with event source",
+			name:      "observation row with event source",
+			wantCheck: "length(source_id)",
 			row: mutateOutboxInsert(observationRow, func(row *outboxInsert) {
 				row.sourceID = "evt_01890f47-7a6b-7c4d-8e9f-0123456789ab"
 			}),
 		},
 		{
-			name: "observation row with oversized traceparent",
+			name:      "observation row with oversized traceparent",
+			wantCheck: "length(traceparent)",
 			row: mutateOutboxInsert(observationRow, func(row *outboxInsert) {
 				row.traceparent = strings.Repeat("a", 129)
 			}),
 		},
 		{
-			name: "observation row with non-printable tracestate",
+			name:      "observation row with non-printable tracestate",
+			wantCheck: "tracestate NOT GLOB",
 			row: mutateOutboxInsert(observationRow, func(row *outboxInsert) {
 				row.tracestate = "vendor=value\n"
 			}),
 		},
 		{
-			name: "unknown family",
-			row:  mutateOutboxInsert(observationRow, func(row *outboxInsert) { row.family = "command" }),
+			name:      "unknown family",
+			wantCheck: "family IN",
+			row:       mutateOutboxInsert(observationRow, func(row *outboxInsert) { row.family = "command" }),
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := database.ExecContext(
-				context.Background(), statement, test.row.insertArguments()...,
-			)
-			if test.wantAccepted && err != nil {
-				t.Fatalf("valid row rejected: %v", err)
+			id, err := devices.NewDeviceFactID()
+			if err != nil {
+				t.Fatal(err)
 			}
-			if !test.wantAccepted && err == nil {
-				t.Fatal("invalid row was accepted")
+			_, err = database.ExecContext(context.Background(), statement, test.row.insertArguments(id)...)
+			if test.wantCheck == "" {
+				if err != nil {
+					t.Fatalf("valid row rejected: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "CHECK constraint failed:") ||
+				!strings.Contains(err.Error(), test.wantCheck) {
+				t.Fatalf("insert error = %v, want CHECK failure for %q", err, test.wantCheck)
 			}
 		})
 	}
@@ -458,7 +473,6 @@ func TestDeviceFactOutboxRejectsMixedFamilyRows(t *testing.T) {
 // outboxInsert holds one raw outbox statement's variable columns in statement
 // order, so a case states only the field it makes invalid.
 type outboxInsert struct {
-	factID            string
 	family            string
 	entityID          string
 	variant           string
@@ -480,9 +494,9 @@ func mutateOutboxInsert(row outboxInsert, mutate func(*outboxInsert)) outboxInse
 	return row
 }
 
-func (row outboxInsert) insertArguments() []any {
+func (row outboxInsert) insertArguments(id devices.DeviceFactID) []any {
 	return []any{
-		row.factID, row.family, row.entityID, row.variant, row.sourceID,
+		string(id), row.family, row.entityID, row.variant, row.sourceID,
 		row.correlationID, row.createdAt, row.traceparent, row.tracestate,
 		row.valueJSON, row.adapterReceivedAt, row.observedAt,
 		row.reportedAt, row.receivedAt, row.recordedAt,
@@ -504,10 +518,12 @@ func TestDeviceFactIdentityFailureRollsBackEvidence(t *testing.T) {
 	tests := []struct {
 		name      string
 		generator func() (devices.DeviceFactID, error)
+		wantCause error
 	}{
 		{
 			name:      "mint failure",
 			generator: func() (devices.DeviceFactID, error) { return "", mintErr },
+			wantCause: mintErr,
 		},
 		{
 			name:      "noncanonical identity",
@@ -534,6 +550,8 @@ func TestDeviceFactIdentityFailureRollsBackEvidence(t *testing.T) {
 				ctx, "simulator", testRuntimeID, observation, observedAt,
 			); projectErr == nil {
 				t.Fatal("eligible Observation committed without its pending fact")
+			} else if test.wantCause != nil && !errors.Is(projectErr, test.wantCause) {
+				t.Fatalf("eligible Observation error = %v, want %v", projectErr, test.wantCause)
 			}
 			if got := countTable(t, database, "observations"); got != 0 {
 				t.Fatalf("observation rows = %d, want the failed transaction rolled back", got)
@@ -548,6 +566,8 @@ func TestDeviceFactIdentityFailureRollsBackEvidence(t *testing.T) {
 				ctx, entityEventTestAdapter, testRuntimeID, event, observedAt,
 			); eventErr == nil {
 				t.Fatal("accepted Entity Event committed without its pending fact")
+			} else if test.wantCause != nil && !errors.Is(eventErr, test.wantCause) {
+				t.Fatalf("accepted Entity Event error = %v, want %v", eventErr, test.wantCause)
 			}
 			if got := countTable(t, database, "entity_events"); got != 0 {
 				t.Fatalf("entity event rows = %d, want the failed transaction rolled back", got)
@@ -560,27 +580,6 @@ func TestDeviceFactIdentityFailureRollsBackEvidence(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("mint failure is reported", func(t *testing.T) {
-		t.Parallel()
-		database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-		catalog := firstLightCatalog(t)
-		repository := newDeviceRepository(database, catalog, func() (devices.DeviceFactID, error) {
-			return "", mintErr
-		}, devices.DiscardCommandCompleted)
-		service := newTestService(repository, nil, catalog, devices.Dependencies{
-			Now: func() time.Time { return observedAt },
-		})
-		binding := registerSimulatorLight(t, service)
-		observation := newFactObservationWithTrace(
-			t, binding.Entities[0].EntityID, `true`, commandTestCorrelationID, observedAt, nil,
-			devices.DeviceFactTraceContext{},
-		)
-		_, err := service.ProjectObservation(ctx, "simulator", testRuntimeID, observation, observedAt)
-		if !errors.Is(err, mintErr) {
-			t.Fatalf("projection error = %v, want %v", err, mintErr)
-		}
-	})
 }
 
 // TestCommandLifecycleQueuesNoDeviceFact pins the other half of the eligibility

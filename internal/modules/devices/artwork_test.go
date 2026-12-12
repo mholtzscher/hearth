@@ -180,7 +180,8 @@ func TestFetchArtworkKeepsCallerCancellation(t *testing.T) {
 			cancel()
 			return nil, context.Canceled
 		})
-	if _, err := service.FetchArtwork(ctx, testEntityID); !errors.Is(err, context.Canceled) {
+	_, err := service.FetchArtwork(ctx, testEntityID)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrArtworkUnavailable) || errors.Is(err, ErrArtworkTimeout) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }
@@ -244,8 +245,15 @@ func TestArtworkETagFollowsTheURLWithoutFetching(t *testing.T) {
 	if err != nil || artwork.ETag != etag {
 		t.Fatalf("FetchArtwork ETag %q, err %v; want %q", artwork.ETag, err, etag)
 	}
-	other, _ := artworkService(t, mediaPlayerView(strings.Replace(stateWithImage, "size=512", "size=256", 1)), nil, nil)
-	if otherETag, _ := other.ArtworkETag(t.Context(), testEntityID); otherETag == etag {
-		t.Fatal("different artwork URLs share an ETag")
+	other, otherTransport := artworkService(
+		t, mediaPlayerView(strings.Replace(stateWithImage, "size=512", "size=256", 1)), nil,
+		upstream(http.StatusOK, nil, imageBody(jpegMagic)),
+	)
+	otherETag, err := other.ArtworkETag(t.Context(), testEntityID)
+	if err != nil || otherETag == "" || otherETag == etag {
+		t.Fatalf("changed URL ETag = %q, %v; want nonempty and distinct from %q", otherETag, err, etag)
+	}
+	if len(otherTransport.requests) != 0 {
+		t.Fatal("ArtworkETag contacted upstream for changed URL")
 	}
 }

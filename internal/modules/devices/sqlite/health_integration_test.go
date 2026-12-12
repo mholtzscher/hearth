@@ -344,7 +344,9 @@ func TestSQLiteAvailabilityRetryDoesNotRestoreInvalidatedReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	applyPendingAdapterHealth(t, repository)
-	reportedAt, retryErr := repository.ReportEntityAvailability(ctx, write)
+	retry := write
+	retry.ReportedAt = recoveredAt.Add(time.Second)
+	reportedAt, retryErr := repository.ReportEntityAvailability(ctx, retry)
 	if retryErr != nil || !reportedAt.Equal(write.ReportedAt) {
 		t.Fatalf("availability retry = %v, %v", reportedAt, retryErr)
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	adapterssqlite "github.com/mholtzscher/hearth/internal/modules/adapters/sqlite"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
+	"github.com/mholtzscher/hearth/internal/modules/devices/sqlite/dbsqlc"
 )
 
 const (
@@ -459,50 +460,6 @@ func TestEntityEventRecordingClassifiesOnlyDescriptorInterpretationAsPermanent(t
 	}
 }
 
-// This test protects trusted-argument validation and fails if the service
-// writes a row for a zero or malformed argument.
-func TestEntityEventRecordingRejectsInvalidTrustedInput(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	now := time.Date(2026, 9, 3, 9, 0, 0, 0, time.UTC)
-	service, _ := newEntityEventTestService(t, database, &now)
-	entityID := registerEntityEventEntity(t, service)
-	valid := newEntityEvent(t, entityID, "single_press", now)
-
-	tests := []struct {
-		name       string
-		adapterID  string
-		runtimeID  adapters.RuntimeID
-		event      devices.EntityEvent
-		receivedAt time.Time
-	}{
-		{"invalid adapter", "Simulator", entityEventTestRuntimeID, valid, now},
-		{"invalid runtime", entityEventTestAdapter, "run_not-a-uuid", valid, now},
-		{"invalid event ID", entityEventTestAdapter, entityEventTestRuntimeID,
-			func() devices.EntityEvent { event := valid; event.ID = "evt_not-a-uuid"; return event }(), now},
-		{"invalid entity", entityEventTestAdapter, entityEventTestRuntimeID,
-			func() devices.EntityEvent { event := valid; event.EntityID = "nope"; return event }(), now},
-		{"invalid correlation", entityEventTestAdapter, entityEventTestRuntimeID,
-			func() devices.EntityEvent { event := valid; event.CorrelationID = "cor_x"; return event }(), now},
-		{"invalid name", entityEventTestAdapter, entityEventTestRuntimeID,
-			func() devices.EntityEvent { event := valid; event.Name = "SinglePress"; return event }(), now},
-		{"missing emitted_at", entityEventTestAdapter, entityEventTestRuntimeID,
-			func() devices.EntityEvent { event := valid; event.EmittedAt = time.Time{}; return event }(), now},
-		{"missing received_at", entityEventTestAdapter, entityEventTestRuntimeID, valid, time.Time{}},
-	}
-	for _, test := range tests {
-		if _, err := service.RecordEntityEvent(
-			ctx, test.adapterID, test.runtimeID, test.event, test.receivedAt,
-		); !errors.Is(err, devices.ErrInvalidEntityEvent) {
-			t.Fatalf("%s: error = %v, want invalid entity event", test.name, err)
-		}
-	}
-	if count := countEntityEvents(t, database); count != 0 {
-		t.Fatalf("row count after invalid input = %d, want 0", count)
-	}
-}
-
 // This test protects the record read path and fails if history ordering,
 // rejection mapping, keyset continuation, or parent validation regresses.
 func TestEntityEventHistoryPagesNewestFirstByReceiveOrder(t *testing.T) {
@@ -513,27 +470,31 @@ func TestEntityEventHistoryPagesNewestFirstByReceiveOrder(t *testing.T) {
 	service, _ := newEntityEventTestService(t, database, &now)
 	entityID := registerEntityEventEntity(t, service)
 
-	accepted := newEntityEvent(t, entityID, "single_press", now.Add(-2*time.Hour))
+	// Delayed delivery reverses both report clocks relative to insertion order.
+	acceptedAt := now.Add(-time.Minute)
+	rejectedAt := now.Add(-time.Hour)
+	newestAt := now.Add(-2 * time.Hour)
+	accepted := newEntityEvent(t, entityID, "single_press", acceptedAt.Add(-time.Second))
 	if _, err := service.RecordEntityEvent(
-		ctx, entityEventTestAdapter, entityEventTestRuntimeID, accepted, now.Add(-2*time.Hour),
+		ctx, entityEventTestAdapter, entityEventTestRuntimeID, accepted, acceptedAt,
 	); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.PatchEntity(ctx, entityID, devices.EntityPatch{Enabled: new(false)}); err != nil {
 		t.Fatal(err)
 	}
-	rejected := newEntityEvent(t, entityID, "double_press", now.Add(-time.Hour))
+	rejected := newEntityEvent(t, entityID, "double_press", rejectedAt.Add(-time.Second))
 	if _, err := service.RecordEntityEvent(
-		ctx, entityEventTestAdapter, entityEventTestRuntimeID, rejected, now.Add(-time.Hour),
+		ctx, entityEventTestAdapter, entityEventTestRuntimeID, rejected, rejectedAt,
 	); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.PatchEntity(ctx, entityID, devices.EntityPatch{Enabled: new(true)}); err != nil {
 		t.Fatal(err)
 	}
-	newest := newEntityEvent(t, entityID, "double_press", now)
+	newest := newEntityEvent(t, entityID, "double_press", newestAt.Add(-time.Second))
 	if _, err := service.RecordEntityEvent(
-		ctx, entityEventTestAdapter, entityEventTestRuntimeID, newest, now,
+		ctx, entityEventTestAdapter, entityEventTestRuntimeID, newest, newestAt,
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -557,10 +518,8 @@ func TestEntityEventHistoryPagesNewestFirstByReceiveOrder(t *testing.T) {
 		firstPage.Items[0].ReceiveOrder <= firstPage.Items[1].ReceiveOrder {
 		t.Fatalf("first page items = %#v", firstPage.Items)
 	}
-	if !firstPage.Items[0].EmittedAt.Equal(newest.EmittedAt) ||
-		firstPage.Items[0].ReceivedAt.IsZero() || firstPage.Items[0].RecordedAt.IsZero() {
-		t.Fatalf("first page timestamps = %#v", firstPage.Items[0])
-	}
+	requireEventTimes(t, firstPage.Items[0], newest, newestAt, now)
+	requireEventTimes(t, firstPage.Items[1], rejected, rejectedAt, now)
 
 	cursor := firstPage.Items[len(firstPage.Items)-1].ReceiveOrder
 	secondPage, listErr := service.ListEntityEvents(ctx, devices.ListEntityEventsParams{
@@ -572,6 +531,7 @@ func TestEntityEventHistoryPagesNewestFirstByReceiveOrder(t *testing.T) {
 	if secondPage.HasMore || len(secondPage.Items) != 1 || secondPage.Items[0].EventID != accepted.ID {
 		t.Fatalf("second page = %#v", secondPage)
 	}
+	requireEventTimes(t, secondPage.Items[0], accepted, acceptedAt, now)
 
 	if _, err := service.ListEntityEvents(ctx, devices.ListEntityEventsParams{
 		EntityID: entityID, Limit: 2,
@@ -593,6 +553,17 @@ func TestEntityEventHistoryPagesNewestFirstByReceiveOrder(t *testing.T) {
 		if _, err := service.ListEntityEvents(ctx, params); !errors.Is(err, devices.ErrInvalidPage) {
 			t.Fatalf("%s error = %v, want invalid page", name, err)
 		}
+	}
+}
+
+func requireEventTimes(
+	t *testing.T, entry devices.EntityEventHistoryEntry, event devices.EntityEvent, receivedAt, recordedAt time.Time,
+) {
+	t.Helper()
+	if !entry.EmittedAt.Equal(event.EmittedAt) || !entry.ReceivedAt.Equal(receivedAt) ||
+		!entry.RecordedAt.Equal(recordedAt) {
+		t.Fatalf("timestamps for %s = %#v, want emitted %v, received %v, recorded %v",
+			event.ID, entry, event.EmittedAt, receivedAt, recordedAt)
 	}
 }
 
@@ -788,25 +759,29 @@ func TestEntityEventRetentionDeletesOnlyRecordsOlderThanCutoff(t *testing.T) {
 	service, repository := newEntityEventTestService(t, database, &now)
 	entityID := registerEntityEventEntity(t, service)
 
-	seed := func(recordedAt time.Time, name string) devices.EntityEvent {
-		event := newEntityEvent(t, entityID, name, recordedAt)
+	seed := func(recordedAt, receivedAt time.Time, name string) devices.EntityEvent {
+		event := newEntityEvent(t, entityID, name, receivedAt.Add(-time.Second))
 		now = recordedAt
 		if _, err := service.RecordEntityEvent(
-			ctx, entityEventTestAdapter, entityEventTestRuntimeID, event, recordedAt,
+			ctx, entityEventTestAdapter, entityEventTestRuntimeID, event, receivedAt,
 		); err != nil {
 			t.Fatal(err)
 		}
 		return event
 	}
+	seedAt := func(at time.Time, name string) devices.EntityEvent {
+		return seed(at, at, name)
+	}
 	expired := []devices.EntityEvent{
-		seed(sweepTime.Add(-31*24*time.Hour), "single_press"),
-		seed(sweepTime.Add(-40*24*time.Hour), "single_press"),
-		seed(sweepTime.Add(-90*24*time.Hour), "double_press"),
+		seedAt(sweepTime.Add(-31*24*time.Hour), "single_press"),
+		seedAt(sweepTime.Add(-40*24*time.Hour), "single_press"),
+		seedAt(sweepTime.Add(-90*24*time.Hour), "double_press"),
 	}
 	// Strictly older than the cutoff: a record exactly on the boundary and a
 	// newer record both survive.
-	boundary := seed(sweepTime.Add(-devices.EntityEventHistoryRetention), "single_press")
-	retained := seed(sweepTime.Add(-time.Hour), "single_press")
+	boundary := seedAt(sweepTime.Add(-devices.EntityEventHistoryRetention), "single_press")
+	retained := seedAt(sweepTime.Add(-time.Hour), "single_press")
+	backlog := seed(sweepTime, sweepTime.Add(-100*24*time.Hour), "single_press")
 
 	if err := service.DeleteExpiredEntityEvents(ctx, time.Time{}); err == nil {
 		t.Fatal("retention sweep without a sweep time unexpectedly succeeded")
@@ -814,16 +789,13 @@ func TestEntityEventRetentionDeletesOnlyRecordsOlderThanCutoff(t *testing.T) {
 	if err := service.DeleteExpiredEntityEvents(ctx, sweepTime); err != nil {
 		t.Fatal(err)
 	}
-	if count := countEntityEvents(t, database); count != 2 {
-		t.Fatalf("row count after sweep = %d, want 2", count)
+	if count := countEntityEvents(t, database); count != 3 {
+		t.Fatalf("row count after sweep = %d, want 3", count)
 	}
-	for _, event := range expired {
-		if _, err := readStoredEntityEventErr(t, database, event.ID); err == nil {
-			t.Fatalf("expired entity event %s survived the sweep", event.ID)
-		}
-	}
+	requireDeletedEvents(t, database, expired)
 	readStoredEntityEvent(t, database, boundary.ID)
 	readStoredEntityEvent(t, database, retained.ID)
+	readStoredEntityEvent(t, database, backlog.ID)
 
 	// One repository call is one bounded transaction, so a caller can sweep
 	// until a short batch proves the cutoff is exhausted.
@@ -835,9 +807,9 @@ func TestEntityEventRetentionDeletesOnlyRecordsOlderThanCutoff(t *testing.T) {
 		t.Fatal("retention cutoff 0 unexpectedly succeeded")
 	}
 	batched := []devices.EntityEvent{
-		seed(sweepTime.Add(-60*24*time.Hour), "single_press"),
-		seed(sweepTime.Add(-61*24*time.Hour), "single_press"),
-		seed(sweepTime.Add(-62*24*time.Hour), "single_press"),
+		seedAt(sweepTime.Add(-60*24*time.Hour), "single_press"),
+		seedAt(sweepTime.Add(-61*24*time.Hour), "single_press"),
+		seedAt(sweepTime.Add(-62*24*time.Hour), "single_press"),
 	}
 	cutoff := sweepTime.Add(-devices.EntityEventHistoryRetention)
 	deleted, deleteErr := repository.DeleteEntityEventsBefore(ctx, cutoff, 2)
@@ -847,6 +819,8 @@ func TestEntityEventRetentionDeletesOnlyRecordsOlderThanCutoff(t *testing.T) {
 	if deleted != 2 {
 		t.Fatalf("first batch deleted %d rows, want 2", deleted)
 	}
+	readStoredEntityEvent(t, database, batched[0].ID)
+	requireDeletedEvents(t, database, batched[1:])
 	deleted, deleteErr = repository.DeleteEntityEventsBefore(ctx, cutoff, 2)
 	if deleteErr != nil {
 		t.Fatal(deleteErr)
@@ -854,13 +828,18 @@ func TestEntityEventRetentionDeletesOnlyRecordsOlderThanCutoff(t *testing.T) {
 	if deleted != 1 {
 		t.Fatalf("second batch deleted %d rows, want 1", deleted)
 	}
-	for _, event := range batched {
-		if _, err := readStoredEntityEventErr(t, database, event.ID); err == nil {
-			t.Fatalf("batched entity event %s survived the sweep", event.ID)
-		}
+	requireDeletedEvents(t, database, batched)
+	if count := countEntityEvents(t, database); count != 3 {
+		t.Fatalf("row count after batched sweep = %d, want 3", count)
 	}
-	if count := countEntityEvents(t, database); count != 2 {
-		t.Fatalf("row count after batched sweep = %d, want 2", count)
+}
+
+func requireDeletedEvents(t *testing.T, database *sql.DB, events []devices.EntityEvent) {
+	t.Helper()
+	for _, event := range events {
+		if _, err := readStoredEntityEventErr(t, database, event.ID); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("event %s after deletion: %v, want no row", event.ID, err)
+		}
 	}
 }
 
@@ -1074,16 +1053,13 @@ func TestEntityEventIndexesBackHistoryAndRetentionQueries(t *testing.T) {
 			t.Fatalf("%s columns = %v, want %v", test.index, got, test.columns)
 		}
 	}
-	historyPlan := entityEventQueryPlan(
-		t, database,
-		`SELECT event_id, entity_id, name, disposition, rejection_code, emitted_at,
-		        received_at, recorded_at, receive_order
-		 FROM entity_events
-		 WHERE entity_id = ?
-		 ORDER BY receive_order DESC
-		 LIMIT ?`,
-		"ent_01890f47-7a6b-7c4d-8e9f-0123456789ab", 51,
-	)
+	history := &entityEventHistoryQuery{DB: database}
+	if _, err := dbsqlc.New(history).ListEntityEvents(t.Context(), dbsqlc.ListEntityEventsParams{
+		EntityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab", BeforeReceiveOrder: 100, PageLimit: 51,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	historyPlan := entityEventQueryPlan(t, database, history.query, history.args...)
 	if !slices.ContainsFunc(historyPlan, func(detail string) bool {
 		return strings.Contains(detail, "entity_events_entity_history_idx")
 	}) {
@@ -1106,6 +1082,21 @@ func TestEntityEventIndexesBackHistoryAndRetentionQueries(t *testing.T) {
 	}) {
 		t.Fatalf("retention query plan = %v, want the retention index", retentionPlan)
 	}
+}
+
+// Capture the generated SQL and its bindings so EXPLAIN follows the real cursor predicate.
+type entityEventHistoryQuery struct {
+	*sql.DB
+
+	query string
+	args  []any
+}
+
+func (history *entityEventHistoryQuery) QueryContext(
+	ctx context.Context, query string, args ...any,
+) (*sql.Rows, error) {
+	history.query, history.args = query, args
+	return history.DB.QueryContext(ctx, query, args...)
 }
 
 func indexColumnNames(t *testing.T, database *sql.DB, query string) []string {

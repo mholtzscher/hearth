@@ -215,6 +215,23 @@ func TestPruneHistoryAttemptsBothDeletionsWhenOneFails(t *testing.T) {
 	}
 }
 
+func TestObservationPruningRejectsMissingTimeAndRetention(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	observations := &scriptedObservationPruner{}
+	service := newHistoryPruningService(observations, nil, time.Hour)
+	now := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
+	if err := service.DeleteExpiredObservations(ctx, time.Time{}, time.Hour); err == nil {
+		t.Fatal("prune without a prune time unexpectedly succeeded")
+	}
+	if err := service.DeleteExpiredObservations(ctx, now, 0); err == nil {
+		t.Fatal("prune without a retention unexpectedly succeeded")
+	}
+	if len(observations.cutoffs) != 0 {
+		t.Fatalf("invalid pruning requests reached repository: %v", observations.cutoffs)
+	}
+}
+
 // This test protects the safety floor and fails if an unconfigured, too-short,
 // or timeless pass deletes anything instead of reporting the misconfiguration.
 func TestPruneHistoryRejectsUnsafeRetentionAndMissingSweepTime(t *testing.T) {

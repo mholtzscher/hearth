@@ -25,6 +25,14 @@ func TestBuiltinStateFieldInventory(t *testing.T) {
 		devices.EntityTypePowerV1:          {"": "boolean"}, devices.EntityTypeBinarysensorV1: {"": "boolean"},
 		devices.EntityTypeColormodeV1: {"": "string"}, devices.EntityTypeEnumsettingV1: {"": "string"},
 		devices.EntityTypeTextsensorV1: {"": "string"},
+		devices.EntityTypeCoverV1:      {"/motion": "string", "/position": "%"},
+		devices.EntityTypeLockV1:       {"": "string"},
+		devices.EntityTypeMediaplayerV1: {
+			"/grouping": "string", "/playback": "string", "/muted": "boolean",
+			"/album": "string", "/artist": "string", "/artwork_url": "string", "/title": "string",
+			"/position_anchored_at": "string", "/position_seconds": "s", "/duration_seconds": "s",
+			"/volume_percent": "%",
+		},
 		devices.EntityTypeThermostatV1: {
 			"/mode": "string", "/activity": "string", "/fan_mode": "string",
 			"/current_temperature": "mCel", "/target_temperature": "mCel",
@@ -44,6 +52,9 @@ func TestBuiltinStateFieldInventory(t *testing.T) {
 			}
 			presence := devices.FieldAlways
 			if (id == devices.EntityTypeNumericsettingV1 || id == devices.EntityTypeThermostatV1) && path != "/mode" {
+				presence = devices.FieldSometimes
+			}
+			if id == devices.EntityTypeMediaplayerV1 && path != "/grouping" && path != "/playback" {
 				presence = devices.FieldSometimes
 			}
 			if field.Path != path || field.Presence != presence {
@@ -88,7 +99,8 @@ func numericInventoryType(id devices.EntityTypeID, unit string) devices.NumericV
 	switch id {
 	case devices.EntityTypeTemperatureV1, devices.EntityTypeBrightnessV1,
 		devices.EntityTypeColorhsV1, devices.EntityTypeColorrgbV1,
-		devices.EntityTypeColortempV1, devices.EntityTypeColorxyV1:
+		devices.EntityTypeColortempV1, devices.EntityTypeColorxyV1,
+		devices.EntityTypeCoverV1, devices.EntityTypeMediaplayerV1:
 		return devices.NumericInteger
 	case devices.EntityTypeThermostatV1:
 		if unit == "mCel" {
@@ -121,6 +133,25 @@ func TestStateFieldLookupsReturnIsolatedCopies(t *testing.T) {
 	if !reflect.DeepEqual(enum.Value.(devices.StringField).Enum, []string{"xy", "hs", "color_temp"}) ||
 		enum.Path != "" {
 		t.Fatal("string metadata aliased")
+	}
+
+	sensor, _ := devices.BuiltinStateField(devices.EntityTypeNumericsensorV1, "")
+	sensors := devices.BuiltinStateFields(devices.EntityTypeNumericsensorV1)
+	for _, descriptor := range []devices.StateField{sensor, sensors[0]} {
+		numeric := descriptor.Value.(devices.NumericField)
+		numeric.Range.Minimum = devices.LiteralBound{Value: 1}
+		numeric.Range.Maximum = devices.LiteralBound{Value: 2}
+		numeric.Scale.Path = "/changed"
+	}
+	sensor, _ = devices.BuiltinStateField(devices.EntityTypeNumericsensorV1, "")
+	sensors = devices.BuiltinStateFields(devices.EntityTypeNumericsensorV1)
+	for _, descriptor := range []devices.StateField{sensor, sensors[0]} {
+		numeric := descriptor.Value.(devices.NumericField)
+		if numeric.Range.Minimum != (devices.SupportBound{Reference: devices.SupportReference{Path: "/state/minimum"}}) ||
+			numeric.Range.Maximum != (devices.SupportBound{Reference: devices.SupportReference{Path: "/state/maximum"}}) ||
+			numeric.Scale.Path != "/state/scale" {
+			t.Fatalf("numeric metadata aliased: %+v, %+v", numeric.Range, numeric.Scale)
+		}
 	}
 }
 

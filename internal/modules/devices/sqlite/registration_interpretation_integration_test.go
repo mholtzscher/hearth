@@ -254,9 +254,8 @@ func TestKindRegistrationIsAddOnceAndRejectsBatchAtomically(t *testing.T) {
 		`{"state":{"minimum":0,"maximum":100,"unit":"%","quantity_kind":"voltage"},"operations":{}}`,
 	} {
 		registration.Entities[1].Support = devices.EntitySupport(support)
-		if _, registerErr := service.Register(ctx, "simulator", testRuntimeID, registration); registerErr == nil {
-			t.Fatalf("invalid kind/unit accepted: %s", support)
-		}
+		_, registerErr := service.Register(ctx, "simulator", testRuntimeID, registration)
+		assertRegistrationRejection(t, registerErr, devices.RegistrationInvalidDescriptor)
 		if after := registrationSnapshot(t, database); !reflect.DeepEqual(before, after) {
 			t.Fatalf("invalid support changed persisted data: before=%v after=%v", before, after)
 		}

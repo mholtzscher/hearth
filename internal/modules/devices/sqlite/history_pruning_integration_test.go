@@ -24,7 +24,7 @@ func TestPruneHistoryKeepsCurrentStateAnchorAndFreshEntityEvents(t *testing.T) {
 	now := sweepTime
 	service := newTestService(repository, nil, catalog, devices.Dependencies{
 		Now:                  func() time.Time { return now },
-		ObservationRetention: 30 * 24 * time.Hour,
+		ObservationRetention: 14 * 24 * time.Hour,
 	})
 
 	eventEntityID := registerEntityEventEntity(t, service)
@@ -44,12 +44,13 @@ func TestPruneHistoryKeepsCurrentStateAnchorAndFreshEntityEvents(t *testing.T) {
 			t.Fatal(projectionErr)
 		}
 	}
-	expiredObservation := newObservation(
-		t, powerEntityID, `false`, sweepTime.Add(-40*24*time.Hour),
-	)
-	project(expiredObservation, sweepTime.Add(-40*24*time.Hour))
-	currentObservation := newObservation(t, powerEntityID, `true`, sweepTime.Add(-time.Hour))
-	project(currentObservation, sweepTime.Add(-time.Hour))
+	// At 21 days, unpinned Observations expire but Entity Events survive.
+	intermediate := sweepTime.Add(-21 * 24 * time.Hour)
+	expiredObservation := newObservation(t, powerEntityID, `false`, intermediate)
+	project(expiredObservation, intermediate)
+	anchorTime := sweepTime.Add(-20 * 24 * time.Hour)
+	currentObservation := newObservation(t, powerEntityID, `true`, anchorTime)
+	project(currentObservation, anchorTime)
 
 	record := func(event devices.EntityEvent, receivedAt time.Time) {
 		t.Helper()
@@ -64,9 +65,10 @@ func TestPruneHistoryKeepsCurrentStateAnchorAndFreshEntityEvents(t *testing.T) {
 	now = sweepTime.Add(-40 * 24 * time.Hour)
 	expiredEvent := newEntityEvent(t, eventEntityID, "single_press", now)
 	record(expiredEvent, now)
+	now = intermediate
+	retainedEvent := newEntityEvent(t, eventEntityID, "double_press", now)
+	record(retainedEvent, now)
 	now = sweepTime
-	retainedEvent := newEntityEvent(t, eventEntityID, "double_press", sweepTime.Add(-time.Hour))
-	record(retainedEvent, sweepTime.Add(-time.Hour))
 
 	if pruneErr := service.PruneHistory(ctx, sweepTime); pruneErr != nil {
 		t.Fatal(pruneErr)

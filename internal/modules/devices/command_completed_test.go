@@ -30,10 +30,10 @@ func TestCommandCompletedReportsEventAndCounter(t *testing.T) {
 	sink := &telemetrytest.Sink{}
 	requestedAt := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
 	completedAt := requestedAt.Add(1500 * time.Millisecond)
-	failureCode := CommandFailureOutcomeTimeout
+	failureCode := CommandFailureUpstreamRejected
 
 	NewCommandCompleted(sink.Logger())(context.Background(), CommandRecord{
-		ID: commandTestID, EntityID: commandTestEntityID, Status: CommandStatusOutcomeTimeout,
+		ID: commandTestID, EntityID: commandTestEntityID, Status: CommandStatusRejected,
 		RequestedAt: requestedAt, CompletedAt: &completedAt, FailureCode: &failureCode,
 	})
 
@@ -47,7 +47,7 @@ func TestCommandCompletedReportsEventAndCounter(t *testing.T) {
 		t.Fatalf("completion record = %#v", record)
 	}
 	if record["command_id"] != string(commandTestID) || record["entity_id"] != string(commandTestEntityID) ||
-		record["status"] != string(CommandStatusOutcomeTimeout) ||
+		record["status"] != string(CommandStatusRejected) ||
 		record["failure_code"] != string(failureCode) {
 		t.Fatalf("completion fields = %#v", record)
 	}
@@ -63,7 +63,7 @@ func TestCommandCompletedReportsEventAndCounter(t *testing.T) {
 		points[0].Attributes,
 		"hearth.status",
 	); got != string(
-		CommandStatusOutcomeTimeout,
+		CommandStatusRejected,
 	) {
 		t.Fatalf("hearth.status = %q", got)
 	}

@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -230,6 +232,36 @@ func TestCompleteCommandReportsEachTerminalOutcomeOnce(t *testing.T) {
 			t.Fatalf("%s: conflicting terminal write reported %d times, want 1", test.status, got)
 		}
 		fixture.recorder.reset()
+	}
+}
+
+func TestCompleteCommandReportsNothingOnCommitFailure(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fixture := newCommandCompletionFixture(t)
+	command := fixture.create(t, fixture.now)
+	if _, err := fixture.repository.database.ExecContext(ctx, `
+		CREATE TABLE failed_completion (
+			command_id TEXT REFERENCES commands(id) DEFERRABLE INITIALLY DEFERRED
+		);
+		CREATE TRIGGER fail_completion AFTER UPDATE OF status ON commands
+		BEGIN
+			INSERT INTO failed_completion VALUES ('missing-command');
+		END;`); err != nil {
+		t.Fatal(err)
+	}
+	err := fixture.repository.CompleteCommand(ctx, devices.CommandCompletion{
+		ID: command.ID, Status: devices.CommandStatusDispatched, CompletedAt: fixture.now.Add(time.Second),
+	})
+	if err == nil || !strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
+		t.Fatalf("completion error = %v, want deferred foreign key failure", err)
+	}
+	if got := fixture.recorder.all(); len(got) != 0 {
+		t.Fatalf("reported uncommitted commands: %#v", got)
+	}
+	stored, err := fixture.repository.GetCommand(ctx, command.ID)
+	if err != nil || stored.Status != devices.CommandStatusRequested || !reflect.DeepEqual(stored, command) {
+		t.Fatalf("command after failed commit = %#v, %v, want %#v", stored, err, command)
 	}
 }
 

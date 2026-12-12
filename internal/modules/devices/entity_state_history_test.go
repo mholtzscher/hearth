@@ -85,35 +85,49 @@ func TestListEntityStateHistoryDefaultsFilterAndDistinguishesUnknownParent(t *te
 func TestListEntityStateHistoryReturnsOwnedValues(t *testing.T) {
 	t.Parallel()
 	sourceUpdatedAt := time.Date(2026, 8, 25, 10, 0, 0, 0, time.UTC)
-	rejection := RejectionInvalidValue
+	observedAt := sourceUpdatedAt.Add(time.Second)
 	repository := newReadRepository()
 	repository.entity = EntityWithState{Entity: Entity{ID: commandTestEntityID}}
-	repository.historyPage = Page[EntityStateHistoryEntry]{
-		Items: []EntityStateHistoryEntry{{
-			ObservationID: "obs_01890f47-7a6b-7c4d-8e9f-0123456789a1", Value: Value(`true`),
-			Disposition: DispositionApplied, Rejection: nil,
-			AdapterReceivedAt: sourceUpdatedAt, SourceUpdatedAt: &sourceUpdatedAt,
-			ObservedAt: sourceUpdatedAt, ReceiveOrder: 3,
-		}},
-		HasMore: true,
-	}
 	service := newTestService(repository, nil, nil, Dependencies{})
+	read := func(filter EntityStateHistoryFilter, entry EntityStateHistoryEntry) *EntityStateHistoryEntry {
+		t.Helper()
+		repository.historyPage = Page[EntityStateHistoryEntry]{Items: []EntityStateHistoryEntry{entry}, HasMore: true}
+		page, err := service.ListEntityStateHistory(t.Context(), ListEntityStateHistoryParams{
+			EntityID: commandTestEntityID, Filter: filter, Limit: 1,
+		})
+		if err != nil || !page.HasMore || len(page.Items) != 1 || repository.historyParams.Filter != filter {
+			t.Fatalf("filter %q: history page = %#v, error = %v", filter, page, err)
+		}
+		return &page.Items[0]
+	}
 
-	page, err := service.ListEntityStateHistory(context.Background(), ListEntityStateHistoryParams{
-		EntityID: commandTestEntityID, Filter: EntityStateHistoryFilterRejected, Limit: 1,
+	applied := read(EntityStateHistoryFilterApplied, EntityStateHistoryEntry{
+		ObservationID: "obs_01890f47-7a6b-7c4d-8e9f-0123456789a1", Value: Value(`true`),
+		Disposition: DispositionApplied, SourceUpdatedAt: new(sourceUpdatedAt),
+		AdapterReceivedAt: observedAt, ObservedAt: observedAt, ReceiveOrder: 3,
 	})
-	if err != nil {
-		t.Fatal(err)
+	if string(applied.Value) != "true" || applied.Rejection != nil ||
+		applied.SourceUpdatedAt == nil || !applied.SourceUpdatedAt.Equal(sourceUpdatedAt) {
+		t.Fatalf("applied entry = %#v", applied)
 	}
-	if !page.HasMore || repository.historyParams.Filter != EntityStateHistoryFilterRejected {
-		t.Fatalf("history page = %#v", page)
+	applied.Value[0] = 'f'
+	applied.Rejection = new(RejectionInvalidValue)
+	*applied.SourceUpdatedAt = time.Time{}
+	stored := repository.historyPage.Items[0]
+	if string(stored.Value) != "true" || stored.Rejection != nil || !stored.SourceUpdatedAt.Equal(sourceUpdatedAt) {
+		t.Fatal("applied entry aliases repository data")
 	}
-	page.Items[0].Value[0] = 'f'
-	*page.Items[0].SourceUpdatedAt = time.Time{}
-	page.Items[0].Rejection = &rejection
-	if string(repository.historyPage.Items[0].Value) != "true" ||
-		repository.historyPage.Items[0].Rejection != nil ||
-		!repository.historyPage.Items[0].SourceUpdatedAt.Equal(sourceUpdatedAt) {
-		t.Fatal("ListEntityStateHistory result aliases repository data")
+
+	rejected := read(EntityStateHistoryFilterRejected, EntityStateHistoryEntry{
+		ObservationID: "obs_01890f47-7a6b-7c4d-8e9f-0123456789a2",
+		Disposition:   DispositionRejected, Rejection: new(RejectionInvalidValue),
+		AdapterReceivedAt: observedAt, ObservedAt: observedAt, ReceiveOrder: 2,
+	})
+	if rejected.Value != nil || rejected.Rejection == nil || *rejected.Rejection != RejectionInvalidValue {
+		t.Fatalf("rejected entry = %#v", rejected)
+	}
+	*rejected.Rejection = RejectionWrongAdapter
+	if *repository.historyPage.Items[0].Rejection != RejectionInvalidValue {
+		t.Fatal("rejection aliases repository data")
 	}
 }

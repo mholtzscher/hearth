@@ -216,8 +216,8 @@ func TestObservationRollupFailureRollsBackProjection(t *testing.T) {
 	observation := newObservation(t, entities.temperature, `22000`, base.Add(time.Minute))
 	if _, err := service.ProjectObservation(
 		context.Background(), "simulator", testRuntimeID, observation, base.Add(time.Minute),
-	); err == nil {
-		t.Fatal("projection should fail when its rollup upsert fails")
+	); err == nil || !strings.Contains(err.Error(), "forced rollup failure") {
+		t.Fatalf("projection error = %v, want forced rollup failure", err)
 	}
 	if after := counts(); after != before {
 		t.Fatalf("failed projection left changes: before %s, after %s", before, after)
@@ -514,7 +514,11 @@ func TestHistoryExactRollupsSurviveOverflowCancellationAndBackfill(t *testing.T)
 	// An overall summary must not derive a saturated time.Duration for the range.
 	query.Range.From = time.Date(1700, 1, 1, 0, 0, 0, 0, time.UTC)
 	query.Bucket = nil
-	if _, err = service.QueryHistory(t.Context(), query); err != nil {
+	result, err := service.QueryHistory(t.Context(), query)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if mean := result.Data.(devices.HistorySummaryResult).Metrics["mean"]; string(mean) != "1.6666666666666666e+307" {
+		t.Fatalf("overall mean = %s, want (1e308 + 0.1) / 6", mean)
 	}
 }

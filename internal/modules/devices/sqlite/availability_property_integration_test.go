@@ -478,12 +478,14 @@ func assertAvailabilityPropertyHistory(
 		if pageErr != nil {
 			t.Fatal(pageErr)
 		}
+		remaining := len(want) - len(paged)
+		if len(page.Items) != min(pageLimit, remaining) || page.HasMore != (remaining > pageLimit) {
+			t.Fatalf("limit %d, %d remaining: got %d transitions, hasMore=%t",
+				pageLimit, remaining, len(page.Items), page.HasMore)
+		}
 		paged = append(paged, page.Items...)
 		if !page.HasMore {
 			break
-		}
-		if len(page.Items) == 0 {
-			t.Fatal("history page has more results but no cursor position")
 		}
 		cursor := page.Items[len(page.Items)-1].ReceiveOrder
 		before = &cursor

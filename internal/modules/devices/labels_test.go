@@ -2,7 +2,9 @@ package devices //nolint:testpackage // Tests share canonical domain identities.
 
 import (
 	"errors"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,13 +53,13 @@ func TestMetadataPatchPreparationCanonicalizesLabelEdits(t *testing.T) {
 		AreaEdit: &AreaEdit{AreaID: &area},
 		TagEdit:  &TagEdit{TagIDs: input},
 	})
-	if err != nil || *prepared.AreaEdit.AreaID != testAreaID ||
-		!reflect.DeepEqual(prepared.TagEdit.TagIDs, []LabelID{testTagA, testTagB}) {
+	wantTags := []LabelID{testTagA, testTagB}
+	if err != nil || *prepared.AreaEdit.AreaID != testAreaID || !slices.Equal(prepared.TagEdit.TagIDs, wantTags) {
 		t.Fatalf("prepared = %#v, %v", prepared, err)
 	}
 	area = "changed"
 	input[0] = "changed"
-	if *prepared.AreaEdit.AreaID != testAreaID || prepared.TagEdit.TagIDs[1] != testTagB {
+	if *prepared.AreaEdit.AreaID != testAreaID || !slices.Equal(prepared.TagEdit.TagIDs, wantTags) {
 		t.Fatal("prepared patch aliases caller memory")
 	}
 	if cleared, clearErr := PrepareDevicePatch(DevicePatch{
@@ -115,10 +117,20 @@ func TestEntitySelectorPreparationIsCanonicalAndBounded(t *testing.T) {
 	for index := range MaxSelectorLabels + 1 {
 		labels = append(labels, LabelID("lbl_01890f47-7a6b-7c4d-8e9f-0123456789"+twoHex(index)))
 	}
+	types := slices.Sorted(maps.Keys(catalog.types))
+	if len(types) < 17 {
+		t.Fatalf("need 17 distinct registered types, got %d", len(types))
+	}
+	withDuplicate := append(slices.Clone(types[:16]), types[0])
+	atLimit, err := PrepareEntitySelector(catalog, EntitySelector{Types: withDuplicate})
+	if err != nil || !slices.Equal(atLimit.Types, types[:16]) {
+		t.Fatalf("selector at type limit = %#v, %v", atLimit, err)
+	}
 	for name, invalid := range map[string]EntitySelector{
-		"bad label":    {Labels: []LabelID{"kitchen"}},
-		"too many":     {Labels: labels},
-		"unknown type": {Types: []EntityTypeID{"hearth.unknown/v1"}},
+		"bad label":       {Labels: []LabelID{"kitchen"}},
+		"too many labels": {Labels: labels},
+		"too many types":  {Types: types[:17]},
+		"unknown type":    {Types: []EntityTypeID{"hearth.unknown/v1"}},
 	} {
 		if _, err = PrepareEntitySelector(catalog, invalid); !errors.Is(err, ErrInvalidEntitySelector) {
 			t.Fatalf("%s = %v", name, err)

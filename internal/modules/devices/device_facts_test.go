@@ -54,26 +54,13 @@ func TestDeviceFactFamiliesMatchEmbeddedSchemas(t *testing.T) {
 // translation table.
 func TestDeviceFactFamilyVocabularyMatchesWireFamilies(t *testing.T) {
 	t.Parallel()
-	assertSameStringSet(
-		t,
-		"Device Fact families",
-		[]string{
-			string(devices.DeviceFactFamilyObservation),
-			string(devices.DeviceFactFamilyEntityEvent),
-		},
-		[]string{
-			string(natswire.DeviceFactFamilyObservation),
-			string(natswire.DeviceFactFamilyEntityEvent),
-		},
-	)
-	for _, family := range []devices.DeviceFactFamily{
-		devices.DeviceFactFamilyObservation,
-		devices.DeviceFactFamilyEntityEvent,
-	} {
-		schemaID := "urn:hearth:schema:" + string(family) + "-fact:v1"
-		if _, ok := contractsv1.SchemaFiles()[schemaID]; !ok {
-			t.Fatalf("domain family %q has no embedded fact schema %q", family, schemaID)
-		}
+	observation := devices.ObservationFact{}.DeviceFactFamily()
+	if string(observation) != string(natswire.DeviceFactFamilyObservation) {
+		t.Fatalf("Observation family = %q, want %q", observation, natswire.DeviceFactFamilyObservation)
+	}
+	event := devices.EntityEventFact{}.DeviceFactFamily()
+	if string(event) != string(natswire.DeviceFactFamilyEntityEvent) {
+		t.Fatalf("Entity Event family = %q, want %q", event, natswire.DeviceFactFamilyEntityEvent)
 	}
 }
 

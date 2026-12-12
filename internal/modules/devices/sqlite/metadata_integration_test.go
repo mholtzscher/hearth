@@ -5,20 +5,18 @@ package sqlite //nolint:testpackage // Real persistence tests share registration
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/pressly/goose/v3"
-
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	automationssqlite "github.com/mholtzscher/hearth/internal/modules/automations/sqlite"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	platformdb "github.com/mholtzscher/hearth/internal/platform/db"
+	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 )
 
 //nolint:gocognit // Ordered lifecycle scenario protects persistence across registration and reopen.
@@ -387,48 +385,22 @@ func TestDirectMetadataBoundaryNormalizesAndRejectsInvalidInput(t *testing.T) {
 	}
 }
 
-//nolint:gocognit // Ordered Down/Up journey checks retained registration, State, and name overrides together.
 func TestNameOverrideMigrationDownUpPreservesAdapterMetadata(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// Keep this reversible migration test below the backup-only revision cutover.
-	database, err := platformdb.Open(ctx, filepath.Join(t.TempDir(), "hearth.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
-	provider, err := goose.NewProvider(goose.DialectSQLite3, database, os.DirFS("../../../platform/db/migrations"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = provider.UpTo(ctx, 20); err != nil {
-		t.Fatal(err)
-	}
-	// Current projection code also records yes/no State changes, a table that
-	// migration 31 adds, and current reads attach Labels, which migration 34
-	// adds; claims read the retirement marker migration 35 adds; create all so
-	// this version-20 fixture can project and read.
-	for _, later := range []string{"00031_state_changes.sql", "00034_labels.sql", "00035_adapter_retirement.sql"} {
-		changes, readErr := os.ReadFile("../../../platform/db/migrations/" + later)
-		if readErr != nil {
-			t.Fatal(readErr)
-		}
-		changesUp, _, _ := strings.Cut(string(changes), "-- +goose Down")
-		if _, err = database.ExecContext(ctx, changesUp); err != nil {
-			t.Fatal(err)
-		}
-	}
+	source := filepath.Join(t.TempDir(), "source.db")
+	database := openMigratedDatabase(t, source)
 	catalog := firstLightCatalog(t)
 	now := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
 	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
-	if err = adapterRepository(repository).ClaimAdapterRuntime(ctx, testAdapterClaim("simulator", now)); err != nil {
+	if err := adapterRepository(repository).ClaimAdapterRuntime(ctx, testAdapterClaim("simulator", now)); err != nil {
 		t.Fatal(err)
 	}
 	applyPendingAdapterHealth(t, repository)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{Now: func() time.Time { return now }})
 	binding := registerSimulatorLight(t, service)
 	id := binding.Entities[0].EntityID
-	if _, err = service.ProjectObservation(
+	if _, err := service.ProjectObservation(
 		ctx,
 		"simulator",
 		testRuntimeID,
@@ -441,17 +413,12 @@ func TestNameOverrideMigrationDownUpPreservesAdapterMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = provider.DownTo(ctx, 7); err != nil {
+	original, err := repository.GetDevice(ctx, devices.GetDeviceParams{ID: binding.DeviceID, EntityLimit: 100})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = provider.UpTo(ctx, 20); err != nil {
-		t.Fatal(err)
-	}
-	if err = adapterRepository(repository).QueueCurrentHealthSnapshots(ctx, now); err != nil {
-		t.Fatal(err)
-	}
-	applyPendingAdapterHealth(t, repository)
-	after, err := repository.GetEntity(ctx, id)
+	upgraded := roundTripNameOverrides(t, source, now, id, "")
+	after, err := upgraded.GetEntity(ctx, id)
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("populated v7 upgrade = %#v, %v", after, err)
 	}
@@ -470,22 +437,106 @@ func TestNameOverrideMigrationDownUpPreservesAdapterMetadata(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
+	upgraded = roundTripNameOverrides(t, source, now, id, name)
+	after, err = upgraded.GetEntity(ctx, id)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("downgrade loss policy = %#v, %v", after, err)
+	}
+	aggregate, err := upgraded.GetDevice(ctx, devices.GetDeviceParams{ID: binding.DeviceID, EntityLimit: 100})
+	if err != nil || aggregate.Device.NameOverride != nil || aggregate.Device.Name != aggregate.Device.AdapterName ||
+		aggregate.Device.Name != original.Device.AdapterName {
+		t.Fatalf("Device after downgrade = %#v, %v", aggregate, err)
+	}
+}
+
+func roundTripNameOverrides(
+	t *testing.T, source string, now time.Time, id devices.EntityID, override string,
+) *DeviceRepository {
+	t.Helper()
+	ctx := t.Context()
+	database := dbtest.OpenAtVersion(t, filepath.Join(t.TempDir(), "historical.db"), 20)
+	// Copy the registration and Observation as v20 stored them. The runtime
+	// and its Adapter reference each other, so load both in one transaction.
+	if _, err := database.ExecContext(ctx, "ATTACH DATABASE ? AS fixture", source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.ExecContext(ctx, `
+		BEGIN;
+		PRAGMA defer_foreign_keys = ON;
+		INSERT INTO adapter_instances
+			SELECT adapter_id, active_runtime_id, health_runtime_id, health_status, health_reason_code,
+			       health_source, health_since, health_evidence_at, health_source_observed_at
+			FROM fixture.adapter_instances;
+		INSERT INTO adapter_runtimes
+			SELECT runtime_id, adapter_id, software_name, software_version, claimed_at, last_heartbeat_at,
+			       lease_expires_at, ended_at, end_reason
+			FROM fixture.adapter_runtimes;
+		INSERT INTO devices SELECT id, kind, name, created_at, updated_at, name_override FROM fixture.devices;
+		INSERT INTO entities
+			SELECT id, device_id, name, type_id, support_json, created_at, updated_at, enabled, name_override
+			FROM fixture.entities;
+		INSERT INTO adapter_bindings
+			SELECT adapter_id, binding_key, device_id, external_device_id, created_at, updated_at
+			FROM fixture.adapter_bindings;
+		INSERT INTO adapter_entity_mappings
+			SELECT adapter_id, binding_key, entity_key, entity_id, external_entity_id, created_at, updated_at
+			FROM fixture.adapter_entity_mappings;
+		INSERT INTO observations
+			SELECT receive_order, observation_id, adapter_id, runtime_id, entity_id, disposition, rejection_code,
+			       state_value_json, adapter_received_at, source_updated_at, observed_at
+			FROM fixture.observations;
+		INSERT INTO entity_states
+			SELECT entity_id, observation_id, value_json, adapter_received_at, source_updated_at, observed_at, receive_order
+			FROM fixture.entity_states;
+		INSERT INTO adapter_health_heads
+			SELECT adapter_id, revision, snapshot_json, traceparent, tracestate
+			FROM fixture.adapter_health_heads;
+		INSERT INTO device_adapter_health_projection
+			SELECT adapter_id, revision, snapshot_json, last_message_id, applied_at
+			FROM fixture.device_adapter_health_projection;
+		INSERT INTO health_transitions
+			SELECT receive_order, resource_kind, adapter_id, entity_id, runtime_id, status, source,
+			       reason_code, source_observed_at, observed_at, source_health_revision, source_health_update_id
+			FROM fixture.health_transitions;
+		INSERT INTO entity_availability_effective
+			SELECT entity_id, status, source, reason_code, current_since, evidence_at,
+			       source_observed_at, latest_transition_receive_order
+			FROM fixture.entity_availability_effective;
+		COMMIT;
+		DETACH DATABASE fixture;`); err != nil {
+		t.Fatal(err)
+	}
+	checkOverrides := func(want string) {
+		t.Helper()
+		var entity, device string
+		err := database.QueryRowContext(ctx, `
+			SELECT COALESCE(e.name_override, ''), COALESCE(d.name_override, '')
+			FROM entity_read_projection e JOIN devices d ON d.id = e.device_id
+			WHERE e.id = ? AND e.value_json = 'true'`, id).Scan(&entity, &device)
+		if err != nil || entity != want || device != want {
+			t.Fatalf("v20 Entity and Device overrides = %q, %q, %v; want %q", entity, device, err, want)
+		}
+	}
+	checkOverrides(override)
+	provider, err := platformdb.NewMigrationProvider(database)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err = provider.DownTo(ctx, 7); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = provider.UpTo(ctx, 20); err != nil {
 		t.Fatal(err)
 	}
+	checkOverrides("")
+	// Only advance past the backup-only cutover for current health and Label reads.
+	if _, err = provider.Up(ctx); err != nil {
+		t.Fatal(err)
+	}
+	repository := NewDeviceRepository(database, firstLightCatalog(t), devices.DiscardCommandCompleted)
 	if err = adapterRepository(repository).QueueCurrentHealthSnapshots(ctx, now); err != nil {
 		t.Fatal(err)
 	}
 	applyPendingAdapterHealth(t, repository)
-	after, err = repository.GetEntity(ctx, id)
-	if err != nil || !reflect.DeepEqual(before, after) {
-		t.Fatalf("downgrade loss policy = %#v, %v", after, err)
-	}
-	aggregate, err := repository.GetDevice(ctx, devices.GetDeviceParams{ID: binding.DeviceID, EntityLimit: 100})
-	if err != nil || aggregate.Device.NameOverride != nil || aggregate.Device.Name != aggregate.Device.AdapterName {
-		t.Fatalf("Device after downgrade = %#v, %v", aggregate, err)
-	}
+	return repository
 }

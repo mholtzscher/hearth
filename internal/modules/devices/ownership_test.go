@@ -19,6 +19,7 @@ func testAdapterRuntime(adapterID string) adapters.RuntimeID {
 }
 
 type ownedMappingRepositoryStub struct {
+	lookupID string
 	instance adapters.AdapterInstance
 	getErr   error
 	page     Page[OwnedMapping]
@@ -29,8 +30,9 @@ type ownedMappingRepositoryStub struct {
 
 func (repository *ownedMappingRepositoryStub) GetAdapter(
 	_ context.Context,
-	_ string,
+	adapterID string,
 ) (adapters.AdapterInstance, error) {
+	repository.lookupID = adapterID
 	repository.calls = append(repository.calls, "get")
 	return repository.instance, repository.getErr
 }
@@ -178,6 +180,9 @@ func TestListOwnedMappingsVerifiesRuntimeThenScopesAndCopiesRepositoryPage(t *te
 		t.Fatalf("repository calls = %v", repository.calls)
 	}
 	wantParams := ListOwnedMappingsParams{AdapterID: "zigbee2mqtt", After: position, Limit: 200}
+	if repository.lookupID != wantParams.AdapterID {
+		t.Fatalf("runtime lookup Adapter ID = %q, want %q", repository.lookupID, wantParams.AdapterID)
+	}
 	if !reflect.DeepEqual(repository.params, wantParams) {
 		t.Fatalf("repository params = %#v, want %#v", repository.params, wantParams)
 	}

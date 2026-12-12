@@ -12,14 +12,14 @@ import (
 
 func TestForecastPresentationUsesNeutralFieldsAndSharedPolicy(t *testing.T) {
 	t.Parallel()
-	canonical := `{"periods":[{"starts_at":"2026-11-10T12:00:00Z","condition":"clear-day","summary":"Source prediction","temperature":1.6005e1,"apparent_temperature":-40,"precipitation_probability":50.125,"precipitation_rate":2.54,"humidity":70.25,"pressure":1013.2,"wind_speed":3.4,"wind_gust":5,"wind_direction":180,"cloud_cover":10,"uv_index":2},{"starts_at":"2026-11-10T13:00:00Z"}]}`
+	canonical := `{"periods":[{"starts_at":"2026-11-10T12:00:00Z","condition":"clear-day","summary":"Source prediction","temperature":1.6005e1,"apparent_temperature":10,"precipitation_probability":50.125,"precipitation_rate":2.54,"humidity":70.25,"pressure":1013.2,"wind_speed":3.4,"wind_gust":5,"wind_direction":180,"cloud_cover":10,"uv_index":2},{"starts_at":"2026-11-10T13:00:00Z"}]}`
 	for _, test := range []struct {
-		system                             household.UnitSystem
-		temperature, rate, pressure, speed float64
-		unit                               string
+		system                                             household.UnitSystem
+		temperature, apparent, rate, pressure, speed, gust float64
+		unit                                               string
 	}{
-		{household.UnitSystemUS, 60.809, 0.1, 29.919866023257644, 7.605583392984967, "[degF]"},
-		{household.UnitSystemMetric, 16.005, 2.54, 1013.2, 3.4, "Cel"},
+		{household.UnitSystemUS, 60.809, 50, 0.1, 29.919866023257644, 7.605583392984967, 11.184681460272012, "[degF]"},
+		{household.UnitSystemMetric, 16.005, 10, 2.54, 1013.2, 3.4, 5, "Cel"},
 	} {
 		t.Run(string(test.system), func(t *testing.T) {
 			t.Parallel()
@@ -32,9 +32,9 @@ func TestForecastPresentationUsesNeutralFieldsAndSharedPolicy(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal(result.State.Value, &state))
 			for field, want := range map[string]float64{
-				"temperature": test.temperature, "apparent_temperature": -40,
+				"temperature": test.temperature, "apparent_temperature": test.apparent,
 				"precipitation_rate": test.rate, "pressure": test.pressure,
-				"wind_speed": test.speed, "precipitation_probability": 50.125,
+				"wind_speed": test.speed, "wind_gust": test.gust, "precipitation_probability": 50.125,
 				"humidity": 70.25, "wind_direction": 180, "cloud_cover": 10, "uv_index": 2,
 			} {
 				var value float64

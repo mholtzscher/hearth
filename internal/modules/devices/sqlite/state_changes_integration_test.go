@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,7 +67,12 @@ func TestStateChangesRecordOnlyChangedYesNoAndTextFields(t *testing.T) {
 	entities := registerRollupEntities(t, service)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	seedRollupReports(t, service, entities, base)
-	// A brightness-only style change: power stays true, so nothing is recorded.
+	// A coordinate change applies new State without changing /active.
+	colorChange := projectRollupReport(t, service, entities.color,
+		`{"active":true,"x":3125,"y":3291}`, base.Add(75*time.Second))
+	if colorChange.Disposition != devices.DispositionApplied {
+		t.Fatalf("coordinate change disposition = %s, want applied", colorChange.Disposition)
+	}
 	projectRollupReport(t, service, entities.power, `true`, base.Add(80*time.Second))
 	projectRollupReport(t, service, entities.power, `false`, base.Add(90*time.Second))
 	// A duplicate Observation returns before its insert and records nothing.
@@ -106,13 +112,17 @@ func TestStateChangeFailureRollsBackProjection(t *testing.T) {
 	service := openHistoryService(t, database)
 	entities := registerRollupEntities(t, service)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
-	projectRollupReport(t, service, entities.power, `true`, base)
+	projectRollupReport(t, service, entities.color, `{"active":true,"x":3127,"y":3290}`, base)
+	beforeCells := storedRollupCells(t, database)
+	if len(beforeCells) == 0 {
+		t.Fatal("initial color report recorded no rollups")
+	}
 	counts := func() string {
 		var observations, facts, changes int
 		var state string
 		if err := database.QueryRow(`SELECT (SELECT count(*) FROM observations),
 			(SELECT count(*) FROM device_facts_outbox), (SELECT count(*) FROM state_changes),
-			(SELECT value_json FROM entity_states WHERE entity_id = ?)`, entities.power,
+			(SELECT value_json FROM entity_states WHERE entity_id = ?)`, entities.color,
 		).Scan(&observations, &facts, &changes, &state); err != nil {
 			t.Fatal(err)
 		}
@@ -123,11 +133,14 @@ func TestStateChangeFailureRollsBackProjection(t *testing.T) {
 		BEGIN SELECT RAISE(ABORT, 'forced state change failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	observation := newObservation(t, entities.power, `false`, base.Add(time.Minute))
+	observation := newObservation(t, entities.color, `{"active":false,"x":3125,"y":3291}`, base.Add(time.Minute))
 	if _, err := service.ProjectObservation(
 		context.Background(), "simulator", testRuntimeID, observation, base.Add(time.Minute),
-	); err == nil {
-		t.Fatal("projection should fail when its state change insert fails")
+	); err == nil || !strings.Contains(err.Error(), "forced state change failure") {
+		t.Fatalf("projection error = %v, want forced state change failure", err)
+	}
+	if after := storedRollupCells(t, database); !slices.Equal(after, beforeCells) {
+		t.Fatalf("failed projection changed rollups: before %+v, after %+v", beforeCells, after)
 	}
 	if after := counts(); after != before {
 		t.Fatalf("failed projection left changes: before %s, after %s", before, after)
@@ -194,13 +207,25 @@ func TestPruneHistoryKeepsEachFieldsNewestChangeAtOrBeforeCutoff(t *testing.T) {
 		projectRollupReport(t, service, entities.power, value, base.Add(time.Duration(i-2)*time.Minute))
 	}
 	projectRollupReport(t, service, entities.power, `false`, base.Add(30*time.Minute))
-	// Cutoff = base: the change at base-1m is the newest at or before it.
+	// The power seed is exactly at cutoff. Both setting fields have earlier
+	// seeds, with receive order breaking the tie between reports.
+	tied := base.Add(-time.Minute)
+	projectRollupReport(t, service, entities.setting, `{"mode":"value","value":250}`, tied)
+	projectRollupReport(t, service, entities.setting, `{"mode":"choice","choice":"previous"}`, tied)
 	if err := service.PruneHistory(t.Context(), base.Add(devices.MinimumObservationRetention)); err != nil {
 		t.Fatal(err)
 	}
 	power := string(entities.power)
 	got := changeSummary(storedStateChanges(t, database))
-	if want := []string{power + ` "" 12:00:00=true`, power + ` "" 12:30:00=false`}; !slices.Equal(got, want) {
+	setting := string(entities.setting)
+	want := []string{
+		power + ` "" 12:00:00=true`,
+		power + ` "" 12:30:00=false`,
+		setting + ` "/choice" 11:59:00="previous"`,
+		setting + ` "/mode" 11:59:00="choice"`,
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
 		t.Fatalf("after prune = %q, want %q", got, want)
 	}
 
@@ -235,34 +260,37 @@ func TestReadStateChangesRejectsUnsupportedReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	tests := []struct {
-		name string
-		read devices.StateChangeRead
-		want string
+		name  string
+		read  devices.StateChangeRead
+		code  string
+		field string
 	}{
 		{
 			"numeric field",
 			devices.StateChangeRead{EntityID: entities.temperature, Range: window, Limit: 10},
-			"invalid_query",
+			"invalid_query", "select_field",
 		},
 		{"text field in a summary", devices.StateChangeRead{
 			EntityID: entities.setting, Field: "/mode", Range: window, Boolean: true, Limit: 10,
-		}, "value_type"},
-		{"too many changes", devices.StateChangeRead{EntityID: entities.power, Range: window, Limit: 2}, "query_limit"},
-		{"unknown entity", devices.StateChangeRead{EntityID: missing, Range: window, Limit: 10}, ""},
+		}, "value_type", "select_field"},
+		{"too many changes", devices.StateChangeRead{
+			EntityID: entities.power, Range: window, Limit: 2,
+		}, "query_limit", "range"},
+		{"unknown entity", devices.StateChangeRead{EntityID: missing, Range: window, Limit: 10}, "", ""},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			_, readErr := repository.ReadStateChanges(t.Context(), test.read)
-			if test.want == "" {
+			if test.code == "" {
 				if !errors.Is(readErr, devices.ErrEntityNotFound) {
 					t.Fatalf("error = %v, want ErrEntityNotFound", readErr)
 				}
 				return
 			}
 			var failure *devices.HistoryQueryError
-			if !errors.As(readErr, &failure) || failure.Code != test.want {
-				t.Fatalf("error = %v, want %s", readErr, test.want)
+			if !errors.As(readErr, &failure) || failure.Code != test.code || failure.Field != test.field {
+				t.Fatalf("error = %v, want code %q and field %q", readErr, test.code, test.field)
 			}
 		})
 	}

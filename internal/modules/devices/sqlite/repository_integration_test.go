@@ -9,8 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
+
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
@@ -279,10 +283,16 @@ func TestRegistrationRejectsExternalIDTransfersIndependentOfOrder(t *testing.T) 
 		devices.Dependencies{},
 	)
 	original := multiEntityRegistration()
-	if _, err := service.Register(
+	binding, err := service.Register(
 		ctx, "zigbee2mqtt", testAdapterRuntime("zigbee2mqtt"), original,
-	); err != nil {
+	)
+	if err != nil {
 		t.Fatal(err)
+	}
+
+	entityIDs := make(map[string]devices.EntityID, len(binding.Entities))
+	for _, entity := range binding.Entities {
+		entityIDs[entity.Key] = entity.EntityID
 	}
 
 	swap := multiEntityRegistration()
@@ -306,15 +316,31 @@ func TestRegistrationRejectsExternalIDTransfersIndependentOfOrder(t *testing.T) 
 			},
 		},
 	} {
-		_, err := service.Register(
+		_, registerErr := service.Register(
 			ctx, "zigbee2mqtt", testAdapterRuntime("zigbee2mqtt"), registration,
 		)
-		assertRegistrationRejection(t, err, devices.RegistrationIdentityConflict)
+		assertRegistrationRejection(t, registerErr, devices.RegistrationIdentityConflict)
+		assertTableCount(t, database, "adapter_entity_mappings", len(original.Entities))
+		for _, entity := range original.Entities {
+			var entityID devices.EntityID
+			var externalID string
+			if scanErr := database.QueryRowContext(ctx, `
+				SELECT entity_id, external_entity_id FROM adapter_entity_mappings
+				WHERE adapter_id = ? AND binding_key = ? AND entity_key = ?`,
+				"zigbee2mqtt", original.BindingKey, entity.Key,
+			).Scan(&entityID, &externalID); scanErr != nil {
+				t.Fatal(scanErr)
+			}
+			if entityID != entityIDs[entity.Key] || externalID != entity.ExternalID {
+				t.Fatalf("mapping %q = (%q, %q), want (%q, %q)",
+					entity.Key, entityID, externalID, entityIDs[entity.Key], entity.ExternalID)
+			}
+		}
 	}
 	assertCounts(t, database, 1, 2)
 	var deviceName string
-	if err := database.QueryRowContext(ctx, "SELECT name FROM devices").Scan(&deviceName); err != nil {
-		t.Fatal(err)
+	if scanErr := database.QueryRowContext(ctx, "SELECT name FROM devices").Scan(&deviceName); scanErr != nil {
+		t.Fatal(scanErr)
 	}
 	if deviceName != original.Device.Name {
 		t.Fatalf("failed identity reconciliation changed device name to %q", deviceName)
@@ -374,19 +400,23 @@ func TestRegistrationRollsBackWhenLaterEntityWriteFails(t *testing.T) {
 		},
 	)
 
-	if _, err := service.Register(
-		ctx, "zigbee2mqtt", testAdapterRuntime("zigbee2mqtt"), multiEntityRegistration(),
-	); err == nil {
-		t.Fatal("registration unexpectedly succeeded with duplicate generated Entity IDs")
+	_, err := service.Register(ctx, "zigbee2mqtt", testAdapterRuntime("zigbee2mqtt"), multiEntityRegistration())
+	var sqliteErr *sqlite.Error
+	if !errors.As(err, &sqliteErr) || sqliteErr.Code() != sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY {
+		t.Fatalf("duplicate generated Entity IDs: got %v, want SQLite primary key constraint", err)
 	}
-	for _, table := range []string{"devices", "entities", "adapter_bindings", "adapter_entity_mappings"} {
-		var count int
-		if err := database.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		if count != 0 {
-			t.Fatalf("%s count = %d after rollback", table, count)
-		}
+	for _, table := range []string{
+		"devices", "entities", "adapter_bindings", "adapter_entity_mappings", "entity_availability_effective",
+	} {
+		assertTableCount(t, database, table, 0)
+	}
+	var transitions int
+	if scanErr := database.QueryRowContext(ctx, "SELECT count(*) FROM health_transitions WHERE resource_kind = 'entity'").
+		Scan(&transitions); scanErr != nil {
+		t.Fatal(scanErr)
+	}
+	if transitions != 0 {
+		t.Fatalf("entity transitions after rollback = %d", transitions)
 	}
 }
 
@@ -495,27 +525,32 @@ func TestConcurrentRegistrationReturnsOneBinding(t *testing.T) {
 		devices.Dependencies{},
 	)
 	const attempts = 8
-	results := make(chan devices.Binding, attempts)
-	errors := make(chan error, attempts)
-	for range attempts {
-		go func() {
-			binding, err := service.Register(
+	var results [attempts]struct {
+		binding devices.Binding
+		err     error
+	}
+	start := make(chan struct{})
+	var ready, workers sync.WaitGroup
+	ready.Add(attempts)
+	for i := range results {
+		workers.Go(func() {
+			ready.Done()
+			<-start
+			results[i].binding, results[i].err = service.Register(
 				ctx, "zigbee2mqtt", testAdapterRuntime("zigbee2mqtt"), multiEntityRegistration(),
 			)
-			results <- binding
-			errors <- err
-		}()
+		})
 	}
-	var first devices.Binding
-	for index := range attempts {
-		if err := <-errors; err != nil {
-			t.Fatal(err)
+	ready.Wait()
+	close(start)
+	workers.Wait()
+
+	first := results[0].binding
+	for i, result := range results {
+		if result.err != nil {
+			t.Fatalf("registration %d: %v", i, result.err)
 		}
-		binding := <-results
-		if index == 0 {
-			first = binding
-			continue
-		}
+		binding := result.binding
 		if binding.DeviceID != first.DeviceID || len(binding.Entities) != 2 ||
 			binding.Entities[0].EntityID != first.Entities[0].EntityID ||
 			binding.Entities[1].EntityID != first.Entities[1].EntityID {
@@ -650,6 +685,10 @@ func TestRegistrationInitialEnablementAndRetryPreservesCurrentValue(t *testing.T
 	if !retried.Entities[0].Enabled || retried.Entities[0].EntityID != binding.Entities[0].EntityID {
 		t.Fatalf("retried binding = %#v", retried.Entities[0])
 	}
+	view, err = service.GetEntity(ctx, binding.Entities[0].EntityID)
+	if err != nil || !view.Entity.Enabled || view.Entity.ID != binding.Entities[0].EntityID {
+		t.Fatalf("persisted Entity after retry = %#v, %v", view.Entity, err)
+	}
 }
 
 func TestSetEntityEnabledIsIdempotentAndOwnerScoped(t *testing.T) {
@@ -711,6 +750,15 @@ func TestSetEntityEnabledIsIdempotentAndOwnerScoped(t *testing.T) {
 	) {
 		t.Fatalf("wrong owner error = %v", enableErr)
 	}
+	var enabled bool
+	var afterRejection string
+	if scanErr := database.QueryRowContext(ctx, "SELECT enabled, updated_at FROM entities WHERE id = ?", entityID).
+		Scan(&enabled, &afterRejection); scanErr != nil {
+		t.Fatal(scanErr)
+	}
+	if enabled || afterRejection != disabledAt {
+		t.Fatalf("after rejection: enabled=%t updated_at=%q, want false, %q", enabled, afterRejection, disabledAt)
+	}
 	unknown, entityIDErr := devices.NewEntityID()
 	if entityIDErr != nil {
 		t.Fatal(entityIDErr)
@@ -749,6 +797,8 @@ func TestRegistrationAndEnablementFenceStaleRuntimeBeforeWriting(t *testing.T) {
 	}
 	applyPendingAdapterHealth(t, repository)
 
+	beforeDevice := registrationTableSnapshot(t, database, "devices")
+	beforeEntity := registrationTableSnapshot(t, database, "entities")
 	registration.Device.Name = "must not be stored"
 	registration.Entities[0].Name = "must not be stored"
 	now = now.Add(3 * time.Second)
@@ -756,6 +806,21 @@ func TestRegistrationAndEnablementFenceStaleRuntimeBeforeWriting(t *testing.T) {
 		ctx, "simulator", testRuntimeID, registration,
 	); !errors.Is(registerErr, adapters.ErrRuntimeFenced) {
 		t.Fatalf("stale registration error = %v", registerErr)
+	}
+	if _, registerErr := repository.RegisterBinding(ctx, devices.RegisterBindingParams{
+		AdapterID: "simulator", RuntimeID: testRuntimeID, BindingKey: registration.BindingKey,
+		DeviceID: binding.DeviceID, Device: registration.Device, UpdatedAt: now,
+		Entities: []devices.RegisterEntityParams{{
+			EntityID: binding.Entities[0].EntityID, Entity: registration.Entities[0],
+		}},
+	}); !errors.Is(registerErr, adapters.ErrRuntimeFenced) {
+		t.Fatalf("stale repository registration error = %v", registerErr)
+	}
+	if after := registrationTableSnapshot(t, database, "devices"); after != beforeDevice {
+		t.Fatalf("stale registration changed Device: before=%s after=%s", beforeDevice, after)
+	}
+	if after := registrationTableSnapshot(t, database, "entities"); after != beforeEntity {
+		t.Fatalf("stale registration changed Entity: before=%s after=%s", beforeEntity, after)
 	}
 	if _, enableErr := service.SetOwnedEntityEnabled(
 		ctx, "simulator", testRuntimeID, binding.Entities[0].EntityID, false,
