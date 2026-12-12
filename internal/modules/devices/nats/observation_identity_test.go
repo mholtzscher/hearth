@@ -3,13 +3,16 @@ package nats //nolint:testpackage // Exercise the package-private observation ha
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
-	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
 
 func TestObservationMessageIdentity(t *testing.T) {
@@ -18,43 +21,41 @@ func TestObservationMessageIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	commandID := testLinkedCommandID
-	otherCommandID := "cmd_01890f47-7a6b-7c4d-8e9f-0123456789ac"
+	example, err := os.ReadFile("../../../../sdk/contracts/v1/testdata/observation-linked.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
-		name      string
-		entityID  string
-		messageID string
-		refresh   *string
-		wantCode  string
+		name     string
+		mutate   func(natsgo.Header, map[string]any)
+		wantCode string
 	}{
-		{"matching command", testEntityID, testObservationID, &commandID, ""},
-		{"different entity", testOtherEntityID, testObservationID, &commandID, "observation_entity_mismatch"},
-		{"different message ID", testEntityID, testSecondObservationID, &commandID, "observation_msg_id_mismatch"},
-		{"different refresh command", testEntityID, testObservationID, &otherCommandID, "observation_causation_mismatch"},
-		{"causation without refresh", testEntityID, testObservationID, nil, "observation_decode_failed"},
+		{"matching command", nil, ""},
+		{"different entity", func(_ natsgo.Header, data map[string]any) {
+			data["entity_id"] = testOtherEntityID
+		}, "observation_entity_mismatch"},
+		{"different message ID", func(headers natsgo.Header, _ map[string]any) {
+			headers.Set(natsgo.MsgIdHdr, testSecondObservationID)
+		}, "observation_msg_id_mismatch"},
+		{"different refresh command", func(_ natsgo.Header, data map[string]any) {
+			data["refresh_for_command_id"] = "cmd_01890f47-7a6b-7c4d-8e9f-0123456789ac"
+		}, "observation_causation_mismatch"},
+		{"causation without refresh", func(_ natsgo.Header, data map[string]any) {
+			delete(data, "refresh_for_command_id")
+		}, "observation_decode_failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			now := time.Now().UTC().Format(time.RFC3339Nano)
-			envelope := natswire.Envelope[observation]{
-				ID: testObservationID, Schema: contractsv1.ObservationSchemaID,
-				EmittedAt: now, CorrelationID: testCorrelationID, CausationID: &commandID,
-				Data: observation{
-					EntityID: tc.entityID, Value: []byte(`true`),
-					AdapterReceivedAt: now, RefreshForCommand: tc.refresh,
-				},
-			}
-			// Marshal directly so the consumer sees the missing refresh field rejected by the schema.
-			payload, encodeErr := json.Marshal(envelope)
-			if encodeErr != nil {
-				t.Fatal(encodeErr)
-			}
-			message := newAckOrderingTestMessage(t, payload, tc.messageID, nil)
+			storedAt := time.Date(2026, 1, 2, 3, 4, 8, 0, time.UTC)
+			message := linkedObservationMessage(t, example, storedAt, tc.mutate)
 			logs, logger := newTestLogSink()
 			var projected []devices.Observation
 			projector := projectorFunc(func(
-				_ context.Context, _ string, _ adapters.RuntimeID, input devices.Observation, _ time.Time,
+				_ context.Context, adapterID string, runtimeID adapters.RuntimeID, input devices.Observation, observedAt time.Time,
 			) (devices.ProjectionResult, error) {
+				if adapterID != "simulator" || runtimeID != testRuntimeID || !observedAt.Equal(storedAt) {
+					t.Errorf("projection route/time = %q %q %v", adapterID, runtimeID, observedAt)
+				}
 				projected = append(projected, input)
 				return devices.ProjectionResult{Disposition: devices.DispositionApplied}, nil
 			})
@@ -72,6 +73,46 @@ func TestObservationMessageIdentity(t *testing.T) {
 	}
 }
 
+func linkedObservationMessage(
+	t *testing.T,
+	example []byte,
+	storedAt time.Time,
+	mutate func(natsgo.Header, map[string]any),
+) *ackOrderingTestMessage {
+	t.Helper()
+	var wire struct {
+		Subject  string          `json:"subject"`
+		Headers  natsgo.Header   `json:"headers"`
+		Envelope json.RawMessage `json:"envelope"`
+	}
+	if err := json.Unmarshal(example, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if mutate != nil {
+		var envelope map[string]any
+		if err := json.Unmarshal(wire.Envelope, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		data, ok := envelope["data"].(map[string]any)
+		if !ok {
+			t.Fatal("missing observation data")
+		}
+		mutate(wire.Headers, data)
+		payload, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire.Envelope = payload
+	}
+	return &ackOrderingTestMessage{
+		metadata: &jetstream.MsgMetadata{Timestamp: storedAt},
+		subject:  wire.Subject,
+		headers:  wire.Headers,
+		data:     wire.Envelope,
+		acked:    make(chan struct{}),
+	}
+}
+
 func requireObservationIdentityOutcome(
 	t *testing.T,
 	logs *lockedTestLogWriter,
@@ -85,6 +126,12 @@ func requireObservationIdentityOutcome(
 			projected[0].EntityID != testEntityID || projected[0].RefreshForCommand == nil ||
 			*projected[0].RefreshForCommand != testLinkedCommandID {
 			t.Fatalf("expected one matching projection, got %#v:\n%s", projected, logs.output())
+		}
+		got := projected[0]
+		if got.CorrelationID != testCorrelationID || string(got.Value) != "true" ||
+			!got.AdapterReceivedAt.Equal(time.Date(2026, 1, 2, 3, 4, 6, 0, time.UTC)) ||
+			got.SourceUpdatedAt == nil || !got.SourceUpdatedAt.Equal(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)) {
+			t.Fatalf("unexpected linked observation: %+v", got)
 		}
 		return
 	}

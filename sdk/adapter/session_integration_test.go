@@ -8,6 +8,9 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"os"
+	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -951,9 +954,13 @@ func TestCommandEvidencePublishesAfterHandlerReturnWithAcceptedMetadata(t *testi
 		SpanID:  trace.SpanID{8, 7, 6, 5, 4, 3, 2, 1},
 	})
 	callerContext := trace.ContextWithSpanContext(context.Background(), callerTrace)
+	sourceUpdatedAt := "2026-01-02T03:04:05Z"
+	started := time.Now().UTC()
 	observationID, publishErr := evidence.PublishObservation(callerContext, Observation{
-		EntityID: testEntityID, Value: json.RawMessage(`true`), AdapterReceivedAt: nowString(),
+		EntityID: testEntityID, Value: json.RawMessage(`true`),
+		AdapterReceivedAt: "2026-01-02T03:04:06Z", SourceUpdatedAt: &sourceUpdatedAt,
 	})
+	finished := time.Now().UTC()
 	if publishErr != nil {
 		t.Fatal(publishErr)
 	}
@@ -971,18 +978,56 @@ func TestCommandEvidencePublishesAfterHandlerReturnWithAcceptedMetadata(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantSubject, err := natswire.ObservationSubject(session.adapterID, session.runtimeID, testEntityID)
-	if err != nil {
+	publishedTrace := trace.SpanContextFromContext(natswire.ExtractTrace(context.Background(), stored.Header))
+	if publishedTrace.TraceID() != sampleSpanContext().TraceID() || response.Data.Status != "accepted" {
+		t.Fatalf("published trace = %v; response = %#v", publishedTrace, response)
+	}
+	emittedAt, err := time.Parse(time.RFC3339Nano, observation.EmittedAt)
+	if err != nil || emittedAt.Before(started) || emittedAt.After(finished) {
+		t.Fatalf("emitted_at = %q outside publish interval [%v, %v]", observation.EmittedAt, started, finished)
+	}
+	requireLinkedObservationWire(t, stored, session.runtimeID, observationID, response, emittedAt)
+}
+
+func requireLinkedObservationWire(
+	t *testing.T,
+	stored *jetstream.RawStreamMsg,
+	runtimeID string,
+	observationID ObservationID,
+	response natswire.Envelope[CommandResponse],
+	emittedAt time.Time,
+) {
+	t.Helper()
+	example, readErr := os.ReadFile("../contracts/v1/testdata/observation-linked.json")
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	// Bind the synthetic v1 example to the session, publish receipt, accepted reply and checked clock.
+	bind := strings.NewReplacer(
+		"run_01890f47-7a6b-7c4d-8e9f-0123456789ab", runtimeID,
+		"obs_01890f47-7a6b-7c4d-8e9f-0123456789ab", string(observationID),
+		"cmd_01890f47-7a6b-7c4d-8e9f-0123456789ab", response.Data.CommandID,
+		"cor_01890f47-7a6b-7c4d-8e9f-0123456789ab", response.CorrelationID,
+		"2026-01-02T03:04:07Z", emittedAt.UTC().Format(time.RFC3339Nano),
+	)
+	var want struct {
+		Subject  string         `json:"subject"`
+		Headers  natsgo.Header  `json:"headers"`
+		Envelope map[string]any `json:"envelope"`
+	}
+	if err := json.Unmarshal([]byte(bind.Replace(string(example))), &want); err != nil {
 		t.Fatal(err)
 	}
-	publishedTrace := trace.SpanContextFromContext(natswire.ExtractTrace(context.Background(), stored.Header))
-	if stored.Subject != wantSubject || stored.Header.Get(natsgo.MsgIdHdr) != string(observationID) ||
-		observation.CausationID == nil || *observation.CausationID != response.Data.CommandID ||
-		observation.CorrelationID != response.CorrelationID ||
-		observation.Data.RefreshForCommand == nil ||
-		*observation.Data.RefreshForCommand != *observation.CausationID ||
-		observation.Data.EntityID != testEntityID || publishedTrace.TraceID() != sampleSpanContext().TraceID() {
-		t.Fatalf("linked observation = %#v; response = %#v", observation, response)
+	if stored.Subject != want.Subject ||
+		!reflect.DeepEqual(stored.Header[natsgo.MsgIdHdr], want.Headers[natsgo.MsgIdHdr]) {
+		t.Errorf("subject/header = %q %v, want %q %v", stored.Subject, stored.Header, want.Subject, want.Headers)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(stored.Data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want.Envelope) {
+		t.Errorf("linked observation = %s, want %#v", stored.Data, want.Envelope)
 	}
 }
 

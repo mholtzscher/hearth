@@ -1,0 +1,20 @@
+{
+  "subject": "hearth.v1.adapter.simulator.runtime.run_01890f47-7a6b-7c4d-8e9f-0123456789ab.observation.ent_01890f47-7a6b-7c4d-8e9f-0123456789ab",
+  "headers": {
+    "Nats-Msg-Id": ["obs_01890f47-7a6b-7c4d-8e9f-0123456789ab"]
+  },
+  "envelope": {
+    "id": "obs_01890f47-7a6b-7c4d-8e9f-0123456789ab",
+    "schema": "urn:hearth:schema:observation:v1",
+    "emitted_at": "2026-01-02T03:04:07Z",
+    "correlation_id": "cor_01890f47-7a6b-7c4d-8e9f-0123456789ab",
+    "causation_id": "cmd_01890f47-7a6b-7c4d-8e9f-0123456789ab",
+    "data": {
+      "entity_id": "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab",
+      "value": true,
+      "adapter_received_at": "2026-01-02T03:04:06Z",
+      "source_updated_at": "2026-01-02T03:04:05Z",
+      "refresh_for_command_id": "cmd_01890f47-7a6b-7c4d-8e9f-0123456789ab"
+    }
+  }
+}
