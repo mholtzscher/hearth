@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
@@ -89,6 +90,11 @@ func TestCommandAdmissionGateRejectsDirectWhileAdmittedDrains(t *testing.T) {
 // through Drain before dependencies tear down.
 func TestDrainJoinsDetachedWorkerAfterCallerCancellation(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testDrainJoinsDetachedWorkerAfterCallerCancellation)
+}
+
+func testDrainJoinsDetachedWorkerAfterCallerCancellation(t *testing.T) {
+	t.Helper()
 	repository := newCommandRepository()
 	dispatched := make(chan CommandRequest, 1)
 	release := make(chan struct{})
@@ -126,10 +132,11 @@ func TestDrainJoinsDetachedWorkerAfterCallerCancellation(t *testing.T) {
 	service.StopAdmission()
 	waited := make(chan error, 1)
 	go func() { waited <- service.Drain(context.Background()) }()
+	synctest.Wait()
 	select {
 	case err := <-waited:
 		t.Fatalf("wait returned while detached worker blocked: %v", err)
-	case <-time.After(50 * time.Millisecond):
+	default:
 	}
 	close(release)
 	select {
@@ -167,6 +174,11 @@ func TestDrainClosesIdleCommandAdmission(t *testing.T) {
 // Canceling Drain must close admission but leave the blocked worker tracked.
 func TestDrainCanceledWaitKeepsWorkers(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testDrainCanceledWaitKeepsWorkers)
+}
+
+func testDrainCanceledWaitKeepsWorkers(t *testing.T) {
+	t.Helper()
 	repository := newCommandRepository()
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -204,7 +216,7 @@ func TestDrainCanceledWaitKeepsWorkers(t *testing.T) {
 	}); !errors.Is(err, ErrCommandUnavailable) {
 		t.Fatalf("Command admission after canceled Drain = %v", err)
 	}
-	// A second drain must still block on the worker.
+	// The virtual deadline can expire only once Drain blocks on the worker.
 	bounded, cancelBounded := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancelBounded()
 	if err := service.Drain(bounded); !errors.Is(err, context.DeadlineExceeded) {

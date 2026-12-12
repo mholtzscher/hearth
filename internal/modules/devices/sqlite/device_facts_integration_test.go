@@ -41,10 +41,7 @@ func TestAcceptedObservationCommitsExactlyOnePendingDeviceFact(t *testing.T) {
 		DeviceFacts: notifier,
 		Now:         func() time.Time { return coreCommitTime },
 	})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := registerSimulatorLight(t, service)
 	entityID := binding.Entities[0].EntityID
 	correlationID, err := devices.NewCorrelationID()
 	if err != nil {
@@ -265,7 +262,7 @@ func TestAcceptedEntityEventCommitsExactlyOnePendingDeviceFact(t *testing.T) {
 // oldest pending facts first, that deleting one published fact leaves the rest
 // in order, and that a repeated or unknown delete is not an error.
 //
-//nolint:gocognit,gocyclo,cyclop // One interleaved enqueue sequence proves shared ordering and deletion together.
+//nolint:gocognit // One interleaved enqueue sequence proves shared ordering and deletion together.
 func TestPendingDeviceFactsKeepOneEnqueueOrderAcrossFamilies(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -278,10 +275,7 @@ func TestPendingDeviceFactsKeepOneEnqueueOrderAcrossFamilies(t *testing.T) {
 		DeviceFacts: notifier,
 		Now:         func() time.Time { return recordedAt },
 	})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := registerSimulatorLight(t, service)
 	powerEntityID := binding.Entities[0].EntityID
 	eventEntityID := registerEntityEventEntity(t, service)
 
@@ -531,10 +525,7 @@ func TestDeviceFactIdentityFailureRollsBackEvidence(t *testing.T) {
 				DeviceFacts: notifier,
 				Now:         func() time.Time { return observedAt },
 			})
-			binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-			if err != nil {
-				t.Fatal(err)
-			}
+			binding := registerSimulatorLight(t, service)
 			entityID := binding.Entities[0].EntityID
 			observation := newFactObservationWithTrace(
 				t, entityID, `true`, commandTestCorrelationID, observedAt, nil, devices.DeviceFactTraceContext{},
@@ -580,15 +571,12 @@ func TestDeviceFactIdentityFailureRollsBackEvidence(t *testing.T) {
 		service := newTestService(repository, nil, catalog, devices.Dependencies{
 			Now: func() time.Time { return observedAt },
 		})
-		binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-		if err != nil {
-			t.Fatal(err)
-		}
+		binding := registerSimulatorLight(t, service)
 		observation := newFactObservationWithTrace(
 			t, binding.Entities[0].EntityID, `true`, commandTestCorrelationID, observedAt, nil,
 			devices.DeviceFactTraceContext{},
 		)
-		_, err = service.ProjectObservation(ctx, "simulator", testRuntimeID, observation, observedAt)
+		_, err := service.ProjectObservation(ctx, "simulator", testRuntimeID, observation, observedAt)
 		if !errors.Is(err, mintErr) {
 			t.Fatalf("projection error = %v, want %v", err, mintErr)
 		}
@@ -613,11 +601,8 @@ func TestCommandLifecycleQueuesNoDeviceFact(t *testing.T) {
 	) (devices.CommandAcceptance, error) {
 		return devices.CommandAcceptance{Accepted: false}, nil
 	}), catalog, devices.Dependencies{DeviceFacts: notifier})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = service.ExecuteCommand(ctx, devices.CommandInput{
+	binding := registerSimulatorLight(t, service)
+	_, err := service.ExecuteCommand(ctx, devices.CommandInput{
 		EntityID: binding.Entities[0].EntityID, OperationName: devices.OperationNameSet,
 		Parameters: devices.CommandParameters(`{"value":true}`),
 	})

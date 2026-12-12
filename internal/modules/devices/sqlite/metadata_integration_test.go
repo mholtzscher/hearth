@@ -209,10 +209,7 @@ func TestMixedMetadataRollbackAndNoDeviceFacts(t *testing.T) {
 	now := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
 	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{Now: func() time.Time { return now }})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := registerSimulatorLight(t, service)
 	id := binding.Entities[0].EntityID
 	automationRepository := automationssqlite.NewAutomationRepository(
 		database,
@@ -344,10 +341,7 @@ func TestDirectMetadataBoundaryNormalizesAndRejectsInvalidInput(t *testing.T) {
 	now := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
 	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{Now: func() time.Time { return now }})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := registerSimulatorLight(t, service)
 	id := binding.Entities[0].EntityID
 	for _, test := range []struct {
 		value, want string
@@ -382,7 +376,7 @@ func TestDirectMetadataBoundaryNormalizesAndRejectsInvalidInput(t *testing.T) {
 			t.Fatalf("name %q = %#v, %v", test.value, view, patchErr)
 		}
 	}
-	if _, err = repository.PatchEntity(
+	if _, err := repository.PatchEntity(
 		ctx,
 		devices.PatchEntityParams{EntityID: id, UpdatedAt: now},
 	); !errors.Is(
@@ -432,10 +426,7 @@ func TestNameOverrideMigrationDownUpPreservesAdapterMetadata(t *testing.T) {
 	}
 	applyPendingAdapterHealth(t, repository)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{Now: func() time.Time { return now }})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := registerSimulatorLight(t, service)
 	id := binding.Entities[0].EntityID
 	if _, err = service.ProjectObservation(
 		ctx,

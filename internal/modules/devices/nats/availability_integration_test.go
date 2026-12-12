@@ -15,7 +15,7 @@ import (
 
 func TestEntityAvailabilityServerMapsAcceptedBatch(t *testing.T) {
 	t.Parallel()
-	_, connection, _ := startJetStream(t)
+	_, connection := startPlainNATS(t)
 	validator, err := contractsv1.Compile()
 	if err != nil {
 		t.Fatal(err)

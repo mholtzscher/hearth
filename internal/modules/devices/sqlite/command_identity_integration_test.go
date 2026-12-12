@@ -152,19 +152,16 @@ func testImmediateTerminalCommandIdentity(t *testing.T, status devices.CommandSt
 	catalog := firstLightCatalog(t)
 	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := registerSimulatorLight(t, service)
 	entityID := binding.Entities[0].EntityID
 	wantErr := devices.ErrEntityDisabled
 	if status == devices.CommandStatusEntityDisabled {
-		if _, err = service.PatchEntity(ctx, entityID, devices.EntityPatch{Enabled: new(false)}); err != nil {
+		if _, err := service.PatchEntity(ctx, entityID, devices.EntityPatch{Enabled: new(false)}); err != nil {
 			t.Fatal(err)
 		}
 	} else {
 		wantErr = adapters.ErrAdapterUnhealthy
-		if err = adapterRepository(repository).ReleaseAdapterRuntime(ctx, adapters.ReleaseRuntimeWrite{
+		if err := adapterRepository(repository).ReleaseAdapterRuntime(ctx, adapters.ReleaseRuntimeWrite{
 			AdapterID: "simulator", RuntimeID: testRuntimeID, ReleasedAt: time.Now().UTC(),
 		}); err != nil {
 			t.Fatal(err)
@@ -176,7 +173,7 @@ func testImmediateTerminalCommandIdentity(t *testing.T, status devices.CommandSt
 		Parameters: devices.CommandParameters(`{"value":true}`)}
 	// Validation ignores temporary control eligibility and never generates IDs or reads the clock.
 	validationService := newTestService(repository, nil, catalog, commandValidationDependencies())
-	if _, err = validationService.ValidateCommand(ctx, input); err != nil {
+	if _, err := validationService.ValidateCommand(ctx, input); err != nil {
 		t.Fatal(err)
 	}
 	assertTableCount(t, database, "commands", 0)
@@ -190,7 +187,7 @@ func testImmediateTerminalCommandIdentity(t *testing.T, status devices.CommandSt
 		t.Error("immediately terminal command dispatched")
 		return devices.CommandAcceptance{}, nil
 	}), catalog, devices.Dependencies{})
-	_, err = executionService.ExecuteCommand(ctx, input)
+	_, err := executionService.ExecuteCommand(ctx, input)
 	var executionError *devices.CommandExecutionError
 	if !errors.Is(err, wantErr) || !errors.As(err, &executionError) || executionError.CommandID != input.ID {
 		t.Fatalf("execution error = %v", err)
@@ -251,31 +248,25 @@ func TestCreateCommandDoesNotMapOtherConstraintsToIdentityConflict(t *testing.T)
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
-	service := newTestService(repository, nil, catalog, devices.Dependencies{})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
-	candidate := newCommandRecord(t, binding.Entities[0].EntityID, time.Now().UTC())
+	repository, _, entityID := newRegisteredLight(t, database)
+	candidate := newCommandRecord(t, entityID, time.Now().UTC())
 	candidate.Parameters = devices.CommandParameters(`[]`)
-	if _, err = repository.CreateCommand(ctx, candidate); err == nil || errors.Is(err, devices.ErrCommandIDConflict) {
+	if _, err := repository.CreateCommand(ctx, candidate); err == nil || errors.Is(err, devices.ErrCommandIDConflict) {
 		t.Fatalf("CHECK constraint error = %v", err)
 	}
 	candidate.Parameters = devices.CommandParameters(`{"value":true}`)
-	if _, err = repository.CreateCommand(ctx, candidate); err != nil {
+	if _, err := repository.CreateCommand(ctx, candidate); err != nil {
 		t.Fatal(err)
 	}
 	// A non-ID uniqueness violation must retain its database meaning, even if future
 	// migrations add unique constraints to command creation fields.
-	if _, err = database.ExecContext(
+	if _, err := database.ExecContext(
 		ctx, `CREATE UNIQUE INDEX test_command_correlation ON commands(correlation_id)`,
 	); err != nil {
 		t.Fatal(err)
 	}
 	candidate.ID = "cmd_01890f47-7a6b-7c4d-8e9f-0123456789ac"
-	if _, err = repository.CreateCommand(ctx, candidate); err == nil || errors.Is(err, devices.ErrCommandIDConflict) {
+	if _, err := repository.CreateCommand(ctx, candidate); err == nil || errors.Is(err, devices.ErrCommandIDConflict) {
 		t.Fatalf("non-ID UNIQUE constraint error = %v", err)
 	}
 	assertTableCount(t, database, "commands", 1)

@@ -20,10 +20,7 @@ func TestDeviceMetadataBoundaryAndNoopTimestamps(t *testing.T) {
 	now := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
 	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{Now: func() time.Time { return now }})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := registerSimulatorLight(t, service)
 	text := "\u2003Kitchen  ceiling\u2003"
 	params := devices.PatchDeviceParams{
 		DeviceID:  binding.DeviceID,

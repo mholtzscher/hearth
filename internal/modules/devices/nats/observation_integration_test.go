@@ -210,14 +210,26 @@ func TestObservationConsumerMapsProjectsAndAcknowledgesByFailureClass(t *testing
 	_ = connection
 }
 
-func startJetStream(t *testing.T) (*natsserver.Server, *natsgo.Conn, jetstream.JetStream) {
+func startPlainNATS(t *testing.T) (*natsserver.Server, *natsgo.Conn) {
 	t.Helper()
-	server := natstest.StartServer(t)
+	server := natstest.StartPlainServer(t)
+	return server, connectNATS(t, server)
+}
+
+func connectNATS(t *testing.T, server *natsserver.Server) *natsgo.Conn {
+	t.Helper()
 	connection, err := natsgo.Connect(server.ClientURL())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(connection.Close)
+	return connection
+}
+
+func startJetStream(t *testing.T) (*natsserver.Server, *natsgo.Conn, jetstream.JetStream) {
+	t.Helper()
+	server := natstest.StartServer(t)
+	connection := connectNATS(t, server)
 	js, err := jetstream.New(connection)
 	if err != nil {
 		t.Fatal(err)

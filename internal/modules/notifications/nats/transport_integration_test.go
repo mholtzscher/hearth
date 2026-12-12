@@ -16,6 +16,7 @@ import (
 
 	"github.com/mholtzscher/hearth/internal/modules/notifications"
 	notificationnats "github.com/mholtzscher/hearth/internal/modules/notifications/nats"
+	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
 )
@@ -28,15 +29,7 @@ func transportFixture(t *testing.T) (*natsgo.Conn, *contractsv1.Validator) {
 
 func transportBrokerFixture(t *testing.T) (*server.Server, *natsgo.Conn, *contractsv1.Validator) {
 	t.Helper()
-	broker, err := server.NewServer(&server.Options{Host: "127.0.0.1", Port: -1, NoLog: true, NoSigs: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	go broker.Start()
-	if !broker.ReadyForConnections(5 * time.Second) {
-		t.Fatal("NATS not ready")
-	}
-	t.Cleanup(func() { broker.Shutdown(); broker.WaitForShutdown() })
+	broker := natstest.StartPlainServer(t)
 	connection, err := natsgo.Connect(broker.ClientURL())
 	if err != nil {
 		t.Fatal(err)

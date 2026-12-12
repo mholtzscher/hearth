@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ import (
 
 func TestRegistrationServerMapsDomainRegistrationAndReturnsCorrelatedResponse(t *testing.T) {
 	t.Parallel()
-	_, connection, _ := startJetStream(t)
+	_, connection := startPlainNATS(t)
 	validator, err := contractsv1.Compile()
 	if err != nil {
 		t.Fatal(err)
@@ -115,7 +116,7 @@ func TestRegistrationServerMapsDomainRejection(t *testing.T) {
 	for _, code := range []devices.RegistrationRejectionCode{devices.RegistrationIdentityConflict, devices.RegistrationImmutableInterpretationChange} {
 		t.Run(string(code), func(t *testing.T) {
 			t.Parallel()
-			_, connection, _ := startJetStream(t)
+			_, connection := startPlainNATS(t)
 			validator, err := contractsv1.Compile()
 			if err != nil {
 				t.Fatal(err)
@@ -148,7 +149,7 @@ func TestRegistrationServerMapsDomainRejection(t *testing.T) {
 
 func TestRegistrationServerMapsRuntimeFencingToTypedRejection(t *testing.T) {
 	t.Parallel()
-	_, connection, _ := startJetStream(t)
+	_, connection := startPlainNATS(t)
 	validator, err := contractsv1.Compile()
 	if err != nil {
 		t.Fatal(err)
@@ -175,7 +176,7 @@ func TestRegistrationServerMapsRuntimeFencingToTypedRejection(t *testing.T) {
 
 func TestStaleRuntimeInvalidRegistrationFencesSDKSession(t *testing.T) {
 	t.Parallel()
-	// The fencing flow spins up embedded NATS JetStream, SQLite, and two SDK
+	// The fencing flow spins up embedded NATS, SQLite, and two SDK
 	// sessions. Under race + full-suite load (-p 4) startup alone can consume
 	// multiple seconds, so a tight shared deadline flakes on
 	// ReleaseAdapterRuntime with "end released Adapter runtime: context
@@ -183,7 +184,7 @@ func TestStaleRuntimeInvalidRegistrationFencesSDKSession(t *testing.T) {
 	// on assertions, not on test harness timing.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	server, connection, _ := startJetStream(t)
+	server, connection := startPlainNATS(t)
 	validator, err := contractsv1.Compile()
 	if err != nil {
 		t.Fatal(err)
@@ -265,17 +266,19 @@ func TestStaleRuntimeInvalidRegistrationFencesSDKSession(t *testing.T) {
 
 func TestRegistrationInfrastructureFailureDoesNotReply(t *testing.T) {
 	t.Parallel()
-	_, connection, _ := startJetStream(t)
+	_, connection := startPlainNATS(t)
 	validator, err := contractsv1.Compile()
 	if err != nil {
 		t.Fatal(err)
 	}
+	var calls atomic.Int32
 	server, err := StartRegistrationServer(connection, validator, registrarFunc(func(
 		context.Context,
 		string,
 		adapters.RuntimeID,
 		devices.Registration,
 	) (devices.Binding, error) {
+		calls.Add(1)
 		return devices.Binding{}, errors.New("SQLite unavailable")
 	}), slog.New(slog.DiscardHandler))
 	if err != nil {
@@ -292,14 +295,9 @@ func TestRegistrationInfrastructureFailureDoesNotReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	_, err = connection.RequestMsgWithContext(
-		ctx,
-		&natsgo.Msg{Subject: subject, Header: make(natsgo.Header), Data: payload},
-	)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("request error = %v", err)
+	assertRequestWithoutReply(t, connection, subject, payload)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("registrar calls = %d, want 1", got)
 	}
 }
 
@@ -308,7 +306,7 @@ func TestRegistrationInfrastructureFailureDoesNotReply(t *testing.T) {
 // a fixed error code and kind.
 func TestRegistrationServerDiscardsMaliciousPayloadWithoutLoggingIt(t *testing.T) {
 	t.Parallel()
-	_, connection, _ := startJetStream(t)
+	_, connection := startPlainNATS(t)
 	validator, err := contractsv1.Compile()
 	if err != nil {
 		t.Fatal(err)
@@ -377,6 +375,45 @@ func TestRegistrationServerDiscardsMaliciousPayloadWithoutLoggingIt(t *testing.T
 	}
 	if !observer.allObserved() {
 		t.Fatal("discard log emission lost the extracted operation context")
+	}
+}
+
+// The endpoint must handle and publish replies inline on this same connection.
+// The first flush queues the request before the callback barrier; the second
+// delivers any reply to the synchronous inbox before we inspect it.
+func assertRequestWithoutReply(t *testing.T, connection *natsgo.Conn, subject string, payload []byte) {
+	t.Helper()
+	inbox, subscribeErr := connection.SubscribeSync(natsgo.NewInbox())
+	if subscribeErr != nil {
+		t.Fatal(subscribeErr)
+	}
+	t.Cleanup(func() { _ = inbox.Unsubscribe() })
+	if err := connection.PublishRequest(subject, inbox.Subject, payload); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := connection.FlushWithContext(ctx); err != nil {
+		t.Fatalf("flush request: %v", err)
+	}
+	done := make(chan struct{})
+	if err := connection.Barrier(func() { close(done) }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatalf("waiting for request callback on %s: %v", subject, ctx.Err())
+	}
+	if err := connection.FlushWithContext(ctx); err != nil {
+		t.Fatalf("flush replies: %v", err)
+	}
+	pending, _, err := inbox.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending != 0 {
+		t.Fatalf("replies to %s = %d, want 0", subject, pending)
 	}
 }
 

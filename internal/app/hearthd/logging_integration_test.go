@@ -48,6 +48,7 @@ func waitForRecord(
 // port ever emits core.http_listening or hides the failed stage.
 func TestRunHTTPBindFailureEmitsNoListeningEvent(t *testing.T) {
 	t.Parallel()
+	databasePath := dbtest.MigratedPath(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	logger, recorder := withRecording(slog.LevelInfo)
@@ -62,7 +63,7 @@ func TestRunHTTPBindFailureEmitsNoListeningEvent(t *testing.T) {
 	runErr := Run(ctx, Config{HouseholdTimezone: "UTC",
 		HTTPAddr:   blocker.Addr().String(),
 		NATSURL:    server.ClientURL(),
-		SQLitePath: filepath.Join(t.TempDir(), "hearth.db"),
+		SQLitePath: databasePath,
 		Agent:      requiredAgentConfig(t),
 	}, logger)
 	if runErr == nil {

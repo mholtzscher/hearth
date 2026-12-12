@@ -256,6 +256,7 @@ func waitForClosedAdmissionGates(
 //
 //nolint:paralleltest // A full Core startup competes with other process tests on CI.
 func TestRunStartupErrorTearsDownStartedDependencies(t *testing.T) {
+	databasePath := dbtest.MigratedPath(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	server := startLifecycleNATSServer(t)
@@ -268,7 +269,7 @@ func TestRunStartupErrorTearsDownStartedDependencies(t *testing.T) {
 	config := Config{HouseholdTimezone: "UTC",
 		HTTPAddr:   held.Addr().String(),
 		NATSURL:    server.ClientURL(),
-		SQLitePath: filepath.Join(t.TempDir(), "hearth.db"),
+		SQLitePath: databasePath,
 		Agent:      requiredAgentConfig(t),
 	}
 	runErrors := make(chan error, 1)

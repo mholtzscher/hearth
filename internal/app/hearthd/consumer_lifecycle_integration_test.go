@@ -66,6 +66,20 @@ func waitForGatedCallback(t *testing.T, call *gatedCallback, message string) {
 	}
 }
 
+func (call *gatedCallback) assertDraining(callback context.Context, t *testing.T, drained <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-drained:
+		t.Fatal("drain returned while the callback was gated")
+	case <-call.finished:
+		t.Fatal("callback returned before release")
+	default:
+	}
+	if err := callback.Err(); err != nil {
+		t.Fatalf("drain canceled the gated callback: %v", err)
+	}
+}
+
 // gatedEntityEventRecorder holds one Entity Event record in flight and retains
 // the callback context, so a test can prove both that dependency teardown never
 // cancels a callback this consumer owns and that a canceled callback context
@@ -171,10 +185,13 @@ func TestObservationConsumerCallbackSurvivesDependencyCancellation(t *testing.T)
 	// The assembly under test is the production one: dependencies get their own
 	// context and the durable consumers get a detached lifecycle context whose
 	// cancel happens only after they stop.
-	dependencyContext, cancelDependencies := context.WithCancel(context.WithoutCancel(ctx))
-	consumers := newCoreConsumers(ctx)
+	dependencyContext, cancelDependencies := context.WithCancel(ctx)
+	defer cancelDependencies()
+	consumers := newCoreConsumers(dependencyContext)
 	t.Cleanup(consumers.close)
 	inFlight := newGatedCallback()
+	release := sync.OnceFunc(func() { close(inFlight.release) })
+	defer release()
 	projector := newGatedObservationProjector(harness.service, inFlight)
 	if startErr := consumers.startObservations(
 		durable, harness.validator, projector, slog.New(slog.DiscardHandler),
@@ -207,10 +224,8 @@ func TestObservationConsumerCallbackSurvivesDependencyCancellation(t *testing.T)
 	waitForMatrixCondition(t, 5*time.Second, func() (bool, error) {
 		return !consumers.observations.Active(), nil
 	})
-	if callbackErr := projector.callbackContext().Err(); callbackErr != nil {
-		t.Fatalf("consumer close canceled the in-flight Observation before drain: %v", callbackErr)
-	}
-	close(inFlight.release)
+	inFlight.assertDraining(projector.callbackContext(), t, closed)
+	release()
 	select {
 	case <-closed:
 	case <-time.After(5 * time.Second):

@@ -4,11 +4,9 @@ package nats //nolint:testpackage // Tests exercise package-private NATS wire be
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -20,7 +18,7 @@ import (
 
 func TestEntityEnablementServerReturnsCorrelatedAcceptedAndRejectedResponses(t *testing.T) {
 	t.Parallel()
-	_, connection, _ := startJetStream(t)
+	_, connection := startPlainNATS(t)
 	validator, err := contractsv1.Compile()
 	if err != nil {
 		t.Fatal(err)
@@ -67,11 +65,12 @@ func TestEntityEnablementServerReturnsCorrelatedAcceptedAndRejectedResponses(t *
 
 func TestEntityEnablementServerDiscardsRoutePayloadMismatchWithoutInvokingSetter(t *testing.T) {
 	t.Parallel()
-	_, connection, _ := startJetStream(t)
+	_, connection := startPlainNATS(t)
 	validator, err := contractsv1.Compile()
 	if err != nil {
 		t.Fatal(err)
 	}
+	logs, logger := newTestLogSink()
 	var calls atomic.Int32
 	server, err := StartEntityEnablementServer(connection, validator, entityEnablementSetterFunc(func(
 		context.Context,
@@ -82,7 +81,7 @@ func TestEntityEnablementServerDiscardsRoutePayloadMismatchWithoutInvokingSetter
 	) (bool, error) {
 		calls.Add(1)
 		return false, nil
-	}), slog.New(slog.DiscardHandler))
+	}), logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,13 +97,14 @@ func TestEntityEnablementServerDiscardsRoutePayloadMismatchWithoutInvokingSetter
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	_, err = connection.RequestMsgWithContext(ctx, &natsgo.Msg{
-		Subject: subject, Header: make(natsgo.Header), Data: payload,
-	})
-	if !errors.Is(err, context.DeadlineExceeded) || calls.Load() != 0 {
-		t.Fatalf("mismatched request = %v, calls = %d", err, calls.Load())
+	assertRequestWithoutReply(t, connection, subject, payload)
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("setter calls = %d, want 0", got)
+	}
+	discarded := logEvents(logs.records(t), "enablement.request_discarded")
+	if len(discarded) != 1 || discarded[0]["error_code"] != "routing_mismatch" ||
+		discarded[0]["enablement_id"] != request.ID {
+		t.Fatalf("expected routing mismatch for %s:\n%s", request.ID, logs.output())
 	}
 }
 

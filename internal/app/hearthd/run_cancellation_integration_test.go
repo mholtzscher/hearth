@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 )
 
 // A supplied listener belongs to Run even if startup fails before HTTP serving.
@@ -60,6 +62,7 @@ func TestRunClosesSuppliedListenerOnStartupFailure(t *testing.T) {
 // closed instead of waiting longer.
 func TestRunCancellationForceClosesUnfinishedClientConnection(t *testing.T) {
 	t.Parallel()
+	databasePath := dbtest.MigratedPath(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	server := startLifecycleNATSServer(t)
@@ -69,7 +72,7 @@ func TestRunCancellationForceClosesUnfinishedClientConnection(t *testing.T) {
 	options.httpShutdownTimeout = testShutdownTimeout
 	config := Config{HouseholdTimezone: "UTC",
 		HTTPAddr: address, NATSURL: server.ClientURL(),
-		SQLitePath: filepath.Join(t.TempDir(), "hearth.db"),
+		SQLitePath: databasePath,
 		Agent:      requiredAgentConfig(t),
 	}
 

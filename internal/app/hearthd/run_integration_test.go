@@ -373,12 +373,15 @@ func TestCoreCommandRoundTripRequiresLinkedSimulatorObservation(t *testing.T) {
 	}
 	serveContext, stopServing := context.WithCancel(ctx)
 	defer stopServing()
-	baselineSubscriptions := server.NumSubscriptions()
+	var runtimeID string
+	if scanErr := database.QueryRowContext(
+		ctx, "SELECT active_runtime_id FROM adapter_instances WHERE adapter_id = 'simulator'",
+	).Scan(&runtimeID); scanErr != nil {
+		t.Fatal(scanErr)
+	}
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- session.ServeCommands(serveContext, handler) }()
-	waitForMatrixCondition(t, time.Second, func() (bool, error) {
-		return server.NumSubscriptions() > baselineSubscriptions, nil
-	})
+	waitForCommandSubscription(t, server, "simulator", runtimeID, string(entityID))
 
 	result, err := service.ExecuteCommand(ctx, devices.CommandInput{
 		EntityID:      entityID,

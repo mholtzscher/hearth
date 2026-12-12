@@ -22,10 +22,7 @@ func TestObservationProjectionAdvancesStateByReceiveOrderAndDeduplicates(t *test
 	catalog := firstLightCatalog(t)
 	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := registerSimulatorLight(t, service)
 	entityID := binding.Entities[0].EntityID
 	observedAt := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 
@@ -321,10 +318,7 @@ func TestDisabledEntityRejectsUnlinkedObservationAndAllowsActiveCommandRefresh(t
 	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	now := time.Date(2026, 8, 26, 12, 0, 0, 0, time.UTC)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{Now: func() time.Time { return now }})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := registerSimulatorLight(t, service)
 	claimTestAdapterRuntime(t, repository, now)
 	entityID := binding.Entities[0].EntityID
 	baseline := newObservation(t, entityID, `true`, now)
@@ -399,10 +393,7 @@ func TestDisabledEntityDoesNotExemptUnknownExpiredOrTerminalCommandLinks(t *test
 	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	now := time.Date(2026, 8, 26, 12, 0, 20, 0, time.UTC)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{Now: func() time.Time { return now }})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := registerSimulatorLight(t, service)
 	claimTestAdapterRuntime(t, repository, now)
 	entityID := binding.Entities[0].EntityID
 	expired := newCommandRecord(t, entityID, now.Add(-20*time.Second))
@@ -461,10 +452,7 @@ func TestObservationProjectionSatisfiesOnlyMatchingActiveLinkedCommand(t *testin
 	completedAt := time.Date(2026, 8, 22, 12, 0, 2, 0, time.UTC)
 	now := completedAt
 	service := newTestService(repository, nil, catalog, devices.Dependencies{Now: func() time.Time { return now }})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := registerSimulatorLight(t, service)
 	claimTestAdapterRuntime(t, repository, completedAt)
 	entityID := binding.Entities[0].EntityID
 	requestedAt := completedAt.Add(-time.Second)
@@ -584,13 +572,10 @@ func TestObservationRuntimeFencingRecordsStaleObservationAndIsolatesCommands(t *
 	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
 	now := time.Date(2026, 8, 20, 0, 0, 0, 0, time.UTC)
 	service := newTestService(repository, nil, catalog, devices.Dependencies{Now: func() time.Time { return now }})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := registerSimulatorLight(t, service)
 	entityID := binding.Entities[0].EntityID
 	command := newCommandRecord(t, entityID, now.Add(time.Second))
-	command, err = repository.CreateCommand(ctx, command)
+	command, err := repository.CreateCommand(ctx, command)
 	if err != nil || command.RuntimeID == nil || *command.RuntimeID != testRuntimeID {
 		t.Fatalf("old-runtime Command = %#v, %v", command, err)
 	}

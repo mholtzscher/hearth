@@ -129,21 +129,11 @@ func openHistoryService(t *testing.T, database *sql.DB) *devices.Service {
 	return newTestService(repository, nil, catalog, devices.Dependencies{})
 }
 
-func registerHistoryEntity(t *testing.T, service *devices.Service) devices.EntityID {
-	t.Helper()
-	binding, err := service.Register(context.Background(), "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return binding.Entities[0].EntityID
-}
-
 func TestSQLiteEntityStateHistoryFiltersOrderAndPaginate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	service := openHistoryService(t, database)
-	entityID := registerHistoryEntity(t, service)
+	_, service, entityID := newRegisteredLight(t, database)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	projected := seedStateHistory(t, service, entityID, base)
 	// Newest-first receive order: 5, 4, 3, 2, 1.
@@ -196,8 +186,7 @@ func TestSQLiteEntityStateHistoryMapsOwnedDomainValues(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	service := openHistoryService(t, database)
-	entityID := registerHistoryEntity(t, service)
+	_, service, entityID := newRegisteredLight(t, database)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	projected := seedStateHistory(t, service, entityID, base)
 
@@ -283,9 +272,7 @@ func TestSQLiteEntityStateHistorySurvivesInsertsAndPruning(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	service := openHistoryService(t, database)
-	repository := NewDeviceRepository(database, firstLightCatalog(t), devices.DiscardCommandCompleted)
-	entityID := registerHistoryEntity(t, service)
+	repository, service, entityID := newRegisteredLight(t, database)
 	base := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	projected := seedStateHistory(t, service, entityID, base)
 
@@ -374,9 +361,7 @@ func TestSQLiteEntityStateHistoryRetentionKeepsCurrentAnchor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
-	service := openHistoryService(t, database)
-	repository := NewDeviceRepository(database, firstLightCatalog(t), devices.DiscardCommandCompleted)
-	entityID := registerHistoryEntity(t, service)
+	repository, service, entityID := newRegisteredLight(t, database)
 	base := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
 	first := newObservation(t, entityID, `false`, base)
 	second := newObservation(t, entityID, `true`, base.Add(time.Hour))

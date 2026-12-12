@@ -58,10 +58,7 @@ func TestRegistrationWithoutAdapterRollsBackAndRetainsHistoryAfterClaim(t *testi
 		t.Fatal(err)
 	}
 	applyPendingAdapterHealth(t, repository)
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := registerSimulatorLight(t, service)
 	now = now.Add(time.Second)
 	if _, reportErr := repository.ReportEntityAvailability(ctx, testAvailabilityWrite(t, devices.AvailabilityBatchWrite{
 		AdapterID: "simulator", RuntimeID: testRuntimeID,
@@ -667,10 +664,7 @@ func TestSetEntityEnabledIsIdempotentAndOwnerScoped(t *testing.T) {
 		catalog,
 		devices.Dependencies{Now: func() time.Time { return now }},
 	)
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := registerSimulatorLight(t, service)
 	entityID := binding.Entities[0].EntityID
 
 	var registeredAt string
@@ -1179,18 +1173,6 @@ func reopenDatabase(t *testing.T, database *sql.DB, path string) *sql.DB {
 		t.Fatal(err)
 	}
 	return openMigratedDatabase(t, path)
-}
-
-func newRegisteredLight(t *testing.T, database *sql.DB) (*DeviceRepository, *devices.Service, devices.EntityID) {
-	t.Helper()
-	catalog := firstLightCatalog(t)
-	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
-	service := newTestService(repository, nil, catalog, devices.Dependencies{})
-	binding, err := service.Register(context.Background(), "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return repository, service, binding.Entities[0].EntityID
 }
 
 func openRegistrationDatabase(t *testing.T, path string) *sql.DB {

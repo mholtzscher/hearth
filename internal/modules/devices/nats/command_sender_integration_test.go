@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
@@ -18,7 +19,6 @@ import (
 
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
-	"github.com/mholtzscher/hearth/internal/platform/nats/natstest"
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
 	"github.com/mholtzscher/hearth/sdk/contracts/v1/natswire"
@@ -26,7 +26,7 @@ import (
 
 func TestCommandSenderDispatchesValidatedCorrelatedRequests(t *testing.T) {
 	t.Parallel()
-	server, connection, _ := startJetStream(t)
+	server, connection := startPlainNATS(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	validator, err := contractsv1.Compile()
@@ -44,7 +44,6 @@ func TestCommandSenderDispatchesValidatedCorrelatedRequests(t *testing.T) {
 	t.Cleanup(func() { _ = session.Close() })
 	served := make(chan adapter.Command, 2)
 	serveErrors := make(chan error, 1)
-	baselineSubscriptions := server.NumSubscriptions()
 	go func() {
 		serveErrors <- session.ServeCommands(ctx, func(_ context.Context, command adapter.Command, responder adapter.Responder) error {
 			served <- command
@@ -55,7 +54,7 @@ func TestCommandSenderDispatchesValidatedCorrelatedRequests(t *testing.T) {
 			return responder.Reject("simulated rejection")
 		})
 	}()
-	waitForSubscriptions(t, server, baselineSubscriptions+1)
+	waitForCommandInterest(t, server, lifecycle.claimedRuntimeID())
 
 	sender := NewCommandSender(connection, validator)
 	request := devices.CommandRequest{
@@ -91,7 +90,7 @@ func TestCommandSenderDispatchesValidatedCorrelatedRequests(t *testing.T) {
 
 func TestCommandSenderClassifiesEntityUnavailableRejection(t *testing.T) {
 	t.Parallel()
-	server, connection, _ := startJetStream(t)
+	server, connection := startPlainNATS(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	validator, err := contractsv1.Compile()
@@ -108,7 +107,6 @@ func TestCommandSenderClassifiesEntityUnavailableRejection(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = session.Close() })
 	serveErrors := make(chan error, 1)
-	baselineSubscriptions := server.NumSubscriptions()
 	go func() {
 		serveErrors <- session.ServeCommands(ctx, func(
 			_ context.Context,
@@ -118,7 +116,7 @@ func TestCommandSenderClassifiesEntityUnavailableRejection(t *testing.T) {
 			return responder.RejectUnavailable("resource unavailable")
 		})
 	}()
-	waitForSubscriptions(t, server, baselineSubscriptions+1)
+	waitForCommandInterest(t, server, lifecycle.claimedRuntimeID())
 
 	sender := NewCommandSender(connection, validator)
 	_, err = sender.Send(ctx, "simulator", lifecycle.claimedRuntimeID(), devices.CommandRequest{
@@ -137,7 +135,7 @@ func TestCommandSenderClassifiesEntityUnavailableRejection(t *testing.T) {
 
 func TestCommandSenderClassifiesMissingAdapterAsUnavailable(t *testing.T) {
 	t.Parallel()
-	_, connection, _ := startJetStream(t)
+	_, connection := startPlainNATS(t)
 	validator, err := contractsv1.Compile()
 	if err != nil {
 		t.Fatal(err)
@@ -194,12 +192,7 @@ func TestCommandRequestSpanRecordsBoundaryCodes(t *testing.T) {
 
 func runCommandSpanScenario(t *testing.T, recorder *tracetest.SpanRecorder, scenario commandSpanScenario) {
 	t.Helper()
-	server := natstest.StartServer(t)
-	connection, err := natsgo.Connect(server.ClientURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(connection.Close)
+	_, connection := startPlainNATS(t)
 	validator, err := contractsv1.Compile()
 	if err != nil {
 		t.Fatal(err)
@@ -389,14 +382,20 @@ const (
 	commandClientCorrelationID = "cor_01890f47-7a6b-7c4d-8e9f-0123456789ab"
 )
 
-func waitForSubscriptions(t *testing.T, server interface{ NumSubscriptions() uint32 }, minimum uint32) {
+func waitForCommandInterest(t *testing.T, server *natsserver.Server, runtimeID adapters.RuntimeID) {
 	t.Helper()
+	subject, err := natswire.CommandSubject(
+		"simulator", string(runtimeID), testEntityID, string(devices.OperationNameSet),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		if server.NumSubscriptions() >= minimum {
+		if server.GlobalAccount().SubscriptionInterest(subject) {
 			return
 		}
 		time.Sleep(time.Millisecond)
 	}
-	t.Fatal("command subscription did not become active")
+	t.Fatalf("no subscription for %q", subject)
 }

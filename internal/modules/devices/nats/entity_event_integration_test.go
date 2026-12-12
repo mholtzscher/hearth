@@ -421,7 +421,7 @@ func TestEntityEventConsumerDelaysFailedRecordWithoutAckOrRow(t *testing.T) {
 // acknowledgement that would also free the slot.
 func TestEntityEventConsumerTerminatesCorruptDescriptorWithoutBlockingNextReport(t *testing.T) {
 	t.Parallel()
-	_, connection, js := startJetStream(t)
+	broker, connection, js := startJetStream(t)
 	consumer, err := ProvisionEntityEventResources(context.Background(), js)
 	if err != nil {
 		t.Fatal(err)
@@ -434,6 +434,12 @@ func TestEntityEventConsumerTerminatesCorruptDescriptorWithoutBlockingNextReport
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = terminated.Unsubscribe() })
+	if flushErr := connection.Flush(); flushErr != nil {
+		t.Fatal(flushErr)
+	}
+	if !broker.GlobalAccount().SubscriptionInterest(terminated.Subject) {
+		t.Fatalf("no subscription for termination advisories on %q", terminated.Subject)
+	}
 	core := startCoreEntityEvents(t)
 	poisonEntityID := registerCorruptEventSource(t, core)
 	poisonEventID := newEntityEventID(t)
@@ -486,8 +492,8 @@ func TestEntityEventConsumerTerminatesCorruptDescriptorWithoutBlockingNextReport
 	if termination.StreamSeq != 1 {
 		t.Fatalf("terminated stream sequence = %d, want the corrupt report (1)", termination.StreamSeq)
 	}
-	if _, secondErr := terminated.NextMsg(250 * time.Millisecond); secondErr == nil {
-		t.Fatalf("a second report was terminated:\n%s", logs.output())
+	if _, secondErr := terminated.NextMsg(250 * time.Millisecond); !errors.Is(secondErr, natsgo.ErrTimeout) {
+		t.Fatalf("second termination advisory error = %v, want timeout:\n%s", secondErr, logs.output())
 	}
 	// Termination replaces redelivery, so the corrupt report produced exactly
 	// one record failure even though the valid report behind it completed.

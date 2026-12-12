@@ -52,6 +52,24 @@ func newTestService(
 	return devices.NewService(stores, sender, catalog, dependencies)
 }
 
+func newRegisteredLight(t *testing.T, database *sql.DB) (*DeviceRepository, *devices.Service, devices.EntityID) {
+	t.Helper()
+	catalog := firstLightCatalog(t)
+	repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
+	service := newTestService(repository, nil, catalog, devices.Dependencies{})
+	binding := registerSimulatorLight(t, service)
+	return repository, service, binding.Entities[0].EntityID
+}
+
+func registerSimulatorLight(t *testing.T, service *devices.Service) devices.Binding {
+	t.Helper()
+	binding, err := service.Register(t.Context(), "simulator", testRuntimeID, validDomainRegistration())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return binding
+}
+
 func adapterRepository(repository *DeviceRepository) *adapterssqlite.AdapterRepository {
 	return adapterssqlite.NewAdapterRepository(repository.database, adapters.DiscardInvocationCompleted)
 }

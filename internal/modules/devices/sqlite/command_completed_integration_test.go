@@ -53,7 +53,6 @@ type commandCompletionFixture struct {
 
 func newCommandCompletionFixture(t *testing.T) *commandCompletionFixture {
 	t.Helper()
-	ctx := context.Background()
 	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
 	database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
 	catalog := firstLightCatalog(t)
@@ -62,10 +61,7 @@ func newCommandCompletionFixture(t *testing.T) *commandCompletionFixture {
 	service := newTestService(repository, nil, catalog, devices.Dependencies{
 		Now: func() time.Time { return now },
 	})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := registerSimulatorLight(t, service)
 	claimTestAdapterRuntime(t, repository, now)
 	return &commandCompletionFixture{
 		repository: repository, recorder: recorder,
@@ -309,10 +305,7 @@ func TestObservationSatisfactionRollsBackWithoutReport(t *testing.T) {
 	service := newTestService(repository, nil, catalog, devices.Dependencies{
 		Now: func() time.Time { return now },
 	})
-	binding, err := service.Register(ctx, "simulator", testRuntimeID, validDomainRegistration())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := registerSimulatorLight(t, service)
 	claimTestAdapterRuntime(t, repository, now)
 	command, err := repository.CreateCommand(ctx, newCommandRecord(t, binding.Entities[0].EntityID, now))
 	if err != nil {

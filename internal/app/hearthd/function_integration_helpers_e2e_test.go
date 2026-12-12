@@ -64,11 +64,12 @@ func (run *functionCoreRun) join(t *testing.T) {
 	t.Helper()
 	select {
 	case <-run.done:
-		if run.err != nil {
-			t.Errorf("Core shutdown: %v", run.err)
-		}
 	case <-time.After(20 * time.Second):
-		t.Error("Core did not join admitted function work")
+		t.Error("Core shutdown exceeded 20s; waiting before releasing dependencies")
+		<-run.done
+	}
+	if run.err != nil {
+		t.Errorf("Core shutdown: %v", run.err)
 	}
 }
 
