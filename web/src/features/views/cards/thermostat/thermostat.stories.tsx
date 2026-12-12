@@ -138,11 +138,32 @@ export const SingleTargetCelsius: Story = {
       })
     );
   },
-  play: async ({ canvas }) => {
-    await userEvent.click(
-      await canvas.findByRole("button", { name: /^Raise heat target/u })
+  play: async ({ canvas, msw }) => {
+    const raise = await canvas.findByRole("button", {
+      name: /^Raise heat target/u,
+    });
+    const commands: unknown[] = [];
+    let refreshed = false;
+    // Fall through to the story's Core so the card reads back the new State.
+    msw.use(
+      http.post(`/v1/entities/${id}/commands`, async ({ request }) => {
+        commands.push(await request.clone().json());
+      }),
+      http.get(`/v1/entities/${id}`, () => {
+        refreshed = commands.length > 0;
+      })
     );
-    await expect(await canvas.findByText("20.5")).toBeVisible();
+    await watchHeight(canvas.getByRole("article"), async () => {
+      await userEvent.click(raise);
+      await waitFor(() => {
+        expect(refreshed).toBe(true);
+        expect(canvas.queryByText(/^Setting heat to/u)).toBeNull();
+        expect(canvas.getByText("20.5")).toBeVisible();
+      });
+      await expect(commands).toStrictEqual([
+        { operation: "set_target", parameters: { temperature: 20_500 } },
+      ]);
+    });
   },
 };
 
@@ -245,33 +266,31 @@ export const StableHeight: Story = {
   beforeEach: ({ msw }) => {
     msw.use(...thermostatCore({ state: heatCool, modes: allModes }));
   },
-  play: async ({ canvas, canvasElement }) => {
-    await canvas.findAllByText("Heat & cool · Heating");
-    const heights = () =>
-      [...canvasElement.querySelectorAll("article")].map(
-        (article) => article.getBoundingClientRect().height
-      );
-    const [narrow, wide] = heights();
-    const widths = [...canvasElement.querySelectorAll("article")].map(
-      (article) => article.getBoundingClientRect().width
+  play: async ({ canvas }) => {
+    await waitFor(() =>
+      expect(canvas.getAllByText("Heat & cool · Heating")).toHaveLength(2)
     );
-    await expect(widths).toStrictEqual([248, 320]);
-    const [select] = canvas.getAllByRole("combobox", { name: "Mode" });
+    const cards = canvas.getAllByRole("article");
+    await expect(
+      cards.map((card) => card.getBoundingClientRect().width)
+    ).toStrictEqual([248, 320]);
+    const modes = canvas.getAllByRole("combobox", { name: "Mode" });
+    await expect(modes).toHaveLength(2);
     // Modes change one after another, each settling before the next.
     const visit = async (index: number): Promise<void> => {
       const mode = allModes[index];
       if (!mode) {
         return;
       }
-      await userEvent.selectOptions(select, mode);
-      await expect(heights()).toStrictEqual([narrow, wide]);
-      await waitFor(async () => {
-        await expect(canvas.queryByText(/^Switching to/u)).toBeNull();
+      await userEvent.selectOptions(modes[0], mode);
+      await waitFor(() => {
+        expect(modes[0]).toHaveValue(mode);
+        expect(modes[1]).toHaveValue(mode);
+        expect(canvas.queryAllByText(/^Switching to/u)).toHaveLength(0);
       });
-      await expect(heights()).toStrictEqual([narrow, wide]);
       await visit(index + 1);
     };
-    await visit(0);
+    await watchHeight(cards[0], () => watchHeight(cards[1], () => visit(0)));
   },
 };
 

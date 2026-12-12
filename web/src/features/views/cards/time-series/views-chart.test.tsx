@@ -70,6 +70,19 @@ const roomSeries = () => {
   }));
 };
 
+const expectBatterySummaries = () => {
+  expect(
+    screen.getByText(
+      "Series 1: latest 65 %, range 65 to 65 over the last 6 hours."
+    )
+  ).toBeTruthy();
+  expect(
+    screen.getByText(
+      "Series 2: latest 75 %, range 75 to 75 over the last 6 hours."
+    )
+  ).toBeTruthy();
+};
+
 const twoRooms = (one: SeriesData, two: SeriesData) => (
   <TimeSeries
     title="Rooms"
@@ -154,8 +167,11 @@ describe("Chart cards", () => {
     const ticks = [
       ...container.querySelectorAll(".recharts-yAxis-tick-labels text"),
     ].map((node) => node.textContent);
+    expectBatterySummaries();
     expect(ticks).toContain("75");
-    expect(ticks.every((tick) => /^\d+$/u.test(tick ?? ""))).toBeTruthy();
+    for (const tick of ticks) {
+      expect(tick).toMatch(/^\d+$/u);
+    }
   });
 
   it("keeps the last coherent plot after a sibling refresh fails", async () => {
@@ -178,6 +194,7 @@ describe("Chart cards", () => {
     const ticks = [
       ...container.querySelectorAll(".recharts-yAxis-tick-labels text"),
     ].map((node) => node.textContent);
+    expectBatterySummaries();
     rerender(
       <TimeSeries
         title="Battery history"
@@ -187,6 +204,7 @@ describe("Chart cards", () => {
         ]}
       />
     );
+    expectBatterySummaries();
     expect(container.querySelector("svg")).not.toBeNull();
     expect(
       screen.getByText(

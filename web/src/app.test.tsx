@@ -442,7 +442,7 @@ describe(App, () => {
     ).toHaveProperty("disabled", false);
   });
 
-  it("keeps a background reply running after leaving Home", async () => {
+  it("keeps a reply running after leaving Home and delivers it on return", async () => {
     const background = stubBackgroundConversation();
     renderApp();
     const prompt = await screen.findByRole("textbox", { name: "Ask Hearth" });
@@ -453,26 +453,21 @@ describe(App, () => {
     await expect(
       screen.findByRole("heading", { level: 1, name: "Dashboards" })
     ).resolves.toBeTruthy();
-    expect(background.getSignal()?.aborted).toBeFalsy();
-  });
+    expect(background.getSignal()).toMatchObject({ aborted: false });
 
-  it("delivers a background reply after the user leaves Home", async () => {
-    const background = stubBackgroundConversation();
-    renderApp();
-    const prompt = await screen.findByRole("textbox", { name: "Ask Hearth" });
-    fireEvent.change(prompt, { target: { value: "Background question" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
-    await waitFor(() => expect(background.getSignal()).toBeDefined());
-    fireEvent.click(screen.getByRole("link", { name: "Dashboards" }));
-    await screen.findByRole("heading", { level: 1, name: "Dashboards" });
+    vi.mocked(fetch).mockClear();
     await background.finish();
+    await waitFor(() => {
+      const paths = vi.mocked(fetch).mock.calls.map(([path]) => String(path));
+      expect(paths).toContain("/v1/agent/conversations/c-new/messages");
+    });
     expect(window.location.hash).toBe("#/dashboards");
     const recent = within(screen.getByRole("region", { name: "Recent" }));
     fireEvent.click(recent.getByRole("link", { name: "Background question" }));
     await expect(
       within(screen.getByRole("log")).findByText("Finished in the background.")
     ).resolves.toBeTruthy();
-    expect(background.getSignal()?.aborted).toBeFalsy();
+    expect(background.getSignal()).toMatchObject({ aborted: false });
   });
 
   it("puts all navigation in one drawer behind a phone bar", async () => {

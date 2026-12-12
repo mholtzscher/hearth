@@ -11,13 +11,18 @@ import { StrictMode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  entityId,
+  fixtureEntity,
+  observedAt,
+} from "../../../../../.storybook/fixtures";
 import { pairedEntityResponse } from "../../../../../.storybook/paired-fixtures";
 import type { FieldEntity } from "../../bindings/entity";
 import { ViewDataProvider } from "../../data/provider";
 import { BoundCover } from "./cover";
 import type { CoverProps } from "./schema";
 
-const id = "ent_019a3e6a-4111-7000-8000-000000000401";
+const id = entityId(401);
 const source = {
   kind: "entity-state" as const,
   entity_id: id,
@@ -35,26 +40,22 @@ const cover = (
   motion: Motion = "idle",
   operations: object = defaultOperations()
 ): FieldEntity => ({
-  id,
-  name: "Garage door",
-  type: "hearth.cover/v1",
-  enabled: true,
-  availability: { status: "available" },
+  ...fixtureEntity(401),
   support: { state: {}, operations },
-  quantities: {
-    "/position": {
-      unit: "%",
-      label: "%",
-      fraction_digits: 0,
-      range: { minimum: 0, maximum: 100 },
-    },
-  },
-  state: { value: { position, motion }, observed_at: "2026-11-09T10:00:00Z" },
+  state: { value: { position, motion }, observed_at: observedAt },
 });
 
+const setPosition = (position: number) => ({
+  body: { operation: "set", parameters: { position } },
+  respond: expect.any(Function),
+});
+const stopCommand = {
+  body: { operation: "stop", parameters: {} },
+  respond: expect.any(Function),
+};
+
 interface Post {
-  operation: string;
-  parameters: Record<string, unknown>;
+  body: { operation: string; parameters: Record<string, unknown> };
   respond: (response: Response) => void;
 }
 
@@ -62,11 +63,17 @@ const core = (value: FieldEntity) => {
   const posts: Post[] = [];
   let reads = 0;
   vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
-    if (String(input).endsWith("/commands")) {
+    const request = `${init?.method ?? "GET"} ${input}`;
+    const path = `/v1/entities/${api.value.id}`;
+    if (request === `POST ${path}/commands`) {
       const body = JSON.parse(String(init?.body));
       const { promise, resolve } = Promise.withResolvers<Response>();
-      posts.push({ ...body, respond: resolve });
+      posts.push({ body, respond: resolve });
       return promise;
+    }
+    if (request !== `GET ${path}`) {
+      expect.soft(request).toBe(`GET ${path}`);
+      throw new Error(`Unexpected request: ${request}`);
     }
     reads += 1;
     return Promise.resolve(
@@ -92,7 +99,7 @@ const core = (value: FieldEntity) => {
           command_id: "cmd",
           status: "satisfied",
           observation_id: "obs",
-          value: post.parameters,
+          value: post.body.parameters,
         })
       );
     },
@@ -183,12 +190,7 @@ describe(BoundCover, () => {
       screen.getByRole("button", { name: "Confirm open Garage door" })
     );
     await flush();
-    expect(api.posts).toStrictEqual([
-      expect.objectContaining({
-        operation: "set",
-        parameters: { position: 100 },
-      }),
-    ]);
+    expect(api.posts).toStrictEqual([setPosition(100)]);
     expect(status()).toBe("Opening…");
     expect(screen.getByText("Closed")).toBeTruthy();
   });
@@ -200,10 +202,7 @@ describe(BoundCover, () => {
     await flush();
     fireEvent.click(screen.getByRole("button", { name: "Open Garage door" }));
     await flush();
-    expect(api.posts.map((post) => post.parameters)).toStrictEqual([
-      { position: 0 },
-      { position: 100 },
-    ]);
+    expect(api.posts).toStrictEqual([setPosition(0), setPosition(100)]);
   });
 
   it("keeps Open and Close enabled at either end, because a reported position can be wrong", async () => {
@@ -234,7 +233,7 @@ describe(BoundCover, () => {
       screen.getByRole("button", { name: "Confirm open Garage door" })
     );
     await flush();
-    expect(api.posts[0].parameters).toStrictEqual({ position: 100 });
+    expect(api.posts).toStrictEqual([setPosition(100)]);
   });
 
   it("closes an unobserved cover in one press", async () => {
@@ -242,7 +241,7 @@ describe(BoundCover, () => {
     await mount(<BoundCover {...card} />);
     fireEvent.click(screen.getByRole("button", { name: "Close Garage door" }));
     await flush();
-    expect(api.posts[0].parameters).toStrictEqual({ position: 0 });
+    expect(api.posts).toStrictEqual([setPosition(0)]);
   });
 
   it("does not transfer an armed confirmation when the source changes", async () => {
@@ -286,10 +285,7 @@ describe(BoundCover, () => {
     await flush();
     fireEvent.click(screen.getByRole("button", { name: "Close Garage door" }));
     await flush();
-    expect(api.posts.map((post) => post.parameters)).toStrictEqual([
-      { position: 100 },
-      { position: 0 },
-    ]);
+    expect(api.posts).toStrictEqual([setPosition(100), setPosition(0)]);
     api.fail(api.posts[0], 504);
     await flush();
     expect(status()).toBe("Closing…");
@@ -302,12 +298,8 @@ describe(BoundCover, () => {
     await flush();
     fireEvent.click(screen.getByRole("button", { name: "Stop Garage door" }));
     await flush();
-    expect(api.posts.map((post) => post.operation)).toStrictEqual([
-      "set",
-      "stop",
-    ]);
-    expect(api.posts[1].parameters).toStrictEqual({});
     expect(status()).toBe("Sending Stop…");
+    expect(api.posts).toStrictEqual([setPosition(0), stopCommand]);
     api.report(38);
     api.dispatch(api.posts[1]);
     await flush();
@@ -323,6 +315,7 @@ describe(BoundCover, () => {
     await flush();
     fireEvent.click(screen.getByRole("button", { name: "Stop Garage door" }));
     await flush();
+    expect(api.posts).toStrictEqual([setPosition(0), stopCommand]);
     api.report(38);
     api.dispatch(api.posts[1]);
     await flush();
@@ -338,6 +331,7 @@ describe(BoundCover, () => {
     await mount(<BoundCover {...card} />);
     fireEvent.click(screen.getByRole("button", { name: "Stop Garage door" }));
     await flush();
+    expect(api.posts).toStrictEqual([stopCommand]);
     api.dispatch(api.posts[0]);
     await flush();
     await flush();
@@ -355,10 +349,10 @@ describe(BoundCover, () => {
     await flush();
     fireEvent.click(screen.getByRole("button", { name: "Stop Garage door" }));
     await flush();
-    expect(api.posts.map((post) => post.operation)).toStrictEqual([
-      "stop",
-      "set",
-      "stop",
+    expect(api.posts).toStrictEqual([
+      stopCommand,
+      setPosition(100),
+      stopCommand,
     ]);
     api.fail(api.posts[0], 502);
     await flush();
@@ -378,6 +372,7 @@ describe(BoundCover, () => {
     expect(screen.getByRole("alert")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Close Garage door" }));
     await flush();
+    expect(api.posts).toStrictEqual([stopCommand, setPosition(0)]);
     api.report(0);
     api.satisfy(api.posts[1]);
     await flush();
@@ -398,6 +393,7 @@ describe(BoundCover, () => {
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Close Garage door" }));
     await flush();
+    expect(api.posts).toStrictEqual([setPosition(0), setPosition(0)]);
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -435,7 +431,7 @@ describe(BoundCover, () => {
     ).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Stop Garage door" }));
     await flush();
-    expect(api.posts[0].operation).toBe("stop");
+    expect(api.posts).toStrictEqual([stopCommand]);
     api.fail(api.posts[0], 504);
     await flush();
     expect(
@@ -456,7 +452,7 @@ describe(BoundCover, () => {
     ).toBe("Press again.");
     pressTile();
     await flush();
-    expect(api.posts[0].parameters).toStrictEqual({ position: 100 });
+    expect(api.posts).toStrictEqual([setPosition(100)]);
   });
 
   it("tile: stops a moving cover on its next press", async () => {
@@ -468,7 +464,7 @@ describe(BoundCover, () => {
     expect(screen.getByText("Press to stop")).toBeTruthy();
     pressTile();
     await flush();
-    expect(api.posts[1].operation).toBe("stop");
+    expect(api.posts).toStrictEqual([setPosition(100), stopCommand]);
   });
 
   it("tile: closes a partly open cover in one press", async () => {
@@ -482,7 +478,7 @@ describe(BoundCover, () => {
     );
     pressTile();
     await flush();
-    expect(api.posts[0].parameters).toStrictEqual({ position: 0 });
+    expect(api.posts).toStrictEqual([setPosition(0)]);
   });
 
   it("tile: labels a rejected change and keeps one-line rows", async () => {
@@ -490,6 +486,7 @@ describe(BoundCover, () => {
     await mount(<BoundCover {...tile} />);
     pressTile();
     await flush();
+    expect(api.posts).toStrictEqual([setPosition(0)]);
     api.fail(api.posts[0], 502);
     await flush();
     const alert = screen.getByRole("alert");

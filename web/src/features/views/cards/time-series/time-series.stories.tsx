@@ -44,11 +44,41 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const WithGaps: Story = {
-  play: async ({ canvas }) => {
+  play: async ({ canvas, userEvent }) => {
     const chart = await canvas.findByRole("region", {
       name: "Temperatures, average line with minimum to maximum band",
     });
-    await expect(chart).toHaveTextContent("Outdoor: latest");
+    await waitFor(() => {
+      expect(chart).toHaveTextContent("Outdoor: latest");
+      expect(chart).toHaveTextContent("Bedroom: latest");
+    });
+    // The fixture omits buckets 70–75, a quarter of the way across the day.
+    const plot = chart.querySelector("svg");
+    const area = plot?.querySelector("clipPath rect");
+    if (!(plot && area)) {
+      throw new Error("The history plot did not render");
+    }
+    const rect = plot.getBoundingClientRect();
+    const left = rect.left + Number(area.getAttribute("x"));
+    const width = Number(area.getAttribute("width"));
+    const inspect = (fraction: number) =>
+      userEvent.pointer({
+        target: plot,
+        coords: {
+          clientX: left + width * fraction,
+          clientY: rect.top + rect.height / 2,
+        },
+      });
+    await inspect(0.5);
+    await expect(await canvas.findByText(/Outdoor avg/u)).toBeInTheDocument();
+    await expect(await canvas.findByText(/Bedroom avg/u)).toBeInTheDocument();
+    await inspect(0.25);
+    // Recharts hides the tooltip when every series is missing.
+    await waitFor(() => {
+      expect(canvas.getByText("Outdoor no samples")).toBeInTheDocument();
+      expect(canvas.getByText("Bedroom no samples")).toBeInTheDocument();
+    });
+    await userEvent.unhover(plot);
   },
 };
 export const OneSeries: Story = {

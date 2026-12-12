@@ -10,14 +10,24 @@ import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  deviceId as fixtureDeviceId,
+  entityId,
+  fixtureEntity,
+} from "../../../../.storybook/fixtures";
 import { BoundDevice } from "../cards/device/device";
 import { ViewDataProvider } from "../data/provider";
 import { KEYBOARD_SETTLE_MS } from "./brightness-slider";
 
-const deviceId = "dev_019a3e6a-4111-7000-8000-000000000001";
-const powerId = "ent_019a3e6a-4111-7000-8000-000000000001";
-const brightnessId = "ent_019a3e6a-4111-7000-8000-000000000002";
-const settable = { state: {}, operations: { set: {} } };
+const deviceId = fixtureDeviceId(2);
+const powerId = entityId(14);
+const brightnessId = entityId(13);
+
+const setValue = (id: string, value: boolean | number) => ({
+  entityId: id,
+  body: { operation: "set", parameters: { value } },
+  respond: expect.any(Function),
+});
 
 interface Light {
   on: boolean;
@@ -41,38 +51,24 @@ interface Post {
 const fakeCore = (light: Light) => {
   const posts: Post[] = [];
   const gets: string[] = [];
+  const power = fixtureEntity(14);
+  const brightness = fixtureEntity(13);
   const device = (canonical: boolean) => ({
     id: deviceId,
     name: "Lamp",
     next_entity_cursor: null,
     entities: [
       {
-        id: powerId,
-        type: "hearth.power/v1",
-        name: "Power",
-        enabled: light.powerEnabled ?? true,
-        availability: { status: "available" },
-        support: light.powerSupport ?? settable,
+        ...power,
+        enabled: light.powerEnabled ?? power.enabled,
+        support: light.powerSupport ?? power.support,
         state: {
           value: canonical && light.canonical ? light.canonical.on : light.on,
           observed_at: light.observedAt,
         },
       },
       {
-        id: brightnessId,
-        type: "hearth.brightness/v1",
-        name: "Brightness",
-        enabled: true,
-        availability: { status: "available" },
-        support: settable,
-        quantities: {
-          "": {
-            unit: "%",
-            label: "%",
-            fraction_digits: 0,
-            range: { minimum: 0, maximum: 100 },
-          },
-        },
+        ...brightness,
         state: {
           value:
             canonical && light.canonical ? light.canonical.level : light.level,
@@ -114,19 +110,25 @@ const fakeCore = (light: Light) => {
   });
   vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
     const url = String(input);
-    if (init?.method === "POST") {
-      const { 3: rawEntityId } = url.split("/");
-      const entityId = decodeURIComponent(rawEntityId);
-      const pending = Promise.withResolvers<Response>();
-      posts.push({
-        entityId,
-        body: JSON.parse(String(init.body)),
-        respond: pending.resolve,
-      });
-      return pending.promise;
+    const method = init?.method ?? "GET";
+    for (const id of [powerId, brightnessId]) {
+      if (method === "POST" && url === `/v1/entities/${id}/commands`) {
+        const pending = Promise.withResolvers<Response>();
+        posts.push({
+          entityId: id,
+          body: JSON.parse(String(init?.body)),
+          respond: pending.resolve,
+        });
+        return pending.promise;
+      }
+    }
+    const path = `/v1/devices/${deviceId}?entity_limit=200`;
+    const canonical = url === `${path}&units=canonical`;
+    if (method !== "GET" || (url !== path && !canonical)) {
+      expect.soft(`${method} ${url}`).toBe(`GET ${path}`);
+      throw new Error(`Unexpected request: ${method} ${url}`);
     }
     gets.push(url);
-    const canonical = url.includes("units=canonical");
     if (canonical && light.canonical?.fail) {
       return Promise.resolve(Response.json({}, { status: 503 }));
     }
@@ -135,8 +137,10 @@ const fakeCore = (light: Light) => {
   const satisfy = (post: Post) => {
     if (post.entityId === powerId) {
       light.on = post.body.parameters.value as boolean;
-    } else {
+    } else if (post.entityId === brightnessId) {
       light.level = post.body.parameters.value as number;
+    } else {
+      throw new Error(`Unknown Entity ${post.entityId}`);
     }
     light.observedAt = new Date(
       Date.parse(light.observedAt) + 1000
@@ -279,13 +283,13 @@ describe("Device light controls", () => {
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     fireEvent.click(power);
     await flush();
-    expect(core.posts[0].body).toStrictEqual({
-      operation: "set",
-      parameters: { value: false },
-    });
+    expect(core.posts).toStrictEqual([setValue(powerId, false)]);
     fireEvent.change(slider, { target: { value: "25" } });
     await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
-    expect(core.posts[1].body.parameters.value).toBe(25);
+    expect(core.posts).toStrictEqual([
+      setValue(powerId, false),
+      setValue(brightnessId, 25),
+    ]);
   });
 
   it("leaves out a switch the power Entity doesn't support, and disables one for a disabled Entity", async () => {
@@ -333,9 +337,7 @@ describe("Device light controls", () => {
     const power = screen.getByRole("switch", { name: "Lamp power" });
     fireEvent.click(power);
     await flush();
-    expect(core.posts.map((post) => [post.entityId, post.body])).toStrictEqual([
-      [powerId, { operation: "set", parameters: { value: true } }],
-    ]);
+    expect(core.posts).toStrictEqual([setValue(powerId, true)]);
     expect(power.getAttribute("aria-checked")).toBe("true");
     expect(statuses()).toStrictEqual(["Turning on…"]);
     expect(screen.getByText("Off")).toBeTruthy();
@@ -351,6 +353,7 @@ describe("Device light controls", () => {
     const power = screen.getByRole("switch", { name: "Lamp power" });
     fireEvent.click(power);
     await flush();
+    expect(core.posts).toStrictEqual([setValue(powerId, true)]);
     const reads = core.gets.length;
     core.satisfy(core.posts[0]);
     await flush();
@@ -377,9 +380,7 @@ describe("Device light controls", () => {
     expect(slider.getAttribute("aria-valuetext")).toBe("75 %");
     fireEvent.pointerUp(slider);
     await flush();
-    expect(core.posts.map((post) => post.body.parameters.value)).toStrictEqual([
-      75,
-    ]);
+    expect(core.posts).toStrictEqual([setValue(brightnessId, 75)]);
     expect(statuses()).toStrictEqual(["Setting brightness to 75 %…"]);
   });
 
@@ -407,8 +408,9 @@ describe("Device light controls", () => {
     await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS - 1));
     expect(core.posts).toHaveLength(1);
     await act(() => vi.advanceTimersByTimeAsync(1));
-    expect(core.posts.map((post) => post.body.parameters.value)).toStrictEqual([
-      75, 80,
+    expect(core.posts).toStrictEqual([
+      setValue(brightnessId, 75),
+      setValue(brightnessId, 80),
     ]);
   });
 
@@ -428,13 +430,11 @@ describe("Device light controls", () => {
     expect(core.posts).toHaveLength(0);
     fireEvent.pointerUp(slider);
     await flush();
-    expect(core.posts.map((post) => post.body.parameters.value)).toStrictEqual([
-      70,
-    ]);
+    expect(core.posts).toStrictEqual([setValue(brightnessId, 70)]);
   });
 
   it("keeps each control's status row in place while a Command is pending", async () => {
-    fakeCore({
+    const core = fakeCore({
       on: false,
       level: 64,
       observedAt: "2026-11-06T10:00:00Z",
@@ -450,6 +450,7 @@ describe("Device light controls", () => {
     expect(idle.map((row) => row.textContent)).toStrictEqual(["", ""]);
     fireEvent.click(screen.getByRole("switch", { name: "Lamp power" }));
     await flush();
+    expect(core.posts).toStrictEqual([setValue(powerId, true)]);
     expect(rows()).toHaveLength(2);
     unchanged();
     expect(idle[0].textContent).toBe("Turning on…");
@@ -470,6 +471,7 @@ describe("Device light controls", () => {
     };
     fireEvent.click(screen.getByRole("switch", { name: "Lamp power" }));
     await flush();
+    expect(core.posts).toStrictEqual([setValue(powerId, true)]);
     core.fail(core.posts[0], 502);
     await flush();
     expect(rows()).toHaveLength(2);
@@ -495,9 +497,9 @@ describe("Device light controls", () => {
     expect(core.posts).toHaveLength(1);
     core.satisfy(core.posts[0]);
     await flush();
-    expect(core.posts.map((post) => post.body.parameters.value)).toStrictEqual([
-      true,
-      true,
+    expect(core.posts).toStrictEqual([
+      setValue(powerId, true),
+      setValue(powerId, true),
     ]);
   });
 
@@ -517,6 +519,7 @@ describe("Device light controls", () => {
       const power = screen.getByRole("switch", { name: "Lamp power" });
       fireEvent.click(power);
       await flush();
+      expect(core.posts).toStrictEqual([setValue(powerId, true)]);
       core.fail(core.posts[0], status);
       await flush();
       expect(within(screen.getByRole("alert")).getByText(text)).toBeTruthy();
@@ -525,16 +528,27 @@ describe("Device light controls", () => {
       expect(within(screen.getByRole("alert")).getByText(text)).toBeTruthy();
       fireEvent.click(power);
       await flush();
-      expect(screen.queryByRole("alert")).toBeNull();
+      expect({
+        posts: core.posts,
+        alert: screen.queryByRole("alert"),
+      }).toStrictEqual({
+        posts: [setValue(powerId, true), setValue(powerId, true)],
+        alert: null,
+      });
     }
   );
 
   it("shares one control state between cards showing the same light", async () => {
-    fakeCore({ on: false, level: 64, observedAt: "2026-11-06T10:00:00Z" });
+    const core = fakeCore({
+      on: false,
+      level: 64,
+      observedAt: "2026-11-06T10:00:00Z",
+    });
     await renderLight(2);
     const cards = screen.getAllByRole("article");
     fireEvent.click(within(cards[0]).getByRole("switch"));
     await flush();
+    expect(core.posts).toStrictEqual([setValue(powerId, true)]);
     for (const card of cards) {
       expect(
         within(card).getByRole("switch").getAttribute("aria-checked")

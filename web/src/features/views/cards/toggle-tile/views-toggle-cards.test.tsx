@@ -717,7 +717,7 @@ describe("ToggleTile and ToggleList", () => {
     expect(api.posts).toHaveLength(0);
   });
 
-  it("targets eligible group rows once", async () => {
+  it("targets eligible rows once and reports observed Off and partial failure", async () => {
     const readonly = power(3);
     const disabled = power(4);
     const unavailable = power(5);
@@ -743,10 +743,10 @@ describe("ToggleTile and ToggleList", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Turn all off" }));
     await flush();
-    expect(api.posts.map((post) => post.id)).toStrictEqual([id(1), id(5)]);
-    expect(
-      api.posts.every((post) => post.body.parameters.value === false)
-    ).toBeTruthy();
+    expect(api.posts).toMatchObject([
+      { id: id(1), body: { parameters: { value: false } } },
+      { id: id(5), body: { parameters: { value: false } } },
+    ]);
     expect(screen.getByText("Updating 2 switches…")).toBeTruthy();
     expect(
       (
@@ -755,34 +755,6 @@ describe("ToggleTile and ToggleList", () => {
         }) as HTMLButtonElement
       ).disabled
     ).toBeTruthy();
-  });
-
-  it("reports observed Off plus partial failure without treating admission as success", async () => {
-    const readonly = power(3);
-    const disabled = power(4);
-    const unavailable = power(5);
-    readonly.support = { state: {}, operations: {} };
-    disabled.enabled = false;
-    unavailable.availability.status = "unavailable";
-    const api = core([
-      power(),
-      power(2, false),
-      readonly,
-      disabled,
-      unavailable,
-    ]);
-    await mount(
-      <BoundToggleList
-        title="Room"
-        all_off
-        rows={[1, 2, 3, 4, 5].map((i) => ({
-          source: source(i),
-          label: `Switch ${i}`,
-        }))}
-      />
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Turn all off" }));
-    await flush();
     api.satisfy(api.posts[0]);
     api.fail(api.posts[1]);
     await flush();

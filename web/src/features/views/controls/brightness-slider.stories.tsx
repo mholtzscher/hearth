@@ -50,21 +50,42 @@ export const SetBrightness: Story = {
 };
 /** An input change shows at once and sends one Command after it settles. */
 export const SettledChange: Story = {
-  beforeEach: ({ msw }) => {
+  play: async ({ args, canvas, msw }) => {
+    const slider = canvas.getByRole("slider");
+    const commands: unknown[] = [];
+    let refreshed = false;
+    const release = Promise.withResolvers<undefined>();
+    const path = `/v1/entities/${args.entity.id}`;
+    // Let the shared Core apply the Command after checking pending feedback.
     msw.use(
-      http.post("/v1/entities/:id/commands", async () => {
-        await delay("infinite");
-        return new HttpResponse(null);
+      http.post(`${path}/commands`, async ({ request }) => {
+        commands.push(await request.clone().json());
+        await release.promise;
+      }),
+      http.get(path, () => {
+        refreshed = commands.length > 0;
       })
     );
-  },
-  play: async ({ canvas }) => {
-    const slider = canvas.getByRole("slider");
-    await fireEvent.change(slider, { target: { value: "65" } });
-    await expect(slider).toHaveAttribute("aria-valuetext", "65 %");
-    await expect(
-      await canvas.findByText("Setting brightness to 65 %…")
-    ).toBeVisible();
+    try {
+      await fireEvent.change(slider, { target: { value: "66" } });
+      await fireEvent.change(slider, { target: { value: "65" } });
+      await expect(slider).toHaveAttribute("aria-valuetext", "65 %");
+      await expect(
+        await canvas.findByText("Setting brightness to 65 %…")
+      ).toBeVisible();
+      await waitFor(() => expect(commands).toHaveLength(1));
+    } finally {
+      release.resolve(undefined);
+    }
+    await waitFor(() => {
+      expect(refreshed).toBe(true);
+      expect(slider).not.toHaveAttribute("aria-busy", "true");
+      expect(slider).toHaveAttribute("aria-valuetext", "65 %");
+      expect(canvas.queryByText(/^Setting brightness/u)).toBeNull();
+    });
+    await expect(commands).toStrictEqual([
+      { operation: "set", parameters: { value: 65 } },
+    ]);
   },
 };
 export const NeverObserved: Story = {
