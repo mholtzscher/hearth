@@ -1,9 +1,11 @@
 //go:build integration
 
-package db //nolint:testpackage // Tests exercise production Open against a real SQLite file.
+package db //nolint:testpackage // Tests exercise package-private tracing helpers with real SQLite.
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"path/filepath"
 	"testing"
 
@@ -48,5 +50,40 @@ func TestOpenKeepsPoolMetricsWithoutStatementDuration(t *testing.T) {
 	}
 	if !names["db.sql.connection.open"] {
 		t.Fatalf("database pool metrics missing: %v", names)
+	}
+}
+
+// This test protects failed-statement spans: SQLite failures get a fixed
+// error.type naming their class, and a skipped driver path records nothing.
+func TestSpanErrorAttributesNameSQLiteFailures(t *testing.T) {
+	t.Parallel()
+	conn, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if _, err = conn.ExecContext(
+		t.Context(),
+		"CREATE TABLE t (x INTEGER UNIQUE); INSERT INTO t VALUES (1)",
+	); err != nil {
+		t.Fatal(err)
+	}
+	_, constraintErr := conn.ExecContext(t.Context(), "INSERT INTO t VALUES (1)")
+	_, syntaxErr := conn.ExecContext(t.Context(), "NOT SQL")
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{constraintErr, "sqlite_constraint"},
+		{syntaxErr, "sqlite_error"},
+		{context.Canceled, "canceled"},
+	} {
+		attrs := spanErrorAttributes(tc.err)
+		if len(attrs) != 1 || attrs[0].Key != "error.type" || attrs[0].Value.AsString() != tc.want {
+			t.Errorf("spanErrorAttributes(%T) = %v, want only error.type=%q", tc.err, attrs, tc.want)
+		}
+	}
+	if attrs := spanErrorAttributes(driver.ErrSkip); len(attrs) != 0 {
+		t.Errorf("spanErrorAttributes(driver.ErrSkip) = %v, want no attributes", attrs)
 	}
 }

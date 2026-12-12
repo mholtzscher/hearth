@@ -89,6 +89,7 @@ Shared schema, codec, SDK, and module-contract changes require consumer checks.
 
 ```sh
 GO_PACKAGES='./adapters/ecowitt/...' mise run test
+GO_PACKAGES='./adapters/ecowitt/...' mise run test-compile
 GO_PACKAGES='./adapters/ecowitt/...' mise run test -- -tags=integration
 GO_PACKAGES='./sdk/contracts/functionschema' mise run test
 GO_PACKAGES='./sdk/entitytypes' mise run test -- -run '^TestJSONCodec' -count=1
@@ -105,7 +106,10 @@ GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps vet
   `-tags=integration` in local commands and scripts.
 - Units need neither Docker nor listeners.
   Selected real-Mosquitto tests require Docker and fail without it.
-- Lint/vet analyze all levels, including focused runs. `CI=true` selects every
+- `test-compile` compiles untagged tests without running them or keeping binaries,
+  even under `CI=true`. It catches unit tests and helpers that depend on
+  integration-only declarations.
+- Lint/vet analyze all levels, including focused runs. `CI=true` makes `test` run every
   test level with race detection for the selected packages.
 - Focused Go tasks run independently, with or without `--skip-deps`. Run
   `mise run generate` when needed, `mise run format` to format Go files,
@@ -184,7 +188,9 @@ fixture execution, vet, frontend tests/build, and Storybook tests/build. Browser
 fixtures cover pending `compose_view` calls and new and legacy view history;
 they do not establish backend authoring or provider continuation. Install
 the Storybook browser before this gate. Local Go tests are non-race; CI enables
-race detection.
+race detection. Both `validate` and CI test shards run `test-compile` separately
+from the tagged suite, including for the pinned HomeKit HAP fork. Each test
+runs only in the tagged suite.
 
 Review the final diff, including generated/formatting/module changes. Revalidate
 later edits at the affected scope and rerun the full gate after final integration.
