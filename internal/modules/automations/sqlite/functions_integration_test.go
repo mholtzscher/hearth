@@ -53,81 +53,57 @@ func TestFunctionStorageRejectsInvalidStarts(t *testing.T) {
 	for _, fault := range []string{"invalid Run", "missing parent", "invalid Step", "Command", "missing Step", "invalid invocation", "zero time", "non UTC", "duplicate start", "second running"} {
 		t.Run(fault, func(t *testing.T) {
 			t.Parallel()
-			repository := newAutomationRepository(t, openAutomationDatabase(t))
-			record, run := admitStorageRun(t, repository, functionStorageDefinition(t), time.Now().UTC())
-			start := functionStorageStart(t)
-			runID, stepID := run.ID, automations.StepID("first")
-			switch fault {
-			case "invalid Run":
-				runID = "bad"
-			case "missing parent":
-				runID = automations.RunID(newRunIDString(t))
-			case "invalid Step":
-				stepID = ""
-			case "Command":
-				stepID = "light_on"
-			case "missing Step":
-				stepID = "absent"
-			case "invalid invocation":
-				start.InvocationID = "bad"
-			case "zero time":
-				start.StartedAt = time.Time{}
-			case "non UTC":
-				start.StartedAt = start.StartedAt.In(time.FixedZone("offset", 3600))
-			default:
-				if err := recordStorageStep(t.Context(), repository, run.ID, "first", start); err != nil {
-					t.Fatal(err)
-				}
-				if fault == "second running" {
-					stepID = "second"
-				}
-			}
-			before := retainedStorageRun(t, repository, record, run)
-			if err := recordStorageStep(t.Context(), repository, runID, stepID, start); err == nil {
-				t.Fatal("invalid reservation accepted")
-			}
-			if got := retainedStorageRun(t, repository, record, run); !reflect.DeepEqual(got, before) {
-				t.Fatalf("rejected start mutated evidence: %#v", got)
-			}
+			assertRejectedFunctionStart(t, fault)
 		})
 	}
 }
 
-func TestStepExecutionActiveGuardAppliesAcrossKinds(t *testing.T) {
-	t.Parallel()
-	database := openAutomationDatabase(t)
-	repository := newAutomationRepository(t, database)
+func assertRejectedFunctionStart(t *testing.T, fault string) {
+	t.Helper()
+	repository := newAutomationRepository(t, openAutomationDatabase(t))
 	definition := functionStorageDefinition(t)
-	definition.Steps = []automations.Step{
-		definition.Steps[0],
-		{ID: "wait", Body: automations.DelayStep{DurationMS: 1000}},
+	if fault == "Command" {
+		definition = validDomainDefinition(t)
 	}
 	record, run := admitStorageRun(t, repository, definition, time.Now().UTC())
 	start := functionStorageStart(t)
-	if err := recordStorageStep(t.Context(), repository, run.ID, "first", start); err != nil {
-		t.Fatal(err)
+	start.Arguments = json.RawMessage(`{"precise":9007199254740993}`)
+	if fault == "duplicate start" || fault == "second running" {
+		if err := recordStorageStep(t.Context(), repository, run.ID, "first", start); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runID, stepID := run.ID, automations.StepID("first")
+	switch fault {
+	case "invalid Run":
+		runID = "bad"
+	case "missing parent":
+		runID = automations.RunID(newRunIDString(t))
+	case "invalid Step":
+		stepID = ""
+	case "Command":
+		stepID = "light_on"
+	case "missing Step":
+		stepID = "absent"
+	case "invalid invocation":
+		start.InvocationID = "bad"
+	case "zero time":
+		start.StartedAt = time.Time{}
+	case "non UTC":
+		start.StartedAt = start.StartedAt.In(time.FixedZone("offset", 3600))
+	case "second running":
+		stepID = "second"
+		start.InvocationID = functionStorageStart(t).InvocationID
 	}
 	before := retainedStorageRun(t, repository, record, run)
-	if err := recordStorageStep(
-		t.Context(),
-		repository,
-		run.ID,
-		"wait",
-		automations.DelayStarted{StartedAt: start.StartedAt},
-	); !errors.Is(
-		err,
-		automations.ErrInvalidAutomation,
-	) {
-		t.Fatalf("cross-kind concurrent reach = %v", err)
+	err := repository.RecordStep(t.Context(), automations.StepExecutionRecord{
+		RunID: runID, StepID: stepID, Evidence: start,
+	})
+	if !errors.Is(err, automations.ErrInvalidAutomation) {
+		t.Fatalf("invalid reservation = %v", err)
 	}
 	if got := retainedStorageRun(t, repository, record, run); !reflect.DeepEqual(got, before) {
-		t.Fatal("cross-kind active guard changed execution")
-	}
-	var count int
-	if err := database.QueryRow(`SELECT count(*) FROM automation_step_executions WHERE run_id = ?`, string(run.ID)).
-		Scan(&count); err != nil ||
-		count != 1 {
-		t.Fatalf("retained executions = %d, %v; want only the active Function", count, err)
+		t.Fatalf("rejected start mutated evidence: %#v", got)
 	}
 }
 
@@ -185,7 +161,7 @@ func TestStepStartReadsOnlyLocalControlEvidence(t *testing.T) {
 //nolint:gocognit // Independently constructed completion matrix shares one unchanged-evidence oracle.
 func TestFunctionStorageRejectsInvalidCompletions(t *testing.T) {
 	t.Parallel()
-	for _, fault := range []string{"wrong link", "wrong Step", "running", "nil", "zero time", "non UTC", "bad catalog", "invented rejection", "success as failure", "bad reason", "bad interruption", "parent success", "parent failure"} {
+	for _, fault := range []string{"wrong link", "wrong Step", "failure missing evidence", "nil", "zero time", "non UTC", "bad catalog", "invented rejection", "success as failure", "bad reason", "bad interruption", "parent success", "parent failure"} {
 		t.Run(fault, func(t *testing.T) {
 			t.Parallel()
 			repository := newAutomationRepository(t, openAutomationDatabase(t))
@@ -207,7 +183,7 @@ func TestFunctionStorageRejectsInvalidCompletions(t *testing.T) {
 				completion.InvocationID = "afi_01980000-0000-7000-8000-000000000001"
 			case "wrong Step":
 				// CompleteStep addresses the target step explicitly below.
-			case "running":
+			case "failure missing evidence":
 				completion.State = automations.FunctionFailed{CompletedAt: start.StartedAt}
 			case "nil":
 				completion.State = nil
@@ -261,8 +237,8 @@ func TestFunctionStorageRejectsInvalidCompletions(t *testing.T) {
 				}
 				err = completeStorageStep(t.Context(), repository, run.ID, stepID, completion)
 			}
-			if err == nil {
-				t.Fatal("invalid completion accepted")
+			if !errors.Is(err, automations.ErrInvalidAutomation) {
+				t.Fatalf("invalid completion = %v", err)
 			}
 			if got := retainedStorageRun(t, repository, record, run); !reflect.DeepEqual(got, before) {
 				t.Fatalf("rejected completion mutated evidence: %#v", got)

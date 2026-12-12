@@ -3,6 +3,8 @@ package nats //nolint:testpackage // Tests exercise package-private consumer lif
 import (
 	"testing"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	contractsv1 "github.com/mholtzscher/hearth/sdk/contracts/v1"
@@ -22,13 +24,45 @@ func observationWire(
 	return observationFactMessage(t, validator, input)
 }
 
-// assertDeviceFactReceiver checks service compatibility with the consumer's admission interface.
-func assertDeviceFactReceiver(DeviceFactReceiver) {}
-
-// The service must implement the transport's admission interface.
-func TestAutomationServiceSatisfiesDeviceFactReceiver(t *testing.T) {
+// Missing dependencies must fail before subscription starts.
+func TestStartDeviceFactConsumerRequiresDependencies(t *testing.T) {
 	t.Parallel()
-	assertDeviceFactReceiver((*automations.Service)(nil))
+	validator := testValidator(t)
+	receiver := newFakeDeviceFactReceiver()
+	for _, test := range []struct {
+		name            string
+		missingConsumer bool
+		receiver        DeviceFactReceiver
+		validator       *contractsv1.Validator
+	}{
+		{"missing consumer", true, receiver, validator},
+		{"missing receiver", false, nil, validator},
+		{"missing validator", false, receiver, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			stub := &stubDeviceFactConsumerResource{consume: newControllableConsumeContext()}
+			var consumer jetstream.Consumer = stub
+			if test.missingConsumer {
+				consumer = nil
+			}
+			running, err := StartDeviceFactConsumer(
+				t.Context(), consumer, test.receiver, test.validator, discardLogger(),
+			)
+			if running != nil {
+				drainDeviceFactConsumer(t, running)
+			}
+			if err == nil || running != nil || stub.calls != 0 {
+				t.Fatalf(
+					"start with %s: running=%t err=%v subscriptions=%d",
+					test.name,
+					running != nil,
+					err,
+					stub.calls,
+				)
+			}
+		})
+	}
 }
 
 // assertObservationFact checks mapped Observation identity, Entity, and family.

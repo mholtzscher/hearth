@@ -3,6 +3,7 @@
 package sqlite_test
 
 import (
+	"database/sql"
 	"errors"
 	"reflect"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/adapters"
 	adapterssqlite "github.com/mholtzscher/hearth/internal/modules/adapters/sqlite"
 	"github.com/mholtzscher/hearth/internal/modules/automations"
+	"github.com/mholtzscher/hearth/internal/modules/automations/sqlite/dbsqlc"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
@@ -25,7 +27,8 @@ func TestFunctionStorageCrossKindReservations(t *testing.T) {
 				kind+map[bool]string{true: "/function-first", false: "/function-last"}[functionFirst],
 				func(t *testing.T) {
 					t.Parallel()
-					repository := newAutomationRepository(t, openAutomationDatabase(t))
+					database := openAutomationDatabase(t)
+					repository := newAutomationRepository(t, database)
 					base := functionStorageDefinition(t)
 					functionStep := base.Steps[0]
 					functionStep.ID = "function"
@@ -66,7 +69,7 @@ func TestFunctionStorageCrossKindReservations(t *testing.T) {
 								repository,
 								run.ID,
 								otherStep.ID,
-								automations.DelayStarted{StartedAt: time.Now().UTC()},
+								automations.DelayStarted{StartedAt: start.StartedAt},
 							)
 						default:
 							notification := notificationStorageStart(t)
@@ -97,6 +100,12 @@ func TestFunctionStorageCrossKindReservations(t *testing.T) {
 					}
 					if got := retainedStorageRun(t, repository, record, run); !reflect.DeepEqual(got, before) {
 						t.Fatalf("conflict mutated evidence: %#v", got)
+					}
+					var count int
+					if err := database.QueryRowContext(t.Context(),
+						`SELECT count(*) FROM automation_step_executions WHERE run_id = ?`, string(run.ID),
+					).Scan(&count); err != nil || count != 1 {
+						t.Fatalf("retained executions = %d, %v; want only the first reservation", count, err)
 					}
 				},
 			)
@@ -290,7 +299,10 @@ func TestFunctionStorageRecoveryRetentionIndependenceAndCascade(t *testing.T) {
 
 func TestFunctionStorageCorruptHistoryRejected(t *testing.T) {
 	t.Parallel()
-	for _, mutation := range []string{`{"invocation_id":"bad"}`, `{"invocation_id":"valid","extra":true}`, `{}`, `null`} {
+	for _, mutation := range []string{`json_set(evidence_json, '$.invocation_id', 'bad')`,
+		`json_set(evidence_json, '$.extra', json('true'))`,
+		`'{}'`, `'null'`,
+	} {
 		t.Run(mutation, func(t *testing.T) {
 			t.Parallel()
 			database := openAutomationDatabase(t)
@@ -303,13 +315,12 @@ func TestFunctionStorageCorruptHistoryRejected(t *testing.T) {
 			mustExec(
 				t,
 				database,
-				`UPDATE automation_step_executions SET evidence_json = ? WHERE run_id = ? AND kind = 'function'`,
-				mutation,
+				`UPDATE automation_step_executions SET evidence_json = `+mutation+` WHERE run_id = ? AND kind = 'function'`,
 				string(run.ID),
 			)
 			mustExec(t, database, `PRAGMA ignore_check_constraints = OFF`)
-			if _, err := repository.GetHistoryEntry(t.Context(), record.ID, string(run.ID)); err == nil {
-				t.Fatal("corrupt evidence returned")
+			if _, err := repository.GetHistoryEntry(t.Context(), record.ID, string(run.ID)); !isStoredCorruption(err) {
+				t.Fatalf("corrupt evidence = %v", err)
 			}
 		})
 	}
@@ -365,7 +376,9 @@ func TestFunctionStorageSuccessfulRunGuard(t *testing.T) {
 	t.Parallel()
 	database := openAutomationDatabase(t)
 	repository := newAutomationRepository(t, database)
-	_, run := admitStorageRun(t, repository, functionStorageDefinition(t), time.Now().UTC())
+	definition := functionStorageDefinition(t)
+	definition.Steps = definition.Steps[:1]
+	_, run := admitStorageRun(t, repository, definition, time.Now().UTC())
 	start := functionStorageStart(t)
 	if err := recordStorageStep(t.Context(), repository, run.ID, "first", start); err != nil {
 		t.Fatal(err)
@@ -374,7 +387,7 @@ func TestFunctionStorageSuccessfulRunGuard(t *testing.T) {
 		t,
 		database,
 		`UPDATE automation_step_executions SET phase = 'failed', completed_at = started_at,
-		evidence_json = '{"invocation_id":"' || json_extract(evidence_json, '$.invocation_id') || '","reason_code":"adapter_unavailable"}'
+		evidence_json = json_set(evidence_json, '$.reason_code', 'adapter_unavailable')
 		WHERE kind = 'function' AND run_id = ?`, string(run.ID),
 	)
 	if err := repository.CompleteRun(
@@ -386,8 +399,16 @@ func TestFunctionStorageSuccessfulRunGuard(t *testing.T) {
 	) {
 		t.Fatalf("failed Function promoted to success: %v", err)
 	}
+	rows, err := dbsqlc.New(database).CompleteExecutionParent(t.Context(), dbsqlc.CompleteExecutionParentParams{
+		RunID:       string(run.ID),
+		Status:      sql.NullString{String: "succeeded", Valid: true},
+		CompletedAt: sql.NullString{String: encodeStoredTimestamp(start.StartedAt), Valid: true},
+	})
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("SQL success guard returned %v, %v", rows, err)
+	}
 	var status string
-	if err := database.QueryRow(`SELECT run_status FROM automation_history WHERE id = ?`, string(run.ID)).
+	if err = database.QueryRow(`SELECT run_status FROM automation_history WHERE id = ?`, string(run.ID)).
 		Scan(&status); err != nil ||
 		status != "running" {
 		t.Fatalf("guard mutated parent=%s %v", status, err)

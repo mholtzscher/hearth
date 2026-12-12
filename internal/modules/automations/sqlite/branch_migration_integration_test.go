@@ -66,9 +66,12 @@ func TestBranchMigrationPreservesVersionNineDataAndSchema(t *testing.T) {
 		migrationTimestamp,
 		"2026-09-01T00:01:00.000000000Z",
 	)
-	mustExec(t, database, insertHistorySkipSQL, newSkipIDString(t), string(record.ID), migrationTimestamp,
-		newFactIDString(t), string(newEntityID(t)), newObservationIDString(t), "true", migrationTimestamp,
+	skipID, factID := newSkipIDString(t), newFactIDString(t)
+	mustExec(t, database, insertHistorySkipSQL, skipID, string(record.ID), migrationTimestamp,
+		factID, string(newEntityID(t)), newObservationIDString(t), "true", migrationTimestamp,
 		matchedTriggerJSON(t), `{"mode":"not_configured","bypass_requested":false}`)
+	mustExec(t, database, `INSERT INTO automation_fact_receipts (fact_id, automation_id, outcome_kind, history_id)
+		VALUES (?, ?, 'skip', ?)`, factID, string(record.ID), skipID)
 	// Historical SQL seeds both retained schedule outcomes and the watermark
 	// before branching exists; scheduler behavior is tested on the current schema.
 	scheduled := insertHistoricalAutomation(t, database, scheduleDefinition(t, "* * * * *"))
@@ -166,12 +169,20 @@ func TestBranchMigrationFreshConstraintsAndSkipBoundary(t *testing.T) {
 	}
 	for _, fixture := range []struct {
 		position int
+		kind     string
 		payload  string
-	}{{-1, "{}"}, {64, "{}"}, {0, "[]"}, {0, "null"}, {0, "{"}} {
+	}{
+		{-1, "if", `{"outcome":"no_match"}`},
+		{64, "if", `{"outcome":"no_match"}`},
+		{0, "delay", "[]"},
+		{0, "delay", "null"},
+		{0, "delay", "{"},
+	} {
 		if _, err := database.Exec(
-			`INSERT INTO automation_step_executions (run_id, step_id, sequence, kind, phase, started_at, completed_at, evidence_json) VALUES (?, 'route', ?, 'if', 'succeeded', '`+migrationTimestamp+`', '`+migrationTimestamp+`', ?)`,
+			`INSERT INTO automation_step_executions (run_id, step_id, sequence, kind, phase, started_at, completed_at, evidence_json) VALUES (?, 'route', ?, ?, 'succeeded', '`+migrationTimestamp+`', '`+migrationTimestamp+`', ?)`,
 			string(run.ID),
 			fixture.position,
+			fixture.kind,
 			fixture.payload,
 		); err == nil {
 			t.Fatalf("invalid SQL row accepted: %#v", fixture)
@@ -193,7 +204,7 @@ func TestBranchMigrationFreshConstraintsAndSkipBoundary(t *testing.T) {
 	for _, fixture := range []struct {
 		stepID   string
 		position int
-	}{{"route", 1}, {"fallback", 0}} {
+	}{{"route", 2}, {"fallback", 0}} {
 		if _, err := database.Exec(
 			`INSERT INTO automation_step_executions (run_id, step_id, sequence, kind, phase, started_at, completed_at, evidence_json) VALUES (?, ?, ?, 'if', 'succeeded', '`+migrationTimestamp+`', '`+migrationTimestamp+`', '{"outcome":"no_match"}')`,
 			string(run.ID),

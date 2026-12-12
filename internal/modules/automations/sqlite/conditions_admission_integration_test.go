@@ -7,7 +7,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,8 +118,8 @@ func rowCount(t *testing.T, database *sql.DB, table string) int {
 }
 
 // An uncovered snapshot caused by a definition edit must write no history,
-// receipt, or Step and must return the complete current required Entity set,
-// not only the missing subset.
+// receipt, or Step and must return the uncovered tree's complete Entity set,
+// including the Entity already in the snapshot.
 func TestAdmitDeviceFactUncoveredSnapshotWritesNothingAndReturnsCompleteSet(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -126,25 +128,30 @@ func TestAdmitDeviceFactUncoveredSnapshotWritesNothingAndReturnsCompleteSet(t *t
 	trigger := newEntityID(t)
 	firstEntity := newEntityID(t)
 	secondEntity := newEntityID(t)
-	if _, err := repository.CreateAutomation(ctx, conditionalDefinitionFor(
-		t, trigger, conditionLeaf("first", firstEntity, automations.ComparisonLessThan, "30"),
-	)); err != nil {
+	first := conditionLeaf("first", firstEntity, automations.ComparisonLessThan, "30")
+	second := conditionLeaf("second", secondEntity, automations.ComparisonLessThan, "30")
+	if _, err := repository.CreateAutomation(ctx, conditionalDefinitionFor(t, trigger, first)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repository.CreateAutomation(ctx, conditionalDefinitionFor(
-		t, trigger, conditionLeaf("second", secondEntity, automations.ComparisonLessThan, "30"),
-	)); err != nil {
+	both := &automations.Condition{ID: "both", Body: automations.AllCondition{
+		Children: []automations.Condition{*first, *second},
+	}}
+	if _, err := repository.CreateAutomation(ctx, conditionalDefinitionFor(t, trigger, both)); err != nil {
 		t.Fatal(err)
 	}
 	fact := observationFactFor(t, trigger, admissionNow)
-	_, err := repository.AdmitDeviceFact(ctx, fact, stateSnapshotWith(), admissionNow, admissionNow.Add(-time.Minute))
+	snapshot := stateSnapshotWith(presentStateEntry(t, firstEntity, `{"level":10}`, admissionNow))
+	_, err := repository.AdmitDeviceFact(ctx, fact, snapshot, admissionNow, admissionNow.Add(-time.Minute))
 	var coverage *automations.ConditionSnapshotRequiredError
 	if !errors.As(err, &coverage) {
-		t.Fatalf("empty-snapshot admission error = %v, want ConditionSnapshotRequiredError", err)
+		t.Fatalf("partial-snapshot admission error = %v, want ConditionSnapshotRequiredError", err)
 	}
-	if len(coverage.RequiredEntityIDs) != 1 ||
-		(coverage.RequiredEntityIDs[0] != firstEntity && coverage.RequiredEntityIDs[0] != secondEntity) {
-		t.Fatalf("required Entity set = %v, want one uncovered Automation requirement", coverage.RequiredEntityIDs)
+	want := []devices.EntityID{firstEntity, secondEntity}
+	slices.Sort(want)
+	got := slices.Clone(coverage.RequiredEntityIDs)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("required Entity set = %v, want %v", got, want)
 	}
 	if !errors.Is(err, automations.ErrConditionSnapshotRequired) {
 		t.Fatalf("coverage error does not match ErrConditionSnapshotRequired: %v", err)
@@ -194,14 +201,23 @@ func TestAdmitDeviceFactMixedConditionalAndUnconditionalMatchesCommitTogether(t 
 	}
 	admittedIDs := make(map[automations.AutomationID]bool, len(result.StartedRuns))
 	for _, run := range result.StartedRuns {
+		stored := runEntry(historyEntry(t, repository, run.AutomationID, string(run.ID)))
+		if stored == nil || stored.ID != run.ID || stored.AutomationID != run.AutomationID {
+			t.Fatalf("stored Run for %s = %#v", run.ID, stored)
+		}
 		admittedIDs[run.AutomationID] = true
 	}
-	if !admittedIDs[unconditional.ID] || !admittedIDs[conditional.ID] {
+	if len(result.StartedRuns) != 2 || !admittedIDs[unconditional.ID] || !admittedIDs[conditional.ID] {
 		t.Fatalf("started Runs = %v, want unconditional and true conditional", admittedIDs)
 	}
 	if len(result.Skips) != 1 || result.Skips[0].AutomationID != second.ID ||
 		result.Skips[0].Reason != automations.SkipConditionsUnknown {
 		t.Fatalf("mixed Condition Skip = %#v, want unknown second conditional", result.Skips)
+	}
+	skip := skipEntry(historyEntry(t, repository, second.ID, string(result.Skips[0].SkipID)))
+	if skip == nil || skip.ID != result.Skips[0].SkipID || skip.AutomationID != second.ID ||
+		skip.Reason != automations.SkipConditionsUnknown {
+		t.Fatalf("stored unknown Skip = %#v", skip)
 	}
 	if rowCount(t, database, "automation_fact_receipts") != 3 ||
 		rowCount(t, database, "automation_step_executions") != 0 {
@@ -356,6 +372,17 @@ func TestAdmitDeviceFactEvaluatedRunCommitsWithSnapshotDecision(t *testing.T) {
 	if runEntry(entry) == nil || runEntry(entry).ConditionDecision.DecisionEvaluation() == nil {
 		t.Fatalf("stored Run decision = %#v", runEntry(entry))
 	}
+	decision := runEntry(entry).ConditionDecision
+	evaluation := decision.DecisionEvaluation()
+	if evaluation.Result != automations.ConditionTrue || len(evaluation.Nodes) != 1 ||
+		!reflect.DeepEqual(decision.DecisionSnapshot(), run.Snapshot.Conditions) ||
+		!reflect.DeepEqual(runEntry(entry).Snapshot.Conditions, run.Snapshot.Conditions) {
+		t.Fatalf("stored Conditions and evaluation = %#v", decision)
+	}
+	evidence, known := evaluation.Nodes[0].Evidence.(automations.KnownStateEvidence)
+	if !known || string(evidence.SelectedValue) != "10" {
+		t.Fatalf("stored State evidence = %#v", evaluation.Nodes[0])
+	}
 	if !slices.Equal(runEntry(entry).MatchedTriggerIDs, []automations.TriggerID{"occupied_and_warm"}) {
 		t.Fatalf("stored matched triggers = %v", runEntry(entry).MatchedTriggerIDs)
 	}
@@ -367,7 +394,7 @@ func TestAdmitDeviceFactEvaluatedRunCommitsWithSnapshotDecision(t *testing.T) {
 		t.Fatalf("stored Run provenance = %#v", runEntry(entry))
 	}
 	summary := firstHistorySummary(t, repository, record.ID)
-	if _, evaluated := summary.ConditionSummary.(automations.EvaluatedSummary); !evaluated ||
+	if summary.ConditionSummary != (automations.EvaluatedSummary{Result: automations.ConditionTrue}) ||
 		automations.CauseSource(summary.Cause) != automations.RunSourceDeviceFact {
 		t.Fatalf("history summary = %#v", summary)
 	}
@@ -415,21 +442,22 @@ func TestAdmitDeviceFactStorageFailureRollsBackEveryWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Fail the higher Automation ID, which commits after the lower one.
+	// Fail the higher Automation ID only after the lower sibling has written its receipt.
 	higher, lower := first, second
-	if first.ID > second.ID {
+	if first.ID < second.ID {
 		higher, lower = second, first
 	}
 	mustExec(t, database, fmt.Sprintf(`CREATE TRIGGER inject_storage_failure
 		BEFORE INSERT ON automation_history
 		WHEN NEW.kind = 'run' AND NEW.automation_id = '%s'
-		BEGIN SELECT RAISE(ABORT, 'injected storage failure'); END`, higher.ID))
+			AND EXISTS (SELECT 1 FROM automation_fact_receipts WHERE automation_id = '%s' AND fact_id = NEW.fact_id)
+		BEGIN SELECT RAISE(ABORT, 'injected storage failure'); END`, higher.ID, lower.ID))
 
 	fact := observationFactFor(t, trigger, admissionNow)
 	if _, err = repository.AdmitDeviceFact(
 		ctx, fact, stateSnapshotWith(), admissionNow, admissionNow.Add(-time.Minute),
-	); err == nil {
-		t.Fatal("injected storage failure did not fail the admission")
+	); err == nil || !strings.Contains(err.Error(), "injected storage failure") {
+		t.Fatalf("second sibling admission error = %v, want injected storage failure", err)
 	}
 	for _, table := range []string{"automation_history", "automation_fact_receipts", "automation_step_executions"} {
 		if count := rowCount(t, database, table); count != 0 {
@@ -503,6 +531,7 @@ func requireManualSkipShape(
 	record automations.Record,
 	result automations.ManualAdmissionResult,
 	wantReason automations.SkipReason,
+	wantResult automations.ConditionResult,
 ) {
 	t.Helper()
 	skip := skipEntry(result)
@@ -520,13 +549,17 @@ func requireManualSkipShape(
 		t.Fatal("manual Skip wrote a Step")
 	}
 	entry := historyEntry(t, repository, record.ID, string(skip.ID))
-	if skipEntry(entry) == nil || causeFact(skipEntry(entry).Cause) != nil ||
+	if skipEntry(entry) == nil || skipEntry(entry).Reason != wantReason || causeFact(skipEntry(entry).Cause) != nil ||
+		skipEntry(entry).ConditionDecision.DecisionEvaluation() == nil ||
+		skipEntry(entry).ConditionDecision.DecisionEvaluation().Result != wantResult ||
 		heldEvidence(skipEntry(entry).Cause) != nil || len(skipEntry(entry).MatchedTriggers) != 0 ||
 		skipEntry(entry).ConditionDecision.DecisionMode() != automations.ConditionDecisionEvaluated {
 		t.Fatalf("stored manual Skip = %#v", skipEntry(entry))
 	}
 	summary := firstHistorySummary(t, repository, record.ID)
-	if automations.CauseSource(summary.Cause) != automations.RunSourceManual || causeFact(summary.Cause) != nil {
+	if summary.ID != string(skip.ID) || summary.Body != (automations.SkipHistorySummary{Reason: wantReason}) ||
+		summary.ConditionSummary != (automations.EvaluatedSummary{Result: wantResult}) ||
+		automations.CauseSource(summary.Cause) != automations.RunSourceManual || causeFact(summary.Cause) != nil {
 		t.Fatalf("manual Skip summary = %#v", summary)
 	}
 }
@@ -558,11 +591,11 @@ func TestAdmitManualRunConditionOutcomesCommitOneOutcome(t *testing.T) {
 		name       string
 		value      string
 		wantReason automations.SkipReason
-		wantSkip   bool
+		wantResult automations.ConditionResult
 	}{
-		{"false commits a Skip", `{"level":90}`, automations.SkipConditionsFalse, true},
-		{"unknown commits a Skip", `{"other":1}`, automations.SkipConditionsUnknown, true},
-		{"true commits a Run", `{"level":10}`, "", false},
+		{"false commits a Skip", `{"level":90}`, automations.SkipConditionsFalse, automations.ConditionFalse},
+		{"unknown commits a Skip", `{"other":1}`, automations.SkipConditionsUnknown, automations.ConditionUnknown},
+		{"true commits a Run", `{"level":10}`, "", automations.ConditionTrue},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -586,11 +619,23 @@ func TestAdmitManualRunConditionOutcomesCommitOneOutcome(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !test.wantSkip {
+			if test.wantResult == automations.ConditionTrue {
 				requireManualRunShape(t, result)
+				id := string(runEntry(result).ID)
+				stored := runEntry(historyEntry(t, repository, record.ID, id))
+				if stored == nil || string(stored.ID) != id {
+					t.Fatalf("stored manual Run = %#v", stored)
+				}
+				requireManualRunShape(t, *stored)
+				summary := firstHistorySummary(t, repository, record.ID)
+				if summary.ID != id || automations.CauseSource(summary.Cause) != automations.RunSourceManual ||
+					summary.ConditionSummary != (automations.EvaluatedSummary{Result: automations.ConditionTrue}) ||
+					summary.Body != (automations.RunHistorySummary{Status: automations.RunRunning}) {
+					t.Fatalf("manual Run summary = %#v", summary)
+				}
 				return
 			}
-			requireManualSkipShape(t, database, repository, record, result, test.wantReason)
+			requireManualSkipShape(t, database, repository, record, result, test.wantReason, test.wantResult)
 		})
 	}
 }

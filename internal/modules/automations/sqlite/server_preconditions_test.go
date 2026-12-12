@@ -1,5 +1,3 @@
-//go:build integration
-
 package sqlite_test
 
 import (
@@ -8,13 +6,17 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
+	automationssqlite "github.com/mholtzscher/hearth/internal/modules/automations/sqlite"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
 func TestCoreMetadataPreconditionsAreNotInvalidInput(t *testing.T) {
 	t.Parallel()
-	database := openAutomationDatabase(t)
-	repository := newAutomationRepository(t, database)
+	repository := automationssqlite.NewAutomationRepository(
+		nil,
+		automations.Dependencies{},
+		automations.DiscardRunCompleted,
+	)
 	id, err := automations.NewAutomationID()
 	if err != nil {
 		t.Fatal(err)
@@ -24,7 +26,14 @@ func TestCoreMetadataPreconditionsAreNotInvalidInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Now().UTC()
-	fact := observationFactFor(t, newEntityID(t), at)
+	fact := automations.ObservationFact{
+		FactID:        "fct_01890f47-7a6b-7c4d-8e9f-0123456789ab",
+		ObservationID: "obs_01890f47-7a6b-7c4d-8e9f-0123456789ab",
+		EntityID:      newEntityID(t),
+		Disposition:   devices.DispositionApplied,
+		Value:         devices.Value(`true`),
+		EmittedAt:     at,
+	}
 	ctx := t.Context()
 	for name, check := range map[string]func() error{
 		"Fact admission time": func() error {
@@ -80,7 +89,11 @@ func TestCoreMetadataPreconditionsAreNotInvalidInput(t *testing.T) {
 
 func TestCoreMetadataChecksPreserveInputValidation(t *testing.T) {
 	t.Parallel()
-	repository := newAutomationRepository(t, openAutomationDatabase(t))
+	repository := automationssqlite.NewAutomationRepository(
+		nil,
+		automations.Dependencies{},
+		automations.DiscardRunCompleted,
+	)
 	ctx := t.Context()
 	if _, err := repository.AdmitDeviceFact(
 		ctx,

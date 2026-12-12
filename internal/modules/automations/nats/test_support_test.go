@@ -30,17 +30,16 @@ const (
 
 // Canonical UUIDv7 fixtures accepted by the strict schemas and device parsers.
 const (
-	testEntityAID       = "ent_01890f47-7a6b-7c4d-8e9f-0123456789a1"
-	testEntityBID       = "ent_01890f47-7a6b-7c4d-8e9f-0123456789a2"
-	testFactOneID       = "fct_01890f47-7a6b-7c4d-8e9f-0123456789b1"
-	testFactTwoID       = "fct_01890f47-7a6b-7c4d-8e9f-0123456789b2"
-	testObservationID   = "obs_01890f47-7a6b-7c4d-8e9f-0123456789c1"
-	testOtherObsID      = "obs_01890f47-7a6b-7c4d-8e9f-0123456789c2"
-	testEntityEventID   = "evt_01890f47-7a6b-7c4d-8e9f-0123456789d1"
-	testOtherEventID    = "evt_01890f47-7a6b-7c4d-8e9f-0123456789d2"
-	testCorrelationID   = "cor_01890f47-7a6b-7c4d-8e9f-0123456789e1"
-	testEventName       = "single_press"
-	testEmittedAtString = "2026-09-14T10:00:00Z"
+	testEntityAID     = "ent_01890f47-7a6b-7c4d-8e9f-0123456789a1"
+	testEntityBID     = "ent_01890f47-7a6b-7c4d-8e9f-0123456789a2"
+	testFactOneID     = "fct_01890f47-7a6b-7c4d-8e9f-0123456789b1"
+	testFactTwoID     = "fct_01890f47-7a6b-7c4d-8e9f-0123456789b2"
+	testObservationID = "obs_01890f47-7a6b-7c4d-8e9f-0123456789c1"
+	testOtherObsID    = "obs_01890f47-7a6b-7c4d-8e9f-0123456789c2"
+	testEntityEventID = "evt_01890f47-7a6b-7c4d-8e9f-0123456789d1"
+	testOtherEventID  = "evt_01890f47-7a6b-7c4d-8e9f-0123456789d2"
+	testCorrelationID = "cor_01890f47-7a6b-7c4d-8e9f-0123456789e1"
+	testEventName     = "single_press"
 )
 
 // testDeviceFactMessage is one publishable Device Fact: the exact subject, the
@@ -77,7 +76,7 @@ func defaultObservationFactInput() observationFactInput {
 		disposition:     string(devices.DispositionApplied),
 		subjectVariant:  string(devices.DispositionApplied),
 		value:           `{"on":true,"level":42}`,
-		emittedAt:       mustTestTime(testEmittedAtString),
+		emittedAt:       testEmittedAt(),
 		correlationID:   testCorrelationID,
 		messageID:       testFactOneID,
 	}
@@ -107,18 +106,14 @@ func defaultEntityEventFactInput() entityEventFactInput {
 		payloadEntityID: testEntityAID,
 		name:            testEventName,
 		subjectVariant:  testEventName,
-		emittedAt:       mustTestTime(testEmittedAtString),
+		emittedAt:       testEmittedAt(),
 		correlationID:   testCorrelationID,
 		messageID:       testFactTwoID,
 	}
 }
 
-func mustTestTime(value string) time.Time {
-	parsed, err := time.Parse(time.RFC3339Nano, value)
-	if err != nil {
-		panic(err)
-	}
-	return parsed
+func testEmittedAt() time.Time {
+	return time.Date(2026, time.September, 14, 10, 0, 0, 0, time.UTC)
 }
 
 func testValidator(t *testing.T) *contractsv1.Validator {
@@ -157,8 +152,8 @@ func observationFactMessage(
 				Disposition:       input.disposition,
 				Value:             json.RawMessage(input.value),
 				PreviousValue:     input.previousValue,
-				AdapterReceivedAt: emittedAt,
-				ObservedAt:        emittedAt,
+				AdapterReceivedAt: input.emittedAt.UTC().Add(-time.Second).Format(time.RFC3339Nano),
+				ObservedAt:        input.emittedAt.UTC().Add(-2 * time.Second).Format(time.RFC3339Nano),
 			},
 		}
 		encoded, err := natswire.Encode(validator, contractsv1.ObservationFactSchemaID, envelope)
@@ -199,9 +194,9 @@ func entityEventFactMessage(
 				EventID:    input.eventID,
 				EntityID:   input.payloadEntityID,
 				Name:       input.name,
-				ReportedAt: emittedAt,
-				ReceivedAt: emittedAt,
-				RecordedAt: emittedAt,
+				ReportedAt: input.emittedAt.UTC().Add(-3 * time.Second).Format(time.RFC3339Nano),
+				ReceivedAt: input.emittedAt.UTC().Add(-2 * time.Second).Format(time.RFC3339Nano),
+				RecordedAt: input.emittedAt.UTC().Add(-time.Second).Format(time.RFC3339Nano),
 			},
 		}
 		encoded, err := natswire.Encode(validator, contractsv1.EntityEventFactSchemaID, envelope)

@@ -26,22 +26,23 @@ func TestValueFailureCapacityRetainsCompleteDiagnostics(t *testing.T) {
 			at := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
 			definition := validDomainDefinition(t)
 			var evidence automations.InitialStepEvidence
+			var wantState automations.StateReadFailure
 			if kind == "escaped State pointer" {
 				entity := newEntityID(t)
 				pointer := "/" + strings.Repeat("\x01", 255)
 				definition.Steps = []automations.Step{{ID: "failed", Body: automations.ReadStateStep{
 					EntityID: entity, Pointer: pointer, OnUnusable: automations.ReadStateFail,
 				}}}
+				wantState = automations.StateReadFailure{
+					EntityID:       entity,
+					Pointer:        pointer,
+					ReadAt:         at,
+					UnusableReason: automations.ConditionUnknownEntityMissing,
+				}
+				state := wantState
 				evidence = automations.ValueResolutionFailed{Kind: automations.StepKindReadState, At: at,
-					Failure: automations.ValueFailure{
-						FailureCode: "read_state_unusable",
-						State: &automations.StateReadFailure{
-							EntityID:       entity,
-							Pointer:        pointer,
-							ReadAt:         at,
-							UnusableReason: automations.ConditionUnknownEntityMissing,
-						},
-					}}
+					Failure: automations.ValueFailure{FailureCode: "read_state_unusable", State: &state},
+				}
 			} else {
 				entity := newEntityID(t)
 				observation := automations.ObservationEvidence{
@@ -145,11 +146,17 @@ func TestValueFailureCapacityRetainsCompleteDiagnostics(t *testing.T) {
 			if status != "failed" || stored != string(envelope.EvidenceJSON) {
 				t.Fatalf("incomplete failure: status=%s", status)
 			}
+			retained := retainedStorageRun(t, repo, record, run)
 			if kind == "Choose prefix" {
-				retained := retainedStorageRun(t, repo, record, run)
 				retainedPublic, encodeErr := automations.EncodePublicStepExecution(retained.Executions[0])
 				if encodeErr != nil || string(retainedPublic) != string(public) {
 					t.Fatalf("Choose diagnostics changed: %v", encodeErr)
+				}
+			} else {
+				got := requireStorageExecution(t, retained, "failed").Details.(automations.ValueFailureExecutionDetails)
+				if got.Failure.State == nil || *got.Failure.State != wantState || !got.At.Equal(at) ||
+					got.Failure.FailureCode != "read_state_unusable" {
+					t.Fatalf("State diagnostics = %#v, want %#v", got.Failure.State, wantState)
 				}
 			}
 		})

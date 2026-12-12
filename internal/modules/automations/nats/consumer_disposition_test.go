@@ -3,6 +3,7 @@ package nats //nolint:testpackage // Tests exercise package-private message disp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -90,6 +91,12 @@ func (msg *recordingDeviceFactMsg) dispositions() (int, int, []time.Duration) {
 	return msg.acks, msg.terms, append([]time.Duration(nil), msg.nakDelays...)
 }
 
+// A stored validation cause is diagnostic only and deliberately has no Unwrap.
+type corruptStoredFactError struct{}
+
+func (corruptStoredFactError) Error() string { return "corrupt stored automation data" }
+func (corruptStoredFactError) Cause() error  { return automations.ErrInvalidDeviceFact }
+
 // Acknowledge only successful admission; terminate malformed input and delay
 // redelivery after transient failure.
 func TestHandleDeviceFactMessageDisposition(t *testing.T) {
@@ -154,6 +161,16 @@ func TestHandleDeviceFactMessageDisposition(t *testing.T) {
 		{
 			name: "deterministic admission failure terminated", message: validObservation,
 			failNext: automations.ErrInvalidDeviceFact, wantTerm: 1, wantAdmitted: 1,
+		},
+		{
+			name: "wrapped invalid fact terminated", message: validObservation,
+			failNext: fmt.Errorf("invalid observation: %w", automations.ErrInvalidDeviceFact),
+			wantTerm: 1, wantAdmitted: 1,
+		},
+		{
+			name: "private invalid fact cause redelivered", message: validObservation,
+			failNext:     corruptStoredFactError{},
+			wantNakDelay: DeviceFactConsumerNakDelay, wantAdmitted: 1,
 		},
 		{
 			name: "transient storage failure redelivered", message: validObservation,
@@ -235,6 +252,9 @@ func TestHandleDeviceFactMessageBoundsAdmission(t *testing.T) {
 // budget, not a second duration literal that could drift from it.
 func TestDeviceFactAdmissionTimeoutAliasesAutomationBudget(t *testing.T) {
 	t.Parallel()
+	if DeviceFactAdmissionTimeout >= DeviceFactConsumerAckWait {
+		t.Fatalf("admission timeout %s must precede AckWait %s", DeviceFactAdmissionTimeout, DeviceFactConsumerAckWait)
+	}
 	if DeviceFactAdmissionTimeout != automations.AdmissionTimeout {
 		t.Fatalf("DeviceFactAdmissionTimeout = %s, want the automations budget %s",
 			DeviceFactAdmissionTimeout, automations.AdmissionTimeout)

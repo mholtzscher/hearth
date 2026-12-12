@@ -291,7 +291,7 @@ func mustExec(t *testing.T, database *sql.DB, statement string, args ...any) {
 	}
 }
 
-func assertStoredAutomationJSON(t *testing.T, database *sql.DB, id automations.AutomationID) {
+func assertStoredAutomationJSON(t *testing.T, database *sql.DB, id automations.AutomationID, wantName string) {
 	t.Helper()
 	var stored string
 	if err := database.QueryRow(
@@ -303,7 +303,10 @@ func assertStoredAutomationJSON(t *testing.T, database *sql.DB, id automations.A
 	if err := json.Unmarshal([]byte(stored), &document); err != nil {
 		t.Fatalf("stored definition is not JSON: %v", err)
 	}
-	for _, required := range []string{"name", "enabled", "triggers", "steps"} {
+	if document["name"] != wantName {
+		t.Fatalf("stored name = %q, want %q", document["name"], wantName)
+	}
+	for _, required := range []string{"enabled", "triggers", "steps"} {
 		if _, found := document[required]; !found {
 			t.Fatalf("stored definition is missing %q: %s", required, stored)
 		}

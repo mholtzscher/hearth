@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"testing"
-	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
@@ -29,10 +28,7 @@ func TestMapObservationDeviceFactMapsExactEvidence(t *testing.T) {
 	if !ok {
 		t.Fatalf("mapped family payload = %#v", fact)
 	}
-	emittedAt, parseErr := time.Parse(time.RFC3339Nano, testEmittedAtString)
-	if parseErr != nil {
-		t.Fatal(parseErr)
-	}
+	emittedAt := testEmittedAt()
 	switch {
 	case observation.FactID != devices.DeviceFactID(testFactOneID):
 		t.Fatalf("fact id = %q", observation.FactID)
@@ -97,6 +93,7 @@ func TestMapEntityEventDeviceFactMapsExactEvidence(t *testing.T) {
 	if !ok {
 		t.Fatalf("mapped family payload = %#v", fact)
 	}
+	emittedAt := testEmittedAt()
 	switch {
 	case event.FactID != devices.DeviceFactID(testFactTwoID):
 		t.Fatalf("fact id = %q", event.FactID)
@@ -106,8 +103,8 @@ func TestMapEntityEventDeviceFactMapsExactEvidence(t *testing.T) {
 		t.Fatalf("entity id = %q", event.EntityID)
 	case event.Name != devices.EntityEventName(testEventName):
 		t.Fatalf("event name = %q", event.Name)
-	case event.EmittedAt.IsZero():
-		t.Fatal("emit time is zero")
+	case !event.EmittedAt.Equal(emittedAt):
+		t.Fatalf("emitted at = %s, want %s", event.EmittedAt, emittedAt)
 	}
 }
 

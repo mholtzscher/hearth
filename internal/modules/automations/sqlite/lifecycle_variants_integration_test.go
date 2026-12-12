@@ -59,29 +59,25 @@ func TestCompletedAttemptWithoutReservationAndPartialReservationCorruption(t *te
 		t.Fatalf("Run state = %#v", retained.State)
 	}
 
-	commandID, err := devices.NewCommandID()
-	if err != nil {
+	var original string
+	if err = database.QueryRowContext(ctx,
+		`SELECT evidence_json FROM automation_step_executions WHERE run_id = ? AND step_id = 'light_on'`,
+		string(run.ID),
+	).Scan(&original); err != nil {
 		t.Fatal(err)
 	}
-	correlationID, err := devices.NewCorrelationID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		name        string
-		command     any
-		correlation any
-	}{
-		{name: "Command only", command: string(commandID)},
-		{name: "correlation only", correlation: string(correlationID)},
+	for _, test := range []struct{ name, path, id string }{
+		{"Command only", "$.command_id", newCommandIDString(t)},
+		{"correlation only", "$.correlation_id", newCorrelationIDString(t)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			mustExec(t, database, `PRAGMA ignore_check_constraints = ON`)
 			mustExec(
 				t,
 				database,
-				`UPDATE automation_step_executions SET evidence_json = ? WHERE run_id = ? AND step_id = 'light_on'`,
-				map[bool]string{true: `{"command_id":"` + string(commandID) + `"}`, false: `{"correlation_id":"` + string(correlationID) + `"}`}[test.command != nil],
+				`UPDATE automation_step_executions SET evidence_json = json_set(?, ?, ?)
+				 WHERE run_id = ? AND step_id = 'light_on'`,
+				original, test.path, test.id,
 				string(run.ID),
 			)
 			mustExec(t, database, `PRAGMA ignore_check_constraints = OFF`)

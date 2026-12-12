@@ -120,7 +120,23 @@ func TestValueDetailRejectsWrongInputs(t *testing.T) {
 	if err := repo.RecordStep(t.Context(), reached); err != nil {
 		t.Fatal(err)
 	}
-	retainedStorageRun(t, repo, record, run)
+	assertInputs := func() {
+		t.Helper()
+		retained := retainedStorageRun(t, repo, record, run)
+		init := retained.ValueInitialization
+		if init == nil || !init.RecordedAt.Equal(run.StartedAt) {
+			t.Fatalf("initialization = %#v", init)
+		}
+		values, ok := init.Body.(automations.ValuesInitialized)
+		if !ok || string(values.Values) != "{}" {
+			t.Fatalf("initialized values = %#v", init.Body)
+		}
+		command := requireStorageExecution(t, retained, "light_on").Details.(automations.CommandExecutionDetails)
+		if string(command.Parameters) != `{"value":true,"default":9007199254740993}` {
+			t.Fatalf("parameters = %s", command.Parameters)
+		}
+	}
+	assertInputs()
 	// Cosmetic storage formatting must not change retained evidence.
 	mustExec(
 		t,
@@ -134,7 +150,7 @@ func TestValueDetailRejectsWrongInputs(t *testing.T) {
 		`UPDATE automation_step_executions SET evidence_json='  ' || evidence_json || '  ' WHERE run_id=?`,
 		string(run.ID),
 	)
-	retainedStorageRun(t, repo, record, run)
+	assertInputs()
 	mustExec(
 		t,
 		db,
@@ -164,13 +180,22 @@ func TestDataStepsValidateSelectedPathAndRetainEvidence(t *testing.T) {
 			ID:   "state",
 			Body: automations.ReadStateStep{EntityID: entity, Pointer: "/value", OnUnusable: automations.ReadStateFail},
 		},
+		{
+			ID:   "fallback",
+			Body: automations.ReadStateStep{EntityID: entity, Pointer: "/value", OnUnusable: automations.ReadStateNull},
+		},
 	}
 	record, run := admitStorageRun(t, repo, definition, at)
 	observation := &automations.ObservationEvidence{
 		ObservationID: devices.ObservationID(newObservationIDString(t)),
-		ObservedAt:    at,
+		ObservedAt:    at.Add(-time.Minute),
 	}
-	state := automations.StateRead{At: at, ReadAt: at, Output: json.RawMessage(`null`), Observation: observation}
+	state := automations.StateRead{
+		At:          at.Add(time.Second),
+		ReadAt:      at,
+		Output:      json.RawMessage(`null`),
+		Observation: observation,
+	}
 	if err := repo.RecordStep(
 		t.Context(),
 		automations.StepExecutionRecord{RunID: run.ID, StepID: "state", Evidence: state},
@@ -191,19 +216,32 @@ func TestDataStepsValidateSelectedPathAndRetainEvidence(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	empty := automations.ConditionUnknownReason("")
-	invalidState := state
-	invalidState.UnusableReason = &empty
-	if err := repo.RecordStep(
-		t.Context(),
-		automations.StepExecutionRecord{RunID: run.ID, StepID: "state", Evidence: invalidState},
-	); err == nil {
-		t.Fatal("empty State reason accepted")
+	missing := automations.ConditionUnknownPointerMissing
+	fallback := state
+	fallback.UnusableReason = &missing
+	if err := repo.RecordStep(t.Context(), automations.StepExecutionRecord{
+		RunID: run.ID, StepID: "state", Evidence: fallback,
+	}); err == nil {
+		t.Fatal("fail policy accepted fallback")
 	}
 	if err := repo.RecordStep(
 		t.Context(),
 		automations.StepExecutionRecord{RunID: run.ID, StepID: "state", Evidence: state},
 	); err != nil {
+		t.Fatal(err)
+	}
+	empty := automations.ConditionUnknownReason("")
+	invalidState := state
+	invalidState.UnusableReason = &empty
+	if err := repo.RecordStep(
+		t.Context(),
+		automations.StepExecutionRecord{RunID: run.ID, StepID: "fallback", Evidence: invalidState},
+	); err == nil {
+		t.Fatal("empty State reason accepted")
+	}
+	if err := repo.RecordStep(t.Context(), automations.StepExecutionRecord{
+		RunID: run.ID, StepID: "fallback", Evidence: fallback,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.CompleteRun(
@@ -213,8 +251,21 @@ func TestDataStepsValidateSelectedPathAndRetainEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	retained := retainedStorageRun(t, repo, record, run)
-	if len(retained.Executions) != 2 {
+	if len(retained.Executions) != 3 {
 		t.Fatalf("executions = %#v", retained.Executions)
+	}
+	assigned := requireStorageExecution(t, retained, "assign").Details.(automations.VariablesExecutionDetails)
+	if string(assigned.Values) != `{"answer":42}` || !assigned.At.Equal(at) {
+		t.Fatalf("assignment = %#v", assigned)
+	}
+	read := requireStorageExecution(t, retained, "state").Details.(automations.StateExecutionDetails)
+	if string(read.Output) != "null" || read.UnusableReason != nil || read.Observation == nil ||
+		*read.Observation != *observation || !read.At.Equal(state.At) || !read.ReadAt.Equal(state.ReadAt) {
+		t.Fatalf("State read = %#v", read)
+	}
+	got := requireStorageExecution(t, retained, "fallback").Details.(automations.StateExecutionDetails)
+	if string(got.Output) != "null" || got.UnusableReason == nil || *got.UnusableReason != missing {
+		t.Fatalf("State fallback = %#v", got)
 	}
 }
 
@@ -312,6 +363,13 @@ func TestBoundedValuesAccumulateBeyondFormerRunLimit(t *testing.T) {
 				t.Fatal(err)
 			}
 			retained := retainedStorageRun(t, repo, record, run)
+			var want automations.RunOutcome = automations.SucceededRun{}
+			if finish == "interrupt" {
+				want = automations.InterruptedRun{FailureCode: automations.FailureExecutorFault}
+			}
+			if completed, ok := retained.State.(automations.CompletedRun); !ok || completed.Outcome != want {
+				t.Fatalf("terminal state = %#v, want %#v", retained.State, want)
+			}
 			if len(retained.Executions) != 32 {
 				t.Fatalf("executions = %d", len(retained.Executions))
 			}
@@ -434,7 +492,7 @@ func TestFunctionCopiedOutputSurvivesInvocationPruning(t *testing.T) {
 	if err := recordStorageStep(t.Context(), repo, run.ID, "first", start); err != nil {
 		t.Fatal(err)
 	}
-	output := json.RawMessage(`{"precise":9007199254740993}`)
+	output := json.RawMessage(`{"precise":9007199254740995}`)
 	stamp := start.StartedAt.Format("2006-01-02T15:04:05.000000000Z")
 	mustExec(
 		t,
@@ -475,8 +533,10 @@ func TestFunctionCopiedOutputSurvivesInvocationPruning(t *testing.T) {
 		`UPDATE automation_step_executions SET phase='failed', evidence_json=json_set(json_remove(evidence_json, '$.output'), '$.value_failure', json('{"failure_code":"expression_missing"}')) WHERE run_id=?`,
 		string(run.ID),
 	)
-	if _, err := repo.GetHistoryEntry(t.Context(), record.ID, string(run.ID)); err == nil {
-		t.Fatal("invalid post-success failure accepted")
+	mustExec(t, db, `UPDATE automation_history SET run_status='failed', run_failure_code='expression_missing',
+		run_completed_at=? WHERE id=?`, encodeStoredTimestamp(at), string(run.ID))
+	if _, err := repo.GetHistoryEntry(t.Context(), record.ID, string(run.ID)); !isStoredCorruption(err) {
+		t.Fatalf("invalid post-success failure error = %v", err)
 	}
 }
 

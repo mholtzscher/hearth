@@ -275,10 +275,22 @@ func TestStepExecutionMigrationRollsBackOnSchemaCollision(t *testing.T) {
 
 func TestUnifiedStepExecutionSQLiteConstraints(t *testing.T) {
 	t.Parallel()
-	db, provider := revisionMigrationDatabase(t)
-	if _, err := provider.UpTo(t.Context(), 22); err != nil {
-		t.Fatal(err)
-	}
+	t.Run("v22", func(t *testing.T) {
+		t.Parallel()
+		db, provider := revisionMigrationDatabase(t)
+		if _, err := provider.UpTo(t.Context(), 22); err != nil {
+			t.Fatal(err)
+		}
+		assertStepExecutionConstraints(t, db)
+	})
+	t.Run("current", func(t *testing.T) {
+		t.Parallel()
+		assertStepExecutionConstraints(t, openAutomationDatabase(t))
+	})
+}
+
+func assertStepExecutionConstraints(t *testing.T, db *sql.DB) {
+	t.Helper()
 	runs := []string{newRunIDString(t), newRunIDString(t)}
 	for _, id := range runs {
 		automationID := newAutomationIDString(t)
@@ -346,7 +358,7 @@ func TestUnifiedStepExecutionSQLiteConstraints(t *testing.T) {
 	); err == nil {
 		t.Fatal("obsolete branch phase accepted")
 	}
-	if err := insert(runs[0], "delay", 1, "delay", "succeeded", migrationTimestamp, `{}`); err != nil {
+	if err := insert(runs[0], "delay", 1, "delay", "succeeded", "2026-08-31T23:59:59.000000000Z", `{}`); err != nil {
 		t.Fatalf("legal delay with timestamp regression: %v", err)
 	}
 	if err := insert(
@@ -377,7 +389,15 @@ func TestUnifiedStepExecutionSQLiteConstraints(t *testing.T) {
 	); err == nil {
 		t.Fatal("second running execution accepted")
 	}
-	if err := insert(runs[0], "bad-phase", 4, "delay", "failed", migrationTimestamp, `{}`); err == nil {
+	if err := insert(
+		runs[0],
+		"bad-phase",
+		4,
+		"delay",
+		"failed",
+		migrationTimestamp,
+		`{"reason_code":"executor_fault"}`,
+	); err == nil {
 		t.Fatal("invalid kind/phase accepted")
 	}
 	if err := insert(
@@ -387,7 +407,7 @@ func TestUnifiedStepExecutionSQLiteConstraints(t *testing.T) {
 		"notification",
 		"succeeded",
 		migrationTimestamp,
-		`{"attempt_id":"bad"}`,
+		`{"attempt_id":"bad","outcome":"accepted"}`,
 	); err == nil {
 		t.Fatal("invalid attempt ID accepted")
 	}

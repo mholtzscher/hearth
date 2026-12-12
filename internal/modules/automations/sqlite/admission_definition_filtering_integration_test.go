@@ -106,7 +106,9 @@ func TestAdmissionFiltersDisabledDefinitionsBeforeDecoding(t *testing.T) {
 
 func TestEnabledAdmissionReadRejectsInvalidEnablement(t *testing.T) {
 	t.Parallel()
-	for _, raw := range []string{`{}`, `{"enabled":null}`, `{"enabled":0}`, `{"enabled":"false"}`, `{"enabled":true}`} {
+	for _, raw := range []string{
+		`{}`, `{"name":"only a name"}`, `{"enabled":null}`, `{"enabled":0}`, `{"enabled":"false"}`, `{"enabled":true}`,
+	} {
 		t.Run(raw, func(t *testing.T) {
 			t.Parallel()
 			database := openAutomationDatabase(t)
@@ -119,6 +121,9 @@ func TestEnabledAdmissionReadRejectsInvalidEnablement(t *testing.T) {
 				context.Background(),
 			); !isStoredCorruption(err) {
 				t.Fatalf("invalid enabled document = %v", err)
+			}
+			if _, err := repository.GetAutomation(t.Context(), automations.AutomationID(id)); !isStoredCorruption(err) {
+				t.Fatalf("management get = %v, want stored corruption", err)
 			}
 		})
 	}

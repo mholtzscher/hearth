@@ -149,10 +149,10 @@ func TestCommandKindMigrationPreservesNestedStepsAndCurrentDocuments(t *testing.
 		t.Fatalf("nested upgrade changed Step meaning or parameter precision: %s", upgraded)
 	}
 	// Down deliberately retains canonical data; Up must then be a no-op.
-	if _, err = provider.Down(ctx); err != nil {
+	if _, err = provider.DownTo(ctx, 16); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = provider.UpTo(ctx, 20); err != nil {
+	if _, err = provider.UpTo(ctx, 17); err != nil {
 		t.Fatal(err)
 	}
 	var repeated string

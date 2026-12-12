@@ -89,18 +89,6 @@ func TestScheduleRejectsInvalidInputsAndCorruptWatermarks(t *testing.T) {
 	ctx := context.Background()
 	database := openAutomationDatabase(t)
 	repository := newAutomationRepository(t, database)
-	if err := repository.InitializeScheduleWatermark(
-		ctx,
-		time.Time{},
-	); err == nil || errors.Is(err, automations.ErrInvalidAutomation) {
-		t.Fatalf("zero activation = %v", err)
-	}
-	if _, err := repository.ScheduleMinuteProcessed(
-		ctx,
-		time.Time{},
-	); err == nil || errors.Is(err, automations.ErrInvalidAutomation) {
-		t.Fatalf("zero preflight = %v", err)
-	}
 	if _, err := repository.ScheduleMinuteProcessed(
 		ctx,
 		admissionNow,
@@ -109,15 +97,6 @@ func TestScheduleRejectsInvalidInputsAndCorruptWatermarks(t *testing.T) {
 		automations.ErrAdmissionUnavailable,
 	) {
 		t.Fatalf("uninitialized preflight = %v", err)
-	}
-	for _, tick := range []automations.ScheduleTick{{Location: time.UTC}, {At: admissionNow}} {
-		if _, err := repository.AdmitDueSchedules(
-			ctx,
-			stateSnapshotWith(),
-			tick,
-		); err == nil || errors.Is(err, automations.ErrInvalidAutomation) {
-			t.Fatalf("invalid tick = %v", err)
-		}
 	}
 	for _, value := range []string{"2026-10-02T09:00:01.000000000Z", "2026-10-02T09:00:00.000000001Z", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"} {
 		mustExec(t, database, `INSERT INTO automation_schedule_watermarks VALUES ('global', ?)
@@ -233,10 +212,13 @@ func TestScheduleOnlyCurrentEligibleDefinitionsNeedSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	at = scheduleTime(t, "2026-10-02T09:00:20Z")
-	if _, err := repository.CreateAutomation(ctx, scheduleDefinition(t, "0 9 * * *")); err != nil {
+	nine := scheduleDefinition(t, "0 9 * * *")
+	nine.Conditions = conditionLeaf("uncovered", newEntityID(t), automations.ComparisonLessThan, "30")
+	if _, err := repository.CreateAutomation(ctx, nine); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repository.CreateAutomation(ctx, scheduleDefinition(t, "* * * * *")); err != nil {
+	everyMinute, err := repository.CreateAutomation(ctx, scheduleDefinition(t, "* * * * *"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	result := scheduleTick(t, repository, at, time.UTC, stateSnapshotWith())
@@ -246,7 +228,8 @@ func TestScheduleOnlyCurrentEligibleDefinitionsNeedSnapshots(t *testing.T) {
 	assertWatermark(t, database, scheduleTime(t, "2026-10-02T09:00:00Z"))
 	// At 09:01 the prior 09:00 match is never recovered; only the every-minute definition is eligible.
 	result = scheduleTick(t, repository, scheduleTime(t, "2026-10-02T09:01:00Z"), time.UTC, stateSnapshotWith())
-	if result.Outcome.StartedRuns != 1 ||
+	if result.Outcome.StartedRuns != 1 || len(result.StartedRuns) != 1 ||
+		result.StartedRuns[0].AutomationID != everyMinute.ID ||
 		!result.StartedRuns[0].StartedAt.Equal(scheduleTime(t, "2026-10-02T09:01:00Z")) {
 		t.Fatalf("next minute = %#v", result)
 	}
@@ -709,78 +692,76 @@ func TestScheduleFactHeldAndManualAdmissionConcurrency(t *testing.T) {
 	manualRepo := scheduleRepo(database, &at)
 	start := make(chan struct{})
 	var wait sync.WaitGroup
-	errorsSeen := make(chan error, 4)
+	var manual automations.ManualAdmissionResult
+	var manualErr, scheduleErr, factErr, heldErr error
+	var schedule, deviceFact, held automations.AdmissionResult
 	wait.Add(4)
 	go func() {
 		defer wait.Done()
 		<-start
-		_, admissionErr := manualRepo.AdmitManualRun(
+		manual, manualErr = manualRepo.AdmitManualRun(
 			ctx,
 			automations.ManualRunInput{AutomationID: record.ID},
 			stateSnapshotWith(),
 			at.Add(time.Minute),
 		)
-		errorsSeen <- admissionErr
 	}()
 	go func() {
 		defer wait.Done()
 		<-start
-		_, admissionErr := repository.AdmitDueSchedules(
+		schedule, scheduleErr = repository.AdmitDueSchedules(
 			ctx,
 			stateSnapshotWith(),
 			automations.ScheduleTick{At: at.Add(time.Minute), Location: time.UTC},
 		)
-		errorsSeen <- admissionErr
 	}()
 	go func() {
 		defer wait.Done()
 		<-start
-		_, admissionErr := repository.AdmitDeviceFact(
+		deviceFact, factErr = repository.AdmitDeviceFact(
 			ctx,
 			fact,
 			stateSnapshotWith(),
 			at.Add(time.Minute),
 			at.Add(-time.Minute),
 		)
-		errorsSeen <- admissionErr
 	}()
 	go func() {
 		defer wait.Done()
 		<-start
-		_, _, admissionErr := repository.AdmitDueHeldStates(
+		held, _, heldErr = repository.AdmitDueHeldStates(
 			ctx,
 			stateSnapshotWith(),
 			at.Add(time.Minute),
 			at.Add(time.Minute),
 			100,
 		)
-		errorsSeen <- admissionErr
 	}()
 	close(start)
 	wait.Wait()
-	close(errorsSeen)
-	for admissionErr := range errorsSeen {
-		if admissionErr != nil && !errors.Is(admissionErr, automations.ErrAutomationBusy) {
-			t.Fatal(admissionErr)
+	if scheduleErr != nil || factErr != nil || heldErr != nil {
+		t.Fatalf("schedule=%v, fact=%v, held=%v", scheduleErr, factErr, heldErr)
+	}
+	assertAutomaticDecision(t, database, "schedule", schedule)
+	assertAutomaticDecision(t, database, "device_fact", deviceFact)
+	assertAutomaticDecision(t, database, "held_state", held)
+	wantManual := 0
+	if manualErr == nil {
+		if _, ok := manual.(automations.Run); !ok {
+			t.Fatalf("manual decision = %#v", manual)
 		}
+		wantManual = 1
+	} else if !errors.Is(manualErr, automations.ErrAutomationBusy) {
+		t.Fatal(manualErr)
 	}
-	var active int
-	if err = database.QueryRow(`SELECT count(*) FROM automation_history WHERE run_status = 'running'`).
-		Scan(&active); err != nil {
+	var active, outcomes, manualRows int
+	if err = database.QueryRow(`SELECT count(*) FILTER (WHERE run_status = 'running'), count(*),
+		count(*) FILTER (WHERE run_source = 'manual') FROM automation_history`).
+		Scan(&active, &outcomes, &manualRows); err != nil {
 		t.Fatal(err)
 	}
-	if active != 1 {
-		t.Fatalf("concurrent admission left %d active Runs", active)
-	}
-	var outcomes int
-	if err = database.QueryRow(`SELECT count(*) FROM automation_history`).Scan(&outcomes); err != nil {
-		t.Fatal(err)
-	}
-	if outcomes < 3 || outcomes > 4 {
-		t.Fatalf(
-			"concurrent sources produced %d outcomes, want three automatic decisions and optional manual Run",
-			outcomes,
-		)
+	if active != 1 || outcomes != 3+wantManual || manualRows != wantManual {
+		t.Fatalf("active=%d, outcomes=%d, manual=%d (want %d)", active, outcomes, manualRows, wantManual)
 	}
 	assertWatermark(t, database, at.Add(time.Minute))
 	// Reopen through the real database owner, rather than retaining only an in-memory repository.
@@ -793,4 +774,18 @@ func TestScheduleFactHeldAndManualAdmissionConcurrency(t *testing.T) {
 	}
 	defer func() { _ = reopened.Close() }()
 	assertWatermark(t, reopened, at.Add(time.Minute))
+}
+
+func assertAutomaticDecision(t *testing.T, database *sql.DB, source string, result automations.AdmissionResult) {
+	t.Helper()
+	if result.Outcome.StartedRuns+result.Outcome.RecordedSkips != 1 ||
+		len(result.StartedRuns) != result.Outcome.StartedRuns || len(result.Skips) != result.Outcome.RecordedSkips {
+		t.Fatalf("%s decision = %#v", source, result)
+	}
+	var outcomes int
+	if err := database.QueryRow(`SELECT count(*) FROM automation_history WHERE coalesce(run_source, skip_source) = ?`, source).
+		Scan(&outcomes); err != nil ||
+		outcomes != 1 {
+		t.Fatalf("%s decisions = %d, want 1: %v", source, outcomes, err)
+	}
 }

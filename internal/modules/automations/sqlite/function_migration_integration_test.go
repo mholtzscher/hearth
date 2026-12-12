@@ -45,6 +45,13 @@ func TestFunctionMigrationPreservesVersionSeventeenData(t *testing.T) {
 		`INSERT INTO automation_run_steps (run_id, step_id, position, status) VALUES (?, 'light_on', 0, 'not_attempted')`,
 		runID,
 	)
+	mustExec(t, database, `INSERT INTO automation_run_branch_decisions (run_id, step_id, position, decision_json)
+		VALUES (?, 'branch', 0, '{}')`, runID)
+	mustExec(t, database, `INSERT INTO automation_run_delays (run_id, step_id, position, status, started_at)
+		VALUES (?, 'wait', 0, 'running', ?)`, runID, migrationTimestamp)
+	mustExec(t, database, `INSERT INTO automation_run_notifications
+		(run_id, step_id, position, attempt_id, status, started_at)
+		VALUES (?, 'notify', 0, 'ntf_01980000-0000-7000-8000-000000000001', 'running', ?)`, runID, migrationTimestamp)
 	tables := []string{
 		"automations",
 		"automation_history",

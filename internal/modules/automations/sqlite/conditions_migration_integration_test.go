@@ -126,7 +126,14 @@ func TestMigrationEnforcesSkipProvenanceAndDecision(t *testing.T) {
 		}()},
 		{"condition reason without a decision", func() skipProvenanceArgs {
 			args := factBacked()
-			args.triggers, args.reason = triggers, "conditions_unknown"
+			args.triggers, args.reason, args.source = triggers, "conditions_unknown", "device_fact"
+			args.mode, args.result = "evaluated", "unknown"
+			return args
+		}()},
+		{"condition reason without a source", func() skipProvenanceArgs {
+			args := factBacked()
+			args.triggers, args.reason = triggers, "conditions_false"
+			args.mode, args.result, args.decision = "evaluated", "false", falseDecisionJSON(t)
 			return args
 		}()},
 		{"decision is not an object", func() skipProvenanceArgs {
@@ -161,17 +168,6 @@ func TestMigrationEnforcesSkipProvenanceAndDecision(t *testing.T) {
 	); err == nil {
 		t.Fatal("a run row with a null condition decision was accepted")
 	}
-	conditionReasonWithoutProvenance := func() skipProvenanceArgs {
-		args := factBacked()
-		args.triggers, args.reason = triggers, "conditions_false"
-		return args
-	}()
-	if _, err := database.ExecContext(
-		ctx, insertSkipSQL, conditionReasonWithoutProvenance.values()...,
-	); err == nil {
-		t.Fatal("a skip with a Condition reason and no provenance was accepted")
-	}
-
 	// A device-fact Skip and a manual Skip both commit.
 	deviceFact := factBacked()
 	deviceFact.triggers, deviceFact.reason = triggers, "automation_busy"
@@ -182,23 +178,15 @@ func TestMigrationEnforcesSkipProvenanceAndDecision(t *testing.T) {
 	manual := skipProvenanceArgs{
 		id: newSkipIDString(t), automation: automationID, recordedAt: migrationTimestamp,
 		triggers: "[]", reason: "conditions_false", source: "manual",
-		mode: "not_configured", bypassed: 0, decision: decision,
+		mode: "evaluated", bypassed: 0, result: "false", decision: falseDecisionJSON(t),
 	}
 	if _, err := database.ExecContext(ctx, insertSkipSQL, manual.values()...); err != nil {
 		t.Fatalf("valid manual Skip: %v", err)
 	}
 }
 
-// A manual Condition Skip must decode with a null Fact and an evaluated false
-// decision.
-func TestHistoryDecodesManualSkipProvenance(t *testing.T) {
-	t.Parallel()
-	database := openAutomationDatabase(t)
-	repository := newAutomationRepository(t, database)
-	manualAutomation := automations.AutomationID(newAutomationIDString(t))
-
-	// A manual Skip's decision must be the real evaluated false tree, so build it
-	// through the evaluator rather than fabricating JSON.
+func falseDecisionJSON(t *testing.T) string {
+	t.Helper()
 	entityID := newEntityID(t)
 	conditions := conditionLeaf("dark", entityID, automations.ComparisonLessThan, "30")
 	evaluation, err := automations.EvaluateConditions(
@@ -215,11 +203,22 @@ func TestHistoryDecodesManualSkipProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return string(decision)
+}
+
+// A manual Condition Skip must decode with a null Fact and an evaluated false
+// decision.
+func TestHistoryDecodesManualSkipProvenance(t *testing.T) {
+	t.Parallel()
+	database := openAutomationDatabase(t)
+	repository := newAutomationRepository(t, database)
+	manualAutomation := automations.AutomationID(newAutomationIDString(t))
+
 	manualID := newSkipIDString(t)
 	mustExec(t, database, insertSkipSQL, skipProvenanceArgs{
 		id: manualID, automation: string(manualAutomation), recordedAt: migrationTimestamp,
 		triggers: "[]", reason: "conditions_false", source: "manual",
-		mode: "evaluated", bypassed: 0, result: "false", decision: string(decision),
+		mode: "evaluated", bypassed: 0, result: "false", decision: falseDecisionJSON(t),
 	}.values()...)
 
 	manual := historyEntry(t, repository, manualAutomation, manualID)
@@ -262,40 +261,3 @@ const insertSummaryRunSQL = `INSERT INTO automation_history (
     run_matched_trigger_ids_json, condition_decision_json
 ) VALUES (?, ?, 'Office light', 'run', 1, ?, ?, 'observation', ?, 'applied', ?, 'true', ?,
     ?, ?, 'succeeded', ?, ?, '[]', ?)`
-
-// A history summary needs only the decision envelope, so it must not decode the
-// retained definition snapshot. A malformed revision artifact that still
-// satisfies the SQL CHECK is served as a summary, while the full history detail
-// fails to decode it.
-func TestHistorySummaryDoesNotDecodeRunSnapshot(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := openAutomationDatabase(t)
-	repository := newAutomationRepository(t, database)
-
-	automationID := newAutomationIDString(t)
-	runID := newRunIDString(t)
-	// This JSON object is well within the size limit, so it satisfies the storage
-	// CHECK, but it is not a decodable Automation definition.
-	insertDefinitionRevision(t, database, automationID, 1, `{"name":"only a name"}`)
-	mustExec(t, database, insertSummaryRunSQL,
-		runID, automationID, migrationTimestamp,
-		newFactIDString(t), string(newEntityID(t)), newObservationIDString(t), migrationTimestamp,
-		1, "device_fact", migrationTimestamp, migrationTimestamp,
-		`{"mode":"not_configured","bypass_requested":false}`,
-	)
-
-	summaries := listHistory(t, repository, automations.AutomationID(automationID))
-	if len(summaries) != 1 || summaries[0].ID != runID {
-		t.Fatalf("history summaries = %#v, want the retained Run summary", summaries)
-	}
-	_, notConfigured := summaries[0].ConditionSummary.(automations.NotConfiguredSummary)
-	if summaries[0].Body.(automations.RunHistorySummary).Status != automations.RunSucceeded || !notConfigured {
-		t.Fatalf("Run summary = %#v", summaries[0])
-	}
-	if _, err := repository.GetHistoryEntry(
-		ctx, automations.AutomationID(automationID), runID,
-	); !isStoredCorruption(err) {
-		t.Fatalf("malformed Run snapshot detail error = %v, want stored corruption", err)
-	}
-}

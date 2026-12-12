@@ -5,6 +5,7 @@ package sqlite_test
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -49,12 +50,16 @@ func TestAutomationHoldsCascadeAndHistoryForeignKeysRemainValid(t *testing.T) {
 	ctx := context.Background()
 	database := openAutomationDatabase(t)
 	repository := newAutomationRepository(t, database)
-	record, err := repository.CreateAutomation(ctx, validDomainDefinition(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	record, run := admitStorageRun(t, repository, validDomainDefinition(t), time.Now().UTC())
+	before := retainedStorageRun(t, repository, record, run)
+	mustExec(t, database, `INSERT INTO automation_holds (
+		automation_id, revision, trigger_id, last_receive_order, phase, started_at, due_at
+	) VALUES (?, ?, 'held-trigger', 1, 'pending', ?, ?)`,
+		string(record.ID), record.Revision,
+		migrationTimestamp, "2026-09-01T00:01:00.000000000Z")
+	assertHeldState(t, database, "pending", 1, migrationTimestamp, "2026-09-01T00:01:00.000000000Z")
 	var holdForeignKeyCount int
-	if err = database.QueryRowContext(ctx, `SELECT count(*) FROM pragma_foreign_key_list('automation_holds')`).Scan(
+	if err := database.QueryRowContext(ctx, `SELECT count(*) FROM pragma_foreign_key_list('automation_holds')`).Scan(
 		&holdForeignKeyCount,
 	); err != nil {
 		t.Fatal(err)
@@ -62,18 +67,21 @@ func TestAutomationHoldsCascadeAndHistoryForeignKeysRemainValid(t *testing.T) {
 	if holdForeignKeyCount != 1 {
 		t.Fatalf("automation_holds foreign keys = %d, want one FK to automations", holdForeignKeyCount)
 	}
-	if err = repository.DeleteAutomation(ctx, record.ID, record.Revision); err != nil {
+	if err := repository.DeleteAutomation(ctx, record.ID, record.Revision); err != nil {
 		t.Fatal(err)
 	}
 	var holdCount int
-	if err = database.QueryRowContext(ctx, `SELECT count(*) FROM automation_holds`).Scan(&holdCount); err != nil {
+	if err := database.QueryRowContext(ctx, `SELECT count(*) FROM automation_holds`).Scan(&holdCount); err != nil {
 		t.Fatal(err)
 	}
 	if holdCount != 0 {
 		t.Fatalf("automation deletion retained %d holds", holdCount)
 	}
+	if got := retainedStorageRun(t, repository, record, run); !reflect.DeepEqual(got, before) {
+		t.Fatalf("deletion changed Run history: %#v", got)
+	}
 	var foreignKeyViolations int
-	if err = database.QueryRowContext(
+	if err := database.QueryRowContext(
 		ctx, `SELECT count(*) FROM pragma_foreign_key_check`,
 	).Scan(&foreignKeyViolations); err != nil {
 		t.Fatal(err)

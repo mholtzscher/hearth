@@ -38,12 +38,14 @@ type stubDeviceFactConsumerResource struct {
 	jetstream.Consumer
 
 	consume *controllableConsumeContext
+	calls   int
 }
 
 func (stub *stubDeviceFactConsumerResource) Consume(
 	jetstream.MessageHandler,
 	...jetstream.PullConsumeOpt,
 ) (jetstream.ConsumeContext, error) {
+	stub.calls++
 	return stub.consume, nil
 }
 
@@ -152,11 +154,4 @@ func TestDeviceFactConsumerWithoutGateToleratesUnexpectedTermination(t *testing.
 	}
 }
 
-// assertAdmissionGate checks that the service implements the optional gate interface.
-func assertAdmissionGate(AdmissionGate) {}
-
-// The service must remain compatible with the consumer's fault-latch interface.
-func TestAutomationServiceSatisfiesAdmissionGate(t *testing.T) {
-	t.Parallel()
-	assertAdmissionGate((*automations.Service)(nil))
-}
+var _ AdmissionGate = (*automations.Service)(nil)

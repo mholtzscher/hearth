@@ -4,6 +4,7 @@ package nats //nolint:testpackage // Tests exercise package-private consumer pro
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -23,22 +24,23 @@ func TestProvisionDeviceFactConsumerCreatesExactConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const durable = "hearthd-automation-device-facts-v1"
 	config := consumer.CachedInfo().Config
 	switch {
-	case config.Name != DeviceFactConsumerName:
-		t.Fatalf("consumer name = %q, want %q", config.Name, DeviceFactConsumerName)
-	case config.Durable != DeviceFactConsumerName:
-		t.Fatalf("consumer durable = %q, want %q", config.Durable, DeviceFactConsumerName)
+	case config.Name != durable:
+		t.Fatalf("consumer name = %q, want %q", config.Name, durable)
+	case config.Durable != durable:
+		t.Fatalf("consumer durable = %q, want %q", config.Durable, durable)
 	case config.DeliverPolicy != jetstream.DeliverNewPolicy:
 		t.Fatalf("deliver policy = %v, want new", config.DeliverPolicy)
 	case config.AckPolicy != jetstream.AckExplicitPolicy:
 		t.Fatalf("ack policy = %v, want explicit", config.AckPolicy)
-	case config.AckWait != DeviceFactConsumerAckWait:
-		t.Fatalf("ack wait = %s, want %s", config.AckWait, DeviceFactConsumerAckWait)
-	case config.MaxDeliver != DeviceFactConsumerUnlimitedRedelivery:
+	case config.AckWait != 5*time.Second:
+		t.Fatalf("ack wait = %s, want %s", config.AckWait, 5*time.Second)
+	case config.MaxDeliver != -1:
 		t.Fatalf("max deliver = %d, want unlimited redelivery", config.MaxDeliver)
-	case config.MaxAckPending != DeviceFactConsumerMaxAckPending:
-		t.Fatalf("max ack pending = %d, want %d", config.MaxAckPending, DeviceFactConsumerMaxAckPending)
+	case config.MaxAckPending != 1:
+		t.Fatalf("max ack pending = %d, want %d", config.MaxAckPending, 1)
 	case config.ReplayPolicy != jetstream.ReplayInstantPolicy:
 		t.Fatalf("replay policy = %v, want instant", config.ReplayPolicy)
 	case config.FilterSubject != natswire.DeviceFactWildcard():
@@ -87,7 +89,7 @@ func TestProvisionDeviceFactConsumerRejectsUnknownStream(t *testing.T) {
 	_, err := ProvisionDeviceFactConsumer(
 		context.Background(), startDeviceFactServer(t), "HEARTH_ABSENT_STREAM_V1",
 	)
-	if err == nil || !strings.Contains(err.Error(), "get device fact stream") {
+	if !errors.Is(err, jetstream.ErrStreamNotFound) || !strings.Contains(err.Error(), "get device fact stream") {
 		t.Fatalf("provisioning error = %v, want a missing-stream failure", err)
 	}
 }

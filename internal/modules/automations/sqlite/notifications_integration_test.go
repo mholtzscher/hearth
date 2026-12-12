@@ -51,11 +51,15 @@ func notificationStorageStart(t *testing.T) automations.NotificationStarted {
 //nolint:gocognit // Rejected transition matrix shares one pristine evidence oracle.
 func TestNotificationStorageRejectsInvalidTransitions(t *testing.T) {
 	t.Parallel()
-	for _, fault := range []string{"invalid Run", "missing parent", "invalid Step", "Command", "missing Step", "invalid attempt", "zero time", "non UTC", "duplicate start", "second running", "wrong completion link", "accepted without outcome", "failed without reason", "accepted outcome with failure reason", "pre-attempt invented outcome", "Run completed while running"} {
+	for _, fault := range []string{"invalid Run", "missing parent", "invalid Step", "Command", "missing Step", "invalid attempt", "zero time", "non UTC", "duplicate start", "second running", "wrong completion link", "failed without evidence", "failed without reason", "accepted outcome with failure reason", "invalid pre-attempt reason", "Run completed while running"} {
 		t.Run(fault, func(t *testing.T) {
 			t.Parallel()
 			repository := newAutomationRepository(t, openAutomationDatabase(t))
-			record, run := admitStorageRun(t, repository, notificationStorageDefinition(t), time.Now().UTC())
+			definition := notificationStorageDefinition(t)
+			if fault == "Command" {
+				definition = validDomainDefinition(t)
+			}
+			record, run := admitStorageRun(t, repository, definition, time.Now().UTC())
 			start := notificationStorageStart(t)
 			stepID := automations.StepID("first")
 			mutated := start
@@ -82,10 +86,10 @@ func TestNotificationStorageRejectsInvalidTransitions(t *testing.T) {
 			var err error
 			switch fault {
 			case "wrong completion link",
-				"accepted without outcome",
+				"failed without evidence",
 				"failed without reason",
 				"accepted outcome with failure reason",
-				"pre-attempt invented outcome":
+				"invalid pre-attempt reason":
 				completion := automations.NotificationFinished{
 					AttemptID: start.AttemptID,
 					State:     automations.NotificationSucceeded{CompletedAt: start.StartedAt},
@@ -93,7 +97,7 @@ func TestNotificationStorageRejectsInvalidTransitions(t *testing.T) {
 				switch fault {
 				case "wrong completion link":
 					completion.AttemptID = "ntf_01980000-0000-7000-8000-000000000001"
-				case "accepted without outcome":
+				case "failed without evidence":
 					completion.State = automations.NotificationFailed{CompletedAt: start.StartedAt}
 				case "failed without reason":
 					completion.State = automations.NotificationFailed{
@@ -108,7 +112,7 @@ func TestNotificationStorageRejectsInvalidTransitions(t *testing.T) {
 							ReasonCode: "provider_error",
 						},
 					}
-				case "pre-attempt invented outcome":
+				case "invalid pre-attempt reason":
 					completion.State = automations.NotificationFailed{
 						CompletedAt: start.StartedAt,
 						Evidence:    automations.NotificationAdmissionRejected{ReasonCode: "invented"},
@@ -120,20 +124,22 @@ func TestNotificationStorageRejectsInvalidTransitions(t *testing.T) {
 					t.Context(),
 					automations.RunCompletion{RunID: run.ID, Outcome: automations.SucceededRun{}},
 				)
-			case "second running":
-				mutated = notificationStorageStart(t)
-				stepID = "second"
-				err = recordStorageStep(t.Context(), repository, run.ID, stepID, mutated)
-			case "invalid Run", "missing parent":
-				invalidRunID := automations.RunID("bad")
-				if fault == "missing parent" {
-					invalidRunID = automations.RunID(newRunIDString(t))
-				}
-				err = repository.RecordStep(t.Context(), automations.StepExecutionRecord{
-					RunID: invalidRunID, StepID: stepID, Evidence: mutated,
-				})
 			default:
-				err = recordStorageStep(t.Context(), repository, run.ID, stepID, mutated)
+				runID := run.ID
+				text := "one"
+				switch fault {
+				case "second running":
+					mutated = notificationStorageStart(t)
+					stepID, text = "second", "two"
+				case "invalid Run":
+					runID = "bad"
+				case "missing parent":
+					runID = automations.RunID(newRunIDString(t))
+				}
+				mutated.Message = &notifications.Message{Text: text}
+				err = repository.RecordStep(t.Context(), automations.StepExecutionRecord{
+					RunID: runID, StepID: stepID, Evidence: mutated,
+				})
 			}
 			if err == nil {
 				t.Fatal("invalid transition accepted")
@@ -179,13 +185,14 @@ func TestNotificationStorageTransactionsRollbackAndPreserveTerminalEvidence(t *t
 				database,
 				`CREATE TRIGGER fail_notification_parent BEFORE UPDATE ON automation_history BEGIN SELECT RAISE(ABORT, 'fault'); END`,
 			)
+			at := second.StartedAt.Add(time.Second)
 			perform := func() error {
 				switch operation {
 				case "complete failure":
 					return completeStorageStep(ctx, repository, run.ID, secondStep,
 						automations.NotificationFinished{AttemptID: second.AttemptID,
 							State: automations.NotificationFailed{
-								CompletedAt: second.StartedAt,
+								CompletedAt: at,
 								Evidence: automations.NotificationAttemptFailed{
 									Outcome:    notifications.Unknown,
 									ReasonCode: "provider_error",
@@ -193,9 +200,9 @@ func TestNotificationStorageTransactionsRollbackAndPreserveTerminalEvidence(t *t
 							}},
 					)
 				case "interrupt Run":
-					return repository.InterruptRun(ctx, run.ID, time.Now().UTC())
+					return repository.InterruptRun(ctx, run.ID, at)
 				default:
-					return repository.InterruptActiveRuns(ctx, time.Now().UTC(), automations.FailureCoreRestarted)
+					return repository.InterruptActiveRuns(ctx, at, automations.FailureCoreRestarted)
 				}
 			}
 			if err := perform(); err == nil {
@@ -212,11 +219,28 @@ func TestNotificationStorageTransactionsRollbackAndPreserveTerminalEvidence(t *t
 			firstAfter := requireStorageExecution(t, got, firstStep)
 			firstBefore := requireStorageExecution(t, before, firstStep)
 			secondAfter := requireStorageExecution(t, got, secondStep).Details.(automations.NotificationExecutionDetails)
-			_, stillRunning := secondAfter.State.(automations.NotificationRunning)
+			var wantStep automations.NotificationExecutionState
+			var wantRun automations.RunOutcome
+			if operation == "complete failure" {
+				wantStep = automations.NotificationFailed{
+					CompletedAt: at,
+					Evidence: automations.NotificationAttemptFailed{
+						Outcome: notifications.Unknown, ReasonCode: "provider_error",
+					},
+				}
+				wantRun = automations.FailedRun{FailureCode: "provider_error"}
+			} else {
+				code := automations.FailureExecutorFault
+				if operation == "restart" {
+					code = automations.FailureCoreRestarted
+				}
+				wantStep = automations.NotificationInterrupted{CompletedAt: at, ReasonCode: code}
+				wantRun = automations.InterruptedRun{FailureCode: code}
+			}
 			if before.ValueInitialization == nil || got.ValueInitialization == nil ||
 				!reflect.DeepEqual(firstAfter, firstBefore) ||
-				stillRunning ||
-				automations.RunStateStatus(got.State) == automations.RunRunning {
+				secondAfter.AttemptID != second.AttemptID || secondAfter.State != wantStep ||
+				got.State != (automations.CompletedRun{CompletedAt: at, Outcome: wantRun}) {
 				t.Fatalf("terminal preservation=%#v", got)
 			}
 			if operation == "interrupt Run" {
@@ -276,39 +300,66 @@ func TestNotificationStorageCorruptionFailsHistoryRead(t *testing.T) {
 					string(run.ID),
 				)
 			case "provider reason":
+				if err := completeStorageStep(
+					t.Context(),
+					repository,
+					run.ID,
+					"first",
+					automations.NotificationFinished{
+						AttemptID: start.AttemptID,
+						State: automations.NotificationFailed{
+							CompletedAt: start.StartedAt,
+							Evidence: automations.NotificationAttemptFailed{
+								Outcome:    notifications.Unknown,
+								ReasonCode: "provider_error",
+							},
+						},
+					},
+				); err != nil {
+					t.Fatal(err)
+				}
+				retainedStorageRun(t, repository, record, run)
 				mustExec(t, database, `PRAGMA ignore_check_constraints = ON`)
 				mustExec(
 					t,
 					database,
-					`UPDATE automation_step_executions SET phase = 'failed', completed_at = started_at, evidence_json = json_set(evidence_json, '$.outcome', 'unknown', '$.reason_code', 'invented') WHERE run_id = ?`,
+					`UPDATE automation_step_executions SET evidence_json = json_set(evidence_json, '$.reason_code', 'invented') WHERE run_id = ?`,
+					string(run.ID),
+				)
+				mustExec(
+					t,
+					database,
+					`UPDATE automation_history SET run_failure_code = 'invented' WHERE id = ?`,
 					string(run.ID),
 				)
 				mustExec(t, database, `PRAGMA ignore_check_constraints = OFF`)
 			}
-			if _, err := repository.GetHistoryEntry(t.Context(), record.ID, string(run.ID)); err == nil {
-				t.Fatal("corrupt history returned evidence")
+			if _, err := repository.GetHistoryEntry(t.Context(), record.ID, string(run.ID)); !isStoredCorruption(err) {
+				t.Fatalf("corrupt history error = %v", err)
 			}
 		})
 	}
 }
 
-// A logical attempt link needs no notification row; restart preserves the link but never fabricates provider evidence.
+// Interruption closes the parent to even a valid first reservation.
 func TestNotificationStorageEmptyTraceAndReservationWithoutAttempt(t *testing.T) {
 	t.Parallel()
 	repository := newAutomationRepository(t, openAutomationDatabase(t))
-	record, run := admitStorageRun(t, repository, validDomainDefinition(t), time.Now().UTC())
+	record, run := admitStorageRun(t, repository, notificationStorageDefinition(t), time.Now().UTC())
 	if got := retainedStorageRun(t, repository, record, run); len(got.Executions) != 0 {
 		t.Fatalf("unreached notification executions=%#v", got.Executions)
 	}
 	if err := repository.InterruptRun(t.Context(), run.ID, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordStorageStep(t.Context(), repository, run.ID, "first",
-		notificationStorageStart(t),
-	); !errors.Is(
-		err,
-		automations.ErrInvalidAutomation,
-	) {
-		t.Fatalf("terminal parent accepted reservation=%v", err)
+	start := notificationStorageStart(t)
+	start.Message = &notifications.Message{Text: "one"}
+	if err := repository.RecordStep(t.Context(), automations.StepExecutionRecord{
+		RunID: run.ID, StepID: "first", Evidence: start,
+	}); !errors.Is(err, automations.ErrInvalidAutomation) {
+		t.Fatalf("terminal parent reservation error = %v", err)
+	}
+	if got := retainedStorageRun(t, repository, record, run); len(got.Executions) != 0 {
+		t.Fatalf("terminal parent retained reservation = %#v", got.Executions)
 	}
 }
