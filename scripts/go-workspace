@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 1 || ! $1 =~ ^(modules|packages|tests|check)$ ]]; then
-  echo "usage: $0 modules|packages|tests|check" >&2
+if [[ $# != 1 || ! $1 =~ ^(modules|packages|check)$ ]]; then
+  echo "usage: $0 modules|packages|check" >&2
   exit 2
 fi
 
@@ -16,6 +16,5 @@ fi
 
 go work edit -json | jq -er --arg mode "$1" '
   .Use[].DiskPath
-  | select($mode != "tests" or . != "./tests/agenteval")
   | if $mode == "modules" then . else . + "/..." end
 '

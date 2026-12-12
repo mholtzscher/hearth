@@ -239,7 +239,7 @@ func (service *Service) generateStarterQuestions(ctx context.Context) error {
 	}
 	modelContext, span := startModelSpan(ctx, service.provider)
 	response, err := service.chatModel.Generate(
-		WithModelConversation(modelContext, starterQuestionModelConversation),
+		withModelConversation(modelContext, starterQuestionModelConversation),
 		messages,
 	)
 	if err != nil {

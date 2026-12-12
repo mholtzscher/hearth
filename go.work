@@ -17,6 +17,5 @@ use (
 	./internal/process
 	./sdk
 	./simulator
-	./tests/agenteval
 	./tests/journeys
 )

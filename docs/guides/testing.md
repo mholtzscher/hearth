@@ -176,18 +176,6 @@ The workflow owns the model, permissions, and repository context settings;
 PR-supplied `.pr_agent.toml` files are ignored. It reads PR content through
 GitHub's API without checking out or executing PR code.
 
-## Agent evaluation
-
-Deterministic fixtures do not show whether Agent changes, such as prompt, tool
-text, or model settings, make the hosted model behave better or worse. Compare
-revisions with [agent evaluation](agent-evaluation.md) before shipping such a
-change. Hosted comparisons are manual.
-
-Default local `test` and `validate` runs skip tests in `tests/agenteval`.
-The CI build/test matrix skips the module, but lint and vet still cover it.
-Run the scripted checks with
-`GO_PACKAGES='./tests/agenteval/...' mise run test -- -tags=integration`.
-
 ## Completion gate
 
 Dashboard conformance examples in `contracts/views/v1/examples.json` run through
@@ -196,8 +184,8 @@ strict writes distinct in assertions. `views-cache.test.ts` checks shared refres
 lifecycle; the non-temperature adapter fixture checks numeric-card reuse without
 expanding the production catalog. The production dashboard journey uses Core,
 public HTTP/MCP, the Adapter SDK, and a deterministic model. The Chromium
-journey exercises the built dashboard. Hosted model evaluation is manual;
-deterministic fixtures do not establish model selection quality.
+journey exercises the built dashboard. Deterministic fixtures do not establish
+model selection quality.
 
 Unset `GO_PACKAGES` and run `mise run validate` after final integration. It covers
 generation, formatting, module tidying, lint, all default test levels, generated
