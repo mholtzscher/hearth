@@ -29,23 +29,20 @@ func TestDelayInputAndDiscoveryContract(t *testing.T) {
 		callAutomationTool(t, session, "create_automation", json.RawMessage(`{"definition":`+valid+`}`)),
 	)
 	id := created["automation_id"].(string)
-	for _, duration := range []string{"1", "86400000"} {
-		document := delayDocument(`{"id":"wait","kind":"delay","duration_ms":` + duration + `}`)
+	maximum := delayDocument(`{"id":"wait","kind":"delay","duration_ms":86400000}`)
+	for _, document := range []string{valid, maximum} {
 		for _, schema := range schemas {
 			if err := compileDelayContractSchema(t, schema, "").Validate(exactJSONObject(t, document)); err != nil {
-				t.Fatalf("valid duration %s: %v", duration, err)
+				t.Fatalf("valid delay %s: %v", document, err)
 			}
 		}
-		exactToolBody(
-			t,
-			callAutomationTool(t, session, "create_automation", json.RawMessage(`{"definition":`+document+`}`)),
-		)
 	}
 	cases := map[string]string{
 		"missing":          `{"id":"wait","kind":"delay"}`,
 		"mixed command":    `{"id":"wait","kind":"delay","duration_ms":1,"operation":"set"}`,
 		"mixed branch":     `{"id":"wait","kind":"delay","duration_ms":1,"then":[]}`,
 		"unknown":          `{"id":"wait","kind":"delay","duration_ms":1,"extra":true}`,
+		"duration_ms_expr": `{"id":"wait","kind":"delay","duration_ms_expr":"1"}`,
 		"wrapped duration": `{"id":"wait","kind":"delay","duration_ms":{"literal":1}}`,
 		"empty sequence":   "",
 	}
@@ -81,8 +78,16 @@ func TestDelayInputAndDiscoveryContract(t *testing.T) {
 		t.Fatalf("baseline changed: %v", baseline)
 	}
 	collection, err := service.ListAutomations(t.Context(), automations.ListAutomationsParams{Limit: 50})
-	if err != nil || len(collection.Items) != 3 {
+	if err != nil || len(collection.Items) != 1 || string(collection.Items[0].ID) != id {
 		t.Fatalf("rejected creates wrote records: %+v, %v", collection, err)
+	}
+	replaced := exactToolBody(t, callAutomationTool(t, session, "replace_automation", map[string]any{
+		"automation_id": id, "expected_revision": 1, "definition": json.RawMessage(maximum),
+	}))
+	read := exactToolBody(t, callAutomationTool(t, session, "get_automation", map[string]any{"automation_id": id}))
+	if replaced["revision"] != json.Number("2") || read["revision"] != json.Number("2") ||
+		canonicalJSON(t, read["definition"]) != canonicalJSON(t, exactJSONObject(t, maximum)) {
+		t.Fatalf("maximum delay replacement = %v, read = %v", replaced, read)
 	}
 }
 

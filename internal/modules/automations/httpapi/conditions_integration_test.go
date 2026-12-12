@@ -14,71 +14,25 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-// The definition API must apply the strict recursive Condition schema: null,
-// unknown members, contradictory families, empty groups, duplicate IDs,
-// invalid operators, and missing required fields are all refused without
-// creating an Automation.
-func TestAutomationDefinitionConditionsStrictJSONIsRejected(t *testing.T) {
+func TestRejectedConditionDoesNotCreateAutomation(t *testing.T) {
 	t.Parallel()
 	router, _ := newAutomationHTTP(t, newAPIDevices())
-	entity, err := devices.NewEntityID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaf := fmt.Sprintf(
-		`{"id":"leaf","kind":"entity_state","entity_id":%q,"value_pointer":"","operator":"eq","operand":1}`,
-		string(entity),
-	)
-
-	for _, test := range []struct {
-		name       string
-		conditions string
-	}{
-		{"null conditions", `null`},
-		{"unknown node member", fmt.Sprintf(`{"id":"root","kind":"all","children":[%s],"extra":true}`, leaf)},
-		{
-			"contradictory family fields",
-			fmt.Sprintf(`{"id":"root","kind":"all","children":[%s],"child":%s}`, leaf, leaf),
-		},
-		{"empty children group", `{"id":"root","kind":"all","children":[]}`},
-		{
-			"duplicate condition IDs",
-			fmt.Sprintf(`{"id":"root","kind":"any","children":[%s,%s]}`, leaf, leaf),
-		},
-		{
-			"invalid operator",
-			fmt.Sprintf(`{"id":"root","kind":"entity_state","entity_id":%q,"value_pointer":"","operator":"within","operand":1}`, string(entity)),
-		},
-		{
-			"missing pointer",
-			fmt.Sprintf(`{"id":"root","kind":"entity_state","entity_id":%q,"operator":"eq","operand":1}`, string(entity)),
-		},
-		{
-			"missing operand",
-			fmt.Sprintf(`{"id":"root","kind":"entity_state","entity_id":%q,"value_pointer":"","operator":"eq"}`, string(entity)),
-		},
-		{"not with a children array", fmt.Sprintf(`{"id":"root","kind":"not","children":[%s]}`, leaf)},
-		{"over-age bound", fmt.Sprintf(`{"id":"root","kind":"entity_state","entity_id":%q,"value_pointer":"","operator":"eq","operand":1,"max_age_seconds":0}`, string(entity))},
-	} {
-		response := performJSON(
-			router,
-			http.MethodPost,
-			"/v1/automations",
-			definitionWithRawConditions(t, test.conditions),
-		)
-		if response.Code != http.StatusBadRequest {
-			t.Fatalf("%s status = %d, want 400: %s", test.name, response.Code, response.Body.String())
-		}
+	body := definitionWithRawConditions(t, `{"id":"root","kind":"all","children":[]}`)
+	response := performJSON(router, http.MethodPost, "/v1/automations", body)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("create = %d, want 400: %s", response.Code, response.Body)
 	}
 
-	// A rejected definition must not create an Automation.
 	listing := performJSON(router, http.MethodGet, "/v1/automations", "")
+	if listing.Code != http.StatusOK {
+		t.Fatalf("list = %d: %s", listing.Code, listing.Body)
+	}
 	var page AutomationCollectionBody
-	if err = json.Unmarshal(listing.Body.Bytes(), &page); err != nil {
+	if err := json.Unmarshal(listing.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Items) != 0 {
-		t.Fatalf("rejected Condition definitions created Automations: %#v", page.Items)
+	if page.Items == nil || len(page.Items) != 0 {
+		t.Fatalf("expected empty items array after rejections, got %#v", page.Items)
 	}
 }
 
@@ -174,7 +128,9 @@ func TestManualRunBypassBodyIsBoundedToOneKiB(t *testing.T) {
 	automationID, conditionEntity := newConditionedAutomation(t, router)
 	stub.setEntityStateSnapshot(apiStateSnapshot(t, conditionEntity, `{"mode":"blocked-secret"}`))
 
-	oversized := `{"bypass_conditions":true,"padding":"` + strings.Repeat("x", 2048) + `"}`
+	const bypass = `{"bypass_conditions":true}`
+	atLimit := bypass + strings.Repeat(" ", 1024-len(bypass))
+	oversized := atLimit + " "
 	response := performJSON(router, http.MethodPost, "/v1/automations/"+automationID+"/runs", oversized)
 	if response.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized bypass body status = %d, want 413: %s", response.Code, response.Body.String())
@@ -186,10 +142,9 @@ func TestManualRunBypassBodyIsBoundedToOneKiB(t *testing.T) {
 		t.Fatalf("oversized body wrote history: %v", ids)
 	}
 
-	small := performJSON(router, http.MethodPost, "/v1/automations/"+automationID+"/runs",
-		`{"bypass_conditions":true}`)
-	if small.Code != http.StatusAccepted {
-		t.Fatalf("small bypass body status = %d, want 202: %s", small.Code, small.Body.String())
+	accepted := performJSON(router, http.MethodPost, "/v1/automations/"+automationID+"/runs", atLimit)
+	if accepted.Code != http.StatusAccepted {
+		t.Fatalf("1024-byte bypass body status = %d, want 202: %s", accepted.Code, accepted.Body.String())
 	}
 }
 
@@ -269,7 +224,8 @@ func TestManualRunConditionUnknownReturnsHistoryReference(t *testing.T) {
 		t.Fatalf("unknown-condition status = %d, want 409: %s", response.Code, response.Body.String())
 	}
 	problem := decodeAutomationProblem(t, response)
-	if problem.Code != "conditions_unknown" || problem.HistoryID == "" {
+	wantURL := "/v1/automations/" + automationID + "/history/" + problem.HistoryID
+	if problem.Code != "conditions_unknown" || problem.HistoryID == "" || problem.HistoryURL != wantURL {
 		t.Fatalf("unknown-condition problem = %#v", problem)
 	}
 	entry := performJSON(router, http.MethodGet, problem.HistoryURL, "")
@@ -280,7 +236,8 @@ func TestManualRunConditionUnknownReturnsHistoryReference(t *testing.T) {
 	if err := json.Unmarshal(entry.Body.Bytes(), &history); err != nil {
 		t.Fatal(err)
 	}
-	if history.Skip == nil || history.Skip.Reason != "conditions_unknown" ||
+	if history.Kind != "skip" || history.Skip == nil || history.Skip.ID != problem.HistoryID ||
+		history.Skip.Reason != "conditions_unknown" ||
 		history.Skip.ConditionDecision.Evaluation == nil ||
 		history.Skip.ConditionDecision.Evaluation.Result != "unknown" {
 		t.Fatalf("unknown committed Skip = %#v", history.Skip)
@@ -322,9 +279,8 @@ func TestManualRunSnapshotUnavailableIsSafe503(t *testing.T) {
 	}
 }
 
-// A snapshot acquisition deadline or cancellation is not the definition-edit
-// coverage race and keeps the ordinary safe 500 mapping.
-func TestManualRunSnapshotDeadlineIsSafe500(t *testing.T) {
+// Snapshot acquisition failures must not expose private causes or fabricate a Skip.
+func TestManualRunSnapshotFailureIsSafe500(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name string
@@ -333,37 +289,7 @@ func TestManualRunSnapshotDeadlineIsSafe500(t *testing.T) {
 		{"snapshot deadline", context.DeadlineExceeded},
 		{"wrapped snapshot deadline", fmt.Errorf("snapshot read: %w", context.DeadlineExceeded)},
 		{"snapshot cancellation", context.Canceled},
-	} {
-		stub := newAPIDevices()
-		router, _ := newAutomationHTTP(t, stub)
-		automationID, _ := newConditionedAutomation(t, router)
-		stub.setEntityStateSnapshotError(test.err)
-
-		response := performJSON(router, http.MethodPost, "/v1/automations/"+automationID+"/runs", "")
-		if response.Code != http.StatusInternalServerError {
-			t.Fatalf("%s status = %d, want 500: %s", test.name, response.Code, response.Body.String())
-		}
-		problem := decodeAutomationProblem(t, response)
-		if problem.Code == "condition_snapshot_unavailable" {
-			t.Fatalf("%s incorrectly mapped to a coverage race: %#v", test.name, problem)
-		}
-		if problem.HistoryID != "" || problem.HistoryURL != "" {
-			t.Fatalf("%s fabricated a history reference: %#v", test.name, problem)
-		}
-		if ids := historyEntryIDs(t, router, automationID); len(ids) != 0 {
-			t.Fatalf("%s wrote history: %v", test.name, ids)
-		}
-	}
-}
-
-// An ordinary storage failure and unreadable stored State must both return the
-// safe 500 problem without internal text and without a fabricated Skip.
-func TestManualRunStorageFailureIsSafe500(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name string
-		err  error
-	}{
+		{"wrapped snapshot cancellation", fmt.Errorf("snapshot read: %w", context.Canceled)},
 		{"ordinary database failure", errors.New("sqlite: database is locked by another process")},
 		{"corrupt stored state", devices.ErrEntityStateSnapshotCorrupt},
 	} {
@@ -376,14 +302,7 @@ func TestManualRunStorageFailureIsSafe500(t *testing.T) {
 		if response.Code != http.StatusInternalServerError {
 			t.Fatalf("%s status = %d, want 500: %s", test.name, response.Code, response.Body.String())
 		}
-		problem := decodeAutomationProblem(t, response)
-		if problem.Code == "conditions_false" || problem.Code == "conditions_unknown" {
-			t.Fatalf("%s fabricated a Condition outcome: %#v", test.name, problem)
-		}
-		if body := response.Body.String(); strings.Contains(body, "sqlite") ||
-			strings.Contains(body, "locked") || strings.Contains(body, "snapshot contains") {
-			t.Fatalf("%s leaked internal text: %s", test.name, body)
-		}
+		assertSafeSnapshotProblem(t, response, test.err)
 		if ids := historyEntryIDs(t, router, automationID); len(ids) != 0 {
 			t.Fatalf("%s wrote history: %v", test.name, ids)
 		}

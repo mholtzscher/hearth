@@ -19,13 +19,9 @@ import (
 
 func automationMCPLogRecord(t *testing.T, raw []byte) map[string]any {
 	t.Helper()
-	line, _, _ := bytes.Cut(bytes.TrimSpace(raw), []byte("\n"))
-	if len(line) == 0 {
-		t.Fatal("no log record was written")
-	}
 	var record map[string]any
-	if err := json.Unmarshal(line, &record); err != nil {
-		t.Fatalf("decode log record %s: %v", line, err)
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatalf("decode log record %s: %v", raw, err)
 	}
 	return record
 }
@@ -90,49 +86,46 @@ func definitionArguments(t *testing.T, document string) map[string]any {
 	return definition
 }
 
-// schemaInvalidDefinitionDocuments returns definition documents the canonical
-// Automation schema rejects, keyed by the constraint each violates; the cases
-// span the Trigger, Condition, and Step subtrees.
-func schemaInvalidDefinitionDocuments() map[string]string {
-	const (
-		observationTrigger = `{"id":"t","kind":"observation","entity_id":"e","dispositions":["applied"]}`
-		step               = `{"kind":"command", "id":"s","entity_id":"e","operation":"set","parameters":{}}`
-	)
-	return map[string]string{
-		"unknown root member": `{"name":"x","enabled":true,"triggers":[` + observationTrigger +
-			`],"steps":[` + step + `],"unexpected":true}`,
-		"unknown Step member": `{"name":"x","enabled":true,"triggers":[` + observationTrigger +
-			`],"steps":[{"kind":"command", "id":"s","entity_id":"e","operation":"set","parameters":{},"unexpected":true}]}`,
-		"Trigger kind outside the enumeration": `{"name":"x","enabled":true,"triggers":[` +
-			`{"id":"t","kind":"bogus","entity_id":"e","dispositions":["applied"]}],"steps":[` + step + `]}`,
-		"Trigger disposition outside the enumeration": `{"name":"x","enabled":true,"triggers":[` +
-			`{"id":"t","kind":"observation","entity_id":"e","dispositions":["bogus"]}],"steps":[` + step + `]}`,
-		"missing required Steps": `{"name":"x","enabled":true,"triggers":[` + observationTrigger + `]}`,
-		"empty Steps list": `{"name":"x","enabled":true,"triggers":[` + observationTrigger +
-			`],"steps":[]}`,
-		"Condition with an empty child list": `{"name":"x","enabled":true,"conditions":` +
-			`{"id":"c","kind":"all","children":[]},"triggers":[` + observationTrigger +
-			`],"steps":[` + step + `]}`,
-		"Condition with an unknown member": `{"name":"x","enabled":true,"conditions":` +
-			`{"id":"c","kind":"entity_state","entity_id":"e","value_pointer":"/x","operator":"eq",` +
-			`"operand":1,"unexpected":true},"triggers":[` + observationTrigger + `],"steps":[` + step + `]}`,
+const (
+	testEntity     = `"ent_01900000-0000-7000-8000-000000000001"`
+	testTrigger    = `{"id":"t","kind":"observation","entity_id":` + testEntity + `,"dispositions":["applied"]}`
+	testStep       = `{"kind":"command","id":"s","entity_id":` + testEntity + `,"operation":"set","parameters":{}}`
+	testDefinition = `{"name":"x","enabled":true,"triggers":[` + testTrigger + `],"steps":[` + testStep + `]}`
+)
+
+func definitionWrites(t *testing.T, document string) map[string]json.RawMessage {
+	t.Helper()
+	return map[string]json.RawMessage{
+		"create_automation": json.RawMessage(`{"definition":` + document + `}`),
+		"replace_automation": json.RawMessage(`{"automation_id":"` + createdIDForInput(t) +
+			`","expected_revision":1,"definition":` + document + `}`),
 	}
 }
 
-// structurallyInvalidDefinitionDocuments returns definitions the canonical JSON
-// Schema accepts but the strict structural decoder rejects.
-func structurallyInvalidDefinitionDocuments() map[string]string {
-	const (
-		observationTrigger = `{"id":"t","kind":"observation","entity_id":"e","dispositions":["applied"]}`
-		step               = `{"kind":"command", "id":"s","entity_id":"e","operation":"set","parameters":{}}`
-	)
-	return map[string]string{
-		"whitespace-only name": `{"name":"   ","enabled":true,"triggers":[` + observationTrigger +
-			`],"steps":[` + step + `]}`,
-		"duplicate Trigger IDs": `{"name":"x","enabled":true,"triggers":[` + observationTrigger +
-			`,` + observationTrigger + `],"steps":[` + step + `]}`,
-		"duplicate Step IDs": `{"name":"x","enabled":true,"triggers":[` + observationTrigger +
-			`],"steps":[` + step + `,` + step + `]}`,
+func assertInvalidDefinition(t *testing.T, document, path, code string) {
+	t.Helper()
+	recorder := newRecordingAutomations()
+	session := connectRecordingMCP(t, recorder, nil)
+	for tool, arguments := range definitionWrites(t, document) {
+		result := callAutomationTool(t, session, tool, arguments)
+		text := toolErrorText(t, result)
+		var failure struct {
+			Code        string `json:"failure_code"`
+			Diagnostics []struct {
+				Path string `json:"path"`
+				Code string `json:"code"`
+			} `json:"diagnostics"`
+		}
+		if err := json.Unmarshal([]byte(text), &failure); err != nil {
+			t.Fatal(err)
+		}
+		if failure.Code != "invalid_automation" || len(failure.Diagnostics) != 1 ||
+			failure.Diagnostics[0].Code != code || failure.Diagnostics[0].Path != "/definition"+path {
+			t.Errorf("%s failure = %s, want invalid_automation with %s at /definition%s", tool, text, code, path)
+		}
+	}
+	if recorder.callCount != 0 {
+		t.Fatalf("invalid definition reached the service %d times", recorder.callCount)
 	}
 }
 
@@ -152,12 +145,9 @@ func assertExactStepParameters(
 	if len(steps) != 1 {
 		t.Fatalf("%s recorded steps = %#v, want one", tool, steps)
 	}
-	parameters := string(steps[0].Body.(automations.CommandStep).Parameters.Body.(automations.LiteralValue).Value)
-	if !strings.Contains(parameters, literal) {
-		t.Fatalf("%s recorded parameters = %s, want the exact literal %s", tool, parameters, literal)
-	}
-	if strings.Contains(parameters, "9.007199254740992e+15") {
-		t.Fatalf("%s recorded parameters = %s, want no float64 rounding", tool, parameters)
+	parameters := steps[0].Body.(automations.CommandStep).Parameters.Body.(automations.LiteralValue).Value
+	if got := exactJSONObject(t, string(parameters))["level"]; got != json.Number(literal) {
+		t.Fatalf("%s recorded parameters = %s, want level %s", tool, parameters, literal)
 	}
 }
 
@@ -436,6 +426,7 @@ type recordingAutomations struct {
 	callCount      int
 	creations      []automations.Definition
 	manualRuns     []automations.ManualRunInput
+	manualResult   *automations.Run
 	replacements   []replacementCall
 	historyQueries []automations.ListHistoryParams
 	// getErr and historyErr script a non-not-found read failure.
@@ -528,6 +519,9 @@ func (stub *recordingAutomations) StartManualRun(
 ) (automations.Run, error) {
 	stub.callCount++
 	stub.manualRuns = append(stub.manualRuns, input)
+	if stub.manualResult != nil {
+		return *stub.manualResult, nil
+	}
 	return automations.NewRunSnapshot(
 		automations.Record{ID: input.AutomationID, Revision: 1, Definition: recordingDefinition()},
 		"arn_00000000-0000-7000-8000-000000000000", automations.ManualCause{}, nil,

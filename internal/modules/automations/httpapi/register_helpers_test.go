@@ -34,18 +34,20 @@ func decodeAutomation(t *testing.T, response *httptest.ResponseRecorder) Automat
 	return body
 }
 
-func assertHeldDefinition(t *testing.T, definition AutomationDefinitionBody) {
+func assertHeldDefinition(t *testing.T, definition AutomationDefinitionBody, threshold string) {
 	t.Helper()
 	if len(definition.Triggers) != 2 {
 		t.Fatalf("held triggers = %#v", definition.Triggers)
 	}
 	boolean, numeric := definition.Triggers[0], definition.Triggers[1]
 	if boolean.Kind != "held_state" || boolean.ForSeconds == nil || *boolean.ForSeconds != 60 ||
-		len(boolean.Comparisons) != 1 || string(boolean.Comparisons[0].Operand) != "true" {
+		len(boolean.Comparisons) != 1 || boolean.Comparisons[0].Pointer != "" ||
+		boolean.Comparisons[0].Operator != "eq" || string(boolean.Comparisons[0].Operand) != "true" {
 		t.Errorf("boolean held predicate = %#v", boolean)
 	}
 	if numeric.Kind != "held_state" || numeric.ForSeconds == nil || *numeric.ForSeconds != 3600 ||
-		len(numeric.Comparisons) != 1 || string(numeric.Comparisons[0].Operand) != "21.5" {
+		len(numeric.Comparisons) != 1 || numeric.Comparisons[0].Pointer != "/temperature" ||
+		numeric.Comparisons[0].Operator != "gt" || string(numeric.Comparisons[0].Operand) != threshold {
 		t.Errorf("numeric held predicate = %#v", numeric)
 	}
 }

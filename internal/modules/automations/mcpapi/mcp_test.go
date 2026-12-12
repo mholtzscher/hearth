@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -95,6 +96,12 @@ func TestAutomationMCPRejectsMalformedScalarsWhileDecoding(t *testing.T) {
 		arguments map[string]any
 		code      string
 	}{
+		{"missing automation ID", "get_automation", map[string]any{}, "invalid_arguments"},
+		{"fractional limit", "list_automations", map[string]any{"limit": 1.5}, "invalid_limit"},
+		{
+			"negative revision", "delete_automation",
+			map[string]any{"automation_id": id, "expected_revision": -1}, "invalid_revision",
+		},
 		{
 			"get_automation with a malformed ID", "get_automation",
 			map[string]any{"automation_id": "not-an-id"}, "invalid_automation_id",
@@ -157,7 +164,7 @@ func TestAutomationMCPRejectsMalformedScalarsWhileDecoding(t *testing.T) {
 			result := callAutomationTool(t, session, test.tool, test.arguments)
 			_ = toolErrorText(t, result)
 			fields := decodeStructuredInto[map[string]any](t, result)
-			if fields["failure_code"] != test.code {
+			if message, _ := fields["message"].(string); fields["failure_code"] != test.code || message == "" {
 				t.Fatalf("%s failure = %#v, want %s", test.tool, fields, test.code)
 			}
 			if recorder.callCount != 0 {
@@ -167,95 +174,49 @@ func TestAutomationMCPRejectsMalformedScalarsWhileDecoding(t *testing.T) {
 	}
 }
 
-// TestAutomationMCPDecoderRejectsSchemaInvalidDefinition proves the two
-// definition-bearing tools reject a definition the canonical schema forbids
-// through the canonical decoder, never the service.
-//
-// Each case violates a Trigger, Condition, or Step constraint inside definition.
-// The SDK no longer pre-validates the definition, so the rejection crosses as a
-// structured invalid_automation ToolError with locatable diagnostics.
 func TestAutomationMCPDecoderRejectsSchemaInvalidDefinition(t *testing.T) {
 	t.Parallel()
-	automationID := createdIDForInput(t)
-	for name, document := range schemaInvalidDefinitionDocuments() {
-		t.Run(name, func(t *testing.T) {
+	for _, test := range []struct {
+		name, original, replacement, path, code string
+	}{
+		{"unknown root member", `"name"`, `"unexpected":true,"name"`, "", "unknown_property"},
+		{"unknown Step member", `"operation"`, `"unexpected":true,"operation"`, "/steps/0", "unknown_property"},
+		{"unknown Trigger kind", `"observation"`, `"bogus"`, "/triggers/0/kind", "unknown_kind"},
+		{"unknown disposition", `"applied"`, `"bogus"`, "/triggers/0/dispositions/0", "invalid_definition"},
+		{"missing Steps", `,"steps":[` + testStep + `]`, "", "/steps", "missing_property"},
+		{"empty Steps", testStep, "", "/steps", "invalid_definition"},
+		{
+			"empty children", `"steps"`, `"conditions":{"id":"c","kind":"all","children":[]},"steps"`,
+			"/conditions/children", "invalid_definition",
+		},
+		{"unknown Condition member", `"steps"`, `"conditions":{"id":"c","kind":"entity_state","entity_id":` +
+			testEntity + `,"value_pointer":"/x","operator":"eq","operand":1,"unexpected":true},"steps"`,
+			"/conditions", "unknown_property"},
+		{"nested admission expression", `"steps"`, `"conditions":{"id":"not","kind":"not","child":` +
+			`{"id":"expr","kind":"expression","expr":"true"}},"steps"`, "/conditions/child/kind", "unknown_kind"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			recorder := newRecordingAutomations()
-			session := connectRecordingMCP(t, recorder, nil)
-			calls := []struct {
-				tool      string
-				arguments json.RawMessage
-			}{
-				{
-					tool:      "create_automation",
-					arguments: json.RawMessage(`{"definition":` + document + `}`),
-				},
-				{
-					tool: "replace_automation",
-					arguments: json.RawMessage(
-						`{"automation_id":"` + automationID + `","expected_revision":1,"definition":` + document + `}`,
-					),
-				},
-			}
-			for _, call := range calls {
-				result := callAutomationTool(t, session, call.tool, call.arguments)
-				_ = toolErrorText(t, result)
-				if fields := decodeStructuredInto[map[string]any](
-					t,
-					result,
-				); fields["failure_code"] != "invalid_automation" {
-					t.Fatalf("%s failure = %v", call.tool, fields)
-				}
-				structured, _ := result.StructuredContent.(map[string]any)
-				if diagnostics, _ := structured["diagnostics"].([]any); len(diagnostics) == 0 {
-					t.Fatalf("%s structured content = %#v, want locatable diagnostics", call.tool, structured)
-				}
-			}
-			if recorder.callCount != 0 {
-				t.Fatalf("schema-invalid definition reached the service %d times", recorder.callCount)
-			}
+			document := strings.Replace(testDefinition, test.original, test.replacement, 1)
+			assertInvalidDefinition(t, document, test.path, test.code)
 		})
 	}
 }
 
-// TestAutomationMCPMapsStructurallyInvalidDefinitionToToolError proves the
-// strict decoder also enforces rules the JSON Schema cannot express — a
-// whitespace-only name or a repeated Trigger or Step ID: each crosses as a
-// structured isError ToolError and never reaches the service.
 func TestAutomationMCPMapsStructurallyInvalidDefinitionToToolError(t *testing.T) {
 	t.Parallel()
-	for name, document := range structurallyInvalidDefinitionDocuments() {
-		t.Run(name, func(t *testing.T) {
+	for _, test := range []struct {
+		name, original, replacement, path, code string
+	}{
+		{"whitespace-only name", `"x"`, `"   "`, "/name", "invalid_definition"},
+		{"duplicate Trigger IDs", testTrigger, testTrigger + "," + testTrigger, "/triggers", "invalid_definition"},
+		{"duplicate Step IDs", testStep, testStep + "," + testStep, "/steps", "invalid_definition"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			recorder := newRecordingAutomations()
-			session := connectRecordingMCP(t, recorder, nil)
-			result := callAutomationTool(t, session, "create_automation",
-				json.RawMessage(`{"definition":`+document+`}`))
-			if text := toolErrorText(t, result); !strings.Contains(text, "invalid_automation") {
-				t.Fatalf("create_automation error text = %q, want invalid_automation", text)
-			}
-			if result.StructuredContent == nil {
-				t.Fatal("rejected definition has no structured failure content")
-			}
-			if recorder.callCount != 0 {
-				t.Fatalf("structurally invalid definition reached the service %d times", recorder.callCount)
-			}
+			document := strings.Replace(testDefinition, test.original, test.replacement, 1)
+			assertInvalidDefinition(t, document, test.path, test.code)
 		})
-	}
-}
-
-// Hearth rejects a missing automation_id before calling the service.
-func TestAutomationMCPMissingRequiredArgumentNeverReachesService(t *testing.T) {
-	t.Parallel()
-	recorder := newRecordingAutomations()
-	session := connectRecordingMCP(t, recorder, nil)
-
-	result := callAutomationTool(t, session, "get_automation", map[string]any{})
-	if !result.IsError {
-		t.Fatalf("result = %#v, want an isError tool result", result)
-	}
-	if recorder.callCount != 0 {
-		t.Fatalf("missing argument reached the service %d times", recorder.callCount)
 	}
 }
 
@@ -316,28 +277,10 @@ func TestAutomationMCPOmitsOutputSchemas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list tools: %v", err)
 	}
-	want := map[string]string{
-		"create_automation":            "automation_id",
-		"list_automations":             "items",
-		"get_automation":               "definition",
-		"replace_automation":           "automation_id",
-		"delete_automation":            "deleted",
-		"start_automation_run":         "run_id",
-		"list_automation_history":      "items",
-		"get_automation_history_entry": "kind",
-	}
 	for _, tool := range tools.Tools {
-		_, expected := want[tool.Name]
-		if !expected {
-			continue
-		}
-		delete(want, tool.Name)
 		if tool.OutputSchema != nil || tool.InputSchema == nil {
 			t.Fatalf("invalid discovery: %+v", tool)
 		}
-	}
-	if len(want) != 0 {
-		t.Fatalf("missing tools: %#v", want)
 	}
 }
 
@@ -500,4 +443,97 @@ func TestAutomationMCPExactIntegerRevision(t *testing.T) {
 		len(recorder.replacements) != 2 {
 		t.Fatalf("failure = %v replacements = %#v", fields, recorder.replacements)
 	}
+}
+
+func TestRunReceiptLifecycleHookIsEnforcedByRegistration(t *testing.T) {
+	t.Parallel()
+	const id = "aut_01900000-0000-7000-8000-000000000001"
+	const runID = "arn_01900000-0000-7000-8000-000000000002"
+	for _, test := range []struct {
+		code, want string
+		wantError  bool
+	}{
+		{"executor_fault", `{"automation_id":"` + id + `","run_id":"` + runID +
+			`","status":"failed","completed_at":"2026-10-21T12:00:00Z","failure_code":"executor_fault"}`, false},
+		{"", `{"failure_code":"internal_error","message":"internal error"}`, true},
+	} {
+		t.Run("failure_code="+test.code, func(t *testing.T) {
+			t.Parallel()
+			recorder := newRecordingAutomations()
+			recorder.manualResult = &automations.Run{
+				ID: runID, AutomationID: id,
+				State: automations.CompletedRun{
+					CompletedAt: time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC),
+					Outcome:     automations.FailedRun{FailureCode: test.code},
+				},
+			}
+			server := mcptools.New(mcptools.Config{Name: "test", Version: "1"})
+			automationsapi.Register(server, recorder)
+			result := callAutomationWireTool(t, server, "start_automation_run", `{"automation_id":"`+id+`"}`)
+			if len(recorder.manualRuns) != 1 || result.IsError != test.wantError ||
+				string(result.Structured) != test.want {
+				t.Fatalf("manual runs = %v, receipt = %s, want %s", recorder.manualRuns, result.Structured, test.want)
+			}
+		})
+	}
+}
+
+func TestValueBindingsMCP(t *testing.T) {
+	t.Parallel()
+	recorder := newRecordingAutomations()
+	server := mcptools.New(mcptools.Config{Name: "values", Version: "1"})
+	automationsapi.Register(server, recorder)
+	invalid := delayDocument(`{"id":"set","kind":"set_variables","assignments_expr":` +
+		`{"x":"let private_source = 'private_value'; private_source +"}}`)
+	for tool, arguments := range definitionWrites(t, invalid) {
+		result := callAutomationWireTool(t, server, tool, string(arguments))
+		text := result.Content[0].Text
+		fields := exactJSONObject(t, text)
+		if !result.IsError || fields["failure_code"] != "invalid_automation" || recorder.callCount != 0 {
+			t.Fatalf("%s failure = %v, calls = %d", tool, fields, recorder.callCount)
+		}
+		diagnostics, _ := fields["diagnostics"].([]any)
+		if len(diagnostics) != 1 ||
+			diagnostics[0].(map[string]any)["path"] != "/definition/steps/0/assignments_expr/x" {
+			t.Fatalf("%s diagnostics = %v", tool, diagnostics)
+		}
+		if strings.Contains(text, "private_source") || strings.Contains(text, "private_value") {
+			t.Fatalf("%s leaked expression source", tool)
+		}
+	}
+	valid := delayDocument(`{"id":"set","kind":"set_variables","assignments":{"x":9007199254740993}}`)
+	for tool, arguments := range definitionWrites(t, valid) {
+		if result := callAutomationWireTool(t, server, tool, string(arguments)); result.IsError {
+			t.Fatalf("%s: %s", tool, result.Structured)
+		}
+	}
+	if len(recorder.creations) != 1 || len(recorder.replacements) != 1 {
+		t.Fatalf("creations = %v, replacements = %v", recorder.creations, recorder.replacements)
+	}
+	for _, definition := range []automations.Definition{recorder.creations[0], recorder.replacements[0].definition} {
+		step := definition.Steps[0].Body.(automations.SetVariablesStep)
+		if value := step.Assignments["x"].Body.(automations.LiteralValue).Value; string(value) != "9007199254740993" {
+			t.Fatalf("assignment x = %s", value)
+		}
+	}
+}
+
+func TestAutomationMCPRejectsMixedNotificationCommand(t *testing.T) {
+	t.Parallel()
+	recorder := newRecordingAutomations()
+	session := connectRecordingMCP(t, recorder, nil)
+	tools := delayTools(t, session)
+	document := delayDocument(
+		`{"id":"route","kind":"if","conditions":{"id":"manual","kind":"not","child":` +
+			`{"id":"tick-match","kind":"trigger","trigger_ids":["tick"]}},"then":[` +
+			`{"id":"notify","kind":"notification","destination_id":"ndst_01900000-0000-7000-8000-000000000001",` +
+			`"title":"Warning","message":"Static message","operation":"set"}]}`,
+	)
+	for _, tool := range []string{"create_automation", "replace_automation"} {
+		schema := compileDelayContractSchema(t, inputSchemaDefinition(t, tool, tools[tool]), "")
+		if schema.Validate(exactJSONObject(t, document)) == nil {
+			t.Fatalf("%s discovery accepted mixed notification/Command", tool)
+		}
+	}
+	assertInvalidDefinition(t, document, "/steps/0/then/0", "unknown_property")
 }

@@ -35,14 +35,23 @@ func assertTransitionValueMappings(t *testing.T, previous devices.Value, want st
 		Value: devices.Value("9007199254740993"), PreviousValue: previous,
 		EmittedAt: time.Date(2026, 9, 22, 0, 0, 0, 0, time.UTC),
 	}
-	assertTransitionMapping(t, "shared DTO", struct {
-		Cause AdmissionCauseBody `json:"cause"`
-	}{Cause: admissionCauseBody(automations.DeviceFactCause{Fact: fact})}, want)
-}
-
-func assertTransitionMapping(t *testing.T, name string, value any, want string) {
-	t.Helper()
-	encoded, err := json.Marshal(value)
+	definition, err := automations.DecodeDefinition(json.RawMessage(
+		`{"name":"Observation","enabled":true,"triggers":[{"id":"reading","kind":"observation","entity_id":"ent_01890f47-7a6b-7c4d-8e9f-0123456789ab","dispositions":["applied"]}],"steps":[{"id":"wait","kind":"delay","duration_ms":1}]}`,
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := automations.NewRunSnapshot(
+		automations.Record{ID: "aut_01980000-0000-7000-8000-000000000001", Revision: 1, Definition: definition},
+		"arn_01980000-0000-7000-8000-000000000001",
+		automations.DeviceFactCause{Fact: fact}, []automations.TriggerID{"reading"},
+		automations.NotConfiguredDecision(), fact.EmittedAt,
+	)
+	body, err := automationRunBody(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(body)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +61,7 @@ func assertTransitionMapping(t *testing.T, name string, value any, want string) 
 	}
 	for _, removed := range []string{"source", "fact", "held_state"} {
 		if _, present := fields[removed]; present {
-			t.Errorf("%s emitted removed provenance field %s", name, removed)
+			t.Errorf("Run emitted removed provenance field %s", removed)
 		}
 	}
 	var cause map[string]json.RawMessage
@@ -60,32 +69,33 @@ func assertTransitionMapping(t *testing.T, name string, value any, want string) 
 		t.Fatal(err)
 	}
 	if string(cause["kind"]) != `"device_fact"` {
-		t.Fatalf("%s cause = %s", name, fields["cause"])
+		t.Fatalf("Run cause = %s", fields["cause"])
 	}
 	if err = json.Unmarshal(cause["fact"], &fields); err != nil {
 		t.Fatal(err)
 	}
 	if string(fields["family"]) != `"observation"` ||
+		string(fields["fact_id"]) != `"fct_01890f47-7a6b-7c4d-8e9f-0123456789ab"` ||
 		string(fields["observation_id"]) != `"obs_01890f47-7a6b-7c4d-8e9f-0123456789ab"` {
-		t.Errorf("%s Observation identity = %s", name, cause["fact"])
+		t.Errorf("Run Observation identity = %s", cause["fact"])
 	}
 	if _, present := fields["variant"]; present {
-		t.Errorf("%s emitted overloaded variant", name)
+		t.Errorf("Run emitted overloaded variant")
 	}
 	if _, present := fields["causation_id"]; present {
-		t.Errorf("%s emitted overloaded causation_id", name)
+		t.Errorf("Run emitted overloaded causation_id")
 	}
 	if got := string(fields["value"]); got != "9007199254740993" {
-		t.Errorf("%s observation number = %s, want exact integer", name, got)
+		t.Errorf("Run observation number = %s, want exact integer", got)
 	}
 	got, present := fields["previous_value"]
 	if want == "" {
 		if present {
-			t.Errorf("%s emitted absent predecessor as %s", name, got)
+			t.Errorf("Run emitted absent predecessor as %s", got)
 		}
 		return
 	}
 	if !present || string(got) != want {
-		t.Errorf("%s previous_value = %s (present %v), want %s", name, got, present, want)
+		t.Errorf("Run previous_value = %s (present %v), want %s", got, present, want)
 	}
 }

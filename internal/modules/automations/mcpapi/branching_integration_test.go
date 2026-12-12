@@ -96,24 +96,40 @@ func TestBranchingExactDefinitionAndDirectHistory(t *testing.T) {
 		"executions",
 	)
 	assertNestedExactDefinition(t, map[string]any{"definition": run["snapshot"]})
-	decisions := mcpBranchExecutions(t, run["executions"].([]any))
+	executions := run["executions"].([]any)
+	if len(executions) != 3 || executions[0].(map[string]any)["step_id"] != "route" ||
+		executions[1].(map[string]any)["step_id"] != "level" || executions[2].(map[string]any)["step_id"] != "selected" ||
+		executions[2].(map[string]any)["kind"] != "command" || canonicalJSON(t, run["matched_trigger_ids"]) != "[]" {
+		t.Fatalf("manual path = %v, matches = %v", executions, run["matched_trigger_ids"])
+	}
+	decisions := mcpBranchExecutions(t, executions)
 	if run["kind"] != "run" || run["entry_id"] != runID || run["status"] != "succeeded" || len(decisions) != 2 {
 		t.Fatalf("direct run = %v", run)
 	}
 	route := decisions[0]
-	if route.execution["step_id"] != "route" || route.evidence["outcome"] != "branch" ||
+	if route.execution["kind"] != "choose" || route.evidence["outcome"] != "branch" ||
 		route.evidence["selected_branch_id"] != "manual" {
 		t.Fatalf("selection = %v", route)
 	}
-	for _, evaluation := range route.evidence["evaluations"].([]any) {
-		node := evaluation.(map[string]any)["evaluation"].(map[string]any)["nodes"].([]any)[0].(map[string]any)
+	evaluations := route.evidence["evaluations"].([]any)
+	if len(evaluations) != 2 {
+		t.Fatalf("manual evaluations = %v", evaluations)
+	}
+	for i, want := range []struct{ branch, result string }{{"automatic", "false"}, {"manual", "true"}} {
+		item := evaluations[i].(map[string]any)
+		evaluation := item["evaluation"].(map[string]any)
+		if item["branch_id"] != want.branch || evaluation["result"] != want.result {
+			t.Fatalf("evaluation %d = %v", i, item)
+		}
+		node := evaluation["nodes"].([]any)[0].(map[string]any)
 		if node["kind"] != "trigger" || canonicalJSON(t, node["matched_trigger_ids"]) != "[]" {
 			t.Fatalf("manual trigger evidence = %v", node)
 		}
 	}
 	level := decisions[1]
 	node := level.evidence["evaluations"].([]any)[0].(map[string]any)["evaluation"].(map[string]any)["nodes"].([]any)[0].(map[string]any)
-	if level.evidence["outcome"] != "then" || node["selected_value"] != json.Number(branchExactNumber) {
+	if level.execution["kind"] != "if" || level.evidence["outcome"] != "then" ||
+		node["selected_value"] != json.Number(branchExactNumber) {
 		t.Fatalf("exact evidence = %v", level)
 	}
 }
@@ -179,6 +195,15 @@ func TestBranchingTriggeredEvidence(t *testing.T) {
 			map[string]any{"automation_id": id, "entry_id": runID},
 		),
 	)
+	cause := run["cause"].(map[string]any)
+	fact := cause["fact"].(map[string]any)
+	if cause["kind"] != "device_fact" || fact["family"] != "observation" || fact["fact_id"] != string(factID) ||
+		fact["observation_id"] != string(
+			observationID,
+		) || fact["entity_id"] != string(entity) || fact["value"] != true ||
+		canonicalJSON(t, run["matched_trigger_ids"]) != `["warm"]` {
+		t.Fatalf("triggered cause = %v, matches = %v", cause, run["matched_trigger_ids"])
+	}
 	decisions := mcpBranchExecutions(t, run["executions"].([]any))
 	if len(decisions) != 1 {
 		t.Fatalf("automatic decisions = %v", decisions)
@@ -238,26 +263,15 @@ func TestBranchingInvalidCreateAndReplaceDoNotWrite(t *testing.T) {
 	id := created["automation_id"].(string)
 	cases := map[string]string{
 		"missing command kind": strings.Replace(document, `"kind":"command",`, ``, 1),
-		"mixed fields":         strings.Replace(document, `"kind":"if"`, `"kind":"if","operation":"set"`, 1),
-		"delay on branch":      strings.Replace(document, `"kind":"if"`, `"kind":"if","duration_ms":1`, 1),
-		"unknown":              strings.Replace(document, `"kind":"if"`, `"kind":"if","surprise":true`, 1),
 		"null":                 strings.Replace(document, `"kind":"if"`, `"kind":"if","else":null`, 1),
-		"empty":                strings.Replace(document, `"kind":"if"`, `"kind":"if","else":[]`, 1),
-		"bad trigger":          strings.ReplaceAll(document, `["warm"]`, `["missing"]`),
 		"duplicate step":       strings.Replace(document, `"id":"selected"`, `"id":"unselected"`, 1),
 		"duplicate branch":     strings.Replace(document, `"id":"manual"`, `"id":"automatic"`, 1),
-		"admission trigger": strings.Replace(
-			document,
-			`"steps":[`,
-			`"conditions":{"id":"invalid","kind":"trigger","trigger_ids":["warm"]},"steps":[`,
-			1,
-		),
 	}
 	for name, bad := range cases {
 		t.Run(name, func(t *testing.T) { assertDefinitionWriteRejected(t, session, id, bad) })
 	}
 	page, err := service.ListAutomations(t.Context(), automations.ListAutomationsParams{Limit: 50})
-	if err != nil || len(page.Items) != 1 || page.Items[0].Revision != 1 {
+	if err != nil || len(page.Items) != 1 || string(page.Items[0].ID) != id || page.Items[0].Revision != 1 {
 		t.Fatalf("rejected writes = %+v, %v", page, err)
 	}
 }

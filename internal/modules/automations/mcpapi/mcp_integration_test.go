@@ -67,20 +67,22 @@ func TestAutomationMCPDefinitionLifecycle(t *testing.T) {
 	service := newAutomationService(t, newAPIDevices())
 	session := connectAutomationMCP(t, service)
 
+	definition := definitionArguments(t, definitionDocument(t, 2))
 	created := decodeStructuredInto[AutomationReceiptRead](t, callAutomationTool(
 		t, session, "create_automation",
-		map[string]any{"definition": definitionArguments(t, definitionDocument(t, 2))},
+		map[string]any{"definition": definition},
 	))
 	if !strings.HasPrefix(created.ID, "aut_") || created.Revision != 1 {
 		t.Fatalf("created automation = %#v", created)
 	}
 
-	read := decodeStructuredInto[AutomationDetailRead](t, callAutomationTool(
+	read := exactToolBody(t, callAutomationTool(
 		t, session, "get_automation", map[string]any{"automation_id": created.ID},
 	))
-	if read.ID != created.ID || read.Revision != created.Revision || read.Definition.Name != "Office light" ||
-		len(read.Definition.Steps) != 2 {
-		t.Fatalf("get_automation = %#v, want %#v", read, created)
+	definition["name"] = "Office light"
+	if read["automation_id"] != created.ID || read["revision"] != json.Number("1") ||
+		canonicalJSON(t, read["definition"]) != canonicalJSON(t, definition) {
+		t.Fatalf("get_automation = %v, want %v with definition %v", read, created, definition)
 	}
 
 	page := decodeStructuredInto[AutomationCollectionRead](t, callAutomationTool(
@@ -101,70 +103,18 @@ func TestAutomationMCPDefinitionLifecycle(t *testing.T) {
 		t.Fatalf("replace_automation = %#v", replaced)
 	}
 
-	deleted := decodeStructuredInto[struct {
-		AutomationID    string `json:"automation_id"`
-		DeletedRevision int64  `json:"deleted_revision"`
-		Deleted         bool   `json:"deleted"`
-	}](t, callAutomationTool(t, session, "delete_automation", map[string]any{
+	deleted := exactToolBody(t, callAutomationTool(t, session, "delete_automation", map[string]any{
 		"automation_id":     created.ID,
 		"expected_revision": replaced.Revision,
 	}))
-	if !deleted.Deleted || deleted.AutomationID != created.ID || deleted.DeletedRevision != 2 {
+	if _, present := deleted["revision"]; present || deleted["deleted"] != true ||
+		deleted["automation_id"] != created.ID || deleted["deleted_revision"] != json.Number("2") {
 		t.Fatalf("delete_automation = %#v", deleted)
 	}
 
 	missing := callAutomationTool(t, session, "get_automation", map[string]any{"automation_id": created.ID})
 	if text := toolErrorText(t, missing); !strings.Contains(text, "not_found") {
 		t.Fatalf("read-after-delete error = %q, want not_found", text)
-	}
-}
-
-// Delete names the deleted revision, not a revision produced by deletion.
-func TestAutomationMCPDeleteOutputCarriesDeletedRevision(t *testing.T) {
-	t.Parallel()
-	service := newAutomationService(t, newAPIDevices())
-	session := connectAutomationMCP(t, service)
-
-	tools, err := session.ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatalf("list tools: %v", err)
-	}
-	var published *mcp.Tool
-	for _, tool := range tools.Tools {
-		if tool.Name == "delete_automation" {
-			published = tool
-		}
-	}
-	if published == nil {
-		t.Fatal("delete_automation is not registered")
-	}
-	if published.OutputSchema != nil {
-		t.Fatal("delete advertises output schema")
-	}
-
-	created := decodeStructuredInto[AutomationReceiptRead](t, callAutomationTool(
-		t, session, "create_automation",
-		map[string]any{"definition": definitionArguments(t, definitionDocument(t, 1))},
-	))
-	replaced := decodeStructuredInto[AutomationReceiptRead](t, callAutomationTool(
-		t, session, "replace_automation", map[string]any{
-			"automation_id":     created.ID,
-			"expected_revision": created.Revision,
-			"definition":        definitionArguments(t, definitionDocument(t, 1)),
-		},
-	))
-	deleted := decodeStructuredInto[map[string]any](t, callAutomationTool(
-		t, session, "delete_automation", map[string]any{
-			"automation_id":     created.ID,
-			"expected_revision": replaced.Revision,
-		},
-	))
-	if deleted["deleted_revision"] != float64(replaced.Revision) {
-		t.Fatalf("delete_automation deleted_revision = %#v, want %d",
-			deleted["deleted_revision"], replaced.Revision)
-	}
-	if _, present := deleted["revision"]; present {
-		t.Fatalf("delete_automation body still carries revision: %#v", deleted)
 	}
 }
 
@@ -199,7 +149,8 @@ func TestAutomationMCPManualRunAndHistory(t *testing.T) {
 		t, session, "get_automation_history_entry",
 		map[string]any{"automation_id": created.ID, "entry_id": run.ID},
 	))
-	if entry.Kind != "run" || entry.Status != "succeeded" || entry.Cause.Kind != "manual" ||
+	if entry.ID != run.ID || entry.AutomationID != created.ID || entry.Kind != "run" || entry.Status != "succeeded" ||
+		entry.Cause.Kind != "manual" ||
 		len(entry.Executions) != 1 {
 		t.Fatalf("get_automation_history_entry = %#v", entry)
 	}
@@ -227,12 +178,14 @@ func TestAutomationMCPManualConditionBlockRetainsReadableSkip(t *testing.T) {
 
 	blocked := callAutomationTool(t, session, "start_automation_run",
 		map[string]any{"automation_id": created.ID})
+	_ = toolErrorText(t, blocked)
 	failure := decodeStructuredInto[struct {
 		FailureCode string `json:"failure_code"`
-		Message     string `json:"message"`
+		HistoryURL  string `json:"history_url"`
 		HistoryID   string `json:"history_id"`
 	}](t, blocked)
-	if failure.FailureCode != "conditions_false" || failure.HistoryID == "" {
+	if failure.FailureCode != "conditions_false" || failure.HistoryID == "" ||
+		failure.HistoryURL != "/v1/automations/"+created.ID+"/history/"+failure.HistoryID {
 		t.Fatalf("blocked manual run failure = %#v", failure)
 	}
 
@@ -240,7 +193,7 @@ func TestAutomationMCPManualConditionBlockRetainsReadableSkip(t *testing.T) {
 		t, session, "get_automation_history_entry",
 		map[string]any{"automation_id": created.ID, "entry_id": failure.HistoryID},
 	))
-	if entry.Kind != "skip" || entry.Reason != "conditions_false" {
+	if entry.ID != failure.HistoryID || entry.Kind != "skip" || entry.Reason != "conditions_false" {
 		t.Fatalf("history entry = %#v", entry)
 	}
 	decision := entry.ConditionDecision
@@ -251,7 +204,7 @@ func TestAutomationMCPManualConditionBlockRetainsReadableSkip(t *testing.T) {
 	history := decodeStructuredInto[AutomationHistoryCollectionRead](t, callAutomationTool(
 		t, session, "list_automation_history", map[string]any{"automation_id": created.ID},
 	))
-	if len(history.Items) != 1 || history.Items[0].Kind != "skip" {
+	if len(history.Items) != 1 || history.Items[0].ID != failure.HistoryID || history.Items[0].Kind != "skip" {
 		t.Fatalf("history = %#v", history)
 	}
 	if history.Items[0].Reason != "conditions_false" || history.Items[0].Status != "" {
@@ -272,6 +225,10 @@ func TestAutomationMCPFailuresPreserveStableCodes(t *testing.T) {
 		t, session, "create_automation",
 		map[string]any{"definition": definitionArguments(t, definitionDocument(t, 1))},
 	))
+	run := decodeStructuredInto[RunReceiptRead](t, callAutomationTool(
+		t, session, "start_automation_run", map[string]any{"automation_id": created.ID},
+	))
+	waitForAPI(t, service, created.ID, run.ID)
 	unknown, err := automations.NewAutomationID()
 	if err != nil {
 		t.Fatal(err)
@@ -323,7 +280,7 @@ func TestAutomationMCPFailuresPreserveStableCodes(t *testing.T) {
 		{
 			"get_automation_history_entry with an unknown Automation",
 			"get_automation_history_entry",
-			map[string]any{"automation_id": string(unknown), "entry_id": string(unknownEntry)},
+			map[string]any{"automation_id": string(unknown), "entry_id": run.ID},
 			"automation_history_entry_not_found",
 		},
 		{
@@ -350,24 +307,5 @@ func TestAutomationMCPFailuresPreserveStableCodes(t *testing.T) {
 			}
 			_ = toolErrorText(t, result)
 		})
-	}
-}
-
-// Detail preserves the complete canonical definition rather than a summary.
-func TestAutomationMCPDefinitionDetailPreservesTheDocument(t *testing.T) {
-	t.Parallel()
-	session := connectAutomationMCP(t, newAutomationService(t, newAPIDevices()))
-	want := definitionArguments(t, definitionDocument(t, 1))
-	want["name"] = "Office light" // The service commits the normalized domain name.
-	created := decodeStructuredInto[AutomationReceiptRead](
-		t,
-		callAutomationTool(t, session, "create_automation", map[string]any{"definition": want}),
-	)
-	result := callAutomationTool(t, session, "get_automation", map[string]any{"automation_id": created.ID})
-	detail := decodeStructuredInto[map[string]any](t, result)
-	got, _ := json.Marshal(detail["definition"])
-	expected, _ := json.Marshal(want)
-	if result.IsError || string(got) != string(expected) {
-		t.Fatalf("definition = %s, want %s", got, expected)
 	}
 }

@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humaecho"
@@ -18,13 +20,9 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-func newAutomationHTTP(
-	t *testing.T,
-	stub *apiDevices,
-	options ...automations.Dependencies,
-) (*echo.Echo, *automations.Service) {
+func newAutomationHTTP(t *testing.T, stub *apiDevices) (*echo.Echo, *automations.Service) {
 	t.Helper()
-	service := newAutomationService(t, stub, options...)
+	service := newAutomationService(t, stub)
 	router := echo.New()
 	openapi := humaecho.New(router, huma.DefaultConfig("Hearth", "1.0.0"))
 	group := huma.NewGroup(openapi, "/v1")
@@ -103,18 +101,24 @@ func TestAutomationAPIHeldStateDefinitionCRUDRoundTripsPredicates(t *testing.T) 
 		t.Fatalf("create status %d: %s", createdResponse.Code, createdResponse.Body.String())
 	}
 	created := decodeAutomation(t, createdResponse)
-	assertHeldDefinition(t, created.Definition)
-	getResponse := performJSON(router, http.MethodGet, "/v1/automations/"+created.ID, "")
-	if getResponse.Code != http.StatusOK {
-		t.Fatalf("get status %d: %s", getResponse.Code, getResponse.Body.String())
+	assertHeldDefinition(t, created.Definition, "21.5")
+	checkStored := func(threshold string) {
+		t.Helper()
+		getResponse := performJSON(router, http.MethodGet, "/v1/automations/"+created.ID, "")
+		if getResponse.Code != http.StatusOK {
+			t.Fatalf("get status %d: %s", getResponse.Code, getResponse.Body.String())
+		}
+		assertHeldDefinition(t, decodeAutomation(t, getResponse).Definition, threshold)
 	}
-	assertHeldDefinition(t, decodeAutomation(t, getResponse).Definition)
+	checkStored("21.5")
+	document = strings.Replace(document, `"operand":21.5`, `"operand":23.5`, 1)
 	updatedResponse := performJSON(router, http.MethodPut, "/v1/automations/"+created.ID,
 		fmt.Sprintf(`{"expected_revision":1,"definition":%s}`, document))
 	if updatedResponse.Code != http.StatusOK {
 		t.Fatalf("replace status %d: %s", updatedResponse.Code, updatedResponse.Body.String())
 	}
-	assertHeldDefinition(t, decodeAutomation(t, updatedResponse).Definition)
+	assertHeldDefinition(t, decodeAutomation(t, updatedResponse).Definition, "23.5")
+	checkStored("23.5")
 }
 
 // Manual start returns 202 with a history Location, 409 when busy, and 503 when closed.
@@ -148,6 +152,8 @@ func TestAutomationAPIManualRunGates(t *testing.T) {
 
 	// A running Run makes the next manual start busy.
 	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release()
 	started := make(chan struct{})
 	var once sync.Once
 	stub.block = gate
@@ -163,7 +169,11 @@ func TestAutomationAPIManualRunGates(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &run); err != nil {
 		t.Fatal(err)
 	}
-	<-started
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second manual Run did not dispatch a Command")
+	}
 	if response = performJSON(
 		router,
 		http.MethodPost,
@@ -181,7 +191,7 @@ func TestAutomationAPIManualRunGates(t *testing.T) {
 	); response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("closed admission status = %d, want 503: %s", response.Code, response.Body.String())
 	}
-	close(gate)
+	release()
 	waitForAPI(t, service, created.ID, run.ID)
 }
 

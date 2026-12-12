@@ -1,97 +1,11 @@
 package mcpapi //nolint:testpackage // Tests exercise package-private argument decoders.
 
 import (
-	"errors"
+	"encoding/json"
 	"testing"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
-	mcptools "github.com/mholtzscher/hearth/internal/platform/mcpapi"
 )
-
-// Scalar failures retain a structured code and a nonempty safe message.
-func TestMCPArgumentDecodersPrefixEveryFailureCode(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name      string
-		data      string
-		unmarshal func([]byte) error
-		code      string
-	}{
-		{
-			"automation ID that is not a JSON string",
-			`7`,
-			func(data []byte) error { var value automationID; return value.UnmarshalJSON(data) },
-			"invalid_automation_id",
-		},
-		{
-			"automation ID that is not canonical",
-			`"not-an-id"`,
-			func(data []byte) error { var value automationID; return value.UnmarshalJSON(data) },
-			"invalid_automation_id",
-		},
-		{
-			"entry ID that is not a JSON string",
-			`7`,
-			func(data []byte) error { var value entryID; return value.UnmarshalJSON(data) },
-			"invalid_entry_id",
-		},
-		{
-			"entry ID that is not canonical",
-			`"not-an-id"`,
-			func(data []byte) error { var value entryID; return value.UnmarshalJSON(data) },
-			"invalid_entry_id",
-		},
-		{
-			"limit that is not an integer",
-			`"lots"`,
-			func(data []byte) error { var value pageLimit; return value.UnmarshalJSON(data) },
-			"invalid_limit",
-		},
-		{
-			"limit that is fractional",
-			`1.5`,
-			func(data []byte) error { var value pageLimit; return value.UnmarshalJSON(data) },
-			"invalid_limit",
-		},
-		{
-			"limit below the accepted range",
-			`0`,
-			func(data []byte) error { var value pageLimit; return value.UnmarshalJSON(data) },
-			"invalid_limit",
-		},
-		{
-			"limit above the accepted range",
-			`201`,
-			func(data []byte) error { var value pageLimit; return value.UnmarshalJSON(data) },
-			"invalid_limit",
-		},
-		{
-			"revision that is not an integer",
-			`"one"`,
-			func(data []byte) error { var value expectedRevision; return value.UnmarshalJSON(data) },
-			"invalid_revision",
-		},
-		{
-			"revision below the accepted range",
-			`-1`,
-			func(data []byte) error { var value expectedRevision; return value.UnmarshalJSON(data) },
-			"invalid_revision",
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			err := test.unmarshal([]byte(test.data))
-			if err == nil {
-				t.Fatalf("decoding %s succeeded, want a rejection", test.data)
-			}
-			var failure *mcptools.ToolError
-			if !errors.As(err, &failure) || failure.Code != test.code || failure.Message == "" {
-				t.Fatalf("decoding %s error = %#v, want code %q", test.data, err, test.code)
-			}
-		})
-	}
-}
 
 // TestMCPArgumentDecodersAcceptEveryValidScalar proves the range and identity
 // checks reject only what the Huma route would reject: the accepted boundary
@@ -110,65 +24,26 @@ func TestMCPArgumentDecodersAcceptEveryValidScalar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tests := []struct {
-		name      string
-		data      string
-		unmarshal func([]byte) error
-	}{
-		{
-			"automation ID",
-			`"` + string(automation) + `"`,
-			func(data []byte) error { var value automationID; return value.UnmarshalJSON(data) },
-		},
-		{
-			"Run entry ID",
-			`"` + string(run) + `"`,
-			func(data []byte) error { var value entryID; return value.UnmarshalJSON(data) },
-		},
-		{
-			"Skip entry ID",
-			`"` + string(skip) + `"`,
-			func(data []byte) error { var value entryID; return value.UnmarshalJSON(data) },
-		},
-		{
-			"minimum limit",
-			`1`,
-			func(data []byte) error { var value pageLimit; return value.UnmarshalJSON(data) },
-		},
-		{
-			"maximum limit",
-			`200`,
-			func(data []byte) error { var value pageLimit; return value.UnmarshalJSON(data) },
-		},
-		{
-			"exponent limit", `1e0`, func(data []byte) error { var value pageLimit; return value.UnmarshalJSON(data) },
-		},
-		{
-			"decimal revision",
-			`1.0`,
-			func(data []byte) error { var value expectedRevision; return value.UnmarshalJSON(data) },
-		},
-		{
-			"minimum revision",
-			`1`,
-			func(data []byte) error { var value expectedRevision; return value.UnmarshalJSON(data) },
-		},
-		{
-			"revision above the float64 integer range",
-			`9007199254740993`,
-			func(data []byte) error { var value expectedRevision; return value.UnmarshalJSON(data) },
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			if unmarshalErr := test.unmarshal([]byte(test.data)); unmarshalErr != nil {
-				t.Fatalf("decoding %s: %v", test.data, unmarshalErr)
-			}
-		})
-	}
+	assertDecodedScalar(t, `"`+string(automation)+`"`, automationID(automation))
+	assertDecodedScalar(t, `"`+string(run)+`"`, entryID(run))
+	assertDecodedScalar(t, `"`+string(skip)+`"`, entryID(skip))
+	assertDecodedScalar(t, "1", pageLimit(1))
+	assertDecodedScalar(t, "200", pageLimit(200))
+	assertDecodedScalar(t, "1e0", pageLimit(1))
+	assertDecodedScalar(t, "1.0", expectedRevision(1))
+	assertDecodedScalar(t, "1", expectedRevision(1))
+	assertDecodedScalar(t, "9007199254740993", expectedRevision(9007199254740993))
+
 	var omitted pageLimit
 	if size := omitted.pageSize(); size != pageDefaultLimit {
 		t.Fatalf("omitted limit page size = %d, want %d", size, pageDefaultLimit)
+	}
+}
+
+func assertDecodedScalar[T comparable](t *testing.T, raw string, want T) {
+	t.Helper()
+	var got T
+	if err := json.Unmarshal([]byte(raw), &got); err != nil || got != want {
+		t.Fatalf("decode %s as %T = %v, %v; want %v", raw, want, got, err, want)
 	}
 }

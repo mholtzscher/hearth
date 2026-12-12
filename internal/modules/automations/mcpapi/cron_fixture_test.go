@@ -13,13 +13,7 @@ func assertInvalidCronNoWrite(
 	id, baseline string,
 ) {
 	t.Helper()
-	for _, tool := range []string{"create_automation", "replace_automation"} {
-		args := map[string]any{"definition": definition}
-		if tool == "replace_automation" {
-			args["automation_id"], args["expected_revision"] = id, 1
-		}
-		assertCronMCPValidationError(t, callAutomationTool(t, session, tool, args), definition)
-	}
+	assertDefinitionWriteRejected(t, session, id, canonicalJSON(t, definition))
 	read := exactToolBody(t, callAutomationTool(t, session, "get_automation", map[string]any{"automation_id": id}))
 	if canonicalJSON(t, read) != baseline {
 		t.Fatalf("rejected replacement changed record: %v", read)

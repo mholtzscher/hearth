@@ -34,6 +34,18 @@ func TestDomainFailureClassification(t *testing.T) {
 			}
 		})
 	}
+	blocked := &automations.ConditionsBlockedError{
+		AutomationID: "aut_example", SkipID: "ask_example", Reason: automations.SkipConditionsUnknown,
+	}
+	failure := automationFailure(fmt.Errorf("private detail: %w", blocked), failureNone)
+	want := map[string]any{
+		"history_id":  "ask_example",
+		"history_url": "/v1/automations/aut_example/history/ask_example",
+	}
+	if failure.Code != "conditions_unknown" || failure.Message != "automation conditions prevented manual admission" ||
+		!reflect.DeepEqual(failure.Details, want) {
+		t.Fatalf("blocked failure = %+v, want details %v", failure, want)
+	}
 }
 
 func TestFunctionReferenceFailurePreservesDetails(t *testing.T) {

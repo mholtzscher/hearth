@@ -27,6 +27,46 @@ func (s *invocationHistoryService) GetHistoryEntry(
 	return s.run, nil
 }
 
+func TestInvocationMCPDefinitions(t *testing.T) {
+	t.Parallel()
+	const target = "aut_01980000-0000-7000-8000-000000000002"
+	const parentRun = "arn_01980000-0000-7000-8000-000000000004"
+	const definition = `{"name":"Reusable","enabled":false,"triggers":[],"steps":[{"id":"call","kind":"sub_automation","automation_id":"` + target + `"}]}`
+	assertInvalidDefinition(t, strings.Replace(definition, `"triggers":[],`, "", 1), "/triggers", "missing_property")
+	assertInvalidDefinition(
+		t, strings.Replace(definition, `"triggers":[]`, `"triggers":null`, 1), "/triggers", "invalid_definition",
+	)
+	const staticTarget = `"automation_id":"` + target + `"`
+	forged := strings.Replace(definition, staticTarget, staticTarget+`,"parent_run_id":"`+parentRun+`"`, 1)
+	assertInvalidDefinition(t, forged, "/steps/0", "unknown_property")
+
+	recorder := newRecordingAutomations()
+	session := connectRecordingMCP(t, recorder, nil)
+	// An expression target both omits the static ID and adds an unsupported property.
+	expression := strings.Replace(definition, staticTarget, `"automation_id_expr":"vars.target"`, 1)
+	for tool, arguments := range definitionWrites(t, expression) {
+		result := callAutomationTool(t, session, tool, arguments)
+		failure := exactJSONObject(t, toolErrorText(t, result))
+		if failure["failure_code"] != "invalid_automation" || recorder.callCount != 0 {
+			t.Fatalf("%s expression target: result=%v calls=%d", tool, result, recorder.callCount)
+		}
+	}
+	for tool, arguments := range definitionWrites(t, definition) {
+		if result := callAutomationTool(t, session, tool, arguments); result.IsError {
+			t.Fatalf("%s: %s", tool, toolErrorText(t, result))
+		}
+	}
+	if len(recorder.creations) != 1 || len(recorder.replacements) != 1 {
+		t.Fatalf("creations = %v, replacements = %v", recorder.creations, recorder.replacements)
+	}
+	for _, got := range []automations.Definition{recorder.creations[0], recorder.replacements[0].definition} {
+		if len(got.Triggers) != 0 || len(got.Steps) != 1 ||
+			got.Steps[0].Body != (automations.SubAutomationStep{AutomationID: target}) {
+			t.Fatalf("forwarded definition = %+v", got)
+		}
+	}
+}
+
 func TestInvocationMCPWireHistory(t *testing.T) {
 	t.Parallel()
 	const target = "aut_01980000-0000-7000-8000-000000000002"

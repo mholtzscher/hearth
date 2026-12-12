@@ -30,8 +30,10 @@ func assertDefinitionWriteRejected(t *testing.T, session *mcp.ClientSession, id,
 				fmt.Sprintf(`{"automation_id":%q,"expected_revision":1,"definition":%s}`, id, bad),
 			)
 		}
-		if result := callAutomationTool(t, session, tool, arguments); !result.IsError {
-			t.Fatalf("%s accepted invalid document: %s", tool, bad)
+		result := callAutomationTool(t, session, tool, arguments)
+		text := toolErrorText(t, result)
+		if decodeStructuredInto[map[string]any](t, result)["failure_code"] != "invalid_automation" {
+			t.Fatalf("%s rejection = %s, want invalid_automation", tool, text)
 		}
 	}
 }

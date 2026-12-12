@@ -105,3 +105,22 @@ func assertPublishedBranchSchema(t *testing.T, document map[string]any, uri, fra
 		t.Fatal("published admission schema accepts trigger leaf")
 	}
 }
+
+func assertManualChooseEvaluations(t *testing.T, evaluations []any) {
+	t.Helper()
+	if len(evaluations) != 2 {
+		t.Fatalf("manual Choose evaluations = %v", evaluations)
+	}
+	for i, branchID := range []string{"automatic", "manual"} {
+		evaluation := evaluations[i].(map[string]any)
+		nodes := evaluation["evaluation"].(map[string]any)["nodes"].([]any)
+		if evaluation["branch_id"] != branchID || len(nodes) == 0 {
+			t.Fatalf("expected evaluation of %s: %v", branchID, evaluation)
+		}
+		trigger := nodes[0].(map[string]any)
+		if trigger["kind"] != "trigger" || trigger["result"] != "false" ||
+			canonicalJSON(t, trigger["matched_trigger_ids"]) != "[]" {
+			t.Fatalf("false trigger evidence = %v", trigger)
+		}
+	}
+}

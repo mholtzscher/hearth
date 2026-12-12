@@ -11,19 +11,20 @@ import (
 	"testing"
 )
 
-func TestAutomationHTTPPagesInCreationOrder(t *testing.T) {
+func TestAutomationHTTPPagesInAscendingIDOrder(t *testing.T) {
 	t.Parallel()
 	router, _ := newAutomationHTTP(t, newAPIDevices())
 	var created []string
 	for index := range 3 {
 		response := performJSON(router, http.MethodPost, "/v1/automations",
-			strings.Replace(definitionDocument(t, 1), "Office light", fmt.Sprintf("Automation %d", index), 1))
+			strings.Replace(definitionDocument(t, 1), "Office light", fmt.Sprintf("Automation %d", 3-index), 1))
 		if response.Code != http.StatusCreated {
 			t.Fatalf("create %d status = %d: %s", index, response.Code, response.Body.String())
 		}
 		created = append(created, decodeAutomation(t, response).ID)
 	}
 
+	slices.Sort(created)
 	path := "/v1/automations"
 	assertPageIDs(t, router, path, created, false)
 	cursor := assertPageIDs(t, router, path+"?limit=2", created[:2], true)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,6 +33,33 @@ func decodeAutomationProblem(t *testing.T, response *httptest.ResponseRecorder) 
 		t.Fatalf("decode problem %s: %v", response.Body.String(), err)
 	}
 	return problem
+}
+
+func assertSafeSnapshotProblem(t *testing.T, response *httptest.ResponseRecorder, cause error) {
+	t.Helper()
+	raw := fmt.Sprint(response.Header()) + "\n" + response.Body.String()
+	for _, private := range []string{
+		cause.Error(), "snapshot read", "context deadline exceeded", "context canceled",
+		"sqlite", "locked", "corrupt stored evidence",
+	} {
+		if strings.Contains(raw, private) {
+			t.Fatalf("snapshot failure exposed %q", private)
+		}
+	}
+	var problem map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &problem); err != nil {
+		t.Fatalf("decode snapshot failure: %v", err)
+	}
+	if ref, present := problem["$schema"]; present {
+		if ref != "https://example.com/schemas/AutomationProblemError.json" {
+			t.Fatalf("unexpected snapshot problem schema: %v", ref)
+		}
+		delete(problem, "$schema")
+	}
+	const want = `{"code":"internal_error","detail":"internal error","status":500,"title":"Internal Server Error","type":"about:blank"}`
+	if got := canonicalJSON(t, problem); got != want {
+		t.Fatalf("snapshot problem = %s, want %s", got, want)
+	}
 }
 
 // conditionalDefinitionDocument renders one valid strict definition whose single
@@ -135,19 +163,7 @@ func definitionWithRawConditions(t *testing.T, rawConditions string) string {
 // historyEntryIDs lists one Automation's retained Run and Skip IDs over HTTP.
 func historyEntryIDs(t *testing.T, router http.Handler, automationID string) []string {
 	t.Helper()
-	response := performJSON(router, http.MethodGet, "/v1/automations/"+automationID+"/history", "")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list history status = %d: %s", response.Code, response.Body.String())
-	}
-	var page AutomationHistoryCollectionBody
-	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
-		t.Fatal(err)
-	}
-	ids := make([]string, 0, len(page.Items))
-	for _, item := range page.Items {
-		ids = append(ids, item.ID)
-	}
-	return ids
+	return pageItemIDs(t, restJSON(t, router, "/v1/automations/"+automationID+"/history"))
 }
 
 // conditionDefinitionWithOperand renders one conditional definition with a

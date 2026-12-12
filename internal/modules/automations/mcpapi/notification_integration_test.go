@@ -73,28 +73,10 @@ func TestNotificationDefinitionAndDirectHistory(t *testing.T) {
 					map[string]any{"automation_id": id, "entry_id": runID},
 				),
 			)
-			assertNotificationEvidence(t, run, test.outcome, test.reason)
-			invalid := exactJSONObject(t, document)
-			invalid["steps"].([]any)[0].(map[string]any)["then"].([]any)[0].(map[string]any)["operation"] = "set"
-			tools := delayTools(t, session)
-			for _, tool := range []string{"create_automation", "replace_automation"} {
-				schema := compileDelayContractSchema(t, inputSchemaDefinition(t, tool, tools[tool]), "")
-				if schema.Validate(invalid) == nil {
-					t.Fatal("discovery accepted mixed notification/Command")
-				}
-			}
-			raw, err := json.Marshal(invalid)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if result := callAutomationTool(
-				t,
-				session,
-				"create_automation",
-				json.RawMessage(`{"definition":`+string(raw)+`}`),
-			); !result.IsError {
-				t.Fatal("accepted mixed notification/Command")
-			}
+			stub.mu.Lock()
+			attemptID := stub.attempt.ID
+			stub.mu.Unlock()
+			assertNotificationEvidence(t, run, attemptID, test.outcome, test.reason)
 		})
 	}
 }

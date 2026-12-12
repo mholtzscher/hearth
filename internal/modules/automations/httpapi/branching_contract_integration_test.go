@@ -24,67 +24,40 @@ func TestBranchingHTTPExactRoundTripAndEvidence(t *testing.T) {
 	stub := newAPIDevices()
 	stub.setEntityStateSnapshot(apiStateSnapshot(t, entity, branchExactNumber))
 	router, service := newAutomationHTTP(t, stub)
-	session := newHTTPScenario(t, service)
 	document := nestedBranchDocument(t, entity)
-	created := callHTTPScenario(t, session, "create-automation", json.RawMessage(`{"definition":`+document+`}`))
-	body := exactHTTPScenarioBody(t, created)
-	assertNestedExactDefinition(t, body)
-	id := body["id"].(string)
-	path := "/v1/automations/" + id
-	response := performJSON(router, http.MethodGet, path, "")
-	assertNestedExactDefinition(t, exactJSONObject(t, response.Body.String()))
-	assertNestedExactDefinition(
-		t,
-		exactHTTPScenarioBody(t, callHTTPScenario(t, session, "get-automation", map[string]any{"automation_id": id})),
-	)
-	collection := exactHTTPScenarioBody(t, callHTTPScenario(t, session, "list-automations", map[string]any{}))
-	assertNestedExactDefinition(t, collection["items"].([]any)[0].(map[string]any))
-
-	response = performJSON(router, http.MethodPost, "/v1/automations", document)
+	response := performJSON(router, http.MethodPost, "/v1/automations", document)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("HTTP create = %d: %s", response.Code, response.Body.String())
 	}
 	assertNestedExactDefinition(t, exactJSONObject(t, response.Body.String()))
-	httpID := decodeAutomation(t, response).ID
-	response = performJSON(
-		router,
-		http.MethodPut,
-		"/v1/automations/"+httpID,
-		`{"expected_revision":1,"definition":`+document+`}`,
-	)
+	id := decodeAutomation(t, response).ID
+	path := "/v1/automations/" + id
+	read := func(path string) map[string]any {
+		t.Helper()
+		result := performJSON(router, http.MethodGet, path, "")
+		if result.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d: %s", path, result.Code, result.Body)
+		}
+		return exactJSONObject(t, result.Body.String())
+	}
+	assertNestedExactDefinition(t, read(path))
+	collection := read("/v1/automations")
+	assertNestedExactDefinition(t, collection["items"].([]any)[0].(map[string]any))
+
+	response = performJSON(router, http.MethodPut, path, `{"expected_revision":1,"definition":`+document+`}`)
 	if response.Code != http.StatusOK {
 		t.Fatalf("HTTP replace = %d: %s", response.Code, response.Body.String())
 	}
 	assertNestedExactDefinition(t, exactJSONObject(t, response.Body.String()))
-	replaced := callHTTPScenario(
-		t,
-		session,
-		"replace-automation",
-		json.RawMessage(fmt.Sprintf(`{"automation_id":%q,"expected_revision":1,"definition":%s}`, id, document)),
-	)
-	assertNestedExactDefinition(t, exactHTTPScenarioBody(t, replaced))
-	started := callHTTPScenario(
-		t,
-		session,
-		"start-automation-run",
-		map[string]any{"automation_id": id, "bypass_conditions": true},
-	)
-	run := exactHTTPScenarioBody(t, started)
+	started := performJSON(router, http.MethodPost, path+"/runs", `{"bypass_conditions":true}`)
+	if started.Code != http.StatusAccepted {
+		t.Fatalf("start = %d: %s", started.Code, started.Body)
+	}
+	run := exactJSONObject(t, started.Body.String())
 	assertNestedExactDefinition(t, map[string]any{"definition": run["snapshot"]})
 	runID := run["id"].(string)
 	waitForAPI(t, service, id, runID)
-	entry := callHTTPScenario(
-		t,
-		session,
-		"get-automation-history-entry",
-		map[string]any{"automation_id": id, "entry_id": runID},
-	)
-	response = performJSON(router, http.MethodGet, path+"/history/"+runID, "")
-	exactEntry := exactHTTPScenarioBody(t, entry)
-	if canonicalJSON(t, exactEntry) != canonicalJSON(t, exactJSONObject(t, response.Body.String())) {
-		t.Fatalf("HTTP scenario/read history mismatch: %s / %v", response.Body.String(), exactEntry)
-	}
-	run = exactEntry["run"].(map[string]any)
+	run = read(path + "/history/" + runID)["run"].(map[string]any)
 	decisions := contractBranchExecutions(t, run["executions"].([]any))
 	if len(decisions) != 2 || run["status"] != "succeeded" {
 		t.Fatalf("branch history = %v", run)
@@ -94,14 +67,7 @@ func TestBranchingHTTPExactRoundTripAndEvidence(t *testing.T) {
 		route.evidence["outcome"] != "branch" || route.evidence["selected_branch_id"] != "manual" {
 		t.Fatalf("selection = %v", route)
 	}
-	evaluations := route.evidence["evaluations"].([]any)
-	for _, evaluation := range evaluations {
-		nodes := evaluation.(map[string]any)["evaluation"].(map[string]any)["nodes"].([]any)
-		trigger := nodes[0].(map[string]any)
-		if trigger["kind"] != "trigger" || canonicalJSON(t, trigger["matched_trigger_ids"]) != "[]" {
-			t.Fatalf("false trigger evidence = %v", trigger)
-		}
-	}
+	assertManualChooseEvaluations(t, route.evidence["evaluations"].([]any))
 	level := decisions[1]
 	if level.execution["step_id"] != "level" || level.evidence["outcome"] != "then" {
 		t.Fatalf("nested selection = %v", level)
@@ -122,15 +88,7 @@ func TestBranchingHTTPExactRoundTripAndEvidence(t *testing.T) {
 		}
 	}
 	waitForAPI(t, service, flatID, flatBody["id"].(string))
-	flatEntry := exactHTTPScenarioBody(
-		t,
-		callHTTPScenario(
-			t,
-			session,
-			"get-automation-history-entry",
-			map[string]any{"automation_id": flatID, "entry_id": flatBody["id"]},
-		),
-	)
+	flatEntry := read("/v1/automations/" + flatID + "/history/" + flatBody["id"].(string))
 	flatHistory := flatEntry["run"].(map[string]any)
 	if len(contractBranchExecutions(t, flatHistory["executions"].([]any))) != 0 {
 		t.Fatalf("flat Run has branch executions = %v", flatEntry)
@@ -221,7 +179,6 @@ func TestBranchingHTTPRejectCreateAndReplace(t *testing.T) {
 		t.Fatal(err)
 	}
 	router, service := newAutomationHTTP(t, newAPIDevices())
-	session := newHTTPScenario(t, service)
 	document := nestedBranchDocument(t, entity)
 	created := performJSON(router, http.MethodPost, "/v1/automations", document)
 	id := decodeAutomation(t, created).ID
@@ -244,25 +201,7 @@ func TestBranchingHTTPRejectCreateAndReplace(t *testing.T) {
 	}
 	for name, bad := range invalid {
 		t.Run(name, func(t *testing.T) {
-			for _, method := range []string{http.MethodPost, http.MethodPut} {
-				path, body, tool := "/v1/automations", bad, "create-automation"
-				arguments := json.RawMessage(`{"definition":` + bad + `}`)
-				if method == http.MethodPut {
-					path += "/" + id
-					body = `{"expected_revision":1,"definition":` + bad + `}`
-					tool = "replace-automation"
-					arguments = json.RawMessage(
-						fmt.Sprintf(`{"automation_id":%q,"expected_revision":1,"definition":%s}`, id, bad),
-					)
-				}
-				response := performJSON(router, method, path, body)
-				if response.Code != http.StatusBadRequest {
-					t.Fatalf("%s accepted invalid shape: %d %s", method, response.Code, response.Body.String())
-				}
-				if result := callHTTPScenario(t, session, tool, arguments); !result.Failed {
-					t.Fatalf("%s accepted invalid shape", tool)
-				}
-			}
+			assertDefinitionWriteRejected(t, router, id, bad)
 		})
 	}
 	collection, err := service.ListAutomations(t.Context(), automations.ListAutomationsParams{Limit: 50})

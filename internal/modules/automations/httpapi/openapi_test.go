@@ -80,6 +80,10 @@ func TestManualRunOpenAPIPublishesOptionalClosedBypassBody(t *testing.T) {
 	}
 	content := requestBody["content"].(map[string]any)
 	bodySchema := content["application/json"].(map[string]any)["schema"].(map[string]any)
+	schema := compilePublishedSchema(t, bodySchema, "https://hearth.invalid/manual-run")
+	if err := schema.Validate(map[string]any{}); err != nil {
+		t.Fatalf("manual run rejects empty request object: %v", err)
+	}
 	if bodySchema["type"] != "object" {
 		t.Fatalf("manual run body type = %v, want object", bodySchema["type"])
 	}
@@ -97,6 +101,19 @@ func TestManualRunOpenAPIPublishesOptionalClosedBypassBody(t *testing.T) {
 	// A non-nullable object schema must not accept the JSON literal null.
 	if nullable, present := bodySchema["nullable"]; present && nullable == true {
 		t.Fatalf("manual run body is nullable: %v", bodySchema)
+	}
+
+	// A blocked manual admission may link to its history entry.
+	conflict := operation["responses"].(map[string]any)["409"].(map[string]any)
+	conflictContent := conflict["content"].(map[string]any)
+	problem := conflictContent["application/problem+json"].(map[string]any)["schema"].(map[string]any)
+
+	problemProperties := problem["properties"].(map[string]any)
+	required, _ := problem["required"].([]any)
+	for _, member := range []string{"history_id", "history_url"} {
+		if _, present := problemProperties[member]; !present || containsOpenAPIValue(required, member) {
+			t.Fatalf("409 problem must publish optional %q: %v", member, problem)
+		}
 	}
 }
 
@@ -148,34 +165,18 @@ func TestOpenAPIAdvertisesIndependentObservationComparisonLimits(t *testing.T) {
 		document,
 		"https://hearth.invalid/openapi#/components/schemas/AutomationBody/$defs/definition/properties/triggers/items",
 	)
-	properties := publishedSchemaProperties(trigger)
-	for _, property := range []string{"previous_comparisons", "comparisons"} {
-		array := properties[property]
-		if array == nil || array.MaxItems == nil || *array.MaxItems != 8 {
-			t.Errorf("%s does not publish maxItems 8", property)
+	for _, branch := range trigger.OneOf {
+		kind := branch.Properties["kind"]
+		if kind == nil || kind.Const == nil || *kind.Const != "observation" {
+			continue
 		}
-	}
-}
-
-// The documented 409 problem must carry the optional history reference so a
-// blocked manual admission is discoverable from the schema alone.
-func TestManualRunOpenAPIDocumentsHistoryReferenceOnConflict(t *testing.T) {
-	t.Parallel()
-	openapi := newHTTPScenario(t, nil).api
-	document := runtimeOpenAPIMap(t, openapi)
-
-	operation := document["paths"].(map[string]any)["/v1/automations/{automation_id}/runs"].(map[string]any)["post"].(map[string]any)
-	conflict := operation["responses"].(map[string]any)["409"].(map[string]any)
-	content := conflict["content"].(map[string]any)
-	problem := content["application/problem+json"].(map[string]any)["schema"].(map[string]any)
-
-	properties := problem["properties"].(map[string]any)
-	for _, member := range []string{"history_id", "history_url"} {
-		if _, present := properties[member]; !present {
-			t.Fatalf("409 problem schema is missing %q: %v", member, properties)
+		for _, property := range []string{"previous_comparisons", "comparisons"} {
+			array := branch.Properties[property]
+			if array == nil || array.MaxItems == nil || *array.MaxItems != 8 {
+				t.Errorf("observation %s does not publish maxItems 8", property)
+			}
 		}
+		return
 	}
-	if required, present := problem["required"].([]any); present && containsOpenAPIValue(required, "history_id") {
-		t.Fatalf("409 problem requires history_id: %v", required)
-	}
+	t.Fatal("missing observation Trigger branch")
 }

@@ -32,27 +32,28 @@ func TestAutomationAPIReplacementRequestEnvelopeDocument(t *testing.T) {
 func TestAutomationAPIOperationIDsAndTags(t *testing.T) {
 	t.Parallel()
 	openapi := newHTTPScenario(t, nil).api
-	operations := map[string]*huma.Operation{}
-	for _, item := range openapi.OpenAPI().Paths {
-		for _, operation := range []*huma.Operation{
-			item.Get, item.Put, item.Post, item.Delete, item.Patch, item.Head, item.Options, item.Trace,
-		} {
-			if operation != nil {
-				operations[operation.OperationID] = operation
-			}
-		}
-	}
-	want := []string{
-		"create-automation", "list-automations", "get-automation", "replace-automation",
-		"delete-automation", "start-automation-run", "list-automation-history", "get-automation-history-entry",
-	}
-	for _, id := range want {
-		operation, found := operations[id]
-		if !found {
-			t.Fatalf("operation %q is not registered", id)
-		}
-		if len(operation.Tags) != 1 || operation.Tags[0] != "Automations" {
-			t.Fatalf("operation %q tags = %#v", id, operation.Tags)
+	const collection = "/v1/automations"
+	const item = collection + "/{automation_id}"
+	document := runtimeOpenAPIMap(t, openapi)
+	paths := document["paths"].(map[string]any)
+	for _, want := range []struct {
+		method, path, id string
+	}{
+		{"post", collection, "create-automation"},
+		{"get", collection, "list-automations"},
+		{"get", item, "get-automation"},
+		{"put", item, "replace-automation"},
+		{"delete", item, "delete-automation"},
+		{"post", item + "/runs", "start-automation-run"},
+		{"get", item + "/history", "list-automation-history"},
+		{"get", item + "/history/{entry_id}", "get-automation-history-entry"},
+	} {
+		path := pageObject(t, paths[want.path])
+		operation := pageObject(t, path[want.method])
+		tags, _ := operation["tags"].([]any)
+		if operation["operationId"] != want.id || len(tags) != 1 || tags[0] != "Automations" {
+			t.Fatalf("%s %s: operationId=%v tags=%v, want %s [Automations]",
+				want.method, want.path, operation["operationId"], tags, want.id)
 		}
 	}
 	definition, found := openapi.OpenAPI().Components.Schemas.Map()["AutomationDefinition"]
@@ -64,7 +65,7 @@ func TestAutomationAPIOperationIDsAndTags(t *testing.T) {
 	}
 	runSchema := compilePublishedSchema(
 		t,
-		runtimeOpenAPIMap(t, openapi),
+		document,
 		"https://hearth.invalid/openapi#/components/schemas/AutomationRunBody",
 	)
 	runProperties := publishedSchemaProperties(runSchema)
