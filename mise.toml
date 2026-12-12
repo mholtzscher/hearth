@@ -207,64 +207,21 @@ run = '''
 #!/usr/bin/env bash
 set -ef
 packages=${GO_PACKAGES:-$(scripts/go-workspace tests)}
-set -- $packages "$@"
-previous=
-for arg in "$@"; do
-  if [[ $previous == -tags || $previous == --tags || $arg == -tags=* || $arg == --tags=* ]]; then
-    if [[ ${arg#*=} =~ (^|[[:space:],])e2e($|[[:space:],]) ]]; then
-      echo "The e2e build tag is retired; use -tags=integration instead." >&2
-      exit 2
-    fi
-  fi
-  previous=$arg
-done
 flags=(-race=false -tags=)
 if [[ ${CI:-} == true ]]; then flags=(-race -tags=integration); fi
 # Remove the race detector's one-second exit sleep from each test binary.
 export GORACE="${GORACE:-} atexit_sleep_ms=0"
 set -x
-go test "${flags[@]}" "$@"
+go test "${flags[@]}" $packages "$@"
 '''
 
 [tasks."test:integration"]
 description = "Run all Go test levels for GO_PACKAGES or the default workspace"
-run = '''
-#!/usr/bin/env bash
-for arg in "$@"; do
-  case "$arg" in
-    -tags|--tags|-tags=*|--tags=*)
-      echo "This task sets -tags=integration; omit the tags flag." >&2
-      exit 2
-      ;;
-  esac
-done
-exec mise run --skip-deps test -- -tags=integration "$@"
-'''
+run = "mise run test -- -tags=integration"
 
-[tasks."test:journeys"]
-description = "Run all Go test levels in the journeys module"
-run = '''
-#!/usr/bin/env bash
-set -e
-GO_PACKAGES=$(scripts/test-affected tests/journeys)
-export GO_PACKAGES
-exec mise run --skip-deps test:integration -- "$@"
-'''
-
-[tasks."test:affected"]
-description = "Run all Go test levels for one owner and its affected consumers"
-run = '''
-#!/usr/bin/env bash
-set -e
-GO_PACKAGES=$(scripts/test-affected "$@")
-export GO_PACKAGES
-exec mise run --skip-deps test:integration
-'''
-
-[tasks."test:selection"]
-description = "Check workspace coverage, affected test selection and retired tag rejection"
-wait_for = ["tidy"]
-run = "scripts/test-selection-test"
+[tasks."workspace-check"]
+description = "Check tracked Go modules against go.work"
+run = "scripts/go-workspace check"
 
 [tasks."vet"]
 description = "Vet Go packages (GO_PACKAGES defaults to all workspace modules)"
@@ -382,6 +339,6 @@ description = "Run all validation"
 depends = [
   "generate", "format", "tidy",
   "lint", "vet", "test-compile", { task = "test", args = ["-tags=integration"] },
-  "homekit-hap-test", "test:selection",
+  "homekit-hap-test", "workspace-check",
   "web-check", "web-test", "browser-e2e", "storybook-test", "storybook-build",
 ]

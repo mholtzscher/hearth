@@ -35,7 +35,6 @@ independent entry-point safety and error contracts.
 Adapter modules keep executable and provider behavior tests with their owners.
 Tests that assert what Core and an adapter do together live in the separate
 `tests/journeys` module. Keep root tests runnable without those directories.
-Run all journey levels with `mise run test:journeys`.
 
 ## Files and helpers
 
@@ -89,32 +88,6 @@ Run all journey levels with `mise run test:journeys`.
 
 ## Local iteration
 
-### Select an owner and its consumers
-
-`mise run test:affected -- adapters/ecowitt` runs all Go test levels for
-`./adapters/ecowitt/...` and `./tests/journeys/ecowitt/...`. Pass one owner.
-The task sets `GO_PACKAGES` itself, prints the selected packages in the test
-command, and uses the usual cache and race settings. It does not inspect Git.
-
-| Owner | Scope |
-| --- | --- |
-| `adapters/<name>` | Workspace adapter and matching journey. Music Assistant currently has no journey, so the task reports owner-only coverage. |
-| `simulator` | Simulator and `tests/journeys/simulator` |
-| `.` or `core` | Root module and all journeys |
-| `sdk` or `internal/process` | Entire default Go test workspace, including Core, adapters, simulator and journeys |
-| `tests/journeys` | All journeys |
-
-Even `mise run test:affected -- sdk` excludes `tests/agenteval` and never
-starts [hosted evaluation](#agent-evaluation). Update the selector when adding
-cross-owner journeys or an adapter without a matching journey.
-
-`mise run test:selection` checks every workspace adapter, shared-owner scope,
-task argument forwarding, invalid targets and tag rejection. It compares
-tracked `go.mod` files with `go.work` in both directions. The only exception
-is the pinned HomeKit fork
-at `adapters/homekit/third_party/hap`, covered by `homekit-hap-test`.
-Both `validate` and the CI workspace shard run these checks.
-
 ### Select packages and flags
 
 Set `GO_PACKAGES` to space-separated package patterns for the owner and affected
@@ -124,8 +97,8 @@ Shared schema, codec, SDK, and module-contract changes require consumer checks.
 ```sh
 GO_PACKAGES='./adapters/ecowitt/...' mise run test
 GO_PACKAGES='./adapters/ecowitt/...' mise run test-compile
-GO_PACKAGES='./adapters/ecowitt/...' mise run test:integration
-mise run test:journeys -- -run '^TestLoadExampleConfig$' -count=1
+GO_PACKAGES='./adapters/ecowitt/... ./tests/journeys/ecowitt/...' mise run test:integration
+GO_PACKAGES='./tests/journeys/...' mise run test:integration
 GO_PACKAGES='./sdk/contracts/functionschema' mise run test
 GO_PACKAGES='./sdk/entitytypes' mise run test -- -run '^TestJSONCodec' -count=1
 GO_PACKAGES='./internal/modules/automations ./internal/app/hearthd' mise run test:integration
@@ -136,14 +109,8 @@ GO_PACKAGES='./sdk/contracts/functionschema' mise run --skip-deps vet
 - Local `test` defaults to untagged units, without race instrumentation or
   preparation; normal Go caching applies. Flags follow `--`. Use `-- -race`
   optionally and shuffle/repeat when scheduling or order matters.
-- `test:integration` adds integration and E2E tests to the unit suite for
-  `GO_PACKAGES` or the default workspace. `test:journeys` selects only
-  `./tests/journeys/...`, overriding `GO_PACKAGES` just as
-  `test:affected -- tests/journeys` does.
-  Both forward flags after `--` and set `-tags=integration` themselves;
-  omit the tags flag.
-  The `test` task rejects the retired `e2e` build tag because it can silently
-  skip those tests. Replace `-tags=e2e` with `-tags=integration`.
+- `mise run test:integration` is an alias for `mise run test -- -tags=integration`.
+  It runs unit, integration, and E2E tests. Use `integration`, not `e2e`, as the build tag.
 - Units need neither Docker nor listeners.
   Selected real-Mosquitto tests require Docker and fail without it.
 - `test-compile` compiles untagged tests without running them or keeping binaries,
@@ -178,7 +145,8 @@ production dashboard, then runs `TestBrowserDashboardJourney` uncached against
 an isolated production Core with a scripted light using the public Adapter SDK.
 The journey is deterministic and uses no hosted model. The dedicated task sets
 `HEARTH_BROWSER_E2E=1`; ordinary tagged Go runs skip the browser journey.
-Both `validate` and the CI web job run the task.
+Both `validate` and the CI web job require an explicit pass for
+`TestBrowserDashboardJourney`. A skipped or missing test fails the task.
 
 ## CI Go caches
 
@@ -233,14 +201,18 @@ deterministic fixtures do not establish model selection quality.
 
 Unset `GO_PACKAGES` and run `mise run validate` after final integration. It covers
 generation, formatting, module tidying, lint, all default test levels, generated
-fixture execution, vet, frontend tests/build, test selection, the production
-browser journey, and Storybook tests/build. Storybook
+fixture execution, vet, frontend tests/build, the production browser journey,
+and Storybook tests/build. Storybook
 fixtures cover pending `compose_view` calls and new and legacy view history;
 they do not establish backend authoring or provider continuation. Install
 the Storybook browser before this gate. Local Go tests are non-race; CI enables
 race detection. Both `validate` and CI test shards run `test-compile` separately
 from the tagged suite, including for the pinned HomeKit HAP fork. Each test
 runs only in the tagged suite.
+
+Both `validate` and the CI workspace job check that tracked `go.mod` files and
+`go.work` entries match in both directions. The only exception is the pinned
+fork at `adapters/homekit/third_party/hap`, which `homekit-hap-test` covers.
 
 Review the final diff, including generated/formatting/module changes. Revalidate
 later edits at the affected scope and rerun the full gate after final integration.
