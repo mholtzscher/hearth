@@ -1,0 +1,61 @@
+import { createContext, useContext } from "react";
+
+import type { AutomationSaveDiagnostic } from "../../api/automations";
+import type { Automation } from "../../api/types";
+import type {
+  AutomationDocument,
+  AutomationDraft,
+} from "../automations/document";
+import type { PresentedArtifact } from "../conversation/runtime";
+import type { Draft, draftContext } from "../dashboards/draft";
+import type { ViewDefinition } from "../views/catalog";
+import type { CanvasDraft, automationDraftContext } from "./draft";
+
+interface WorkspaceValue {
+  draft: Draft | null;
+  draftVersion: number;
+  error: string;
+  saving: boolean;
+  canvasDraft: CanvasDraft | null;
+  automationDraft: AutomationDraft | null;
+  automationContext: ReturnType<typeof automationDraftContext> | undefined;
+  newAutomation: () => void;
+  selectAutomation: (automation: Automation, onSelected?: () => void) => void;
+  editAutomation: (document: AutomationDocument) => void;
+  diagnostics: AutomationSaveDiagnostic[];
+  editorValid: boolean;
+  setEditorValid: (valid: boolean) => void;
+  editorEpoch: number;
+  selectArtifact: (
+    artifact: PresentedArtifact,
+    onSelected?: () => void,
+    transition?: (action: () => void) => void
+  ) => void;
+  receiveArtifact: (
+    artifact: PresentedArtifact,
+    expectedVersion: number
+  ) => void;
+  openDashboard: (id: string) => Promise<void>;
+  edit: (definition: ViewDefinition) => void;
+  save: (asNew?: boolean) => Promise<boolean>;
+  reload: () => Promise<void>;
+  discard: () => Promise<void>;
+  customize: () => void;
+  closeDraft: (transition?: (action: () => void) => void) => void;
+  composerFocusRequested: boolean;
+  finishComposerFocus: () => void;
+  navigateRetainingDraft: (path: string) => void;
+  changeBackend: (url: string) => void;
+  startFresh: (action: () => void) => void;
+  context: ReturnType<typeof draftContext>;
+}
+
+export const WorkspaceContext = createContext<WorkspaceValue | null>(null);
+export const useOptionalWorkspace = () => useContext(WorkspaceContext);
+export const useWorkspace = () => {
+  const value = useContext(WorkspaceContext);
+  if (!value) {
+    throw new Error("Workspace is missing");
+  }
+  return value;
+};

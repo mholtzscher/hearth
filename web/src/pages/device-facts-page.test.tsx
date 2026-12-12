@@ -20,8 +20,12 @@ import type {
   ObservationFactData,
 } from "../api/device-facts.ts";
 import type * as deviceFactsApi from "../api/device-facts.ts";
-import { readDeviceFactSnapshot } from "../api/device-facts.ts";
+import {
+  readDeviceFactSnapshot,
+  startDeviceFactLive,
+} from "../api/device-facts.ts";
 import type * as natsApi from "../api/nats.ts";
+import { acquireNatsConnection } from "../api/nats.ts";
 import { HearthQueryProvider } from "../api/query-provider.tsx";
 import type { Availability, Device, Entity } from "../api/types.ts";
 import DeviceFactsPage from "./device-facts-page.tsx";
@@ -110,8 +114,7 @@ const fixtures = vi.hoisted(() => {
   };
 });
 
-// The snapshot transport is mocked at its module seam: these tests exercise
-// pagination and rendering, not the broker.
+// Mock the snapshot and live transports at the broker boundary.
 vi.mock(import("../api/nats.ts"), () => ({
   acquireNatsConnection: vi.fn<typeof natsApi.acquireNatsConnection>(() =>
     Promise.resolve({
@@ -126,6 +129,7 @@ vi.mock(import("../api/device-facts.ts"), async (importOriginal) => {
   const actual = await importOriginal<typeof deviceFactsApi>();
   return {
     ...actual,
+    startDeviceFactLive: vi.fn<typeof deviceFactsApi.startDeviceFactLive>(),
     readDeviceFactSnapshot: vi.fn<typeof deviceFactsApi.readDeviceFactSnapshot>(
       () => Promise.resolve(fixtures.snapshot)
     ),
@@ -205,10 +209,110 @@ const buildDeviceFixtures = (): Device[] => {
   return devices;
 };
 
-describe("DeviceFactsPage entity and device enrichment", () => {
+const renderSnapshot = async () => {
+  installCollectionFetch({
+    "/v1/entities": pagedCollection(buildEntityFixtures(), PAGE_SIZE),
+    "/v1/devices": pagedCollection(buildDeviceFixtures(), PAGE_SIZE),
+  });
+  const { unmount } = render(<DeviceFactsPage />, {
+    wrapper: HearthQueryProvider,
+  });
+  await screen.findByText(fixtures.targetEntityName);
+  const toggle = screen.getByRole("switch", {
+    name: "Stream live facts",
+    checked: false,
+  });
+  expect(startDeviceFactLive).not.toHaveBeenCalled();
+  const lease = {
+    connection: {} as natsApi.NatsConnectionLease["connection"],
+    release: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+  };
+  return { lease, toggle, unmount };
+};
+
+const expectLiveArrivals = () => {
+  const grid = within(
+    screen.getByRole("grid", { name: "Device facts, newest first" })
+  );
+  expect(grid.getByText("snapshot")).toBeTruthy();
+  expect(grid.getByText("live")).toBeTruthy();
+  expect(
+    screen.getByText(
+      "live arrivals delivered this session: 1 · 1 malformed skipped"
+    )
+  ).toBeTruthy();
+};
+
+describe(DeviceFactsPage, () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  it("freezes live arrivals on disable and ignores late callbacks", async () => {
+    const { lease, toggle } = await renderSnapshot();
+    const closing = Promise.withResolvers<undefined>();
+    const close = vi.fn<() => Promise<void>>(() => closing.promise);
+    const consumer = "live-test";
+    vi.mocked(acquireNatsConnection).mockResolvedValueOnce(lease);
+    const start = vi
+      .mocked(startDeviceFactLive)
+      .mockResolvedValueOnce({ consumer, close });
+    fireEvent.click(toggle);
+    await screen.findByText(/Live — ephemeral DeliverNew tail \(live-test\)/u);
+    const [[, handlers]] = start.mock.calls;
+    const [retained] = fixtures.snapshot.facts;
+    const id = "fct_live_temperature";
+    const arrival: DeviceFact = {
+      ...retained,
+      id,
+      envelope: { ...retained.envelope, id },
+      rawPayload: { ...retained.rawPayload, id },
+      headers: { "Nats-Msg-Id": [id] },
+      msgIdHeader: id,
+      streamSequence: 13,
+      consumer,
+      deliveredBy: "live",
+    };
+    act(() => {
+      handlers.onFact(arrival);
+      handlers.onMalformed?.(new Error("bad payload"));
+    });
+    expectLiveArrivals();
+
+    fireEvent.click(toggle);
+    expect(close).toHaveBeenCalledOnce();
+    expect(lease.release).not.toHaveBeenCalled();
+    closing.resolve(undefined);
+    await vi.waitFor(() => expect(lease.release).toHaveBeenCalledOnce());
+    act(() => {
+      handlers.onFact({
+        ...retained,
+        consumer,
+        deliveredBy: "live",
+        streamSequence: 14,
+      });
+      handlers.onMalformed?.(new Error("late malformed"));
+      handlers.onError?.(new Error("late failure"));
+    });
+    expect(screen.getByText(/^Off — view frozen at/u)).toBeTruthy();
+    expectLiveArrivals();
+    expect(lease.release).toHaveBeenCalledOnce();
+  });
+
+  it("releases a connection acquired after unmount without starting a consumer", async () => {
+    const { lease, toggle, unmount } = await renderSnapshot();
+    const pending = Promise.withResolvers<natsApi.NatsConnectionLease>();
+    vi.mocked(acquireNatsConnection).mockReturnValueOnce(pending.promise);
+    fireEvent.click(toggle);
+    expect(
+      screen.getByText(/^Connecting — creating an ephemeral consumer/u)
+    ).toBeTruthy();
+    unmount();
+    pending.resolve(lease);
+    await vi.waitFor(() => expect(lease.release).toHaveBeenCalledOnce());
+    expect(startDeviceFactLive).not.toHaveBeenCalled();
   });
 
   it("ignores the superseded snapshot after StrictMode starts a second attempt", async () => {
