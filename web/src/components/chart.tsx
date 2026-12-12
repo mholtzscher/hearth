@@ -3,7 +3,7 @@ import { ResponsiveContainer } from "recharts";
 
 import { cn } from "../lib/utils.ts";
 
-/** Recharts sizing boundary following the shadcn chart container contract. */
+/** Sizing boundary for Recharts charts. */
 export const ChartContainer = ({
   className,
   children,
