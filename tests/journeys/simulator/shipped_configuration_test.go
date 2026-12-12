@@ -42,11 +42,6 @@ func loadValidationSimulatorExample(t *testing.T) appsimulator.Config {
 	return loadScenario(t, filepath.Join("..", "..", "..", "configs", "scripted.simulator.yaml"))
 }
 
-func TestLoadAgentSkillsEvaluationFixture(t *testing.T) {
-	t.Parallel()
-	loadScenario(t, filepath.Join("..", "..", "..", "testdata", "agent-skills-eval.simulator.yaml"))
-}
-
 func TestLoadScriptedExampleFile(t *testing.T) {
 	t.Parallel()
 	value := loadValidationSimulatorExample(t)

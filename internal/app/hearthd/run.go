@@ -42,8 +42,7 @@ func Run(
 }
 
 // RunOnListener runs Core like Run but serves HTTP on an already-bound
-// listener, which it owns and closes. Embedders such as the evaluation worker
-// use it to run several isolated Cores on ephemeral ports.
+// listener, which it owns and closes.
 func RunOnListener(ctx context.Context, config Config, logger *slog.Logger, listener net.Listener) error {
 	return runWithOptions(ctx, config, logger, runOptions{httpListener: listener})
 }

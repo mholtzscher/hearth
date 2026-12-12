@@ -196,7 +196,7 @@ description = "Compile untagged Go tests without running them"
 wait_for = ["tidy"]
 run = '''
 set -ef
-packages=${GO_PACKAGES:-$(scripts/go-workspace tests)}
+packages=${GO_PACKAGES:-$(scripts/go-workspace packages)}
 go test -race=false -tags= -c -o /dev/null $packages
 '''
 
@@ -206,7 +206,7 @@ wait_for = ["tidy"]
 run = '''
 #!/usr/bin/env bash
 set -ef
-packages=${GO_PACKAGES:-$(scripts/go-workspace tests)}
+packages=${GO_PACKAGES:-$(scripts/go-workspace packages)}
 flags=(-race=false -tags=)
 if [[ ${CI:-} == true ]]; then flags=(-race -tags=integration); fi
 # Remove the race detector's one-second exit sleep from each test binary.
@@ -316,13 +316,6 @@ run = '''pnpm --dir web run test-storybook'''
 description = "Install Chromium for Storybook tests (CI also passes --with-deps)"
 depends = ["web-install"]
 run = '''pnpm --dir web exec playwright install chromium'''
-
-[tasks."agent-eval"]
-description = "Evaluate Agent changes with hosted-model trials (manual; see docs/guides/agent-evaluation.md)"
-run = '''
-#!/usr/bin/env bash
-exec go run ./tests/agenteval/cmd/agenteval "$@"
-'''
 
 [tasks."validate"]
 description = "Run all validation"

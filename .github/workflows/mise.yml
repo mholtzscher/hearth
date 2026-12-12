@@ -23,7 +23,7 @@ jobs:
         id: groups
         run: |
           set -o pipefail
-          matrix=$(scripts/go-workspace tests | jq -Rce -f .github/scripts/go-ci-matrix.jq)
+          matrix=$(scripts/go-workspace packages | jq -Rce -f .github/scripts/go-ci-matrix.jq)
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   go:

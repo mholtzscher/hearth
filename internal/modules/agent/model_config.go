@@ -51,10 +51,7 @@ type ModelConfig struct {
 	ServiceTier string
 }
 
-// NewChatModel builds the configured provider's chat model. Service uses it
-// when Config.ChatModel is nil; the evaluation worker wraps it to record
-// each request without changing what the provider receives.
-func NewChatModel(config ModelConfig) model.ToolCallingChatModel {
+func newChatModel(config ModelConfig) model.ToolCallingChatModel {
 	switch config.Provider.Effective() {
 	case ProviderOpenCodeGo, ProviderFireworks:
 		return newGoChatModel(config)

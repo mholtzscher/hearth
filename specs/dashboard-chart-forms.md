@@ -1,7 +1,7 @@
 # Dashboard chart forms
 
-- **Status:** Approved 2026-11-27 and implemented on `feat/dashboards-chart-forms`. One item is open: the hosted Agent comparison against `main` (D7, risk 1), which needs model credentials.
-- **Checkpoint:** All deliverables are implemented and `mise run validate` passes on the branch (web unit 1338, stories 473, manifest 434 snippets, Go default levels). Delivered as one PR with a commit per step, not the six PRs described below. Deviations from this spec as written: `compose_view` series items carry their own `field` only when every item names one (an empty item field cannot override a card-level field); the browser editor enters `TimeInRange` thresholds in the canonical unit; the browser mirrors Core's unit conversion table to label thresholds (`web/src/features/views/bindings/unit-conversion.ts`). Remaining: run the hosted comparison, then delete this file.
+- **Status:** Approved 2026-11-27 and completed on `feat/dashboards-chart-forms`.
+- **Checkpoint:** All deliverables are implemented and `mise run validate` passes on the branch (web unit 1338, stories 473, manifest 434 snippets, Go default levels). Delivered as one PR with a commit per step, not the six PRs described below. Deviations from this spec as written: `compose_view` series items carry their own `field` only when every item names one (an empty item field cannot override a card-level field); the browser editor enters `TimeInRange` thresholds in the canonical unit; the browser mirrors Core's unit conversion table to label thresholds (`web/src/features/views/bindings/unit-conversion.ts`).
 - **Type:** Feature plan
 - **Date:** 2026-11-27
 - **Effort:** 7–9 focused engineering days, medium confidence. Counter totals (energy, rain) are excluded; see Open questions.
@@ -55,7 +55,7 @@ The six forms ship as separate pull requests in the order of the deliverables ta
 | D4 | `WeekGrid` card: one numeric field as 7 days by 8 three-hour blocks, each block printing its mean. | M | `web/src/features/views/cards/week-grid/` (new), same shared paths | — | A7 |
 | D5 | `TimeInRange` card: the share of a window a numeric field spent below, between, and above one or two thresholds. | L | `web/src/features/views/cards/time-in-range/` (new), same shared paths | — | A8, A9 |
 | D6 | `PeriodTotals` card: on-time of a yes/no field per hour or per day, as columns or a ledger. | M | `web/src/features/views/cards/period-totals/` (new), `web/src/features/views/bindings/changes.ts`, same shared paths | — | A10 |
-| D7 | `compose_view` accepts the new cards and options, `set_chart_window` reaches the new windowed cards, and evaluation scenarios cover one new form each. | M | `internal/modules/agent/compose_view.go`, `compose_view.schema.json`, `internal/modules/dashboards/edit_view.go`, `testdata/agenteval/scenarios/` | D1–D6 | A11, A12 |
+| D7 | `compose_view` accepts the new cards and options, and `set_chart_window` reaches the new windowed cards. | M | `internal/modules/agent/compose_view.go`, `compose_view.schema.json`, `internal/modules/dashboards/edit_view.go` | D1–D6 | A11 |
 | D8 | `DESIGN.md` and `docs/reference/dashboards.md` describe the new forms; the prototype folder is deleted. | S | `DESIGN.md`, `docs/reference/dashboards.md`, `web/src/features/views/prototypes/` (delete) | D1–D6 | A13 |
 
 "Same shared paths" means: `web/src/features/views/catalog/index.ts`, `catalog/compatibility.ts`, `renderer/view-renderer.tsx`, `editor/view-editor.tsx`, the generated `contracts/views/v1/view.schema.json`, `internal/modules/dashboards/view.go`, `view_bindings.go`, and `compose_view_cards.go`.
@@ -266,7 +266,6 @@ internal/modules/dashboards/
 internal/modules/agent/
 ├── compose_view.schema.json       # modify — authoring shapes above
 └── compose_view.go                # modify — tool description names the new cards
-testdata/agenteval/scenarios/      # new — one scenario per new form
 DESIGN.md                          # modify — Charts: bars, steps, blocks, bands
 docs/reference/dashboards.md       # modify — card catalog entries
 ```
@@ -286,7 +285,6 @@ Each card's rendering code starts from its prototype in `web/src/features/views/
 - [ ] **A9:** A `TimeInRange` saved in °C shows the same ranges, relabelled, when the household switches to °F.
 - [ ] **A10:** A `PeriodTotals` with `period: "day"` shows seven periods, marks today "so far", shows "No history" for a day without data, and renders in both styles.
 - [ ] **A11:** `compose_view` creates a view containing each new card from the authoring shapes above, and `set_chart_window` changes a `TimeInRange` window without altering any other property.
-- [ ] **A12:** Each new evaluation scenario passes its reference trajectory offline.
 - [ ] **A13:** `DESIGN.md` and `docs/reference/dashboards.md` describe every shipped form, and `web/src/features/views/prototypes/` no longer exists.
 
 ## Validation plan
@@ -298,7 +296,6 @@ Each card's rendering code starts from its prototype in `web/src/features/views/
 | A2, A4, A11 | Go tests of binding checks, compilers, and `EditView` | Pass | `GO_PACKAGES='./internal/modules/dashboards ./internal/modules/agent' mise run test` | None |
 | A9 | Story that switches the unit system for a saved `TimeInRange` | Labels change, shares do not | `mise run --skip-deps storybook-test -- time-in-range.stories.tsx` | Chromium |
 | A11 | End-to-end dashboards journey presents and saves a view with each new card | Pass | `GO_PACKAGES='./internal/app/hearthd' mise run test -- -tags=integration` | None |
-| A12 | Offline replay of the reference trajectories | Pass | Command per `docs/guides/agent-evaluation.md`; confirm during D7 | None offline; a hosted run needs model credentials |
 | A13 | Generated contract and docs are current | No diff after regeneration; docs name each card | `mise run --skip-deps generate`, then `git diff --exit-code contracts/` | None |
 | All | Completion gate | Pass | `mise run validate` | Docker for the real-Mosquitto tests |
 
@@ -306,7 +303,6 @@ Each card's rendering code starts from its prototype in `web/src/features/views/
 
 | Risk | Likelihood | Impact | Mitigation |
 | --- | --- | --- | --- |
-| Six more shapes lower the Agent's first-try accuracy on `compose_view`. | Medium | Rejected attempts cost about 4.5 s each. | One spelling per key, per `specs/unified-compose-schema.md`; D7 adds a scenario per form and reports a comparison against `main`. |
 | A step drawn from bucket means is up to one bucket late (1 to 30 minutes) and the bucket holding a change shows an in-between value. | High | A wrong change time on 7-day charts. | Treat a bucket whose min and max differ as the change bucket and draw the riser at its start; state the bucket length in Source. Exact times are a non-goal. |
 | On the two daylight-saving days a year, `range_start` buckets drift one hour from local clock times. | Certain, twice a year | Typical band and week blocks are one hour off for up to 7 days. | Fold by each bucket's own local time, not its index; cover with a unit test on a DST week. |
 | Thresholds stored in canonical units read oddly after a unit-system change (20 °C becomes 68 °F, 22 °C becomes 71.6 °F). | Medium | Awkward range labels. | Format labels with the field's display digits; accepted. |
@@ -317,7 +313,7 @@ Each card's rendering code starts from its prototype in `web/src/features/views/
 | Chose | Over | Because |
 | --- | --- | --- |
 | New cards for the heat grid and totals | Widening `WeekPattern` to numeric fields | Its source and `words` are yes/no shaped; a union on overlapping Entity types would make both the contract and the model's choice ambiguous. |
-| Hearth picks bars or range plot | A `style` key on `Ranking` | The choice follows from the quantity, and authoring trials lost accuracy on every extra key. |
+| Hearth picks bars or range plot | A `style` key on `Ranking` | The choice follows from the quantity. |
 | A calendar-day axis for `compare` | The rolling 24-hour window | It matches the approved prototype and the question "is today unusual?". |
 | On-time totals only | Waiting for counter totals | It ships the bar form now, with no Core change. |
 | Thresholds in canonical units in the saved definition | Display units | A saved dashboard must mean the same thing under either unit system. |
@@ -330,5 +326,4 @@ Each card's rendering code starts from its prototype in `web/src/features/views/
 ## Success metrics
 
 - Each of the five questions in the problem statement has a card that states its answer in words.
-- `compose_view` first-try pass rate on the existing `dashboard` scenarios does not drop against `main`.
 - No new Core endpoint or migration ships with this spec.

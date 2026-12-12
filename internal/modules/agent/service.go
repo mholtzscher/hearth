@@ -249,7 +249,7 @@ func NewService(_ context.Context, config Config) (*Service, error) {
 	}
 	chatModel := config.ChatModel
 	if chatModel == nil {
-		chatModel = NewChatModel(config.Model)
+		chatModel = newChatModel(config.Model)
 	}
 	maxIterations := config.MaxIterations
 	if maxIterations == 0 {
@@ -640,7 +640,7 @@ func (service *Service) runTurn(
 	if err != nil {
 		return fail(turnStageRunner, err)
 	}
-	modelCtx := WithModelConversation(turnCtx, conversationID)
+	modelCtx := withModelConversation(turnCtx, conversationID)
 	runErr := consumeRunner(agentRunner.Run(withToolPreparing(modelCtx, trace.preparing), input))
 	// A Question asked on the last allowed iteration leaves no iteration for the
 	// call that would close the turn. The Question still ends the turn.
