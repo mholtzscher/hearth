@@ -203,16 +203,24 @@ from the tagged suite. Each test runs only in the tagged suite.
 Both `validate` and the CI workspace job check that tracked `go.mod` files and
 `go.work` entries match in both directions.
 
-`mise run semguard` checks Go and TypeScript imports once in `mise run validate`
-and once in CI. Broken fixtures, tool errors and forbidden imports fail the
-task. A direct UI SDK import that may bypass a shared Hearth control warns
-instead: compare the controls and discuss any tradeoff before changing the UI.
+`mise run semguard` runs separate fixture checks for custom rules and the
+built-in Go pack. It then scans the repository once with both sets of rules
+enabled. Both `mise run validate` and CI run this task once. Broken fixtures,
+tool errors and forbidden imports fail the task. Warnings are advisory.
+For a direct UI SDK import that may bypass a shared Hearth control, compare
+the controls and discuss any tradeoff before changing the UI.
 Semguard 0.8 skips hidden source directories such as `web/.storybook` and Go
 `testdata` directories.
 
-Add rules under `.semguard/rules/` and register them in `semguard.toml`.
+The Go pack warns on `defer-in-loop`, `lock-without-unlock`,
+`no-empty-error-check`, `no-print` and `no-utility-package`. On each Semguard
+upgrade, review the pack defaults and update `off` in `semguard.toml` so new
+rules only run after review.
+
+Add custom rules under `.semguard/rules/` and register them in `semguard.toml`.
 Use `deny` for explicit dependency boundaries and `warn` when a match needs
-judgment. Cover allowed and flagged cases in `scripts/test-semguard`.
+judgment. Cover allowed and flagged cases in `scripts/test-semguard` with
+the built-in pack disabled.
 Test keyboard, pointer and accessibility behavior in the UI rather than
 inferring it from the presence of a handler or prop.
 

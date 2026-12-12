@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root=$(mktemp -d)
-trap 'rm -rf "$root"' EXIT
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+root=$tmp/custom
 mkdir -p "$root"/{.semguard,web}
 cp web/tsconfig.json "$root/web/"
-cp semguard.toml "$root/"
+# Keep custom severities live while isolating exact findings from built-in packs.
+sed -e 's/^packs = .*/packs = []/' -e '/^off = \[$/,/^\]$/d' semguard.toml > "$root/semguard.toml"
 cp -R .semguard/{lib,rules} "$root/.semguard/"
 
 expected=()
@@ -143,4 +145,34 @@ fixture "$component/list.tsx" 'import { DeviceSlider } from "../features/devices
 fixture "$component/label.ts" 'export const label = "Devices";'
 fixture "$component/title.tsx" 'import { label } from "./label";'
 check 1
+
+# Exercise the full configuration against just the built-in warning cases.
+root=$tmp/builtin
+mkdir "$root"
+mv "$tmp/custom/.semguard" "$root/"
+cp semguard.toml "$root/"
+fixture utils/check.go 'package utils
+
+import (
+	"fmt"
+	"sync"
+)
+
+func loop(mu *sync.Mutex, err error, cleanup func()) {
+	mu.Lock()
+	for i := 0; i < 5; i++ {
+		defer cleanup()
+	}
+	if err != nil {}
+	fmt.Println("example")
+	panic("example")
+}'
+expected=(
+  'utils/check.go go/no-utility-package warning 1'
+  'utils/check.go go/lock-without-unlock warning 9'
+  'utils/check.go go/defer-in-loop warning 11'
+  'utils/check.go go/no-empty-error-check warning 13'
+  'utils/check.go go/no-print warning 14'
+)
+check 0
 echo 'Semguard fixtures passed'
