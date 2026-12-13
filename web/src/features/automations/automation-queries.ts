@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { getAutomation } from "../../api/automations";
 import { ReadFailure } from "../../api/client";
+import { readCollection } from "../../api/collection-queries";
 import { coreRead } from "../../api/core-read";
 import { refreshAfterEdit } from "../../api/query-client";
 import type { Automation } from "../../api/types";
@@ -110,6 +111,22 @@ export const automationDetailOptions = (version: number, id: string) =>
 
 export const automationListKey = (version: number) =>
   ["core", version, "automations", "list"] as const;
+
+// Canvas labels need only names, even for Steps from a newer Core.
+// The library checks the complete rows in its own observer.
+const automationName = z.object({
+  id: z.string(),
+  definition: z.object({ name: z.string() }),
+});
+export const allAutomationsOptions = (version: number) =>
+  queryOptions({
+    queryKey: [...automationListKey(version), "all"] as const,
+    queryFn: readCollection<z.infer<typeof automationName>>(
+      "/v1/automations",
+      z.array(automationName)
+    ),
+    structuralSharing: false,
+  });
 
 export const automationHistoryKey = (version: number, id: string) =>
   ["core", version, "automations", "history", id] as const;

@@ -159,7 +159,8 @@ export const describeAutomationCondition = (
 
 /** Include every defined arm and predicate, not just recorded selections. */
 export const automationEntityIds = (
-  definition: AutomationDefinition
+  definition: AutomationDefinition,
+  rows = describeAutomationSteps(definition.steps).rows
 ): string[] => {
   const ids = new Set<string>();
   for (const trigger of definition.triggers) {
@@ -188,7 +189,7 @@ export const automationEntityIds = (
   if (definition.conditions) {
     conditionIds(definition.conditions);
   }
-  for (const row of describeAutomationSteps(definition.steps).rows) {
+  for (const row of rows) {
     if (row.type === "arm" && row.condition) {
       conditionIds(row.condition);
     }

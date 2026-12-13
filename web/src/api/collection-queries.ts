@@ -17,9 +17,9 @@ const entities = z.array(
         .nullish(),
     })
 );
-const devices = z.array(z.object({ id: z.string(), name: z.string() }));
+const namedRow = z.object({ id: z.string(), name: z.string() });
 
-const readCollection = <T>(path: string, rows: z.ZodType) =>
+export const readCollection = <T>(path: string, rows: z.ZodType) =>
   coreRead(async (signal) => {
     const collection = await fetchAllCollectionPages<T>(path, signal);
     const result = rows.safeParse(collection.items);
@@ -42,5 +42,14 @@ export const allEntitiesOptions = (version: number) =>
 export const allDevicesOptions = (version: number) =>
   queryOptions({
     queryKey: ["core", version, "devices", "list", "all"],
-    queryFn: readCollection<Device>("/v1/devices", devices),
+    queryFn: readCollection<Device>("/v1/devices", z.array(namedRow)),
+  });
+
+export const allNotificationDestinationsOptions = (version: number) =>
+  queryOptions({
+    queryKey: ["core", version, "notification-destinations", "list", "all"],
+    queryFn: readCollection<z.infer<typeof namedRow>>(
+      "/v1/notification-destinations",
+      z.array(namedRow)
+    ),
   });

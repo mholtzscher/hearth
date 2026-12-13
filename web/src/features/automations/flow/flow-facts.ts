@@ -1,13 +1,19 @@
-import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import type { UseQueryResult } from "@tanstack/react-query";
+import { useMemo } from "react";
 
 import { useBaseUrlVersion } from "../../../api/client";
-import type { NotificationDestination } from "../../../api/notifications";
-import type { Automation, Device, Entity } from "../../../api/types";
+import {
+  allDevicesOptions,
+  allEntitiesOptions,
+  allNotificationDestinationsOptions,
+} from "../../../api/collection-queries";
+import type { Device, Entity } from "../../../api/types";
+import { allAutomationsOptions } from "../automation-queries";
 import { entityLabelText } from "../automation-read";
 import type { AutomationReferences } from "../automation-references";
 import type { AutomationDocument } from "../document";
 import { getOperationParametersSchema } from "../operation-parameters";
-import { collection } from "../resources";
 
 /** Core data the canvas uses to label references and offer valid Operations. */
 export interface FlowFacts {
@@ -18,17 +24,6 @@ export interface FlowFacts {
   /** Whether the Automations list arrived, so an absent child is missing. */
   automationsLoaded: boolean;
 }
-
-const noFacts: FlowFacts = {
-  entities: [],
-  devices: [],
-  destinations: [],
-  automations: [],
-  automationsLoaded: false,
-};
-
-const settled = <T>(result: PromiseSettledResult<T[]>): T[] =>
-  result.status === "fulfilled" ? result.value : [];
 
 /** The Operations an Entity's catalog support allows; none for a sensor. */
 export const operationsOf = (support: Record<string, unknown> | undefined) => {
@@ -112,6 +107,11 @@ export const commandStart = (
 export const commandable = (entity: Entity) =>
   operationsOf(entity.support).length > 0;
 
+// Cached rows during or after a failed refresh cannot establish available
+// choices or prove that a child Automation is missing.
+const currentData = <T>(query: UseQueryResult<T>) =>
+  query.isSuccess && !query.isFetching ? query.data : undefined;
+
 /**
  * Names for the canvas from Core: every Entity, Device, destination and
  * Automation. Each read is best effort; until it arrives, references show
@@ -119,43 +119,35 @@ export const commandable = (entity: Entity) =>
  */
 export const useFlowFacts = (): FlowFacts => {
   const backend = useBaseUrlVersion();
-  const [loaded, setLoaded] = useState<{
-    backend: number;
-    facts: FlowFacts;
-  } | null>(null);
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      const [entities, devices, destinations, automations] =
-        await Promise.allSettled([
-          collection<Entity>("/v1/entities"),
-          collection<Device>("/v1/devices"),
-          collection<NotificationDestination>("/v1/notification-destinations"),
-          collection<Automation>("/v1/automations"),
-        ]);
-      if (!active) {
-        return;
-      }
-      setLoaded({
-        backend,
-        facts: {
-          entities: settled(entities),
-          devices: settled(devices),
-          destinations: settled(destinations),
-          automations: settled(automations).map((automation) => ({
-            id: automation.id,
-            name: automation.definition.name,
-          })),
-          automationsLoaded: automations.status === "fulfilled",
-        },
-      });
-    };
-    void load();
-    return () => {
-      active = false;
-    };
-  }, [backend]);
-  return loaded?.backend === backend ? loaded.facts : noFacts;
+  const entities = currentData(
+    useQuery({ ...allEntitiesOptions(backend), retryOnMount: true })
+  );
+  const devices = currentData(
+    useQuery({ ...allDevicesOptions(backend), retryOnMount: true })
+  );
+  const destinations = currentData(
+    useQuery({
+      ...allNotificationDestinationsOptions(backend),
+      retryOnMount: true,
+    })
+  );
+  const automations = currentData(
+    useQuery({ ...allAutomationsOptions(backend), retryOnMount: true })
+  );
+  return useMemo(
+    () => ({
+      entities: entities?.items ?? [],
+      devices: devices?.items ?? [],
+      destinations: destinations?.items ?? [],
+      automations:
+        automations?.items.map(({ id, definition }) => ({
+          id,
+          name: definition.name,
+        })) ?? [],
+      automationsLoaded: Boolean(automations),
+    }),
+    [entities, devices, destinations, automations]
+  );
 };
 
 /**
