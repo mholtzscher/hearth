@@ -92,22 +92,19 @@ const snapshot: AutomationDefinition = {
     { id: "child", kind: "sub_automation", automation_id: "aut_child" },
   ],
 };
-const stepOf = (id: string) =>
-  snapshot.steps.find((step) => step.id === id) as AutomationStep | undefined;
 const words = (execution: AutomationStepExecution) => {
   const result = executionWords(
     facts,
     execution,
-    snapshot,
-    stepOf,
+    snapshot.steps.find((step) => step.id === execution.step_id),
     ["steps", 0],
+    snapshot.triggers,
     now,
     zone
   );
   return {
     ...result,
     evidence: text(result.evidence),
-    at: undefined,
   } as Omit<RunWords, "evidence"> & { evidence?: string };
 };
 /** An If Step from its Condition's JSON, as Core would send it. */
@@ -250,7 +247,6 @@ describe(executionWords, () => {
         tone: "info",
         outcome: "Running",
         evidence: "Waiting for the result",
-        pending: true,
       },
     ],
     [
@@ -454,16 +450,15 @@ describe(executionWords, () => {
         started_at: started,
         evidence: {},
       },
-      snapshot,
-      stepOf,
+      snapshot.steps.find((step) => step.id === "wait"),
       ["steps", 0],
+      snapshot.triggers,
       now,
       zone
     );
     expect(text(result.evidence)).toBe(
       `Waiting until ${runTime("2026-11-09T10:08:00Z", now, zone)}`
     );
-    expect(result.pending).toBeTruthy();
   });
 
   it("answers a check with the value it read", () => {
@@ -502,9 +497,9 @@ describe(executionWords, () => {
           ],
         },
       },
-      snapshot,
-      () => step,
+      step,
       ["steps", 0],
+      snapshot.triggers,
       now,
       zone
     );
@@ -583,9 +578,9 @@ describe(executionWords, () => {
           ],
         },
       },
-      snapshot,
-      () => step,
+      step,
       ["steps", 0],
+      snapshot.triggers,
       now,
       zone
     );
@@ -626,13 +621,12 @@ describe(executionWords, () => {
           ],
         },
       },
-      snapshot,
-      () =>
-        ifStep(
-          "check",
-          '{"id":"is-on","kind":"entity_state","entity_id":"lamp","value_pointer":"","operator":"eq","operand":true}'
-        ),
+      ifStep(
+        "check",
+        '{"id":"is-on","kind":"entity_state","entity_id":"lamp","value_pointer":"","operator":"eq","operand":true}'
+      ),
       ["steps", 0],
+      snapshot.triggers,
       now,
       zone
     );
@@ -817,8 +811,7 @@ describe(admissionWords, () => {
       condition,
       admission === "bypassed"
         ? []
-        : homeReading(value, value ? "false" : "true"),
-      "10:00 AM"
+        : homeReading(value, value ? "false" : "true")
     );
     expect([result.outcome, text(result.evidence)]).toStrictEqual([
       outcome,
@@ -930,7 +923,7 @@ describe(runTime, () => {
 
 describe(startSkipWords, () => {
   it("keeps the Skip reason as its code", () => {
-    expect(startSkipWords("automation_busy", "10:00 AM")).toMatchObject({
+    expect(startSkipWords("automation_busy")).toMatchObject({
       tone: "warn",
       outcome: "Skipped: it was already running",
       code: "automation_busy",

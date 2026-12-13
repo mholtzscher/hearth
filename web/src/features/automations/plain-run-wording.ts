@@ -5,7 +5,6 @@ import type {
   AutomationBranchCondition,
   AutomationConditionEvaluation,
   AutomationConditionNodeResult,
-  AutomationDefinition,
   AutomationHistoryEntry,
   AutomationStep,
   AutomationStepExecution,
@@ -33,12 +32,8 @@ export interface RunWords {
   outcome: string;
   /** What the evidence shows, in household words. */
   evidence?: Phrase;
-  /** When it happened, already formatted. */
-  at?: string;
   /** The exact failure or reason code, shown secondarily. */
   code?: string;
-  /** Still awaiting an outcome; drawn with the Pending pattern. */
-  pending?: boolean;
 }
 
 /** A recorded instant's time of day in the household's zone, as "5:30 PM". */
@@ -95,7 +90,6 @@ const branchFailureWords: Record<string, string> = {
 
 const stopped = (
   reason: string | undefined,
-  time: string | undefined,
   evidence?: Phrase
 ): RunWords => {
   const words = reason ? interruptionWords[reason] : undefined;
@@ -104,36 +98,27 @@ const stopped = (
     tone: "warn",
     outcome: "Stopped",
     ...(said ? { evidence: said } : {}),
-    ...(time ? { at: time } : {}),
     ...(reason ? { code: reason } : {}),
   };
 };
 const failed = (
   evidence: Phrase | undefined,
-  code: string | undefined,
-  time: string | undefined
+  code: string | undefined
 ): RunWords => ({
   tone: "error",
   outcome: "Failed",
   ...(evidence ? { evidence } : {}),
-  ...(time ? { at: time } : {}),
   ...(code ? { code } : {}),
 });
-const done = (
-  evidence: Phrase | undefined,
-  time: string | undefined
-): RunWords => ({
+const done = (evidence: Phrase | undefined): RunWords => ({
   tone: "ok",
   outcome: "Done",
   ...(evidence ? { evidence } : {}),
-  ...(time ? { at: time } : {}),
 });
-const running = (evidence: Phrase | undefined, time: string): RunWords => ({
+const running = (evidence: Phrase | undefined): RunWords => ({
   tone: "info",
   outcome: "Running",
   ...(evidence ? { evidence } : {}),
-  at: time,
-  pending: true,
 });
 
 type ExecutionOf<Kind extends AutomationStepExecution["kind"]> = Extract<
@@ -141,37 +126,33 @@ type ExecutionOf<Kind extends AutomationStepExecution["kind"]> = Extract<
   { kind: Kind }
 >;
 
-const commandWords = (
-  execution: ExecutionOf<"command">,
-  time: string
-): RunWords => {
+const commandWords = (execution: ExecutionOf<"command">): RunWords => {
   const { evidence } = execution;
   if ("value_failure" in evidence && evidence.value_failure) {
     return failed(
       ["Couldn't work out what to send"],
-      valueFailureLabel(evidence.value_failure),
-      time
+      valueFailureLabel(evidence.value_failure)
     );
   }
   switch (execution.phase) {
     case "running": {
-      return running(["Waiting for the result"], time);
+      return running(["Waiting for the result"]);
     }
     case "succeeded": {
       if (evidence.command_outcome === "satisfied") {
-        return done(["Confirmed by the device's report"], time);
+        return done(["Confirmed by the device's report"]);
       }
       return evidence.command_outcome === "dispatched"
-        ? done(["Sent; this kind of change isn't confirmed"], time)
-        : done(undefined, time);
+        ? done(["Sent; this kind of change isn't confirmed"])
+        : done(undefined);
     }
     case "failed": {
       const code = evidence.reason_code;
       const words = code ? commandFailureWords[code] : undefined;
-      return failed(words ? [words] : undefined, code, time);
+      return failed(words ? [words] : undefined, code);
     }
     case "interrupted": {
-      return stopped(evidence.reason_code, time);
+      return stopped(evidence.reason_code);
     }
     default: {
       return assertNever(execution);
@@ -180,27 +161,24 @@ const commandWords = (
 };
 
 const notificationWords = (
-  execution: ExecutionOf<"notification">,
-  time: string
+  execution: ExecutionOf<"notification">
 ): RunWords => {
   const { evidence } = execution;
   if ("value_failure" in evidence && evidence.value_failure) {
     return failed(
       ["Couldn't work out the message"],
-      valueFailureLabel(evidence.value_failure),
-      time
+      valueFailureLabel(evidence.value_failure)
     );
   }
   switch (execution.phase) {
     case "running": {
-      return running(["Sending"], time);
+      return running(["Sending"]);
     }
     case "succeeded": {
       return {
         tone: "ok",
         outcome: "Sent",
         evidence: ["Accepted by the provider; delivery isn't confirmed"],
-        at: time,
       };
     }
     case "failed": {
@@ -209,7 +187,6 @@ const notificationWords = (
           tone: "warn",
           outcome: "May have been sent",
           evidence: ["Hearth couldn't confirm the provider accepted it"],
-          at: time,
           ...(evidence.reason_code ? { code: evidence.reason_code } : {}),
         };
       }
@@ -220,10 +197,10 @@ const notificationWords = (
       } else if (!words && evidence.outcome === "not_sent") {
         words = "Not sent";
       }
-      return failed(words ? [words] : undefined, code, time);
+      return failed(words ? [words] : undefined, code);
     }
     case "interrupted": {
-      return stopped(evidence.reason_code, time);
+      return stopped(evidence.reason_code);
     }
     default: {
       return assertNever(execution);
@@ -233,12 +210,11 @@ const notificationWords = (
 
 const delayWords = (
   execution: ExecutionOf<"delay">,
-  snapshot: AutomationDefinition,
+  step: AutomationStep | undefined,
   now: Date,
-  zone: string | undefined,
-  time: string
+  zone: string | undefined
 ): RunWords => {
-  const due = delayDueAt(execution, snapshot);
+  const due = delayDueAt(execution, step);
   switch (execution.phase) {
     case "running": {
       return running(
@@ -246,8 +222,7 @@ const delayWords = (
           ? undefined
           : [
               `Waiting until ${runTime(new Date(due).toISOString(), now, zone)}`,
-            ],
-        time
+            ]
       );
     }
     case "succeeded": {
@@ -256,17 +231,16 @@ const delayWords = (
           ? undefined
           : [
               `Waited ${automationDurationText(due - Date.parse(execution.started_at))}`,
-            ],
-        time
+            ]
       );
     }
     case "interrupted": {
-      return stopped(execution.evidence.reason_code, time, [
+      return stopped(execution.evidence.reason_code, [
         "Stopped while waiting; waits don't resume",
       ]);
     }
     case "failed": {
-      return failed(undefined, execution.evidence.reason_code, time);
+      return failed(undefined, execution.evidence.reason_code);
     }
     default: {
       return assertNever(execution);
@@ -276,10 +250,8 @@ const delayWords = (
 
 const subAutomationWords = (
   execution: ExecutionOf<"sub_automation">,
-  stepOf: (id: string) => AutomationStep | undefined,
-  time: string
+  step: AutomationStep | undefined
 ): RunWords => {
-  const step = stepOf(execution.step_id);
   const target =
     step?.kind === "sub_automation" ? step.automation_id : undefined;
   const link = (entry: string, text: string): PlainPart =>
@@ -291,15 +263,14 @@ const subAutomationWords = (
       : undefined;
   switch (execution.phase) {
     case "running": {
-      return running(child ? [child, " is going"] : undefined, time);
+      return running(child ? [child, " is going"] : undefined);
     }
     case "succeeded": {
-      return done(child ? [child, " finished"] : undefined, time);
+      return done(child ? [child, " finished"] : undefined);
     }
     case "interrupted": {
       return stopped(
-        "reason_code" in evidence ? evidence.reason_code : undefined,
-        time
+        "reason_code" in evidence ? evidence.reason_code : undefined
       );
     }
     case "failed": {
@@ -309,8 +280,7 @@ const subAutomationWords = (
             child ?? "Its Run",
             evidence.child_status === "failed" ? " failed" : " was interrupted",
           ],
-          evidence.child_failure_code,
-          time
+          evidence.child_failure_code
         );
       }
       if ("skip_id" in evidence) {
@@ -321,8 +291,7 @@ const subAutomationWords = (
               ? ": its Only if check said no"
               : ": its Only if check couldn't be answered",
           ],
-          evidence.reason_code,
-          time
+          evidence.reason_code
         );
       }
       if ("reason_code" in evidence) {
@@ -332,11 +301,10 @@ const subAutomationWords = (
               ? "Didn't start: it was already running"
               : "Didn't start: it no longer exists",
           ],
-          evidence.reason_code,
-          time
+          evidence.reason_code
         );
       }
-      return failed(undefined, undefined, time);
+      return failed(undefined, undefined);
     }
     default: {
       return assertNever(execution);
@@ -346,8 +314,7 @@ const subAutomationWords = (
 
 /** Function, variables and State reads: their outcome and exact codes only. */
 const quietWords = (
-  execution: ExecutionOf<"function" | "read_state" | "set_variables">,
-  time: string
+  execution: ExecutionOf<"function" | "read_state" | "set_variables">
 ): RunWords => {
   const { evidence } = execution;
   const failure =
@@ -367,22 +334,21 @@ const quietWords = (
       tone: "warn",
       outcome: "Result unknown",
       evidence: ["It may have taken effect"],
-      at: time,
       ...(reason ? { code: reason } : {}),
     };
   }
   switch (execution.phase) {
     case "running": {
-      return running(undefined, time);
+      return running(undefined);
     }
     case "succeeded": {
-      return done(undefined, time);
+      return done(undefined);
     }
     case "failed": {
-      return failed(undefined, failure ?? reason, time);
+      return failed(undefined, failure ?? reason);
     }
     case "interrupted": {
-      return stopped(reason, time);
+      return stopped(reason);
     }
     default: {
       return assertNever(execution);
@@ -468,8 +434,7 @@ type Readings = (
 const unansweredWords = (
   execution: CheckExecution,
   step: AutomationStep | undefined,
-  readings: Readings,
-  time: string
+  readings: Readings
 ): RunWords => {
   const { evidence } = execution;
   const code = "failure_code" in evidence ? evidence.failure_code : undefined;
@@ -492,7 +457,7 @@ const unansweredWords = (
   if (words) {
     said = read ? [words, ". ", ...read] : [words];
   }
-  return failed(said, code, time);
+  return failed(said, code);
 };
 
 const chooseWords = (
@@ -500,8 +465,7 @@ const chooseWords = (
   execution: ExecutionOf<"choose">,
   step: Extract<AutomationStep, { kind: "choose" }>,
   stepPath: JsonPath,
-  triggers: readonly AutomationTrigger[],
-  time: string
+  triggers: readonly AutomationTrigger[]
 ): RunWords => {
   const { evidence } = execution;
   const deciding = evidence.evaluations.at(-1);
@@ -531,7 +495,6 @@ const chooseWords = (
       ? "Matched"
       : `None matched, so ${step.default?.length ? "Otherwise ran" : "it carried on"}`,
     ...(detail ? { evidence: detail } : {}),
-    at: time,
   };
 };
 
@@ -540,8 +503,7 @@ const checkWords = (
   execution: CheckExecution,
   step: AutomationStep | undefined,
   stepPath: JsonPath,
-  triggers: readonly AutomationTrigger[],
-  time: string
+  triggers: readonly AutomationTrigger[]
 ): RunWords => {
   const readings: Readings = (condition, result) =>
     condition && result
@@ -549,7 +511,7 @@ const checkWords = (
       : undefined;
   const { outcome } = execution.evidence;
   if (outcome === "unknown" || outcome === "error") {
-    return unansweredWords(execution, step, readings, time);
+    return unansweredWords(execution, step, readings);
   }
   if (execution.kind === "if" && step?.kind === "if") {
     const read = readings(
@@ -560,77 +522,52 @@ const checkWords = (
       tone: "ok",
       outcome: outcome === "then" ? "Yes" : "No",
       ...(read ? { evidence: read } : {}),
-      at: time,
     };
   }
   if (execution.kind === "choose" && step?.kind === "choose") {
-    return chooseWords(facts, execution, step, stepPath, triggers, time);
+    return chooseWords(facts, execution, step, stepPath, triggers);
   }
-  return done(undefined, time);
+  return done(undefined);
 };
 
 /** One reached Step's outcome and evidence. */
 export const executionWords = (
   facts: PlainFacts,
   execution: AutomationStepExecution,
-  snapshot: AutomationDefinition,
-  stepOf: (id: string) => AutomationStep | undefined,
+  step: AutomationStep | undefined,
   stepPath: JsonPath,
+  triggers: readonly AutomationTrigger[],
   now: Date,
   /** The household's IANA zone; undefined uses this device's. */
   zone: string | undefined
 ): RunWords => {
-  const time = runTime(
-    execution.completed_at ?? execution.started_at,
-    now,
-    zone
-  );
   switch (execution.kind) {
     case "command": {
-      return commandWords(execution, time);
+      return commandWords(execution);
     }
     case "notification": {
-      return notificationWords(execution, time);
+      return notificationWords(execution);
     }
     case "delay": {
-      return delayWords(
-        execution,
-        snapshot,
-        now,
-        zone,
-        runTime(execution.started_at, now, zone)
-      );
+      return delayWords(execution, step, now, zone);
     }
     case "sub_automation": {
-      return subAutomationWords(execution, stepOf, time);
+      return subAutomationWords(execution, step);
     }
     case "if":
     case "choose": {
-      return checkWords(
-        facts,
-        execution,
-        stepOf(execution.step_id),
-        stepPath,
-        snapshot.triggers,
-        time
-      );
+      return checkWords(facts, execution, step, stepPath, triggers);
     }
     case "function":
     case "read_state":
     case "set_variables": {
-      return quietWords(execution, time);
+      return quietWords(execution);
     }
     default: {
       return assertNever(execution);
     }
   }
 };
-
-/** A node the entry never reached: quieter, and "not yet" while a Run is going. */
-export const unreachedWords = (upcoming: boolean): RunWords => ({
-  tone: "neutral",
-  outcome: upcoming ? "Not yet" : "Not reached",
-});
 
 // Start and admission
 
@@ -696,8 +633,7 @@ export const admissionWords = (
   facts: PlainFacts,
   admission: "passed" | "not-passed" | "unknown" | "bypassed" | "not-evaluated",
   condition: AutomationBranchCondition | undefined,
-  nodes: readonly AutomationConditionNodeResult[],
-  time: string
+  nodes: readonly AutomationConditionNodeResult[]
 ): RunWords => {
   const read = condition ? readingsPhrase(facts, condition, nodes) : undefined;
   switch (admission) {
@@ -706,7 +642,6 @@ export const admissionWords = (
         tone: "ok",
         outcome: "Yes",
         ...(read ? { evidence: read } : {}),
-        at: time,
       };
     }
     case "not-passed": {
@@ -714,7 +649,6 @@ export const admissionWords = (
         tone: "warn",
         outcome: "No, so nothing happened",
         ...(read ? { evidence: read } : {}),
-        at: time,
         code: "conditions_false",
       };
     }
@@ -723,7 +657,6 @@ export const admissionWords = (
         tone: "warn",
         outcome: "Couldn't tell, so nothing happened",
         ...(read ? { evidence: read } : {}),
-        at: time,
         code: "conditions_unknown",
       };
     }
@@ -732,7 +665,6 @@ export const admissionWords = (
         tone: "ok",
         outcome: "Not checked",
         evidence: ["Started by hand with this check bypassed"],
-        at: time,
       };
     }
     case "not-evaluated": {
@@ -746,8 +678,7 @@ export const admissionWords = (
 
 /** A Skip that ended at the start: why no Run began. */
 export const startSkipWords = (
-  reason: "automation_busy" | "stale_fact",
-  time: string
+  reason: "automation_busy" | "stale_fact"
 ): RunWords => ({
   tone: "warn",
   outcome:
@@ -755,7 +686,6 @@ export const startSkipWords = (
       ? "Skipped: it was already running"
       : "Skipped: the report came too late",
   evidence: [skipReasonNote(reason)],
-  at: time,
   code: reason,
 });
 

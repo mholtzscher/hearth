@@ -199,7 +199,7 @@ const startNode = (
       (trigger ? { tone: "ok", text: "Matched", pending: false } : undefined),
     details: {
       words: late
-        ? startSkipWords(late, "")
+        ? startSkipWords(late)
         : {
             tone: "ok",
             outcome: overlay.entry.kind === "run" ? "Started" : "Matched",
@@ -244,13 +244,7 @@ const admissionNode = (
       )
     ),
     details: {
-      words: admissionWords(
-        ctx.refs,
-        overlay.admission,
-        condition,
-        results,
-        ""
-      ),
+      words: admissionWords(ctx.refs, overlay.admission, condition, results),
       times: { started: evaluatedAt },
     },
   });
@@ -259,7 +253,7 @@ const admissionNode = (
 const stepNode = (
   ctx: FlowRunWording,
   overlay: RunOverlay,
-  snapshot: AutomationDefinition,
+  triggers: readonly AutomationTrigger[],
   step: AutomationStep,
   stepPath: JsonPath
 ) => {
@@ -271,26 +265,19 @@ const stepNode = (
   if (!execution) {
     return node(run.state);
   }
-  const stepOf = (id: string) => (id === step.id ? step : undefined);
+  const resolvedStep = execution.step_id === step.id ? step : undefined;
   return node(run.state, {
     line: lineOf(
       ctx.refs,
-      executionCardLine(
-        ctx.refs,
-        execution,
-        snapshot,
-        stepOf,
-        ctx.now,
-        ctx.zone
-      )
+      executionCardLine(ctx.refs, execution, resolvedStep, ctx.now, ctx.zone)
     ),
     details: {
       words: executionWords(
         ctx.refs,
         execution,
-        snapshot,
-        stepOf,
+        resolvedStep,
         stepPath,
+        triggers,
         ctx.now,
         ctx.zone
       ),
@@ -378,7 +365,7 @@ export const describeFlowRun = (
       }
       case "step":
       case "check": {
-        run = stepNode(ctx, overlay, snapshot, data.step, data.path);
+        run = stepNode(ctx, overlay, snapshot.triggers, data.step, data.path);
         break;
       }
       case "stop": {
