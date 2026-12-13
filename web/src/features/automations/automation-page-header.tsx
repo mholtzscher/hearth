@@ -8,13 +8,20 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { useId, useState } from "react";
+import { useId } from "react";
 import type { ReactNode } from "react";
 
 import { Button } from "../../components/button";
+import {
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuTrigger,
+} from "../../components/menu";
 import { PageHeader } from "../../components/page-header";
 import {
   Popover,
+  PopoverClose,
   PopoverContent,
   PopoverTrigger,
 } from "../../components/popover";
@@ -62,35 +69,16 @@ const IconAction = ({
   </Button>
 );
 
-/** Less frequent actions behind ⋯; each item closes the menu. */
-const MoreMenu = ({
-  children,
-}: {
-  children: (close: () => void) => ReactNode;
-}) => {
-  const [open, setOpen] = useState(false);
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button
-          variant="outline"
-          size="icon-touch"
-          aria-label="More actions"
-          title="More actions"
-        >
-          <EllipsisIcon />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent
-        align="end"
-        aria-label="More actions"
-        className="w-64 gap-0.5 p-1.5"
-      >
-        {children(() => setOpen(false))}
-      </PopoverContent>
-    </Popover>
-  );
-};
+const moreButton = (
+  <Button
+    variant="outline"
+    size="icon-touch"
+    aria-label="More actions"
+    title="More actions"
+  >
+    <EllipsisIcon />
+  </Button>
+);
 
 const menuItem = "max-tablet:h-11 h-10 w-full justify-start px-2.5";
 
@@ -230,28 +218,35 @@ export const AutomationViewHeader = ({
         onClick={onAsk}
       />
     )}
-    <MoreMenu>
-      {(close) => (
-        <>
-          <AutomaticRunsItem
-            enabled={enabled}
-            toggling={toggling}
-            onToggle={onToggle}
-          />
-          <Button
-            variant="ghost"
-            className={cn(menuItem, "text-destructive hover:text-destructive")}
-            onClick={() => {
-              close();
-              onRemove();
-            }}
-          >
-            <Trash2Icon />
-            Remove…
-          </Button>
-        </>
-      )}
-    </MoreMenu>
+    <Popover>
+      <PopoverTrigger render={moreButton} />
+      <PopoverContent
+        align="end"
+        aria-label="More actions"
+        className="w-64 gap-0.5 p-1.5"
+      >
+        <AutomaticRunsItem
+          enabled={enabled}
+          toggling={toggling}
+          onToggle={onToggle}
+        />
+        <PopoverClose
+          render={
+            <Button
+              variant="ghost"
+              className={cn(
+                menuItem,
+                "text-destructive hover:text-destructive"
+              )}
+            />
+          }
+          onClick={onRemove}
+        >
+          <Trash2Icon />
+          Remove…
+        </PopoverClose>
+      </PopoverContent>
+    </Popover>
   </PageHeader>
 );
 
@@ -278,7 +273,7 @@ export const AutomationEditHeader = ({
   onAsk: () => void;
   onCancel: () => void;
   onSave: () => void;
-  onSaveAsNew: () => void;
+  onSaveAsNew: () => Promise<boolean>;
 }) => (
   <PageHeader
     title={name}
@@ -309,21 +304,21 @@ export const AutomationEditHeader = ({
     >
       {saving ? "Saving…" : "Save"}
     </Button>
-    <MoreMenu>
-      {(close) => (
-        <Button
-          variant="ghost"
-          className={menuItem}
+    <Menu>
+      <MenuTrigger render={moreButton} />
+      <MenuContent align="end" aria-label="More actions" className="w-64">
+        <MenuItem
+          className={cn(
+            menuItem,
+            "text-muted-foreground data-highlighted:text-foreground gap-2"
+          )}
           disabled={saving || invalid}
-          onClick={() => {
-            close();
-            onSaveAsNew();
-          }}
+          onSelect={() => onSaveAsNew()}
         >
-          <CopyIcon />
+          <CopyIcon aria-hidden className="size-4 shrink-0" />
           Save as a new Automation
-        </Button>
-      )}
-    </MoreMenu>
+        </MenuItem>
+      </MenuContent>
+    </Menu>
   </PageHeader>
 );

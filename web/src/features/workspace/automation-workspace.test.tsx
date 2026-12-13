@@ -281,7 +281,8 @@ describe("automation workspace", () => {
     await openProposalWithEdit();
     fireEvent.click(screen.getByText("Close draft"));
     expect(
-      screen.getByRole("dialog", { name: "Keep your changes?" }).textContent
+      screen.getByRole("alertdialog", { name: "Keep your changes?" })
+        .textContent
     ).toContain("This draft has unsaved changes.");
     fireEvent.click(screen.getByRole("button", { name: "Stay" }));
     await act(async () => {
@@ -289,7 +290,8 @@ describe("automation workspace", () => {
       await delay(0);
     });
     expect(
-      screen.getByRole("dialog", { name: "Keep your changes?" }).textContent
+      screen.getByRole("alertdialog", { name: "Keep your changes?" })
+        .textContent
     ).toContain("This draft has unsaved changes.");
     expect(router.state.location.pathname).toBe("/");
     expect(
@@ -379,7 +381,7 @@ describe("automation workspace", () => {
       true
     );
     fireEvent.click(screen.getByText("Close draft"));
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(screen.queryByLabelText("Name")).toBeNull();
   });
 
@@ -480,7 +482,7 @@ describe("automation workspace", () => {
         await delay(0);
       });
       expect(router.state.location.pathname).toBe("/");
-      expect(screen.getByRole("dialog").textContent).not.toContain(
+      expect(screen.getByRole("alertdialog").textContent).not.toContain(
         "invalid_name"
       );
       expect(screen.queryByRole("alert")).toBeNull();
@@ -517,7 +519,7 @@ describe("automation workspace", () => {
       void router.navigate("/elsewhere");
       await delay(0);
     });
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByRole("button", { name: "Save" })).toHaveProperty(
       "disabled",
       true

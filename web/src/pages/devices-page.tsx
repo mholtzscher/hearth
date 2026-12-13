@@ -44,6 +44,8 @@ export default function DevicesPage() {
   const listError = list.isFetching ? null : list.error;
   const { deviceId } = useParams();
   const navigate = useNavigate();
+  const openDevice = (id: string) =>
+    navigate(`/devices/${encodeURIComponent(id)}`);
   const selected = deviceId ?? null;
   const detail = useQuery(deviceDetailOptions(baseVersion, selected));
   const detailError = detail.isFetching ? null : detail.error;
@@ -54,12 +56,12 @@ export default function DevicesPage() {
         <Button
           size="default"
           variant="outline"
-          onClick={() => {
-            void list.refetch({ cancelRefetch: false });
-            if (selected) {
-              void detail.refetch({ cancelRefetch: false });
-            }
-          }}
+          onClick={() =>
+            Promise.all([
+              list.refetch({ cancelRefetch: false }),
+              selected ? detail.refetch({ cancelRefetch: false }) : undefined,
+            ])
+          }
         >
           Refresh
         </Button>
@@ -90,14 +92,19 @@ export default function DevicesPage() {
                   key={d.id}
                   className="cursor-pointer"
                   data-state={d.id === selected ? "selected" : undefined}
-                  onClick={() =>
-                    navigate(`/devices/${encodeURIComponent(d.id)}`)
-                  }
+                  onClick={() => openDevice(d.id)}
                 >
                   <TableCell className="font-medium">
-                    <button type="button" className={linkClass}>
+                    <Button
+                      variant="link"
+                      className="h-auto rounded-none border-0 p-0 font-medium focus-visible:underline"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        return openDevice(d.id);
+                      }}
+                    >
                       {d.name}
-                    </button>
+                    </Button>
                   </TableCell>
                   <TableCell>{d.kind}</TableCell>
                   <TableCell className="max-w-[22rem]">

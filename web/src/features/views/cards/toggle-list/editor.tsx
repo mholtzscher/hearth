@@ -1,10 +1,10 @@
 import type { z } from "zod";
 
 import { Button } from "../../../../components/button";
-import { Input } from "../../../../components/input";
-import { NativeSelect } from "../../../../components/native-select";
+import { Checkbox } from "../../../../components/checkbox";
+import { Select } from "../../../../components/select";
 import { powerBindingSchema } from "../../bindings/schema";
-import { EditorLabel } from "../../editor/editor-label";
+import { EditorField, EditorLabel } from "../../editor/editor-label";
 import { TextField } from "../../editor/text-field";
 import type { SensorChoice } from "../time-series/editor";
 import { toggleListSchema, MAX_TOGGLE_ROWS } from "./schema";
@@ -44,6 +44,19 @@ export const ToggleListEditor = ({
   const available = powers.filter(
     (choice) => !value.rows.some((row) => row.source.entity_id === choice.id)
   );
+  const powerOption = (choice: SensorChoice) => ({
+    value: choice.id,
+    label: choiceLabel(choice),
+  });
+  const rowOptions = (id: string) => {
+    const options = powers
+      .filter((choice) => choice.id === id || available.includes(choice))
+      .map(powerOption);
+    if (!powers.some((choice) => choice.id === id)) {
+      options.unshift({ value: id, label: `Existing source · ${id}` });
+    }
+    return options;
+  };
   const updateRow = (index: number, row: Value["rows"][number]) => {
     onChange({
       ...value,
@@ -60,15 +73,13 @@ export const ToggleListEditor = ({
         onChange={(title) => onChange({ ...value, title })}
       />
       <EditorLabel className="flex items-center gap-2">
-        <Input
+        <Checkbox
           size="auto"
-          className="w-auto"
-          type="checkbox"
           checked={value.all_off ?? false}
-          onChange={(event) =>
+          onCheckedChange={(checked) =>
             onChange({
               ...value,
-              all_off: event.target.checked ? true : undefined,
+              all_off: checked ? true : undefined,
             })
           }
         />
@@ -87,14 +98,13 @@ export const ToggleListEditor = ({
               updateRow(index, { ...row, label: label || undefined })
             }
           />
-          <EditorLabel>
-            Power source
-            <NativeSelect
+          <EditorField label="Power source">
+            <Select
               size="auto"
               value={row.source.entity_id}
-              onChange={(event) => {
+              onValueChange={(selection) => {
                 const choice = powers.find(
-                  (candidate) => candidate.id === event.target.value
+                  (candidate) => candidate.id === selection
                 );
                 if (choice) {
                   updateRow(index, {
@@ -104,25 +114,9 @@ export const ToggleListEditor = ({
                   });
                 }
               }}
-            >
-              {!powers.some((choice) => choice.id === row.source.entity_id) && (
-                <option value={row.source.entity_id}>
-                  Existing source · {row.source.entity_id}
-                </option>
-              )}
-              {powers
-                .filter(
-                  (choice) =>
-                    choice.id === row.source.entity_id ||
-                    available.includes(choice)
-                )
-                .map((choice) => (
-                  <option key={choice.id} value={choice.id}>
-                    {choiceLabel(choice)}
-                  </option>
-                ))}
-            </NativeSelect>
-          </EditorLabel>
+              options={rowOptions(row.source.entity_id)}
+            />
+          </EditorField>
           <Button
             variant="outline"
             size="touch"
@@ -152,15 +146,14 @@ export const ToggleListEditor = ({
           </Button>
         </fieldset>
       ))}
-      <EditorLabel>
-        Add switch
-        <NativeSelect
+      <EditorField label="Add switch">
+        <Select
           size="auto"
           value=""
           disabled={value.rows.length >= MAX_TOGGLE_ROWS}
-          onChange={(event) => {
+          onValueChange={(selection) => {
             const choice = available.find(
-              (candidate) => candidate.id === event.target.value
+              (candidate) => candidate.id === selection
             );
             if (choice) {
               onChange({
@@ -172,15 +165,12 @@ export const ToggleListEditor = ({
               });
             }
           }}
-        >
-          <option value="">Choose a power Entity…</option>
-          {available.map((choice) => (
-            <option key={choice.id} value={choice.id}>
-              {choiceLabel(choice)}
-            </option>
-          ))}
-        </NativeSelect>
-      </EditorLabel>
+          options={[
+            { value: "", label: "Choose a power Entity…" },
+            ...available.map(powerOption),
+          ]}
+        />
+      </EditorField>
     </>
   );
 };

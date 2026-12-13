@@ -10,6 +10,11 @@ import { getAutomation } from "../../api/automations";
 import { ApiError, useBaseUrlVersion } from "../../api/client";
 import { Button } from "../../components/button";
 import { Card } from "../../components/card";
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "../../components/collapsible";
 import { SegmentedControl } from "../../components/segmented-control";
 import { cn } from "../../lib/utils";
 import { JsonCode } from "./automation-code";
@@ -64,29 +69,19 @@ const CardContent = ({
   const [style, setStyle] = useState<AutomationReadStyle>("sentence");
   const [child, setChild] = useState<string | null>(null);
   const references = useAutomationReferences(document, entityLabels);
-  const opener = useRef<HTMLButtonElement | null>(null);
-  const inspect = (id: string, button: HTMLButtonElement) => {
-    opener.current = button;
+  const opener = useRef<{
+    button: HTMLButtonElement;
+    reveal?: () => void;
+  } | null>(null);
+  const inspect: ReadContext["inspect"] = (id, button, reveal) => {
+    opener.current = { button, reveal };
     setChild(id);
   };
   const close = useCallback(() => {
     setChild(null);
-    requestAnimationFrame(() => {
-      const target = opener.current;
-      if (!target) {
-        return;
-      }
-      for (
-        let parent = target.parentElement;
-        parent;
-        parent = parent.parentElement
-      ) {
-        if (parent instanceof HTMLDetailsElement) {
-          parent.open = true;
-        }
-      }
-      target.focus();
-    });
+    const target = opener.current;
+    target?.reveal?.();
+    requestAnimationFrame(() => target?.button.focus());
   }, []);
   const ctx: ReadContext = { ...references, inspect };
   const { definition } = document;
@@ -152,12 +147,14 @@ const CardContent = ({
       ) : (
         <StackSequence ctx={ctx} steps={definition.steps} path={["steps"]} />
       )}
-      <details className="border-border border-t py-1">
-        <summary className="marker:text-gray-7 min-h-9 cursor-pointer py-2">
+      <Collapsible className="border-border border-t py-1">
+        <CollapsibleTrigger className="marker:text-gray-7 min-h-9 py-2">
           Exact definition
-        </summary>
-        <JsonCode source={formatJsonSource(document.source)} block />
-      </details>
+        </CollapsibleTrigger>
+        <CollapsiblePanel hiddenUntilFound keepMounted>
+          <JsonCode source={formatJsonSource(document.source)} block />
+        </CollapsiblePanel>
+      </Collapsible>
       {child &&
         (ancestry.includes(child) || ancestry.length >= 8 ? (
           <section className="border-gray-4 mt-4 border-t pt-4">
@@ -320,49 +317,47 @@ export const AutomationCard = ({
   }
   return (
     <Card
-      asChild
+      render={<article />}
       className={cn(
         "max-tablet:p-3.5 [overflow-wrap:anywhere]",
         compact && "p-3.5"
       )}
     >
-      <article>
-        {valid ? (
-          <>
-            <header className={row}>
-              <div>
-                <Heading className={heading}>{valid.definition.name}</Heading>
-                <p className={paragraph}>
-                  {valid.definition.enabled
-                    ? "Automatic Runs enabled"
-                    : "Automatic Runs disabled"}
-                </p>
-              </div>
-              {onEdit && (
-                <Button
-                  size="touch"
-                  variant="outline"
-                  className={action}
-                  onClick={onEdit}
-                >
-                  Edit Automation
-                </Button>
-              )}
-            </header>
-            <CardContent
-              document={valid}
-              ancestry={automationId ? [automationId] : []}
-              entityLabels={entityLabels}
-              ChildPreviewComponent={ChildPreview}
-            />
-          </>
-        ) : (
-          <p className={`${paragraph} text-destructive`} role="alert">
-            This Automation cannot be shown: {message}
-          </p>
-        )}
-        {children}
-      </article>
+      {valid ? (
+        <>
+          <header className={row}>
+            <div>
+              <Heading className={heading}>{valid.definition.name}</Heading>
+              <p className={paragraph}>
+                {valid.definition.enabled
+                  ? "Automatic Runs enabled"
+                  : "Automatic Runs disabled"}
+              </p>
+            </div>
+            {onEdit && (
+              <Button
+                size="touch"
+                variant="outline"
+                className={action}
+                onClick={onEdit}
+              >
+                Edit Automation
+              </Button>
+            )}
+          </header>
+          <CardContent
+            document={valid}
+            ancestry={automationId ? [automationId] : []}
+            entityLabels={entityLabels}
+            ChildPreviewComponent={ChildPreview}
+          />
+        </>
+      ) : (
+        <p className={`${paragraph} text-destructive`} role="alert">
+          This Automation cannot be shown: {message}
+        </p>
+      )}
+      {children}
     </Card>
   );
 };

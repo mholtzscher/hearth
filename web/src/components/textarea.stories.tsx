@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect } from "storybook/test";
+import { useState } from "react";
+import { expect, waitFor } from "storybook/test";
 
 import {
   expectDisabledField,
@@ -26,6 +27,51 @@ export const Editable: Story = {
     const input = canvas.getByRole("textbox", { name: "Dashboard note" });
     await userEvent.type(input, "Check the front door before bed.");
     await expect(input).toHaveValue("Check the front door before bed.");
+  },
+};
+
+const MessageDraft = () => {
+  const [draft, setDraft] = useState("");
+  const [sent, setSent] = useState<string[]>([]);
+  return (
+    <>
+      <Textarea
+        aria-label="Message"
+        autoResize
+        className="max-h-[calc(6lh+18px)] min-h-[calc(1lh+18px)] resize-none"
+        maxLength={4000}
+        rows={1}
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        submitShortcut="enter"
+        onSubmit={(message) => {
+          setSent((messages) => [...messages, message]);
+          setDraft("");
+        }}
+      />
+      <output>
+        {sent.length} sent: {sent.at(-1)}
+      </output>
+    </>
+  );
+};
+
+export const Composer: Story = {
+  render: () => <MessageDraft />,
+  play: async ({ canvas, userEvent }) => {
+    const input = canvas.getByRole("textbox", { name: "Message" });
+    const initialHeight = input.clientHeight;
+    await userEvent.type(input, "Hall{Shift>}{Enter}{/Shift}Lights");
+    await expect(input).toHaveValue("Hall\nLights");
+    await waitFor(() =>
+      expect(input.clientHeight).toBeGreaterThan(initialHeight)
+    );
+    await userEvent.keyboard("{Enter}");
+    await expect(canvas.getByRole("status")).toHaveTextContent(
+      "1 sent: Hall Lights"
+    );
+    await expect(input).toHaveValue("");
+    await waitFor(() => expect(input.clientHeight).toBe(initialHeight));
   },
 };
 export const Invalid: Story = {

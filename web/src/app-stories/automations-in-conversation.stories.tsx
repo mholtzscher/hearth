@@ -166,7 +166,7 @@ export const DiscardAutomationFromDetail: ApplicationStory = {
     );
     const body = within(context.canvasElement.ownerDocument.body);
     const dialog = within(
-      await body.findByRole("dialog", { name: "Keep your changes?" })
+      await body.findByRole("alertdialog", { name: "Keep your changes?" })
     );
     await context.userEvent.click(
       dialog.getByRole("button", { name: "Discard" })
@@ -175,7 +175,7 @@ export const DiscardAutomationFromDetail: ApplicationStory = {
       await context.canvas.findByRole("button", { name: "Edit Automation" })
     ).toBeVisible();
     await expect(
-      body.queryByRole("dialog", { name: "Keep your changes?" })
+      body.queryByRole("alertdialog", { name: "Keep your changes?" })
     ).not.toBeInTheDocument();
     await context.userEvent.click(
       context.canvas.getByRole("button", { name: "Edit Automation" })

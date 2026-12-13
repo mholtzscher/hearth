@@ -1,10 +1,10 @@
 import type { z } from "zod";
 
 import { Button } from "../../../../components/button";
-import { NativeSelect } from "../../../../components/native-select";
+import { Select } from "../../../../components/select";
 import { seriesWindows, textBindingSchema } from "../../bindings/schema";
 import { isTextField, stateFields } from "../../bindings/state-fields";
-import { EditorLabel } from "../../editor/editor-label";
+import { EditorField } from "../../editor/editor-label";
 import { FieldSelect } from "../../editor/field-select";
 import { TextField } from "../../editor/text-field";
 import { WordsEditor } from "../state/editor";
@@ -40,46 +40,38 @@ export const StateTimelineEditor = ({
         errorMessage="Use 1–120 characters for the timeline title."
         onChange={(title) => onChange({ ...value, title })}
       />
-      <EditorLabel>
-        Style
-        <NativeSelect
+      <EditorField label="Style">
+        <Select
           size="auto"
           value={value.style}
-          onChange={(event) =>
+          options={timelineStyles.map((style) => ({
+            value: style,
+            label: style,
+          }))}
+          onValueChange={(next) =>
             onChange({
               ...value,
-              style: stateTimelineSchema.shape.style.parse(event.target.value),
+              style: stateTimelineSchema.shape.style.parse(next),
             })
           }
-        >
-          {timelineStyles.map((style) => (
-            <option key={style} value={style}>
-              {style}
-            </option>
-          ))}
-        </NativeSelect>
-      </EditorLabel>
-      <EditorLabel>
-        Window
-        <NativeSelect
+        />
+      </EditorField>
+      <EditorField label="Window">
+        <Select
           size="auto"
           value={value.window}
-          onChange={(event) =>
+          options={seriesWindows.map((window) => ({
+            value: window,
+            label: window,
+          }))}
+          onValueChange={(next) =>
             onChange({
               ...value,
-              window: stateTimelineSchema.shape.window.parse(
-                event.target.value
-              ),
+              window: stateTimelineSchema.shape.window.parse(next),
             })
           }
-        >
-          {seriesWindows.map((window) => (
-            <option key={window} value={window}>
-              {window}
-            </option>
-          ))}
-        </NativeSelect>
-      </EditorLabel>
+        />
+      </EditorField>
       {value.rows.map((item, index) => (
         <fieldset key={index}>
           <legend>Row {index + 1}</legend>
@@ -138,16 +130,24 @@ export const StateTimelineEditor = ({
           </Button>
         </fieldset>
       ))}
-      <EditorLabel>
-        Add reading
-        <NativeSelect
+      <EditorField label="Add reading">
+        <Select
           size="auto"
           value=""
           disabled={value.rows.length >= MAX_TIMELINE_ROWS}
-          onChange={(event) => {
-            const choice = choices.find(
-              (item) => item.id === event.target.value
-            );
+          options={[
+            { value: "", label: "Choose an Entity…" },
+            ...choices
+              .filter((choice) =>
+                Object.values(stateFields[choice.type] ?? {}).some(isTextField)
+              )
+              .map((choice) => ({
+                value: choice.id,
+                label: choice.name,
+              })),
+          ]}
+          onValueChange={(next) => {
+            const choice = choices.find((item) => item.id === next);
             if (!choice) {
               return;
             }
@@ -165,19 +165,8 @@ export const StateTimelineEditor = ({
             });
             onChange({ ...value, rows: [...value.rows, { source }] });
           }}
-        >
-          <option value="">Choose an Entity…</option>
-          {choices
-            .filter((choice) =>
-              Object.values(stateFields[choice.type] ?? {}).some(isTextField)
-            )
-            .map((choice) => (
-              <option key={choice.id} value={choice.id}>
-                {choice.name}
-              </option>
-            ))}
-        </NativeSelect>
-      </EditorLabel>
+        />
+      </EditorField>
     </>
   );
 };

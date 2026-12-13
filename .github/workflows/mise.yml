@@ -57,7 +57,8 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           cache: true
-      - name: Resolve Go cache paths
+      - &go-cache-paths
+        name: Resolve Go cache paths
         id: go-cache-paths
         run: |
           {
@@ -67,7 +68,8 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       # Dependencies are immutable for go.sum; compiled artifacts need fresh
       # snapshots. PRs restore main's caches without filling storage per commit.
-      - name: Restore Go dependencies
+      - &go-module-cache
+        name: Restore Go dependencies
         id: go-module-cache
         uses: actions/cache/restore@v6
         with:
@@ -75,7 +77,8 @@ jobs:
           key: go-modules-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache-paths.outputs.version }}-${{ hashFiles('go.work*', '**/go.sum') }}
           restore-keys: |
             go-modules-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-cache-paths.outputs.version }}-
-      - name: Restore Go build artifacts
+      - &go-build-cache
+        name: Restore Go build artifacts
         id: go-build-cache
         uses: actions/cache/restore@v6
         with:
@@ -157,7 +160,8 @@ jobs:
             done
           done
 
-  web:
+  web-checks:
+    name: web / checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -167,10 +171,45 @@ jobs:
       - name: Check and test the dashboard and scripts
         run: |
           mise run web-check ::: web-test
-      - name: Install Chromium for dashboard and Storybook tests
+      - name: Typecheck and build dashboard image
+        run: docker build -f web/Dockerfile . --tag hearth-web:ci
+      - &web-clean-tree
+        name: Verify clean working tree
+        run: |
+          git diff --exit-code
+          test -z "$(git ls-files --others --exclude-standard)"
+
+  web-browser:
+    name: web / browser
+    runs-on: ubuntu-latest
+    env:
+      GO_BUILD_CACHE: go-build-v2
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          cache: true
+      - *go-cache-paths
+      - *go-module-cache
+      - *go-build-cache
+      - run: mise run web-install
+      - name: Install Chromium
         run: mise run --skip-deps storybook-browser-install -- --with-deps
       - name: Run production dashboard browser journey
         run: mise run browser-e2e
+      - *web-clean-tree
+
+  web-storybook:
+    name: web / storybook
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+        with:
+          cache: true
+      - run: mise run web-install
+      - name: Install Chromium
+        run: mise run --skip-deps storybook-browser-install -- --with-deps
       - name: Run story interaction and accessibility checks
         run: mise run --skip-deps storybook-test
       - name: Build Storybook
@@ -181,9 +220,15 @@ jobs:
           name: storybook
           path: web/storybook-static/
           retention-days: 14
-      - name: Typecheck and build dashboard image
-        run: docker build -f web/Dockerfile . --tag hearth-web:ci
-      - name: Verify clean working tree
+      - *web-clean-tree
+
+  web:
+    needs: [web-checks, web-browser, web-storybook]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all web checks to pass
         run: |
-          git diff --exit-code
-          test -z "$(git ls-files --others --exclude-standard)"
+          test "${{ needs.web-checks.result }}" = success
+          test "${{ needs.web-browser.result }}" = success
+          test "${{ needs.web-storybook.result }}" = success

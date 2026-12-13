@@ -1,5 +1,8 @@
-import { useRef } from "react";
-import type { KeyboardEvent } from "react";
+"use client";
+
+import { createGridFocus, definePrimitive } from "@ui-sdk/core";
+import type { GridCell } from "@ui-sdk/core";
+import { createParts } from "@ui-sdk/react/primitive";
 
 import type {
   EntityEventFactData,
@@ -88,33 +91,98 @@ export const FactSummary = ({
   </div>
 );
 
+type GridOptions = Pick<FactsTableProps, "display" | "selectedId" | "onSelect">;
+
+const gridState = ({
+  display,
+  selectedId,
+}: GridOptions): { active: GridCell | null } => {
+  const row = display.findIndex(({ fact }) => fact.id === selectedId);
+  return { active: row === -1 ? null : { row, col: 0 } };
+};
+
+const factGrid = definePrimitive({
+  name: "fact-grid",
+  options: { display: "value", selectedId: "value", onSelect: "callback" },
+  state: gridState,
+  sync: gridState,
+  api: (context) => {
+    const rows = () => context.options().display;
+    const select = (id: string) => context.options().onSelect(id);
+    const grid = createGridFocus(context, {
+      key: "active",
+      rows: () => rows().length,
+      cols: () => 1,
+      onMove: ({ row }) => {
+        const target = rows()[row];
+        if (target) {
+          select(target.fact.id);
+        }
+      },
+    });
+    return {
+      grid,
+      select,
+      items: () =>
+        rows().map(({ fact }) => ({ value: fact.id, label: fact.id })),
+      keydown(event: KeyboardEvent, id: string) {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          select(id);
+          return;
+        }
+        // SDK Home/End move within a row. Each fact is one focus target.
+        if (event.key === "Home" || event.key === "End") {
+          event.preventDefault();
+          grid.focus(
+            { row: event.key === "Home" ? 0 : rows().length - 1, col: 0 },
+            {
+              reason: "list-navigation",
+              event,
+            }
+          );
+          return;
+        }
+        grid.keydown(event);
+      },
+    };
+  },
+  slots: (slot) => ({
+    root: slot({ role: "group" }),
+    row: slot<GridCell & { value: string }>({
+      role: "row",
+      focus: "roving",
+      props: { row: "number", col: "number", value: "string" },
+      attrs: (state, { api, props }) => ({
+        tabindex: api.grid.tabIndex(state, props),
+        "aria-selected": String(state.active?.row === props.row),
+        "data-state": state.active?.row === props.row ? "selected" : undefined,
+        "data-fact-id": props.value,
+      }),
+      press: ({ api, props }) => api.select(props.value),
+      on: {
+        keydown: (event, { api, props }) => api.keydown(event, props.value),
+      },
+      bind: (el, { api, props }) => api.grid.bind(el, props),
+    }),
+  }),
+  agent: { actions: ["select"], closed: true, items: (api) => api.items() },
+});
+
+const { Root: FactGrid, Row: GridRow } = createParts(factGrid, {
+  root: "div",
+  row: "tr",
+});
+
 interface FactRowViewProps {
   row: FactRow;
   index: number;
-  selected: boolean;
-  selectedIndex: number;
   enrichmentFor: (entityId: string) => EntityEnrichment | null;
-  onSelect: (factId: string) => void;
-  onKeyDown: (
-    event: KeyboardEvent<HTMLTableRowElement>,
-    factId: string,
-    index: number
-  ) => void;
 }
 
-const FactRowView = ({
-  row,
-  index,
-  selected,
-  selectedIndex,
-  enrichmentFor,
-  onSelect,
-  onKeyDown,
-}: FactRowViewProps) => {
+const FactRowView = ({ row, index, enrichmentFor }: FactRowViewProps) => {
   const { fact } = row;
   const enrichment = enrichmentFor(fact.entityId);
-  const isGridEntry =
-    selectedIndex === -1 ? index === 0 : index === selectedIndex;
   const value =
     fact.family === "observation"
       ? renderObservationValue(
@@ -129,17 +197,15 @@ const FactRowView = ({
       ? compactJson((fact.data as ObservationFactData).value)
       : "Entity Events carry no value";
   return (
-    <TableRow
-      data-fact-id={fact.id}
-      tabIndex={isGridEntry ? 0 : -1}
-      aria-selected={selected}
-      data-state={selected ? "selected" : undefined}
+    <GridRow
+      render={<TableRow />}
+      row={index}
+      col={0}
+      value={fact.id}
       className={cn(
         "focus-visible:outline-ring cursor-pointer align-top focus-visible:outline-2",
         row.fromLive && "border-s-success border-s-2"
       )}
-      onClick={() => onSelect(fact.id)}
-      onKeyDown={(event) => onKeyDown(event, fact.id, index)}
     >
       <TableCell>
         <StatusChip status={fact.family} tone={familyTone(fact.family)} />
@@ -201,7 +267,7 @@ const FactRowView = ({
           {deltaLabel(source, fact.envelope.emitted_at)}
         </span>
       </TableCell>
-    </TableRow>
+    </GridRow>
   );
 };
 
@@ -221,109 +287,47 @@ export const FactsTable = ({
   snapshotState,
   enrichmentFor,
   onSelect,
-}: FactsTableProps) => {
-  const selectedIndex = display.findIndex((row) => row.fact.id === selectedId);
-  const tableViewportRef = useRef<HTMLDivElement | null>(null);
-
-  const onRowKeyDown = (
-    event: KeyboardEvent<HTMLTableRowElement>,
-    factId: string,
-    index: number
-  ) => {
-    const domRows =
-      tableViewportRef.current?.querySelectorAll<HTMLTableRowElement>(
-        "tr[data-fact-id]"
-      );
-    const count = domRows?.length ?? 0;
-    if (count === 0) {
-      return;
-    }
-    let next = -1;
-    switch (event.key) {
-      case "ArrowDown": {
-        next = Math.min(count - 1, index + 1);
-        break;
-      }
-      case "ArrowUp": {
-        next = Math.max(0, index - 1);
-        break;
-      }
-      case "Home": {
-        next = 0;
-        break;
-      }
-      case "End": {
-        next = count - 1;
-        break;
-      }
-      case "PageDown": {
-        next = Math.min(count - 1, index + 10);
-        break;
-      }
-      case "PageUp": {
-        next = Math.max(0, index - 10);
-        break;
-      }
-      case "Enter":
-      case " ": {
-        event.preventDefault();
-        onSelect(factId);
-        return;
-      }
-      default: {
-        return;
-      }
-    }
-    event.preventDefault();
-    const target = domRows?.[next];
-    const targetId = target?.dataset.factId ?? null;
-    if (targetId) {
-      onSelect(targetId);
-    }
-    target?.focus();
-    target?.scrollIntoView({ block: "nearest" });
-  };
-
-  return (
-    <div className="mt-2" ref={tableViewportRef}>
-      <Table
-        role="grid"
-        aria-label="Device facts, newest first"
-        aria-describedby="device-facts-summary"
-      >
-        <TableHeader>
-          <TableRow>
-            <TableHead className="w-[6.5rem]">Family</TableHead>
-            <TableHead className="w-[7.5rem]">Outcome / event</TableHead>
-            <TableHead>Entity / device</TableHead>
-            <TableHead className="w-[12rem]">Value</TableHead>
-            <TableHead className="w-[7.5rem]">Origin</TableHead>
-            <TableHead className="w-[13rem]">Fact id</TableHead>
-            <TableHead className="w-[7.5rem]">Emitted (UTC)</TableHead>
-            <TableHead className="w-[7.5rem]">Source (UTC)</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {display.length === 0 && (
-            <EmptyRow
-              colSpan={8}
-              message={emptyFactsMessage(rowsLength, snapshotState)}
-            />
-          )}
-          {display.map((row, index) => (
-            <FactRowView
-              key={row.fact.id}
-              row={row}
-              index={index}
-              selected={row.fact.id === selectedId}
-              selectedIndex={selectedIndex}
-              enrichmentFor={enrichmentFor}
-              onSelect={onSelect}
-              onKeyDown={onRowKeyDown}
-            />
-          ))}
-        </TableBody>
-      </Table>
-    </div>
-  );
-};
+}: FactsTableProps) => (
+  <FactGrid
+    className="mt-2"
+    aria-label="Fact selection"
+    display={display}
+    selectedId={selectedId}
+    onSelect={onSelect}
+  >
+    <Table
+      role="grid"
+      aria-label="Device facts, newest first"
+      aria-describedby="device-facts-summary"
+    >
+      <TableHeader>
+        <TableRow>
+          <TableHead className="w-[6.5rem]">Family</TableHead>
+          <TableHead className="w-[7.5rem]">Outcome / event</TableHead>
+          <TableHead>Entity / device</TableHead>
+          <TableHead className="w-[12rem]">Value</TableHead>
+          <TableHead className="w-[7.5rem]">Origin</TableHead>
+          <TableHead className="w-[13rem]">Fact id</TableHead>
+          <TableHead className="w-[7.5rem]">Emitted (UTC)</TableHead>
+          <TableHead className="w-[7.5rem]">Source (UTC)</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {display.length === 0 && (
+          <EmptyRow
+            colSpan={8}
+            message={emptyFactsMessage(rowsLength, snapshotState)}
+          />
+        )}
+        {display.map((row, index) => (
+          <FactRowView
+            key={row.fact.id}
+            row={row}
+            index={index}
+            enrichmentFor={enrichmentFor}
+          />
+        ))}
+      </TableBody>
+    </Table>
+  </FactGrid>
+);

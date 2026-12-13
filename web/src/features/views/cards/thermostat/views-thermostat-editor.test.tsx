@@ -1,10 +1,4 @@
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -55,7 +49,7 @@ const Harness = ({
 describe("Thermostat editor", () => {
   afterEach(cleanup);
 
-  it("offers only thermostats and changes the source", () => {
+  it("offers only thermostats and changes the source", async () => {
     let latest: ThermostatProps = { source: source(1) };
     render(
       <Harness
@@ -65,20 +59,27 @@ describe("Thermostat editor", () => {
         }}
       />
     );
-    const select = within(screen.getByLabelText("Thermostat"));
-    expect(select.getByText("Hallway · HVAC")).toBeTruthy();
-    expect(select.queryByText(/Temperature/u)).toBeNull();
-    fireEvent.change(screen.getByLabelText("Thermostat"), {
-      target: { value: id(2) },
-    });
+    fireEvent.click(screen.getByRole("combobox", { name: "Thermostat" }));
+    await expect(
+      screen.findByRole("option", {
+        name: "Hallway · HVAC",
+        selected: true,
+      })
+    ).resolves.toBeTruthy();
+    expect(screen.queryByRole("option", { name: /Temperature/u })).toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: "Office · Radiator" }));
     expect(latest.source).toStrictEqual(source(2));
     expect(thermostatSchema.safeParse(latest).success).toBeTruthy();
   });
 
-  it("keeps a saved source that is no longer offered", () => {
+  it("keeps a saved source that is no longer offered", async () => {
     render(<Harness initial={{ source: source(9) }} onChange={() => {}} />);
-    const select = screen.getByLabelText<HTMLSelectElement>("Thermostat");
-    expect(select.value).toBe(id(9));
-    expect(within(select).getByText(`Existing source · ${id(9)}`)).toBeTruthy();
+    const select = screen.getByRole("combobox", { name: "Thermostat" });
+    const name = `Existing source · ${id(9)}`;
+    expect(select.textContent).toBe(name);
+    fireEvent.click(select);
+    await expect(
+      screen.findByRole("option", { name, selected: true })
+    ).resolves.toBeTruthy();
   });
 });

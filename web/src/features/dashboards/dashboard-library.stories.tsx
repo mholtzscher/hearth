@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
-import { expect, within } from "storybook/test";
+import { expect, waitFor, within } from "storybook/test";
 
 import {
   createApplicationHandlers,
@@ -117,23 +117,22 @@ export const Phone: Story = {
 };
 
 export const Delete: Story = {
-  play: async ({ canvas, canvasElement, userEvent }) => {
+  play: async ({ canvas, userEvent }) => {
     const remove = await canvas.findByRole("button", {
       name: "Delete Morning overview",
     });
     await userEvent.click(remove);
-    const body = within(canvasElement.ownerDocument.body);
     const dialog = within(
-      body.getByRole("dialog", { name: "Remove this dashboard?" })
+      canvas.getByRole("alertdialog", { name: "Remove this dashboard?" })
     );
     await expect(
       dialog.getByText(/Your home data and conversation remain unchanged/u)
     ).toBeVisible();
     await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
-    await expect(remove).toHaveFocus();
+    await waitFor(() => expect(remove).toHaveFocus());
     await userEvent.click(remove);
     await userEvent.click(
-      body.getByRole("button", { name: "Delete dashboard" })
+      canvas.getByRole("button", { name: "Delete dashboard" })
     );
     await expect(
       await canvas.findByRole("heading", {
@@ -150,11 +149,13 @@ export const PhoneDeleteConfirmation: Story = {
       await canvas.findByRole("button", { name: "Delete Morning overview" })
     );
     const dialog = within(
-      within(canvasElement.ownerDocument.body).getByRole("dialog", {
+      canvas.getByRole("alertdialog", {
         name: "Remove this dashboard?",
       })
     );
-    await expect(dialog.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await waitFor(() =>
+      expect(dialog.getByRole("button", { name: "Cancel" })).toHaveFocus()
+    );
     await expect(
       dialog.getByText(/Your home data and conversation remain unchanged/u)
     ).toBeVisible();

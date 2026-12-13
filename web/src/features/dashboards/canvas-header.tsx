@@ -115,10 +115,12 @@ const CanvasToolbar = ({
         )}
         {draft.base && (
           <Button
-            className="max-tablet:min-w-0 max-tablet:shrink max-tablet:whitespace-normal max-tablet:leading-[1.25]"
+            className="max-tablet:min-w-0 max-tablet:shrink max-tablet:whitespace-normal max-tablet:leading-[1.25] aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
             variant="outline"
             size="touch"
             disabled={blocked}
+            focusableWhenDisabled={saving}
+            tabIndex={saving ? -1 : undefined}
             onClick={onSaveNew}
           >
             Save as new
@@ -126,11 +128,14 @@ const CanvasToolbar = ({
         )}
         <Button
           className={cn(
+            "aria-disabled:border-gray-3 aria-disabled:bg-gray-3 aria-disabled:text-gray-7 aria-disabled:cursor-not-allowed",
             "max-tablet:min-w-0 max-tablet:shrink max-tablet:whitespace-normal max-tablet:leading-[1.25]",
             !saveVisible && "max-tablet:hidden"
           )}
           size="touch"
           disabled={blocked || !unsaved}
+          focusableWhenDisabled={saving}
+          tabIndex={saving ? -1 : undefined}
           onClick={onSave}
         >
           {draft.base ? "Save changes" : "Save dashboard"}

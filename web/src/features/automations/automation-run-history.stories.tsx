@@ -63,7 +63,7 @@ type Story = StoryObj<typeof meta>;
 
 const rowOf = (canvasElement: HTMLElement, id: string) => {
   const found = canvasElement.querySelector<HTMLElement>(
-    `[data-slot="timeline-entry"][data-entry-id="${id}"] > [data-slot="timeline-entry-press"]`
+    `[data-slot="timeline-item"][data-entry-id="${id}"] > [data-timeline-entry-press]`
   );
   if (!found) {
     throw new Error(`No row ${id}`);
@@ -91,7 +91,7 @@ export const Hallway: Story = {
     ).toBeVisible();
     await expect(dayHeadings(canvasElement)[0]).toBe("Today");
     await expect(
-      canvasElement.querySelectorAll('[data-slot="timeline-entry-press"]')
+      canvasElement.querySelectorAll("[data-timeline-entry-press]")
     ).toHaveLength(hallwayWeek.length);
     await expect(
       canvas.getByText("Didn't run: the Only if check said no")
@@ -130,7 +130,7 @@ export const PorchNightExpanded: Story = {
   play: async ({ canvas, canvasElement }) => {
     await rowsReady(canvasElement);
     const before = canvasElement.querySelectorAll(
-      '[data-slot="timeline-entry-press"]'
+      "[data-timeline-entry-press]"
     ).length;
     const [expand] = canvas.getAllByRole("button", {
       name: /^Expand: \d+ more runs$/u,
@@ -139,13 +139,12 @@ export const PorchNightExpanded: Story = {
     await expect(expand).toHaveFocus();
     await expect(expand).toHaveAttribute("aria-expanded", "true");
     await expect(
-      canvasElement.querySelectorAll('[data-slot="timeline-entry-press"]')
-        .length
+      canvasElement.querySelectorAll("[data-timeline-entry-press]").length
     ).toBeGreaterThan(before);
     await userEvent.click(expand);
     await expect(expand).toHaveFocus();
     await expect(
-      canvasElement.querySelectorAll('[data-slot="timeline-entry-press"]')
+      canvasElement.querySelectorAll("[data-timeline-entry-press]")
     ).toHaveLength(before);
   },
 };
@@ -175,7 +174,7 @@ export const ProblemsFilter: Story = {
     await expect(problems).toHaveFocus();
     const rows = [
       ...canvasElement.querySelectorAll<HTMLElement>(
-        '[data-slot="timeline-entry"]'
+        '[data-slot="timeline-item"]'
       ),
     ];
     await expect(rows.map((row) => row.dataset.tone)).toStrictEqual([
@@ -197,7 +196,7 @@ export const SelectedRow: Story = {
     );
     await expect(
       canvasElement.querySelectorAll(
-        '[data-slot="timeline-entry-press"][aria-pressed="true"]'
+        '[data-timeline-entry-press][aria-pressed="true"]'
       )
     ).toHaveLength(1);
     // Pressing the drawn entry again goes back to the plan.
@@ -238,7 +237,7 @@ export const PagingLoadMoreFailed: Story = {
       "Couldn't load earlier runs."
     );
     await expect(
-      canvasElement.querySelectorAll('[data-slot="timeline-entry-press"]')
+      canvasElement.querySelectorAll("[data-timeline-entry-press]")
     ).toHaveLength(goodnightWeek.length);
     await userEvent.click(canvas.getByRole("button", { name: "Try again" }));
     await expect(args.onLoadMore).toHaveBeenCalled();
@@ -308,9 +307,7 @@ export const GoodnightPhone: Story = {
   play: async ({ canvasElement }) => {
     await rowsReady(canvasElement);
     await expectNoHorizontalOverflow(canvasElement);
-    const row = canvasElement.querySelector(
-      '[data-slot="timeline-entry-press"]'
-    );
+    const row = canvasElement.querySelector("[data-timeline-entry-press]");
     await expect(row?.getBoundingClientRect().height).toBeGreaterThanOrEqual(
       44
     );

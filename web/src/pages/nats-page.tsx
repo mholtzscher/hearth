@@ -412,12 +412,8 @@ const ServerInfo = () => {
     ?.flatMap((account) => account.stream_detail ?? [])
     .find((entry) => entry.name === "HEARTH_OBSERVATIONS_V1");
   const rows = conns.data?.connections ?? [];
-  const handleRefreshJsz = () => {
-    void jsz.refetch({ cancelRefetch: false });
-  };
-  const handleRefreshConns = () => {
-    void conns.refetch({ cancelRefetch: false });
-  };
+  const handleRefreshJsz = () => jsz.refetch({ cancelRefetch: false });
+  const handleRefreshConns = () => conns.refetch({ cancelRefetch: false });
 
   return (
     <div className="grid items-start gap-3 xl:grid-cols-2">

@@ -35,9 +35,9 @@ const CommandHistory = ({ entityId }: { entityId: string }) => {
           onClick={() => {
             if (cursor) {
               setPage({ version: baseVersion });
-            } else {
-              void history.refetch({ cancelRefetch: false });
+              return;
             }
+            return history.refetch({ cancelRefetch: false });
           }}
         >
           Refresh history

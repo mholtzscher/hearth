@@ -1,6 +1,6 @@
 import type { Meta } from "@storybook/react-vite";
 import { createMemoryRouter, Outlet, useLocation } from "react-router-dom";
-import { expect, waitFor, within } from "storybook/test";
+import { expect, fireEvent, waitFor, within } from "storybook/test";
 
 import { applicationMeta, editTitle } from "../../.storybook/application";
 import type { ApplicationStory } from "../../.storybook/application";
@@ -119,8 +119,10 @@ export const PhoneNavigation: ApplicationStory = {
     await expect(title).toBeVisible();
     await expect(title).toHaveTextContent("Home");
     await userEvent.click(menu);
-    const close = canvas.getByRole("button", { name: "Close navigation" });
-    await expect(close).toHaveFocus();
+    const close = await canvas.findByRole("button", {
+      name: "Close navigation",
+    });
+    await waitFor(() => expect(close).toHaveFocus());
     await waitFor(() =>
       expect(
         canvas.getByRole("complementary", { name: "Hearth navigation" })
@@ -133,9 +135,57 @@ export const PhoneNavigation: ApplicationStory = {
       sidebar.getByRole("button", { name: "New conversation" })
     );
     await userEvent.keyboard("{Escape}");
-    await expect(menu).toHaveFocus();
+    await waitFor(() => expect(menu).toHaveFocus());
     await expect(menu).toHaveAttribute("aria-expanded", "false");
     await expectNoHorizontalOverflow(canvasElement);
+  },
+};
+
+export const PhoneBackdropAndSwipe: ApplicationStory = {
+  globals: { viewport: { value: "phone", isRotated: false } },
+  play: async ({ canvas, canvasElement, userEvent }) => {
+    const menu = await canvas.findByRole("button", { name: "Open navigation" });
+    await userEvent.click(menu);
+    const sheet = await canvas.findByRole("dialog", {
+      name: "Hearth navigation",
+    });
+    await waitFor(() =>
+      expect(Math.round(sheet.getBoundingClientRect().left)).toBe(0)
+    );
+    const doc = canvasElement.ownerDocument;
+    const coords = {
+      clientX: doc.documentElement.clientWidth - 12,
+      clientY: 120,
+    };
+    const target = doc.elementFromPoint(coords.clientX, coords.clientY);
+    if (!target || sheet.contains(target)) {
+      throw new Error("Expected an exposed navigation backdrop");
+    }
+    await userEvent.pointer({ target, coords, keys: "[TouchA]" });
+    await waitFor(() => expect(menu).toHaveAttribute("aria-expanded", "false"));
+    await waitFor(() => expect(menu).toHaveFocus());
+
+    await userEvent.click(menu);
+    await waitFor(() => {
+      expect(sheet).toBeVisible();
+      expect(sheet.getBoundingClientRect().left).toBeCloseTo(0, 0);
+    });
+    const { width } = sheet.getBoundingClientRect();
+    const at = (clientX: number) => ({
+      target: sheet,
+      coords: { clientX, clientY: 32 },
+    });
+    await userEvent.pointer([
+      { ...at(width - 60), keys: "[MouseLeft>]" },
+      at(width - 90),
+      at(10),
+    ]);
+    await waitFor(() =>
+      expect(sheet.getBoundingClientRect().left).toBeLessThan(-10)
+    );
+    await userEvent.pointer({ ...at(10), keys: "[/MouseLeft]" });
+    await waitFor(() => expect(menu).toHaveAttribute("aria-expanded", "false"));
+    await waitFor(() => expect(menu).toHaveFocus());
   },
 };
 
@@ -145,7 +195,7 @@ export const TabletRecentDrawer: ApplicationStory = {
   globals: { viewport: { value: "tablet", isRotated: false } },
   play: async ({ canvas, userEvent }) => {
     // Recent is display:none while the rail drawer is closed; wait for its data before testing focus.
-    await canvas.findByText(conversationPrompt);
+    await canvas.findByText(conversationPrompt, { selector: "a" });
     const toggle = canvas.getByRole("button", {
       name: "Recent conversation history",
     });
@@ -158,10 +208,14 @@ export const TabletRecentDrawer: ApplicationStory = {
     await userEvent.click(
       recent.getByRole("button", { name: "Close recent conversations" })
     );
-    await expect(toggle).toHaveFocus();
+    await waitFor(() => expect(toggle).toHaveFocus());
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await userEvent.click(toggle);
     await waitFor(() => expect(conversation).toBeVisible());
+    const sheet = canvas.getByRole("dialog", { name: "Recent conversations" });
+    await waitFor(() =>
+      expect(Math.round(sheet.getBoundingClientRect().left)).toBe(104)
+    );
   },
 };
 
@@ -202,9 +256,8 @@ export const PhoneHistorySearch: ApplicationStory = {
   parameters: { applicationScenario: { conversations: "searchable" } },
   globals: { viewport: { value: "phone", isRotated: false } },
   play: async ({ canvas, canvasElement, userEvent }) => {
-    await userEvent.click(
-      await canvas.findByRole("button", { name: "Open navigation" })
-    );
+    const menu = await canvas.findByRole("button", { name: "Open navigation" });
+    await userEvent.click(menu);
     const recent = within(canvas.getByRole("region", { name: "Recent" }));
     const search = await recent.findByRole("searchbox", {
       name: "Search conversations",
@@ -226,15 +279,29 @@ export const PhoneHistorySearch: ApplicationStory = {
     await expect(newConversation).toBeVisible();
     await expect(serverStatus).toBeVisible();
     await expect(brand).toBeVisible();
+    await expectNoHorizontalOverflow(canvasElement);
     await userEvent.click(search);
     await expect(navigation).not.toBeVisible();
     await expect(newConversation).not.toBeVisible();
     await expect(serverStatus).not.toBeVisible();
     await expect(brand).not.toBeVisible();
-    await userEvent.type(search, "garden");
+    // Send the first input as one edit: userEvent caches typed text across SDK clears.
+    await fireEvent.input(search, { target: { value: "garden" } });
+    await expect(search).toHaveValue("garden");
     await expect(await recent.findByRole("status")).toHaveTextContent(
       "No conversations match “garden”."
     );
+    await userEvent.keyboard("{Escape}");
+    await expect(search).toHaveValue("");
+    await expect(search).toHaveFocus();
+    await expect(menu).toHaveAttribute("aria-expanded", "true");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(menu).toHaveFocus());
+    await expect(menu).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(menu);
+    await waitFor(() => expect(search).toBeVisible());
+    await expect(search).toHaveValue("");
+    await userEvent.type(search, "garden");
     await userEvent.click(recent.getByRole("heading", { name: "Recent" }));
     await expect(search).not.toHaveFocus();
     await expect(search).toHaveValue("garden");
@@ -279,7 +346,7 @@ export const FailedPageWithDraft: ApplicationStory = {
     ).toBeVisible();
     await userEvent.click(canvas.getByRole("link", { name: "Go home" }));
     const dialog = await within(canvasElement.ownerDocument.body).findByRole(
-      "dialog",
+      "alertdialog",
       { name: "Keep your changes?" }
     );
     await userEvent.click(within(dialog).getByRole("button", { name: "Stay" }));

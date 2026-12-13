@@ -1,4 +1,9 @@
 import {
+  DrawerBackdrop,
+  DrawerContent,
+  DrawerTrigger,
+} from "@ui-sdk/react/drawer";
+import {
   HistoryIcon,
   HouseIcon,
   LayoutDashboardIcon,
@@ -7,12 +12,13 @@ import {
   WrenchIcon,
   XIcon,
 } from "lucide-react";
-import type { RefObject } from "react";
+import type { ReactNode } from "react";
 import { Link, NavLink } from "react-router-dom";
 
 import { Button } from "../../components/button";
 import { cn } from "../../lib/utils";
 import { ConversationHistory } from "../conversation/conversation-history";
+import type { ConversationSearch } from "../conversation/conversation-history";
 import { ServerStatus } from "./server-status";
 import type { ServerState } from "./server-status";
 
@@ -30,18 +36,13 @@ export const navLinkClass = (nav: NavMode): string =>
 
 const hideWhileSearchingClass = (nav: NavMode): string | undefined =>
   nav === "bar"
-    ? "group-has-[[data-slot=history-search]:focus-within]/sidebar:hidden group-has-[[data-slot=history-search]_input:not(:placeholder-shown)]/sidebar:hidden"
+    ? "group-has-[[data-slot=input-group]:focus-within]/sidebar:hidden group-has-[[data-slot=input-group]_input:not(:placeholder-shown)]/sidebar:hidden"
     : undefined;
 
-const historyClassNames = (nav: NavMode, drawerOpen: boolean) => {
+const historyClassNames = (nav: NavMode) => {
   let root: string | undefined;
   if (nav === "rail") {
-    root = cn(
-      "border-border bg-card fixed inset-y-0 left-[104px] z-[60] w-[min(320px,85vw)] border-t-0 border-r px-3 pt-3 pb-4 shadow-[12px_0_40px_#0006] [--history-bg:var(--gray-1)]",
-      drawerOpen
-        ? "slide-drawer-in visible translate-x-0 opacity-100"
-        : "slide-drawer-out invisible -translate-x-3 opacity-0"
-    );
+    root = "border-t-0 px-3 pt-3 pb-4 [--history-bg:var(--gray-1)]";
   } else if (nav === "bar") {
     root =
       "pt-4 [--history-bg:var(--gray-1)] has-[input:focus]:border-t-0 has-[input:focus]:pt-3 has-[input:not(:placeholder-shown)]:border-t-0 has-[input:not(:placeholder-shown)]:pt-3";
@@ -149,71 +150,94 @@ const MainNavigation = ({
   );
 };
 
-const RecentNavigationButton = ({
-  drawerOpen,
-  historyButton,
-  onToggle,
-}: {
-  drawerOpen: boolean;
-  historyButton: RefObject<HTMLButtonElement | null>;
-  onToggle: () => void;
-}) => (
+const RecentNavigationButton = ({ drawerOpen }: { drawerOpen: boolean }) => (
   <div
     className={cn(
       "hover:bg-gray-2 rounded-md py-[11px]",
       drawerOpen && "bg-gray-2"
     )}
   >
-    <Button
-      ref={historyButton}
-      variant="ghost"
-      size="touch"
+    <DrawerTrigger
+      render={<Button variant="ghost" size="touch" />}
       className="text-caption w-full flex-col gap-1.5 px-1 py-0 hover:bg-transparent aria-expanded:bg-transparent"
       aria-label="Recent conversation history"
       aria-expanded={drawerOpen}
-      aria-controls="conversation-history"
-      onClick={onToggle}
     >
       <HistoryIcon className="size-[18px]" aria-hidden="true" />
       <span>Recent</span>
-    </Button>
+    </DrawerTrigger>
   </div>
+);
+
+const recentFocus = () => {
+  const history = document.querySelector("#conversation-history");
+  return (
+    history?.querySelector<HTMLElement>("a") ??
+    history?.querySelector<HTMLElement>("h2")
+  );
+};
+
+const NavigationDrawer = ({
+  children,
+  rail = false,
+}: {
+  children: ReactNode;
+  rail?: boolean;
+}) => (
+  <>
+    <DrawerBackdrop className="bg-background/[.533333]" />
+    <DrawerContent
+      keepMounted
+      aria-label={rail ? "Recent conversations" : "Hearth navigation"}
+      initialFocus={rail ? recentFocus : "#hearth-drawer-close"}
+      className={cn(
+        "bg-card text-foreground flex h-full w-[min(320px,85vw)] flex-col shadow-[12px_0_40px_#0006]",
+        rail && "border-border ml-[104px] border-r"
+      )}
+    >
+      {children}
+    </DrawerContent>
+  </>
 );
 
 export const HouseholdSidebar = ({
   nav,
   drawerOpen,
   home,
-  historyButton,
+  historySearch,
   onCloseDrawer,
   onNavigate,
   onNewConversation,
-  onToggleRecent,
   setServer,
 }: {
   nav: NavMode;
   drawerOpen: boolean;
   home: boolean;
-  historyButton: RefObject<HTMLButtonElement | null>;
+  historySearch?: ConversationSearch;
   onCloseDrawer: () => void;
   onNavigate: () => void;
   onNewConversation: () => void;
-  onToggleRecent: () => void;
   setServer: (server: ServerState) => void;
 }) => {
   const hideWhileSearching = hideWhileSearchingClass(nav);
-  return (
+  const history = (
+    <ConversationHistory
+      id="conversation-history"
+      open={nav === "rail" && drawerOpen}
+      search={historySearch}
+      onNavigate={onNavigate}
+      onClose={nav === "rail" ? onCloseDrawer : undefined}
+      classNames={historyClassNames(nav)}
+    />
+  );
+  const sidebar = (
     <aside
       id="hearth-sidebar"
       className={cn(
         "group/sidebar border-border bg-background flex min-h-0 flex-col gap-6 border-r px-4 pt-7 pb-4",
         nav === "rail" && "gap-4 px-1.5 pt-6",
         nav === "bar" &&
-          "bg-card fixed inset-y-0 left-0 z-[60] w-[min(320px,85vw)] gap-4 px-3 pt-4 pb-[max(16px,var(--safe-bottom,env(safe-area-inset-bottom)))] shadow-[12px_0_40px_#0006]",
-        nav === "bar" &&
-          (drawerOpen
-            ? "slide-drawer-in visible translate-x-0 opacity-100"
-            : "slide-drawer-out invisible -translate-x-3 opacity-0")
+          "bg-card relative flex-1 gap-4 px-3 pt-4 pb-[max(16px,var(--safe-bottom,env(safe-area-inset-bottom)))]"
       )}
       data-nav={nav}
       aria-label="Hearth navigation"
@@ -254,25 +278,22 @@ export const HouseholdSidebar = ({
         hideWhileSearching={hideWhileSearching}
         onNavigate={onNavigate}
       />
-      {nav === "rail" && (
-        <RecentNavigationButton
-          drawerOpen={drawerOpen}
-          historyButton={historyButton}
-          onToggle={onToggleRecent}
-        />
+      {nav === "rail" && <RecentNavigationButton drawerOpen={drawerOpen} />}
+      {nav === "rail" ? (
+        <NavigationDrawer rail>{history}</NavigationDrawer>
+      ) : (
+        history
       )}
-      <ConversationHistory
-        id="conversation-history"
-        open={nav === "rail" && drawerOpen}
-        onNavigate={onNavigate}
-        onClose={nav === "rail" ? onCloseDrawer : undefined}
-        classNames={historyClassNames(nav, drawerOpen)}
-      />
       <ServerStatus
         onChange={setServer}
         rail={nav === "rail"}
         className={hideWhileSearching}
       />
     </aside>
+  );
+  return nav === "bar" ? (
+    <NavigationDrawer>{sidebar}</NavigationDrawer>
+  ) : (
+    sidebar
   );
 };

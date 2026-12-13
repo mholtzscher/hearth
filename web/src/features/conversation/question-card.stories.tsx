@@ -106,12 +106,16 @@ const meta = {
       openId: null,
       visible: true,
       threadKey: "story-conversation",
-      messageCount: 0,
+      replies: [],
+      questions: new Map(),
+      messageId: fn(),
       canvasOpen: false,
       hidden: false,
     },
     composer: {
       prompt: { current: null },
+      onSend: fn(),
+      sendBlocked: false,
       automationName: undefined,
       viewTitle: undefined,
       onShow: fn(),
@@ -276,15 +280,16 @@ export const Answered: Story = {
     const card = await findCard(canvasElement);
     await expect(card).toHaveAttribute("data-state", "answered");
     // Folded: the question and the pick, no options.
-    await expect(card).not.toHaveAttribute("open");
+    const trigger = within(card).getByRole("button");
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
     await expect(
       card.querySelector("[data-slot=question-outcome]")
     ).toHaveTextContent("Lamps only");
     await expect(card.querySelector("[data-chosen]")).not.toBeVisible();
-    await expect(within(card).queryByRole("button")).toBeNull();
+    await expect(within(card).getAllByRole("button")).toHaveLength(1);
     // The options open on request, with the pick marked.
     await userEvent.click(within(card).getByText(single.question));
-    await expect(card).toHaveAttribute("open");
+    await expect(trigger).toHaveAttribute("aria-expanded", "true");
     await waitFor(() =>
       expect(card.querySelector("[data-chosen]")).toBeVisible()
     );

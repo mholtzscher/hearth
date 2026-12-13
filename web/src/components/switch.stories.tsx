@@ -24,6 +24,11 @@ const expectTreatment = async (control: HTMLElement, checked: boolean) => {
   }
   const trackStyle = getComputedStyle(track);
   const thumbStyle = getComputedStyle(thumb);
+  const duration = matchMedia("(prefers-reduced-motion: reduce)").matches
+    ? "0s"
+    : "0.18s";
+  await expect(trackStyle.transitionDuration).toBe(duration);
+  await expect(thumbStyle.transitionDuration).toBe(duration);
   await expect(trackStyle.width).toBe("44px");
   await expect(trackStyle.height).toBe("24px");
   await expect(trackStyle.borderWidth).toBe("1px");
@@ -70,16 +75,19 @@ export const On: Story = {
 };
 export const Disabled: Story = {
   args: { disabled: true, defaultChecked: true, onCheckedChange: fn() },
-  render: (args) => (
-    <div className="flex gap-6">
-      <Switch {...args} />
-      <Switch
-        aria-label="Disabled off switch"
-        disabled
-        onCheckedChange={(checked) => args.onCheckedChange?.(checked)}
-      />
-    </div>
-  ),
+  render: (args) => {
+    const handleCheckedChange = args.onCheckedChange;
+    return (
+      <div className="flex gap-6">
+        <Switch {...args} />
+        <Switch
+          aria-label="Disabled off switch"
+          disabled
+          onCheckedChange={handleCheckedChange}
+        />
+      </div>
+    );
+  },
   play: async ({ canvas, userEvent, args }) => {
     const control = canvas.getByRole("switch", { name: "Enable automation" });
     const off = canvas.getByRole("switch", { name: "Disabled off switch" });
@@ -114,12 +122,39 @@ export const Keyboard: Story = {
     );
     await userEvent.keyboard(" ");
     await expect(control).toHaveAttribute("aria-checked", "true");
-    await expect(args.onCheckedChange).toHaveBeenCalledWith(true);
+    await expect(args.onCheckedChange).toHaveBeenCalledWith(
+      true,
+      expect.objectContaining({ reason: "press" })
+    );
     await expectTreatment(control, true);
     await userEvent.keyboard("{Enter}");
-    await expect(control).toHaveAttribute("aria-checked", "false");
-    await expect(args.onCheckedChange).toHaveBeenLastCalledWith(false);
-    await expectTreatment(control, false);
+    await expect(control).toHaveAttribute("aria-checked", "true");
+    await expect(args.onCheckedChange).toHaveBeenCalledTimes(1);
+  },
+};
+
+export const InsideForm: Story = {
+  args: { name: "automation" },
+  render: (args) => (
+    <form aria-label="Settings" onSubmit={(event) => event.preventDefault()}>
+      <Switch {...args} />
+    </form>
+  ),
+  play: async ({ canvas, userEvent }) => {
+    const form = canvas.getByRole<HTMLFormElement>("form", {
+      name: "Settings",
+    });
+    const submitted = fn();
+    form.addEventListener("submit", submitted, { once: true });
+    await userEvent.tab();
+    await userEvent.keyboard(" ");
+    await expect(submitted).not.toHaveBeenCalled();
+    await userEvent.keyboard("{Enter}");
+    await expect(submitted).toHaveBeenCalledOnce();
+    await expect(new FormData(form).get("automation")).toBe("on");
+    await expect(
+      canvas.getByRole("switch", { name: "Enable automation" })
+    ).toHaveAttribute("aria-checked", "true");
   },
 };
 

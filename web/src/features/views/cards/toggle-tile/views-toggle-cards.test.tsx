@@ -678,12 +678,14 @@ describe("ToggleTile and ToggleList", () => {
     elsewhere.name = "Other plug draw";
     const api = core([relay, watts, volts, elsewhere]);
     await mount(editorPreview([relay, watts, volts, elsewhere]));
+    const trigger = screen.getByRole("combobox", { name: "Sparkline source" });
+    fireEvent.click(trigger);
+    await flush();
+    const options = within(screen.getByRole("listbox"));
     expect(
-      screen.queryByRole("option", { name: /Other plug draw/u })
+      options.queryByRole("option", { name: /Other plug draw/u })
     ).toBeNull();
-    fireEvent.change(screen.getByLabelText("Sparkline source"), {
-      target: { value: `${volts.id}:` },
-    });
+    fireEvent.click(options.getByRole("option", { name: "Voltage (V)" }));
     await flush();
     expect(
       document.querySelector('[data-slot="power-metric"]')?.textContent
@@ -704,13 +706,15 @@ describe("ToggleTile and ToggleList", () => {
     elsewhere.name = "Other plug draw";
     const api = core([relay, watts, volts, elsewhere]);
     await mount(editorPreview([relay, watts, volts, elsewhere]));
-    fireEvent.change(screen.getByLabelText("Sparkline source"), {
-      target: { value: `${volts.id}:` },
-    });
+    const trigger = screen.getByRole("combobox", { name: "Sparkline source" });
+    fireEvent.click(trigger);
     await flush();
-    fireEvent.change(screen.getByLabelText("Sparkline source"), {
-      target: { value: "" },
-    });
+    const options = within(screen.getByRole("listbox"));
+    fireEvent.click(options.getByRole("option", { name: "Voltage (V)" }));
+    await flush();
+    fireEvent.click(trigger);
+    await flush();
+    fireEvent.click(screen.getByRole("option", { name: "None" }));
     await flush();
     expect(document.querySelector('[data-slot="power-metric"]')).toBeNull();
     expect(document.querySelector('[data-slot="trend"]')).toBeNull();

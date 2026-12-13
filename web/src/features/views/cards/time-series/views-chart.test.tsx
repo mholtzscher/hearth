@@ -265,11 +265,14 @@ describe("Chart cards", () => {
     await waitFor(() => expect(segments()).toBe(2));
     // The method lives in Source rather than in a caption on the card.
     expect(screen.queryByText(/Each point averages the samples/u)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    const card = within(
+      screen.getByRole("article", { name: "Setting history" })
+    );
+    fireEvent.click(card.getByRole("button", { name: "Source" }));
     expect(
-      within(screen.getByRole("dialog", { name: "Source details" })).getByText(
-        /Each point averages the samples/u
-      )
+      within(
+        await screen.findByRole("dialog", { name: "Source details" })
+      ).getByText(/Each point averages the samples/u)
     ).toBeTruthy();
   });
 
@@ -328,8 +331,11 @@ describe("Chart cards", () => {
     expect(
       screen.queryByText(/arithmetic sample mean|Retained observations/u)
     ).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Source" }));
-    const source = screen.getByRole("dialog", { name: "Source details" });
+    const card = within(screen.getByRole("article", { name: "Rooms" }));
+    fireEvent.click(card.getByRole("button", { name: "Source" }));
+    const source = await screen.findByRole("dialog", {
+      name: "Source details",
+    });
     expect(within(source).getAllByRole("link")).toHaveLength(8);
     expect(
       within(source).getByText("Room 8 · Sensor 8").closest("li")?.textContent

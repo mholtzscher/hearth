@@ -3,7 +3,7 @@ import { http, HttpResponse } from "msw";
 import { expect, waitFor, within } from "storybook/test";
 
 import { withPendingCommand } from "../../../../../.storybook/command-gate";
-import { entityId } from "../../../../../.storybook/fixtures";
+import { deviceId, entityId } from "../../../../../.storybook/fixtures";
 import {
   coreFixture,
   entityScenario,
@@ -93,6 +93,8 @@ export const MotionObservedSpread: Story = {
       name: "Office plug power",
     });
     const tile = canvas.getByRole("article", { name: "Office plug" });
+    await expect(control).toHaveAttribute("data-slot", "switch");
+    await expect(canvas.getAllByRole("switch")).toHaveLength(1);
     const { left, top, width, height } = tile.getBoundingClientRect();
     await watchHeight(tile, async () => {
       await withPendingCommand(
@@ -146,6 +148,11 @@ export const MotionKeyboardSpread: Story = {
           pending: async () => {
             control.focus();
             await userEvent.keyboard("{Enter}");
+            await expect(control).not.toHaveAttribute("aria-busy");
+            await expect(
+              canvas.queryByText("Turning on…")
+            ).not.toBeInTheDocument();
+            await userEvent.keyboard(" ");
             await expect(await canvas.findByText("Turning on…")).toBeVisible();
             await expect(control).toHaveAttribute("aria-checked", "false");
           },
@@ -215,15 +222,60 @@ export const Rejected: Story = {
 };
 export const SourceDetails: Story = {
   args: { metric: undefined },
-  play: async ({ canvas, canvasElement, userEvent }) => {
-    await canvas.findByRole("switch");
-    await watchHeight(canvas.getByRole("article"), async () => {
-      await userEvent.click(canvas.getByRole("button", { name: "Source" }));
-      await expect(
-        await within(canvasElement.ownerDocument.body).findByRole("link", {
-          name: /Office plug/u,
-        })
-      ).toHaveAttribute("href", `/entities/${entityId(4)}`);
+  play: async ({ canvas, msw, userEvent }) => {
+    const control = await canvas.findByRole("switch");
+    const tile = canvas.getByRole("article");
+    const trigger = within(tile).getByRole("button", { name: "Source" });
+    const commands: Request[] = [];
+    msw.use(
+      http.post("/v1/entities/:id/commands", ({ request }) => {
+        commands.push(request);
+      })
+    );
+    const clickTarget = async (element: HTMLElement) => {
+      element.scrollIntoView({ block: "nearest" });
+      const { left, top, width, height } = element.getBoundingClientRect();
+      const coords = { clientX: left + width / 2, clientY: top + height / 2 };
+      const hit = element.ownerDocument.elementFromPoint(
+        coords.clientX,
+        coords.clientY
+      );
+      if (!hit || !element.contains(hit)) {
+        throw new Error(
+          `Expected a hit on ${element.outerHTML}, got ${hit?.tagName}`
+        );
+      }
+      await userEvent.pointer({ target: hit, coords, keys: "[MouseLeft]" });
+    };
+    const open = async () => {
+      await clickTarget(trigger);
+      return within(tile).findByRole("dialog", { name: "Reading details" });
+    };
+    await watchHeight(tile, async () => {
+      const panel = await open();
+      await clickTarget(
+        within(panel).getByRole("button", { name: "Close details" })
+      );
+      await waitFor(() => expect(trigger).toHaveFocus());
+      const followSourceLink = async (href: string) => {
+        const details = await open();
+        const link = await waitFor(() => {
+          const match = within(details)
+            .getAllByRole("link", { name: /Office plug/u })
+            .find((item) => item.getAttribute("href") === href);
+          if (!match) {
+            throw new Error(`Missing Office plug link to ${href}`);
+          }
+          return match;
+        });
+        await expect(link).toHaveAttribute("href", href);
+        await clickTarget(link);
+        await waitFor(() => expect(details).not.toBeInTheDocument());
+      };
+      await followSourceLink(`/entities/${entityId(4)}`);
+      await followSourceLink(`/devices/${deviceId(4)}`);
+      await expect(control).toHaveAttribute("aria-checked", "false");
+      await expect(commands).toHaveLength(0);
     });
   },
 };

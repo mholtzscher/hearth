@@ -61,6 +61,7 @@ export default defineConfig({
     // Page tests render React into jsdom; fetch and localStorage come from the
     // Node runtime the tests stub and read. See `pnpm run test`.
     environment: "jsdom",
+    setupFiles: ["./src/test-setup.ts"],
   },
   server: {
     port: Number(process.env.HEARTH_WEB_PORT ?? 5173),

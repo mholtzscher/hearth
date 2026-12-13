@@ -1,10 +1,4 @@
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { entityId } from "../../../../../.storybook/fixtures";
@@ -30,7 +24,7 @@ const choices = [
 describe("MediaPlayer editor", () => {
   afterEach(cleanup);
 
-  it("defaults to Card and edits the layout independently of the speaker", () => {
+  it("defaults to Card and edits the layout independently of the speaker", async () => {
     const onChange = vi.fn<(value: MediaPlayerProps) => void>();
     render(
       <MediaPlayerEditor
@@ -39,16 +33,17 @@ describe("MediaPlayer editor", () => {
         onChange={onChange}
       />
     );
-    const layout = screen.getByLabelText<HTMLSelectElement>("Layout");
-    expect(layout.value).toBe("card");
-    fireEvent.change(layout, { target: { value: "tile" } });
+    const layout = screen.getByRole("combobox", { name: "Layout" });
+    expect(layout.textContent).toBe("Card");
+    fireEvent.click(layout);
+    fireEvent.click(await screen.findByRole("option", { name: "Tile" }));
     expect(onChange).toHaveBeenLastCalledWith({
       source: source(1),
       layout: "tile",
     });
   });
 
-  it("keeps an existing missing source and offers only media players", () => {
+  it("keeps an existing missing source and offers only media players", async () => {
     const onChange = vi.fn<(value: MediaPlayerProps) => void>();
     render(
       <MediaPlayerEditor
@@ -57,11 +52,14 @@ describe("MediaPlayer editor", () => {
         onChange={onChange}
       />
     );
-    const select = screen.getByLabelText<HTMLSelectElement>("Speaker");
-    expect(select.value).toBe(entityId(9));
-    expect(within(select).getByText("Living room · Speaker")).toBeTruthy();
-    expect(within(select).queryByText("Temperature")).toBeNull();
-    fireEvent.change(select, { target: { value: entityId(2) } });
+    const select = screen.getByRole("combobox", { name: "Speaker" });
+    expect(select.textContent).toBe(`Existing source · ${entityId(9)}`);
+    fireEvent.click(select);
+    await expect(
+      screen.findByRole("option", { name: "Living room · Speaker" })
+    ).resolves.toBeTruthy();
+    expect(screen.queryByRole("option", { name: "Temperature" })).toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: "Kitchen" }));
     expect(onChange).toHaveBeenLastCalledWith({
       source: source(2),
       layout: "tile",

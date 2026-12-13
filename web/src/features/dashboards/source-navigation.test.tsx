@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { pairedEntityResponse } from "../../../.storybook/paired-fixtures";
 import { HearthQueryProvider } from "../../api/query-provider";
+import { stubSheetLayout } from "../../components/sheet-test-layout";
 import { ViewDataProvider } from "../views/data/provider";
 import { WorkspaceProvider } from "../workspace/workspace";
 import { Canvas } from "./canvas";
@@ -110,6 +111,14 @@ const mount = () => {
   return router;
 };
 
+const followSource = async (card: HTMLElement, phone: boolean) => {
+  fireEvent.click(within(card).getByRole("button", { name: "Source" }));
+  const panel = await screen.findByRole("dialog", { name: "Reading details" });
+  expect(panel.dataset.presentation).toBe(phone ? "sheet" : "popover");
+  fireEvent.click(within(panel).getByRole("link", { name: "Temperature" }));
+  return screen.findByRole("alertdialog", { name: "Keep your changes?" });
+};
+
 /** Drive the guarded draft up to the Source-navigation decision dialog. */
 const openGuardedSourceNavigation = async ({
   state,
@@ -118,8 +127,11 @@ const openGuardedSourceNavigation = async ({
   state: "invalid" | "unsaved";
   phone: boolean;
 }) => {
-  vi.stubGlobal("matchMedia", () => ({
-    matches: phone,
+  if (phone) {
+    stubSheetLayout();
+  }
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: phone && query === "(max-width: 720px)",
     addEventListener() {},
     removeEventListener() {},
   }));
@@ -128,19 +140,10 @@ const openGuardedSourceNavigation = async ({
   await within(card).findByText("21.5");
   fireEvent.click(screen.getByRole("button", { name: "Edit" }));
   const text = state === "invalid" ? "" : "Edited climate";
-  fireEvent.change(screen.getByLabelText("Dashboard title"), {
+  fireEvent.input(screen.getByLabelText("Dashboard title"), {
     target: { value: text },
   });
-  fireEvent.click(within(card).getByRole("button", { name: "Source" }));
-  fireEvent.click(
-    within(screen.getByRole("dialog", { name: "Reading details" })).getByRole(
-      "link",
-      { name: "Temperature" }
-    )
-  );
-  const dialog = await screen.findByRole("dialog", {
-    name: "Keep your changes?",
-  });
+  const dialog = await followSource(card, phone);
   return { router, card, dialog, text };
 };
 
@@ -180,14 +183,9 @@ describe("dashboard source navigation", () => {
         "value",
         text
       );
-      fireEvent.click(within(card).getByRole("button", { name: "Source" }));
+      const reopened = await followSource(card, phone);
       fireEvent.click(
-        within(
-          screen.getByRole("dialog", { name: "Reading details" })
-        ).getByRole("link", { name: "Temperature" })
-      );
-      fireEvent.click(
-        within(await screen.findByRole("dialog")).getByRole("button", {
+        within(reopened).getByRole("button", {
           name: "Discard",
         })
       );

@@ -106,9 +106,7 @@ export const Preview: Story = {
     await expect(frame?.getBoundingClientRect().height).toBeLessThanOrEqual(
       480
     );
-    await expect(
-      canvasElement.querySelector('[data-slot="flow-insert"]')
-    ).toBeNull();
+    await expect(canvasElement.querySelector("[data-flow-insert]")).toBeNull();
   },
 };
 

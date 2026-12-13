@@ -148,8 +148,18 @@ production dashboard, then runs `TestBrowserDashboardJourney` uncached against
 an isolated production Core with a scripted light using the public Adapter SDK.
 The journey is deterministic and uses no hosted model. The dedicated task sets
 `HEARTH_BROWSER_E2E=1`; ordinary tagged Go runs skip the browser journey.
-Both `validate` and the CI web job require an explicit pass for
+Both `validate` and the CI `web / browser` job require an explicit pass for
 `TestBrowserDashboardJourney`. A skipped or missing test fails the task.
+
+## CI web checks
+
+The required `web` check passes only when all three parallel jobs succeed:
+
+- `web / checks` runs `web-check` and `web-test`, then builds the dashboard image.
+- `web / browser` restores the shared Go caches, typechecks and builds the
+  production dashboard, then runs the Chromium journey with Go race detection.
+- `web / storybook` runs Chromium interaction and accessibility checks, then
+  builds and uploads the `storybook` artifact for 14 days.
 
 ## CI Go caches
 
@@ -209,8 +219,14 @@ enabled. Both `mise run validate` and CI run this task once. Broken fixtures,
 tool errors and forbidden imports fail the task. Warnings are advisory.
 For a direct UI SDK import that may bypass a shared Hearth control, compare
 the controls and discuss any tradeoff before changing the UI.
-Semguard 0.8 skips hidden source directories such as `web/.storybook` and Go
-`testdata` directories.
+Cover both allowed and forbidden imports when changing the
+[UI SDK boundaries](../../CODING_STANDARDS.md#use-public-ui-sdk-entries).
+Semguard rejects Radix and Assistant UI imports, including scoped packages and
+subpaths. Check `web/.storybook` separately: Semguard 0.8 skips hidden source
+directories and Go `testdata` directories. For dependency changes, check
+`web/package.json`, `web/pnpm-lock.yaml`, and the full installed graph
+(`pnpm --dir web list --depth Infinity --json`) for both retired libraries,
+including transitive and development dependencies.
 
 The Go pack warns on `defer-in-loop`, `lock-without-unlock`,
 `no-empty-error-check`, `no-print` and `no-utility-package`. On each Semguard

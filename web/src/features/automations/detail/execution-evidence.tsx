@@ -9,6 +9,11 @@ import type {
   AutomationDefinition,
   AutomationStepExecution,
 } from "../../../api/types";
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "../../../components/collapsible";
 import { linkClass } from "../../../components/link-styles";
 import { MonoId } from "../../../components/mono-id";
 import { assertNever, automationDurationText } from "../definition-tree";
@@ -287,17 +292,19 @@ const BranchExecutionEvidence = ({
       {"failure_code" in evidence && (
         <p className="text-label font-mono">{evidence.failure_code}</p>
       )}
-      <details>
-        <summary className="cursor-pointer">
+      <Collapsible>
+        <CollapsibleTrigger>
           Evidence for {execution.step_id}
-        </summary>
-        <pre className="text-label mt-2 overflow-auto font-mono whitespace-pre-wrap">
-          {automationJsonText(execution)}
-        </pre>
-        {evidence.evaluations.map((item, index) => (
-          <ConditionEvaluationView key={index} evaluation={item.evaluation} />
-        ))}
-      </details>
+        </CollapsibleTrigger>
+        <CollapsiblePanel hiddenUntilFound keepMounted>
+          <pre className="text-label mt-2 overflow-auto font-mono whitespace-pre-wrap">
+            {automationJsonText(execution)}
+          </pre>
+          {evidence.evaluations.map((item, index) => (
+            <ConditionEvaluationView key={index} evaluation={item.evaluation} />
+          ))}
+        </CollapsiblePanel>
+      </Collapsible>
     </>
   );
 };

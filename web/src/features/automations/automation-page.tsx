@@ -25,7 +25,11 @@ import type {
 } from "../../api/types";
 import { Button } from "../../components/button";
 import { Card } from "../../components/card";
-import { DecisionDialog } from "../../components/decision-dialog";
+import {
+  DecisionDialog,
+  DecisionDialogCancel,
+  DecisionDialogDescription,
+} from "../../components/decision-dialog";
 import { usePhoneLayout } from "../../components/details-surface";
 import {
   Dialog,
@@ -251,28 +255,22 @@ const RemoveDialog = ({
   name: string;
   removing: boolean;
   onCancel: () => void;
-  onRemove: () => void;
+  onRemove: () => Promise<void>;
 }) => (
   <DecisionDialog
     title="Remove this Automation?"
-    onClose={() => {
-      if (!removing) {
-        onCancel();
-      }
-    }}
+    onClose={onCancel}
+    pending={removing}
   >
-    <p className="text-muted-foreground mt-[14px] mb-5">
+    <DecisionDialogDescription>
       {name} {removeConsequence}
-    </p>
+    </DecisionDialogDescription>
     <div className="flex flex-wrap justify-end gap-2">
-      <Button
-        variant="outline"
-        size="touch"
-        disabled={removing}
-        onClick={onCancel}
+      <DecisionDialogCancel
+        render={<Button variant="outline" size="touch" disabled={removing} />}
       >
         Cancel
-      </Button>
+      </DecisionDialogCancel>
       <Button
         variant="destructive"
         size="touch"
@@ -290,7 +288,7 @@ const ReadFailureNotice = ({
   onRetry,
 }: {
   message: string;
-  onRetry: () => void;
+  onRetry: () => Promise<unknown>;
 }) => (
   <Notice
     role="alert"
@@ -310,7 +308,7 @@ const EntryNotice = ({
 }: {
   error: Error | null;
   stale: boolean;
-  onRetry: () => void;
+  onRetry: () => Promise<unknown>;
 }) => {
   if (!error) {
     return null;
@@ -381,12 +379,8 @@ const EditingHeader = () => {
       invalid={invalid}
       onAsk={() => workspace.customize()}
       onCancel={() => closeDraft()}
-      onSave={() => {
-        void workspace.save().then(setSaved);
-      }}
-      onSaveAsNew={() => {
-        void workspace.save(true);
-      }}
+      onSave={() => workspace.save().then(setSaved)}
+      onSaveAsNew={() => workspace.save(true)}
     />
   );
 };
@@ -415,12 +409,12 @@ const HistorySurface = ({
     </Button>
   );
   return phone ? (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent
-        placement="bottom"
-        data-placement="bottom"
-        className="max-h-[75dvh] overflow-y-auto"
-      >
+    <Dialog
+      open
+      presentation="sheet"
+      onOpenChange={(open) => !open && onClose()}
+    >
+      <DialogContent className="max-h-[75dvh]">
         <DialogTitle className="sr-only">History</DialogTitle>
         <DialogDescription className="sr-only">
           Choose a Run or Skip to draw it on the flow
@@ -559,9 +553,7 @@ const AutomationPageContent = ({
     version,
     automationId
   );
-  const retryDetail = () => {
-    void refetch();
-  };
+  const retryDetail = () => refetch();
   const [polling, setPolling] = useState(false);
   const history = useRunHistory(automationId, polling);
   const entryRequest = useAutomationHistoryEntry(
@@ -728,7 +720,7 @@ const AutomationPageContent = ({
             ? "It changed elsewhere, so it wasn't removed."
             : "Hearth couldn't confirm removal.",
       });
-      retryDetail();
+      void retryDetail();
     }
   };
 
@@ -741,13 +733,9 @@ const AutomationPageContent = ({
       selectedLoading={Boolean(selectedId) && entryRequest.loading && !entry}
       onSelect={select}
       status={history.status}
-      onRetry={() => {
-        void history.refresh();
-      }}
+      onRetry={() => history.refresh()}
       hasMore={history.hasMore}
-      onLoadMore={() => {
-        void history.loadEarlier();
-      }}
+      onLoadMore={() => history.loadEarlier()}
       loadingMore={history.loadingEarlier}
       loadMoreFailed={history.earlierFailed}
       entityLabels={labels}
@@ -760,9 +748,7 @@ const AutomationPageContent = ({
       <EntryNotice
         error={selectedId ? entryRequest.error : null}
         stale={Boolean(entry)}
-        onRetry={() => {
-          void entryRequest.refresh();
-        }}
+        onRetry={() => entryRequest.refresh()}
       />
       {editing ? (
         <AutomationDraftEditor
@@ -802,9 +788,7 @@ const AutomationPageContent = ({
           onToggle={(enabled) => {
             void toggle(enabled);
           }}
-          onRunNow={() => {
-            void runNow();
-          }}
+          onRunNow={runNow}
           onEdit={edit}
           onAsk={ask}
           onRemove={() => setConfirming(true)}
@@ -830,9 +814,7 @@ const AutomationPageContent = ({
                 {history.stale && (
                   <ReadFailureNotice
                     message="Couldn't refresh History."
-                    onRetry={() => {
-                      void history.refresh();
-                    }}
+                    onRetry={() => history.refresh()}
                   />
                 )}
                 {list(close)}
@@ -846,9 +828,7 @@ const AutomationPageContent = ({
           name={automation.definition.name}
           removing={removing}
           onCancel={() => setConfirming(false)}
-          onRemove={() => {
-            void remove();
-          }}
+          onRemove={remove}
         />
       )}
     </div>

@@ -39,7 +39,7 @@ const EntityHeader = ({
   data: Entity | undefined;
   entityId: string;
   loading: boolean;
-  onRefresh: () => void;
+  onRefresh: () => Promise<unknown>;
 }) => (
   <PageHeader
     title={data?.name ?? "Entity"}
@@ -78,9 +78,7 @@ const EntityDetailPage = () => {
         data={data}
         entityId={entityId}
         loading={isFetching}
-        onRefresh={() => {
-          void detail.refetch({ cancelRefetch: false });
-        }}
+        onRefresh={() => detail.refetch({ cancelRefetch: false })}
       />
       {error && <ErrorBox error={error} />}
       {error && data && (

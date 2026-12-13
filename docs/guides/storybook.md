@@ -103,9 +103,10 @@ tests skip them.
 ## Add a story with realistic data
 
 The shared `.storybook/preview.tsx` supplies production dark-only CSS,
-`MemoryRouter`, and a fresh `ViewDataProvider` per story. Radix portals mount into
-the preview document's body. Query portalled content through
-`canvasElement.ownerDocument.body` in a play function.
+`MemoryRouter`, and a fresh `ViewDataProvider` per story. SDK dialogs and
+popovers stay in the story's DOM while the browser displays them in the top layer. Query by
+role and accessible name within the canvas, then scope actions to the open
+surface. Check focus return after dismissal.
 
 The preview resets only Hearth's Core base URL and restores its previous value
 after the story. MockDate fixes the wall clock without replacing animation,
@@ -150,7 +151,7 @@ one colocated module (as `flow-story-helpers.tsx` does), and add the groups'
 order to `storySort` in `.storybook/preview.tsx`. Prefer
 direct component stories for discoverable props, with
 renderer/composition stories for catalog layouts. Add a play function when it
-proves async data arrival, a meaningful interaction, or a portal contract. A
+proves async data arrival, a meaningful interaction, or overlay behavior. A
 story that reads Entity data needs one awaited assertion on the content that
 defines its state. Without it, the accessibility check audits the loading state
 and the story passes whatever it renders. A story that renders synchronously
@@ -264,8 +265,8 @@ inside a story.
 Prop-less pages have explicit exceptions in
 [the manifest checker](../../web/scripts/check-storybook-manifest.ts), which still
 checks their snippets. Every reusable component must publish nonempty prop docs.
-Native and Radix prop filtering in `.storybook/main.ts` must retain the props a
-new story demonstrates.
+When demonstrating an inherited native or UI SDK prop, verify it appears in the
+generated docs. Check `propFilter` in `.storybook/main.ts` if it is missing.
 
 The generated snippets currently use a `hearth-dashboard` package import, but this
 application does not publish component exports. Use the source-module import from

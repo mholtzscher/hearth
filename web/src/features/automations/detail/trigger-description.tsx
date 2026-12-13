@@ -94,27 +94,25 @@ export const AutomationTriggerList = ({
   return (
     <ul className="mt-1 grid gap-2">
       {triggers.map((trigger) => (
-        <Card asChild size="compact" key={trigger.id} className="py-2">
-          <li>
-            <div className="flex flex-wrap items-center gap-2">
-              <StatusChip status={trigger.kind} />
-              <span className="text-label font-mono">{trigger.id}</span>
-              {trigger.kind !== "cron" && (
-                <>
-                  <span className="text-muted-foreground text-label">
-                    matches
-                  </span>
-                  <AutomationEntityLink
-                    entityId={trigger.entity_id}
-                    labels={labels}
-                  />
-                </>
-              )}
-            </div>
-            <p className="text-label mt-1 font-mono">
-              {triggerDescription(trigger)}
-            </p>
-          </li>
+        <Card render={<li />} size="compact" key={trigger.id} className="py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusChip status={trigger.kind} />
+            <span className="text-label font-mono">{trigger.id}</span>
+            {trigger.kind !== "cron" && (
+              <>
+                <span className="text-muted-foreground text-label">
+                  matches
+                </span>
+                <AutomationEntityLink
+                  entityId={trigger.entity_id}
+                  labels={labels}
+                />
+              </>
+            )}
+          </div>
+          <p className="text-label mt-1 font-mono">
+            {triggerDescription(trigger)}
+          </p>
         </Card>
       ))}
     </ul>

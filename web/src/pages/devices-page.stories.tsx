@@ -41,6 +41,29 @@ export const SelectDevice: Story = {
     ).toBeVisible();
   },
 };
+export const KeyboardSelection: Story = {
+  play: async ({ canvas, userEvent }) => {
+    const lamp = await canvas.findByRole("button", { name: "Hallway lamp" });
+    canvas.getByRole("button", { name: "Living room purifier" }).focus();
+    await userEvent.tab();
+    await expect(lamp).toHaveFocus();
+    await expect(getComputedStyle(lamp).outlineStyle).toBe("solid");
+    await userEvent.keyboard("{Enter}");
+    await expect(
+      await canvas.findByRole("link", { name: "Lamp brightness" })
+    ).toBeVisible();
+  },
+};
+
+export const RowSelection: Story = {
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(await canvas.findByText("light"));
+    await expect(
+      await canvas.findByRole("link", { name: "Lamp brightness" })
+    ).toBeVisible();
+  },
+};
+
 export const Empty: Story = {
   beforeEach: ({ msw }) => {
     msw.use(

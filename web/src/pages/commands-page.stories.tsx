@@ -23,7 +23,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** The status filter keeps native selection and sends the selected status to Core. */
+/** The status filter sends the selected status to Core. */
 export const StatusFilter: Story = {
   beforeEach({ msw }) {
     const commands: CommandRecord[] = [
@@ -63,8 +63,12 @@ export const StatusFilter: Story = {
     ).toBeVisible();
     await expect(canvas.getByRole("cell", { name: "turn_off" })).toBeVisible();
     const filter = canvas.getByRole("combobox", { name: "Status filter" });
-    await userEvent.selectOptions(filter, "rejected");
-    await expect(filter).toHaveValue("rejected");
+    await expect(filter).toHaveTextContent("all statuses");
+    await userEvent.click(filter);
+    await userEvent.click(
+      await canvas.findByRole("option", { name: "rejected" })
+    );
+    await expect(filter).toHaveTextContent("rejected");
     // Changing the filter clears the list until the filtered response arrives.
     await waitFor(() => {
       expect(
@@ -73,7 +77,7 @@ export const StatusFilter: Story = {
       expect(canvas.getByRole("cell", { name: "turn_off" })).toBeVisible();
     });
     await userEvent.click(canvas.getByRole("button", { name: "Clear" }));
-    await expect(filter).toHaveValue("");
+    await expect(filter).toHaveTextContent("all statuses");
     await expect(
       await canvas.findByRole("cell", { name: "turn_on" })
     ).toBeVisible();

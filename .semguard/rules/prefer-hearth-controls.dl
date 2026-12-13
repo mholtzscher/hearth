@@ -3,4 +3,4 @@ ts:import_kind(File, Spec, _, value),
 startsWith(File, "web/src/"),
 notStartsWith(File, "web/src/components/"),
 notMatchesRegex(File, "[.](test|stories)[.]tsx?$"),
-matchesRegex(Spec, "^@ui-sdk/react/(accordion|button|dialog|input|label|popover|segmented-control|separator|switch|textarea)$")
+matchesRegex(Spec, "^@ui-sdk/react/(alert-dialog|button|checkbox|collapsible|dialog|input|label|menu|number-input|popover|segmented-control|select|separator|slider|switch|textarea|timeline)$")

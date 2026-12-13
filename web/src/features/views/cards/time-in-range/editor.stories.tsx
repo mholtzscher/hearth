@@ -43,7 +43,12 @@ type Story = StoryObj<typeof meta>;
 
 export const ChangeWindow: Story = {
   play: async ({ canvas, userEvent, args }) => {
-    await userEvent.selectOptions(canvas.getByLabelText("Time window"), "24h");
+    await userEvent.click(
+      canvas.getByRole("combobox", { name: "Time window" })
+    );
+    await userEvent.click(
+      await canvas.findByRole("option", { name: "Last 24 hours" })
+    );
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ window: "24h" })
     );
@@ -65,6 +70,14 @@ export const ClearedThreshold: Story = {
   play: async ({ canvas, userEvent, args }) => {
     const lower = canvas.getByLabelText("Lower threshold (mCel)");
     await userEvent.clear(lower);
+    await expect(canvas.getByText("Enter a number.")).toBeVisible();
+    await expect(args.onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ thresholds: [Number.NaN, 22_000] })
+    );
+    await userEvent.type(lower, "-");
+    await userEvent.tab();
+    await expect(lower).toHaveValue("-");
+    await expect(lower).toHaveAttribute("aria-invalid", "true");
     await expect(canvas.getByText("Enter a number.")).toBeVisible();
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ thresholds: [Number.NaN, 22_000] })
@@ -109,9 +122,11 @@ export const SeveralFields: Story = {
     },
   },
   play: async ({ canvas, userEvent, args }) => {
-    await userEvent.selectOptions(
-      canvas.getByLabelText("State field"),
-      "/current_humidity"
+    await userEvent.click(
+      canvas.getByRole("combobox", { name: "State field" })
+    );
+    await userEvent.click(
+      await canvas.findByRole("option", { name: "/current_humidity" })
     );
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({

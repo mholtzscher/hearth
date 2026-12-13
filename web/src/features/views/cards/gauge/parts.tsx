@@ -1,18 +1,20 @@
-import { useEffect, useRef, useState } from "react";
+import { Tooltip, TooltipContent } from "@ui-sdk/react/tooltip";
+import { useState } from "react";
 import type {
   CSSProperties,
   KeyboardEvent,
   PointerEvent,
   ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
 
+import { UnstyledButton } from "../../../../components/button";
 import { cn } from "../../../../lib/utils";
 import type { Scale } from "../../bindings/quantity";
 import type { NumericFormat } from "../../bindings/types";
 import { StatusDot } from "../../controls/status-dot";
 import { DataCard } from "../data-card";
 import type { SourceItem } from "../data-card";
+import { useProbeDismissal } from "../use-probe-dismissal";
 import type { DrawnGauge } from "./drawn";
 import { bandIndex, extentWords, position, toneOf } from "./scale";
 import type { GaugeTone } from "./scale";
@@ -331,26 +333,32 @@ export const MetaLine = ({
 };
 
 interface Reading {
+  bar: HTMLButtonElement;
   index: number;
-  anchor: CSSProperties;
 }
 
-/** Tooltip placement: edge bands hold to their edge of the bar, middle bands centre. */
-const anchorFor = (bar: HTMLElement, index: number, count: number) => {
-  const box = bar.getBoundingClientRect();
+const readingPlacement = ({ bar, index }: Reading, count: number) => {
+  // Edge bands align to the whole bar; interior bands use their own rectangle.
   const centre = (index + 0.5) / count;
-  const top = box.bottom + 8;
   if (centre < 0.3) {
-    return { top, left: box.left };
+    return { anchor: bar, align: "start" } as const;
   }
   if (centre > 0.7) {
-    return { top, right: window.innerWidth - box.right };
+    return { anchor: bar, align: "end" } as const;
   }
-  return {
-    top,
-    left: box.left + centre * box.width,
-    transform: "translateX(-50%)",
+  const anchor = {
+    getBoundingClientRect: () => {
+      const box = bar.getBoundingClientRect();
+      const width = box.width / count;
+      return {
+        x: box.left + index * width,
+        y: box.top,
+        width,
+        height: box.height,
+      };
+    },
   };
+  return { anchor, align: "center" } as const;
 };
 
 /** The tooltip's line for the current band: "Now 112", or "Now" for a category. */
@@ -369,8 +377,7 @@ const nowWordsFor = (
 /**
  * Hover, tap, or focus a gauge's bar to read the band under the pointer: its
  * words, its extent, and the value when it is the current band. The tooltip
- * is portalled and fixed to the viewport, so a narrow tile's overflow never
- * clips it, and it floats outside layout, so the card never changes height.
+ * floats in the top layer so a narrow tile never clips it or changes height.
  * The arrow keys step through the bands; Escape closes.
  */
 export const Probe = ({
@@ -383,37 +390,16 @@ export const Probe = ({
   children: ReactNode;
 }) => {
   const [reading, setReading] = useState<Reading>();
-  const bar = useRef<HTMLButtonElement>(null);
   const { scale, data, index: current } = drawn;
   const count = scale?.bands.length ?? 0;
   const format: NumericFormat | undefined = data?.format;
-  const open = reading !== undefined;
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const close = () => setReading(undefined);
-    const outside = (event: Event) => {
-      if (!bar.current?.contains(event.target as Node)) {
-        close();
-      }
-    };
-    // A tap elsewhere, or a scroll, closes a touch reading that has no pointer leave.
-    document.addEventListener("pointerdown", outside);
-    window.addEventListener("scroll", close, true);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      window.removeEventListener("scroll", close, true);
-    };
-  }, [open]);
+  const probed = reading && reading.index < count ? reading : undefined;
+  const onOpenChange = useProbeDismissal(probed?.bar, () =>
+    setReading(undefined)
+  );
   if (!scale || !format || !data) {
     return children;
   }
-  const show = (index: number) => {
-    if (bar.current) {
-      setReading({ index, anchor: anchorFor(bar.current, index, count) });
-    }
-  };
   const under = (event: PointerEvent<HTMLButtonElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
     const share = (event.clientX - box.left) / box.width;
@@ -423,29 +409,24 @@ export const Probe = ({
     const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
     if (step !== undefined) {
       event.preventDefault();
-      const from = reading?.index ?? current ?? (step > 0 ? -1 : count);
-      show(Math.min(count - 1, Math.max(0, from + step)));
-    } else if (event.key === "Escape" && open) {
-      event.stopPropagation();
-      setReading(undefined);
+      const from = probed?.index ?? current ?? (step > 0 ? -1 : count);
+      setReading({
+        bar: event.currentTarget,
+        index: Math.min(count - 1, Math.max(0, from + step)),
+      });
     }
   };
-  // A refresh can bring a shorter scale; a band that no longer exists closes the reading.
-  const probed =
-    reading !== undefined && reading.index < count ? reading.index : undefined;
-  const band = probed === undefined ? undefined : scale.bands[probed];
-  const isCurrent = probed !== undefined && probed === current;
+  const band = probed && scale.bands[probed.index];
+  const isCurrent = probed && probed.index === current;
   const dimmed = drawn.status.value === "dimmed";
-  const extent = probed === undefined ? "" : extentWords(scale, probed, format);
+  const extent = probed ? extentWords(scale, probed.index, format) : "";
   const nowWords = isCurrent
     ? nowWordsFor(drawn, scale.kind, dimmed)
     : undefined;
   return (
     <>
-      <button
-        ref={bar}
-        type="button"
-        data-slot="gauge-probe"
+      <UnstyledButton
+        data-gauge-probe
         aria-label={`${drawn.name} scale. Use the arrow keys to read each band.`}
         className={cn(
           "relative block w-full cursor-default rounded-xs text-start",
@@ -453,7 +434,7 @@ export const Probe = ({
         )}
         onPointerMove={(event) => {
           if (event.pointerType !== "touch") {
-            show(under(event));
+            setReading({ bar: event.currentTarget, index: under(event) });
           }
         }}
         onPointerLeave={(event) => {
@@ -463,7 +444,7 @@ export const Probe = ({
         }}
         onPointerUp={(event) => {
           if (event.pointerType === "touch") {
-            show(under(event));
+            setReading({ bar: event.currentTarget, index: under(event) });
           }
         }}
         onBlur={() => setReading(undefined)}
@@ -477,33 +458,38 @@ export const Probe = ({
             aria-hidden="true"
             className="border-gray-7 pointer-events-none absolute -inset-y-1 rounded-xs border"
             style={{
-              left: `calc(${(probed / count) * 100}% - 2px)`,
+              left: `calc(${(probed.index / count) * 100}% - 2px)`,
               width: `calc(${100 / count}% + 2px)`,
             }}
           />
         )}
-      </button>
+      </UnstyledButton>
       <output className="sr-only">
         {band ? [band.words, extent, nowWords].filter(Boolean).join(", ") : ""}
       </output>
-      {band &&
-        reading &&
-        createPortal(
-          <span
-            aria-hidden="true"
-            data-slot="gauge-tooltip"
-            style={{ position: "fixed", ...reading.anchor }}
-            className="bg-popover border-gray-4 text-label pointer-events-none z-50 grid min-w-36 gap-0.5 rounded-md border px-3 py-2 whitespace-nowrap shadow-[0_18px_60px_#0008]"
-          >
-            <span className="text-foreground flex items-center gap-1.5 font-medium">
-              <StatusDot tone={toneOf(band)} />
-              {band.words}
+      <Tooltip open={Boolean(band)} onOpenChange={onOpenChange}>
+        <TooltipContent
+          {...(probed && readingPlacement(probed, count))}
+          side="bottom"
+          sideOffset={8}
+          aria-hidden="true"
+          className="pointer-events-none m-0 overflow-visible border-0 bg-transparent p-0"
+        >
+          {band && (
+            <span
+              data-slot="gauge-tooltip"
+              className="bg-popover border-gray-4 text-label grid min-w-36 gap-0.5 rounded-md border px-3 py-2 whitespace-nowrap shadow-[0_18px_60px_#0008]"
+            >
+              <span className="text-foreground flex items-center gap-1.5 font-medium">
+                <StatusDot tone={toneOf(band)} />
+                {band.words}
+              </span>
+              <span className="text-muted-foreground">{extent}</span>
+              {nowWords && <span className="text-gray-9">{nowWords}</span>}
             </span>
-            <span className="text-muted-foreground">{extent}</span>
-            {nowWords && <span className="text-gray-9">{nowWords}</span>}
-          </span>,
-          document.body
-        )}
+          )}
+        </TooltipContent>
+      </Tooltip>
     </>
   );
 };

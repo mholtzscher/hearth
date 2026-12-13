@@ -153,10 +153,12 @@ const CanvasErrorNotice = ({
       {error}
       {draft?.base && (
         <Button
-          className="m-1.5"
+          className="m-1.5 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
           variant="outline"
           size="touch"
           disabled={saving}
+          focusableWhenDisabled={saving}
+          tabIndex={saving ? -1 : undefined}
           onClick={onReload}
         >
           Reload saved version
@@ -164,10 +166,12 @@ const CanvasErrorNotice = ({
       )}
       {view?.status === "supported" && (
         <Button
-          className="m-1.5"
+          className="m-1.5 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
           variant="outline"
           size="touch"
           disabled={saving || !editorValid}
+          focusableWhenDisabled={saving}
+          tabIndex={saving ? -1 : undefined}
           onClick={onSaveNew}
         >
           Save as new
@@ -210,15 +214,13 @@ const CanvasEditor = ({
     return null;
   }
   return (
-    <Card asChild className="mb-5">
-      <fieldset disabled={saving}>
-        <ViewEditor
-          key={`${editorEpoch}:${draft.origin_artifact_id ?? ""}:${draft.base?.dashboard_id ?? ""}`}
-          definition={view.definition}
-          onChange={handleDefinitionChange}
-          onValidityChange={handleValidityChange}
-        />
-      </fieldset>
+    <Card render={<fieldset disabled={saving} />} className="mb-5">
+      <ViewEditor
+        key={`${editorEpoch}:${draft.origin_artifact_id ?? ""}:${draft.base?.dashboard_id ?? ""}`}
+        definition={view.definition}
+        onChange={handleDefinitionChange}
+        onValidityChange={handleValidityChange}
+      />
     </Card>
   );
 };
@@ -263,7 +265,7 @@ export const Canvas = ({
     }
     return canvas.current;
   }, []);
-  useModalFocus(canvas, expanded, () => setExpanded(false), true, expandButton);
+  useModalFocus(canvas, expanded, () => setExpanded(false), expandButton);
   const openDashboard = useEffectEvent(
     (dashboardId: string, _backendVersion: number) => {
       workspace.openDashboard(dashboardId);
@@ -289,15 +291,9 @@ export const Canvas = ({
   const saveVisible = unsaved || !workspace.editorValid;
   const wide = expanded || page;
   const surface = surfaceClass({ page, conversation, active, expanded, slide });
-  const handleReload = () => {
-    workspace.reload();
-  };
-  const handleSave = () => {
-    workspace.save();
-  };
-  const handleSaveNew = () => {
-    workspace.save(true);
-  };
+  const handleReload = () => workspace.reload();
+  const handleSave = () => workspace.save();
+  const handleSaveNew = () => workspace.save(true);
   const handleDiscard = async () => {
     await workspace.discard();
     canvas.current?.focus();

@@ -196,52 +196,52 @@ export const DataCard = ({
   const titleId = useId();
   return (
     <Card
-      asChild
+      render={
+        <article
+          data-on={on || undefined}
+          data-reduced-motion={reducedMotion}
+          aria-labelledby={titleId}
+          onClickCapture={onClickCapture}
+        />
+      }
       className={cn("relative flex flex-col gap-3 overflow-hidden", className)}
     >
-      <article
-        data-on={on || undefined}
-        data-reduced-motion={reducedMotion}
-        aria-labelledby={titleId}
-        onClickCapture={onClickCapture}
+      <header
+        data-slot="card-header"
+        className="flex flex-wrap items-baseline gap-x-2 gap-y-1"
       >
-        <header
-          data-slot="card-header"
-          className="flex flex-wrap items-baseline gap-x-2 gap-y-1"
-        >
-          <Title
-            id={titleId}
-            data-slot="card-title"
-            className={cn(
-              "text-label text-foreground min-w-0 font-medium [overflow-wrap:anywhere]",
-              classNames?.title
-            )}
-          >
-            {title}
-          </Title>
-          {unit && (
-            <span
-              data-slot="card-unit"
-              className="text-label text-muted-foreground"
-            >
-              {unit}
-            </span>
+        <Title
+          id={titleId}
+          data-slot="card-title"
+          className={cn(
+            "text-label text-foreground min-w-0 font-medium [overflow-wrap:anywhere]",
+            classNames?.title
           )}
-          <StatusList entries={status} className="ms-auto justify-end" />
-        </header>
-        <div data-slot="card-body" className={cn("min-w-0", classNames?.body)}>
-          {children}
-        </div>
-        <DataCardFooter
-          classNames={classNames}
-          compactTimeLabel={compactTimeLabel}
-          observedAt={observedAt}
-          observedLabel={observedLabel}
-          sources={sources}
-          sourceExtra={sourceExtra}
-          title={title}
-        />
-      </article>
+        >
+          {title}
+        </Title>
+        {unit && (
+          <span
+            data-slot="card-unit"
+            className="text-label text-muted-foreground"
+          >
+            {unit}
+          </span>
+        )}
+        <StatusList entries={status} className="ms-auto justify-end" />
+      </header>
+      <div data-slot="card-body" className={cn("min-w-0", classNames?.body)}>
+        {children}
+      </div>
+      <DataCardFooter
+        classNames={classNames}
+        compactTimeLabel={compactTimeLabel}
+        observedAt={observedAt}
+        observedLabel={observedLabel}
+        sources={sources}
+        sourceExtra={sourceExtra}
+        title={title}
+      />
     </Card>
   );
 };

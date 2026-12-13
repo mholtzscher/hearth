@@ -59,11 +59,8 @@ const retainStoredIds = (
 };
 
 /**
- * assistant-ui keys each message by its id. A sent prompt and its reply keep
- * their in-flight ids after the stored history replaces them, so the same
- * components stay mounted: an inline view does not reload, and arrival motion
- * finishes instead of restarting or snapping. Once stored, the row id keeps
- * that alias until the conversation changes.
+ * A sent prompt and its reply keep their in-flight ids after the stored
+ * history replaces them. Inline views stay mounted and arrivals finish.
  */
 export const useTurnMessageIds = (
   key: string,

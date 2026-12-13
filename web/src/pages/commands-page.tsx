@@ -19,9 +19,9 @@ import { Input } from "../components/input.tsx";
 import { Label } from "../components/label.tsx";
 import { linkClass } from "../components/link-styles.ts";
 import { MonoId } from "../components/mono-id.tsx";
-import { NativeSelect } from "../components/native-select.tsx";
 import { PageHeader } from "../components/page-header.tsx";
 import { RawJson } from "../components/raw-json.tsx";
+import { Select } from "../components/select.tsx";
 import { StatusChip } from "../components/status-chip.tsx";
 import {
   Table,
@@ -80,6 +80,11 @@ const STATUS_OPTIONS = [
   "internal_failure",
   "interrupted",
 ] as const;
+
+const STATUS_FILTER_OPTIONS = [
+  { value: "", label: "all statuses" },
+  ...STATUS_OPTIONS.map((value) => ({ value, label: value })),
+];
 
 const command = z.looseObject({
   id: z.string(),
@@ -385,22 +390,16 @@ const CommandHistory = () => {
         </div>
         <div className="grid gap-1.5">
           <Label htmlFor="cmd-status-filter">Status filter</Label>
-          <NativeSelect
+          <Select
             id="cmd-status-filter"
             value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value);
+            options={STATUS_FILTER_OPTIONS}
+            onValueChange={(status) => {
+              setStatusFilter(status ?? "");
               setCursor(undefined);
               setListNonce((n) => n + 1);
             }}
-          >
-            <option value="">all statuses</option>
-            {STATUS_OPTIONS.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </NativeSelect>
+          />
         </div>
         <Button size="default" variant="outline" onClick={applyFilters}>
           Apply

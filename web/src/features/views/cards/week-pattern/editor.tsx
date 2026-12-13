@@ -1,8 +1,8 @@
 import type { z } from "zod";
 
-import { NativeSelect } from "../../../../components/native-select";
+import { Select } from "../../../../components/select";
 import { stateFields } from "../../bindings/state-fields";
-import { EditorLabel } from "../../editor/editor-label";
+import { EditorField } from "../../editor/editor-label";
 import { TextField } from "../../editor/text-field";
 import { WordsEditor } from "../state/editor";
 import { weekPatternSchema } from "./schema";
@@ -20,26 +20,25 @@ export const WeekPatternEditor = ({
   return (
     <>
       {fields.length > 1 && (
-        <EditorLabel>
-          State field
-          <NativeSelect
+        <EditorField label="State field">
+          <Select
             size="auto"
             value={value.source.field ?? ""}
-            onChange={(event) =>
-              onChange({
-                ...value,
-                source: { ...value.source, field: event.target.value },
-                words: undefined,
-              })
-            }
-          >
-            {fields.map(([path]) => (
-              <option key={path} value={path}>
-                {path || "State root"}
-              </option>
-            ))}
-          </NativeSelect>
-        </EditorLabel>
+            options={fields.map(([path]) => ({
+              value: path,
+              label: path || "State root",
+            }))}
+            onValueChange={(field) => {
+              if (field !== null) {
+                onChange({
+                  ...value,
+                  source: { ...value.source, field },
+                  words: undefined,
+                });
+              }
+            }}
+          />
+        </EditorField>
       )}
       <TextField
         label="Label"

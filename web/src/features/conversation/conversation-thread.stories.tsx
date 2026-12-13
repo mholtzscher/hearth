@@ -43,13 +43,17 @@ const meta = {
       openId: null,
       visible: true,
       threadKey: "story-conversation",
-      messageCount: 0,
+      replies: [],
+      questions: new Map(),
+      messageId: fn(),
       canvasOpen: false,
       hidden: false,
     },
     composer: {
       // FixtureConversationThread attaches its own ref.
       prompt: { current: null },
+      onSend: fn(),
+      sendBlocked: false,
       automationName: undefined,
       viewTitle: undefined,
       onShow: fn(),
@@ -190,6 +194,61 @@ export const ReadingOlderMessages: Story = {
     await expect(getComputedStyle(jump).backgroundColor).toBe(
       "rgb(12, 12, 12)"
     );
+  },
+};
+
+export const FollowingStream: Story = {
+  parameters: { conversation: { history: conversationHistory("long") } },
+  play: async (context) => {
+    const { canvas, userEvent } = context;
+    const log = canvas.getByRole("log");
+    const distance = () => log.scrollHeight - log.scrollTop - log.clientHeight;
+    const conversation = conversationOf(context);
+    const script = fixtureTurn("view-ready", conversationHistory("long"), {
+      text: prompt,
+    });
+    const outcome = outcomeOf(script);
+    await ask(context);
+    await waitFor(() => expect(distance()).toBeLessThanOrEqual(1));
+    log.scrollTo({ top: 0, behavior: "instant" });
+    const jump = await canvas.findByRole("button", { name: "Jump to latest" });
+    conversation.apply(script.events);
+    await canvas.findByRole("heading", { name: "Preparing a view" });
+    await expect(log.scrollTop).toBe(0);
+    await userEvent.click(jump);
+    await waitFor(() => expect(distance()).toBeLessThanOrEqual(1));
+    conversation.apply(outcome.results);
+    const ready = await canvas.findByRole("heading", {
+      name: "Morning overview",
+    });
+    await waitFor(() => expect(ready).toBeVisible());
+    await waitFor(() => expect(distance()).toBeLessThanOrEqual(1));
+    conversation.commit(outcome.history);
+    await waitFor(() =>
+      expect(
+        canvas.queryByText("Looking through your home…")
+      ).not.toBeInTheDocument()
+    );
+    await expect(ready).toBeInTheDocument();
+    await waitFor(() => expect(distance()).toBeLessThanOrEqual(1));
+  },
+};
+
+export const KeyboardSend: Story = {
+  play: async (context) => {
+    const { canvas, userEvent } = context;
+    const input = canvas.getByRole("textbox", { name: "Ask Hearth" });
+    await userEvent.type(input, "Check rooms:");
+    await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+    await userEvent.paste("Kitchen and Hall");
+    const text = "Check rooms:\nKitchen and Hall";
+    await expect(input).toHaveValue(text);
+    await userEvent.keyboard("{Enter}{Enter}");
+    const conversation = conversationOf(context);
+    await expect(conversation.getSnapshot().optimistic?.text).toBe(text);
+    await expect(input).toHaveFocus();
+    await expect(input).toHaveAttribute("readonly");
+    await expect(input).toHaveValue("");
   },
 };
 
@@ -345,26 +404,50 @@ export const MotionOpenedConversation: Story = {
   },
 };
 
+const stubClipboard = (writeText: Clipboard["writeText"]) => {
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  return () => {
+    if (clipboard) {
+      Object.defineProperty(navigator, "clipboard", clipboard);
+    } else {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  };
+};
+
+export const CopyRetry: Story = {
+  parameters: loaded,
+  beforeEach() {
+    const writeText = fn(() => Promise.resolve()).mockRejectedValueOnce(
+      new Error("Clipboard blocked")
+    );
+    return stubClipboard(writeText);
+  },
+  play: async ({ canvas, userEvent }) => {
+    const copy = await canvas.findByRole("button", { name: "Copy response" });
+    await userEvent.click(copy);
+    const retry = await canvas.findByRole("button", {
+      name: "Copy failed · Retry",
+    });
+    await expect(retry).toHaveFocus();
+    await expect(retry).toHaveTextContent("Copy failed · Retry");
+    await userEvent.keyboard("{Enter}");
+    await expect(
+      await canvas.findByRole("button", { name: "Response copied" })
+    ).toBe(copy);
+  },
+};
+
 /** Copy confirms with the check growing in as the copy icon shrinks out. */
 export const MotionCopy: Story = {
   name: "Motion · Copy",
   tags: ["motion"],
   parameters: loaded,
-  // The test browser grants no clipboard access; the story checks the confirmation only.
-  beforeEach() {
-    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText: () => Promise.resolve() },
-    });
-    return () => {
-      if (clipboard) {
-        Object.defineProperty(navigator, "clipboard", clipboard);
-      } else {
-        Reflect.deleteProperty(navigator, "clipboard");
-      }
-    };
-  },
+  beforeEach: () => stubClipboard(() => Promise.resolve()),
   play: async ({ canvas, userEvent }) => {
     await canvas.findByText(conversationReply);
     const copy = await canvas.findByRole("button", { name: "Copy response" });
@@ -428,7 +511,7 @@ export const MotionWorking: Story = {
   },
 };
 
-/** A pending tool's dashed icon turns while the reply runs, and the activity grows open. */
+/** A pending tool's dashed icon turns while the reply runs, and the activity opens. */
 export const MotionToolActivity: Story = {
   name: "Motion · Tool activity",
   tags: ["motion"],
@@ -437,12 +520,12 @@ export const MotionToolActivity: Story = {
     const summary = await context.canvas.findByText(
       "Used 1 tool · 1 pending or unknown"
     );
-    const group = summary.closest("details");
-    await expect(
-      animationNames(group?.querySelector("summary svg"))
-    ).toStrictEqual(prefersReducedMotion() ? [] : ["motion-turn"]);
+    const group = summary.closest("button");
+    await expect(animationNames(group?.querySelector("svg"))).toStrictEqual(
+      prefersReducedMotion() ? [] : ["motion-turn"]
+    );
     await context.userEvent.click(summary);
-    await expect(group).toHaveAttribute("open");
+    await expect(group).toHaveAttribute("aria-expanded", "true");
     await waitFor(() =>
       expect(
         context.canvas.getByText("get_entity · outcome unknown or pending")
@@ -461,7 +544,7 @@ export const MotionToolComplete: Story = {
       "Used 1 tool · 1 pending or unknown"
     );
     const pendingIcon = waiting
-      .closest("summary")
+      .closest("button")
       ?.querySelector('[data-slot="tool-pending-icon"]');
     await waitFor(() => expect(pendingIcon).toBeVisible());
     conversationOf(context).apply(outcomeOf(script).results);
@@ -470,7 +553,7 @@ export const MotionToolComplete: Story = {
     });
     const reduced = prefersReducedMotion();
     const completeIcon = summary
-      .closest("summary")
+      .closest("button")
       ?.querySelector('[data-slot="tool-complete-icon"]');
     await expect(animationNames(completeIcon)).toContain(
       reduced ? "motion-fade" : "motion-draw"

@@ -7,6 +7,13 @@ const meta = {
   component: Badge,
   tags: ["ai-generated"],
   args: { children: "Available" },
+  parameters: {
+    docs: {
+      description: {
+        component: "A short status label rendered as a non-interactive span.",
+      },
+    },
+  },
 } satisfies Meta<typeof Badge>;
 export default meta;
 type Story = StoryObj<typeof meta>;

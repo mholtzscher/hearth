@@ -1,6 +1,9 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { PlusIcon } from "lucide-react";
-import { expect, fn, waitFor } from "storybook/test";
+import { createRef } from "react";
+import type { MouseEvent } from "react";
+import { Link, Route, Routes } from "react-router-dom";
+import { expect, fn, waitFor, within } from "storybook/test";
 
 import { expectNoHorizontalOverflow } from "../../.storybook/play.ts";
 import { Button } from "./button.tsx";
@@ -244,17 +247,111 @@ export const KeyboardActivation: Story = {
   },
 };
 
-export const AsChild: Story = {
-  args: {
-    asChild: true,
-    variant: "outline",
-    children: <a href="#button-details">Open details</a>,
-  },
-  play: async ({ canvas, userEvent }) => {
+export const RouterLink: Story = {
+  play: async ({ mount, userEvent }) => {
+    const ref = createRef<HTMLAnchorElement>();
+    const onClick = fn().mockImplementationOnce(
+      (event: MouseEvent<HTMLElement>) => {
+        event.preventDefault();
+      }
+    );
+    const canvas = await mount(
+      <Routes>
+        <Route
+          path="/"
+          element={
+            <Button
+              size="touch"
+              variant="outline"
+              onClick={onClick}
+              render={<Link ref={ref} to="/details" />}
+            >
+              Open details
+            </Button>
+          }
+        />
+        <Route path="/details" element={<h2>Dashboard details</h2>} />
+      </Routes>
+    );
     const link = canvas.getByRole("link", { name: "Open details" });
-    await expect(link).toHaveAttribute("href", "#button-details");
+    await expect(canvas.queryByRole("button")).not.toBeInTheDocument();
+    await expect(link).toBe(ref.current);
+    await expect(link).toHaveAttribute("href", "/details");
+    await expect(link).toHaveAttribute("data-variant", "outline");
+    await expect(getComputedStyle(link).height).toBe("44px");
     await userEvent.tab();
     await expect(link).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect(onClick).toHaveBeenCalledTimes(1);
+    await expect(link).toHaveFocus();
+    await userEvent.click(link);
+    await expect(
+      await canvas.findByRole("heading", { name: "Dashboard details" })
+    ).toBeVisible();
+  },
+};
+
+export const ExplicitSubmit: Story = {
+  play: async ({ mount, userEvent }) => {
+    const submit = fn();
+    const canvas = await mount(
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
+      >
+        <Button variant="outline">Preview</Button>
+        <Button type="submit">Save dashboard</Button>
+      </form>
+    );
+    await userEvent.click(canvas.getByRole("button", { name: "Preview" }));
+    await expect(submit).not.toHaveBeenCalled();
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Save dashboard" })
+    );
+    await expect(submit).toHaveBeenCalledTimes(1);
+  },
+};
+
+export const PendingAndRetry: Story = {
+  play: async ({ mount, userEvent, canvasElement }) => {
+    const request = Promise.withResolvers<undefined>();
+    const save = fn(() => Promise.resolve()).mockReturnValueOnce(
+      request.promise
+    );
+    const canvas = await mount(
+      <Button onClick={save}>
+        {({ error }) => (error ? "Retry save" : "Save dashboard")}
+      </Button>
+    );
+    const button = canvas.getByRole("button", { name: "Save dashboard" });
+    const body = within(canvasElement.ownerDocument.body);
+    await userEvent.click(button);
+    await expect(button).toHaveFocus();
+    await expect(button).toHaveAttribute("aria-busy", "true");
+    await expect(button).toHaveAttribute("aria-disabled", "true");
+    await expect(body.queryByText("Loading")).not.toBeInTheDocument();
+    await userEvent.keyboard("{Enter} ");
+    await userEvent.click(button);
+    await expect(save).toHaveBeenCalledTimes(1);
+    const announcement = await body.findByText(
+      "Loading",
+      {},
+      { timeout: 2500 }
+    );
+    await expect(
+      announcement.closest('[aria-live="polite"], [role="status"]')
+    ).not.toBeNull();
+    await expect(button).toHaveFocus();
+    request.reject(new Error("Save failed"));
+    await canvas.findByRole("button", { name: "Retry save" });
+    await expect(button).not.toHaveAttribute("aria-busy", "true");
+    await expect(button).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect(save).toHaveBeenCalledTimes(2);
+    await expect(button).toHaveAccessibleName("Save dashboard");
+    await expect(button).not.toHaveAttribute("aria-disabled", "true");
   },
 };
 

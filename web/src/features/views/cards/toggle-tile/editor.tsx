@@ -1,6 +1,6 @@
 import type { z } from "zod";
 
-import { NativeSelect } from "../../../../components/native-select";
+import { Select } from "../../../../components/select";
 import { stateBindingSchema } from "../../bindings/schema";
 import {
   isQuantityField,
@@ -8,7 +8,7 @@ import {
   stateFields,
 } from "../../bindings/state-fields";
 import type { EntitySource, SeriesWindow } from "../../bindings/types";
-import { EditorLabel } from "../../editor/editor-label";
+import { EditorField } from "../../editor/editor-label";
 import { TextField } from "../../editor/text-field";
 import type { SensorChoice } from "../time-series/editor";
 import { toggleTileSchema } from "./schema";
@@ -64,28 +64,22 @@ export const ToggleTileEditor = ({
     : "";
   const { metric } = value;
   const detail = metric?.detail;
-  const options = (existing?: EntitySource) => (
-    <>
-      <option value="">None</option>
-      {existing &&
-        !candidates.some(
-          (candidate) => sourceKey(candidate.source) === sourceKey(existing)
-        ) && (
-          <option value={sourceKey(existing)}>
-            Existing source · {existing.entity_id}
-            {existing.field}
-          </option>
-        )}
-      {candidates.map((candidate) => (
-        <option
-          key={sourceKey(candidate.source)}
-          value={sourceKey(candidate.source)}
-        >
-          {candidate.label}
-        </option>
-      ))}
-    </>
-  );
+  const options = (existing?: EntitySource) => {
+    const readings = candidates.map(({ source, label }) => ({
+      value: sourceKey(source),
+      label,
+    }));
+    if (
+      existing &&
+      !readings.some((reading) => reading.value === sourceKey(existing))
+    ) {
+      readings.unshift({
+        value: sourceKey(existing),
+        label: `Existing source · ${existing.entity_id}${existing.field ?? ""}`,
+      });
+    }
+    return [{ value: "", label: "None" }, ...readings];
+  };
   return (
     <>
       <TextField
@@ -100,18 +94,17 @@ export const ToggleTileEditor = ({
         The tile switches this power Entity. Its reading and surface show
         observed State.
       </p>
-      <EditorLabel>
-        Sparkline source
-        <NativeSelect
+      <EditorField label="Sparkline source">
+        <Select
           size="auto"
           value={metricKey}
-          onChange={(event) => {
-            if (!event.target.value) {
+          onValueChange={(selection) => {
+            if (!selection) {
               onChange({ ...value, metric: undefined });
               return;
             }
             const selected = candidates.find(
-              (candidate) => sourceKey(candidate.source) === event.target.value
+              (candidate) => sourceKey(candidate.source) === selection
             );
             if (selected) {
               onChange({
@@ -124,10 +117,9 @@ export const ToggleTileEditor = ({
               });
             }
           }}
-        >
-          {options(value.metric?.source)}
-        </NativeSelect>
-      </EditorLabel>
+          options={options(metric?.source)}
+        />
+      </EditorField>
       <p>
         Choose a numeric field from the same Device. The displayed value and
         sparkline always share this source; nothing changes automatically on
@@ -141,34 +133,35 @@ export const ToggleTileEditor = ({
       )}
       {metric && (
         <>
-          <EditorLabel>
-            Sparkline window
-            <NativeSelect
+          <EditorField label="Sparkline window">
+            <Select
               size="auto"
               value={metric.window}
-              onChange={(event) =>
-                onChange({
-                  ...value,
-                  metric: {
-                    ...metric,
-                    window: event.target.value as SeriesWindow,
-                  },
-                })
-              }
-            >
-              <option value="1h">Last hour</option>
-              <option value="6h">Last 6 hours</option>
-              <option value="24h">Last 24 hours</option>
-              <option value="7d">Last 7 days</option>
-            </NativeSelect>
-          </EditorLabel>
-          <EditorLabel>
-            Additional reading
-            <NativeSelect
+              onValueChange={(selection) => {
+                if (selection !== null) {
+                  onChange({
+                    ...value,
+                    metric: {
+                      ...metric,
+                      window: selection as SeriesWindow,
+                    },
+                  });
+                }
+              }}
+              options={[
+                { value: "1h", label: "Last hour" },
+                { value: "6h", label: "Last 6 hours" },
+                { value: "24h", label: "Last 24 hours" },
+                { value: "7d", label: "Last 7 days" },
+              ]}
+            />
+          </EditorField>
+          <EditorField label="Additional reading">
+            <Select
               size="auto"
               value={detailKey}
-              onChange={(event) => {
-                if (!event.target.value) {
+              onValueChange={(selection) => {
+                if (!selection) {
                   onChange({
                     ...value,
                     metric: { ...metric, detail: undefined },
@@ -176,8 +169,7 @@ export const ToggleTileEditor = ({
                   return;
                 }
                 const selected = candidates.find(
-                  (candidate) =>
-                    sourceKey(candidate.source) === event.target.value
+                  (candidate) => sourceKey(candidate.source) === selection
                 );
                 if (selected) {
                   onChange({
@@ -192,10 +184,9 @@ export const ToggleTileEditor = ({
                   });
                 }
               }}
-            >
-              {options(detail?.source)}
-            </NativeSelect>
-          </EditorLabel>
+              options={options(detail?.source)}
+            />
+          </EditorField>
           {detail && (
             <TextField
               label="Additional reading label"

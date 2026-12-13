@@ -3,7 +3,12 @@ import { z } from "zod";
 
 import { apiFetch, useBaseUrlVersion } from "../../../api/client";
 import { Button } from "../../../components/button";
-import { NativeSelect } from "../../../components/native-select";
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "../../../components/collapsible";
+import { Select } from "../../../components/select";
 import { quantitySchema } from "../bindings/quantity";
 import { fieldTypes } from "../bindings/state-fields";
 import { AirPurifierEditor } from "../cards/air-purifier/editor";
@@ -38,7 +43,7 @@ import { definitionSchema } from "../catalog";
 import type { ViewDefinition, ViewElement } from "../catalog";
 import { parseDefinition } from "../catalog/compatibility";
 import { gridSchema } from "../layout/schema";
-import { EditorLabel } from "./editor-label";
+import { EditorField } from "./editor-label";
 import { TextField } from "./text-field";
 
 const entityPage = z.object({
@@ -423,28 +428,26 @@ const ElementEditor = ({
   if (node.type === "Grid") {
     return (
       <>
-        <EditorLabel>
-          Columns
-          <NativeSelect
+        <EditorField label="Columns">
+          <Select
             size="auto"
-            value={node.props.columns}
-            onChange={(event) =>
-              onChange({
-                ...node,
-                props: {
-                  columns: gridSchema.shape.columns.parse(
-                    Number(event.target.value)
-                  ),
-                },
-              })
-            }
-          >
-            <option>1</option>
-            <option>2</option>
-            <option>3</option>
-            <option>4</option>
-          </NativeSelect>
-        </EditorLabel>
+            value={String(node.props.columns)}
+            options={["1", "2", "3", "4"].map((value) => ({
+              value,
+              label: value,
+            }))}
+            onValueChange={(value) => {
+              if (value !== null) {
+                onChange({
+                  ...node,
+                  props: {
+                    columns: gridSchema.shape.columns.parse(Number(value)),
+                  },
+                });
+              }
+            }}
+          />
+        </EditorField>
         <LayoutChildren node={node} onChange={onChange} />
       </>
     );
@@ -588,19 +591,21 @@ export const ViewEditor = ({
         errorMessage="Use 1–80 characters for the dashboard title."
       />
       {Object.entries(working.spec.elements).map(([key, node]) => (
-        <details key={key} className="border-border border-t pt-2">
-          <summary className="min-h-11 cursor-pointer content-center">
-            {node.type} · {key}
+        <Collapsible key={key} className="border-border border-t pt-2">
+          <CollapsibleTrigger className="min-h-11 cursor-pointer content-center">
+            {node.type} · {key}{" "}
             {invalidNodes.has(key) && (
-              <span className="text-destructive"> · Fix invalid fields</span>
+              <span className="text-destructive">· Fix invalid fields</span>
             )}
-          </summary>
-          <ElementEditor
-            node={node}
-            choices={choices}
-            onChange={(value) => element(key, value)}
-          />
-        </details>
+          </CollapsibleTrigger>
+          <CollapsiblePanel keepMounted hiddenUntilFound>
+            <ElementEditor
+              node={node}
+              choices={choices}
+              onChange={(value) => element(key, value)}
+            />
+          </CollapsiblePanel>
+        </Collapsible>
       ))}
     </div>
   );

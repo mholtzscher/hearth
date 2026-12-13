@@ -143,16 +143,14 @@ describe(BoundThermostat, () => {
       detail: detail(),
       inside: screen.getByText("Inside").parentElement?.textContent,
       humidity: screen.getByText("Humidity").parentElement?.textContent,
-      mode: screen.getByRole<HTMLSelectElement>("combobox", { name: "Mode" })
-        .value,
-      fan: screen.getByRole<HTMLSelectElement>("combobox", { name: "Fan" })
-        .value,
+      mode: screen.getByRole("combobox", { name: "Mode" }).textContent,
+      fan: screen.getByRole("combobox", { name: "Fan" }).textContent,
     }).toStrictEqual({
       targets: ["Heat to69.8°", "Cool to76°"],
       detail: "Heat & cool · Heating",
       inside: "Inside68.0°F",
       humidity: "Humidity54%",
-      mode: "heat_cool",
+      mode: "Heat & cool",
       fan: "Automatic",
     });
   });
@@ -289,9 +287,9 @@ describe(BoundThermostat, () => {
   it("shows the requested mode's targets while the mode Command is pending", async () => {
     const api = core({ state: heatCool });
     await mount();
-    fireEvent.change(screen.getByRole("combobox", { name: "Mode" }), {
-      target: { value: "cool" },
-    });
+    fireEvent.click(screen.getByRole("combobox", { name: "Mode" }));
+    await flush();
+    fireEvent.click(screen.getByRole("option", { name: "Cool" }));
     await flush();
     expect(api.posts).toStrictEqual([command("set_mode", { mode: "cool" })]);
     expect(targets()).toStrictEqual(["Cool to76°"]);
@@ -299,12 +297,29 @@ describe(BoundThermostat, () => {
     expect(screen.getByText("Switching to Cool…").textContent).toBeTruthy();
   });
 
+  it("shows a missing fan mode as a disabled Unknown choice", async () => {
+    const api = core({ state: { ...heatCool, fan_mode: undefined } });
+    await mount();
+    const fan = screen.getByRole("combobox", { name: "Fan" });
+    expect(fan.textContent).toBe("Unknown");
+    fireEvent.click(fan);
+    await flush();
+    const unknown = screen.getByRole("option", {
+      name: "Unknown",
+      selected: true,
+    });
+    expect(unknown.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(unknown);
+    await flush();
+    expect(api.posts).toHaveLength(0);
+  });
+
   it("sends the exact advertised fan choice", async () => {
     const api = core({ state: heatCool });
     await mount();
-    fireEvent.change(screen.getByRole("combobox", { name: "Fan" }), {
-      target: { value: "Speed 1" },
-    });
+    fireEvent.click(screen.getByRole("combobox", { name: "Fan" }));
+    await flush();
+    fireEvent.click(screen.getByRole("option", { name: "Speed 1" }));
     await flush();
     expect(api.posts).toStrictEqual([
       command("set_fan_mode", { fan_mode: "Speed 1" }),

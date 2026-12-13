@@ -6,7 +6,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { StrictMode } from "react";
+import { StrictMode, useState } from "react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,6 +26,22 @@ const source = <T extends "hourly" | "daily">(type: T) => ({
   entity_id: id,
   entity_type: forecastTypes[type],
 });
+type ForecastEditorProps = Parameters<typeof ForecastEditor>[0];
+
+const ForecastDraft = ({ value, choices, onChange }: ForecastEditorProps) => {
+  const [draft, setDraft] = useState(value);
+  return (
+    <ForecastEditor
+      value={draft}
+      choices={choices}
+      onChange={(next) => {
+        setDraft(next);
+        onChange(next);
+      }}
+    />
+  );
+};
+
 const at = "2026-11-09T10:00:00Z";
 const entity = (
   type: "hourly" | "daily",
@@ -955,11 +971,11 @@ describe("Forecast card", () => {
     expect(screen.getByRole("article", { name: "Next 8 days" })).toBeTruthy();
   });
 
-  it("offers only forecast choices and reports the selected entity", () => {
-    const onChange = vi.fn<Parameters<typeof ForecastEditor>[0]["onChange"]>();
+  it("offers only forecast choices and reports the selected entity", async () => {
+    const onChange = vi.fn<ForecastEditorProps["onChange"]>();
     render(
-      <ForecastEditor
-        value={{ source: source("daily"), periods: 8 }}
+      <ForecastDraft
+        value={{ source: source("daily"), periods: 5 }}
         choices={[
           { id, name: "Daily", type: forecastTypes.daily },
           { id: "hourly", name: "Hourly", type: forecastTypes.hourly },
@@ -968,19 +984,26 @@ describe("Forecast card", () => {
         onChange={onChange}
       />
     );
-    const select = screen.getByLabelText("Forecast Entity");
-    expect(within(select).queryByText("Temperature")).toBeNull();
-    fireEvent.change(select, { target: { value: "hourly" } });
-    expect(onChange.mock.calls[0][0].source.entity_type).toBe(
+    const days = screen.getByLabelText<HTMLInputElement>("Days");
+    fireEvent.focus(days);
+    fireEvent.input(days, { target: { value: "10" } });
+    fireEvent.blur(days);
+    expect(days.value).toBe("8");
+    expect(onChange.mock.lastCall?.[0].periods).toBe(8);
+    fireEvent.click(screen.getByRole("combobox", { name: "Forecast Entity" }));
+    await flush();
+    const list = within(screen.getByRole("listbox"));
+    expect(list.queryByRole("option", { name: "Temperature" })).toBeNull();
+    fireEvent.click(list.getByRole("option", { name: "Hourly" }));
+    expect(onChange.mock.lastCall?.[0].source.entity_type).toBe(
       forecastTypes.hourly
     );
-    expect(screen.getByLabelText("Days").getAttribute("max")).toBe("8");
   });
 
-  it("bounds hourly periods and clears them when switching to daily", () => {
-    const onChange = vi.fn<Parameters<typeof ForecastEditor>[0]["onChange"]>();
+  it("bounds hourly periods and clears them when switching to daily", async () => {
+    const onChange = vi.fn<ForecastEditorProps["onChange"]>();
     render(
-      <ForecastEditor
+      <ForecastDraft
         value={{ source: source("hourly"), periods: 24 }}
         choices={[
           { id, name: "Hourly", type: forecastTypes.hourly },
@@ -989,11 +1012,24 @@ describe("Forecast card", () => {
         onChange={onChange}
       />
     );
-    expect(screen.getByLabelText("Hours").getAttribute("min")).toBe("6");
-    expect(screen.getByLabelText("Hours").getAttribute("max")).toBe("48");
-    fireEvent.change(screen.getByLabelText("Forecast Entity"), {
-      target: { value: "daily" },
-    });
-    expect(onChange.mock.calls[0][0].periods).toBeUndefined();
+    const hours = screen.getByLabelText<HTMLInputElement>("Hours");
+    fireEvent.focus(hours);
+    fireEvent.input(hours, { target: { value: "2" } });
+    fireEvent.keyDown(hours, { key: "Enter" });
+    expect(hours.value).toBe("6");
+    expect(onChange.mock.lastCall?.[0].periods).toBe(6);
+    fireEvent.input(hours, { target: { value: "72" } });
+    fireEvent.blur(hours);
+    expect(hours.value).toBe("48");
+    expect(onChange.mock.lastCall?.[0].periods).toBe(48);
+    fireEvent.click(screen.getByRole("combobox", { name: "Forecast Entity" }));
+    await flush();
+    fireEvent.click(screen.getByRole("option", { name: "Daily" }));
+    expect(onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        source: expect.objectContaining({ entity_type: forecastTypes.daily }),
+        periods: undefined,
+      })
+    );
   });
 });

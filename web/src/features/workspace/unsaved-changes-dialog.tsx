@@ -1,5 +1,9 @@
 import { Button } from "../../components/button";
-import { DecisionDialog } from "../../components/decision-dialog";
+import {
+  DecisionDialog,
+  DecisionDialogCancel,
+  DecisionDialogDescription,
+} from "../../components/decision-dialog";
 import { SaveDiagnostics } from "./save-diagnostics";
 import { useWorkspace } from "./workspace-context";
 
@@ -25,17 +29,10 @@ export const UnsavedChangesDialog = ({
   } = useWorkspace();
   const canSave = editorValid && (!!automationDraft || !!context);
   return (
-    <DecisionDialog
-      title="Keep your changes?"
-      onClose={() => {
-        if (!saving) {
-          stay();
-        }
-      }}
-    >
-      <p className="text-muted-foreground mt-[14px] mb-5">
+    <DecisionDialog title="Keep your changes?" onClose={stay} pending={saving}>
+      <DecisionDialogDescription>
         This draft has unsaved changes. Save it, discard it, or stay here.
-      </p>
+      </DecisionDialogDescription>
       {!editorValid && (
         <output className="text-muted-foreground mt-[14px] mb-5 block">
           Fix or discard the invalid editor values before saving.
@@ -48,9 +45,11 @@ export const UnsavedChangesDialog = ({
       )}
       <SaveDiagnostics issues={diagnostics} />
       <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="outline" size="touch" disabled={saving} onClick={stay}>
+        <DecisionDialogCancel
+          render={<Button variant="outline" size="touch" disabled={saving} />}
+        >
           Stay
-        </Button>
+        </DecisionDialogCancel>
         <Button
           variant="outline"
           size="touch"

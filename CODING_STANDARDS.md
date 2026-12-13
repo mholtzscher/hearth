@@ -375,9 +375,9 @@ input. Examples include
 Apply this section to new and changed code under `web/`. Earlier code is a
 migration candidate, not a finding against an unrelated change.
 [`design-system.test.ts`](web/src/design-system.test.ts) tracks class selectors,
-raw form controls, hand-rolled card surfaces, direct `radix-ui` imports, text
-sizes off the type scale, line heights or tracking outside the type roles, and
-numeric-spacing classes outside prose, and fails when a count grows.
+raw form controls, hand-rolled card surfaces, text sizes off the type scale,
+line heights or tracking outside the type roles, and numeric-spacing classes
+outside prose. It fails when a count grows.
 
 ### Style elements with utilities, not class selectors
 
@@ -433,11 +433,11 @@ For new and changed code under `web/src`, use the component in
 controls, dialogs, popovers, and notices. Add a needed size or state to the shared
 component rather than recreating its focus, hover, and disabled treatments.
 
-A bare `<button>` is allowed for a press target without button appearance, such
-as a whole-card tile press. The expanded canvas stays in place with
-`useModalFocus` instead of using `Dialog`, because moving its editor into a
-Dialog portal remounts the editor and loses invalid, unsaved input. Existing raw
-controls are migration candidates. **Source:** stated.
+Use `render` to compose a link or trigger into one interactive element. For
+whole-card presses, use [TileFrame's controls](web/src/features/views/cards/tile-frame.tsx):
+a switch for power and a button for playback or cover actions. Keep Source
+independently operable. Expand the canvas in place so the same editor retains
+invalid input, caret, and scroll position. **Source:** stated.
 
 Shared controls inherit the global `:focus-visible` outline and reduced-motion
 rule from [`index.css`](web/src/index.css) instead of restating them. An element
@@ -451,18 +451,23 @@ light-mode variants.
 
 Render card-shaped surfaces in new or changed `web/src` code with
 [`Card`](web/src/components/card.tsx). Use `size="compact"` on Development pages
-and `asChild` to retain an `article` or `section`. A view data card uses
+and `render` to retain an `article`, `section`, or `fieldset`. A view data card uses
 `DataCard`, which draws its surface with `Card`. The composer, sent messages, and
 unsupported view content are not cards. Shared surfaces prevent radius, border,
 and surface values from drifting from [`DESIGN.md`](DESIGN.md). **Source:** stated.
 
-### Import Radix only in low-level component wrappers
+### Use public UI SDK entries
 
-Wrap each Radix primitive once in `web/src/components`, and import the wrapper
-everywhere else in new or changed `web/src` code. If no wrapper exists, add one
-first. This keeps styling and configuration consistent.
-[`app.tsx`](web/src/app.tsx) uses the popover wrapper. **Source:** observed +
-stated.
+Import React parts from their public entries, such as `@ui-sdk/react/button`.
+Limit package-root imports to these named exports from `@ui-sdk/core`:
+
+- [Device Facts grid navigation](web/src/features/device-facts/facts-table.tsx):
+  `createGridFocus`, `definePrimitive`, and the type `GridCell`.
+- [Expanded canvas](web/src/features/dashboards/use-modal-focus.ts): `bindLayer`
+  lets Escape dismiss a nested popup before collapsing the canvas.
+
+Keep Core internals out of the dashboard. Import SDK Agent values only in
+`.test.ts` or `.test.tsx` files. **Source:** observed + stated.
 
 ### Share a style at three uses with one intent
 

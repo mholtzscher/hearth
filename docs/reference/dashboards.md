@@ -15,11 +15,12 @@ unsaved changes asks first, except an unedited generated view without a saved
 base, which remains recoverable from its conversation. Recent conversations live
 in the sidebar, or in a drawer on narrow screens.
 
-The conversation uses assistant-ui's external-store runtime while Hearth owns
-HTTP/SSE and retained history. Native composer and suggestion primitives handle
-draft text and sending. Replies use native tool-call parts and `GroupedParts`,
-with no browser-side tool execution. Missing results remain pending or unknown
-rather than becoming completed calls when history is loaded.
+Hearth renders conversation items directly from retained history and live
+HTTP/SSE updates. The composer and starter questions share the same send path.
+Replies group adjacent tool activity; tools run in Core. A missing result stays
+pending or unknown when history loads. Reply text uses GitHub-flavored Markdown
+with raw HTML skipped. Scrolling up pauses automatic following; **Jump to
+latest** resumes it.
 
 `ConversationsProvider` owns each browser conversation's history, active request,
 and recovery state. A new conversation gets its URL and Recent entry as soon as
@@ -557,11 +558,11 @@ Entity whose Adapter is healthy. Controls work wherever a view renders: saved
 dashboards, the canvas, and conversation replies.
 
 A light with a settable color-temperature, RGB, or hue/saturation Entity shows
-a color-wheel button beside **On** or **Off**. The observed swatch stays
+a color picker button beside **On** or **Off**. The observed swatch stays
 display-only; brightness appears above its slider rather than beside **On**.
 Read-only lights retain their brightness reading. The button opens an anchored
-desktop popover or a modal phone sheet, outside the card grid. The wheel and
-hue/saturation sliders select color; RGB and hex forms accept precise values.
+desktop popover or a modal phone sheet, outside the card grid. Hue and
+saturation sliders update a live swatch; RGB and hex forms accept precise values.
 Native RGB channels remain exact. Hue/saturation-only lights convert RGB input
 and state that limitation without changing brightness. White temperature shows
 mireds and equivalent Kelvin, using the Entity's bounds and absolute step
@@ -572,13 +573,15 @@ Pending and failure feedback reuses the card's existing control-status rows.
 Concurrent brightness, white, and color requests share a concise summary;
 **Details** opens every request's pending value or failure in the picker.
 Power keeps its own reserved row when a brightness slider exists. If only color
-is writable, a **Pending** or **Failed** label beside the wheel and an accessible announcement provide
-feedback without adding a row. Full details remain in the picker.
+is writable, a **Pending** or **Failed** label beside the picker button and an
+accessible announcement provide feedback without adding a row. Full details
+remain in the picker.
 
-Only a gesture sends a Command: a switch press, the end of a slider drag, or
-keyboard steps that have settled for half a second, or an exact-value form
-submission. Reading, rendering,
-refreshing and saving never send one. Controls use the existing
+A switch press, a completed slider adjustment, or a valid exact-value form
+submission sends a Command. Keyboard slider changes send one Command after
+500 ms of inactivity or sooner if the slider loses focus. Canceled adjustments
+and invalid entries send nothing. Reading, rendering, refreshing and saving
+never send a Command. Controls use the existing
 `POST /v1/entities/{entity_id}/commands`, which waits for the Command outcome.
 
 One `CommandQueue` per Core connection, beside the read cache, holds each

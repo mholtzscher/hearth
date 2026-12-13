@@ -7,7 +7,11 @@ import { deleteDashboard, listDashboards } from "../../api/dashboards";
 import type { DashboardSummary } from "../../api/dashboards";
 import { Button } from "../../components/button";
 import { Card } from "../../components/card";
-import { DecisionDialog } from "../../components/decision-dialog";
+import {
+  DecisionDialog,
+  DecisionDialogCancel,
+  DecisionDialogDescription,
+} from "../../components/decision-dialog";
 import { Notice } from "../../components/notice";
 import { PageHeader } from "../../components/page-header";
 import { observationAge, useMinuteClock } from "../views/cards/observation";
@@ -55,48 +59,46 @@ const LibraryCard = ({
   const updated = updatedLabel(item.updated_at, now);
   return (
     <Card
-      asChild
+      render={<article aria-labelledby={`dashboard-${item.id}`} />}
       className="hover:border-gray-5 has-[a:focus-visible]:outline-ring relative transition-colors has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-offset-3 has-[a:focus-visible]:outline-solid"
     >
-      <article aria-labelledby={`dashboard-${item.id}`}>
-        <LayoutDashboardIcon
-          className="text-muted-foreground size-5"
-          aria-hidden="true"
-        />
-        <h2
-          id={`dashboard-${item.id}`}
-          className="text-label mt-3 font-medium [overflow-wrap:anywhere]"
+      <LayoutDashboardIcon
+        className="text-muted-foreground size-5"
+        aria-hidden="true"
+      />
+      <h2
+        id={`dashboard-${item.id}`}
+        className="text-label mt-3 font-medium [overflow-wrap:anywhere]"
+      >
+        {/* The link covers the card; Delete sits above it. */}
+        <Link
+          to={`/dashboards/${encodeURIComponent(item.id)}`}
+          className="after:rounded-card outline-none after:absolute after:inset-0"
         >
-          {/* The link covers the card; Delete sits above it. */}
-          <Link
-            to={`/dashboards/${encodeURIComponent(item.id)}`}
-            className="after:rounded-card outline-none after:absolute after:inset-0"
+          {item.title}
+        </Link>
+      </h2>
+      {updated && (
+        <p className="text-label text-muted-foreground mt-1">
+          Updated{" "}
+          <time
+            dateTime={item.updated_at}
+            title={fullDate.format(Date.parse(item.updated_at))}
           >
-            {item.title}
-          </Link>
-        </h2>
-        {updated && (
-          <p className="text-label text-muted-foreground mt-1">
-            Updated{" "}
-            <time
-              dateTime={item.updated_at}
-              title={fullDate.format(Date.parse(item.updated_at))}
-            >
-              {updated}
-            </time>
-          </p>
-        )}
-        {/* After the title in reading order; drawn level with the icon. */}
-        <Button
-          variant="ghost"
-          size="icon-touch"
-          className="absolute end-1.5 top-1.5 z-10"
-          aria-label={`Delete ${item.title}`}
-          onClick={onDelete}
-        >
-          <Trash2Icon aria-hidden="true" />
-        </Button>
-      </article>
+            {updated}
+          </time>
+        </p>
+      )}
+      {/* After the title in reading order; drawn level with the icon. */}
+      <Button
+        variant="ghost"
+        size="icon-touch"
+        className="absolute end-1.5 top-1.5 z-10"
+        aria-label={`Delete ${item.title}`}
+        onClick={onDelete}
+      >
+        <Trash2Icon aria-hidden="true" />
+      </Button>
     </Card>
   );
 };
@@ -282,32 +284,26 @@ const ConnectedLibrary = () => {
       {confirming && (
         <DecisionDialog
           title="Remove this dashboard?"
-          onClose={() => {
-            if (!deleting) {
-              setConfirming(null);
-            }
-          }}
+          onClose={() => setConfirming(null)}
+          pending={deleting}
         >
-          <p className="text-muted-foreground mt-[14px] mb-5">
+          <DecisionDialogDescription>
             {confirming.title} will be deleted. Your home data and conversation
             remain unchanged.
-          </p>
+          </DecisionDialogDescription>
           <div className="flex flex-wrap justify-end gap-2">
-            <Button
-              variant="outline"
-              size="touch"
-              disabled={deleting}
-              onClick={() => setConfirming(null)}
+            <DecisionDialogCancel
+              render={
+                <Button variant="outline" size="touch" disabled={deleting} />
+              }
             >
               Cancel
-            </Button>
+            </DecisionDialogCancel>
             <Button
               variant="destructive"
               size="touch"
               disabled={deleting}
-              onClick={() => {
-                remove(confirming);
-              }}
+              onClick={() => remove(confirming)}
             >
               Delete dashboard
             </Button>

@@ -83,10 +83,11 @@ const AutomationsLibrary = ({
             New Automation
           </Button>
         ) : (
-          <Button size="default" asChild>
-            <RouterLink to={developmentNewAutomationPath}>
-              New Automation
-            </RouterLink>
+          <Button
+            size="default"
+            render={<RouterLink to={developmentNewAutomationPath} />}
+          >
+            New Automation
           </Button>
         )}
         <SegmentedControl
@@ -98,13 +99,7 @@ const AutomationsLibrary = ({
             { value: "table", label: "Table" },
           ]}
         />
-        <Button
-          size="default"
-          variant="outline"
-          onClick={() => {
-            void refetch();
-          }}
-        >
+        <Button size="default" variant="outline" onClick={() => refetch()}>
           Refresh
         </Button>
         {isFetching && (

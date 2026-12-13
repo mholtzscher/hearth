@@ -1,7 +1,7 @@
 import { cn } from "../../../../lib/utils";
 import { useRefusal } from "../../controls/command-motion";
 import { Reading } from "../reading";
-import { TileFrame, tileActionClass } from "../tile-frame";
+import { TileButton, TileFrame } from "../tile-frame";
 import { coverSourceNote, CoverStatus } from "./cover-status";
 import { useCover } from "./data";
 import type { CoverProps } from "./schema";
@@ -103,10 +103,7 @@ export const CoverTile = ({ props }: { props: CoverProps }) => {
       sourceExtra={coverSourceNote}
     >
       {interactive ? (
-        <button
-          type="button"
-          data-slot="tile-action"
-          className={tileActionClass}
+        <TileButton
           aria-label={`${title}, ${word}${position ? `, ${position}` : ""}. ${verbText}`}
           aria-busy={busy || undefined}
           title={line?.text}
@@ -114,7 +111,7 @@ export const CoverTile = ({ props }: { props: CoverProps }) => {
           onClick={press}
         >
           {reading}
-        </button>
+        </TileButton>
       ) : (
         <p>{reading}</p>
       )}

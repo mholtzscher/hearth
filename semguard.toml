@@ -13,6 +13,7 @@ deny = [
     "go-devices-transport",
     "sdk-agent-tests-only",
     "sdk-public-entries",
+    "retired-dashboard-imports",
     "components-independent-of-features",
 ]
 warn = ["prefer-hearth-controls"]

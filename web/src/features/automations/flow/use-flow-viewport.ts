@@ -177,7 +177,7 @@ export const useFlowViewport = (
     const revealFocus = ({ target }: FocusEvent) => {
       if (
         target instanceof HTMLElement &&
-        target.matches('.react-flow__node, [data-slot="flow-insert"]')
+        target.matches(".react-flow__node, [data-flow-insert]")
       ) {
         // Measure after React Flow resets the browser's native focus scroll.
         cancelAnimationFrame(focusFrame.current);

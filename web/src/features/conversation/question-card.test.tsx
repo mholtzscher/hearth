@@ -12,9 +12,6 @@ const renderQuestion = (multiple: boolean) => {
   render(
     <QuestionAnswers value={{ answer, disabled: false }}>
       <QuestionCard
-        type="data"
-        name="hearth-question"
-        status={{ type: "complete" }}
         data={{
           callId: "ask-1",
           state: "open",

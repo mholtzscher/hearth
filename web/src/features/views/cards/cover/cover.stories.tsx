@@ -99,6 +99,59 @@ export const MotionCoverTile: Story = {
   },
 };
 
+export const StopPendingOpening: Story = {
+  args: { layout: "tile", confirm_open: false },
+  parameters: writableCover,
+  play: async ({ canvas, msw, userEvent }) => {
+    const opening = Promise.withResolvers<undefined>();
+    const commands: unknown[] = [];
+    msw.use(
+      http.post(
+        `/v1/entities/${entityId(401)}/commands`,
+        async ({ request }) => {
+          commands.push(await request.json());
+          if (commands.length === 1) {
+            await opening.promise;
+            return HttpResponse.json(
+              { detail: "Interrupted" },
+              { status: 502 }
+            );
+          }
+          return HttpResponse.json({
+            command_id: "cmd_story_stop",
+            status: "dispatched",
+          });
+        }
+      )
+    );
+    const control = await canvas.findByRole("button", {
+      name: /Garage door, Closed.*Press to open/u,
+    });
+    await expect(control).toHaveAttribute("data-slot", "button");
+    await watchHeight(canvas.getByRole("article"), async () => {
+      try {
+        control.focus();
+        await userEvent.keyboard("{Enter}");
+        await waitFor(() => expect(commands).toHaveLength(1));
+        await expect(control).toHaveAccessibleName(/Press to stop/u);
+        await expect(control).toHaveAttribute("aria-busy", "true");
+        await expect(control).toHaveFocus();
+        await userEvent.keyboard(" ");
+        await waitFor(() =>
+          expect(canvas.getByText("Stop sent.")).toBeVisible()
+        );
+        await expect(commands).toStrictEqual([
+          { operation: "set", parameters: { position: 100 } },
+          { operation: "stop", parameters: {} },
+        ]);
+        await expect(canvas.getByText("0 % open")).toBeVisible();
+      } finally {
+        opening.resolve(undefined);
+      }
+    });
+  },
+};
+
 export const ConfirmOpening: Story = {
   name: "Motion · Rejected tile opening",
   tags: ["motion"],

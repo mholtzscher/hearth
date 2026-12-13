@@ -1,15 +1,15 @@
 import { XIcon } from "lucide-react";
-import { useId, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import type { MouseEvent, ReactElement, ReactNode } from "react";
 
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-  DialogTrigger,
-} from "./dialog";
-import { Popover, PopoverContent, PopoverTrigger } from "./popover";
+  Popover,
+  PopoverClose,
+  PopoverContent,
+  PopoverDescription,
+  PopoverTitle,
+  PopoverTrigger,
+} from "./popover";
 
 const phoneQuery = "(max-width: 720px)";
 const subscribePhone = (change: () => void) => {
@@ -63,71 +63,41 @@ export const DetailsSurface = ({
   children?: ReactNode;
 }) => {
   const phone = usePhoneLayout();
-  const headingId = useId();
-  const descriptionId = useId();
-  const descriptionClass = "mt-1.5 mb-[22px] text-muted-foreground";
   const closeOnNavigation = (event: MouseEvent) => {
     // Release the sheet before a route blocker opens its own changes dialog.
     if (event.target instanceof Element && event.target.closest("a[href]")) {
       onOpenChange(false);
     }
   };
-  const content = (
-    <>
-      <header className="flex items-start justify-between gap-5">
-        {phone ? (
-          <DialogTitle>{title}</DialogTitle>
-        ) : (
-          <h2 id={headingId} className="text-title m-0">
-            {title}
-          </h2>
-        )}
-        <button
-          type="button"
-          className="hover:bg-gray-3 focus-visible:outline-ring -me-2.5 -mt-2.5 grid size-11 shrink-0 cursor-pointer place-items-center rounded-md focus-visible:outline-2 focus-visible:outline-offset-3"
-          aria-label="Close details"
-          onClick={() => onOpenChange(false)}
-        >
-          <XIcon className="size-[18px]" aria-hidden="true" />
-        </button>
-      </header>
-      {phone ? (
-        <DialogDescription className={descriptionClass}>
-          {description}
-        </DialogDescription>
-      ) : (
-        <p id={descriptionId} className={descriptionClass}>
-          {description}
-        </p>
-      )}
-      {children}
-    </>
-  );
-  return phone ? (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogTrigger asChild>{trigger}</DialogTrigger>
-      <DialogContent
-        placement="bottom"
-        data-placement="bottom"
-        aria-modal="true"
-        onClick={closeOnNavigation}
-      >
-        {content}
-      </DialogContent>
-    </Dialog>
-  ) : (
-    <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+  return (
+    <Popover
+      open={open}
+      onOpenChange={onOpenChange}
+      presentation={phone ? "sheet" : "popover"}
+    >
+      <PopoverTrigger render={trigger} />
       <PopoverContent
-        className="block"
+        className="pointer-events-auto block"
         align={align}
         sideOffset={8}
         collisionPadding={12}
-        aria-labelledby={headingId}
-        aria-describedby={descriptionId}
         onClick={closeOnNavigation}
       >
-        {content}
+        <header className="flex items-start justify-between gap-5">
+          <PopoverTitle className="text-title m-0 font-semibold">
+            {title}
+          </PopoverTitle>
+          <PopoverClose
+            className="hover:bg-gray-3 -me-2.5 -mt-2.5 grid size-11 shrink-0 cursor-pointer place-items-center rounded-md"
+            aria-label="Close details"
+          >
+            <XIcon className="size-[18px]" aria-hidden="true" />
+          </PopoverClose>
+        </header>
+        <PopoverDescription className="mt-1.5 mb-[22px]">
+          {description}
+        </PopoverDescription>
+        {children}
       </PopoverContent>
     </Popover>
   );

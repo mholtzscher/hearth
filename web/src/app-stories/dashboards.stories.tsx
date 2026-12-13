@@ -241,9 +241,13 @@ const requestHomeNavigation = async ({
 }: ApplicationContext) => {
   await userEvent.click(canvas.getByRole("link", { name: "Home" }));
   const body = within(canvasElement.ownerDocument.body);
-  return within(
-    await body.findByRole("dialog", { name: "Keep your changes?" })
+  const decision = within(
+    await body.findByRole("alertdialog", { name: "Keep your changes?" })
   );
+  await waitFor(() =>
+    expect(decision.getByRole("button", { name: "Stay" })).toHaveFocus()
+  );
+  return decision;
 };
 
 export const UnsavedNavigation: ApplicationStory = {
@@ -252,13 +256,22 @@ export const UnsavedNavigation: ApplicationStory = {
     await editTitle(context, "Unfinished changes");
     const dialog = await requestHomeNavigation(context);
     await context.userEvent.click(dialog.getByRole("button", { name: "Stay" }));
-    await expect(
-      context.canvas.getByRole("textbox", { name: "Dashboard title" })
-    ).toHaveValue("Unfinished changes");
+    const title = context.canvas.getByRole("textbox", {
+      name: "Dashboard title",
+    });
+    await expect(title).toHaveValue("Unfinished changes");
+    const home = context.canvas.getByRole("link", { name: "Home" });
     const reopened = await requestHomeNavigation(context);
     await expect(
       reopened.getByRole("button", { name: "Discard" })
     ).toBeVisible();
+    title.focus();
+    await expect(reopened.getByRole("button", { name: "Stay" })).toHaveFocus();
+    await context.userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(home).toHaveFocus());
+    title.focus();
+    await expect(title).toHaveFocus();
+    await expect(title).toHaveValue("Unfinished changes");
   },
 };
 

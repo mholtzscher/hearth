@@ -59,6 +59,18 @@ import NotificationsPage from "./notifications-page.tsx";
 
 const FUNCTION_FINGERPRINT = `sha256-v1:${"a".repeat(64)}`;
 
+const expandPanel = (trigger: HTMLElement) => {
+  fireEvent.click(trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  const panel = document.querySelector<HTMLElement>(
+    `[id="${trigger.getAttribute("aria-controls") ?? ""}"]`
+  );
+  if (!panel || panel.hasAttribute("hidden")) {
+    throw new Error("Expanded disclosure has no visible panel");
+  }
+  return panel;
+};
+
 /** Loads the interrupted branch Run and returns its decision timeline. */
 const openRetainedBranchRun = async () => {
   installAutomationFetch(
@@ -854,7 +866,7 @@ describe("Automation detail page", () => {
     renderDetailPage();
     fireEvent.click(await screen.findByRole("button", { name: RUN_ID }));
     await expect(
-      screen.findByText("Exact initialization JSON")
+      screen.findByRole("button", { name: "Exact initialization JSON" })
     ).resolves.not.toBeNull();
     const table = await screen.findByRole("table", {
       name: "Step execution timeline",
@@ -1083,12 +1095,10 @@ describe("Automation detail page", () => {
         "Initialization failure: expression_missing · variables.x"
       )
     ).resolves.not.toBeNull();
-    const summary = screen.getByText("Exact initialization JSON");
-    fireEvent.click(summary);
-    expect(summary.closest("details")?.open).toBeTruthy();
-    expect(summary.parentElement?.textContent).toContain(
-      '"failure_code": "expression_missing"'
+    const panel = expandPanel(
+      screen.getByRole("button", { name: "Exact initialization JSON" })
     );
+    expect(panel.textContent).toContain('"failure_code": "expression_missing"');
   });
 
   it("shows an unreserved Command interruption without inventing a reservation", async () => {
@@ -1174,8 +1184,10 @@ describe("Automation detail page", () => {
     expect(table.textContent).toContain(
       "expression_missing · condition ID check"
     );
-    fireEvent.click(within(table).getByText("Evidence for branch"));
-    expect(table.textContent).toContain('"condition_id": "check"');
+    const panel = expandPanel(
+      within(table).getByRole("button", { name: "Evidence for branch" })
+    );
+    expect(panel.textContent).toContain('"condition_id": "check"');
   });
 
   it("separates notification Step outcomes from Commands and preserves accepted evidence when attempt detail expires", async () => {
@@ -2523,9 +2535,12 @@ describe("Automation detail page", () => {
 
     it("renders retained branch evidence details", async () => {
       const decisions = await openRetainedBranchRun();
-      fireEvent.click(within(decisions).getByText("Evidence for set-level"));
-      const evidence = within(decisions).getByText(/"selected_value": 120/u);
-      expect(evidence.closest("details")?.open).toBeTruthy();
+      const panel = expandPanel(
+        within(decisions).getByRole("button", {
+          name: "Evidence for set-level",
+        })
+      );
+      const evidence = within(panel).getByText(/"selected_value": 120/u);
       for (const text of [
         '"observed_at": "2026-10-03T11:59:58Z"',
         '"matched_trigger_ids"',

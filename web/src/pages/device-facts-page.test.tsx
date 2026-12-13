@@ -6,6 +6,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { createAgent } from "@ui-sdk/react/agent";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -230,6 +231,14 @@ const renderSnapshot = async () => {
   return { lease, toggle, unmount };
 };
 
+const expectInspectedFact = async (id: string) => {
+  const selected = await screen.findByRole("row", { selected: true });
+  expect(within(selected).getByText(id)).toBeTruthy();
+  expect(
+    screen.getByText(`${id} (stable identity, published as Nats-Msg-Id)`)
+  ).toBeTruthy();
+};
+
 const expectLiveArrivals = () => {
   const grid = within(
     screen.getByRole("grid", { name: "Device facts, newest first" })
@@ -383,13 +392,31 @@ describe(DeviceFactsPage, () => {
         .getByRole("radio", { name: "All" })
         .getAttribute("aria-checked")
     ).toBe("true");
-    fireEvent.change(screen.getByRole("combobox", { name: "Row cap" }), {
-      target: { value: "25" },
+    const cap = screen.getByRole("combobox", { name: "Row cap" });
+    fireEvent.click(cap);
+    fireEvent.click(await screen.findByRole("option", { name: "25" }));
+    expect(cap.textContent).toBe("25");
+  });
+
+  it("lets an SDK agent discover a displayed fact and select it for inspection", async () => {
+    await renderSnapshot();
+    const agent = createAgent();
+    const grid = agent
+      .snapshot()
+      .find(({ label }) => label === "Fact selection");
+    if (!grid?.items?.length) {
+      throw new Error("Fact selection did not expose the retained fact");
+    }
+    expect(grid.actions).toContain("select");
+    const [fact] = grid.items;
+    expect(fact.value).toBe(fixtures.snapshot.facts[0].id);
+    expect(screen.queryByRole("row", { selected: true })).toBeNull();
+
+    const result = await agent.act({
+      steps: [{ ref: grid.ref, action: "select", args: [fact.value] }],
     });
-    expect(
-      (screen.getByRole("combobox", { name: "Row cap" }) as HTMLSelectElement)
-        .value
-    ).toBe("25");
+    expect(result).toMatchObject({ ok: true });
+    await expectInspectedFact(fact.value);
   });
 
   it("names an entity and device that only appear on a later collection page", async () => {

@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { bindLayer } from "@ui-sdk/core";
+import { useEffect, useEffectEvent } from "react";
 import type { RefObject } from "react";
 
 /** Keep modal navigation inside its surface and restore the invoking control. */
@@ -6,23 +7,15 @@ export const useModalFocus = (
   container: RefObject<HTMLElement | null>,
   active: boolean,
   onClose: () => void,
-  focusContainer = false,
-  returnFocus?: RefObject<HTMLElement | null>
+  returnFocus: RefObject<HTMLElement | null>
 ) => {
-  const close = useRef(onClose);
-  useLayoutEffect(() => {
-    close.current = onClose;
-  }, [onClose]);
+  const close = useEffectEvent(onClose);
   useEffect(() => {
     const element = container.current;
     if (!active || !element) {
       return;
     }
-    const previous =
-      returnFocus?.current ??
-      (document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null);
+    const previous = returnFocus.current;
     const siblings = new Map<HTMLElement, boolean>();
     // Inert siblings at every ancestor, without hiding the modal's own branch.
     for (
@@ -44,20 +37,19 @@ export const useModalFocus = (
         ),
       ].filter(
         (control) =>
-          control.getClientRects().length > 0 && !control.closest("[inert]")
+          control.tabIndex >= 0 &&
+          control.getClientRects().length > 0 &&
+          !control.closest("[inert]")
       );
-    if (focusContainer) {
-      element.focus();
-    } else {
-      (controls()[0] ?? element).focus();
-    }
+    element.focus();
+    const unbindLayer = bindLayer(element, {
+      onDismiss: (reason) => {
+        if (reason === "escape-key") {
+          close();
+        }
+      },
+    });
     const keydown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        close.current();
-        return;
-      }
       if (event.key !== "Tab") {
         return;
       }
@@ -66,7 +58,7 @@ export const useModalFocus = (
       const last = available.at(-1);
       if (!(first && last)) {
         event.preventDefault();
-        element?.focus();
+        element.focus();
         return;
       }
       if (
@@ -82,6 +74,7 @@ export const useModalFocus = (
     };
     element.addEventListener("keydown", keydown);
     return () => {
+      unbindLayer();
       element.removeEventListener("keydown", keydown);
       for (const [sibling, inert] of siblings) {
         sibling.toggleAttribute("inert", inert);
@@ -90,5 +83,5 @@ export const useModalFocus = (
         previous.focus();
       }
     };
-  }, [active, container, focusContainer, returnFocus]);
+  }, [active, container, returnFocus]);
 };

@@ -63,63 +63,59 @@ const AttemptDetail = ({ id }: { id: string }) => {
   const error = loading ? null : result.error;
   const missing = error instanceof ApiError && error.status === 404;
   return (
-    <Card asChild size="compact" className="mt-4">
-      <section>
-        <h2 className="font-semibold">Attempt {id}</h2>
-        <Button
-          variant="outline"
-          size="default"
-          onClick={() => {
-            void refetch({ cancelRefetch: false });
-          }}
-        >
-          Refresh attempt
-        </Button>
-        {loading && <p>Loading…</p>}
-        {missing ? (
-          <output className="block">
-            This notification attempt was not found or has been pruned after its
-            30-day retention. Any retained Automation outcome is unchanged.
-          </output>
-        ) : (
-          error && <ErrorBox error={error} />
-        )}
-        {data && error && (
-          <output>Attempt not refreshed. Showing the last result.</output>
-        )}
-        {data && (
-          <>
-            <StatusChip status={data.status} tone={attemptTone(data.status)} />
-            <p className="text-label mt-2">{attemptOutcome(data.status)}</p>
-            <Facts
-              rows={[
-                [
-                  "Destination",
-                  <Link
-                    key="destination"
-                    className={linkClass}
-                    to={`/notification-destinations/${data.destination_id}`}
-                  >
-                    {data.destination_name} ({data.destination_id})
-                  </Link>,
-                ],
-                ["Title", data.title || "—"],
-                [
-                  "Message",
-                  <span key="message" className="whitespace-pre-wrap">
-                    {data.message}
-                  </span>,
-                ],
-                ["Started", data.started_at],
-                ["Deadline", data.deadline],
-                ["Completed", data.completed_at ?? "—"],
-                ["Reason", data.reason_code ?? "—"],
-                ["Provider receipt", data.receipt ?? "—"],
-              ]}
-            />
-          </>
-        )}
-      </section>
+    <Card render={<section />} size="compact" className="mt-4">
+      <h2 className="font-semibold">Attempt {id}</h2>
+      <Button
+        variant="outline"
+        size="default"
+        onClick={() => refetch({ cancelRefetch: false })}
+      >
+        Refresh attempt
+      </Button>
+      {loading && <p>Loading…</p>}
+      {missing ? (
+        <output className="block">
+          This notification attempt was not found or has been pruned after its
+          30-day retention. Any retained Automation outcome is unchanged.
+        </output>
+      ) : (
+        error && <ErrorBox error={error} />
+      )}
+      {data && error && (
+        <output>Attempt not refreshed. Showing the last result.</output>
+      )}
+      {data && (
+        <>
+          <StatusChip status={data.status} tone={attemptTone(data.status)} />
+          <p className="text-label mt-2">{attemptOutcome(data.status)}</p>
+          <Facts
+            rows={[
+              [
+                "Destination",
+                <Link
+                  key="destination"
+                  className={linkClass}
+                  to={`/notification-destinations/${data.destination_id}`}
+                >
+                  {data.destination_name} ({data.destination_id})
+                </Link>,
+              ],
+              ["Title", data.title || "—"],
+              [
+                "Message",
+                <span key="message" className="whitespace-pre-wrap">
+                  {data.message}
+                </span>,
+              ],
+              ["Started", data.started_at],
+              ["Deadline", data.deadline],
+              ["Completed", data.completed_at ?? "—"],
+              ["Reason", data.reason_code ?? "—"],
+              ["Provider receipt", data.receipt ?? "—"],
+            ]}
+          />
+        </>
+      )}
     </Card>
   );
 };
@@ -131,7 +127,7 @@ const NotificationsHistory = ({
 }: {
   destination: string;
   setParams: ReturnType<typeof useSearchParams>[1];
-  refreshRef: { current: (() => void) | null };
+  refreshRef: { current: (() => Promise<unknown> | undefined) | null };
 }) => {
   const [filter, setFilter] = useState(destination);
   const [cursor, setCursor] = useState("");
@@ -153,9 +149,7 @@ const NotificationsHistory = ({
   useLayoutEffect(() => {
     refreshRef.current = () => {
       setCursor("");
-      if (!cursor) {
-        void refetch({ cancelRefetch: false });
-      }
+      return cursor ? undefined : refetch({ cancelRefetch: false });
     };
   }, [cursor, refetch, refreshRef]);
   return (
@@ -262,7 +256,7 @@ export default function NotificationsPage() {
   const [params, setParams] = useSearchParams();
   const destination = params.get("destination_id") ?? "";
   const baseVersion = useBaseUrlVersion();
-  const refreshRef = useRef<(() => void) | null>(null);
+  const refreshRef = useRef<(() => Promise<unknown> | undefined) | null>(null);
   const [server, setServer] = useState(baseVersion);
   if (server !== baseVersion) {
     if (attemptId) {
@@ -287,9 +281,7 @@ export default function NotificationsPage() {
         <Button
           variant="outline"
           size="default"
-          onClick={() => {
-            refreshRef.current?.();
-          }}
+          onClick={() => refreshRef.current?.()}
         >
           Refresh history
         </Button>

@@ -4,8 +4,13 @@ import type { ComponentProps, ReactNode } from "react";
 import { formatJsonSource } from "../../../api/automation-json";
 import type { JsonPath } from "../../../api/automation-json";
 import { Button } from "../../../components/button";
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "../../../components/collapsible";
 import { Input } from "../../../components/input";
-import { NativeSelect } from "../../../components/native-select";
+import { Select } from "../../../components/select";
 import { Textarea } from "../../../components/textarea";
 import { documentValue } from "../document";
 import type { AutomationDocument } from "../document";
@@ -130,22 +135,17 @@ export const DurationInput = ({
         value={String(ms / unit.ms)}
         onCommit={(value) => onCommit(Math.round(Number(value) * unit.ms))}
       />
-      <NativeSelect
+      <Select
         aria-label="Unit"
         value={unit.label}
-        onChange={(event) => {
-          const next = units.find((u) => u.label === event.target.value);
+        options={units.map(({ label }) => ({ value: label, label }))}
+        onValueChange={(value) => {
+          const next = units.find((u) => u.label === value);
           if (next) {
             onCommit(Math.round((ms / unit.ms) * next.ms));
           }
         }}
-      >
-        {units.map((u) => (
-          <option key={u.label} value={u.label}>
-            {u.label}
-          </option>
-        ))}
-      </NativeSelect>
+      />
     </div>
   );
 };
@@ -162,43 +162,45 @@ const SourceDraft = ({
   const [draft, setDraft] = useState(current);
   const held = useHeldBack();
   return (
-    <details>
-      <summary className="text-caption text-muted-foreground cursor-pointer py-1">
+    <Collapsible>
+      <CollapsibleTrigger className="text-caption text-muted-foreground cursor-pointer py-1">
         {label}
-      </summary>
-      <div className="mt-1 grid gap-2">
-        <Textarea
-          aria-label={label}
-          value={draft}
-          spellCheck={false}
-          onChange={(event) => setDraft(event.target.value)}
-          className="text-caption min-h-40 font-mono"
-        />
-        <div className="flex gap-2">
-          <Button
-            variant="outline"
-            disabled={draft === current}
-            onClick={() => {
-              // Its own earlier refusal must not block this attempt.
-              held.hold(false);
-              held.hold(!onApply(draft));
-            }}
-          >
-            Apply
-          </Button>
-          <Button
-            variant="ghost"
-            disabled={draft === current}
-            onClick={() => {
-              setDraft(current);
-              held.hold(false);
-            }}
-          >
-            Reset
-          </Button>
+      </CollapsibleTrigger>
+      <CollapsiblePanel hiddenUntilFound keepMounted>
+        <div className="mt-1 grid gap-2">
+          <Textarea
+            aria-label={label}
+            value={draft}
+            spellCheck={false}
+            onChange={(event) => setDraft(event.target.value)}
+            className="text-caption min-h-40 font-mono"
+          />
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              disabled={draft === current}
+              onClick={() => {
+                // Its own earlier refusal must not block this attempt.
+                held.hold(false);
+                held.hold(!onApply(draft));
+              }}
+            >
+              Apply
+            </Button>
+            <Button
+              variant="ghost"
+              disabled={draft === current}
+              onClick={() => {
+                setDraft(current);
+                held.hold(false);
+              }}
+            >
+              Reset
+            </Button>
+          </div>
         </div>
-      </div>
-    </details>
+      </CollapsiblePanel>
+    </Collapsible>
   );
 };
 

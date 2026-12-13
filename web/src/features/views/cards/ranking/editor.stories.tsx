@@ -55,16 +55,20 @@ type Story = StoryObj<typeof meta>;
 
 export const ChooseRangeWindow: Story = {
   play: async ({ canvas, userEvent, args }) => {
-    await userEvent.selectOptions(
-      canvas.getByLabelText("Show each row's range over"),
-      "7d"
+    await userEvent.click(
+      canvas.getByRole("combobox", { name: "Show each row's range over" })
+    );
+    await userEvent.click(
+      await canvas.findByRole("option", { name: "Last 7 days" })
     );
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ range: "7d" })
     );
-    await userEvent.selectOptions(
-      canvas.getByLabelText("Show each row's range over"),
-      ""
+    await userEvent.click(
+      canvas.getByRole("combobox", { name: "Show each row's range over" })
+    );
+    await userEvent.click(
+      await canvas.findByRole("option", { name: "Current reading only" })
     );
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ range: undefined })
@@ -73,9 +77,11 @@ export const ChooseRangeWindow: Story = {
 };
 export const AddReading: Story = {
   play: async ({ canvas, userEvent, args }) => {
-    await userEvent.selectOptions(
-      canvas.getByLabelText("Add reading"),
-      entityId(15)
+    await userEvent.click(
+      canvas.getByRole("combobox", { name: "Add reading" })
+    );
+    await userEvent.click(
+      await canvas.findByRole("option", { name: "Living room" })
     );
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -92,19 +98,22 @@ export const AddReading: Story = {
   },
 };
 export const OnlyCompatibleReadings: Story = {
-  play: async ({ canvas }) => {
-    const add = canvas.getByLabelText("Add reading");
+  play: async ({ canvas, userEvent }) => {
+    await userEvent.click(
+      canvas.getByRole("combobox", { name: "Add reading" })
+    );
     await expect(
-      add.querySelector(`option[value="${entityId(15)}"]`)
-    ).not.toBeNull();
+      await canvas.findByRole("option", { name: "Living room" })
+    ).toBeVisible();
     // Rain is in millimetres, not milli-Celsius.
     await expect(
-      add.querySelector(`option[value="${entityId(106)}"]`)
+      canvas.queryByRole("option", { name: "Rain today" })
     ).toBeNull();
     // Already ranked.
     await expect(
-      add.querySelector(`option[value="${entityId(101)}"]`)
+      canvas.queryByRole("option", { name: "Outdoor temperature" })
     ).toBeNull();
+    await userEvent.keyboard("{Escape}");
   },
 };
 export const LabelRow: Story = {

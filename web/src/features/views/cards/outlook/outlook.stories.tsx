@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, waitFor } from "storybook/test";
+import { expect, fireEvent, waitFor, within } from "storybook/test";
 
 import {
   allergyOutlookSeries,
@@ -109,6 +109,26 @@ type Story = StoryObj<typeof meta>;
 const marks = (canvasElement: HTMLElement) =>
   canvasElement.querySelectorAll('[data-slot="outlook-mark"][data-marked]');
 
+const tooltip = (owner: HTMLElement) =>
+  owner.ownerDocument.querySelector('[data-slot="outlook-tooltip"]');
+
+const expectProbe = async (owner: HTMLElement, text: string) => {
+  await waitFor(async () => {
+    const tip = tooltip(owner);
+    await expect(tip).toBeVisible();
+    await expect(tip).toHaveTextContent(text);
+    if (!tip) {
+      return;
+    }
+    const box = owner.getBoundingClientRect();
+    const probe = tip.getBoundingClientRect();
+    await expect(probe.left).toBeLessThan(box.right);
+    await expect(probe.right).toBeGreaterThan(box.left);
+    const gap = Math.max(probe.top - box.bottom, box.top - probe.bottom);
+    await expect(Math.abs(gap - 8)).toBeLessThanOrEqual(1);
+  });
+};
+
 /** Opens on today; every day has an elevated or high series, so every tab is underlined. */
 export const Allergy: Story = {
   play: async ({ canvas, canvasElement }) => {
@@ -124,6 +144,49 @@ export const Allergy: Story = {
       canvas.getByRole("button", { name: /^Ragweed Pollen ?, Today: High/u })
     ).toBeVisible();
     await expect(marks(canvasElement)).toHaveLength(5);
+  },
+};
+
+/** The probe follows the hovered day, then the hovered and tapped series. */
+export const Probe: Story = {
+  play: async ({ canvas, userEvent }) => {
+    const wed = await canvas.findByRole("tab", { name: /^Wed/u });
+    const card = canvas.getByRole("article", { name: "Allergy outlook" });
+    await watchHeight(card, async () => {
+      const today = canvas.getByRole("tab", { name: /^Today/u });
+      today.focus();
+      await userEvent.hover(wed);
+      await expectProbe(
+        wed,
+        "Wednesday, Nov 11 · worst: Ragweed Pollen, Extreme"
+      );
+      await userEvent.keyboard("{Escape}");
+      await expect(today).toHaveFocus();
+      await expect(tooltip(card)).toBeNull();
+      const tree = canvas.getByRole("button", { name: /^Tree Pollen/u });
+      await userEvent.hover(tree);
+      await expectProbe(tree, "Count 52 /m³");
+      await userEvent.unhover(tree);
+      const ragweed = canvas.getByRole("button", { name: /^Ragweed Pollen/u });
+      await userEvent.pointer({ target: ragweed, keys: "[TouchA]" });
+      await expectProbe(ragweed, "Count 210 /m³");
+      const label = within(ragweed).getByText("Ragweed Pollen");
+      await userEvent.pointer({ target: label, keys: "[TouchA]" });
+      await expectProbe(ragweed, "Count 210 /m³");
+      await expect(ragweed).toHaveFocus();
+      // Keep focus and hover in place so only outside dismissal can close it.
+      const touch = { pointerType: "touch", pointerId: 2, isPrimary: true };
+      await fireEvent.pointerDown(card, touch);
+      await expectProbe(ragweed, "Count 210 /m³");
+      await fireEvent.pointerUp(card, touch);
+      await fireEvent.click(card);
+      await expect(ragweed).toHaveFocus();
+      await waitFor(() => expect(tooltip(card)).toBeNull());
+      await userEvent.pointer({ target: tree, keys: "[TouchA]" });
+      await expectProbe(tree, "Count 52 /m³");
+      await fireEvent.scroll(card);
+      await waitFor(() => expect(tooltip(card)).toBeNull());
+    });
   },
 };
 
@@ -168,7 +231,7 @@ export const SeriesSubset: Story = {
         name: /^Peaks Wed.* · Tree Pollen High$/u,
       })
     ).toBeVisible();
-    const rows = canvasElement.querySelectorAll('[data-slot="outlook-row"]');
+    const rows = canvasElement.querySelectorAll("[data-outlook-row]");
     await expect(rows).toHaveLength(2);
     await expect(rows[0]).toHaveTextContent("Air Quality");
   },
@@ -206,7 +269,7 @@ export const EightByEight: Story = {
   play: async ({ canvas, canvasElement }) => {
     await expect(await canvas.findAllByRole("tab")).toHaveLength(8);
     await expect(
-      canvasElement.querySelectorAll('[data-slot="outlook-row"]')
+      canvasElement.querySelectorAll("[data-outlook-row]")
     ).toHaveLength(8);
   },
 };
@@ -270,6 +333,13 @@ export const PhoneEightDays: Story = {
   play: async ({ canvas, canvasElement, userEvent }) => {
     const tabs = await canvas.findByRole("tablist");
     await expect(tabs.scrollWidth).toBeGreaterThan(tabs.clientWidth);
+    await Promise.all(
+      canvas
+        .getAllByRole("tab")
+        .map((tab) =>
+          expect(tab.getBoundingClientRect().width).toBeGreaterThanOrEqual(48)
+        )
+    );
     await expectNoHorizontalOverflow(canvasElement);
     // The selected day scrolls into view.
     await userEvent.click(canvas.getByRole("tab", { name: /^Today/u }));
@@ -281,6 +351,14 @@ export const PhoneEightDays: Story = {
         tabs.getBoundingClientRect().right + 1
       )
     );
+    await userEvent.click(canvas.getByRole("button", { name: /^Peaks/u }));
+    const peakDay = canvas.getByRole("tab", { selected: true });
+    await expect(peakDay).toHaveAccessibleName(/^Wed/u);
+    await waitFor(() =>
+      expect(peakDay.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+        tabs.getBoundingClientRect().left - 1
+      )
+    );
   },
 };
 
@@ -290,13 +368,11 @@ export const PhoneEightDays: Story = {
  * Escape closes.
  */
 export const Keyboard: Story = {
-  play: async ({ canvas, canvasElement, userEvent }) => {
+  play: async ({ canvas, userEvent }) => {
     const card = await canvas.findByRole("article", {
       name: "Allergy outlook",
     });
     const today = await canvas.findByRole("tab", { name: /^Today/u });
-    const { body } = canvasElement.ownerDocument;
-    const tooltip = () => body.querySelector('[data-slot="outlook-tooltip"]');
     await watchHeight(card, async () => {
       today.focus();
       await userEvent.keyboard("{ArrowRight}");
@@ -328,10 +404,14 @@ export const Keyboard: Story = {
           name: /^Ragweed Pollen ?, Wednesday: Extreme/u,
         })
       ).toHaveFocus();
-      await expect(tooltip()).toHaveTextContent("Level 5 of 5");
-      await expect(tooltip()).toHaveTextContent("Count 930 /m³");
+      await expect(tooltip(card)).toHaveTextContent("Level 5 of 5");
+      await expect(tooltip(card)).toHaveTextContent("Count 930 /m³");
+      await expectProbe(
+        canvas.getByRole("button", { name: /^Ragweed Pollen/u }),
+        "Count 930 /m³"
+      );
       await userEvent.keyboard("{Escape}");
-      await expect(tooltip()).toBeNull();
+      await expect(tooltip(card)).toBeNull();
     });
   },
 };

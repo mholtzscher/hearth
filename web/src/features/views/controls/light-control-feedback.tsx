@@ -1,4 +1,5 @@
 import type { CommandFailure } from "../../../api/commands";
+import { UnstyledButton } from "../../../components/button";
 import { useControls } from "../data/provider";
 import { statusFade } from "./command-motion";
 import {
@@ -216,7 +217,7 @@ const SummaryFeedback = ({
       data-tone={hasFailure ? "error" : "info"}
     >
       {summary && (
-        <button
+        <UnstyledButton
           type="button"
           className="relative flex max-w-full cursor-pointer items-baseline gap-1.5 p-0 text-start font-[inherit] text-inherit before:absolute before:inset-x-0 before:-inset-y-[11.5px]"
           onClick={onDetails}
@@ -232,7 +233,7 @@ const SummaryFeedback = ({
           >
             {summary} · Details
           </span>
-        </button>
+        </UnstyledButton>
       )}
     </p>
   </div>

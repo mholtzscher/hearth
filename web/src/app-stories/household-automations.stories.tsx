@@ -155,7 +155,7 @@ export const SaveAsNewShowsTheCopy: ApplicationStory = {
     await canvas.findByText("Editing · no changes yet");
     await userEvent.click(canvas.getByRole("button", { name: "More actions" }));
     await userEvent.click(
-      await within(canvasElement.ownerDocument.body).findByRole("button", {
+      await within(canvasElement.ownerDocument.body).findByRole("menuitem", {
         name: "Save as a new Automation",
       })
     );
@@ -227,7 +227,7 @@ export const RunNowSelectsTheRun: ApplicationStory = {
     const history = await canvas.findByRole("region", { name: "History" });
     await waitFor(() => {
       const entry = history.querySelector<HTMLElement>(
-        `[data-slot="timeline-entry"][data-entry-id="${newId}"]`
+        `[data-slot="timeline-item"][data-entry-id="${newId}"]`
       );
       if (!entry) {
         throw new Error(`Missing new Run ${newId}`);
@@ -304,9 +304,14 @@ export const RemoveReturnsToTheList: ApplicationStory = {
     );
     const body = within(canvasElement.ownerDocument.body);
     await userEvent.click(await body.findByRole("button", { name: "Remove…" }));
-    const dialog = body.getByRole("dialog", {
+    const dialog = body.getByRole("alertdialog", {
       name: "Remove this Automation?",
     });
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole("button", { name: "Cancel" })
+      ).toHaveFocus()
+    );
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Remove Automation" })
     );

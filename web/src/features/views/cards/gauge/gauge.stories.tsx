@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, userEvent, waitFor, within } from "storybook/test";
+import { expect, fireEvent, waitFor, within } from "storybook/test";
 
 import { entityId } from "../../../../../.storybook/fixtures";
 import { entityScenario } from "../../../../../.storybook/msw-handlers";
@@ -302,7 +302,7 @@ export const ReadABand: Story = {
       entity_type: "hearth.numericsensor/v1",
     },
   },
-  play: async ({ canvas, canvasElement }) => {
+  play: async ({ canvas, canvasElement, userEvent }) => {
     const card = await canvas.findByRole("article", { name: "Outdoor AQI" });
     await expect(await canvas.findByText("112")).toBeVisible();
     const body = within(canvasElement.ownerDocument.body);
@@ -310,10 +310,40 @@ export const ReadABand: Story = {
       const bar = canvas.getByRole("button", {
         name: "Outdoor AQI scale. Use the arrow keys to read each band.",
       });
+      const sourceButton = canvas.getByRole("button", { name: "Source" });
+      sourceButton.focus();
       const box = bar.getBoundingClientRect();
+      const tooltipBox = async (text: string) => {
+        const tooltip = card.ownerDocument.querySelector(
+          '[data-slot="gauge-tooltip"]'
+        );
+        if (!tooltip) {
+          throw new Error("Expected a visible gauge reading");
+        }
+        await expect(tooltip).toBeVisible();
+        await expect(tooltip).toHaveTextContent(text);
+        return tooltip.getBoundingClientRect();
+      };
       await userEvent.pointer({
         target: bar,
         coords: { clientX: box.left + 4, clientY: box.top + 4 },
+      });
+      await waitFor(() =>
+        expect(body.getByRole("status")).toHaveTextContent("Good, 0–50")
+      );
+      await waitFor(async () => {
+        const tip = await tooltipBox("Good");
+        await expect(Math.abs(tip.left - box.left)).toBeLessThan(1);
+      });
+      await userEvent.keyboard("{Escape}");
+      await expect(sourceButton).toHaveFocus();
+      await expect(
+        card.querySelector('[data-slot="gauge-tooltip"]')
+      ).toBeNull();
+      await expect(body.getByRole("status")).toBeEmptyDOMElement();
+      await userEvent.pointer({
+        target: bar,
+        coords: { clientX: box.left + 5, clientY: box.top + 4 },
       });
       await waitFor(() =>
         expect(body.getByRole("status")).toHaveTextContent("Good, 0–50")
@@ -327,6 +357,13 @@ export const ReadABand: Story = {
       await waitFor(() =>
         expect(body.getByRole("status")).toHaveTextContent("Unhealthy, 151–200")
       );
+      await waitFor(async () => {
+        const tip = await tooltipBox("151–200");
+        const centre = box.left + (box.width * 3.5) / 6;
+        await expect(Math.abs(tip.left + tip.width / 2 - centre)).toBeLessThan(
+          1
+        );
+      });
       await userEvent.keyboard("{ArrowLeft}");
       await waitFor(() =>
         expect(body.getByRole("status")).toHaveTextContent(
@@ -334,6 +371,48 @@ export const ReadABand: Story = {
         )
       );
       await userEvent.keyboard("{Escape}");
+      await waitFor(() =>
+        expect(body.getByRole("status")).toBeEmptyDOMElement()
+      );
+      await userEvent.pointer({
+        target: bar,
+        keys: "[TouchA]",
+        coords: { clientX: box.right - 4, clientY: box.top + 4 },
+      });
+      await waitFor(async () => {
+        await expect(body.getByRole("status")).toHaveTextContent(
+          "Hazardous, 301 and above"
+        );
+        const tip = await tooltipBox("Hazardous");
+        await expect(Math.abs(tip.right - box.right)).toBeLessThan(1);
+      });
+      await expect(bar).toHaveFocus();
+      const firstBand = bar.querySelector('[data-slot="gauge-band"]');
+      if (!firstBand) {
+        throw new Error("Expected a gauge band");
+      }
+      const tapFirst = () =>
+        userEvent.pointer({
+          target: firstBand,
+          keys: "[TouchA]",
+          coords: { clientX: box.left + 4, clientY: box.top + 4 },
+        });
+      await tapFirst();
+      await waitFor(() => tooltipBox("Good"));
+      // Keep focus and hover in place so only outside dismissal can close it.
+      const touch = { pointerType: "touch", pointerId: 2, isPrimary: true };
+      await expect(bar).toHaveFocus();
+      await fireEvent.pointerDown(card, touch);
+      await tooltipBox("Good");
+      await fireEvent.pointerUp(card, touch);
+      await fireEvent.click(card);
+      await expect(bar).toHaveFocus();
+      await waitFor(() =>
+        expect(body.getByRole("status")).toBeEmptyDOMElement()
+      );
+      await tapFirst();
+      await waitFor(() => tooltipBox("Good"));
+      await fireEvent.scroll(card);
       await waitFor(() =>
         expect(body.getByRole("status")).toBeEmptyDOMElement()
       );

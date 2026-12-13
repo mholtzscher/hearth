@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import type { MouseEvent } from "react";
+import type { ComponentProps, MouseEvent, ReactNode } from "react";
 
+import { UnstyledButton } from "../../../components/button";
+import { UnstyledSwitch } from "../../../components/switch";
 import { cn } from "../../../lib/utils";
 import { DataCard } from "./data-card";
 import type { DataCardProps } from "./data-card";
@@ -21,7 +23,7 @@ const percent = (offset: number, extent: number) =>
 const rememberPress = (event: MouseEvent<HTMLElement>) => {
   if (
     !(event.target instanceof Element) ||
-    !event.target.closest('[data-slot="tile-action"]')
+    !event.target.closest("[data-tile-action]")
   ) {
     return;
   }
@@ -85,11 +87,11 @@ export const TileFrame = ({
           : undefined
       }
       className={cn(
-        "has-[[data-slot=tile-action]:focus-visible]:outline-ring duration-state @container isolate transition-[border-color] has-[[data-slot=tile-action]:focus-visible]:outline-2 has-[[data-slot=tile-action]:focus-visible]:outline-offset-3 data-[on=true]:border-[color-mix(in_oklch,var(--violet)_38%,var(--gray-3))]",
+        "has-[[data-tile-action]:focus-visible]:outline-ring duration-state @container isolate transition-[border-color] has-[[data-tile-action]:focus-visible]:outline-2 has-[[data-tile-action]:focus-visible]:outline-offset-3 data-[on=true]:border-[color-mix(in_oklch,var(--violet)_38%,var(--gray-3))]",
         "before:duration-state before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-[color-mix(in_oklch,var(--violet)_11%,var(--gray-1))] before:opacity-0 before:transition-opacity data-[on=true]:before:opacity-100 motion-safe:data-[on=true]:before:transition-none",
         previous.spread && "motion-safe:before:animate-spread",
         interactive &&
-          "hover:border-gray-6 data-[on=true]:hover:border-gray-6 motion-safe:has-[[data-slot=tile-action]:enabled:active]:duration-feedback motion-safe:transition-[border-color,scale] motion-safe:has-[[data-slot=tile-action]:enabled:active]:scale-[0.985]",
+          "hover:border-gray-6 data-[on=true]:hover:border-gray-6 motion-safe:has-[[data-tile-action]:enabled:active]:duration-feedback motion-safe:transition-[border-color,scale] motion-safe:has-[[data-tile-action]:enabled:active]:scale-[0.985]",
         metered && "max-tablet:col-span-full max-tablet:gap-2 max-tablet:p-4",
         className
       )}
@@ -113,5 +115,51 @@ export const TileFrame = ({
   );
 };
 
-export const tileActionClass =
+const tileActionClass =
   "block w-full border-0 bg-transparent p-0 text-left text-inherit after:absolute after:inset-0 after:z-[1] after:rounded-card focus-visible:outline-none disabled:opacity-100";
+
+export const TileButton = (props: ComponentProps<typeof UnstyledButton>) => (
+  <UnstyledButton
+    {...props}
+    type="button"
+    data-tile-action
+    className={tileActionClass}
+  />
+);
+
+export const TilePower = ({
+  canSet,
+  title,
+  on,
+  requested,
+  enabled,
+  request,
+  children,
+}: {
+  canSet: boolean;
+  title: string;
+  on: boolean;
+  requested?: boolean;
+  enabled: boolean;
+  request: (value: boolean) => void;
+  children: ReactNode;
+}) => {
+  if (!canSet) {
+    return <p>{children}</p>;
+  }
+  return (
+    <UnstyledSwitch
+      data-tile-action
+      className={tileActionClass}
+      aria-label={`${title} power`}
+      checked={on}
+      aria-busy={requested === undefined ? undefined : true}
+      disabled={!enabled}
+      onCheckedChange={(next) =>
+        request(requested === undefined ? next : !requested)
+      }
+    >
+      {children}
+    </UnstyledSwitch>
+  );
+};

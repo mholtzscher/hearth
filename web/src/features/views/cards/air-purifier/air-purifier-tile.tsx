@@ -1,5 +1,3 @@
-import type { ReactNode } from "react";
-
 import { useRefusal } from "../../controls/command-motion";
 import { ControlStatus } from "../../controls/control-status";
 import { supportsOperation } from "../../controls/support";
@@ -7,7 +5,7 @@ import { useControl } from "../../data/provider";
 import { StatusList } from "../data-card";
 import { Reading } from "../reading";
 import { oldestObservation } from "../reading-list/reading-rows";
-import { TileFrame, tileActionClass } from "../tile-frame";
+import { TileFrame, TilePower } from "../tile-frame";
 import { choiceWords } from "./choices";
 import { Category, usePurifier } from "./data";
 import type { AirPurifierProps } from "./schema";
@@ -93,45 +91,6 @@ const renderRoleStatuses = (rows: Row[], allUnavailable: boolean) =>
     );
   });
 
-const renderTileAction = ({
-  canSet,
-  title,
-  on,
-  working,
-  requested,
-  enabled,
-  request,
-  body,
-}: {
-  canSet: boolean;
-  title: string;
-  on: boolean;
-  working: boolean;
-  requested: unknown;
-  enabled: boolean;
-  request: (value: boolean) => void;
-  body: ReactNode;
-}) => {
-  if (!canSet) {
-    return <p>{body}</p>;
-  }
-  return (
-    <button
-      type="button"
-      role="switch"
-      data-slot="tile-action"
-      className={tileActionClass}
-      aria-label={`${title} power`}
-      aria-checked={on}
-      aria-busy={working || undefined}
-      disabled={!enabled}
-      onClick={() => request(!(working ? requested === true : on))}
-    >
-      {body}
-    </button>
-  );
-};
-
 const renderControlStatus = ({
   canSet,
   entityId,
@@ -201,16 +160,16 @@ export const AirPurifierTile = ({
       sources={sources}
       sourceExtra={sourceExtra}
     >
-      {renderTileAction({
-        canSet,
-        title,
-        on,
-        working,
-        requested: working ? control.requested : undefined,
-        enabled: entities.power?.enabled ?? false,
-        request,
-        body,
-      })}
+      <TilePower
+        canSet={canSet}
+        title={title}
+        on={on}
+        requested={working ? control.requested === true : undefined}
+        enabled={entities.power?.enabled ?? false}
+        request={request}
+      >
+        {body}
+      </TilePower>
       {pmDisplay({ pm })}
       {renderRoleStatuses(displayed, allUnavailable)}
       {renderControlStatus({

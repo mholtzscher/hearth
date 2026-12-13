@@ -52,18 +52,23 @@ const Harness = ({ onChange }: { onChange: (value: CoverProps) => void }) => {
 describe("Cover editor", () => {
   afterEach(cleanup);
 
-  it("offers only covers and keeps the opening confirmation on", () => {
+  it("offers only covers and keeps the opening confirmation on", async () => {
     render(<Harness onChange={() => {}} />);
-    const select = within(screen.getByLabelText("Cover"));
-    expect(select.getByText("Garage · Door")).toBeTruthy();
-    expect(select.queryByText(/Light/u)).toBeNull();
-    const confirm = screen.getByLabelText(
-      "Ask before opening"
-    ) as HTMLInputElement;
-    expect(confirm.checked).toBeTruthy();
+    expect(
+      screen.getByRole("checkbox", {
+        name: "Ask before opening",
+        checked: true,
+      })
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("combobox", { name: "Cover" }));
+    const select = within(await screen.findByRole("listbox"));
+    expect(
+      select.getByRole("option", { name: "Garage · Door", selected: true })
+    ).toBeTruthy();
+    expect(select.queryByRole("option", { name: /Light/u })).toBeNull();
   });
 
-  it("changes the cover and turns off the opening confirmation", () => {
+  it("changes the cover and turns off the opening confirmation", async () => {
     let latest: CoverProps = initial;
     render(
       <Harness
@@ -72,12 +77,13 @@ describe("Cover editor", () => {
         }}
       />
     );
-    const confirm = screen.getByLabelText(
-      "Ask before opening"
-    ) as HTMLInputElement;
-    fireEvent.change(screen.getByLabelText("Cover"), {
-      target: { value: id(2) },
+    const confirm = screen.getByRole("checkbox", {
+      name: "Ask before opening",
     });
+    fireEvent.click(screen.getByRole("combobox", { name: "Cover" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: "Office · Shade" })
+    );
     fireEvent.click(confirm);
     expect(latest).toMatchObject({
       source: { entity_id: id(2) },

@@ -1,4 +1,3 @@
-import type { DataMessagePartProps } from "@assistant-ui/react";
 import { Toggle, ToggleGroup } from "@ui-sdk/react/toggle";
 import { Toolbar, ToolbarButton } from "@ui-sdk/react/toolbar";
 import {
@@ -15,6 +14,11 @@ import type { ReactNode } from "react";
 
 import { Button } from "../../components/button";
 import { Card } from "../../components/card";
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "../../components/collapsible";
 import { cn } from "../../lib/utils";
 import { useBlockArrival } from "./arrival";
 import {
@@ -23,7 +27,6 @@ import {
   artifactIcon,
   artifactSummary,
   artifactTitle,
-  growDisclosure,
 } from "./artifact-styles";
 import { answerText } from "./questions";
 import type { Question, QuestionPresentation } from "./questions";
@@ -207,16 +210,16 @@ const DecidedQuestion = ({ data }: { data: QuestionPresentation }) => {
   const answered = data.state === "answered";
   return (
     <Card
-      asChild
+      data-slot="question-card"
+      data-state={data.state}
       className={cn("p-0", arrival?.className)}
       data-reduced-motion={arrival?.["data-reduced-motion"]}
     >
-      <details
-        data-slot="question-card"
-        data-state={data.state}
-        className={cn("group/question", growDisclosure)}
-      >
-        <summary className="rounded-card grid min-h-11 cursor-pointer list-none grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-2.5 [&::-webkit-details-marker]:hidden">
+      <Collapsible>
+        <CollapsibleTrigger
+          marker={false}
+          className="group/question rounded-card grid min-h-11 cursor-pointer grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-2.5"
+        >
           <MessageCircleQuestionMarkIcon
             aria-hidden="true"
             className="text-violet size-4"
@@ -249,14 +252,16 @@ const DecidedQuestion = ({ data }: { data: QuestionPresentation }) => {
             aria-hidden="true"
             className={cn(
               activityChevron,
-              "text-muted-foreground group-open/question:rotate-90"
+              "text-muted-foreground group-data-open/question:rotate-90"
             )}
           />
-        </summary>
-        <div className="px-4 pb-4">
-          <DecidedOptions data={data} confirm={false} />
-        </div>
-      </details>
+        </CollapsibleTrigger>
+        <CollapsiblePanel hiddenUntilFound>
+          <div className="px-4 pb-4">
+            <DecidedOptions data={data} confirm={false} />
+          </div>
+        </CollapsiblePanel>
+      </Collapsible>
     </Card>
   );
 };
@@ -266,9 +271,7 @@ const DecidedQuestion = ({ data }: { data: QuestionPresentation }) => {
  * their own words. Picking one answer sends it; a Question that allows several
  * gathers checks and sends on Send.
  */
-export const QuestionCard = ({
-  data,
-}: DataMessagePartProps<QuestionPresentation>) => {
+export const QuestionCard = ({ data }: { data: QuestionPresentation }) => {
   const { answer, disabled } = useContext(QuestionContext);
   const arrival = useBlockArrival();
   const titleId = useId();
@@ -289,76 +292,71 @@ export const QuestionCard = ({
   }
   return (
     <Card
-      asChild
+      render={
+        <section
+          aria-labelledby={titleId}
+          data-slot="question-card"
+          data-state={data.state}
+        />
+      }
       className={cn(artifactFrame, arrival?.className)}
       data-reduced-motion={arrival?.["data-reduced-motion"]}
     >
-      <section
-        aria-labelledby={titleId}
-        data-slot="question-card"
-        data-state={data.state}
-      >
-        <div className="grid grid-cols-[36px_minmax(0,1fr)] items-center gap-x-3">
-          <span className={artifactIcon}>
-            <MessageCircleQuestionMarkIcon
-              className="size-5"
-              aria-hidden="true"
-            />
-          </span>
-          <div>
-            <h3
-              ref={title}
-              id={titleId}
-              tabIndex={-1}
-              className={artifactTitle}
-            >
-              {question.question}
-            </h3>
-            <p className={artifactSummary}>
-              {question.multiple ? "Choose any that apply" : "Choose one"}
-            </p>
-          </div>
-        </div>
-        {open ? (
-          <OpenOptions
-            question={question}
-            labelledBy={titleId}
-            picked={picked}
-            onChange={setPicked}
-            onPick={pick}
+      <div className="grid grid-cols-[36px_minmax(0,1fr)] items-center gap-x-3">
+        <span className={artifactIcon}>
+          <MessageCircleQuestionMarkIcon
+            className="size-5"
+            aria-hidden="true"
           />
-        ) : (
-          <DecidedOptions data={data} confirm={pickedHere} />
-        )}
-        <div
-          className={cn(
-            "mt-3 flex items-center justify-between gap-3",
-            question.multiple ? "min-h-11" : "min-h-6"
-          )}
-        >
-          <p
-            className="text-label text-muted-foreground flex items-center gap-2"
-            aria-live="polite"
-          >
-            {data.state === "sending" && (
-              <CircleDashedIcon
-                aria-hidden="true"
-                className="animate-turn size-4 shrink-0"
-              />
-            )}
-            {statusText(data, picked.length)}
+        </span>
+        <div>
+          <h3 ref={title} id={titleId} tabIndex={-1} className={artifactTitle}>
+            {question.question}
+          </h3>
+          <p className={artifactSummary}>
+            {question.multiple ? "Choose any that apply" : "Choose one"}
           </p>
-          {open && question.multiple && (
-            <Button
-              size="touch"
-              disabled={disabled || !picked.length}
-              onClick={() => pick(answerText(question, picked), picked)}
-            >
-              Send
-            </Button>
-          )}
         </div>
-      </section>
+      </div>
+      {open ? (
+        <OpenOptions
+          question={question}
+          labelledBy={titleId}
+          picked={picked}
+          onChange={setPicked}
+          onPick={pick}
+        />
+      ) : (
+        <DecidedOptions data={data} confirm={pickedHere} />
+      )}
+      <div
+        className={cn(
+          "mt-3 flex items-center justify-between gap-3",
+          question.multiple ? "min-h-11" : "min-h-6"
+        )}
+      >
+        <p
+          className="text-label text-muted-foreground flex items-center gap-2"
+          aria-live="polite"
+        >
+          {data.state === "sending" && (
+            <CircleDashedIcon
+              aria-hidden="true"
+              className="animate-turn size-4 shrink-0"
+            />
+          )}
+          {statusText(data, picked.length)}
+        </p>
+        {open && question.multiple && (
+          <Button
+            size="touch"
+            disabled={disabled || !picked.length}
+            onClick={() => pick(answerText(question, picked), picked)}
+          >
+            Send
+          </Button>
+        )}
+      </div>
     </Card>
   );
 };

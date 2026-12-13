@@ -144,14 +144,14 @@ describe("Week pattern cards", () => {
     };
     const onChange = vi.fn<(value: unknown) => void>();
     render(<WeekPatternEditor value={value} onChange={onChange} />);
-    fireEvent.change(screen.getByLabelText("Label"), {
+    fireEvent.input(screen.getByRole("textbox", { name: "Label" }), {
       target: { value: "Front door" },
     });
     expect(onChange).toHaveBeenLastCalledWith({
       ...value,
       label: "Front door",
     });
-    fireEvent.click(screen.getByLabelText("Use custom words"));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Use custom words" }));
     expect(onChange).toHaveBeenLastCalledWith({
       ...value,
       words: { true: "On", false: "Off" },

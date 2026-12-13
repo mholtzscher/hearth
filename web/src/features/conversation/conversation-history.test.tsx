@@ -3,8 +3,11 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
+import { createAgent } from "@ui-sdk/react/agent";
+import { Drawer, DrawerContent } from "@ui-sdk/react/drawer";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -28,7 +31,10 @@ const longConversations = () => [
   ),
 ];
 
-const renderHistory = (conversations: unknown[]) => {
+const renderHistory = (
+  conversations: unknown[],
+  onOpenChange?: (open: boolean) => void
+) => {
   vi.stubGlobal(
     "fetch",
     vi.fn<typeof fetch>((input) => {
@@ -38,11 +44,20 @@ const renderHistory = (conversations: unknown[]) => {
       return Promise.resolve(Response.json({ conversations }));
     })
   );
+  const history = <ConversationHistory id="history" open={!!onOpenChange} />;
   render(
     <HearthQueryProvider>
       <MemoryRouter>
         <ConversationsProvider>
-          <ConversationHistory id="history" open={false} />
+          {onOpenChange ? (
+            <Drawer defaultOpen side="left" onOpenChange={onOpenChange}>
+              <DrawerContent aria-label="Recent conversations">
+                {history}
+              </DrawerContent>
+            </Drawer>
+          ) : (
+            history
+          )}
         </ConversationsProvider>
       </MemoryRouter>
     </HearthQueryProvider>
@@ -78,7 +93,7 @@ describe(ConversationHistory, () => {
       name: "Search conversations",
     });
     expect(search.dataset.size).toBe("auto");
-    fireEvent.change(search, { target: { value: "  GARAGE " } });
+    fireEvent.input(search, { target: { value: "  GARAGE " } });
     expect(
       recent.getAllByRole("link").map((link) => link.textContent)
     ).toStrictEqual(["Is the garage door open?"]);
@@ -87,28 +102,40 @@ describe(ConversationHistory, () => {
         .getAllByRole("heading", { level: 3 })
         .map((heading) => heading.textContent)
     ).toStrictEqual(["Today"]);
-    fireEvent.change(search, { target: { value: "porch" } });
+    fireEvent.input(search, { target: { value: "porch" } });
     expect(recent.getByRole("status").textContent).toBe(
       "No conversations match “porch”."
     );
     expect(recent.queryAllByRole("link")).toHaveLength(0);
   });
 
-  it("clears the search with Escape without reaching a drawer's Escape handler", async () => {
-    const recent = renderHistory(longConversations());
+  it("clears a filled search on Escape and dismisses the drawer on the next Escape", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe = vi.fn<ResizeObserver["observe"]>();
+        disconnect = vi.fn<ResizeObserver["disconnect"]>();
+      }
+    );
+    const onOpenChange = vi.fn<(open: boolean) => void>();
+    const recent = renderHistory(longConversations(), onOpenChange);
     const search = await recent.findByRole("searchbox", {
       name: "Search conversations",
     });
-    fireEvent.change(search, { target: { value: "  GARAGE " } });
-    fireEvent.change(search, { target: { value: "porch" } });
-    // Escape clears the search without reaching a drawer's Escape handler.
-    const documentEscape = vi.fn<() => void>();
-    document.addEventListener("keydown", documentEscape);
+    search.focus();
+    fireEvent.input(search, { target: { value: "  GARAGE " } });
+    fireEvent.input(search, { target: { value: "porch" } });
     fireEvent.keyDown(search, { key: "Escape" });
-    document.removeEventListener("keydown", documentEscape);
-    expect(documentEscape).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
     expect(search).toHaveProperty("value", "");
+    expect(document.activeElement).toBe(search);
     expect(recent.getAllByRole("link")).toHaveLength(13);
+    fireEvent.keyDown(search, { key: "Escape" });
+    await waitFor(() =>
+      expect(onOpenChange.mock.calls.map(([open]) => open)).toStrictEqual([
+        false,
+      ])
+    );
   });
 
   it("focuses the search after clearing it with the clear button", async () => {
@@ -116,10 +143,17 @@ describe(ConversationHistory, () => {
     const search = await recent.findByRole("searchbox", {
       name: "Search conversations",
     });
-    fireEvent.change(search, { target: { value: "  GARAGE " } });
-    fireEvent.change(search, { target: { value: "porch" } });
+    fireEvent.input(search, { target: { value: "  GARAGE " } });
+    fireEvent.input(search, { target: { value: "porch" } });
     fireEvent.keyDown(search, { key: "Escape" });
-    fireEvent.change(search, { target: { value: "garage" } });
+    const agent = createAgent();
+    const result = await agent.act({
+      steps: [
+        { ref: "Search conversations", action: "setValue", args: ["garage"] },
+      ],
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect(search).toHaveProperty("value", "garage");
     const clear = recent.getByRole("button", { name: "Clear search" });
     expect(clear.dataset.size).toBe("icon-touch");
     fireEvent.click(clear);

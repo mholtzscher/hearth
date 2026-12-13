@@ -16,7 +16,19 @@ const render = (ui: ReactElement) =>
   baseRender(<MemoryRouter>{ui}</MemoryRouter>);
 
 const childID = "aut_01920000-0000-7000-8000-00000000000b";
-const source = `{"name":"Hall","enabled":false,"triggers":[],"steps":[{"id":"first","kind":"delay","duration_ms":1000},{"id":"if","kind":"if","conditions":{"id":"test","kind":"expression","expr":"true"},"then":[{"id":"child","kind":"sub_automation","automation_id":"${childID}"}],"else":[{"id":"command","kind":"command","entity_id":"ent_a","operation":"set","parameters":{"number":9007199254740993}}]}]}`;
+const source = `{
+  "name":"Hall","enabled":false,"triggers":[],
+  "steps":[
+    {"id":"first","kind":"delay","duration_ms":1000},
+    {"id":"if","kind":"if","conditions":{"id":"test","kind":"expression","expr":"true"},
+     "then":[{"id":"choose","kind":"choose","branches":[{
+       "id":"light",
+       "conditions":{"id":"power","kind":"entity_state","entity_id":"ent_b","value_pointer":"","operator":"eq","operand":true},
+       "steps":[{"id":"child","kind":"sub_automation","automation_id":"${childID}"}]
+     }]}],
+     "else":[{"id":"command","kind":"command","entity_id":"ent_a","operation":"set","parameters":{"number":9007199254740993}}]}
+  ]
+}`;
 
 const installFetch = () => {
   vi.stubGlobal(
@@ -27,6 +39,32 @@ const installFetch = () => {
       }
       return Response.json({ items: [], next_cursor: null });
     })
+  );
+};
+
+const collapsePreviewBranches = () => {
+  const path = screen.getByRole("button", { name: "Path 1 · 1 Step" });
+  const arm = screen.getByRole("button", { name: "Then · true · 1 Step" });
+  const link = screen.getByRole("link", { name: "ent_b" });
+  expect(link.getAttribute("href")).toBe("/entities/ent_b");
+  expect(path.contains(link)).toBeFalsy();
+  fireEvent.click(path);
+  expect(path.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.getByRole("link", { name: "ent_b" })).toBe(link);
+  fireEvent.click(arm);
+  expect(arm.getAttribute("aria-expanded")).toBe("false");
+  return { arm, path };
+};
+
+const expectOriginalDefinition = () => {
+  const exactDefinition =
+    document.querySelector('[data-slot="automation-code-block"]')
+      ?.textContent ?? "";
+  for (const text of ['\n  "steps": [', "9007199254740993"]) {
+    expect(exactDefinition).toContain(text);
+  }
+  expect(exactDefinition.replaceAll(/\s+/gu, "")).toBe(
+    source.replaceAll(/\s+/gu, "")
   );
 };
 
@@ -49,22 +87,11 @@ describe("Automation card", () => {
     fireEvent.click(opener);
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Automation not found");
-    const arm = opener.closest("details");
-    if (arm === null) {
-      throw new Error("missing details");
-    }
-    arm.open = false;
+    const { arm, path } = collapsePreviewBranches();
     fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
     await waitFor(() => expect(document.activeElement).toBe(opener));
-    expect(arm.open).toBeTruthy();
-    const exactDefinition =
-      document.querySelector('[data-slot="automation-code-block"]')
-        ?.textContent ?? "";
-    for (const text of ['\n  "steps": [', "9007199254740993"]) {
-      expect(exactDefinition).toContain(text);
-    }
-    expect(exactDefinition.replaceAll(/\s+/gu, "")).toBe(
-      source.replaceAll(/\s+/gu, "")
-    );
+    expect(arm.getAttribute("aria-expanded")).toBe("true");
+    expect(path.getAttribute("aria-expanded")).toBe("true");
+    expectOriginalDefinition();
   });
 });

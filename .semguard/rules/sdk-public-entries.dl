@@ -1,3 +1,7 @@
-% Use public UI SDK entry points instead of package roots or Core internals.
+% Use public SDK entries. Only bindLayer, createGridFocus, definePrimitive and GridCell may come from the Core root.
 ts:import_kind(File, Spec, _, _),
-matchesRegex(Spec, "^@ui-sdk/(react|core|core/internal(/.*)?)$")
+matchesRegex(Spec, "^@ui-sdk/(react|core/internal(/.*)?)$");
+ts:import(File, _, "@ui-sdk/core", Name, Line),
+notMatchesRegex(Name, "^(bindLayer|createGridFocus|definePrimitive|GridCell)$");
+ts:reexport(File, _, "@ui-sdk/core", Name),
+notMatchesRegex(Name, "^(bindLayer|createGridFocus|definePrimitive|GridCell)$")

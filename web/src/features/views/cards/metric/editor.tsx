@@ -1,11 +1,11 @@
 import type { z } from "zod";
 
-import { Input } from "../../../../components/input";
-import { NativeSelect } from "../../../../components/native-select";
+import { Checkbox } from "../../../../components/checkbox";
+import { Select } from "../../../../components/select";
 import { seriesWindows } from "../../bindings/schema";
 import { quantityField } from "../../bindings/state-fields";
 import type { SeriesWindow } from "../../bindings/types";
-import { EditorLabel } from "../../editor/editor-label";
+import { EditorField, EditorLabel } from "../../editor/editor-label";
 import { FieldSelect } from "../../editor/field-select";
 import { TextField } from "../../editor/text-field";
 import { metricSchema } from "./schema";
@@ -39,39 +39,31 @@ export const MetricEditor = ({
       errorMessage="Use at most 120 characters for the label."
       onChange={(label) => onChange({ ...value, label: label || undefined })}
     />
-    <EditorLabel>
-      Trend
-      <NativeSelect
+    <EditorField label="Trend">
+      <Select
         size="auto"
         value={value.trend ?? ""}
-        onChange={(event) =>
+        onValueChange={(selection) =>
           onChange({
             ...value,
-            trend: event.target.value
-              ? (event.target.value as SeriesWindow)
-              : undefined,
+            trend: selection ? (selection as SeriesWindow) : undefined,
           })
         }
-      >
-        <option value="">No trend</option>
-        {seriesWindows.map((window) => (
-          <option key={window} value={window}>
-            {window}
-          </option>
-        ))}
-      </NativeSelect>
-    </EditorLabel>
+        options={[
+          { value: "", label: "No trend" },
+          ...seriesWindows.map((window) => ({ value: window, label: window })),
+        ]}
+      />
+    </EditorField>
     {quantityField(value.source)?.quantity.range && (
       <EditorLabel className="flex items-center gap-2">
-        <Input
+        <Checkbox
           size="auto"
-          className="w-auto"
-          type="checkbox"
           checked={!!value.range}
-          onChange={(event) =>
+          onCheckedChange={(checked) =>
             onChange({
               ...value,
-              range: event.target.checked ? true : undefined,
+              range: checked ? true : undefined,
             })
           }
         />

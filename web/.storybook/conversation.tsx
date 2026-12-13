@@ -1,8 +1,4 @@
-import {
-  AssistantRuntimeProvider,
-  useExternalStoreRuntime,
-} from "@assistant-ui/react";
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps } from "react";
 import { useMemo, useRef, useSyncExternalStore } from "react";
 
 import type { QuestionAnswer } from "../src/api/agent";
@@ -13,27 +9,22 @@ import { groupReplies } from "../src/features/conversation/runtime";
 import { FALLBACK_STARTER_QUESTIONS } from "../src/features/conversation/starter-questions";
 import {
   conversationItems,
-  convertMessage,
-  promptText,
   sendIsBlocked,
 } from "../src/features/conversation/thread-messages";
 import { useTurnMessageIds } from "../src/features/conversation/turn-ids";
 import type { FixtureConversation } from "./fixture-conversation";
 
-interface DraftState {
-  saving: boolean;
-  editorValid: boolean;
-}
-
-/**
- * The external store runtime AgentPage builds, over a fixture conversation
- * instead of a ConversationSession. The canvas draft's saving and validity
- * come from the story, as AgentPage reads them from the workspace.
- */
-const useFixtureRuntime = (
-  conversation: FixtureConversation,
-  { saving, editorValid }: DraftState
-) => {
+/** Bind the fixture snapshot to the same thread props as AgentPage. */
+export const FixtureConversationThread = ({
+  conversation,
+  state: args,
+  display,
+  composer,
+  ...props
+}: ComponentProps<typeof ConversationThread> & {
+  conversation: FixtureConversation;
+}) => {
+  const prompt = useRef<HTMLTextAreaElement>(null);
   const state = useSyncExternalStore(
     conversation.subscribe,
     conversation.getSnapshot
@@ -51,21 +42,8 @@ const useFixtureRuntime = (
     busy,
     loading,
     needsRecovery,
-    saving,
-    editorValid,
-  });
-  const runtime = useExternalStoreRuntime({
-    messages: replies,
-    isRunning: busy,
-    isLoading: loading,
-    isSendDisabled: sendBlocked,
-    suggestions: FALLBACK_STARTER_QUESTIONS,
-    convertMessage: (item, index) =>
-      convertMessage(item, messageId(item, index), busy, undefined, questions),
-    onNew: (message) => {
-      conversation.send(promptText(message));
-      return Promise.resolve();
-    },
+    saving: args.saving,
+    editorValid: args.editorValid,
   });
   const questionActions = {
     answer: (callId: string, text: string, selected: string[]) => {
@@ -74,68 +52,36 @@ const useFixtureRuntime = (
     },
     disabled: sendBlocked,
   };
-  return {
-    state,
-    runtime,
-    questionActions,
-    empty: allItems.length === 0,
-    messageCount: replies.length,
+  const onSend = (text: string) => {
+    conversation.send(text);
+    return Promise.resolve();
   };
-};
-
-/** A runtime for components that read the composer or thread without the whole thread, such as ConversationComposer. */
-export const FixtureConversationRuntime = ({
-  conversation,
-  children,
-  ...draft
-}: DraftState & {
-  conversation: FixtureConversation;
-  children: ReactNode;
-}) => {
-  const { runtime } = useFixtureRuntime(conversation, draft);
   return (
-    <AssistantRuntimeProvider runtime={runtime}>
-      {children}
-    </AssistantRuntimeProvider>
-  );
-};
-
-/**
- * ConversationThread over a fixture conversation. Session state comes from the
- * fixture; the story's args supply the draft state, callbacks, and display.
- */
-export const FixtureConversationThread = ({
-  conversation,
-  state: args,
-  display,
-  composer,
-  ...props
-}: ComponentProps<typeof ConversationThread> & {
-  conversation: FixtureConversation;
-}) => {
-  const { state, runtime, questionActions, empty, messageCount } =
-    useFixtureRuntime(conversation, args);
-  // Story args are serialized between stories; a mounted textarea must not end up in them.
-  const prompt = useRef<HTMLTextAreaElement>(null);
-  return (
-    <AssistantRuntimeProvider runtime={runtime}>
-      <QuestionAnswers value={questionActions}>
-        <ConversationThread
-          {...props}
-          state={{
-            ...args,
-            empty,
-            loading: state.loading,
-            busy: state.busy,
-            error: state.error,
-            failedPrompt: state.failedPrompt,
-            needsRecovery: state.needsRecovery,
-            queued: state.queued,
-          }}
-          display={{ ...display, threadKey: state.key, messageCount }}
-          composer={{ ...composer, prompt }}
-        />
-      </QuestionAnswers>
-    </AssistantRuntimeProvider>
+    <QuestionAnswers value={questionActions}>
+      <ConversationThread
+        {...props}
+        state={{
+          ...args,
+          empty: replies.length === 0,
+          loading,
+          busy,
+          error: state.error,
+          failedPrompt: state.failedPrompt,
+          needsRecovery,
+          queued,
+        }}
+        display={{ ...display, threadKey: key, replies, questions, messageId }}
+        starters={
+          props.starters ?? {
+            questions: FALLBACK_STARTER_QUESTIONS,
+            canRegenerate: false,
+            regenerateFailed: false,
+            regenerating: false,
+            onRegenerate: () => Promise.resolve(),
+          }
+        }
+        composer={{ ...composer, prompt, onSend, sendBlocked }}
+      />
+    </QuestionAnswers>
   );
 };

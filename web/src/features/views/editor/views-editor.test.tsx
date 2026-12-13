@@ -5,6 +5,7 @@ import {
   cleanup,
   within,
 } from "@testing-library/react";
+import { createAgent } from "@ui-sdk/react/agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TimeSeriesEditor } from "../cards/time-series/editor";
@@ -17,6 +18,25 @@ import { ViewEditor } from "./view-editor";
 const quantity = (unit: string) => ({
   "": { unit, label: unit, fraction_digits: 2 },
 });
+
+const agent = createAgent();
+
+const expectSelection = (label: string, value: string) => {
+  expect(agent.snapshot().filter((entry) => !entry.offPage)).toContainEqual(
+    expect.objectContaining({ component: "select", label, value })
+  );
+};
+
+const openSelect = async (name: string) => {
+  const trigger = screen.getByRole("combobox", { name });
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  return within(await screen.findByRole("listbox"));
+};
+
+const choose = async (name: string, option: string | RegExp) => {
+  const list = await openSelect(name);
+  fireEvent.click(await list.findByRole("option", { name: option }));
+};
 
 describe("views editor", () => {
   afterEach(() => {
@@ -42,7 +62,7 @@ describe("views editor", () => {
     const { rerender } = render(
       <ViewEditor definition={first} onChange={onChange} />
     );
-    fireEvent.change(screen.getByRole("textbox", { name: "Dashboard title" }), {
+    fireEvent.input(screen.getByRole("textbox", { name: "Dashboard title" }), {
       target: { value: "" },
     });
     expect(
@@ -82,7 +102,7 @@ describe("views editor", () => {
     };
     const onChange = vi.fn<Parameters<typeof ViewEditor>[0]["onChange"]>();
     render(<ViewEditor definition={definition} onChange={onChange} />);
-    fireEvent.click(screen.getByText("Stack · root"));
+    fireEvent.click(screen.getByRole("button", { name: "Stack · root" }));
     expect(
       (screen.getByRole("button", { name: "Move one up" }) as HTMLButtonElement)
         .disabled
@@ -104,7 +124,7 @@ describe("views editor", () => {
     });
   });
 
-  it("retains a missing weather selection and allows choosing or clearing a compatible Entity", () => {
+  it("retains a missing weather selection and allows choosing or clearing a compatible Entity", async () => {
     const existing = {
       kind: "entity-state" as const,
       entity_id: "ent_existing",
@@ -134,26 +154,27 @@ describe("views editor", () => {
       />
     );
     const select = screen.getByRole("combobox", { name: "Wind speed" });
-    expect((select as HTMLSelectElement).value).toBe("ent_existing");
+    expect(select.textContent).toBe("Existing sensor · ent_existing");
+    expectSelection("Wind speed", "ent_existing");
+    const list = await openSelect("Wind speed");
     expect(
-      within(select).getByRole("option", {
+      list.getByRole("option", {
         name: "Existing sensor · ent_existing",
+        selected: true,
       })
     ).toBeTruthy();
-    expect(
-      within(select).queryByRole("option", { name: "Temperature" })
-    ).toBeNull();
-    fireEvent.change(select, { target: { value: "ent_new" } });
+    expect(list.queryByRole("option", { name: "Temperature" })).toBeNull();
+    fireEvent.click(list.getByRole("option", { name: "Wind · Station" }));
     expect(onChange).toHaveBeenLastCalledWith({
       kind: "entity-state",
       entity_id: "ent_new",
       entity_type: "hearth.speed/v1",
     });
-    fireEvent.change(select, { target: { value: "" } });
+    await choose("Wind speed", "None");
     expect(onChange).toHaveBeenLastCalledWith(undefined);
   });
 
-  it("adds, changes, and removes Wind speed history without changing its slots", () => {
+  it("adds, changes, and removes Wind speed history without changing its slots", async () => {
     const speed = {
       kind: "entity-state" as const,
       entity_id: "ent_019a3e6a-4111-7000-8000-000000000001",
@@ -163,26 +184,27 @@ describe("views editor", () => {
     const { rerender } = render(
       <WindEditor value={{ speed }} choices={[]} onChange={onChange} />
     );
-    expect((screen.getByLabelText("Trend") as HTMLSelectElement).value).toBe(
-      ""
-    );
-    for (const trend of ["1h", "6h", "24h", "7d"] as const) {
-      fireEvent.change(screen.getByLabelText("Trend"), {
-        target: { value: trend },
-      });
+    const trigger = screen.getByRole("combobox", { name: "Trend" });
+    expect(trigger.textContent).toBe("No trend");
+    expectSelection("Trend", "");
+    const selectTrend = async (trend: "1h" | "6h" | "24h" | "7d") => {
+      await choose("Trend", trend);
       expect(onChange).toHaveBeenLastCalledWith({ speed, trend });
       rerender(
         <WindEditor value={{ speed, trend }} choices={[]} onChange={onChange} />
       );
-      expect((screen.getByLabelText("Trend") as HTMLSelectElement).value).toBe(
-        trend
-      );
-    }
-    fireEvent.change(screen.getByLabelText("Trend"), { target: { value: "" } });
+      expect(trigger.textContent).toBe(trend);
+      expectSelection("Trend", trend);
+    };
+    await selectTrend("1h");
+    await selectTrend("6h");
+    await selectTrend("24h");
+    await selectTrend("7d");
+    await choose("Trend", "No trend");
     expect(onChange).toHaveBeenLastCalledWith({ speed, trend: undefined });
   });
 
-  it("distinguishes power endpoints on the same Device and falls back to identity for duplicate names", () => {
+  it("distinguishes power endpoints on the same Device and falls back to identity for duplicate names", async () => {
     const first = "ent_019a3e6a-4111-7000-8000-000000000001";
     const second = "ent_019a3e6a-4111-7000-8000-000000000002";
     const third = "ent_019a3e6a-4111-7000-8000-000000000003";
@@ -229,18 +251,19 @@ describe("views editor", () => {
         onChange={onChange}
       />
     );
-    const select = screen.getByLabelText("Power source");
+    expectSelection("Power source", first);
+    const list = await openSelect("Power source");
     expect(
-      within(select)
-        .getByRole("option", { name: "Desk outlet · Left Power" })
-        .getAttribute("value")
-    ).toBe(first);
-    expect(
-      within(select)
-        .getByRole("option", { name: `Desk outlet · Right Power · ${second}` })
-        .getAttribute("value")
-    ).toBe(second);
-    fireEvent.change(select, { target: { value: second } });
+      list.getByRole("option", {
+        name: "Desk outlet · Left Power",
+        selected: true,
+      })
+    ).toBeTruthy();
+    fireEvent.click(
+      list.getByRole("option", {
+        name: `Desk outlet · Right Power · ${second}`,
+      })
+    );
     expect(onChange.mock.calls[0][0].rows[0]).toStrictEqual({
       label: `Desk outlet · Right Power · ${second}`,
       source: {
@@ -251,7 +274,7 @@ describe("views editor", () => {
     });
   });
 
-  it("relabels a switch row when replacing its controlled Device", () => {
+  it("relabels a switch row when replacing its controlled Device", async () => {
     const first = "ent_019a3e6a-4111-7000-8000-000000000001";
     const second = "ent_019a3e6a-4111-7000-8000-000000000002";
     const onChange =
@@ -288,9 +311,7 @@ describe("views editor", () => {
         onChange={onChange}
       />
     );
-    fireEvent.change(screen.getByLabelText("Power source"), {
-      target: { value: second },
-    });
+    await choose("Power source", "Heater");
     expect(onChange).toHaveBeenLastCalledWith({
       title: "Room",
       rows: [
@@ -306,7 +327,7 @@ describe("views editor", () => {
     });
   });
 
-  it("keeps long Device-plus-endpoint labels within the portable limit without dropping identity", () => {
+  it("keeps long Device-plus-endpoint labels within the portable limit without dropping identity", async () => {
     const id = "ent_019a3e6a-4111-7000-8000-000000000001";
     const onChange =
       vi.fn<Parameters<typeof ToggleListEditor>[0]["onChange"]>();
@@ -318,7 +339,7 @@ describe("views editor", () => {
             {
               source: {
                 kind: "entity-state",
-                entity_id: id,
+                entity_id: "ent_019a3e6a-4111-7000-8000-000000000002",
                 entity_type: "hearth.power/v1",
               },
             },
@@ -343,9 +364,7 @@ describe("views editor", () => {
         onChange={onChange}
       />
     );
-    fireEvent.change(screen.getByLabelText("Power source"), {
-      target: { value: id },
-    });
+    await choose("Power source", /000000000001$/u);
     const [[value]] = onChange.mock.calls;
     const [{ label }] = value.rows;
     if (typeof label !== "string") {
@@ -417,7 +436,8 @@ describe("views editor", () => {
         onChange={vi.fn<Parameters<typeof ViewEditor>[0]["onChange"]>()}
       />
     );
-    fireEvent.click(screen.getByText("TimeSeries · chart"));
+    fireEvent.click(screen.getByRole("button", { name: "TimeSeries · chart" }));
+    await openSelect("Add sensor");
     await expect(
       screen.findByRole("option", { name: "Kitchen" })
     ).resolves.toBeTruthy();
@@ -450,7 +470,7 @@ describe("views editor", () => {
       />
     );
     const title = screen.getByLabelText("Dashboard title");
-    fireEvent.change(title, { target: { value: "" } });
+    fireEvent.input(title, { target: { value: "" } });
     expect((title as HTMLInputElement).value).toBe("");
     expect(onChange).not.toHaveBeenCalled();
     expect(valid).toHaveBeenLastCalledWith(false);
@@ -484,8 +504,8 @@ describe("views editor", () => {
       />
     );
     const title = screen.getByLabelText("Dashboard title");
-    fireEvent.change(title, { target: { value: "" } });
-    fireEvent.change(title, { target: { value: "Replacement" } });
+    fireEvent.input(title, { target: { value: "" } });
+    fireEvent.input(title, { target: { value: "Replacement" } });
     expect(onChange).toHaveBeenLastCalledWith({
       ...original,
       title: "Replacement",
@@ -510,20 +530,20 @@ describe("views editor", () => {
     };
     const onChange = vi.fn<Parameters<typeof ViewEditor>[0]["onChange"]>();
     render(<ViewEditor definition={original} onChange={onChange} />);
-    fireEvent.click(screen.getByText("Note · note"));
+    fireEvent.click(screen.getByRole("button", { name: "Note · note" }));
     const note = screen.getByLabelText("Text");
-    fireEvent.change(note, { target: { value: "" } });
+    fireEvent.input(note, { target: { value: "" } });
     expect(note.getAttribute("aria-invalid")).toBe("true");
     expect(
       document.querySelector(`[id="${note.getAttribute("aria-describedby")}"]`)
         ?.textContent
     ).toBe("Use 1–500 characters for this note.");
     expect(
-      screen.getByText(/Fix invalid fields/u).closest("summary")
+      screen.getByRole("button", { name: "Note · note · Fix invalid fields" })
     ).not.toBeNull();
   });
 
-  it("offers only compatible sensors using the selected field's returned units", () => {
+  it("offers only compatible sensors using the selected field's returned units", async () => {
     const type = "hearth.numericsetting/v1";
     const source = {
       kind: "entity-series" as const,
@@ -566,11 +586,10 @@ describe("views editor", () => {
         onChange={onChange}
       />
     );
-    expect(screen.getByRole("option", { name: "Compatible" })).toBeTruthy();
+    const list = await openSelect("Add sensor");
+    expect(list.getByRole("option", { name: "Compatible" })).toBeTruthy();
     expect(screen.queryByRole("option", { name: "Other unit" })).toBeNull();
-    fireEvent.change(screen.getByLabelText("Add sensor"), {
-      target: { value: choices[1].id },
-    });
+    fireEvent.click(list.getByRole("option", { name: "Compatible" }));
     expect(onChange).toHaveBeenLastCalledWith({
       title: "Settings",
       series: [{ source }, { source: { ...source, entity_id: choices[1].id } }],
@@ -653,7 +672,8 @@ describe("views editor", () => {
         onChange={vi.fn<Parameters<typeof ViewEditor>[0]["onChange"]>()}
       />
     );
-    fireEvent.click(screen.getByText("TimeSeries · chart"));
+    fireEvent.click(screen.getByRole("button", { name: "TimeSeries · chart" }));
+    await openSelect("Add sensor");
     await expect(
       screen.findByRole("option", { name: "Classified rain" })
     ).resolves.toBeTruthy();
@@ -668,7 +688,7 @@ describe("views editor", () => {
     ).toBeNull();
   });
 
-  it("changes every chart series field together", () => {
+  it("changes every chart series field together", async () => {
     const source = {
       kind: "entity-series" as const,
       entity_id: "ent_019a3e6a-4111-7000-8000-000000000001",
@@ -689,9 +709,8 @@ describe("views editor", () => {
         onChange={onChange}
       />
     );
-    fireEvent.change(screen.getByLabelText("State field"), {
-      target: { value: "/saturation" },
-    });
+    expectSelection("State field", "/hue");
+    await choose("State field", "/saturation");
     expect(onChange).toHaveBeenLastCalledWith({
       title: "Color",
       series: [
@@ -762,9 +781,10 @@ describe("views editor", () => {
     };
     const onChange = vi.fn<Parameters<typeof ViewEditor>[0]["onChange"]>();
     render(<ViewEditor definition={definition} onChange={onChange} />);
-    fireEvent.click(screen.getByText("ToggleTile · plug"));
+    fireEvent.click(screen.getByRole("button", { name: "ToggleTile · plug" }));
+    const list = await openSelect("Sparkline source");
     await expect(
-      within(screen.getByLabelText("Sparkline source")).findByRole("option", {
+      list.findByRole("option", {
         name: "Electrical Power (W)",
       })
     ).resolves.toBeTruthy();
@@ -777,9 +797,7 @@ describe("views editor", () => {
         ([, init]) => !init?.method || init.method === "GET"
       )
     ).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Sparkline source"), {
-      target: { value: "" },
-    });
+    fireEvent.click(list.getByRole("option", { name: "None" }));
     const { plug } = onChange.mock.calls[0][0].spec.elements;
     if (plug.type !== "ToggleTile") {
       throw new TypeError("Expected the edited element to remain a ToggleTile");
@@ -846,15 +864,13 @@ describe("views editor", () => {
     };
     const onChange = vi.fn<Parameters<typeof ViewEditor>[0]["onChange"]>();
     render(<ViewEditor definition={definition} onChange={onChange} />);
-    fireEvent.click(screen.getByText("ToggleList · room"));
-    const add = screen.getByLabelText("Add switch");
+    fireEvent.click(screen.getByRole("button", { name: "ToggleList · room" }));
+    const add = await openSelect("Add switch");
     await expect(
-      within(add).findByRole("option", { name: "Living Room Fan" })
+      add.findByRole("option", { name: "Living Room Fan" })
     ).resolves.toBeTruthy();
-    expect(
-      within(add).queryByRole("option", { name: "Office Fan" })
-    ).toBeNull();
-    fireEvent.change(add, { target: { value: second } });
+    expect(add.queryByRole("option", { name: "Office Fan" })).toBeNull();
+    fireEvent.click(add.getByRole("option", { name: "Living Room Fan" }));
     const { room } = onChange.mock.calls[0][0].spec.elements;
     if (room.type !== "ToggleList") {
       throw new TypeError("Expected the edited element to remain a ToggleList");
@@ -867,8 +883,9 @@ describe("views editor", () => {
         entity_type: "hearth.power/v1",
       },
     });
+    const remaining = await openSelect("Add switch");
     expect(
-      within(screen.getByLabelText("Add switch")).queryByRole("option", {
+      remaining.queryByRole("option", {
         name: "Living Room Fan",
       })
     ).toBeNull();

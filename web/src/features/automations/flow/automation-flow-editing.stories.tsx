@@ -145,7 +145,7 @@ export const KeyboardInsertion: Story = {
       expect(last.contains(hit)).toBe(true);
     });
     await userEvent.keyboard("{Enter}");
-    const picker = await within(doc.body).findByRole("dialog");
+    const picker = await within(doc.body).findByRole("menu");
     await waitFor(() => {
       const rect = picker.getBoundingClientRect();
       expect(rect.left).toBeGreaterThanOrEqual(0);
@@ -153,8 +153,8 @@ export const KeyboardInsertion: Story = {
       expect(rect.top).toBeGreaterThanOrEqual(0);
       expect(rect.bottom).toBeLessThanOrEqual(window.innerHeight);
     });
-    await userEvent.keyboard("{Tab}{Tab}{Tab}{Tab}");
-    const choose = within(picker).getByRole("button", { name: /^Choose/u });
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}");
+    const choose = within(picker).getByRole("menuitem", { name: /^Choose/u });
     await expect(choose).toHaveFocus();
     await waitFor(() => {
       expect(choose.getBoundingClientRect().bottom).toBeLessThanOrEqual(
@@ -201,8 +201,12 @@ export const InsertACheck: Story = {
     const [first] = await canvas.findAllByRole("button", {
       name: "Add a Step here",
     });
-    await userEvent.click(first);
-    await userEvent.click(await body.findByRole("button", { name: /^Check/u }));
+    first.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    const check = await body.findByRole("menuitem", { name: /^Check/u });
+    await userEvent.keyboard("{End}{ArrowUp}");
+    await expect(check).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
     await waitFor(() => expect(cards(canvasElement)).toBe(before + 2));
     await expect(args.onChange).toHaveBeenCalled();
     await userEvent.click(
@@ -274,7 +278,7 @@ export const FillAnEmptySide: Story = {
       await canvas.findByRole("button", { name: "No: continue. Add Steps" })
     );
     await userEvent.click(
-      await body.findByRole("button", { name: /^Message/u })
+      await body.findByRole("menuitem", { name: /^Message/u })
     );
     await waitFor(() => expect(cards(canvasElement)).toBe(before + 1));
   },
@@ -379,18 +383,79 @@ export const DragAcrossBranches: Story = {
   },
 };
 
+const settledSheet = async (canvasElement: HTMLElement) => {
+  const sheet = await within(canvasElement.ownerDocument.body).findByRole(
+    "dialog"
+  );
+  await expect(sheet).toHaveAttribute("data-presentation", "sheet");
+  await waitFor(() => {
+    const box = sheet.getBoundingClientRect();
+    expect(box.bottom).toBeCloseTo(window.innerHeight, 0);
+    expect(box.width).toBeLessThanOrEqual(window.innerWidth);
+  });
+  return sheet;
+};
+
+const swipeDown = async (
+  sheet: HTMLElement,
+  pointer: (input: Parameters<typeof userEvent.pointer>[0]) => Promise<void>
+) => {
+  const { top, left, width, height } = sheet.getBoundingClientRect();
+  const at = (offset: number) => ({
+    target: sheet,
+    coords: { clientX: left + width / 2, clientY: top + offset },
+  });
+  await pointer([
+    { ...at(12), keys: "[MouseLeft>]" },
+    at(36),
+    at(height * 0.85),
+  ]);
+  await waitFor(() =>
+    expect(sheet.getBoundingClientRect().top).toBeGreaterThan(top + 10)
+  );
+  await pointer({ ...at(height * 0.85), keys: "[/MouseLeft]" });
+};
+
+export const SwipeReadOnlySheet: Story = {
+  globals: phone,
+  args: { mode: "view" },
+  play: async ({ canvasElement, userEvent: user }) => {
+    await placed(canvasElement);
+    await user.click(node(canvasElement, "dim"));
+    const sheet = await settledSheet(canvasElement);
+    await expectNoHorizontalOverflow(canvasElement);
+    await swipeDown(sheet, user.pointer);
+    await waitFor(() => expect(sheet).not.toBeInTheDocument());
+  },
+};
+
+export const SwipePreservesDraft: Story = {
+  globals: phone,
+  play: async ({ args, canvasElement, userEvent: user }) => {
+    await placed(canvasElement);
+    await user.click(node(canvasElement, "dim"));
+    const sheet = await settledSheet(canvasElement);
+    const parameters = within(sheet).getByLabelText("Parameters");
+    await user.clear(parameters);
+    await user.type(parameters, "{{{Enter}");
+    await expect(parameters).toHaveAttribute("aria-invalid", "true");
+    await swipeDown(sheet, user.pointer);
+    await expect(await settledSheet(canvasElement)).toBe(sheet);
+    await expectNoHorizontalOverflow(canvasElement);
+    await expect(parameters).toHaveValue("{");
+    await expect(parameters).toHaveAttribute("aria-invalid", "true");
+    await expect(args.onChange).not.toHaveBeenCalled();
+  },
+};
+
 /** On a phone the editor opens as a bottom sheet; Move up stands in for dragging. */
 export const OnAPhone: Story = {
   name: "On a phone",
   globals: phone,
   play: async ({ canvasElement }) => {
-    const body = within(canvasElement.ownerDocument.body);
     await placed(canvasElement);
     await userEvent.click(node(canvasElement, "dim"));
-    const sheet = await body.findByRole("dialog");
-    const box = sheet.getBoundingClientRect();
-    await expect(box.bottom).toBeLessThanOrEqual(window.innerHeight + 1);
-    await expect(box.width).toBeLessThanOrEqual(window.innerWidth);
+    const sheet = await settledSheet(canvasElement);
     await userEvent.click(
       within(sheet).getByRole("button", { name: "Move up" })
     );
@@ -413,7 +478,15 @@ export const EditAWaitOnAPhone: Story = {
     const body = within(canvasElement.ownerDocument.body);
     await placed(canvasElement);
     await userEvent.click(node(canvasElement, "settle"));
-    const sheet = await body.findByRole("dialog");
+    const sheet = await settledSheet(canvasElement);
+    const unit = within(sheet).getByRole("combobox", { name: "Unit" });
+    await userEvent.click(unit);
+    await expect(await body.findByRole("listbox")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(unit).toHaveFocus());
+    await expect(sheet).toBeVisible();
+    await expect(unit).toHaveTextContent("minutes");
+    await expect(args.onChange).not.toHaveBeenCalled();
     const duration = within(sheet).getByLabelText("Duration");
     await userEvent.clear(duration);
     await userEvent.type(duration, "5{Enter}");
@@ -552,16 +625,18 @@ export const NoRemovalWhileInvalid: Story = {
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
     await userEvent.click(await canvas.findByLabelText(/^When:/u));
-    const summary = await canvas.findByText(/observation · motion/u);
-    const trigger = summary.closest("details");
-    if (!trigger?.open) {
-      await userEvent.click(summary);
-    }
-    const operand = await within(trigger ?? canvasElement).findByLabelText(
-      /^Operand/u
-    );
+    const trigger = await canvas.findByRole("button", {
+      name: /observation · motion/u,
+    });
+    await expect(trigger).toHaveAttribute("aria-expanded", "true");
+    const operand = await canvas.findByLabelText(/^Operand/u);
     await userEvent.clear(operand);
     await userEvent.type(operand, "{{");
+    await userEvent.click(trigger);
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(trigger);
+    await expect(canvas.getByLabelText(/^Operand/u)).toHaveValue("{");
+    await expect(operand).toHaveAttribute("aria-invalid", "true");
     await userEvent.click(
       canvas.getByRole("button", { name: "Remove Trigger" })
     );
@@ -578,10 +653,9 @@ export const MoveACheckOnAPhone: Story = {
   globals: phone,
   args: { document: goodnightDocument },
   play: async ({ args, canvasElement }) => {
-    const body = within(canvasElement.ownerDocument.body);
     await placed(canvasElement);
     await userEvent.click(node(canvasElement, "lock-check"));
-    const sheet = await body.findByRole("dialog");
+    const sheet = await settledSheet(canvasElement);
     await userEvent.click(
       within(sheet).getByRole("button", { name: "Move down" })
     );
@@ -600,9 +674,9 @@ export const UnknownDestination: Story = {
   play: async ({ canvas, canvasElement }) => {
     await placed(canvasElement);
     await userEvent.click(node(canvasElement, "say"));
-    await expect(await canvas.findByLabelText("Send to")).toHaveValue(
-      "ndst_01920000-0000-7000-8000-0000000000ff"
-    );
+    await expect(
+      await canvas.findByRole("combobox", { name: "Send to" })
+    ).toHaveTextContent("ndst_01920000-0000-7000-8000-0000000000ff");
   },
 };
 
@@ -616,10 +690,10 @@ export const NoReplacingAroundAnInvalidField: Story = {
     const operand = await canvas.findByLabelText(/^Operand/u);
     await userEvent.clear(operand);
     await userEvent.type(operand, "{{");
-    await userEvent.selectOptions(
-      canvas.getByLabelText("Condition type"),
-      "all"
+    await userEvent.click(
+      await canvas.findByRole("combobox", { name: "Condition type" })
     );
+    await userEvent.click(await canvas.findByRole("option", { name: "All" }));
     await expect(
       await canvas.findByText(/Fix or reset the highlighted field/u)
     ).toBeVisible();
@@ -634,12 +708,8 @@ export const DeviceNamesInTheList: Story = {
   play: async ({ canvas, canvasElement }) => {
     await placed(canvasElement);
     await userEvent.click(node(canvasElement, "lamp-on"));
-    const device = await canvas.findByLabelText("Device");
-    await waitFor(() =>
-      expect(
-        (device as HTMLSelectElement).selectedOptions[0]?.textContent
-      ).toMatch(/^.+ \(.+\)$/u)
-    );
+    const device = await canvas.findByRole("combobox", { name: "Device" });
+    await waitFor(() => expect(device).toHaveTextContent(/^.+ \(.+\)$/u));
   },
 };
 
@@ -677,9 +747,10 @@ export const EditStartingVariables: Story = {
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
     await userEvent.click(await canvas.findByLabelText(/^When:/u));
-    await userEvent.click(
-      await canvas.findByText("Edit the whole Automation as JSON")
-    );
+    const disclosure = await canvas.findByRole("button", {
+      name: "Edit the whole Automation as JSON",
+    });
+    await userEvent.click(disclosure);
     const editor = canvas.getByRole<HTMLTextAreaElement>("textbox", {
       name: "Edit the whole Automation as JSON",
     });
@@ -690,6 +761,11 @@ export const EditStartingVariables: Story = {
     await userEvent.paste("{");
     await userEvent.click(canvas.getByRole("button", { name: "Apply" }));
     await expect(await canvas.findByRole("alert")).toBeVisible();
+    await userEvent.click(disclosure);
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(disclosure);
+    await expect(editor).toBeVisible();
+    await expect(editor).toHaveValue("{");
     await userEvent.clear(editor);
     await userEvent.click(editor);
     await userEvent.paste(source.replace('"late": true', '"late": false'));
@@ -711,10 +787,10 @@ export const UndoDropsHeldText: Story = {
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
     await userEvent.click(await canvas.findByLabelText(/^Only if:/u));
-    await userEvent.selectOptions(
-      await canvas.findByLabelText("Comparison"),
-      "ne"
+    await userEvent.click(
+      await canvas.findByRole("combobox", { name: "Comparison" })
     );
+    await userEvent.click(await canvas.findByRole("option", { name: "ne" }));
     const operand = canvas.getByLabelText(/^Operand/u);
     await userEvent.clear(operand);
     await userEvent.type(operand, "{{");
@@ -758,15 +834,20 @@ export const CommandTargetsTakeOperations: Story = {
   play: async ({ canvas, canvasElement }) => {
     await placed(canvasElement);
     await userEvent.click(node(canvasElement, "lamp-on"));
-    const device = await canvas.findByLabelText<HTMLSelectElement>("Device");
-    await waitFor(() => expect(device.options.length).toBeGreaterThan(1));
-    const labels = [...device.options].map((option) => option.textContent);
-    await expect(labels.some((label) => label?.startsWith("Illuminance"))).toBe(
-      false
+    await userEvent.click(
+      await canvas.findByRole("combobox", { name: "Device" })
+    );
+    const list = within(await canvas.findByRole("listbox"));
+    await waitFor(() =>
+      expect(list.getAllByRole("option").length).toBeGreaterThan(1)
     );
     await expect(
-      labels.some((label) => label?.startsWith("Kitchen light"))
-    ).toBe(true);
+      list.queryByRole("option", { name: /^Illuminance/u })
+    ).toBeNull();
+    await expect(
+      await list.findByRole("option", { name: /^Kitchen light/u })
+    ).toBeVisible();
+    await userEvent.keyboard("{Escape}");
   },
 };
 
@@ -783,9 +864,7 @@ export const NarrowCanvasOpensTheSheet: Story = {
   play: async ({ canvasElement }) => {
     await placed(canvasElement);
     await userEvent.click(node(canvasElement, "dim"));
-    const sheet = await within(canvasElement.ownerDocument.body).findByRole(
-      "dialog"
-    );
+    const sheet = await settledSheet(canvasElement);
     await expect(
       within(sheet).getByRole("button", { name: "Move up" })
     ).toBeVisible();
