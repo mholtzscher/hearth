@@ -333,6 +333,78 @@ describe("automation workspace", () => {
     }
   );
 
+  it.each(["reload", "discard"])(
+    "keeps edits and the original revision when %s fails, then allows retry",
+    async (action) => {
+      const restore = vi
+        .fn<() => Promise<Response>>()
+        .mockRejectedValueOnce(new Error("Saved version unavailable"))
+        .mockResolvedValueOnce(json(committed()));
+      vi.stubGlobal("fetch", (url: unknown) =>
+        url === `/v1/automations/${id}`
+          ? restore()
+          : Promise.resolve(json({ items: [] }))
+      );
+      mount(true);
+      fireEvent.click(screen.getByText("Open proposal"));
+      await setAutomationName("Local edit");
+      fireEvent.click(establishSavedControl(action));
+      await screen.findAllByText("Could not reach Hearth.");
+      expect(screen.getByRole("status").textContent).toBe(
+        "Local edit · 3 · dirty"
+      );
+      expect(screen.getByLabelText("Name")).toHaveProperty(
+        "value",
+        "Local edit"
+      );
+      fireEvent.click(establishSavedControl(action));
+      await screen.findByText("Proposed · 4 · clean");
+      expect(screen.queryByText("Could not reach Hearth.")).toBeNull();
+      expect(restore).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it("guards a new Automation before any edits and discards it without loading", async () => {
+    const fetcher = vi.fn<() => Promise<Response>>();
+    vi.stubGlobal("fetch", fetcher);
+    const router = mount();
+    fireEvent.click(screen.getByText("New draft"));
+    fireEvent.click(screen.getByText("Reload"));
+    expect(screen.getByRole("status").textContent).toBe(
+      "New Automation ·  · dirty"
+    );
+    await act(() => router.navigate("/elsewhere"));
+    const dialog = screen.getByRole("alertdialog");
+    expect(within(dialog).getByRole("button", { name: "Save" })).toHaveProperty(
+      "disabled",
+      false
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Discard" }));
+    expect(router.state.location.pathname).toBe("/elsewhere");
+    expect(screen.getByTestId("context").textContent).toBe("");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("discards a new Automation from the canvas without fetching", () => {
+    const fetcher = vi.fn<() => Promise<Response>>(() =>
+      Promise.resolve(json({ items: [] }))
+    );
+    vi.stubGlobal("fetch", fetcher);
+    mount(true);
+    fireEvent.click(screen.getByText("New draft"));
+    const discard = screen.getByRole("button", { name: "Discard changes" });
+    expect(screen.getByTestId("context").textContent).toContain(
+      "New Automation"
+    );
+
+    // Exclude the flow's initial catalog requests.
+    fetcher.mockClear();
+    fireEvent.click(discard);
+    expect(screen.getByTestId("context").textContent).toBe("");
+    expect(discard.isConnected).toBeFalsy();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it("sends a replacement save against the selected base revision", async () => {
     const fetcher = vi.fn<
       (url: unknown, init?: RequestInit) => Promise<Response>

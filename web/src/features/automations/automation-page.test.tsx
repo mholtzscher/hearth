@@ -27,6 +27,7 @@ import {
 } from "vitest";
 
 import { HearthQueryProvider } from "../../api/query-provider";
+import type { AutomationHistorySummary, AutomationRun } from "../../api/types";
 import {
   AUTOMATION_ID,
   AUTOMATION_REVISION,
@@ -49,6 +50,19 @@ const OTHER_ID = "aut_01920000-0000-7000-8000-000000000099";
 const automationPath = `/v1/automations/${AUTOMATION_ID}`;
 const deleteUrl = `${automationPath}?expected_revision=${AUTOMATION_REVISION}`;
 const runsPath = `${automationPath}/runs`;
+
+const summary = (run: AutomationRun): AutomationHistorySummary => ({
+  id: run.id,
+  kind: "run",
+  automation_id: run.automation_id,
+  automation_name: run.automation_name,
+  revision: run.revision,
+  recorded_at: run.started_at,
+  status: run.status,
+  cause: run.cause,
+  condition_mode: "not_configured",
+  bypass_requested: false,
+});
 
 const routes = (overrides: AutomationRoute[] = []): AutomationRoute[] => [
   ...overrides,
@@ -263,10 +277,50 @@ describe("Automation page", () => {
     ).toHaveLength(2);
   });
 
-  it("stops polling both History and the selected Run once it succeeds", async () => {
+  it("retries a malformed earlier page without showing partial results", async () => {
+    const historyPath = `${automationPath}/history`;
+    const latest = summary(runFixture());
+    const older = { ...latest, id: "arn_older" };
+    const requests = installPageFetch([
+      {
+        method: "GET",
+        path: historyPath,
+        respond: vi
+          .fn<AutomationRoute["respond"]>(() => ({ body: { items: [older] } }))
+          .mockReturnValueOnce({
+            body: { items: [latest], next_cursor: "opaque/+" },
+          })
+          .mockReturnValueOnce({
+            body: { items: [older], next_cursor: 42 },
+          }),
+      },
+    ]);
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "History" }));
+    const more = { name: "Show earlier runs" };
+    const ran = { name: /Ran.*started by hand/u };
+    fireEvent.click(await screen.findByRole("button", more));
+    await screen.findByText("Couldn't load earlier runs.");
+    expect(screen.getAllByRole("button", ran)).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", ran)).toHaveLength(2)
+    );
+    expect(screen.queryByRole("button", more)).toBeNull();
+    expect(screen.queryByText("Couldn't load earlier runs.")).toBeNull();
+    const first = `${historyPath}?limit=50`;
+    const earlier = `${first}&cursor=opaque%2F%2B`;
+    expect(
+      requestsFor(requests, "GET", historyPath).map(({ url }) => url)
+    ).toStrictEqual([first, earlier, earlier]);
+  });
+
+  it("keeps displaced rows and stops polling History and the selected Run on success", async () => {
     // Control the polling clock while the fetch fake delivers on real timers.
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     let run = runFixture({ status: "running", executions: [] });
+    const older = { ...summary(runFixture()), id: "arn_older" };
     const historyPath = `${automationPath}/history`;
     const entryPath = `${historyPath}/${run.id}`;
     const requests = installPageFetch([
@@ -275,20 +329,8 @@ describe("Automation page", () => {
         path: historyPath,
         respond: () => ({
           body: {
-            items: [
-              {
-                id: run.id,
-                kind: "run",
-                automation_id: run.automation_id,
-                automation_name: run.automation_name,
-                revision: run.revision,
-                recorded_at: run.started_at,
-                status: run.status,
-                cause: run.cause,
-                condition_mode: run.condition_decision.mode,
-                bypass_requested: false,
-              },
-            ],
+            items:
+              run.status === "running" ? [summary(run), older] : [summary(run)],
           },
         }),
       },
@@ -311,7 +353,11 @@ describe("Automation page", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5000);
     });
-    await screen.findByRole("button", { name: /Ran.*started by hand/u });
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole("button", { name: /Ran.*started by hand/u })
+      ).toHaveLength(2)
+    );
     await screen.findByText(/Finished\. .* ran\./u);
     expect(reads()).toStrictEqual({ history: 2, entry: 2 });
 

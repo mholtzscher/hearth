@@ -38,10 +38,10 @@ import { automationEntityIds } from "./definition-tree";
 export const HISTORY_PAGE_LIMIT = 50;
 
 /** One page path for the newest-first Automation history keyset. */
-export const automationHistoryPath = (
+const automationHistoryPath = (
   automationId: string,
   cursor: string | undefined,
-  limit = HISTORY_PAGE_LIMIT
+  limit: number
 ): string =>
   `/v1/automations/${automationId}/history?limit=${limit}${
     cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""
@@ -283,12 +283,12 @@ export const fetchAutomationHistoryPage = async (
   automationId: string,
   cursor: string | undefined,
   limit: number,
-  signal: AbortSignal
+  signal?: AbortSignal
 ) =>
   checked(
     await automationFetch<Collection<AutomationHistorySummary>>(
       automationHistoryPath(automationId, cursor, limit),
-      { signal }
+      signal ? { signal } : undefined
     ),
     historySchema,
     "Automation history page"

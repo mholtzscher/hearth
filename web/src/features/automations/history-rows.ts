@@ -13,19 +13,15 @@ export const anyRunning = (
   );
 
 /**
- * Loaded history, newest first: the latest first-page read, rows earlier
- * first-page reads showed, and earlier pages. A row once shown stays, even
- * when newer entries push it out of the reread first page; the latest read of
- * a row replaces its older copies, so a status change shows. Rows are ordered
- * by `recorded_at` as Core orders them, ties keeping the order read.
+ * The first list wins duplicate IDs and comes first for tied timestamps.
+ * Polls take precedence over retained rows, which take precedence over older pages.
  */
 export const mergeHistoryRows = (
-  latest: readonly AutomationHistorySummary[],
-  retained: readonly AutomationHistorySummary[],
-  earlier: readonly AutomationHistorySummary[]
+  preferred: readonly AutomationHistorySummary[],
+  fallback: readonly AutomationHistorySummary[]
 ): AutomationHistorySummary[] => {
   const seen = new Set<string>();
-  const rows = [...latest, ...retained, ...earlier].filter((row) => {
+  const rows = [...preferred, ...fallback].filter((row) => {
     if (seen.has(row.id)) {
       return false;
     }

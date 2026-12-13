@@ -176,8 +176,7 @@ export const useWorkspaceDraft = () => {
     draft,
     setDraft,
     invalidateTurn,
-    resetEditor,
-    clearDraft,
+    replaceDraft,
     setDiagnostics,
     setError,
   });
