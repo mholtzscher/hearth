@@ -559,6 +559,49 @@ describe("Device light controls", () => {
     }
   );
 
+  it.each([
+    { final: 40, commands: [] },
+    { final: 65, commands: [setValue(brightnessId, 65)] },
+  ])(
+    "uses the release level $final and skips unchanged brightness",
+    async ({ final, commands }) => {
+      const core = fakeCore({
+        on: true,
+        level: 40,
+        observedAt: "2026-11-06T10:00:00Z",
+      });
+      await renderLight();
+      const slider = screen.getByRole("slider", { name: "Lamp brightness" });
+      const track = brightnessTrack(slider);
+      fireEvent.pointerDown(track, pointer(40));
+      fireEvent.pointerMove(track, pointer(75));
+      await act(() => vi.advanceTimersToNextFrame());
+      expect(slider.getAttribute("aria-valuetext")).toBe("75 %");
+      expect(core.posts).toHaveLength(0);
+      // Native input can run microtasks between React's root listener and
+      // the document listener. Synthetic dispatch normally skips that checkpoint.
+      const tasks: (() => void)[] = [];
+      const microtasks = vi
+        .spyOn(globalThis, "queueMicrotask")
+        .mockImplementation((task) => {
+          tasks.push(task);
+        });
+      const checkpoint = () => {
+        microtasks.mockRestore();
+        for (const task of tasks) {
+          task();
+        }
+      };
+      document.body.addEventListener("pointerup", checkpoint, { once: true });
+      fireEvent.pointerMove(track, pointer(final));
+      fireEvent.pointerUp(track, pointer(final));
+      fireEvent.blur(slider);
+      await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
+      expect(core.posts).toStrictEqual(commands);
+      expect(slider.getAttribute("aria-valuetext")).toBe(`${final} %`);
+    }
+  );
+
   it("sends one brightness Command after keyboard steps settle", async () => {
     const core = fakeCore({
       on: true,

@@ -101,14 +101,6 @@ export const DeviceSlider = ({
       onCommit(next);
     }
   };
-  // The SDK flushes the last move during pointerup, after the local handler.
-  const release = () => {
-    queueMicrotask(() => {
-      if (pointer.current) {
-        commit(pointer.current.value);
-      }
-    });
-  };
   const settle = useEffectEvent(commit);
   const discard = useEffectEvent(cancel);
   useEffect(() => {
@@ -163,9 +155,19 @@ export const DeviceSlider = ({
         }
       }}
       onPointerUp={(event) => {
-        // The SDK skips commits for presses at the current position.
-        if (pointer.current?.id === event.pointerId) {
-          release();
+        const press = pointer.current;
+        if (press?.id === event.pointerId) {
+          // A microtask can run before the SDK flushes the last move at
+          // document. Wait for window bubbling to confirm unchanged presses.
+          window.addEventListener(
+            "pointerup",
+            (up) => {
+              if (up === event.nativeEvent && pointer.current === press) {
+                commit(press.value);
+              }
+            },
+            { once: true }
+          );
         }
       }}
       onValueChange={(next, details) => {
@@ -185,8 +187,9 @@ export const DeviceSlider = ({
       onValueCommit={(_, { event }) => {
         if (event?.type === "pointercancel") {
           cancel();
-        } else if (event?.type === "pointerup") {
-          release();
+        } else if (event?.type === "pointerup" && pointer.current) {
+          // The SDK commit argument can lag the last onValueChange by a frame.
+          commit(pointer.current.value);
         }
       }}
       onBlur={() => {

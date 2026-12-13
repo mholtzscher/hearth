@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, fn } from "storybook/test";
+import { expect, fireEvent, fn, waitFor } from "storybook/test";
 
 import { DeviceSlider } from "./device-slider";
 
@@ -62,6 +62,51 @@ export const ConfirmCurrentTemperature: Story = {
     });
     await expect(args.onCommit).toHaveBeenCalledTimes(1);
     await expect(args.onCommit).toHaveBeenCalledWith(-325);
+  },
+};
+
+export const FastRelease: Story = {
+  args: { value: -325 },
+  play: async ({ canvas, args }) => {
+    const slider = canvas.getByRole("slider", { name: "Color temperature" });
+    const track = slider.closest('[data-slot="slider-track"]');
+    if (!track) {
+      throw new Error("Missing temperature track");
+    }
+    const { left, right, top, width, height } = track.getBoundingClientRect();
+    const center = left + width / 2;
+    const pointer = {
+      pointerType: "mouse",
+      pointerId: 1,
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      clientY: top + height / 2,
+      bubbles: true,
+    };
+    const releaseAt = async (clientX: number) => {
+      await fireEvent.pointerDown(track, { ...pointer, clientX: center });
+      await fireEvent.pointerMove(track, { ...pointer, clientX: left });
+      await waitFor(() =>
+        expect(slider).toHaveAttribute("aria-valuetext", "495 mired")
+      );
+      // Dispatch together so no animation frame can flush the final move.
+      track.dispatchEvent(
+        new PointerEvent("pointermove", { ...pointer, clientX })
+      );
+      track.dispatchEvent(
+        new PointerEvent("pointerup", { ...pointer, buttons: 0, clientX })
+      );
+      const frame = Promise.withResolvers<number>();
+      requestAnimationFrame(frame.resolve);
+      await frame.promise;
+    };
+    await releaseAt(right);
+    await expect(args.onCommit).toHaveBeenCalledTimes(1);
+    await expect(args.onCommit).toHaveBeenNthCalledWith(1, -155);
+    await releaseAt(center);
+    await expect(args.onCommit).toHaveBeenCalledTimes(2);
+    await expect(args.onCommit).toHaveBeenNthCalledWith(2, -325);
   },
 };
 
