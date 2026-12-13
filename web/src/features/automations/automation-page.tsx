@@ -9,10 +9,7 @@ import {
   useSearchParams,
 } from "react-router-dom";
 
-import {
-  automationFetch,
-  automationJsonSource,
-} from "../../api/automation-json";
+import { automationJsonSource } from "../../api/automation-json";
 import { deleteAutomation } from "../../api/automations";
 import { ApiError, useBaseUrlVersion } from "../../api/client";
 import { problemCode } from "../../api/problem";
@@ -57,9 +54,10 @@ import {
   reconcileAutomation,
 } from "./automation-queries";
 import {
-  automationHistoryPath,
   automationReferenceIds,
   blockedSkipId,
+  fetchAutomationHistoryPage,
+  HISTORY_PAGE_LIMIT,
   manualRunProblem,
   replaceEnablement,
   startManualRun,
@@ -141,61 +139,60 @@ const useRunHistory = (automationId: string, polling: boolean) => {
     nonce: 0,
     intervalMs: polling ? RUNNING_POLL_MS : null,
   });
-  const [earlier, setEarlier] = useState<{
-    items: AutomationHistorySummary[];
-    cursor: string | null | undefined;
-    loading: boolean;
-    failed: boolean;
-  }>({ items: [], cursor: undefined, loading: false, failed: false });
-  const cursor =
-    earlier.cursor === undefined ? first.data?.next_cursor : earlier.cursor;
-  const loadEarlier = async () => {
-    if (!cursor || earlier.loading) {
-      return;
-    }
-    setEarlier((current) => ({ ...current, loading: true, failed: false }));
-    try {
-      const page = await automationFetch<Collection<AutomationHistorySummary>>(
-        automationHistoryPath(automationId, cursor)
-      );
-      setEarlier((current) => ({
-        items: [...current.items, ...page.items],
-        cursor: page.next_cursor ?? null,
-        loading: false,
-        failed: false,
-      }));
-    } catch {
-      setEarlier((current) => ({ ...current, loading: false, failed: true }));
-    }
-  };
-  // Rows earlier first-page reads showed: a reread first page drops its last
-  // rows when new entries arrive, and the earlier pages start past them.
-  const [shown, setShown] = useState<{
-    page: Collection<AutomationHistorySummary> | null;
+  const [history, setHistory] = useState<{
+    firstPage: Collection<AutomationHistorySummary> | null;
     rows: AutomationHistorySummary[];
-  }>({ page: null, rows: [] });
-  if (first.data && first.data !== shown.page) {
-    setShown({
-      page: first.data,
-      rows: mergeHistoryRows(first.data.items, shown.rows, []),
+    cursor: string | null | undefined;
+    earlier: "idle" | "loading" | "failed";
+  }>({
+    firstPage: null,
+    rows: [],
+    cursor: undefined,
+    earlier: "idle",
+  });
+  // Incorporate each poll before paint, keeping rows pushed off the first page.
+  if (first.data && first.data !== history.firstPage) {
+    setHistory({
+      ...history,
+      firstPage: first.data,
+      rows: mergeHistoryRows(first.data.items, history.rows),
     });
   }
-  const summaries = mergeHistoryRows(
-    first.data?.items ?? [],
-    shown.rows,
-    earlier.items
-  );
+  // The first page controls the cursor until an earlier page loads successfully.
+  const cursor =
+    history.cursor === undefined ? first.data?.next_cursor : history.cursor;
+  const loadEarlier = async () => {
+    if (!cursor || history.earlier === "loading") {
+      return;
+    }
+    setHistory((current) => ({ ...current, earlier: "loading" }));
+    try {
+      const page = await fetchAutomationHistoryPage(
+        automationId,
+        cursor,
+        HISTORY_PAGE_LIMIT
+      );
+      setHistory((current) => ({
+        ...current,
+        rows: mergeHistoryRows(current.rows, page.items),
+        cursor: page.next_cursor ?? null,
+        earlier: "idle",
+      }));
+    } catch {
+      setHistory((current) => ({ ...current, earlier: "failed" }));
+    }
+  };
   let status: "loading" | "failed" | "ready" = "ready";
   if (!first.data) {
     status = first.error ? "failed" : "loading";
   }
   return {
-    summaries,
+    summaries: history.rows,
     stale: Boolean(first.data && first.error),
     status,
     hasMore: Boolean(cursor),
-    loadingEarlier: earlier.loading,
-    earlierFailed: earlier.failed,
+    loadingEarlier: history.earlier === "loading",
+    earlierFailed: history.earlier === "failed",
     loadEarlier,
     refresh: first.refresh,
   };

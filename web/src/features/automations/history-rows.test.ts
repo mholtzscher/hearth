@@ -41,13 +41,13 @@ describe(anyRunning, () => {
 
 describe(mergeHistoryRows, () => {
   it("keeps every row shown when a reread first page drops its last one", () => {
-    // The first page read 50 rows (0–49), one of them running; Load earlier
-    // read the next 50 (50–99).
+    // The first page read 50 rows (1–50), one of them running; Load earlier
+    // read the next 50 (51–100).
     const firstRead = Array.from({ length: 50 }, (_, n) =>
       run(n + 1, n === 4 ? "running" : "succeeded")
     );
     const earlier = Array.from({ length: 50 }, (_, n) => run(n + 51));
-    const retained = mergeHistoryRows(firstRead, [], []);
+    const retained = mergeHistoryRows(firstRead, earlier);
     // A new entry arrived and the running Run finished: the reread holds the
     // new entry and the first 49, so row 50 is no longer on it.
     const reread = [
@@ -56,7 +56,7 @@ describe(mergeHistoryRows, () => {
     ];
     reread[5] = run(5);
 
-    const rows = mergeHistoryRows(reread, retained, earlier);
+    const rows = mergeHistoryRows(reread, retained);
 
     expect(rows.map((row) => row.id)).toStrictEqual(
       Array.from({ length: 101 }, (_, n) => `arn_${n}`)
@@ -64,10 +64,20 @@ describe(mergeHistoryRows, () => {
     expect(rows[5]).toMatchObject({ id: "arn_5", status: "succeeded" });
   });
 
+  it("keeps the last polled status when a displaced row overlaps an older page", () => {
+    const retained = mergeHistoryRows([run(0)], [run(1)]);
+    const older = [run(1, "running"), run(2)];
+    expect(mergeHistoryRows(retained, older)).toStrictEqual([
+      run(0),
+      run(1),
+      run(2),
+    ]);
+  });
+
   it("orders by when each entry was recorded, ties as read", () => {
     const tie = { ...run(2), id: "arn_tie" };
     expect(
-      mergeHistoryRows([run(3), tie], [run(2), run(1)], []).map((row) => row.id)
+      mergeHistoryRows([run(3), tie], [run(2), run(1)]).map((row) => row.id)
     ).toStrictEqual(["arn_1", "arn_tie", "arn_2", "arn_3"]);
   });
 });
