@@ -88,10 +88,7 @@ const branchFailureWords: Record<string, string> = {
   branch_state_corrupt: "A stored reading was damaged",
 };
 
-const stopped = (
-  reason: string | undefined,
-  evidence?: Phrase
-): RunWords => {
+const stopped = (reason: string | undefined, evidence?: Phrase): RunWords => {
   const words = reason ? interruptionWords[reason] : undefined;
   const said = words ? [words] : evidence;
   return {
@@ -220,9 +217,7 @@ const delayWords = (
       return running(
         due === undefined
           ? undefined
-          : [
-              `Waiting until ${runTime(new Date(due).toISOString(), now, zone)}`,
-            ]
+          : [`Waiting until ${runTime(new Date(due).toISOString(), now, zone)}`]
       );
     }
     case "succeeded": {
@@ -724,12 +719,10 @@ export const phraseText = (
 
 export interface RunSummaryFacts {
   entry: AutomationHistoryEntry;
-  /** Where a failed, interrupted or running Run is, when a Step recorded it. */
-  at?: string;
+  /** The stopped or running Step's household name, or its id if unknown. */
+  at: string | undefined;
   /** How many Steps the definition has, in every branch. */
   total: number;
-  /** A Step's household name, such as "Lock Front door (Front door lock)". */
-  stepName: (id: string) => string;
   /** Today, for whether the entry's time needs its date. */
   now: Date;
   /** The household's IANA zone; undefined uses this device's. */
@@ -765,7 +758,6 @@ const runOutcome = ({
   entry,
   at,
   total,
-  stepName,
 }: Omit<RunSummaryFacts, "now" | "zone">): string => {
   if (entry.kind === "skip") {
     return `${skipOutcome(entry.skip.reason)}.`;
@@ -773,14 +765,14 @@ const runOutcome = ({
   const { run } = entry;
   const count = run.executions.length;
   const ran = `${count} of ${total} ${total === 1 ? "step" : "steps"}`;
-  const where = at ? ` at “${stepName(at)}”` : "";
+  const where = at ? ` at “${at}”` : "";
   switch (run.status) {
     case "succeeded": {
       return `Finished. ${ran} ran.`;
     }
     case "running": {
       return at
-        ? `Running: “${stepName(at)}”. ${ran} so far.`
+        ? `Running: “${at}”. ${ran} so far.`
         : `Running. ${ran} so far.`;
     }
     case "failed": {

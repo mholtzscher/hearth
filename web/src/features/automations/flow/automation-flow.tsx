@@ -30,7 +30,12 @@ import type { EditContext, NewStepKind } from "./flow-edits";
 import { commandStart, flowReferences, useFlowFacts } from "./flow-facts";
 import type { FlowFacts } from "./flow-facts";
 import { describeFlow, startNodeId } from "./flow-model";
-import type { FlowEdgeModel, FlowNodeData, InsertPoint } from "./flow-model";
+import type {
+  FlowEdgeModel,
+  FlowModel,
+  FlowNodeData,
+  InsertPoint,
+} from "./flow-model";
 import { FlowPanel, panelTitle } from "./flow-panel";
 import { FlowPanelHost } from "./flow-panel-host";
 import {
@@ -197,7 +202,7 @@ interface CanvasProps {
   facts: FlowFacts;
   refs: AutomationReferences;
   run: FlowRun | undefined;
-  stepsOmitted: boolean;
+  historyModel: FlowModel | undefined;
   frozen: boolean;
 }
 
@@ -250,21 +255,22 @@ const FlowCanvas = ({
   facts,
   refs,
   run,
-  stepsOmitted,
+  historyModel,
   frozen,
 }: CanvasProps) => {
   const preview = variant === "preview";
   const phone = usePhoneLayout();
   const frame = useRef<HTMLDivElement>(null);
   const history = useFlowHistory(initial, onChange, frozen);
-  const { document, commit } = history;
+  const { commit } = history;
+  const document = historyModel ? initial : history.document;
   const [chosen, setChosen] = useState<string | null>(null);
   const words = useMemo(() => flowSummaries(facts), [facts]);
   const editContext = useMemo(() => editContextOf(facts), [facts]);
 
   const model = useMemo(
-    () => describeFlow(document.definition, { stepsOmitted }),
-    [document.definition, stepsOmitted]
+    () => historyModel ?? describeFlow(document.definition),
+    [historyModel, document.definition]
   );
   const byId = useMemo(
     () => new Map(model.nodes.map((node) => [node.id, node.data])),
@@ -557,7 +563,8 @@ const useDrawnFlow = (
   document: AutomationDocument,
   historyEntry: AutomationHistoryEntry | undefined,
   documentRevision: number | undefined,
-  facts: FlowFacts
+  facts: FlowFacts,
+  near: boolean
 ) => {
   const household = useHouseholdTime();
   const minute = useMinuteClock();
@@ -579,27 +586,31 @@ const useDrawnFlow = (
     () => flowReferences(facts, valid ?? drawn.document),
     [facts, valid, drawn]
   );
+  const historyModel = useMemo(
+    () =>
+      near && valid && historyEntry
+        ? describeFlow(valid.definition, { stepsOmitted: drawn.stepsOmitted })
+        : undefined,
+    [near, valid, historyEntry, drawn.stepsOmitted]
+  );
   const runPending = Boolean(historyEntry) && household.status === "loading";
   const run = useMemo(
     () =>
-      valid && historyEntry && !runPending
-        ? describeFlowRun(
-            describeFlow(valid.definition, {
-              stepsOmitted: drawn.stepsOmitted,
-            }),
-            valid.definition,
-            historyEntry,
-            { refs, now: new Date(minute), zone: household.zone }
-          )
+      historyModel && historyEntry && !runPending
+        ? describeFlowRun(historyModel, historyEntry, {
+            refs,
+            now: new Date(minute),
+            zone: household.zone,
+          })
         : undefined,
-    [valid, historyEntry, runPending, drawn, refs, minute, household.zone]
+    [historyModel, historyEntry, runPending, refs, minute, household.zone]
   );
   return {
     valid,
     refs,
     run,
     runPending,
-    stepsOmitted: drawn.stepsOmitted,
+    historyModel,
     deviceTime: household.status === "fallback",
   };
 };
@@ -627,9 +638,9 @@ export const AutomationFlow = ({
   const headingId = useId();
   const Heading = `h${headingLevel}` as const;
   const facts = useFlowFacts();
-  const { valid, refs, run, runPending, stepsOmitted, deviceTime } =
-    useDrawnFlow(document, historyEntry, documentRevision, facts);
   const [nearRef, near] = useNearScreen(variant === "preview");
+  const { valid, refs, run, runPending, historyModel, deviceTime } =
+    useDrawnFlow(document, historyEntry, documentRevision, facts, near);
   const editable =
     variant === "panel" &&
     mode === "edit" &&
@@ -684,7 +695,7 @@ export const AutomationFlow = ({
               facts={facts}
               refs={refs}
               run={run}
-              stepsOmitted={stepsOmitted}
+              historyModel={historyModel}
               frozen={frozen}
             />
           </ReactFlowProvider>

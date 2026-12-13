@@ -379,24 +379,3 @@ export const describeRunOnGraph = (
     ...stopPoints(facts),
   };
 };
-
-/** Every Step in a graph, in reading order, for counting and naming. */
-export const graphSteps = (graph: AutomationGraph): string[] => {
-  const ids: string[] = [];
-  const walk = (sequence: GraphSequence) => {
-    for (const item of sequence) {
-      if (item.type === "fork") {
-        if (item.check.type !== "admission") {
-          ids.push(item.id);
-        }
-        for (const side of item.sides) {
-          walk(side.sequence);
-        }
-      } else if (item.type === "step") {
-        ids.push(item.id);
-      }
-    }
-  };
-  walk(graph.sequence);
-  return ids;
-};

@@ -23,7 +23,7 @@ import {
 } from "../../../../.storybook/automation-run-fixtures";
 import type { AutomationHistoryEntry } from "../../../api/types";
 import { describeAutomationGraph } from "./graph-model";
-import { describeRunOnGraph, graphSteps } from "./run-overlay";
+import { describeRunOnGraph } from "./run-overlay";
 
 /** A Run draws on its own snapshot; a Skip on the definition it matched. */
 const overlay = (entry: AutomationHistoryEntry) =>
@@ -373,10 +373,7 @@ describe(describeRunOnGraph, () => {
     expect(result.into.get("#end")).toBe("taken");
   });
 
-  it("counts every Step of the definition", () => {
-    expect(
-      graphSteps(describeAutomationGraph(goodnightDocument.definition))
-    ).toHaveLength(30);
+  it("identifies the failed lock Step as the stopping point", () => {
     expect(overlay(goodnightLockFailed).stoppedAt).toBe("lock");
   });
 });

@@ -122,12 +122,6 @@ const homeReading = (value: boolean, result: "true" | "false") => [
     observed_at: started,
   },
 ];
-const summaryNames = (id: string) =>
-  ({
-    "lamp-on": "Turn on Lamp",
-    lock: "Lock Front door",
-    settle: "Wait 10 minutes",
-  })[id] ?? id;
 
 const command = (
   fields: Partial<Extract<AutomationStepExecution, { kind: "command" }>>
@@ -823,15 +817,19 @@ describe(admissionWords, () => {
 describe(runSummary, () => {
   it.each([
     [hallwaySucceeded, undefined, "Finished. 4 of 4 steps ran."],
-    [hallwayFailed, "lamp-on", "Failed at “Turn on Lamp”. 1 of 4 steps ran."],
+    [
+      hallwayFailed,
+      "Turn on Lamp",
+      "Failed at “Turn on Lamp”. 1 of 4 steps ran.",
+    ],
     [
       hallwayRunning,
-      "settle",
+      "Wait 10 minutes",
       "Running: “Wait 10 minutes”. 2 of 4 steps so far.",
     ],
     [
       goodnightLockFailed,
-      "lock",
+      "Lock Front door",
       "Failed at “Lock Front door”. 2 of 30 steps ran.",
     ],
     [
@@ -849,18 +847,17 @@ describe(runSummary, () => {
       entry.kind === "run" && entry.run.snapshot.steps.length === 4 ? 4 : 30;
     const began =
       entry.kind === "run" ? entry.run.started_at : entry.skip.skipped_at;
-    expect(
-      runSummary({ entry, at, total, stepName: summaryNames, now, zone })
-    ).toBe(`${runTime(began, now, zone)} · ${expected}`);
+    expect(runSummary({ entry, at, total, now, zone })).toBe(
+      `${runTime(began, now, zone)} · ${expected}`
+    );
   });
 
   it("leads with the time alone for a Run from today", () => {
     expect(
       runSummary({
         entry: hallwayRunning,
-        at: "settle",
+        at: "Wait 10 minutes",
         total: 4,
-        stepName: summaryNames,
         now,
         zone,
       })
@@ -871,9 +868,8 @@ describe(runSummary, () => {
     expect(
       runSummary({
         entry: goodnightInterrupted,
-        at: "settle",
+        at: "Wait 10 minutes",
         total: 30,
-        stepName: summaryNames,
         now,
         zone,
       })

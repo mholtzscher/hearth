@@ -6,6 +6,7 @@ import type {
   AutomationTrigger,
 } from "../../../api/types";
 import type {
+  AutomationGraph,
   GraphFork,
   GraphItem,
   GraphLinearStep,
@@ -104,6 +105,8 @@ export type FlowBlock =
   | { type: "aside"; node: string; aside: string };
 
 export interface FlowModel {
+  definition: AutomationDefinition;
+  graph: AutomationGraph;
   nodes: FlowNodeModel[];
   edges: FlowEdgeModel[];
   root: FlowBlock;
@@ -345,5 +348,11 @@ export const describeFlow = (
     path: ["steps"],
     index: definition.steps.length,
   });
-  return { nodes, edges, root: { type: "sequence", items: root } };
+  return {
+    definition,
+    graph,
+    nodes,
+    edges,
+    root: { type: "sequence", items: root },
+  };
 };
