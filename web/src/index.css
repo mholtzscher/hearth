@@ -12,6 +12,24 @@
   font-size-adjust: 0.5;
 }
 
+/* Borders also inset fixed children of the translated shell, unlike padding. */
+@utility shell-safe-area {
+  border-color: transparent;
+  border-width: env(safe-area-inset-top) env(safe-area-inset-right) 0
+    env(safe-area-inset-left);
+}
+
+@utility sheet-spacing {
+  max-height: min(
+    var(--available-height, 100dvh),
+    calc(var(--visible-height, 100dvh) - env(safe-area-inset-top))
+  );
+  padding-top: 22px;
+  padding-right: max(22px, env(safe-area-inset-right));
+  padding-bottom: max(24px, var(--safe-bottom, env(safe-area-inset-bottom)));
+  padding-left: max(22px, env(safe-area-inset-left));
+}
+
 /* Chromium renders a button as a block even with display: list-item. */
 @utility disclosure-marker {
   &::before {

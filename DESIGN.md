@@ -555,11 +555,13 @@ adding a spinner.
 ### Fields
 
 `Input`, `NumberInput`, `Textarea`, and the `Select` trigger share the card
-background, a 1px `gray-4` border, 8px corners, 8px horizontal padding, and 14px text with a 21px
-line height. Invalid fields use a `destructive` border, and disabled fields use
-50% opacity.
+background, a 1px `gray-4` border, 8px corners, and 8px horizontal padding.
+Fields use Label (14px/1.5) by default. On coarse pointers, they use Body
+(16px/1.6) to prevent iOS from zooming in on focus. Invalid fields use a
+`destructive` border, and disabled fields use 50% opacity.
 
-- Input, NumberInput, and Select default to 32px high with 4px vertical padding. The
+- Input, NumberInput, and Select default to 32px high with 4px vertical padding
+  on fine pointers and 2px on coarse pointers. The
   `touch` size is 44px with 8px vertical padding; `auto` uses 32px with a fine
   pointer and 44px with a coarse pointer.
 - Select opens a themed listbox on desktop and phone. A check marks the selected

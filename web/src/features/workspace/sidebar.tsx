@@ -42,7 +42,8 @@ const hideWhileSearchingClass = (nav: NavMode): string | undefined =>
 const historyClassNames = (nav: NavMode) => {
   let root: string | undefined;
   if (nav === "rail") {
-    root = "border-t-0 px-3 pt-3 pb-4 [--history-bg:var(--gray-1)]";
+    root =
+      "border-t-0 px-3 pt-3 pb-[max(16px,var(--safe-bottom,env(safe-area-inset-bottom)))] [--history-bg:var(--gray-1)]";
   } else if (nav === "bar") {
     root =
       "pt-4 [--history-bg:var(--gray-1)] has-[input:focus]:border-t-0 has-[input:focus]:pt-3 has-[input:not(:placeholder-shown)]:border-t-0 has-[input:not(:placeholder-shown)]:pt-3";
@@ -191,8 +192,10 @@ const NavigationDrawer = ({
       aria-label={rail ? "Recent conversations" : "Hearth navigation"}
       initialFocus={rail ? recentFocus : "#hearth-drawer-close"}
       className={cn(
-        "bg-card text-foreground flex h-full w-[min(320px,85vw)] flex-col shadow-[12px_0_40px_#0006]",
-        rail && "border-border ml-[104px] border-r"
+        "bg-card text-foreground flex h-full w-[min(320px,85vw)] max-w-[calc(100vw-env(safe-area-inset-right))] flex-col pt-[env(safe-area-inset-top)] shadow-[12px_0_40px_#0006]",
+        rail
+          ? "border-border ml-[calc(104px+env(safe-area-inset-left))] border-r"
+          : "pl-[env(safe-area-inset-left)]"
       )}
     >
       {children}
@@ -235,7 +238,7 @@ export const HouseholdSidebar = ({
       id="hearth-sidebar"
       className={cn(
         "group/sidebar border-border bg-background flex min-h-0 flex-col gap-6 border-r px-4 pt-7 pb-4",
-        nav === "rail" && "gap-4 px-1.5 pt-6",
+        nav === "rail" && "gap-4 overflow-y-auto px-1.5 pt-6",
         nav === "bar" &&
           "bg-card relative flex-1 gap-4 px-3 pt-4 pb-[max(16px,var(--safe-bottom,env(safe-area-inset-bottom)))]"
       )}

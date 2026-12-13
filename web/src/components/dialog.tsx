@@ -20,7 +20,7 @@ const centeredDialog = cn(
 );
 const sheetDialog = cn(
   dialogSurface,
-  "before:bg-gray-6 w-full overflow-y-auto overscroll-contain rounded-b-none px-[22px] pt-[22px] pb-[max(24px,env(safe-area-inset-bottom))] before:mx-auto before:mt-[-10px] before:mb-[18px] before:block before:h-1 before:w-8 before:rounded-xs"
+  "before:bg-gray-6 sheet-spacing w-full overflow-y-auto overscroll-contain rounded-b-none before:mx-auto before:mt-[-10px] before:mb-[18px] before:block before:h-1 before:w-8 before:rounded-xs"
 );
 
 const Dialog = ({

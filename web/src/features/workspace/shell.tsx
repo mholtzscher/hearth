@@ -159,7 +159,7 @@ export const HouseholdShell = () => {
     <PhoneBarSlot.Provider value={nav === "bar" ? barSlot : null}>
       <div
         className={cn(
-          "bg-background text-label text-foreground grid h-[var(--visible-height,100dvh)] [translate:0_var(--visible-top,0px)] grid-cols-[clamp(218px,22vw,340px)_minmax(0,1fr)]",
+          "shell-safe-area bg-background text-label text-foreground grid h-[var(--visible-height,100dvh)] [translate:0_var(--visible-top,0px)] grid-cols-[clamp(218px,22vw,340px)_minmax(0,1fr)]",
           nav === "rail" && "grid-cols-[104px_minmax(0,1fr)]",
           nav === "bar" &&
             "grid-cols-[minmax(0,1fr)] grid-rows-[52px_minmax(0,1fr)]"

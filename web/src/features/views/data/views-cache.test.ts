@@ -25,6 +25,7 @@ describe("shared view reads", () => {
   afterEach(() => {
     cache.dispose();
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it("shares subscriptions, refreshes State at ten seconds, and disposes the final subscriber", async () => {
@@ -91,6 +92,36 @@ describe("shared view reads", () => {
     expect(cache.snapshot("series:one").error?.message).toBe("network");
   });
 
+  it.each(["state", "series"] as const)(
+    "replaces a stalled %s read on return and ignores its late result",
+    async (kind) => {
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      const { load, resolves } = deferredLoad();
+      const updates: unknown[] = [];
+      cache.subscribe({ key: kind, kind, load }, () => {
+        updates.push(cache.snapshot(kind).data);
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(load).toHaveBeenCalledOnce();
+
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("focus"));
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(load.mock.calls[0][0].aborted).toBeTruthy();
+      resolves[1]("fresh");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(updates).toStrictEqual(["fresh"]);
+
+      resolves[0]("stale");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(updates).toStrictEqual(["fresh"]);
+    }
+  );
+
   it("pauses hidden refreshes, resumes immediately, and aborts an outstanding read on disposal", async () => {
     let visible = "visible";
     vi.spyOn(document, "visibilityState", "get").mockImplementation(
@@ -117,7 +148,6 @@ describe("shared view reads", () => {
     );
     cache.dispose();
     expect(pending.mock.calls[0][0].aborted).toBeTruthy();
-    vi.restoreAllMocks();
   });
 });
 
@@ -155,6 +185,58 @@ describe("refreshing State after a Command", () => {
     expect(state).toHaveBeenCalledTimes(2);
     expect(series).toHaveBeenCalledOnce();
     expect(done).toHaveBeenCalledWith();
+  });
+
+  it("settles a Command refresh started while hidden with the foreground read", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    visibility.mockReturnValue("hidden");
+    const { load, resolves } = deferredLoad();
+    cache.subscribe(
+      { key: "state:one", kind: "state", load },
+      vi.fn<() => void>()
+    );
+    const refreshed = cache.refreshState();
+    expect(load).toHaveBeenCalledOnce();
+
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(load.mock.calls[0][0].aborted).toBeTruthy();
+
+    resolves[1]("confirmed");
+    await refreshed;
+    expect(cache.snapshot("state:one").data).toBe("confirmed");
+  });
+
+  it("keeps a queued Command refresh waiting for the foreground read", async () => {
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    const { load, resolves } = deferredLoad();
+    cache.subscribe(
+      { key: "state:one", kind: "state", load },
+      vi.fn<() => void>()
+    );
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    const done = vi.fn<() => void>();
+    const refreshed = cache.refreshState();
+    void (async () => {
+      await refreshed;
+      done();
+    })();
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(load).toHaveBeenCalledTimes(2);
+
+    resolves[0]("stale");
+    await vi.advanceTimersByTimeAsync(0);
+    window.dispatchEvent(new Event("focus"));
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(done).not.toHaveBeenCalled();
+
+    resolves[1]("confirmed");
+    await refreshed;
+    expect(cache.snapshot("state:one").data).toBe("confirmed");
+    expect(load).toHaveBeenCalledTimes(2);
   });
 
   it("follows a read already in flight with one more", async () => {
