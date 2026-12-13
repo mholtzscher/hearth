@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   automationFetch,
+  automationJsonFieldSource,
   automationJsonFieldText,
+  automationJsonSource,
   automationJsonText,
   parseAutomationResponse,
   serializeAutomationEnablement,
@@ -38,6 +40,42 @@ const bindingKindsSource = `{"definition":{"name":"Values","enabled":true,"trigg
 
 describe("Automation JSON source preservation", () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it("retains whole Skip parts and their nested comparison tokens", () => {
+    const trigger =
+      '{"kind":"observation","previous_comparisons":[{"operand":1.0000000000000001}]}';
+    const snapshot =
+      '{"kind":"not","child":{"kind":"entity_state","operand":9007199254740993}}';
+    const { skip } = parseAutomationResponse<{
+      skip: {
+        matched_triggers: { previous_comparisons: object[] }[];
+        condition_decision: { snapshot: { child: object } };
+      };
+    }>(`{"kind":"skip","skip":{"matched_triggers":[${trigger}],
+      "condition_decision":{"mode":"evaluated","snapshot":${snapshot}}}}`);
+    const [matched] = skip.matched_triggers;
+    const retained = skip.condition_decision.snapshot;
+    expect(automationJsonSource(matched)).toBe(trigger);
+    expect(automationJsonSource(retained)).toBe(snapshot);
+    expect(
+      automationJsonFieldSource(matched.previous_comparisons[0], "operand")
+    ).toBe("1.0000000000000001");
+    expect(automationJsonFieldSource(retained.child, "operand")).toBe(
+      "9007199254740993"
+    );
+  });
+
+  it("retains snapshot comparison tokens without changing parsed values", () => {
+    const { snapshot } = parseAutomationResponse<{
+      snapshot: { triggers: { comparisons: { operand: number }[] }[] };
+    }>(`{"snapshot":{"steps":[],"triggers":[{"kind":"held_state",
+      "comparisons":[{"operand":1.0000000000000001}]}]}}`);
+    const [comparison] = snapshot.triggers[0].comparisons;
+    expect(comparison.operand).toBe(1);
+    expect(automationJsonFieldSource(comparison, "operand")).toBe(
+      "1.0000000000000001"
+    );
+  });
 
   it("accepts logical failure targets and rejects obsolete or conflicting history targets", () => {
     for (const source of [

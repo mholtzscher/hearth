@@ -258,6 +258,13 @@ describe(plainTrigger, () => {
       "Motion turns on",
     ],
     [
+      "a change from the opposite boolean value",
+      observation("motion", [compare("eq", false)], {
+        previous: [compare("eq", true)],
+      }),
+      "Motion turns off",
+    ],
+    [
       "an Entity Event",
       {
         id: "bedside",
@@ -321,6 +328,12 @@ describe(plainTrigger, () => {
         dispositions: ["applied", "unchanged"],
       }),
     ],
+    [
+      "the same boolean value before and after",
+      observation("motion", [compare("eq", true)], {
+        previous: [compare("eq", true)],
+      }),
+    ],
     ["a negated comparison", observation("lock", [compare("ne", "locked")])],
     [
       "a household unit that is not the canonical one",
@@ -351,9 +364,36 @@ describe(plainCondition, () => {
       event_name: "single_press",
     },
     { id: "odd", kind: "cron", expression: "*/7 * * * *" },
+    { id: "minute", kind: "cron", expression: "* * * * *" },
   ];
+  const either: AutomationBranchCondition = {
+    id: "started",
+    kind: "trigger",
+    trigger_ids: ["bedside", "minute"],
+  };
   const say = (condition: AutomationBranchCondition) =>
     text(plainCondition(facts, condition, ["conditions"], triggers));
+
+  it("keeps exact references at their original paths inside groups", () => {
+    const unknown = state("missing", compare("eq", true));
+    const group: AutomationBranchCondition = {
+      id: "both",
+      kind: "all",
+      children: [
+        { id: "negate", kind: "not", child: unknown },
+        { id: "source", kind: "trigger", trigger_ids: ["odd"] },
+      ],
+    };
+    const phrase = plainCondition(facts, group, ["conditions"], triggers);
+    expect(phrase).toContainEqual({
+      exactCondition: unknown,
+      path: ["conditions", "children", 0, "child"],
+    });
+    expect(phrase).toContainEqual({
+      exactTrigger: triggers[1],
+      path: ["triggers", 1],
+    });
+  });
 
   it.each<[string, AutomationBranchCondition, string]>([
     ["power on", state("lamp", compare("eq", true)), "Lamp is on"],
@@ -464,6 +504,20 @@ describe(plainCondition, () => {
       "a negated State",
       { id: "not", kind: "not", child: state("lamp", compare("eq", true)) },
       "Lamp is not on",
+    ],
+    [
+      "trigger alternatives under all",
+      {
+        id: "both",
+        kind: "all",
+        children: [state("lamp", compare("eq", true)), either],
+      },
+      "Lamp is on and (started by Button sends “single press” or every minute)",
+    ],
+    [
+      "negated trigger alternatives",
+      { id: "not", kind: "not", child: either },
+      "not (started by Button sends “single press” or every minute)",
     ],
     [
       "the Trigger that started the Run",

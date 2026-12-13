@@ -45,11 +45,11 @@ export const Hallway: Story = {
     await placed(canvasElement);
     await expect(
       await canvas.findByRole("article", {
-        name: /^Only if: Lamp power is off/u,
+        name: "Only if: Lamp power, is off",
       })
     ).toBeVisible();
     await expect(node(canvasElement, "#skip")).toHaveTextContent(
-      "Nothing happens"
+      "Skip automation"
     );
   },
 };
@@ -69,12 +69,66 @@ export const Porch: Story = {
   },
 };
 
-/** The long nightly routine: nested checks and a Choose, opened at its top. */
+/** Two starts lead to one routine. Heating paths name their conditions in order. */
 export const Goodnight: Story = {
   args: { document: goodnightDocument },
-  play: async ({ canvasElement }) => {
+  play: async ({ canvas, canvasElement }) => {
     await placed(canvasElement);
     await waitFor(() => expect(cards(canvasElement)).toBeGreaterThan(15));
+    const bedside = await canvas.findByRole("article", {
+      name: "When: Button, sends “single press”",
+    });
+    const nightly = canvas.getByRole("article", {
+      name: /^When: Every day at 10:30\sPM$/u,
+    });
+    await expect(
+      canvas.getAllByRole("article", { name: /^When:/u })
+    ).toHaveLength(2);
+    await waitFor(() =>
+      expect(nightly.getBoundingClientRect().left).toBeLessThan(
+        bedside.getBoundingClientRect().left
+      )
+    );
+    await expect(
+      canvas.getByRole("article", { name: "Choose: First matching path" })
+    ).toBeVisible();
+    const paths = [
+      [/^Outdoor temperature is below 0\s°C$/u, "heat-high"],
+      [/^Outdoor temperature is below 8\s°C$/u, "heat-mid"],
+      [/^Otherwise$/u, "heat-low"],
+    ] as const;
+    const labels = canvasElement.querySelectorAll(
+      '[data-slot="flow-choice-label"]'
+    );
+    await expect(Array.from(labels, (label) => label.textContent)).toEqual(
+      paths.map(([name]) => expect.stringMatching(name))
+    );
+    await Promise.all(
+      paths.map(async ([name, target], index) => {
+        await expect(labels[index]).toBeVisible();
+        await expect(canvas.getByRole("group", { name })).toContainElement(
+          node(canvasElement, target)
+        );
+      })
+    );
+    await expect(canvas.queryAllByText(/^Option \d+/iu)).toHaveLength(0);
+    await waitFor(() => {
+      const lanes = Array.from(
+        canvasElement.querySelectorAll('[data-slot="flow-choice-label"]'),
+        (label) => label.getBoundingClientRect()
+      );
+      for (const [index, [, target]] of paths.entries()) {
+        const lane = lanes[index];
+        const card = node(canvasElement, target).getBoundingClientRect();
+        const offset =
+          lane.left + lane.width / 2 - (card.left + card.width / 2);
+        expect(Math.abs(offset)).toBeLessThan(1);
+        expect(lane.bottom).toBeLessThanOrEqual(card.top);
+        if (index > 0) {
+          expect(lanes[index - 1].right).toBeLessThanOrEqual(lane.left);
+        }
+      }
+    });
   },
 };
 
@@ -89,7 +143,7 @@ export const NewAutomation: Story = {
   play: async ({ canvas }) => {
     await expect(
       await canvas.findByRole("article", {
-        name: /^When: Only when started by hand/u,
+        name: "When: Only when started by hand or by another Automation",
       })
     ).toBeVisible();
   },

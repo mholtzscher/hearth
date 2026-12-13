@@ -101,7 +101,9 @@ export const RunningRunSelected: Story = {
   },
   play: async ({ canvas, canvasElement }) => {
     await waitFor(() =>
-      expect(summaryText(canvasElement)).toMatch(/^4:56\sAM · Running/u)
+      expect(summaryText(canvasElement)).toMatch(
+        /^Started by hand · 4:56\sAM · Running/u
+      )
     );
     await expect(canvas.getByText(/^Waiting until 5:06\sAM$/u)).toBeVisible();
   },

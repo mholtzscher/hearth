@@ -95,7 +95,15 @@ const snapshot: AutomationDefinition = {
 const stepOf = (id: string) =>
   snapshot.steps.find((step) => step.id === id) as AutomationStep | undefined;
 const words = (execution: AutomationStepExecution) => {
-  const result = executionWords(facts, execution, snapshot, stepOf, now, zone);
+  const result = executionWords(
+    facts,
+    execution,
+    snapshot,
+    stepOf,
+    ["steps", 0],
+    now,
+    zone
+  );
   return {
     ...result,
     evidence: text(result.evidence),
@@ -448,6 +456,7 @@ describe(executionWords, () => {
       },
       snapshot,
       stepOf,
+      ["steps", 0],
       now,
       zone
     );
@@ -495,6 +504,7 @@ describe(executionWords, () => {
       },
       snapshot,
       () => step,
+      ["steps", 0],
       now,
       zone
     );
@@ -504,7 +514,21 @@ describe(executionWords, () => {
     ]);
   });
 
-  it("names which Choose alternative matched", () => {
+  it.each([
+    {
+      reading: 3000,
+      matched: true,
+      outcome: "Matched",
+      evidence:
+        "Outdoor temperature is below 8 °C. Outdoor temperature was 3 °C",
+    },
+    {
+      reading: 9000,
+      matched: false,
+      outcome: "None matched, so it carried on",
+      evidence: "Outdoor temperature was 9 °C",
+    },
+  ])("explains Choose: $outcome", ({ reading, matched, outcome, evidence }) => {
     const step: AutomationStep = {
       id: "heating",
       kind: "choose",
@@ -530,7 +554,7 @@ describe(executionWords, () => {
             id,
             kind: "entity_state" as const,
             result,
-            selected_value: 3000,
+            selected_value: reading,
             observation_id: "obs_1",
             observed_at: started,
           },
@@ -547,22 +571,27 @@ describe(executionWords, () => {
         started_at: started,
         completed_at: started,
         evidence: {
-          outcome: "branch",
-          selected_branch_id: "cold",
+          ...(matched
+            ? { outcome: "branch" as const, selected_branch_id: "cold" }
+            : { outcome: "no_match" as const }),
           evaluations: [
             { branch_id: "freezing", ...node("below-0", "false") },
-            { branch_id: "cold", ...node("below-1", "true") },
+            {
+              branch_id: "cold",
+              ...node("below-1", matched ? "true" : "false"),
+            },
           ],
         },
       },
       snapshot,
       () => step,
+      ["steps", 0],
       now,
       zone
     );
     expect([result.outcome, text(result.evidence)]).toStrictEqual([
-      "Choice 2 of 2 matched",
-      "Outdoor temperature was 3 °C",
+      outcome,
+      evidence,
     ]);
   });
 
@@ -603,6 +632,7 @@ describe(executionWords, () => {
           "check",
           '{"id":"is-on","kind":"entity_state","entity_id":"lamp","value_pointer":"","operator":"eq","operand":true}'
         ),
+      ["steps", 0],
       now,
       zone
     );

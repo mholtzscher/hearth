@@ -142,7 +142,7 @@ export const EditAndSave: ApplicationStory = {
       await canvas.findByRole("button", { name: "Edit" })
     ).toBeVisible();
     await expect(
-      await canvas.findByRole("article", { name: /^Wait: Wait 5 minutes/u })
+      await canvas.findByRole("article", { name: /^Wait: 5 minutes/u })
     ).toBeVisible();
   },
 };
@@ -237,7 +237,7 @@ export const RunNowSelectsTheRun: ApplicationStory = {
     });
     await waitFor(() =>
       expect(summaryText(canvasElement)).toMatch(
-        /^5:00\sAM · Running\. 0 of 4 steps so far\.$/u
+        /^Started by hand · 5:00\sAM · Running\. 0 of 4 steps so far\.$/u
       )
     );
   },

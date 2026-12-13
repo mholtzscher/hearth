@@ -789,23 +789,49 @@ canvas, and view mode with a selected Run on the Automation page. Its region is
 named by the Automation's heading; the preview keeps the heading for assistive
 technology only.
 
-- **Layout** is top to bottom. A check's sides sit side by side under it in
-  definition order, so Yes is left of No and a Choose's choices read left to
-  right, then rejoin at a small dot below the tallest side. Lines into a rejoin
-  turn just above it, so no line runs behind a card. The Only if's No ends in a
-  "Nothing happens" mark beside it. The plan opens at its top, centred, at a
-  zoom that fits its width (55% to 100%).
-- **Cards** are 280px compact cards: a 28px tinted icon square, a 12px Caption
-  kind label (When, Only if, Check, Choose, Action, Wait, Message, Runs another
-  Automation), and 14px household words. Function, Set variables, and Read
-  state are Hearth's bookkeeping: a dashed outline without the card surface, in
-  `muted-foreground`. End is a short pill.
-- **An empty side** (an If without Else, a Choose without Otherwise) is a
-  greyed, dashed **Continue** card: "to the next Step" when viewing, "+ add
-  Steps" when editing, where pressing it adds that side's first Step.
-- **Wording** is always household words, falling back to the exact configured
-  wording for a part it cannot word. Pressing a card opens a panel beside it
-  with the card exactly as configured.
+The plan reads from top to bottom. It opens at the top, centred, at a zoom
+that fits its width (55% to 100%).
+
+- **When** gets one card per configured Trigger alternative, left to right in
+  definition order. Connect each to the same **Only if** or first Step. This
+  shows that any one can start the same plan. Never combine starts into one
+  sentence or split a Trigger's conditions into separate starts. With no
+  Triggers, show one **When** for a manual start or invocation by another Automation.
+- **Only if** decides whether any Steps run. Its **No** path ends at **Skip
+  automation**. A **Check** within the Steps routes the Run down **Yes** on
+  the left or **No** on the right. Preserve condition groups and their
+  **all**, **any**, and **not** logic so readers know what must be true together.
+- The **Choose** card says **First matching path**. Show lanes left to right
+  in definition order, with **Otherwise** last. Label each choice with its
+  condition, such as **Outdoor temperature is below 0 °C**, not an option number.
+- **Check** and **Choose** paths rejoin at a small dot below the tallest side.
+  Lines turn just above the dot so none runs behind a card. An empty side
+  (an If without Else or a Choose without Otherwise) shows a greyed, dashed
+  **Continue** card because the Run still proceeds. In edit mode, **+ add Step**
+  adds that side's first Step. **End** is a short pill.
+
+Use the same hierarchy on each 280px compact card so readers can scan for
+the same device across starts, checks, and actions. Pair a 28px tinted icon
+square with a 12px Caption for the role. Give the subject the primary 14px
+line. Add a muted detail below only when it tells the reader more.
+
+- Use household names and the configured comparisons. **Deck** with **is on**
+  describes a state. When an applied change sets the whole Boolean state to
+  `true`, **turns on** needs no explicit comparison with the previous state.
+  Use **rises above 25 °C** only if the previous reading establishes a crossing.
+  Otherwise, say **is above 25 °C**. Never infer meaning from an ID or slug.
+  If a name or expression cannot be resolved, show the exact reference.
+- For **Action**, name the target above the request, such as **Front door**
+  above **Lock**. For **Message**, put the destination above the text or its
+  source. For **Run automation**, name the Automation and describe any wait
+  for its result. **Wait** needs only the duration, such as **10 seconds**.
+- Give technical Steps the same readable treatment. **Read state** names the
+  entity and field, **Set variables** shows assignments, and **Function** names
+  the function with its argument count. Keep expressions visible so readers
+  can tell where a value comes from.
+
+Pressing a card opens its exact configuration in a panel.
+
 - **Chrome** floats on the canvas: zoom controls bottom left, an overview map
   bottom right on wider screens, and, while editing, Undo, Redo and JSON top
   left in an 8px-cornered bar.
@@ -818,7 +844,7 @@ Editing changes the definition, never the drawing; every change is validated,
 and a refused change says why in a floating notice while the drawing stays as
 it was.
 
-- **+** on every line inserts an Action, Wait, Message, Check or Choose there.
+- **+** on a line inserts an Action, Wait, Message, Check or Choose there.
 - **Dragging** a card onto a line moves its Step, with everything inside a
   check. Only drops that change the plan show "Move here", and the one under
   the pointer reads "Drop here". Dropping into an empty side creates it;
@@ -827,7 +853,7 @@ it was.
   so both stay on screen: the name and Automatic Runs on When, the Trigger
   editor, the Condition editor on checks (a Choose's choices move up and down,
   because the first that matches runs), fields for Actions, Waits, Messages
-  and Runs another Automation, Move up and Move down, Delete, and the Step as
+  and Run automation, Move up and Move down, Delete, and the Step as
   JSON for kinds without a form. A selected Wait or Message edits its duration
   or text on its own card.
 - **Keys** act on the canvas only and never while typing: Enter or Space opens
@@ -837,35 +863,40 @@ it was.
   The panel opens as a bottom sheet on phones and in canvases measuring less
   than 760px wide. Editable sheets ignore swipes to protect unfinished text.
 
-A drawn Run keeps each plan card as it is. A card adds at most one line, and
-only when the Run did something the plan does not already say.
+A drawn Run keeps the configured subject and detail. Add at most one line of
+recorded evidence per card. Distinguish **Command sent · unconfirmed** from
+**Command confirmed by device report**. Sending a Command does not prove the
+door locked.
+If Hearth knows only that a provider accepted a message, say **Message accepted
+· delivery unknown**.
 
 - **The path a Run took** is orange. Lines it did not take use `gray-4`; parts
   a running Run has not reached yet stay `gray-5`. Lines are hidden from
   assistive technology; each card's accessible name ends with its outcome
-  ("Action: Turn on Lamp power, done"; "Wait: Wait 10 minutes, not reached").
-- **A Step that worked** adds nothing. Cards the Run never reached have no
-  surface, a dashed outline and `muted-foreground` text; cards a running Run has
-  not reached yet look like the plan. A failed, running or stopped card's border
-  takes its tone.
+  ("Action: Front door, Lock, Command sent · unconfirmed";
+  "Wait: 10 minutes, not reached").
+- **A Step that worked** needs no generic success label. Cards the Run never
+  reached have no surface, a dashed outline, and `muted-foreground` text.
+  Cards a running Run has not reached yet look like the plan. A failed,
+  running or stopped card's border takes its tone.
 - **The one line** is a 6px tone dot and a few words, and it wraps rather than
   truncating: a check's answer with its deciding reading ("Yes · was fully
   open", "Matched · was 3 °C"), "Running" or "Waiting until 10:06 AM" in `info`
   with the breathing dot, "Failed: " and a short reason in `error`, a stop or an
-  uncertain outcome in `warn`, and on When only how the Run began when its
-  Triggers do not say ("Started by hand").
+  uncertain outcome in `warn`, or how the Run began ("Started by hand").
+  Attribute a start to a particular **When** only when the record identifies it.
 - **Details** open in the card's panel when a reached card is pressed: the
   outcome, the exact local time, how Hearth knows, any code, and the card
   exactly as configured. Unreached cards open only their configuration.
-- **One sentence** above the canvas sums up the Run and starts with when it
-  began, in local time: "Nov 6, 5:30 PM · Failed at “Lock Front door”. 2 of 30
-  steps ran." It sits in a bordered strip that ends with the host's controls
-  for the drawn Run.
+- **The summary** above the canvas gives the local start time and outcome.
+  It may prefix the outcome with what started the Run. The bordered strip
+  ends with the host's controls for the drawn Run.
 - **Jump to where it stopped**, or Jump to where it is for a running Run,
   centres that card and selects it.
-- **A Skip from an older revision** keeps only its Triggers and Only if, so the
-  flow draws those and ends in "Steps not shown: a Skip keeps only its Triggers
-  and Only if check".
+- **A Skip from an older revision** shows only the saved Triggers and Only if.
+  End with **No steps ran** and the detail "History saved only the triggers and
+  the Only if check for this version." This explains why the Steps are missing
+  without showing today's plan as history.
 
 ### Run history
 

@@ -9,11 +9,14 @@ import {
 import {
   goodnightLockFailed,
   hallwayFailed,
+  hallwayManual,
   hallwaySkipped,
   hallwaySucceeded,
   porchLight,
+  Trace,
 } from "../../../../.storybook/automation-run-fixtures";
 import type {
+  AutomationAdmissionCause,
   AutomationDefinition,
   AutomationHistoryEntry,
 } from "../../../api/types";
@@ -51,15 +54,224 @@ const pathInto = (
   target: string
 ) => run.edges.get(`${source}->${target}`);
 
+const schedules: AutomationDefinition = {
+  ...hallwayDocument.definition,
+  triggers: [
+    { id: "morning", kind: "cron", expression: "0 7 * * *" },
+    ...hallwayDocument.definition.triggers,
+    { id: "evening", kind: "cron", expression: "30 17 * * *" },
+  ],
+};
+
+const scheduledFlow = (
+  cause: AutomationAdmissionCause,
+  ids: string[],
+  snapshot = schedules
+) => {
+  if (hallwaySucceeded.kind !== "run") {
+    throw new Error("Expected the hallway Run");
+  }
+  return draw(snapshot, {
+    kind: "run",
+    run: {
+      ...hallwaySucceeded.run,
+      snapshot,
+      cause,
+      matched_trigger_ids: ids,
+    },
+  }).run;
+};
+
+const invocation: AutomationAdmissionCause = {
+  kind: "invocation",
+  parent_automation_id: "parent",
+  parent_run_id: "run",
+  parent_step_id: "step",
+};
+
+const morning = "#start/trigger/morning";
+const dusk = "#start/trigger/dusk";
+const evening = "#start/trigger/evening";
+const join = "#start/join";
+const noTriggers = { ...hallwayDocument.definition, triggers: [] };
+
+const manualSkip = (definition: AutomationDefinition, busy = false) => {
+  if (hallwaySkipped.kind !== "skip" || !definition.conditions) {
+    throw new Error("Expected the hallway Skip with conditions");
+  }
+  return draw(definition, {
+    kind: "skip",
+    skip: {
+      ...hallwaySkipped.skip,
+      cause: { kind: "manual" },
+      matched_triggers: [],
+      reason: busy ? "automation_busy" : "conditions_false",
+      condition_decision: busy
+        ? {
+            mode: "not_evaluated",
+            bypass_requested: false,
+            snapshot: definition.conditions,
+          }
+        : hallwaySkipped.skip.condition_decision,
+    },
+  }).run;
+};
+
 describe("Runs on the flow", () => {
   it("marks every Step done and every line taken for a Run that finished", () => {
     const { run } = draw(hallwayDocument.definition, hallwaySucceeded);
     expect(run.nodes.get("lamp-on")?.state).toBe("done");
-    expect(run.nodes.get("lamp-on")?.line).toBeUndefined();
+    expect(run.nodes.get("lamp-on")?.line?.text).toBe(
+      "Command confirmed by device report"
+    );
     expect(pathInto(run, "lamp-on", "settle")).toBe("taken");
     expect(pathInto(run, "#admission", "#skip")).toBe("not-taken");
     expect(run.stuck).toBeUndefined();
   });
+
+  it("takes every matched schedule by id, even among identical kinds", () => {
+    const run = scheduledFlow({ kind: "schedule" }, ["evening", "dusk"]);
+    for (const id of [dusk, evening]) {
+      expect(run.nodes.get(id)).toMatchObject({
+        state: "done",
+        line: { text: "Matched" },
+        details: { words: { evidence: ["Started by its schedule"] } },
+      });
+      expect(pathInto(run, id, join)).toBe("taken");
+    }
+    expect(run.nodes.get(morning)).toStrictEqual({
+      state: "not-reached",
+      outcome: "not reached",
+    });
+    expect(pathInto(run, morning, join)).toBe("not-taken");
+    expect(pathInto(run, join, "#admission")).toBe("taken");
+  });
+
+  it("shows only retained Skip matches without claiming a Run started", () => {
+    const { run } = draw(schedules, hallwaySkipped);
+    expect(run.nodes.get(dusk)?.line?.text).toBe("Matched");
+    expect(run.nodes.get(dusk)?.details?.words.outcome).toBe("Matched");
+    expect(run.nodes.get(dusk)?.details?.words.evidence).not.toContain(
+      "Started by its schedule"
+    );
+  });
+
+  it("routes a Skip from the matched schedule through admission", () => {
+    const { run } = draw(schedules, hallwaySkipped);
+    expect(pathInto(run, dusk, join)).toBe("taken");
+    expect(pathInto(run, evening, join)).toBe("not-taken");
+    expect(pathInto(run, join, "#admission")).toBe("taken");
+    expect(pathInto(run, "#admission", "#skip")).toBe("taken");
+  });
+
+  it("stops a busy Skip at the matched schedule before the join", () => {
+    if (hallwaySkipped.kind !== "skip" || !schedules.conditions) {
+      throw new Error("Expected the hallway Skip with conditions");
+    }
+    const { run } = draw(schedules, {
+      kind: "skip",
+      skip: {
+        ...hallwaySkipped.skip,
+        reason: "automation_busy",
+        condition_decision: {
+          mode: "not_evaluated",
+          bypass_requested: false,
+          snapshot: schedules.conditions,
+        },
+      },
+    });
+    expect(run.nodes.get(dusk)).toMatchObject({
+      state: "skipped",
+      line: { text: "Didn't start: it was already running" },
+    });
+    expect(run.nodes.get(evening)?.line).toBeUndefined();
+    expect(pathInto(run, dusk, join)).toBe("not-taken");
+    expect(pathInto(run, join, "#admission")).toBe("not-taken");
+  });
+
+  it("uses the executed Wait's duration for its success line", () => {
+    const { run } = draw(hallwayDocument.definition, hallwaySucceeded);
+    expect(run.nodes.get("settle")?.line?.text).toBe("Waited 10 minutes");
+  });
+
+  it("names a manual Run only in the summary when bypassing a schedule", () => {
+    const { run } = draw(hallwayDocument.definition, hallwayManual);
+    expect(run.nodes.get("#start")).toStrictEqual({
+      state: "not-reached",
+      outcome: "not reached",
+    });
+    expect(pathInto(run, "#start", "#admission")).toBe("not-taken");
+    expect(run.nodes.get("#admission")?.state).toBe("done");
+    expect(run.summary).toMatch(/^Started by hand · /u);
+  });
+
+  it("shows a triggerless manual start once, on the Start card", () => {
+    const run = scheduledFlow({ kind: "manual" }, [], noTriggers);
+    expect(run.nodes.get("#start")?.line?.text).toBe("Started by hand");
+    expect(run.summary).not.toContain("Started by hand");
+  });
+
+  it("shows a triggerless manual Skip as a request on the Start card", () => {
+    const run = manualSkip(noTriggers);
+    expect(run.nodes.get("#start")).toMatchObject({
+      line: { text: "Requested by hand" },
+      details: { words: { outcome: "Requested by hand" } },
+    });
+    expect(run.nodes.get("#start")?.details?.words.evidence).toBeUndefined();
+    expect(run.summary).not.toMatch(/Requested|Started|Matched/u);
+    expect(run.summary).toContain("Didn't run: the Only if check said no");
+  });
+
+  it.each([
+    { definition: hallwayDocument.definition, starts: ["#start"] },
+    { definition: schedules, starts: [morning, dusk, evening] },
+  ])("manual Skip bypasses $starts", ({ definition, starts }) => {
+    const run = manualSkip(definition);
+    expect(run.summary).toMatch(/^Requested by hand · /u);
+    expect(run.summary).not.toMatch(/Started|Matched/u);
+    for (const id of starts) {
+      expect(run.nodes.get(id)).toStrictEqual({
+        state: "not-reached",
+        outcome: "not reached",
+      });
+    }
+    expect(pathInto(run, "#admission", "#skip")).toBe("taken");
+  });
+
+  it("keeps the busy warning and names the manual request once", () => {
+    const run = manualSkip(noTriggers, true);
+    expect(run.summary).toMatch(/^Requested by hand · /u);
+    expect(run.nodes.get("#start")).toMatchObject({
+      state: "skipped",
+      line: { text: "Didn't start: it was already running" },
+      details: { words: { code: "automation_busy" } },
+    });
+  });
+
+  it("names the invocation in the summary for one bypassed schedule", () => {
+    const run = scheduledFlow(invocation, [], hallwayDocument.definition);
+    expect(run.nodes.get("#start")?.line).toBeUndefined();
+    expect(run.summary).toMatch(/^Started by another Automation · /u);
+  });
+
+  it.each([
+    { cause: { kind: "manual" }, text: "Started by hand" },
+    { cause: invocation, text: "Started by another Automation" },
+  ] as const)(
+    "reports $text without selecting a schedule",
+    ({ cause, text }) => {
+      const run = scheduledFlow(cause, []);
+      expect(run.summary).toContain(text);
+      for (const id of [morning, dusk, evening]) {
+        expect(run.nodes.get(id)).toStrictEqual({
+          state: "not-reached",
+          outcome: "not reached",
+        });
+        expect(pathInto(run, id, join)).toBe("not-taken");
+      }
+      expect(pathInto(run, join, "#admission")).toBe("taken");
+    }
+  );
 
   it("stops the path at a failed Step and names where to jump", () => {
     const { run } = draw(hallwayDocument.definition, hallwayFailed);
@@ -90,6 +302,46 @@ describe("Runs on the flow", () => {
       (edge) => edge.source === "dark/join" && edge.target === "#end"
     );
     expect(back && run.edges.get(back.id)).toBe("taken");
+  });
+
+  it("locates the exact matched condition inside a nested Choose", () => {
+    const [dark] = porchDocument.definition.steps;
+    const heating = goodnightDocument.definition.steps.find(
+      (step) => step.id === "heating"
+    );
+    if (
+      porchLight.kind !== "run" ||
+      dark.kind !== "if" ||
+      heating?.kind !== "choose"
+    ) {
+      throw new Error("Expected the porch check and heating choices");
+    }
+    const snapshot = {
+      ...porchDocument.definition,
+      steps: [{ ...dark, else: [heating] }],
+    };
+    const trace = new Trace(porchLight.run.started_at)
+      .ifStep("dark", "else", [{ id: "dim-outside", entity: 703, value: 40 }])
+      .choose("heating", "cold", [
+        {
+          branch: "freezing",
+          leaf: { id: "below-zero", entity: 101, value: 3000 },
+        },
+        {
+          branch: "cold",
+          leaf: { id: "below-eight", entity: 101, value: 3000 },
+        },
+      ])
+      .command("heat-mid", { low: 18_000, high: 24_000 });
+    const { run } = draw(snapshot, {
+      kind: "run",
+      run: { ...porchLight.run, snapshot, executions: trace.executions },
+    });
+    const evidence = run.nodes.get("heating")?.details?.words.evidence;
+    expect(evidence?.[0]).toStrictEqual({
+      exactCondition: heating.branches[1].conditions,
+      path: ["steps", 0, "else", 0, "branches", 1, "conditions"],
+    });
   });
 
   it("counts the Steps of the definition the Run ran on in its summary", () => {

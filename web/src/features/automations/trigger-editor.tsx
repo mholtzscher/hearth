@@ -101,8 +101,18 @@ const Comparisons = ({
     </section>
   );
 };
-/** The Triggers of the edited Automation: add, edit and remove. */
-export const TriggerEditor = ({ ctx }: { ctx: Context }) => {
+/** Edit the selected Trigger or add another way to start the Automation. */
+export const TriggerEditor = ({
+  ctx,
+  triggerId,
+  onAdd,
+  onRemove,
+}: {
+  ctx: Context;
+  triggerId: string | undefined;
+  onAdd: (id: string, source: string) => void;
+  onRemove: (index: number) => void;
+}) => {
   const [kind, setKind] = useState("cron");
   const { triggers } = ctx.document.definition;
   const add = () => {
@@ -128,7 +138,7 @@ export const TriggerEditor = ({ ctx }: { ctx: Context }) => {
       });
     }
     if (source) {
-      ctx.sequence(["triggers"], (children) => [...children, source]);
+      onAdd(id, source);
     }
   };
   return (
@@ -140,6 +150,9 @@ export const TriggerEditor = ({ ctx }: { ctx: Context }) => {
         </p>
       )}
       {triggers.map((trigger, index) => {
+        if (trigger.id !== triggerId) {
+          return null;
+        }
         const path: JsonPath = ["triggers", index];
         return (
           <Collapsible
@@ -215,11 +228,7 @@ export const TriggerEditor = ({ ctx }: { ctx: Context }) => {
                 variant="outline"
                 size="touch"
                 className="max-w-full"
-                onClick={() =>
-                  ctx.sequence(["triggers"], (children) =>
-                    children.filter((_, i) => i !== index)
-                  )
-                }
+                onClick={() => onRemove(index)}
               >
                 Remove Trigger
               </Button>

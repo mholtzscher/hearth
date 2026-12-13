@@ -1,7 +1,10 @@
+import { automationJsonFieldSource } from "../../api/automation-json";
 import type { JsonPath } from "../../api/automation-json";
 import type {
   AutomationBranchCondition,
+  AutomationCommandStep,
   AutomationComparison,
+  AutomationObservationTrigger,
   AutomationStep,
   AutomationTrigger,
   Entity,
@@ -30,7 +33,7 @@ export type PlainPart =
   | { history: { automation: string; entry: string; text: string } }
   /** Household-supplied text, such as a notification message, shown in quotes. */
   | { quote: string }
-  /** An Automation expression, which has no plain form. */
+  /** An expression or exact comparison token, shown verbatim. */
   | { expression: string }
   | { exactCondition: AutomationBranchCondition; path: JsonPath }
   | { exactTrigger: AutomationTrigger; path: JsonPath };
@@ -245,7 +248,7 @@ const valueWords = (
  * canonical numbers; the shown unit is used only when it is the canonical unit
  * or an exact metric rescaling of it (milli-Celsius to Celsius).
  */
-export const quantityWords = (
+const quantityWords = (
   entity: Entity,
   pointer: string,
   operand: unknown
@@ -329,11 +332,27 @@ const coverPredicate = ({
   }
 };
 
+/** Keep non-round-tripping tokens exact, including both sides of a crossing. */
+const needsExactOperand = (comparison: AutomationComparison) => {
+  const { operand } = comparison;
+  if (typeof operand !== "number") {
+    return operand !== null && typeof operand === "object";
+  }
+  const token = automationJsonFieldSource(comparison, "operand");
+  return (
+    Math.abs(operand) > Number.MAX_SAFE_INTEGER ||
+    (token !== undefined && token !== String(operand))
+  );
+};
+
 /** One comparison against an Entity's State in words, or undefined if not recognised. */
 const comparisonPredicate = (
   entity: Entity,
   comparison: AutomationComparison
 ): Predicate | undefined => {
+  if (needsExactOperand(comparison)) {
+    return undefined;
+  }
   const { value_pointer: pointer, operator, operand } = comparison;
   if (entity.type === "hearth.cover/v1" && pointer === "/position") {
     return coverPredicate(comparison);
@@ -357,13 +376,18 @@ const comparisonPredicate = (
   return words ? { field, negated: false, words: words(quantity) } : undefined;
 };
 
-const subject = (entity: string, predicate: Predicate): PlainPart[] =>
-  predicate.field ? [{ entity }, ` ${predicate.field}`] : [{ entity }];
-const statePhrase = (entity: string, predicate: Predicate): PlainPart[] => [
-  ...subject(entity, predicate),
-  predicate.negated ? " is not " : " is ",
-  predicate.words,
-];
+/** A named subject and its predicate, or a standalone phrase such as a group. */
+export type Description =
+  | { entity: string; detail: Phrase }
+  | { phrase: Phrase; code?: boolean };
+
+const sentence = (description: Description): Phrase =>
+  "entity" in description
+    ? [{ entity: description.entity }, " ", ...description.detail]
+    : description.phrase;
+
+const fieldPrefix = (predicate: Predicate) =>
+  predicate.field ? `${predicate.field} ` : "";
 
 /**
  * A recorded State value in words, as "Garage door was 40 % open". The value
@@ -397,68 +421,134 @@ export const readingPhrase = (
     : [{ entity: entityId }, ` was ${words}`];
 };
 
+// The inspector has the source tokens. A parsed integer may already be rounded.
+export const exactValue = "See exact value in inspector";
+export const unsafeNumber = (value: unknown) =>
+  typeof value === "number" && Math.abs(value) > Number.MAX_SAFE_INTEGER;
+
+const operators = { eq: "=", ne: "≠", lt: "<", lte: "≤", gt: ">", gte: "≥" };
+
+const joinPhrases = (phrases: Phrase[], separator: string): PlainPart[] =>
+  phrases.flatMap((phrase, index) =>
+    index === 0 ? [...phrase] : [separator, ...phrase]
+  );
+
+const criteria = (
+  entity: Entity | undefined,
+  comparisons: AutomationComparison[] = []
+): Phrase =>
+  joinPhrases(
+    comparisons.map((comparison): Phrase => {
+      const { value_pointer: pointer, operator, operand } = comparison;
+      const field = { expression: pointer || "value" };
+      const quantity =
+        entity && !needsExactOperand(comparison)
+          ? quantityWords(entity, pointer, operand)
+          : undefined;
+      const value = quantity ?? {
+        expression:
+          automationJsonFieldSource(comparison, "operand") ??
+          (unsafeNumber(operand) ? exactValue : JSON.stringify(operand)),
+      };
+      return [field, ` ${operators[operator]} `, value];
+    }),
+    " and "
+  );
+
+const exactObservation = (
+  entity: Entity | undefined,
+  trigger: AutomationObservationTrigger
+) => {
+  const changed = trigger.dispositions.includes("applied");
+  const unchanged = trigger.dispositions.includes("unchanged");
+  let report = "reports an unchanged reading";
+  if (changed) {
+    report = unchanged ? "reports a reading" : "changes";
+  }
+  // Compare both readings in canonical units if either must stay exact.
+  const exact =
+    trigger.comparisons?.some(needsExactOperand) ||
+    trigger.previous_comparisons?.some(needsExactOperand);
+  const now = criteria(exact ? undefined : entity, trigger.comparisons);
+  const before = criteria(
+    exact ? undefined : entity,
+    trigger.previous_comparisons
+  );
+  const detail: PlainPart[] = [report];
+  if (now.length) {
+    detail.push(" · ", ...now);
+  }
+  if (before.length) {
+    detail.push(" · previously ", ...before);
+  }
+  return detail;
+};
+
 // Triggers
 
 const isBooleanField = (entity: Entity, pointer: string) =>
   stateField(sourceOf(entity, pointer))?.value_type === "boolean";
 
 /** A change pinned by a previous comparison on the same field, such as "rises above 10 lx". */
-const transitionPhrase = (
+const transitionDetail = (
   entity: Entity,
   predicate: Predicate,
   comparison: AutomationComparison,
   before: AutomationComparison
-): Phrase | undefined => {
+): string | undefined => {
   const pointer = comparison.value_pointer;
-  if (before.value_pointer !== pointer) {
+  if (before.value_pointer !== pointer || needsExactOperand(before)) {
     return undefined;
   }
-  const who = subject(entity.id, predicate);
+  const field = fieldPrefix(predicate);
   if (valueWords(entity, pointer, comparison.operand) !== undefined) {
+    const boolean = isBooleanField(entity, pointer);
     const leaves =
-      before.operator === "ne" &&
-      comparison.operator === "eq" &&
-      JSON.stringify(before.operand) === JSON.stringify(comparison.operand);
-    const verb = isBooleanField(entity, pointer) ? "turns" : "becomes";
-    return leaves ? [...who, ` ${verb} ${predicate.words}`] : undefined;
+      (before.operator === "ne" && before.operand === comparison.operand) ||
+      (boolean &&
+        before.operator === "eq" &&
+        before.operand === !comparison.operand);
+    const verb = boolean ? "turns" : "becomes";
+    return comparison.operator === "eq" && leaves
+      ? `${field}${verb} ${predicate.words}`
+      : undefined;
   }
   const quantity = quantityWords(entity, pointer, comparison.operand);
   if (!quantity || before.operand !== comparison.operand) {
     return undefined;
   }
   if (before.operator === "lte" && comparison.operator === "gt") {
-    return [...who, ` rises above ${quantity}`];
+    return `${field}rises above ${quantity}`;
   }
   if (before.operator === "gte" && comparison.operator === "lt") {
-    return [...who, ` drops below ${quantity}`];
+    return `${field}drops below ${quantity}`;
   }
   return undefined;
 };
 
 /** A matching report of the whole State, without a previous comparison. */
-const reportPhrase = (
+const reportDetail = (
   entity: Entity,
   predicate: Predicate,
   comparison: AutomationComparison,
   unchanged: boolean
-): Phrase | undefined => {
+): string | undefined => {
   const pointer = comparison.value_pointer;
-  const who: PlainPart = { entity: entity.id };
   if (pointer !== "") {
     // An applied report can change another field while this one stays put.
     return undefined;
   }
   if (unchanged) {
-    return [who, ` reports ${predicate.words}`];
+    return `reports ${predicate.words}`;
   }
   if (
     comparison.operator === "eq" &&
     valueWords(entity, pointer, comparison.operand) !== undefined
   ) {
     const verb = isBooleanField(entity, pointer) ? "turns" : "becomes";
-    return [who, ` ${verb} ${predicate.words}`];
+    return `${verb} ${predicate.words}`;
   }
-  return [who, ` changes and is ${predicate.words}`];
+  return `changes and is ${predicate.words}`;
 };
 
 /**
@@ -467,21 +557,19 @@ const reportPhrase = (
  * read as reports; a field inside a composite State needs a previous
  * comparison to pin the change.
  */
-const observationPhrase = (
-  facts: PlainFacts,
-  trigger: Extract<AutomationTrigger, { kind: "observation" }>
-): Phrase | undefined => {
-  const entity = facts.entity(trigger.entity_id);
+const observationDetail = (
+  entity: Entity,
+  trigger: AutomationObservationTrigger
+): string | undefined => {
   const dispositions = new Set(trigger.dispositions);
   const unchanged = dispositions.has("unchanged");
-  if (!entity || !dispositions.has("applied")) {
+  if (!dispositions.has("applied")) {
     return undefined;
   }
   const current = trigger.comparisons ?? [];
   const previous = trigger.previous_comparisons ?? [];
   if (current.length === 0 && previous.length === 0) {
-    const who: PlainPart = { entity: entity.id };
-    return unchanged ? [who, " reports a reading"] : [who, " changes"];
+    return unchanged ? "reports a reading" : "changes";
   }
   if (current.length !== 1 || previous.length > 1) {
     return undefined;
@@ -492,59 +580,90 @@ const observationPhrase = (
     return undefined;
   }
   if (previous.length === 0) {
-    return reportPhrase(entity, predicate, comparison, unchanged);
+    return reportDetail(entity, predicate, comparison, unchanged);
   }
   return unchanged
     ? undefined
-    : transitionPhrase(entity, predicate, comparison, previous[0]);
+    : transitionDetail(entity, predicate, comparison, previous[0]);
 };
 
-/** A Trigger in words, without a leading "when", or undefined if not recognised. */
-export const plainTrigger = (
+const heldDetail = (
+  entity: Entity,
+  comparisons: AutomationComparison[]
+): string | undefined => {
+  const predicates: Predicate[] = [];
+  for (const comparison of comparisons) {
+    const predicate = comparisonPredicate(entity, comparison);
+    if (
+      !predicate ||
+      predicate.negated ||
+      (predicates.length && predicate.field !== predicates[0].field)
+    ) {
+      return undefined;
+    }
+    predicates.push(predicate);
+  }
+  if (!predicates.length) {
+    return undefined;
+  }
+  return `${fieldPrefix(predicates[0])}has been ${list(
+    predicates.map((predicate) => predicate.words),
+    "and"
+  )}`;
+};
+
+/** Keep exact references for rich read views; inline the criteria on the flow. */
+type Fallback = "reference" | "inline";
+
+export const describeTrigger = (
   facts: PlainFacts,
-  trigger: AutomationTrigger
-): Phrase | undefined => {
+  trigger: AutomationTrigger,
+  fallback: Fallback
+): Description | undefined => {
   switch (trigger.kind) {
     case "cron": {
       const schedule = plainSchedule(trigger.expression);
-      return schedule === undefined ? undefined : [schedule];
+      if (schedule !== undefined) {
+        return { phrase: [schedule] };
+      }
+      return fallback === "inline"
+        ? expressionDescription(trigger.expression)
+        : undefined;
     }
     case "entity_event": {
-      return [
-        { entity: trigger.entity_id },
-        " sends ",
-        { quote: trigger.event_name.replaceAll(/[_-]+/gu, " ") },
-      ];
+      return {
+        entity: trigger.entity_id,
+        detail: [
+          "sends ",
+          { quote: trigger.event_name.replaceAll(/[_-]+/gu, " ") },
+        ],
+      };
     }
     case "held_state": {
       const entity = facts.entity(trigger.entity_id);
-      if (!entity) {
+      const held = entity && heldDetail(entity, trigger.comparisons);
+      if (!held && fallback === "reference") {
         return undefined;
       }
-      const predicates = trigger.comparisons.map((comparison) =>
-        comparisonPredicate(entity, comparison)
-      );
-      if (
-        predicates.some(
-          (predicate) =>
-            !predicate ||
-            predicate.negated ||
-            predicate.field !== predicates[0]?.field
-        )
-      ) {
-        return undefined;
-      }
-      const recognised = predicates as Predicate[];
-      return [
-        ...subject(trigger.entity_id, recognised[0]),
-        ` has been ${list(
-          recognised.map((predicate) => predicate.words),
-          "and"
-        )} for ${automationDurationText(trigger.for_seconds * 1000)}`,
-      ];
+      const detail = held ? [held] : criteria(entity, trigger.comparisons);
+      return {
+        entity: trigger.entity_id,
+        detail: [
+          ...detail,
+          ` for ${automationDurationText(trigger.for_seconds * 1000)}`,
+        ],
+      };
     }
     case "observation": {
-      return observationPhrase(facts, trigger);
+      const entity = facts.entity(trigger.entity_id);
+      const detail = entity && observationDetail(entity, trigger);
+      if (!detail && fallback === "reference") {
+        return undefined;
+      }
+      return {
+        entity: trigger.entity_id,
+        detail: detail ? [detail] : exactObservation(entity, trigger),
+      };
     }
     default: {
       return undefined;
@@ -552,93 +671,122 @@ export const plainTrigger = (
   }
 };
 
+export const plainTrigger = (
+  facts: PlainFacts,
+  trigger: AutomationTrigger
+): Phrase | undefined => {
+  const description = describeTrigger(facts, trigger, "reference");
+  return description && sentence(description);
+};
+
 // Conditions
 
 const composite = (condition: AutomationBranchCondition) =>
   condition.kind === "all" ||
   condition.kind === "any" ||
-  condition.kind === "not";
-const joinPhrases = (phrases: Phrase[], separator: string): PlainPart[] =>
-  phrases.flatMap((phrase, index) =>
-    index === 0 ? [...phrase] : [separator, ...phrase]
-  );
+  condition.kind === "not" ||
+  (condition.kind === "trigger" && condition.trigger_ids.length > 1);
 
-/**
- * A Condition in words. Unrecognised leaves become exact parts in place, so a
- * composite stays plain around them. `triggers` lets a Trigger Condition name
- * the Triggers it refers to.
- */
-export const plainCondition = (
+const stateDescription = (
+  entity: string,
+  predicate: Predicate,
+  age = ""
+): Description => ({
+  entity,
+  detail: [
+    `${fieldPrefix(predicate)}is ${predicate.negated ? "not " : ""}${predicate.words}${age}`,
+  ],
+});
+
+const expressionDescription = (expression: string): Description => ({
+  phrase: [{ expression }],
+  code: true,
+});
+
+const groupPhrase = (kind: "all" | "any", children: Phrase[]): Phrase => {
+  if (children.length === 1) {
+    return children[0];
+  }
+  if (children.length === 2) {
+    return joinPhrases(children, kind === "all" ? " and " : " or ");
+  }
+  return [
+    kind === "all" ? "all of these: " : "any of these: ",
+    ...joinPhrases(children, "; "),
+  ];
+};
+
+export const describeCondition = (
   facts: PlainFacts,
   condition: AutomationBranchCondition,
   path: JsonPath,
-  triggers: readonly AutomationTrigger[]
-): Phrase => {
-  const exact: Phrase = [{ exactCondition: condition, path }];
+  triggers: readonly AutomationTrigger[],
+  fallback: Fallback
+): Description => {
+  const exact: Description = { phrase: [{ exactCondition: condition, path }] };
   const child = (value: AutomationBranchCondition, at: JsonPath): Phrase => {
-    const phrase = plainCondition(facts, value, at, triggers);
+    const phrase = sentence(
+      describeCondition(facts, value, at, triggers, fallback)
+    );
     return composite(value) ? ["(", ...phrase, ")"] : phrase;
   };
   switch (condition.kind) {
     case "entity_state": {
       const entity = facts.entity(condition.entity_id);
       const predicate = entity && comparisonPredicate(entity, condition);
-      if (!predicate) {
-        return exact;
+      const age =
+        condition.max_age_seconds === undefined
+          ? ""
+          : ` (reading at most ${automationDurationText(condition.max_age_seconds * 1000)} old)`;
+      if (predicate) {
+        return stateDescription(condition.entity_id, predicate, age);
       }
-      return condition.max_age_seconds === undefined
-        ? statePhrase(condition.entity_id, predicate)
-        : [
-            ...statePhrase(condition.entity_id, predicate),
-            ` (reading at most ${automationDurationText(condition.max_age_seconds * 1000)} old)`,
-          ];
+      return fallback === "reference"
+        ? exact
+        : {
+            entity: condition.entity_id,
+            detail: [...criteria(entity, [condition]), age],
+          };
     }
     case "expression": {
-      return [{ expression: condition.expr }];
+      return expressionDescription(condition.expr);
     }
     case "trigger": {
       const indices = condition.trigger_ids.map((id) =>
         triggers.findIndex((trigger) => trigger.id === id)
       );
       if (indices.includes(-1)) {
-        return exact;
+        return fallback === "reference"
+          ? exact
+          : { phrase: [`started by ${condition.trigger_ids.join(" or ")}`] };
       }
-      const phrases = indices.map(
-        (index): Phrase =>
-          plainTrigger(facts, triggers[index]) ?? [
-            { exactTrigger: triggers[index], path: ["triggers", index] },
-          ]
-      );
-      return ["started by ", ...joinPhrases(phrases, " or ")];
+      const phrases = indices.map((index): Phrase => {
+        const trigger = triggers[index];
+        const description = describeTrigger(facts, trigger, fallback);
+        return description
+          ? sentence(description)
+          : [{ exactTrigger: trigger, path: ["triggers", index] }];
+      });
+      return { phrase: ["started by ", ...joinPhrases(phrases, " or ")] };
     }
     case "all":
     case "any": {
+      const [onlyChild] = condition.children;
+      if (condition.children.length === 1 && onlyChild.kind === "expression") {
+        return expressionDescription(onlyChild.expr);
+      }
       const children = condition.children.map((value, index) =>
         child(value, [...path, "children", index])
       );
-      if (children.length === 1) {
-        return children[0];
-      }
-      const word = condition.kind === "all" ? "and" : "or";
-      return children.length === 2
-        ? joinPhrases(children, ` ${word} `)
-        : [
-            condition.kind === "all" ? "all of these: " : "any of these: ",
-            ...joinPhrases(children, "; "),
-          ];
+      return { phrase: groupPhrase(condition.kind, children) };
     }
     case "not": {
       const inner = condition.child;
       if (inner.kind === "any") {
-        return [
-          "none of these: ",
-          ...joinPhrases(
-            inner.children.map((value, index) =>
-              child(value, [...path, "child", "children", index])
-            ),
-            "; "
-          ),
-        ];
+        const children = inner.children.map((value, index) =>
+          child(value, [...path, "child", "children", index])
+        );
+        return { phrase: ["none of these: ", ...joinPhrases(children, "; ")] };
       }
       if (
         inner.kind === "entity_state" &&
@@ -647,19 +795,27 @@ export const plainCondition = (
         const entity = facts.entity(inner.entity_id);
         const predicate = entity && comparisonPredicate(entity, inner);
         if (predicate) {
-          return statePhrase(inner.entity_id, {
+          return stateDescription(inner.entity_id, {
             ...predicate,
             negated: !predicate.negated,
           });
         }
       }
-      return ["not ", ...child(inner, [...path, "child"])];
+      return { phrase: ["not ", ...child(inner, [...path, "child"])] };
     }
     default: {
       return exact;
     }
   }
 };
+
+export const plainCondition = (
+  facts: PlainFacts,
+  condition: AutomationBranchCondition,
+  path: JsonPath,
+  triggers: readonly AutomationTrigger[]
+): Phrase =>
+  sentence(describeCondition(facts, condition, path, triggers, "reference"));
 
 // Steps
 
@@ -670,90 +826,89 @@ export interface StepWording {
 }
 
 type Parameters = Record<string, unknown>;
+interface CommandDescription {
+  action: string;
+  /** How to introduce the target when the sentence differs from the card. */
+  beforeTarget?: string;
+  value?: string;
+}
+
 type CommandRule = (
-  who: PlainPart,
   parameters: Parameters,
   entity: Entity
-) => Phrase | undefined;
+) => CommandDescription | undefined;
 
 const exactlyKeys = (parameters: Parameters, keys: string[]) =>
   Object.keys(parameters).toSorted().join(",") === keys.toSorted().join(",");
-/** The only parameter, when the parameters hold exactly that one key. */
 const only = (parameters: Parameters, key: string) =>
   exactlyKeys(parameters, [key]) ? parameters[key] : undefined;
 const noParameters =
-  (words: (who: PlainPart) => Phrase): CommandRule =>
-  (who, parameters) =>
-    exactlyKeys(parameters, []) ? words(who) : undefined;
+  (action: string, beforeTarget = action): CommandRule =>
+  (parameters) =>
+    exactlyKeys(parameters, []) ? { action, beforeTarget } : undefined;
 const choice =
   (key: string, verbs: Record<string, string>): CommandRule =>
-  (who, parameters) => {
+  (parameters) => {
     const value = only(parameters, key);
     return typeof value === "string" && Object.hasOwn(verbs, value)
-      ? [verbs[value], who]
+      ? { action: verbs[value] }
       : undefined;
   };
 const toggle =
   (key: string, on: string, off: string): CommandRule =>
-  (who, parameters) => {
+  (parameters) => {
     const value = only(parameters, key);
-    if (typeof value !== "boolean") {
-      return;
-    }
-    return [value ? on : off, who];
+    return typeof value === "boolean"
+      ? { action: value ? on : off }
+      : undefined;
   };
 const percent =
-  (key: string, before: string, after = ""): CommandRule =>
-  (who, parameters) => {
+  (key: string, action: string, beforeTarget: string): CommandRule =>
+  (parameters) => {
     const value = only(parameters, key);
     return typeof value === "number"
-      ? [before, who, ` to ${value}${nbsp}%${after}`]
+      ? { action, beforeTarget, value: `${value}${nbsp}%` }
       : undefined;
   };
 const text =
-  (
-    key: string,
-    before: string,
-    words = (value: string) => value
-  ): CommandRule =>
-  (who, parameters) => {
+  (key: string, action: string, beforeTarget = action): CommandRule =>
+  (parameters) => {
     const value = only(parameters, key);
     return typeof value === "string"
-      ? [before, who, ` to ${words(value)}`]
+      ? { action, beforeTarget, value }
       : undefined;
   };
 
-const coverPosition: CommandRule = (who, parameters) => {
+const coverPosition: CommandRule = (parameters) => {
   const position = only(parameters, "position");
   if (!Number.isInteger(position)) {
     return;
   }
   if (position === 0) {
-    return ["Close ", who];
+    return { action: "Close" };
   }
   return position === 100
-    ? ["Open ", who]
-    : ["Set ", who, ` to ${String(position)}${nbsp}% open`];
+    ? { action: "Open" }
+    : { action: "Set", value: `${String(position)}${nbsp}% open` };
 };
-const thermostatMode: CommandRule = (who, parameters) => {
+const thermostatMode: CommandRule = (parameters) => {
   const mode = only(parameters, "mode");
   return typeof mode === "string" && Object.hasOwn(modeWords, mode)
-    ? [
-        "Set ",
-        who,
-        ` to ${lowerFirst(modeWords[mode as keyof typeof modeWords])}`,
-      ]
+    ? {
+        action: "Set",
+        value: lowerFirst(modeWords[mode as keyof typeof modeWords]),
+      }
     : undefined;
 };
-const thermostatTarget: CommandRule = (who, parameters, entity) => {
+const thermostatTarget: CommandRule = (parameters, entity) => {
   const target = quantityWords(
     entity,
     "/target_temperature",
     only(parameters, "temperature")
   );
-  return target ? ["Set ", who, ` to ${target}`] : undefined;
+  return target ? { action: "Set", value: target } : undefined;
 };
-const thermostatRange: CommandRule = (who, parameters, entity) => {
+const thermostatRange: CommandRule = (parameters, entity) => {
   if (!exactlyKeys(parameters, ["low", "high"])) {
     return;
   }
@@ -763,59 +918,92 @@ const thermostatRange: CommandRule = (who, parameters, entity) => {
     "/target_temperature_high",
     parameters.high
   );
-  // Low is the heating target and high the cooling target.
   return low && high
-    ? ["Set ", who, ` to heat at ${low} and cool at ${high}`]
+    ? { action: "Set", value: `heat at ${low} and cool at ${high}` }
     : undefined;
 };
 
-/** Command wording by Entity type and Operation, as the operation-parameter catalog defines them. */
 const commandRules: Record<string, CommandRule> = {
-  "hearth.power/v1 set": toggle("value", "Turn on ", "Turn off "),
+  "hearth.power/v1 set": toggle("value", "Turn on", "Turn off"),
   "hearth.lock/v1 set": choice("value", {
-    locked: "Lock ",
-    unlocked: "Unlock ",
+    locked: "Lock",
+    unlocked: "Unlock",
   }),
-  "hearth.brightness/v1 set": percent("value", "Set "),
+  "hearth.brightness/v1 set": percent("value", "Set brightness", "Set"),
   "hearth.cover/v1 set": coverPosition,
-  "hearth.cover/v1 stop": noParameters((who) => ["Stop ", who]),
-  "hearth.enumsetting/v1 set": text("value", "Set "),
+  "hearth.cover/v1 stop": noParameters("Stop"),
+  "hearth.enumsetting/v1 set": text("value", "Set"),
   "hearth.mediaplayer/v1 set_playback": choice("state", {
-    playing: "Play ",
-    paused: "Pause ",
-    idle: "Stop ",
+    playing: "Play",
+    paused: "Pause",
+    idle: "Stop",
   }),
-  "hearth.mediaplayer/v1 set_volume": percent("percent", "Set the volume of "),
-  "hearth.mediaplayer/v1 set_muted": toggle("muted", "Mute ", "Unmute "),
-  "hearth.mediaplayer/v1 next_track": noParameters((who) => [
-    "Skip to the next track on ",
-    who,
-  ]),
-  "hearth.mediaplayer/v1 previous_track": noParameters((who) => [
-    "Go back a track on ",
-    who,
-  ]),
+  "hearth.mediaplayer/v1 set_volume": percent(
+    "percent",
+    "Set volume",
+    "Set the volume of"
+  ),
+  "hearth.mediaplayer/v1 set_muted": toggle("muted", "Mute", "Unmute"),
+  "hearth.mediaplayer/v1 next_track": noParameters(
+    "Skip to the next track",
+    "Skip to the next track on"
+  ),
+  "hearth.mediaplayer/v1 previous_track": noParameters(
+    "Go back a track",
+    "Go back a track on"
+  ),
   "hearth.thermostat/v1 set_mode": thermostatMode,
   "hearth.thermostat/v1 set_target": thermostatTarget,
   "hearth.thermostat/v1 set_range": thermostatRange,
   "hearth.thermostat/v1 set_humidity": percent(
     "humidity",
-    "Set the humidity target of "
+    "Set humidity target",
+    "Set the humidity target of"
   ),
-  "hearth.thermostat/v1 set_fan_mode": text("fan_mode", "Set the fan of "),
+  "hearth.thermostat/v1 set_fan_mode": text(
+    "fan_mode",
+    "Set fan",
+    "Set the fan of"
+  ),
 };
 
-/** A Command in words by Entity type and Operation, or undefined if not recognised. */
-const commandPhrase = (
-  entity: Entity,
-  operation: string,
-  parameters: Parameters
-): Phrase | undefined => {
-  const rule = commandRules[`${entity.type} ${operation}`];
-  if (!rule || !getOperationParametersSchema(entity.type, operation)) {
-    return undefined;
+/** An unrecognised command has a card label but no household sentence. */
+export const describeCommand = (
+  facts: PlainFacts,
+  step: AutomationCommandStep
+): { detail: string; phrase?: Phrase } => {
+  const entity = facts.entity(step.entity_id);
+  const { operation, parameters, parameters_expr: expression } = step;
+  if (parameters && Object.values(parameters).some(unsafeNumber)) {
+    return { detail: `${operation} · ${exactValue}` };
   }
-  return rule({ entity: entity.id }, parameters, entity);
+  const rule = entity && commandRules[`${entity.type} ${operation}`];
+  const command =
+    entity &&
+    parameters &&
+    rule &&
+    getOperationParametersSchema(entity.type, operation)
+      ? rule(parameters, entity)
+      : undefined;
+  if (!command) {
+    const label = entity ? operation : `Unknown entity · ${operation}`;
+    return {
+      detail:
+        expression === undefined
+          ? label
+          : `${label} · Parameters from ${expression}`,
+    };
+  }
+  const { action, beforeTarget = action, value } = command;
+  const phrase: PlainPart[] = [`${beforeTarget} `, { entity: step.entity_id }];
+  if (value === undefined) {
+    return { detail: action, phrase };
+  }
+  const request = ` to ${value}`;
+  return {
+    detail: `${action}${request}`.replaceAll(nbsp, " "),
+    phrase: [...phrase, request],
+  };
 };
 
 /**
@@ -828,11 +1016,7 @@ export const plainStep = (
 ): StepWording | undefined => {
   switch (step.kind) {
     case "command": {
-      const entity = facts.entity(step.entity_id);
-      if (!entity || step.parameters === undefined) {
-        return undefined;
-      }
-      const phrase = commandPhrase(entity, step.operation, step.parameters);
+      const { phrase } = describeCommand(facts, step);
       return phrase ? { phrase } : undefined;
     }
     case "delay": {

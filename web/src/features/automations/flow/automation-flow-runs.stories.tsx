@@ -51,7 +51,7 @@ const meta = {
     docs: {
       description: {
         component:
-          "Retained Runs and Skips drawn on the definition they ran on: the path taken is orange, and a card adds one line only when the Run did something the plan doesn't say.",
+          "Retained Runs and Skips drawn on the definition they ran on: the path taken is orange, and reached cards show evidence from the Run.",
       },
     },
   },
@@ -59,7 +59,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Every Step worked, so no card adds a line; each says "done" to assistive technology. */
+/** A completed Run distinguishes confirmed Commands from accepted messages. */
 export const HallwaySucceeded: Story = {
   name: "Hallway · succeeded",
   args: { historyEntry: hallwaySucceeded },
@@ -70,10 +70,20 @@ export const HallwaySucceeded: Story = {
         /· Finished\. 4 of 4 steps ran\.$/u
       )
     );
-    await expect(cardLine(canvasElement, "lamp-on")).toBeUndefined();
+    await findLine(
+      canvasElement,
+      "lamp-on",
+      "Command confirmed by device report"
+    );
+    await findLine(canvasElement, "settle", "Waited 10 minutes");
+    await findLine(
+      canvasElement,
+      "tell",
+      "Message accepted · delivery unknown"
+    );
     await expect(
       await canvas.findByRole("article", {
-        name: /^Action: Turn on .*, done$/u,
+        name: "Action: Lamp power, Turn on, Command confirmed by device report",
       })
     ).toHaveAttribute("data-state", "done");
     await expect(lineInto(canvasElement, "lamp-on", "settle")).toBe("taken");
@@ -106,20 +116,21 @@ export const HallwaySkipped: Story = {
       "not-reached"
     );
     await expect(
-      canvas.getByRole("article", { name: /Wait 10 minutes, not reached$/u })
+      canvas.getByRole("article", { name: "Wait: 10 minutes, not reached" })
     ).toBeVisible();
     await expect(lineInto(canvasElement, "#admission", "#skip")).toBe("taken");
   },
 };
 
-/** A Skip from an older revision keeps no Steps; End says so. */
+/** A Skip from an older revision explains why its Steps are missing. */
 export const HallwayOldSkip: Story = {
   name: "Hallway · skip from an older revision",
   args: { historyEntry: hallwaySkipped, documentRevision: 99 },
   play: async ({ canvasElement }) => {
     await placed(canvasElement);
+    await expect(node(canvasElement, "#end")).toHaveTextContent("No steps ran");
     await expect(node(canvasElement, "#end")).toHaveTextContent(
-      "Steps not shown"
+      "History saved only the triggers and the Only if check for this version."
     );
   },
 };
@@ -159,7 +170,9 @@ export const HallwayRunning: Story = {
       canvas.getByRole("button", { name: "Jump to where it is" })
     ).toBeVisible();
     await expect(
-      await canvas.findByRole("article", { name: /^Action: Set .*, not yet$/u })
+      await canvas.findByRole("article", {
+        name: "Action: Lamp brightness, Set brightness to 40 %, not yet",
+      })
     ).toHaveAttribute("data-state", "upcoming");
   },
 };
@@ -168,8 +181,16 @@ export const HallwayStartedByHand: Story = {
   name: "Hallway · started by hand",
   args: { historyEntry: hallwayManual },
   play: async ({ canvasElement }) => {
-    await findLine(canvasElement, "#start", "Started by hand");
     await findLine(canvasElement, "#admission", "Yes · was off");
+    await expect(summary(canvasElement)).toMatch(/^Started by hand · /u);
+    await expect(cardLine(canvasElement, "#start")).toBeUndefined();
+    await expect(node(canvasElement, "#start")).toHaveAttribute(
+      "data-state",
+      "not-reached"
+    );
+    await waitFor(() =>
+      expect(lineInto(canvasElement, "#start", "#admission")).toBe("not-taken")
+    );
   },
 };
 
@@ -178,7 +199,11 @@ export const HallwayOlderRevision: Story = {
   name: "Hallway · from an older revision",
   args: { historyEntry: hallwayOlderRevision },
   play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText("Wait 5 minutes");
+    await expect(
+      await canvas.findByRole("article", {
+        name: "Wait: 5 minutes, Waited 5 minutes",
+      })
+    ).toBeVisible();
     await expect(
       canvasElement.querySelector('[data-node-id="dim"]')
     ).toBeNull();
@@ -241,6 +266,20 @@ export const GoodnightSecondChoice: Story = {
   args: { document: goodnightDocument, historyEntry: goodnightCold },
   play: async ({ canvasElement }) => {
     await findLine(canvasElement, "heating", "Matched · was 3 °C");
+    const nightly = "#start/trigger/nightly";
+    const bedside = "#start/trigger/bedside";
+    await findLine(canvasElement, nightly, "Matched");
+    await expect(node(canvasElement, bedside)).toHaveAttribute(
+      "data-state",
+      "not-reached"
+    );
+    await waitFor(() => {
+      expect(lineInto(canvasElement, nightly, "#start/join")).toBe("taken");
+      expect(lineInto(canvasElement, bedside, "#start/join")).toBe("not-taken");
+      expect(lineInto(canvasElement, "heating", "heat-high")).toBe("not-taken");
+      expect(lineInto(canvasElement, "heating", "heat-mid")).toBe("taken");
+      expect(lineInto(canvasElement, "heating", "heat-low")).toBe("not-taken");
+    });
   },
 };
 
@@ -249,6 +288,7 @@ export const GoodnightManualBypass: Story = {
   args: { document: goodnightDocument, historyEntry: goodnightManual },
   play: async ({ canvasElement }) => {
     await findLine(canvasElement, "#admission", "Not checked: started by hand");
+    await expect(summary(canvasElement)).toMatch(/^Started by hand · /u);
   },
 };
 

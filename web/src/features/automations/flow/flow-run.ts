@@ -1,7 +1,10 @@
+import type { JsonPath } from "../../../api/automation-json";
 import type {
   AutomationBranchCondition,
   AutomationDefinition,
   AutomationHistoryEntry,
+  AutomationStep,
+  AutomationTrigger,
 } from "../../../api/types";
 import type { ReadReferences } from "../automation-read";
 import { stepKindText } from "../automation-read";
@@ -24,7 +27,7 @@ import {
   startSkipWords,
 } from "../plain-run-wording";
 import type { RunWords } from "../plain-run-wording";
-import { plainCondition, plainStep } from "../plain-wording";
+import { plainCondition, plainStep, plainTrigger } from "../plain-wording";
 import type { PlainFacts } from "../plain-wording";
 import {
   admissionCardLine,
@@ -39,7 +42,7 @@ import type { FlowModel } from "./flow-model";
 /** What a drawn Run adds to one card. */
 export interface FlowRunNode {
   state: RunNodeState;
-  /** At most one line, only when the Run did something the plan doesn't say. */
+  /** At most one line of Run evidence. */
   line?: { tone: CardLine["tone"]; text: string; pending: boolean };
   /** Spoken after the card's words when it has no line: "done", "not reached". */
   outcome: string;
@@ -116,7 +119,7 @@ const lineOf = (
     pending: Boolean(line.pending),
   };
 
-/** The node and its details, without visible words when it wasn't reached. */
+/** Only reached cards have details. */
 const node = (
   state: RunNodeState,
   card: {
@@ -132,28 +135,78 @@ const node = (
     : {}),
 });
 
+const skipRequest = (overlay: RunOverlay) => {
+  if (overlay.entry.kind !== "skip") {
+    return;
+  }
+  if (overlay.cause.kind === "manual") {
+    return "Requested by hand";
+  }
+  if (overlay.cause.kind === "invocation") {
+    return "Requested by another Automation";
+  }
+};
+
+const summaryCause = (
+  { refs }: FlowRunWording,
+  overlay: RunOverlay,
+  snapshot: AutomationDefinition,
+  unmatched: number
+) => {
+  if (unmatched !== snapshot.triggers.length) {
+    return;
+  }
+  // A triggerless Start carries the cause unless a Skip warning takes its place.
+  if (!unmatched && overlay.nodes.get(graphStartId)?.state !== "skipped") {
+    return;
+  }
+  if (overlay.entry.kind === "skip") {
+    return skipRequest(overlay);
+  }
+  const cause = causeWords(refs, overlay.cause, snapshot.triggers);
+  return phraseText(cause, refs.entityLabel, refs.childName);
+};
+
 const startNode = (
   ctx: FlowRunWording,
   overlay: RunOverlay,
-  snapshot: AutomationDefinition
+  snapshot: AutomationDefinition,
+  trigger: AutomationTrigger | undefined
 ) => {
+  const { cause, matchedTriggerIds, skipReason } = overlay;
+  if (trigger && !matchedTriggerIds.includes(trigger.id)) {
+    return node("not-reached");
+  }
   const late =
-    overlay.skipReason === "automation_busy" ||
-    overlay.skipReason === "stale_fact"
-      ? overlay.skipReason
+    skipReason === "automation_busy" || skipReason === "stale_fact"
+      ? skipReason
       : undefined;
-  return node(overlay.nodes.get(graphStartId)?.state ?? "done", {
-    line: lineOf(
-      ctx.refs,
-      startCardLine(overlay.cause, snapshot.triggers, overlay.skipReason)
-    ),
+  const state = overlay.nodes.get(graphStartId)?.state ?? "done";
+  const request = skipRequest(overlay);
+  if (request && !late) {
+    return node(state, {
+      line: { tone: "neutral", text: request, pending: false },
+      details: {
+        words: { tone: "neutral", outcome: request },
+        times: { started: entryStart(overlay.entry) },
+      },
+    });
+  }
+  const line = startCardLine(cause, snapshot.triggers, skipReason);
+  return node(state, {
+    line:
+      lineOf(ctx.refs, line) ??
+      (trigger ? { tone: "ok", text: "Matched", pending: false } : undefined),
     details: {
       words: late
         ? startSkipWords(late, "")
         : {
             tone: "ok",
             outcome: overlay.entry.kind === "run" ? "Started" : "Matched",
-            evidence: causeWords(ctx.refs, overlay.cause, snapshot.triggers),
+            evidence:
+              trigger && overlay.entry.kind === "skip"
+                ? plainTrigger(ctx.refs, trigger)
+                : causeWords(ctx.refs, cause, snapshot.triggers),
           },
       times: { started: entryStart(overlay.entry) },
     },
@@ -207,9 +260,10 @@ const stepNode = (
   ctx: FlowRunWording,
   overlay: RunOverlay,
   snapshot: AutomationDefinition,
-  id: string
+  step: AutomationStep,
+  stepPath: JsonPath
 ) => {
-  const run = overlay.nodes.get(id);
+  const run = overlay.nodes.get(step.id);
   if (!run) {
     return;
   }
@@ -217,7 +271,7 @@ const stepNode = (
   if (!execution) {
     return node(run.state);
   }
-  const stepOf = (stepId: string) => snapshotStep(snapshot, stepId);
+  const stepOf = (id: string) => (id === step.id ? step : undefined);
   return node(run.state, {
     line: lineOf(
       ctx.refs,
@@ -236,6 +290,7 @@ const stepNode = (
         execution,
         snapshot,
         stepOf,
+        stepPath,
         ctx.now,
         ctx.zone
       ),
@@ -268,6 +323,29 @@ const stuckOf = (overlay: RunOverlay): FlowRun["stuck"] => {
     : undefined;
 };
 
+const runEdges = (
+  model: FlowModel,
+  overlay: RunOverlay,
+  unmatched: ReadonlySet<string>
+) => {
+  const edges = new Map<string, RunPath>();
+  for (const edge of model.edges) {
+    const { run } = edge;
+    let path: RunPath | undefined;
+    if (unmatched.has(edge.source)) {
+      path = "not-taken";
+    } else if ("into" in run) {
+      path = overlay.into.get(run.into);
+    } else if ("side" in run) {
+      path = overlay.sides.get(run.side);
+    } else {
+      path = overlay.exits.get(run.exit);
+    }
+    edges.set(edge.id, path ?? "not-taken");
+  }
+  return edges;
+};
+
 /**
  * Lay a history entry over a flow model drawn from `snapshot`, the definition
  * the entry ran on. Node ids are shared with the Run model; each edge reads
@@ -282,12 +360,16 @@ export const describeFlowRun = (
   const graph = describeAutomationGraph(snapshot);
   const overlay = describeRunOnGraph(graph, entry);
   const nodes = new Map<string, FlowRunNode>();
+  const unmatched = new Set<string>();
   for (const flowNode of model.nodes) {
     const { data, id } = flowNode;
     let run: FlowRunNode | undefined;
     switch (data.kind) {
       case "start": {
-        run = startNode(ctx, overlay, snapshot);
+        run = startNode(ctx, overlay, snapshot, data.trigger);
+        if (run.state === "not-reached") {
+          unmatched.add(id);
+        }
         break;
       }
       case "admission": {
@@ -296,7 +378,7 @@ export const describeFlowRun = (
       }
       case "step":
       case "check": {
-        run = stepNode(ctx, overlay, snapshot, id);
+        run = stepNode(ctx, overlay, snapshot, data.step, data.path);
         break;
       }
       case "stop": {
@@ -315,32 +397,21 @@ export const describeFlowRun = (
       nodes.set(id, run);
     }
   }
-  const edges = new Map<string, RunPath>();
-  for (const edge of model.edges) {
-    const { run } = edge;
-    let path: RunPath | undefined;
-    if ("into" in run) {
-      path = overlay.into.get(run.into);
-    } else if ("side" in run) {
-      path = overlay.sides.get(run.side);
-    } else {
-      path = overlay.exits.get(run.exit);
-    }
-    edges.set(edge.id, path ?? "not-taken");
-  }
   const stuck = stuckOf(overlay);
+  const summary = runSummary({
+    entry,
+    at: overlay.stoppedAt ?? overlay.runningAt,
+    total: graphSteps(graph).length,
+    stepName: runStepName(ctx.refs, snapshot),
+    now: ctx.now,
+    zone: ctx.zone,
+  });
+  const cause = summaryCause(ctx, overlay, snapshot, unmatched.size);
   return {
     entry,
     nodes,
-    edges,
+    edges: runEdges(model, overlay, unmatched),
     ...(stuck ? { stuck } : {}),
-    summary: runSummary({
-      entry,
-      at: overlay.stoppedAt ?? overlay.runningAt,
-      total: graphSteps(graph).length,
-      stepName: runStepName(ctx.refs, snapshot),
-      now: ctx.now,
-      zone: ctx.zone,
-    }),
+    summary: cause ? `${cause} · ${summary}` : summary,
   };
 };

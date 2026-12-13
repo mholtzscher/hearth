@@ -1,7 +1,14 @@
 import "@xyflow/react/dist/style.css";
 import { Background, ReactFlow, ReactFlowProvider } from "@xyflow/react";
 import type { NodeChangeset } from "@xyflow/react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ReactNode } from "react";
 
 import type { AutomationHistoryEntry } from "../../../api/types";
@@ -21,25 +28,28 @@ import { FlowChrome } from "./flow-chrome";
 import { canStart, deleteStep, insertStep, within } from "./flow-edits";
 import type { EditContext, NewStepKind } from "./flow-edits";
 import { commandStart, flowReferences, useFlowFacts } from "./flow-facts";
-import { describeFlow } from "./flow-model";
-import type { FlowNodeData, InsertPoint } from "./flow-model";
+import type { FlowFacts } from "./flow-facts";
+import { describeFlow, startNodeId } from "./flow-model";
+import type { FlowEdgeModel, FlowNodeData, InsertPoint } from "./flow-model";
 import { FlowPanel, panelTitle } from "./flow-panel";
 import { FlowPanelHost } from "./flow-panel-host";
 import {
   FlowActionsContext,
   FlowRunContext,
+  FlowWordsContext,
   edgeTypes,
   nodeTypes,
 } from "./flow-parts";
-import type { FlowActions, FlowEdge, FlowNode } from "./flow-parts";
+import type { ChoiceLane, FlowActions, FlowEdge, FlowNode } from "./flow-parts";
 import { describeFlowRun } from "./flow-run";
 import type { FlowRun } from "./flow-run";
-import { FlowWordsContext, flowWords } from "./flow-words";
-import type { FlowFacts } from "./flow-words";
+import { flowSummaries } from "./flow-summaries";
+import type { FlowWords } from "./flow-summaries";
 import { pathOf, useFlowDrag } from "./use-flow-drag";
 import { useFlowHistory } from "./use-flow-history";
 import { useFlowKeys } from "./use-flow-keys";
 import { previewMaxHeight, useFlowViewport } from "./use-flow-viewport";
+import type { Box } from "./use-flow-viewport";
 
 export type FlowMode = "view" | "edit";
 
@@ -191,6 +201,46 @@ interface CanvasProps {
   frozen: boolean;
 }
 
+const choicePaths = (
+  edges: readonly FlowEdgeModel[],
+  byId: ReadonlyMap<string, FlowNodeData>,
+  getBox: (id: string) => Box,
+  words: FlowWords,
+  triggers: AutomationDocument["definition"]["triggers"]
+) => {
+  const choices = new Map<string, ChoiceLane[]>();
+  const paths = new Map<string, string>();
+  const center = (id: string) => {
+    const box = getBox(id);
+    return box.x + box.width / 2;
+  };
+  for (const edge of edges) {
+    const source = byId.get(edge.source);
+    if (source?.kind !== "check" || source.step.kind !== "choose") {
+      continue;
+    }
+    const summary = edge.branch
+      ? words.conditionCard(edge.branch.condition, edge.branch.path, triggers)
+      : undefined;
+    const label = summary
+      ? [summary.subject, summary.detail].filter(Boolean).join(" ")
+      : edge.label;
+    if (!label) {
+      continue;
+    }
+    const lanes = choices.get(edge.source) ?? [];
+    lanes.push({
+      target: edge.target,
+      label,
+      offset: center(edge.target) - center(edge.source),
+      code: summary?.code,
+    });
+    choices.set(edge.source, lanes);
+    paths.set(edge.target, label);
+  }
+  return { choices, paths };
+};
+
 const FlowCanvas = ({
   initial,
   variant,
@@ -209,7 +259,7 @@ const FlowCanvas = ({
   const history = useFlowHistory(initial, onChange, frozen);
   const { document, commit } = history;
   const [chosen, setChosen] = useState<string | null>(null);
-  const words = useMemo(() => flowWords(facts), [facts]);
+  const words = useMemo(() => flowSummaries(facts), [facts]);
   const editContext = useMemo(() => editContextOf(facts), [facts]);
 
   const model = useMemo(
@@ -243,6 +293,14 @@ const FlowCanvas = ({
   });
 
   const draggedPath = drag.drag ? pathOf(byId.get(drag.drag.id)) : undefined;
+  const { triggers } = document.definition;
+  const { choices, paths } = choicePaths(
+    model.edges,
+    byId,
+    view.box,
+    words,
+    triggers
+  );
   const nodes = model.nodes.map((node): FlowNode => {
     const path = pathOf(node.data);
     const carried =
@@ -254,7 +312,12 @@ const FlowCanvas = ({
     return {
       id: node.id,
       type: node.data.kind,
-      data: node.data,
+      data:
+        node.data.kind === "check" || node.data.kind === "admission"
+          ? { ...node.data, triggers, lanes: choices.get(node.id) }
+          : node.data,
+      // The focusable group names the incoming path; its article names the Step.
+      ariaLabel: paths.get(node.id),
       position:
         drag.draggedAt?.id === node.id
           ? drag.draggedAt.position
@@ -284,7 +347,8 @@ const FlowCanvas = ({
     ...(edge.sourceHandle ? { sourceHandle: edge.sourceHandle } : {}),
     ...(edge.targetHandle ? { targetHandle: edge.targetHandle } : {}),
     data: {
-      label: edge.label,
+      choice: choices.has(edge.source),
+      label: choices.has(edge.source) ? undefined : edge.label,
       insert: edge.insert,
       plusAt: edge.plusAt,
       quietPlus: edge.quietPlus,
@@ -307,6 +371,13 @@ const FlowCanvas = ({
   };
 
   const { revealLater } = view;
+  const selectInserted = useCallback(
+    (id: string) => {
+      setChosen(id);
+      revealLater(id);
+    },
+    [revealLater]
+  );
   const actions = useMemo<FlowActions>(
     () => ({
       editable,
@@ -321,12 +392,11 @@ const FlowCanvas = ({
           return result.document;
         });
         if (ok && id) {
-          setChosen(id);
-          revealLater(id);
+          selectInserted(id);
         }
       },
     }),
-    [editable, commit, drag.drag, editContext, revealLater]
+    [editable, commit, drag.drag, editContext, selectInserted]
   );
 
   const onKeyDown = useFlowKeys({
@@ -427,6 +497,9 @@ const FlowCanvas = ({
                     editContext={editContext}
                     commit={commit}
                     run={run?.nodes.get(panel.id)}
+                    onTriggerAdded={(id) =>
+                      selectInserted(startNodeId(id, triggers.length + 1))
+                    }
                     onValidityChange={onValidityChange}
                     onClose={() => setChosen(null)}
                   />

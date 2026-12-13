@@ -374,6 +374,9 @@ export const parseAutomationResponse = <T>(text: string): T => {
       throw new Error("Automation exceeds source preservation bounds.");
     }
     const fields = members(text, location);
+    if (value.kind === "entity_state") {
+      saveValueField(value, fields, "operand");
+    }
     if (value.kind === "not") {
       condition(value.child, fields.get("child"), depth + 1);
     }
@@ -389,10 +392,38 @@ export const parseAutomationResponse = <T>(text: string): T => {
       }
     }
   };
+  const triggerOperands = (triggers: unknown, location?: Span) => {
+    if (!Array.isArray(triggers) || !location) {
+      return;
+    }
+    for (const [index, span] of elements(text, location).entries()) {
+      const trigger: unknown = triggers[index];
+      if (!object(trigger)) {
+        continue;
+      }
+      // Older Skips reconstruct the drawn definition from these whole parts.
+      save(trigger, span);
+      const fields = members(text, span);
+      for (const key of ["comparisons", "previous_comparisons"]) {
+        const comparisons = trigger[key];
+        const list = fields.get(key);
+        if (!Array.isArray(comparisons) || !list) {
+          continue;
+        }
+        for (const [i, item] of elements(text, list).entries()) {
+          const comparison: unknown = comparisons[i];
+          if (object(comparison)) {
+            saveValueField(comparison, members(text, item), "operand");
+          }
+        }
+      }
+    }
+  };
   const definition = (value: Record<string, unknown>, span: Span) => {
     save(value, span);
     const definitionFields = members(text, span);
     bindings(value, definitionFields, "variables");
+    triggerOperands(value.triggers, definitionFields.get("triggers"));
     condition(value.conditions, definitionFields.get("conditions"));
     let count = 0;
     const sequence = (
@@ -488,11 +519,12 @@ export const parseAutomationResponse = <T>(text: string): T => {
     fields: Map<string, Span>
   ) => {
     const decisionSpan = fields.get("condition_decision");
-    if (object(value.condition_decision) && decisionSpan) {
-      evaluation(
-        value.condition_decision.evaluation,
-        members(text, decisionSpan).get("evaluation")
-      );
+    const decision = value.condition_decision;
+    if (object(decision) && decisionSpan) {
+      const parts = members(text, decisionSpan);
+      saveField(decision, parts, "snapshot");
+      condition(decision.snapshot, parts.get("snapshot"));
+      evaluation(decision.evaluation, parts.get("evaluation"));
     }
   };
   const saveExecutions = (executions: unknown[], span: Span) => {
@@ -512,6 +544,7 @@ export const parseAutomationResponse = <T>(text: string): T => {
     const fields = members(text, span);
     saveCauseValues(value, fields);
     saveDecisionValues(value, fields);
+    triggerOperands(value.matched_triggers, fields.get("matched_triggers"));
     for (const key of ["definition", "snapshot"] as const) {
       const location = fields.get(key);
       if (object(value[key]) && location) {
@@ -741,9 +774,13 @@ export const automationJsonText = (value: object): string => {
   return formatJsonSource(source);
 };
 
+/** The original token, when this field was retained during parsing. */
+export const automationJsonFieldSource = (value: object, key: string) =>
+  fieldSources.get(value)?.get(key);
+
 /** Preserve scalar and nested evidence tokens without round-tripping through JS numbers. */
 export const automationJsonFieldText = (value: object, key: string): string => {
-  const source = fieldSources.get(value)?.get(key);
+  const source = automationJsonFieldSource(value, key);
   return source === undefined
     ? "Exact value unavailable"
     : formatJsonSource(source);
