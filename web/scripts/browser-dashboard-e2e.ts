@@ -217,6 +217,49 @@ const checkAutomation = async (page: Page) => {
   await waitForOff(page);
 };
 
+const homeGestures = async (page: Page) => {
+  await page.getByRole("textbox", { name: "Ask Hearth" }).waitFor();
+  return page.evaluate(() => {
+    const { touchAction, overscrollBehaviorY, overflow } = getComputedStyle(
+      document.documentElement
+    );
+    return {
+      standalone: matchMedia("(display-mode: standalone)").matches,
+      touchAction,
+      overscrollBehaviorY,
+      overflow,
+    };
+  });
+};
+
+const checkHomeGestures = async (url: string) => {
+  const context = await chromium.launchPersistentContext("", {
+    channel: "chromium",
+    executablePath: resolveChromium(),
+    args: [`--app=${url}`],
+    ignoreDefaultArgs: ["about:blank"],
+    viewport: { width: 390, height: 844 },
+  });
+  try {
+    const [app] = context.pages();
+    const tab = await context.newPage();
+    await tab.goto(url);
+    const browser = await homeGestures(tab);
+    assert.equal(browser.standalone, false);
+    assert.equal(browser.touchAction, "auto");
+    assert.equal(browser.overscrollBehaviorY, "auto");
+    assert.equal(browser.overflow, "visible");
+    assert.deepEqual(await homeGestures(app), {
+      standalone: true,
+      touchAction: "pan-x pan-y",
+      overscrollBehaviorY: "none",
+      overflow: "hidden",
+    });
+  } finally {
+    await context.close();
+  }
+};
+
 const server = await preview({
   configFile: false,
   preview: {
@@ -226,10 +269,13 @@ const server = await preview({
   },
 });
 try {
+  const baseURL = server.resolvedUrls?.local[0];
+  assert.ok(baseURL);
+  await checkHomeGestures(new URL("/#/", baseURL).href);
   const browser = await chromium.launch({ executablePath: resolveChromium() });
   try {
     const page = await browser.newPage({
-      baseURL: server.resolvedUrls?.local[0],
+      baseURL,
       viewport: { width: 390, height: 844 },
     });
     page.setDefaultTimeout(15_000);
