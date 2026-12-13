@@ -4,7 +4,6 @@ import { Link } from "react-router-dom";
 
 import { useBaseUrlVersion } from "../../api/client";
 import { coreRead } from "../../api/core-read";
-import { fetchAllCollectionPages } from "../../api/pagination";
 import type {
   Automation,
   AutomationHistorySummary,
@@ -25,11 +24,14 @@ import { useOptionalConversations } from "../conversation/conversations-provider
 import { useHouseholdTime } from "../household/household-settings";
 import { StatusDot } from "../views/controls/status-dot";
 import { useOptionalWorkspace } from "../workspace/workspace";
-import { automationHistoryKey, automationListKey } from "./automation-queries";
+import {
+  allAutomationsOptions,
+  automationHistoryKey,
+} from "./automation-queries";
 import {
   checkedAutomationList,
   fetchAutomationHistoryPage,
-  useAutomationReferences,
+  useAutomationEntityReferences,
 } from "./automation-requests";
 import { historyRowWords } from "./history-wording";
 import { automationPath } from "./paths";
@@ -224,17 +226,13 @@ const ConnectedLibrary = () => {
   const conversations = useOptionalConversations();
   const version = useBaseUrlVersion();
   const list = useQuery({
-    queryKey: [...automationListKey(version), "all"],
-    queryFn: coreRead(async (signal) =>
-      checkedAutomationList(
-        await fetchAllCollectionPages<Automation>("/v1/automations", signal)
-      )
-    ),
+    ...allAutomationsOptions(version),
+    select: checkedAutomationList,
   });
   const automations = (list.data?.items ?? []).toSorted((a, b) =>
     a.definition.name.localeCompare(b.definition.name)
   );
-  const { entities, labels } = useAutomationReferences(
+  const { entities, labels } = useAutomationEntityReferences(
     triggerEntityIds(automations)
   );
   const facts: PlainFacts = {

@@ -276,8 +276,8 @@ const checked = <T>(value: T, schema: z.ZodType, resource: string): T => {
   return value;
 };
 
-export const checkedAutomationList = (page: Collection<Automation>) =>
-  checked(page, listSchema, "Automation list");
+export const checkedAutomationList = (page: Collection<unknown>) =>
+  checked(page, listSchema, "Automation list") as Collection<Automation>;
 
 export const fetchAutomationHistoryPage = async (
   automationId: string,
@@ -382,7 +382,7 @@ export const useAutomationHistoryEntry = (
 /** Share the complete Entity collection between trigger wording and labels.
     Missing Device names leave the Entity name alone; missing Entities fall
     back to IDs. Changing references only changes the local selection. */
-export const useAutomationReferences = (entityIds: string[]) => {
+export const useAutomationEntityReferences = (entityIds: string[]) => {
   const version = useBaseUrlVersion();
   const enabled = entityIds.length > 0;
   const { data: entities } = useQuery({
@@ -411,7 +411,8 @@ export const useAutomationReferences = (entityIds: string[]) => {
 
 export const useEntityLabels = (
   entityIds: string[]
-): ReadonlyMap<string, string> => useAutomationReferences(entityIds).labels;
+): ReadonlyMap<string, string> =>
+  useAutomationEntityReferences(entityIds).labels;
 
 /** Every Entity a definition, a retained entry or a started Run mentions. */
 export const automationReferenceIds = (

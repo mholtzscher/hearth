@@ -1,20 +1,31 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   cleanup,
   fireEvent,
   render as baseRender,
+  renderHook,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createHearthQueryClient } from "../../api/query-client";
+import { HearthQueryProvider } from "../../api/query-provider";
+import { automationFixture } from "../../pages/automation-fetch-fake";
 import { AutomationCard } from "./automation-card";
+import { AutomationLibrary } from "./automation-library";
+import { useAutomationReferences } from "./automation-references";
 import { readAutomationDocument } from "./document";
+import { useFlowFacts } from "./flow/flow-facts";
 
 const render = (ui: ReactElement) =>
-  baseRender(<MemoryRouter>{ui}</MemoryRouter>);
+  baseRender(<MemoryRouter>{ui}</MemoryRouter>, {
+    wrapper: HearthQueryProvider,
+  });
 
 const child = "aut_01920000-0000-7000-8000-00000000000b";
 const destination = "ndst_01920000-0000-7000-8000-00000000000a";
@@ -70,6 +81,130 @@ describe("Automation read views", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it("shares concurrent card and canvas reads and keeps settled facts stable", async () => {
+    setup();
+    const document = readAutomationDocument(definition);
+    const { result, rerender } = renderHook(
+      () => ({
+        card: useAutomationReferences(document),
+        facts: useFlowFacts(),
+      }),
+      { wrapper: HearthQueryProvider }
+    );
+    await waitFor(() => {
+      expect(result.current.card.entityLabel("ent_a")).toBe(
+        "Hall sensor (Hallway multisensor)"
+      );
+      expect(result.current.card.destinationName(destination)).toBe("My phone");
+      expect(result.current.facts.automationsLoaded).toBeTruthy();
+      expect(result.current.facts.destinations[0]?.name).toBe("My phone");
+      expect(result.current.facts.devices[0]?.name).toBe("Hallway multisensor");
+    });
+    const { facts, card } = result.current;
+    expect(card.entity("ent_a")).toBe(facts.entities[0]);
+    rerender();
+    expect(result.current.facts).toBe(facts);
+    expect(fetch).toHaveBeenCalledTimes(5);
+  });
+
+  it("names newer Automations on the canvas while the library rejects unknown Steps", async () => {
+    const automation = automationFixture();
+    Object.assign(automation.definition, {
+      steps: [{ id: "future", kind: "teleport" }],
+    });
+    const requests = vi.fn<(url: string) => Response>((url) => {
+      const items = url.includes("/automations") ? [automation] : [];
+      return Response.json({ items });
+    });
+    vi.stubGlobal("fetch", requests);
+    const { result } = renderHook(useFlowFacts, {
+      wrapper: ({ children }) => (
+        <HearthQueryProvider>
+          <MemoryRouter>
+            <AutomationLibrary />
+            {children}
+          </MemoryRouter>
+        </HearthQueryProvider>
+      ),
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Couldn't load your Automations.");
+    await waitFor(() => expect(result.current.automationsLoaded).toBeTruthy());
+    expect(result.current.automations).toStrictEqual([
+      { id: automation.id, name: automation.definition.name },
+    ]);
+    expect(requests).toHaveBeenCalledTimes(4);
+  });
+
+  it("retries failed picker reads on a new mount and drops stale choices after a failed refresh", async () => {
+    const client = createHearthQueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    vi.stubGlobal("fetch", () => new Response(null, { status: 503 }));
+    const first = renderHook(useFlowFacts, { wrapper });
+    await waitFor(() => {
+      const failed = client.getQueryCache().findAll({
+        predicate: (query) => query.state.status === "error",
+      });
+      expect(failed).toHaveLength(4);
+    });
+    const empty = first.result.current;
+    setup();
+    const second = renderHook(useFlowFacts, { wrapper });
+    await waitFor(() => {
+      expect(second.result.current.entities[0]?.id).toBe("ent_a");
+      expect(second.result.current.devices[0]?.id).toBe("dev_a");
+      expect(second.result.current.destinations[0]?.id).toBe(destination);
+      expect(second.result.current.automationsLoaded).toBeTruthy();
+      expect(first.result.current).toStrictEqual(second.result.current);
+    });
+    vi.stubGlobal("fetch", (url: string) =>
+      url.includes("/automations")
+        ? Response.json({ items: [{ id: child, definition: { name: null } }] })
+        : new Response(null, { status: 503 })
+    );
+    await act(() => client.refetchQueries());
+    await waitFor(() => expect(second.result.current).toStrictEqual(empty));
+  });
+
+  it("loads repeated nested children once in order and distinguishes temporary failures", async () => {
+    const other = child.replace(/b$/u, "c");
+    const source = definition.replace(
+      '"else":[',
+      `"else":[
+      {"id":"second","kind":"sub_automation","automation_id":"${other}"},
+      {"id":"again","kind":"sub_automation","automation_id":"${child}"},`
+    );
+    const temporary = Promise.withResolvers<Response>();
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", (url: string) => {
+      requests.push(url);
+      if (url.endsWith(child)) {
+        return temporary.promise;
+      }
+      return new Response(null, { status: 404 });
+    });
+    const { result } = renderHook(
+      () => useAutomationReferences(readAutomationDocument(source)),
+      {
+        wrapper: HearthQueryProvider,
+      }
+    );
+    await waitFor(() =>
+      expect(result.current.childMissing(other)).toBeTruthy()
+    );
+    await act(async () => {
+      temporary.resolve(new Response(null, { status: 503 }));
+      await temporary.promise;
+    });
+    expect(result.current.childMissing(child)).toBeFalsy();
+    expect(result.current.childName(child)).toBeUndefined();
+    expect(
+      requests.filter((url) => url.startsWith("/v1/automations/"))
+    ).toStrictEqual([`/v1/automations/${child}`, `/v1/automations/${other}`]);
   });
 
   it("does not present a structurally invalid document as supported", () => {

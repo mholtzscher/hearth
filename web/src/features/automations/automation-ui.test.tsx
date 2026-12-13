@@ -9,11 +9,14 @@ import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { HearthQueryProvider } from "../../api/query-provider";
 import { AutomationCard } from "./automation-card";
 import { readAutomationDocument } from "./document";
 
 const render = (ui: ReactElement) =>
-  baseRender(<MemoryRouter>{ui}</MemoryRouter>);
+  baseRender(<MemoryRouter>{ui}</MemoryRouter>, {
+    wrapper: HearthQueryProvider,
+  });
 
 const childID = "aut_01920000-0000-7000-8000-00000000000b";
 const source = `{
