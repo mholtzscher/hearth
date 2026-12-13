@@ -126,7 +126,7 @@ const DelayExecutionEvidence = ({
 }) => {
   const step = snapshotStep(snapshot, execution.step_id);
   const duration = step?.kind === "delay" ? step.duration_ms : undefined;
-  const due = delayDueAt(execution, snapshot);
+  const due = delayDueAt(execution, step);
   return (
     <>
       {duration !== undefined && due !== undefined && (

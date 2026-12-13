@@ -9,14 +9,13 @@ import type {
 import type { ReadReferences } from "../automation-read";
 import { stepKindText } from "../automation-read";
 import {
-  describeAutomationGraph,
   graphAdmissionId,
   graphEndId,
   graphSkipId,
   graphStartId,
 } from "../graph/graph-model";
 import type { RunDetailsTimes } from "../graph/run-details";
-import { describeRunOnGraph, graphSteps } from "../graph/run-overlay";
+import { describeRunOnGraph } from "../graph/run-overlay";
 import type { RunNodeState, RunOverlay, RunPath } from "../graph/run-overlay";
 import {
   admissionWords,
@@ -36,7 +35,6 @@ import {
   startCardLine,
 } from "../run-card-lines";
 import type { CardLine } from "../run-card-lines";
-import { snapshotStep } from "../run-evidence";
 import type { FlowModel } from "./flow-model";
 
 /** What a drawn Run adds to one card. */
@@ -86,28 +84,26 @@ const entryStart = (entry: AutomationHistoryEntry) =>
   entry.kind === "run" ? entry.run.started_at : entry.skip.skipped_at;
 
 /** A Step's household name, as its card names it. */
-const runStepName =
-  (refs: FlowRunWording["refs"], snapshot: AutomationDefinition) =>
-  (id: string): string => {
-    const step = snapshotStep(snapshot, id);
-    if (!step) {
-      return id;
-    }
-    const text = (phrase: Parameters<typeof phraseText>[0]) =>
-      phraseText(phrase, refs.entityLabel, refs.childName);
-    if (step.kind === "if") {
-      return text(plainCondition(refs, step.conditions, [], snapshot.triggers));
-    }
-    if (step.kind === "choose") {
-      return "Do the first of these that applies";
-    }
-    const wording = plainStep(refs, step);
-    if (wording) {
-      return text(wording.phrase);
-    }
-    const kind = stepKindText(step.kind);
-    return `${kind.charAt(0).toUpperCase()}${kind.slice(1)}`;
-  };
+const runStepName = (
+  refs: FlowRunWording["refs"],
+  step: AutomationStep,
+  triggers: readonly AutomationTrigger[]
+): string => {
+  const text = (phrase: Parameters<typeof phraseText>[0]) =>
+    phraseText(phrase, refs.entityLabel, refs.childName);
+  if (step.kind === "if") {
+    return text(plainCondition(refs, step.conditions, [], triggers));
+  }
+  if (step.kind === "choose") {
+    return "Do the first of these that applies";
+  }
+  const wording = plainStep(refs, step);
+  if (wording) {
+    return text(wording.phrase);
+  }
+  const kind = stepKindText(step.kind);
+  return `${kind.charAt(0).toUpperCase()}${kind.slice(1)}`;
+};
 
 const lineOf = (
   refs: FlowRunWording["refs"],
@@ -199,7 +195,7 @@ const startNode = (
       (trigger ? { tone: "ok", text: "Matched", pending: false } : undefined),
     details: {
       words: late
-        ? startSkipWords(late, "")
+        ? startSkipWords(late)
         : {
             tone: "ok",
             outcome: overlay.entry.kind === "run" ? "Started" : "Matched",
@@ -244,13 +240,7 @@ const admissionNode = (
       )
     ),
     details: {
-      words: admissionWords(
-        ctx.refs,
-        overlay.admission,
-        condition,
-        results,
-        ""
-      ),
+      words: admissionWords(ctx.refs, overlay.admission, condition, results),
       times: { started: evaluatedAt },
     },
   });
@@ -259,7 +249,7 @@ const admissionNode = (
 const stepNode = (
   ctx: FlowRunWording,
   overlay: RunOverlay,
-  snapshot: AutomationDefinition,
+  triggers: readonly AutomationTrigger[],
   step: AutomationStep,
   stepPath: JsonPath
 ) => {
@@ -271,26 +261,18 @@ const stepNode = (
   if (!execution) {
     return node(run.state);
   }
-  const stepOf = (id: string) => (id === step.id ? step : undefined);
   return node(run.state, {
     line: lineOf(
       ctx.refs,
-      executionCardLine(
-        ctx.refs,
-        execution,
-        snapshot,
-        stepOf,
-        ctx.now,
-        ctx.zone
-      )
+      executionCardLine(ctx.refs, execution, step, ctx.now, ctx.zone)
     ),
     details: {
       words: executionWords(
         ctx.refs,
         execution,
-        snapshot,
-        stepOf,
+        step,
         stepPath,
+        triggers,
         ctx.now,
         ctx.zone
       ),
@@ -347,20 +329,22 @@ const runEdges = (
 };
 
 /**
- * Lay a history entry over a flow model drawn from `snapshot`, the definition
+ * Lay a history entry over a flow model drawn from the definition
  * the entry ran on. Node ids are shared with the Run model; each edge reads
  * the connector it stands for.
  */
 export const describeFlowRun = (
   model: FlowModel,
-  snapshot: AutomationDefinition,
   entry: AutomationHistoryEntry,
   ctx: FlowRunWording
 ): FlowRun => {
-  const graph = describeAutomationGraph(snapshot);
+  const { definition: snapshot, graph } = model;
   const overlay = describeRunOnGraph(graph, entry);
   const nodes = new Map<string, FlowRunNode>();
   const unmatched = new Set<string>();
+  const atId = overlay.stoppedAt ?? overlay.runningAt;
+  let at = atId;
+  let total = 0;
   for (const flowNode of model.nodes) {
     const { data, id } = flowNode;
     let run: FlowRunNode | undefined;
@@ -378,7 +362,11 @@ export const describeFlowRun = (
       }
       case "step":
       case "check": {
-        run = stepNode(ctx, overlay, snapshot, data.step, data.path);
+        total += 1;
+        if (id === atId) {
+          at = runStepName(ctx.refs, data.step, snapshot.triggers);
+        }
+        run = stepNode(ctx, overlay, snapshot.triggers, data.step, data.path);
         break;
       }
       case "stop": {
@@ -400,9 +388,8 @@ export const describeFlowRun = (
   const stuck = stuckOf(overlay);
   const summary = runSummary({
     entry,
-    at: overlay.stoppedAt ?? overlay.runningAt,
-    total: graphSteps(graph).length,
-    stepName: runStepName(ctx.refs, snapshot),
+    at,
+    total,
     now: ctx.now,
     zone: ctx.zone,
   });

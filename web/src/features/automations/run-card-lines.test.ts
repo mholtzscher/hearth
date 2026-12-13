@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 
 import type {
   AutomationConditionEvaluation,
-  AutomationDefinition,
   AutomationStep,
   AutomationStepExecution,
   Entity,
@@ -59,11 +58,10 @@ const now = new Date("2026-11-09T10:00:30Z");
 const zone = "America/New_York";
 const started = "2026-11-09T09:58:00Z";
 const finished = "2026-11-09T09:58:02Z";
-const snapshot: AutomationDefinition = {
-  name: "Test",
-  enabled: true,
-  triggers: [],
-  steps: [{ id: "wait", kind: "delay", duration_ms: 600_000 }],
+const wait: AutomationStep = {
+  id: "wait",
+  kind: "delay",
+  duration_ms: 600_000,
 };
 /** An If Step from its Condition's JSON, as Core would send it. */
 const ifStep = (condition: string): AutomationStep =>
@@ -116,8 +114,7 @@ const sayExecution = (
     executionCardLine(
       facts,
       execution,
-      snapshot,
-      (id) => step ?? snapshot.steps.find((item) => item.id === id),
+      step ?? (execution.step_id === wait.id ? wait : undefined),
       now,
       zone
     )
@@ -245,6 +242,23 @@ describe(executionCardLine, () => {
   ])("does not infer an outcome from %s", (_, execution) => {
     expect(sayExecution(execution)).toBeUndefined();
   });
+
+  it.each([undefined, garageUp])(
+    "keeps a running wait pending without a delay Step: %j",
+    (step) => {
+      const execution = row({
+        step_id: "check",
+        kind: "delay",
+        phase: "running",
+        completed_at: undefined,
+      });
+      expect(sayExecution(execution, step)).toStrictEqual([
+        "info",
+        "Running",
+        "pending",
+      ]);
+    }
+  );
 
   it.each<[string, AutomationStepExecution, (string | undefined)[]]>([
     [

@@ -63,10 +63,8 @@ export const snapshotStep = (
  */
 export const delayDueAt = (
   execution: Extract<AutomationStepExecution, { kind: "delay" }>,
-  snapshot: AutomationDefinition
-): number | undefined => {
-  const step = snapshotStep(snapshot, execution.step_id);
-  return step?.kind === "delay"
+  step: AutomationStep | undefined
+): number | undefined =>
+  step?.kind === "delay"
     ? Date.parse(execution.started_at) + step.duration_ms
     : undefined;
-};

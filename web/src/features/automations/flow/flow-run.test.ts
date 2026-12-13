@@ -10,6 +10,7 @@ import {
   goodnightLockFailed,
   hallwayFailed,
   hallwayManual,
+  hallwayRunning,
   hallwaySkipped,
   hallwaySucceeded,
   porchLight,
@@ -40,7 +41,7 @@ const draw = (
   const model = describeFlow(snapshot);
   return {
     model,
-    run: describeFlowRun(model, snapshot, entry, {
+    run: describeFlowRun(model, entry, {
       refs,
       now: new Date("2026-11-09T12:00:00Z"),
       zone: "America/New_York",
@@ -285,6 +286,28 @@ describe("Runs on the flow", () => {
       id: "lamp-on",
       label: "Jump to where it stopped",
     });
+  });
+
+  it("names the running Step in the summary", () => {
+    const { run } = draw(hallwayDocument.definition, hallwayRunning);
+    expect(run.summary).toContain("Running: “Wait 10 minutes”.");
+  });
+
+  it("keeps the failed Step id when the snapshot has no matching Step", () => {
+    if (hallwayFailed.kind !== "run") {
+      throw new Error("Expected the hallway Run");
+    }
+    const { run } = draw(hallwayDocument.definition, {
+      kind: "run",
+      run: {
+        ...hallwayFailed.run,
+        executions: hallwayFailed.run.executions.map((execution) => ({
+          ...execution,
+          step_id: "unknown-step",
+        })),
+      },
+    });
+    expect(run.summary).toContain("Failed at “unknown-step”.");
   });
 
   it("sends a Skip down the Only if's dead end", () => {

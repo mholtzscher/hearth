@@ -92,22 +92,19 @@ const snapshot: AutomationDefinition = {
     { id: "child", kind: "sub_automation", automation_id: "aut_child" },
   ],
 };
-const stepOf = (id: string) =>
-  snapshot.steps.find((step) => step.id === id) as AutomationStep | undefined;
 const words = (execution: AutomationStepExecution) => {
   const result = executionWords(
     facts,
     execution,
-    snapshot,
-    stepOf,
+    snapshot.steps.find((step) => step.id === execution.step_id),
     ["steps", 0],
+    snapshot.triggers,
     now,
     zone
   );
   return {
     ...result,
     evidence: text(result.evidence),
-    at: undefined,
   } as Omit<RunWords, "evidence"> & { evidence?: string };
 };
 /** An If Step from its Condition's JSON, as Core would send it. */
@@ -125,12 +122,6 @@ const homeReading = (value: boolean, result: "true" | "false") => [
     observed_at: started,
   },
 ];
-const summaryNames = (id: string) =>
-  ({
-    "lamp-on": "Turn on Lamp",
-    lock: "Lock Front door",
-    settle: "Wait 10 minutes",
-  })[id] ?? id;
 
 const command = (
   fields: Partial<Extract<AutomationStepExecution, { kind: "command" }>>
@@ -250,7 +241,6 @@ describe(executionWords, () => {
         tone: "info",
         outcome: "Running",
         evidence: "Waiting for the result",
-        pending: true,
       },
     ],
     [
@@ -454,16 +444,15 @@ describe(executionWords, () => {
         started_at: started,
         evidence: {},
       },
-      snapshot,
-      stepOf,
+      snapshot.steps.find((step) => step.id === "wait"),
       ["steps", 0],
+      snapshot.triggers,
       now,
       zone
     );
     expect(text(result.evidence)).toBe(
       `Waiting until ${runTime("2026-11-09T10:08:00Z", now, zone)}`
     );
-    expect(result.pending).toBeTruthy();
   });
 
   it("answers a check with the value it read", () => {
@@ -502,9 +491,9 @@ describe(executionWords, () => {
           ],
         },
       },
-      snapshot,
-      () => step,
+      step,
       ["steps", 0],
+      snapshot.triggers,
       now,
       zone
     );
@@ -583,9 +572,9 @@ describe(executionWords, () => {
           ],
         },
       },
-      snapshot,
-      () => step,
+      step,
       ["steps", 0],
+      snapshot.triggers,
       now,
       zone
     );
@@ -626,13 +615,12 @@ describe(executionWords, () => {
           ],
         },
       },
-      snapshot,
-      () =>
-        ifStep(
-          "check",
-          '{"id":"is-on","kind":"entity_state","entity_id":"lamp","value_pointer":"","operator":"eq","operand":true}'
-        ),
+      ifStep(
+        "check",
+        '{"id":"is-on","kind":"entity_state","entity_id":"lamp","value_pointer":"","operator":"eq","operand":true}'
+      ),
       ["steps", 0],
+      snapshot.triggers,
       now,
       zone
     );
@@ -817,8 +805,7 @@ describe(admissionWords, () => {
       condition,
       admission === "bypassed"
         ? []
-        : homeReading(value, value ? "false" : "true"),
-      "10:00 AM"
+        : homeReading(value, value ? "false" : "true")
     );
     expect([result.outcome, text(result.evidence)]).toStrictEqual([
       outcome,
@@ -830,15 +817,19 @@ describe(admissionWords, () => {
 describe(runSummary, () => {
   it.each([
     [hallwaySucceeded, undefined, "Finished. 4 of 4 steps ran."],
-    [hallwayFailed, "lamp-on", "Failed at “Turn on Lamp”. 1 of 4 steps ran."],
+    [
+      hallwayFailed,
+      "Turn on Lamp",
+      "Failed at “Turn on Lamp”. 1 of 4 steps ran.",
+    ],
     [
       hallwayRunning,
-      "settle",
+      "Wait 10 minutes",
       "Running: “Wait 10 minutes”. 2 of 4 steps so far.",
     ],
     [
       goodnightLockFailed,
-      "lock",
+      "Lock Front door",
       "Failed at “Lock Front door”. 2 of 30 steps ran.",
     ],
     [
@@ -856,18 +847,17 @@ describe(runSummary, () => {
       entry.kind === "run" && entry.run.snapshot.steps.length === 4 ? 4 : 30;
     const began =
       entry.kind === "run" ? entry.run.started_at : entry.skip.skipped_at;
-    expect(
-      runSummary({ entry, at, total, stepName: summaryNames, now, zone })
-    ).toBe(`${runTime(began, now, zone)} · ${expected}`);
+    expect(runSummary({ entry, at, total, now, zone })).toBe(
+      `${runTime(began, now, zone)} · ${expected}`
+    );
   });
 
   it("leads with the time alone for a Run from today", () => {
     expect(
       runSummary({
         entry: hallwayRunning,
-        at: "settle",
+        at: "Wait 10 minutes",
         total: 4,
-        stepName: summaryNames,
         now,
         zone,
       })
@@ -878,9 +868,8 @@ describe(runSummary, () => {
     expect(
       runSummary({
         entry: goodnightInterrupted,
-        at: "settle",
+        at: "Wait 10 minutes",
         total: 30,
-        stepName: summaryNames,
         now,
         zone,
       })
@@ -930,7 +919,7 @@ describe(runTime, () => {
 
 describe(startSkipWords, () => {
   it("keeps the Skip reason as its code", () => {
-    expect(startSkipWords("automation_busy", "10:00 AM")).toMatchObject({
+    expect(startSkipWords("automation_busy")).toMatchObject({
       tone: "warn",
       outcome: "Skipped: it was already running",
       code: "automation_busy",

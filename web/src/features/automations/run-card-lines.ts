@@ -3,7 +3,6 @@ import type {
   AutomationBranchCondition,
   AutomationConditionEvaluation,
   AutomationConditionNodeResult,
-  AutomationDefinition,
   AutomationSkipReason,
   AutomationStep,
   AutomationStepExecution,
@@ -294,21 +293,20 @@ const successLine = (
 export const executionCardLine = (
   facts: PlainFacts,
   execution: AutomationStepExecution,
-  snapshot: AutomationDefinition,
-  stepOf: (id: string) => AutomationStep | undefined,
+  step: AutomationStep | undefined,
   now: Date,
   /** The household's IANA zone; undefined uses this device's. */
   zone: string | undefined
 ): CardLine | undefined => {
   if (execution.kind === "if" || execution.kind === "choose") {
-    return checkLine(facts, execution, stepOf(execution.step_id));
+    return checkLine(facts, execution, step);
   }
   if (execution.phase === "interrupted") {
     return stoppedFor(reasonOf(execution));
   }
   if (execution.phase === "running") {
     const due =
-      execution.kind === "delay" ? delayDueAt(execution, snapshot) : undefined;
+      execution.kind === "delay" ? delayDueAt(execution, step) : undefined;
     return due === undefined
       ? line("info", "Running", true)
       : line(
@@ -324,7 +322,7 @@ export const executionCardLine = (
     return line("warn", "Result unknown");
   }
   if (execution.phase === "succeeded") {
-    return successLine(facts, execution, stepOf(execution.step_id));
+    return successLine(facts, execution, step);
   }
   if (execution.kind === "notification") {
     return notificationLine(execution);
