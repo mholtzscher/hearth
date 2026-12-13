@@ -148,8 +148,18 @@ production dashboard, then runs `TestBrowserDashboardJourney` uncached against
 an isolated production Core with a scripted light using the public Adapter SDK.
 The journey is deterministic and uses no hosted model. The dedicated task sets
 `HEARTH_BROWSER_E2E=1`; ordinary tagged Go runs skip the browser journey.
-Both `validate` and the CI web job require an explicit pass for
+Both `validate` and the CI `web / browser` job require an explicit pass for
 `TestBrowserDashboardJourney`. A skipped or missing test fails the task.
+
+## CI web checks
+
+The required `web` check passes only when all three parallel jobs succeed:
+
+- `web / checks` runs `web-check` and `web-test`, then builds the dashboard image.
+- `web / browser` restores the shared Go caches, typechecks and builds the
+  production dashboard, then runs the Chromium journey with Go race detection.
+- `web / storybook` runs Chromium interaction and accessibility checks, then
+  builds and uploads the `storybook` artifact for 14 days.
 
 ## CI Go caches
 
