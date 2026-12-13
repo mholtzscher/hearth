@@ -50,7 +50,7 @@ import type { FlowNodeData } from "./flow-model";
 import { kindLabel } from "./flow-parts";
 import type { FlowRunNode } from "./flow-run";
 import { useFlowWords } from "./flow-words";
-import type { FlowFacts } from "./flow-words";
+import type { FlowFacts, FlowSummary } from "./flow-words";
 import type { Commit } from "./use-flow-history";
 
 /** Whether a held-back field's path lies inside `path`; field keys are JSON paths. */
@@ -164,7 +164,7 @@ const Section = ({
 }) => (
   <section className="border-border grid gap-2.5 border-t px-4 py-3.5 first:border-t-0">
     {title && (
-      <h3 className="text-caption text-muted-foreground font-semibold tracking-wide uppercase">
+      <h3 className="text-caption text-muted-foreground font-semibold tracking-wide [overflow-wrap:anywhere] uppercase">
         {title}
       </h3>
     )}
@@ -347,6 +347,7 @@ export interface FlowPanelProps {
   run?: FlowRunNode;
   /** Whether every field holds text it can apply; false holds Save back. */
   onValidityChange?: (valid: boolean) => void;
+  onTriggerAdded: (id: string) => void;
   onClose: () => void;
 }
 
@@ -382,21 +383,15 @@ const Exact = ({
 }) => {
   switch (data.kind) {
     case "start": {
-      const { triggers } = data.definition;
-      return triggers.length ? (
-        <ul className="m-0 grid list-none gap-1 p-0">
-          {triggers.map((trigger, index) => (
-            <li key={trigger.id}>
-              <TriggerText
-                ctx={refs}
-                trigger={trigger}
-                path={["triggers", index]}
-              />
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <>No Triggers: started by hand or by another Automation</>
+      const { trigger, definition } = data;
+      if (!trigger) {
+        return <>No Triggers: started by hand or by another Automation</>;
+      }
+      const index = definition.triggers.findIndex(
+        ({ id }) => id === trigger.id
+      );
+      return (
+        <TriggerText ctx={refs} trigger={trigger} path={["triggers", index]} />
       );
     }
     case "admission": {
@@ -435,6 +430,9 @@ const Exact = ({
   }
 };
 
+const summaryTitle = ({ subject, detail }: FlowSummary) =>
+  detail ? `${subject} ${detail}` : subject;
+
 /** What a card's panel is called: its kind, and what it does. */
 export const panelTitle = (
   data: FlowNodeData,
@@ -443,7 +441,12 @@ export const panelTitle = (
 ): { label: string; title: string } => {
   switch (data.kind) {
     case "start": {
-      return { label: "When", title: "What starts it" };
+      return {
+        label: "When",
+        title: data.trigger
+          ? summaryTitle(words.triggerCard(data.trigger))
+          : "What starts it",
+      };
     }
     case "admission": {
       return {
@@ -566,9 +569,11 @@ const EditPanelBody = ({
   editContext,
   commit,
   onClose,
+  onTriggerAdded,
   ctx,
 }: FlowPanelProps & { ctx: EditorContext }) => {
   const phone = usePhoneLayout();
+  const words = useFlowWords();
   const { reshape } = ctx;
   switch (data.kind) {
     case "start": {
@@ -595,7 +600,31 @@ const EditPanelBody = ({
             </div>
           </Section>
           <Section>
-            <TriggerEditor ctx={ctx} />
+            <TriggerEditor
+              ctx={ctx}
+              triggerId={data.trigger?.id}
+              onAdd={(id, source) => {
+                const added = reshape((doc) =>
+                  sequenceDocument(doc, ["triggers"], (children) => [
+                    ...children,
+                    source,
+                  ])
+                );
+                if (added) {
+                  onTriggerAdded(id);
+                }
+              }}
+              onRemove={(index) => {
+                const removed = reshape((doc) =>
+                  sequenceDocument(doc, ["triggers"], (children) =>
+                    children.filter((_, i) => i !== index)
+                  )
+                );
+                if (removed) {
+                  onClose();
+                }
+              }}
+            />
             {!document.definition.conditions && editContext.entityId && (
               <Button
                 variant="outline"
@@ -734,55 +763,61 @@ const EditPanelBody = ({
       }
       return (
         <>
-          {step.branches.map((branch, index) => (
-            <Section key={branch.id} title={`Choice ${index + 1}`}>
-              <Condition
-                ctx={ctx}
-                value={branch.conditions}
-                path={[...path, "branches", index, "conditions"]}
-                reached
-              />
-              {step.branches.length > 1 && (
-                <div className="flex flex-wrap gap-2">
-                  {/* The first choice that matches runs, so order matters. */}
-                  <Button
-                    variant="outline"
-                    aria-label={`Move up choice ${index + 1}`}
-                    disabled={index === 0}
-                    onClick={() =>
-                      reshape((doc) =>
-                        moveStep(doc, [...path, "branches", index], -1)
-                      )
-                    }
-                  >
-                    Move up
-                  </Button>
-                  <Button
-                    variant="outline"
-                    aria-label={`Move down choice ${index + 1}`}
-                    disabled={index === step.branches.length - 1}
-                    onClick={() =>
-                      reshape((doc) =>
-                        moveStep(doc, [...path, "branches", index], 1)
-                      )
-                    }
-                  >
-                    Move down
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    onClick={() =>
-                      reshape((doc) =>
-                        replaceAt(doc, [...path, "branches", index], undefined)
-                      )
-                    }
-                  >
-                    Remove choice {index + 1}
-                  </Button>
-                </div>
-              )}
-            </Section>
-          ))}
+          {step.branches.map((branch, index) => {
+            const branchPath = [...path, "branches", index];
+            const conditionPath = [...branchPath, "conditions"];
+            const title = summaryTitle(
+              words.conditionCard(
+                branch.conditions,
+                conditionPath,
+                document.definition.triggers
+              )
+            );
+            return (
+              <Section key={branch.id} title={title}>
+                <Condition
+                  ctx={ctx}
+                  value={branch.conditions}
+                  path={conditionPath}
+                  reached
+                />
+                {step.branches.length > 1 && (
+                  <div className="flex flex-wrap gap-2">
+                    {/* The first choice that matches runs, so order matters. */}
+                    <Button
+                      variant="outline"
+                      aria-label={`Move up: ${title}`}
+                      disabled={index === 0}
+                      onClick={() =>
+                        reshape((doc) => moveStep(doc, branchPath, -1))
+                      }
+                    >
+                      Move up
+                    </Button>
+                    <Button
+                      variant="outline"
+                      aria-label={`Move down: ${title}`}
+                      disabled={index === step.branches.length - 1}
+                      onClick={() =>
+                        reshape((doc) => moveStep(doc, branchPath, 1))
+                      }
+                    >
+                      Move down
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      aria-label={`Remove choice: ${title}`}
+                      onClick={() =>
+                        reshape((doc) => replaceAt(doc, branchPath, undefined))
+                      }
+                    >
+                      Remove choice
+                    </Button>
+                  </div>
+                )}
+              </Section>
+            );
+          })}
           <Section>
             <div className="flex flex-wrap gap-2">
               <Button

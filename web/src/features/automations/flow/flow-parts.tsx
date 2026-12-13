@@ -24,7 +24,7 @@ import { createContext, useContext } from "react";
 import type { ReactElement, ReactNode } from "react";
 
 import type { JsonPath } from "../../../api/automation-json";
-import type { AutomationStep } from "../../../api/types";
+import type { AutomationStep, AutomationTrigger } from "../../../api/types";
 import { Card } from "../../../components/card";
 import {
   Menu,
@@ -39,11 +39,25 @@ import { DurationInput, LazyInput } from "./flow-fields";
 import type { FlowNodeData, InsertPoint } from "./flow-model";
 import type { FlowRun, FlowRunNode } from "./flow-run";
 import { useFlowWords } from "./flow-words";
+import type { FlowSummary } from "./flow-words";
 import type { Commit } from "./use-flow-history";
 
-export type FlowNode = Node<FlowNodeData>;
+export interface ChoiceLane {
+  target: string;
+  label: string;
+  offset: number;
+  code?: boolean;
+}
+
+export type FlowNode = Node<
+  FlowNodeData & {
+    triggers?: readonly AutomationTrigger[];
+    lanes?: ChoiceLane[];
+  }
+>;
 export type FlowEdge = Edge<{
   label?: string;
+  choice?: boolean;
   insert?: InsertPoint;
   plusAt?: "source" | "target";
   quietPlus?: boolean;
@@ -126,7 +140,7 @@ export const kindLabel: Record<AutomationStep["kind"], string> = {
   delay: "Wait",
   notification: "Message",
   function: "Function",
-  sub_automation: "Runs another Automation",
+  sub_automation: "Run automation",
   set_variables: "Set variables",
   read_state: "Read state",
   if: "Check",
@@ -150,12 +164,6 @@ const kindLook: Record<
   if: { icon: GitBranchIcon, tone: "text-violet-text bg-violet-soft" },
   choose: { icon: SplitIcon, tone: "text-violet-text bg-violet-soft" },
 };
-
-const quietKinds = new Set<AutomationStep["kind"]>([
-  "function",
-  "set_variables",
-  "read_state",
-]);
 
 /** Lines come only from the definition, so the connection points stay hidden. */
 const hidden = { opacity: 0, pointerEvents: "none" } as const;
@@ -213,7 +221,7 @@ const cardClass = ({
   dragging: boolean;
 }) =>
   cn(
-    "grid w-[280px] grid-cols-[28px_minmax(0,1fr)] gap-x-2.5 px-3 py-2.5 [overflow-wrap:anywhere] transition-[border-color,box-shadow,transform]",
+    "text-label relative grid w-[280px] grid-cols-[28px_minmax(0,1fr)] gap-x-2.5 px-3 py-2.5 [overflow-wrap:anywhere] whitespace-normal transition-[border-color,box-shadow,transform]",
     dim
       ? "border-gray-4 text-muted-foreground border-dashed bg-transparent"
       : "bg-card border-gray-4",
@@ -222,13 +230,24 @@ const cardClass = ({
     dragging && "rotate-1 opacity-70 shadow-[0_18px_40px_#000c]"
   );
 
+const cardName = (
+  caption: string,
+  summary: FlowSummary,
+  run: FlowRunNode | undefined
+) => {
+  const spoken = run?.line?.text ?? run?.outcome;
+  const name = [summary.subject, summary.detail, spoken]
+    .filter(Boolean)
+    .join(", ");
+  return `${caption}: ${name}`;
+};
+
 const NodeCard = ({
   id,
   look,
   label,
-  text,
+  summary,
   selected,
-  quiet,
   aside,
   dragging,
   editor,
@@ -237,9 +256,8 @@ const NodeCard = ({
   id: string;
   look: keyof typeof kindLook;
   label: string;
-  text: string;
+  summary: FlowSummary;
   selected: boolean;
-  quiet?: boolean;
   aside?: boolean;
   dragging?: boolean;
   /** Shown in place of the text while the card is selected for editing. */
@@ -247,8 +265,8 @@ const NodeCard = ({
 }) => {
   const { icon: Icon, tone } = kindLook[look];
   const run = useRunNode(id);
-  const dim = Boolean(quiet) || run?.state === "not-reached";
-  const spoken = run?.line?.text ?? run?.outcome;
+  const dim = run?.state === "not-reached";
+  const name = cardName(label, summary, run);
   return (
     <Card
       render={
@@ -259,7 +277,7 @@ const NodeCard = ({
           // Synthetic ids start with "#" (graph-model); only Steps get the marker.
           data-automation-step-id={id.startsWith("#") ? undefined : id}
           data-state={run?.state ?? "planned"}
-          aria-label={`${label}: ${text}${spoken ? `, ${spoken}` : ""}`}
+          aria-label={name}
         />
       }
       size="compact"
@@ -274,18 +292,36 @@ const NodeCard = ({
       <span
         aria-hidden
         className={cn(
-          "row-span-2 mt-0.5 flex size-7 items-center justify-center rounded-md",
+          "mt-0.5 flex size-7 items-center justify-center rounded-md",
           tone
         )}
       >
         <Icon className="size-4" />
       </span>
-      <p className="text-caption text-muted-foreground">{label}</p>
-      {editor ?? (
-        <p className={dim ? "text-muted-foreground" : "text-foreground"}>
-          {text}
-        </p>
-      )}
+      <div>
+        <p className="text-caption text-muted-foreground">{label}</p>
+        {!(editor && look === "delay") && (
+          <p
+            className={cn(
+              !dim && "text-foreground",
+              summary.code && "font-mono whitespace-pre-wrap"
+            )}
+          >
+            {summary.subject}
+          </p>
+        )}
+        {editor ??
+          (summary.detail && (
+            <p
+              className={cn(
+                "text-caption text-muted-foreground",
+                look === "notification" && "line-clamp-2"
+              )}
+            >
+              {summary.detail}
+            </p>
+          ))}
+      </div>
       {run?.line && <RunLine line={run.line} />}
     </Card>
   );
@@ -296,16 +332,15 @@ const StartNode = ({ id, data, selected }: NodeProps<FlowNode>) => {
   if (data.kind !== "start") {
     return null;
   }
-  const { triggers } = data.definition;
   return (
     <NodeCard
       id={id}
       look="start"
       label="When"
-      text={
-        triggers.length
-          ? triggers.map((trigger) => words.trigger(trigger)).join(" · or ")
-          : "Only when started by hand or by another Automation"
+      summary={
+        data.trigger
+          ? words.triggerCard(data.trigger)
+          : { subject: "Only when started by hand or by another Automation" }
       }
       selected={selected}
     />
@@ -322,7 +357,11 @@ const AdmissionNode = ({ id, data, selected }: NodeProps<FlowNode>) => {
       id={id}
       look="admission"
       label="Only if"
-      text={words.condition(data.condition, data.path, [])}
+      summary={words.conditionCard(
+        data.condition,
+        data.path,
+        data.triggers ?? []
+      )}
       selected={selected}
       aside
     />
@@ -372,16 +411,16 @@ const StepNode = ({ id, data, selected, dragging }: NodeProps<FlowNode>) => {
     editable &&
     selected &&
     !dragging &&
-    (data.step.kind === "delay" || data.step.kind === "notification");
+    (data.step.kind === "delay" ||
+      (data.step.kind === "notification" && data.step.message !== undefined));
   return (
     <NodeCard
       id={id}
       look={data.step.kind}
       label={kindLabel[data.step.kind]}
-      text={words.step(data.step)}
+      summary={words.stepCard(data.step)}
       selected={selected}
       dragging={dragging}
-      quiet={quietKinds.has(data.step.kind)}
       editor={
         inline ? <InlineEditor step={data.step} path={data.path} /> : undefined
       }
@@ -395,19 +434,48 @@ const CheckNode = ({ id, data, selected, dragging }: NodeProps<FlowNode>) => {
     return null;
   }
   const { step, path } = data;
-  const text =
+  const summary =
     step.kind === "if"
-      ? words.condition(step.conditions, [...path, "conditions"], [])
-      : `${step.branches.length} choice${step.branches.length === 1 ? "" : "s"}${step.default ? ", otherwise…" : ""}`;
-  return (
+      ? words.conditionCard(
+          step.conditions,
+          [...path, "conditions"],
+          data.triggers ?? []
+        )
+      : words.stepCard(step);
+  const card = (
     <NodeCard
       id={id}
       look={step.kind}
       label={kindLabel[step.kind]}
-      text={text}
+      summary={summary}
       selected={selected}
       dragging={dragging}
     />
+  );
+  if (!data.lanes) {
+    return card;
+  }
+  // Share the 144px fork gap with the bend and drop targets. React Flow
+  // measures only the excess height, moving every lane down together.
+  return (
+    <div className="flow-root">
+      {card}
+      <div className="pointer-events-none -mb-[144px] grid min-h-[144px] place-items-center py-10">
+        {data.lanes.map((lane) => (
+          <span
+            key={lane.target}
+            data-slot="flow-choice-label"
+            className={cn(
+              "text-caption text-gray-9 bg-background col-start-1 row-start-1 w-[240px] text-center [overflow-wrap:anywhere] whitespace-normal",
+              lane.code && "font-mono"
+            )}
+            style={{ transform: `translateX(${lane.offset}px)` }}
+          >
+            {lane.label}
+          </span>
+        ))}
+      </div>
+    </div>
   );
 };
 
@@ -422,8 +490,8 @@ const JoinNode = () => (
 );
 
 const noopWords: Partial<Record<string, string>> = {
-  else: "No: continue. Add Steps",
-  default: "Otherwise: continue. Add Steps",
+  else: "No: continue. Add Step",
+  default: "Otherwise: continue. Add Step",
 };
 
 /** An empty side: the Automation continues to the next Step. Pressing it adds a Step. */
@@ -443,9 +511,11 @@ const NoopNode = ({ data }: NodeProps<FlowNode>) => {
       )}
     >
       <span>Continue</span>
-      <span className="text-gray-6 group-hover/noop:text-violet-text/80">
-        {editable ? "+ add Steps" : "to the next Step"}
-      </span>
+      {editable && (
+        <span className="text-muted-foreground group-hover/noop:text-violet-text/80">
+          + add Step
+        </span>
+      )}
     </Card>
   );
   return (
@@ -471,22 +541,26 @@ const NoopNode = ({ data }: NodeProps<FlowNode>) => {
   );
 };
 
-const terminalWords: Partial<Record<FlowNodeData["kind"], string>> = {
-  stop: "Nothing happens",
-  end: "End",
-  omitted: "Steps not shown: a Skip keeps only its Triggers and Only if check",
+const terminalWords: Partial<Record<FlowNodeData["kind"], FlowSummary>> = {
+  stop: { subject: "Skip automation" },
+  end: { subject: "End" },
+  omitted: {
+    subject: "No steps ran",
+    detail:
+      "History saved only the triggers and the Only if check for this version.",
+  },
 };
 
-/** End, the Only if's "Nothing happens", or an old Skip's missing Steps. */
+/** End, the Only if's No path, or an old Skip's missing Steps. */
 const TerminalNode = ({ id, data, selected }: NodeProps<FlowNode>) => {
   const run = useRunNode(id);
-  const words = terminalWords[data.kind] ?? "End";
+  const { subject, detail } = terminalWords[data.kind] ?? { subject: "End" };
   return (
-    <div
+    <article
       data-slot="flow-terminal"
       data-node-id={id}
       data-state={run?.state ?? "planned"}
-      aria-label={run ? `${words}, ${run.outcome}` : words}
+      aria-label={[subject, detail, run?.outcome].filter(Boolean).join(", ")}
       className={cn(
         "text-label text-muted-foreground border-gray-4 bg-card rounded-full border px-4 py-1.5 text-center",
         data.kind === "omitted" ? "rounded-card w-[280px]" : "w-[140px]",
@@ -495,8 +569,9 @@ const TerminalNode = ({ id, data, selected }: NodeProps<FlowNode>) => {
       )}
     >
       <Handles side={data.kind === "stop" ? "left" : undefined} />
-      {words}
-    </div>
+      {subject}
+      {detail && <p className="text-caption">{detail}</p>}
+    </article>
   );
 };
 
@@ -615,8 +690,7 @@ const edgeStyle = (dropping: boolean, run: string | undefined) => {
  * leaves the check; the `+` sits on the line next to the card it inserts
  * beside, and becomes a drop zone while a card is dragged.
  */
-const FlowEdgeView = ({
-  id,
+const edgeGeometry = ({
   sourceX,
   sourceY,
   targetX,
@@ -624,9 +698,7 @@ const FlowEdgeView = ({
   sourcePosition,
   targetPosition,
   data,
-  markerEnd,
 }: EdgeProps<FlowEdge>) => {
-  const { editable, drag } = useContext(FlowActionsContext);
   const [path, , centerY] = getSmoothStepPath({
     sourceX,
     sourceY,
@@ -638,6 +710,7 @@ const FlowEdgeView = ({
     // Lines into a rejoin turn just above it, below every card of every
     // side; the default midpoint can fall level with a taller side's cards.
     ...(data?.plusAt === "source" ? { centerY: targetY - 22 } : {}),
+    ...(data?.choice ? { centerY: sourceY + 24 } : {}),
   });
   const bend = Math.abs(sourceX - targetX) > 1;
   const sideways = sourcePosition === Position.Right;
@@ -650,6 +723,13 @@ const FlowEdgeView = ({
     data?.plusAt === "source"
       ? { x: sourceX, y: sourceY + 16 }
       : { x: targetX, y: targetY - 16 };
+  return { path, labelX, labelY, plus };
+};
+
+const FlowEdgeView = (props: EdgeProps<FlowEdge>) => {
+  const { id, data, markerEnd } = props;
+  const { editable, drag } = useContext(FlowActionsContext);
+  const { path, labelX, labelY, plus } = edgeGeometry(props);
   const droppable = drag?.targets.has(id) ?? false;
   const runPath = useContext(FlowRunContext)?.edges.get(id);
   return (

@@ -1,3 +1,4 @@
+import { automationJsonFieldSource } from "../../api/automation-json";
 import type { JsonPath } from "../../api/automation-json";
 import type {
   AutomationBranchCondition,
@@ -329,11 +330,27 @@ const coverPredicate = ({
   }
 };
 
+/** Keep non-round-tripping tokens exact, including both sides of a crossing. */
+export const needsExactOperand = (comparison: AutomationComparison) => {
+  const { operand } = comparison;
+  if (typeof operand !== "number") {
+    return operand !== null && typeof operand === "object";
+  }
+  const token = automationJsonFieldSource(comparison, "operand");
+  return (
+    Math.abs(operand) > Number.MAX_SAFE_INTEGER ||
+    (token !== undefined && token !== String(operand))
+  );
+};
+
 /** One comparison against an Entity's State in words, or undefined if not recognised. */
 const comparisonPredicate = (
   entity: Entity,
   comparison: AutomationComparison
 ): Predicate | undefined => {
+  if (needsExactOperand(comparison)) {
+    return undefined;
+  }
   const { value_pointer: pointer, operator, operand } = comparison;
   if (entity.type === "hearth.cover/v1" && pointer === "/position") {
     return coverPredicate(comparison);
@@ -410,7 +427,7 @@ const transitionPhrase = (
   before: AutomationComparison
 ): Phrase | undefined => {
   const pointer = comparison.value_pointer;
-  if (before.value_pointer !== pointer) {
+  if (before.value_pointer !== pointer || needsExactOperand(before)) {
     return undefined;
   }
   const who = subject(entity.id, predicate);
@@ -557,7 +574,8 @@ export const plainTrigger = (
 const composite = (condition: AutomationBranchCondition) =>
   condition.kind === "all" ||
   condition.kind === "any" ||
-  condition.kind === "not";
+  condition.kind === "not" ||
+  (condition.kind === "trigger" && condition.trigger_ids.length > 1);
 const joinPhrases = (phrases: Phrase[], separator: string): PlainPart[] =>
   phrases.flatMap((phrase, index) =>
     index === 0 ? [...phrase] : [separator, ...phrase]

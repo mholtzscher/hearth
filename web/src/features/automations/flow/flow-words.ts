@@ -12,6 +12,9 @@ import { automationDurationText } from "../definition-tree";
 import { phraseText } from "../plain-run-wording";
 import { plainCondition, plainStep, plainTrigger } from "../plain-wording";
 import type { Phrase, PlainFacts } from "../plain-wording";
+import { flowSummaries } from "./flow-summaries";
+
+export type { FlowSummary } from "./flow-summaries";
 
 /** What the canvas knows beyond the definition: names for ids. */
 export interface FlowFacts {
@@ -23,7 +26,7 @@ export interface FlowFacts {
   automationsLoaded: boolean;
 }
 
-export interface FlowWords {
+export interface FlowWords extends ReturnType<typeof flowSummaries> {
   facts: FlowFacts;
   step: (step: AutomationStep) => string;
   trigger: (trigger: AutomationTrigger) => string;
@@ -82,6 +85,7 @@ export const flowWords = (facts: FlowFacts): FlowWords => {
   };
   return {
     facts,
+    ...flowSummaries(facts, plain),
     step: (step) => {
       const wording = plainStep(plain, step);
       return wording ? text(wording.phrase) : exactStep(step);

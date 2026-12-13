@@ -44,7 +44,7 @@ const boxes = (model: FlowModel) => {
     } else if (kind === "start" && node.data.kind === "start") {
       size = {
         width: 280,
-        height: 56 + node.data.definition.triggers.length * 22,
+        height: node.data.trigger ? 78 : 56,
       };
     }
     sizes.set(node.id, size);
@@ -120,6 +120,139 @@ describe("flow layout", () => {
       }
     }
   );
+
+  it("keeps manual and single starts directly above admission", () => {
+    const { definition } = hallwayDocument;
+    for (const triggers of [[], definition.triggers.slice(0, 1)]) {
+      const model = describeFlow({ ...definition, triggers });
+      const starts = model.nodes.filter((node) => node.data.kind === "start");
+      expect(starts.map(({ id }) => id)).toStrictEqual(["#start"]);
+      const [{ data }] = starts;
+      expect(data.kind === "start" && data.trigger).toBe(triggers[0]);
+      expect(model.edges).toContainEqual(
+        expect.objectContaining({ source: "#start", target: "#admission" })
+      );
+    }
+  });
+
+  it("keeps trigger identities stable in definition order", () => {
+    const { definition } = goodnightDocument;
+    const model = describeFlow(definition);
+    const starts = model.nodes.filter((node) => node.data.kind === "start");
+    expect(
+      starts.map(({ data }) => data.kind === "start" && data.trigger)
+    ).toStrictEqual(definition.triggers);
+    const ids = starts.map(({ id }) => id);
+    expect(new Set(ids).size).toBe(2);
+    const reversed = describeFlow({
+      ...definition,
+      triggers: definition.triggers.toReversed(),
+    });
+    expect(
+      reversed.nodes
+        .filter((node) => node.data.kind === "start")
+        .map(({ id }) => id)
+    ).toStrictEqual(ids.toReversed());
+  });
+
+  it("joins trigger paths before admission without extra inserts", () => {
+    const model = describeFlow(goodnightDocument.definition);
+    const ids = model.nodes
+      .filter((node) => node.data.kind === "start")
+      .map(({ id }) => id);
+    const incoming = model.edges.filter((edge) => ids.includes(edge.source));
+    const join = incoming[0].target;
+    expect(incoming.map((edge) => edge.source)).toStrictEqual(ids);
+    for (const edge of incoming) {
+      expect(edge.target).toBe(join);
+      expect(edge.insert).toBeUndefined();
+      expect(edge.run).toStrictEqual({ into: "#admission" });
+    }
+    expect(model.edges.filter((edge) => edge.source === join)).toMatchObject([
+      { target: "#admission", run: { into: "#admission" } },
+    ]);
+  });
+
+  it("places the trigger join below the tallest card", () => {
+    const model = describeFlow(goodnightDocument.definition);
+    const ids = model.nodes
+      .filter((node) => node.data.kind === "start")
+      .map(({ id }) => id);
+    const incoming = model.edges.find((edge) => edge.source === ids[0]);
+    if (!incoming) {
+      throw new Error("Missing trigger edge");
+    }
+    const positions = layoutFlow(
+      model,
+      new Map([
+        [ids[0], { width: 310, height: 160 }],
+        [ids[1], { width: 220, height: 72 }],
+      ])
+    );
+    expect(positions.get(ids[0])?.y).toBe(positions.get(ids[1])?.y);
+    expect(positions.get(ids[0])?.x).toBeLessThan(
+      (positions.get(ids[1])?.x ?? 0) - 310
+    );
+    expect(positions.get(incoming.target)?.y).toBeGreaterThan(160 + 22);
+  });
+
+  it("offers one shared first insertion without admission", () => {
+    const model = describeFlow({
+      ...porchDocument.definition,
+      triggers: goodnightDocument.definition.triggers,
+    });
+    const first = model.edges.filter(
+      ({ insert }) => insert?.path.length === 1 && insert.index === 0
+    );
+    expect(first).toHaveLength(1);
+    const target = porchDocument.definition.steps[0].id;
+    expect(first[0]).toMatchObject({
+      target,
+      insert: { path: ["steps"], index: 0 },
+      run: { into: target },
+    });
+    expect(
+      model.edges.filter((edge) => edge.target === first[0].source)
+    ).toHaveLength(2);
+  });
+
+  it("reserves space for Choose conditions and keeps their paths", () => {
+    const { definition } = goodnightDocument;
+    const step = definition.steps.find((item) => item.id === "heating");
+    if (step?.kind !== "choose") {
+      throw new Error("Missing heating choice");
+    }
+    const model = describeFlow({ ...definition, steps: [step] });
+    const edges = model.edges.filter((edge) => edge.source === step.id);
+    expect(edges.map((edge) => edge.label)).toStrictEqual([
+      undefined,
+      undefined,
+      "Otherwise",
+    ]);
+    const measured = new Map<string, Size>([
+      [step.id, { width: 280, height: 80 }],
+    ]);
+    for (const edge of edges) {
+      measured.set(edge.target, { width: 160, height: 64 });
+    }
+    const positions = layoutFlow(model, measured);
+    const check = positions.get(step.id);
+    for (const [index, branch] of step.branches.entries()) {
+      const edge = edges[index];
+      expect(edge.branch).toStrictEqual({
+        condition: branch.conditions,
+        path: ["steps", 0, "branches", index, "conditions"],
+      });
+      expect(edge.run).toStrictEqual({ side: `heating/branch/${branch.id}` });
+      const card = positions.get(edge.target);
+      const next = positions.get(edges[index + 1].target);
+      if (!(check && card && next)) {
+        throw new Error("Missing choice position");
+      }
+      expect(card.y - (check.y + 80)).toBeGreaterThanOrEqual(120);
+      expect(next.x - card.x).toBeGreaterThan(240);
+    }
+  });
 
   it("draws Yes before No and gives the Only if its dead end", () => {
     const model = describeFlow(porchDocument.definition);

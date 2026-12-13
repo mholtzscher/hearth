@@ -1,3 +1,4 @@
+import type { JsonPath } from "../../api/automation-json";
 import type {
   AutomationSkipReason,
   AutomationAdmissionCause,
@@ -12,7 +13,7 @@ import type {
 } from "../../api/types";
 import { sameZonedDay, zonedClock, zonedDateTime } from "../../lib/zoned-time";
 import { assertNever, automationDurationText } from "./definition-tree";
-import { plainTrigger, readingPhrase } from "./plain-wording";
+import { plainCondition, plainTrigger, readingPhrase } from "./plain-wording";
 import type { Phrase, PlainFacts, PlainPart } from "./plain-wording";
 import { delayDueAt, skipReasonNote, valueFailureLabel } from "./run-evidence";
 
@@ -495,30 +496,41 @@ const unansweredWords = (
 };
 
 const chooseWords = (
+  facts: PlainFacts,
   execution: ExecutionOf<"choose">,
   step: Extract<AutomationStep, { kind: "choose" }>,
-  readings: Readings,
+  stepPath: JsonPath,
+  triggers: readonly AutomationTrigger[],
   time: string
 ): RunWords => {
   const { evidence } = execution;
-  const index =
-    evidence.outcome === "branch"
-      ? step.branches.findIndex(
-          (branch) => branch.id === evidence.selected_branch_id
-        )
-      : -1;
   const deciding = evidence.evaluations.at(-1);
-  const condition = step.branches.find(
-    (branch) => branch.id === deciding?.branch_id
-  )?.conditions;
-  const read = readings(condition, deciding?.evaluation);
+  const matched = evidence.outcome === "branch";
+  const branchId = matched ? evidence.selected_branch_id : deciding?.branch_id;
+  const branchIndex = step.branches.findIndex(
+    (branch) => branch.id === branchId
+  );
+  const condition = step.branches[branchIndex]?.conditions;
+  const read =
+    condition && deciding && deciding.branch_id === branchId
+      ? readingsPhrase(facts, condition, deciding.evaluation.nodes)
+      : undefined;
+  let detail = read;
+  if (matched && condition) {
+    const choice = plainCondition(
+      facts,
+      condition,
+      [...stepPath, "branches", branchIndex, "conditions"],
+      triggers
+    );
+    detail = read ? [...choice, ". ", ...read] : choice;
+  }
   return {
     tone: "ok",
-    outcome:
-      index >= 0
-        ? `Choice ${index + 1} of ${step.branches.length} matched`
-        : `None matched, so ${step.default?.length ? "Otherwise ran" : "it carried on"}`,
-    ...(read ? { evidence: read } : {}),
+    outcome: matched
+      ? "Matched"
+      : `None matched, so ${step.default?.length ? "Otherwise ran" : "it carried on"}`,
+    ...(detail ? { evidence: detail } : {}),
     at: time,
   };
 };
@@ -527,6 +539,8 @@ const checkWords = (
   facts: PlainFacts,
   execution: CheckExecution,
   step: AutomationStep | undefined,
+  stepPath: JsonPath,
+  triggers: readonly AutomationTrigger[],
   time: string
 ): RunWords => {
   const readings: Readings = (condition, result) =>
@@ -550,7 +564,7 @@ const checkWords = (
     };
   }
   if (execution.kind === "choose" && step?.kind === "choose") {
-    return chooseWords(execution, step, readings, time);
+    return chooseWords(facts, execution, step, stepPath, triggers, time);
   }
   return done(undefined, time);
 };
@@ -561,6 +575,7 @@ export const executionWords = (
   execution: AutomationStepExecution,
   snapshot: AutomationDefinition,
   stepOf: (id: string) => AutomationStep | undefined,
+  stepPath: JsonPath,
   now: Date,
   /** The household's IANA zone; undefined uses this device's. */
   zone: string | undefined
@@ -591,7 +606,14 @@ export const executionWords = (
     }
     case "if":
     case "choose": {
-      return checkWords(facts, execution, stepOf(execution.step_id), time);
+      return checkWords(
+        facts,
+        execution,
+        stepOf(execution.step_id),
+        stepPath,
+        snapshot.triggers,
+        time
+      );
     }
     case "function":
     case "read_state":

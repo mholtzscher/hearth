@@ -9,6 +9,9 @@ export interface Size {
 const lineGap = 44;
 /** Room above and below a fork's sides: a side label and a `+`. */
 const forkGap = 64;
+/** Leave three lines below the connector bend for a Choose condition. */
+const choiceGap = 144;
+const choiceWidth = 240;
 /** Horizontal room between a fork's sides. */
 const sideGap = 32;
 const asideGap = 48;
@@ -27,7 +30,7 @@ const estimate = (data: FlowNodeData): Size => {
       return { width: 140, height: 34 };
     }
     case "start": {
-      return { width: 280, height: 56 + data.definition.triggers.length * 22 };
+      return { width: 280, height: data.trigger ? 78 : 56 };
     }
     default: {
       return { width: 280, height: 66 };
@@ -51,6 +54,23 @@ export const layoutFlow = (
     const node = data.get(id);
     return known ?? (node ? estimate(node) : { width: 0, height: 0 });
   };
+  type Row = Extract<FlowBlock, { type: "fork" | "fan-in" }>;
+  const row = (block: Row, sizes: Size[]) => {
+    const check = block.type === "fork" ? data.get(block.check) : undefined;
+    const choose = check?.kind === "check" && check.step.kind === "choose";
+    const widths = sizes.map((side) =>
+      choose ? Math.max(choiceWidth, side.width) : side.width
+    );
+    const gap = choose ? choiceGap : forkGap;
+    return {
+      offset: block.type === "fork" ? size(block.check).height + gap : 0,
+      widths,
+      width:
+        widths.reduce((sum, width) => sum + width, 0) +
+        sideGap * Math.max(0, widths.length - 1),
+      height: Math.max(1, ...sizes.map((side) => side.height)),
+    };
+  };
   const extents = new Map<FlowBlock, Size>();
   const measure = (block: FlowBlock): Size => {
     let result: Size;
@@ -69,20 +89,14 @@ export const layoutFlow = (
         };
         break;
       }
+      case "fan-in":
       case "fork": {
-        const check = size(block.check);
-        const sides = block.sides.map(measure);
-        const sidesWidth =
-          sides.reduce((total, side) => total + side.width, 0) +
-          sideGap * Math.max(0, sides.length - 1);
+        const sides = row(block, block.sides.map(measure));
+        const checkWidth = block.type === "fork" ? size(block.check).width : 0;
         result = {
-          width: Math.max(check.width, sidesWidth),
+          width: Math.max(checkWidth, sides.width),
           height:
-            check.height +
-            forkGap +
-            Math.max(1, ...sides.map((side) => side.height)) +
-            forkGap +
-            size(block.join).height,
+            sides.offset + sides.height + forkGap + size(block.join).height,
         };
         break;
       }
@@ -121,21 +135,22 @@ export const layoutFlow = (
         }
         return;
       }
+      case "fan-in":
       case "fork": {
-        const check = size(block.check);
-        put(block.check, centerX, top);
-        const sides = block.sides.map((side) => extents.get(side) as Size);
-        const total =
-          sides.reduce((sum, side) => sum + side.width, 0) +
-          sideGap * Math.max(0, sides.length - 1);
-        let left = centerX - total / 2;
-        const sidesTop = top + check.height + forkGap;
-        for (const [index, side] of block.sides.entries()) {
-          place(side, left + sides[index].width / 2, sidesTop);
-          left += sides[index].width + sideGap;
+        if (block.type === "fork") {
+          put(block.check, centerX, top);
         }
-        const tallest = Math.max(1, ...sides.map((side) => side.height));
-        put(block.join, centerX, sidesTop + tallest + forkGap);
+        const sides = row(
+          block,
+          block.sides.map((side) => extents.get(side) as Size)
+        );
+        let left = centerX - sides.width / 2;
+        const sidesTop = top + sides.offset;
+        for (const [index, side] of block.sides.entries()) {
+          place(side, left + sides.widths[index] / 2, sidesTop);
+          left += sides.widths[index] + sideGap;
+        }
+        put(block.join, centerX, sidesTop + sides.height + forkGap);
         return;
       }
       case "aside": {

@@ -161,7 +161,7 @@ const preview: Preview = {
             "Automations",
             [
               "Flow",
-              ["Plans", "Editing", "Runs"],
+              ["Plans", "Triggers", "Editing", "Runs"],
               "Run history",
               "Artifact preview",
             ],

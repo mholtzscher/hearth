@@ -9,19 +9,14 @@ import type {
   AutomationStepExecution,
   AutomationTrigger,
 } from "../../api/types";
-import { assertNever } from "./definition-tree";
+import { assertNever, automationDurationText } from "./definition-tree";
 import { runTime } from "./plain-run-wording";
 import type { RunTone } from "./plain-run-wording";
 import { readingPhrase } from "./plain-wording";
 import type { Phrase, PlainFacts } from "./plain-wording";
 import { delayDueAt } from "./run-evidence";
 
-/**
- * What a Run adds to a graph card: at most one short line, and only when the
- * Run did something the plan does not already say. A Step that worked adds
- * nothing; its time, evidence and caveats are in the card's details
- * (`plain-run-wording.ts`).
- */
+/** One short line of Run evidence; the card's details carry the full explanation. */
 export interface CardLine {
   tone: RunTone;
   words: Phrase;
@@ -235,7 +230,67 @@ const checkLine = (
   return line("ok", execution.evidence.outcome === "then" ? "Yes" : "No");
 };
 
-/** The card line a reached Step adds, or undefined when it simply worked. */
+const successLine = (
+  facts: PlainFacts,
+  execution: Exclude<AutomationStepExecution, { kind: "if" | "choose" }>,
+  step: AutomationStep | undefined
+): CardLine | undefined => {
+  if (execution.phase !== "succeeded") {
+    return undefined;
+  }
+  switch (execution.kind) {
+    case "command": {
+      if (execution.evidence.command_outcome === "satisfied") {
+        return line("ok", "Command confirmed by device report");
+      }
+      return execution.evidence.command_outcome === "dispatched"
+        ? line("ok", "Command sent · unconfirmed")
+        : undefined;
+    }
+    case "notification": {
+      return execution.evidence.outcome === "accepted"
+        ? line("ok", "Message accepted · delivery unknown")
+        : undefined;
+    }
+    case "delay": {
+      return step?.kind === "delay"
+        ? line("ok", `Waited ${automationDurationText(step.duration_ms)}`)
+        : undefined;
+    }
+    case "sub_automation": {
+      return line("ok", "Its Run finished");
+    }
+    case "function": {
+      return execution.evidence.invocation_outcome === "succeeded"
+        ? line("ok", "Function succeeded")
+        : undefined;
+    }
+    case "set_variables": {
+      const count = Object.keys(execution.evidence.values).length;
+      return line("ok", `Set ${count} variable${count === 1 ? "" : "s"}`);
+    }
+    case "read_state": {
+      if (execution.evidence.unusable_reason) {
+        return line("ok", "No usable reading");
+      }
+      if (step?.kind !== "read_state") {
+        return undefined;
+      }
+      const words = readingPhrase(
+        facts,
+        step.entity_id,
+        step.value_pointer,
+        execution.evidence.output
+      );
+      return words ? { tone: "ok", words } : undefined;
+    }
+    default: {
+      return assertNever(execution);
+    }
+  }
+};
+
+/** The card line a reached Step adds, when the Run recorded a useful fact. */
 export const executionCardLine = (
   facts: PlainFacts,
   execution: AutomationStepExecution,
@@ -262,28 +317,20 @@ export const executionCardLine = (
           true
         );
   }
-  switch (execution.kind) {
-    case "notification": {
-      return notificationLine(execution);
-    }
-    case "sub_automation": {
-      return subAutomationLine(execution);
-    }
-    case "function": {
-      if (
-        "invocation_outcome" in execution.evidence &&
-        execution.evidence.invocation_outcome === "unknown"
-      ) {
-        return line("warn", "Result unknown");
-      }
-      break;
-    }
-    default: {
-      break;
-    }
+  if (
+    execution.kind === "function" &&
+    execution.evidence.invocation_outcome === "unknown"
+  ) {
+    return line("warn", "Result unknown");
   }
-  if (execution.phase !== "failed") {
-    return undefined;
+  if (execution.phase === "succeeded") {
+    return successLine(facts, execution, stepOf(execution.step_id));
+  }
+  if (execution.kind === "notification") {
+    return notificationLine(execution);
+  }
+  if (execution.kind === "sub_automation") {
+    return subAutomationLine(execution);
   }
   if (valueFailed(execution)) {
     return failedLine(

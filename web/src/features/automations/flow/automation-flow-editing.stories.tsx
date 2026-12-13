@@ -61,7 +61,7 @@ const RerenderingHost = (props: ComponentProps<typeof AutomationFlow>) => {
   );
 };
 
-/** Ready to edit: a + on every line, Undo and Redo above. */
+/** Ready to edit: a + at each insertion point, Undo and Redo above. */
 export const Hallway: Story = {
   play: async ({ canvas, canvasElement }) => {
     await placed(canvasElement);
@@ -245,7 +245,7 @@ export const EditAWaitOnItsCard: Story = {
     await userEvent.clear(duration);
     await userEvent.type(duration, "5{Enter}");
     await expect(
-      await canvas.findByRole("article", { name: /^Wait: Wait 5 minutes/u })
+      await canvas.findByRole("article", { name: "Wait: 5 minutes" })
     ).toBeVisible();
   },
 };
@@ -275,7 +275,7 @@ export const FillAnEmptySide: Story = {
     await placed(canvasElement);
     const before = cards(canvasElement);
     await userEvent.click(
-      await canvas.findByRole("button", { name: "No: continue. Add Steps" })
+      await canvas.findByRole("button", { name: "No: continue. Add Step" })
     );
     await userEvent.click(
       await body.findByRole("menuitem", { name: /^Message/u })
@@ -529,10 +529,14 @@ export const ReorderChoices: Story = {
     await placed(canvasElement);
     await userEvent.click(node(canvasElement, "heating"));
     await expect(
-      await canvas.findByRole("button", { name: "Move up choice 1" })
+      await canvas.findByRole("button", {
+        name: /^Move up: Outdoor temperature is below 0\s+°C$/u,
+      })
     ).toBeDisabled();
     await userEvent.click(
-      canvas.getByRole("button", { name: "Move down choice 1" })
+      canvas.getByRole("button", {
+        name: /^Move down: Outdoor temperature is below 0\s+°C$/u,
+      })
     );
     await waitFor(() =>
       expect(args.onChange).toHaveBeenLastCalledWith(
@@ -727,7 +731,9 @@ export const NoMovingAChoiceWithAnInvalidField: Story = {
     await userEvent.clear(operand);
     await userEvent.type(operand, "{{");
     await userEvent.click(
-      canvas.getByRole("button", { name: "Move down choice 1" })
+      canvas.getByRole("button", {
+        name: /^Move down: Outdoor temperature is below 0\s+°C$/u,
+      })
     );
     await expect(
       await canvas.findByText(/Fix or reset the highlighted field/u)

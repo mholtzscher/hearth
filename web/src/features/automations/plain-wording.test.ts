@@ -351,7 +351,13 @@ describe(plainCondition, () => {
       event_name: "single_press",
     },
     { id: "odd", kind: "cron", expression: "*/7 * * * *" },
+    { id: "minute", kind: "cron", expression: "* * * * *" },
   ];
+  const either: AutomationBranchCondition = {
+    id: "started",
+    kind: "trigger",
+    trigger_ids: ["bedside", "minute"],
+  };
   const say = (condition: AutomationBranchCondition) =>
     text(plainCondition(facts, condition, ["conditions"], triggers));
 
@@ -464,6 +470,20 @@ describe(plainCondition, () => {
       "a negated State",
       { id: "not", kind: "not", child: state("lamp", compare("eq", true)) },
       "Lamp is not on",
+    ],
+    [
+      "trigger alternatives under all",
+      {
+        id: "both",
+        kind: "all",
+        children: [state("lamp", compare("eq", true)), either],
+      },
+      "Lamp is on and (started by Button sends “single press” or every minute)",
+    ],
+    [
+      "negated trigger alternatives",
+      { id: "not", kind: "not", child: either },
+      "not (started by Button sends “single press” or every minute)",
     ],
     [
       "the Trigger that started the Run",

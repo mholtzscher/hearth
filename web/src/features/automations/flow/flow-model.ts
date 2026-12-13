@@ -1,5 +1,10 @@
 import type { JsonPath } from "../../../api/automation-json";
-import type { AutomationDefinition, AutomationStep } from "../../../api/types";
+import type {
+  AutomationBranchCondition,
+  AutomationDefinition,
+  AutomationStep,
+  AutomationTrigger,
+} from "../../../api/types";
 import type {
   GraphFork,
   GraphItem,
@@ -27,7 +32,11 @@ export interface InsertPoint {
 
 /** What one canvas box stands for, with the definition path its edits target. */
 export type FlowNodeData =
-  | { kind: "start"; definition: AutomationDefinition }
+  | {
+      kind: "start";
+      definition: AutomationDefinition;
+      trigger?: AutomationTrigger;
+    }
   | {
       kind: "admission";
       path: JsonPath;
@@ -69,6 +78,7 @@ export interface FlowEdgeModel {
   source: string;
   target: string;
   label?: string;
+  branch?: { condition: AutomationBranchCondition; path: JsonPath };
   /** Absent where a Step cannot go, such as the admission check's No side. */
   insert?: InsertPoint;
   /** The Run-model connector this edge draws. */
@@ -88,6 +98,7 @@ export interface FlowEdgeModel {
 export type FlowBlock =
   | { type: "node"; id: string }
   | { type: "sequence"; items: FlowBlock[] }
+  | { type: "fan-in"; sides: FlowBlock[]; join: string }
   | { type: "fork"; check: string; sides: FlowBlock[]; join: string }
   /** A node with a short dead end beside it: the Only if and its No. */
   | { type: "aside"; node: string; aside: string };
@@ -115,31 +126,30 @@ const sidePath = (fork: GraphFork, side: GraphSide): JsonPath => {
   }
 };
 
-const sideLabel = (side: GraphSide, branchCount: number): string => {
+const sideCaption = (side: GraphSide) => {
   switch (side.kind) {
-    case "then": {
-      return "Yes";
+    case "then":
+    case "pass": {
+      return { label: "Yes" };
     }
-    case "else": {
-      return "No";
+    case "else":
+    case "skip": {
+      return { label: "No" };
     }
     case "default": {
-      return "Otherwise";
+      return { label: "Otherwise" };
     }
     case "branch": {
-      return branchCount > 1 ? `Choice ${side.index + 1}` : "Matches";
-    }
-    case "pass": {
-      return "Yes";
-    }
-    case "skip": {
-      return "No";
+      return { branch: { condition: side.condition, path: side.path } };
     }
     default: {
-      return "";
+      return {};
     }
   }
 };
+
+export const startNodeId = (triggerId: string, triggerCount: number) =>
+  triggerCount > 1 ? `${graphStartId}/trigger/${triggerId}` : graphStartId;
 
 /**
  * Flatten the existing graph model into canvas nodes and edges. Every fork
@@ -153,10 +163,10 @@ export const describeFlow = (
   const nodes: FlowNodeModel[] = [];
   const edges: FlowEdgeModel[] = [];
   const kinds = new Map<string, FlowNodeData["kind"]>();
-  const add = (id: string, data: FlowNodeData): FlowBlock => {
+  const add = (id: string, data: FlowNodeData) => {
     nodes.push({ id, data });
     kinds.set(id, data.kind);
-    return { type: "node", id };
+    return { type: "node", id } as const;
   };
   const edge = (
     source: string,
@@ -173,19 +183,18 @@ export const describeFlow = (
   };
 
   /** One incoming connection still waiting for its target. */
-  interface Pending {
+  interface Pending extends Pick<FlowEdgeModel, "label" | "branch"> {
     source: string;
-    label?: string;
     /** The connector this line carries; by default, the line into its target. */
     run?: FlowEdgeRun;
   }
 
-  const connect = (pending: Pending, target: string, insert?: InsertPoint) =>
-    edge(pending.source, target, {
-      insert,
-      run: pending.run ?? { into: target },
-      ...(pending.label ? { label: pending.label } : {}),
-    });
+  const connect = (
+    { source, run, ...caption }: Pending,
+    target: string,
+    insert?: InsertPoint
+  ) =>
+    edge(source, target, { insert, run: run ?? { into: target }, ...caption });
 
   const fork = (
     item: GraphFork,
@@ -216,14 +225,14 @@ export const describeFlow = (
     add(item.id, { kind: "check", path: check.path, step: check.step });
     connect(incoming, item.id, insert);
     const join = `${item.id}/join`;
-    const branches = item.sides.filter((side) => side.kind === "branch").length;
     const sides: FlowBlock[] = [];
     const exits: { pending: Pending; insert?: InsertPoint }[] = [];
     for (const side of item.sides) {
       const path = sidePath(item, side);
-      const into: Pending = {
+      const caption = sideCaption(side);
+      const into = {
         source: item.id,
-        label: sideLabel(side, branches),
+        ...caption,
         run: { side: side.id },
       };
       if (side.sequence.length === 0) {
@@ -232,9 +241,9 @@ export const describeFlow = (
         sides.push(add(noop, { kind: "noop", insert: first, side: side.kind }));
         // The card is its own `+`; the line keeps the insert only as a drop target.
         edge(into.source, noop, {
-          run: { side: side.id },
+          ...caption,
+          run: into.run,
           insert: first,
-          label: into.label,
           quietPlus: true,
         });
         exits.push({ pending: { source: noop, run: { exit: side.id } } });
@@ -289,8 +298,34 @@ export const describeFlow = (
   };
 
   const graph = describeAutomationGraph(definition);
-  const root: FlowBlock[] = [add(graphStartId, { kind: "start", definition })];
-  let pending: Pending = { source: graphStartId };
+  const root: FlowBlock[] = [];
+  const { triggers } = definition;
+  let pending: Pending;
+  if (triggers.length > 1) {
+    const join = `${graphStartId}/join`;
+    // The graph has one Start followed by admission, the first Step or End.
+    // Each incoming line shares that connector; its source identifies the Trigger.
+    const run = { into: graph.sequence[1].id };
+    const sides = triggers.map((trigger) => {
+      const id = startNodeId(trigger.id, triggers.length);
+      return add(id, { kind: "start", definition, trigger });
+    });
+    add(join, { kind: "join" });
+    for (const side of sides) {
+      edge(side.id, join, { run });
+    }
+    root.push({ type: "fan-in", sides, join });
+    pending = { source: join };
+  } else {
+    root.push(
+      add(graphStartId, {
+        kind: "start",
+        definition,
+        ...(triggers.length ? { trigger: triggers[0] } : {}),
+      })
+    );
+    pending = { source: graphStartId };
+  }
   const steps: GraphItem[] = [];
   for (const item of graph.sequence) {
     if (item.type === "fork" && item.check.type === "admission") {

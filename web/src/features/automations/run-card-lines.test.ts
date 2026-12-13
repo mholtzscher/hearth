@@ -117,7 +117,7 @@ const sayExecution = (
       facts,
       execution,
       snapshot,
-      () => step ?? snapshot.steps[0],
+      (id) => step ?? snapshot.steps.find((item) => item.id === id),
       now,
       zone
     )
@@ -147,22 +147,33 @@ const chooseEvaluations = (cold: "true" | "false") => [
 ];
 
 describe(executionCardLine, () => {
-  it.each<[string, AutomationStepExecution]>([
+  it.each<[string, AutomationStepExecution, string]>([
     [
       "a confirmed Command",
       row({ evidence: { command_id: "c", command_outcome: "satisfied" } }),
+      "Command confirmed by device report",
     ],
     [
       "a Command sent without confirmation by design",
       row({ evidence: { command_id: "c", command_outcome: "dispatched" } }),
+      "Command sent · unconfirmed",
     ],
-    ["a finished wait", row({ kind: "delay", step_id: "wait" })],
+    [
+      "a finished wait",
+      row({
+        kind: "delay",
+        step_id: "wait",
+        completed_at: "2026-11-09T10:08:00Z",
+      }),
+      "Waited 10 minutes",
+    ],
     [
       "an accepted notification",
       row({
         kind: "notification",
         evidence: { attempt_id: "n", outcome: "accepted" },
       }),
+      "Message accepted · delivery unknown",
     ],
     [
       "a Function that succeeded",
@@ -175,24 +186,63 @@ describe(executionCardLine, () => {
           output: {},
         },
       }),
+      "Function succeeded",
     ],
-    ["variables set", row({ kind: "set_variables", evidence: { values: {} } })],
     [
-      "a State read",
+      "variables set",
+      row({ kind: "set_variables", evidence: { values: { a: 1, b: 2 } } }),
+      "Set 2 variables",
+    ],
+    [
+      "a State read with a null fallback",
       row({
         kind: "read_state",
         evidence: {
           read_at: started,
-          output: 1,
-          observation: { observation_id: "o", observed_at: started },
+          output: null,
+          unusable_reason: "state_missing",
         },
       }),
+      "No usable reading",
     ],
     [
       "a child Run that finished",
       row({ kind: "sub_automation", evidence: { child_run_id: "arn" } }),
+      "Its Run finished",
     ],
-  ])("adds nothing for %s", (_, execution) => {
+  ])("shows evidence for %s", (_, execution, words) => {
+    expect(sayExecution(execution)).toStrictEqual(["ok", words]);
+  });
+
+  it("shows the recorded reading in household units", () => {
+    expect(
+      sayExecution(
+        row({
+          kind: "read_state",
+          evidence: {
+            read_at: started,
+            output: 3000,
+            observation: { observation_id: "o", observed_at: started },
+          },
+        }),
+        {
+          id: "act",
+          kind: "read_state",
+          entity_id: "outside",
+          value_pointer: "",
+        }
+      )
+    ).toStrictEqual(["ok", "Outdoor temperature was 3 °C"]);
+  });
+
+  it.each<[string, AutomationStepExecution]>([
+    ["a reserved Command ID", row({ evidence: { command_id: "c" } })],
+    [
+      "a notification attempt without an outcome",
+      row({ kind: "notification", evidence: { attempt_id: "n" } }),
+    ],
+    ["a wait missing from the snapshot", row({ kind: "delay" })],
+  ])("does not infer an outcome from %s", (_, execution) => {
     expect(sayExecution(execution)).toBeUndefined();
   });
 

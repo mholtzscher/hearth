@@ -325,7 +325,7 @@ export const AutomationCreatePreview: Story = {
     ).toBeVisible();
     // The proposal draws as a flow preview, its cards named in household words.
     await expect(
-      await log.findByRole("article", { name: /^Message: Tell Household/u })
+      await log.findByRole("article", { name: /^Message: Household,/u })
     ).toBeInTheDocument();
     await expect(
       await log.findByRole("article", { name: /^Action: .*Office plug/u })
@@ -354,7 +354,7 @@ export const AutomationReplacePreview: Story = {
     ).toBeVisible();
     // The proposal draws as a flow preview, its cards named in household words.
     await expect(
-      await log.findByRole("article", { name: /^Message: Tell Household/u })
+      await log.findByRole("article", { name: /^Message: Household,/u })
     ).toBeInTheDocument();
     await expect(
       await log.findByRole("article", { name: /^Action: .*Office plug/u })
@@ -380,7 +380,7 @@ export const AutomationReferencePreview: Story = {
     ).toBeVisible();
     // The proposal draws as a flow preview, its cards named in household words.
     await expect(
-      await log.findByRole("article", { name: /^Message: Tell Household/u })
+      await log.findByRole("article", { name: /^Message: Household,/u })
     ).toBeInTheDocument();
     await expect(
       await log.findByRole("article", { name: /^Action: .*Office plug/u })
