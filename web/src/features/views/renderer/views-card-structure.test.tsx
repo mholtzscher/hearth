@@ -135,10 +135,14 @@ describe("view card structure", () => {
     const toggle = within(card).getByRole("button", { name: "Source" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    const details = within(
-      screen.getByRole("dialog", { name: "Reading details" })
-    );
+    const panel = await screen.findByRole("dialog", {
+      name: "Reading details",
+    });
+    expect({
+      expanded: toggle.getAttribute("aria-expanded"),
+      controls: toggle.getAttribute("aria-controls"),
+    }).toStrictEqual({ expanded: "true", controls: panel.id });
+    const details = within(panel);
     expect(
       details.getByRole("link", { name: "Temperature" }).getAttribute("href")
     ).toBe(`/entities/${id}`);

@@ -1,5 +1,6 @@
-import { Slot } from "radix-ui";
-import * as React from "react";
+import { renderElement } from "@ui-sdk/react/primitive";
+import type { RenderProp } from "@ui-sdk/react/primitive";
+import type { ComponentProps } from "react";
 
 import { cn } from "../lib/utils.ts";
 
@@ -11,27 +12,27 @@ import { cn } from "../lib/utils.ts";
 const Card = ({
   className,
   size = "default",
-  asChild = false,
+  render,
   ...props
-}: React.ComponentProps<"div"> & {
+}: ComponentProps<"div"> & {
   /** `compact` is the denser Development card: 12px padding and 14px text. */
   size?: "default" | "compact";
-  /** Render the child element, such as an `article` or `section`, as the card. */
-  asChild?: boolean;
-}) => {
-  const Comp = asChild ? Slot.Root : "div";
-  return (
-    <Comp
-      data-slot="card"
-      data-size={size}
-      className={cn(
+  /** Replace the default div with an article, section, or fieldset. */
+  render?: RenderProp;
+}) =>
+  renderElement(
+    "div",
+    {
+      "data-slot": "card",
+      "data-size": size,
+      className: cn(
         "rounded-card border-border bg-card text-card-foreground min-w-0 border",
         size === "compact" ? "text-label p-3" : "p-[18px]",
         className
-      )}
-      {...props}
-    />
+      ),
+      ...props,
+    },
+    render
   );
-};
 
 export { Card };

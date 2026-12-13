@@ -3,6 +3,7 @@ import { expect } from "storybook/test";
 
 import { Input } from "./input";
 import { Label } from "./label";
+import { Switch } from "./switch";
 
 const meta = {
   title: "Components/Label",
@@ -21,9 +22,25 @@ type Story = StoryObj<typeof meta>;
 
 export const NamesItsInput: Story = {
   play: async ({ canvas, userEvent }) => {
-    await userEvent.click(canvas.getByText("Dashboard name"));
-    await expect(
-      canvas.getByRole("textbox", { name: "Dashboard name" })
-    ).toHaveFocus();
+    const label = canvas.getByText<HTMLLabelElement>("Dashboard name");
+    const input = canvas.getByRole("textbox", { name: "Dashboard name" });
+    await expect(label.control).toBe(input);
+    await userEvent.click(label);
+    await expect(input).toHaveFocus();
+  },
+};
+
+export const TogglesItsSwitch: Story = {
+  args: { htmlFor: "automatic-runs", children: "Automatic Runs" },
+  render: (args) => (
+    <div className="flex items-center gap-2">
+      <Switch id="automatic-runs" />
+      <Label {...args} htmlFor={args.htmlFor} />
+    </div>
+  ),
+  play: async ({ canvas, userEvent }) => {
+    const control = canvas.getByRole("switch", { name: "Automatic Runs" });
+    await userEvent.click(canvas.getByText("Automatic Runs"));
+    await expect(control).toHaveAttribute("aria-checked", "true");
   },
 };

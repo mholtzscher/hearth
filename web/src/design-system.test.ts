@@ -8,18 +8,11 @@ import { cn, RADIUS_TOKENS, TEXT_TOKENS } from "./lib/utils.ts";
 
 /**
  * Keep the dashboard on one design system (CODING_STANDARDS.md, Dashboard design
- * system). Only the specialized LightColorPicker inputs
- * remain outside the low-level field components. Lower a count if an exception
- * disappears; never raise one.
+ * system). Lower a count if an exception disappears; never raise one.
  */
 
 /** Selectors that contain a class, by stylesheet. A stylesheet that is not listed may hold none. */
 const CLASS_SELECTORS: Record<string, number> = {};
-
-/** Raw <select>, <textarea>, and <input> elements outside field wrappers, by directory. */
-const RAW_CONTROLS: Record<string, number> = {
-  "src/features": 4,
-};
 
 /**
  * Bordered, card-radius surfaces outside components, by file. The composer, a
@@ -30,9 +23,6 @@ const HAND_ROLLED_CARDS: Record<string, number> = {
   "src/features/conversation/messages.tsx": 1,
   "src/features/views/renderer/view-renderer.tsx": 1,
 };
-
-/** Files outside the low-level wrappers that import radix-ui. */
-const RADIX_IMPORTS: string[] = [];
 
 /**
  * Pixel and rem text sizes off the type scale, by file (DESIGN.md, Typography).
@@ -81,11 +71,9 @@ const NUMERIC_SPACING: Record<string, string[]> = {
 
 /**
  * Durations, delays, and curves outside the motion tokens, by file (DESIGN.md,
- * Motion). The wind arrow and the cover drawing track physical motion. The rest
- * move onto the tokens as their components adopt the motion patterns.
+ * Motion). The wind arrow and the cover drawing track physical motion.
  */
 const ARBITRARY_MOTION: Record<string, string[]> = {
-  "src/components/switch.tsx": ["duration-[160ms]", "duration-[160ms]"],
   "src/features/views/cards/cover/cover-diagram.tsx": ["duration-[900ms]"],
   "src/features/views/cards/wind/wind.tsx": ["duration-[600ms]"],
 };
@@ -95,23 +83,6 @@ const NARROW_TEXT_OWNERS = [
   "src/features/views/cards/cover/cover.tsx",
   "src/features/views/cards/reading.tsx",
 ];
-
-const RAW_CONTROL_WRAPPERS = new Set([
-  "src/components/input.tsx",
-  "src/components/native-select.tsx",
-  "src/components/textarea.tsx",
-]);
-const RADIX_WRAPPERS = new Set([
-  "src/components/accordion.tsx",
-  "src/components/badge.tsx",
-  "src/components/button.tsx",
-  "src/components/card.tsx",
-  "src/components/dialog.tsx",
-  "src/components/label.tsx",
-  "src/components/popover.tsx",
-  "src/components/separator.tsx",
-  "src/components/switch.tsx",
-]);
 
 const web = path.resolve(import.meta.dirname, "..");
 
@@ -232,29 +203,6 @@ const strongStatusTints = (source: string): string[] =>
     })
   );
 
-const isWrapper = (file: string, rule: "raw-control" | "radix"): boolean =>
-  (rule === "raw-control" ? RAW_CONTROL_WRAPPERS : RADIX_WRAPPERS).has(file);
-
-describe("design system wrapper classification", () => {
-  it.each([
-    ["src/components/input.tsx", true, false],
-    ["src/components/native-select.tsx", true, false],
-    ["src/components/textarea.tsx", true, false],
-    ["src/components/dialog.tsx", false, true],
-    ["src/components/badge.tsx", false, true],
-    ["src/components/raw-json.tsx", false, false],
-    ["src/components/decision-dialog.tsx", false, false],
-    ["src/features/views/controls/light-color-picker.tsx", false, false],
-    ["src/components/nested/input.tsx", false, false],
-  ] as const)(
-    "classifies %s by its exact file and rule",
-    (file, rawControl, radix) => {
-      expect(isWrapper(file, "raw-control")).toBe(rawControl);
-      expect(isWrapper(file, "radix")).toBe(radix);
-    }
-  );
-});
-
 describe("countClassSelectors", () => {
   it("allows snapshot classes without allowing element classes", () => {
     expect(
@@ -345,28 +293,11 @@ describe("design system limits", () => {
     ).toStrictEqual(CLASS_SELECTORS);
   });
 
-  it("holds raw form controls outside field wrappers to their limit", () => {
-    const measured: Record<string, number> = {};
-    for (const file of applicationSource()) {
-      if (isWrapper(file, "raw-control")) {
-        continue;
-      }
-      const count =
-        read(file).match(/<(?<tag>select|textarea|input)(?=[\s/>])/gu)
-          ?.length ?? 0;
-      if (count === 0) {
-        continue;
-      }
-      const segments = file.split("/");
-      // src/features/views/... counts under src/features; src/app.tsx counts under src.
-      const directory =
-        segments.length > 2 ? segments.slice(0, 2).join("/") : segments[0];
-      measured[directory] = (measured[directory] ?? 0) + count;
-    }
-    expect(
-      measured,
-      "Use the field and select components in components. If a count fell, lower its limit to match."
-    ).toStrictEqual(RAW_CONTROLS);
+  it("keeps raw form controls out of application source", () => {
+    const rawControls = applicationSource().filter((file) =>
+      /<(?:select|textarea|input)(?=[\s/>])/u.test(read(file))
+    );
+    expect(rawControls, "Use shared Hearth field controls.").toStrictEqual([]);
   });
 
   it("holds hand-rolled card surfaces to their limit", () => {
@@ -390,17 +321,6 @@ describe("design system limits", () => {
       strong,
       "Status text drops below 4.5:1 on a stronger tint of its own color. Show hover with a border instead."
     ).toStrictEqual([]);
-  });
-
-  it("keeps radix-ui imports inside low-level wrappers", () => {
-    const measured = applicationSource().filter(
-      (file) =>
-        !isWrapper(file, "radix") && /from\s+["']radix-ui["']/u.test(read(file))
-    );
-    expect(
-      measured,
-      "Import the wrapper from components instead of radix-ui. If a file stopped importing it, remove it from the list."
-    ).toStrictEqual(RADIX_IMPORTS);
   });
 });
 

@@ -1,10 +1,10 @@
 import type { z } from "zod";
 
 import { Button } from "../../../../components/button";
-import { NativeSelect } from "../../../../components/native-select";
+import { Select } from "../../../../components/select";
 import { readingBindingSchema } from "../../bindings/schema";
 import { stateFields } from "../../bindings/state-fields";
-import { EditorLabel } from "../../editor/editor-label";
+import { EditorField } from "../../editor/editor-label";
 import { FieldSelect } from "../../editor/field-select";
 import { TextField } from "../../editor/text-field";
 import { WordsEditor } from "../state/editor";
@@ -94,16 +94,22 @@ export const ReadingListEditor = ({
           </Button>
         </fieldset>
       ))}
-      <EditorLabel>
-        Add reading
-        <NativeSelect
+      <EditorField label="Add reading">
+        <Select
           size="auto"
           value=""
           disabled={value.rows.length >= MAX_LIST_ROWS}
-          onChange={(event) => {
-            const choice = choices.find(
-              (candidate) => candidate.id === event.target.value
-            );
+          options={[
+            { value: "", label: "Choose an Entity…" },
+            ...choices
+              .filter((choice) => stateFields[choice.type])
+              .map((choice) => ({
+                value: choice.id,
+                label: choice.name,
+              })),
+          ]}
+          onValueChange={(next) => {
+            const choice = choices.find((candidate) => candidate.id === next);
             if (!choice) {
               return;
             }
@@ -116,17 +122,8 @@ export const ReadingListEditor = ({
             });
             onChange({ ...value, rows: [...value.rows, { source }] });
           }}
-        >
-          <option value="">Choose an Entity…</option>
-          {choices
-            .filter((choice) => stateFields[choice.type])
-            .map((choice) => (
-              <option key={choice.id} value={choice.id}>
-                {choice.name}
-              </option>
-            ))}
-        </NativeSelect>
-      </EditorLabel>
+        />
+      </EditorField>
     </>
   );
 };

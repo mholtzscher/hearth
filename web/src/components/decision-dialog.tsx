@@ -1,44 +1,49 @@
-import { useState } from "react";
+import {
+  AlertDialog,
+  AlertDialogBackdrop,
+  AlertDialogClose as DecisionDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from "@ui-sdk/react/alert-dialog";
 import type { ReactNode } from "react";
 
-import { Dialog as SharedDialog, DialogContent, DialogTitle } from "./dialog";
+import { centeredDialog, dialogBackdrop } from "./dialog";
 
-/** Programmatic decisions restore focus to the control that opened them. */
-export const DecisionDialog = ({
+const DecisionDialogDescription = ({ children }: { children: ReactNode }) => (
+  <AlertDialogDescription className="text-muted-foreground mt-[14px] mb-5">
+    {children}
+  </AlertDialogDescription>
+);
+
+const DecisionDialog = ({
   title,
   onClose,
+  pending = false,
   children,
 }: {
   title: string;
   onClose: () => void;
+  pending?: boolean;
   children: ReactNode;
-}) => {
-  const [returnFocus, setReturnFocus] = useState(() =>
-    document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null
-  );
-  return (
-    <SharedDialog
-      open
-      onOpenChange={(open) => {
-        if (!open) {
-          onClose();
-        }
-      }}
-    >
-      <DialogContent
-        aria-describedby={undefined}
-        onPointerDownOutside={(event) => event.preventDefault()}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          returnFocus?.focus();
-          setReturnFocus(null);
-        }}
-      >
-        <DialogTitle>{title}</DialogTitle>
-        {children}
-      </DialogContent>
-    </SharedDialog>
-  );
-};
+}) => (
+  <AlertDialog
+    open
+    dismissible={!pending}
+    onOpenChange={(open, details) => {
+      if (pending) {
+        details.cancel();
+      } else if (!open) {
+        onClose();
+      }
+    }}
+  >
+    <AlertDialogBackdrop className={dialogBackdrop} />
+    <AlertDialogContent className={centeredDialog}>
+      <AlertDialogTitle className="text-title">{title}</AlertDialogTitle>
+      {children}
+    </AlertDialogContent>
+  </AlertDialog>
+);
+
+export { DecisionDialog, DecisionDialogCancel, DecisionDialogDescription };

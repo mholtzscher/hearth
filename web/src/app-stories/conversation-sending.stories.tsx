@@ -312,12 +312,11 @@ export const MotionReplyContinuity: ApplicationStory = {
     await waitFor(() => expect(prompt).toBeEnabled());
     await expect(await canvas.findByText(sentReply)).toBeVisible();
 
-    const [summary] = canvas
-      .getAllByText("Used 1 tool", { exact: true })
+    const [disclosure] = canvas
+      .getAllByRole("button", { name: "Used 1 tool" })
       .slice(-1);
-    const disclosure = summary.closest("details");
-    await userEvent.click(summary);
-    await expect(disclosure).toHaveAttribute("open");
+    await userEvent.click(disclosure);
+    await expect(disclosure).toHaveAttribute("aria-expanded", "true");
     await sendAndWaitForHistory(context, async () => {
       await userEvent.click(prompt);
       await userEvent.paste("Check the hallway too.");
@@ -328,6 +327,6 @@ export const MotionReplyContinuity: ApplicationStory = {
     await waitFor(() => expect(prompt).toBeEnabled());
     await expect(canvas.getByText("Check the hallway too.")).toBeVisible();
     await expect(disclosure).toBeInTheDocument();
-    await expect(disclosure).toHaveAttribute("open");
+    await expect(disclosure).toHaveAttribute("aria-expanded", "true");
   },
 };

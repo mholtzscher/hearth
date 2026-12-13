@@ -1,4 +1,3 @@
-import { useAuiState } from "@assistant-ui/react";
 import {
   createContext,
   useContext,
@@ -22,9 +21,8 @@ interface ArrivalTracker {
 const ArrivalContext = createContext<ArrivalTracker>({ arrives: () => false });
 
 /**
- * The Quiet Load Rule: the history a conversation opens with stays still. The
- * thread settles once its history has loaded and the rendered thread has caught
- * up with it. After that, a message arrives only at a position the thread has
+ * The Quiet Load Rule: the history a conversation opens with stays still.
+ * After that, a message arrives only at a position the thread has
  * not shown before, so a queued prompt that is sent, or a live reply replaced
  * by its stored copy, does not arrive twice.
  */
@@ -35,23 +33,22 @@ export const ArrivalProvider = ({
   children,
 }: {
   threadKey: string;
-  /** The conversation's own loading state; the rendered thread can lag it. */
+  /** Whether the conversation is loading history. */
   historyLoading: boolean;
   /** How many messages the conversation holds. */
   messageCount: number;
   children: ReactNode;
 }) => {
-  const count = useAuiState((state) => state.thread.messages.length);
   const shown = useRef({ key: threadKey, settled: false, last: -1 });
   useLayoutEffect(() => {
     if (shown.current.key !== threadKey) {
       shown.current = { key: threadKey, settled: false, last: -1 };
     }
-    if (!historyLoading && count === messageCount) {
+    if (!historyLoading) {
       shown.current.settled = true;
     }
-    shown.current.last = Math.max(shown.current.last, count - 1);
-  }, [count, historyLoading, messageCount, threadKey]);
+    shown.current.last = Math.max(shown.current.last, messageCount - 1);
+  }, [historyLoading, messageCount, threadKey]);
   const tracker = useMemo<ArrivalTracker>(
     () => ({
       arrives: (index) =>
@@ -69,9 +66,8 @@ export const ArrivalProvider = ({
 };
 
 /** Whether this message arrives; the tracker is stable, so the answer holds for the mounted message. */
-export const useMessageArrival = (): boolean => {
+export const useMessageArrival = (index: number): boolean => {
   const { arrives } = useContext(ArrivalContext);
-  const index = useAuiState((state) => state.message.index);
   return useMemo(() => arrives(index), [arrives, index]);
 };
 

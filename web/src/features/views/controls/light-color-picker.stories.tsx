@@ -2,8 +2,9 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
 import { useState } from "react";
 import type { ComponentProps } from "react";
-import { expect, fn, within } from "storybook/test";
+import { expect, fireEvent, fn, waitFor, within } from "storybook/test";
 
+import { withPendingCommand } from "../../../../.storybook/command-gate";
 import {
   entityId,
   fixtureEntity,
@@ -84,6 +85,14 @@ export const Open: Story = {
     await expect(body.getByRole("textbox", { name: "Hex" })).toHaveValue(
       "#5CADFF"
     );
+    await expect(body.getByText("Preview #5CADFF")).toBeVisible();
+    await expect(body.getByRole("slider", { name: "Hue" })).toHaveAttribute(
+      "aria-valuetext",
+      "210°"
+    );
+    await expect(
+      body.getByRole("slider", { name: "Saturation" })
+    ).toHaveAttribute("aria-valuetext", "64 %");
     await expect(args.onOpenChange).toHaveBeenLastCalledWith(true);
   },
 };
@@ -139,15 +148,60 @@ export const FirstObservation: Story = {
 };
 export const PhoneSheet: Story = {
   globals: { viewport: { value: "phone", isRotated: false } },
-  play: async ({ canvas, canvasElement, userEvent }) => {
+  play: async ({ canvas, canvasElement, userEvent, msw }) => {
     await userEvent.click(
       canvas.getByRole("button", { name: /Adjust color/u })
     );
-    await expect(
-      await within(canvasElement.ownerDocument.body).findByRole("dialog", {
-        name: "Light color",
-      })
-    ).toBeVisible();
+    const sheet = await canvas.findByRole("dialog", { name: "Light color" });
+    await expect(sheet).toBeVisible();
+    await expect(sheet).toHaveAttribute("data-presentation", "sheet");
+    await expect(sheet).toHaveAttribute("aria-modal", "true");
+    const picker = within(sheet);
+    const slider = picker.getByRole("slider", { name: "Saturation" });
+    const track = slider.closest('[data-slot="slider-track"]');
+    if (!track) {
+      throw new Error("Missing saturation track");
+    }
+    await withPendingCommand(
+      msw,
+      entityId(12),
+      { operation: "set", parameters: { hue: 210, saturation: 0 } },
+      {
+        pending: async () => {
+          const { left, top, width, height } = track.getBoundingClientRect();
+          const touch = {
+            pointerType: "touch",
+            pointerId: 2,
+            isPrimary: true,
+            button: 0,
+            buttons: 1,
+            clientY: top + height / 2,
+          };
+          await fireEvent.pointerDown(track, {
+            ...touch,
+            clientX: left + width / 2,
+          });
+          await fireEvent.pointerMove(track, { ...touch, clientX: left });
+          await expect(
+            await picker.findByText("Preview #FFFFFF")
+          ).toBeVisible();
+          await expect(picker.getByText("#5CADFF")).toBeVisible();
+          await fireEvent.pointerUp(track, {
+            ...touch,
+            buttons: 0,
+            clientX: left,
+          });
+          await expect(
+            await picker.findByText("Setting color to #FFFFFF…")
+          ).toBeVisible();
+        },
+        settled: async () => {
+          await expect(await picker.findByText("#FFFFFF")).toBeVisible();
+          await expect(slider).toHaveAttribute("aria-valuetext", "0 %");
+          await expect(sheet).toBeVisible();
+        },
+      }
+    );
     await expectNoHorizontalOverflow(canvasElement);
   },
 };
@@ -163,15 +217,17 @@ const desktopDismissal: NonNullable<Story["play"]> = async ({
     await body.findByRole("dialog", { name: "Light color" })
   ).toBeVisible();
   await userEvent.keyboard("{Escape}");
-  await expect(
-    body.queryByRole("dialog", { name: "Light color" })
-  ).not.toBeInTheDocument();
-  await expect(trigger).toHaveFocus();
+  await waitFor(() =>
+    expect(
+      body.queryByRole("dialog", { name: "Light color" })
+    ).not.toBeInTheDocument()
+  );
+  await waitFor(() => expect(trigger).toHaveFocus());
   await userEvent.click(trigger);
   await userEvent.click(
     await body.findByRole("button", { name: "Close color picker" })
   );
-  await expect(trigger).toHaveFocus();
+  await waitFor(() => expect(trigger).toHaveFocus());
 };
 
 export const DesktopDismissal: Story = {

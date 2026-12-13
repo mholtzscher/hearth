@@ -15,6 +15,7 @@ import {
   RouterProvider,
 } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Mock } from "vitest";
 
 import { setBaseUrl } from "../../api/client";
 import { HearthQueryProvider } from "../../api/query-provider";
@@ -377,6 +378,44 @@ const DraftRaceHarness = () => {
   );
 };
 
+const expectPendingAction = (button: HTMLElement) => {
+  expect(button.getAttribute("aria-busy")).toBe("true");
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  expect(button).toHaveProperty("disabled", false);
+  expect(button.tabIndex).toBe(-1);
+  expect(document.activeElement).toBe(button);
+};
+
+const findConflictingCopyAction = async () => {
+  await expect(screen.findByText(/changed elsewhere/u)).resolves.toBeTruthy();
+  expect(screen.getByLabelText("Dashboard title")).toHaveProperty(
+    "value",
+    "My draft"
+  );
+  return within(screen.getByRole("alert")).getByRole("button", {
+    name: "Save as new",
+  });
+};
+
+const expectCopyRetry = async (button: HTMLElement) => {
+  await screen.findByText(/saved dashboard no longer exists/u);
+  expect(screen.queryByText(/changed elsewhere/u)).toBeNull();
+  expect(document.activeElement).toBe(button);
+  expect(button.getAttribute("aria-busy")).not.toBe("true");
+};
+
+const expectDashboardCopySaved = async (fetcher: Mock<FetchStub>) => {
+  await waitFor(() =>
+    expect(
+      fetcher.mock.calls.some(
+        ([url, init]) => url === "/v1/dashboards" && init?.method === "POST"
+      )
+    ).toBeTruthy()
+  );
+  await expect(screen.findByText(/revision 1 · Saved/u)).resolves.toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+};
+
 describe("dashboard workspace", () => {
   // jsdom has no layout; browser verification exercises actual viewport scrolling.
   beforeEach(() => {
@@ -414,11 +453,11 @@ describe("dashboard workspace", () => {
     const router = mount("/dashboards/dash-1");
     await expect(screen.findByText("Hello home")).resolves.toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    fireEvent.change(screen.getByLabelText("Dashboard title"), {
+    fireEvent.input(screen.getByLabelText("Dashboard title"), {
       target: { value: "Edited" },
     });
     fireEvent.click(screen.getByText("Library"));
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByText("Keep your changes?")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Stay" }));
     expect(router.state.location.pathname).toBe("/dashboards/dash-1");
@@ -485,7 +524,7 @@ describe("dashboard workspace", () => {
     vi.stubGlobal("fetch", fetcher);
     mount("/conversations/conv-1");
     const input = await screen.findByLabelText("Ask Hearth");
-    fireEvent.change(input, { target: { value: "show temperatures" } });
+    fireEvent.input(input, { target: { value: "show temperatures" } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await expect(screen.findByText("Model failed")).resolves.toBeTruthy();
     await waitFor(() =>
@@ -501,7 +540,71 @@ describe("dashboard workspace", () => {
     ).toHaveLength(1);
   });
 
+  it.each([
+    ["Save changes", "PUT"],
+    ["Save as new", "POST"],
+    ["Reload saved version", "GET"],
+  ])(
+    "keeps %s focused and rejects repeat presses while pending",
+    async (name, method) => {
+      const request = createGate<Response>();
+      const pending = vi.fn<() => Promise<Response>>(() => request.promise);
+      const fetcher = vi.fn<FetchStub>((input, init) => {
+        const path = String(input);
+        if (path.startsWith("/v1/entities")) {
+          return json({ items: [] });
+        }
+        if (method === "GET" && init?.method === "PUT") {
+          return json({ title: "Conflict", detail: "Changed" }, 409);
+        }
+        if (
+          (init?.method ?? "GET") === method &&
+          path.startsWith("/v1/dashboards")
+        ) {
+          return pending();
+        }
+        throw new Error(`Unexpected request ${path}`);
+      });
+      fetcher.mockReturnValueOnce(json(dashboard));
+      vi.stubGlobal("fetch", fetcher);
+      mount("/dashboards/dash-1");
+      await screen.findByText("Hello home");
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      const title = screen.getByLabelText("Dashboard title");
+      fireEvent.input(title, { target: { value: "My draft" } });
+      if (method === "GET") {
+        fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+        await screen.findByText(/changed elsewhere/u);
+      }
+      const button = screen.getByRole("button", { name });
+      button.focus();
+      fireEvent.click(button);
+      await waitFor(() => expect(pending).toHaveBeenCalledOnce());
+      expectPendingAction(button);
+      expect(title.matches(":disabled")).toBeTruthy();
+      fireEvent.click(button);
+      await act(() => {
+        request.resolve(json({ ...dashboard, revision: 2 }));
+      });
+      expect(pending).toHaveBeenCalledOnce();
+      await screen.findByText(/revision 2/u);
+      expect(
+        screen.getByLabelText("Dashboard title").matches(":disabled")
+      ).toBeFalsy();
+    }
+  );
+
   it("keeps a conflicting draft and allows saving it as a new dashboard", async () => {
+    const copy = createGate<Response>();
+    const saveCopy = vi
+      .fn<(body: string) => Response | Promise<Response>>((body) =>
+        json({
+          ...dashboard,
+          id: "dash-2",
+          definition: JSON.parse(body).definition,
+        })
+      )
+      .mockReturnValueOnce(copy.promise);
     const fetcher = vi.fn<FetchStub>((input, init) => {
       const path = String(input);
       if (path === "/v1/dashboards/dash-1" && init?.method === "PUT") {
@@ -511,11 +614,7 @@ describe("dashboard workspace", () => {
         return json(dashboard);
       }
       if (path === "/v1/dashboards" && init?.method === "POST") {
-        return json({
-          ...dashboard,
-          id: "dash-2",
-          definition: JSON.parse(String(init.body)).definition,
-        });
+        return saveCopy(String(init.body));
       }
       if (path.startsWith("/v1/entities")) {
         return json({ items: [] });
@@ -526,25 +625,25 @@ describe("dashboard workspace", () => {
     mount("/dashboards/dash-1");
     await screen.findByText("Hello home");
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    fireEvent.change(screen.getByLabelText("Dashboard title"), {
+    fireEvent.input(screen.getByLabelText("Dashboard title"), {
       target: { value: "My draft" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await expect(screen.findByText(/changed elsewhere/u)).resolves.toBeTruthy();
-    expect(
-      (screen.getByLabelText("Dashboard title") as HTMLInputElement).value
-    ).toBe("My draft");
-    fireEvent.click(screen.getAllByRole("button", { name: "Save as new" })[0]);
-    await waitFor(() =>
-      expect(
-        fetcher.mock.calls.some(
-          ([url, init]) => url === "/v1/dashboards" && init?.method === "POST"
-        )
-      ).toBeTruthy()
-    );
-    await expect(
-      screen.findByText(/revision 1 · Saved/u)
-    ).resolves.toBeTruthy();
+    const button = await findConflictingCopyAction();
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(saveCopy).toHaveBeenCalledOnce());
+    expect(screen.getByText(/changed elsewhere/u)).toBeTruthy();
+    expectPendingAction(button);
+    fireEvent.click(button);
+    await act(() => {
+      copy.resolve(json({ title: "Not found" }, 404));
+    });
+    expect(saveCopy).toHaveBeenCalledOnce();
+    await expectCopyRetry(button);
+    fireEvent.click(button);
+    await expectDashboardCopySaved(fetcher);
+    expect(saveCopy).toHaveBeenCalledTimes(2);
   });
 
   it.each([1, 2])(
@@ -554,7 +653,7 @@ describe("dashboard workspace", () => {
       mount("/conversations/conv-1");
       const input = await screen.findByLabelText("Ask Hearth");
       await waitFor(() => expect(input).not.toHaveProperty("disabled", true));
-      fireEvent.change(input, { target: { value: "make a view" } });
+      fireEvent.input(input, { target: { value: "make a view" } });
       fireEvent.click(screen.getByRole("button", { name: "Send message" }));
       const log = within(screen.getByRole("log"));
       const streamed = streamedViews(count);
@@ -586,7 +685,7 @@ describe("dashboard workspace", () => {
       mount("/conversations/conv-1");
       const input = await screen.findByLabelText("Ask Hearth");
       await waitFor(() => expect(input).not.toHaveProperty("disabled", true));
-      fireEvent.change(input, { target: { value: "make a view" } });
+      fireEvent.input(input, { target: { value: "make a view" } });
       fireEvent.click(screen.getByRole("button", { name: "Send message" }));
       const log = within(screen.getByRole("log"));
       await act(() => {
@@ -713,12 +812,12 @@ describe("dashboard workspace", () => {
       await screen.findByRole("button", { name: "Delete Old dashboard" })
     );
     expect(
-      screen.getByRole("dialog", { name: "Remove this dashboard?" })
+      screen.getByRole("alertdialog", { name: "Remove this dashboard?" })
     ).toBeTruthy();
     await act(() => {
       setBaseUrl("http://new-backend");
     });
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
     await expect(
       screen.findByRole("heading", {
         name: "Your first dashboard starts with a question.",
@@ -795,7 +894,7 @@ describe("dashboard workspace", () => {
       screen.getByRole("button", { name: "Ask Hearth to change" })
     );
     const input = await screen.findByLabelText("Ask Hearth");
-    fireEvent.change(input, { target: { value: "make warmer" } });
+    fireEvent.input(input, { target: { value: "make warmer" } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() =>
       expect(sentBody).toStrictEqual({
@@ -872,7 +971,7 @@ describe("dashboard workspace", () => {
     mount("/conversations/conv-1");
     const input = await screen.findByLabelText("Ask Hearth");
     await waitFor(() => expect(input).not.toHaveProperty("disabled", true));
-    fireEvent.change(input, { target: { value: "show view" } });
+    fireEvent.input(input, { target: { value: "show view" } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     // The stream ended without a terminal event and history is unreachable,
     // so the page keeps the streamed view while it follows the turn.
@@ -932,7 +1031,7 @@ describe("dashboard workspace", () => {
     expect(
       fetcher.mock.calls.some(([, init]) => init?.method === "DELETE")
     ).toBeFalsy();
-    const dialog = screen.getByRole("dialog");
+    const dialog = screen.getByRole("alertdialog");
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Delete dashboard" })
     );
@@ -961,7 +1060,7 @@ describe("dashboard workspace", () => {
     fireEvent.click(
       await screen.findByRole("button", { name: "Delete Warm house" })
     );
-    const dialog = within(screen.getByRole("dialog"));
+    const dialog = within(screen.getByRole("alertdialog"));
     const confirm = dialog.getByRole("button", { name: "Delete dashboard" });
     fireEvent.click(confirm);
     await waitFor(() => expect(confirm).toHaveProperty("disabled", true));
@@ -973,7 +1072,7 @@ describe("dashboard workspace", () => {
     fireEvent.keyDown(document.activeElement ?? document.body, {
       key: "Escape",
     });
-    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
     items = [];
     await act(() => {
       deleted.resolve(new Response(null, { status: 204 }));
@@ -1211,7 +1310,7 @@ describe("dashboard workspace", () => {
     fireEvent.click(
       within(chip).getByRole("button", { name: "Close selected view" })
     );
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(screen.queryByRole("region", { name: "View canvas" })).toBeNull();
     expect(screen.queryByRole("group", { name: "Selected view" })).toBeNull();
   });
@@ -1233,7 +1332,7 @@ describe("dashboard workspace", () => {
     mount("/dashboards/dash-1");
     await screen.findByText("Hello home");
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    fireEvent.change(screen.getByLabelText("Dashboard title"), {
+    fireEvent.input(screen.getByLabelText("Dashboard title"), {
       target: { value: "Edited" },
     });
     fireEvent.click(
@@ -1244,7 +1343,7 @@ describe("dashboard workspace", () => {
     fireEvent.click(
       within(chip).getByRole("button", { name: "Close selected view" })
     );
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Stay" }));
     expect(screen.getByRole("group", { name: "Selected view" })).toBeTruthy();
     fireEvent.click(
@@ -1254,7 +1353,7 @@ describe("dashboard workspace", () => {
       )
     );
     fireEvent.click(
-      within(await screen.findByRole("dialog")).getByRole("button", {
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
         name: "Discard",
       })
     );
@@ -1276,7 +1375,7 @@ describe("dashboard workspace", () => {
     mount("/dashboards/dash-1");
     await screen.findByText("Hello home");
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    fireEvent.change(screen.getByLabelText("Dashboard title"), {
+    fireEvent.input(screen.getByLabelText("Dashboard title"), {
       target: { value: "Local edit" },
     });
     const discard = screen.getByRole("button", { name: "Discard changes" });
@@ -1364,7 +1463,7 @@ describe("dashboard workspace", () => {
       fireEvent.click(screen.getByText(action));
       if (action === "Select B") {
         fireEvent.click(
-          within(screen.getByRole("dialog")).getByRole("button", {
+          within(screen.getByRole("alertdialog")).getByRole("button", {
             name: "Discard",
           })
         );
@@ -1526,7 +1625,7 @@ describe("dashboard workspace", () => {
     const router = mount("/conversations/conv-1");
     const input = await screen.findByLabelText("Ask Hearth");
     await waitFor(() => expect(input).not.toHaveProperty("disabled", true));
-    fireEvent.change(input, { target: { value: "old prompt" } });
+    fireEvent.input(input, { target: { value: "old prompt" } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(oldReads).toBe(2));
     await act(async () => {
@@ -1604,7 +1703,7 @@ describe("dashboard workspace", () => {
       screen.getByRole("button", { name: "Ask Hearth to change" })
     );
     const input = await screen.findByLabelText("Ask Hearth");
-    fireEvent.change(input, { target: { value: "Revise this view" } });
+    fireEvent.input(input, { target: { value: "Revise this view" } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() =>
       expect(router.state.location.pathname).toBe(
@@ -1668,7 +1767,7 @@ describe("dashboard workspace", () => {
       screen.getByRole("button", { name: "Ask Hearth to change" })
     );
     const input = await screen.findByLabelText("Ask Hearth");
-    fireEvent.change(input, { target: { value: "Revise this view" } });
+    fireEvent.input(input, { target: { value: "Revise this view" } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() =>
       expect(router.state.location.pathname).toBe("/conversations/conv-live")
@@ -1743,7 +1842,7 @@ describe("dashboard workspace", () => {
     mount("/conversations/conv-1");
     const input = await screen.findByLabelText("Ask Hearth");
     await waitFor(() => expect(input).not.toHaveProperty("disabled", true));
-    fireEvent.change(input, { target: { value: "old backend prompt" } });
+    fireEvent.input(input, { target: { value: "old backend prompt" } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(oldReads).toBe(2));
     await act(() => {

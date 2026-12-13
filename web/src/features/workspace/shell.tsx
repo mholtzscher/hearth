@@ -1,13 +1,6 @@
+import { Drawer, DrawerTrigger } from "@ui-sdk/react/drawer";
 import { MenuIcon, PlusIcon } from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
-import type { RefObject } from "react";
-import { flushSync } from "react-dom";
+import { useState, useSyncExternalStore } from "react";
 import {
   Outlet,
   useLocation,
@@ -71,30 +64,21 @@ const PhoneNavigationBar = ({
   drawerOpen,
   server,
   title,
-  menuButton,
   onNewConversation,
-  onOpenDrawer,
   setBarSlot,
 }: {
   drawerOpen: boolean;
   server: ServerState;
   /** The page name the bar shows when the page puts nothing in its slot. */
   title: string;
-  menuButton: RefObject<HTMLButtonElement | null>;
   onNewConversation: () => void;
-  onOpenDrawer: () => void;
   setBarSlot: (element: HTMLElement | null) => void;
 }) => {
   const serverProblem = server === "not-ready" || server === "unavailable";
   return (
-    <header
-      className="border-border bg-background grid grid-cols-[44px_minmax(0,1fr)_44px] items-center gap-2 border-b px-2 py-1"
-      inert={drawerOpen}
-    >
-      <Button
-        ref={menuButton}
-        variant="ghost"
-        size="icon-touch"
+    <header className="border-border bg-background grid grid-cols-[44px_minmax(0,1fr)_44px] items-center gap-2 border-b px-2 py-1">
+      <DrawerTrigger
+        render={<Button variant="ghost" size="icon-touch" />}
         className={cn(
           "relative aria-expanded:bg-transparent",
           serverProblem &&
@@ -107,11 +91,9 @@ const PhoneNavigationBar = ({
             : "Open navigation"
         }
         aria-expanded={drawerOpen}
-        aria-controls="hearth-sidebar"
-        onClick={onOpenDrawer}
       >
         <MenuIcon aria-hidden="true" />
-      </Button>
+      </DrawerTrigger>
       <div className="group/phone-bar flex min-w-0 justify-center">
         <span
           data-slot="phone-bar-title"
@@ -140,10 +122,10 @@ export const HouseholdShell = () => {
   const { startNew } = useConversations();
   const conversationId = useMatch("/conversations/:id")?.params.id;
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // Changing between the full sidebar and either drawer remounts the search field.
+  const [historyQuery, setHistoryQuery] = useState("");
   const [server, setServer] = useState<ServerState>("checking");
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
-  const historyButton = useRef<HTMLButtonElement>(null);
-  const menuButton = useRef<HTMLButtonElement>(null);
   const title = useSectionTitle();
   const home = location.pathname === "/" || !!conversationId;
   const nav = useNavMode(home && !!workspace.canvasDraft);
@@ -153,35 +135,6 @@ export const HouseholdShell = () => {
     setLastRouteKey(routeKey);
     setDrawerOpen(false);
   }
-  // The rail opens Recent as a drawer; on phones the whole sidebar is the drawer.
-  const toggle = nav === "bar" ? menuButton : historyButton;
-  const closeDrawer = useCallback(() => {
-    // The phone bar is inert while the drawer is open; release it before returning focus.
-    flushSync(() => setDrawerOpen(false));
-    toggle.current?.focus();
-  }, [toggle]);
-  useEffect(() => {
-    if (!drawerOpen) {
-      return;
-    }
-    // The drawer follows the sidebar or bar in DOM order, so move focus into it explicitly.
-    if (nav === "bar") {
-      document.querySelector<HTMLElement>("#hearth-drawer-close")?.focus();
-    } else {
-      const history = document.querySelector("#conversation-history");
-      (
-        history?.querySelector<HTMLElement>("a[aria-current=page], a") ??
-        history?.querySelector<HTMLElement>("h2")
-      )?.focus();
-    }
-    const keydown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        closeDrawer();
-      }
-    };
-    document.addEventListener("keydown", keydown);
-    return () => document.removeEventListener("keydown", keydown);
-  }, [drawerOpen, nav, closeDrawer]);
   const newConversation = () => {
     setDrawerOpen(false);
     workspace.startFresh(() => {
@@ -189,7 +142,19 @@ export const HouseholdShell = () => {
       workspace.navigateRetainingDraft("/");
     });
   };
-  const closePhoneDrawer = () => setDrawerOpen(false);
+  const closeDrawer = () => setDrawerOpen(false);
+  const sidebar = (
+    <HouseholdSidebar
+      nav={nav}
+      drawerOpen={drawerOpen}
+      home={home}
+      historySearch={{ query: historyQuery, onQueryChange: setHistoryQuery }}
+      onCloseDrawer={closeDrawer}
+      onNavigate={closeDrawer}
+      onNewConversation={newConversation}
+      setServer={setServer}
+    />
+  );
   return (
     <PhoneBarSlot.Provider value={nav === "bar" ? barSlot : null}>
       <div
@@ -200,39 +165,23 @@ export const HouseholdShell = () => {
             "grid-cols-[minmax(0,1fr)] grid-rows-[52px_minmax(0,1fr)]"
         )}
       >
-        {nav === "bar" && (
-          <PhoneNavigationBar
-            drawerOpen={drawerOpen}
-            server={server}
-            title={title}
-            menuButton={menuButton}
-            onNewConversation={newConversation}
-            onOpenDrawer={() => setDrawerOpen(true)}
-            setBarSlot={setBarSlot}
-          />
+        {nav === "full" ? (
+          sidebar
+        ) : (
+          <Drawer open={drawerOpen} onOpenChange={setDrawerOpen} side="left">
+            {nav === "bar" && (
+              <PhoneNavigationBar
+                drawerOpen={drawerOpen}
+                server={server}
+                title={title}
+                onNewConversation={newConversation}
+                setBarSlot={setBarSlot}
+              />
+            )}
+            {sidebar}
+          </Drawer>
         )}
-        <HouseholdSidebar
-          nav={nav}
-          drawerOpen={drawerOpen}
-          home={home}
-          historyButton={historyButton}
-          onCloseDrawer={closeDrawer}
-          onNavigate={closePhoneDrawer}
-          onNewConversation={newConversation}
-          onToggleRecent={() => setDrawerOpen((open) => !open)}
-          setServer={setServer}
-        />
-        {drawerOpen && (
-          <div
-            className="bg-background/[.533333] fixed inset-0 z-[55]"
-            aria-hidden="true"
-            onClick={() => setDrawerOpen(false)}
-          />
-        )}
-        <main
-          className="flex min-h-0 min-w-0 flex-col overflow-hidden"
-          inert={drawerOpen}
-        >
+        <main className="flex min-h-0 min-w-0 flex-col overflow-hidden">
           <Outlet />
         </main>
         {navigation.state === "loading" && (

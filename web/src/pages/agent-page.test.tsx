@@ -147,7 +147,7 @@ const mount = (path: string) => {
 const sendMessage = async (text: string) => {
   const input = await screen.findByRole("textbox", { name: "Ask Hearth" });
   await waitFor(() => expect(input).toHaveProperty("disabled", false));
-  fireEvent.change(input, { target: { value: text } });
+  fireEvent.input(input, { target: { value: text } });
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
   return input;
 };
@@ -615,7 +615,7 @@ describe("agent page", () => {
     const router = mount("/conversations/c-running");
     const input = await screen.findByRole("textbox", { name: "Ask Hearth" });
     await waitFor(() => expect(input).toHaveProperty("disabled", false));
-    fireEvent.change(input, { target: { value: "Read the temperature" } });
+    fireEvent.input(input, { target: { value: "Read the temperature" } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(state.signal).toBeDefined());
     await act(async () => {
@@ -645,7 +645,7 @@ describe("agent page", () => {
     const router = mount("/conversations/c-running");
     const input = await screen.findByRole("textbox", { name: "Ask Hearth" });
     await waitFor(() => expect(input).toHaveProperty("disabled", false));
-    fireEvent.change(input, { target: { value: "Read the temperature" } });
+    fireEvent.input(input, { target: { value: "Read the temperature" } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(state.signal).toBeDefined());
     await act(async () => {
@@ -771,6 +771,26 @@ describe("agent page", () => {
       stream.close();
     });
     expect(router.state.location.pathname).toBe("/dashboards");
+  });
+
+  it("keeps the composer through creation but isolates the next Home session", async () => {
+    const { create, finish } = stubCollisionConversation();
+    const router = mount("/");
+    const original = await sendMessage("Read the temperature");
+    await act(() =>
+      pendingResolver(() => create.resolve)(Response.json({ id: "c-created" }))
+    );
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/conversations/c-created")
+    );
+    await act(() => finish("It is 21 degrees."));
+    await waitFor(() => expect(original).toHaveProperty("disabled", false));
+    expect(screen.getByRole("textbox", { name: "Ask Hearth" })).toBe(original);
+    fireEvent.input(original, { target: { value: "Unsent follow-up" } });
+    await act(() => router.navigate("/"));
+    const home = screen.getByRole("textbox", { name: "Ask Hearth" });
+    expect(home).toHaveProperty("value", "");
+    expect(home).not.toBe(original);
   });
 
   it("restores a failed creation's prompt when returning Home", async () => {
@@ -1487,9 +1507,9 @@ describe("agent page", () => {
       screen.getByRole("radiogroup", { name: "Workspace panels" })
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Showing in canvas" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
     fireEvent.click(within(canvas).getByRole("button", { name: "Close view" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
     await waitFor(() =>
       expect(screen.queryByRole("region", { name: "View canvas" })).toBeNull()
     );
@@ -1591,17 +1611,17 @@ describe("agent page", () => {
     );
     const canvas = await screen.findByRole("region", { name: "View canvas" });
     fireEvent.click(within(canvas).getByRole("button", { name: "Edit" }));
-    fireEvent.change(within(canvas).getByLabelText("Dashboard title"), {
+    fireEvent.input(within(canvas).getByLabelText("Dashboard title"), {
       target: { value: "Edited" },
     });
     fireEvent.click(within(canvas).getByRole("button", { name: "Close view" }));
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByText("Keep your changes?")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Stay" }));
     expect(screen.getByRole("region", { name: "View canvas" })).toBeTruthy();
     fireEvent.click(within(canvas).getByRole("button", { name: "Close view" }));
     fireEvent.click(
-      within(await screen.findByRole("dialog")).getByRole("button", {
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
         name: "Discard",
       })
     );
@@ -1670,8 +1690,8 @@ describe("agent page", () => {
     const log = within(await screen.findByRole("log"));
     await expect(log.findByText("It is 21 degrees.")).resolves.toBeTruthy();
     expect(log.getAllByText("Hearth")).toHaveLength(1);
-    const summary = log.getByText("Used 2 tools");
-    expect(summary.closest("details")?.open).toBeFalsy();
+    const summary = log.getByRole("button", { name: "Used 2 tools" });
+    expect(summary.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(summary);
     expect(log.getByText(/list_devices/u)).toBeTruthy();
     expect(log.getByText(/get_device/u)).toBeTruthy();
@@ -1688,12 +1708,11 @@ describe("agent page", () => {
       name: "get_device",
       arguments: "{}",
     });
-    const summary = await screen.findByText(
-      "Used 1 tool · 1 pending or unknown"
-    );
+    const summary = await screen.findByRole("button", {
+      name: "Used 1 tool · 1 pending or unknown",
+    });
     fireEvent.click(summary);
-    const list = closestRequired<HTMLDetailsElement>(summary, "details");
-    expect(list.open).toBeTruthy();
+    expect(summary.getAttribute("aria-expanded")).toBe("true");
     await event({
       type: "tool.started",
       call_id: "c2",
@@ -1705,9 +1724,11 @@ describe("agent page", () => {
     ).resolves.toBeTruthy();
     await event({ type: "tool.finished", call_id: "c1", result: "21 degrees" });
     await expect(
-      screen.findByText("Used 2 tools · 1 pending or unknown")
-    ).resolves.toBeTruthy();
-    expect(list.open).toBeTruthy();
+      screen.findByRole("button", {
+        name: "Used 2 tools · 1 pending or unknown",
+      })
+    ).resolves.toBe(summary);
+    expect(summary.getAttribute("aria-expanded")).toBe("true");
     await act(() => controller.close());
   });
 
@@ -1722,11 +1743,14 @@ describe("agent page", () => {
       name: "get_device",
       arguments: "{}",
     });
-    const summary = await screen.findByText(
-      "Used 1 tool · 1 pending or unknown"
-    );
+    const summary = await screen.findByRole("button", {
+      name: "Used 1 tool · 1 pending or unknown",
+    });
     fireEvent.click(summary);
-    const list = closestRequired<HTMLDetailsElement>(summary, "details");
+    const list = closestRequired<HTMLElement>(
+      summary,
+      '[data-slot="collapsible"]'
+    );
     await event({
       type: "tool.started",
       call_id: "c2",
@@ -1734,17 +1758,16 @@ describe("agent page", () => {
       arguments: "{}",
     });
     await event({ type: "tool.finished", call_id: "c1", result: "21 degrees" });
-    const tool = closestRequired<HTMLDetailsElement>(
-      within(list).getByText(/get_device/u),
-      "details"
-    );
-    fireEvent.click(within(tool).getByText(/get_device/u));
+    const trigger = within(list).getByRole("button", { name: /get_device/u });
+    const tool = closestRequired<HTMLElement>(trigger, "li");
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(within(tool).getByText("21 degrees")).toBeTruthy();
     await event({ type: "tool.finished", call_id: "c2", result: "[]" });
     await expect(
-      screen.findByText("Used 2 tools", { exact: true })
-    ).resolves.toBeTruthy();
-    expect(list.open).toBeTruthy();
+      screen.findByRole("button", { name: "Used 2 tools" })
+    ).resolves.toBe(summary);
+    expect(summary.getAttribute("aria-expanded")).toBe("true");
     await act(() => controller.close());
   });
 
@@ -1883,7 +1906,7 @@ describe("agent page", () => {
     mount("/");
     const input = await screen.findByRole("textbox", { name: "Ask Hearth" });
     act(() => input.focus());
-    fireEvent.change(input, { target: { value: "Read the temperature" } });
+    fireEvent.input(input, { target: { value: "Read the temperature" } });
     fireEvent.keyDown(input, { key: "Enter", isComposing: true, keyCode: 229 });
     fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
     expect(
@@ -1927,9 +1950,9 @@ describe("agent page", () => {
       )
     );
     mount("/conversations/conv-1");
-    const summary = await screen.findByText(
-      "Used 1 tool · 1 pending or unknown"
-    );
+    const summary = await screen.findByRole("button", {
+      name: "Used 1 tool · 1 pending or unknown",
+    });
     fireEvent.click(summary);
     expect(
       screen.getByText(/get_device · outcome unknown or pending/u)
@@ -1956,11 +1979,11 @@ describe("agent page", () => {
       await screen.findByRole("button", { name: "Open in canvas" })
     );
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    fireEvent.change(screen.getByLabelText("Dashboard title"), {
+    fireEvent.input(screen.getByLabelText("Dashboard title"), {
       target: { value: "" },
     });
     const input = screen.getByRole("textbox", { name: "Ask Hearth" });
-    fireEvent.change(input, { target: { value: "Adjust this view" } });
+    fireEvent.input(input, { target: { value: "Adjust this view" } });
     expect(screen.getByRole("button", { name: "Send message" })).toHaveProperty(
       "disabled",
       true

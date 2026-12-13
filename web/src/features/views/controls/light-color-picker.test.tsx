@@ -6,11 +6,13 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { createAgent } from "@ui-sdk/react/agent";
 import { StrictMode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { KEYBOARD_SETTLE_MS } from "../../../components/level-slider";
+import { KEYBOARD_SETTLE_MS } from "../../../components/device-slider";
+import { stubSheetLayout } from "../../../components/sheet-test-layout";
 import type { FieldEntity } from "../bindings/entity";
 import { BoundDevice } from "../cards/device/device";
 import { ViewDataProvider } from "../data/provider";
@@ -175,6 +177,45 @@ const open = () => {
   fireEvent.click(screen.getByRole("button", { name: /Lamp: Adjust/u }));
   return screen.getByRole("dialog", { name: "Light color" });
 };
+const observeColor = async (source: FieldEntity, value: object) => {
+  source.state = {
+    value: { active: true, ...value },
+    observed_at: new Date().toISOString(),
+    observation_id: `obs_${Date.now()}`,
+  };
+  await act(() => vi.advanceTimersByTimeAsync(10_000));
+};
+const phoneLayout = () => {
+  stubSheetLayout();
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+};
+const openSheet = async () => {
+  fireEvent.click(screen.getByRole("button", { name: /Lamp: Adjust/u }));
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  return screen.getByRole("dialog", { name: "Light color" });
+};
+const keySteps = (slider: HTMLElement, ...keys: string[]) => {
+  for (const key of keys) {
+    fireEvent.keyDown(slider, { key });
+    fireEvent.keyUp(slider, { key });
+  }
+};
+const setBrightnessTo40 = () => {
+  const slider = screen.getByRole("slider", { name: "Lamp brightness" });
+  keySteps(
+    slider,
+    "PageDown",
+    "PageDown",
+    "ArrowLeft",
+    "ArrowLeft",
+    "ArrowLeft",
+    "ArrowLeft"
+  );
+};
 const pendingColorStatuses = () =>
   screen
     .getAllByRole("status")
@@ -202,9 +243,13 @@ describe("Light color picker", () => {
     fireEvent.click(within(picker).getByRole("radio", { name: "Color" }));
     await act(() => vi.advanceTimersByTimeAsync(20_000));
     expect(core.posts).toHaveLength(0);
-    expect(
-      within(picker).getByRole("slider", { name: "Color wheel" })
-    ).toBeTruthy();
+    expect(within(picker).getAllByRole("slider")).toHaveLength(2);
+    const controls = createAgent()
+      .snapshot()
+      .filter((entry) => entry.component === "slider");
+    expect(controls.map((entry) => entry.label)).toStrictEqual(
+      expect.arrayContaining(["Hue", "Saturation"])
+    );
     fireEvent.click(
       within(picker).getByRole("button", { name: "Close color picker" })
     );
@@ -228,11 +273,32 @@ describe("Light color picker", () => {
     const slider = within(picker).getByRole("slider", {
       name: "Color temperature",
     });
-    fireEvent.pointerDown(slider);
-    fireEvent.change(slider, { target: { value: "-300" } });
-    fireEvent.change(slider, { target: { value: "-250" } });
-    expect(core.posts).toHaveLength(0);
-    fireEvent.pointerUp(slider);
+    const track = slider.closest('[data-slot="slider-track"]');
+    if (!track) {
+      throw new Error("Missing temperature track");
+    }
+    vi.spyOn(track, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 340, 4)
+    );
+    const pointer = {
+      pointerId: 1,
+      pointerType: "mouse",
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      clientY: 2,
+    };
+    fireEvent.pointerDown(track, { ...pointer, clientX: 195 });
+    fireEvent.pointerMove(track, { ...pointer, clientX: 245 });
+    await act(() => vi.advanceTimersToNextFrame());
+    const exact = within(picker).getByRole<HTMLInputElement>("textbox", {
+      name: /Exact value/u,
+    });
+    expect({ preview: exact.value, posts: core.posts }).toStrictEqual({
+      preview: "250",
+      posts: [],
+    });
+    fireEvent.pointerUp(track, { ...pointer, clientX: 245 });
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(core.posts.map((post) => [post.entityId, post.body])).toStrictEqual([
       ["ent_colortemp", { operation: "set", parameters: { value: 250 } }],
@@ -253,6 +319,59 @@ describe("Light color picker", () => {
     ).toBeTruthy();
   });
 
+  it("keeps invalid temperature drafts and only sends an exact device step", async () => {
+    const core = await mount([temperature()]);
+    const picker = open();
+    const input = within(picker).getByRole("textbox", { name: /Exact value/u });
+    for (const value of ["150", "153", "157", "500", "250.", "2e2", ""]) {
+      fireEvent.change(input, { target: { value } });
+      fireEvent.blur(input);
+      expect(input).toHaveProperty("value", value);
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      submit(picker, "Set white");
+    }
+    await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
+    expect(core.posts).toHaveLength(0);
+    fireEvent.change(input, { target: { value: "155" } });
+    submit(picker, "Set white");
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(
+      core.posts.map(({ entityId, body }) => [entityId, body])
+    ).toStrictEqual([
+      ["ent_colortemp", { operation: "set", parameters: { value: 155 } }],
+    ]);
+  });
+
+  it("keeps an unfinished RGB draft on blur and leaves IME confirmation to the field", async () => {
+    const core = await mount([
+      entity("colorhs", { active: true, hue: 120, saturation: 100 }),
+    ]);
+    const picker = open();
+    const red = within(picker).getByRole("textbox", { name: "R" });
+    fireEvent.change(red, { target: { value: "128." } });
+    fireEvent.blur(red);
+    expect(red).toHaveProperty("value", "128.");
+    submit(picker, "Set RGB");
+    const hex = within(picker).getByRole("textbox", { name: "Hex" });
+    fireEvent.compositionStart(hex);
+    fireEvent.input(hex, { target: { value: "#0000FF" } });
+    fireEvent.keyDown(hex, { key: "Enter", isComposing: true });
+    fireEvent.compositionEnd(hex, { data: "#0000FF" });
+    await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
+    expect(core.posts).toHaveLength(0);
+    expect(hex).toHaveProperty("value", "#0000FF");
+    submit(picker, "Set hex");
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(
+      core.posts.map(({ entityId, body }) => [entityId, body])
+    ).toStrictEqual([
+      [
+        "ent_colorhs",
+        { operation: "set", parameters: { hue: 240, saturation: 100 } },
+      ],
+    ]);
+  });
+
   it("keeps native RGB values exact and shares pending state after the picker closes", async () => {
     const core = await mount([
       entity("colorrgb", { active: true, red: 255, green: 0, blue: 0 }),
@@ -263,12 +382,9 @@ describe("Light color picker", () => {
       ["G", "32"],
       ["B", "16"],
     ]) {
-      fireEvent.change(
-        within(picker).getByRole("spinbutton", { name: label }),
-        {
-          target: { value },
-        }
-      );
+      fireEvent.change(within(picker).getByRole("textbox", { name: label }), {
+        target: { value },
+      });
     }
     submit(picker, "Set RGB");
     await act(() => vi.advanceTimersByTimeAsync(0));
@@ -287,9 +403,7 @@ describe("Light color picker", () => {
     expect(screen.getByRole("alert").textContent).toContain("Color rejected");
     const reopened = open();
     expect(
-      within(reopened)
-        .getByRole("spinbutton", { name: "R" })
-        .getAttribute("value")
+      within(reopened).getByRole("textbox", { name: "R" }).getAttribute("value")
     ).toBe("255");
   });
 
@@ -298,13 +412,13 @@ describe("Light color picker", () => {
       entity("colorrgb", { active: true, red: 255, green: 0, blue: 0 }),
     ]);
     const picker = open();
-    fireEvent.change(within(picker).getByRole("spinbutton", { name: "R" }), {
+    fireEvent.change(within(picker).getByRole("textbox", { name: "R" }), {
       target: { value: "128" },
     });
-    fireEvent.change(within(picker).getByRole("spinbutton", { name: "G" }), {
+    fireEvent.change(within(picker).getByRole("textbox", { name: "G" }), {
       target: { value: "32" },
     });
-    fireEvent.change(within(picker).getByRole("spinbutton", { name: "B" }), {
+    fireEvent.change(within(picker).getByRole("textbox", { name: "B" }), {
       target: { value: "16" },
     });
     submit(picker, "Set RGB");
@@ -339,9 +453,7 @@ describe("Light color picker", () => {
     const picker = open();
     fireEvent.click(within(picker).getByRole("radio", { name: "Color" }));
     const hue = within(picker).getByRole("slider", { name: "Hue" });
-    for (const value of ["0", "1", "2"]) {
-      fireEvent.change(hue, { target: { value } });
-    }
+    keySteps(hue, "Home", "ArrowRight", "ArrowRight");
     await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
     expect(
       core.posts.map((post) => [post.entityId, post.body.parameters])
@@ -371,16 +483,92 @@ describe("Light color picker", () => {
       ]);
       const picker = open();
       const hue = within(picker).getByRole("slider", { name: "Hue" });
-      fireEvent.change(hue, { target: { value: "120" } });
+      keySteps(hue, ...Array.from({ length: 12 }, () => "PageUp"));
       expect(hue.getAttribute("aria-valuetext")).toBe("120°");
-      fireEvent.change(
+      fireEvent.blur(hue);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(core.posts[0].body.parameters).toStrictEqual(initial);
+      await core.settle();
+      keySteps(
         within(picker).getByRole("slider", { name: "Saturation" }),
-        { target: { value: "100" } }
+        "End"
       );
       await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
-      expect(core.posts[0].body.parameters).toStrictEqual(expected);
+      expect(core.posts[1].body.parameters).toStrictEqual(expected);
+      expect(core.posts).toHaveLength(2);
     }
   );
+
+  it("uses the latest native hue even when both HS observations are white", async () => {
+    const color = entity("colorhs", { active: true, hue: 110, saturation: 0 });
+    const core = await mount([color]);
+    const picker = within(open());
+    const hue = picker.getByRole("slider", { name: "Hue" });
+    keySteps(hue, "PageUp");
+    await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
+    await core.settle();
+    await observeColor(color, { hue: 240, saturation: 0 });
+    expect(hue.getAttribute("aria-valuetext")).toBe("240°");
+    keySteps(picker.getByRole("slider", { name: "Saturation" }), "End");
+    await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
+    expect(
+      core.posts.map(({ entityId, body }) => [entityId, body])
+    ).toStrictEqual([
+      [
+        "ent_colorhs",
+        { operation: "set", parameters: { hue: 120, saturation: 0 } },
+      ],
+      [
+        "ent_colorhs",
+        { operation: "set", parameters: { hue: 240, saturation: 100 } },
+      ],
+    ]);
+  });
+
+  it("forgets RGB editing intent when an external color changes away and back", async () => {
+    const white = { red: 255, green: 255, blue: 255 };
+    const color = entity("colorrgb", { active: true, ...white });
+    const core = await mount([color]);
+    const picker = within(open());
+    const hue = picker.getByRole("slider", { name: "Hue" });
+    keySteps(hue, ...Array.from({ length: 12 }, () => "PageUp"));
+    await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
+    await core.settle();
+    expect(hue.getAttribute("aria-valuetext")).toBe("120°");
+    await observeColor(color, { red: 0, green: 0, blue: 255 });
+    expect(hue.getAttribute("aria-valuetext")).toBe("240°");
+    await observeColor(color, white);
+    expect(hue.getAttribute("aria-valuetext")).toBe("0°");
+    keySteps(picker.getByRole("slider", { name: "Saturation" }), "End");
+    await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
+    expect(core.posts.map(({ body }) => body.parameters)).toStrictEqual([
+      white,
+      { red: 255, green: 0, blue: 0 },
+    ]);
+  });
+
+  it("retains a quantized RGB hue while pending and drops it on rejection", async () => {
+    const color = entity("colorrgb", {
+      active: true,
+      red: 1,
+      green: 0,
+      blue: 0,
+    });
+    const core = await mount([color]);
+    const hue = within(open()).getByRole("slider", { name: "Hue" });
+    keySteps(hue, ...Array.from({ length: 11 }, () => "PageUp"));
+    await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
+    expect(core.posts[0].body.parameters).toStrictEqual({
+      red: 0,
+      green: 1,
+      blue: 0,
+    });
+    expect(hue.getAttribute("aria-valuetext")).toBe("110°");
+    await core.settle(0, 502);
+    expect(hue.getAttribute("aria-valuetext")).toBe("0°");
+    await observeColor(color, { red: 0, green: 1, blue: 0 });
+    expect(hue.getAttribute("aria-valuetext")).toBe("120°");
+  });
 
   it("sends an explicit observed white value even while the other mode is pending", async () => {
     const core = await mount([
@@ -389,9 +577,7 @@ describe("Light color picker", () => {
     ]);
     const picker = open();
     fireEvent.click(within(picker).getByRole("radio", { name: "Color" }));
-    fireEvent.change(within(picker).getByRole("slider", { name: "Hue" }), {
-      target: { value: "210" },
-    });
+    keySteps(within(picker).getByRole("slider", { name: "Hue" }), "PageUp");
     await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
     fireEvent.click(within(picker).getByRole("radio", { name: "White" }));
     submit(picker, "Set white");
@@ -425,13 +611,13 @@ describe("Light color picker", () => {
     expect(screen.getAllByRole("alert")).toHaveLength(1);
   });
 
-  it("supports wheel keyboard wrap and rejects invalid exact entries without sending", async () => {
+  it("supports the hue slider Home key and rejects invalid exact entries without sending", async () => {
     const core = await mount([
       entity("colorhs", { active: true, hue: 359, saturation: 80 }),
     ]);
     const picker = open();
-    const wheel = within(picker).getByRole("slider", { name: "Color wheel" });
-    fireEvent.keyDown(wheel, { key: "ArrowRight" });
+    keySteps(within(picker).getByRole("slider", { name: "Hue" }), "Home");
+    expect(within(picker).getByText("Preview #FF3333")).toBeTruthy();
     await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
     expect(core.posts[0].body.parameters).toStrictEqual({
       hue: 0,
@@ -442,7 +628,7 @@ describe("Light color picker", () => {
       target: { value: "bad" },
     });
     submit(picker, "Set hex");
-    fireEvent.change(within(picker).getByRole("spinbutton", { name: "R" }), {
+    fireEvent.change(within(picker).getByRole("textbox", { name: "R" }), {
       target: { value: "256" },
     });
     submit(picker, "Set RGB");
@@ -478,16 +664,50 @@ describe("Light color picker", () => {
     await mount([entity("colorxy", undefined)]);
     expect(screen.queryByRole("button", { name: /Adjust/u })).toBeNull();
     cleanup();
-    vi.stubGlobal("matchMedia", () => ({
-      matches: true,
-      addEventListener() {},
-      removeEventListener() {},
-    }));
+    phoneLayout();
     await mount([temperature()]);
-    const picker = open();
+    const picker = await openSheet();
     expect(picker.getAttribute("aria-modal")).toBe("true");
-    expect(picker.dataset.placement).toBe("bottom");
+    expect(picker.dataset.presentation).toBe("sheet");
     expect(within(picker).queryByRole("radio", { name: "Color" })).toBeNull();
+  });
+
+  it("cancels a sheet drag without sending or retaining a stale color preview", async () => {
+    phoneLayout();
+    const core = await mount([
+      entity("colorhs", { active: true, hue: 210, saturation: 64 }),
+    ]);
+    const sheet = await openSheet();
+    const picker = within(sheet);
+    const slider = picker.getByRole("slider", { name: "Saturation" });
+    const track = slider.closest('[data-slot="slider-track"]');
+    if (!track) {
+      throw new Error("Missing saturation track");
+    }
+    vi.spyOn(track, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 100, 4)
+    );
+    const touch = {
+      pointerId: 2,
+      pointerType: "touch",
+      button: 0,
+      buttons: 1,
+      isPrimary: true,
+      clientY: 2,
+    };
+    fireEvent.pointerDown(track, { ...touch, clientX: 50 });
+    fireEvent.pointerMove(track, { ...touch, clientX: 0 });
+    await act(() => vi.advanceTimersToNextFrame());
+    expect(picker.getByText("Preview #FFFFFF")).toBeTruthy();
+    fireEvent.pointerCancel(track, { ...touch, clientX: 0 });
+    await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
+    expect(core.posts).toHaveLength(0);
+    expect(screen.getByRole("dialog", { name: "Light color" })).toBe(sheet);
+    expect(picker.getByText("Preview #5CADFF")).toBeTruthy();
+    expect(picker.getByRole("textbox", { name: "Hex" })).toHaveProperty(
+      "value",
+      "#5CADFF"
+    );
   });
 
   it("places the wheel beside On and leaves the swatch passive", async () => {
@@ -533,19 +753,16 @@ describe("Light color picker", () => {
       temperature(),
       entity("colorhs", { active: false, hue: 200, saturation: 80 }),
     ]);
-    const brightness = screen.getByRole("slider", { name: "Lamp brightness" });
-    fireEvent.change(brightness, { target: { value: "40" } });
+    setBrightnessTo40();
     await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
     const picker = open();
     fireEvent.change(
-      within(picker).getByRole("spinbutton", { name: /Exact value/u }),
+      within(picker).getByRole("textbox", { name: /Exact value/u }),
       { target: { value: "250" } }
     );
     submit(picker, "Set white");
     fireEvent.click(within(picker).getByRole("radio", { name: "Color" }));
-    fireEvent.change(within(picker).getByRole("slider", { name: "Hue" }), {
-      target: { value: "210" },
-    });
+    keySteps(within(picker).getByRole("slider", { name: "Hue" }), "PageUp");
     await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
     expect(core.posts).toHaveLength(3);
     fireEvent.click(
@@ -570,19 +787,16 @@ describe("Light color picker", () => {
       temperature(),
       entity("colorhs", { active: false, hue: 200, saturation: 80 }),
     ]);
-    const brightness = screen.getByRole("slider", { name: "Lamp brightness" });
-    fireEvent.change(brightness, { target: { value: "40" } });
+    setBrightnessTo40();
     await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
     const picker = open();
     fireEvent.change(
-      within(picker).getByRole("spinbutton", { name: /Exact value/u }),
+      within(picker).getByRole("textbox", { name: /Exact value/u }),
       { target: { value: "250" } }
     );
     submit(picker, "Set white");
     fireEvent.click(within(picker).getByRole("radio", { name: "Color" }));
-    fireEvent.change(within(picker).getByRole("slider", { name: "Hue" }), {
-      target: { value: "210" },
-    });
+    keySteps(within(picker).getByRole("slider", { name: "Hue" }), "PageUp");
     await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
     fireEvent.click(
       within(picker).getByRole("button", { name: "Close color picker" })
@@ -603,15 +817,11 @@ describe("Light color picker", () => {
   });
 
   it("keeps power failures in their original reservation and in phone picker details", async () => {
-    vi.stubGlobal("matchMedia", () => ({
-      matches: true,
-      addEventListener() {},
-      removeEventListener() {},
-    }));
+    phoneLayout();
     const core = await mount([temperature()]);
     fireEvent.click(screen.getByRole("switch", { name: "Lamp power" }));
     await act(() => vi.advanceTimersByTimeAsync(0));
-    const picker = open();
+    const picker = await openSheet();
     expect(within(picker).getByText("Turning off…")).toBeTruthy();
     expect(
       screen
@@ -642,9 +852,7 @@ describe("Light color picker", () => {
       white,
       entity("colorhs", { active: true, hue: 200, saturation: 80 }),
     ]);
-    fireEvent.change(screen.getByRole("slider", { name: "Lamp brightness" }), {
-      target: { value: "40" },
-    });
+    setBrightnessTo40();
     await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
     fireEvent.click(
       screen.getByRole("button", { name: "Setting brightness… · Details" })
@@ -665,7 +873,7 @@ describe("Light color picker", () => {
     ).toHaveLength(0);
     const picker = open();
     fireEvent.change(
-      within(picker).getByRole("spinbutton", { name: /Exact value/u }),
+      within(picker).getByRole("textbox", { name: /Exact value/u }),
       { target: { value: "250" } }
     );
     submit(picker, "Set white");
@@ -688,7 +896,7 @@ describe("Light color picker", () => {
     const core = await mount([temperature()], 1, false, false);
     const picker = open();
     fireEvent.change(
-      within(picker).getByRole("spinbutton", { name: /Exact value/u }),
+      within(picker).getByRole("textbox", { name: /Exact value/u }),
       { target: { value: "250" } }
     );
     submit(picker, "Set white");

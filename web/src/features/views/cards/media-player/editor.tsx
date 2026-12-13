@@ -1,5 +1,6 @@
-import { NativeSelect } from "../../../../components/native-select";
-import { EditorLabel } from "../../editor/editor-label";
+import { Select } from "../../../../components/select";
+import { EditorField } from "../../editor/editor-label";
+import { sourceOptions } from "../../editor/field-select";
 import { TextField } from "../../editor/text-field";
 import type { SensorChoice } from "../time-series/editor";
 import { mediaPlayerLayouts, mediaPlayerSchema } from "./schema";
@@ -23,9 +24,6 @@ export const MediaPlayerEditor = ({
   const speakers = choices.filter(
     (choice) => choice.type === "hearth.mediaplayer/v1"
   );
-  const missing = !speakers.some(
-    (choice) => choice.id === value.source.entity_id
-  );
   return (
     <>
       <TextField
@@ -36,34 +34,29 @@ export const MediaPlayerEditor = ({
         errorMessage="Use at most 120 characters for the card label."
         onChange={(label) => onChange({ ...value, label: label || undefined })}
       />
-      <EditorLabel>
-        Layout
-        <NativeSelect
+      <EditorField label="Layout">
+        <Select
           size="auto"
           value={value.layout ?? "card"}
-          onChange={(event) =>
+          options={mediaPlayerLayouts.map((layout) => ({
+            value: layout,
+            label: layoutWords[layout],
+          }))}
+          onValueChange={(next) =>
             onChange({
               ...value,
-              layout: event.target.value as MediaPlayerProps["layout"],
+              layout: mediaPlayerLayouts.find((layout) => layout === next),
             })
           }
-        >
-          {mediaPlayerLayouts.map((layout) => (
-            <option key={layout} value={layout}>
-              {layoutWords[layout]}
-            </option>
-          ))}
-        </NativeSelect>
-      </EditorLabel>
-      <EditorLabel>
-        Speaker
-        <NativeSelect
+        />
+      </EditorField>
+      <EditorField label="Speaker">
+        <Select
           size="auto"
           value={value.source.entity_id}
-          onChange={(event) => {
-            const selected = speakers.find(
-              (choice) => choice.id === event.target.value
-            );
+          options={sourceOptions(speakers, value.source.entity_id)}
+          onValueChange={(id) => {
+            const selected = speakers.find((choice) => choice.id === id);
             if (selected) {
               onChange({
                 ...value,
@@ -75,20 +68,8 @@ export const MediaPlayerEditor = ({
               });
             }
           }}
-        >
-          {missing && value.source.entity_id && (
-            <option value={value.source.entity_id}>
-              Existing source · {value.source.entity_id}
-            </option>
-          )}
-          {speakers.map((choice) => (
-            <option key={choice.id} value={choice.id}>
-              {choice.device_name ? `${choice.device_name} · ` : ""}
-              {choice.name}
-            </option>
-          ))}
-        </NativeSelect>
-      </EditorLabel>
+        />
+      </EditorField>
     </>
   );
 };

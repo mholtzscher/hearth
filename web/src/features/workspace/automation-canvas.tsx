@@ -138,9 +138,7 @@ const CanvasSaveActions = ({
           variant="outline"
           size="touch"
           disabled={saving}
-          onClick={() => {
-            void workspace.discard();
-          }}
+          onClick={() => workspace.discard()}
         >
           Discard changes
         </Button>
@@ -151,9 +149,7 @@ const CanvasSaveActions = ({
           variant="outline"
           size="touch"
           disabled={saving || invalid}
-          onClick={() => {
-            void workspace.save(true);
-          }}
+          onClick={() => workspace.save(true)}
         >
           Save as new
         </Button>
@@ -165,9 +161,7 @@ const CanvasSaveActions = ({
         )}
         size="touch"
         disabled={saving || invalid || !unsaved}
-        onClick={() => {
-          void workspace.save();
-        }}
+        onClick={() => workspace.save()}
       >
         {saveButtonLabel(
           saving,
@@ -296,9 +290,7 @@ const CanvasErrorNotice = ({
           variant="outline"
           size="touch"
           disabled={saving}
-          onClick={() => {
-            void workspace.reload();
-          }}
+          onClick={() => workspace.reload()}
         >
           Reload saved version
         </Button>
@@ -308,9 +300,7 @@ const CanvasErrorNotice = ({
         variant="outline"
         size="touch"
         disabled={saving || invalid}
-        onClick={() => {
-          void workspace.save(true);
-        }}
+        onClick={() => workspace.save(true)}
       >
         Save as new
       </Button>

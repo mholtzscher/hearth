@@ -1,6 +1,7 @@
-import { NativeSelect } from "../../../../components/native-select";
+import { Select } from "../../../../components/select";
+import type { SelectOption } from "../../../../components/select";
 import { quantityField, resolveQuantity } from "../../bindings/state-fields";
-import { EditorLabel } from "../../editor/editor-label";
+import { EditorField } from "../../editor/editor-label";
 import type { SensorChoice } from "../time-series/editor";
 
 /**
@@ -48,37 +49,38 @@ export const SlotSelect = <T extends string>({
   });
   const missing =
     value && !candidates.some((choice) => choice.id === value.entity_id);
+  const options: SelectOption[] = [];
+  if (optional || !value) {
+    options.push({ value: "", label: optional ? "None" : "Choose a sensor…" });
+  }
+  if (missing && (!optional || value.entity_id)) {
+    options.push({
+      value: value.entity_id,
+      label: `Existing sensor · ${value.entity_id}`,
+    });
+  }
+  for (const choice of candidates) {
+    const device = choice.device_name ? ` · ${choice.device_name}` : "";
+    const suffix = unit ? ` (${unit})` : "";
+    options.push({
+      value: choice.id,
+      label: `${choice.name}${device}${suffix}`,
+    });
+  }
   return (
-    <EditorLabel>
-      {label}
-      <NativeSelect
+    <EditorField label={label}>
+      <Select
         size="auto"
         value={value?.entity_id ?? ""}
-        onChange={(event) => {
-          const id = event.target.value;
+        options={options}
+        onValueChange={(id) => {
           onChange(
             id
               ? { kind: "entity-state", entity_id: id, entity_type: type }
               : undefined
           );
         }}
-      >
-        {(optional || !value) && (
-          <option value="">{optional ? "None" : "Choose a sensor…"}</option>
-        )}
-        {missing && (
-          <option value={value.entity_id}>
-            Existing sensor · {value.entity_id}
-          </option>
-        )}
-        {candidates.map((choice) => (
-          <option key={choice.id} value={choice.id}>
-            {choice.name}
-            {choice.device_name ? ` · ${choice.device_name}` : ""}
-            {unit ? ` (${unit})` : ""}
-          </option>
-        ))}
-      </NativeSelect>
-    </EditorLabel>
+      />
+    </EditorField>
   );
 };

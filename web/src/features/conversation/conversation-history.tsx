@@ -1,10 +1,11 @@
+import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
 import { SearchIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { MouseEvent, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Link, useMatch } from "react-router-dom";
 
 import { Button } from "../../components/button";
-import { Input } from "../../components/input";
+import { Input, InputClear, InputGroup } from "../../components/input";
 import { useLocalDay } from "../../lib/local-day";
 import { cn } from "../../lib/utils";
 import { useConversations } from "./conversations-provider";
@@ -15,11 +16,52 @@ const SEARCH_THRESHOLD = 12;
 
 const label = (preview: string) => preview || "Empty conversation";
 
-/** Only a truncated row repeats its preview as a tooltip. */
-const showTruncated = (event: MouseEvent<HTMLAnchorElement>) => {
-  const row = event.currentTarget;
-  row.title = row.scrollWidth > row.clientWidth ? (row.textContent ?? "") : "";
+const ConversationLink = ({
+  id,
+  current,
+  title,
+  onNavigate,
+}: {
+  id: string;
+  current: boolean;
+  title: string;
+  onNavigate?: () => void;
+}) => {
+  const link = useRef<HTMLAnchorElement>(null);
+  return (
+    <Tooltip
+      type="label"
+      onOpenChange={(open, details) => {
+        const row = link.current;
+        if (open && row && row.scrollWidth <= row.clientWidth) {
+          details.cancel();
+        }
+      }}
+    >
+      <TooltipTrigger
+        render={
+          <Link
+            ref={link}
+            to={`/conversations/${encodeURIComponent(id)}`}
+            aria-current={current ? "page" : undefined}
+            onClick={onNavigate}
+            className="text-label text-muted-foreground hover:bg-gray-2 hover:text-foreground aria-[current=page]:bg-gray-3 aria-[current=page]:text-foreground block scroll-mt-7 truncate rounded-md px-3 py-2 leading-5 no-underline pointer-coarse:py-3"
+          />
+        }
+      >
+        {title}
+      </TooltipTrigger>
+      <TooltipContent className="border-border bg-card text-foreground text-label max-w-[min(22rem,90vw)] rounded-md border px-3 py-2 wrap-anywhere shadow-md">
+        {title}
+      </TooltipContent>
+    </Tooltip>
+  );
 };
+
+export interface ConversationSearch {
+  query: string;
+  onQueryChange: (query: string) => void;
+}
 
 /**
  * Recent conversations, grouped under date headings. The full sidebar shows the
@@ -28,21 +70,23 @@ const showTruncated = (event: MouseEvent<HTMLAnchorElement>) => {
 export const ConversationHistory = ({
   id,
   open,
+  search,
   onNavigate,
   onClose,
   classNames,
 }: {
   id: string;
   open: boolean;
+  search?: ConversationSearch;
   onNavigate?: () => void;
   onClose?: () => void;
   classNames?: { root?: string; header?: string; close?: string };
 }) => {
   const { conversations, error, loading, refresh } = useConversations();
   const current = useMatch("/conversations/:id")?.params.id;
-  const [query, setQuery] = useState("");
+  const [localQuery, setLocalQuery] = useState("");
+  const query = search?.query ?? localQuery;
   const list = useRef<HTMLDivElement>(null);
-  const search = useRef<HTMLInputElement>(null);
   const needle = query.trim().toLocaleLowerCase();
   const day = useLocalDay();
   const groups = useMemo(
@@ -148,10 +192,7 @@ export const ConversationHistory = ({
         )}
       </div>
       {searchable && (
-        <div
-          data-slot="history-search"
-          className="mb-2 flex min-h-11 shrink-0 items-center gap-1"
-        >
+        <InputGroup className="mb-2 flex min-h-11 shrink-0 items-center gap-1">
           <div className="relative min-w-0 flex-1">
             <SearchIcon
               className="text-muted-foreground pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2"
@@ -160,38 +201,20 @@ export const ConversationHistory = ({
             <Input
               size="auto"
               className="ps-9 [&::-webkit-search-cancel-button]:appearance-none"
-              ref={search}
               type="search"
               aria-label="Search conversations"
               placeholder="Search conversations"
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                // Escape clears a search first; only an empty field lets it close the drawer.
-                if (event.key !== "Escape" || !query) {
-                  return;
-                }
-                event.preventDefault();
-                event.stopPropagation();
-                setQuery("");
-              }}
+              onValueChange={search?.onQueryChange ?? setLocalQuery}
             />
           </div>
-          {query && (
-            <Button
-              variant="ghost"
-              size="icon-touch"
-              type="button"
-              aria-label="Clear search"
-              onClick={() => {
-                setQuery("");
-                search.current?.focus();
-              }}
-            >
-              <XIcon aria-hidden="true" />
-            </Button>
-          )}
-        </div>
+          <InputClear
+            render={<Button variant="ghost" size="icon-touch" />}
+            aria-label="Clear search"
+          >
+            <XIcon aria-hidden="true" />
+          </InputClear>
+        </InputGroup>
       )}
       {notice}
       {groups.length > 0 && (
@@ -207,17 +230,12 @@ export const ConversationHistory = ({
               <ul className="grid list-none grid-cols-[minmax(0,1fr)] gap-0.5">
                 {group.items.map((conversation) => (
                   <li key={conversation.id}>
-                    <Link
-                      className="text-label text-muted-foreground hover:bg-gray-2 hover:text-foreground aria-[current=page]:bg-gray-3 aria-[current=page]:text-foreground block scroll-mt-7 truncate rounded-md px-3 py-2 leading-5 no-underline pointer-coarse:py-3"
-                      to={`/conversations/${encodeURIComponent(conversation.id)}`}
-                      aria-current={
-                        current === conversation.id ? "page" : undefined
-                      }
-                      onClick={onNavigate}
-                      onMouseEnter={showTruncated}
-                    >
-                      {label(conversation.preview)}
-                    </Link>
+                    <ConversationLink
+                      id={conversation.id}
+                      current={current === conversation.id}
+                      title={label(conversation.preview)}
+                      onNavigate={onNavigate}
+                    />
                   </li>
                 ))}
               </ul>

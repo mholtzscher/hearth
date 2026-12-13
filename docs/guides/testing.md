@@ -209,8 +209,14 @@ enabled. Both `mise run validate` and CI run this task once. Broken fixtures,
 tool errors and forbidden imports fail the task. Warnings are advisory.
 For a direct UI SDK import that may bypass a shared Hearth control, compare
 the controls and discuss any tradeoff before changing the UI.
-Semguard 0.8 skips hidden source directories such as `web/.storybook` and Go
-`testdata` directories.
+Cover both allowed and forbidden imports when changing the
+[UI SDK boundaries](../../CODING_STANDARDS.md#use-public-ui-sdk-entries).
+Semguard rejects Radix and Assistant UI imports, including scoped packages and
+subpaths. Check `web/.storybook` separately: Semguard 0.8 skips hidden source
+directories and Go `testdata` directories. For dependency changes, check
+`web/package.json`, `web/pnpm-lock.yaml`, and the full installed graph
+(`pnpm --dir web list --depth Infinity --json`) for both retired libraries,
+including transitive and development dependencies.
 
 The Go pack warns on `defer-in-loop`, `lock-without-unlock`,
 `no-empty-error-check`, `no-print` and `no-utility-package`. On each Semguard

@@ -43,16 +43,24 @@ type Story = StoryObj<typeof meta>;
 
 export const RemoveTrend: Story = {
   play: async ({ canvas, userEvent, args }) => {
-    await userEvent.selectOptions(canvas.getByLabelText("Trend"), "");
+    await userEvent.click(canvas.getByRole("combobox", { name: "Trend" }));
+    await userEvent.click(
+      await canvas.findByRole("option", { name: "No trend" })
+    );
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ trend: undefined })
     );
-    await expect(canvas.getByLabelText("Trend")).toHaveValue("");
+    await expect(
+      canvas.getByRole("combobox", { name: "Trend" })
+    ).toHaveTextContent("No trend");
   },
 };
 export const HideRange: Story = {
   play: async ({ canvas, userEvent, args }) => {
-    await userEvent.click(canvas.getByRole("checkbox", { name: "Show range" }));
+    const range = canvas.getByRole("checkbox", { name: "Show range" });
+    await expect(range).toBeChecked();
+    await userEvent.click(range);
+    await expect(range).not.toBeChecked();
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ range: undefined })
     );

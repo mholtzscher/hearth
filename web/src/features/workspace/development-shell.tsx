@@ -10,12 +10,12 @@ import { readyOptions } from "../../api/queries";
 import { Button } from "../../components/button";
 import { Input } from "../../components/input";
 import { Label } from "../../components/label";
-import { NativeSelect } from "../../components/native-select";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "../../components/popover";
+import { Select } from "../../components/select";
 import { StatusChip } from "../../components/status-chip";
 import { navLinkClass } from "./sidebar";
 import { useWorkspace } from "./workspace";
@@ -31,6 +31,8 @@ const NAV_ITEMS = [
   { to: "/nats", label: "NATS" },
   { to: "/device-facts", label: "Device facts" },
 ];
+
+const PAGE_OPTIONS = NAV_ITEMS.map(({ to, label }) => ({ value: to, label }));
 
 const HealthBadges = () => {
   const version = useBaseUrlVersion();
@@ -77,6 +79,8 @@ const EntityJump = () => {
   );
 };
 
+const openApiLabel = "Open OpenAPI JSON";
+
 /** Base URL and the OpenAPI link are set-once controls, so they live behind a
     popover instead of costing a toolbar row on every page. */
 const ConnectionSettings = () => {
@@ -95,12 +99,22 @@ const ConnectionSettings = () => {
   };
   return (
     <Popover>
-      <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon" aria-label="Connection settings">
-          <SettingsIcon />
-        </Button>
+      <PopoverTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Connection settings"
+          />
+        }
+      >
+        <SettingsIcon />
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-80">
+      <PopoverContent
+        align="end"
+        aria-label="Connection settings"
+        className="w-80"
+      >
         <div className="grid gap-1.5">
           <Label htmlFor="base-url">hearthd base URL</Label>
           <Input
@@ -119,14 +133,19 @@ const ConnectionSettings = () => {
             Empty uses the same origin (the vite proxy).
           </p>
         </div>
-        <Button variant="outline" size="default" asChild>
-          <a
-            href={`${baseUrl || ""}/openapi.json`}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Open OpenAPI JSON
-          </a>
+        <Button
+          variant="outline"
+          size="default"
+          render={
+            <a
+              aria-label={openApiLabel}
+              href={`${baseUrl || ""}/openapi.json`}
+              target="_blank"
+              rel="noreferrer"
+            />
+          }
+        >
+          {openApiLabel}
         </Button>
         <HealthBadges />
       </PopoverContent>
@@ -142,6 +161,17 @@ export const DevelopmentShell = () => {
       location.pathname === item.to ||
       location.pathname.startsWith(`${item.to}/`)
   );
+  const pageOptions =
+    currentPage && location.pathname !== currentPage.to
+      ? [
+          {
+            value: location.pathname,
+            label: `${currentPage.label} detail`,
+            disabled: true,
+          },
+          ...PAGE_OPTIONS,
+        ]
+      : PAGE_OPTIONS;
   return (
     <div className="flex-1 overflow-auto">
       <header className="bg-background sticky top-0 z-40 border-b">
@@ -161,23 +191,17 @@ export const DevelopmentShell = () => {
             ))}
           </nav>
           <div className="desktop:hidden min-w-32 flex-1">
-            <NativeSelect
+            <Select
               aria-label="Development page"
               value={location.pathname}
               size="touch"
-              onChange={(event) => navigate(event.target.value)}
-            >
-              {currentPage && location.pathname !== currentPage.to && (
-                <option value={location.pathname} disabled>
-                  {currentPage.label} detail
-                </option>
-              )}
-              {NAV_ITEMS.map((item) => (
-                <option key={item.to} value={item.to}>
-                  {item.label}
-                </option>
-              ))}
-            </NativeSelect>
+              options={pageOptions}
+              onValueChange={(page) => {
+                if (page !== null) {
+                  navigate(page);
+                }
+              }}
+            />
           </div>
           <div className="ms-auto flex max-w-full min-w-0 items-center gap-2">
             <EntityJump />

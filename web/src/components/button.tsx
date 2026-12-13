@@ -1,7 +1,7 @@
+import { Button as SdkButton } from "@ui-sdk/react/button";
 import { cva } from "class-variance-authority";
 import type { VariantProps } from "class-variance-authority";
-import { Slot } from "radix-ui";
-import * as React from "react";
+import type * as React from "react";
 
 import { cn } from "../lib/utils.ts";
 
@@ -40,23 +40,21 @@ const Button = ({
   className,
   variant = "default",
   size = "default",
-  asChild = false,
   ...props
-}: React.ComponentProps<"button"> &
-  VariantProps<typeof buttonVariants> & {
-    asChild?: boolean;
-  }) => {
-  const Comp = asChild ? Slot.Root : "button";
+}: React.ComponentProps<typeof SdkButton> &
+  VariantProps<typeof buttonVariants>) => (
+  <SdkButton
+    data-slot="button"
+    data-variant={variant}
+    data-size={size}
+    className={(state) =>
+      cn(
+        buttonVariants({ variant, size }),
+        typeof className === "function" ? className(state) : className
+      )
+    }
+    {...props}
+  />
+);
 
-  return (
-    <Comp
-      data-slot="button"
-      data-variant={variant}
-      data-size={size}
-      className={cn(buttonVariants({ variant, size, className }))}
-      {...props}
-    />
-  );
-};
-
-export { Button, buttonVariants };
+export { Button, buttonVariants, SdkButton as UnstyledButton };

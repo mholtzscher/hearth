@@ -1,30 +1,22 @@
 import { XIcon } from "lucide-react";
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
-import type { CSSProperties, ReactNode } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import type { ComponentProps } from "react";
 
 import { Button } from "../../../components/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-  DialogTrigger,
-} from "../../../components/dialog";
+import { usePhoneLayout } from "../../../components/details-surface";
+import { DeviceSlider } from "../../../components/device-slider";
+import { Input } from "../../../components/input";
 import {
   Popover,
+  PopoverClose,
   PopoverContent,
+  PopoverDescription,
+  PopoverTitle,
   PopoverTrigger,
 } from "../../../components/popover";
 import { SegmentedControl } from "../../../components/segmented-control";
 import { cn } from "../../../lib/utils";
 import { pointer } from "../bindings/state-fields";
-import { ColorWheel } from "./color-wheel";
 import {
   colorHex,
   colorHS,
@@ -43,30 +35,16 @@ import type {
   TemperatureControl,
 } from "./light-color";
 import { LightControlFeedback } from "./light-control-feedback";
-import { sliderClasses, sliderLabelClasses } from "./slider-styles";
 import { useColorSetting } from "./use-color-setting";
 
-const phoneQuery = "(max-width: 720px)";
-const subscribePhone = (change: () => void) => {
-  const media = window.matchMedia?.(phoneQuery);
-  media?.addEventListener("change", change);
-  return () => media?.removeEventListener("change", change);
-};
-const isPhone = () => window.matchMedia?.(phoneQuery).matches ?? false;
 const hintClasses = "mt-3 text-label text-gray-8";
 const exactClasses = "mt-4 flex flex-wrap items-center gap-2.5";
 const labelClasses = "flex items-center gap-1.5 text-label text-gray-8";
 const inputClasses =
-  "min-h-11 w-[76px] min-w-0 rounded-md border border-gray-4 bg-gray-3 p-2 font-[inherit] text-gray-10 caret-violet disabled:cursor-not-allowed disabled:text-gray-6 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-ring";
+  "border-gray-4 bg-gray-3 caret-violet disabled:text-gray-6";
+const digits = /^\d+$/u;
+const validChannel = (text: string) => digits.test(text) && Number(text) <= 255;
 
-/**
- * The Command queue stores plain records; the exported color interfaces have no
- * implicit index signature, so the shared ControlValue constraint needs these
- * structural shapes.
- */
-type ColorSettingValue =
-  | { red: number; green: number; blue: number }
-  | { hue: number; saturation: number };
 const readTemperature = (raw: unknown) => {
   const value = typeof raw === "number" ? raw : pointer(raw, "/value");
   return typeof value === "number" && Number.isFinite(value)
@@ -74,70 +52,23 @@ const readTemperature = (raw: unknown) => {
     : undefined;
 };
 
-const Range = ({
-  label,
-  value,
-  valueText,
-  minimum,
-  maximum,
-  step = 1,
-  disabled,
-  pending,
-  spectrum,
-  onBegin,
-  onChange,
-  onEnd,
-  onCancel,
-  onBlur,
-}: {
-  label: string;
-  value: number;
-  valueText: string;
-  minimum: number;
-  maximum: number;
-  step?: number;
-  disabled: boolean;
-  pending: boolean;
-  spectrum?: string;
-  onBegin: () => void;
-  onChange: (value: number) => void;
-  onEnd: (value: number) => void;
-  onCancel: () => void;
-  onBlur: () => void;
-}) => {
-  const id = useId();
-  return (
-    <div className="mt-4">
-      <div className={sliderLabelClasses}>
-        <label htmlFor={id}>{label}</label>
-        <span className="text-gray-9" aria-hidden="true">
-          {valueText}
-        </span>
-      </div>
-      <input
-        id={id}
-        type="range"
-        className={cn(
-          sliderClasses,
-          "[&::-webkit-slider-thumb]:border-gray-10 [&::-moz-range-thumb]:border-gray-10 disabled:[&::-webkit-slider-thumb]:border-gray-6 disabled:[&::-moz-range-thumb]:border-gray-6 [--knob:var(--gray-2)] disabled:[--knob:var(--gray-2)] [&::-moz-range-progress]:[background:transparent] [&::-moz-range-thumb]:box-border [&::-moz-range-thumb]:border-2 [&::-moz-range-track]:h-1.5 [&::-moz-range-track]:[background:var(--spectrum)] disabled:[&::-moz-range-track]:[background:var(--gray-4)] [&::-webkit-slider-runnable-track]:h-1.5 [&::-webkit-slider-runnable-track]:[background:var(--spectrum)] disabled:[&::-webkit-slider-runnable-track]:[background:var(--gray-4)] [&::-webkit-slider-thumb]:-mt-1.5 [&::-webkit-slider-thumb]:border-2"
-        )}
-        value={value}
-        min={minimum}
-        max={maximum}
-        step={step}
-        aria-valuetext={valueText}
-        aria-busy={pending || undefined}
-        disabled={disabled}
-        style={{ "--spectrum": spectrum } as CSSProperties}
-        onPointerDown={onBegin}
-        onPointerUp={(event) => onEnd(Number(event.currentTarget.value))}
-        onPointerCancel={onCancel}
-        onChange={(event) => onChange(Number(event.currentTarget.value))}
-        onBlur={onBlur}
-      />
+const Range = (
+  props: ComponentProps<typeof DeviceSlider> & { value: number }
+) => (
+  <div className="mt-4">
+    <div
+      className="text-muted-foreground text-label flex justify-between gap-2"
+      aria-hidden="true"
+    >
+      <span>{props.label}</span>
+      <span className="text-gray-9">{props.valueText(props.value)}</span>
     </div>
-  );
-};
+    <DeviceSlider {...props} />
+  </div>
+);
+
+const miredText = (value: number) =>
+  `${value} mired · ${Math.round(1_000_000 / value).toLocaleString()} K`;
 
 const Temperature = ({ control }: { control: TemperatureControl }) => {
   const { entity, minimum, maximum, step } = control;
@@ -146,22 +77,25 @@ const Temperature = ({ control }: { control: TemperatureControl }) => {
     read: readTemperature,
     fallback: minimum,
   });
-  const [exact, setExact] = useState(() => String(setting.value));
-  const [synced, setSynced] = useState(setting.value);
-  // Reset the editable text whenever the setting itself moves, so a retained
-  // draft cannot resurface when the value returns to an earlier reading.
-  if (synced !== setting.value) {
-    setSynced(setting.value);
-    setExact(String(setting.value));
+  const [preview, setPreview] = useState<number>();
+  const value = preview === undefined ? setting.value : -preview;
+  const [exact, setExact] = useState(() => String(value));
+  const [synced, setSynced] = useState(value);
+  if (synced !== value) {
+    setSynced(value);
+    setExact(String(value));
   }
   const id = useId();
-  const {
-    begin: handleBegin,
-    cancel: handleCancel,
-    blur: handleBlur,
-  } = setting;
-  const snap = (value: number) =>
-    Math.max(minimum, Math.min(maximum, Math.round(value / step) * step));
+  const amount = Number(exact);
+  const valid =
+    digits.test(exact) &&
+    amount >= minimum &&
+    amount <= maximum &&
+    amount % step === 0;
+  const snapped = Math.max(
+    minimum,
+    Math.min(maximum, Math.round(value / step) * step)
+  );
   return (
     <fieldset
       disabled={!entity.enabled}
@@ -176,19 +110,16 @@ const Temperature = ({ control }: { control: TemperatureControl }) => {
       )}
       <Range
         label="Color temperature"
-        value={-snap(setting.value)}
-        valueText={`${setting.value} mired · ${Math.round(1_000_000 / setting.value).toLocaleString()} K`}
-        minimum={-maximum}
-        maximum={-minimum}
+        value={-snapped}
+        valueText={() => miredText(value)}
+        min={-maximum}
+        max={-minimum}
         step={step}
         disabled={!entity.enabled}
-        pending={setting.pending}
+        busy={setting.pending}
         spectrum="linear-gradient(90deg,#ff9f43,#fff1de,#a8c8ff)"
-        onBegin={handleBegin}
-        onChange={(value) => setting.change(-value)}
-        onEnd={(value) => setting.end(-value)}
-        onCancel={handleCancel}
-        onBlur={handleBlur}
+        onPreview={setPreview}
+        onCommit={(next) => setting.commit(-next)}
       />
       <div className="text-label text-gray-8 flex justify-between gap-3">
         <span>Warm · {Math.round(1_000_000 / maximum).toLocaleString()} K</span>
@@ -198,20 +129,20 @@ const Temperature = ({ control }: { control: TemperatureControl }) => {
         className={exactClasses}
         onSubmit={(event) => {
           event.preventDefault();
-          if (event.currentTarget.reportValidity()) {
-            setting.commit(Number(exact));
+          if (valid) {
+            setting.commit(amount);
           }
         }}
       >
         <label className={labelClasses} htmlFor={id}>
           Exact value{" "}
-          <input
-            className={inputClasses}
+          <Input
+            size="touch"
+            className={cn(inputClasses, "w-[76px]")}
             id={id}
-            type="number"
-            min={minimum}
-            max={maximum}
-            step={step}
+            inputMode="numeric"
+            aria-invalid={!valid}
+            aria-describedby={valid ? undefined : `${id}-error`}
             required
             value={exact}
             onChange={(event) => setExact(event.target.value)}
@@ -221,6 +152,11 @@ const Temperature = ({ control }: { control: TemperatureControl }) => {
         <Button variant="outline" size="touch" type="submit">
           Set white
         </Button>
+        {!valid && (
+          <p id={`${id}-error`} className="text-destructive text-label">
+            Enter {minimum}–{maximum} mired in steps of {step}.
+          </p>
+        )}
       </form>
     </fieldset>
   );
@@ -259,6 +195,7 @@ const ExactColor = ({
     setHex(colorHex(value));
   }
   const id = useId();
+  const valid = channels.every(validChannel);
   const updateChannel = (index: number, text: string) => {
     setChannels(
       channels.map((channel, channelIndex) =>
@@ -272,7 +209,7 @@ const ExactColor = ({
         className={exactClasses}
         onSubmit={(event) => {
           event.preventDefault();
-          if (event.currentTarget.reportValidity()) {
+          if (valid) {
             onCommit({
               red: Number(channels[0]),
               green: Number(channels[1]),
@@ -289,13 +226,15 @@ const ExactColor = ({
               htmlFor={`${id}-${channel}`}
             >
               {channel}
-              <input
+              <Input
+                size="touch"
                 className={cn(inputClasses, "w-16")}
                 id={`${id}-${channel}`}
-                type="number"
-                min={0}
-                max={255}
-                step={1}
+                inputMode="numeric"
+                aria-invalid={!validChannel(channels[index])}
+                aria-describedby={
+                  validChannel(channels[index]) ? undefined : `${id}-error`
+                }
                 required
                 disabled={disabled}
                 value={channels[index]}
@@ -312,6 +251,11 @@ const ExactColor = ({
         >
           Set RGB
         </Button>
+        {!valid && (
+          <p id={`${id}-error`} className="text-destructive text-label">
+            Enter a whole number from 0 to 255 for each channel.
+          </p>
+        )}
       </form>
       <form
         className={exactClasses}
@@ -325,7 +269,8 @@ const ExactColor = ({
       >
         <label className={labelClasses} htmlFor={`${id}-hex`}>
           Hex{" "}
-          <input
+          <Input
+            size="touch"
             className={cn(inputClasses, "w-[100px]")}
             id={`${id}-hex`}
             type="text"
@@ -353,7 +298,7 @@ const ExactColor = ({
 
 const Color = ({ control }: { control: ColorControl }) => {
   const { entity, kind } = control;
-  const setting = useColorSetting<ColorSettingValue>({
+  const setting = useColorSetting<ColorValue>({
     entity,
     read: (value) => readColor(value, kind),
     fallback:
@@ -361,43 +306,34 @@ const Color = ({ control }: { control: ColorControl }) => {
         ? { red: 255, green: 255, blue: 255 }
         : { hue: 0, saturation: 0 },
   });
-  // White has no encoded hue, and low RGB levels quantize small hue changes.
-  // Retain the editing intent while its encoded RGB still matches the setting.
+  // Only RGB loses hue at white or low channel levels. Compare against the
+  // optimistic target until confirmation, then retire intent on divergence.
   const [intent, setIntent] = useState<{ hs: HS; hex: string }>();
-  const [seenFailed, setSeenFailed] = useState(setting.failed);
-  // A failure discards editing intent permanently until the next edit, so an
-  // earlier hue cannot reappear once a later Command clears the failure.
-  if (seenFailed !== setting.failed) {
-    setSeenFailed(setting.failed);
-    if (setting.failed) {
-      setIntent(undefined);
-    }
-  }
-  const hs =
-    intent?.hex === colorHex(setting.value)
-      ? intent.hs
-      : colorHS(setting.value);
-  const rgb = colorRGB(setting.value);
-  const { begin: handleBegin, blur: handleBlur } = setting;
-  const fromHS = (value: HS): ColorValue => {
-    if (kind === "hs") {
-      return value;
-    }
-    return hsRGB(value, Math.max(rgb.red, rgb.green, rgb.blue) || 255);
-  };
-  const previewHS = (value: HS) => {
-    const encoded = fromHS(value);
-    setIntent({ hs: value, hex: colorHex(encoded) });
-    setting.change(encoded);
-  };
-  const endHS = (value: HS) => {
-    const encoded = fromHS(value);
-    setIntent({ hs: value, hex: colorHex(encoded) });
-    setting.end(encoded);
-  };
-  const cancelHS = () => {
+  const target = setting.pending ? setting.value : setting.observed;
+  if (
+    intent &&
+    (kind !== "rgb" ||
+      setting.failed ||
+      !target ||
+      intent.hex !== colorHex(target))
+  ) {
     setIntent(undefined);
-    setting.cancel();
+  }
+  const [preview, setPreview] = useState<HS>();
+  const hs = preview ?? intent?.hs ?? colorHS(setting.value);
+  const source = colorRGB(setting.value);
+  const fromHS = (value: HS): ColorValue =>
+    kind === "hs"
+      ? value
+      : hsRGB(value, Math.max(source.red, source.green, source.blue) || 255);
+  const rgb = preview ? colorRGB(fromHS(preview)) : source;
+  const hex = colorHex(rgb);
+  const commitHS = (value: HS) => {
+    const encoded = fromHS(value);
+    if (kind === "rgb") {
+      setIntent({ hs: value, hex: colorHex(encoded) });
+    }
+    setting.commit(encoded);
   };
   return (
     <fieldset
@@ -411,45 +347,43 @@ const Color = ({ control }: { control: ColorControl }) => {
       {setting.observed === undefined && (
         <p className={hintClasses}>Color has not been observed yet.</p>
       )}
-      <ColorWheel
-        value={hs}
-        disabled={!entity.enabled}
-        pending={setting.pending}
-        onBegin={handleBegin}
-        onChange={previewHS}
-        onEnd={endHS}
-        onCancel={cancelHS}
-        onBlur={handleBlur}
-      />
+      <div className="text-label text-gray-9 mt-4 flex items-center gap-2">
+        <span
+          className="border-gray-8 size-6 rounded-full border"
+          style={{ backgroundColor: hex }}
+          aria-hidden="true"
+        />
+        Preview {hex}
+      </div>
       <Range
         label="Hue"
         value={hs.hue}
-        valueText={`${hs.hue}°`}
-        minimum={0}
-        maximum={359}
+        valueText={(hue) => `${hue}°`}
+        min={0}
+        max={359}
         disabled={!entity.enabled}
-        pending={setting.pending}
+        busy={setting.pending}
         spectrum="linear-gradient(90deg,#f66,#ff6,#6f6,#6ff,#66f,#f6f,#f66)"
-        onBegin={handleBegin}
-        onChange={(hue) => previewHS({ ...hs, hue })}
-        onEnd={(hue) => endHS({ ...hs, hue })}
-        onCancel={cancelHS}
-        onBlur={handleBlur}
+        onPreview={(hue) =>
+          setPreview(hue === undefined ? undefined : { ...hs, hue })
+        }
+        onCommit={(hue) => commitHS({ ...hs, hue })}
       />
       <Range
         label="Saturation"
         value={hs.saturation}
-        valueText={`${hs.saturation} %`}
-        minimum={0}
-        maximum={100}
+        valueText={(saturation) => `${saturation} %`}
+        min={0}
+        max={100}
         disabled={!entity.enabled}
-        pending={setting.pending}
+        busy={setting.pending}
         spectrum={`linear-gradient(90deg,#fff,hsl(${hs.hue} 100% 50%))`}
-        onBegin={handleBegin}
-        onChange={(saturation) => previewHS({ ...hs, saturation })}
-        onEnd={(saturation) => endHS({ ...hs, saturation })}
-        onCancel={cancelHS}
-        onBlur={handleBlur}
+        onPreview={(saturation) =>
+          setPreview(
+            saturation === undefined ? undefined : { ...hs, saturation }
+          )
+        }
+        onCommit={(saturation) => commitHS({ ...hs, saturation })}
       />
       <ExactColor
         value={rgb}
@@ -496,22 +430,18 @@ const triggerLabel = (controls: LightColorControls) => {
 const colorTrigger = ({
   name,
   text,
-  open,
   inlineFeedback,
   feedbackId,
 }: {
   name: string;
   text: string;
-  open: boolean;
   inlineFeedback: boolean;
   feedbackId: string;
 }) => (
-  <button
-    type="button"
+  <PopoverTrigger
     className="hover:bg-gray-2 focus-visible:outline-ring relative grid size-7 shrink-0 cursor-pointer place-items-center rounded-full p-0 before:absolute before:-inset-2 before:rounded-md focus-visible:outline-2 focus-visible:outline-offset-3"
     aria-label={`${name}: ${text}`}
     title={text}
-    aria-expanded={open}
     aria-describedby={inlineFeedback ? feedbackId : undefined}
   >
     <span
@@ -519,7 +449,7 @@ const colorTrigger = ({
       className="border-gray-8 after:bg-gray-10 relative block size-5 rounded-full border [background:conic-gradient(#ff4848,#ffd54a,#62d67c,#50d8ef,#8581ff,#ef70cb,#ff4848)] after:absolute after:inset-1.5 after:rounded-full"
       aria-hidden="true"
     />
-  </button>
+  </PopoverTrigger>
 );
 
 const PickerBody = ({
@@ -529,9 +459,6 @@ const PickerBody = ({
   phone,
   mode,
   onModeChange,
-  onClose,
-  headingId,
-  descriptionId,
   brightnessId,
   powerId,
 }: {
@@ -541,9 +468,6 @@ const PickerBody = ({
   phone: boolean;
   mode: "white" | "color";
   onModeChange: (mode: "white" | "color") => void;
-  onClose: () => void;
-  headingId: string;
-  descriptionId: string;
   brightnessId?: string;
   powerId?: string;
 }) => {
@@ -557,33 +481,19 @@ const PickerBody = ({
           phone && "bg-gray-2 sticky top-[-22px] z-1 pt-1.5"
         )}
       >
-        {phone ? (
-          <DialogTitle>Light color</DialogTitle>
-        ) : (
-          <h2 className="text-title" id={headingId}>
-            Light color
-          </h2>
-        )}
-        <Button
-          variant="ghost"
-          size="icon-touch"
-          className="-mt-2.5 -mr-2.5"
-          type="button"
+        <PopoverTitle className="text-title m-0 font-semibold">
+          Light color
+        </PopoverTitle>
+        <PopoverClose
+          className="hover:bg-gray-3 -me-2.5 -mt-2.5 grid size-11 shrink-0 cursor-pointer place-items-center rounded-md"
           aria-label="Close color picker"
-          onClick={onClose}
         >
-          <XIcon aria-hidden="true" />
-        </Button>
+          <XIcon className="size-[18px]" aria-hidden="true" />
+        </PopoverClose>
       </header>
-      {phone ? (
-        <DialogDescription className="text-gray-8 mt-1.5 mb-[22px]">
-          {name}
-        </DialogDescription>
-      ) : (
-        <p className="text-gray-8 mt-1.5 mb-[22px]" id={descriptionId}>
-          {name}
-        </p>
-      )}
+      <PopoverDescription className="text-gray-8 mt-1.5 mb-[22px]">
+        {name}
+      </PopoverDescription>
       {both && (
         <div className="mb-5">
           <SegmentedControl
@@ -643,7 +553,7 @@ export const LightColorPicker = ({
   powerId?: string;
   inlineFeedback?: boolean;
 }) => {
-  const phone = useSyncExternalStore(subscribePhone, isPhone);
+  const phone = usePhoneLayout();
   const [mode, setMode] = useState<"white" | "color">("white");
   const wasOpen = useRef(false);
   const colorId = controls.color?.entity.id;
@@ -654,34 +564,10 @@ export const LightColorPicker = ({
     }
     wasOpen.current = open;
   }, [open, activeId, colorId, hasTemperature]);
-  const headingId = useId();
-  const descriptionId = useId();
   const feedbackId = useId();
   if (!controls.temperature && !controls.color) {
     return null;
   }
-  const body: ReactNode = (
-    <PickerBody
-      controls={controls}
-      name={name}
-      observed={observed}
-      phone={phone}
-      mode={mode}
-      onModeChange={setMode}
-      onClose={() => onOpenChange(false)}
-      headingId={headingId}
-      descriptionId={descriptionId}
-      brightnessId={brightnessId}
-      powerId={powerId}
-    />
-  );
-  const trigger = colorTrigger({
-    name,
-    text: triggerLabel(controls),
-    open,
-    inlineFeedback,
-    feedbackId,
-  });
   return (
     <span
       className={cn(
@@ -689,32 +575,35 @@ export const LightColorPicker = ({
         inlineFeedback && "inline-flex w-auto items-center gap-1"
       )}
     >
-      {phone ? (
-        <Dialog open={open} onOpenChange={onOpenChange}>
-          <DialogTrigger asChild>{trigger}</DialogTrigger>
-          <DialogContent
-            placement="bottom"
-            data-placement="bottom"
-            aria-modal="true"
-          >
-            {body}
-          </DialogContent>
-        </Dialog>
-      ) : (
-        <Popover open={open} onOpenChange={onOpenChange}>
-          <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-          <PopoverContent
-            className="block w-[min(370px,calc(100vw-24px))]"
-            align="end"
-            sideOffset={8}
-            collisionPadding={12}
-            aria-labelledby={headingId}
-            aria-describedby={descriptionId}
-          >
-            {body}
-          </PopoverContent>
-        </Popover>
-      )}
+      <Popover
+        open={open}
+        onOpenChange={onOpenChange}
+        presentation={phone ? "sheet" : "popover"}
+      >
+        {colorTrigger({
+          name,
+          text: triggerLabel(controls),
+          inlineFeedback,
+          feedbackId,
+        })}
+        <PopoverContent
+          className={cn("block", !phone && "w-[min(370px,calc(100vw-24px))]")}
+          align="end"
+          sideOffset={8}
+          collisionPadding={12}
+        >
+          <PickerBody
+            controls={controls}
+            name={name}
+            observed={observed}
+            phone={phone}
+            mode={mode}
+            onModeChange={setMode}
+            brightnessId={brightnessId}
+            powerId={powerId}
+          />
+        </PopoverContent>
+      </Popover>
       {inlineFeedback && (
         <LightControlFeedback
           controls={controls}

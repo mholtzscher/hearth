@@ -358,8 +358,7 @@ The sidebar narrows to a 104px rail, with recent conversations in a drawer, at
 keeps room for its cards.
 
 The canvas slides in 16px from the right at layout duration, beside the
-conversation only; drawers slide 12px from their edge at state duration (Slide,
-see Motion).
+conversation only. The UI SDK handles drawer and sheet travel.
 
 At 720px and below:
 
@@ -385,7 +384,7 @@ size and sentence-case column labels. Their named scroll areas enter the Tab
 order only while content overflows.
 
 Development pages keep compact diagnostic controls. Their page links use the
-household navigation treatment; below 981px a shared native select replaces the
+household navigation treatment; below 981px the shared Select replaces the
 links. The Entity jump field and Connection settings stay alongside navigation,
 and health and readiness diagnostics live inside Connection settings.
 
@@ -445,8 +444,7 @@ One fixed timing sits outside the scale: the pending pulse breathes on a
   bounces or overshoots.
 - An exit takes the next shorter duration than its entrance.
 - Motion uses opacity, transform, clip-path, color, and blur of at most 3px. The
-  only height that animates is a disclosure opening, through grid rows or
-  `::details-content`.
+  only disclosure that animates its height is Raw JSON.
 - Motion follows an input or a newer observation. Patterns that move an element
   between surfaces run at tablet and desktop widths only.
 
@@ -456,8 +454,8 @@ One fixed timing sits outside the scale: the pending pulse breathes on a
 |---|---|---|---|
 | Arrive | An element entering a sequence fades in while rising 8px; a block inside an arriving group rises 4px | state | Fade |
 | Resolve | Text that arrives in pieces fades in from a 3px blur, piece by piece | layout | Fade |
-| Grow | A disclosure opens from zero height while fading in; closing reverses it | layout | Fade |
-| Slide | A panel fades in while moving 12–16px from the edge it opens from | layout or state | None |
+| Grow | Raw JSON opens to its measured height as its chevron rotates; closing reverses it | layout to open, state to close | None |
+| Slide | The canvas fades in from 16px to the right | layout | None |
 | Morph | A placeholder becomes the element it held a place for: its box moves and resizes to the element's, whose content reaches full opacity within 120ms | travel | The element fades in |
 | Travel | An element moves between surfaces as one snapshot; the reverse action reverses it | travel | None |
 | Pending | While an outcome is awaited, a dot or icon breathes between full and 40% opacity, or a dashed icon turns once every 8 seconds | 1.6s cycle | None |
@@ -507,7 +505,7 @@ not a different role.
 - **Control** (`md`, 8px): buttons, fields, segmented controls, notices,
   household navigation, and compact press targets such as the Source action.
 - **Card** (`card`, 12px): cards, popovers, the modal and phone sheets,
-  Markdown tables, the Accordion, and the composer.
+  Markdown tables, Raw JSON, and the composer.
 
 Every corner uses one of these tokens. A browser caps a radius at half the
 element's height, so a 4px-high track with `xs` corners has fully round ends.
@@ -550,34 +548,34 @@ square `icon` (32px) or `icon-touch` (44px) size and have an accessible name.
 - **Secondary, ghost, and link** variants are also available. Disabled
   non-primary buttons use 50% opacity.
 
-The shared Button supplies its own styling, including when `asChild` renders a
-link.
+The shared Button keeps its styling when `render` makes it a link. While a click
+promise is pending, the button keeps focus and ignores repeat presses without
+adding a spinner.
 
 ### Fields
 
-`Input`, `Textarea`, and `NativeSelect` share the card background, a 1px
-`gray-4` border, 8px corners, 8px horizontal padding, and 14px text with a 21px
+`Input`, `NumberInput`, `Textarea`, and the `Select` trigger share the card
+background, a 1px `gray-4` border, 8px corners, 8px horizontal padding, and 14px text with a 21px
 line height. Invalid fields use a `destructive` border, and disabled fields use
 50% opacity.
 
-- Input and NativeSelect default to 32px high with 4px vertical padding. The
+- Input, NumberInput, and Select default to 32px high with 4px vertical padding. The
   `touch` size is 44px with 8px vertical padding; `auto` uses 32px with a fine
-  pointer and 44px with a coarse pointer. These size names replace the native
-  numeric `size` attribute.
-- NativeSelect keeps the browser's selection behavior and arrow.
-- Textarea has a 44px minimum height and 8px vertical padding. Its `rows` prop
-  sets the initial height; it does not grow with content. Callers may override
-  typography for diagnostic JSON and identifiers.
-
-The light color picker's range and exact-value inputs are specialized native
-controls, not shared fields.
+  pointer and 44px with a coarse pointer.
+- Select opens a themed listbox on desktop and phone. A check marks the selected
+  option; a highlighted row shows keyboard focus.
+- Use NumberInput for bounded values that should clamp and round on Enter or
+  blur. Keep thresholds and exact light values as text so invalid drafts survive.
+- Textarea has a 44px minimum height and 8px vertical padding. The composer
+  grows from one to six lines before scrolling.
 
 ### Switches
 
 `Switch` from `components/switch.tsx` draws a 44×24px pill track with an 18px
 thumb inside a target that is 32px high by default or 44px with `size="touch"`.
 The target has 8px corners, so the focus ring is a rounded rectangle while the
-track stays a pill.
+track stays a pill. The thumb and track transition at state duration (180ms).
+Space toggles the switch; Enter can submit the enclosing form.
 
 - **Off:** a `gray-3` track, `gray-7` border, and `gray-8` thumb.
 - **On:** a violet track and a `gray-10` thumb.
@@ -608,18 +606,17 @@ selection removes the indicator immediately.
 
 ### Dialogs and popovers
 
-`Dialog` from `components/dialog.tsx` uses the `gray-2` surface, a `gray-4`
-border, 12px corners, a dim backdrop, and a centered decision layout. Short
-desktop viewports let the dialog body scroll. With `placement="bottom"`, it
-becomes a viewport-bounded sheet at 720px and below, with 12px top corners,
-square bottom corners, and safe-area padding.
+Dialogs and popovers render in place in the browser's top layer. They use
+`gray-2` surfaces and 12px corners. Centered dialogs have a `gray-4` border
+and scroll on short screens. Modal backdrops use the background color at
+66.7% opacity, or 60% for bottom sheets.
 
-Modal dialogs contain focus, close on Escape, and return focus to their trigger.
-Non-modal dialogs neither trap focus nor draw an overlay. The expanded canvas is
-the one modal surface outside Dialog; decision dialogs always use Dialog.
+Destructive and unsaved-change decisions use a centered alert dialog. Outside
+presses leave it open. Escape cancels unless a decision is pending.
 
-`Popover` from `components/popover.tsx` uses the `gray-2` surface, 12px corners,
-22px padding, and scrolls within the available height.
+Details and light controls use an anchored nonmodal popover above 720px and
+a modal bottom sheet at 720px and below. The sheet scrolls within the available
+height and leaves room for the bottom safe area.
 
 ### Notices
 
@@ -637,6 +634,8 @@ feedback. Recovery actions are caller-owned shared Buttons.
 under group headings. The State timeline card's Feed and an Automation's Run
 history both use it; each keeps its own grouping and wording.
 
+- **Keyboard:** Arrow keys move focus within a group. Tab still reaches inner
+  links and buttons. Only activation changes the visible selection.
 - **Headings** are 14px, weight 500, `muted-foreground`, with 4px below and
   14px above every group after the first.
 - **Entries** use three columns: the time, a 4.6rem right-aligned
@@ -767,7 +766,7 @@ conversation shows its history without motion.
 - While a reply runs, the Hearth icon breathes (Pending), and "Looking through
   your home…" appears below it after 600ms, so a reply that finishes sooner never
   shows it.
-- Tool activity opens and closes with Grow. A pending tool's dashed icon turns
+- Tool activity opens and closes instantly. A pending tool's dashed icon turns
   (Pending), then shrinks out as the finished tool's check draws in (Confirm).
   With reduced motion, the icons fade.
 - A pending view's placeholders become its cards (Morph).
@@ -832,8 +831,9 @@ it was.
 - **Keys** act on the canvas only and never while typing: Enter or Space opens
   the focused card, Escape closes the panel, Delete removes the selected Step,
   and ⌘Z or Ctrl+Z undoes (with Shift, redoes).
-- **On phones** (720px and below) the panel is a bottom sheet, dragging is off,
-  and Move up and Move down stand in for it.
+- **On phones** (720px and below) dragging is off; use Move up and Move down.
+  The panel opens as a bottom sheet on phones and in canvases measuring less
+  than 760px wide. Editable sheets ignore swipes to protect unfinished text.
 
 A drawn Run keeps each plan card as it is. A card adds at most one line, and
 only when the Run did something the plan does not already say.
@@ -1001,8 +1001,8 @@ press target extends 8px above and below that row to stay 44px tall without
 increasing the card height.
 
 - At 720px and below, the details open in a modal bottom sheet with a dim
-  backdrop, a 44px close target, safe-area padding, and scrolling within 85% of
-  the viewport height.
+  backdrop, a 44px close target, safe-area padding, and scrolling within the
+  available height.
 - At larger widths they open in an anchored, viewport-bounded nonmodal popover.
 - Escape and Close return focus to Source.
 
@@ -1272,8 +1272,8 @@ while playing and not muted. The title and credits each truncate to one line.
 Grouped speakers carry a Grouped label beside playback.
 
 - Elapsed and total time keep their place above the transport buttons, even
-  when unavailable. The playhead ticks locally while Playing. A native range
-  allows seeking when supported.
+  when unavailable. The playhead ticks locally while Playing. Seek and volume sliders
+  use a 4px track and an 18px thumb.
 - Transport uses 44px controls. Play or Pause sits between the icon buttons.
   When all four controls are present at the narrow width, the main button
   shows just its icon. Stop can appear separately alongside Pause. Volume and
@@ -1428,7 +1428,7 @@ bands, words, and concern, and tones follow the Gauge's.
   takes a `gray-2` surface, a 1px `gray-6` border, and `gray-10` for its day.
   Tabs share the width equally with a 48px minimum, so five days fit a 320px
   card; days that don't fit scroll sideways inside the tablist, and the
-  selected day scrolls into view.
+  selected day scrolls into view. Moving focus with the arrow keys selects a day.
 - **Underline.** A 2px line across the bottom of a tab marks a day whose worst
   band is elevated or high, in that band's tone. A day whose worst band is
   normal or neutral has no line, so a calm week shows none. The tab's tooltip

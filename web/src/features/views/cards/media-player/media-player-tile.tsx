@@ -1,6 +1,6 @@
 import { SharedControlStatus } from "../../controls/shared-control-status";
 import { Reading } from "../reading";
-import { TileFrame, tileActionClass } from "../tile-frame";
+import { TileButton, TileFrame } from "../tile-frame";
 import { pressTarget, useMediaPlayer } from "./data";
 import type { MediaPlayer } from "./data";
 import type { MediaPlayerProps } from "./schema";
@@ -64,16 +64,13 @@ export const MediaPlayerTile = ({ props }: { props: MediaPlayerProps }) => {
       sources={player.sources}
     >
       {target ? (
-        <button
-          type="button"
-          data-slot="tile-action"
-          className={tileActionClass}
+        <TileButton
           aria-label={`${title}, ${word.toLowerCase()}, ${trackLine(player)}. ${pressWords[target]}`}
           disabled={!enabled}
           onClick={() => player.setPlayback(target)}
         >
           {reading}
-        </button>
+        </TileButton>
       ) : (
         <p>{reading}</p>
       )}

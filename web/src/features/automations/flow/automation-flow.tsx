@@ -410,6 +410,7 @@ const FlowCanvas = ({
               )}
               {panel && (
                 <FlowPanelHost
+                  editable={editable}
                   phone={sheet}
                   nodeId={panel.id}
                   title={`${panelName?.label}: ${panelName?.title}`}

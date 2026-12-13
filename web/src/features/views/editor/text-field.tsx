@@ -1,10 +1,8 @@
-import { useId } from "react";
-import type { ChangeEvent } from "react";
+import { Field, FieldError, FieldLabel } from "@ui-sdk/react/field";
 import type { z } from "zod";
 
 import { Input } from "../../../components/input";
 import { Textarea } from "../../../components/textarea";
-import { EditorLabel } from "./editor-label";
 
 /** Validate text with its catalog schema while retaining intermediate edits. */
 export const TextField = ({
@@ -26,28 +24,19 @@ export const TextField = ({
   multiline?: boolean;
   optional?: boolean;
 }) => {
-  const id = useId();
   const invalid = !schema.safeParse(
     optional && value === "" ? undefined : value
   ).success;
-  const input = {
-    id,
-    value,
-    placeholder,
-    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-      onChange(event.target.value),
-    "aria-invalid": invalid || undefined,
-    "aria-describedby": invalid ? `${id}-error` : undefined,
-  };
+  const input = { value, placeholder, onValueChange: onChange };
   return (
-    <div>
-      <EditorLabel htmlFor={id}>{label}</EditorLabel>
+    <Field invalid={invalid}>
+      <FieldLabel className="my-2 grid gap-[5px]">{label}</FieldLabel>
       {multiline ? <Textarea {...input} /> : <Input size="auto" {...input} />}
       {invalid && (
-        <p className="text-destructive" id={`${id}-error`}>
+        <FieldError match className="text-destructive block">
           {errorMessage}
-        </p>
+        </FieldError>
       )}
-    </div>
+    </Field>
   );
 };

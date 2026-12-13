@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
-import { NativeSelect } from "../../../../components/native-select";
 import { SegmentedControl } from "../../../../components/segmented-control";
+import { Select } from "../../../../components/select";
 import { cn } from "../../../../lib/utils";
 import type { Quantity } from "../../bindings/quantity";
 import { useRefusal } from "../../controls/command-motion";
@@ -83,23 +83,27 @@ const ModeControl = ({
   if (modes.length === 0) {
     return null;
   }
+  const options = modes.map((choice) => ({
+    value: choice,
+    label: modeWords[choice],
+  }));
   if (modes.length > SEGMENTED_MODES) {
     return (
       <ControlRow label="Mode">
-        <NativeSelect
+        <Select
           className={refusal}
           size="touch"
           aria-label="Mode"
           value={value}
           disabled={!enabled}
-          onChange={(event) => onChange(event.target.value as ThermostatMode)}
-        >
-          {modes.map((choice) => (
-            <option key={choice} value={choice}>
-              {modeWords[choice]}
-            </option>
-          ))}
-        </NativeSelect>
+          options={options}
+          onValueChange={(next) => {
+            const mode = modes.find((choice) => choice === next);
+            if (mode !== undefined) {
+              onChange(mode);
+            }
+          }}
+        />
       </ControlRow>
     );
   }
@@ -111,10 +115,7 @@ const ModeControl = ({
         size="touch"
         value={value}
         disabled={!enabled}
-        options={modes.map((choice) => ({
-          value: choice,
-          label: modeWords[choice],
-        }))}
+        options={options}
         onValueChange={onChange}
       />
     </div>
@@ -137,25 +138,24 @@ const FanControl = ({
 }) =>
   choices.length === 0 ? null : (
     <ControlRow label="Fan">
-      <NativeSelect
+      <Select
         className={refusal}
         size="touch"
         aria-label="Fan"
         value={value ?? ""}
         disabled={!enabled}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        {value === undefined && (
-          <option value="" disabled>
-            Unknown
-          </option>
-        )}
-        {choices.map((choice) => (
-          <option key={choice} value={choice}>
-            {choice}
-          </option>
-        ))}
-      </NativeSelect>
+        options={[
+          ...(value === undefined
+            ? [{ value: "", label: "Unknown", disabled: true }]
+            : []),
+          ...choices.map((choice) => ({ value: choice, label: choice })),
+        ]}
+        onValueChange={(next) => {
+          if (next !== null && choices.includes(next)) {
+            onChange(next);
+          }
+        }}
+      />
     </ControlRow>
   );
 

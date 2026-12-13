@@ -1,18 +1,4 @@
 import {
-  ActionBarPrimitive,
-  AuiIf,
-  groupPartByType,
-  MessagePrimitive,
-  ThreadPrimitive,
-  useAuiState,
-  useThreadViewport,
-} from "@assistant-ui/react";
-import type {
-  DataMessagePartProps,
-  ToolCallMessagePartProps,
-} from "@assistant-ui/react";
-import { MarkdownTextPrimitive } from "@assistant-ui/react-markdown";
-import {
   ArrowRightIcon,
   CheckIcon,
   ChevronRightIcon,
@@ -33,12 +19,17 @@ import {
   useState,
   ViewTransition,
 } from "react";
-import type { ReactNode } from "react";
+import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { automationContextSchema, viewContextSchema } from "../../api/agent";
 import { Button } from "../../components/button";
 import { Card } from "../../components/card";
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "../../components/collapsible";
 import { StatusNotice } from "../../components/notice";
 import { TravelingView } from "../../lib/canvas-travel";
 import { cn } from "../../lib/utils";
@@ -66,11 +57,11 @@ import {
   artifactSummary,
   artifactTitle,
   activityChevron,
-  growDisclosure,
 } from "./artifact-styles";
 import { AutomationArtifactPreview } from "./automation-artifact-preview";
 import { QuestionCard } from "./question-card";
-import type { PresentedArtifact } from "./runtime";
+import type { QuestionPresentation } from "./questions";
+import type { Activity, ConversationItem, PresentedArtifact } from "./runtime";
 
 interface ArtifactDisplay {
   select: (item: PresentedArtifact) => void;
@@ -82,7 +73,6 @@ const ArtifactContext = createContext<ArtifactDisplay>({
   openId: null,
   visible: true,
 });
-const toolGroups = groupPartByType({ "tool-call": ["group-tools"] });
 const markdownPlugins = [remarkGfm];
 // Markdown output is authored by the renderer, so its semantic elements are styled here.
 const markdownContainerProps = {
@@ -116,7 +106,6 @@ const titleFor = (view: ReturnType<typeof readDefinition>) => {
 const useNearScreen = () => {
   const ref = useRef<HTMLDivElement>(null);
   // The conversation scroller clips its content, so a margin around the page viewport would never reach offscreen cards.
-  const root = useThreadViewport((state) => state.element.viewport);
   const [near, setNear] = useState(typeof IntersectionObserver === "undefined");
   useEffect(() => {
     if (typeof IntersectionObserver === "undefined" || !ref.current) {
@@ -124,11 +113,11 @@ const useNearScreen = () => {
     }
     const observer = new IntersectionObserver(
       (entries) => setNear(entries.some((entry) => entry.isIntersecting)),
-      { root, rootMargin: "100% 0px" }
+      { root: ref.current.closest('[role="log"]'), rootMargin: "100% 0px" }
     );
     observer.observe(ref.current);
     return () => observer.disconnect();
-  }, [root]);
+  }, []);
   return [ref, near] as const;
 };
 
@@ -200,10 +189,12 @@ const ReadyArtifact = ({
             This artifact cannot be shown in this Hearth version. The original
             tool result is retained.
           </p>
-          <details>
-            <summary>Original artifact</summary>
-            <pre>{JSON.stringify(data.artifact.original, null, 2)}</pre>
-          </details>
+          <Collapsible>
+            <CollapsibleTrigger>Original artifact</CollapsibleTrigger>
+            <CollapsiblePanel hiddenUntilFound>
+              <pre>{JSON.stringify(data.artifact.original, null, 2)}</pre>
+            </CollapsiblePanel>
+          </Collapsible>
         </StatusNotice>
       </div>
     );
@@ -318,51 +309,47 @@ const PendingArtifactPart = ({
   const arrival = useBlockArrival();
   return (
     <Card
-      asChild
+      render={<output className="block" data-slot="pending-presentation" />}
       className={cn(artifactFrame, arrival?.className)}
       data-reduced-motion={arrival?.["data-reduced-motion"]}
     >
-      <output className="block" data-slot="pending-presentation">
-        <ViewTransition
-          name={morphName}
-          default="none"
-          share="hearth-morph-header"
-        >
-          <div className={artifactHeader}>
-            <span className={artifactIcon}>
-              <PanelsTopLeftIcon className="size-5" aria-hidden="true" />
-            </span>
-            <div>
-              <h3 className={artifactTitle}>
-                {kind === "automation"
-                  ? "Preparing an Automation"
-                  : "Preparing a view"}
-              </h3>
-              <p className={artifactSummary}>Putting it together…</p>
-            </div>
+      <ViewTransition
+        name={morphName}
+        default="none"
+        share="hearth-morph-header"
+      >
+        <div className={artifactHeader}>
+          <span className={artifactIcon}>
+            <PanelsTopLeftIcon className="size-5" aria-hidden="true" />
+          </span>
+          <div>
+            <h3 className={artifactTitle}>
+              {kind === "automation"
+                ? "Preparing an Automation"
+                : "Preparing a view"}
+            </h3>
+            <p className={artifactSummary}>Putting it together…</p>
           </div>
-        </ViewTransition>
-        <div
-          className="border-border mt-4 grid min-w-0 grid-cols-2 gap-3 overflow-x-auto border-t pt-4"
-          aria-hidden="true"
-        >
-          {Array.from({ length: PLACEHOLDER_CARD_COUNT }, (_, index) => {
-            const name = `${morphName}-card-${index}`;
-            return (
-              <ViewTransition
-                key={name}
-                name={morphName ? name : undefined}
-                default="none"
-                share="hearth-morph-card"
-              >
-                <Card asChild className="animate-pending h-[157px]">
-                  <span />
-                </Card>
-              </ViewTransition>
-            );
-          })}
         </div>
-      </output>
+      </ViewTransition>
+      <div
+        className="border-border mt-4 grid min-w-0 grid-cols-2 gap-3 overflow-x-auto border-t pt-4"
+        aria-hidden="true"
+      >
+        {Array.from({ length: PLACEHOLDER_CARD_COUNT }, (_, index) => {
+          const name = `${morphName}-card-${index}`;
+          return (
+            <ViewTransition
+              key={name}
+              name={morphName ? name : undefined}
+              default="none"
+              share="hearth-morph-card"
+            >
+              <Card render={<span />} className="animate-pending h-[157px]" />
+            </ViewTransition>
+          );
+        })}
+      </div>
     </Card>
   );
 };
@@ -374,7 +361,7 @@ type ArtifactData = PresentedArtifact | { pending: "view" | "automation" };
  * visible placeholder until React can replace it in a transition. Only views
  * that actually had a visible placeholder use Morph; history stays still.
  */
-const ArtifactPart = ({ data }: DataMessagePartProps<ArtifactData>) => {
+const ArtifactPart = ({ data }: { data: ArtifactData }) => {
   const { visible } = useContext(ArtifactContext);
   const [ref, near] = useNearScreen();
   const name = `presentation-${useId()}`;
@@ -414,7 +401,7 @@ const ArtifactPart = ({ data }: DataMessagePartProps<ArtifactData>) => {
   );
 };
 
-const ContextPart = ({ data }: DataMessagePartProps<unknown>) => {
+const ContextPart = ({ data }: { data: unknown }) => {
   const automation = automationContextSchema.safeParse(data);
   const parsed = viewContextSchema.safeParse(data);
   const view = parsed.success ? readDefinition(parsed.data.definition) : null;
@@ -445,7 +432,7 @@ const ContextPart = ({ data }: DataMessagePartProps<unknown>) => {
 
 // Reply metadata rows share one icon column: status icon at the reply's edge, text after it, disclosure last.
 const activitySummary =
-  "flex min-h-7 w-fit max-w-full cursor-pointer list-none items-center gap-2 rounded-md hover:text-foreground pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden";
+  "flex min-h-7 w-fit max-w-full cursor-pointer list-none items-center gap-2 rounded-md hover:text-foreground pointer-coarse:min-h-11";
 const activityIcon = "size-4 shrink-0";
 
 /**
@@ -453,10 +440,13 @@ const activityIcon = "size-4 shrink-0";
  * finished one's circle shrinks away as the check draws in (Confirm).
  * History shows still icons.
  */
-const ActivityIcon = ({ done }: { done: boolean }) => {
-  const running = useAuiState(
-    (state) => state.message.status?.type === "running"
-  );
+const ActivityIcon = ({
+  done,
+  running,
+}: {
+  done: boolean;
+  running: boolean;
+}) => {
   const arriving = useReplyArrival();
   return (
     <span aria-hidden="true" className={cn(activityIcon, "grid")}>
@@ -490,73 +480,85 @@ const ActivityIcon = ({ done }: { done: boolean }) => {
     </span>
   );
 };
-const ToolGroup = ({
-  count,
-  pending,
-  children,
-}: {
-  count: number;
-  pending: number;
-  children: ReactNode;
-}) => {
-  const arrival = useBlockArrival();
-  return (
-    <details
-      className={cn(
-        "group/tools text-label text-muted-foreground",
-        growDisclosure,
-        arrival?.className
-      )}
-      data-reduced-motion="fade"
-    >
-      <summary className={activitySummary}>
-        <ActivityIcon done={!pending} />
-        <span>
-          Used {plural(count, "tool")}
-          {pending ? ` · ${pending} pending or unknown` : ""}
-        </span>
-        <ChevronRightIcon
-          className={cn(activityChevron, "group-open/tools:rotate-90")}
-          aria-hidden="true"
-        />
-      </summary>
-      <ul className="border-border ms-[7.5px] mt-1 list-none border-s ps-[15.5px]">
-        {children}
-      </ul>
-    </details>
-  );
-};
-
-const ToolPart = ({ toolName, argsText, result }: ToolCallMessagePartProps) => (
+const ToolPart = ({ call, running }: { call: Activity; running: boolean }) => (
   <li>
-    <details
-      className={cn("group/tool", growDisclosure)}
-      data-reduced-motion="fade"
-    >
-      <summary className={activitySummary}>
-        <ActivityIcon done={result !== undefined} />
+    <Collapsible>
+      <CollapsibleTrigger
+        marker={false}
+        className={cn(activitySummary, "group/tool")}
+      >
+        <ActivityIcon done={call.result !== undefined} running={running} />
         <span className="min-w-0 [overflow-wrap:anywhere]">
-          {toolName}{" "}
-          {result === undefined ? "· outcome unknown or pending" : "· complete"}
+          {call.name}{" "}
+          {call.result === undefined
+            ? "· outcome unknown or pending"
+            : "· complete"}
         </span>
         <ChevronRightIcon
-          className={cn(activityChevron, "group-open/tool:rotate-90")}
+          className={cn(activityChevron, "group-data-open/tool:rotate-90")}
           aria-hidden="true"
         />
-      </summary>
-      <p className="ms-6 mt-1 mb-2 [overflow-wrap:anywhere]">{argsText}</p>
-      {result !== undefined && (
-        <pre className="border-border bg-card text-label ms-6 mt-1 mb-2 max-h-[180px] overflow-auto rounded-md border px-3 py-2 [overflow-wrap:anywhere] whitespace-pre-wrap">
-          {String(result)}
-        </pre>
-      )}
-    </details>
+      </CollapsibleTrigger>
+      <CollapsiblePanel hiddenUntilFound>
+        <p className="ms-6 mt-1 mb-2 [overflow-wrap:anywhere]">
+          {call.arguments}
+        </p>
+        {call.result !== undefined && (
+          <pre className="border-border bg-card text-label ms-6 mt-1 mb-2 max-h-[180px] overflow-auto rounded-md border px-3 py-2 [overflow-wrap:anywhere] whitespace-pre-wrap">
+            {call.result}
+          </pre>
+        )}
+      </CollapsiblePanel>
+    </Collapsible>
   </li>
 );
 
-const userParts = { data: { by_name: { "hearth-context": ContextPart } } };
-const UserMessage = () => {
-  const arriving = useMessageArrival();
+const ToolGroup = ({
+  calls,
+  running,
+}: {
+  calls: Activity[];
+  running: boolean;
+}) => {
+  const arrival = useBlockArrival();
+  const pending = calls.filter((call) => call.result === undefined).length;
+  return (
+    <Collapsible
+      className={cn("text-label text-muted-foreground", arrival?.className)}
+      data-reduced-motion={arrival?.["data-reduced-motion"]}
+    >
+      <CollapsibleTrigger
+        marker={false}
+        className={cn(activitySummary, "group/tools")}
+      >
+        <ActivityIcon done={!pending} running={running} />
+        <span>
+          Used {plural(calls.length, "tool")}
+          {pending ? ` · ${pending} pending or unknown` : ""}
+        </span>
+        <ChevronRightIcon
+          className={cn(activityChevron, "group-data-open/tools:rotate-90")}
+          aria-hidden="true"
+        />
+      </CollapsibleTrigger>
+      <CollapsiblePanel hiddenUntilFound>
+        <ul className="border-border ms-[7.5px] mt-1 list-none border-s ps-[15.5px]">
+          {calls.map((call) => (
+            <ToolPart key={call.key} call={call} running={running} />
+          ))}
+        </ul>
+      </CollapsiblePanel>
+    </Collapsible>
+  );
+};
+
+interface MessageProps {
+  item: ConversationItem;
+  index: number;
+}
+
+const UserMessage = ({ item, index }: MessageProps) => {
+  const arriving = useMessageArrival(index);
   return (
     <div
       data-reduced-motion={arriving ? "fade" : undefined}
@@ -565,7 +567,10 @@ const UserMessage = () => {
         arriving && arriveClass
       )}
     >
-      <MessagePrimitive.Parts components={userParts} />
+      {item.text}
+      {item.context !== undefined && item.context !== null && (
+        <ContextPart data={item.context} />
+      )}
     </div>
   );
 };
@@ -573,62 +578,111 @@ const UserMessage = () => {
 const confirmIcon =
   "[grid-area:1/1] transition-[opacity,scale,filter] duration-feedback motion-reduce:scale-100 motion-reduce:blur-none motion-reduce:transition-opacity";
 
-const CopyResponse = () => {
-  const copied = useAuiState((state) => state.message.isCopied);
+const CopyResponse = ({ text }: { text: string }) => {
+  const [copied, setCopied] = useState(false);
+  const label = copied ? "Response copied" : "Copy response";
+  const reset = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(reset.current), []);
   return (
-    <ActionBarPrimitive.Copy asChild>
-      <Button
-        variant="ghost"
-        size="touch"
-        className="group/copy data-[copied]:text-success px-2"
-        aria-label={copied ? "Response copied" : "Copy response"}
-        title={copied ? "Response copied" : "Copy response"}
-      >
-        {/* Confirm (DESIGN.md, Motion): the copy icon shrinks out as the check grows in. */}
-        <span className="grid">
-          <CopyIcon
-            aria-hidden="true"
-            data-reduced-motion="fade"
-            className={cn(
-              confirmIcon,
-              "group-data-[copied]/copy:scale-50 group-data-[copied]/copy:opacity-0"
+    <Button
+      onClick={async () => {
+        window.clearTimeout(reset.current);
+        setCopied(false);
+        await navigator.clipboard.writeText(text);
+        setCopied(true);
+        reset.current = window.setTimeout(() => setCopied(false), 3000);
+      }}
+      title={label}
+      data-copied={copied || undefined}
+      variant="ghost"
+      size="touch"
+      className="group/copy data-[copied]:text-success px-2"
+    >
+      {({ error }) => (
+        <>
+          {/* Confirm (DESIGN.md, Motion): the copy icon shrinks out as the check grows in. */}
+          <span className="grid">
+            <CopyIcon
+              aria-hidden="true"
+              data-reduced-motion="fade"
+              className={cn(
+                confirmIcon,
+                "group-data-[copied]/copy:scale-50 group-data-[copied]/copy:opacity-0"
+              )}
+            />
+            <CheckIcon
+              aria-hidden="true"
+              data-reduced-motion="fade"
+              className={cn(
+                confirmIcon,
+                "scale-50 opacity-0 blur-[2px] group-data-[copied]/copy:scale-100 group-data-[copied]/copy:opacity-100 group-data-[copied]/copy:blur-none"
+              )}
+            />
+          </span>
+          <span aria-live="polite" aria-atomic="true">
+            {error ? (
+              "Copy failed · Retry"
+            ) : (
+              <>
+                <span aria-hidden="true">{copied ? "Copied" : "Copy"}</span>
+                <span className="sr-only">{label}</span>
+              </>
             )}
-          />
-          <CheckIcon
-            aria-hidden="true"
-            data-reduced-motion="fade"
-            className={cn(
-              confirmIcon,
-              "scale-50 opacity-0 blur-[2px] group-data-[copied]/copy:scale-100 group-data-[copied]/copy:opacity-100 group-data-[copied]/copy:blur-none"
-            )}
-          />
-        </span>
-        {copied ? "Copied" : "Copy"}
-      </Button>
-    </ActionBarPrimitive.Copy>
+          </span>
+        </>
+      )}
+    </Button>
   );
 };
 
 /** Resolve (DESIGN.md, Motion): reply text that arrives fades in from a slight blur. */
-const ReplyText = () => {
+const ReplyText = ({ text }: { text: string }) => {
   const resolving = useReplyArrival();
   return (
-    <MarkdownTextPrimitive
-      containerProps={
-        resolving ? resolvingContainerProps : markdownContainerProps
-      }
-      remarkPlugins={markdownPlugins}
-      smooth={false}
-      skipHtml
-    />
+    <div {...(resolving ? resolvingContainerProps : markdownContainerProps)}>
+      <Markdown remarkPlugins={markdownPlugins} skipHtml>
+        {text}
+      </Markdown>
+    </div>
   );
 };
 
-const AssistantMessage = () => {
-  const arriving = useMessageArrival();
-  const running = useAuiState(
-    (state) => state.message.status?.type === "running"
-  );
+type Questions = ReadonlyMap<string, QuestionPresentation>;
+
+const AssistantMessage = ({
+  item,
+  index,
+  running,
+  questions,
+}: MessageProps & {
+  running: boolean;
+  questions: Questions;
+}) => {
+  const arriving = useMessageArrival(index);
+  const tools = item.activities.filter((call) => !questions.has(call.key));
+  // Keep placeholders and committed views in one keyed list for the morph.
+  const presentations = item.artifacts.map((data) => (
+    <ArtifactPart
+      key={
+        data.presentationKey
+          ? `presentation:${data.presentationKey}`
+          : data.artifact.artifact_id
+      }
+      data={data}
+    />
+  ));
+  if (running) {
+    for (const { id, kind } of item.pendingArtifacts ?? []) {
+      presentations.push(
+        <ArtifactPart
+          key={
+            kind === "view" ? `presentation:${id}` : `pending-automation:${id}`
+          }
+          data={{ pending: kind }}
+        />
+      );
+    }
+  }
   return (
     <div
       data-reduced-motion={arriving ? "fade" : undefined}
@@ -650,52 +704,19 @@ const AssistantMessage = () => {
         Hearth
       </div>
       <ReplyArrival value={arriving}>
-        <MessagePrimitive.GroupedParts groupBy={toolGroups} indicator="never">
-          {({ part, children }) => {
-            switch (part.type) {
-              case "group-tools": {
-                return (
-                  <ToolGroup
-                    count={part.indices.length}
-                    pending={part.indices.length - part.counts.complete}
-                  >
-                    {children}
-                  </ToolGroup>
-                );
-              }
-              case "tool-call": {
-                return <ToolPart {...part} />;
-              }
-              case "text": {
-                return <ReplyText />;
-              }
-              case "data": {
-                if (part.name === "hearth-view") {
-                  return <ArtifactPart {...part} />;
-                }
-                if (part.name === "hearth-question") {
-                  return <QuestionCard {...part} />;
-                }
-                return null;
-              }
-              default: {
-                return null;
-              }
-            }
-          }}
-        </MessagePrimitive.GroupedParts>
+        {tools.length > 0 && <ToolGroup calls={tools} running={running} />}
+        {presentations}
+        {item.activities.map(({ key }) => {
+          const question = questions.get(key);
+          return question ? <QuestionCard key={key} data={question} /> : null;
+        })}
+        {item.text && <ReplyText text={item.text} />}
       </ReplyArrival>
-      <AuiIf
-        condition={(s) =>
-          s.message.parts.some(
-            (part) => part.type === "text" && !!part.text.trim()
-          )
-        }
-      >
-        <ActionBarPrimitive.Root className="-ms-2 flex" hideWhenRunning>
-          <CopyResponse />
-        </ActionBarPrimitive.Root>
-      </AuiIf>
+      {!running && !!item.text.trim() && (
+        <div className="-ms-2 flex">
+          <CopyResponse text={item.text} />
+        </div>
+      )}
     </div>
   );
 };
@@ -706,14 +727,21 @@ export const ConversationMessages = ({
   visible,
   threadKey,
   historyLoading,
-  messageCount,
+  replies,
+  questions,
+  messageId,
+  busy,
+  followedId,
 }: ArtifactDisplay & {
   /** Identifies the conversation, so a newly opened one starts quiet. */
   threadKey: string;
   /** Whether the conversation's history is still loading. */
   historyLoading: boolean;
-  /** How many messages the conversation holds. */
-  messageCount: number;
+  replies: readonly ConversationItem[];
+  questions: Questions;
+  messageId: (item: ConversationItem, index: number) => string;
+  busy: boolean;
+  followedId?: string;
 }) => {
   const value = useMemo(
     () => ({ select, openId, visible }),
@@ -724,11 +752,22 @@ export const ConversationMessages = ({
       <ArrivalProvider
         threadKey={threadKey}
         historyLoading={historyLoading}
-        messageCount={messageCount}
+        messageCount={replies.length}
       >
-        <ThreadPrimitive.Messages
-          components={{ UserMessage, AssistantMessage }}
-        />
+        {replies.map((item, index) => {
+          const key = messageId(item, index);
+          return item.role === "user" ? (
+            <UserMessage key={key} item={item} index={index} />
+          ) : (
+            <AssistantMessage
+              key={key}
+              item={item}
+              index={index}
+              questions={questions}
+              running={busy && (item.id === "live" || item.id === followedId)}
+            />
+          );
+        })}
       </ArrivalProvider>
     </ArtifactContext.Provider>
   );

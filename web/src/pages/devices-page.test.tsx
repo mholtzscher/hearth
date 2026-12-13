@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createAgent } from "@ui-sdk/react/agent";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -59,5 +60,24 @@ describe("devices page route", () => {
       screen.findByText(/dev_lamp · kind=light/u)
     ).resolves.toBeTruthy();
     expect(router.state.location.pathname).toBe("/devices/dev_lamp");
+  });
+
+  it("exposes each Device as a named SDK action that opens its route", async () => {
+    stubCore();
+    const router = createMemoryRouter(appRoutes, {
+      initialEntries: ["/devices"],
+    });
+    render(<RouterProvider router={router} />);
+    await screen.findByRole("button", { name: "Office plug" });
+    const agent = createAgent();
+    expect(agent.snapshot().map(({ label }) => label)).toStrictEqual(
+      expect.arrayContaining(["Hall lamp", "Office plug"])
+    );
+    const result = await agent.act({
+      steps: [{ ref: "Office plug", action: "press" }],
+    });
+    expect(result).toMatchObject({ ok: true });
+    await screen.findByText(/dev_plug · kind=plug/u);
+    expect(router.state.location.pathname).toBe("/devices/dev_plug");
   });
 });

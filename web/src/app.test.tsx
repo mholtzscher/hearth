@@ -68,15 +68,24 @@ const renderFailures = (beforeFailure?: Promise<undefined>) => {
 };
 
 /** A window of the given width: every max-width query at or above it matches. */
-const stubWidth = (width: number) => {
+const stubWidth = (initialWidth: number) => {
+  let width = initialWidth;
+  const changes = new EventTarget();
   vi.stubGlobal("matchMedia", (query: string) => {
     const match = /max-width: (?<width>\d+)px/u.exec(query);
     return {
-      matches: match ? Number(match.groups?.width) >= width : false,
-      addEventListener() {},
-      removeEventListener() {},
+      get matches() {
+        return match ? Number(match.groups?.width) >= width : false;
+      },
+      addEventListener: changes.addEventListener.bind(changes),
+      removeEventListener: changes.removeEventListener.bind(changes),
     };
   });
+  return (nextWidth: number) =>
+    act(() => {
+      width = nextWidth;
+      changes.dispatchEvent(new Event("change"));
+    });
 };
 
 const stubFetch = (respond: (path: string, init?: RequestInit) => unknown) => {
@@ -124,7 +133,7 @@ const dashboardDefinition = {
   },
 };
 
-const stubConversationHistoryFetch = () => {
+const stubConversationHistoryFetch = (extraConversations = 0) => {
   stubFetch((path) => {
     if (path === "/readyz") {
       return { status: "ready" };
@@ -138,6 +147,12 @@ const stubConversationHistoryFetch = () => {
             message_count: 1,
             preview: "Kitchen lights",
           },
+          ...Array.from({ length: extraConversations }, (_, index) => ({
+            id: `room-${index}`,
+            created_at: "",
+            message_count: 1,
+            preview: `Room ${index} temperature`,
+          })),
         ],
       };
     }
@@ -155,6 +170,22 @@ const stubConversationHistoryFetch = () => {
     }
     return null;
   });
+};
+
+const getHearthNavigation = () =>
+  screen.getByRole("complementary", {
+    name: "Hearth navigation",
+  });
+
+const findRecentFilter = () =>
+  screen.findByRole("searchbox", { name: "Search conversations" });
+
+const openRecent = async () => {
+  const toggle = await screen.findByRole("button", {
+    name: "Recent conversation history",
+  });
+  fireEvent.click(toggle);
+  return within(await screen.findByRole("region", { name: "Recent" }));
 };
 
 const stubBackgroundConversation = () => {
@@ -339,7 +370,7 @@ describe(App, () => {
       name: "Main navigation",
     });
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "Dashboard title" }), {
+    fireEvent.input(screen.getByRole("textbox", { name: "Dashboard title" }), {
       target: { value: "Evening lights" },
     });
     await act(() => router?.navigate("?fail"));
@@ -351,7 +382,7 @@ describe(App, () => {
     );
     const home = screen.getByRole("link", { name: "Go home" });
     fireEvent.click(home);
-    const dialog = await screen.findByRole("dialog", {
+    const dialog = await screen.findByRole("alertdialog", {
       name: "Keep your changes?",
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Stay" }));
@@ -510,21 +541,18 @@ describe(App, () => {
     });
     window.location.hash = "#/dashboards/dash-1";
     renderApp();
-    const sidebar = screen.getByRole("complementary", {
-      name: "Hearth navigation",
-    });
     const ask = await screen.findByRole("button", {
       name: "Ask Hearth to change",
     });
     // A dashboard page has no conversation beside it, so it keeps the full sidebar.
-    expect(sidebar.dataset.nav).toBe("full");
+    expect(getHearthNavigation().dataset.nav).toBe("full");
     fireEvent.click(ask);
     await expect(
       screen.findByRole("heading", { name: "Home workspace" })
     ).resolves.toBeTruthy();
-    expect(sidebar.dataset.nav).toBe("rail");
+    expect(getHearthNavigation().dataset.nav).toBe("rail");
     fireEvent.click(screen.getByRole("button", { name: "Close view" }));
-    await waitFor(() => expect(sidebar.dataset.nav).toBe("full"));
+    await waitFor(() => expect(getHearthNavigation().dataset.nav).toBe("full"));
     window.location.hash = "";
   });
 
@@ -532,13 +560,12 @@ describe(App, () => {
     stubWidth(900);
     stubConversationHistoryFetch();
     renderApp();
-    const recent = within(
-      await screen.findByRole("region", { name: "Recent" })
-    );
+    const initial = await openRecent();
     fireEvent.click(
-      await recent.findByRole("link", { name: "Kitchen lights" })
+      await initial.findByRole("link", { name: "Kitchen lights" })
     );
     await expect(screen.findByText("Kitchen lights?")).resolves.toBeTruthy();
+    const recent = await openRecent();
     expect(
       recent
         .getByRole("link", { name: "Kitchen lights" })
@@ -546,55 +573,93 @@ describe(App, () => {
     ).toBe("page");
   });
 
+  it("keeps the Recent filter when switching between full, rail and phone navigation", async () => {
+    const resize = stubWidth(1100);
+    stubConversationHistoryFetch(12);
+    renderApp();
+    const expectFilter = async (query: string, title: string) => {
+      await expect(findRecentFilter()).resolves.toHaveProperty("value", query);
+      const recent = within(screen.getByRole("region", { name: "Recent" }));
+      expect(
+        recent.getAllByRole("link").map((link) => link.textContent)
+      ).toStrictEqual([title]);
+    };
+
+    fireEvent.input(await findRecentFilter(), { target: { value: "kitchen" } });
+    await resize(900);
+    await openRecent();
+    await expectFilter("kitchen", "Kitchen lights");
+    await resize(390);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Open navigation" })
+    );
+    await expectFilter("kitchen", "Kitchen lights");
+
+    fireEvent.input(await findRecentFilter(), { target: { value: "room 3" } });
+    await resize(900);
+    await openRecent();
+    await expectFilter("room 3", "Room 3 temperature");
+    await resize(1100);
+    await expectFilter("room 3", "Room 3 temperature");
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    await expect(findRecentFilter()).resolves.toHaveProperty("value", "");
+    const recent = within(screen.getByRole("region", { name: "Recent" }));
+    expect(recent.getAllByRole("link")).toHaveLength(13);
+  });
+
   it("moves focus into the Recent drawer and closes it with Escape", async () => {
     stubWidth(900);
     stubConversationHistoryFetch();
     renderApp();
-    const recent = within(
-      await screen.findByRole("region", { name: "Recent" })
-    );
-    const link = await recent.findByRole("link", { name: "Kitchen lights" });
+    const link = await screen.findByText("Kitchen lights", { selector: "a" });
+    expect(screen.queryByRole("region", { name: "Recent" })).toBeNull();
     const toggle = screen.getByRole("button", {
       name: "Recent conversation history",
     });
     fireEvent.click(toggle);
-    expect(document.activeElement).toBe(link);
-    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(link));
+    fireEvent.keyDown(link, { key: "Escape" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(document.activeElement).toBe(toggle);
+    await waitFor(() => expect(document.activeElement).toBe(toggle));
   });
 
   it("starts a new conversation and clears an unsent draft", async () => {
     stubWidth(900);
     stubConversationHistoryFetch();
     renderApp();
-    const recent = within(
-      await screen.findByRole("region", { name: "Recent" })
-    );
+    const initial = await openRecent();
     fireEvent.click(
-      await recent.findByRole("link", { name: "Kitchen lights" })
+      await initial.findByRole("link", { name: "Kitchen lights" })
     );
     await screen.findByText("Kitchen lights?");
     fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
     await expect(
       screen.findByText("What would make home feel better?")
     ).resolves.toBeTruthy();
+    const recent = await openRecent();
     expect(
       recent
         .getByRole("link", { name: "Kitchen lights" })
         .getAttribute("aria-current")
     ).toBeNull();
-    const prompt = screen.getByRole("textbox", { name: "Ask Hearth" });
-    fireEvent.change(prompt, { target: { value: "Unsent draft" } });
+    fireEvent.click(
+      recent.getByRole("button", { name: "Close recent conversations" })
+    );
+    const prompt = await screen.findByRole("textbox", { name: "Ask Hearth" });
+    fireEvent.input(prompt, { target: { value: "Unsent draft" } });
     fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
-    expect(prompt).toHaveProperty("value", "");
+    await waitFor(() =>
+      expect(
+        screen.getByRole("textbox", { name: "Ask Hearth" })
+      ).toHaveProperty("value", "")
+    );
   });
 
   it("publishes a new conversation immediately and lists it in Recent", async () => {
     stubBackgroundConversation();
     renderApp();
     const prompt = await screen.findByRole("textbox", { name: "Ask Hearth" });
-    fireEvent.change(prompt, { target: { value: "Background question" } });
+    fireEvent.input(prompt, { target: { value: "Background question" } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await expect(
       screen.findByText("Looking through your home…")
@@ -615,7 +680,7 @@ describe(App, () => {
     const background = stubBackgroundConversation();
     renderApp();
     const prompt = await screen.findByRole("textbox", { name: "Ask Hearth" });
-    fireEvent.change(prompt, { target: { value: "Background question" } });
+    fireEvent.input(prompt, { target: { value: "Background question" } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(background.getSignal()).toBeDefined());
     fireEvent.click(screen.getByRole("link", { name: "Dashboards" }));
@@ -642,19 +707,21 @@ describe(App, () => {
   it("puts all navigation in one drawer behind a phone bar", async () => {
     stubWidth(390);
     stubPhoneDashboardFetch();
-    renderApp();
+    const { container } = renderApp();
     const bar = within(screen.getByRole("banner"));
     await expect(bar.findByText("Dashboards")).resolves.toBeTruthy();
     const menu = await bar.findByRole("button", {
       name: "Open navigation, Hearth server Not ready",
     });
-    const main = screen.getByRole("main");
+    expect(container.contains(screen.getByRole("main"))).toBeTruthy();
     fireEvent.click(menu);
     expect(menu.getAttribute("aria-expanded")).toBe("true");
-    expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: "Close navigation" })
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Close navigation" })
+      )
     );
-    expect(main.hasAttribute("inert")).toBeTruthy();
+    await waitFor(() => expect(container.inert).toBeTruthy());
     const drawer = within(
       screen.getByRole("complementary", { name: "Hearth navigation" })
     );
@@ -666,18 +733,22 @@ describe(App, () => {
   it("closes the phone drawer with Escape and restores focus", async () => {
     stubWidth(390);
     stubPhoneDashboardFetch();
-    renderApp();
+    const { container } = renderApp();
     const bar = within(screen.getByRole("banner"));
     const menu = await bar.findByRole("button", {
       name: "Open navigation, Hearth server Not ready",
     });
-    const main = screen.getByRole("main");
+    expect(container.contains(screen.getByRole("main"))).toBeTruthy();
     fireEvent.click(menu);
     expect(menu.getAttribute("aria-expanded")).toBe("true");
-    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(container.inert).toBeTruthy());
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: "Close navigation" }),
+      { key: "Escape" }
+    );
     expect(menu.getAttribute("aria-expanded")).toBe("false");
-    expect(main.hasAttribute("inert")).toBeFalsy();
-    expect(document.activeElement).toBe(menu);
+    await waitFor(() => expect(container.inert).toBeFalsy());
+    await waitFor(() => expect(document.activeElement).toBe(menu));
   });
 
   it("closes the phone drawer from its Close button", async () => {
@@ -695,7 +766,7 @@ describe(App, () => {
     );
     fireEvent.click(drawer.getByRole("button", { name: "Close navigation" }));
     expect(menu.getAttribute("aria-expanded")).toBe("false");
-    expect(document.activeElement).toBe(menu);
+    await waitFor(() => expect(document.activeElement).toBe(menu));
   });
 
   it("replaces the page name with the panel switch and closes the drawer when choosing the open page", async () => {
@@ -737,14 +808,16 @@ describe(App, () => {
       name: "Recent conversation history",
     });
     fireEvent.click(toggle);
-    expect(document.activeElement).toBe(
-      screen.getByRole("heading", { name: "Recent" })
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("heading", { name: "Recent" })
+      )
     );
     fireEvent.click(
       screen.getByRole("button", { name: "Close recent conversations" })
     );
     history.resolve(Response.json({ conversations: [] }));
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(document.activeElement).toBe(toggle);
+    await waitFor(() => expect(document.activeElement).toBe(toggle));
   });
 });

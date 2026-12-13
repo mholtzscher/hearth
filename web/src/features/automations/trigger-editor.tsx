@@ -2,7 +2,12 @@ import { useState } from "react";
 
 import type { JsonPath } from "../../api/automation-json";
 import { Button } from "../../components/button";
-import { NativeSelect } from "../../components/native-select";
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "../../components/collapsible";
+import { Select as Choice } from "../../components/select";
 import {
   Field,
   Select,
@@ -137,15 +142,15 @@ export const TriggerEditor = ({ ctx }: { ctx: Context }) => {
       {triggers.map((trigger, index) => {
         const path: JsonPath = ["triggers", index];
         return (
-          <details
+          <Collapsible
             className="border-border border-t py-1"
             key={trigger.id}
-            open
+            defaultOpen
           >
-            <summary className={summary}>
+            <CollapsibleTrigger className={summary}>
               {trigger.kind.replaceAll("_", " ")} · {trigger.id}
-            </summary>
-            <div className={fields}>
+            </CollapsibleTrigger>
+            <CollapsiblePanel hiddenUntilFound keepMounted className={fields}>
               {trigger.kind !== "cron" && (
                 <Select
                   ctx={ctx}
@@ -218,27 +223,27 @@ export const TriggerEditor = ({ ctx }: { ctx: Context }) => {
               >
                 Remove Trigger
               </Button>
-            </div>
-          </details>
+            </CollapsiblePanel>
+          </Collapsible>
         );
       })}
       <div className={actions}>
         <label className="flex flex-wrap items-center gap-2">
           Trigger type{" "}
-          <NativeSelect
+          <Choice
             size="auto"
             className="w-auto max-w-full"
+            aria-label="Trigger type"
             value={kind}
-            onChange={(event) => setKind(event.target.value)}
-          >
-            {["cron", "observation", "entity_event", "held_state"].map(
-              (value) => (
-                <option key={value} value={value}>
-                  {value.replaceAll("_", " ")}
-                </option>
-              )
+            options={["cron", "observation", "entity_event", "held_state"].map(
+              (value) => ({ value, label: value.replaceAll("_", " ") })
             )}
-          </NativeSelect>
+            onValueChange={(next) => {
+              if (next !== null) {
+                setKind(next);
+              }
+            }}
+          />
         </label>
         <Button
           variant="outline"

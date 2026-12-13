@@ -6,7 +6,8 @@ import type { JsonPath } from "../../../api/automation-json";
 import type { AutomationStep } from "../../../api/types";
 import { Button } from "../../../components/button";
 import { usePhoneLayout } from "../../../components/details-surface";
-import { NativeSelect } from "../../../components/native-select";
+import { Select } from "../../../components/select";
+import type { SelectOption } from "../../../components/select";
 import { Switch } from "../../../components/switch";
 import { useHouseholdTime } from "../../household/household-settings";
 import type { ReadReferences } from "../automation-read";
@@ -171,6 +172,37 @@ const Section = ({
   </section>
 );
 
+const StepSelect = ({
+  label,
+  value,
+  fallback = value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  fallback?: string;
+  options: SelectOption[];
+  onChange: (value: string) => void;
+}) => (
+  <Field label={label}>
+    <Select
+      aria-label={label}
+      value={value}
+      options={
+        options.some((option) => option.value === value)
+          ? options
+          : [{ value, label: fallback }, ...options]
+      }
+      onValueChange={(next) => {
+        if (next !== null) {
+          onChange(next);
+        }
+      }}
+    />
+  </Field>
+);
+
 const StepFields = ({
   document,
   step,
@@ -203,51 +235,36 @@ const StepFields = ({
       const targets = facts.entities.filter(commandable);
       return (
         <>
-          <Field label="Device">
-            <NativeSelect
-              value={step.entity_id}
-              onChange={(event) => set("entity_id", event.target.value)}
-            >
-              {!targets.some((target) => target.id === step.entity_id) && (
-                <option value={step.entity_id}>
-                  {entity?.name ?? step.entity_id}
-                </option>
-              )}
-              {targets.map((candidate) => (
-                <option key={candidate.id} value={candidate.id}>
-                  {/* Adapters reuse Entity names ("Power"); the Device tells them apart. */}
-                  {entityLabelText(
-                    candidate.name,
-                    facts.devices.find(
-                      (device) => device.id === candidate.device_id
-                    )?.name
-                  )}
-                </option>
-              ))}
-            </NativeSelect>
-          </Field>
-          <Field label="Operation">
-            {operations.length ? (
-              <NativeSelect
-                value={step.operation}
-                onChange={(event) => set("operation", event.target.value)}
-              >
-                {!operations.includes(step.operation) && (
-                  <option value={step.operation}>{step.operation}</option>
-                )}
-                {operations.map((operation) => (
-                  <option key={operation} value={operation}>
-                    {operation}
-                  </option>
-                ))}
-              </NativeSelect>
-            ) : (
+          <StepSelect
+            label="Device"
+            value={step.entity_id}
+            fallback={entity?.name ?? step.entity_id}
+            options={targets.map((candidate) => ({
+              value: candidate.id,
+              label: entityLabelText(
+                candidate.name,
+                facts.devices.find(
+                  (device) => device.id === candidate.device_id
+                )?.name
+              ),
+            }))}
+            onChange={(value) => set("entity_id", value)}
+          />
+          {operations.length ? (
+            <StepSelect
+              label="Operation"
+              value={step.operation}
+              options={operations.map((value) => ({ value, label: value }))}
+              onChange={(value) => set("operation", value)}
+            />
+          ) : (
+            <Field label="Operation">
               <LazyInput
                 value={step.operation}
                 onCommit={(value) => set("operation", value)}
               />
-            )}
-          </Field>
+            </Field>
+          )}
           {step.parameters !== undefined && (
             <Field label="Parameters">
               <LazyInput
@@ -267,25 +284,15 @@ const StepFields = ({
     case "notification": {
       return (
         <>
-          <Field label="Send to">
-            <NativeSelect
-              value={step.destination_id}
-              onChange={(event) => set("destination_id", event.target.value)}
-            >
-              {!facts.destinations.some(
-                (destination) => destination.id === step.destination_id
-              ) && (
-                <option value={step.destination_id}>
-                  {step.destination_id}
-                </option>
-              )}
-              {facts.destinations.map((destination) => (
-                <option key={destination.id} value={destination.id}>
-                  {destination.name}
-                </option>
-              ))}
-            </NativeSelect>
-          </Field>
+          <StepSelect
+            label="Send to"
+            value={step.destination_id}
+            options={facts.destinations.map(({ id, name }) => ({
+              value: id,
+              label: name,
+            }))}
+            onChange={(value) => set("destination_id", value)}
+          />
           {step.title !== undefined && (
             <Field label="Title">
               <LazyInput
@@ -307,21 +314,15 @@ const StepFields = ({
     }
     case "sub_automation": {
       return (
-        <Field label="Automation">
-          <NativeSelect
-            value={step.automation_id}
-            onChange={(event) => set("automation_id", event.target.value)}
-          >
-            {facts.automations.every((a) => a.id !== step.automation_id) && (
-              <option value={step.automation_id}>{step.automation_id}</option>
-            )}
-            {facts.automations.map((automation) => (
-              <option key={automation.id} value={automation.id}>
-                {automation.name}
-              </option>
-            ))}
-          </NativeSelect>
-        </Field>
+        <StepSelect
+          label="Automation"
+          value={step.automation_id}
+          options={facts.automations.map(({ id, name }) => ({
+            value: id,
+            label: name,
+          }))}
+          onChange={(value) => set("automation_id", value)}
+        />
       );
     }
     default: {

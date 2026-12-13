@@ -1,6 +1,7 @@
-import { Input } from "../../../../components/input";
-import { NativeSelect } from "../../../../components/native-select";
-import { EditorLabel } from "../../editor/editor-label";
+import { Checkbox } from "../../../../components/checkbox";
+import { Select } from "../../../../components/select";
+import { EditorField, EditorLabel } from "../../editor/editor-label";
+import { sourceOptions } from "../../editor/field-select";
 import { TextField } from "../../editor/text-field";
 import type { SensorChoice } from "../time-series/editor";
 import { confirmsOpen, coverSchema } from "./schema";
@@ -16,9 +17,6 @@ export const CoverEditor = ({
   onChange: (value: CoverProps) => void;
 }) => {
   const covers = choices.filter((choice) => choice.type === "hearth.cover/v1");
-  const missing = !covers.some(
-    (choice) => choice.id === value.source.entity_id
-  );
   return (
     <>
       <TextField
@@ -29,31 +27,30 @@ export const CoverEditor = ({
         errorMessage="Use at most 120 characters for the card label."
         onChange={(label) => onChange({ ...value, label: label || undefined })}
       />
-      <EditorLabel>
-        Layout
-        <NativeSelect
+      <EditorField label="Layout">
+        <Select
           size="auto"
           value={value.layout}
-          onChange={(event) =>
-            onChange({
-              ...value,
-              layout: event.target.value as CoverProps["layout"],
-            })
-          }
-        >
-          <option value="card">Card</option>
-          <option value="tile">Tile</option>
-        </NativeSelect>
-      </EditorLabel>
-      <EditorLabel>
-        Cover
-        <NativeSelect
+          onValueChange={(selection) => {
+            if (selection !== null) {
+              onChange({
+                ...value,
+                layout: selection as CoverProps["layout"],
+              });
+            }
+          }}
+          options={[
+            { value: "card", label: "Card" },
+            { value: "tile", label: "Tile" },
+          ]}
+        />
+      </EditorField>
+      <EditorField label="Cover">
+        <Select
           size="auto"
           value={value.source.entity_id}
-          onChange={(event) => {
-            const selected = covers.find(
-              (choice) => choice.id === event.target.value
-            );
+          onValueChange={(selection) => {
+            const selected = covers.find((choice) => choice.id === selection);
             if (selected) {
               onChange({
                 ...value,
@@ -65,30 +62,17 @@ export const CoverEditor = ({
               });
             }
           }}
-        >
-          {missing && value.source.entity_id && (
-            <option value={value.source.entity_id}>
-              Existing source · {value.source.entity_id}
-            </option>
-          )}
-          {covers.map((choice) => (
-            <option key={choice.id} value={choice.id}>
-              {choice.device_name ? `${choice.device_name} · ` : ""}
-              {choice.name}
-            </option>
-          ))}
-        </NativeSelect>
-      </EditorLabel>
+          options={sourceOptions(covers, value.source.entity_id)}
+        />
+      </EditorField>
       <EditorLabel className="flex items-center gap-2">
-        <Input
+        <Checkbox
           size="auto"
-          className="w-auto"
-          type="checkbox"
           checked={confirmsOpen(value)}
-          onChange={(event) =>
+          onCheckedChange={(checked) =>
             onChange({
               ...value,
-              confirm_open: event.target.checked ? undefined : false,
+              confirm_open: checked ? undefined : false,
             })
           }
         />

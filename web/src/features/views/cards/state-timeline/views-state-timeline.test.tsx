@@ -212,19 +212,19 @@ describe("State timeline card", () => {
       { wrapper: MemoryRouter }
     );
     expect(
-      document.querySelectorAll('[data-slot="timeline-entry"]')
+      document.querySelectorAll('[data-slot="timeline-item"]')
     ).toHaveLength(12);
     fireEvent.click(
       screen.getByRole("button", { name: "Show 16 earlier changes" })
     );
     expect(
-      document.querySelectorAll('[data-slot="timeline-entry"]')
+      document.querySelectorAll('[data-slot="timeline-item"]')
     ).toHaveLength(24);
     fireEvent.click(
       screen.getByRole("button", { name: "Show 4 earlier changes" })
     );
     expect(
-      document.querySelectorAll('[data-slot="timeline-entry"]')
+      document.querySelectorAll('[data-slot="timeline-item"]')
     ).toHaveLength(28);
     view.rerender(
       <StateTimeline
@@ -334,7 +334,7 @@ describe("State timeline card", () => {
     ).resolves.toBeTruthy();
   });
 
-  it("edits style, window and rows while offering only Entities with text fields", () => {
+  it("edits style, window and rows while offering only Entities with text fields", async () => {
     const source = {
       kind: "entity-state" as const,
       entity_id: id,
@@ -362,19 +362,16 @@ describe("State timeline card", () => {
         onChange={onChange}
       />
     );
-    expect(screen.getByRole("option", { name: "Switch" })).toBeTruthy();
-    expect(screen.queryByRole("option", { name: "Temperature" })).toBeNull();
-    fireEvent.change(screen.getByLabelText("Style"), {
-      target: { value: "feed" },
-    });
+    fireEvent.click(screen.getByRole("combobox", { name: "Style" }));
+    fireEvent.click(await screen.findByRole("option", { name: "feed" }));
     expect(onChange).toHaveBeenLastCalledWith({ ...value, style: "feed" });
-    fireEvent.change(screen.getByLabelText("Window"), {
-      target: { value: "7d" },
-    });
+    fireEvent.click(screen.getByRole("combobox", { name: "Window" }));
+    fireEvent.click(await screen.findByRole("option", { name: "7d" }));
     expect(onChange).toHaveBeenLastCalledWith({ ...value, window: "7d" });
-    fireEvent.change(screen.getByLabelText("Add reading"), {
-      target: { value: choices[0].id },
-    });
+    fireEvent.click(screen.getByRole("combobox", { name: "Add reading" }));
+    const switchOption = await screen.findByRole("option", { name: "Switch" });
+    expect(screen.queryByRole("option", { name: "Temperature" })).toBeNull();
+    fireEvent.click(switchOption);
     expect(onChange.mock.calls[2][0].rows).toHaveLength(2);
   });
 

@@ -109,6 +109,25 @@ type Story = StoryObj<typeof meta>;
 const marks = (canvasElement: HTMLElement) =>
   canvasElement.querySelectorAll('[data-slot="outlook-mark"][data-marked]');
 
+const expectProbe = async (owner: HTMLElement, text: string) => {
+  await waitFor(async () => {
+    const tip = owner.ownerDocument.querySelector(
+      '[data-slot="outlook-tooltip"]'
+    );
+    await expect(tip).toBeVisible();
+    await expect(tip).toHaveTextContent(text);
+    if (!tip) {
+      return;
+    }
+    const box = owner.getBoundingClientRect();
+    const probe = tip.getBoundingClientRect();
+    await expect(probe.left).toBeLessThan(box.right);
+    await expect(probe.right).toBeGreaterThan(box.left);
+    const gap = Math.max(probe.top - box.bottom, box.top - probe.bottom);
+    await expect(Math.abs(gap - 8)).toBeLessThanOrEqual(1);
+  });
+};
+
 /** Opens on today; every day has an elevated or high series, so every tab is underlined. */
 export const Allergy: Story = {
   play: async ({ canvas, canvasElement }) => {
@@ -124,6 +143,43 @@ export const Allergy: Story = {
       canvas.getByRole("button", { name: /^Ragweed Pollen ?, Today: High/u })
     ).toBeVisible();
     await expect(marks(canvasElement)).toHaveLength(5);
+  },
+};
+
+/** The probe follows the hovered day, then the hovered and tapped series. */
+export const Probe: Story = {
+  play: async ({ canvas, userEvent }) => {
+    const wed = await canvas.findByRole("tab", { name: /^Wed/u });
+    const card = canvas.getByRole("article", { name: "Allergy outlook" });
+    await watchHeight(card, async () => {
+      const today = canvas.getByRole("tab", { name: /^Today/u });
+      today.focus();
+      await userEvent.hover(wed);
+      await expectProbe(
+        wed,
+        "Wednesday, Nov 11 · worst: Ragweed Pollen, Extreme"
+      );
+      await userEvent.keyboard("{Escape}");
+      await expect(today).toHaveFocus();
+      await expect(
+        card.querySelector('[data-slot="outlook-tooltip"]')
+      ).toBeNull();
+      const tree = canvas.getByRole("button", { name: /^Tree Pollen/u });
+      await userEvent.hover(tree);
+      await expectProbe(tree, "Count 52 /m³");
+      await userEvent.unhover(tree);
+      const ragweed = canvas.getByRole("button", { name: /^Ragweed Pollen/u });
+      await userEvent.pointer({ target: ragweed, keys: "[TouchA]" });
+      await expectProbe(ragweed, "Count 210 /m³");
+      await userEvent.pointer({
+        target: canvas.getByRole("tablist"),
+        keys: "[TouchA>]",
+      });
+      await expect(
+        wed.ownerDocument.querySelector('[data-slot="outlook-tooltip"]')
+      ).toBeNull();
+      await userEvent.pointer("[/TouchA]");
+    });
   },
 };
 
@@ -168,7 +224,7 @@ export const SeriesSubset: Story = {
         name: /^Peaks Wed.* · Tree Pollen High$/u,
       })
     ).toBeVisible();
-    const rows = canvasElement.querySelectorAll('[data-slot="outlook-row"]');
+    const rows = canvasElement.querySelectorAll("[data-outlook-row]");
     await expect(rows).toHaveLength(2);
     await expect(rows[0]).toHaveTextContent("Air Quality");
   },
@@ -206,7 +262,7 @@ export const EightByEight: Story = {
   play: async ({ canvas, canvasElement }) => {
     await expect(await canvas.findAllByRole("tab")).toHaveLength(8);
     await expect(
-      canvasElement.querySelectorAll('[data-slot="outlook-row"]')
+      canvasElement.querySelectorAll("[data-outlook-row]")
     ).toHaveLength(8);
   },
 };
@@ -270,6 +326,13 @@ export const PhoneEightDays: Story = {
   play: async ({ canvas, canvasElement, userEvent }) => {
     const tabs = await canvas.findByRole("tablist");
     await expect(tabs.scrollWidth).toBeGreaterThan(tabs.clientWidth);
+    await Promise.all(
+      canvas
+        .getAllByRole("tab")
+        .map((tab) =>
+          expect(tab.getBoundingClientRect().width).toBeGreaterThanOrEqual(48)
+        )
+    );
     await expectNoHorizontalOverflow(canvasElement);
     // The selected day scrolls into view.
     await userEvent.click(canvas.getByRole("tab", { name: /^Today/u }));
@@ -279,6 +342,14 @@ export const PhoneEightDays: Story = {
     await waitFor(() =>
       expect(last.getBoundingClientRect().right).toBeLessThanOrEqual(
         tabs.getBoundingClientRect().right + 1
+      )
+    );
+    await userEvent.click(canvas.getByRole("button", { name: /^Peaks/u }));
+    const peakDay = canvas.getByRole("tab", { selected: true });
+    await expect(peakDay).toHaveAccessibleName(/^Wed/u);
+    await waitFor(() =>
+      expect(peakDay.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+        tabs.getBoundingClientRect().left - 1
       )
     );
   },
@@ -330,6 +401,10 @@ export const Keyboard: Story = {
       ).toHaveFocus();
       await expect(tooltip()).toHaveTextContent("Level 5 of 5");
       await expect(tooltip()).toHaveTextContent("Count 930 /m³");
+      await expectProbe(
+        canvas.getByRole("button", { name: /^Ragweed Pollen/u }),
+        "Count 930 /m³"
+      );
       await userEvent.keyboard("{Escape}");
       await expect(tooltip()).toBeNull();
     });

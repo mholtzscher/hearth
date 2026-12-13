@@ -12,6 +12,26 @@
   font-size-adjust: 0.5;
 }
 
+/* Chromium renders a button as a block even with display: list-item. */
+@utility disclosure-marker {
+  &::before {
+    content: "";
+    display: inline-block;
+    margin-inline-end: 0.4em;
+    vertical-align: 0.05em;
+    border-block: 0.32em solid transparent;
+    border-inline-start: 0.55em solid currentColor;
+  }
+
+  &[data-open]::before {
+    rotate: 90deg;
+  }
+
+  &:dir(rtl)[data-open]::before {
+    rotate: -90deg;
+  }
+}
+
 @theme inline {
   /* Only Hearth's palette compiles; Tailwind's default colours are removed. */
   --color-*: initial;
@@ -148,8 +168,6 @@
   /* Words that accompany Pending wait 600ms, so a quick outcome never shows them. */
   --animate-pending-words: motion-fade var(--transition-duration-state)
     var(--ease-out-expo) 600ms both;
-  --animate-accordion-down: accordion-down 0.2s ease-out;
-  --animate-accordion-up: accordion-up 0.2s ease-out;
 }
 
 /*
@@ -293,20 +311,6 @@
   }
 }
 
-@utility slide-drawer-out {
-  transition:
-    opacity var(--transition-duration-feedback) var(--ease-out-expo),
-    translate var(--transition-duration-feedback) var(--ease-out-expo),
-    visibility 0s linear var(--transition-duration-feedback);
-}
-
-@utility slide-drawer-in {
-  transition:
-    opacity var(--transition-duration-state) var(--ease-out-expo),
-    translate var(--transition-duration-state) var(--ease-out-expo),
-    visibility 0s;
-}
-
 @utility pending-status-handoff {
   &:has(> [data-slot="pending-status-exit"]) > :is(output, p) {
     opacity: 0;
@@ -444,23 +448,5 @@ html:active-view-transition-type(hearth-morph)::view-transition-new(root) {
 @keyframes motion-turn {
   to {
     rotate: 1turn;
-  }
-}
-
-@keyframes accordion-down {
-  from {
-    height: 0;
-  }
-  to {
-    height: var(--radix-accordion-content-height);
-  }
-}
-
-@keyframes accordion-up {
-  from {
-    height: var(--radix-accordion-content-height);
-  }
-  to {
-    height: 0;
   }
 }

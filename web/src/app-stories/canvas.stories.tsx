@@ -105,6 +105,7 @@ const expandCanvas = async ({ canvas, userEvent }: ApplicationContext) => {
   await userEvent.click(expand);
   const expanded = canvas.getByRole("dialog", { name: "View canvas" });
   await expect(expanded).toBeVisible();
+  await expect(expanded).toHaveAttribute("aria-modal", "true");
   await expect(expanded).toHaveFocus();
   return { expand, expanded };
 };
@@ -159,35 +160,95 @@ export const ExpandedCanvasRetainsInvalidInput: ApplicationStory = {
   },
 };
 
+const dismissNestedSource = async (
+  { canvas, canvasElement, userEvent }: ApplicationContext,
+  expanded: HTMLElement
+) => {
+  const [source] = within(expanded).getAllByRole("button", {
+    name: "Source",
+  });
+  if (!source) {
+    throw new Error("Expected a Source button");
+  }
+  source.scrollIntoView({ block: "nearest" });
+  await userEvent.click(source);
+  const body = within(canvasElement.ownerDocument.body);
+  await expect(
+    await body.findByRole("heading", { name: "Reading details" })
+  ).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(
+      body.queryByRole("heading", { name: "Reading details" })
+    ).not.toBeInTheDocument()
+  );
+  await expect(
+    canvas.getByRole("dialog", { name: "View canvas" })
+  ).toBeVisible();
+  await expect(source).toHaveFocus();
+};
+
 /** Escape closes a nested Source before closing the expanded canvas. */
 export const ExpandedCanvasNestedSource: ApplicationStory = {
   parameters: { appPath: dashboardPath },
   play: async (context) => {
-    const { canvas, canvasElement, userEvent } = context;
-    await canvas.findByRole("heading", { name: "Morning overview" });
+    await context.canvas.findByRole("heading", { name: "Morning overview" });
     const { expand, expanded } = await expandCanvas(context);
-    const [source] = within(expanded).getAllByRole("button", {
-      name: "Source",
-    });
-    if (!source) {
-      throw new Error("Expected a Source button");
-    }
-    await userEvent.click(source);
-    const body = within(canvasElement.ownerDocument.body);
-    await expect(
-      await body.findByRole("heading", { name: "Reading details" })
-    ).toBeVisible();
-    await userEvent.keyboard("{Escape}");
-    await waitFor(() =>
-      expect(
-        body.queryByRole("heading", { name: "Reading details" })
-      ).not.toBeInTheDocument()
-    );
-    await expect(
-      canvas.getByRole("dialog", { name: "View canvas" })
-    ).toBeVisible();
-    await expect(source).toHaveFocus();
+    await dismissNestedSource(context, expanded);
     await collapseCanvas(context, expand);
+  },
+};
+
+/** A nonempty invalid title exposes caret resets that an empty field cannot. */
+export const ExpandedCanvasEditorContinuity: ApplicationStory = {
+  parameters: { appPath: dashboardPath },
+  play: async (context) => {
+    const { canvas, userEvent } = context;
+    const draft = `${longSelectedTitle} for the entire household`;
+    const view = await editTitle(context, draft);
+    const region = canvas.getByRole("region", { name: "View canvas" });
+    const sidebar = within(
+      canvas.getByRole("complementary", { name: "Hearth navigation" })
+    );
+    const background = sidebar.getByRole("button", {
+      name: "New conversation",
+    });
+    const title = view.getByRole("textbox", { name: "Dashboard title" });
+    await userEvent.keyboard("{Home}{ArrowRight}{ArrowRight}");
+    const expectDraft = async () => {
+      await expect(view.getByRole("textbox", { name: "Dashboard title" })).toBe(
+        title
+      );
+      await expect(title).toHaveValue(draft);
+      await expect(title).toHaveAttribute("aria-invalid", "true");
+      await expect(title).toHaveProperty("selectionStart", 2);
+      await expect(title).toHaveProperty("selectionEnd", 2);
+    };
+    await expectDraft();
+    // Keep the window controls in view so focusing them need not scroll.
+    region.scrollTop = 8;
+    await expect(region.scrollTop).toBe(8);
+    const { expand, expanded } = await expandCanvas(context);
+    await expect(expanded).toBe(region);
+    await expect(expanded.scrollTop).toBe(8);
+    await expectDraft();
+    background.focus();
+    await expect(expanded).toHaveFocus();
+    await dismissNestedSource(context, expanded);
+    await expectDraft();
+    await expect(background.closest("[inert]")).not.toBeNull();
+    // Source is below the editor. Return to the header before collapsing.
+    expanded.scrollTop = 12;
+    await expect(expanded.scrollTop).toBe(12);
+    await collapseCanvas(context, expand);
+    await expect(canvas.getByRole("region", { name: "View canvas" })).toBe(
+      region
+    );
+    await expect(region.scrollTop).toBe(12);
+    await expectDraft();
+    await expect(background.closest("[inert]")).toBeNull();
+    background.focus();
+    await expect(background).toHaveFocus();
   },
 };
 

@@ -7,7 +7,6 @@ const meta = {
   title: "Components/Separator",
   component: Separator,
   tags: ["ai-generated"],
-  args: { orientation: "horizontal", decorative: false },
 } satisfies Meta<typeof Separator>;
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -62,6 +61,7 @@ export const Decorative: Story = {
     await expect(canvas.queryByRole("separator")).not.toBeInTheDocument();
     const separator = canvasElement.querySelector('[data-slot="separator"]');
     await expect(separator).toHaveAttribute("role", "none");
+    await expect(separator).not.toHaveAttribute("aria-orientation");
     await expect(separator?.getBoundingClientRect().height).toBe(1);
   },
 };

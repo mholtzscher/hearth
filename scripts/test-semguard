@@ -54,9 +54,24 @@ fixture "$component/control.tsx" "$segmented"
 fixture "$feature/types.ts" 'import type { SegmentedControl } from "@ui-sdk/react/segmented-control";'
 fixture "$feature/toolbar.tsx" 'import { Toolbar } from "@ui-sdk/react/toolbar";'
 fixture "$feature/toggle.tsx" 'import { Toggle } from "@ui-sdk/react/toggle";'
+fixture "$feature/accordion.tsx" 'import { Accordion } from "@ui-sdk/react/accordion";'
+fixture "$feature/field.tsx" 'import { Field } from "@ui-sdk/react/field";'
+for entry in alert-dialog checkbox collapsible menu number-input select timeline; do
+  fixture "$feature/$entry.tsx" "import * as control from \"@ui-sdk/react/$entry\";" prefer-hearth-controls warning
+done
 fixture "$feature/devices.ts" 'import { Slider } from "@ui-sdk/react/slider";
-export const DeviceSlider = Slider;'
+export const DeviceSlider = Slider;' prefer-hearth-controls warning
+fixture "$feature/similar.ts" 'import "radix-ui-extra";
+import "@assistant-ui-tools/react";
+import "./assistant-ui";'
 check 0
+
+for package in radix-ui assistant-ui; do
+  fixture "$component/$package.tsx" "import * as ui from \"$package\";" retired-dashboard-imports
+  fixture "$feature/$package.test.ts" "import type { Props } from \"$package/types\";" retired-dashboard-imports
+  fixture "$feature/$package.stories.tsx" "import * as ui from \"@$package/react\";" retired-dashboard-imports
+  fixture "$feature/$package.ts" "import \"@$package/react/internal\";" retired-dashboard-imports
+done
 
 for package in internal/app adapters/ecowitt sdk.tools; do
   go_import "sdk/client/${package##*/}.go" "$package" go-sdk-independent
@@ -138,6 +153,17 @@ done
 fixture "$feature/action.ts" 'import type { AgentAction } from "@ui-sdk/core/agent";'
 fixture "$feature/react.tsx" 'import { Slider } from "@ui-sdk/react";' sdk-public-entries
 fixture "$feature/root.ts" 'import { client } from "@ui-sdk/core";' sdk-public-entries
+fixture "$feature/modal.ts" 'import { bindLayer } from "@ui-sdk/core";'
+fixture "$feature/modal-mixed.ts" 'import { bindLayer, position } from "@ui-sdk/core";' sdk-public-entries
+fixture "$feature/grid.ts" 'import { createGridFocus as focus, definePrimitive } from "@ui-sdk/core";
+import type { GridCell } from "@ui-sdk/core";'
+fixture "$feature/mixed.ts" 'import { createGridFocus, position, type GridCell } from "@ui-sdk/core";' sdk-public-entries
+fixture "$feature/alias.ts" 'import type { Other as GridCell } from "@ui-sdk/core";' sdk-public-entries
+fixture "$feature/namespace.ts" 'import * as core from "@ui-sdk/core";' sdk-public-entries
+fixture "$feature/default.ts" 'import core, { definePrimitive } from "@ui-sdk/core";' sdk-public-entries
+fixture "$feature/side-effect.ts" 'import "@ui-sdk/core";' sdk-public-entries
+fixture "$feature/reexport.ts" 'export { position as createGridFocus } from "@ui-sdk/core";' sdk-public-entries
+fixture "$feature/star.ts" 'export * from "@ui-sdk/core";' sdk-public-entries
 fixture "$feature/internal.ts" 'import { client } from "@ui-sdk/core/internal";' sdk-public-entries
 fixture "$feature/private.ts" 'import { client } from "@ui-sdk/core/internal/client";' sdk-public-entries
 fixture "$component/alias.tsx" 'import { DeviceSlider } from "@/features/devices";' components-independent-of-features

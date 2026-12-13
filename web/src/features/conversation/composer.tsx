@@ -1,9 +1,9 @@
-import { ComposerPrimitive } from "@assistant-ui/react";
 import { ArrowUpIcon, PanelsTopLeftIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 import type { RefObject } from "react";
 
 import { Button } from "../../components/button";
+import { Textarea } from "../../components/textarea";
 
 // The view or Automation on the canvas travels with the next message; the chip shows it and closes it like the canvas's own Close.
 // Its revision and saved state stay in the canvas header, which is beside the composer or one tap away.
@@ -53,6 +53,8 @@ const SelectedContextChip = ({
 
 export interface ComposerProps {
   prompt: RefObject<HTMLTextAreaElement | null>;
+  onSend: (text: string) => Promise<void>;
+  sendBlocked: boolean;
   busy: boolean;
   loading: boolean;
   failedPrompt: string;
@@ -66,6 +68,8 @@ export interface ComposerProps {
 
 export const ConversationComposer = ({
   prompt,
+  onSend,
+  sendBlocked,
   busy,
   loading,
   failedPrompt,
@@ -78,35 +82,47 @@ export const ConversationComposer = ({
 }: ComposerProps) => {
   // Disabling a focused textarea drops keyboard focus when Enter starts a turn.
   const [focused, setFocused] = useState(false);
+  const [text, setText] = useState(failedPrompt);
+  const [previousFailedPrompt, setPreviousFailedPrompt] =
+    useState(failedPrompt);
+  if (previousFailedPrompt !== failedPrompt) {
+    setPreviousFailedPrompt(failedPrompt);
+    setText(failedPrompt);
+  }
+  const disabled = sendBlocked || !text.trim();
   let selected: { kind: string; title: string } | undefined;
   if (automationName !== undefined) {
     selected = { kind: "Automation", title: automationName };
   } else if (viewTitle !== undefined) {
     selected = { kind: "view", title: viewTitle };
   }
-  const handleCloseDraft = () => {
-    onCloseDraft();
-  };
   return (
-    <ComposerPrimitive.Root className="max-tablet:pb-[max(12px,var(--safe-bottom,env(safe-area-inset-bottom)))] shrink-0 px-[var(--pad)] pt-3 pb-5">
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (disabled) {
+          return;
+        }
+        setText("");
+        onSend(text);
+      }}
+      className="max-tablet:pb-[max(12px,var(--safe-bottom,env(safe-area-inset-bottom)))] shrink-0 px-[var(--pad)] pt-3 pb-5"
+    >
       <div className="rounded-card border-gray-4 bg-card focus-within:border-ring flex flex-col border p-2">
-        <label className="sr-only" htmlFor="hearth-prompt">
-          Ask Hearth
-        </label>
-        <ComposerPrimitive.Input
-          className="text-body text-foreground caret-violet placeholder:text-muted-foreground block min-h-11 w-full resize-none overflow-y-auto border-0 bg-transparent px-2 py-2.5 leading-normal outline-none placeholder:opacity-100 focus-visible:outline-none"
+        <Textarea
+          aria-label="Ask Hearth"
+          autoResize
+          rows={1}
+          value={text}
+          onValueChange={setText}
+          submitShortcut="enter"
+          className="text-body text-foreground caret-violet placeholder:text-muted-foreground block max-h-[calc(6lh+20px)] min-h-11 w-full resize-none overflow-y-auto border-0 bg-transparent px-2 py-2.5 leading-normal outline-none placeholder:opacity-100 focus-visible:outline-none disabled:opacity-100"
           ref={prompt}
-          id="hearth-prompt"
-          minRows={1}
-          maxRows={6}
           maxLength={4000}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
           disabled={loading || (busy && !focused)}
           readOnly={busy}
-          submitMode="enter"
-          cancelOnEscape={false}
-          addAttachmentOnPaste={false}
           placeholder="Ask about your home, or ask for a view…"
         />
         {/* The selected view and any note share Send's row rather than adding rows of their own. */}
@@ -117,7 +133,7 @@ export const ConversationComposer = ({
                 {...selected}
                 closeDisabled={saving}
                 onShow={onShow}
-                onClose={handleCloseDraft}
+                onClose={onCloseDraft}
               />
             )}
             {!editorValid && (
@@ -126,18 +142,18 @@ export const ConversationComposer = ({
               </p>
             )}
           </div>
-          <ComposerPrimitive.Send asChild>
-            <Button
-              size="touch"
-              className="ms-auto min-w-11 gap-1"
-              aria-label={failedPrompt ? "Retry message" : "Send message"}
-            >
-              {failedPrompt && "Retry"}
-              <ArrowUpIcon className="size-[18px]" aria-hidden="true" />
-            </Button>
-          </ComposerPrimitive.Send>
+          <Button
+            type="submit"
+            disabled={disabled}
+            size="touch"
+            className="ms-auto min-w-11 gap-1"
+            aria-label={failedPrompt ? "Retry message" : "Send message"}
+          >
+            {failedPrompt && "Retry"}
+            <ArrowUpIcon className="size-[18px]" aria-hidden="true" />
+          </Button>
         </div>
       </div>
-    </ComposerPrimitive.Root>
+    </form>
   );
 };

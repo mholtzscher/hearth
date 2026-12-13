@@ -132,19 +132,22 @@ export const UnsavedChanges: Story = {
 /** While a save runs, every action that would change or leave the draft waits. */
 export const Saving: Story = {
   args: { draft: edited, unsaved: true, saving: true, blocked: true },
-  play: async ({ canvas }) => {
+  play: async ({ args, canvas, userEvent }) => {
     await Promise.all(
-      [
-        "Edit",
-        "Ask Hearth to change",
-        "Discard changes",
-        "Save as new",
-        "Save changes",
-        "Close view",
-      ].map((name) =>
-        expect(canvas.getByRole("button", { name })).toBeDisabled()
+      ["Edit", "Ask Hearth to change", "Discard changes", "Close view"].map(
+        (name) => expect(canvas.getByRole("button", { name })).toBeDisabled()
       )
     );
+    const checkBlockedSave = async (name: string) => {
+      const button = canvas.getByRole("button", { name });
+      await expect(button).toHaveAttribute("aria-disabled", "true");
+      await expect(button).toHaveProperty("tabIndex", -1);
+      await userEvent.click(button);
+    };
+    await checkBlockedSave("Save as new");
+    await checkBlockedSave("Save changes");
+    await expect(args.onSaveNew).not.toHaveBeenCalled();
+    await expect(args.onSave).not.toHaveBeenCalled();
   },
 };
 

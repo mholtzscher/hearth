@@ -132,7 +132,7 @@ describe("Editor validity", () => {
       target: { value: "" },
     });
     fireEvent.click(screen.getByText("Other page"));
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByRole("button", { name: "Save" })).toHaveProperty(
       "disabled",
       true

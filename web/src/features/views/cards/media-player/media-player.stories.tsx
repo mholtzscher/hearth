@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, fireEvent, userEvent, waitFor } from "storybook/test";
+import { expect, userEvent, waitFor } from "storybook/test";
 
 import { withPendingCommand } from "../../../../../.storybook/command-gate";
 import { entityId } from "../../../../../.storybook/fixtures";
@@ -110,9 +110,10 @@ const exerciseTransport: NonNullable<Story["play"]> = async ({
       { operation: "seek", parameters: { position_seconds: 45 } },
       {
         pending: async () => {
-          await fireEvent.pointerDown(seek);
-          await fireEvent.input(seek, { target: { value: "45" } });
-          await fireEvent.pointerUp(seek);
+          seek.focus();
+          await userEvent.keyboard("{Home}{PageUp>4/}{ArrowRight>5/}");
+          await expect(canvas.getByText("0:45")).toBeVisible();
+          await userEvent.tab();
           await expect(
             await canvas.findByText("Seeking to 0:45…")
           ).toBeVisible();
@@ -135,9 +136,20 @@ const exerciseTransport: NonNullable<Story["play"]> = async ({
     );
     await canvas.findByText("Says");
     const volume = canvas.getByRole("slider", { name: "Living room volume" });
-    await fireEvent.pointerDown(volume);
-    await fireEvent.input(volume, { target: { value: "60" } });
-    await fireEvent.pointerUp(volume);
+    const track = volume.closest('[data-slot="slider-track"]');
+    if (!track) {
+      throw new Error("Missing volume track");
+    }
+    const { left, top, width } = track.getBoundingClientRect();
+    const thumb = 18;
+    await userEvent.pointer({
+      target: track,
+      coords: {
+        clientX: left + thumb / 2 + (width - thumb) * 0.6,
+        clientY: top + 2,
+      },
+      keys: "[MouseLeft]",
+    });
     await canvas.findByText("60 %");
     await userEvent.click(
       canvas.getByRole("button", { name: "Mute Living room" })

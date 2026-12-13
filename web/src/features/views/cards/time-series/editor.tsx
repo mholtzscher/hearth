@@ -1,11 +1,11 @@
 import type { z } from "zod";
 
 import { Button } from "../../../../components/button";
-import { NativeSelect } from "../../../../components/native-select";
+import { Select } from "../../../../components/select";
 import type { Quantity } from "../../bindings/quantity";
 import { quantityAxis } from "../../bindings/state-fields";
 import type { SeriesWindow } from "../../bindings/types";
-import { EditorLabel } from "../../editor/editor-label";
+import { EditorField } from "../../editor/editor-label";
 import { FieldSelect } from "../../editor/field-select";
 import { TextField } from "../../editor/text-field";
 import { timeSeriesSchema } from "./schema";
@@ -91,15 +91,17 @@ export const TimeSeriesEditor = ({
         errorMessage="Use 1–120 characters for the chart title."
         onChange={(title) => onChange({ ...value, title })}
       />
-      <EditorLabel>
-        Time window
-        <NativeSelect
+      <EditorField label="Time window">
+        <Select
           size="auto"
           value={value.compare ?? window}
-          onChange={(event) => {
+          onValueChange={(selection) => {
+            if (selection === null) {
+              return;
+            }
             // Comparing with the usual range is a 24-hour, single-series chart.
-            const typical = event.target.value === "typical";
-            const next = typical ? "24h" : (event.target.value as SeriesWindow);
+            const typical = selection === "typical";
+            const next = typical ? "24h" : (selection as SeriesWindow);
             onChange({
               ...value,
               compare: typical ? "typical" : undefined,
@@ -109,17 +111,19 @@ export const TimeSeriesEditor = ({
               })),
             });
           }}
-        >
-          {windows.map(([windowValue, label]) => (
-            <option key={windowValue} value={windowValue}>
-              {label}
-            </option>
-          ))}
-          <option value="typical" disabled={value.series.length !== 1}>
-            Today against the last 7 days
-          </option>
-        </NativeSelect>
-      </EditorLabel>
+          options={[
+            ...windows.map(([windowValue, label]) => ({
+              value: windowValue,
+              label,
+            })),
+            {
+              value: "typical",
+              label: "Today against the last 7 days",
+              disabled: value.series.length !== 1,
+            },
+          ]}
+        />
+      </EditorField>
       <fieldset>
         <legend>Series</legend>
         {value.series.map((item, index) => (
@@ -176,14 +180,13 @@ export const TimeSeriesEditor = ({
             </Button>
           </div>
         ))}
-        <EditorLabel>
-          Add sensor
-          <NativeSelect
+        <EditorField label="Add sensor">
+          <Select
             size="auto"
             value=""
             disabled={value.series.length >= 8 || value.compare !== undefined}
-            onChange={(event) => {
-              if (event.target.value) {
+            onValueChange={(selection) => {
+              if (selection) {
                 onChange({
                   ...value,
                   series: [
@@ -191,7 +194,7 @@ export const TimeSeriesEditor = ({
                     {
                       source: {
                         ...chartSource,
-                        entity_id: event.target.value,
+                        entity_id: selection,
                         window,
                       },
                     },
@@ -199,15 +202,15 @@ export const TimeSeriesEditor = ({
                 });
               }
             }}
-          >
-            <option value="">Choose a compatible sensor…</option>
-            {candidates.map((choice) => (
-              <option key={choice.id} value={choice.id}>
-                {choice.name}
-              </option>
-            ))}
-          </NativeSelect>
-        </EditorLabel>
+            options={[
+              { value: "", label: "Choose a compatible sensor…" },
+              ...candidates.map((choice) => ({
+                value: choice.id,
+                label: choice.name,
+              })),
+            ]}
+          />
+        </EditorField>
       </fieldset>
     </>
   );

@@ -1,7 +1,16 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect } from "storybook/test";
+import { useState } from "react";
+import { expect, waitFor } from "storybook/test";
 
 import { expectNoHorizontalOverflow } from "../../.storybook/play.ts";
+import { Button } from "./button.tsx";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DialogTrigger,
+} from "./dialog.tsx";
 import {
   expectDisabledField,
   expectFieldFocus,
@@ -24,6 +33,54 @@ export const Editable: Story = {
     const input = canvas.getByRole("textbox", { name: "Dashboard name" });
     await userEvent.type(input, "Living room");
     await expect(input).toHaveValue("Living room");
+  },
+};
+
+const DraftEditor = () => {
+  const [draft, setDraft] = useState("");
+  return (
+    <Dialog>
+      <DialogTrigger render={<Button />}>Edit dashboard</DialogTrigger>
+      <DialogContent>
+        <DialogTitle>Edit dashboard</DialogTitle>
+        <DialogDescription>Choose a name for this dashboard.</DialogDescription>
+        <Input
+          aria-label="Dashboard name"
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+        />
+      </DialogContent>
+    </Dialog>
+  );
+};
+
+export const EscapeKeepsDraft: Story = {
+  render: () => <DraftEditor />,
+  play: async ({ canvas, userEvent }) => {
+    const trigger = canvas.getByRole("button", { name: "Edit dashboard" });
+    const field = () =>
+      canvas.findByRole("textbox", { name: "Dashboard name" });
+    await userEvent.click(trigger);
+    await userEvent.type(await field(), "Living room");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(trigger).toHaveFocus());
+    await userEvent.click(trigger);
+    await expect(await field()).toHaveValue("Living room");
+  },
+};
+
+export const UnfinishedThreshold: Story = {
+  args: {
+    "aria-label": "Lower threshold",
+    inputMode: "decimal",
+    "aria-invalid": true,
+  },
+  play: async ({ canvas, userEvent }) => {
+    const input = canvas.getByRole("textbox", { name: "Lower threshold" });
+    await userEvent.type(input, "-.");
+    await userEvent.tab();
+    await expect(input).toHaveValue("-.");
+    await expectInvalidField(input);
   },
 };
 export const Invalid: Story = {

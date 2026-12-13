@@ -53,9 +53,11 @@ export const ChooseField: Story = {
     },
   },
   play: async ({ canvas, userEvent, args }) => {
-    await userEvent.selectOptions(
-      canvas.getByLabelText("State field"),
-      "/target_temperature"
+    await userEvent.click(
+      canvas.getByRole("combobox", { name: "State field" })
+    );
+    await userEvent.click(
+      await canvas.findByRole("option", { name: "/target_temperature" })
     );
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({

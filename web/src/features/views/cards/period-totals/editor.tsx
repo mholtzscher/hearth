@@ -1,12 +1,12 @@
 import type { z } from "zod";
 
-import { NativeSelect } from "../../../../components/native-select";
 import { SegmentedControl } from "../../../../components/segmented-control";
+import { Select } from "../../../../components/select";
 import { stateFields } from "../../bindings/state-fields";
-import { EditorLabel } from "../../editor/editor-label";
+import { EditorField } from "../../editor/editor-label";
 import { TextField } from "../../editor/text-field";
 import { WordsEditor } from "../state/editor";
-import { periodTotalsSchema } from "./schema";
+import { periodTotalsPeriods, periodTotalsSchema } from "./schema";
 import type { PeriodTotalsPeriod, PeriodTotalsStyle } from "./schema";
 
 const periodNames: Record<PeriodTotalsPeriod, string> = {
@@ -31,26 +31,25 @@ export const PeriodTotalsEditor = ({
   return (
     <>
       {fields.length > 1 && (
-        <EditorLabel>
-          State field
-          <NativeSelect
+        <EditorField label="State field">
+          <Select
             size="auto"
             value={value.source.field ?? ""}
-            onChange={(event) =>
-              onChange({
-                ...value,
-                source: { ...value.source, field: event.target.value },
-                words: undefined,
-              })
-            }
-          >
-            {fields.map(([path]) => (
-              <option key={path} value={path}>
-                {path || "State root"}
-              </option>
-            ))}
-          </NativeSelect>
-        </EditorLabel>
+            options={fields.map(([path]) => ({
+              value: path,
+              label: path || "State root",
+            }))}
+            onValueChange={(field) => {
+              if (field !== null) {
+                onChange({
+                  ...value,
+                  source: { ...value.source, field },
+                  words: undefined,
+                });
+              }
+            }}
+          />
+        </EditorField>
       )}
       <TextField
         label="Label"
@@ -65,25 +64,22 @@ export const PeriodTotalsEditor = ({
         words={value.words}
         onChange={(words) => onChange({ ...value, words })}
       />
-      <EditorLabel>
-        Period
-        <NativeSelect
+      <EditorField label="Period">
+        <Select
           size="auto"
           value={value.period}
-          onChange={(event) =>
+          options={periodTotalsPeriods.map((period) => ({
+            value: period,
+            label: periodNames[period],
+          }))}
+          onValueChange={(next) =>
             onChange({
               ...value,
-              period: event.target.value as PeriodTotalsPeriod,
+              period: periodTotalsSchema.shape.period.parse(next),
             })
           }
-        >
-          {(Object.keys(periodNames) as PeriodTotalsPeriod[]).map((period) => (
-            <option key={period} value={period}>
-              {periodNames[period]}
-            </option>
-          ))}
-        </NativeSelect>
-      </EditorLabel>
+        />
+      </EditorField>
       <SegmentedControl
         label="Style"
         value={value.style}

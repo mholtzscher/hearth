@@ -1,14 +1,14 @@
 import type { z } from "zod";
 
 import { Button } from "../../../../components/button";
-import { NativeSelect } from "../../../../components/native-select";
+import { Select } from "../../../../components/select";
 import { stateBindingSchema } from "../../bindings/schema";
 import {
   isQuantityField,
   pointer,
   stateFields,
 } from "../../bindings/state-fields";
-import { EditorLabel } from "../../editor/editor-label";
+import { EditorField } from "../../editor/editor-label";
 import { FieldSelect } from "../../editor/field-select";
 import { TextField } from "../../editor/text-field";
 import type { SensorChoice } from "../time-series/editor";
@@ -155,30 +155,27 @@ export const GaugeListEditor = ({
           </Button>
         </fieldset>
       ))}
-      <EditorLabel>
-        Add reading
-        <NativeSelect
+      <EditorField label="Add reading">
+        <Select
           size="auto"
           value=""
           disabled={value.rows.length >= MAX_GAUGE_ROWS}
-          onChange={(event) => {
-            const choice = choices.find(
-              (candidate) => candidate.id === event.target.value
-            );
+          options={[
+            { value: "", label: "Choose a sensor with a scale…" },
+            ...candidatesFor(value, choices).map((choice) => ({
+              value: choice.id,
+              label: choice.name,
+            })),
+          ]}
+          onValueChange={(next) => {
+            const choice = choices.find((candidate) => candidate.id === next);
             const source = choice && sourceFor(choice);
             if (source) {
               onChange({ ...value, rows: [...value.rows, { source }] });
             }
           }}
-        >
-          <option value="">Choose a sensor with a scale…</option>
-          {candidatesFor(value, choices).map((choice) => (
-            <option key={choice.id} value={choice.id}>
-              {choice.name}
-            </option>
-          ))}
-        </NativeSelect>
-      </EditorLabel>
+        />
+      </EditorField>
     </>
   );
 };

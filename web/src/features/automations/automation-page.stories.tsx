@@ -222,11 +222,8 @@ export const PhoneHistory: Story = {
     await userEvent.click(
       await canvas.findByRole("button", { name: "History" })
     );
-    // On a phone History is a bottom sheet over the flow.
-    const sheet = await within(canvasElement.ownerDocument.body).findByRole(
-      "dialog",
-      { name: "History" }
-    );
+    const sheet = await canvas.findByRole("dialog", { name: "History" });
+    await expect(sheet).toHaveAttribute("data-presentation", "sheet");
     await expect(
       within(sheet).getByRole("region", { name: "History" })
     ).toBeVisible();

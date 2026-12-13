@@ -8,14 +8,11 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import { useState } from "react";
 
 import { Button } from "../../../../components/button";
-import { Input } from "../../../../components/input";
-import { KEYBOARD_SETTLE_MS } from "../../../../components/level-slider";
+import { DeviceSlider } from "../../../../components/device-slider";
 import { cn } from "../../../../lib/utils";
-import { sliderClasses } from "../../controls/slider-styles";
 import { pressTarget } from "./data";
 import type { MediaPlayer } from "./data";
 import { formatDuration } from "./playhead";
@@ -26,96 +23,6 @@ const timelineHeight = "h-6 pointer-coarse:h-11";
 
 const clamp = (value: number, min: number, max: number) =>
   Math.min(max, Math.max(min, value));
-
-// Preview locally so a drag sends one Command on release and keyboard
-// steps send one Command after they settle.
-const RangeTrack = ({
-  label,
-  value,
-  max,
-  step,
-  valueText,
-  disabled,
-  quiet,
-  className,
-  onPreview,
-  onCommit,
-}: {
-  label: string;
-  value: number;
-  max: number;
-  step: number;
-  valueText: (value: number) => string;
-  disabled: boolean;
-  quiet?: boolean;
-  className?: string;
-  onPreview: (value: number | undefined) => void;
-  onCommit: (value: number) => void;
-}) => {
-  const [draft, setDraft] = useState<number>();
-  const dragging = useRef(false);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const shown = clamp(draft ?? value, 0, max);
-  const commit = (next: number | undefined) => {
-    clearTimeout(timer.current);
-    timer.current = undefined;
-    setDraft(undefined);
-    onPreview(undefined);
-    if (next !== undefined && next !== value) {
-      onCommit(next);
-    }
-  };
-  return (
-    <Input
-      type="range"
-      size="touch"
-      min={0}
-      max={max}
-      step={step}
-      value={shown}
-      aria-label={label}
-      aria-valuetext={valueText(shown)}
-      disabled={disabled}
-      style={
-        { "--fill": `${(shown / Math.max(1, max)) * 100}%` } as CSSProperties
-      }
-      className={cn(
-        "border-0 bg-transparent px-0 py-0 disabled:opacity-100",
-        sliderClasses,
-        quiet && "[--knob:var(--gray-8)] [--level:var(--gray-6)]",
-        className
-      )}
-      onPointerDown={() => {
-        dragging.current = true;
-        clearTimeout(timer.current);
-      }}
-      onPointerUp={() => {
-        dragging.current = false;
-        commit(draft);
-      }}
-      onPointerCancel={() => {
-        dragging.current = false;
-        commit(undefined);
-      }}
-      onChange={(event) => {
-        const next = Number(event.currentTarget.value);
-        setDraft(next);
-        onPreview(next);
-        if (dragging.current) {
-          return;
-        }
-        clearTimeout(timer.current);
-        timer.current = setTimeout(() => commit(next), KEYBOARD_SETTLE_MS);
-      }}
-      onBlur={() => {
-        if (timer.current !== undefined) {
-          commit(draft);
-        }
-      }}
-    />
-  );
-};
 
 const VolumeIcon = ({
   percent,
@@ -144,10 +51,9 @@ const volumeReadout = (percent: number | undefined, muted: boolean) => {
 /** The volume slider with its Mute toggle; either appears only when supported. */
 export const VolumeRow = ({ player }: { player: MediaPlayer }) => {
   const [preview, setPreview] = useState<number>();
-  const { shown, can, title, enabled } = player;
+  const { shown, can, title, enabled, setVolume: handleVolume } = player;
   const muted = shown.muted ?? false;
   const percent = preview ?? shown.volumePercent;
-  const handleVolume = (value: number) => player.setVolume(value);
   return (
     <div
       data-slot="media-volume"
@@ -180,7 +86,9 @@ export const VolumeRow = ({ player }: { player: MediaPlayer }) => {
         )}
         {can.volume && (
           <div className="min-w-0 flex-1">
-            <RangeTrack
+            <DeviceSlider
+              min={0}
+              commitUnchanged={false}
               label={`${title} volume`}
               value={shown.volumePercent ?? 0}
               max={100}
@@ -213,19 +121,21 @@ export const TimelineRow = ({
   playhead?: number;
 }) => {
   const [preview, setPreview] = useState<number>();
-  const { observed, shown, can, title, enabled } = player;
+  const { observed, shown, can, title, enabled, seek: handleSeek } = player;
   const duration =
     observed?.playback === "idle" ? undefined : observed?.duration_seconds;
-  const position = preview ?? shown.seekTarget ?? playhead;
-  const handleSeek = (value: number) => player.seek(value);
+  const current = shown.seekTarget ?? playhead;
+  const position = preview ?? current;
   const known = duration !== undefined && position !== undefined;
   const fill = known ? (clamp(position, 0, duration) / duration) * 100 : 0;
   return (
     <div data-slot="media-timeline" className="grid gap-0.5">
       {can.seek && known ? (
-        <RangeTrack
+        <DeviceSlider
+          min={0}
+          commitUnchanged={false}
           label={`${title} playback position`}
-          value={shown.seekTarget ?? playhead ?? 0}
+          value={current}
           max={duration}
           step={1}
           valueText={(value) =>

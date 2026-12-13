@@ -18,6 +18,7 @@ import type {
 } from "../../../../../.storybook/thermostat-fixtures";
 import type { ThermostatMode } from "./state";
 import { BoundThermostat } from "./thermostat";
+import { modeWords } from "./words";
 
 const id = entityId(501);
 const heatCool: ThermostatState = {
@@ -282,10 +283,12 @@ export const StableHeight: Story = {
       if (!mode) {
         return;
       }
-      await userEvent.selectOptions(modes[0], mode);
+      const name = modeWords[mode];
+      await userEvent.click(modes[0]);
+      await userEvent.click(await canvas.findByRole("option", { name }));
       await waitFor(() => {
-        expect(modes[0]).toHaveValue(mode);
-        expect(modes[1]).toHaveValue(mode);
+        expect(modes[0].textContent).toBe(name);
+        expect(modes[1].textContent).toBe(name);
         expect(canvas.queryAllByText(/^Switching to/u)).toHaveLength(0);
       });
       await visit(index + 1);

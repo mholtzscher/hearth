@@ -1,6 +1,7 @@
-import { NativeSelect } from "../../../../components/native-select";
+import { Select } from "../../../../components/select";
+import type { SelectOption } from "../../../../components/select";
 import { quantityField, resolveQuantity } from "../../bindings/state-fields";
-import { EditorLabel } from "../../editor/editor-label";
+import { EditorField } from "../../editor/editor-label";
 import { TextField } from "../../editor/text-field";
 import type { SensorChoice } from "../time-series/editor";
 import { choicesOf } from "./choices";
@@ -110,22 +111,22 @@ export const AirPurifierEditor = ({
         errorMessage="Use at most 120 characters for the card label."
         onChange={(label) => onChange({ ...value, label: label || undefined })}
       />
-      <EditorLabel>
-        Layout
-        <NativeSelect
+      <EditorField label="Layout">
+        <Select
           size="auto"
           value={value.layout}
-          onChange={(event) =>
+          options={[
+            { value: "card", label: "Card" },
+            { value: "tile", label: "Tile" },
+          ]}
+          onValueChange={(next) =>
             onChange({
               ...value,
-              layout: event.target.value as AirPurifierProps["layout"],
+              layout: airPurifierSchema.shape.layout.parse(next),
             })
           }
-        >
-          <option value="card">Card</option>
-          <option value="tile">Tile</option>
-        </NativeSelect>
-      </EditorLabel>
+        />
+      </EditorField>
       {roles.map((role) => {
         const current = value[role];
         const used = new Set(
@@ -143,16 +144,31 @@ export const AirPurifierEditor = ({
         const missing =
           current &&
           !candidates.some((choice) => choice.id === current.entity_id);
+        const options: SelectOption[] = [];
+        if (role !== "power" && role !== "pm25") {
+          options.push({ value: "", label: "None" });
+        }
+        if (role === "pm25" && !current?.entity_id) {
+          options.push({ value: "", label: "Choose a sensor…" });
+        }
+        if (missing && current.entity_id) {
+          options.push({
+            value: current.entity_id,
+            label: `Existing source · ${current.entity_id}`,
+          });
+        }
+        for (const choice of candidates) {
+          const device = choice.device_name ? `${choice.device_name} · ` : "";
+          options.push({ value: choice.id, label: `${device}${choice.name}` });
+        }
         return (
-          <EditorLabel key={role}>
-            {labels[role]}
-            <NativeSelect
+          <EditorField key={role} label={labels[role]}>
+            <Select
               size="auto"
               value={current?.entity_id ?? ""}
-              onChange={(event) => {
-                const selected = candidates.find(
-                  (choice) => choice.id === event.target.value
-                );
+              options={options}
+              onValueChange={(id) => {
+                const selected = candidates.find((choice) => choice.id === id);
                 if (!selected) {
                   if (role !== "power" && role !== "pm25") {
                     onChange({ ...value, [role]: undefined });
@@ -195,26 +211,8 @@ export const AirPurifierEditor = ({
                   onChange({ ...value, [role]: source });
                 }
               }}
-            >
-              {role !== "power" && role !== "pm25" && (
-                <option value="">None</option>
-              )}
-              {role === "pm25" && !current?.entity_id && (
-                <option value="">Choose a sensor…</option>
-              )}
-              {missing && current.entity_id && (
-                <option value={current.entity_id}>
-                  Existing source · {current.entity_id}
-                </option>
-              )}
-              {candidates.map((choice) => (
-                <option key={choice.id} value={choice.id}>
-                  {choice.device_name ? `${choice.device_name} · ` : ""}
-                  {choice.name}
-                </option>
-              ))}
-            </NativeSelect>
-          </EditorLabel>
+            />
+          </EditorField>
         );
       })}
       {deviceId === undefined && (

@@ -1,7 +1,9 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
+import { useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { z } from "zod";
 
+import { UnstyledButton } from "../../../../components/button";
 import { cn } from "../../../../lib/utils";
 import { useOutlook } from "../../bindings/outlook";
 import type { OutlookReading } from "../../bindings/outlook";
@@ -33,94 +35,36 @@ const worstTip = (day: OutlookDay, point: OutlookPoint | undefined) => (
   </span>
 );
 
-/** The arrow keys wrap between the first and last day. */
-const tabKeys: Record<string, (index: number, last: number) => number> = {
-  ArrowLeft: (index, last) => (index === 0 ? last : index - 1),
-  ArrowRight: (index, last) => (index === last ? 0 : index + 1),
-  Home: () => 0,
-  End: (_index, last) => last,
-};
-
 /**
  * One tab per upcoming day. A tab carries its day and, from a 400px card, its
  * date; a 2px underline marks a day whose worst band is elevated or high.
  */
 const DayTabs = ({
-  id,
   label,
   drawn,
-  selected,
   dimmed,
   tip,
-  onSelect,
 }: {
-  id: string;
   label: string;
   drawn: DrawnOutlook;
-  selected: OutlookDay;
   dimmed: boolean;
   tip: Tip;
-  onSelect: (day: OutlookDay) => void;
 }) => {
   const { days, dayWorst } = drawn;
-  const strip = useRef<HTMLDivElement>(null);
-  const shown = selected.date;
-  // When the days scroll sideways, the selected day stays in view; the page never scrolls.
-  useLayoutEffect(() => {
-    const list = strip.current;
-    const tab = list?.querySelector<HTMLElement>(`[data-date="${shown}"]`);
-    if (!list || !tab) {
-      return;
-    }
-    const left = tab.offsetLeft - list.offsetLeft;
-    if (left < list.scrollLeft) {
-      list.scrollLeft = left;
-    } else if (left + tab.offsetWidth > list.scrollLeft + list.clientWidth) {
-      list.scrollLeft = left + tab.offsetWidth - list.clientWidth;
-    }
-  }, [shown]);
-  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    const move = tabKeys[event.key];
-    if (!move) {
-      return;
-    }
-    event.preventDefault();
-    const next = days[move(selected.index, days.length - 1)];
-    // Selection follows focus.
-    onSelect(next);
-    strip.current
-      ?.querySelector<HTMLElement>(`[data-date="${next.date}"]`)
-      ?.focus();
-  };
   return (
-    <div
-      ref={strip}
-      role="tablist"
+    <TabsList
       aria-label={`${label} days`}
-      data-slot="outlook-days"
       className="-mx-1 flex gap-0.5 overflow-x-auto px-1 py-1"
     >
       {days.map((day) => {
-        const isSelected = day.date === selected.date;
         const point = dayWorst[day.index];
         const marked = concerning(point);
         return (
-          <button
+          <TabsTab
             key={day.date}
-            type="button"
-            role="tab"
-            id={`${id}-tab-${day.date}`}
-            data-slot="outlook-day"
-            data-date={day.date}
-            aria-selected={isSelected}
-            aria-controls={`${id}-panel`}
-            tabIndex={isSelected ? 0 : -1}
+            value={day.date}
             className="group/day aria-selected:border-gray-6 aria-selected:bg-gray-2 hover:border-gray-4 grid min-w-12 flex-1 cursor-pointer justify-items-center gap-1.5 rounded-md border border-transparent px-1 py-1.5 @min-[400px]:px-1.5"
-            onClick={() => {
-              onSelect(day);
-              tip.hide();
-            }}
-            onKeyDown={onKeyDown}
+            onClick={() => tip.hide()}
             onPointerEnter={(event) => {
               if (event.pointerType !== "touch") {
                 tip.show(event.currentTarget, worstTip(day, point));
@@ -152,10 +96,10 @@ const DayTabs = ({
                   (dimmed ? "bg-gray-6" : fill[point?.band?.tone ?? "neutral"])
               )}
             />
-          </button>
+          </TabsTab>
         );
       })}
-    </div>
+    </TabsList>
   );
 };
 
@@ -173,7 +117,7 @@ const PeakLine = ({
   if (peak.kind !== "peak") {
     return (
       <p
-        data-slot="outlook-peak"
+        data-outlook-peak
         className="text-label text-muted-foreground mt-1 h-[21px] truncate"
       >
         {peak.text}
@@ -181,9 +125,8 @@ const PeakLine = ({
     );
   }
   return (
-    <button
-      type="button"
-      data-slot="outlook-peak"
+    <UnstyledButton
+      data-outlook-peak
       title={peak.text}
       className="text-label text-muted-foreground mt-1 flex h-[21px] max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-xs text-start"
       onClick={() => onSelect(peak.day)}
@@ -198,7 +141,7 @@ const PeakLine = ({
           {peak.words}
         </span>
       </span>
-    </button>
+    </UnstyledButton>
   );
 };
 
@@ -217,6 +160,23 @@ const heardBeyond = (band: OutlookBand): string =>
 
 const rowLine = "flex h-[21px] min-w-0 items-center gap-3";
 const rowName = "text-label min-w-0 flex-1 truncate";
+
+const handleRowKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+  const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+  if (step === undefined) {
+    return;
+  }
+  event.preventDefault();
+  const rows = [
+    ...(event.currentTarget
+      .closest('[data-slot="outlook-rows"]')
+      ?.querySelectorAll<HTMLElement>(
+        // A missing series is not focusable; step over it.
+        "[data-outlook-row]:not([data-missing])"
+      ) ?? []),
+  ];
+  rows[rows.indexOf(event.currentTarget) + step]?.focus();
+};
 
 /** A series on the selected day: its band words, its level bar, and its detail. */
 const SeriesRow = ({
@@ -246,31 +206,9 @@ const SeriesRow = ({
         {band?.detail && <span className="text-gray-9">{band.detail}</span>}
       </>
     );
-  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (event.key === "Escape" && tip.open) {
-      event.stopPropagation();
-      tip.hide();
-      return;
-    }
-    const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
-    if (step === undefined) {
-      return;
-    }
-    event.preventDefault();
-    const rows = [
-      ...(event.currentTarget
-        .closest('[data-slot="outlook-rows"]')
-        ?.querySelectorAll<HTMLElement>(
-          // A missing series is not focusable; step over it.
-          '[data-slot="outlook-row"]:not([data-missing])'
-        ) ?? []),
-    ];
-    rows[rows.indexOf(event.currentTarget) + step]?.focus();
-  };
   return (
-    <button
-      type="button"
-      data-slot="outlook-row"
+    <UnstyledButton
+      data-outlook-row
       data-absent={band ? undefined : true}
       tabIndex={first ? 0 : -1}
       className="grid w-full cursor-default gap-1 rounded-xs py-2 text-start"
@@ -291,7 +229,7 @@ const SeriesRow = ({
       }}
       onFocus={(event) => read(event.currentTarget)}
       onBlur={() => tip.hide()}
-      onKeyDown={onKeyDown}
+      onKeyDown={handleRowKeyDown}
     >
       <span className={rowLine}>
         <span className={cn(rowName, dimmed ? "text-gray-8" : "text-gray-9")}>
@@ -327,13 +265,13 @@ const SeriesRow = ({
           {band ? (band.detailValue ?? band.valueText) : ""}
         </span>
       </span>
-    </button>
+    </UnstyledButton>
   );
 };
 
 /** A configured series the Entity's support no longer declares keeps its row. */
 const MissingRow = ({ row }: { row: OutlookRow }) => (
-  <div data-slot="outlook-row" data-missing className="grid gap-1 py-2">
+  <div data-outlook-row data-missing className="grid gap-1 py-2">
     <span className={rowLine}>
       <span className={cn(rowName, "text-gray-8")}>{row.name}</span>
       <span className="text-label text-gray-8">Not in this forecast</span>
@@ -351,71 +289,58 @@ const OutlookDays = ({
   drawn: DrawnOutlook;
   dimmed: boolean;
 }) => {
-  const id = useId();
   const tip = useTip();
-  const [picked, setPicked] = useState<string>();
+  const [picked, setPicked] = useState<string | null>(null);
   const { days, rows } = drawn;
   // The card opens on today; a picked day that has passed falls back to it.
   const day = days.find((candidate) => candidate.date === picked) ?? days[0];
   const select = (next: OutlookDay) => setPicked(next.date);
   const firstRead = rows.findIndex((row) => row.points);
   return (
-    <>
-      <DayTabs
-        id={id}
-        label={label}
-        drawn={drawn}
-        selected={day}
-        dimmed={dimmed}
-        tip={tip}
-        onSelect={select}
-      />
+    <Tabs value={day.date} onValueChange={setPicked}>
+      <DayTabs label={label} drawn={drawn} dimmed={dimmed} tip={tip} />
       <PeakLine drawn={drawn} dimmed={dimmed} onSelect={select} />
-      <div
-        role="tabpanel"
-        id={`${id}-panel`}
-        aria-labelledby={`${id}-tab-${day.date}`}
-        data-slot="outlook-panel"
-        className="mt-3"
-      >
-        <p
-          data-slot="outlook-day-heading"
-          className={cn(
-            "text-label h-[21px] truncate",
-            dimmed ? "text-gray-8" : "text-foreground"
-          )}
-        >
-          {day.long}, {day.dated}
-        </p>
-        <ul
-          data-slot="outlook-rows"
-          className={cn(
-            "mt-1 grid list-none gap-x-6",
-            // A lone series keeps the card's full width.
-            rows.length > 1 && "@min-[460px]:grid-cols-2"
-          )}
-        >
-          {rows.map((row, index) => {
-            const point = row.points?.[day.index];
-            return (
-              <li key={row.key} className="border-border min-w-0 border-t">
-                {point ? (
-                  <SeriesRow
-                    point={point}
-                    first={index === firstRead}
-                    dimmed={dimmed}
-                    tip={tip}
-                  />
-                ) : (
-                  <MissingRow row={row} />
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      </div>
+      {days.map((panelDay) => (
+        <TabsPanel key={panelDay.date} value={panelDay.date} className="mt-3">
+          <p
+            data-slot="outlook-day-heading"
+            className={cn(
+              "text-label h-[21px] truncate",
+              dimmed ? "text-gray-8" : "text-foreground"
+            )}
+          >
+            {panelDay.long}, {panelDay.dated}
+          </p>
+          <ul
+            data-slot="outlook-rows"
+            className={cn(
+              "mt-1 grid list-none gap-x-6",
+              // A lone series keeps the card's full width.
+              rows.length > 1 && "@min-[460px]:grid-cols-2"
+            )}
+          >
+            {rows.map((row, index) => {
+              const point = row.points?.[panelDay.index];
+              return (
+                <li key={row.key} className="border-border min-w-0 border-t">
+                  {point ? (
+                    <SeriesRow
+                      point={point}
+                      first={index === firstRead}
+                      dimmed={dimmed}
+                      tip={tip}
+                    />
+                  ) : (
+                    <MissingRow row={row} />
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </TabsPanel>
+      ))}
       {tip.tip}
-    </>
+    </Tabs>
   );
 };
 

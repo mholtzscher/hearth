@@ -1,5 +1,5 @@
 import type { Meta } from "@storybook/react-vite";
-import { expect, waitFor, within } from "storybook/test";
+import { expect, within } from "storybook/test";
 
 import { applicationMeta } from "../../.storybook/application";
 import type { ApplicationStory } from "../../.storybook/application";
@@ -58,16 +58,20 @@ export const NewDraft: ApplicationStory = {
     });
     await userEvent.click(pluses.at(-1) ?? pluses[0]);
     await userEvent.click(
-      await body.findByRole("button", { name: /^Message/u })
+      await body.findByRole("menuitem", { name: /^Message/u })
     );
     await expect(
       await automationCanvas.findByRole("article", { name: /^Message:/u })
     ).toBeInTheDocument();
-    await waitFor(() =>
-      expect(
-        automationCanvas.getByRole("option", { name: "Household" })
-      ).toBeInTheDocument()
-    );
+    const destination = await automationCanvas.findByRole("combobox", {
+      name: "Send to",
+    });
+    await userEvent.click(destination);
+    await expect(
+      await body.findByRole("option", { name: "Household" })
+    ).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect(destination).toHaveTextContent("Household");
     await expect(
       canvas.getByText(
         "Draft changes do not execute. Run a saved Automation with Run now on its page."

@@ -35,7 +35,10 @@ type Story = StoryObj<typeof meta>;
 
 export const ChangePeriod: Story = {
   play: async ({ canvas, userEvent, args }) => {
-    await userEvent.selectOptions(canvas.getByLabelText("Period"), "hour");
+    await userEvent.click(canvas.getByRole("combobox", { name: "Period" }));
+    await userEvent.click(
+      await canvas.findByRole("option", { name: "Last 24 hours, by hour" })
+    );
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ period: "hour" })
     );

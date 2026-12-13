@@ -2,10 +2,13 @@ import type { DeviceFactFamily } from "../../api/device-facts.ts";
 import { Button } from "../../components/button.tsx";
 import { Input } from "../../components/input.tsx";
 import { Label } from "../../components/label.tsx";
-import { NativeSelect } from "../../components/native-select.tsx";
 import { SegmentedControl } from "../../components/segmented-control.tsx";
+import { Select } from "../../components/select.tsx";
 
-const ROW_CAP_OPTIONS = [25, 50, 100, 250] as const;
+const ROW_CAP_OPTIONS = ["25", "50", "100", "250"].map((value) => ({
+  value,
+  label: value,
+}));
 
 export type FamilyFilter = "all" | DeviceFactFamily;
 export type DispositionFilter = "all" | "applied" | "unchanged";
@@ -109,18 +112,17 @@ export const FactFilters = ({
         >
           Row cap
         </Label>
-        <NativeSelect
+        <Select
           id="device-facts-cap"
           className="mt-0.5"
-          value={rowCap}
-          onChange={(event) => onRowCapChange(Number(event.target.value))}
-        >
-          {ROW_CAP_OPTIONS.map((cap) => (
-            <option key={cap} value={cap}>
-              {cap}
-            </option>
-          ))}
-        </NativeSelect>
+          options={ROW_CAP_OPTIONS}
+          value={String(rowCap)}
+          onValueChange={(cap) => {
+            if (cap !== null) {
+              onRowCapChange(Number(cap));
+            }
+          }}
+        />
       </div>
       {filtersActive && (
         <Button size="default" variant="outline" onClick={onClear}>

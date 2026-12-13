@@ -57,7 +57,17 @@ type Story = StoryObj<typeof meta>;
 
 export const ChangeWindow: Story = {
   play: async ({ canvas, userEvent, args }) => {
-    await userEvent.selectOptions(canvas.getByLabelText("Time window"), "7d");
+    await userEvent.click(
+      canvas.getByRole("combobox", { name: "Time window" })
+    );
+    await expect(
+      await canvas.findByRole("option", {
+        name: "Today against the last 7 days",
+      })
+    ).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(
+      await canvas.findByRole("option", { name: "Last 7 days" })
+    );
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({
         series: [
@@ -74,9 +84,9 @@ export const ChangeWindow: Story = {
 };
 export const AddSensor: Story = {
   play: async ({ canvas, userEvent, args }) => {
-    await userEvent.selectOptions(
-      canvas.getByLabelText("Add sensor"),
-      entityId(15)
+    await userEvent.click(canvas.getByRole("combobox", { name: "Add sensor" }));
+    await userEvent.click(
+      await canvas.findByRole("option", { name: "Living room" })
     );
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -145,9 +155,12 @@ export const MixedFields: Story = {
     },
   },
   play: async ({ args, canvas, userEvent }) => {
-    const fields = canvas.getAllByLabelText("State field");
+    const fields = canvas.getAllByRole("combobox", { name: "State field" });
     await expect(fields).toHaveLength(2);
-    await userEvent.selectOptions(fields[0], "/target_temperature_high");
+    await userEvent.click(fields[0]);
+    await userEvent.click(
+      await canvas.findByRole("option", { name: "/target_temperature_high" })
+    );
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({
         series: [

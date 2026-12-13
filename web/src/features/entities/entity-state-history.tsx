@@ -748,9 +748,9 @@ const EntityStateHistory = ({
     if (cursor) {
       setCursor(undefined);
       setNonce((current) => current + 1);
-    } else {
-      void history.refetch({ cancelRefetch: false });
+      return;
     }
+    return history.refetch({ cancelRefetch: false });
   };
 
   return (

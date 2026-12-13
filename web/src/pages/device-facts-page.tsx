@@ -112,8 +112,10 @@ export default function DeviceFactsPage() {
 
   const handleRefresh = () => {
     refreshSnapshot();
-    void entities.refetch({ cancelRefetch: false });
-    void devices.refetch({ cancelRefetch: false });
+    return Promise.all([
+      entities.refetch({ cancelRefetch: false }),
+      devices.refetch({ cancelRefetch: false }),
+    ]);
   };
 
   const rows = useMemo(

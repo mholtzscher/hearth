@@ -78,63 +78,65 @@ const harness = () => {
   return () => latest;
 };
 
+const openOptions = async (name: string) => {
+  fireEvent.click(screen.getByRole("combobox", { name }));
+  return within(await screen.findByRole("listbox"));
+};
+
+const choose = async (label: string, name: string) => {
+  const options = await openOptions(label);
+  fireEvent.click(await options.findByRole("option", { name }));
+};
+
 describe(AirPurifierEditor, () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
   });
 
-  it("filters by role, unit and Device", () => {
+  it("filters by role, unit and Device", async () => {
     harness();
+    expect(screen.getByRole("combobox", { name: "Power" }).textContent).toBe(
+      "Living room · Power"
+    );
+    expect(screen.getByRole("combobox", { name: "Mode" }).textContent).toBe(
+      "None"
+    );
+    const pm = await openOptions("PM2.5");
     expect(
-      within(screen.getByLabelText("Power")).getByText("Living room · Power")
+      pm.getByRole("option", {
+        name: "Living room · Particles",
+        selected: true,
+      })
     ).toBeTruthy();
-    const pm = within(screen.getByLabelText("PM2.5"));
-    expect(pm.getByText("Living room · Particles")).toBeTruthy();
-    expect(pm.queryByText(/Other particles/u)).toBeNull();
-    expect(pm.queryByText(/Filter/u)).toBeNull();
-    expect(
-      within(screen.getByLabelText("Mode")).getByText("None")
-    ).toBeTruthy();
+    expect(pm.queryByRole("option", { name: /Other particles/u })).toBeNull();
+    expect(pm.queryByRole("option", { name: /Filter/u })).toBeNull();
   });
 
-  it("excludes roles that do not match each selection", () => {
+  it("excludes roles that do not match each selection", async () => {
     harness();
-    expect(
-      within(screen.getByLabelText("Mode")).queryByText(/Levels/u)
-    ).toBeNull();
-    expect(
-      within(screen.getByLabelText("Fan level")).queryByText(/Modes/u)
-    ).toBeNull();
-    fireEvent.change(screen.getByLabelText("Display"), {
-      target: { value: id(6) },
-    });
-    expect(
-      within(screen.getByLabelText("Child lock")).queryByText(/Display/u)
-    ).toBeNull();
+    const mode = await openOptions("Mode");
+    expect(mode.queryByRole("option", { name: /Levels/u })).toBeNull();
+    fireEvent.click(mode.getByRole("option", { name: "None" }));
+    const fan = await openOptions("Fan level");
+    expect(fan.queryByRole("option", { name: /Modes/u })).toBeNull();
+    fireEvent.click(fan.getByRole("option", { name: "None" }));
+    await choose("Display", "Living room · Display");
+    const lock = await openOptions("Child lock");
+    expect(lock.queryByRole("option", { name: /Display/u })).toBeNull();
   });
 
-  it("produces schema-valid selections and clears incompatible roles", () => {
+  it("produces schema-valid selections and clears incompatible roles", async () => {
     const latest = harness();
-    fireEvent.change(screen.getByLabelText("Mode"), {
-      target: { value: id(4) },
-    });
-    fireEvent.change(screen.getByLabelText("Fan level"), {
-      target: { value: id(5) },
-    });
-    fireEvent.change(screen.getByLabelText("Filter life"), {
-      target: { value: id(3) },
-    });
+    await choose("Mode", "Living room · Modes");
+    await choose("Fan level", "Living room · Levels");
+    await choose("Filter life", "Living room · Filter");
     expect(airPurifierSchema.safeParse(latest()).success).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Power"), {
-      target: { value: id(9) },
-    });
+    await choose("Power", "Bedroom · Other power");
     expect(latest().mode).toBeUndefined();
     expect(latest().display).toBeUndefined();
     expect(latest().pm25.entity_id).toBe("");
-    fireEvent.change(screen.getByLabelText("PM2.5"), {
-      target: { value: id(8) },
-    });
+    await choose("PM2.5", "Bedroom · Other particles");
     expect(airPurifierSchema.safeParse(latest()).success).toBeTruthy();
   });
 
@@ -142,7 +144,12 @@ describe(AirPurifierEditor, () => {
     render(
       <AirPurifierEditor value={initial} choices={[]} onChange={() => {}} />
     );
-    expect(screen.getAllByText(/Existing source ·/u)).toHaveLength(2);
+    expect(screen.getByRole("combobox", { name: "Power" }).textContent).toBe(
+      `Existing source · ${id(1)}`
+    );
+    expect(screen.getByRole("combobox", { name: "PM2.5" }).textContent).toBe(
+      `Existing source · ${id(2)}`
+    );
     expect(
       screen.getByText(/Existing source selections are preserved/u)
     ).toBeTruthy();
@@ -176,12 +183,7 @@ describe(AirPurifierEditor, () => {
     const onChange = vi.fn<Parameters<typeof ViewEditor>[0]["onChange"]>();
     render(<ViewEditor definition={definition} onChange={onChange} />);
     fireEvent.click(screen.getByText("AirPurifier · air"));
-    await expect(
-      screen.findByRole("option", { name: "Living room · Modes" })
-    ).resolves.toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Mode"), {
-      target: { value: id(4) },
-    });
+    await choose("Mode", "Living room · Modes");
     const { air } = onChange.mock.calls[0][0].spec.elements;
     if (air?.type !== "AirPurifier") {
       throw new Error("Expected an AirPurifier element");

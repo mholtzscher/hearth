@@ -1,16 +1,19 @@
 import {
-  ThreadPrimitive,
-  SuggestionPrimitive,
-  useThreadViewport,
-} from "@assistant-ui/react";
+  ScrollArea,
+  ScrollAreaContent,
+  ScrollAreaScrollToEnd,
+  ScrollAreaViewport,
+} from "@ui-sdk/react/scroll-area";
 import { ArrowDownIcon, ArrowRightIcon, RefreshCwIcon } from "lucide-react";
 
+import type { StarterQuestion } from "../../api/agent";
 import { Button } from "../../components/button";
 import { Notice } from "../../components/notice";
 import { cn } from "../../lib/utils";
 import { ConversationComposer } from "./composer";
 import type { ComposerProps } from "./composer";
 import { ConversationMessages } from "./messages";
+import type { QuestionPresentation } from "./questions";
 import type { ConversationItem, PresentedArtifact } from "./runtime";
 
 export interface ThreadState {
@@ -36,6 +39,7 @@ export interface ThreadActions {
 
 /** The "Suggest other questions" control under the starter questions. */
 export interface StarterQuestionControls {
+  questions: readonly StarterQuestion[];
   canRegenerate: boolean;
   regenerating: boolean;
   regenerateFailed: boolean;
@@ -48,35 +52,34 @@ export interface ThreadDisplay {
   openId: string | null;
   visible: boolean;
   threadKey: string;
-  messageCount: number;
+  replies: readonly ConversationItem[];
+  messageId: (item: ConversationItem, index: number) => string;
+  questions: ReadonlyMap<string, QuestionPresentation>;
+  followedId?: string;
   /** A canvas is open beside the thread; narrows its gutter and adds a border. */
   canvasOpen: boolean;
   /** Phone layout with the canvas panel showing. */
   hidden: boolean;
 }
 
-const JumpToLatest = () => {
-  const isAtBottom = useThreadViewport((state) => state.isAtBottom);
-  return isAtBottom ? null : (
-    <ThreadPrimitive.ScrollToBottom asChild>
-      <Button
-        variant="outline"
-        size="touch"
-        className="absolute bottom-3 left-1/2 max-w-[calc(100%-32px)] -translate-x-1/2"
-        aria-label="Jump to latest"
-      >
-        <ArrowDownIcon aria-hidden="true" />
-        Jump to latest
-      </Button>
-    </ThreadPrimitive.ScrollToBottom>
-  );
-};
+const JumpToLatest = () => (
+  <ScrollAreaScrollToEnd
+    render={<Button variant="outline" size="touch" />}
+    className="absolute bottom-3 left-1/2 max-w-[calc(100%-32px)] -translate-x-1/2 not-data-visible:hidden"
+    aria-label="Jump to latest"
+  >
+    <ArrowDownIcon aria-hidden="true" />
+    Jump to latest
+  </ScrollAreaScrollToEnd>
+);
 
 const ConversationPlaceholder = ({
   loading,
   empty,
   starters,
-}: {
+  onSend,
+  sendBlocked,
+}: Pick<ComposerProps, "onSend" | "sendBlocked"> & {
   loading: boolean;
   empty: boolean;
   starters?: StarterQuestionControls;
@@ -96,25 +99,23 @@ const ConversationPlaceholder = ({
         className="mt-7 flex list-none flex-wrap gap-2"
         aria-label="Suggested questions"
       >
-        <ThreadPrimitive.Suggestions>
-          {() => (
-            <li className="max-w-full">
-              <SuggestionPrimitive.Trigger send asChild>
-                <Button
-                  variant="outline"
-                  size="touch"
-                  className="group h-auto min-h-11 max-w-full py-2 text-left wrap-anywhere whitespace-normal"
-                >
-                  <SuggestionPrimitive.Title />
-                  <ArrowRightIcon
-                    className="text-muted-foreground group-hover:text-violet size-4 shrink-0"
-                    aria-hidden="true"
-                  />
-                </Button>
-              </SuggestionPrimitive.Trigger>
-            </li>
-          )}
-        </ThreadPrimitive.Suggestions>
+        {starters?.questions.map(({ title, prompt }) => (
+          <li key={prompt} className="max-w-full">
+            <Button
+              variant="outline"
+              size="touch"
+              disabled={sendBlocked}
+              onClick={() => onSend(prompt)}
+              className="group h-auto min-h-11 max-w-full py-2 text-left wrap-anywhere whitespace-normal"
+            >
+              {title}
+              <ArrowRightIcon
+                className="text-muted-foreground group-hover:text-violet size-4 shrink-0"
+                aria-hidden="true"
+              />
+            </Button>
+          </li>
+        ))}
       </ul>
       {starters?.canRegenerate && (
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -123,9 +124,7 @@ const ConversationPlaceholder = ({
             size="touch"
             className="h-auto min-h-11 max-w-full py-2 text-left wrap-anywhere whitespace-normal"
             disabled={starters.regenerating}
-            onClick={() => {
-              void starters.onRegenerate();
-            }}
+            onClick={() => starters.onRegenerate()}
           >
             <RefreshCwIcon aria-hidden="true" />
             {starters.regenerating
@@ -186,9 +185,7 @@ const QueuedPromptStatus = ({
               disabled={
                 !!failedPrompt || needsRecovery || saving || !editorValid
               }
-              onClick={() => {
-                void onSendQueued();
-              }}
+              onClick={() => onSendQueued()}
             >
               Send queued message
             </Button>
@@ -236,9 +233,7 @@ const ConversationErrorStatus = ({
             variant="outline"
             size="touch"
             disabled={loading}
-            onClick={() => {
-              void onRetry();
-            }}
+            onClick={() => onRetry()}
           >
             Retry loading history
           </Button>
@@ -257,7 +252,7 @@ const ConversationErrorStatus = ({
   return null;
 };
 
-/** The conversation log and composer. Renders inside an AssistantRuntimeProvider and owns no session or workspace state. */
+/** The conversation log and composer. Session and workspace state come from the page. */
 export const ConversationThread = ({
   state,
   actions,
@@ -272,88 +267,101 @@ export const ConversationThread = ({
   starters?: StarterQuestionControls;
   composer: Pick<
     ComposerProps,
-    "prompt" | "automationName" | "viewTitle" | "onShow" | "onCloseDraft"
+    | "prompt"
+    | "onSend"
+    | "sendBlocked"
+    | "automationName"
+    | "viewTitle"
+    | "onShow"
+    | "onCloseDraft"
   >;
 }) => {
   const { canvasOpen, hidden } = display;
+  const { onSend: handleSend } = composer;
   const { onSendQueued, onDiscardFailed, onCancelQueued, onRetryHistory } =
     actions;
   return (
-    <ThreadPrimitive.Root asChild>
-      <section
-        className={cn(
-          "bg-background selection:bg-violet/40 selection:text-foreground max-desktop:[--gutter:20px] max-tablet:h-full short:overflow-y-auto flex min-h-0 min-w-0 flex-col [--gutter:26px] [--pad:var(--gutter)]",
-          canvasOpen
-            ? "border-border max-tablet:border-r-0 border-r [--gutter:20px]"
-            : "[--pad:max(var(--gutter),calc((100%_-_960px)/2))]",
-          hidden && "max-tablet:hidden"
-        )}
-        aria-label="Conversation with Hearth"
+    <section
+      key={display.threadKey}
+      className={cn(
+        "bg-background selection:bg-violet/40 selection:text-foreground max-desktop:[--gutter:20px] max-tablet:h-full short:overflow-y-auto flex min-h-0 min-w-0 flex-col [--gutter:26px] [--pad:var(--gutter)]",
+        canvasOpen
+          ? "border-border max-tablet:border-r-0 border-r [--gutter:20px]"
+          : "[--pad:max(var(--gutter),calc((100%_-_960px)/2))]",
+        hidden && "max-tablet:hidden"
+      )}
+      aria-label="Conversation with Hearth"
+    >
+      <h2 className="sr-only">Conversation with Hearth</h2>
+      <ScrollArea
+        className="short:flex-[1_0_180px] relative min-h-0 min-w-0 flex-1"
+        stickToEnd
       >
-        <h2 className="sr-only">Conversation with Hearth</h2>
-        <ThreadPrimitive.ViewportProvider>
-          <div className="relative flex min-h-0 flex-1 flex-col">
-            <ThreadPrimitive.Viewport
-              className="max-tablet:pt-0 short:flex-[1_0_180px] min-h-0 flex-1 [scrollbar-width:thin] [scrollbar-color:var(--gray-5)_transparent] overflow-auto px-[var(--pad)] pt-2 pb-[25px]"
-              role="log"
-              aria-live="polite"
-              scrollToBottomOnInitialize
-              scrollToBottomOnThreadSwitch
-            >
-              <ConversationPlaceholder
-                loading={state.loading}
-                empty={state.empty}
-                starters={starters}
-              />
-              <ConversationMessages
-                select={display.select}
-                openId={display.openId}
-                visible={display.visible}
-                threadKey={display.threadKey}
-                historyLoading={state.loading}
-                messageCount={display.messageCount}
-              />
-              {/* Pending (DESIGN.md, Motion): the words wait 600ms, so a quick reply never shows them. */}
-              {state.busy && (
-                <output
-                  data-reduced-motion="fade"
-                  className="animate-pending-words text-label text-muted-foreground mt-3 block"
-                >
-                  Looking through your home…
-                </output>
-              )}
-              <QueuedPromptStatus
-                queued={state.queued}
-                busy={state.busy}
-                loading={state.loading}
-                failedPrompt={state.failedPrompt}
-                needsRecovery={state.needsRecovery}
-                saving={state.saving}
-                editorValid={state.editorValid}
-                onSendQueued={onSendQueued}
-                onDiscardFailed={onDiscardFailed}
-                onCancelQueued={onCancelQueued}
-              />
-              <ConversationErrorStatus
-                error={state.error}
-                failedPrompt={state.failedPrompt}
-                needsRecovery={state.needsRecovery}
-                loading={state.loading}
-                onRetry={onRetryHistory}
-              />
-            </ThreadPrimitive.Viewport>
-            {!state.empty && <JumpToLatest />}
-          </div>
-          <ConversationComposer
-            {...composer}
-            busy={state.busy}
-            loading={state.loading}
-            failedPrompt={state.failedPrompt}
-            saving={state.saving}
-            editorValid={state.editorValid}
-          />
-        </ThreadPrimitive.ViewportProvider>
-      </section>
-    </ThreadPrimitive.Root>
+        <ScrollAreaViewport
+          className="size-full [scrollbar-width:thin] [scrollbar-color:var(--gray-5)_transparent] overflow-auto"
+          role="log"
+          aria-live="polite"
+        >
+          <ScrollAreaContent className="max-tablet:pt-0 min-w-0 px-[var(--pad)] pt-2 pb-[25px]">
+            <ConversationPlaceholder
+              loading={state.loading}
+              empty={state.empty}
+              starters={starters}
+              onSend={handleSend}
+              sendBlocked={composer.sendBlocked}
+            />
+            <ConversationMessages
+              select={display.select}
+              openId={display.openId}
+              visible={display.visible}
+              threadKey={display.threadKey}
+              historyLoading={state.loading}
+              replies={display.replies}
+              messageId={display.messageId}
+              questions={display.questions}
+              busy={state.busy}
+              followedId={display.followedId}
+            />
+            {/* Pending (DESIGN.md, Motion): the words wait 600ms, so a quick reply never shows them. */}
+            {state.busy && (
+              <output
+                data-reduced-motion="fade"
+                className="animate-pending-words text-label text-muted-foreground mt-3 block"
+              >
+                Looking through your home…
+              </output>
+            )}
+            <QueuedPromptStatus
+              queued={state.queued}
+              busy={state.busy}
+              loading={state.loading}
+              failedPrompt={state.failedPrompt}
+              needsRecovery={state.needsRecovery}
+              saving={state.saving}
+              editorValid={state.editorValid}
+              onSendQueued={onSendQueued}
+              onDiscardFailed={onDiscardFailed}
+              onCancelQueued={onCancelQueued}
+            />
+            <ConversationErrorStatus
+              error={state.error}
+              failedPrompt={state.failedPrompt}
+              needsRecovery={state.needsRecovery}
+              loading={state.loading}
+              onRetry={onRetryHistory}
+            />
+          </ScrollAreaContent>
+        </ScrollAreaViewport>
+        {!state.empty && <JumpToLatest />}
+      </ScrollArea>
+      <ConversationComposer
+        {...composer}
+        busy={state.busy}
+        loading={state.loading}
+        failedPrompt={state.failedPrompt}
+        saving={state.saving}
+        editorValid={state.editorValid}
+      />
+    </section>
   );
 };

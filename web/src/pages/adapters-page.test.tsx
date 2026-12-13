@@ -5,6 +5,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import { createAgent } from "@ui-sdk/react/agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setBaseUrl } from "../api/client";
@@ -104,6 +105,23 @@ describe("adapters", () => {
         second,
       ].toSorted()
     );
+  });
+
+  it("exposes a named SDK action that opens the adapter's history", async () => {
+    const adapter = { id: "kitchen", health };
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ items: [adapter] }))
+      .mockResolvedValueOnce(Response.json(adapter))
+      .mockResolvedValueOnce(Response.json({ items: [] }));
+    render(<AdaptersPage />, { wrapper: HearthQueryProvider });
+    await screen.findByRole("button", { name: "kitchen" });
+    const agent = createAgent();
+    expect(agent.snapshot().map(({ label }) => label)).toContain("kitchen");
+    const result = await agent.act({
+      steps: [{ ref: "kitchen", action: "press" }],
+    });
+    expect(result).toMatchObject({ ok: true });
+    await screen.findByRole("table", { name: "Adapter health history" });
   });
 
   it("drops the adapter selection and pagination on a Core switch", async () => {

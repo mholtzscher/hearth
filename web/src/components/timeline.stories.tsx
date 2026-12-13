@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
-import { expect, fn, userEvent } from "storybook/test";
+import { expect, fn } from "storybook/test";
 
 import {
   Timeline,
@@ -62,13 +62,52 @@ export const Series: Story = {
       <TimelineEarlierButton>Show 8 earlier changes</TimelineEarlierButton>
     </Timeline>
   ),
-  play: async ({ canvas, canvasElement }) => {
+  play: async ({ canvas, canvasElement, userEvent }) => {
     await expect(
       canvas.getByRole("list", { name: "This morning" })
     ).toBeVisible();
     await expect(
       canvasElement.querySelector("time")?.getAttribute("datetime")
     ).toBe("2026-11-09T09:12:00Z");
+    const [door, light, overnight] = canvas.getAllByRole("listitem");
+    await expect(door).toHaveAccessibleName("Front door open for 6 min");
+    await userEvent.tab();
+    await expect(door).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect(light).toHaveFocus();
+    await userEvent.tab();
+    await expect(overnight).toHaveFocus();
+  },
+};
+
+export const LinkedEvent: Story = {
+  render: () => (
+    <Timeline>
+      <TimelineGroup heading="Today">
+        <TimelineEntry time={at("09:12")} color="var(--chart-1)">
+          <a href="/devices" className="underline">
+            Devices
+          </a>{" "}
+          updated
+        </TimelineEntry>
+        <TimelineEntry time={at("08:40")} color="var(--chart-2)">
+          Porch light on
+        </TimelineEntry>
+      </TimelineGroup>
+    </Timeline>
+  ),
+  play: async ({ canvas, userEvent }) => {
+    const link = canvas.getByRole("link", { name: "Devices" });
+    await userEvent.tab();
+    await userEvent.tab();
+    await expect(link).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect(link).toHaveFocus();
+    await userEvent.tab({ shift: true });
+    await userEvent.keyboard("{ArrowDown}");
+    await expect(
+      canvas.getByRole("listitem", { name: "Porch light on" })
+    ).toHaveFocus();
   },
 };
 
@@ -110,13 +149,24 @@ const Pressable = () => {
 /** Status dots without a rail, each entry one press target with a selected state. */
 export const PressableStatus: Story = {
   render: () => <Pressable />,
-  play: async ({ canvas }) => {
+  play: async ({ canvas, userEvent }) => {
+    onPress.mockClear();
     const failed = canvas.getByRole("button", { name: /Failed$/u });
     await expect(failed).toHaveAttribute("aria-pressed", "true");
     await expect(failed).toHaveAccessibleName(
       /^Today, \d+:\d{2}\s[AP]M Failed$/u
     );
     const ran = canvas.getByRole("button", { name: /Ran$/u });
+    await userEvent.tab();
+    await userEvent.keyboard("{End}");
+    await expect(canvas.getByRole("listitem", { name: "Ran" })).toHaveFocus();
+    await expect(failed).toHaveAttribute("aria-pressed", "true");
+    await expect(ran).toHaveAttribute("aria-pressed", "false");
+    await expect(onPress).not.toHaveBeenCalled();
+    await userEvent.tab();
+    await expect(ran).toHaveFocus();
+    await userEvent.keyboard("{ArrowUp}");
+    await expect(ran).toHaveFocus();
     await userEvent.click(ran);
     await expect(onPress).toHaveBeenCalledWith("c");
     await expect(ran).toHaveAttribute("aria-pressed", "true");

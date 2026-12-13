@@ -20,17 +20,18 @@ import {
   ZapIcon,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { createContext, useContext, useState } from "react";
-import type { ReactNode } from "react";
+import { createContext, useContext } from "react";
+import type { ReactElement, ReactNode } from "react";
 
 import type { JsonPath } from "../../../api/automation-json";
 import type { AutomationStep } from "../../../api/types";
 import { Card } from "../../../components/card";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "../../../components/popover";
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuTrigger,
+} from "../../../components/menu";
 import { cn } from "../../../lib/utils";
 import { setField } from "./flow-edits";
 import type { NewStepKind } from "./flow-edits";
@@ -250,7 +251,17 @@ const NodeCard = ({
   const spoken = run?.line?.text ?? run?.outcome;
   return (
     <Card
-      asChild
+      render={
+        <article
+          data-slot="flow-node"
+          data-kind={look}
+          data-node-id={id}
+          // Synthetic ids start with "#" (graph-model); only Steps get the marker.
+          data-automation-step-id={id.startsWith("#") ? undefined : id}
+          data-state={run?.state ?? "planned"}
+          aria-label={`${label}: ${text}${spoken ? `, ${spoken}` : ""}`}
+        />
+      }
       size="compact"
       className={cardClass({
         dim,
@@ -259,33 +270,23 @@ const NodeCard = ({
         dragging: Boolean(dragging),
       })}
     >
-      <article
-        data-slot="flow-node"
-        data-kind={look}
-        data-node-id={id}
-        // Synthetic ids start with "#" (graph-model); only Steps get the marker.
-        data-automation-step-id={id.startsWith("#") ? undefined : id}
-        data-state={run?.state ?? "planned"}
-        aria-label={`${label}: ${text}${spoken ? `, ${spoken}` : ""}`}
-      >
-        <Handles side={aside ? "right" : undefined} />
-        <span
-          aria-hidden
-          className={cn(
-            "row-span-2 mt-0.5 flex size-7 items-center justify-center rounded-md",
-            tone
-          )}
-        >
-          <Icon className="size-4" />
-        </span>
-        <p className="text-caption text-muted-foreground">{label}</p>
-        {editor ?? (
-          <p className={dim ? "text-muted-foreground" : "text-foreground"}>
-            {text}
-          </p>
+      <Handles side={aside ? "right" : undefined} />
+      <span
+        aria-hidden
+        className={cn(
+          "row-span-2 mt-0.5 flex size-7 items-center justify-center rounded-md",
+          tone
         )}
-        {run?.line && <RunLine line={run.line} />}
-      </article>
+      >
+        <Icon className="size-4" />
+      </span>
+      <p className="text-caption text-muted-foreground">{label}</p>
+      {editor ?? (
+        <p className={dim ? "text-muted-foreground" : "text-foreground"}>
+          {text}
+        </p>
+      )}
+      {run?.line && <RunLine line={run.line} />}
     </Card>
   );
 };
@@ -438,7 +439,7 @@ const NoopNode = ({ data }: NodeProps<FlowNode>) => {
       className={cn(
         "text-caption text-gray-7 border-gray-5 grid w-[180px] justify-items-center border-dashed bg-transparent px-3 py-2 text-center",
         editable &&
-          "group-hover/noop:border-violet group-hover/noop:text-violet-text group-data-[state=open]/noop:border-violet group-data-[state=open]/noop:text-violet-text transition-colors"
+          "group-hover/noop:border-violet group-hover/noop:text-violet-text group-data-open/noop:border-violet group-data-open/noop:text-violet-text transition-colors"
       )}
     >
       <span>Continue</span>
@@ -454,14 +455,13 @@ const NoopNode = ({ data }: NodeProps<FlowNode>) => {
         <InsertMenu
           at={data.insert}
           trigger={
-            <button
-              type="button"
+            <MenuTrigger
               aria-label={noopWords[data.side] ?? "Add a Step here"}
-              data-slot="flow-insert"
+              data-flow-insert=""
               className="group/noop nodrag rounded-card focus-visible:outline-ring cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2"
             >
               {card}
-            </button>
+            </MenuTrigger>
           }
         />
       ) : (
@@ -525,29 +525,25 @@ const InsertMenu = ({
   trigger,
 }: {
   at: InsertPoint;
-  trigger: ReactNode;
+  trigger: ReactElement;
 }) => {
   const { insert, canInsert } = useContext(FlowActionsContext);
-  const [open, setOpen] = useState(false);
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent
-        className="w-[min(220px,calc(100vw-24px))] scroll-py-1.5 gap-0.5 p-1.5"
+    <Menu>
+      {trigger}
+      <MenuContent
+        aria-label="Add a Step"
+        className="nodrag nopan nowheel pointer-events-auto w-[min(220px,calc(100vw-24px))]"
         align="center"
       >
         {menu.map((item) => {
           const { icon: Icon, tone } = kindLook[item.kind];
           return (
-            <button
+            <MenuItem
               key={item.kind}
-              type="button"
+              label={item.label}
               disabled={!canInsert(item.kind)}
-              className="hover:bg-gray-3 text-label flex shrink-0 cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-start disabled:cursor-not-allowed disabled:opacity-50"
-              onClick={() => {
-                setOpen(false);
-                insert(at, item.kind);
-              }}
+              onSelect={() => insert(at, item.kind)}
             >
               <span
                 aria-hidden
@@ -564,11 +560,11 @@ const InsertMenu = ({
                   {item.hint}
                 </span>
               </span>
-            </button>
+            </MenuItem>
           );
         })}
-      </PopoverContent>
-    </Popover>
+      </MenuContent>
+    </Menu>
   );
 };
 
@@ -576,14 +572,13 @@ const InsertButton = ({ at }: { at: InsertPoint }) => (
   <InsertMenu
     at={at}
     trigger={
-      <button
-        type="button"
+      <MenuTrigger
         aria-label="Add a Step here"
-        data-slot="flow-insert"
-        className="nodrag nopan bg-gray-2 border-gray-5 text-muted-foreground hover:border-violet hover:text-violet-text data-[state=open]:border-violet data-[state=open]:text-violet-text pointer-events-auto flex size-5 cursor-pointer items-center justify-center rounded-full border transition-colors"
+        data-flow-insert=""
+        className="nodrag nopan bg-gray-2 border-gray-5 text-muted-foreground hover:border-violet hover:text-violet-text data-open:border-violet data-open:text-violet-text pointer-events-auto flex size-5 cursor-pointer items-center justify-center rounded-full border transition-colors"
       >
         <PlusIcon className="size-3" />
-      </button>
+      </MenuTrigger>
     }
   />
 );

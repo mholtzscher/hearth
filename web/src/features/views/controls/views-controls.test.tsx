@@ -339,7 +339,9 @@ describe("Device light controls", () => {
     fireEvent.click(power);
     await flush();
     expect(core.posts).toStrictEqual([setValue(powerId, false)]);
-    fireEvent.change(slider, { target: { value: "25" } });
+    const track = brightnessTrack(slider);
+    fireEvent.pointerDown(track, pointer(25));
+    fireEvent.pointerUp(track, pointer(25));
     await act(() => vi.advanceTimersByTimeAsync(KEYBOARD_SETTLE_MS));
     expect(core.posts).toStrictEqual([
       setValue(powerId, false),

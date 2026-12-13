@@ -74,31 +74,40 @@ export const NarrowLampFailure: Story = {
     });
   },
 };
-/** The real color picker portal is exercised, rather than a story-only replacement. */
+/** Adjusting color in the top layer keeps the lamp card at its original height. */
 export const AdjustColor: Story = {
-  play: async ({ canvas, canvasElement, userEvent }) => {
+  play: async ({ canvas, userEvent }) => {
     const adjust = await canvas.findByRole("button", { name: /Adjust color/u });
-    const body = within(canvasElement.ownerDocument.body);
-    await watchHeight(canvas.getByRole("article"), async () => {
+    const card = canvas.getByRole("article");
+    await watchHeight(card, async () => {
       await userEvent.click(adjust);
+      const panel = await within(card).findByRole("dialog", {
+        name: "Light color",
+      });
+      await expect(panel.matches(":popover-open")).toBeTruthy();
+      await expect(panel).toHaveAttribute("data-presentation", "popover");
+      await expect(panel).not.toHaveAttribute("aria-modal", "true");
+      const picker = within(panel);
       await expect(
-        await body.findByRole("heading", { name: "Light color" })
+        picker.getByRole("heading", { name: "Light color" })
       ).toBeVisible();
-      await userEvent.clear(body.getByRole("textbox", { name: "Hex" }));
+      await userEvent.clear(picker.getByRole("textbox", { name: "Hex" }));
       await userEvent.type(
-        body.getByRole("textbox", { name: "Hex" }),
+        picker.getByRole("textbox", { name: "Hex" }),
         "#ff0000"
       );
-      await userEvent.click(body.getByRole("button", { name: "Set hex" }));
+      await userEvent.click(picker.getByRole("button", { name: "Set hex" }));
       await waitFor(() =>
-        expect(body.getByRole("textbox", { name: "Hex" })).toHaveValue(
+        expect(picker.getByRole("textbox", { name: "Hex" })).toHaveValue(
           "#FF0000"
         )
       );
       await expect(
-        await canvas.findByText(/Hue 0.*Saturation 100/u)
+        await within(card).findByText(/Hue 0.*Saturation 100/u, {
+          selector: '[data-slot="light-detail"] span',
+        })
       ).toBeVisible();
-      await expect(body.queryByRole("alert")).not.toBeInTheDocument();
+      await expect(canvas.queryByRole("alert")).not.toBeInTheDocument();
     });
   },
 };
@@ -106,16 +115,21 @@ export const PhoneColorSheet: Story = {
   globals: { viewport: { value: "phone", isRotated: false } },
   play: async ({ canvas, canvasElement, userEvent }) => {
     const adjust = await canvas.findByRole("button", { name: /Adjust color/u });
-    const body = within(canvasElement.ownerDocument.body);
-    await watchHeight(canvas.getByRole("article"), async () => {
+    const card = canvas.getByRole("article");
+    await watchHeight(card, async () => {
       await userEvent.click(adjust);
-      await expect(
-        await body.findByRole("dialog", { name: "Light color" })
-      ).toBeVisible();
+      const panel = await within(card).findByRole("dialog", {
+        name: "Light color",
+      });
+      await expect(panel.closest(":popover-open")).toBeInTheDocument();
+      await expect(panel).toBeVisible();
+      await expect(panel).toHaveAttribute("data-presentation", "sheet");
+      await expect(panel).toHaveAttribute("aria-modal", "true");
       await userEvent.click(
-        body.getByRole("button", { name: "Close color picker" })
+        within(panel).getByRole("button", { name: "Close color picker" })
       );
-      await expect(adjust).toHaveFocus();
+      await waitFor(() => expect(panel).not.toBeInTheDocument());
+      await waitFor(() => expect(adjust).toHaveFocus());
     });
     await expectNoHorizontalOverflow(canvasElement);
   },

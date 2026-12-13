@@ -1,9 +1,8 @@
 import type { z } from "zod";
 
-import { NativeSelect } from "../../../../components/native-select";
+import { Select } from "../../../../components/select";
 import { seriesWindows } from "../../bindings/schema";
-import type { SeriesWindow } from "../../bindings/types";
-import { EditorLabel } from "../../editor/editor-label";
+import { EditorField } from "../../editor/editor-label";
 import { TextField } from "../../editor/text-field";
 import type { SensorChoice } from "../time-series/editor";
 import { sensorUnits } from "../weather/schema";
@@ -61,28 +60,25 @@ export const WindEditor = ({
         {...speed}
         onChange={(max_gust) => onChange({ ...value, max_gust })}
       />
-      <EditorLabel>
-        Trend
-        <NativeSelect
+      <EditorField label="Trend">
+        <Select
           size="auto"
           value={value.trend ?? ""}
-          onChange={(event) =>
+          options={[
+            { value: "", label: "No trend" },
+            ...seriesWindows.map((window) => ({
+              value: window,
+              label: window,
+            })),
+          ]}
+          onValueChange={(next) =>
             onChange({
               ...value,
-              trend: event.target.value
-                ? (event.target.value as SeriesWindow)
-                : undefined,
+              trend: seriesWindows.find((window) => window === next),
             })
           }
-        >
-          <option value="">No trend</option>
-          {seriesWindows.map((window) => (
-            <option key={window} value={window}>
-              {window}
-            </option>
-          ))}
-        </NativeSelect>
-      </EditorLabel>
+        />
+      </EditorField>
     </>
   );
 };

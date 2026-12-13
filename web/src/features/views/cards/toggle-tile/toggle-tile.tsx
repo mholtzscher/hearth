@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import type { z } from "zod";
 
 import { deviceRequest } from "../../bindings/device";
@@ -23,7 +22,7 @@ import {
 import type { ReadingRow } from "../reading-list/reading-rows";
 import { cardStatus } from "../status";
 import type { CardStatus } from "../status";
-import { TileFrame, tileActionClass } from "../tile-frame";
+import { TileFrame, TilePower } from "../tile-frame";
 import type { toggleTileSchema } from "./schema";
 
 type ToggleTileProps = z.infer<typeof toggleTileSchema>;
@@ -248,45 +247,6 @@ const renderSourceExtra = ({
   </>
 );
 
-const renderAction = ({
-  canSet,
-  title,
-  on,
-  working,
-  requested,
-  enabled,
-  request,
-  readingBody,
-}: {
-  canSet: boolean;
-  title: string;
-  on?: boolean;
-  working: boolean;
-  requested: unknown;
-  enabled: boolean;
-  request: (value: boolean) => void;
-  readingBody: ReactNode;
-}) => {
-  if (!canSet) {
-    return <p>{readingBody}</p>;
-  }
-  return (
-    <button
-      type="button"
-      role="switch"
-      data-slot="tile-action"
-      className={tileActionClass}
-      aria-label={`${title} power`}
-      aria-checked={on ?? false}
-      aria-busy={working || undefined}
-      disabled={!enabled}
-      onClick={() => request(!(working ? requested === true : on === true))}
-    >
-      {readingBody}
-    </button>
-  );
-};
-
 const renderControlStatus = ({
   canSet,
   entityId,
@@ -412,16 +372,16 @@ export const BoundToggleTile = ({ source, label, metric }: ToggleTileProps) => {
       sources={sources}
       sourceExtra={renderSourceExtra({ power, metric, reading })}
     >
-      {renderAction({
-        canSet,
-        title,
-        on,
-        working,
-        requested: working ? control.requested : undefined,
-        enabled: power.entity?.enabled ?? false,
-        request,
-        readingBody,
-      })}
+      <TilePower
+        canSet={canSet}
+        title={title}
+        on={on ?? false}
+        requested={working ? control.requested === true : undefined}
+        enabled={power.entity?.enabled ?? false}
+        request={request}
+      >
+        {readingBody}
+      </TilePower>
       {renderControlStatus({
         canSet,
         entityId: source.entity_id,

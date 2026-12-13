@@ -73,16 +73,20 @@ type Story = StoryObj<typeof meta>;
 
 export const SwitchToTile: Story = {
   play: async ({ canvas, userEvent, args }) => {
-    await userEvent.selectOptions(canvas.getByLabelText("Layout"), "tile");
+    await userEvent.click(canvas.getByRole("combobox", { name: "Layout" }));
+    await userEvent.click(await canvas.findByRole("option", { name: "Tile" }));
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ layout: "tile" })
     );
-    await expect(canvas.getByLabelText("Layout")).toHaveValue("tile");
+    await expect(
+      canvas.getByRole("combobox", { name: "Layout" })
+    ).toHaveTextContent("Tile");
   },
 };
 export const ClearOptionalRole: Story = {
   play: async ({ canvas, userEvent, args }) => {
-    await userEvent.selectOptions(canvas.getByLabelText("Mode"), "");
+    await userEvent.click(canvas.getByRole("combobox", { name: "Mode" }));
+    await userEvent.click(await canvas.findByRole("option", { name: "None" }));
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ mode: undefined })
     );

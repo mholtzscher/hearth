@@ -1,13 +1,10 @@
-import {
-  AssistantRuntimeProvider,
-  useExternalStoreRuntime,
-} from "@assistant-ui/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useParams } from "react-router-dom";
 
 import type { QuestionAnswer } from "../api/agent";
 import { SegmentedControl } from "../components/segmented-control";
+import type { ConversationSession } from "../features/conversation/conversation-session";
 import { ConversationThread } from "../features/conversation/conversation-thread";
 import {
   useConversations,
@@ -20,8 +17,6 @@ import type { PresentedArtifact } from "../features/conversation/runtime";
 import { useStarterQuestionSelection } from "../features/conversation/starter-questions";
 import {
   conversationItems,
-  convertMessage,
-  promptText,
   sendIsBlocked,
 } from "../features/conversation/thread-messages";
 import { useTurnMessageIds } from "../features/conversation/turn-ids";
@@ -61,6 +56,15 @@ const WorkspacePanelSwitch = ({
     </div>
   );
   return phoneBar ? createPortal(panels, phoneBar) : panels;
+};
+
+// Home can reuse a registry key. Creation changes the URL but keeps the same session.
+const useThreadKey = (session: ConversationSession) => {
+  const [thread, setThread] = useState({ session, generation: 0 });
+  if (thread.session !== session) {
+    setThread({ session, generation: thread.generation + 1 });
+  }
+  return String(thread.generation);
 };
 
 const AgentPage = () => {
@@ -184,7 +188,8 @@ const AgentPage = () => {
   const lastReply = replies.at(-1);
   const followedId =
     following && lastReply?.role === "assistant" ? lastReply.id : undefined;
-  const messageId = useTurnMessageIds(session.key, replies, optimistic?.id);
+  const threadKey = useThreadKey(session);
+  const messageId = useTurnMessageIds(threadKey, replies, optimistic?.id);
   const sendBlocked = sendIsBlocked({
     busy,
     loading,
@@ -198,27 +203,6 @@ const AgentPage = () => {
     },
     disabled: sendBlocked,
   };
-  const runtime = useExternalStoreRuntime({
-    messages: replies,
-    isRunning: busy,
-    isLoading: loading,
-    isSendDisabled: sendBlocked,
-    suggestions: starters.questions,
-    convertMessage: (item, index) =>
-      convertMessage(item, messageId(item, index), busy, followedId, questions),
-    onNew: async (message) => {
-      await send(promptText(message));
-    },
-  });
-  useEffect(() => {
-    // Only the visible session may seed the composer; reading its snapshot keeps
-    // a conversation switch from carrying over the previous prompt.
-    const { failedPrompt: sessionPrompt } = session.getSnapshot();
-    if (sessionPrompt !== failedPrompt) {
-      return;
-    }
-    runtime.thread.composer.setText(failedPrompt);
-  }, [failedPrompt, runtime, session]);
   const draft = workspace.canvasDraft;
   const [traveled, setTraveled] = useState<string | null>(null);
   const shareSelection = (artifactId: string) => (action: () => void) => {
@@ -283,53 +267,61 @@ const AgentPage = () => {
             "tablet:max-desktop:grid-cols-[minmax(280px,.9fr)_minmax(0,1.1fr)] grid-cols-[clamp(368px,28vw,480px)_minmax(0,1fr)]"
         )}
       >
-        <AssistantRuntimeProvider runtime={runtime}>
-          <QuestionAnswers value={questionActions}>
-            <ConversationThread
-              state={{
-                loading,
-                empty: allItems.length === 0,
-                busy,
-                error,
-                failedPrompt,
-                needsRecovery,
-                queued,
-                saving: workspace.saving,
-                editorValid: workspace.editorValid,
-              }}
-              actions={{
-                onSendQueued: () => session.sendQueued(),
-                onDiscardFailed: () => session.discardFailedPrompt(),
-                onCancelQueued: () => session.cancelQueued(),
-                onRetryHistory: () => session.load(),
-              }}
-              display={{
-                select,
-                openId: draft?.origin_artifact_id ?? null,
-                visible: !narrow || !mobileCanvas,
-                threadKey: session.key,
-                messageCount: replies.length,
-                canvasOpen: !!draft,
-                hidden: mobileCanvas,
-              }}
-              starters={{
-                canRegenerate: starters.canRegenerate,
-                regenerating: starters.regenerating,
-                regenerateFailed: starters.regenerateFailed,
-                onRegenerate: starters.regenerate,
-              }}
-              composer={{
-                prompt,
-                automationName: workspace.automationDraft
-                  ? workspace.automationDraft.document.definition.name
-                  : undefined,
-                viewTitle: workspace.context?.definition.title,
-                onShow: showCanvas,
-                onCloseDraft: closeCanvas,
-              }}
-            />
-          </QuestionAnswers>
-        </AssistantRuntimeProvider>
+        <QuestionAnswers value={questionActions}>
+          <ConversationThread
+            state={{
+              loading,
+              empty: allItems.length === 0,
+              busy,
+              error,
+              // Only restore a prompt that still belongs to the visible session.
+              failedPrompt:
+                session.getSnapshot().failedPrompt === failedPrompt
+                  ? failedPrompt
+                  : "",
+              needsRecovery,
+              queued,
+              saving: workspace.saving,
+              editorValid: workspace.editorValid,
+            }}
+            actions={{
+              onSendQueued: () => session.sendQueued(),
+              onDiscardFailed: () => session.discardFailedPrompt(),
+              onCancelQueued: () => session.cancelQueued(),
+              onRetryHistory: () => session.load(),
+            }}
+            display={{
+              select,
+              openId: draft?.origin_artifact_id ?? null,
+              visible: !narrow || !mobileCanvas,
+              threadKey,
+              replies,
+              questions,
+              messageId,
+              followedId,
+              canvasOpen: !!draft,
+              hidden: mobileCanvas,
+            }}
+            starters={{
+              questions: starters.questions,
+              canRegenerate: starters.canRegenerate,
+              regenerating: starters.regenerating,
+              regenerateFailed: starters.regenerateFailed,
+              onRegenerate: starters.regenerate,
+            }}
+            composer={{
+              prompt,
+              onSend: send,
+              sendBlocked,
+              automationName: workspace.automationDraft
+                ? workspace.automationDraft.document.definition.name
+                : undefined,
+              viewTitle: workspace.context?.definition.title,
+              onShow: showCanvas,
+              onCloseDraft: closeCanvas,
+            }}
+          />
+        </QuestionAnswers>
         {draft && (
           <Canvas
             ref={canvas}

@@ -10,6 +10,7 @@ import {
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { stubSheetLayout } from "../../../components/sheet-test-layout";
 import { DataCard, StatusList } from "./data-card";
 import { resetDeviceNames } from "./device-name";
 
@@ -26,9 +27,9 @@ const respond = (names: Record<string, unknown>) =>
         : Response.json({ id, name })
     );
   });
-const open = async () => {
+const open = () => {
   fireEvent.click(screen.getByRole("button", { name: "Source" }));
-  await screen.findByRole("dialog");
+  return screen.findByRole("dialog", { name: "Reading details" });
 };
 
 const mount = (
@@ -139,6 +140,7 @@ describe("card source", () => {
       await open();
       await screen.findByRole("link", { name: "Hallway lamp" });
       fireEvent.click(screen.getByRole("button", { name: "Close details" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await open();
       await expect(
         screen.findByRole("link", { name: "Hallway lamp" })
@@ -156,12 +158,13 @@ describe("card source", () => {
     expect(screen.queryByRole("link", { name: "Temperature" })).toBeNull();
   });
 
-  it("keeps exact dated evidence in the Source panel", () => {
+  it("keeps exact dated evidence in the Source panel", async () => {
     mount();
     const card = screen.getByRole("article", { name: "Living room" });
-    fireEvent.click(within(card).getByRole("button", { name: "Source" }));
-    const panel = screen.getByRole("dialog", { name: "Reading details" });
-    expect(card.contains(panel)).toBeFalsy();
+    const panel = await open();
+    // Without a native top layer the SDK moves the panel outside the card.
+    expect(card.contains(panel)).toBe("showPopover" in HTMLElement.prototype);
+    expect(panel.dataset.presentation).toBe("popover");
     expect(within(panel).getByText("Observed at")).toBeTruthy();
     expect(panel.querySelector("time")?.dateTime).toBe(observedAt);
     expect(panel.querySelector("time")?.textContent).toMatch(/2026/u);
@@ -172,7 +175,9 @@ describe("card source", () => {
     const card = screen.getByRole("article", { name: "Living room" });
     const trigger = within(card).getByRole("button", { name: "Source" });
     fireEvent.click(trigger);
-    const panel = screen.getByRole("dialog", { name: "Reading details" });
+    const panel = await screen.findByRole("dialog", {
+      name: "Reading details",
+    });
     expect(
       within(panel)
         .getByRole("link", { name: "Temperature" })
@@ -182,7 +187,7 @@ describe("card source", () => {
     fireEvent.click(
       within(panel).getByRole("button", { name: "Close details" })
     );
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
@@ -264,7 +269,8 @@ describe("card source", () => {
     expect(screen.getByText("Oldest reading observed at")).toBeTruthy();
   });
 
-  it("uses a modal sheet on phones and closes before guarded Source navigation", () => {
+  it("uses a modal sheet on phones and closes before guarded Source navigation", async () => {
+    stubSheetLayout();
     vi.stubGlobal("matchMedia", () => ({
       matches: true,
       addEventListener() {},
@@ -273,33 +279,30 @@ describe("card source", () => {
     mount({
       sourceExtra: <p>Each point averages samples in a 15-minute interval.</p>,
     });
-    const trigger = screen.getByRole("button", { name: "Source" });
-    fireEvent.click(trigger);
-    const panel = screen.getByRole("dialog", { name: "Reading details" });
+    const panel = await open();
     expect(panel.getAttribute("aria-modal")).toBe("true");
-    expect(panel.dataset.placement).toBe("bottom");
+    expect(panel.dataset.presentation).toBe("sheet");
     expect(within(panel).getByText(/15-minute/u)).toBeTruthy();
     fireEvent.click(within(panel).getByRole("link", { name: "Temperature" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("keeps Source-only cards usable without inventing an observation time", () => {
+  it("keeps Source-only cards usable without inventing an observation time", async () => {
     mount({
       observedAt: undefined,
       sourceExtra: <p>History interval and method</p>,
     });
     expect(screen.queryByText(/Observed/u)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Source" }));
-    const panel = screen.getByRole("dialog", { name: "Source details" });
+    const panel = await screen.findByRole("dialog", { name: "Source details" });
     expect(within(panel).getByText("History interval and method")).toBeTruthy();
     expect(panel.querySelector("time")).toBeNull();
   });
 
-  it("labels an invalid observation time without inventing recency", () => {
+  it("labels an invalid observation time without inventing recency", async () => {
     mount({ observedAt: "invalid" });
     expect(screen.getByText("Observation time unavailable")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Source" }));
-    const panel = screen.getByRole("dialog", { name: "Reading details" });
+    const panel = await open();
     expect(within(panel).getByText("Unavailable")).toBeTruthy();
     expect(within(panel).queryByText("Observation age")).toBeNull();
   });

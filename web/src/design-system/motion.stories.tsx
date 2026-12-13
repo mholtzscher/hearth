@@ -18,6 +18,11 @@ import { expect, userEvent, waitFor } from "storybook/test";
 
 import { Button } from "../components/button";
 import { Card } from "../components/card";
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "../components/collapsible";
 import { Switch } from "../components/switch";
 import {
   Table,
@@ -253,36 +258,37 @@ export const Resolve: Story = {
     expectReplayRuns(canvasElement, "Resolve", "motion-resolve", "motion-fade"),
 };
 
-/** A disclosure grows to its content height while fading in; closing reverses it. */
+/** Tool activity opens instantly, including when revealed by browser Find. */
 export const Grow: Story = {
+  name: "Instant disclosure",
   tags: ["motion"],
   render: () => (
-    <details
-      data-reduced-motion="fade"
-      className="group/grow text-label text-muted-foreground details-content:duration-state open:details-content:duration-layout max-w-md details-content:h-0 details-content:overflow-clip details-content:opacity-0 details-content:transition-[height,opacity,content-visibility] details-content:transition-discrete open:details-content:h-auto open:details-content:opacity-100 motion-reduce:details-content:transition-[opacity,content-visibility]"
-    >
-      <summary className="hover:text-foreground flex min-h-7 w-fit cursor-pointer list-none items-center gap-2 rounded-md [&::-webkit-details-marker]:hidden">
+    <Collapsible className="text-label text-muted-foreground max-w-md">
+      <CollapsibleTrigger
+        marker={false}
+        className="group/activity hover:text-foreground flex min-h-7 w-fit items-center gap-2 rounded-md"
+      >
         Used 2 tools
         <ChevronRightIcon
-          className="size-3.5 transition-transform group-open/grow:rotate-90"
+          className="size-3.5 group-data-open/activity:rotate-90"
           aria-hidden="true"
         />
-      </summary>
-      <ul className="border-border ms-[7.5px] mt-1 list-none border-s ps-[15.5px]">
-        <li className="py-1">find_entities · complete</li>
-        <li className="py-1">read_history · complete</li>
-      </ul>
-    </details>
+      </CollapsibleTrigger>
+      <CollapsiblePanel hiddenUntilFound keepMounted>
+        <ul className="border-border ms-[7.5px] mt-1 list-none border-s ps-[15.5px]">
+          <li className="py-1">find_entities · complete</li>
+          <li className="py-1">read_history · complete</li>
+        </ul>
+      </CollapsiblePanel>
+    </Collapsible>
   ),
-  play: async ({ canvas, canvasElement }) => {
-    const details = canvasElement.querySelector("details");
-    await userEvent.click(canvas.getByText("Used 2 tools"));
-    await expect(details).toHaveAttribute("open");
-    await waitFor(() =>
-      expect(canvas.getByText("read_history · complete")).toBeVisible()
-    );
-    await userEvent.click(canvas.getByText("Used 2 tools"));
-    await expect(details).not.toHaveAttribute("open");
+  play: async ({ canvas }) => {
+    const trigger = canvas.getByRole("button", { name: "Used 2 tools" });
+    await userEvent.click(trigger);
+    await expect(trigger).toHaveAttribute("aria-expanded", "true");
+    await expect(canvas.getByText("read_history · complete")).toBeVisible();
+    await userEvent.click(trigger);
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
   },
 };
 
@@ -511,6 +517,8 @@ export const Confirm: Story = {
   },
 };
 
+const pressLabel = "Press and hold this card";
+
 /**
  * A whole-card press target shrinks to 98.5% while pressed. Synthetic pointer
  * events do not set :active, so press it by hand.
@@ -518,13 +526,16 @@ export const Confirm: Story = {
 export const Give: Story = {
   tags: ["motion"],
   render: () => (
-    <Card asChild>
-      <button
-        type="button"
-        className="text-label duration-feedback w-60 text-start transition-[scale] motion-safe:active:scale-[0.985]"
-      >
-        Press and hold this card
-      </button>
+    <Card
+      render={
+        <button
+          aria-label={pressLabel}
+          type="button"
+          className="text-label duration-feedback w-60 text-start transition-[scale] motion-safe:active:scale-[0.985]"
+        />
+      }
+    >
+      {pressLabel}
     </Card>
   ),
 };

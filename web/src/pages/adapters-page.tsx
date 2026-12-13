@@ -12,7 +12,6 @@ import { EmptyRow } from "../components/empty-row.tsx";
 import { ErrorBox } from "../components/error-box.tsx";
 import { Facts } from "../components/facts.tsx";
 import { Input } from "../components/input.tsx";
-import { linkClass } from "../components/link-styles.ts";
 import { PageHeader } from "../components/page-header.tsx";
 import { RawJson } from "../components/raw-json.tsx";
 import { Section } from "../components/section.tsx";
@@ -95,9 +94,7 @@ const AdapterHealthHistory = ({ adapterId }: AdapterSelection) => {
       )}
       <Button
         variant="outline"
-        onClick={() => {
-          void refetch({ cancelRefetch: false });
-        }}
+        onClick={() => refetch({ cancelRefetch: false })}
       >
         Retry health history
       </Button>
@@ -173,9 +170,7 @@ const AdapterDetail = ({ adapterId }: AdapterSelection) => {
       )}
       <Button
         variant="outline"
-        onClick={() => {
-          void refetch({ cancelRefetch: false });
-        }}
+        onClick={() => refetch({ cancelRefetch: false })}
       >
         Retry adapter details
       </Button>
@@ -270,12 +265,12 @@ const AdaptersPage = () => {
         <Button
           size="default"
           variant="outline"
-          onClick={() => {
-            void queryClient.refetchQueries(
+          onClick={() =>
+            queryClient.refetchQueries(
               { queryKey: ["core", baseVersion, "adapters"], type: "active" },
               { cancelRefetch: false }
-            );
-          }}
+            )
+          }
         >
           Refresh
         </Button>
@@ -320,9 +315,16 @@ const AdaptersPage = () => {
                   onClick={() => setSelected(a.id)}
                 >
                   <TableCell className="font-medium">
-                    <button type="button" className={linkClass}>
+                    <Button
+                      variant="link"
+                      className="h-auto rounded-none border-0 p-0 font-medium focus-visible:underline"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setSelected(a.id);
+                      }}
+                    >
                       {a.id}
-                    </button>
+                    </Button>
                   </TableCell>
                   <TableCell>
                     <StatusChip status={a.health.status} />
@@ -345,7 +347,7 @@ const AdaptersPage = () => {
               Next page
             </Button>
           )}
-          <RawJson value={data} title="Raw list JSON" />
+          <RawJson value={data} title="Raw list JSON" headingLevel={2} />
         </>
       )}
       {selected && <AdapterDetail key={selected} adapterId={selected} />}

@@ -1,5 +1,10 @@
 import { automationJsonText } from "../../../api/automation-json";
 import type { AutomationRun } from "../../../api/types";
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "../../../components/collapsible";
 import { EmptyRow } from "../../../components/empty-row";
 import { StatusChip } from "../../../components/status-chip";
 import {
@@ -62,14 +67,16 @@ export const StepExecutionTimeline = ({ run }: { run: AutomationRun }) => (
                   </p>
                 )}
               {execution.kind !== "if" && execution.kind !== "choose" && (
-                <details>
-                  <summary className="cursor-pointer">
+                <Collapsible>
+                  <CollapsibleTrigger>
                     Exact execution JSON for {execution.step_id}
-                  </summary>
-                  <pre className="text-label max-h-96 overflow-auto font-mono break-all whitespace-pre-wrap">
-                    {automationJsonText(execution)}
-                  </pre>
-                </details>
+                  </CollapsibleTrigger>
+                  <CollapsiblePanel hiddenUntilFound keepMounted>
+                    <pre className="text-label max-h-96 overflow-auto font-mono break-all whitespace-pre-wrap">
+                      {automationJsonText(execution)}
+                    </pre>
+                  </CollapsiblePanel>
+                </Collapsible>
               )}
             </TableCell>
             <TableCell className="text-label font-mono">

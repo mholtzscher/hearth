@@ -2,6 +2,11 @@ import type { ReactNode } from "react";
 
 import { automationJsonText } from "../../../api/automation-json.ts";
 import type { AutomationRun } from "../../../api/types.ts";
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "../../../components/collapsible.tsx";
 import { Facts } from "../../../components/facts.tsx";
 import { RawJson } from "../../../components/raw-json.tsx";
 import { StatusChip } from "../../../components/status-chip.tsx";
@@ -62,12 +67,14 @@ const RunInitialization = ({ run }: { run: AutomationRun }) => {
           Initialization failure: {valueFailureLabel(initialization.failure)}
         </p>
       )}
-      <details>
-        <summary className="cursor-pointer">Exact initialization JSON</summary>
-        <pre className="text-label max-h-96 overflow-auto font-mono break-all whitespace-pre-wrap">
-          {automationJsonText(initialization)}
-        </pre>
-      </details>
+      <Collapsible>
+        <CollapsibleTrigger>Exact initialization JSON</CollapsibleTrigger>
+        <CollapsiblePanel hiddenUntilFound keepMounted>
+          <pre className="text-label max-h-96 overflow-auto font-mono break-all whitespace-pre-wrap">
+            {automationJsonText(initialization)}
+          </pre>
+        </CollapsiblePanel>
+      </Collapsible>
     </>
   );
 };

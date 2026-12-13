@@ -5,7 +5,7 @@ import type { JsonPath } from "../../api/automation-json";
 import type { AutomationBranchCondition, Entity } from "../../api/types";
 import { Button } from "../../components/button";
 import { Input } from "../../components/input";
-import { NativeSelect } from "../../components/native-select";
+import { Select as Choice } from "../../components/select";
 import { Textarea } from "../../components/textarea";
 import {
   isQuantityField,
@@ -134,20 +134,21 @@ export const Select = ({
   return (
     <label className={field}>
       <span>{label}</span>
-      <NativeSelect
+      <Choice
         size="auto"
+        aria-label={label}
         value={current}
-        onChange={(event) => ctx.apply(path, q(event.target.value))}
-      >
-        {!options.some((option) => option.value === current) && (
-          <option value={current}>{current || "Select…"}</option>
-        )}
-        {options.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </NativeSelect>
+        options={
+          options.some((option) => option.value === current)
+            ? options
+            : [{ value: current, label: current || "Select…" }, ...options]
+        }
+        onValueChange={(next) => {
+          if (next !== null) {
+            ctx.apply(path, q(next));
+          }
+        }}
+      />
     </label>
   );
 };
@@ -251,15 +252,21 @@ export const Condition = ({
   path: JsonPath;
   reached: boolean;
 }) => {
+  const kindID = useId();
   const none = value.kind === "not" && value.child.kind === "any";
   const kinds = [
-    "entity_state",
-    "all",
-    "any",
-    "none",
-    "not",
-    ...(reached ? ["expression", "trigger"] : []),
+    { value: "entity_state", label: "State" },
+    { value: "all", label: "All" },
+    { value: "any", label: "Any" },
+    { value: "none", label: "None (not any)" },
+    { value: "not", label: "Not" },
   ];
+  if (reached) {
+    kinds.push(
+      { value: "expression", label: "Expression" },
+      { value: "trigger", label: "Trigger" }
+    );
+  }
   const changeKind = (kind: string) => {
     if (
       (value.kind === "all" || value.kind === "any") &&
@@ -312,31 +319,20 @@ export const Condition = ({
   };
   return (
     <div className={condition}>
-      <label className={field}>
+      <label className={field} htmlFor={kindID}>
         <span>Condition type</span>
-        <NativeSelect
+        <Choice
+          id={kindID}
           size="auto"
+          aria-label="Condition type"
           value={none ? "none" : value.kind}
-          onChange={(event) => changeKind(event.target.value)}
-        >
-          {kinds.map((kind) => (
-            <option key={kind} value={kind}>
-              {
-                (
-                  {
-                    entity_state: "State",
-                    all: "All",
-                    any: "Any",
-                    none: "None (not any)",
-                    not: "Not",
-                    expression: "Expression",
-                    trigger: "Trigger",
-                  } as Record<string, string>
-                )[kind]
-              }
-            </option>
-          ))}
-        </NativeSelect>
+          options={kinds}
+          onValueChange={(next) => {
+            if (next !== null) {
+              changeKind(next);
+            }
+          }}
+        />
       </label>
       {value.kind === "entity_state" && (
         <>

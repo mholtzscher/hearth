@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, useMemo } from "react";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
@@ -10,6 +10,13 @@ import type {
   AutomationTrigger,
 } from "../../api/types";
 import { Button } from "../../components/button";
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+  createCollapsibleController,
+} from "../../components/collapsible";
+import { cn } from "../../lib/utils";
 import { ExpressionCode, JsonCode } from "./automation-code";
 import { documentValue } from "./document";
 import type { AutomationDocument } from "./document";
@@ -34,7 +41,8 @@ export interface ReadReferences {
 }
 /** The read view also opens a referenced Automation's preview in place. */
 export interface ReadContext extends ReadReferences {
-  inspect: (id: string, button: HTMLButtonElement) => void;
+  inspect: (id: string, button: HTMLButtonElement, reveal?: () => void) => void;
+  reveal?: () => void;
 }
 /** Branch and Trigger wording shared by every read of a definition. */
 export const readWording = {
@@ -227,23 +235,6 @@ export const TriggerText = ({
     }
   }
 };
-/** A Choose branch reads as its position and Condition. */
-const ChoosePathTitle = ({
-  ctx,
-  index,
-  condition,
-  path,
-}: {
-  ctx: ReadReferences;
-  index: number;
-  condition: AutomationBranchCondition;
-  path: JsonPath;
-}) => (
-  <>
-    Path {index + 1} ·{" "}
-    <ConditionText ctx={ctx} condition={condition} path={path} />
-  </>
-);
 const binding = (
   ctx: ReadReferences,
   path: JsonPath,
@@ -406,9 +397,11 @@ const StepAside = ({
           size="touch"
           className="text-violet-text p-0 text-left"
           aria-label={`Inspect child ${ctx.childName(step.automation_id) ?? step.automation_id}`}
-          onClick={(event) =>
-            ctx.inspect(step.automation_id, event.currentTarget)
-          }
+          onClick={({ currentTarget }) => {
+            if (currentTarget instanceof HTMLButtonElement) {
+              ctx.inspect(step.automation_id, currentTarget, ctx.reveal);
+            }
+          }}
         >
           Inspect child
         </Button>
@@ -467,10 +460,10 @@ const Branches = ({
           <Arm
             key={branch.id}
             ctx={ctx}
-            title={
-              <ChoosePathTitle
+            title={`Path ${index + 1}`}
+            condition={
+              <ConditionText
                 ctx={ctx}
-                index={index}
                 condition={branch.conditions}
                 path={[...path, "branches", index, "conditions"]}
               />
@@ -497,34 +490,53 @@ const Branches = ({
 const Arm = ({
   ctx,
   title,
+  condition,
   steps,
   path,
   mode,
 }: {
   ctx: ReadContext;
-  title: ReactNode;
+  title: string;
+  condition?: ReactNode;
   steps: AutomationStep[];
   path: JsonPath;
   mode: "sentence" | "steps";
-}) => (
-  <details
-    className="border-gray-5 max-tablet:pl-[9px] max-tablet:group-data-[stack=true]/sequence:ml-6 my-2 min-w-0 border-l pl-3 group-data-[stack=true]/sequence:ml-7"
-    open
-  >
-    <summary className="marker:text-gray-7 focus-visible:outline-ring min-h-9 cursor-pointer py-2 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-solid">
-      {title}
-      <small className="text-label text-muted-foreground">
-        {" "}
-        · {steps.length} {steps.length === 1 ? "Step" : "Steps"}
-      </small>
-    </summary>
-    {mode === "sentence" ? (
-      <SentenceSequence ctx={ctx} steps={steps} path={path} />
-    ) : (
-      <StackSequence ctx={ctx} steps={steps} path={path} />
-    )}
-  </details>
-);
+}) => {
+  const controller = useMemo(() => createCollapsibleController(), []);
+  const branch = {
+    ...ctx,
+    reveal: () => {
+      ctx.reveal?.();
+      controller.open();
+    },
+  };
+  const Sequence = mode === "sentence" ? SentenceSequence : StackSequence;
+  return (
+    <Collapsible
+      className="border-gray-5 max-tablet:pl-[9px] max-tablet:group-data-[stack=true]/sequence:ml-6 my-2 min-w-0 border-l pl-3 group-data-[stack=true]/sequence:ml-7"
+      controller={controller}
+      defaultOpen
+    >
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <CollapsibleTrigger
+          className={cn(
+            "marker:text-gray-7 min-h-9 py-2",
+            condition && "w-fit"
+          )}
+        >
+          {title}{" "}
+          <small className="text-label text-muted-foreground">
+            · {steps.length} {steps.length === 1 ? "Step" : "Steps"}
+          </small>
+        </CollapsibleTrigger>
+        {condition && <span className="min-w-0">{condition}</span>}
+      </div>
+      <CollapsiblePanel hiddenUntilFound keepMounted>
+        <Sequence ctx={branch} steps={steps} path={path} />
+      </CollapsiblePanel>
+    </Collapsible>
+  );
+};
 /** Prose is an outline of sentences; branches remain explicitly owned paths. */
 export const SentenceSequence = ({
   ctx,

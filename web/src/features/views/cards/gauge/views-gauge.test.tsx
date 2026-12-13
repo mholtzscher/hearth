@@ -142,6 +142,7 @@ describe(Gauge, () => {
     expect(
       document.querySelector('[data-slot="gauge-reading-frame"]')
     ).toBeNull();
+    expect(document.querySelector('[data-slot="gauge-tooltip"]')).toBeNull();
   });
 
   it("marks the current band in the tooltip", () => {

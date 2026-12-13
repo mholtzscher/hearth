@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, within } from "storybook/test";
+import { expect, waitFor, within } from "storybook/test";
 
 import {
   deviceId,
@@ -44,13 +44,14 @@ type Story = StoryObj<typeof meta>;
 type StoryContext = Parameters<NonNullable<Story["play"]>>[0];
 
 const openSource = async (
-  { canvas, canvasElement, userEvent }: StoryContext,
+  { canvas, userEvent }: StoryContext,
   name = "Reading details"
 ) => {
   const trigger = canvas.getByRole("button", { name: "Source" });
   await userEvent.click(trigger);
-  const body = within(canvasElement.ownerDocument.body);
-  const panel = await body.findByRole("dialog", { name });
+  const panel = await canvas.findByRole("dialog", { name });
+  // The SDK puts the sheet's viewport in the top layer around the dialog.
+  await expect(panel.closest(":popover-open")).toBeInTheDocument();
   await expect(panel).toBeVisible();
   const details = within(panel);
   await expect(details.getByRole("heading", { name })).toBeVisible();
@@ -60,6 +61,7 @@ const openSource = async (
 export const SingleSource: Story = {
   play: async (context) => {
     const { details, panel } = await openSource(context);
+    await expect(panel).toHaveAttribute("data-presentation", "popover");
     await expect(panel).not.toHaveAttribute("aria-modal", "true");
     await expect(
       details.getByRole("link", { name: "Living room" })
@@ -146,6 +148,7 @@ export const PhoneSheet: Story = {
   play: async (context) => {
     const { canvasElement } = context;
     const { panel, details } = await openSource(context);
+    await expect(panel).toHaveAttribute("data-presentation", "sheet");
     await expect(panel).toHaveAttribute("aria-modal", "true");
     await expect(
       await details.findByRole("link", { name: "Hallway lamp" })
@@ -154,9 +157,11 @@ export const PhoneSheet: Story = {
     if (!view) {
       throw new Error("The story canvas has no window");
     }
-    await expect(panel.getBoundingClientRect().bottom).toBeCloseTo(
-      view.innerHeight,
-      0
+    await waitFor(() =>
+      expect(panel.getBoundingClientRect().bottom).toBeCloseTo(
+        view.innerHeight,
+        0
+      )
     );
     await expectNoHorizontalOverflow(canvasElement);
   },
@@ -167,13 +172,13 @@ const dismissSource = async (context: StoryContext) => {
   await context.userEvent.click(
     details.getByRole("button", { name: "Close details" })
   );
-  await expect(panel).not.toBeInTheDocument();
-  await expect(trigger).toHaveFocus();
+  await waitFor(() => expect(panel).not.toBeInTheDocument());
+  await waitFor(() => expect(trigger).toHaveFocus());
 
   const reopened = await openSource(context);
   await context.userEvent.keyboard("{Escape}");
-  await expect(reopened.panel).not.toBeInTheDocument();
-  await expect(trigger).toHaveFocus();
+  await waitFor(() => expect(reopened.panel).not.toBeInTheDocument());
+  await waitFor(() => expect(trigger).toHaveFocus());
 };
 
 export const DesktopDismissal: Story = {

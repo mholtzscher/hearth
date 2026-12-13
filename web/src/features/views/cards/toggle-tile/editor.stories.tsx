@@ -58,9 +58,11 @@ type Story = StoryObj<typeof meta>;
 
 export const ChangeWindow: Story = {
   play: async ({ canvas, userEvent, args }) => {
-    await userEvent.selectOptions(
-      canvas.getByLabelText("Sparkline window"),
-      "7d"
+    await userEvent.click(
+      canvas.getByRole("combobox", { name: "Sparkline window" })
+    );
+    await userEvent.click(
+      await canvas.findByRole("option", { name: "Last 7 days" })
     );
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -72,16 +74,16 @@ export const ChangeWindow: Story = {
 /** Removing the sparkline source removes its window and additional reading too. */
 export const RemoveSparkline: Story = {
   play: async ({ canvas, userEvent, args }) => {
-    await userEvent.selectOptions(
-      canvas.getByLabelText("Sparkline source"),
-      ""
+    await userEvent.click(
+      canvas.getByRole("combobox", { name: "Sparkline source" })
     );
+    await userEvent.click(await canvas.findByRole("option", { name: "None" }));
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ metric: undefined })
     );
     await waitFor(() =>
       expect(
-        canvas.queryByLabelText("Sparkline window")
+        canvas.queryByRole("combobox", { name: "Sparkline window" })
       ).not.toBeInTheDocument()
     );
   },

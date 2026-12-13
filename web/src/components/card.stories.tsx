@@ -32,18 +32,14 @@ type Story = StoryObj<typeof meta>;
 export const Default: Story = {};
 /** The denser card that Development pages use. */
 export const Compact: Story = { args: { size: "compact" } };
-/** The card renders its child element, keeping the child's semantics. */
+/** The article itself carries the card surface and its content. */
 export const AsArticle: Story = {
   args: {
-    asChild: true,
-    children: (
-      <article aria-label="Morning overview">
-        <h2 className="text-label font-medium">Morning overview</h2>
-      </article>
-    ),
+    render: <article aria-label="Morning overview" />,
   },
   play: async ({ canvas }) => {
     const card = canvas.getByRole("article", { name: "Morning overview" });
     await expect(card).toHaveAttribute("data-slot", "card");
+    await expect(card).toContainElement(canvas.getByRole("heading"));
   },
 };

@@ -93,18 +93,21 @@ describe("Condition editor", () => {
     expect(source()).toContain("9007199254740993");
   });
 
-  it("wraps and changes Condition groups without rounding existing operands", () => {
+  it("wraps and changes Condition groups without rounding existing operands", async () => {
     render(<Harness source={definition("9007199254740993")} />);
     const onlyIf = screen.getByRole("region", { name: "Only if" });
-    fireEvent.change(within(onlyIf).getByLabelText("Condition type"), {
-      target: { value: "all" },
-    });
+    const changeKind = async (name: string) => {
+      const [trigger] = within(onlyIf).getAllByRole("combobox", {
+        name: "Condition type",
+      });
+      fireEvent.keyDown(trigger, { key: "ArrowDown" });
+      fireEvent.click(await screen.findByRole("option", { name }));
+    };
+    await changeKind("All");
     let doc = JSON.parse(source());
     expect(doc.conditions.kind).toBe("all");
     expect(doc.conditions.children[0].entity_id).toBe("ent_light");
-    fireEvent.change(within(onlyIf).getAllByLabelText("Condition type")[0], {
-      target: { value: "none" },
-    });
+    await changeKind("None (not any)");
     doc = JSON.parse(source());
     expect(doc.conditions.kind).toBe("not");
     expect(doc.conditions.child.kind).toBe("any");

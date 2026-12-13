@@ -27,8 +27,12 @@ const Recovery = ({
           Reload Hearth
         </Button>
       )}
-      <Button asChild size="touch" variant={reload ? "outline" : "default"}>
-        <Link to="/">Go home</Link>
+      <Button
+        render={<Link to="/" />}
+        size="touch"
+        variant={reload ? "outline" : "default"}
+      >
+        Go home
       </Button>
     </div>
   </div>

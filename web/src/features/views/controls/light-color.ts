@@ -3,15 +3,8 @@ import { z } from "zod";
 import type { FieldEntity } from "../bindings/entity";
 import { supportsOperation } from "./support";
 
-export interface RGB {
-  red: number;
-  green: number;
-  blue: number;
-}
-export interface HS {
-  hue: number;
-  saturation: number;
-}
+export type RGB = z.infer<typeof rgbSchema>;
+export type HS = z.infer<typeof hsSchema>;
 export type ColorValue = RGB | HS;
 export interface TemperatureControl {
   entity: FieldEntity;

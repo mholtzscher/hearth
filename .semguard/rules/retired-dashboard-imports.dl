@@ -1,0 +1,4 @@
+% Use Hearth controls and conversation rendering instead of Radix or Assistant UI.
+ts:import_kind(File, Spec, _, _),
+startsWith(File, "web/"),
+matchesRegex(Spec, "^@?(radix-ui|assistant-ui)(/.*)?$")

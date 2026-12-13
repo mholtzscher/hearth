@@ -1,12 +1,13 @@
+import { Field, FieldError, FieldLabel } from "@ui-sdk/react/field";
 import { useState } from "react";
 import type { z } from "zod";
 
 import { Button } from "../../../../components/button";
 import { Input } from "../../../../components/input";
-import { NativeSelect } from "../../../../components/native-select";
+import { Select } from "../../../../components/select";
 import { quantityField } from "../../bindings/state-fields";
 import type { SeriesWindow } from "../../bindings/types";
-import { EditorLabel } from "../../editor/editor-label";
+import { EditorField } from "../../editor/editor-label";
 import { FieldSelect } from "../../editor/field-select";
 import { TextField } from "../../editor/text-field";
 import { timeInRangeSchema } from "./schema";
@@ -47,28 +48,31 @@ const ThresholdInput = ({
   }
   const invalid = text.trim() === "" || !Number.isFinite(Number(text));
   return (
-    <EditorLabel>
-      {label}
+    <Field invalid={invalid} className="my-2 grid gap-[5px]">
+      <FieldLabel>{label}</FieldLabel>
       <Input
         size="auto"
         inputMode="decimal"
         value={text}
-        aria-invalid={invalid || undefined}
-        onChange={(event) => {
-          setText(event.target.value);
+        onValueChange={(draft) => {
+          setText(draft);
           // Unusable text goes up as NaN, which no saved view accepts, so
           // the editor blocks Save instead of keeping the previous number.
-          const parsed = Number(event.target.value);
+          const parsed = Number(draft);
           const next =
-            event.target.value.trim() !== "" && Number.isFinite(parsed)
+            draft.trim() !== "" && Number.isFinite(parsed)
               ? parsed
               : Number.NaN;
           setSynced(next);
           onChange(next);
         }}
       />
-      {invalid && <span className="text-destructive">Enter a number.</span>}
-    </EditorLabel>
+      {invalid && (
+        <FieldError match className="text-destructive">
+          Enter a number.
+        </FieldError>
+      )}
+    </Field>
   );
 };
 
@@ -106,22 +110,21 @@ export const TimeInRangeEditor = ({
           onChange({ ...value, source: { ...value.source, field } })
         }
       />
-      <EditorLabel>
-        Time window
-        <NativeSelect
+      <EditorField label="Time window">
+        <Select
           size="auto"
           value={value.window}
-          onChange={(event) =>
-            onChange({ ...value, window: event.target.value as SeriesWindow })
-          }
-        >
-          {windows.map(([windowValue, label]) => (
-            <option key={windowValue} value={windowValue}>
-              {label}
-            </option>
-          ))}
-        </NativeSelect>
-      </EditorLabel>
+          onValueChange={(selection) => {
+            if (selection !== null) {
+              onChange({ ...value, window: selection as SeriesWindow });
+            }
+          }}
+          options={windows.map(([windowValue, label]) => ({
+            value: windowValue,
+            label,
+          }))}
+        />
+      </EditorField>
       <fieldset>
         <legend>Thresholds, in {unit}</legend>
         <ThresholdInput

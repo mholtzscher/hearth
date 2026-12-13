@@ -53,20 +53,62 @@ export const InvalidTitle: Story = {
 };
 export const InvalidHeading: Story = {
   play: async ({ canvas, userEvent, args }) => {
-    const summary = canvas.getByText("Heading · heading");
-    const section = summary.closest("details");
-    if (!section) {
+    const trigger = canvas.getByRole("button", { name: "Heading · heading" });
+    await userEvent.click(trigger);
+    const panelId = trigger.getAttribute("aria-controls");
+    const panel =
+      panelId &&
+      trigger.ownerDocument.querySelector<HTMLElement>(
+        `#${CSS.escape(panelId)}`
+      );
+    if (!panel) {
       throw new Error("The heading editor did not render");
     }
-    await userEvent.click(summary);
-    await userEvent.clear(
-      within(section).getByRole("textbox", { name: "Text" })
+    const text = within(panel).getByRole("textbox", { name: "Text" });
+    await userEvent.clear(text);
+    await userEvent.click(trigger);
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await expect(trigger).toHaveAccessibleName(
+      "Heading · heading · Fix invalid fields"
+    );
+    await userEvent.click(trigger);
+    await expect(within(panel).getByRole("textbox", { name: "Text" })).toBe(
+      text
+    );
+    await expect(text).toHaveValue("");
+    await expect(text).toHaveAccessibleDescription(
+      "Use 1–120 characters for this heading."
     );
     await expect(canvas.getByText(/Fix invalid fields/u)).toBeVisible();
     await expect(
       canvas.getByText("Use 1–120 characters for this heading.")
     ).toBeVisible();
     await expect(args.onValidityChange).toHaveBeenLastCalledWith(false);
+  },
+};
+export const GridColumns: Story = {
+  play: async ({ canvas, userEvent, args }) => {
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Grid · readings" })
+    );
+    const columns = canvas.getByRole("combobox", { name: "Columns" });
+    await expect(columns).toHaveTextContent("3");
+    await userEvent.click(columns);
+    await userEvent.click(await canvas.findByRole("option", { name: "2" }));
+    await expect(columns).toHaveTextContent("2");
+    await expect(args.onChange).toHaveBeenLastCalledWith({
+      ...dashboardDefinition,
+      spec: {
+        ...dashboardDefinition.spec,
+        elements: {
+          ...dashboardDefinition.spec.elements,
+          readings: {
+            ...dashboardDefinition.spec.elements.readings,
+            props: { columns: 2 },
+          },
+        },
+      },
+    });
   },
 };
 export const ChoicesUnavailable: Story = {

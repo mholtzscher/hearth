@@ -1,11 +1,32 @@
-import { NativeSelect } from "../../../components/native-select";
+import { Select } from "../../../components/select";
+import type { SelectOption } from "../../../components/select";
 import {
   isQuantityField,
   isTextField,
   stateFields,
 } from "../bindings/state-fields";
 import type { NumericSource } from "../bindings/types";
-import { EditorLabel } from "./editor-label";
+import type { SensorChoice } from "../cards/time-series/editor";
+import { EditorField } from "./editor-label";
+
+export const sourceOptions = (
+  choices: readonly SensorChoice[],
+  entityId: string
+): SelectOption[] => {
+  const options = choices.map((choice) => ({
+    value: choice.id,
+    label: choice.device_name
+      ? `${choice.device_name} · ${choice.name}`
+      : choice.name,
+  }));
+  if (entityId && !options.some((option) => option.value === entityId)) {
+    options.unshift({
+      value: entityId,
+      label: `Existing source · ${entityId}`,
+    });
+  }
+  return options;
+};
 
 export const FieldSelect = ({
   source,
@@ -29,19 +50,20 @@ export const FieldSelect = ({
     return null;
   }
   return (
-    <EditorLabel>
-      State field
-      <NativeSelect
+    <EditorField label="State field">
+      <Select
         size="auto"
         value={source.field ?? ""}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        {fields.map(([path]) => (
-          <option key={path} value={path}>
-            {path || "State root"}
-          </option>
-        ))}
-      </NativeSelect>
-    </EditorLabel>
+        options={fields.map(([path]) => ({
+          value: path,
+          label: path || "State root",
+        }))}
+        onValueChange={(field) => {
+          if (field !== null) {
+            onChange(field);
+          }
+        }}
+      />
+    </EditorField>
   );
 };

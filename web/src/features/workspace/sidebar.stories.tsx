@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useRef } from "react";
+import { Drawer } from "@ui-sdk/react/drawer";
+import { useState } from "react";
 import type { ComponentProps } from "react";
 import { expect, fn, waitFor, within } from "storybook/test";
 
@@ -12,10 +13,23 @@ import { cn } from "../../lib/utils";
 import { ConversationsProvider } from "../conversation/conversations-provider";
 import { HouseholdSidebar } from "./sidebar";
 
-/** HouseholdSidebar attaches `historyButton` to a mounted element; give each render its own ref so that element never sits in story args. */
-const SidebarWithOwnRef = (props: ComponentProps<typeof HouseholdSidebar>) => {
-  const historyButton = useRef<HTMLButtonElement>(null);
-  return <HouseholdSidebar {...props} historyButton={historyButton} />;
+const SidebarStory = (props: ComponentProps<typeof HouseholdSidebar>) => {
+  const [open, setOpen] = useState(props.drawerOpen);
+  if (props.nav === "full") {
+    return <HouseholdSidebar {...props} />;
+  }
+  return (
+    <Drawer side="left" open={open} onOpenChange={setOpen}>
+      <HouseholdSidebar
+        {...props}
+        drawerOpen={open}
+        onCloseDrawer={() => {
+          setOpen(false);
+          props.onCloseDrawer();
+        }}
+      />
+    </Drawer>
+  );
 };
 
 const meta = {
@@ -26,15 +40,12 @@ const meta = {
     nav: "full",
     drawerOpen: false,
     home: true,
-    historyButton: { current: null },
     onCloseDrawer: fn(),
     onNavigate: fn(),
     onNewConversation: fn(),
-    onToggleRecent: fn(),
     setServer: fn(),
   },
-  argTypes: { historyButton: { control: false } },
-  render: (args) => <SidebarWithOwnRef {...args} />,
+  render: (args) => <SidebarStory {...args} />,
   decorators: [
     // The shell places the sidebar in its first grid column at the viewport's left edge.
     (Story, { args }) => (
@@ -54,7 +65,7 @@ const meta = {
     docs: {
       description: {
         component:
-          "The household sidebar in its three forms: full width, a 104px rail whose Recent list opens as a drawer, and the phone drawer. `HouseholdShell` owns the drawer state and focus; the sidebar reports actions through its callbacks.",
+          "The household sidebar in its three forms: full width, a 104px rail whose Recent list opens as a drawer, and the phone drawer. `HouseholdShell` controls the SDK Drawer, which manages focus and dismissal; the sidebar reports actions through its callbacks.",
       },
     },
   },
@@ -90,7 +101,7 @@ export const Full: Story = {
 
 export const Rail: Story = {
   args: { nav: "rail" },
-  play: async ({ args, canvas, userEvent }) => {
+  play: async ({ canvas, userEvent }) => {
     const recent = await canvas.findByRole("button", {
       name: "Recent conversation history",
     });
@@ -99,7 +110,10 @@ export const Rail: Story = {
       canvas.queryByRole("region", { name: "Recent" })
     ).not.toBeInTheDocument();
     await userEvent.click(recent);
-    await expect(args.onToggleRecent).toHaveBeenCalledOnce();
+    await expect(recent).toHaveAttribute("aria-expanded", "true");
+    await expect(
+      await canvas.findByRole("dialog", { name: "Recent conversations" })
+    ).toBeVisible();
   },
 };
 
@@ -107,7 +121,10 @@ export const RailRecentDrawer: Story = {
   args: { nav: "rail", drawerOpen: true },
   play: async ({ args, canvas, userEvent }) => {
     await expect(
-      canvas.getByRole("button", { name: "Recent conversation history" })
+      canvas.getByRole("button", {
+        name: "Recent conversation history",
+        hidden: true,
+      })
     ).toHaveAttribute("aria-expanded", "true");
     const recent = within(canvas.getByRole("region", { name: "Recent" }));
     await waitFor(async () =>

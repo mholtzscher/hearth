@@ -1,7 +1,7 @@
 import type { z } from "zod";
 
 import { Button } from "../../../../components/button";
-import { NativeSelect } from "../../../../components/native-select";
+import { Select } from "../../../../components/select";
 import { stateBindingSchema } from "../../bindings/schema";
 import {
   isQuantityField,
@@ -9,7 +9,7 @@ import {
   stateFields,
 } from "../../bindings/state-fields";
 import type { SeriesWindow } from "../../bindings/types";
-import { EditorLabel } from "../../editor/editor-label";
+import { EditorField } from "../../editor/editor-label";
 import { FieldSelect } from "../../editor/field-select";
 import { TextField } from "../../editor/text-field";
 import type { SensorChoice } from "../time-series/editor";
@@ -97,28 +97,25 @@ export const RankingEditor = ({
         errorMessage="Use 1–120 characters for the ranking title."
         onChange={(title) => onChange({ ...value, title })}
       />
-      <EditorLabel>
-        Show each row&apos;s range over
-        <NativeSelect
+      <EditorField label="Show each row's range over">
+        <Select
           size="auto"
           value={value.range ?? ""}
-          onChange={(event) =>
+          options={[
+            { value: "", label: "Current reading only" },
+            ...windows.map(([windowValue, label]) => ({
+              value: windowValue,
+              label,
+            })),
+          ]}
+          onValueChange={(next) =>
             onChange({
               ...value,
-              range: event.target.value
-                ? (event.target.value as SeriesWindow)
-                : undefined,
+              range: windows.find(([window]) => window === next)?.[0],
             })
           }
-        >
-          <option value="">Current reading only</option>
-          {windows.map(([windowValue, label]) => (
-            <option key={windowValue} value={windowValue}>
-              {label}
-            </option>
-          ))}
-        </NativeSelect>
-      </EditorLabel>
+        />
+      </EditorField>
       {value.rows.map((item, index) => (
         <fieldset key={index}>
           <legend>Row {index + 1}</legend>
@@ -158,30 +155,27 @@ export const RankingEditor = ({
           </Button>
         </fieldset>
       ))}
-      <EditorLabel>
-        Add reading
-        <NativeSelect
+      <EditorField label="Add reading">
+        <Select
           size="auto"
           value=""
           disabled={value.rows.length >= MAX_RANKING_ROWS}
-          onChange={(event) => {
-            const choice = choices.find(
-              (candidate) => candidate.id === event.target.value
-            );
+          options={[
+            { value: "", label: "Choose a compatible sensor…" },
+            ...candidatesFor(value, choices).map((choice) => ({
+              value: choice.id,
+              label: choice.name,
+            })),
+          ]}
+          onValueChange={(next) => {
+            const choice = choices.find((candidate) => candidate.id === next);
             const source = choice && sourceFor(choice);
             if (source) {
               onChange({ ...value, rows: [...value.rows, { source }] });
             }
           }}
-        >
-          <option value="">Choose a compatible sensor…</option>
-          {candidatesFor(value, choices).map((choice) => (
-            <option key={choice.id} value={choice.id}>
-              {choice.name}
-            </option>
-          ))}
-        </NativeSelect>
-      </EditorLabel>
+        />
+      </EditorField>
     </>
   );
 };

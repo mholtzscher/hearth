@@ -156,9 +156,7 @@ const Editor = ({ objectId, kind, metadata, onUpdated }: Props) => {
         size="default"
         variant="outline"
         disabled={pending || metadata.name_override === null}
-        onClick={() => {
-          void submit(null);
-        }}
+        onClick={() => submit(null)}
       >
         Reset to Adapter name
       </Button>

@@ -1,8 +1,16 @@
+import {
+  Timeline as SdkTimeline,
+  TimelineDescription,
+  TimelineItem,
+  TimelineMarker,
+  TimelineTime,
+  TimelineTitle,
+} from "@ui-sdk/react/timeline";
 import { useId } from "react";
 import type { ComponentProps, CSSProperties, ReactNode } from "react";
 
 import { cn } from "../lib/utils";
-import { Button } from "./button";
+import { Button, UnstyledButton } from "./button";
 
 /**
  * The timeline's three columns: a quiet right-aligned time, a 14px marker
@@ -62,9 +70,7 @@ export const TimelineGroup = ({
       >
         {heading}
       </Heading>
-      <ol aria-labelledby={headingId} className="list-none">
-        {children}
-      </ol>
+      <SdkTimeline aria-labelledby={headingId}>{children}</SdkTimeline>
     </section>
   );
 };
@@ -121,18 +127,18 @@ export const TimelineEntry = ({
   attributes,
 }: TimelineEntryProps) => {
   const timeCell = time && (
-    <time
+    <TimelineTime
       className="text-muted-foreground text-right whitespace-nowrap"
       dateTime={time.dateTime}
     >
       {time.prefix && <span className="sr-only">{time.prefix}, </span>}
       {time.text}
-    </time>
+    </TimelineTime>
   );
   const cells = (
     <>
       {timeCell ?? <span />}
-      <span
+      <TimelineMarker
         className={cn(
           "relative",
           rail &&
@@ -142,11 +148,10 @@ export const TimelineEntry = ({
           color && markerDot[marker],
           color && pending && "motion-safe:after:animate-pending"
         )}
-        aria-hidden="true"
       />
       <div className={cn("min-w-0", !press && "pb-2.5")}>
-        {children}
-        {detail}
+        <TimelineTitle render={<span />}>{children}</TimelineTitle>
+        {detail && <TimelineDescription>{detail}</TimelineDescription>}
       </div>
     </>
   );
@@ -155,22 +160,20 @@ export const TimelineEntry = ({
     : undefined;
   if (!press) {
     return (
-      <li
+      <TimelineItem
         {...attributes}
-        data-slot="timeline-entry"
         className={cn(timelineColumns, "min-h-[30px] gap-y-0")}
         style={style}
       >
         {cells}
-      </li>
+      </TimelineItem>
     );
   }
   return (
-    <li {...attributes} data-slot="timeline-entry" style={style}>
+    <TimelineItem {...attributes} style={style}>
       {/* Rows are 44px for touch and on phones; a mouse at a desk gets 36px. */}
-      <button
-        type="button"
-        data-slot="timeline-entry-press"
+      <UnstyledButton
+        data-timeline-entry-press
         aria-pressed={press.pressed}
         onClick={() => press.onPress()}
         className={cn(
@@ -180,8 +183,8 @@ export const TimelineEntry = ({
         )}
       >
         {cells}
-      </button>
-    </li>
+      </UnstyledButton>
+    </TimelineItem>
   );
 };
 

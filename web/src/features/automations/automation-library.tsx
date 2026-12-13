@@ -158,40 +158,38 @@ const AutomationTile = ({
   const { name, enabled } = automation.definition;
   return (
     <Card
-      asChild
+      render={<article aria-labelledby={`automation-${automation.id}`} />}
       className="hover:border-gray-5 has-[a:focus-visible]:outline-ring relative transition-colors has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-offset-3 has-[a:focus-visible]:outline-solid"
     >
-      <article aria-labelledby={`automation-${automation.id}`}>
-        <div className="flex items-center justify-between gap-3">
-          <WorkflowIcon
-            className="text-muted-foreground size-5"
-            aria-hidden="true"
-          />
-          <span className="text-label text-muted-foreground flex items-center gap-1.5">
-            <StatusDot tone={enabled ? "ok" : "neutral"} />
-            {enabled ? "On" : "Off"}
-          </span>
-        </div>
-        <h2
-          id={`automation-${automation.id}`}
-          className="text-label mt-3 font-medium [overflow-wrap:anywhere]"
+      <div className="flex items-center justify-between gap-3">
+        <WorkflowIcon
+          className="text-muted-foreground size-5"
+          aria-hidden="true"
+        />
+        <span className="text-label text-muted-foreground flex items-center gap-1.5">
+          <StatusDot tone={enabled ? "ok" : "neutral"} />
+          {enabled ? "On" : "Off"}
+        </span>
+      </div>
+      <h2
+        id={`automation-${automation.id}`}
+        className="text-label mt-3 font-medium [overflow-wrap:anywhere]"
+      >
+        {/* The link covers the card. */}
+        <Link
+          to={automationPath(automation.id)}
+          className="after:rounded-card outline-none after:absolute after:inset-0"
         >
-          {/* The link covers the card. */}
-          <Link
-            to={automationPath(automation.id)}
-            className="after:rounded-card outline-none after:absolute after:inset-0"
-          >
-            {name}
-          </Link>
-        </h2>
-        <p
-          className="text-label text-muted-foreground mt-1 truncate"
-          title={trigger}
-        >
-          {trigger}
-        </p>
-        <LatestOutcome automationId={automation.id} />
-      </article>
+          {name}
+        </Link>
+      </h2>
+      <p
+        className="text-label text-muted-foreground mt-1 truncate"
+        title={trigger}
+      >
+        {trigger}
+      </p>
+      <LatestOutcome automationId={automation.id} />
     </Card>
   );
 };
@@ -272,13 +270,7 @@ const ConnectedLibrary = () => {
               ? "Automations not refreshed. Showing the last result."
               : copy.loadFailed}
           </span>
-          <Button
-            variant="outline"
-            size="touch"
-            onClick={() => {
-              void list.refetch();
-            }}
-          >
+          <Button variant="outline" size="touch" onClick={() => list.refetch()}>
             Try again
           </Button>
         </Notice>

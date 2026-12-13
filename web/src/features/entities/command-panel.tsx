@@ -145,9 +145,7 @@ const CommandPanel = ({
           <Button
             size="default"
             disabled={sending}
-            onClick={() => {
-              void sendCommand();
-            }}
+            onClick={() => sendCommand()}
           >
             {sending ? "Sending…" : "Send command"}
           </Button>

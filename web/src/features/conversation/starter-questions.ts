@@ -1,8 +1,9 @@
-import type { ThreadSuggestion } from "@assistant-ui/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import type { StarterQuestion } from "../../api/agent";
+
 /** Shown when Core has no generated starter questions or cannot be read. */
-export const FALLBACK_STARTER_QUESTIONS: readonly ThreadSuggestion[] = [
+export const FALLBACK_STARTER_QUESTIONS: readonly StarterQuestion[] = [
   {
     title: "Show me the temperatures",
     prompt: "Show me the temperatures throughout the house.",
@@ -25,7 +26,7 @@ interface StarterQuestionSelectionInput {
   /** Conversation history is still loading. */
   loading: boolean;
   /** Core's generated questions, or null before they load or when the read fails. */
-  served: readonly ThreadSuggestion[] | null;
+  served: readonly StarterQuestion[] | null;
   /** The first read of Core's questions has not answered yet. */
   pending: boolean;
   /** Core generates questions, so they can be regenerated on request. */
@@ -33,11 +34,11 @@ interface StarterQuestionSelectionInput {
   /** Reads Core's questions again, keeping the current ones on failure. */
   refresh: () => void;
   /** Asks Core to generate new questions now. */
-  regenerate: () => Promise<readonly ThreadSuggestion[]>;
+  regenerate: () => Promise<readonly StarterQuestion[]>;
 }
 
 export interface StarterQuestionSelection {
-  questions: readonly ThreadSuggestion[];
+  questions: readonly StarterQuestion[];
   /** Offer "Suggest other questions": questions are showing and Core generates them. */
   canRegenerate: boolean;
   regenerating: boolean;
@@ -46,11 +47,11 @@ export interface StarterQuestionSelection {
   regenerate: () => Promise<void>;
 }
 
-const NO_STARTER_QUESTIONS: readonly ThreadSuggestion[] = [];
+const NO_STARTER_QUESTIONS: readonly StarterQuestion[] = [];
 
 interface Selection {
   version: number;
-  questions: readonly ThreadSuggestion[];
+  questions: readonly StarterQuestion[];
   status: "idle" | "regenerating" | "failed";
 }
 

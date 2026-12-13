@@ -145,7 +145,6 @@ export const useDraftPersistence = ({
       invalidateTurn();
       savingRef.current = true;
       setSaving(true);
-      setError("");
       setDiagnostics([]);
       const sameCore = () =>
         currentBaseVersion.current === baseVersion && getBaseUrl() === backend;
@@ -153,6 +152,7 @@ export const useDraftPersistence = ({
       let dispatched = false;
       try {
         if (isAutomationDraft(draft)) {
+          setError("");
           // Serialization can reject a local edit before a request is sent.
           const request = saveAutomationDraft(draft, asNew);
           dispatched = true;
@@ -172,6 +172,8 @@ export const useDraftPersistence = ({
           const result = await request;
           if (sameCore()) {
             setDraft(fromDashboard(result));
+            // The conflict notice owns the focused Save as new button until settlement.
+            setError("");
             onSaved(result.id);
             saved = true;
           }

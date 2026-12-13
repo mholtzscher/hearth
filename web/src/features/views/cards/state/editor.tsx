@@ -1,6 +1,6 @@
 import type { z } from "zod";
 
-import { Input } from "../../../../components/input";
+import { Checkbox } from "../../../../components/checkbox";
 import { wordsSchema } from "../../bindings/schema";
 import { textField } from "../../bindings/state-fields";
 import type { EntitySource, Words } from "../../bindings/types";
@@ -25,15 +25,11 @@ export const WordsEditor = ({
     <fieldset>
       <legend>Yes/no words</legend>
       <EditorLabel className="flex items-center gap-2">
-        <Input
+        <Checkbox
           size="auto"
-          className="w-auto"
-          type="checkbox"
           checked={!!words}
-          onChange={(event) =>
-            onChange(
-              event.target.checked ? { true: "On", false: "Off" } : undefined
-            )
+          onCheckedChange={(checked) =>
+            onChange(checked ? { true: "On", false: "Off" } : undefined)
           }
         />
         Use custom words
