@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { getBaseUrl, setBaseUrl } from "../../api/client";
 import type { Automation } from "../../api/types";
 import {
+  automationDocumentIssues,
   fromSavedAutomation,
   newAutomationDraft,
 } from "../automations/document";
@@ -45,6 +46,14 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     receiveArtifact,
     selection,
   } = useWorkspaceDraft();
+  const dashboardDraft = isAutomationDraft(draft) ? null : draft;
+  const automationDraft = isAutomationDraft(draft) ? draft : null;
+  const document = automationDraft?.document;
+  const automationIssues = useMemo(
+    () => (document ? automationDocumentIssues(document) : []),
+    [document]
+  );
+  const unsaved = automationDraft?.mode === "create" || !!draft?.dirty;
   const { beginSelection, replaceDraft } = selection;
   const {
     choose,
@@ -136,12 +145,20 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     },
     [startFresh]
   );
-  const dashboardDraft = isAutomationDraft(draft) ? null : draft;
-  const automationDraft = isAutomationDraft(draft) ? draft : null;
+  const context = useMemo(
+    () => (editorValid ? draftContext(dashboardDraft) : undefined),
+    [dashboardDraft, editorValid]
+  );
   const value = useMemo(
     () => ({
       draft: dashboardDraft,
       canvasDraft: draft,
+      context,
+      unsaved,
+      automationIssues,
+      canSave: automationDraft
+        ? editorValid && automationIssues.length === 0
+        : !!context,
       automationDraft,
       diagnostics,
       automationContext:
@@ -171,13 +188,14 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
       navigateRetainingDraft,
       changeBackend,
       startFresh,
-      context: editorValid ? draftContext(dashboardDraft) : undefined,
     }),
     [
       automationDraft,
+      automationIssues,
       changeBackend,
       closeDraft,
       composerFocusRequested,
+      context,
       customize,
       dashboardDraft,
       diagnostics,
@@ -200,6 +218,7 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
       selectArtifact,
       selectAutomation,
       startFresh,
+      unsaved,
       updateEditorValid,
     ]
   );

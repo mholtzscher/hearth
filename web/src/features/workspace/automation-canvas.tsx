@@ -6,7 +6,6 @@ import { Button } from "../../components/button";
 import { Notice, StatusNotice } from "../../components/notice";
 import { pageHeadingClass } from "../../components/page-header";
 import { cn } from "../../lib/utils";
-import { automationDocumentIssues } from "../automations/document";
 import type { AutomationDraft, DocumentIssue } from "../automations/document";
 import { LazyAutomationFlow } from "../automations/flow/lazy-automation-flow";
 import {
@@ -326,13 +325,12 @@ export const useAutomationDraftState = () => {
   if (!draft) {
     throw new Error("Automation canvas requires a draft");
   }
-  const issues = automationDocumentIssues(draft.document);
   return {
     workspace,
     draft,
-    issues,
-    invalid: !workspace.editorValid || issues.length > 0,
-    unsaved: draft.mode === "create" || draft.dirty,
+    issues: workspace.automationIssues,
+    invalid: !workspace.canSave,
+    unsaved: workspace.unsaved,
     saving: workspace.saving,
   };
 };
@@ -410,9 +408,7 @@ export const AutomationCanvasBody = ({
   initialEditor?: boolean;
 }) => {
   const { draft, invalid, unsaved, saving } = useAutomationDraftState();
-  const [editor, setEditor] = useState(
-    initialEditor || draft.dirty || draft.mode === "create"
-  );
+  const [editor, setEditor] = useState(initialEditor || unsaved);
   return (
     <div
       className={cn(

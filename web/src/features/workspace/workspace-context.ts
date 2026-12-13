@@ -5,6 +5,7 @@ import type { Automation } from "../../api/types";
 import type {
   AutomationDocument,
   AutomationDraft,
+  DocumentIssue,
 } from "../automations/document";
 import type { PresentedArtifact } from "../conversation/runtime";
 import type { Draft, draftContext } from "../dashboards/draft";
@@ -16,6 +17,9 @@ interface WorkspaceValue {
   draftVersion: number;
   error: string;
   saving: boolean;
+  unsaved: boolean;
+  canSave: boolean;
+  automationIssues: DocumentIssue[];
   canvasDraft: CanvasDraft | null;
   automationDraft: AutomationDraft | null;
   automationContext: ReturnType<typeof automationDraftContext> | undefined;

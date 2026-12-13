@@ -97,8 +97,7 @@ export const useDraftPersistence = ({
   draft,
   setDraft,
   invalidateTurn,
-  resetEditor,
-  clearDraft,
+  replaceDraft,
   setDiagnostics,
   setError,
 }: {
@@ -107,8 +106,7 @@ export const useDraftPersistence = ({
   draft: CanvasDraft | null;
   setDraft: (draft: CanvasDraft | null) => void;
   invalidateTurn: () => void;
-  resetEditor: () => void;
-  clearDraft: () => void;
+  replaceDraft: (draft: CanvasDraft | null) => void;
   setDiagnostics: (issues: AutomationSaveDiagnostic[]) => void;
   setError: (message: string) => void;
 }) => {
@@ -161,8 +159,7 @@ export const useDraftPersistence = ({
             const next = draftFromAutomationSave(result);
             // A library refresh must not delay leaving a saved draft.
             void reconcileAutomation(client, baseVersion, result);
-            setDraft(next);
-            resetEditor();
+            replaceDraft(next);
             onSaved(result.id);
             saved = true;
           }
@@ -198,55 +195,42 @@ export const useDraftPersistence = ({
       draftBackend,
       setDiagnostics,
       setError,
-      resetEditor,
+      replaceDraft,
       setDraft,
     ]
   );
-  const reload = useCallback(async () => {
-    if (!draft?.base) {
-      return;
-    }
-    setSaving(true);
-    try {
-      if (isAutomationDraft(draft)) {
-        setDraft(
-          fromSavedAutomation(await getAutomation(draft.base.automation_id))
-        );
-        resetEditor();
-        setError("");
-      } else {
-        await openDashboard(draft.base.dashboard_id);
+  const restore = useCallback(
+    async (action: "reload" | "discard") => {
+      if (!draft?.base) {
+        if (action === "discard") {
+          replaceDraft(null);
+        }
+        return;
       }
-    } catch (error_) {
-      setError(
-        error_ instanceof Error
-          ? error_.message
-          : "Could not reload saved definition."
-      );
-    }
-    setSaving(false);
-  }, [draft, openDashboard, resetEditor, setDraft, setError]);
-  const discard = useCallback(async () => {
-    if (!draft?.base) {
-      clearDraft();
-      return;
-    }
-    setSaving(true);
-    try {
-      setDraft(
-        isAutomationDraft(draft)
-          ? fromSavedAutomation(await getAutomation(draft.base.automation_id))
-          : fromDashboard(await getDashboard(draft.base.dashboard_id))
-      );
-      resetEditor();
-      setError("");
-    } catch (error_) {
-      setError(
-        error_ instanceof Error ? error_.message : "Could not reload dashboard."
-      );
-    }
-    setSaving(false);
-  }, [clearDraft, draft, resetEditor, setDraft, setError]);
+      setSaving(true);
+      try {
+        if (isAutomationDraft(draft)) {
+          const saved = await getAutomation(draft.base.automation_id);
+          replaceDraft(fromSavedAutomation(saved));
+        } else if (action === "reload") {
+          await openDashboard(draft.base.dashboard_id);
+        } else {
+          const saved = await getDashboard(draft.base.dashboard_id);
+          replaceDraft(fromDashboard(saved));
+        }
+      } catch (error_) {
+        const fallback =
+          action === "reload"
+            ? "Could not reload saved definition."
+            : "Could not reload dashboard.";
+        setError(error_ instanceof Error ? error_.message : fallback);
+      }
+      setSaving(false);
+    },
+    [draft, openDashboard, replaceDraft, setError]
+  );
+  const reload = useCallback(() => restore("reload"), [restore]);
+  const discard = useCallback(() => restore("discard"), [restore]);
   return {
     saving,
     savingRef,

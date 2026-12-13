@@ -19,7 +19,7 @@ export const UnsavedChangesDialog = ({
   const {
     automationDraft,
     canvasDraft: draft,
-    context,
+    canSave,
     diagnostics,
     editorValid,
     error,
@@ -27,7 +27,6 @@ export const UnsavedChangesDialog = ({
     save,
     saving,
   } = useWorkspace();
-  const canSave = editorValid && (!!automationDraft || !!context);
   return (
     <DecisionDialog title="Keep your changes?" onClose={stay} pending={saving}>
       <DecisionDialogDescription>
