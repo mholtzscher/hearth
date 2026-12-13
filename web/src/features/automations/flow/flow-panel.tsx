@@ -115,11 +115,11 @@ const useEditorContext = (
     resources: {
       entities: [...facts.entities],
     },
+    commit,
     apply: (path, raw) => {
       commit((doc) => {
-        // A field applies its own value at the root; anything narrower replaces
-        // a part, and would orphan a held-back field inside it.
-        if (path.length > 0 && heldInside(latest.current, path)) {
+        // Replacing a part would orphan any held-back field inside it.
+        if (heldInside(latest.current, path)) {
           throw new Error(
             "Fix or reset the highlighted field before changing what holds it."
           );

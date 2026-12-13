@@ -5,7 +5,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { Entity } from "../../api/types";
@@ -16,6 +16,7 @@ import {
   readAutomationDocument,
   sequenceDocument,
 } from "./document";
+import { useFlowHistory } from "./flow/use-flow-history";
 
 const light = {
   id: "ent_light",
@@ -26,9 +27,8 @@ const light = {
 
 /** The Condition editor on a document's Only if, as the flow's panel hosts it. */
 const Harness = ({ source }: { source: string }) => {
-  const [document, setDocument] = useState(() =>
-    readAutomationDocument(source)
-  );
+  const initial = useMemo(() => readAutomationDocument(source), [source]);
+  const { document, commit } = useFlowHistory(initial, undefined);
   const [invalidFields, setInvalidFields] = useState<Record<string, string>>(
     {}
   );
@@ -37,10 +37,11 @@ const Harness = ({ source }: { source: string }) => {
     resources: {
       entities: [light],
     },
+    commit,
     apply: (path, raw) =>
-      setDocument((current) => editAutomationDocument(current, path, raw)),
+      commit((current) => editAutomationDocument(current, path, raw)),
     sequence: (path, update) =>
-      setDocument((current) => sequenceDocument(current, path, update)),
+      commit((current) => sequenceDocument(current, path, update)),
     invalid: invalidFields,
     setInvalid: (key, value) =>
       setInvalidFields((previous) =>
@@ -104,13 +105,45 @@ describe("Condition editor", () => {
       fireEvent.click(await screen.findByRole("option", { name }));
     };
     await changeKind("All");
-    let doc = JSON.parse(source());
-    expect(doc.conditions.kind).toBe("all");
-    expect(doc.conditions.children[0].entity_id).toBe("ent_light");
+    fireEvent.click(screen.getByRole("button", { name: "Add Condition" }));
+    const group = JSON.parse(source()).conditions;
+    expect(group).toMatchObject({
+      id: "state",
+      kind: "all",
+      children: [
+        {
+          id: "condition_child_1",
+          kind: "entity_state",
+          entity_id: "ent_light",
+        },
+        {
+          id: "condition_1",
+          kind: "entity_state",
+          entity_id: "ent_light",
+          operand: true,
+        },
+      ],
+    });
     await changeKind("None (not any)");
-    doc = JSON.parse(source());
-    expect(doc.conditions.kind).toBe("not");
-    expect(doc.conditions.child.kind).toBe("any");
+    expect(JSON.parse(source()).conditions).toStrictEqual({
+      id: "state",
+      kind: "not",
+      child: { id: "condition_group_1", kind: "any", children: group.children },
+    });
+    await changeKind("Any");
+    const anyGroup = JSON.parse(source()).conditions;
+    await changeKind("All");
+    const allGroup = JSON.parse(source()).conditions;
+    expect([anyGroup, allGroup]).toStrictEqual([
+      { ...group, kind: "any" },
+      group,
+    ]);
+    await changeKind("Not");
+    expect(JSON.parse(source()).conditions).toStrictEqual({
+      id: "state",
+      kind: "not",
+      child: { ...group, id: "condition_child_2" },
+    });
     expect(source()).toContain('"operand":9007199254740993');
   });
 });
