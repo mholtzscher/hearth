@@ -8,7 +8,16 @@ import type { AutomationReferences } from "../automation-references";
 import type { AutomationDocument } from "../document";
 import { getOperationParametersSchema } from "../operation-parameters";
 import { collection } from "../resources";
-import type { FlowFacts } from "./flow-words";
+
+/** Core data the canvas uses to label references and offer valid Operations. */
+export interface FlowFacts {
+  entities: readonly Entity[];
+  devices: readonly Device[];
+  destinations: readonly { id: string; name: string }[];
+  automations: readonly { id: string; name: string }[];
+  /** Whether the Automations list arrived, so an absent child is missing. */
+  automationsLoaded: boolean;
+}
 
 const noFacts: FlowFacts = {
   entities: [],

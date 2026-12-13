@@ -19,7 +19,7 @@ import {
   unsafeNumber,
 } from "../plain-wording";
 import type { Description, Phrase, PlainFacts } from "../plain-wording";
-import type { FlowFacts } from "./flow-words";
+import type { FlowFacts } from "./flow-facts";
 
 export interface FlowSummary {
   subject: string;
@@ -84,6 +84,7 @@ const reading = (entity: Entity | undefined, pointer: string) => {
   return `${field.charAt(0).toUpperCase()}${field.slice(1)} · ${pointer}`;
 };
 
+/** Plain household wording from the read view, with a terse exact fallback. */
 export const flowSummaries = (facts: FlowFacts) => {
   const plain: PlainFacts = {
     entity: (id) => facts.entities.find((item) => item.id === id),
@@ -233,5 +234,7 @@ export const flowSummaries = (facts: FlowFacts) => {
     }
   };
 
-  return { triggerCard, conditionCard, stepCard, step: stepTitle };
+  return { facts, triggerCard, conditionCard, stepCard, step: stepTitle };
 };
+
+export type FlowWords = ReturnType<typeof flowSummaries>;

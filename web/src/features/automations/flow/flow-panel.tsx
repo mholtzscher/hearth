@@ -39,6 +39,7 @@ import {
 } from "./flow-edits";
 import type { EditContext } from "./flow-edits";
 import { commandable, operationsOf } from "./flow-facts";
+import type { FlowFacts } from "./flow-facts";
 import {
   DurationInput,
   Field,
@@ -47,10 +48,9 @@ import {
   SourceEditor,
 } from "./flow-fields";
 import type { FlowNodeData } from "./flow-model";
-import { kindLabel } from "./flow-parts";
+import { kindLabel, useFlowWords } from "./flow-parts";
 import type { FlowRunNode } from "./flow-run";
-import { useFlowWords } from "./flow-words";
-import type { FlowFacts, FlowSummary } from "./flow-words";
+import type { FlowSummary, FlowWords } from "./flow-summaries";
 import type { Commit } from "./use-flow-history";
 
 /** Whether a held-back field's path lies inside `path`; field keys are JSON paths. */
@@ -436,7 +436,7 @@ const summaryTitle = ({ subject, detail }: FlowSummary) =>
 /** What a card's panel is called: its kind, and what it does. */
 export const panelTitle = (
   data: FlowNodeData,
-  words: ReturnType<typeof useFlowWords>,
+  words: FlowWords,
   triggers: AutomationDocument["definition"]["triggers"]
 ): { label: string; title: string } => {
   switch (data.kind) {

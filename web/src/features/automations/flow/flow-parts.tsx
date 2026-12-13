@@ -38,8 +38,7 @@ import type { NewStepKind } from "./flow-edits";
 import { DurationInput, LazyInput } from "./flow-fields";
 import type { FlowNodeData, InsertPoint } from "./flow-model";
 import type { FlowRun, FlowRunNode } from "./flow-run";
-import { useFlowWords } from "./flow-words";
-import type { FlowSummary } from "./flow-words";
+import type { FlowSummary, FlowWords } from "./flow-summaries";
 import type { Commit } from "./use-flow-history";
 
 export interface ChoiceLane {
@@ -92,6 +91,16 @@ const readOnly: FlowActions = {
 };
 
 export const FlowActionsContext = createContext<FlowActions>(readOnly);
+
+export const FlowWordsContext = createContext<FlowWords | null>(null);
+
+export const useFlowWords = () => {
+  const words = useContext(FlowWordsContext);
+  if (!words) {
+    throw new Error("FlowWordsContext is missing");
+  }
+  return words;
+};
 
 /** The Run drawn on the canvas, if any. */
 export const FlowRunContext = createContext<FlowRun | undefined>(undefined);

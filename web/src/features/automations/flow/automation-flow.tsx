@@ -28,6 +28,7 @@ import { FlowChrome } from "./flow-chrome";
 import { canStart, deleteStep, insertStep, within } from "./flow-edits";
 import type { EditContext, NewStepKind } from "./flow-edits";
 import { commandStart, flowReferences, useFlowFacts } from "./flow-facts";
+import type { FlowFacts } from "./flow-facts";
 import { describeFlow, startNodeId } from "./flow-model";
 import type { FlowEdgeModel, FlowNodeData, InsertPoint } from "./flow-model";
 import { FlowPanel, panelTitle } from "./flow-panel";
@@ -35,14 +36,15 @@ import { FlowPanelHost } from "./flow-panel-host";
 import {
   FlowActionsContext,
   FlowRunContext,
+  FlowWordsContext,
   edgeTypes,
   nodeTypes,
 } from "./flow-parts";
 import type { ChoiceLane, FlowActions, FlowEdge, FlowNode } from "./flow-parts";
 import { describeFlowRun } from "./flow-run";
 import type { FlowRun } from "./flow-run";
-import { FlowWordsContext, flowWords } from "./flow-words";
-import type { FlowFacts, FlowWords } from "./flow-words";
+import { flowSummaries } from "./flow-summaries";
+import type { FlowWords } from "./flow-summaries";
 import { pathOf, useFlowDrag } from "./use-flow-drag";
 import { useFlowHistory } from "./use-flow-history";
 import { useFlowKeys } from "./use-flow-keys";
@@ -257,7 +259,7 @@ const FlowCanvas = ({
   const history = useFlowHistory(initial, onChange, frozen);
   const { document, commit } = history;
   const [chosen, setChosen] = useState<string | null>(null);
-  const words = useMemo(() => flowWords(facts), [facts]);
+  const words = useMemo(() => flowSummaries(facts), [facts]);
   const editContext = useMemo(() => editContextOf(facts), [facts]);
 
   const model = useMemo(

@@ -11,9 +11,9 @@ import type {
   AutomationObservationTrigger,
   AutomationStateCondition,
 } from "../../../api/types";
+import type { FlowFacts } from "./flow-facts";
 import { panelTitle } from "./flow-panel";
-import { flowWords } from "./flow-words";
-import type { FlowFacts } from "./flow-words";
+import { flowSummaries } from "./flow-summaries";
 
 const facts: FlowFacts = {
   entities: [
@@ -35,7 +35,7 @@ const facts: FlowFacts = {
   automations: [{ id: "close", name: "Close the house" }],
   automationsLoaded: true,
 };
-const words = flowWords(facts);
+const words = flowSummaries(facts);
 const comparison = (
   operator: AutomationComparison["operator"],
   operand: unknown,
@@ -254,7 +254,7 @@ describe("flow conditions", () => {
   });
 
   it("uses a device name to distinguish identically named entities", () => {
-    const duplicate = flowWords({
+    const duplicate = flowSummaries({
       ...facts,
       entities: [
         { ...facts.entities[0], device_id: "lamp" },
@@ -342,7 +342,7 @@ describe("actions and data", () => {
       title: "Skip to the next track on Speaker",
     },
   ])("keeps the preposition in the $operation sentence only", (example) => {
-    const media = flowWords({
+    const media = flowSummaries({
       ...facts,
       entities: [
         fixtureEntity(1, {
@@ -367,7 +367,7 @@ describe("actions and data", () => {
   });
 
   it("qualifies duplicate destinations in both the card and sentence", () => {
-    const duplicate = flowWords({
+    const duplicate = flowSummaries({
       ...facts,
       destinations: [...facts.destinations, { id: "other", name: "Family" }],
     });
