@@ -126,7 +126,21 @@ export const ExpandedCanvas: ApplicationStory = {
   play: async (context) => {
     const { canvas, userEvent } = context;
     await canvas.findByRole("heading", { name: "Morning overview" });
-    const { expand } = await expandCanvas(context);
+    const { expand, expanded } = await expandCanvas(context);
+    const view = within(expanded);
+    const edit = view.getByRole("button", { name: "Edit" });
+    const temperatures = await view.findByRole("article", {
+      name: "Temperatures",
+    });
+    const source = await within(temperatures).findByRole("button", {
+      name: "Source",
+    });
+    await userEvent.tab();
+    await expect(edit).toHaveFocus();
+    await userEvent.tab({ shift: true });
+    await expect(source).toHaveFocus();
+    await userEvent.tab();
+    await expect(edit).toHaveFocus();
     await collapseCanvas(context, expand);
     await userEvent.click(expand);
     await expect(
