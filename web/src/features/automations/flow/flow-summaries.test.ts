@@ -6,9 +6,12 @@ import { parseAutomationResponse } from "../../../api/automation-json";
 import type {
   AutomationBranchCondition,
   AutomationComparison,
+  AutomationCondition,
+  AutomationIfStep,
   AutomationObservationTrigger,
   AutomationStateCondition,
 } from "../../../api/types";
+import { panelTitle } from "./flow-panel";
 import { flowWords } from "./flow-words";
 import type { FlowFacts } from "./flow-words";
 
@@ -170,16 +173,61 @@ describe("flow conditions", () => {
     max_age_seconds: 60,
   };
 
+  it("preserves literal spaces in code and exact operands alongside units", () => {
+    const { definition } = parseAutomationResponse<{
+      definition: { steps: AutomationIfStep[] };
+    }>(`{"definition":{"steps":[{"id":"check","kind":"if","then":[],"conditions":{
+      "kind":"all","id":"group","children":[
+        {"kind":"expression","id":"name","expr":"vars.name == \\"A\u00A0B\\""},
+        {"kind":"entity_state","id":"label","entity_id":"deck","value_pointer":"/name","operator":"eq","operand":"A\u00A0B"},
+        {"kind":"entity_state","id":"warm","entity_id":"temp","value_pointer":"","operator":"gt","operand":25000}
+      ]
+    }}]}}`);
+    const [step] = definition.steps;
+    const group = step.conditions;
+    if (group.kind !== "all") {
+      throw new Error("Expected a group");
+    }
+    const [expression, operand] = group.children;
+    const inspect = (conditions: AutomationBranchCondition) =>
+      panelTitle(
+        { kind: "check", path: ["steps", 0], step: { ...step, conditions } },
+        words,
+        []
+      ).title;
+    const expr = 'vars.name == "A\u00A0B"';
+    expect(words.conditionCard(expression, [], [])).toStrictEqual({
+      subject: expr,
+      code: true,
+    });
+    expect(inspect(expression)).toBe(expr);
+    expect(words.conditionCard(operand, [], []).detail).toBe(
+      '/name = "A\u00A0B"'
+    );
+    const expected =
+      'all of these: vars.name == "A\u00A0B"; Deck /name = "A\u00A0B"; Bedroom temperature is above 25 °C';
+    expect(words.conditionCard(group, [], []).subject).toBe(expected);
+    expect(inspect(group)).toBe(expected);
+  });
+
   it("keeps only the non-round-tripping leaf exact", () => {
     const { definition } = parseAutomationResponse<{
-      definition: { conditions: AutomationBranchCondition };
+      definition: { conditions: AutomationCondition };
     }>(`{"definition":{"steps":[],"conditions":{"kind":"all","children":[
       {"kind":"entity_state","entity_id":"deck","value_pointer":"","operator":"eq","operand":true},
       {"kind":"entity_state","entity_id":"temp","value_pointer":"","operator":"gt","operand":1.0000000000000001}
     ]}}}`);
-    expect(words.conditionCard(definition.conditions, [], []).subject).toBe(
-      "Deck is on and Bedroom temperature value > 1.0000000000000001"
-    );
+    const expected =
+      "Deck is on and Bedroom temperature value > 1.0000000000000001";
+    const condition = definition.conditions;
+    expect(words.conditionCard(condition, [], []).subject).toBe(expected);
+    expect(
+      panelTitle(
+        { kind: "admission", condition, path: ["conditions"] },
+        words,
+        []
+      ).title
+    ).toBe(expected);
   });
 
   it("retains freshness and grouped trigger references", () => {
@@ -224,6 +272,13 @@ describe("flow conditions", () => {
     });
     expect(duplicate.conditionCard(state, [], []).subject).toBe("Deck (Lamp)");
     expect(duplicate.triggerCard(on).subject).toBe("Deck (Lamp)");
+    expect(
+      panelTitle(
+        { kind: "admission", condition: state, path: ["conditions"] },
+        duplicate,
+        []
+      ).title
+    ).toBe("Deck (Lamp) is on (reading at most 1 minute old)");
   });
 });
 
@@ -271,6 +326,60 @@ describe("actions and data", () => {
       code: true,
       detail: "Unknown entity · set",
     });
+  });
+
+  it.each([
+    {
+      operation: "set_volume",
+      parameters: { percent: 35 },
+      detail: "Set volume to 35 %",
+      title: "Set the volume of Speaker to 35 %",
+    },
+    {
+      operation: "next_track",
+      parameters: {},
+      detail: "Skip to the next track",
+      title: "Skip to the next track on Speaker",
+    },
+  ])("keeps the preposition in the $operation sentence only", (example) => {
+    const media = flowWords({
+      ...facts,
+      entities: [
+        fixtureEntity(1, {
+          id: "speaker",
+          name: "Speaker",
+          type: "hearth.mediaplayer/v1",
+        }),
+      ],
+    });
+    const command = {
+      kind: "command" as const,
+      id: "play",
+      entity_id: "speaker",
+      operation: example.operation,
+      parameters: example.parameters,
+    };
+    expect(media.stepCard(command)).toStrictEqual({
+      subject: "Speaker",
+      detail: example.detail,
+    });
+    expect(media.step(command)).toBe(example.title);
+  });
+
+  it("qualifies duplicate destinations in both the card and sentence", () => {
+    const duplicate = flowWords({
+      ...facts,
+      destinations: [...facts.destinations, { id: "other", name: "Family" }],
+    });
+    const notify = {
+      id: "notify",
+      kind: "notification" as const,
+      destination_id: "family",
+      title: "Lights",
+      message: "Still on",
+    };
+    expect(duplicate.stepCard(notify).subject).toBe("Family (family)");
+    expect(duplicate.step(notify)).toBe("Tell Family (family): “Still on”");
   });
 
   it("shows the duration, destination and child completion policy", () => {

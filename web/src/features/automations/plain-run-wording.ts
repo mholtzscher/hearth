@@ -768,7 +768,8 @@ export const phraseText = (
   phrase
     .map((part) => {
       if (typeof part === "string") {
-        return part;
+        // Normalize generated unit spacing, never code or literal data.
+        return part.replaceAll("\u00A0", " ");
       }
       if ("entity" in part) {
         return entityLabel(part.entity) ?? part.entity;
@@ -789,8 +790,7 @@ export const phraseText = (
         ? part.exactCondition.id
         : part.exactTrigger.id;
     })
-    .join("")
-    .replaceAll("\u00A0", " ");
+    .join("");
 
 export interface RunSummaryFacts {
   entry: AutomationHistoryEntry;

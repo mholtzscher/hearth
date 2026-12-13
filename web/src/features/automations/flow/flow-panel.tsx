@@ -451,7 +451,9 @@ export const panelTitle = (
     case "admission": {
       return {
         label: "Only if",
-        title: words.condition(data.condition, data.path, triggers),
+        title: summaryTitle(
+          words.conditionCard(data.condition, data.path, triggers)
+        ),
       };
     }
     case "step": {
@@ -461,10 +463,12 @@ export const panelTitle = (
       return data.step.kind === "if"
         ? {
             label: "Check",
-            title: words.condition(
-              data.step.conditions,
-              [...data.path, "conditions"],
-              triggers
+            title: summaryTitle(
+              words.conditionCard(
+                data.step.conditions,
+                [...data.path, "conditions"],
+                triggers
+              )
             ),
           }
         : { label: "Choose", title: "Do the first of these that applies" };
