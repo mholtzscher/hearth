@@ -343,6 +343,75 @@ describe(ConversationSession, () => {
       expect(conversation.getSnapshot().items.at(-1)?.text).toBe("Two.");
     });
 
+    it("delays foreground recovery after a buffered event without requiring another visibility change", async () => {
+      vi.useFakeTimers();
+      let stream!: ReadableStreamDefaultController<Uint8Array>;
+      let sends = 0;
+      let reads = 0;
+      vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
+        if (String(input).endsWith("/messages/stream")) {
+          sends += 1;
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                stream = controller;
+              },
+            })
+          );
+        }
+        reads += 1;
+        if (reads === 1) {
+          return json({ messages: [] });
+        }
+        return json(
+          reads === 2
+            ? { messages: [userRow("Status?")], turn: running }
+            : { messages: [userRow("Status?"), replyRow("All good.")] }
+        );
+      });
+      const { conversation, settled } = session();
+      await conversation.load();
+      const sending = conversation.send("Status?", options);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(FOLLOW_INTERVAL_MS);
+      expect(conversation.getSnapshot().optimistic?.text).toBe("Status?");
+
+      const encoder = new TextEncoder();
+      stream.enqueue(encoder.encode('data: {"type":"turn.started"}\n\n'));
+      await vi.advanceTimersByTimeAsync(0);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(FOLLOW_INTERVAL_MS / 2);
+      stream.enqueue(
+        encoder.encode(
+          'data: {"type":"tool.started","call_id":"1","name":"status"}\n\n'
+        )
+      );
+      await vi.advanceTimersByTimeAsync(FOLLOW_INTERVAL_MS / 2);
+      expect(reads).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(FOLLOW_INTERVAL_MS / 2);
+      expect(conversation.getSnapshot().following).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(FOLLOW_INTERVAL_MS);
+      await sending;
+
+      stream.enqueue(
+        encoder.encode('data: {"type":"turn.failed","error":"Late"}\n\n')
+      );
+      stream.close();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(conversation.getSnapshot()).toMatchObject({
+        busy: false,
+        live: null,
+        failedPrompt: "",
+        error: "",
+        items: [{ text: "Status?" }, { text: "All good." }],
+      });
+      expect({ sends, completions: settled.mock.calls.length }).toStrictEqual({
+        sends: 1,
+        completions: 1,
+      });
+    });
+
     it("stops following when disposed without settling", async () => {
       vi.useFakeTimers();
       const reads = scriptHistory([

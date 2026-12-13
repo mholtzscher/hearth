@@ -32,6 +32,50 @@ const read = async (page: Page, path: string) => {
   return response.json();
 };
 
+const checkInstall = async (page: Page) => {
+  const href = await page.locator('link[rel="manifest"]').getAttribute("href");
+  assert.ok(href, "Missing manifest link");
+  const manifest = await read(page, new URL(href, page.url()).href);
+  assert.equal(manifest.display, "standalone");
+  assert.equal(manifest.start_url, "/");
+
+  await page
+    .locator('link[rel="apple-touch-icon"]')
+    .evaluate(async (link: HTMLLinkElement) => {
+      const icon = new Image();
+      icon.src = link.href;
+      await icon.decode();
+    });
+};
+
+const checkLandscape = async (page: Page) => {
+  const portrait = page.viewportSize();
+  assert.ok(portrait);
+  const { height: width, width: height } = portrait;
+  const insets = { left: 47, right: 47 };
+  const session = await page.context().newCDPSession(page);
+  try {
+    await session.send("Emulation.setSafeAreaInsetsOverride", { insets });
+    await page.setViewportSize({ width, height });
+    const nav = page.getByRole("navigation", { name: "Main navigation" });
+    await nav.waitFor();
+    await Promise.all(
+      [nav, page.getByRole("main")].map(async (region) => {
+        const box = await region.boundingBox();
+        assert.ok(box, `Missing ${region}`);
+        assert.ok(
+          box.x >= insets.left && box.x + box.width <= width - insets.right,
+          `${region} outside landscape safe area: ${JSON.stringify(box)}`
+        );
+      })
+    );
+  } finally {
+    await session.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
+    await session.detach();
+    await page.setViewportSize(portrait);
+  }
+};
+
 const checkPhoneNavigation = async (page: Page) => {
   await page.goto("/#/obsolete/bookmark");
   await page.getByRole("alert").filter({ hasText: "Page not found" }).waitFor();
@@ -191,6 +235,8 @@ try {
     page.setDefaultTimeout(15_000);
     try {
       await checkPhoneNavigation(page);
+      await checkInstall(page);
+      await checkLandscape(page);
       await page.goto("about:blank");
       await page.setViewportSize({ width: 1280, height: 800 });
       await checkDashboard(page);

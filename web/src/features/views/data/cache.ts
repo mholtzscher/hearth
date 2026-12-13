@@ -13,6 +13,7 @@ interface Entry {
   snapshot: ReadSnapshot;
   listeners: Set<() => void>;
   controller?: AbortController;
+  backgrounded?: boolean;
   requestedTo?: number;
   pendingTo?: Date;
   /** refreshState asked for a read while one was in flight; one more read follows it. */
@@ -168,6 +169,9 @@ export class ReadCache {
       this.schedule();
     } else {
       this.clearTimers();
+      for (const entry of this.entries.values()) {
+        entry.backgrounded = Boolean(entry.controller);
+      }
     }
   };
   private start(): void {
@@ -238,6 +242,14 @@ export class ReadCache {
     if (!forced && !visible()) {
       return;
     }
+    // A suspended read may never settle. The new read also covers any
+    // queued Command refresh, whose waiters stay attached to the entry.
+    if (entry.backgrounded && visible()) {
+      entry.controller?.abort();
+      entry.controller = undefined;
+      entry.pendingTo = undefined;
+      entry.followUp = false;
+    }
     if (entry.controller) {
       if (
         entry.request.kind === "series" &&
@@ -248,6 +260,7 @@ export class ReadCache {
       return;
     }
     const controller = new AbortController();
+    entry.backgrounded = !visible();
     entry.controller = controller;
     entry.requestedTo = to.getTime();
     try {
@@ -264,8 +277,8 @@ export class ReadCache {
         };
       }
     } finally {
-      entry.controller = undefined;
       if (!controller.signal.aborted) {
+        entry.controller = undefined;
         for (const listener of entry.listeners) {
           listener();
         }

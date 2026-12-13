@@ -3,6 +3,7 @@ import type {
   ConversationHistory,
   QuestionAnswer,
   SelectedContext,
+  TurnEvent,
   TurnState,
 } from "../../api/agent";
 import { ApiError } from "../../api/client";
@@ -49,6 +50,62 @@ const turnBase = (context: SelectedContext | undefined) => {
 
 /** How often a page re-reads history while Core runs a turn it is not streaming. */
 export const FOLLOW_INTERVAL_MS = 2000;
+
+/**
+ * Core emits turn.started after storing the prompt. From then on, a stream
+ * silent for one follow interval on foreground can safely yield to history.
+ * Race the reader since a suspended fetch may never report its disconnect.
+ */
+const streamUntilSuspended = async (
+  id: string,
+  prompt: string,
+  { context, answer }: SendOptions,
+  onEvent: (event: TurnEvent) => void,
+  signal: AbortSignal
+) => {
+  const transport = new AbortController();
+  const suspended = Promise.withResolvers<undefined>();
+  const suspend = () => {
+    suspended.resolve(undefined);
+    transport.abort();
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const resetWatchdog = () => {
+    clearTimeout(timer);
+    timer =
+      document.visibilityState === "visible"
+        ? setTimeout(suspend, FOLLOW_INTERVAL_MS)
+        : undefined;
+  };
+  const stopWatching = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    document.removeEventListener("visibilitychange", resetWatchdog);
+  };
+  const receive = (event: TurnEvent) => {
+    if (signal.aborted || transport.signal.aborted) {
+      return;
+    }
+    if (event.type === "turn.started") {
+      document.addEventListener("visibilitychange", resetWatchdog);
+    } else if (event.type === "turn.finished" || event.type === "turn.failed") {
+      stopWatching();
+    } else if (timer !== undefined) {
+      resetWatchdog();
+    }
+    onEvent(event);
+  };
+  signal.addEventListener("abort", suspend);
+  try {
+    await Promise.race([
+      streamTurn(id, prompt, context, receive, transport.signal, answer),
+      suspended.promise,
+    ]);
+  } finally {
+    stopWatching();
+    signal.removeEventListener("abort", suspend);
+  }
+};
 
 const lastUser = (items: ConversationItem[]) =>
   items.findLast((item) => item.role === "user");
@@ -552,14 +609,11 @@ export class ConversationSession {
       }
       const scope = `${id}:${crypto.randomUUID()}`;
       streaming = true;
-      await streamTurn(
+      await streamUntilSuspended(
         id,
         prompt,
-        context,
+        options,
         (event) => {
-          if (controller.signal.aborted) {
-            return;
-          }
           live = reduceTurn(live, event, scope, base);
           this.update({ live });
           if (
@@ -571,8 +625,7 @@ export class ConversationSession {
             this.present({ artifact: event.artifact, base }, draftVersion);
           }
         },
-        controller.signal,
-        answer
+        controller.signal
       );
       if (controller.signal.aborted) {
         return;
