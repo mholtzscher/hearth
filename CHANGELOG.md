@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.39.0](https://github.com/mholtzscher/hearth/compare/v0.38.0...v0.39.0) (2026-12-13)
+
+
+### Features
+
+* **web:** adopt UI SDK for segments, question options and brightness ([#588](https://github.com/mholtzscher/hearth/issues/588)) ([bacb13a](https://github.com/mholtzscher/hearth/commit/bacb13a3f168c6a8adcf306883a5a46869092e70))
+* **web:** isolate Core reads and recover failed routes without losing drafts ([#585](https://github.com/mholtzscher/hearth/issues/585)) ([b0fbeee](https://github.com/mholtzscher/hearth/commit/b0fbeee4fe173252b65c93dff465df38378b333e))
+* **web:** migrate the dashboard to UI SDK and remove Radix ([#593](https://github.com/mholtzscher/hearth/issues/593)) ([b25ca79](https://github.com/mholtzscher/hearth/commit/b25ca79f4ff50cd70df4e3d183d0c1099d270af2))
+
+
+### Bug Fixes
+
+* report the release version instead of a hard-coded 0.1.0 ([#568](https://github.com/mholtzscher/hearth/issues/568)) ([599c33c](https://github.com/mholtzscher/hearth/commit/599c33c6650dad7ce43113a8a22cee1c2228bd36)), closes [#562](https://github.com/mholtzscher/hearth/issues/562)
+
 ## [0.38.0](https://github.com/mholtzscher/hearth/compare/v0.37.0...v0.38.0) (2026-12-11)
 
 
