@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, waitFor, within } from "storybook/test";
+import { expect, fireEvent, waitFor, within } from "storybook/test";
 
 import { entityId } from "../../../../../.storybook/fixtures";
 import { entityScenario } from "../../../../../.storybook/msw-handlers";
@@ -386,11 +386,36 @@ export const ReadABand: Story = {
         const tip = await tooltipBox("Hazardous");
         await expect(Math.abs(tip.right - box.right)).toBeLessThan(1);
       });
-      await userEvent.pointer({ target: card, keys: "[TouchA>]" });
+      await expect(bar).toHaveFocus();
+      const firstBand = bar.querySelector('[data-slot="gauge-band"]');
+      if (!firstBand) {
+        throw new Error("Expected a gauge band");
+      }
+      const tapFirst = () =>
+        userEvent.pointer({
+          target: firstBand,
+          keys: "[TouchA]",
+          coords: { clientX: box.left + 4, clientY: box.top + 4 },
+        });
+      await tapFirst();
+      await waitFor(() => tooltipBox("Good"));
+      // Keep focus and hover in place so only outside dismissal can close it.
+      const touch = { pointerType: "touch", pointerId: 2, isPrimary: true };
+      await expect(bar).toHaveFocus();
+      await fireEvent.pointerDown(card, touch);
+      await tooltipBox("Good");
+      await fireEvent.pointerUp(card, touch);
+      await fireEvent.click(card);
+      await expect(bar).toHaveFocus();
       await waitFor(() =>
         expect(body.getByRole("status")).toBeEmptyDOMElement()
       );
-      await userEvent.pointer("[/TouchA]");
+      await tapFirst();
+      await waitFor(() => tooltipBox("Good"));
+      await fireEvent.scroll(card);
+      await waitFor(() =>
+        expect(body.getByRole("status")).toBeEmptyDOMElement()
+      );
     });
   },
 };

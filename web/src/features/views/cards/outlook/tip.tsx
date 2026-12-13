@@ -1,6 +1,8 @@
 import { Tooltip, TooltipContent } from "@ui-sdk/react/tooltip";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { ReactNode } from "react";
+
+import { useProbeDismissal } from "../use-probe-dismissal";
 
 interface Shown {
   owner: HTMLElement;
@@ -12,24 +14,8 @@ export const useTip = () => {
   const [shown, setShown] = useState<Shown>();
   const open = shown !== undefined;
   const owner = shown?.owner;
-  useEffect(() => {
-    if (!owner) {
-      return;
-    }
-    const close = () => setShown(undefined);
-    const outside = (event: Event) => {
-      if (!owner.contains(event.target as Node)) {
-        close();
-      }
-    };
-    // A touch reading has no pointer leave; dismiss it before the next tap ends.
-    document.addEventListener("pointerdown", outside);
-    window.addEventListener("scroll", close, true);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      window.removeEventListener("scroll", close, true);
-    };
-  }, [owner]);
+  const hide = () => setShown(undefined);
+  const onOpenChange = useProbeDismissal(owner, hide);
   const show = (element: HTMLElement, content: ReactNode) => {
     const box = element.getBoundingClientRect();
     setShown({
@@ -38,16 +24,8 @@ export const useTip = () => {
       content,
     });
   };
-  const hide = () => setShown(undefined);
   const tip = (
-    <Tooltip
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) {
-          hide();
-        }
-      }}
-    >
+    <Tooltip open={open} onOpenChange={onOpenChange}>
       <TooltipContent
         anchor={owner}
         side="bottom"

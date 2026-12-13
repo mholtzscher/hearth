@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, waitFor } from "storybook/test";
+import { expect, fireEvent, waitFor, within } from "storybook/test";
 
 import {
   allergyOutlookSeries,
@@ -109,11 +109,12 @@ type Story = StoryObj<typeof meta>;
 const marks = (canvasElement: HTMLElement) =>
   canvasElement.querySelectorAll('[data-slot="outlook-mark"][data-marked]');
 
+const tooltip = (owner: HTMLElement) =>
+  owner.ownerDocument.querySelector('[data-slot="outlook-tooltip"]');
+
 const expectProbe = async (owner: HTMLElement, text: string) => {
   await waitFor(async () => {
-    const tip = owner.ownerDocument.querySelector(
-      '[data-slot="outlook-tooltip"]'
-    );
+    const tip = tooltip(owner);
     await expect(tip).toBeVisible();
     await expect(tip).toHaveTextContent(text);
     if (!tip) {
@@ -161,9 +162,7 @@ export const Probe: Story = {
       );
       await userEvent.keyboard("{Escape}");
       await expect(today).toHaveFocus();
-      await expect(
-        card.querySelector('[data-slot="outlook-tooltip"]')
-      ).toBeNull();
+      await expect(tooltip(card)).toBeNull();
       const tree = canvas.getByRole("button", { name: /^Tree Pollen/u });
       await userEvent.hover(tree);
       await expectProbe(tree, "Count 52 /m³");
@@ -171,14 +170,22 @@ export const Probe: Story = {
       const ragweed = canvas.getByRole("button", { name: /^Ragweed Pollen/u });
       await userEvent.pointer({ target: ragweed, keys: "[TouchA]" });
       await expectProbe(ragweed, "Count 210 /m³");
-      await userEvent.pointer({
-        target: canvas.getByRole("tablist"),
-        keys: "[TouchA>]",
-      });
-      await expect(
-        wed.ownerDocument.querySelector('[data-slot="outlook-tooltip"]')
-      ).toBeNull();
-      await userEvent.pointer("[/TouchA]");
+      const label = within(ragweed).getByText("Ragweed Pollen");
+      await userEvent.pointer({ target: label, keys: "[TouchA]" });
+      await expectProbe(ragweed, "Count 210 /m³");
+      await expect(ragweed).toHaveFocus();
+      // Keep focus and hover in place so only outside dismissal can close it.
+      const touch = { pointerType: "touch", pointerId: 2, isPrimary: true };
+      await fireEvent.pointerDown(card, touch);
+      await expectProbe(ragweed, "Count 210 /m³");
+      await fireEvent.pointerUp(card, touch);
+      await fireEvent.click(card);
+      await expect(ragweed).toHaveFocus();
+      await waitFor(() => expect(tooltip(card)).toBeNull());
+      await userEvent.pointer({ target: tree, keys: "[TouchA]" });
+      await expectProbe(tree, "Count 52 /m³");
+      await fireEvent.scroll(card);
+      await waitFor(() => expect(tooltip(card)).toBeNull());
     });
   },
 };
@@ -361,13 +368,11 @@ export const PhoneEightDays: Story = {
  * Escape closes.
  */
 export const Keyboard: Story = {
-  play: async ({ canvas, canvasElement, userEvent }) => {
+  play: async ({ canvas, userEvent }) => {
     const card = await canvas.findByRole("article", {
       name: "Allergy outlook",
     });
     const today = await canvas.findByRole("tab", { name: /^Today/u });
-    const { body } = canvasElement.ownerDocument;
-    const tooltip = () => body.querySelector('[data-slot="outlook-tooltip"]');
     await watchHeight(card, async () => {
       today.focus();
       await userEvent.keyboard("{ArrowRight}");
@@ -399,14 +404,14 @@ export const Keyboard: Story = {
           name: /^Ragweed Pollen ?, Wednesday: Extreme/u,
         })
       ).toHaveFocus();
-      await expect(tooltip()).toHaveTextContent("Level 5 of 5");
-      await expect(tooltip()).toHaveTextContent("Count 930 /m³");
+      await expect(tooltip(card)).toHaveTextContent("Level 5 of 5");
+      await expect(tooltip(card)).toHaveTextContent("Count 930 /m³");
       await expectProbe(
         canvas.getByRole("button", { name: /^Ragweed Pollen/u }),
         "Count 930 /m³"
       );
       await userEvent.keyboard("{Escape}");
-      await expect(tooltip()).toBeNull();
+      await expect(tooltip(card)).toBeNull();
     });
   },
 };

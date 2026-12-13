@@ -1,5 +1,5 @@
 import { Tooltip, TooltipContent } from "@ui-sdk/react/tooltip";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type {
   CSSProperties,
   KeyboardEvent,
@@ -14,6 +14,7 @@ import type { NumericFormat } from "../../bindings/types";
 import { StatusDot } from "../../controls/status-dot";
 import { DataCard } from "../data-card";
 import type { SourceItem } from "../data-card";
+import { useProbeDismissal } from "../use-probe-dismissal";
 import type { DrawnGauge } from "./drawn";
 import { bandIndex, extentWords, position, toneOf } from "./scale";
 import type { GaugeTone } from "./scale";
@@ -393,25 +394,9 @@ export const Probe = ({
   const count = scale?.bands.length ?? 0;
   const format: NumericFormat | undefined = data?.format;
   const probed = reading && reading.index < count ? reading : undefined;
-  const bar = probed?.bar;
-  useEffect(() => {
-    if (!bar) {
-      return;
-    }
-    const close = () => setReading(undefined);
-    const outside = (event: Event) => {
-      if (!bar.contains(event.target as Node)) {
-        close();
-      }
-    };
-    // A touch reading has no pointer leave; dismiss it before the next tap ends.
-    document.addEventListener("pointerdown", outside);
-    window.addEventListener("scroll", close, true);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      window.removeEventListener("scroll", close, true);
-    };
-  }, [bar]);
+  const onOpenChange = useProbeDismissal(probed?.bar, () =>
+    setReading(undefined)
+  );
   if (!scale || !format || !data) {
     return children;
   }
@@ -482,14 +467,7 @@ export const Probe = ({
       <output className="sr-only">
         {band ? [band.words, extent, nowWords].filter(Boolean).join(", ") : ""}
       </output>
-      <Tooltip
-        open={Boolean(band)}
-        onOpenChange={(open) => {
-          if (!open) {
-            setReading(undefined);
-          }
-        }}
-      >
+      <Tooltip open={Boolean(band)} onOpenChange={onOpenChange}>
         <TooltipContent
           {...(probed && readingPlacement(probed, count))}
           side="bottom"
