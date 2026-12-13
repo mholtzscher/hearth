@@ -11,9 +11,11 @@ interface History {
 /**
  * Apply an edit to the current document. The edit throws when its result is
  * invalid; `commit` then keeps the document, records why, and returns false.
+ * Return undefined for a locally held draft to preserve the current error.
+ * Returning the current document is a successful no-op and clears the error.
  */
 export type Commit = (
-  update: (current: AutomationDocument) => AutomationDocument
+  update: (current: AutomationDocument) => AutomationDocument | undefined
 ) => boolean;
 
 /**
@@ -57,6 +59,9 @@ export const useFlowHistory = (
     try {
       const base = present.current;
       const next = update(base);
+      if (next === undefined) {
+        return false;
+      }
       if (next !== base) {
         present.current = next;
         setHistory((current) => ({

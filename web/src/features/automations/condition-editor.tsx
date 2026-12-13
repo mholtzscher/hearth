@@ -6,7 +6,6 @@ import type { AutomationBranchCondition, Entity } from "../../api/types";
 import { Button } from "../../components/button";
 import { Input } from "../../components/input";
 import { Select as Choice } from "../../components/select";
-import { Textarea } from "../../components/textarea";
 import {
   isQuantityField,
   resolveQuantity,
@@ -18,6 +17,7 @@ import {
   newDocumentID,
 } from "./document";
 import type { AutomationDocument } from "./document";
+import type { Commit } from "./flow/use-flow-history";
 
 const field = "grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1 text-label";
 const condition =
@@ -30,6 +30,7 @@ export interface Resources {
 export interface Context {
   document: AutomationDocument;
   resources: Resources;
+  commit: Commit;
   apply: (path: JsonPath, raw: string | undefined) => void;
   sequence: (path: JsonPath, update: (children: string[]) => string[]) => void;
   invalid: Record<string, string>;
@@ -42,13 +43,11 @@ export const Field = ({
   path,
   label,
   raw = false,
-  multiline = false,
 }: {
   ctx: Context;
   path: JsonPath;
   label: string;
   raw?: boolean;
-  multiline?: boolean;
 }) => {
   const controlID = useId();
   const errorID = `${controlID}-error`;
@@ -59,56 +58,45 @@ export const Field = ({
   } catch {
     /* optional value */
   }
+  const draft = ctx.invalid[key];
+  const invalid = draft !== undefined;
   let shown: string;
-  if (ctx.invalid[key] !== undefined) {
-    shown = ctx.invalid[key];
+  if (invalid) {
+    shown = draft;
   } else if (raw) {
     shown = source;
   } else {
     shown = source ? String(JSON.parse(source)) : "";
   }
-  const blockedRootReplacement =
-    path.length === 0 &&
-    Object.keys(ctx.invalid).some((other) => other !== key);
   const update = (value: string) => {
-    if (blockedRootReplacement) {
-      ctx.setInvalid(key, value);
-      return;
-    }
-    try {
-      const next = editAutomationDocument(
-        ctx.document,
-        path,
-        raw ? value : q(value)
-      );
+    ctx.commit((current) => {
+      let next: AutomationDocument;
+      try {
+        next = editAutomationDocument(current, path, raw ? value : q(value));
+      } catch {
+        // Keep incomplete input local, without a history entry or canvas error.
+        ctx.setInvalid(key, value);
+        return;
+      }
       ctx.setInvalid(key, null);
-      ctx.apply([], next.source);
-    } catch {
-      ctx.setInvalid(key, value);
-    }
-  };
-  const props = {
-    id: controlID,
-    value: shown,
-    "aria-invalid": ctx.invalid[key] !== undefined,
-    "aria-describedby": ctx.invalid[key] === undefined ? undefined : errorID,
-    onChange: (
-      event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>
-    ) => update(event.target.value),
+      return next;
+    });
   };
   return (
     <div className={field}>
       <label htmlFor={controlID}>{label}</label>
-      {multiline ? (
-        <Textarea {...props} className="font-mono" rows={4} />
-      ) : (
-        <Input {...props} size="auto" />
-      )}{" "}
-      {ctx.invalid[key] !== undefined && (
+      <Input
+        id={controlID}
+        size="auto"
+        value={shown}
+        aria-invalid={invalid}
+        aria-describedby={invalid ? errorID : undefined}
+        onChange={(event) => update(event.target.value)}
+      />
+      {invalid && (
         <small id={errorID} role="alert" className="text-destructive">
-          {blockedRootReplacement
-            ? "Fix other invalid fields before replacing the complete definition. Your replacement text is retained here."
-            : `This value is invalid for this field${raw ? "; check its JSON and allowed range" : ""}.`}
+          This value is invalid for this field
+          {raw ? "; check its JSON and allowed range" : ""}.
         </small>
       )}
     </div>
@@ -202,14 +190,13 @@ export const StateGuide = ({
     </div>
   );
 };
-const conditionSource = (
+const leafSource = (
   ctx: Context,
-  kind: string,
+  kind: "entity_state" | "expression" | "trigger",
   id: string
 ): string | undefined => {
-  const entity = firstEntity(ctx);
-  const childID = newDocumentID(ctx.document, "condition_child");
   if (kind === "entity_state") {
+    const entity = firstEntity(ctx);
     return entity
       ? q({
           id,
@@ -224,22 +211,8 @@ const conditionSource = (
   if (kind === "expression") {
     return q({ id, kind, expr: "true" });
   }
-  if (kind === "trigger") {
-    return ctx.document.definition.triggers[0]
-      ? q({ id, kind, trigger_ids: [ctx.document.definition.triggers[0].id] })
-      : undefined;
-  }
-  const child = conditionSource(ctx, "entity_state", childID);
-  if (!child) {
-    return undefined;
-  }
-  if (kind === "not") {
-    return `{"id":${q(id)},"kind":"not","child":${child}}`;
-  }
-  if (kind === "none") {
-    return `{"id":${q(id)},"kind":"not","child":{"id":${q(childID)},"kind":"any","children":[${conditionSource(ctx, "entity_state", newDocumentID(ctx.document, "condition_leaf"))}]}}`;
-  }
-  return `{"id":${q(id)},"kind":${q(kind)},"children":[${child}]}`;
+  const [trigger] = ctx.document.definition.triggers;
+  return trigger ? q({ id, kind, trigger_ids: [trigger.id] }) : undefined;
 };
 export const Condition = ({
   ctx,
@@ -312,9 +285,15 @@ export const Condition = ({
       ctx.apply(path, group);
       return;
     }
-    const source = conditionSource(ctx, kind, value.id);
-    if (source) {
-      ctx.apply(path, source);
+    if (
+      kind === "entity_state" ||
+      kind === "expression" ||
+      kind === "trigger"
+    ) {
+      const source = leafSource(ctx, kind, value.id);
+      if (source) {
+        ctx.apply(path, source);
+      }
     }
   };
   return (
@@ -440,7 +419,7 @@ export const Condition = ({
             size="touch"
             className="max-w-full"
             onClick={() => {
-              const source = conditionSource(
+              const source = leafSource(
                 ctx,
                 reached ? "expression" : "entity_state",
                 newDocumentID(ctx.document, "condition")

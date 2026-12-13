@@ -698,10 +698,15 @@ export const NoReplacingAroundAnInvalidField: Story = {
       await canvas.findByRole("combobox", { name: "Condition type" })
     );
     await userEvent.click(await canvas.findByRole("option", { name: "All" }));
-    await expect(
-      await canvas.findByText(/Fix or reset the highlighted field/u)
-    ).toBeVisible();
-    await expect(canvas.getByLabelText(/^Operand/u)).toHaveValue("{");
+    const refusal = await canvas.findByText(
+      /Fix or reset the highlighted field/u
+    );
+    await expect(refusal).toBeVisible();
+    const currentOperand = canvas.getByLabelText(/^Operand/u);
+    await expect(currentOperand).toHaveValue("{");
+    await fireEvent.change(currentOperand, { target: { value: "{x" } });
+    await expect(canvas.getByLabelText(/^Operand/u)).toHaveValue("{x");
+    await expect(refusal).toBeVisible();
     await expect(args.onChange).not.toHaveBeenCalled();
   },
 };
@@ -789,21 +794,41 @@ export const EditStartingVariables: Story = {
 /** Undo starts the open panel over, so text it held back can't keep Save off. */
 export const UndoDropsHeldText: Story = {
   name: "Undo drops held text",
-  args: { onValidityChange: fn() },
+  args: { document: goodnightDocument, onValidityChange: fn() },
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
-    await userEvent.click(await canvas.findByLabelText(/^Only if:/u));
-    await userEvent.click(
-      await canvas.findByRole("combobox", { name: "Comparison" })
-    );
-    await userEvent.click(await canvas.findByRole("option", { name: "ne" }));
+    await userEvent.click(node(canvasElement, "lock-check"));
+    const age = await canvas.findByLabelText(/^Maximum State age/u);
     const operand = canvas.getByLabelText(/^Operand/u);
+    await fireEvent.change(age, { target: { value: "0" } });
     await userEvent.clear(operand);
     await userEvent.type(operand, "{{");
+    await expect(operand).toHaveAttribute("aria-invalid", "true");
+    await expect(canvas.getAllByRole("alert")).toHaveLength(2);
+    await expect(args.onChange).not.toHaveBeenCalled();
+
+    await fireEvent.change(operand, { target: { value: "9007199254740993" } });
     await waitFor(() =>
-      expect(args.onValidityChange).toHaveBeenLastCalledWith(false)
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: expect.stringContaining('"operand": 9007199254740993'),
+        })
+      )
     );
-    await userEvent.click(canvas.getByRole("button", { name: "Undo" }));
+    await expect(operand).not.toHaveAttribute("aria-invalid", "true");
+    await expect(age).toHaveValue("0");
+    await expect(age).toHaveAttribute("aria-invalid", "true");
+    await expect(args.onValidityChange).toHaveBeenLastCalledWith(false);
+
+    const undo = canvas.getByRole("button", { name: "Undo" });
+    await userEvent.click(undo);
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(goodnightDocument)
+    );
+    await expect(undo).toBeDisabled();
+    const restoredAge = canvas.getByLabelText(/^Maximum State age/u);
+    await expect(restoredAge).toHaveValue("30");
+    await expect(restoredAge).not.toHaveAttribute("aria-invalid", "true");
     await waitFor(() =>
       expect(args.onValidityChange).toHaveBeenLastCalledWith(true)
     );
