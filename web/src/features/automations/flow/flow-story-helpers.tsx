@@ -48,18 +48,16 @@ export const node = (canvasElement: HTMLElement, id: string) => {
 export const cards = (canvasElement: HTMLElement) =>
   canvasElement.querySelectorAll('[data-slot="flow-node"]').length;
 
-/** The one line a Run added to a card, or undefined when it added none. */
-export const cardLine = (canvasElement: HTMLElement, id: string) =>
-  node(canvasElement, id)
-    .querySelector('[data-slot="flow-run-line"]')
-    ?.textContent?.replaceAll(" ", " ");
-
-/** Waits until a card's Run line reads `text`. */
-export const findLine = (
+export const expectOutcome = (
   canvasElement: HTMLElement,
   id: string,
-  text: string
-) => waitFor(() => expect(cardLine(canvasElement, id)).toBe(text));
+  outcome: RegExp
+) =>
+  waitFor(() => {
+    const card = node(canvasElement, id);
+    expect(card).toHaveAttribute("data-slot", "flow-node");
+    expect(card).toHaveAccessibleName(outcome);
+  });
 
 export const summary = (canvasElement: HTMLElement) =>
   canvasElement
@@ -86,7 +84,7 @@ export const placed = (canvasElement: HTMLElement) =>
     expect(cards(canvasElement)).toBeGreaterThan(0);
   });
 
-const afterPaint = () => {
+export const afterPaint = () => {
   const frame = Promise.withResolvers<number>();
   requestAnimationFrame(() => requestAnimationFrame(frame.resolve));
   return frame.promise;

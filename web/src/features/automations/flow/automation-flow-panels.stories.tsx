@@ -373,7 +373,9 @@ export const FreshEvidence: Story = {
   render: () => <RefreshingRun />,
   play: async ({ canvas, canvasElement }) => {
     await placed(canvasElement);
-    await canvas.findByText(/^Waiting until /u);
+    await canvas.findByRole("article", {
+      name: /^Wait: 10 minutes, Waiting until 5:06\sAM$/u,
+    });
     try {
       MockDate.set(Date.parse(fixtureNow) + 5000);
       await userEvent.click(node(canvasElement, "settle"));

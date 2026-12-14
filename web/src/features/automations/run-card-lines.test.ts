@@ -105,7 +105,6 @@ const say = (cardLine: CardLine | undefined) =>
       (id) => facts.entity(id)?.name,
       () => "child"
     ),
-    ...(cardLine.pending ? ["pending"] : []),
   ];
 const sayExecution = (
   execution: AutomationStepExecution,
@@ -250,7 +249,7 @@ describe(executionCardLine, () => {
   });
 
   it.each([undefined, garageUp])(
-    "keeps a running wait pending without a delay Step: %j",
+    "reports a running wait without guessing a due time for a missing delay Step: %j",
     (step) => {
       const execution = row({
         step_id: "check",
@@ -258,11 +257,7 @@ describe(executionCardLine, () => {
         phase: "running",
         completed_at: undefined,
       });
-      expect(sayExecution(execution, step)).toStrictEqual([
-        "info",
-        "Running",
-        "pending",
-      ]);
+      expect(sayExecution(execution, step)).toStrictEqual(["info", "Running"]);
     }
   );
 
@@ -288,16 +283,12 @@ describe(executionCardLine, () => {
         phase: "running",
         completed_at: undefined,
       }),
-      [
-        "info",
-        `Waiting until ${runTime("2026-11-09T10:08:00Z", now, zone)}`,
-        "pending",
-      ],
+      ["info", `Waiting until ${runTime("2026-11-09T10:08:00Z", now, zone)}`],
     ],
     [
       "a running Command",
       row({ phase: "running", completed_at: undefined }),
-      ["info", "Running", "pending"],
+      ["info", "Running"],
     ],
     [
       "an unavailable device",

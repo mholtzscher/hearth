@@ -41,13 +41,36 @@ import type { FlowModel } from "./flow-model";
 /** What a drawn Run adds to one card. */
 export interface FlowRunNode {
   state: RunNodeState;
-  /** At most one line of Run evidence. */
-  line?: { tone: CardLine["tone"]; text: string; pending: boolean };
+  /** Evidence for the card's accessible name and border. */
+  line?: { tone: CardLine["tone"]; text: string };
   /** Spoken after the card's words when it has no line: "done", "not reached". */
   outcome: string;
   /** Present for reached cards; the panel shows them. */
   details?: FlowRunDetails;
 }
+
+export const runBorderTone = (
+  run: FlowRunNode | undefined
+): CardLine["tone"] | undefined => {
+  switch (run?.state) {
+    case "done": {
+      return run.line?.tone ?? "ok";
+    }
+    case "failed": {
+      return run.line?.tone ?? "error";
+    }
+    case "running": {
+      return "info";
+    }
+    case "interrupted":
+    case "skipped": {
+      return "warn";
+    }
+    default: {
+      return undefined;
+    }
+  }
+};
 
 export interface FlowRunDetails {
   words: RunWords;
@@ -113,7 +136,6 @@ const lineOf = (
   line && {
     tone: line.tone,
     text: phraseText(line.words, refs.entityLabel, refs.childName),
-    pending: Boolean(line.pending),
   };
 
 /** Only reached cards have details. */
@@ -182,7 +204,7 @@ const startNode = (
   const request = skipRequest(overlay);
   if (request && !late) {
     return node(state, {
-      line: { tone: "neutral", text: request, pending: false },
+      line: { tone: "neutral", text: request },
       details: {
         words: { tone: "neutral", outcome: request },
         times: { started: entryStart(overlay.entry) },
@@ -193,7 +215,7 @@ const startNode = (
   return node(state, {
     line:
       lineOf(ctx.refs, line) ??
-      (trigger ? { tone: "ok", text: "Matched", pending: false } : undefined),
+      (trigger ? { tone: "ok", text: "Matched" } : undefined),
     details: {
       words: late
         ? startSkipWords(late)

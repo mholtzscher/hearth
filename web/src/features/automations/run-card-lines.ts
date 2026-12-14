@@ -18,8 +18,6 @@ import { delayDueAt } from "./run-evidence";
 export interface CardLine {
   tone: RunTone;
   words: Phrase;
-  /** Still awaiting an outcome; drawn with the Pending pattern. */
-  pending?: boolean;
 }
 
 /** Few-word reasons after "Failed: ", from Core's failure codes. */
@@ -46,10 +44,9 @@ const stopReasons: Record<string, string> = {
   executor_fault: "Hearth hit an internal fault",
 };
 
-const line = (tone: RunTone, words: string, pending = false): CardLine => ({
+const line = (tone: RunTone, words: string): CardLine => ({
   tone,
   words: [words],
-  ...(pending ? { pending: true } : {}),
 });
 const failedLine = (reason: string | undefined): CardLine =>
   line("error", reason ? `Failed: ${reason}` : "Failed");
@@ -313,11 +310,10 @@ export const executionCardLine = (
     const due =
       execution.kind === "delay" ? delayDueAt(execution, step) : undefined;
     return due === undefined
-      ? line("info", "Running", true)
+      ? line("info", "Running")
       : line(
           "info",
-          `Waiting until ${runTime(new Date(due).toISOString(), now, zone)}`,
-          true
+          `Waiting until ${runTime(new Date(due).toISOString(), now, zone)}`
         );
   }
   if (

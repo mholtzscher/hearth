@@ -867,8 +867,12 @@ it was.
   The panel opens as a bottom sheet on phones and in canvases measuring less
   than 760px wide. Editable sheets ignore swipes to protect unfinished text.
 
-A drawn Run keeps the configured subject and detail. Add at most one line of
-recorded evidence per card. Use **Command sent · unconfirmed** for a sent
+Drawing or updating a Run keeps each card's size, position, configured subject,
+and detail. Show the outcome on the card's existing single border. Never add
+an inline evidence row or status dot.
+
+Keep the precise evidence in the card's accessible name and inspector.
+Use **Command sent · unconfirmed** for a sent
 Command and **Matching state reported** for a satisfied one. An Adapter can
 report the requested State optimistically after cloud acceptance without
 checking whether the device actually changed.
@@ -880,17 +884,17 @@ If Hearth knows only that a provider accepted a message, say **Message accepted
   assistive technology; each card's accessible name ends with its outcome
   ("Action: Front door, Lock, Command sent · unconfirmed";
   "Wait: 10 minutes, not reached").
-- **A Step that worked** needs no generic success label. Cards the Run never
-  reached have no surface, a dashed outline, and `muted-foreground` text.
-  Cards a running Run has not reached yet look like the plan. A failed,
-  running or stopped card's border takes its tone.
-- **The one line** is a 6px tone dot and a few words, and it wraps rather than
-  truncating: a check's answer with its deciding reading ("Yes · was fully
-  open", "Matched · was 3 °C"), "Running" or "Waiting until 10:06 AM" in `info`
-  with the breathing dot, "Failed: " and a short reason in `error`, a stop or an
-  uncertain outcome in `warn`, or how the Run began ("Started by hand").
+- **Card borders** mix the outcome tone with `gray-4`. Use 45% of the tone for
+  success and neutral outcomes. Use 65% for running or waiting (`info`),
+  failures (`error`), and warnings (`warn`), including stops and uncertain
+  outcomes. The violet selection border takes precedence over the outcome.
+- **Unreached cards** have no surface, a dashed border, and `muted-foreground`
+  text. Cards a running Run has yet to reach look like the plan.
+- **Evidence** includes a check's answer and deciding reading ("Yes · was fully
+  open", "Matched · was 3 °C"), progress ("Running", "Waiting until 10:06 AM"),
+  a short reason after "Failed:", or how the Run began ("Started by hand").
   Attribute a start to a particular **When** only when the record identifies it.
-- **Details** open in the card's panel when a reached card is pressed: the
+- **Details** open in the inspector when a reached card is pressed: the
   outcome, the exact local time, how Hearth knows, any code, and the card
   exactly as configured. Unreached cards open only their configuration.
 - **The summary** above the canvas gives the local start time and outcome.

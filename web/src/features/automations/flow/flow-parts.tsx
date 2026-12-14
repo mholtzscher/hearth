@@ -37,6 +37,7 @@ import { setField } from "./flow-edits";
 import type { NewStepKind } from "./flow-edits";
 import { DurationInput, LazyInput } from "./flow-fields";
 import type { FlowNodeData, InsertPoint } from "./flow-model";
+import { runBorderTone } from "./flow-run";
 import type { FlowRun, FlowRunNode } from "./flow-run";
 import type { FlowSummary, FlowWords } from "./flow-summaries";
 import type { Commit } from "./use-flow-history";
@@ -107,42 +108,6 @@ export const FlowRunContext = createContext<FlowRun | undefined>(undefined);
 
 const useRunNode = (id: string): FlowRunNode | undefined =>
   useContext(FlowRunContext)?.nodes.get(id);
-
-const toneText: Record<string, string> = {
-  ok: "text-gray-9",
-  info: "text-info",
-  neutral: "text-muted-foreground",
-  warn: "text-warning",
-  error: "text-destructive",
-};
-const toneDot: Record<string, string> = {
-  ok: "bg-success",
-  info: "bg-info",
-  neutral: "bg-gray-6",
-  warn: "bg-warning",
-  error: "bg-destructive",
-};
-
-/** The one line a Run adds to a card, with its 6px tone dot. */
-const RunLine = ({ line }: { line: NonNullable<FlowRunNode["line"]> }) => (
-  <p
-    data-slot="flow-run-line"
-    className={cn(
-      "text-caption col-start-2 mt-1 flex items-start gap-1.5",
-      toneText[line.tone]
-    )}
-  >
-    <span
-      aria-hidden
-      className={cn(
-        "mt-[7px] size-1.5 shrink-0 rounded-full",
-        toneDot[line.tone],
-        line.pending && "motion-safe:animate-pulse"
-      )}
-    />
-    <span>{line.text}</span>
-  </p>
-);
 
 export const kindLabel: Record<AutomationStep["kind"], string> = {
   command: "Action",
@@ -258,20 +223,12 @@ const Handles = ({ side }: { side?: "left" | "right" }) => (
   </>
 );
 
-const runBorder: Partial<Record<string, string>> = {
-  failed: "border-destructive/60",
-  running: "border-info/60",
-  interrupted: "border-warning/60",
-};
-
 const cardClass = ({
   dim,
-  state,
   selected,
   dragging,
 }: {
   dim: boolean;
-  state: string | undefined;
   selected: boolean;
   dragging: boolean;
 }) =>
@@ -280,7 +237,11 @@ const cardClass = ({
     dim
       ? "border-gray-4 text-muted-foreground border-dashed bg-transparent"
       : "bg-card border-gray-4",
-    state && runBorder[state],
+    "data-[run-tone=ok]:border-[color-mix(in_srgb,var(--success)_45%,var(--gray-4))]",
+    "data-[run-tone=neutral]:border-[color-mix(in_srgb,var(--gray-7)_45%,var(--gray-4))]",
+    "data-[run-tone=info]:border-[color-mix(in_srgb,var(--info)_65%,var(--gray-4))]",
+    "data-[run-tone=warn]:border-[color-mix(in_srgb,var(--warning)_65%,var(--gray-4))]",
+    "data-[run-tone=error]:border-[color-mix(in_srgb,var(--destructive)_65%,var(--gray-4))]",
     selected && "border-violet shadow-[0_0_0_1px_var(--violet)]",
     dragging && "rotate-1 opacity-70 shadow-[0_18px_40px_#000c]"
   );
@@ -331,13 +292,13 @@ const NodeCard = ({
           // Synthetic ids start with "#" (graph-model); only Steps get the marker.
           data-automation-step-id={id.startsWith("#") ? undefined : id}
           data-state={run?.state ?? "planned"}
+          data-run-tone={selected ? undefined : runBorderTone(run)}
           aria-label={name}
         />
       }
       size="compact"
       className={cardClass({
         dim,
-        state: run?.state,
         selected,
         dragging: Boolean(dragging),
       })}
@@ -376,7 +337,6 @@ const NodeCard = ({
             </p>
           ))}
       </div>
-      {run?.line && <RunLine line={run.line} />}
     </Card>
   );
 };

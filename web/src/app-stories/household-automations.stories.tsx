@@ -218,7 +218,11 @@ export const RunNowSelectsTheRun: ApplicationStory = {
       await canvas.findByRole("button", { name: "Run now" })
     );
     await expect(await canvas.findByText("Run started.")).toBeVisible();
-    await expect(await canvas.findByText("Yes · was off")).toBeVisible();
+    await expect(
+      await canvas.findByRole("article", {
+        name: "Only if: Lamp power, is off, Yes · was off",
+      })
+    ).toBeVisible();
     await waitFor(() =>
       expect(pathOf({ loaded })).toBe(
         `/automations/${hallwayAutomationId}?history_id=${newId}`

@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useState } from "react";
 import { expect, userEvent, waitFor, within } from "storybook/test";
 
 import {
@@ -22,10 +23,11 @@ import {
   porchLight,
 } from "../../../../.storybook/automation-run-fixtures";
 import { expectNoHorizontalOverflow } from "../../../../.storybook/play";
+import { Button } from "../../../components/button";
 import { AutomationFlow } from "./automation-flow";
 import {
-  cardLine,
-  findLine,
+  afterPaint,
+  expectOutcome,
   flowMeta,
   lineInto,
   node,
@@ -51,13 +53,102 @@ const meta = {
     docs: {
       description: {
         component:
-          "Retained Runs and Skips drawn on the definition they ran on: the path taken is orange, and reached cards show evidence from the Run.",
+          "Retained Runs and Skips drawn on the definition they ran on: the path taken is orange, and card borders show outcomes. Select a card for the evidence.",
       },
     },
   },
 } satisfies Meta<typeof AutomationFlow>;
 export default meta;
 type Story = StoryObj<typeof meta>;
+
+const expectBorder = async (
+  card: HTMLElement,
+  tone: "success" | "warn" | "error" | "info" | "gray-4" | "violet"
+) => {
+  const sample = card.ownerDocument.createElement("span");
+  sample.style.color =
+    tone === "gray-4" || tone === "violet"
+      ? `var(--${tone})`
+      : `color-mix(in srgb, var(--${tone}) ${tone === "success" ? 45 : 65}%, var(--gray-4))`;
+  card.ownerDocument.body.append(sample);
+  const expected = getComputedStyle(sample).color;
+  sample.remove();
+  await waitFor(() => {
+    expect(getComputedStyle(card).borderColor).toBe(expected);
+    expect(getComputedStyle(card).borderStyle).toBe("solid");
+  });
+};
+
+const runs = [undefined, hallwaySucceeded, hallwayFailed, hallwayRunning];
+
+const SwitchingRuns = () => {
+  const [index, setIndex] = useState(0);
+  return (
+    <div className="flex h-full flex-col">
+      <Button onClick={() => setIndex((index + 1) % runs.length)}>
+        Next Run
+      </Button>
+      <AutomationFlow
+        document={hallwayDocument}
+        variant="panel"
+        historyEntry={runs[index]}
+      />
+    </div>
+  );
+};
+
+// The summary moves the whole canvas. Compare each card to the same graph origin.
+const geometry = (root: HTMLElement) => {
+  const origin = node(root, "#start").getBoundingClientRect();
+  const nodes = root.querySelectorAll<HTMLElement>("[data-node-id]");
+  return Array.from(nodes, (card) => {
+    const { x, y, width, height } = card.getBoundingClientRect();
+    return {
+      id: card.dataset.nodeId,
+      x: x - origin.x,
+      y: y - origin.y,
+      width,
+      height,
+      text: card.textContent,
+    };
+  });
+};
+
+export const StableRunLayout: Story = {
+  tags: ["!dev", "!manifest"],
+  render: () => <SwitchingRuns />,
+  play: async ({ canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await canvas.findByRole("article", { name: "Action: Lamp power, Turn on" });
+    await waitFor(() => {
+      const end = node(canvasElement, "#end").getBoundingClientRect();
+      const last = node(canvasElement, "tell").getBoundingClientRect();
+      expect(end.top).toBeGreaterThan(last.bottom);
+    });
+    await afterPaint();
+    const plan = geometry(canvasElement);
+    await expect(plan).toHaveLength(8);
+    const expectNextRunLayout = async (
+      state: "done" | "not-reached" | "running"
+    ) => {
+      await userEvent.click(canvas.getByRole("button", { name: "Next Run" }));
+      await waitFor(() =>
+        expect(node(canvasElement, "settle")).toHaveAttribute(
+          "data-state",
+          state
+        )
+      );
+      await afterPaint();
+      await expect(geometry(canvasElement)).toEqual(plan);
+      await expect(
+        canvasElement.querySelector('[data-slot="flow-run-line"]')
+      ).toBeNull();
+    };
+    await expectNextRunLayout("done");
+    await expectNextRunLayout("not-reached");
+    await expectNextRunLayout("running");
+  },
+};
 
 /** A completed Run distinguishes matching State reports from accepted messages. */
 export const HallwaySucceeded: Story = {
@@ -70,17 +161,18 @@ export const HallwaySucceeded: Story = {
         /· Finished\. 4 of 4 steps ran\.$/u
       )
     );
-    await findLine(canvasElement, "lamp-on", "Matching state reported");
-    await waitFor(() =>
-      expect(cardLine(canvasElement, "settle")).toMatch(
-        /^Wait ended at (?:5|17):40:04/u
-      )
+    await expectOutcome(
+      canvasElement,
+      "settle",
+      /^Wait: 10 minutes, Wait ended at (?:5|17):40:04/u
     );
-    await findLine(
+    await expectOutcome(
       canvasElement,
       "tell",
-      "Message accepted · delivery unknown"
+      /, Message accepted · delivery unknown$/u
     );
+    await expectBorder(node(canvasElement, "lamp-on"), "success");
+    await expectBorder(node(canvasElement, "tell"), "warn");
     await expect(
       await canvas.findByRole("article", {
         name: "Action: Lamp power, Turn on, Matching state reported",
@@ -115,7 +207,7 @@ export const HallwaySkipped: Story = {
   name: "Hallway · skipped",
   args: { historyEntry: hallwaySkipped, documentRevision: 3 },
   play: async ({ canvas, canvasElement }) => {
-    await findLine(canvasElement, "#admission", "No · was on");
+    await expectOutcome(canvasElement, "#admission", /, No · was on$/u);
     await expect(node(canvasElement, "lamp-on")).toHaveAttribute(
       "data-state",
       "not-reached"
@@ -145,28 +237,37 @@ export const HallwayFailed: Story = {
   name: "Hallway · failed",
   args: { historyEntry: hallwayFailed },
   play: async ({ canvas, canvasElement }) => {
-    await findLine(
+    await expectOutcome(
       canvasElement,
       "lamp-on",
-      "Failed: the device was unavailable"
+      /, Failed: the device was unavailable$/u
     );
     await expect(
       canvas.getByRole("button", { name: "Jump to where it stopped" })
     ).toBeVisible();
-    await expect(cardLine(canvasElement, "settle")).toBeUndefined();
+    await expectOutcome(canvasElement, "settle", /, not reached$/u);
+    await expectBorder(node(canvasElement, "lamp-on"), "error");
+    await expect(
+      getComputedStyle(node(canvasElement, "settle")).borderStyle
+    ).toBe("dashed");
     await expect(lineInto(canvasElement, "lamp-on", "settle")).toBe(
       "not-taken"
     );
   },
 };
 
-/** Started by hand and still waiting; the line says until when. */
+/** Started by hand and still waiting; the inspector shows elapsed time. */
 export const HallwayRunning: Story = {
-  name: "Motion · Run in progress",
-  tags: ["motion"],
+  name: "Hallway · running",
   args: { historyEntry: hallwayRunning },
   play: async ({ canvas, canvasElement }) => {
-    await canvas.findByText(/^Waiting until \d/u);
+    await expectOutcome(
+      canvasElement,
+      "settle",
+      /^Wait: 10 minutes, Waiting until 5:06\sAM$/u
+    );
+    await expectBorder(node(canvasElement, "settle"), "info");
+    await expectBorder(node(canvasElement, "dim"), "gray-4");
     await expect(node(canvasElement, "settle")).toHaveAttribute(
       "data-state",
       "running"
@@ -180,6 +281,9 @@ export const HallwayRunning: Story = {
       })
     ).toHaveAttribute("data-state", "upcoming");
     await userEvent.click(node(canvasElement, "settle"));
+    await expect(
+      await canvas.findByText(/^Waiting until 5:06\sAM$/u)
+    ).toBeVisible();
     await expect(await canvas.findByText("4 min 26 s elapsed")).toBeVisible();
   },
 };
@@ -188,9 +292,9 @@ export const HallwayStartedByHand: Story = {
   name: "Hallway · started by hand",
   args: { historyEntry: hallwayManual },
   play: async ({ canvasElement }) => {
-    await findLine(canvasElement, "#admission", "Yes · was off");
+    await expectOutcome(canvasElement, "#admission", /, Yes · was off$/u);
     await expect(summary(canvasElement)).toMatch(/^Started by hand · /u);
-    await expect(cardLine(canvasElement, "#start")).toBeUndefined();
+    await expectOutcome(canvasElement, "#start", /, not reached$/u);
     await expect(node(canvasElement, "#start")).toHaveAttribute(
       "data-state",
       "not-reached"
@@ -229,7 +333,7 @@ export const PorchYes: Story = {
   name: "Porch · yes",
   args: { document: porchDocument, historyEntry: porchDark },
   play: async ({ canvasElement }) => {
-    await findLine(canvasElement, "dark", "Yes · was 4 lx");
+    await expectOutcome(canvasElement, "dark", /, Yes · was 4\slx$/u);
     await expect(lineInto(canvasElement, "dark", "porch-on")).toBe("taken");
     await expect(lineInto(canvasElement, "dark", "locked-up")).toBe(
       "not-taken"
@@ -242,7 +346,7 @@ export const PorchNo: Story = {
   name: "Porch · no",
   args: { document: porchDocument, historyEntry: porchLight },
   play: async ({ canvasElement }) => {
-    await findLine(canvasElement, "dark", "No · was 40 lx");
+    await expectOutcome(canvasElement, "dark", /, No · was 40\slx$/u);
     await expect(node(canvasElement, "motion-alert")).toHaveAttribute(
       "data-state",
       "done"
@@ -255,7 +359,11 @@ export const GoodnightGarageOpen: Story = {
   name: "Goodnight · garage open",
   args: { document: goodnightDocument, historyEntry: goodnightGarage },
   play: async ({ canvasElement }) => {
-    await findLine(canvasElement, "garage-open", "Yes · was fully open");
+    await expectOutcome(
+      canvasElement,
+      "garage-open",
+      /, Yes · was fully open$/u
+    );
     await expect(node(canvasElement, "garage-alert")).toHaveAttribute(
       "data-state",
       "done"
@@ -267,7 +375,11 @@ export const GoodnightFailedAtLock: Story = {
   name: "Goodnight · failed at the lock",
   args: { document: goodnightDocument, historyEntry: goodnightLockFailed },
   play: async ({ canvasElement }) => {
-    await findLine(canvasElement, "lock", "Failed: the device was unavailable");
+    await expectOutcome(
+      canvasElement,
+      "lock",
+      /, Failed: the device was unavailable$/u
+    );
     await expect(node(canvasElement, "goodnight")).toHaveAttribute(
       "data-state",
       "not-reached"
@@ -279,10 +391,10 @@ export const GoodnightSecondChoice: Story = {
   name: "Goodnight · second choice",
   args: { document: goodnightDocument, historyEntry: goodnightCold },
   play: async ({ canvasElement }) => {
-    await findLine(canvasElement, "heating", "Matched · was 3 °C");
+    await expectOutcome(canvasElement, "heating", /, Matched · was 3\s°C$/u);
     const nightly = "#start/trigger/nightly";
     const bedside = "#start/trigger/bedside";
-    await findLine(canvasElement, nightly, "Matched");
+    await expectOutcome(canvasElement, nightly, /, Matched$/u);
     await expect(node(canvasElement, bedside)).toHaveAttribute(
       "data-state",
       "not-reached"
@@ -309,7 +421,11 @@ export const GoodnightManualBypass: Story = {
   name: "Goodnight · by hand, Only if bypassed",
   args: { document: goodnightDocument, historyEntry: goodnightManual },
   play: async ({ canvasElement }) => {
-    await findLine(canvasElement, "#admission", "Not checked: started by hand");
+    await expectOutcome(
+      canvasElement,
+      "#admission",
+      /, Not checked: started by hand$/u
+    );
     await expect(summary(canvasElement)).toMatch(/^Started by hand · /u);
   },
 };
@@ -317,10 +433,19 @@ export const GoodnightManualBypass: Story = {
 export const GoodnightInterrupted: Story = {
   name: "Goodnight · interrupted",
   args: { document: goodnightDocument, historyEntry: goodnightInterrupted },
-  play: async ({ canvas }) => {
-    await expect(
-      await canvas.findByRole("button", { name: "Jump to where it stopped" })
-    ).toBeVisible();
+  play: async ({ canvas, canvasElement }) => {
+    await expectOutcome(
+      canvasElement,
+      "settle",
+      /, Stopped: Hearth restarted$/u
+    );
+    await expectBorder(node(canvasElement, "settle"), "warn");
+    const jump = await canvas.findByRole("button", {
+      name: "Jump to where it stopped",
+    });
+    await expect(jump).toBeVisible();
+    await userEvent.click(jump);
+    await expectBorder(node(canvasElement, "settle"), "violet");
   },
 };
 
@@ -329,7 +454,11 @@ export const GoodnightOnAPhone: Story = {
   args: { document: goodnightDocument, historyEntry: goodnightLockFailed },
   globals: phone,
   play: async ({ canvasElement }) => {
-    await findLine(canvasElement, "lock", "Failed: the device was unavailable");
+    await expectOutcome(
+      canvasElement,
+      "lock",
+      /, Failed: the device was unavailable$/u
+    );
     await userEvent.click(node(canvasElement, "lock"));
     const sheet = await within(canvasElement.ownerDocument.body).findByRole(
       "dialog"

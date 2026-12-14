@@ -105,7 +105,11 @@ export const RunningRunSelected: Story = {
         /^Started by hand · 4:56\sAM · Running/u
       )
     );
-    await expect(canvas.getByText(/^Waiting until 5:06\sAM$/u)).toBeVisible();
+    await expect(
+      await canvas.findByRole("article", {
+        name: /^Wait: 10 minutes, Waiting until 5:06\sAM$/u,
+      })
+    ).toBeVisible();
   },
 };
 

@@ -22,7 +22,7 @@ import type {
   AutomationHistoryEntry,
 } from "../../../api/types";
 import { describeFlow } from "./flow-model";
-import { describeFlowRun } from "./flow-run";
+import { describeFlowRun, runBorderTone } from "./flow-run";
 import type { FlowRunWording } from "./flow-run";
 
 const refs: FlowRunWording["refs"] = {
@@ -240,6 +240,7 @@ describe("Runs on the flow", () => {
   it("shows a triggerless manual start once, on the Start card", () => {
     const run = scheduledFlow({ kind: "manual" }, [], noTriggers);
     expect(run.nodes.get("#start")?.line?.text).toBe("Started by hand");
+    expect(runBorderTone(run.nodes.get("#start"))).toBe("neutral");
     expect(run.summary).not.toContain("Started by hand");
   });
 
@@ -305,6 +306,25 @@ describe("Runs on the flow", () => {
     }
   );
 
+  it("marks the failed Action without coloring the unreached Wait", () => {
+    const { run } = draw(hallwayDocument.definition, hallwayFailed);
+    expect(runBorderTone(run.nodes.get("lamp-on"))).toBe("error");
+    expect(runBorderTone(run.nodes.get("settle"))).toBeUndefined();
+  });
+
+  it.each(["May have been sent", "Result unknown"])(
+    "keeps the warning border for a failed Step with uncertain evidence: %s",
+    (text) => {
+      expect(
+        runBorderTone({
+          state: "failed",
+          outcome: "failed",
+          line: { tone: "warn", text },
+        })
+      ).toBe("warn");
+    }
+  );
+
   it("stops the path at a failed Step and names where to jump", () => {
     const { run } = draw(hallwayDocument.definition, hallwayFailed);
     expect(run.nodes.get("lamp-on")?.state).toBe("failed");
@@ -317,6 +337,19 @@ describe("Runs on the flow", () => {
       id: "lamp-on",
       label: "Jump to where it stopped",
     });
+  });
+
+  it("keeps delivery uncertainty visible on a successful Run", () => {
+    const { run } = draw(hallwayDocument.definition, hallwaySucceeded);
+    expect(runBorderTone(run.nodes.get("lamp-on"))).toBe("ok");
+    expect(runBorderTone(run.nodes.get("tell"))).toBe("warn");
+  });
+
+  it("distinguishes a running Wait from the upcoming Action", () => {
+    const { run } = draw(hallwayDocument.definition, hallwayRunning);
+    expect(runBorderTone(run.nodes.get("settle"))).toBe("info");
+    expect(run.nodes.get("dim")?.state).toBe("upcoming");
+    expect(runBorderTone(run.nodes.get("dim"))).toBeUndefined();
   });
 
   it("names the running Step in the summary", () => {
