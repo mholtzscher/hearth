@@ -1,10 +1,13 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 
+import type { Entity } from "../../../api/types";
 import { readAutomationDocument } from "../document";
 import type { AutomationDocument } from "../document";
 import {
+  addOnlyIf,
   addSide,
+  conditionStart,
   canStart,
   deleteStep,
   insertStep,
@@ -15,8 +18,12 @@ import {
 } from "./flow-edits";
 import type { EditContext } from "./flow-edits";
 
+const entity = (id: string, type: string) =>
+  ({ id, type: `hearth.${type}/v1`, support: {} }) as Entity;
+const lamp = entity("ent_lamp", "power");
+const sensor = entity("ent_temperature", "temperature");
 const ctx: EditContext = {
-  entityId: "ent_lamp",
+  ...conditionStart([sensor, lamp]),
   command: {
     entityId: "ent_lamp",
     operation: "set",
@@ -41,10 +48,56 @@ const ids = (document: AutomationDocument) =>
 describe("flow edits", () => {
   it("offers an Action only with an Entity that takes Commands", () => {
     // A sensor-only household: Conditions can still name the sensor.
-    const sensorsOnly: EditContext = { entityId: "ent_temperature" };
+    const sensorsOnly = conditionStart([sensor]);
     expect(canStart("command", sensorsOnly)).toBeFalsy();
     expect(canStart("if", sensorsOnly)).toBeTruthy();
     expect(canStart("command", ctx)).toBeTruthy();
+    expect(
+      addOnlyIf(automation([wait("a")]), sensorsOnly).definition.conditions
+    ).toMatchObject({
+      entity_id: sensor.id,
+      value_pointer: "",
+      operand: 0,
+    });
+    expect(
+      addOnlyIf(automation([wait("a")]), ctx).definition.conditions
+    ).toMatchObject({
+      entity_id: lamp.id,
+      value_pointer: "",
+      operand: true,
+    });
+  });
+
+  it("uses the cover's numeric position in new checks and choices", () => {
+    const start = conditionStart([
+      entity("event", "unknown"),
+      entity("garage", "cover"),
+    ]);
+    const expected = {
+      kind: "entity_state",
+      entity_id: "garage",
+      value_pointer: "/position",
+      operator: "eq",
+      operand: 0,
+    };
+    const at = { path: ["steps"], index: 0 };
+    const initial = addOnlyIf(automation([wait("a")]), start);
+    const checkDoc = insertStep(initial, at, "if", start).document;
+    const choose = insertStep(checkDoc, at, "choose", start).document;
+    const result = addSide(choose, ["steps", 0], "branch", start);
+    expect(result.definition.conditions).toMatchObject(expected);
+    expect(result.definition.steps[1]).toMatchObject({ conditions: expected });
+    expect(result.definition.steps[0]).toMatchObject({
+      branches: [{ conditions: expected }, { conditions: expected }],
+    });
+  });
+
+  it("does not offer or create conditions without a usable reading", () => {
+    const none = conditionStart([entity("event", "unknown")]);
+    expect(canStart("if", none)).toBeFalsy();
+    expect(canStart("choose", none)).toBeFalsy();
+    expect(canStart("delay", none)).toBeTruthy();
+    expect(() => addOnlyIf(automation([wait("a")]), none)).toThrow(/readings/u);
   });
 
   it("moves a Step into another sequence", () => {

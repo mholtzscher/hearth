@@ -1,40 +1,38 @@
 import type { ReactNode } from "react";
 
+import {
+  Collapsible,
+  CollapsiblePanel,
+  CollapsibleTrigger,
+} from "../../../components/collapsible";
 import { zonedExact } from "../../../lib/zoned-time";
 import { StatusDot } from "../../views/controls/status-dot";
 import type { ReadReferences } from "../automation-read";
-import { automationDurationText } from "../definition-tree";
 import type { RunWords } from "../plain-run-wording";
 import { PlainPhrase } from "./plain-phrase";
 
-/** How long something took, to the second, or "under a second". */
-const elapsedText = (from: string, to: string): string => {
-  const seconds = Math.round((Date.parse(to) - Date.parse(from)) / 1000);
-  return seconds < 1
-    ? "under a second"
-    : automationDurationText(seconds * 1000);
+const elapsedText = (ms: number): string => {
+  const minutes = Math.floor(ms / 60_000);
+  const remainder = ms % 60_000;
+  if (!remainder) {
+    return `${minutes} min`;
+  }
+  const tail = remainder < 1000 ? `${remainder} ms` : `${remainder / 1000} s`;
+  return minutes ? `${minutes} min ${tail}` : tail;
 };
 
 export interface RunDetailsTimes {
   started: string;
+  /** Distinguish this timestamp from an end time in the outcome. */
+  showStartLabel?: boolean;
   /** When it finished, if it has and at a different moment. */
   completed?: string;
+  /** Elapsed at the flow's current clock tick, only while still running. */
+  elapsedMs?: number;
   /** Words for the span between them, such as "Waited" for a Wait. */
   spanLabel?: string;
 }
 
-const Fact = ({ term, children }: { term: string; children: ReactNode }) => (
-  <div className="grid gap-[3px]">
-    <dt className="text-label text-muted-foreground">{term}</dt>
-    <dd className="m-0">{children}</dd>
-  </div>
-);
-
-/**
- * A reached node's details: the outcome, the exact time, how Hearth knows,
- * any code, and the exact configured wording, so nothing the card leaves out
- * is lost. Laid out like a view card's Source details.
- */
 export const RunDetails = ({
   refs,
   zone,
@@ -50,42 +48,63 @@ export const RunDetails = ({
   /** The node as configured, in the read view's exact wording. */
   exact?: ReactNode;
 }) => {
-  const completed =
-    times?.completed && times.completed !== times.started
-      ? times.completed
-      : undefined;
+  const elapsed = times?.completed
+    ? Date.parse(times.completed) - Date.parse(times.started)
+    : (times?.elapsedMs ?? 0);
+  const technical = words.evidence?.some(
+    (part) =>
+      typeof part !== "string" &&
+      ("expression" in part ||
+        "exactCondition" in part ||
+        "exactTrigger" in part)
+  );
+  const evidence = words.evidence && (
+    <PlainPhrase ctx={refs} phrase={words.evidence} />
+  );
   return (
-    <dl data-slot="run-details" className="m-0 grid gap-4">
-      <Fact term="Outcome">
-        <span className="flex items-center gap-1.5">
+    <div
+      data-slot="run-details"
+      className="text-label grid min-w-0 gap-2 [overflow-wrap:anywhere]"
+    >
+      <p className="flex items-start gap-2 font-medium">
+        <span className="mt-1.5 flex shrink-0">
           <StatusDot tone={words.tone} />
-          {words.outcome}
         </span>
-      </Fact>
+        {words.outcome}
+      </p>
+      {!technical && evidence && <p>{evidence}</p>}
       {times && (
-        <Fact term="When">
+        <p className="text-caption text-muted-foreground font-mono">
+          {times.showStartLabel && "Started "}
           <time dateTime={times.started}>
             {zonedExact(times.started, zone)}
           </time>
-          {completed && (
-            <span className="text-muted-foreground block">
-              {times.spanLabel ?? "Took"}{" "}
-              {elapsedText(times.started, completed)}
-            </span>
+          {elapsed > 0 && (
+            <>
+              {" · "}
+              <span className="whitespace-nowrap">
+                {times.spanLabel && `${times.spanLabel} `}
+                {elapsedText(elapsed)}
+                {times.elapsedMs !== undefined && " elapsed"}
+              </span>
+            </>
           )}
-        </Fact>
+        </p>
       )}
-      {words.evidence && (
-        <Fact term="How Hearth knows">
-          <PlainPhrase ctx={refs} phrase={words.evidence} />
-        </Fact>
+      {(words.code || technical || exact) && (
+        <Collapsible>
+          <CollapsibleTrigger className="text-label text-muted-foreground min-h-11">
+            Technical details
+          </CollapsibleTrigger>
+          <CollapsiblePanel>
+            <div className="text-caption text-muted-foreground grid gap-2 pt-1 font-mono">
+              {words.code && <code>Code: {words.code}</code>}
+              {technical && <div>{evidence}</div>}
+              {exact && <div>{exact}</div>}
+            </div>
+          </CollapsiblePanel>
+        </Collapsible>
       )}
-      {words.code && (
-        <Fact term="Code">
-          <code className="text-label font-mono">{words.code}</code>
-        </Fact>
-      )}
-      {exact && <Fact term="Configured as">{exact}</Fact>}
-    </dl>
+    </div>
   );
 };

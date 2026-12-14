@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, waitFor } from "storybook/test";
+import { expect, waitFor, within } from "storybook/test";
 
 import {
   goodnightDocument,
@@ -189,6 +189,54 @@ export const OnAPhone: Story = {
   globals: phone,
   play: async ({ canvasElement }) => {
     await placed(canvasElement);
+    await expectNoHorizontalOverflow(canvasElement);
+  },
+};
+
+export const ChoiceDetails: Story = {
+  args: { document: goodnightDocument },
+  play: async ({ canvas, canvasElement, userEvent: user }) => {
+    await placed(canvasElement);
+    await user.click(node(canvasElement, "heating"));
+    const panel = within(
+      await canvas.findByRole("region", { name: "Choose: First matching path" })
+    );
+    const choices = await panel.findAllByRole("listitem");
+    await waitFor(() => {
+      expect(choices).toHaveLength(3);
+      expect(choices[0]).toHaveTextContent(
+        /Outdoor temperature is below 0\s°C/u
+      );
+      expect(choices[1]).toHaveTextContent(
+        /Outdoor temperature is below 8\s°C/u
+      );
+      expect(choices[2]).toHaveTextContent("Otherwise");
+      expect(choices[0]).toHaveTextContent(
+        /Set Thermostat to heat at 19\s°C and cool at 24\s°C/u
+      );
+    });
+    const technical = panel.getByRole("button", { name: "Technical details" });
+    await expect(technical).toHaveAttribute("aria-expanded", "false");
+    await user.click(technical);
+    await expect(await panel.findByText(/"operand": 8000/u)).toBeVisible();
+    await user.click(technical);
+  },
+};
+
+export const WaitDetails: Story = {
+  globals: phone,
+  play: async ({ canvasElement, userEvent: user }) => {
+    await placed(canvasElement);
+    await user.click(node(canvasElement, "settle"));
+    const sheet = within(
+      await within(canvasElement.ownerDocument.body).findByRole("dialog")
+    );
+    await expect(
+      sheet.getByRole("heading", { name: "10 minutes" })
+    ).toBeVisible();
+    await expect(
+      sheet.queryByRole("button", { name: "Technical details" })
+    ).toBeNull();
     await expectNoHorizontalOverflow(canvasElement);
   },
 };

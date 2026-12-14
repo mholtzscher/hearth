@@ -15,6 +15,7 @@ import { playbackWords } from "../views/cards/media-player/words";
 import { activityWords, modeWords } from "../views/cards/thermostat/words";
 import { automationDurationText } from "./definition-tree";
 import { getOperationParametersSchema } from "./operation-parameters";
+import { readingsFor } from "./reading-values";
 
 /**
  * Household wording for an Automation definition. A rule produces a phrase
@@ -433,16 +434,31 @@ const joinPhrases = (phrases: Phrase[], separator: string): PlainPart[] =>
     index === 0 ? [...phrase] : [separator, ...phrase]
   );
 
+const unavailableReading = "Unavailable reading";
+
+export const readingLabel = (entity: Entity | undefined, pointer: string) =>
+  readingsFor(entity).find((reading) => reading.path === pointer)?.label ??
+  unavailableReading;
+
 const criteria = (
   entity: Entity | undefined,
-  comparisons: AutomationComparison[] = []
+  comparisons: AutomationComparison[] = [],
+  canonical = false
 ): Phrase =>
   joinPhrases(
     comparisons.map((comparison): Phrase => {
       const { value_pointer: pointer, operator, operand } = comparison;
-      const field = { expression: pointer || "value" };
+      const label = pointer ? readingLabel(entity, pointer) : undefined;
+      if (operand !== null && typeof operand === "object") {
+        return [
+          label && label !== unavailableReading
+            ? `${label} · saved comparison`
+            : (label ?? "Saved comparison"),
+        ];
+      }
+      const field = label ? lowerFirst(label) : "value";
       const quantity =
-        entity && !needsExactOperand(comparison)
+        entity && !canonical && !needsExactOperand(comparison)
           ? quantityWords(entity, pointer, operand)
           : undefined;
       const value = quantity ?? {
@@ -469,11 +485,8 @@ const exactObservation = (
   const exact =
     trigger.comparisons?.some(needsExactOperand) ||
     trigger.previous_comparisons?.some(needsExactOperand);
-  const now = criteria(exact ? undefined : entity, trigger.comparisons);
-  const before = criteria(
-    exact ? undefined : entity,
-    trigger.previous_comparisons
-  );
+  const now = criteria(entity, trigger.comparisons, exact);
+  const before = criteria(entity, trigger.previous_comparisons, exact);
   const detail: PlainPart[] = [report];
   if (now.length) {
     detail.push(" · ", ...now);

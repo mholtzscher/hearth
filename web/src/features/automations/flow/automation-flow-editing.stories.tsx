@@ -15,8 +15,10 @@ import {
   hallwayDocument,
   porchDocument,
 } from "../../../../.storybook/automation-graph-fixtures";
+import { entityId } from "../../../../.storybook/fixtures";
+import { coreFixture } from "../../../../.storybook/msw-handlers";
 import { expectNoHorizontalOverflow } from "../../../../.storybook/play";
-import { readAutomationDocument } from "../document";
+import { editAutomationDocument, readAutomationDocument } from "../document";
 import { AutomationFlow } from "./automation-flow";
 import { cards, flowMeta, node, phone, placed } from "./flow-story-helpers";
 
@@ -435,6 +437,7 @@ export const SwipePreservesDraft: Story = {
     await placed(canvasElement);
     await user.click(node(canvasElement, "dim"));
     const sheet = await settledSheet(canvasElement);
+    await user.click(within(sheet).getByRole("button", { name: "Advanced" }));
     const parameters = within(sheet).getByLabelText("Parameters");
     await user.clear(parameters);
     await user.type(parameters, "{{{Enter}");
@@ -503,12 +506,12 @@ export const EditAWaitOnAPhone: Story = {
 /** Text a field can't accept holds Save back once, even when the host renders again. */
 export const InvalidTextReportedOnce: Story = {
   name: "Invalid text reported once",
-  args: { onValidityChange: fn() },
+  args: { document: porchDocument, onValidityChange: fn() },
   render: (args) => <RerenderingHost {...args} />,
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
-    await userEvent.click(await canvas.findByLabelText(/^Only if:/u));
-    const operand = await canvas.findByLabelText(/^Operand/u);
+    await userEvent.click(node(canvasElement, "dark"));
+    const operand = await canvas.findByLabelText(/\(lx\)/u);
     await userEvent.clear(operand);
     await userEvent.type(operand, "{{");
     await waitFor(() =>
@@ -607,6 +610,9 @@ export const RefusedTextHoldsSave: Story = {
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
     await userEvent.click(node(canvasElement, "dim"));
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Advanced" })
+    );
     const parameters = await canvas.findByLabelText("Parameters");
     await userEvent.clear(parameters);
     await userEvent.type(parameters, "{{{Enter}");
@@ -625,21 +631,21 @@ export const RefusedTextHoldsSave: Story = {
 /** While a field is held back, Triggers can't be added or removed under it. */
 export const NoRemovalWhileInvalid: Story = {
   name: "No removal while a field is invalid",
-  args: { document: porchDocument },
+
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
     await userEvent.click(await canvas.findByLabelText(/^When:/u));
-    const trigger = await canvas.findByRole("button", {
-      name: /observation · motion/u,
+    const settings = await canvas.findByRole("button", {
+      name: "Automation settings",
     });
-    await expect(trigger).toHaveAttribute("aria-expanded", "true");
-    const operand = await canvas.findByLabelText(/^Operand/u);
+    await expect(settings).toHaveAttribute("aria-expanded", "false");
+    const operand = await canvas.findByLabelText("Time");
     await userEvent.clear(operand);
-    await userEvent.type(operand, "{{");
-    await userEvent.click(trigger);
-    await expect(trigger).toHaveAttribute("aria-expanded", "false");
-    await userEvent.click(trigger);
-    await expect(canvas.getByLabelText(/^Operand/u)).toHaveValue("{");
+    await userEvent.click(settings);
+    await expect(
+      canvas.getByRole("switch", { name: "Automatic Runs" })
+    ).toBeVisible();
+    await userEvent.click(settings);
     await expect(operand).toHaveAttribute("aria-invalid", "true");
     await userEvent.click(
       canvas.getByRole("button", { name: "Remove Trigger" })
@@ -687,11 +693,11 @@ export const UnknownDestination: Story = {
 /** Changing what holds a held-back field is refused, so it can't be orphaned. */
 export const NoReplacingAroundAnInvalidField: Story = {
   name: "No replacing around an invalid field",
-  args: { onValidityChange: fn() },
+  args: { document: porchDocument, onValidityChange: fn() },
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
-    await userEvent.click(await canvas.findByLabelText(/^Only if:/u));
-    const operand = await canvas.findByLabelText(/^Operand/u);
+    await userEvent.click(node(canvasElement, "dark"));
+    const operand = await canvas.findByLabelText(/\(lx\)/u);
     await userEvent.clear(operand);
     await userEvent.type(operand, "{{");
     await userEvent.click(
@@ -702,10 +708,10 @@ export const NoReplacingAroundAnInvalidField: Story = {
       /Fix or reset the highlighted field/u
     );
     await expect(refusal).toBeVisible();
-    const currentOperand = canvas.getByLabelText(/^Operand/u);
+    const currentOperand = canvas.getByLabelText(/\(lx\)/u);
     await expect(currentOperand).toHaveValue("{");
     await fireEvent.change(currentOperand, { target: { value: "{x" } });
-    await expect(canvas.getByLabelText(/^Operand/u)).toHaveValue("{x");
+    await expect(canvas.getByLabelText(/\(lx\)/u)).toHaveValue("{x");
     await expect(refusal).toBeVisible();
     await expect(args.onChange).not.toHaveBeenCalled();
   },
@@ -729,7 +735,7 @@ export const NoMovingAChoiceWithAnInvalidField: Story = {
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
     await userEvent.click(node(canvasElement, "heating"));
-    const [operand] = await canvas.findAllByLabelText(/^Operand/u);
+    const [operand] = await canvas.findAllByLabelText(/\(°C\)/u);
     if (!operand) {
       throw new Error("No Operand field");
     }
@@ -799,25 +805,23 @@ export const UndoDropsHeldText: Story = {
     await placed(canvasElement);
     await userEvent.click(node(canvasElement, "lock-check"));
     const age = await canvas.findByLabelText(/^Maximum State age/u);
-    const operand = canvas.getByLabelText(/^Operand/u);
     await fireEvent.change(age, { target: { value: "0" } });
-    await userEvent.clear(operand);
-    await userEvent.type(operand, "{{");
-    await expect(operand).toHaveAttribute("aria-invalid", "true");
-    await expect(canvas.getAllByRole("alert")).toHaveLength(2);
+    await expect(age).toHaveAttribute("aria-invalid", "true");
     await expect(args.onChange).not.toHaveBeenCalled();
-
-    await fireEvent.change(operand, { target: { value: "9007199254740993" } });
+    await userEvent.click(
+      await canvas.findByRole("combobox", { name: "State" })
+    );
+    await userEvent.click(
+      await canvas.findByRole("option", { name: /^Unlocked$/iu })
+    );
     await waitFor(() =>
       expect(args.onChange).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          source: expect.stringContaining('"operand": 9007199254740993'),
+          source: expect.stringContaining('"operand": "unlocked"'),
         })
       )
     );
-    await expect(operand).not.toHaveAttribute("aria-invalid", "true");
     await expect(age).toHaveValue("0");
-    await expect(age).toHaveAttribute("aria-invalid", "true");
     await expect(args.onValidityChange).toHaveBeenLastCalledWith(false);
 
     const undo = canvas.getByRole("button", { name: "Undo" });
@@ -832,10 +836,9 @@ export const UndoDropsHeldText: Story = {
     await waitFor(() =>
       expect(args.onValidityChange).toHaveBeenLastCalledWith(true)
     );
-    await expect(canvas.getByLabelText(/^Operand/u)).not.toHaveAttribute(
-      "aria-invalid",
-      "true"
-    );
+    await expect(
+      canvas.getByRole("combobox", { name: "State" })
+    ).toHaveTextContent(/^Locked$/iu);
   },
 };
 
@@ -902,5 +905,475 @@ export const NarrowCanvasOpensTheSheet: Story = {
     await expect(
       canvasElement.querySelector(".react-flow__node-toolbar")
     ).toBeNull();
+  },
+};
+
+export const PowerAction: Story = {
+  play: async ({ canvas, canvasElement, userEvent: user, args }) => {
+    await placed(canvasElement);
+    await user.click(node(canvasElement, "lamp-on"));
+    const off = await canvas.findByText("Off");
+    await expect(
+      canvas.getByRole("button", { name: "Advanced" })
+    ).toHaveAttribute("aria-expanded", "false");
+    await expect(
+      canvas.getByRole("button", { name: "Edit as JSON" })
+    ).toHaveAttribute("aria-expanded", "false");
+    await user.click(off);
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: expect.stringContaining('"value": false'),
+        })
+      )
+    );
+    await user.click(canvas.getByRole("button", { name: "Undo" }));
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(hallwayDocument)
+    );
+  },
+};
+
+export const TemperatureTargets: Story = {
+  args: { document: goodnightDocument },
+  play: async ({ canvas, canvasElement, userEvent: user, args }) => {
+    await placed(canvasElement);
+    await user.click(node(canvasElement, "heat-high"));
+    const heating = await canvas.findByLabelText("Heating (°C)");
+    await expect(heating).toHaveValue("19");
+    await user.clear(heating);
+    await user.type(heating, "19.5{Enter}");
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: expect.stringContaining('"low": 19500'),
+        })
+      )
+    );
+    await expect(canvas.getByLabelText("Cooling (°C)")).toHaveValue("24");
+  },
+};
+
+const targets = coreFixture({
+  entities: (entity) => [
+    {
+      ...entity(501),
+      support: {
+        state: {
+          modes: ["heat_cool"],
+          fan_modes: [],
+          temperature_minimum: 10_000,
+          temperature_maximum: 30_000,
+          humidity_minimum: 30,
+          humidity_maximum: 65,
+        },
+        operations: { set_range: {}, set_humidity: {}, set_target: {} },
+      },
+      quantities: Object.fromEntries(
+        [
+          "/target_temperature_low",
+          "/target_temperature_high",
+          "/target_temperature",
+        ].map((key) => [key, { unit: "Cel", label: "°C", fraction_digits: 1 }])
+      ),
+    },
+  ],
+});
+const climate =
+  readAutomationDocument(`{"name":"Evening climate","enabled":true,"triggers":[],"steps":[
+{"id":"heat","kind":"command","entity_id":"${entityId(501)}","operation":"set_range","parameters":{"low":19000,"high":24000}},
+{"id":"humidity","kind":"command","entity_id":"${entityId(501)}","operation":"set_humidity","parameters":{"humidity":45.5}}]}`);
+
+export const InvalidTargets: Story = {
+  parameters: targets,
+  args: { document: climate, onValidityChange: fn() },
+  play: async ({ args, canvas, canvasElement, userEvent: user }) => {
+    await placed(canvasElement);
+    await user.click(node(canvasElement, "heat"));
+    const low = await canvas.findByLabelText("Heating (°C)");
+    const refuse = async (value: string) => {
+      await user.clear(low);
+      await user.type(low, `${value}{Enter}`);
+      await expect(low).toHaveAttribute("aria-invalid", "true");
+      await expect(args.onValidityChange).toHaveBeenLastCalledWith(false);
+      await expect(args.onChange).not.toHaveBeenCalled();
+    };
+    await refuse("9");
+    await refuse("25");
+    await user.clear(low);
+    await user.type(low, "24{Enter}");
+    await waitFor(() =>
+      expect(args.onValidityChange).toHaveBeenLastCalledWith(true)
+    );
+    await expect(args.onChange).toHaveBeenCalledTimes(1);
+    await user.click(canvas.getByRole("button", { name: "Undo" }));
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(climate)
+    );
+    await expect(canvas.getByLabelText("Heating (°C)")).toHaveValue("19");
+  },
+};
+
+export const FractionalHumidity: Story = {
+  parameters: targets,
+  args: { document: climate, onValidityChange: fn() },
+  play: async ({ args, canvas, canvasElement, userEvent: user }) => {
+    await placed(canvasElement);
+    await user.click(node(canvasElement, "humidity"));
+    const field = await canvas.findByLabelText("Humidity (%)");
+    await expect(field).toHaveValue("45.5");
+    await user.clear(field);
+    await user.type(field, "65.1{Enter}");
+    await expect(field).toHaveAttribute("aria-invalid", "true");
+    await expect(args.onChange).not.toHaveBeenCalled();
+    await user.clear(field);
+    await user.type(field, "40.25{Enter}");
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: expect.stringContaining('"humidity":40.25'),
+        })
+      )
+    );
+    await expect(args.onValidityChange).toHaveBeenLastCalledWith(true);
+    await user.click(canvas.getByRole("button", { name: "Undo" }));
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(climate)
+    );
+  },
+};
+
+export const ChangeToBrightness: Story = {
+  args: { onValidityChange: fn() },
+  play: async ({ args, canvas, canvasElement, userEvent: user }) => {
+    await placed(canvasElement);
+    await user.click(node(canvasElement, "lamp-on"));
+    await user.click(await canvas.findByRole("combobox", { name: "Device" }));
+    await user.click(
+      await canvas.findByRole("option", { name: /^Lamp brightness/u })
+    );
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      "Update the parameters"
+    );
+    await expect(args.onChange).not.toHaveBeenCalled();
+    await expect(args.onValidityChange).toHaveBeenLastCalledWith(false);
+    const parameters = canvas.getByLabelText("Parameters");
+    await user.clear(parameters);
+    await user.paste('{"value":55}');
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(args.onValidityChange).toHaveBeenLastCalledWith(true)
+    );
+    await expect(args.onChange).toHaveBeenCalledTimes(1);
+    await expect(canvas.getByLabelText("Brightness (%)")).toHaveValue(55);
+    const undo = canvas.getByRole("button", { name: "Undo" });
+    await expect(undo).toBeEnabled();
+    undo.focus();
+    await user.keyboard(" ");
+    await waitFor(() => expect(undo).toBeDisabled());
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(hallwayDocument)
+    );
+  },
+};
+
+export const MultilineMessage: Story = {
+  args: {
+    document: readAutomationDocument(
+      hallwayDocument.source.replace(
+        "The hallway light is on for the evening.",
+        "Hallway\\nLight on"
+      )
+    ),
+  },
+  play: async ({ args, canvasElement, userEvent: user }) => {
+    await placed(canvasElement);
+    const card = node(canvasElement, "tell");
+    await user.click(card);
+    const message = await within(card).findByRole("textbox", {
+      name: "Message",
+    });
+    await expect(message).toHaveValue("Hallway\nLight on");
+    await user.click(message);
+    await user.keyboard("{End}{Enter}After dusk");
+    await user.tab();
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: expect.stringContaining("Hallway\\nLight on\\nAfter dusk"),
+        })
+      )
+    );
+  },
+};
+
+export const ConditionSource: Story = {
+  args: { onValidityChange: fn() },
+  play: async ({ args, canvas, canvasElement, userEvent: user }) => {
+    await placed(canvasElement);
+    await user.click(node(canvasElement, "#admission"));
+    const label = "Edit condition as JSON";
+    const expand = await canvas.findByRole("button", { name: label });
+    await expect(expand).toHaveAttribute("aria-expanded", "false");
+    await user.click(expand);
+    const field = canvas.getByRole<HTMLTextAreaElement>("textbox", {
+      name: label,
+    });
+    const saved = field.value;
+    await user.clear(field);
+    await user.paste(saved.replace("false", "true"));
+    await expect(args.onValidityChange).toHaveBeenLastCalledWith(false);
+    await user.keyboard("{Escape}");
+    await expect(field).toBeVisible();
+    await user.click(node(canvasElement, "lamp-on"));
+    await expect(field).toHaveValue(saved.replace("false", "true"));
+    await user.click(canvas.getByRole("button", { name: "Reset" }));
+    await expect(field).toHaveValue(saved);
+    await expect(args.onValidityChange).toHaveBeenLastCalledWith(true);
+    await expect(args.onChange).not.toHaveBeenCalled();
+    await user.clear(field);
+    await user.paste(saved.replace("false", "true"));
+    await user.click(canvas.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(args.onChange).toHaveBeenCalledTimes(1));
+    await expect(args.onValidityChange).toHaveBeenLastCalledWith(true);
+    await user.click(canvas.getByRole("button", { name: "Undo" }));
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(hallwayDocument)
+    );
+    await user.click(await canvas.findByRole("button", { name: label }));
+    const reopened = canvas.getByRole("textbox", { name: label });
+    await expect(reopened).toHaveValue(saved);
+    await user.click(reopened);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(reopened).not.toBeInTheDocument());
+  },
+};
+
+export const ChangeOperation: Story = {
+  parameters: targets,
+  args: { document: climate, onValidityChange: fn() },
+  play: async ({ args, canvas, canvasElement, userEvent: user }) => {
+    await placed(canvasElement);
+    await user.click(node(canvasElement, "heat"));
+    await user.click(
+      await canvas.findByRole("combobox", { name: "Operation" })
+    );
+    await user.click(await canvas.findByRole("option", { name: "set target" }));
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      "Update the parameters"
+    );
+    await expect(args.onValidityChange).toHaveBeenLastCalledWith(false);
+    const parameters = canvas.getByLabelText("Parameters");
+    await user.clear(parameters);
+    await user.paste('{"temperature":31000}');
+    await user.keyboard("{Enter}");
+    await expect(parameters).toHaveAttribute("aria-invalid", "true");
+    await expect(args.onChange).not.toHaveBeenCalled();
+    await user.clear(parameters);
+    await user.paste('{"temperature":20500}');
+    await user.keyboard("{Enter}");
+    await expect(await canvas.findByLabelText("Target (°C)")).toHaveValue(
+      "20.5"
+    );
+    await expect(args.onValidityChange).toHaveBeenLastCalledWith(true);
+    await expect(args.onChange).toHaveBeenCalledTimes(1);
+    const undo = canvas.getByRole("button", { name: "Undo" });
+    undo.focus();
+    await user.keyboard(" ");
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(climate)
+    );
+  },
+};
+
+export const CheckSource: Story = {
+  args: { document: goodnightDocument },
+  play: async ({ canvas, canvasElement, userEvent: user, args }) => {
+    await placed(canvasElement);
+    await user.click(node(canvasElement, "garage-open"));
+    const label = "Edit condition as JSON";
+    await user.click(await canvas.findByRole("button", { name: label }));
+    const source = canvas.getByRole<HTMLTextAreaElement>("textbox", {
+      name: label,
+    });
+    await expect(source.value).toContain('"value_pointer": "/position"');
+    await expect(source.value).not.toContain('"then"');
+    const changed = source.value.replace('"operand": 0', '"operand": 25');
+    await user.clear(source);
+    await user.paste(changed);
+    await user.click(canvas.getByRole("button", { name: "Apply" }));
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: expect.stringContaining('"operand": 25'),
+        })
+      )
+    );
+    await expect(node(canvasElement, "close-garage")).toBeInTheDocument();
+  },
+};
+
+const customReading = editAutomationDocument(
+  editAutomationDocument(
+    goodnightDocument,
+    [
+      "steps",
+      goodnightDocument.definition.steps.findIndex(
+        (item) => item.id === "heating"
+      ),
+      "branches",
+      1,
+      "conditions",
+      "value_pointer",
+    ],
+    '"/custom_limit"'
+  ),
+  [
+    "steps",
+    goodnightDocument.definition.steps.findIndex(
+      (item) => item.id === "heating"
+    ),
+    "branches",
+    1,
+    "conditions",
+    "operand",
+  ],
+  "9007199254740993"
+);
+
+export const ChoiceSource: Story = {
+  args: { document: customReading },
+  play: async ({ canvas, canvasElement, userEvent: user, args }) => {
+    await placed(canvasElement);
+    await user.click(node(canvasElement, "heating"));
+    const buttons = await canvas.findAllByRole("button", {
+      name: /^Edit condition as JSON:/u,
+    });
+    await expect(buttons).toHaveLength(2);
+    await expect(buttons[1]).toHaveAttribute("aria-expanded", "false");
+    await user.click(buttons[1]);
+    const source = canvas
+      .getAllByRole<HTMLTextAreaElement>("textbox", {
+        name: /^Edit condition as JSON:/u,
+      })
+      .find((item) => item.value.includes('"below-eight"'));
+    if (!source) {
+      throw new Error("Missing second choice source");
+    }
+    await expect(source.value).toContain("9007199254740993");
+    await expect(source.value).toContain('"/custom_limit"');
+    const changed = source.value.replace('"lt"', '"lte"');
+    await user.clear(source);
+    await user.paste(changed);
+    const group = source.closest("section");
+    if (!group) {
+      throw new Error("Missing branch");
+    }
+    await user.click(within(group).getByRole("button", { name: "Apply" }));
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: expect.stringContaining(changed),
+        })
+      )
+    );
+    await user.click(canvas.getByRole("button", { name: "Undo" }));
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(customReading)
+    );
+  },
+};
+
+export const DisjointChoices: Story = {
+  parameters: coreFixture({ entities: (entity) => [entity(304), entity(305)] }),
+  args: {
+    document: readAutomationDocument(
+      `{"name":"Air","enabled":true,"triggers":[],"steps":[{"id":"mode","kind":"command","entity_id":"${entityId(304)}","operation":"set","parameters":{"value":"manual"}}]}`
+    ),
+    onValidityChange: fn(),
+  },
+  play: async ({ args, canvas, canvasElement, userEvent: user }) => {
+    await placed(canvasElement);
+    await user.click(node(canvasElement, "mode"));
+    await user.click(await canvas.findByRole("combobox", { name: "Device" }));
+    await user.click(
+      await canvas.findByRole("option", { name: /^Fan level/u })
+    );
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      "1, 2, 3, 4"
+    );
+    await expect(args.onValidityChange).toHaveBeenLastCalledWith(false);
+    const field = canvas.getByLabelText("Parameters");
+    await expect(field).toHaveValue('{"value":"manual"}');
+    await user.clear(field);
+    await user.paste('{"value":"sleep"}');
+    await user.keyboard("{Enter}");
+    await expect(field).toHaveAttribute("aria-invalid", "true");
+    await expect(args.onChange).not.toHaveBeenCalled();
+    await user.clear(field);
+    await user.paste('{"value":"3"}');
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(args.onValidityChange).toHaveBeenLastCalledWith(true)
+    );
+    await expect(args.onChange).toHaveBeenCalledTimes(1);
+    await expect(args.onChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        definition: expect.objectContaining({
+          steps: [
+            expect.objectContaining({
+              entity_id: entityId(305),
+              parameters: { value: "3" },
+            }),
+          ],
+        }),
+      })
+    );
+  },
+};
+
+export const IndependentChoiceDrafts: Story = {
+  args: { document: goodnightDocument, onValidityChange: fn() },
+  play: async ({ args, canvas, canvasElement, userEvent: user }) => {
+    await placed(canvasElement);
+    await user.click(node(canvasElement, "heating"));
+    const name = /^Edit condition as JSON:/u;
+    const buttons = await canvas.findAllByRole("button", { name });
+    await user.click(buttons[0]);
+    await user.click(buttons[1]);
+    const [first, second] = canvas.getAllByRole<HTMLTextAreaElement>(
+      "textbox",
+      { name }
+    );
+    const draft = async (field: HTMLTextAreaElement) => {
+      const changed = field.value.replace('"lt"', '"lte"');
+      await user.clear(field);
+      await user.paste(changed);
+      return changed;
+    };
+    const a = await draft(first);
+    const b = await draft(second);
+    await user.click(canvas.getAllByRole("button", { name: "Apply" })[0]);
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenCalledWith(
+        expect.objectContaining({ source: expect.stringContaining(a) })
+      )
+    );
+    await expect(args.onValidityChange).toHaveBeenLastCalledWith(false);
+    await expect(second).toHaveValue(b);
+    const branch = second.closest("section");
+    if (!branch) {
+      throw new Error("Missing second choice");
+    }
+    await user.click(within(branch).getByRole("button", { name: "Apply" }));
+    await waitFor(() =>
+      expect(args.onValidityChange).toHaveBeenLastCalledWith(true)
+    );
+    await expect(args.onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ source: expect.stringContaining(a) })
+    );
+    await expect(args.onChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ source: expect.stringContaining(b) })
+    );
   },
 };

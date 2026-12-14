@@ -4,24 +4,27 @@ import { editJsonSource } from "../../api/automation-json";
 import type { JsonPath } from "../../api/automation-json";
 import type { AutomationBranchCondition, Entity } from "../../api/types";
 import { Button } from "../../components/button";
-import { Input } from "../../components/input";
-import { Select as Choice } from "../../components/select";
-import {
-  isQuantityField,
-  resolveQuantity,
-  stateFields,
-} from "../views/bindings/state-fields";
-import {
-  editAutomationDocument,
-  documentValue,
-  newDocumentID,
-} from "./document";
+import { Select } from "../../components/select";
+import { documentValue, newDocumentID } from "./document";
 import type { AutomationDocument } from "./document";
 import type { Commit } from "./flow/use-flow-history";
+import { plainSchedule } from "./plain-wording";
+import {
+  Checks,
+  DevicePick,
+  DraftInput,
+  ReadingFields,
+  retargetComparison,
+} from "./reading-fields";
+import {
+  defaultComparison,
+  hasReadings,
+  readingsFor,
+  words,
+} from "./reading-values";
 
 const field = "grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1 text-label";
-const condition =
-  "my-2 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5 border-l border-gray-5 pl-3 max-tablet:pl-[9px]";
+const condition = "grid min-w-0 grid-cols-1 gap-3";
 const paragraph = "my-[5px] text-label text-muted-foreground";
 
 export interface Resources {
@@ -36,7 +39,7 @@ export interface Context {
   invalid: Record<string, string>;
   setInvalid: (key: string, value: string | null) => void;
 }
-const keyOf = (path: JsonPath) => JSON.stringify(path);
+
 export const q = JSON.stringify;
 export const Field = ({
   ctx,
@@ -49,163 +52,38 @@ export const Field = ({
   label: string;
   raw?: boolean;
 }) => {
-  const controlID = useId();
-  const errorID = `${controlID}-error`;
-  const key = keyOf(path);
   let source = "";
   try {
     source = documentValue(ctx.document, path);
   } catch {
     /* optional value */
   }
-  const draft = ctx.invalid[key];
-  const invalid = draft !== undefined;
-  let shown: string;
-  if (invalid) {
-    shown = draft;
-  } else if (raw) {
-    shown = source;
-  } else {
-    shown = source ? String(JSON.parse(source)) : "";
-  }
-  const update = (value: string) => {
-    ctx.commit((current) => {
-      let next: AutomationDocument;
-      try {
-        next = editAutomationDocument(current, path, raw ? value : q(value));
-      } catch {
-        // Keep incomplete input local, without a history entry or canvas error.
-        ctx.setInvalid(key, value);
-        return;
+  return (
+    <DraftInput
+      ctx={ctx}
+      path={path}
+      label={label}
+      shown={raw || !source ? source : String(JSON.parse(source))}
+      encode={raw ? (value) => value : q}
+      error={
+        raw
+          ? "Enter a whole number from 1 to 2,592,000."
+          : "Enter a valid value."
       }
-      ctx.setInvalid(key, null);
-      return next;
-    });
-  };
-  return (
-    <div className={field}>
-      <label htmlFor={controlID}>{label}</label>
-      <Input
-        id={controlID}
-        size="auto"
-        value={shown}
-        aria-invalid={invalid}
-        aria-describedby={invalid ? errorID : undefined}
-        onChange={(event) => update(event.target.value)}
-      />
-      {invalid && (
-        <small id={errorID} role="alert" className="text-destructive">
-          This value is invalid for this field
-          {raw ? "; check its JSON and allowed range" : ""}.
-        </small>
-      )}
-    </div>
+    />
   );
 };
-export const Select = ({
-  ctx,
-  path,
-  label,
-  options,
-}: {
-  ctx: Context;
-  path: JsonPath;
-  label: string;
-  options: { value: string; label: string }[];
-}) => {
-  let current = "";
-  try {
-    current = JSON.parse(documentValue(ctx.document, path));
-  } catch {
-    /* absent */
-  }
-  return (
-    <label className={field}>
-      <span>{label}</span>
-      <Choice
-        size="auto"
-        aria-label={label}
-        value={current}
-        options={
-          options.some((option) => option.value === current)
-            ? options
-            : [{ value: current, label: current || "Select…" }, ...options]
-        }
-        onValueChange={(next) => {
-          if (next !== null) {
-            ctx.apply(path, q(next));
-          }
-        }}
-      />
-    </label>
-  );
-};
-export const entityOptions = (ctx: Context) =>
-  ctx.resources.entities.map((entity) => ({
-    value: entity.id,
-    label: `${entity.name} · ${entity.id}`,
-  }));
-export const firstEntity = (ctx: Context) => ctx.resources.entities[0]?.id;
-export const StateGuide = ({
-  ctx,
-  entityId,
-}: {
-  ctx: Context;
-  entityId: string;
-}) => {
-  const entity = ctx.resources.entities.find((item) => item.id === entityId);
-  const fields =
-    entity && Object.hasOwn(stateFields, entity.type)
-      ? stateFields[entity.type]
-      : undefined;
-  if (!entity || !fields) {
-    return (
-      <p className={paragraph}>
-        Use a JSON Pointer into the State value; canonical field guidance is
-        unavailable for this Entity.
-      </p>
-    );
-  }
-  return (
-    <div className="text-label text-muted-foreground">
-      <span>State fields · canonical units</span>
-      <ul className="pl-[18px]">
-        {Object.entries(fields).map(([path, stateField]) => {
-          let unit: string = stateField.value_type;
-          if (isQuantityField(stateField)) {
-            try {
-              ({ unit } = resolveQuantity(stateField, entity.support));
-            } catch {
-              unit = "unit unavailable from Entity support";
-            }
-          }
-          return (
-            <li key={path}>
-              <code>{path || '"" (root)'}</code> · {unit}
-              {stateField.presence === "sometimes" ? " · may be absent" : ""}
-            </li>
-          );
-        })}
-      </ul>
-    </div>
-  );
-};
+
 const leafSource = (
   ctx: Context,
   kind: "entity_state" | "expression" | "trigger",
   id: string
 ): string | undefined => {
   if (kind === "entity_state") {
-    const entity = firstEntity(ctx);
-    return entity
-      ? q({
-          id,
-          kind,
-          entity_id: entity,
-          value_pointer: "",
-          operator: "eq",
-          operand: true,
-        })
+    const entity = ctx.resources.entities.find(hasReadings);
+    const [reading] = readingsFor(entity);
+    return entity && reading
+      ? q({ id, kind, entity_id: entity.id, ...defaultComparison(reading) })
       : undefined;
   }
   if (kind === "expression") {
@@ -227,8 +105,13 @@ export const Condition = ({
 }) => {
   const kindID = useId();
   const none = value.kind === "not" && value.child.kind === "any";
+  const grouped = none ? value.child : value;
+  const childrenPath = none
+    ? [...path, "child", "children"]
+    : [...path, "children"];
+  const available = ctx.resources.entities.some(hasReadings);
   const kinds = [
-    { value: "entity_state", label: "State" },
+    { value: "entity_state", label: "State", disabled: !available },
     { value: "all", label: "All" },
     { value: "any", label: "Any" },
     { value: "none", label: "None (not any)" },
@@ -237,7 +120,11 @@ export const Condition = ({
   if (reached) {
     kinds.push(
       { value: "expression", label: "Expression" },
-      { value: "trigger", label: "Trigger" }
+      {
+        value: "trigger",
+        label: "Trigger",
+        disabled: ctx.document.definition.triggers.length === 0,
+      }
     );
   }
   const changeKind = (kind: string) => {
@@ -300,7 +187,7 @@ export const Condition = ({
     <div className={condition}>
       <label className={field} htmlFor={kindID}>
         <span>Condition type</span>
-        <Choice
+        <Select
           id={kindID}
           size="auto"
           aria-label="Condition type"
@@ -315,32 +202,27 @@ export const Condition = ({
       </label>
       {value.kind === "entity_state" && (
         <>
-          <Select
+          <DevicePick
             ctx={ctx}
-            path={[...path, "entity_id"]}
-            label="Entity"
-            options={entityOptions(ctx)}
+            entityId={value.entity_id}
+            entities={ctx.resources.entities.filter(hasReadings)}
+            change={(entity) => {
+              const next = editJsonSource(
+                documentValue(ctx.document, path),
+                ["entity_id"],
+                q(entity.id)
+              );
+              ctx.apply(
+                path,
+                retargetComparison(next, [], value, readingsFor(entity))
+              );
+            }}
           />
-          <Field
+          <ReadingFields
             ctx={ctx}
-            path={[...path, "value_pointer"]}
-            label="State value pointer"
-          />
-          <StateGuide ctx={ctx} entityId={value.entity_id} />
-          <Select
-            ctx={ctx}
-            path={[...path, "operator"]}
-            label="Comparison"
-            options={["eq", "ne", "lt", "lte", "gt", "gte"].map((operator) => ({
-              value: operator,
-              label: operator,
-            }))}
-          />
-          <Field
-            ctx={ctx}
-            path={[...path, "operand"]}
-            label="Operand · exact JSON, canonical units"
-            raw
+            path={path}
+            entityId={value.entity_id}
+            comparison={value}
           />
           {value.max_age_seconds === undefined ? (
             <Button
@@ -380,31 +262,50 @@ export const Condition = ({
         <Field ctx={ctx} path={[...path, "expr"]} label="Expression" />
       )}
       {value.kind === "trigger" && (
-        <Field
+        <Checks
           ctx={ctx}
           path={[...path, "trigger_ids"]}
-          label="Trigger IDs · exact JSON array"
-          raw
+          label="Started by"
+          values={value.trigger_ids}
+          options={ctx.document.definition.triggers.map((trigger) => {
+            const device =
+              trigger.kind === "cron"
+                ? (plainSchedule(trigger.expression) ?? trigger.expression)
+                : (ctx.resources.entities.find(
+                    (item) => item.id === trigger.entity_id
+                  )?.name ?? trigger.entity_id);
+            const detail =
+              trigger.kind === "entity_event"
+                ? words(trigger.event_name)
+                : words(trigger.kind);
+            return {
+              value: trigger.id,
+              label: `${device} · ${detail} · ${trigger.id}`,
+            };
+          })}
         />
       )}
-      {(value.kind === "all" || value.kind === "any") && (
+      {(grouped.kind === "all" || grouped.kind === "any") && (
         <>
           <div className="grid grid-cols-[minmax(0,1fr)] gap-2.5">
-            {value.children.map((child, index) => (
-              <div key={child.id}>
+            {grouped.children.map((child, index) => (
+              <div
+                className="border-border grid min-w-0 gap-2 border-l pl-3"
+                key={child.id}
+              >
                 <Condition
                   ctx={ctx}
                   value={child}
-                  path={[...path, "children", index]}
+                  path={[...childrenPath, index]}
                   reached={reached}
                 />
                 <Button
                   variant="outline"
                   size="touch"
                   className="max-w-full"
-                  disabled={value.children.length === 1}
+                  disabled={grouped.children.length === 1}
                   onClick={() =>
-                    ctx.sequence([...path, "children"], (children) =>
+                    ctx.sequence(childrenPath, (children) =>
                       children.filter((_, i) => i !== index)
                     )
                   }
@@ -418,17 +319,15 @@ export const Condition = ({
             variant="outline"
             size="touch"
             className="max-w-full"
+            disabled={!available && !reached}
             onClick={() => {
               const source = leafSource(
                 ctx,
-                reached ? "expression" : "entity_state",
+                reached && !available ? "expression" : "entity_state",
                 newDocumentID(ctx.document, "condition")
               );
               if (source) {
-                ctx.sequence([...path, "children"], (children) => [
-                  ...children,
-                  source,
-                ]);
+                ctx.sequence(childrenPath, (children) => [...children, source]);
               }
             }}
           >
@@ -436,7 +335,7 @@ export const Condition = ({
           </Button>
         </>
       )}
-      {value.kind === "not" && (
+      {value.kind === "not" && !none && (
         <Condition
           ctx={ctx}
           value={value.child}

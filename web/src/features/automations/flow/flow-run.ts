@@ -35,6 +35,7 @@ import {
   startCardLine,
 } from "../run-card-lines";
 import type { CardLine } from "../run-card-lines";
+import { delayDueAt } from "../run-evidence";
 import type { FlowModel } from "./flow-model";
 
 /** What a drawn Run adds to one card. */
@@ -261,6 +262,30 @@ const stepNode = (
   if (!execution) {
     return node(run.state);
   }
+  const times: RunDetailsTimes = { started: execution.started_at };
+  if (execution.kind === "delay" && execution.phase === "succeeded") {
+    times.showStartLabel = true;
+  }
+  if (
+    execution.phase === "running" &&
+    overlay.entry.kind === "run" &&
+    overlay.entry.run.status === "running"
+  ) {
+    times.elapsedMs = Math.max(
+      0,
+      ctx.now.getTime() - Date.parse(times.started)
+    );
+  } else if (execution.completed_at) {
+    if (execution.kind !== "delay") {
+      times.completed = execution.completed_at;
+    } else if (
+      Date.parse(execution.completed_at) !== delayDueAt(execution, step)
+    ) {
+      // The header already shows the configured delay.
+      times.completed = execution.completed_at;
+      times.spanLabel = "Elapsed";
+    }
+  }
   return node(run.state, {
     line: lineOf(
       ctx.refs,
@@ -276,14 +301,7 @@ const stepNode = (
         ctx.now,
         ctx.zone
       ),
-      // A Wait's evidence already says how long it waited.
-      times:
-        execution.kind === "delay" || !execution.completed_at
-          ? { started: execution.started_at }
-          : {
-              started: execution.started_at,
-              completed: execution.completed_at,
-            },
+      times,
     },
   });
 };

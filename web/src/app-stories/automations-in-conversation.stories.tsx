@@ -133,6 +133,27 @@ export const CloseUnchangedAutomationFromDetail: ApplicationStory = {
   },
 };
 
+const openAutomationName = async (
+  { userEvent }: ApplicationContext,
+  editor: ReturnType<typeof within>
+) => {
+  // Cards are hidden until the canvas has measured them; query them fresh.
+  await waitFor(() =>
+    expect(editor.getByRole("article", { name: /^When:/u })).toBeVisible()
+  );
+  await userEvent.click(editor.getByRole("article", { name: /^When:/u }));
+  await userEvent.click(
+    await editor.findByRole("button", { name: "Automation settings" })
+  );
+  const name = await editor.findByRole(
+    "textbox",
+    { name: "Name" },
+    { timeout: 3000 }
+  );
+  await waitFor(() => expect(name).toBeVisible());
+  return name;
+};
+
 export const DiscardAutomationFromDetail: ApplicationStory = {
   parameters: {
     appPath: conversationPath,
@@ -147,18 +168,7 @@ export const DiscardAutomationFromDetail: ApplicationStory = {
   },
   play: async (context) => {
     const editor = await openSavedAutomationEditor(context);
-    // Cards are hidden until the canvas has measured them; query them fresh.
-    await waitFor(() =>
-      expect(editor.getByRole("article", { name: /^When:/u })).toBeVisible()
-    );
-    await context.userEvent.click(
-      editor.getByRole("article", { name: /^When:/u })
-    );
-    const name = await editor.findByRole(
-      "textbox",
-      { name: "Name" },
-      { timeout: 3000 }
-    );
+    const name = await openAutomationName(context, editor);
     await context.userEvent.clear(name);
     await context.userEvent.type(name, "Changed hallway");
     await context.userEvent.click(
@@ -180,16 +190,11 @@ export const DiscardAutomationFromDetail: ApplicationStory = {
     await context.userEvent.click(
       context.canvas.getByRole("button", { name: "Edit Automation" })
     );
-    await waitFor(() =>
-      expect(
-        context.canvas.getByRole("article", { name: /^When:/u })
-      ).toBeVisible()
+    const reopened = within(
+      await context.canvas.findByRole("region", { name: "Automation canvas" })
     );
-    await context.userEvent.click(
-      context.canvas.getByRole("article", { name: /^When:/u })
+    await expect(await openAutomationName(context, reopened)).toHaveValue(
+      "Hallway light at dusk"
     );
-    await expect(
-      await context.canvas.findByRole("textbox", { name: "Name" })
-    ).toHaveValue("Hallway light at dusk");
   },
 };

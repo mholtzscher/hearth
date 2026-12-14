@@ -25,7 +25,13 @@ import { readAutomationDocument } from "../document";
 import type { AutomationDocument } from "../document";
 import { drawnDocument } from "../drawn-document";
 import { FlowChrome } from "./flow-chrome";
-import { canStart, deleteStep, insertStep, within } from "./flow-edits";
+import {
+  canStart,
+  conditionStart,
+  deleteStep,
+  insertStep,
+  within,
+} from "./flow-edits";
 import type { EditContext, NewStepKind } from "./flow-edits";
 import { commandStart, flowReferences, useFlowFacts } from "./flow-facts";
 import type { FlowFacts } from "./flow-facts";
@@ -37,7 +43,7 @@ import type {
   InsertPoint,
 } from "./flow-model";
 import { FlowPanel, panelTitle } from "./flow-panel";
-import { FlowPanelHost } from "./flow-panel-host";
+import { DraftRecovery, FlowPanelHost } from "./flow-panel-host";
 import {
   FlowActionsContext,
   FlowRunContext,
@@ -53,7 +59,12 @@ import type { FlowWords } from "./flow-summaries";
 import { pathOf, useFlowDrag } from "./use-flow-drag";
 import { useFlowHistory } from "./use-flow-history";
 import { useFlowKeys } from "./use-flow-keys";
-import { previewMaxHeight, useFlowViewport } from "./use-flow-viewport";
+import {
+  previewMaxHeight,
+  sheetBelow,
+  useFlowViewport,
+  usePanelExtent,
+} from "./use-flow-viewport";
 import type { Box } from "./use-flow-viewport";
 
 export type FlowMode = "view" | "edit";
@@ -131,14 +142,9 @@ const panelOf = (
     : undefined;
 };
 
-/** Narrower than this, a canvas can't fit a card and its 380px panel side by side. */
-const sheetBelow = 760;
-
 /** Prefer a power Entity for new Steps: turning something on is the common first Action. */
 const editContextOf = (facts: FlowFacts): EditContext => ({
-  entityId:
-    facts.entities.find((entity) => entity.type.endsWith(".power/v1"))?.id ??
-    facts.entities[0]?.id,
+  ...conditionStart(facts.entities),
   command: commandStart(facts.entities),
   destinationId: facts.destinations[0]?.id,
 });
@@ -246,6 +252,51 @@ const choicePaths = (
   return { choices, paths };
 };
 
+const usePanelValidity = (
+  onValidityChange: CanvasProps["onValidityChange"],
+  narrow: boolean
+) => {
+  // Reparenting a field remounts it. Keep its host through correction too:
+  // the first valid digit of a replacement can release the hold mid-keystroke.
+  const [draft, setDraft] = useState<{
+    sheet: boolean;
+    status: "held" | "blocked" | "corrected";
+  } | null>(null);
+  const guard = useCallback(
+    <T,>(proceed: () => T) => {
+      if (draft && draft.status !== "corrected") {
+        setDraft({ ...draft, status: "blocked" });
+        return false;
+      }
+      setDraft(null);
+      return proceed();
+    },
+    [draft]
+  );
+  const sheet = draft?.sheet ?? narrow;
+  const report = (valid: boolean) => {
+    if (valid) {
+      setDraft((current) =>
+        current && current.sheet !== narrow
+          ? { sheet: current.sheet, status: "corrected" }
+          : null
+      );
+    } else {
+      setDraft({ sheet, status: "held" });
+    }
+    onValidityChange?.(valid);
+  };
+  return {
+    held: draft !== null && draft.status !== "corrected",
+    blocked: draft?.status === "blocked",
+    sheet,
+    docked: narrow && !sheet,
+    floating: !narrow && !sheet,
+    report,
+    guard,
+  };
+};
+
 const FlowCanvas = ({
   initial,
   variant,
@@ -282,14 +333,17 @@ const FlowCanvas = ({
   // The panel opens beside its card only where the canvas has room for both;
   // a narrow canvas, such as the workspace's beside the conversation, gets the
   // sheet a phone gets.
-  const sheet = phone || (view.width > 0 && view.width < sheetBelow);
+  const narrow = phone || (view.width > 0 && view.width < sheetBelow);
+  const { held, blocked, sheet, docked, floating, report, guard } =
+    usePanelValidity(onValidityChange, narrow);
 
-  const select = (id: string | null) => {
-    setChosen(id);
-    if (id && !sheet) {
-      view.bringIntoView(id);
-    }
-  };
+  const select = (id: string | null) =>
+    guard(() => {
+      setChosen(id);
+      if (id && !narrow) {
+        view.bringIntoView(id);
+      }
+    });
   const drag = useFlowDrag({
     model,
     box: view.box,
@@ -307,6 +361,7 @@ const FlowCanvas = ({
     words,
     triggers
   );
+
   const nodes = model.nodes.map((node): FlowNode => {
     const path = pathOf(node.data);
     const carried =
@@ -331,7 +386,7 @@ const FlowCanvas = ({
       selected: node.id === selected,
       selectable: !preview && !inert.has(node.data.kind),
       focusable: !preview && !inert.has(node.data.kind),
-      draggable: editable && !frozen && !phone && movable(node.data),
+      draggable: editable && !frozen && !phone && !held && movable(node.data),
       connectable: false,
       className: cn(
         "focus-visible:outline-ring! focus-visible:outline-2! focus-visible:-outline-offset-2",
@@ -387,41 +442,67 @@ const FlowCanvas = ({
   const actions = useMemo<FlowActions>(
     () => ({
       editable,
-      canInsert: (kind: NewStepKind) => canStart(kind, editContext),
-      commit,
+      canInsert: (kind: NewStepKind) => !held && canStart(kind, editContext),
+      commit: (update) => guard(() => commit(update)),
       drag: drag.drag,
-      insert: (at: InsertPoint, kind: NewStepKind) => {
-        let id: string | null = null;
-        const ok = commit((current) => {
-          const result = insertStep(current, at, kind, editContext);
-          ({ id } = result);
-          return result.document;
-        });
-        if (ok && id) {
-          selectInserted(id);
-        }
-      },
+      insert: (at: InsertPoint, kind: NewStepKind) =>
+        guard(() => {
+          let id: string | null = null;
+          const ok = commit((current) => {
+            const result = insertStep(current, at, kind, editContext);
+            ({ id } = result);
+            return result.document;
+          });
+          if (ok && id) {
+            selectInserted(id);
+          }
+        }),
     }),
-    [editable, commit, drag.drag, editContext, selectInserted]
+    [editable, commit, drag.drag, editContext, selectInserted, held, guard]
   );
+
+  const closePanel = () =>
+    guard(() => {
+      setChosen(null);
+      if (selected) {
+        frame.current
+          ?.querySelector<HTMLElement>(
+            `.react-flow__node[data-id="${CSS.escape(selected)}"]`
+          )
+          ?.focus({ preventScroll: true });
+      }
+    });
 
   const onKeyDown = useFlowKeys({
     enabled: !preview,
     editable,
     opens: (id) => !inert.has(byId.get(id)?.kind ?? "join"),
     selectedPath: selected ? pathOf(byId.get(selected)) : undefined,
-    onOpen: select,
-    onClose: () => setChosen(null),
-    onDelete: (path) => {
-      if (commit((doc) => deleteStep(doc, path))) {
-        setChosen(null);
+    onOpen: (id) => {
+      select(id);
+      if (!sheet) {
+        requestAnimationFrame(() => {
+          frame.current
+            ?.querySelector<HTMLButtonElement>(
+              ".react-flow__node-toolbar button"
+            )
+            ?.focus({ preventScroll: true });
+        });
       }
     },
+    onClose: closePanel,
+    onDelete: (path) =>
+      guard(() => {
+        if (commit((doc) => deleteStep(doc, path))) {
+          setChosen(null);
+        }
+      }),
     onUndo: history.undo,
     onRedo: history.redo,
   });
 
   const panel = panelOf(selected, byId, Boolean(drag.drag));
+  const panelExtent = usePanelExtent(panel, view, floating);
   const panelName =
     panel && panelTitle(panel.data, words, document.definition.triggers);
 
@@ -440,6 +521,7 @@ const FlowCanvas = ({
             style={preview ? { height: view.previewSize.height } : undefined}
           >
             <ReactFlow<FlowNode, FlowEdge>
+              translateExtent={panelExtent}
               nodes={nodes}
               edges={edges}
               nodeTypes={nodeTypes}
@@ -451,7 +533,7 @@ const FlowCanvas = ({
               onNodeDragStart={drag.handleDragStart}
               onNodeDrag={drag.handleDrag}
               onNodeDragStop={drag.handleDragStop}
-              onPaneClick={() => setChosen(null)}
+              onPaneClick={() => select(null)}
               nodesConnectable={false}
               autoPanOnNodeFocus={false}
               nodeDragThreshold={4}
@@ -471,14 +553,15 @@ const FlowCanvas = ({
               <Background gap={20} size={1} />
               {!preview && (
                 <FlowChrome
+                  docked={docked}
                   compact={view.width < 232}
                   editable={editable}
-                  phone={phone}
+                  phone={sheet}
                   history={history}
                   {...(run?.stuck ? { jump: run.stuck.label } : {})}
                   onJump={() => {
                     if (run?.stuck) {
-                      view.centre(run.stuck.id);
+                      view.bringIntoView(run.stuck.id, true);
                       setChosen(run.stuck.id);
                     }
                   }}
@@ -486,11 +569,13 @@ const FlowCanvas = ({
               )}
               {panel && (
                 <FlowPanelHost
+                  docked={docked}
+                  held={held}
                   editable={editable}
                   phone={sheet}
                   nodeId={panel.id}
                   title={`${panelName?.label}: ${panelName?.title}`}
-                  onClose={() => setChosen(null)}
+                  onClose={closePanel}
                 >
                   <FlowPanel
                     // Undo and redo start the panel over: text it held back
@@ -506,8 +591,13 @@ const FlowCanvas = ({
                     onTriggerAdded={(id) =>
                       selectInserted(startNodeId(id, triggers.length + 1))
                     }
-                    onValidityChange={onValidityChange}
-                    onClose={() => setChosen(null)}
+                    onValidityChange={report}
+                    onClose={closePanel}
+                  />
+                  <DraftRecovery
+                    blocked={blocked}
+                    undo={history.undo}
+                    hasEdits={history.edits > 0}
                   />
                 </FlowPanelHost>
               )}
@@ -568,6 +658,21 @@ const useDrawnFlow = (
 ) => {
   const household = useHouseholdTime();
   const minute = useMinuteClock();
+  // Active Runs refresh faster than the minute clock. Sample once per
+  // refresh so unrelated renders don't change the elapsed time.
+  const [sample, setSample] = useState(minute);
+  const active =
+    historyEntry?.kind === "run" && historyEntry.run.status === "running"
+      ? historyEntry
+      : undefined;
+  useEffect(() => {
+    if (!active) {
+      return;
+    }
+    const frame = requestAnimationFrame(() => setSample(Date.now()));
+    return () => cancelAnimationFrame(frame);
+  }, [active]);
+  const now = active ? Math.max(sample, minute) : minute;
   const { drawn, valid } = useMemo(() => {
     const picked = drawnDocument(document, historyEntry, documentRevision);
     if (!picked.validate) {
@@ -599,11 +704,11 @@ const useDrawnFlow = (
       historyModel && historyEntry && !runPending
         ? describeFlowRun(historyModel, historyEntry, {
             refs,
-            now: new Date(minute),
+            now: new Date(now),
             zone: household.zone,
           })
         : undefined,
-    [historyModel, historyEntry, runPending, refs, minute, household.zone]
+    [historyModel, historyEntry, runPending, refs, now, household.zone]
   );
   return {
     valid,

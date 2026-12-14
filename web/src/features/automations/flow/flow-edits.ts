@@ -4,6 +4,7 @@ import {
   jsonSourceAt,
 } from "../../../api/automation-json";
 import type { JsonPath } from "../../../api/automation-json";
+import type { AutomationComparison, Entity } from "../../../api/types";
 import {
   documentValue,
   editAutomationDocument,
@@ -12,6 +13,12 @@ import {
   sequenceDocument,
 } from "../document";
 import type { AutomationDocument } from "../document";
+import {
+  compatible,
+  defaultComparison,
+  hasReadings,
+  readingsFor,
+} from "../reading-values";
 import type { CommandStart } from "./flow-facts";
 import type { InsertPoint } from "./flow-model";
 
@@ -23,18 +30,34 @@ export type NewStepKind =
   | "if"
   | "choose";
 
-/**
- * What new Steps start with until the person picks something else. Either is
- * absent until Core's lists arrive, and the Steps that need it can't be added.
- */
-export interface EditContext {
-  /** An Entity a new Condition names; any Entity has a state to check. */
-  entityId?: string;
+type ConditionStart =
+  | { entityId: string; comparison: AutomationComparison }
+  | { entityId?: never; comparison?: never };
+
+/** Prefer power, then the first supported reading with a usable value. */
+export const conditionStart = (entities: readonly Entity[]): ConditionStart => {
+  const power = entities.find((entity) => entity.type.endsWith(".power/v1"));
+  for (const entity of power ? [power, ...entities] : entities) {
+    if (!hasReadings(entity)) {
+      continue;
+    }
+    for (const reading of readingsFor(entity)) {
+      const comparison = defaultComparison(reading);
+      if (compatible(reading, comparison)) {
+        return { entityId: entity.id, comparison };
+      }
+    }
+  }
+  return {};
+};
+
+/** Steps are available once the household can supply valid starting values. */
+export type EditContext = ConditionStart & {
   /** The Command a new Action starts with; absent when none can start valid. */
   command?: CommandStart;
   /** A destination a new Notification uses. */
   destinationId?: string;
-}
+};
 
 /** Whether a new Step of this kind has what it needs to start valid. */
 export const canStart = (kind: NewStepKind, ctx: EditContext) => {
@@ -81,10 +104,8 @@ const condition = (
 ) => ({
   id: freshId(document, "check", taken),
   kind: "entity_state",
-  entity_id: needed(ctx.entityId, "devices"),
-  value_pointer: "",
-  operator: "eq",
-  operand: true,
+  entity_id: needed(ctx.entityId, "devices with readings"),
+  ...ctx.comparison,
 });
 
 const newStep = (
@@ -254,7 +275,7 @@ export const setField = (
   value: unknown
 ): AutomationDocument => replaceAt(document, path, JSON.stringify(value));
 
-/** Give the Automation an Only if: the first Entity, on. */
+/** Give the Automation an Only if using the same reading as a new check. */
 export const addOnlyIf = (
   document: AutomationDocument,
   ctx: EditContext

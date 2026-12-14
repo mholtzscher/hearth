@@ -8,10 +8,9 @@ import type {
   AutomationStepExecution,
   AutomationTrigger,
 } from "../../api/types";
-import { assertNever, automationDurationText } from "./definition-tree";
-import { runTime } from "./plain-run-wording";
+import { assertNever } from "./definition-tree";
+import { recordedReading, runTime, waitEnded } from "./plain-run-wording";
 import type { RunTone } from "./plain-run-wording";
-import { readingPhrase } from "./plain-wording";
 import type { Phrase, PlainFacts } from "./plain-wording";
 import { delayDueAt } from "./run-evidence";
 
@@ -167,11 +166,12 @@ const decidingReading = (
   if (condition?.kind !== "entity_state") {
     return undefined;
   }
-  const phrase = readingPhrase(
+  const phrase = recordedReading(
     facts,
     condition.entity_id,
     condition.value_pointer,
-    node.selected_value
+    node,
+    "selected_value"
   );
   const words = phrase
     ?.slice(1)
@@ -232,7 +232,8 @@ const checkLine = (
 const successLine = (
   facts: PlainFacts,
   execution: Exclude<AutomationStepExecution, { kind: "if" | "choose" }>,
-  step: AutomationStep | undefined
+  step: AutomationStep | undefined,
+  zone: string | undefined
 ): CardLine | undefined => {
   if (execution.phase !== "succeeded") {
     return undefined;
@@ -240,20 +241,23 @@ const successLine = (
   switch (execution.kind) {
     case "command": {
       if (execution.evidence.command_outcome === "satisfied") {
-        return line("ok", "Command confirmed by device report");
+        return line("ok", "Matching state reported");
       }
       return execution.evidence.command_outcome === "dispatched"
-        ? line("ok", "Command sent · unconfirmed")
+        ? line("warn", "Command sent · unconfirmed")
         : undefined;
     }
     case "notification": {
       return execution.evidence.outcome === "accepted"
-        ? line("ok", "Message accepted · delivery unknown")
+        ? line("warn", "Message accepted · delivery unknown")
         : undefined;
     }
     case "delay": {
       return step?.kind === "delay"
-        ? line("ok", `Waited ${automationDurationText(step.duration_ms)}`)
+        ? line(
+            "ok",
+            waitEnded(execution.started_at, execution.completed_at, zone)
+          )
         : undefined;
     }
     case "sub_automation": {
@@ -275,11 +279,12 @@ const successLine = (
       if (step?.kind !== "read_state") {
         return undefined;
       }
-      const words = readingPhrase(
+      const words = recordedReading(
         facts,
         step.entity_id,
         step.value_pointer,
-        execution.evidence.output
+        execution.evidence,
+        "output"
       );
       return words ? { tone: "ok", words } : undefined;
     }
@@ -322,7 +327,7 @@ export const executionCardLine = (
     return line("warn", "Result unknown");
   }
   if (execution.phase === "succeeded") {
-    return successLine(facts, execution, step);
+    return successLine(facts, execution, step, zone);
   }
   if (execution.kind === "notification") {
     return notificationLine(execution);

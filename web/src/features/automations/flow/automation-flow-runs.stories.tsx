@@ -59,7 +59,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** A completed Run distinguishes confirmed Commands from accepted messages. */
+/** A completed Run distinguishes matching State reports from accepted messages. */
 export const HallwaySucceeded: Story = {
   name: "Hallway · succeeded",
   args: { historyEntry: hallwaySucceeded },
@@ -70,12 +70,12 @@ export const HallwaySucceeded: Story = {
         /· Finished\. 4 of 4 steps ran\.$/u
       )
     );
-    await findLine(
-      canvasElement,
-      "lamp-on",
-      "Command confirmed by device report"
+    await findLine(canvasElement, "lamp-on", "Matching state reported");
+    await waitFor(() =>
+      expect(cardLine(canvasElement, "settle")).toMatch(
+        /^Wait ended at (?:5|17):40:04/u
+      )
     );
-    await findLine(canvasElement, "settle", "Waited 10 minutes");
     await findLine(
       canvasElement,
       "tell",
@@ -83,7 +83,7 @@ export const HallwaySucceeded: Story = {
     );
     await expect(
       await canvas.findByRole("article", {
-        name: "Action: Lamp power, Turn on, Command confirmed by device report",
+        name: "Action: Lamp power, Turn on, Matching state reported",
       })
     ).toHaveAttribute("data-state", "done");
     await expect(lineInto(canvasElement, "lamp-on", "settle")).toBe("taken");
@@ -98,10 +98,15 @@ export const HallwayDetails: Story = {
     await placed(canvasElement);
     await userEvent.click(node(canvasElement, "lamp-on"));
     const panel = await canvas.findByRole("region", {
-      name: /^Action: Turn on/u,
+      name: /Lamp power/u,
     });
-    await expect(within(panel).getByText("Outcome")).toBeVisible();
-    await expect(within(panel).getByText("Configured as")).toBeVisible();
+    const details = within(panel);
+    await expect(details.getByText("Matching state reported")).toBeVisible();
+    await expect(details.getByText("2 s")).toBeVisible();
+    const toggle = details.getByRole("button", { name: "Technical details" });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(toggle);
+    await expect(await details.findByText(/parameters/u)).toBeVisible();
   },
 };
 
@@ -174,6 +179,8 @@ export const HallwayRunning: Story = {
         name: "Action: Lamp brightness, Set brightness to 40 %, not yet",
       })
     ).toHaveAttribute("data-state", "upcoming");
+    await userEvent.click(node(canvasElement, "settle"));
+    await expect(await canvas.findByText("4 min 26 s elapsed")).toBeVisible();
   },
 };
 
@@ -201,12 +208,19 @@ export const HallwayOlderRevision: Story = {
   play: async ({ canvas, canvasElement }) => {
     await expect(
       await canvas.findByRole("article", {
-        name: "Wait: 5 minutes, Waited 5 minutes",
+        name: /^Wait: 5 minutes, Wait ended at (?:1|13):35:04/u,
       })
     ).toBeVisible();
     await expect(
       canvasElement.querySelector('[data-node-id="dim"]')
     ).toBeNull();
+    await userEvent.click(node(canvasElement, "settle"));
+    const panel = await canvas.findByRole("region", { name: /Wait/u });
+    await expect(
+      within(panel).getByText(/^Wait ended at (?:1|13):35:04/u)
+    ).toBeVisible();
+    await expect(panel).toHaveTextContent(/Started .*(?:1|13):30:04/u);
+    await expect(panel).not.toHaveTextContent(/Elapsed|Waited/u);
   },
 };
 
@@ -280,6 +294,14 @@ export const GoodnightSecondChoice: Story = {
       expect(lineInto(canvasElement, "heating", "heat-mid")).toBe("taken");
       expect(lineInto(canvasElement, "heating", "heat-low")).toBe("not-taken");
     });
+    await userEvent.click(node(canvasElement, "heating"));
+    const panel = await within(canvasElement).findByRole("region", {
+      name: /Choose/u,
+    });
+    await waitFor(() =>
+      expect(panel).toHaveTextContent(/below 8 °C.*was 3 °C/u)
+    );
+    await expect(panel).not.toHaveTextContent("8000");
   },
 };
 
@@ -308,6 +330,21 @@ export const GoodnightOnAPhone: Story = {
   globals: phone,
   play: async ({ canvasElement }) => {
     await findLine(canvasElement, "lock", "Failed: the device was unavailable");
+    await userEvent.click(node(canvasElement, "lock"));
+    const sheet = await within(canvasElement.ownerDocument.body).findByRole(
+      "dialog"
+    );
+    const details = within(sheet);
+    await expect(
+      details.getByText("Failed: the device was unavailable")
+    ).toBeVisible();
+    const toggle = details.getByRole("button", { name: "Technical details" });
+    await expect(toggle.getBoundingClientRect().height).toBeGreaterThanOrEqual(
+      44
+    );
+    await userEvent.click(toggle);
+    await expect(await details.findByText(/entity_unavailable/u)).toBeVisible();
+    await expect(sheet.scrollWidth).toBeLessThanOrEqual(sheet.clientWidth);
     await expectNoHorizontalOverflow(canvasElement);
   },
 };

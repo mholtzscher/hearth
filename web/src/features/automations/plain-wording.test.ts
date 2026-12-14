@@ -10,6 +10,7 @@ import type {
   Quantity,
 } from "../../api/types";
 import {
+  describeTrigger,
   plainCondition,
   plainSchedule,
   plainStep,
@@ -202,6 +203,16 @@ describe(plainSchedule, () => {
 });
 
 describe(plainTrigger, () => {
+  it("names catalogued readings even when both operands must stay exact", () => {
+    const trigger = observation("garage", [compare("gt", 10, "/position")], {
+      previous: [compare("eq", [1], "/missing_field")],
+    });
+    const summary = describeTrigger(facts, trigger, "inline");
+    expect(summary && "entity" in summary && text(summary.detail)).toBe(
+      "changes · position > `10` · previously Unavailable reading"
+    );
+  });
+
   it.each<[string, AutomationTrigger, string]>([
     [
       "a schedule",
