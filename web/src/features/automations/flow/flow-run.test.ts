@@ -123,7 +123,7 @@ describe("Runs on the flow", () => {
     const { run } = draw(hallwayDocument.definition, hallwaySucceeded);
     expect(run.nodes.get("lamp-on")?.state).toBe("done");
     expect(run.nodes.get("lamp-on")?.line?.text).toBe(
-      "Command confirmed by device report"
+      "Matching state reported"
     );
     expect(pathInto(run, "lamp-on", "settle")).toBe("taken");
     expect(pathInto(run, "#admission", "#skip")).toBe("not-taken");
@@ -190,9 +190,40 @@ describe("Runs on the flow", () => {
     expect(pathInto(run, join, "#admission")).toBe("not-taken");
   });
 
-  it("uses the executed Wait's duration for its success line", () => {
+  it("shows the recorded Wait end without repeating the configured duration", () => {
     const { run } = draw(hallwayDocument.definition, hallwaySucceeded);
-    expect(run.nodes.get("settle")?.line?.text).toBe("Waited 10 minutes");
+    const wait = run.nodes.get("settle");
+    expect(wait?.line?.text).toMatch(/^Wait ended at (?:5|17):40:04/u);
+    expect(wait?.details?.words.outcome).toBe(wait?.line?.text);
+    expect(wait?.details?.times).toStrictEqual({
+      started: expect.any(String),
+      showStartLabel: true,
+    });
+  });
+
+  it("keeps actual elapsed time separate when a Wait runs long", () => {
+    if (hallwaySucceeded.kind !== "run") {
+      throw new Error("Expected the hallway Run");
+    }
+    const { run } = draw(hallwayDocument.definition, {
+      kind: "run",
+      run: {
+        ...hallwaySucceeded.run,
+        executions: hallwaySucceeded.run.executions.map((execution) =>
+          execution.kind === "delay" && execution.phase === "succeeded"
+            ? { ...execution, completed_at: "2026-11-08T22:40:04.001Z" }
+            : execution
+        ),
+      },
+    });
+    const wait = run.nodes.get("settle");
+    expect(wait?.details?.times).toStrictEqual({
+      started: "2026-11-08T22:30:04Z",
+      showStartLabel: true,
+      completed: "2026-11-08T22:40:04.001Z",
+      spanLabel: "Elapsed",
+    });
+    expect(wait?.details?.words.outcome).toBe(wait?.line?.text);
   });
 
   it("names a manual Run only in the summary when bypassing a schedule", () => {
@@ -291,6 +322,36 @@ describe("Runs on the flow", () => {
   it("names the running Step in the summary", () => {
     const { run } = draw(hallwayDocument.definition, hallwayRunning);
     expect(run.summary).toContain("Running: “Wait 10 minutes”.");
+  });
+
+  it("measures an ongoing wait from the Step start, not the Run start", () => {
+    const { run } = draw(hallwayDocument.definition, hallwayRunning);
+    expect(run.nodes.get("settle")?.details?.times).toStrictEqual({
+      started: "2026-11-09T09:56:04Z",
+      elapsedMs: 7_436_000,
+    });
+    expect(run.nodes.get("lamp-on")?.details?.times).toStrictEqual({
+      started: "2026-11-09T09:56:01Z",
+      completed: "2026-11-09T09:56:03Z",
+    });
+  });
+
+  it("does not keep counting an unfinished execution after interruption", () => {
+    if (hallwayRunning.kind !== "run") {
+      throw new Error("Expected the hallway Run");
+    }
+    const { run } = draw(hallwayDocument.definition, {
+      kind: "run",
+      run: {
+        ...hallwayRunning.run,
+        status: "interrupted",
+        failure_code: "core_restarted",
+        completed_at: "2026-11-09T09:57:00Z",
+      },
+    });
+    expect(run.nodes.get("settle")?.details?.times).toStrictEqual({
+      started: "2026-11-09T09:56:04Z",
+    });
   });
 
   it("keeps the failed Step id when the snapshot has no matching Step", () => {

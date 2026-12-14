@@ -5,7 +5,7 @@ import { hallwayDocument } from "../../../../.storybook/automation-graph-fixture
 import { entityId } from "../../../../.storybook/fixtures";
 import { readAutomationDocument } from "../document";
 import { AutomationFlow } from "./automation-flow";
-import { flowMeta, node, placed } from "./flow-story-helpers";
+import { clickChoice, flowMeta, node, placed } from "./flow-story-helpers";
 
 const porchLights = readAutomationDocument(`{
   "name": "Light the porch",
@@ -88,8 +88,8 @@ export const RemoveSecondTrigger: Story = {
     await canvas.findByRole("article", { name: home });
     await userEvent.click(node(canvasElement, "#start/trigger/home"));
     await expect(
-      await canvas.findByRole("button", { name: /observation · home/u })
-    ).toHaveAttribute("aria-expanded", "true");
+      await canvas.findByRole("combobox", { name: "Device" })
+    ).toHaveTextContent("Away mode");
     await userEvent.click(
       canvas.getByRole("button", { name: "Remove Trigger" })
     );
@@ -134,9 +134,7 @@ export const AddTrigger: Story = {
     ).toBeVisible();
     await expect(canvas.getByRole("article", { name: dusk })).toBeVisible();
     await waitFor(() =>
-      expect(canvas.getByLabelText("Cron · household timezone")).toHaveValue(
-        "0 7 * * *"
-      )
+      expect(canvas.getByLabelText("Time")).toHaveValue("07:00")
     );
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -148,6 +146,79 @@ export const AddTrigger: Story = {
           ],
         },
       })
+    );
+  },
+};
+
+const garage = readAutomationDocument(`{
+  "name":"Check the garage",
+  "enabled":true,
+  "triggers":[{"id":"garage","kind":"held_state","entity_id":"${entityId(706)}","for_seconds":60,
+    "comparisons":[{"value_pointer":"/position","operator":"gt","operand":0}]}],
+  "conditions":{"id":"check","kind":"entity_state","entity_id":"${entityId(705)}","value_pointer":"","operator":"ne","operand":"locked"},
+  "steps":[{"id":"wait","kind":"delay","duration_ms":1000}]
+}`);
+
+export const GarageMotion: Story = {
+  args: { document: garage, mode: "edit", onChange: fn() },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(
+      await canvas.findByRole("article", { name: /^When: Garage door/u })
+    );
+    await expect(await canvas.findByLabelText("Position (%)")).toHaveValue("0");
+    await clickChoice(canvasElement, "Reading", "Motion");
+    await expect(
+      await canvas.findByRole("combobox", { name: "State" })
+    ).toHaveTextContent("Idle");
+    await clickChoice(canvasElement, "State", "Opening");
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          definition: expect.objectContaining({
+            triggers: [
+              expect.objectContaining({
+                comparisons: [
+                  {
+                    value_pointer: "/motion",
+                    operator: "eq",
+                    operand: "opening",
+                  },
+                ],
+              }),
+            ],
+          }),
+        })
+      )
+    );
+  },
+};
+
+export const DoorCondition: Story = {
+  args: { document: garage, mode: "edit", onChange: fn() },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(
+      await canvas.findByRole("article", { name: /^Only if: Front door/u })
+    );
+    await expect(
+      await canvas.findByRole("combobox", { name: "State" })
+    ).toHaveTextContent("Locked");
+    await expect(
+      canvas.queryByRole("combobox", { name: "Reading" })
+    ).toBeNull();
+    await clickChoice(canvasElement, "Comparison", "Is");
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          definition: expect.objectContaining({
+            conditions: expect.objectContaining({
+              operator: "eq",
+              operand: "locked",
+            }),
+          }),
+        })
+      )
     );
   },
 };

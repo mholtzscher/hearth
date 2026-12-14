@@ -157,7 +157,7 @@ export const kindLabel: Record<AutomationStep["kind"], string> = {
 };
 
 /** A colour and icon per kind, so a long plan scans by shape. */
-const kindLook: Record<
+export const kindLook: Record<
   AutomationStep["kind"] | "start" | "admission",
   { icon: LucideIcon; tone: string }
 > = {
@@ -172,6 +172,52 @@ const kindLook: Record<
   read_state: { icon: BracesIcon, tone: "text-gray-8 bg-gray-3" },
   if: { icon: GitBranchIcon, tone: "text-violet-text bg-violet-soft" },
   choose: { icon: SplitIcon, tone: "text-violet-text bg-violet-soft" },
+};
+
+export const cardIdentity = (
+  data: FlowNodeData,
+  words: FlowWords,
+  triggers: readonly AutomationTrigger[]
+):
+  | { kind: keyof typeof kindLook; label: string; summary: FlowSummary }
+  | undefined => {
+  switch (data.kind) {
+    case "start": {
+      return {
+        kind: data.kind,
+        label: "When",
+        summary: data.trigger
+          ? words.triggerCard(data.trigger)
+          : { subject: "Only when started by hand or by another Automation" },
+      };
+    }
+    case "admission": {
+      return {
+        kind: data.kind,
+        label: "Only if",
+        summary: words.conditionCard(data.condition, data.path, triggers),
+      };
+    }
+    case "step":
+    case "check": {
+      const { step } = data;
+      return {
+        kind: step.kind,
+        label: kindLabel[step.kind],
+        summary:
+          step.kind === "if"
+            ? words.conditionCard(
+                step.conditions,
+                [...data.path, "conditions"],
+                triggers
+              )
+            : words.stepCard(step),
+      };
+    }
+    default: {
+      return undefined;
+    }
+  }
 };
 
 /** Lines come only from the definition, so the connection points stay hidden. */
@@ -253,27 +299,26 @@ const cardName = (
 
 const NodeCard = ({
   id,
-  look,
-  label,
-  summary,
+  data,
   selected,
-  aside,
   dragging,
   editor,
 }: {
   /** The flow node id, for the Run drawn on it. */
   id: string;
-  look: keyof typeof kindLook;
-  label: string;
-  summary: FlowSummary;
+  data: FlowNode["data"];
   selected: boolean;
-  aside?: boolean;
   dragging?: boolean;
   /** Shown in place of the text while the card is selected for editing. */
   editor?: ReactNode;
 }) => {
-  const { icon: Icon, tone } = kindLook[look];
   const run = useRunNode(id);
+  const identity = cardIdentity(data, useFlowWords(), data.triggers ?? []);
+  if (!identity) {
+    return null;
+  }
+  const { kind: look, label, summary } = identity;
+  const { icon: Icon, tone } = kindLook[look];
   const dim = run?.state === "not-reached";
   const name = cardName(label, summary, run);
   return (
@@ -297,7 +342,7 @@ const NodeCard = ({
         dragging: Boolean(dragging),
       })}
     >
-      <Handles side={aside ? "right" : undefined} />
+      <Handles side={data.kind === "admission" ? "right" : undefined} />
       <span
         aria-hidden
         className={cn(
@@ -336,46 +381,9 @@ const NodeCard = ({
   );
 };
 
-const StartNode = ({ id, data, selected }: NodeProps<FlowNode>) => {
-  const words = useFlowWords();
-  if (data.kind !== "start") {
-    return null;
-  }
-  return (
-    <NodeCard
-      id={id}
-      look="start"
-      label="When"
-      summary={
-        data.trigger
-          ? words.triggerCard(data.trigger)
-          : { subject: "Only when started by hand or by another Automation" }
-      }
-      selected={selected}
-    />
-  );
-};
-
-const AdmissionNode = ({ id, data, selected }: NodeProps<FlowNode>) => {
-  const words = useFlowWords();
-  if (data.kind !== "admission") {
-    return null;
-  }
-  return (
-    <NodeCard
-      id={id}
-      look="admission"
-      label="Only if"
-      summary={words.conditionCard(
-        data.condition,
-        data.path,
-        data.triggers ?? []
-      )}
-      selected={selected}
-      aside
-    />
-  );
-};
+const EntryNode = ({ id, data, selected }: NodeProps<FlowNode>) => (
+  <NodeCard id={id} data={data} selected={selected} />
+);
 
 /** The fields a selected Wait or Message edits right on its card. */
 const InlineEditor = ({
@@ -400,8 +408,9 @@ const InlineEditor = ({
   if (step.kind === "notification" && step.message !== undefined) {
     return (
       <LazyInput
+        multiline
         aria-label="Message"
-        className="nodrag mt-1"
+        className="nodrag mt-1 min-h-16 w-full"
         value={step.message}
         onCommit={(value) => set("message", value)}
       />
@@ -411,7 +420,6 @@ const InlineEditor = ({
 };
 
 const StepNode = ({ id, data, selected, dragging }: NodeProps<FlowNode>) => {
-  const words = useFlowWords();
   const { editable } = useContext(FlowActionsContext);
   if (data.kind !== "step") {
     return null;
@@ -425,9 +433,7 @@ const StepNode = ({ id, data, selected, dragging }: NodeProps<FlowNode>) => {
   return (
     <NodeCard
       id={id}
-      look={data.step.kind}
-      label={kindLabel[data.step.kind]}
-      summary={words.stepCard(data.step)}
+      data={data}
       selected={selected}
       dragging={dragging}
       editor={
@@ -438,28 +444,8 @@ const StepNode = ({ id, data, selected, dragging }: NodeProps<FlowNode>) => {
 };
 
 const CheckNode = ({ id, data, selected, dragging }: NodeProps<FlowNode>) => {
-  const words = useFlowWords();
-  if (data.kind !== "check") {
-    return null;
-  }
-  const { step, path } = data;
-  const summary =
-    step.kind === "if"
-      ? words.conditionCard(
-          step.conditions,
-          [...path, "conditions"],
-          data.triggers ?? []
-        )
-      : words.stepCard(step);
   const card = (
-    <NodeCard
-      id={id}
-      look={step.kind}
-      label={kindLabel[step.kind]}
-      summary={summary}
-      selected={selected}
-      dragging={dragging}
-    />
+    <NodeCard id={id} data={data} selected={selected} dragging={dragging} />
   );
   if (!data.lanes) {
     return card;
@@ -586,8 +572,8 @@ const TerminalNode = ({ id, data, selected }: NodeProps<FlowNode>) => {
 
 export const nodeTypes = {
   noop: NoopNode,
-  start: StartNode,
-  admission: AdmissionNode,
+  start: EntryNode,
+  admission: EntryNode,
   step: StepNode,
   check: CheckNode,
   join: JoinNode,

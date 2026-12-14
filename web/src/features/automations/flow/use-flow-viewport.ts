@@ -1,5 +1,17 @@
-import { useReactFlow } from "@xyflow/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useOnViewportChange,
+  useReactFlow,
+  useViewportStore,
+} from "@xyflow/react";
+import type { CoordinateExtent } from "@xyflow/react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { RefObject } from "react";
 
 import { prefersReducedMotion } from "../../../lib/motion";
@@ -10,9 +22,9 @@ import type { FlowModel } from "./flow-model";
 /** The tallest a preview grows; a taller plan fades out and pans by dragging. */
 export const previewMaxHeight = 480;
 /** Room the floating panel takes beside a card: its width plus its gap. */
-const panelRoom = 420;
-/** The floating panel's tallest, as `FlowPanelHost` caps it: min(640px, 70vh). */
-const panelMaxHeight = () => Math.min(640, window.innerHeight * 0.7);
+const panelRoom = 400;
+/** Narrower canvases use a sheet, so they only need to fit the card. */
+export const sheetBelow = 760;
 /** Room above the first card: the toolbar in a panel, a margin in a preview. */
 const topRoom = { panel: 64, preview: 16 } as const;
 
@@ -37,6 +49,61 @@ export interface Box {
   width: number;
   height: number;
 }
+
+// Keep the inspector clear of the edit bar, including its 20px gap.
+const leftRoom = 212;
+const rightLimit = (width: number) => width - panelRoom - 16;
+const panelShift = (edge: number, width: number) =>
+  Math.min(rightLimit(width), Math.max(leftRoom, edge)) - edge;
+
+// React Flow bounds the visible world, not the translation. Convert the
+// screen space reserved on either side of the card's right edge at this zoom.
+export const usePanelExtent = (
+  panel: { id: string } | undefined,
+  { width, box }: { width: number; box: (id: string) => Box },
+  floating: boolean
+) => {
+  const card = panel && floating ? box(panel.id) : undefined;
+  const zoom = useViewportStore(({ transform }) => (card ? transform[2] : 1));
+  const right = card && card.width > 0 ? card.x + card.width : undefined;
+  const flow = useReactFlow();
+  // translateExtent constrains gestures, but Fit View and focus moves can
+  // set the transform directly. Finish those moves inside the same bounds.
+  const constrain = useCallback(() => {
+    if (right === undefined) {
+      return;
+    }
+    const viewport = flow.getViewport();
+    const dx = panelShift(viewport.x + right * viewport.zoom, width);
+    if (Math.abs(dx) > 0.01) {
+      void flow.setViewport({ ...viewport, x: viewport.x + dx });
+    }
+  }, [flow, right, width]);
+  useOnViewportChange({ onEnd: constrain });
+
+  // Let the opening pan finish. A later resize or reflow has no move event.
+  const id = panel?.id;
+  const active = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (active.current === id) {
+      constrain();
+    }
+    active.current = id;
+  }, [constrain, id]);
+
+  return useMemo<CoordinateExtent>(() => {
+    if (right === undefined) {
+      return [
+        [-Infinity, -Infinity],
+        [Infinity, Infinity],
+      ];
+    }
+    return [
+      [right - rightLimit(width) / zoom, -Infinity],
+      [right + (width - leftRoom) / zoom, Infinity],
+    ];
+  }, [right, width, zoom]);
+};
 
 /**
  * Card sizes as the browser measures them, the layout they produce, and where
@@ -193,59 +260,50 @@ export const useFlowViewport = (
 
   /** Pan just enough that a card, and the panel beside it, are on screen. */
   const bringIntoView = useCallback(
-    (id: string, room = panelRoom) => {
+    (id: string, center = false) => {
       // Opening a card can follow focus in the same frame. The panel pan
       // already includes the card, so a later focus pan would interrupt it.
       cancelAnimationFrame(focusFrame.current);
-      const frame = canvas.current?.getBoundingClientRect();
+      const frame = canvas.current;
       const card = box(id);
       if (!frame || !card.width) {
         return;
       }
+      const room = frame.clientWidth < sheetBelow ? 0 : panelRoom;
       const viewport = flow.getViewport();
-      const topLeft = flow.flowToScreenPosition({ x: card.x, y: card.y });
-      const bottomRight = flow.flowToScreenPosition({
-        x: card.x + card.width,
-        y: card.y + card.height,
-      });
-      let dx = 0;
-      let dy = 0;
-      if (bottomRight.x + room > frame.right - 16) {
-        dx = frame.right - 16 - (bottomRight.x + room);
+      const zoom = Math.min(
+        viewport.zoom,
+        (frame.clientWidth - room - 32) / card.width
+      );
+      const left = viewport.x + card.x * zoom;
+      const top = viewport.y + card.y * zoom;
+      let dx = center
+        ? (frame.clientWidth - room - card.width * zoom) / 2 - left
+        : focusShift(
+            left,
+            left + card.width * zoom,
+            8,
+            frame.clientWidth - room - 8
+          );
+      if (room) {
+        dx += panelShift(left + card.width * zoom + dx, frame.clientWidth);
       }
-      if (topLeft.x + dx < frame.left + 16) {
-        dx = frame.left + 16 - topLeft.x;
-      }
-      // The panel hangs from the card's top edge, so leave room for all of it.
-      const panel = Math.min(panelMaxHeight(), frame.height - 88);
-      const bottom = Math.max(bottomRight.y + 120, topLeft.y + panel + 16);
-      if (topLeft.y < frame.top + 72) {
-        dy = frame.top + 72 - topLeft.y;
-      } else if (bottom > frame.bottom) {
-        dy = Math.max(frame.bottom - bottom, frame.top + 72 - topLeft.y);
-      }
-      if (dx || dy) {
+      const dy = center
+        ? (frame.clientHeight - card.height * zoom) / 2 - top
+        : focusShift(
+            top,
+            top + card.height * zoom,
+            64,
+            frame.clientHeight - 112
+          );
+      if (dx || dy || zoom !== viewport.zoom) {
         void flow.setViewport(
-          { x: viewport.x + dx, y: viewport.y + dy, zoom: viewport.zoom },
+          { x: viewport.x + dx, y: viewport.y + dy, zoom },
           { duration: prefersReducedMotion() ? 0 : 240 }
         );
       }
     },
     [box, flow, canvas]
-  );
-
-  /** Centre a card, as Jump does. */
-  const centre = useCallback(
-    (id: string) => {
-      const card = box(id);
-      if (card.width) {
-        void flow.setCenter(card.x + card.width / 2, card.y + card.height / 2, {
-          zoom: flow.getZoom(),
-          duration: prefersReducedMotion() ? 0 : 240,
-        });
-      }
-    },
-    [box, flow]
   );
 
   // A card asked to be revealed comes into view once it is measured and placed.
@@ -270,7 +328,6 @@ export const useFlowViewport = (
     box,
     measure,
     bringIntoView,
-    centre,
     revealLater,
     previewSize: opening
       ? { height: opening.height, cut: opening.cut }

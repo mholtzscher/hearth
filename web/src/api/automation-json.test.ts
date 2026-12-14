@@ -194,6 +194,16 @@ describe("Automation JSON source preservation", () => {
   });
 
   describe("Automation argument source preservation", () => {
+    it("retains the original Read State output even when parsing rounds it", () => {
+      const run = parseAutomationResponse<AutomationRun>(
+        '{"executions":[{"kind":"read_state","phase":"succeeded","evidence":{"output":3000.00000000000001}}]}'
+      );
+      const [{ evidence }] = run.executions;
+      expect(automationJsonFieldSource(evidence, "output")).toBe(
+        "3000.00000000000001"
+      );
+    });
+
     it("retains exact selected State and Fact values in both admission and branch evidence", () => {
       const node =
         '{"id":"c","kind":"entity_state","result":"true","selected_value":{"n":9007199254740993},"observation_id":"obs","observed_at":"now"}';

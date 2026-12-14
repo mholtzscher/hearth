@@ -4,9 +4,7 @@ import type {
   AutomationBranchCondition,
   AutomationStep,
   AutomationTrigger,
-  Entity,
 } from "../../../api/types";
-import { stateField } from "../../views/bindings/state-fields";
 import { automationDurationText } from "../definition-tree";
 import type { GraphLinearStep } from "../graph/graph-model";
 import { phraseText } from "../plain-run-wording";
@@ -16,6 +14,7 @@ import {
   describeTrigger,
   exactValue,
   plainStep,
+  readingLabel,
   unsafeNumber,
 } from "../plain-wording";
 import type { Description, Phrase, PlainFacts } from "../plain-wording";
@@ -64,24 +63,6 @@ const literal = (value: unknown): string => {
     return exactValue;
   }
   return typeof value === "string" ? JSON.stringify(value) : String(value);
-};
-
-const reading = (entity: Entity | undefined, pointer: string) => {
-  if (!pointer) {
-    return "Whole state";
-  }
-  if (
-    !entity ||
-    !stateField({
-      entity_id: entity.id,
-      entity_type: entity.type,
-      field: pointer,
-    })
-  ) {
-    return pointer;
-  }
-  const field = pointer.slice(1).replaceAll("_", " ").replaceAll("/", " ");
-  return `${field.charAt(0).toUpperCase()}${field.slice(1)} · ${pointer}`;
 };
 
 /** Plain household wording from the read view, with a terse exact fallback. */
@@ -192,7 +173,9 @@ export const flowSummaries = (facts: FlowFacts) => {
       case "read_state": {
         return {
           ...entity(step.entity_id),
-          detail: reading(plain.entity(step.entity_id), step.value_pointer),
+          detail: step.value_pointer
+            ? readingLabel(plain.entity(step.entity_id), step.value_pointer)
+            : "Whole state",
         };
       }
       case "if": {

@@ -11,6 +11,7 @@ import {
 } from "../../../components/collapsible";
 import { Input } from "../../../components/input";
 import { Select } from "../../../components/select";
+import type { SelectOption } from "../../../components/select";
 import { Textarea } from "../../../components/textarea";
 import { documentValue } from "../document";
 import type { AutomationDocument } from "../document";
@@ -25,8 +26,8 @@ export const Field = ({
   children: ReactNode;
 }) => (
   // oxlint-disable-next-line jsx-a11y/label-has-associated-control -- children are the control
-  <label className="text-label grid gap-1">
-    <span className="text-caption text-muted-foreground">{label}</span>
+  <label className="text-label grid min-w-0 grid-cols-1 gap-1.5">
+    <span className="font-medium">{label}</span>
     {children}
   </label>
 );
@@ -40,9 +41,9 @@ export const HeldBack = createContext<
   ((key: string, held: boolean) => void) | null
 >(null);
 
-const useHeldBack = () => {
+export const useHeldBack = (prefix = "") => {
   const report = useContext(HeldBack);
-  const key = useId();
+  const key = prefix + useId();
   useEffect(() => () => report?.(key, false), [report, key]);
   return {
     available: report !== null,
@@ -55,10 +56,11 @@ type Committed = boolean | undefined;
 
 type LazyProps = {
   value: string;
+  multiline?: boolean;
   onCommit: (value: string) => Committed;
 } & Omit<ComponentProps<typeof Input>, "value" | "onChange">;
 
-const LazyDraft = ({ value, onCommit, ...props }: LazyProps) => {
+const LazyDraft = ({ value, onCommit, multiline, ...props }: LazyProps) => {
   const [draft, setDraft] = useState(value);
   const [refused, setRefused] = useState(false);
   const held = useHeldBack();
@@ -80,8 +82,30 @@ const LazyDraft = ({ value, onCommit, ...props }: LazyProps) => {
       settle(false);
     }
   };
+  if (multiline) {
+    return (
+      <Textarea
+        aria-label={props["aria-label"]}
+        aria-invalid={refused}
+        className={
+          typeof props.className === "string" ? props.className : "min-h-24"
+        }
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={done}
+        onKeyDown={(event) => {
+          event.stopPropagation();
+          if (event.key === "Escape") {
+            setDraft(value);
+            settle(false);
+          }
+        }}
+      />
+    );
+  }
   return (
     <Input
+      size="auto"
       {...props}
       value={draft}
       aria-invalid={refused || props["aria-invalid"]}
@@ -106,6 +130,55 @@ export const LazyInput = (props: LazyProps) => (
   <LazyDraft key={props.value} {...props} />
 );
 
+export const StepSelect = ({
+  label,
+  value,
+  fallback = value,
+  labeled = true,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  fallback?: string;
+  labeled?: boolean;
+  options: SelectOption[];
+  onChange: (value: string) => void;
+}) => {
+  const id = useId();
+  const selector = (
+    <Select
+      id={id}
+      size="auto"
+      aria-label={labeled ? undefined : label}
+      value={value}
+      options={
+        options.some((option) => option.value === value)
+          ? options
+          : [{ value, label: fallback }, ...options]
+      }
+      onValueChange={(next) => {
+        if (next !== null) {
+          onChange(next);
+        }
+      }}
+    />
+  );
+  if (!labeled) {
+    return selector;
+  }
+  // The SDK listbox stays in the DOM beside its trigger. Wrapping both in
+  // a label forwards option clicks to the trigger and reopens the list.
+  return (
+    <div className="text-label grid min-w-0 grid-cols-1 gap-1.5">
+      <label htmlFor={id} className="font-medium">
+        {label}
+      </label>
+      {selector}
+    </div>
+  );
+};
+
 const units = [
   { label: "seconds", ms: 1000 },
   { label: "minutes", ms: 60_000 },
@@ -117,38 +190,73 @@ export const DurationInput = ({
   ms,
   onCommit,
   className,
+  labeled = false,
 }: {
   ms: number;
   onCommit: (ms: number) => Committed;
   className?: string;
+  labeled?: boolean;
 }) => {
   const unit =
     units.toReversed().find((candidate) => ms % candidate.ms === 0) ?? units[0];
+  const duration = (
+    <LazyInput
+      aria-label="Duration"
+      type="number"
+      min={0.001}
+      step="any"
+      value={String(ms / unit.ms)}
+      onCommit={(value) => onCommit(Math.round(Number(value) * unit.ms))}
+    />
+  );
+  const selector = (
+    <StepSelect
+      labeled={labeled}
+      label="Unit"
+      value={unit.label}
+      options={units.map(({ label }) => ({ value: label, label }))}
+      onChange={(value) => {
+        const next = units.find((u) => u.label === value);
+        if (next) {
+          onCommit(Math.round((ms / unit.ms) * next.ms));
+        }
+      }}
+    />
+  );
+  if (labeled) {
+    return (
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Duration">{duration}</Field>
+        {selector}
+      </div>
+    );
+  }
   return (
     <div
       className={`grid grid-cols-[minmax(0,1fr)_auto] gap-2 ${className ?? ""}`}
     >
-      <LazyInput
-        aria-label="Duration"
-        type="number"
-        min={1}
-        value={String(ms / unit.ms)}
-        onCommit={(value) => onCommit(Math.round(Number(value) * unit.ms))}
-      />
-      <Select
-        aria-label="Unit"
-        value={unit.label}
-        options={units.map(({ label }) => ({ value: label, label }))}
-        onValueChange={(value) => {
-          const next = units.find((u) => u.label === value);
-          if (next) {
-            onCommit(Math.round((ms / unit.ms) * next.ms));
-          }
-        }}
-      />
+      {duration}
+      {selector}
     </div>
   );
 };
+
+export const Disclosure = ({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) => (
+  <Collapsible>
+    <CollapsibleTrigger className="text-label flex min-h-11 w-full cursor-pointer items-center gap-2 text-left font-medium">
+      {label}
+    </CollapsibleTrigger>
+    <CollapsiblePanel hiddenUntilFound keepMounted>
+      <div className="grid min-w-0 grid-cols-1 gap-3 pt-1">{children}</div>
+    </CollapsiblePanel>
+  </Collapsible>
+);
 
 const SourceDraft = ({
   current,
@@ -160,47 +268,50 @@ const SourceDraft = ({
   onApply: (draft: string) => boolean;
 }) => {
   const [draft, setDraft] = useState(current);
-  const held = useHeldBack();
+  const held = useHeldBack("source:");
   return (
-    <Collapsible>
-      <CollapsibleTrigger className="text-caption text-muted-foreground cursor-pointer py-1">
-        {label}
-      </CollapsibleTrigger>
-      <CollapsiblePanel hiddenUntilFound keepMounted>
-        <div className="mt-1 grid gap-2">
-          <Textarea
-            aria-label={label}
-            value={draft}
-            spellCheck={false}
-            onChange={(event) => setDraft(event.target.value)}
-            className="text-caption min-h-40 font-mono"
-          />
-          <div className="flex gap-2">
-            <Button
-              variant="outline"
-              disabled={draft === current}
-              onClick={() => {
-                // Its own earlier refusal must not block this attempt.
-                held.hold(false);
-                held.hold(!onApply(draft));
-              }}
-            >
-              Apply
-            </Button>
-            <Button
-              variant="ghost"
-              disabled={draft === current}
-              onClick={() => {
-                setDraft(current);
-                held.hold(false);
-              }}
-            >
-              Reset
-            </Button>
-          </div>
-        </div>
-      </CollapsiblePanel>
-    </Collapsible>
+    <Disclosure label={label}>
+      <Textarea
+        aria-label={label}
+        value={draft}
+        spellCheck={false}
+        onChange={(event) => {
+          const next = event.target.value;
+          setDraft(next);
+          held.hold(next !== current);
+        }}
+        className="text-label min-h-40 min-w-0 font-mono"
+      />
+      <div className="flex gap-2">
+        <Button
+          size="touch"
+          variant="outline"
+          disabled={draft === current}
+          onClick={() => {
+            // Its own earlier refusal must not block this attempt.
+            held.hold(false);
+            if (onApply(draft)) {
+              setDraft(current);
+            } else {
+              held.hold(true);
+            }
+          }}
+        >
+          Apply
+        </Button>
+        <Button
+          size="touch"
+          variant="ghost"
+          disabled={draft === current}
+          onClick={() => {
+            setDraft(current);
+            held.hold(false);
+          }}
+        >
+          Reset
+        </Button>
+      </div>
+    </Disclosure>
   );
 };
 

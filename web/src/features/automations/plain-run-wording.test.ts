@@ -10,8 +10,10 @@ import {
   goodnightInterrupted,
   skipWith,
 } from "../../../.storybook/automation-run-fixtures";
+import { parseAutomationResponse } from "../../api/automation-json";
 import type {
   AutomationBranchCondition,
+  AutomationConditionNodeResult,
   AutomationDefinition,
   AutomationStep,
   AutomationStepExecution,
@@ -140,7 +142,7 @@ const command = (
 describe(executionWords, () => {
   it.each<[string, AutomationStepExecution, Record<string, unknown>]>([
     [
-      "a Command an observation confirmed",
+      "a Command satisfied by a potentially optimistic report",
       command({
         evidence: {
           verified_command_id: "cmd_1",
@@ -149,8 +151,7 @@ describe(executionWords, () => {
       }),
       {
         tone: "ok",
-        outcome: "Done",
-        evidence: "Confirmed by the device's report",
+        outcome: "Matching state reported",
       },
     ],
     [
@@ -162,9 +163,8 @@ describe(executionWords, () => {
         },
       }),
       {
-        tone: "ok",
-        outcome: "Done",
-        evidence: "Sent; this kind of change isn't confirmed",
+        tone: "warn",
+        outcome: "Command sent · unconfirmed",
       },
     ],
     [
@@ -180,8 +180,7 @@ describe(executionWords, () => {
       }),
       {
         tone: "error",
-        outcome: "Failed",
-        evidence: "The device was unavailable, so nothing confirmed it",
+        outcome: "Failed: the device was unavailable",
         code: "entity_unavailable",
       },
     ],
@@ -244,17 +243,20 @@ describe(executionWords, () => {
       },
     ],
     [
-      "a finished wait",
+      "a wait finishing one millisecond after its configured delay",
       {
         step_id: "wait",
         sequence: 0,
         kind: "delay",
         phase: "succeeded",
         started_at: started,
-        completed_at: "2026-11-09T10:08:00Z",
+        completed_at: "2026-11-09T10:08:00.001Z",
         evidence: {},
       },
-      { tone: "ok", outcome: "Done", evidence: "Waited 10 minutes" },
+      {
+        tone: "ok",
+        outcome: `Wait ended at ${new Date("2026-11-09T10:08:00Z").toLocaleTimeString(undefined, { timeZone: zone })}`,
+      },
     ],
     [
       "an interrupted wait",
@@ -286,9 +288,8 @@ describe(executionWords, () => {
         evidence: { attempt_id: "nat_1", outcome: "accepted" },
       },
       {
-        tone: "ok",
-        outcome: "Sent",
-        evidence: "Accepted by the provider; delivery isn't confirmed",
+        tone: "warn",
+        outcome: "Message accepted · delivery unknown",
       },
     ],
     [
@@ -433,6 +434,20 @@ describe(executionWords, () => {
     expect(words(execution)).toMatchObject(expected);
   });
 
+  it("does not infer provider acceptance from a completed step", () => {
+    const result = words({
+      step_id: "tell",
+      sequence: 0,
+      kind: "notification",
+      phase: "succeeded",
+      started_at: started,
+      completed_at: finished,
+      evidence: { attempt_id: "nat_1" },
+    });
+    expect(result.outcome).toBe("Done");
+    expect(result.evidence).toBeUndefined();
+  });
+
   it("says until when a running wait waits, in local time", () => {
     const result = executionWords(
       facts,
@@ -450,7 +465,7 @@ describe(executionWords, () => {
       now,
       zone
     );
-    expect(text(result.evidence)).toBe(
+    expect(result.outcome).toBe(
       `Waiting until ${runTime("2026-11-09T10:08:00Z", now, zone)}`
     );
   });
@@ -642,6 +657,36 @@ describe(readingsPhrase, () => {
     operand: true,
   };
 
+  it("keeps a retained numeric token that JavaScript would round", () => {
+    const { condition_decision } = parseAutomationResponse<{
+      condition_decision: {
+        evaluation: { nodes: AutomationConditionNodeResult[] };
+      };
+    }>(
+      '{"condition_decision":{"evaluation":{"nodes":[{"id":"lamp","kind":"entity_state","result":"false","selected_value":9007199254740993}]}}}'
+    );
+    expect(
+      text(readingsPhrase(facts, lamp, condition_decision.evaluation.nodes))
+    ).toBe("Lamp read 9007199254740993");
+  });
+
+  it("does not substitute an unsafe parsed value for a missing token", () => {
+    expect(
+      text(
+        readingsPhrase(facts, { ...lamp, entity_id: "outside" }, [
+          {
+            id: "lamp",
+            kind: "entity_state",
+            result: "false",
+            selected_value: Number.MAX_SAFE_INTEGER + 1,
+            observation_id: "obs_1",
+            observed_at: started,
+          },
+        ])
+      )
+    ).toBe("Outdoor temperature: exact reading unavailable");
+  });
+
   it("words a yes/no reading and falls back to the exact value for one it cannot word", () => {
     expect(
       text(
@@ -690,6 +735,20 @@ describe(readingsPhrase, () => {
 });
 
 describe(causeWords, () => {
+  it.each(["9007199254740993", "3000.00000000000001"])(
+    "attributes the start without claiming a rounded reading for %s",
+    (token) => {
+      const { cause } = parseAutomationResponse<{
+        cause: Parameters<typeof causeWords>[1];
+      }>(
+        `{"cause":{"kind":"device_fact","fact":{"family":"observation","entity_id":"outside","value":${token}}}}`
+      );
+      expect(text(causeWords(facts, cause, []))).toBe(
+        "Started by a report from Outdoor temperature"
+      );
+    }
+  );
+
   it.each<[string, Parameters<typeof causeWords>[1], string]>([
     ["a schedule", { kind: "schedule" }, "Started by its schedule"],
     ["a manual start", { kind: "manual" }, "Started by hand"],
@@ -733,6 +792,22 @@ describe(causeWords, () => {
         },
       },
       "Started when Lamp reported on",
+    ],
+    [
+      "an unsafe Observation without a retained token",
+      {
+        kind: "device_fact",
+        fact: {
+          fact_id: "fct_1",
+          family: "observation",
+          entity_id: "outside",
+          observation_id: "obs_1",
+          disposition: "applied",
+          value: Number.MAX_SAFE_INTEGER + 1,
+          emitted_at: started,
+        },
+      },
+      "Started by a report from Outdoor temperature",
     ],
     [
       "an Observation it cannot word",

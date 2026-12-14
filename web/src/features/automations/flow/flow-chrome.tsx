@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { formatJsonSource } from "../../../api/automation-json";
 import { Button } from "../../../components/button";
+import { Textarea } from "../../../components/textarea";
 import { cn } from "../../../lib/utils";
 import type { FlowHistory } from "./use-flow-history";
 
@@ -22,16 +23,21 @@ const EditBar = ({
   return (
     <Panel
       position="top-left"
-      className="m-3! grid max-w-[calc(100%-24px)] grid-cols-[minmax(0,1fr)] justify-items-start gap-2"
+      className={cn(
+        "grid max-h-[calc(100%-24px)] grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] justify-items-start gap-2",
+        compact ? "m-1! max-w-[calc(100%-8px)]" : "m-3! max-w-[calc(100%-24px)]"
+      )}
     >
-      <div className={cn(floating, "flex items-center gap-1 p-1.5")}>
+      <div
+        className={cn(floating, "flex items-center", !compact && "gap-1 p-1")}
+      >
         <Button
           variant="ghost"
           onClick={() => history.undo()}
           disabled={history.edits === 0}
           title="Undo (⌘Z)"
           aria-label="Undo"
-          size={compact ? "icon" : "default"}
+          size={compact ? "icon-touch" : "touch"}
         >
           {compact ? <Undo2Icon aria-hidden /> : "Undo"}
         </Button>
@@ -41,7 +47,7 @@ const EditBar = ({
           disabled={!history.canRedo}
           title="Redo (⇧⌘Z)"
           aria-label="Redo"
-          size={compact ? "icon" : "default"}
+          size={compact ? "icon-touch" : "touch"}
         >
           {compact ? <Redo2Icon aria-hidden /> : "Redo"}
         </Button>
@@ -50,22 +56,27 @@ const EditBar = ({
           aria-pressed={showJson}
           aria-label="JSON"
           title="JSON"
-          size={compact ? "icon" : "default"}
+          size={compact ? "icon-touch" : "touch"}
           onClick={() => setShowJson((shown) => !shown)}
         >
           {compact ? <BracesIcon aria-hidden /> : "JSON"}
         </Button>
       </div>
       {showJson && (
-        <pre
+        <div
           data-slot="flow-json"
-          className={cn(
-            floating,
-            "nowheel text-caption text-gray-9 max-h-[60vh] w-[420px] max-w-full overflow-auto p-3 font-mono whitespace-pre"
-          )}
+          className="h-[60vh] max-h-full w-[420px] max-w-full"
         >
-          {formatJsonSource(history.document.source)}
-        </pre>
+          <Textarea
+            aria-label="Automation JSON"
+            readOnly
+            value={formatJsonSource(history.document.source)}
+            className={cn(
+              floating,
+              "nowheel text-caption text-gray-9 h-full min-h-0 w-full resize-none overflow-auto p-3 font-mono whitespace-pre"
+            )}
+          />
+        </div>
       )}
     </Panel>
   );
@@ -73,6 +84,7 @@ const EditBar = ({
 
 /** Everything floating over a panel canvas: zoom, minimap, editing, refusals and Jump. */
 export const FlowChrome = ({
+  docked,
   compact,
   editable,
   phone,
@@ -83,18 +95,21 @@ export const FlowChrome = ({
   compact: boolean;
   editable: boolean;
   phone: boolean;
+  docked: boolean;
   history: FlowHistory;
   /** What Jump says, when a drawn Run stopped or is somewhere. */
   jump?: string;
   onJump: () => void;
 }) => (
   <>
-    <Controls
-      showInteractive={false}
-      position="bottom-left"
-      className="border-gray-4 overflow-hidden rounded-md border"
-    />
-    {!phone && (
+    {!docked && (
+      <Controls
+        showInteractive={false}
+        position="bottom-left"
+        className="border-gray-4 overflow-hidden rounded-md border [&>button]:size-11!"
+      />
+    )}
+    {!phone && !docked && (
       <MiniMap
         pannable
         zoomable
@@ -107,7 +122,12 @@ export const FlowChrome = ({
     {editable && <EditBar compact={compact} history={history} />}
     {jump && (
       <Panel position="top-left" className="m-3!">
-        <Button variant="outline" className={floating} onClick={onJump}>
+        <Button
+          size="touch"
+          variant="outline"
+          className={floating}
+          onClick={onJump}
+        >
           {jump}
         </Button>
       </Panel>
@@ -126,6 +146,7 @@ export const FlowChrome = ({
           </p>
           <Button
             variant="ghost"
+            size="touch"
             className="-my-1"
             onClick={history.handleDismissError}
           >

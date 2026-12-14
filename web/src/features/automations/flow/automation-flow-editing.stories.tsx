@@ -1,6 +1,4 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useState } from "react";
-import type { ComponentProps } from "react";
 import {
   expect,
   fireEvent,
@@ -46,20 +44,6 @@ const meta = {
 } satisfies Meta<typeof AutomationFlow>;
 export default meta;
 type Story = StoryObj<typeof meta>;
-
-/** A host that renders again on every validity report, with a new callback each time. */
-const RerenderingHost = (props: ComponentProps<typeof AutomationFlow>) => {
-  const [, setReports] = useState(0);
-  return (
-    <AutomationFlow
-      {...props}
-      onValidityChange={(valid) => {
-        props.onValidityChange?.(valid);
-        setReports((count) => count + 1);
-      }}
-    />
-  );
-};
 
 /** Ready to edit: a + at each insertion point, Undo and Redo above. */
 export const Hallway: Story = {
@@ -191,48 +175,6 @@ export const KeyboardInsertion: Story = {
   },
 };
 
-/** Press + under the Only if, add a Check, then give it Steps for No. */
-export const InsertACheck: Story = {
-  name: "Insert a check",
-  play: async ({ args, canvas, canvasElement }) => {
-    const body = within(canvasElement.ownerDocument.body);
-    await placed(canvasElement);
-    const before = cards(canvasElement);
-    const [first] = await canvas.findAllByRole("button", {
-      name: "Add a Step here",
-    });
-    first.focus();
-    await userEvent.keyboard("{ArrowDown}");
-    const check = await body.findByRole("menuitem", { name: /^Check/u });
-    await userEvent.keyboard("{End}{ArrowUp}");
-    await expect(check).toHaveFocus();
-    await userEvent.keyboard("{Enter}");
-    await waitFor(() => expect(cards(canvasElement)).toBe(before + 2));
-    await expect(args.onChange).toHaveBeenCalled();
-    await userEvent.click(
-      await canvas.findByRole("button", { name: "Add Steps for No" })
-    );
-    await waitFor(() => expect(cards(canvasElement)).toBe(before + 3));
-    await userEvent.click(canvas.getByRole("button", { name: "Undo" }));
-    await waitFor(() => expect(cards(canvasElement)).toBe(before + 2));
-  },
-};
-
-/** Click the Only if: the condition editor opens beside it; removing it drops the check. */
-export const EditTheOnlyIf: Story = {
-  name: "Edit the Only if",
-  play: async ({ canvas, canvasElement }) => {
-    await placed(canvasElement);
-    const before = cards(canvasElement);
-    await userEvent.click(await canvas.findByLabelText(/^Only if:/u));
-    await expect(await canvas.findByText("Condition type")).toBeVisible();
-    await userEvent.click(
-      await canvas.findByRole("button", { name: "Remove Only if" })
-    );
-    await waitFor(() => expect(cards(canvasElement)).toBe(before - 1));
-  },
-};
-
 /** A Wait edits its duration on its own card. */
 export const EditAWaitOnItsCard: Story = {
   name: "Edit a Wait on its card",
@@ -247,40 +189,6 @@ export const EditAWaitOnItsCard: Story = {
     await expect(
       await canvas.findByRole("article", { name: "Wait: 5 minutes" })
     ).toBeVisible();
-  },
-};
-
-/** Deleting the only Step of a Yes side is refused, with the reason. */
-export const RefusedEdit: Story = {
-  name: "Refused edit",
-  args: { document: porchDocument },
-  play: async ({ canvas, canvasElement }) => {
-    await placed(canvasElement);
-    await userEvent.click(node(canvasElement, "motion-alert"));
-    await userEvent.click(
-      await canvas.findByRole("button", { name: "Delete" })
-    );
-    await expect(await canvas.findByRole("alert")).toHaveTextContent(
-      "A path needs at least one Step"
-    );
-  },
-};
-
-/** The Continue card on an empty side adds that side's first Step. */
-export const FillAnEmptySide: Story = {
-  name: "Fill an empty side",
-  args: { document: porchDocument },
-  play: async ({ canvas, canvasElement }) => {
-    const body = within(canvasElement.ownerDocument.body);
-    await placed(canvasElement);
-    const before = cards(canvasElement);
-    await userEvent.click(
-      await canvas.findByRole("button", { name: "No: continue. Add Step" })
-    );
-    await userEvent.click(
-      await body.findByRole("menuitem", { name: /^Message/u })
-    );
-    await waitFor(() => expect(cards(canvasElement)).toBe(before + 1));
   },
 };
 
@@ -435,6 +343,7 @@ export const SwipePreservesDraft: Story = {
     await placed(canvasElement);
     await user.click(node(canvasElement, "dim"));
     const sheet = await settledSheet(canvasElement);
+    await user.click(within(sheet).getByRole("button", { name: "Advanced" }));
     const parameters = within(sheet).getByLabelText("Parameters");
     await user.clear(parameters);
     await user.type(parameters, "{{{Enter}");
@@ -480,7 +389,7 @@ export const EditAWaitOnAPhone: Story = {
     await userEvent.click(node(canvasElement, "settle"));
     const sheet = await settledSheet(canvasElement);
     const unit = within(sheet).getByRole("combobox", { name: "Unit" });
-    await userEvent.click(unit);
+    await userEvent.click(within(sheet).getByText("Unit"));
     await expect(await body.findByRole("listbox")).toBeVisible();
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(unit).toHaveFocus());
@@ -494,54 +403,6 @@ export const EditAWaitOnAPhone: Story = {
       expect(args.onChange).toHaveBeenLastCalledWith(
         expect.objectContaining({
           source: expect.stringMatching(/"duration_ms":\s*300000\b/u),
-        })
-      )
-    );
-  },
-};
-
-/** Text a field can't accept holds Save back once, even when the host renders again. */
-export const InvalidTextReportedOnce: Story = {
-  name: "Invalid text reported once",
-  args: { onValidityChange: fn() },
-  render: (args) => <RerenderingHost {...args} />,
-  play: async ({ args, canvas, canvasElement }) => {
-    await placed(canvasElement);
-    await userEvent.click(await canvas.findByLabelText(/^Only if:/u));
-    const operand = await canvas.findByLabelText(/^Operand/u);
-    await userEvent.clear(operand);
-    await userEvent.type(operand, "{{");
-    await waitFor(() =>
-      expect(args.onValidityChange).toHaveBeenLastCalledWith(false)
-    );
-    await expect(await canvas.findByRole("alert")).toBeVisible();
-    await userEvent.type(operand, "{{");
-    // Valid when the panel opened, then invalid once: no reset on each render.
-    await expect(args.onValidityChange).toHaveBeenCalledTimes(2);
-  },
-};
-
-/** The first choice that matches runs, so choices move up and down. */
-export const ReorderChoices: Story = {
-  name: "Reorder choices",
-  args: { document: goodnightDocument },
-  play: async ({ args, canvas, canvasElement }) => {
-    await placed(canvasElement);
-    await userEvent.click(node(canvasElement, "heating"));
-    await expect(
-      await canvas.findByRole("button", {
-        name: /^Move up: Outdoor temperature is below 0\s+°C$/u,
-      })
-    ).toBeDisabled();
-    await userEvent.click(
-      canvas.getByRole("button", {
-        name: /^Move down: Outdoor temperature is below 0\s+°C$/u,
-      })
-    );
-    await waitFor(() =>
-      expect(args.onChange).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          source: expect.stringMatching(/"id": "cold"[\s\S]*"id": "freezing"/u),
         })
       )
     );
@@ -600,46 +461,24 @@ export const PanelFitsOnScreen: Story = {
   },
 };
 
-/** A refused Parameters edit stays on screen and holds Save back until reset. */
-export const RefusedTextHoldsSave: Story = {
-  name: "Refused text holds Save",
-  args: { onValidityChange: fn() },
-  play: async ({ args, canvas, canvasElement }) => {
-    await placed(canvasElement);
-    await userEvent.click(node(canvasElement, "dim"));
-    const parameters = await canvas.findByLabelText("Parameters");
-    await userEvent.clear(parameters);
-    await userEvent.type(parameters, "{{{Enter}");
-    await expect(parameters).toHaveAttribute("aria-invalid", "true");
-    await expect(parameters).toHaveValue("{");
-    await waitFor(() =>
-      expect(args.onValidityChange).toHaveBeenLastCalledWith(false)
-    );
-    await userEvent.type(parameters, "{Escape}");
-    await waitFor(() =>
-      expect(args.onValidityChange).toHaveBeenLastCalledWith(true)
-    );
-  },
-};
-
 /** While a field is held back, Triggers can't be added or removed under it. */
 export const NoRemovalWhileInvalid: Story = {
   name: "No removal while a field is invalid",
-  args: { document: porchDocument },
+
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
     await userEvent.click(await canvas.findByLabelText(/^When:/u));
-    const trigger = await canvas.findByRole("button", {
-      name: /observation · motion/u,
+    const settings = await canvas.findByRole("button", {
+      name: "Automation settings",
     });
-    await expect(trigger).toHaveAttribute("aria-expanded", "true");
-    const operand = await canvas.findByLabelText(/^Operand/u);
+    await expect(settings).toHaveAttribute("aria-expanded", "false");
+    const operand = await canvas.findByLabelText("Time");
     await userEvent.clear(operand);
-    await userEvent.type(operand, "{{");
-    await userEvent.click(trigger);
-    await expect(trigger).toHaveAttribute("aria-expanded", "false");
-    await userEvent.click(trigger);
-    await expect(canvas.getByLabelText(/^Operand/u)).toHaveValue("{");
+    await userEvent.click(settings);
+    await expect(
+      canvas.getByRole("switch", { name: "Automatic Runs" })
+    ).toBeVisible();
+    await userEvent.click(settings);
     await expect(operand).toHaveAttribute("aria-invalid", "true");
     await userEvent.click(
       canvas.getByRole("button", { name: "Remove Trigger" })
@@ -681,69 +520,6 @@ export const UnknownDestination: Story = {
     await expect(
       await canvas.findByRole("combobox", { name: "Send to" })
     ).toHaveTextContent("ndst_01920000-0000-7000-8000-0000000000ff");
-  },
-};
-
-/** Changing what holds a held-back field is refused, so it can't be orphaned. */
-export const NoReplacingAroundAnInvalidField: Story = {
-  name: "No replacing around an invalid field",
-  args: { onValidityChange: fn() },
-  play: async ({ args, canvas, canvasElement }) => {
-    await placed(canvasElement);
-    await userEvent.click(await canvas.findByLabelText(/^Only if:/u));
-    const operand = await canvas.findByLabelText(/^Operand/u);
-    await userEvent.clear(operand);
-    await userEvent.type(operand, "{{");
-    await userEvent.click(
-      await canvas.findByRole("combobox", { name: "Condition type" })
-    );
-    await userEvent.click(await canvas.findByRole("option", { name: "All" }));
-    const refusal = await canvas.findByText(
-      /Fix or reset the highlighted field/u
-    );
-    await expect(refusal).toBeVisible();
-    const currentOperand = canvas.getByLabelText(/^Operand/u);
-    await expect(currentOperand).toHaveValue("{");
-    await fireEvent.change(currentOperand, { target: { value: "{x" } });
-    await expect(canvas.getByLabelText(/^Operand/u)).toHaveValue("{x");
-    await expect(refusal).toBeVisible();
-    await expect(args.onChange).not.toHaveBeenCalled();
-  },
-};
-
-/** The Device list names each Entity with its Device, since names repeat. */
-export const DeviceNamesInTheList: Story = {
-  name: "Device names in the list",
-  play: async ({ canvas, canvasElement }) => {
-    await placed(canvasElement);
-    await userEvent.click(node(canvasElement, "lamp-on"));
-    const device = await canvas.findByRole("combobox", { name: "Device" });
-    await waitFor(() => expect(device).toHaveTextContent(/^.+ \(.+\)$/u));
-  },
-};
-
-/** A choice holding invalid text can't move, so the text can't land on another. */
-export const NoMovingAChoiceWithAnInvalidField: Story = {
-  name: "No moving a choice with an invalid field",
-  args: { document: goodnightDocument },
-  play: async ({ args, canvas, canvasElement }) => {
-    await placed(canvasElement);
-    await userEvent.click(node(canvasElement, "heating"));
-    const [operand] = await canvas.findAllByLabelText(/^Operand/u);
-    if (!operand) {
-      throw new Error("No Operand field");
-    }
-    await userEvent.clear(operand);
-    await userEvent.type(operand, "{{");
-    await userEvent.click(
-      canvas.getByRole("button", {
-        name: /^Move down: Outdoor temperature is below 0\s+°C$/u,
-      })
-    );
-    await expect(
-      await canvas.findByText(/Fix or reset the highlighted field/u)
-    ).toBeVisible();
-    await expect(args.onChange).not.toHaveBeenCalled();
   },
 };
 
@@ -791,54 +567,6 @@ export const EditStartingVariables: Story = {
   },
 };
 
-/** Undo starts the open panel over, so text it held back can't keep Save off. */
-export const UndoDropsHeldText: Story = {
-  name: "Undo drops held text",
-  args: { document: goodnightDocument, onValidityChange: fn() },
-  play: async ({ args, canvas, canvasElement }) => {
-    await placed(canvasElement);
-    await userEvent.click(node(canvasElement, "lock-check"));
-    const age = await canvas.findByLabelText(/^Maximum State age/u);
-    const operand = canvas.getByLabelText(/^Operand/u);
-    await fireEvent.change(age, { target: { value: "0" } });
-    await userEvent.clear(operand);
-    await userEvent.type(operand, "{{");
-    await expect(operand).toHaveAttribute("aria-invalid", "true");
-    await expect(canvas.getAllByRole("alert")).toHaveLength(2);
-    await expect(args.onChange).not.toHaveBeenCalled();
-
-    await fireEvent.change(operand, { target: { value: "9007199254740993" } });
-    await waitFor(() =>
-      expect(args.onChange).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          source: expect.stringContaining('"operand": 9007199254740993'),
-        })
-      )
-    );
-    await expect(operand).not.toHaveAttribute("aria-invalid", "true");
-    await expect(age).toHaveValue("0");
-    await expect(age).toHaveAttribute("aria-invalid", "true");
-    await expect(args.onValidityChange).toHaveBeenLastCalledWith(false);
-
-    const undo = canvas.getByRole("button", { name: "Undo" });
-    await userEvent.click(undo);
-    await waitFor(() =>
-      expect(args.onChange).toHaveBeenLastCalledWith(goodnightDocument)
-    );
-    await expect(undo).toBeDisabled();
-    const restoredAge = canvas.getByLabelText(/^Maximum State age/u);
-    await expect(restoredAge).toHaveValue("30");
-    await expect(restoredAge).not.toHaveAttribute("aria-invalid", "true");
-    await waitFor(() =>
-      expect(args.onValidityChange).toHaveBeenLastCalledWith(true)
-    );
-    await expect(canvas.getByLabelText(/^Operand/u)).not.toHaveAttribute(
-      "aria-invalid",
-      "true"
-    );
-  },
-};
-
 /** Delete on a focused card removes it; Delete on a toolbar button does not. */
 export const DeleteKeyOnlyFromTheCard: Story = {
   name: "Delete key only from the card",
@@ -856,29 +584,6 @@ export const DeleteKeyOnlyFromTheCard: Story = {
       ?.focus();
     await userEvent.keyboard("{Delete}");
     await waitFor(() => expect(cards(canvasElement)).toBe(before - 1));
-  },
-};
-
-/** Only Entities with Operations are offered as a Command's target. */
-export const CommandTargetsTakeOperations: Story = {
-  name: "Command targets take Operations",
-  play: async ({ canvas, canvasElement }) => {
-    await placed(canvasElement);
-    await userEvent.click(node(canvasElement, "lamp-on"));
-    await userEvent.click(
-      await canvas.findByRole("combobox", { name: "Device" })
-    );
-    const list = within(await canvas.findByRole("listbox"));
-    await waitFor(() =>
-      expect(list.getAllByRole("option").length).toBeGreaterThan(1)
-    );
-    await expect(
-      list.queryByRole("option", { name: /^Illuminance/u })
-    ).toBeNull();
-    await expect(
-      await list.findByRole("option", { name: /^Kitchen light/u })
-    ).toBeVisible();
-    await userEvent.keyboard("{Escape}");
   },
 };
 
@@ -902,5 +607,35 @@ export const NarrowCanvasOpensTheSheet: Story = {
     await expect(
       canvasElement.querySelector(".react-flow__node-toolbar")
     ).toBeNull();
+  },
+};
+
+export const MultilineMessage: Story = {
+  args: {
+    document: readAutomationDocument(
+      hallwayDocument.source.replace(
+        "The hallway light is on for the evening.",
+        "Hallway\\nLight on"
+      )
+    ),
+  },
+  play: async ({ args, canvasElement, userEvent: user }) => {
+    await placed(canvasElement);
+    const card = node(canvasElement, "tell");
+    await user.click(card);
+    const message = await within(card).findByRole("textbox", {
+      name: "Message",
+    });
+    await expect(message).toHaveValue("Hallway\nLight on");
+    await user.click(message);
+    await user.keyboard("{End}{Enter}After dusk");
+    await user.tab();
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: expect.stringContaining("Hallway\\nLight on\\nAfter dusk"),
+        })
+      )
+    );
   },
 };

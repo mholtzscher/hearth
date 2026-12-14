@@ -864,9 +864,10 @@ it was.
   than 760px wide. Editable sheets ignore swipes to protect unfinished text.
 
 A drawn Run keeps the configured subject and detail. Add at most one line of
-recorded evidence per card. Distinguish **Command sent · unconfirmed** from
-**Command confirmed by device report**. Sending a Command does not prove the
-door locked.
+recorded evidence per card. Use **Command sent · unconfirmed** for a sent
+Command and **Matching state reported** for a satisfied one. An Adapter can
+report the requested State optimistically after cloud acceptance without
+checking whether the device actually changed.
 If Hearth knows only that a provider accepted a message, say **Message accepted
 · delivery unknown**.
 

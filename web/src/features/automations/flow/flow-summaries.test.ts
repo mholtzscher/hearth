@@ -2,7 +2,10 @@
 import { describe, expect, it } from "vitest";
 
 import { fixtureEntity } from "../../../../.storybook/fixtures";
-import { parseAutomationResponse } from "../../../api/automation-json";
+import {
+  automationJsonFieldSource,
+  parseAutomationResponse,
+} from "../../../api/automation-json";
 import type {
   AutomationBranchCondition,
   AutomationComparison,
@@ -29,6 +32,7 @@ const facts: FlowFacts = {
       type: "hearth.temperature/v1",
       quantities: { "": { unit: "Cel", label: "°C", fraction_digits: 1 } },
     }),
+    fixtureEntity(1, { id: "garage", name: "Garage", type: "hearth.cover/v1" }),
   ],
   devices: [],
   destinations: [{ id: "family", name: "Family" }],
@@ -102,7 +106,7 @@ describe("starting a flow", () => {
       subject: "ent_missing",
       code: true,
       detail:
-        'changes · /level ≥ 10 and /level < 30 · previously /mode ≠ "idle"',
+        'changes · unavailable reading ≥ 10 and unavailable reading < 30 · previously unavailable reading ≠ "idle"',
     });
   });
 
@@ -119,7 +123,7 @@ describe("starting a flow", () => {
     );
   });
 
-  it("keeps distinct JSON operands of equal size", () => {
+  it("keeps structured operands in JSON and out of trigger summaries", () => {
     const { definition } = parseAutomationResponse<{
       definition: { triggers: AutomationObservationTrigger[] };
     }>(`{"definition":{"steps":[],"triggers":[{
@@ -128,7 +132,7 @@ describe("starting a flow", () => {
       "previous_comparisons":[{"value_pointer":"","operator":"eq","operand":{"a":[9007199254740992]}}]
     }]}}`);
     expect(words.triggerCard(definition.triggers[0]).detail).toBe(
-      'changes · value = {"a":[9007199254740993]} · previously value = {"a":[9007199254740992]}'
+      "changes · Saved comparison · previously Saved comparison"
     );
   });
 
@@ -173,6 +177,22 @@ describe("flow conditions", () => {
     max_age_seconds: 60,
   };
 
+  it("keeps an unknown reading's structured operand out of the panel title", () => {
+    const { definition } = parseAutomationResponse<{
+      definition: { steps: AutomationIfStep[] };
+    }>(`{"definition":{"steps":[{"id":"check","kind":"if","then":[],"conditions":{
+      "kind":"entity_state","id":"unknown","entity_id":"deck","value_pointer":"/private_field",
+      "operator":"eq","operand":{"private":[9007199254740993]}
+    }}]}}`);
+    const [step] = definition.steps;
+    expect(
+      panelTitle({ kind: "check", path: ["steps", 0], step }, words, []).title
+    ).toBe("Deck Unavailable reading");
+    expect(automationJsonFieldSource(step.conditions, "operand")).toBe(
+      '{"private":[9007199254740993]}'
+    );
+  });
+
   it("preserves literal spaces in code and exact operands alongside units", () => {
     const { definition } = parseAutomationResponse<{
       definition: { steps: AutomationIfStep[] };
@@ -202,10 +222,10 @@ describe("flow conditions", () => {
     });
     expect(inspect(expression)).toBe(expr);
     expect(words.conditionCard(operand, [], []).detail).toBe(
-      '/name = "A\u00A0B"'
+      'unavailable reading = "A\u00A0B"'
     );
     const expected =
-      'all of these: vars.name == "A\u00A0B"; Deck /name = "A\u00A0B"; Bedroom temperature is above 25 °C';
+      'all of these: vars.name == "A\u00A0B"; Deck unavailable reading = "A\u00A0B"; Bedroom temperature is above 25 °C';
     expect(words.conditionCard(group, [], []).subject).toBe(expected);
     expect(inspect(group)).toBe(expected);
   });
@@ -440,13 +460,20 @@ describe("actions and data", () => {
       code: true,
       detail: "2 arguments",
     });
+  });
+
+  it.each([
+    ["/position", "Position"],
+    ["/missing_field", "Unavailable reading"],
+    ["", "Whole state"],
+  ])("summarizes a read of %s without exposing its path", (pointer, detail) => {
     expect(
       words.stepCard({
         kind: "read_state",
         id: "read",
-        entity_id: "deck",
-        value_pointer: "/level",
+        entity_id: "garage",
+        value_pointer: pointer,
       })
-    ).toStrictEqual({ subject: "Deck", detail: "/level" });
+    ).toStrictEqual({ subject: "Garage", detail });
   });
 });

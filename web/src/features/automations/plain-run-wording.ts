@@ -1,3 +1,4 @@
+import { automationJsonFieldSource } from "../../api/automation-json";
 import type { JsonPath } from "../../api/automation-json";
 import type {
   AutomationSkipReason,
@@ -11,17 +12,42 @@ import type {
   AutomationTrigger,
 } from "../../api/types";
 import { sameZonedDay, zonedClock, zonedDateTime } from "../../lib/zoned-time";
-import { assertNever, automationDurationText } from "./definition-tree";
-import { plainCondition, plainTrigger, readingPhrase } from "./plain-wording";
+import { assertNever } from "./definition-tree";
+import {
+  plainCondition,
+  plainTrigger,
+  readingPhrase,
+  unsafeNumber,
+} from "./plain-wording";
 import type { Phrase, PlainFacts, PlainPart } from "./plain-wording";
 import { delayDueAt, skipReasonNote, valueFailureLabel } from "./run-evidence";
 
 /**
  * Household words for what a retained Run or Skip recorded at each node. Each
- * line says only what the evidence establishes: a confirmed Command is one an
- * observation satisfied, a sent notification is one a provider accepted, and
- * a code Hearth cannot explain in words is shown as the exact code.
+ * line says only what the evidence establishes. A matching State can be an
+ * optimistic update, and provider acceptance does not establish delivery.
  */
+
+export const waitEnded = (
+  started: string,
+  completed: string,
+  zone: string | undefined
+): string => {
+  const end = new Date(completed);
+  const clock = end.toLocaleTimeString(undefined, {
+    timeZone: zone,
+    timeStyle: "medium",
+  });
+  if (sameZonedDay(started, completed, zone)) {
+    return `Wait ended at ${clock}`;
+  }
+  const date = end.toLocaleDateString(undefined, {
+    timeZone: zone,
+    month: "short",
+    day: "numeric",
+  });
+  return `Wait ended ${date} at ${clock}`;
+};
 
 /** The status tone: the dot's color, and the words' color for warn and error. */
 export type RunTone = "ok" | "error" | "warn" | "info" | "neutral";
@@ -60,7 +86,6 @@ const interruptionWords: Record<string, string> = {
 };
 /** Command failure codes, from Core's Command outcomes and pre-dispatch checks. */
 const commandFailureWords: Record<string, string> = {
-  entity_unavailable: "The device was unavailable, so nothing confirmed it",
   outcome_timeout: "Sent, but no confirmation arrived in time",
   upstream_rejected: "The device rejected it",
   adapter_unhealthy: "Not sent: the device's connection to Hearth was down",
@@ -137,14 +162,21 @@ const commandWords = (execution: ExecutionOf<"command">): RunWords => {
     }
     case "succeeded": {
       if (evidence.command_outcome === "satisfied") {
-        return done(["Confirmed by the device's report"]);
+        return { tone: "ok", outcome: "Matching state reported" };
       }
       return evidence.command_outcome === "dispatched"
-        ? done(["Sent; this kind of change isn't confirmed"])
+        ? { tone: "warn", outcome: "Command sent · unconfirmed" }
         : done(undefined);
     }
     case "failed": {
       const code = evidence.reason_code;
+      if (code === "entity_unavailable") {
+        return {
+          tone: "error",
+          outcome: "Failed: the device was unavailable",
+          code,
+        };
+      }
       const words = code ? commandFailureWords[code] : undefined;
       return failed(words ? [words] : undefined, code);
     }
@@ -172,11 +204,9 @@ const notificationWords = (
       return running(["Sending"]);
     }
     case "succeeded": {
-      return {
-        tone: "ok",
-        outcome: "Sent",
-        evidence: ["Accepted by the provider; delivery isn't confirmed"],
-      };
+      return evidence.outcome === "accepted"
+        ? { tone: "warn", outcome: "Message accepted · delivery unknown" }
+        : done(undefined);
     }
     case "failed": {
       if (evidence.outcome === "unknown") {
@@ -214,20 +244,18 @@ const delayWords = (
   const due = delayDueAt(execution, step);
   switch (execution.phase) {
     case "running": {
-      return running(
-        due === undefined
-          ? undefined
-          : [`Waiting until ${runTime(new Date(due).toISOString(), now, zone)}`]
-      );
+      return due === undefined
+        ? running(undefined)
+        : {
+            tone: "info",
+            outcome: `Waiting until ${runTime(new Date(due).toISOString(), now, zone)}`,
+          };
     }
     case "succeeded": {
-      return done(
-        due === undefined
-          ? undefined
-          : [
-              `Waited ${automationDurationText(due - Date.parse(execution.started_at))}`,
-            ]
-      );
+      return {
+        tone: "ok",
+        outcome: waitEnded(execution.started_at, execution.completed_at, zone),
+      };
     }
     case "interrupted": {
       return stopped(execution.evidence.reason_code, [
@@ -369,6 +397,29 @@ const conditionsById = (root: AutomationBranchCondition) => {
   return found;
 };
 
+// Only translate a recorded number into household units when parsing preserved it.
+export const recordedReading = <
+  Key extends "selected_value" | "value" | "output",
+>(
+  facts: PlainFacts,
+  entityId: string,
+  pointer: string,
+  source: Record<Key, unknown>,
+  key: Key
+): Phrase | undefined => {
+  const value = source[key];
+  if (typeof value === "number") {
+    const token = automationJsonFieldSource(source, key);
+    if (
+      unsafeNumber(value) ||
+      (token !== undefined && token !== String(value))
+    ) {
+      return undefined;
+    }
+  }
+  return readingPhrase(facts, entityId, pointer, value);
+};
+
 /**
  * What a check read, leaf by leaf: "Garage door was 40 % open". A reading
  * Hearth cannot word falls back to the exact selected value.
@@ -398,18 +449,28 @@ export const readingsPhrase = (
       );
       continue;
     }
-    phrases.push(
-      readingPhrase(
-        facts,
-        condition.entity_id,
-        condition.value_pointer,
-        node.selected_value
-      ) ?? [
-        { entity: condition.entity_id },
-        " read ",
-        { expression: JSON.stringify(node.selected_value) ?? "null" },
-      ]
+    const reading = recordedReading(
+      facts,
+      condition.entity_id,
+      condition.value_pointer,
+      node,
+      "selected_value"
     );
+    if (reading) {
+      phrases.push(reading);
+      continue;
+    }
+    const token = automationJsonFieldSource(node, "selected_value");
+    const entity = { entity: condition.entity_id };
+    if (token === undefined && unsafeNumber(node.selected_value)) {
+      phrases.push([entity, ": exact reading unavailable"]);
+      continue;
+    }
+    phrases.push([
+      entity,
+      " read ",
+      { expression: token ?? JSON.stringify(node.selected_value) ?? "null" },
+    ]);
   }
   if (phrases.length === 0) {
     return undefined;
@@ -608,7 +669,7 @@ export const causeWords = (
           { quote: fact.name.replaceAll(/[_-]+/gu, " ") },
         ];
       }
-      const reading = readingPhrase(facts, fact.entity_id, "", fact.value);
+      const reading = recordedReading(facts, fact.entity_id, "", fact, "value");
       if (reading) {
         // "<Entity> was on" reads as "Started when <Entity> reported on".
         const [entity, ...rest] = reading;

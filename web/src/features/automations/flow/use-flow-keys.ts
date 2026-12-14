@@ -65,8 +65,26 @@ export const useFlowKeys = ({
     onOpen(id);
     return true;
   };
+  const escape = (event: ReactKeyboardEvent) => {
+    event.preventDefault();
+    onClose();
+  };
   return (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (!enabled || typing(event.target)) {
+    if (!enabled || event.defaultPrevented) {
+      return;
+    }
+    if (
+      event.key === "Escape" &&
+      event.target instanceof HTMLElement &&
+      event.target.closest(".react-flow__node-toolbar") &&
+      !event.target.closest(
+        "[role=dialog], [role=menu], [role=listbox], [aria-haspopup][aria-expanded=true], [role=combobox][aria-expanded=true]"
+      )
+    ) {
+      escape(event);
+      return;
+    }
+    if (typing(event.target)) {
       return;
     }
     if (undoKey(event) || openKey(event)) {
@@ -84,7 +102,7 @@ export const useFlowKeys = ({
       return;
     }
     if (event.key === "Escape") {
-      onClose();
+      escape(event);
       return;
     }
     if (

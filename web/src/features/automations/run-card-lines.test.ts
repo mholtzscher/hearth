@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 
+import { parseAutomationResponse } from "../../api/automation-json";
 import type {
   AutomationConditionEvaluation,
   AutomationStep,
@@ -146,31 +147,18 @@ const chooseEvaluations = (cold: "true" | "false") => [
 describe(executionCardLine, () => {
   it.each<[string, AutomationStepExecution, string]>([
     [
-      "a confirmed Command",
+      "a Command satisfied by a potentially optimistic report",
       row({ evidence: { command_id: "c", command_outcome: "satisfied" } }),
-      "Command confirmed by device report",
+      "Matching state reported",
     ],
     [
-      "a Command sent without confirmation by design",
-      row({ evidence: { command_id: "c", command_outcome: "dispatched" } }),
-      "Command sent · unconfirmed",
-    ],
-    [
-      "a finished wait",
+      "a wait ending later than the configured delay",
       row({
         kind: "delay",
         step_id: "wait",
-        completed_at: "2026-11-09T10:08:00Z",
+        completed_at: "2026-11-09T10:08:07.001Z",
       }),
-      "Waited 10 minutes",
-    ],
-    [
-      "an accepted notification",
-      row({
-        kind: "notification",
-        evidence: { attempt_id: "n", outcome: "accepted" },
-      }),
-      "Message accepted · delivery unknown",
+      `Wait ended at ${new Date("2026-11-09T10:08:07Z").toLocaleTimeString(undefined, { timeZone: zone })}`,
     ],
     [
       "a Function that succeeded",
@@ -211,16 +199,12 @@ describe(executionCardLine, () => {
     expect(sayExecution(execution)).toStrictEqual(["ok", words]);
   });
 
-  it("shows the recorded reading in household units", () => {
+  it("omits an unsafe State output without an exact token", () => {
     expect(
       sayExecution(
         row({
           kind: "read_state",
-          evidence: {
-            read_at: started,
-            output: 3000,
-            observation: { observation_id: "o", observed_at: started },
-          },
+          evidence: { read_at: started, output: Number.MAX_SAFE_INTEGER + 1 },
         }),
         {
           id: "act",
@@ -229,8 +213,30 @@ describe(executionCardLine, () => {
           value_pointer: "",
         }
       )
-    ).toStrictEqual(["ok", "Outdoor temperature was 3 °C"]);
+    ).toBeUndefined();
   });
+
+  it.each([
+    { token: "3000", expected: ["ok", "Outdoor temperature was 3 °C"] },
+    { token: "3000.00000000000001", expected: undefined },
+  ])(
+    "shows Read State output $token only when exact in household units",
+    ({ token, expected }) => {
+      const { executions } = parseAutomationResponse<{
+        executions: AutomationStepExecution[];
+      }>(
+        `{"executions":[{"step_id":"act","kind":"read_state","phase":"succeeded","started_at":"${started}","completed_at":"${finished}","evidence":{"read_at":"${started}","output":${token},"observation":{"observation_id":"o","observed_at":"${started}"}}}]}`
+      );
+      expect(
+        sayExecution(executions[0], {
+          id: "act",
+          kind: "read_state",
+          entity_id: "outside",
+          value_pointer: "",
+        })
+      ).toStrictEqual(expected);
+    }
+  );
 
   it.each<[string, AutomationStepExecution]>([
     ["a reserved Command ID", row({ evidence: { command_id: "c" } })],
@@ -261,6 +267,19 @@ describe(executionCardLine, () => {
   );
 
   it.each<[string, AutomationStepExecution, (string | undefined)[]]>([
+    [
+      "a Command sent without confirmation by design",
+      row({ evidence: { command_id: "c", command_outcome: "dispatched" } }),
+      ["warn", "Command sent · unconfirmed"],
+    ],
+    [
+      "an accepted notification",
+      row({
+        kind: "notification",
+        evidence: { attempt_id: "n", outcome: "accepted" },
+      }),
+      ["warn", "Message accepted · delivery unknown"],
+    ],
     [
       "a running wait, until when",
       row({
@@ -501,6 +520,30 @@ describe(admissionCardLine, () => {
     operator: "eq" as const,
     operand: false,
   };
+
+  it.each(["9007199254740993", "3000.00000000000001", undefined])(
+    "keeps the answer without rounding a reading with source %s",
+    (token) => {
+      const nodes =
+        token === undefined
+          ? [reading("warm", Number.MAX_SAFE_INTEGER + 1)]
+          : parseAutomationResponse<{
+              condition_decision: { evaluation: AutomationConditionEvaluation };
+            }>(
+              `{"condition_decision":{"evaluation":{"nodes":[{"id":"warm","kind":"entity_state","result":"true","selected_value":${token}}]}}}`
+            ).condition_decision.evaluation.nodes;
+      const warm = {
+        ...condition,
+        id: "warm",
+        entity_id: "outside",
+        operator: "gt" as const,
+        operand: 0,
+      };
+      expect(
+        say(admissionCardLine(facts, "passed", warm, nodes, started))
+      ).toStrictEqual(["ok", "Yes"]);
+    }
+  );
 
   it.each<
     [

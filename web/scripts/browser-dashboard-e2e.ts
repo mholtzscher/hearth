@@ -57,6 +57,9 @@ const checkLandscape = async (page: Page) => {
   try {
     await session.send("Emulation.setSafeAreaInsetsOverride", { insets });
     await page.setViewportSize({ width, height });
+    await page
+      .getByRole("button", { name: "Recent conversation history", exact: true })
+      .waitFor();
     const nav = page.getByRole("navigation", { name: "Main navigation" });
     await nav.waitFor();
     await Promise.all(

@@ -35,7 +35,17 @@ const Harness = ({ source }: { source: string }) => {
   const ctx: Context = {
     document,
     resources: {
-      entities: [light],
+      entities: [
+        light,
+        { ...light, id: "ent_desk", name: "Desk" },
+        {
+          ...light,
+          id: "ent_sensor",
+          name: "Illuminance",
+          type: "hearth.numericsensor/v1",
+          support: { state: { unit: "lx" } },
+        },
+      ],
     },
     commit,
     apply: (path, raw) =>
@@ -77,6 +87,32 @@ const definition = (operand: string) =>
 describe("Condition editor", () => {
   afterEach(cleanup);
 
+  it("resets a fractional sensor threshold that projects to a whole brightness", async () => {
+    render(
+      <Harness
+        source={definition("20.0000000000000001").replace(
+          "ent_light",
+          "ent_sensor"
+        )}
+      />
+    );
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Device" }), {
+      key: "ArrowDown",
+    });
+    fireEvent.click(await screen.findByRole("option", { name: "Light" }));
+    expect(source()).toBe(definition("0"));
+  });
+
+  it("keeps the exact compatible threshold when changing devices", async () => {
+    const original = definition("2.00e1");
+    render(<Harness source={original} />);
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Device" }), {
+      key: "ArrowDown",
+    });
+    fireEvent.click(await screen.findByRole("option", { name: "Desk" }));
+    expect(source()).toBe(original.replace("ent_light", "ent_desk"));
+  });
+
   it("edits, bounds and removes an optional State age without rounding operands", () => {
     render(<Harness source={definition("9007199254740993")} />);
     fireEvent.click(
@@ -92,6 +128,20 @@ describe("Condition editor", () => {
     );
     expect(source()).not.toContain("max_age_seconds");
     expect(source()).toContain("9007199254740993");
+  });
+
+  it("holds partial and out-of-range readings out of the document until corrected", () => {
+    render(<Harness source={definition("20")} />);
+    const value = screen.getByLabelText("Value (%)");
+    for (const draft of ["", "20.", "101"]) {
+      fireEvent.change(value, { target: { value: draft } });
+      expect(value).toHaveProperty("value", draft);
+      expect(value.getAttribute("aria-invalid")).toBe("true");
+      expect(source()).toBe(definition("20"));
+    }
+    fireEvent.change(value, { target: { value: "42" } });
+    expect(source()).toBe(definition("42"));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("wraps and changes Condition groups without rounding existing operands", async () => {
@@ -120,7 +170,7 @@ describe("Condition editor", () => {
           id: "condition_1",
           kind: "entity_state",
           entity_id: "ent_light",
-          operand: true,
+          operand: 0,
         },
       ],
     });

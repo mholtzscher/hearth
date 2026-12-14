@@ -331,11 +331,14 @@ export const parseAutomationResponse = <T>(text: string): T => {
         throw new Error("Invalid Automation value failure.");
       }
     }
-    if (
-      !location ||
-      !object(value.evidence) ||
-      !Array.isArray(value.evidence.evaluations)
-    ) {
+    if (!location || !object(value.evidence)) {
+      return;
+    }
+    if (value.kind === "read_state") {
+      saveValueField(value.evidence, members(text, location), "output");
+      return;
+    }
+    if (!Array.isArray(value.evidence.evaluations)) {
       return;
     }
     const evaluations = members(text, location).get("evaluations");

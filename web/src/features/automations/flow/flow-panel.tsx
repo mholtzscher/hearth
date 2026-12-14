@@ -1,4 +1,3 @@
-import { XIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
@@ -6,27 +5,16 @@ import type { JsonPath } from "../../../api/automation-json";
 import type { AutomationStep } from "../../../api/types";
 import { Button } from "../../../components/button";
 import { usePhoneLayout } from "../../../components/details-surface";
-import { Select } from "../../../components/select";
-import type { SelectOption } from "../../../components/select";
 import { Switch } from "../../../components/switch";
 import { useHouseholdTime } from "../../household/household-settings";
 import type { ReadReferences } from "../automation-read";
-import {
-  ConditionText,
-  StepCopy,
-  TriggerText,
-  entityLabelText,
-} from "../automation-read";
 import { Condition } from "../condition-editor";
 import type { Context } from "../condition-editor";
-import {
-  documentValue,
-  editAutomationDocument,
-  sequenceDocument,
-} from "../document";
+import { editAutomationDocument, sequenceDocument } from "../document";
 import type { AutomationDocument } from "../document";
 import { RunDetails } from "../graph/run-details";
 import { TriggerEditor } from "../trigger-editor";
+import { CommandFields } from "./command-fields";
 import {
   addOnlyIf,
   addSide,
@@ -38,20 +26,24 @@ import {
   within,
 } from "./flow-edits";
 import type { EditContext } from "./flow-edits";
-import { commandable, operationsOf } from "./flow-facts";
 import type { FlowFacts } from "./flow-facts";
 import {
+  Disclosure,
   DurationInput,
   Field,
   HeldBack,
   LazyInput,
   SourceEditor,
+  StepSelect,
 } from "./flow-fields";
 import type { FlowNodeData } from "./flow-model";
-import { kindLabel, useFlowWords } from "./flow-parts";
+import { useFlowWords } from "./flow-parts";
 import type { FlowRunNode } from "./flow-run";
-import type { FlowSummary, FlowWords } from "./flow-summaries";
+import { PanelHeader, summaryTitle } from "./panel-header";
+import { ExactConfiguration, PlanDetails } from "./plan-details";
 import type { Commit } from "./use-flow-history";
+
+export { panelTitle } from "./panel-header";
 
 /** Whether a held-back field's path lies inside `path`; field keys are JSON paths. */
 const heldInside = (invalid: Record<string, string>, path: JsonPath) =>
@@ -68,13 +60,14 @@ type EditorContext = Context & {
   hold: (key: string, held: boolean) => void;
   /** Commits a change that moves, removes or adds parts; refused while a field is held back. */
   reshape: Commit;
+  applyChoiceCondition: Commit;
 };
 
 /** Adapt the canvas's commit to the production editors' context. */
 const useEditorContext = (
   document: AutomationDocument,
   facts: FlowFacts,
-  commit: Commit,
+  submit: Commit,
   onValidityChange: ((valid: boolean) => void) | undefined
 ): EditorContext => {
   const [invalidFields, setInvalidFields] = useState<Record<string, string>>(
@@ -96,6 +89,17 @@ const useEditorContext = (
     latest.current = next;
     setInvalidFields(next);
   }, []);
+  const commit: Commit = (update) =>
+    submit((doc) => {
+      if (
+        Object.keys(latest.current).some((key) => key.startsWith("source:"))
+      ) {
+        throw new Error(
+          "Apply or reset the JSON draft before editing other fields."
+        );
+      }
+      return update(doc);
+    });
   const settled = () => Object.keys(latest.current).length === 0;
   const hold = useCallback(
     (key: string, held: boolean) => setInvalid(key, held ? "" : null),
@@ -149,6 +153,18 @@ const useEditorContext = (
         }
         return update(doc);
       }),
+    // Replacing one condition preserves the paths and keys of sibling JSON drafts.
+    applyChoiceCondition: (update) =>
+      submit((doc) => {
+        if (
+          Object.keys(latest.current).some((key) => !key.startsWith("source:"))
+        ) {
+          throw new Error(
+            "Fix or reset the highlighted field before applying this condition."
+          );
+        }
+        return update(doc);
+      }),
     invalid: invalidFields,
     setInvalid,
     hold,
@@ -162,45 +178,14 @@ const Section = ({
   title?: ReactNode;
   children: ReactNode;
 }) => (
-  <section className="border-border grid gap-2.5 border-t px-4 py-3.5 first:border-t-0">
+  <section className="border-border mx-4 grid min-w-0 grid-cols-1 gap-3 border-t py-3">
     {title && (
-      <h3 className="text-caption text-muted-foreground font-semibold tracking-wide [overflow-wrap:anywhere] uppercase">
+      <h3 className="text-label font-medium [overflow-wrap:anywhere]">
         {title}
       </h3>
     )}
     {children}
   </section>
-);
-
-const StepSelect = ({
-  label,
-  value,
-  fallback = value,
-  options,
-  onChange,
-}: {
-  label: string;
-  value: string;
-  fallback?: string;
-  options: SelectOption[];
-  onChange: (value: string) => void;
-}) => (
-  <Field label={label}>
-    <Select
-      aria-label={label}
-      value={value}
-      options={
-        options.some((option) => option.value === value)
-          ? options
-          : [{ value, label: fallback }, ...options]
-      }
-      onValueChange={(next) => {
-        if (next !== null) {
-          onChange(next);
-        }
-      }}
-    />
-  </Field>
 );
 
 const StepFields = ({
@@ -220,65 +205,21 @@ const StepFields = ({
   switch (step.kind) {
     case "delay": {
       return (
-        <Field label="How long">
-          <DurationInput
-            ms={step.duration_ms}
-            onCommit={(ms) => set("duration_ms", ms)}
-          />
-        </Field>
+        <DurationInput
+          labeled
+          ms={step.duration_ms}
+          onCommit={(ms) => set("duration_ms", ms)}
+        />
       );
     }
     case "command": {
-      const entity = facts.entities.find((e) => e.id === step.entity_id);
-      const operations = operationsOf(entity?.support);
-      // Only Entities with Operations can take a Command; one already set stays.
-      const targets = facts.entities.filter(commandable);
       return (
-        <>
-          <StepSelect
-            label="Device"
-            value={step.entity_id}
-            fallback={entity?.name ?? step.entity_id}
-            options={targets.map((candidate) => ({
-              value: candidate.id,
-              label: entityLabelText(
-                candidate.name,
-                facts.devices.find(
-                  (device) => device.id === candidate.device_id
-                )?.name
-              ),
-            }))}
-            onChange={(value) => set("entity_id", value)}
-          />
-          {operations.length ? (
-            <StepSelect
-              label="Operation"
-              value={step.operation}
-              options={operations.map((value) => ({ value, label: value }))}
-              onChange={(value) => set("operation", value)}
-            />
-          ) : (
-            <Field label="Operation">
-              <LazyInput
-                value={step.operation}
-                onCommit={(value) => set("operation", value)}
-              />
-            </Field>
-          )}
-          {step.parameters !== undefined && (
-            <Field label="Parameters">
-              <LazyInput
-                className="font-mono"
-                value={documentValue(document, [...path, "parameters"])}
-                onCommit={(value) =>
-                  commit((doc) =>
-                    replaceAt(doc, [...path, "parameters"], value)
-                  )
-                }
-              />
-            </Field>
-          )}
-        </>
+        <CommandFields
+          step={step}
+          document={document}
+          path={path}
+          commit={commit}
+        />
       );
     }
     case "notification": {
@@ -293,22 +234,34 @@ const StepFields = ({
             }))}
             onChange={(value) => set("destination_id", value)}
           />
-          {step.title !== undefined && (
-            <Field label="Title">
-              <LazyInput
-                value={step.title}
-                onCommit={(value) => set("title", value)}
-              />
-            </Field>
-          )}
-          {step.message !== undefined && (
-            <Field label="Message">
-              <LazyInput
-                value={step.message}
-                onCommit={(value) => set("message", value)}
-              />
-            </Field>
-          )}
+          <Field
+            label={step.title === undefined ? "Title expression" : "Title"}
+          >
+            <LazyInput
+              value={step.title === undefined ? step.title_expr : step.title}
+              onCommit={(value) =>
+                set(step.title === undefined ? "title_expr" : "title", value)
+              }
+            />
+          </Field>
+          <Field
+            label={
+              step.message === undefined ? "Message expression" : "Message"
+            }
+          >
+            <LazyInput
+              multiline
+              value={
+                step.message === undefined ? step.message_expr : step.message
+              }
+              onCommit={(value) =>
+                set(
+                  step.message === undefined ? "message_expr" : "message",
+                  value
+                )
+              }
+            />
+          </Field>
         </>
       );
     }
@@ -351,163 +304,30 @@ export interface FlowPanelProps {
   onClose: () => void;
 }
 
-const Header = ({
-  label,
-  title,
-  onClose,
-}: {
-  label: string;
-  title: string;
-  onClose: () => void;
-}) => (
-  <header className="bg-gray-2/95 border-border sticky top-0 z-10 flex items-start gap-2 border-b px-4 py-3 backdrop-blur">
-    <div className="min-w-0 flex-1">
-      <p className="text-caption text-violet-text">{label}</p>
-      <h2 className="text-label font-semibold [overflow-wrap:anywhere]">
-        {title}
-      </h2>
-    </div>
-    <Button variant="ghost" size="icon" aria-label="Close" onClick={onClose}>
-      <XIcon />
-    </Button>
-  </header>
-);
-
-/** The card as configured, in the read view's exact wording. */
-const Exact = ({
-  data,
-  refs,
-}: {
-  data: FlowNodeData;
-  refs: ReadReferences;
-}) => {
-  switch (data.kind) {
-    case "start": {
-      const { trigger, definition } = data;
-      if (!trigger) {
-        return <>No Triggers: started by hand or by another Automation</>;
-      }
-      const index = definition.triggers.findIndex(
-        ({ id }) => id === trigger.id
-      );
-      return (
-        <TriggerText ctx={refs} trigger={trigger} path={["triggers", index]} />
-      );
-    }
-    case "admission": {
-      return (
-        <ConditionText ctx={refs} condition={data.condition} path={data.path} />
-      );
-    }
-    case "step": {
-      return <StepCopy ctx={refs} step={data.step} path={data.path} />;
-    }
-    case "check": {
-      const { step, path } = data;
-      return step.kind === "if" ? (
-        <ConditionText
-          ctx={refs}
-          condition={step.conditions}
-          path={[...path, "conditions"]}
-        />
-      ) : (
-        <ol className="m-0 grid gap-1 ps-5">
-          {step.branches.map((branch, index) => (
-            <li key={branch.id}>
-              <ConditionText
-                ctx={refs}
-                condition={branch.conditions}
-                path={[...path, "branches", index, "conditions"]}
-              />
-            </li>
-          ))}
-        </ol>
-      );
-    }
-    default: {
-      return null;
-    }
-  }
-};
-
-const summaryTitle = ({ subject, detail }: FlowSummary) =>
-  detail ? `${subject} ${detail}` : subject;
-
-/** What a card's panel is called: its kind, and what it does. */
-export const panelTitle = (
-  data: FlowNodeData,
-  words: FlowWords,
-  triggers: AutomationDocument["definition"]["triggers"]
-): { label: string; title: string } => {
-  switch (data.kind) {
-    case "start": {
-      return {
-        label: "When",
-        title: data.trigger
-          ? summaryTitle(words.triggerCard(data.trigger))
-          : "What starts it",
-      };
-    }
-    case "admission": {
-      return {
-        label: "Only if",
-        title: summaryTitle(
-          words.conditionCard(data.condition, data.path, triggers)
-        ),
-      };
-    }
-    case "step": {
-      return { label: kindLabel[data.step.kind], title: words.step(data.step) };
-    }
-    case "check": {
-      return data.step.kind === "if"
-        ? {
-            label: "Check",
-            title: summaryTitle(
-              words.conditionCard(
-                data.step.conditions,
-                [...data.path, "conditions"],
-                triggers
-              )
-            ),
-          }
-        : { label: "Choose", title: "Do the first of these that applies" };
-    }
-    default: {
-      return { label: "", title: "" };
-    }
-  }
-};
-
 /** Reading a card: what a drawn Run did there, else exactly what is configured. */
 const ViewPanel = ({ data, document, refs, run, onClose }: FlowPanelProps) => {
-  const words = useFlowWords();
   const household = useHouseholdTime();
-  const { label, title } = panelTitle(
-    data,
-    words,
-    document.definition.triggers
-  );
-  const exact = <Exact data={data} refs={refs} />;
   return (
     <>
-      <Header label={label} title={title} onClose={onClose} />
-      <Section>
-        {run?.details ? (
+      <PanelHeader data={data} document={document} onClose={onClose} />
+      {run?.details ? (
+        <Section>
           <RunDetails
             refs={refs}
             zone={household.zone}
             words={run.details.words}
             times={run.details.times}
-            exact={exact}
+            exact={<ExactConfiguration data={data} refs={refs} />}
           />
-        ) : (
-          <dl className="m-0 grid gap-[3px]">
-            <dt className="text-label text-muted-foreground">Configured as</dt>
-            <dd className="m-0">{exact}</dd>
-          </dl>
-        )}
-      </Section>
+        </Section>
+      ) : (
+        <PlanDetails
+          refs={refs}
+          data={data}
+          document={document}
+          zone={household.zone}
+        />
+      )}
     </>
   );
 };
@@ -526,6 +346,7 @@ const StepMoves = ({
   return (
     <>
       <Button
+        size="touch"
         variant="outline"
         disabled={index === 0}
         onClick={() => reshape((doc) => moveStep(doc, path, -1))}
@@ -533,6 +354,7 @@ const StepMoves = ({
         Move up
       </Button>
       <Button
+        size="touch"
         variant="outline"
         disabled={index === siblingCount(document, path) - 1}
         onClick={() => reshape((doc) => moveStep(doc, path, 1))}
@@ -558,8 +380,9 @@ const EditPanel = (props: FlowPanelProps) => {
   );
   return (
     <HeldBack.Provider value={ctx.hold}>
-      <Header
-        {...panelTitle(props.data, words, props.document.definition.triggers)}
+      <PanelHeader
+        data={props.data}
+        document={props.document}
         onClose={props.onClose}
       />
       <EditPanelBody {...props} ctx={ctx} />
@@ -571,38 +394,17 @@ const EditPanelBody = ({
   data,
   document,
   editContext,
-  commit,
   onClose,
   onTriggerAdded,
   ctx,
 }: FlowPanelProps & { ctx: EditorContext }) => {
   const phone = usePhoneLayout();
   const words = useFlowWords();
-  const { reshape } = ctx;
+  const { reshape, commit } = ctx;
   switch (data.kind) {
     case "start": {
       return (
         <>
-          <Section title="Automation">
-            <Field label="Name">
-              <LazyInput
-                value={document.definition.name}
-                onCommit={(value) =>
-                  commit((doc) => setField(doc, ["name"], value))
-                }
-              />
-            </Field>
-            <div className="text-label flex items-center justify-between gap-3">
-              <span>Automatic Runs</span>
-              <Switch
-                aria-label="Automatic Runs"
-                checked={document.definition.enabled}
-                onCheckedChange={(checked) =>
-                  commit((doc) => setField(doc, ["enabled"], checked))
-                }
-              />
-            </div>
-          </Section>
           <Section>
             <TriggerEditor
               ctx={ctx}
@@ -631,12 +433,36 @@ const EditPanelBody = ({
             />
             {!document.definition.conditions && editContext.entityId && (
               <Button
+                size="touch"
                 variant="outline"
                 onClick={() => reshape((doc) => addOnlyIf(doc, editContext))}
               >
                 Add an Only if
               </Button>
             )}
+          </Section>
+          <Section>
+            <Disclosure label="Automation settings">
+              <Field label="Name">
+                <LazyInput
+                  value={document.definition.name}
+                  onCommit={(value) =>
+                    commit((doc) => setField(doc, ["name"], value))
+                  }
+                />
+              </Field>
+              <div className="text-label flex items-center justify-between gap-3">
+                <span>Automatic Runs</span>
+                <Switch
+                  size="touch"
+                  aria-label="Automatic Runs"
+                  checked={document.definition.enabled}
+                  onCheckedChange={(checked) =>
+                    commit((doc) => setField(doc, ["enabled"], checked))
+                  }
+                />
+              </div>
+            </Disclosure>
           </Section>
           <Section>
             {/* What no form covers, such as the starting variables, edits here. */}
@@ -660,10 +486,18 @@ const EditPanelBody = ({
               path={data.path}
               reached={false}
             />
+            <SourceEditor
+              document={document}
+              path={data.path}
+              commit={reshape}
+              label="Edit condition as JSON"
+            />
           </Section>
           <Section>
             <Button
-              variant="destructive"
+              size="touch"
+              variant="ghost"
+              className="text-destructive ml-auto"
               onClick={() =>
                 reshape((doc) => replaceAt(doc, ["conditions"], undefined)) &&
                 onClose()
@@ -688,10 +522,20 @@ const EditPanelBody = ({
             />
           </Section>
           <Section>
-            <div className="flex flex-wrap gap-2">
+            <SourceEditor
+              document={document}
+              path={path}
+              commit={reshape}
+              label="Edit as JSON"
+            />
+          </Section>
+          <Section>
+            <div className="flex flex-wrap items-center gap-1">
               <StepMoves document={document} path={path} reshape={reshape} />
               <Button
-                variant="destructive"
+                size="touch"
+                variant="ghost"
+                className="text-destructive ml-auto"
                 onClick={() =>
                   reshape((doc) => deleteStep(doc, path)) && onClose()
                 }
@@ -704,12 +548,6 @@ const EditPanelBody = ({
                 Or drag the card onto any + to move it.
               </p>
             )}
-            <SourceEditor
-              document={document}
-              path={path}
-              commit={commit}
-              label="Edit as JSON"
-            />
           </Section>
         </>
       );
@@ -718,7 +556,9 @@ const EditPanelBody = ({
       const { step, path } = data;
       const remove = (
         <Button
-          variant="destructive"
+          size="touch"
+          variant="ghost"
+          className="text-destructive ml-auto"
           onClick={() => reshape((doc) => deleteStep(doc, path)) && onClose()}
         >
           Delete with its Steps
@@ -734,11 +574,18 @@ const EditPanelBody = ({
                 path={[...path, "conditions"]}
                 reached
               />
+              <SourceEditor
+                document={document}
+                path={[...path, "conditions"]}
+                commit={reshape}
+                label="Edit condition as JSON"
+              />
             </Section>
             <Section>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-1">
                 {step.else ? (
                   <Button
+                    size="touch"
                     variant="outline"
                     onClick={() =>
                       reshape((doc) =>
@@ -750,6 +597,7 @@ const EditPanelBody = ({
                   </Button>
                 ) : (
                   <Button
+                    size="touch"
                     variant="outline"
                     onClick={() =>
                       reshape((doc) => addSide(doc, path, "else", editContext))
@@ -785,10 +633,17 @@ const EditPanelBody = ({
                   path={conditionPath}
                   reached
                 />
+                <SourceEditor
+                  document={document}
+                  path={conditionPath}
+                  commit={ctx.applyChoiceCondition}
+                  label={`Edit condition as JSON: ${title}`}
+                />
                 {step.branches.length > 1 && (
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap items-center gap-1">
                     {/* The first choice that matches runs, so order matters. */}
                     <Button
+                      size="touch"
                       variant="outline"
                       aria-label={`Move up: ${title}`}
                       disabled={index === 0}
@@ -799,6 +654,7 @@ const EditPanelBody = ({
                       Move up
                     </Button>
                     <Button
+                      size="touch"
                       variant="outline"
                       aria-label={`Move down: ${title}`}
                       disabled={index === step.branches.length - 1}
@@ -809,6 +665,7 @@ const EditPanelBody = ({
                       Move down
                     </Button>
                     <Button
+                      size="touch"
                       variant="ghost"
                       aria-label={`Remove choice: ${title}`}
                       onClick={() =>
@@ -823,9 +680,11 @@ const EditPanelBody = ({
             );
           })}
           <Section>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-1">
               <Button
+                size="touch"
                 variant="outline"
+                disabled={!editContext.entityId}
                 onClick={() =>
                   reshape((doc) => addSide(doc, path, "branch", editContext))
                 }
@@ -834,6 +693,7 @@ const EditPanelBody = ({
               </Button>
               {step.default ? (
                 <Button
+                  size="touch"
                   variant="outline"
                   onClick={() =>
                     reshape((doc) =>
@@ -845,6 +705,7 @@ const EditPanelBody = ({
                 </Button>
               ) : (
                 <Button
+                  size="touch"
                   variant="outline"
                   onClick={() =>
                     reshape((doc) => addSide(doc, path, "default", editContext))
