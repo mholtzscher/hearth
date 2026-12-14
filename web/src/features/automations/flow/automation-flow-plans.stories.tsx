@@ -76,10 +76,10 @@ export const Goodnight: Story = {
     await placed(canvasElement);
     await waitFor(() => expect(cards(canvasElement)).toBeGreaterThan(15));
     const bedside = await canvas.findByRole("article", {
-      name: "When: Button, sends “single press”",
+      name: "When: Button, sends “Single press”",
     });
     const nightly = canvas.getByRole("article", {
-      name: /^When: Every day at 10:30\sPM$/u,
+      name: /^When: it's 10:30\sPM every day$/u,
     });
     await expect(
       canvas.getAllByRole("article", { name: /^When:/u })

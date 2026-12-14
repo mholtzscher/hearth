@@ -29,6 +29,7 @@ import type { AutomationDocument } from "../document";
 import { draftChanges } from "../draft-changes";
 import { drawnDocument } from "../drawn-document";
 import { graphStartId } from "../graph/graph-model";
+import type { NewTriggerDraft } from "../trigger-editor";
 import { ReadDeviceDialog } from "./data-step-fields";
 import { FlowChrome } from "./flow-chrome";
 import {
@@ -340,12 +341,25 @@ const usePanelSelection = ({
 }) => {
   const [chosen, setChosen] = useState<
     | string
-    | { tool: keyof typeof toolTitles; opener: HTMLElement | null }
+    | {
+        tool: keyof typeof toolTitles;
+        opener: HTMLElement | null;
+        draft?: NewTriggerDraft["value"];
+      }
     | null
   >(null);
   // Selection survives edits; it lapses when its node is gone.
   const lastStart = startNodeId(triggers.at(-1)?.id ?? "", triggers.length);
   const tool = typeof chosen === "object" ? chosen?.tool : undefined;
+  // The inspector and sheet remount each other's contents. An uncommitted
+  // Trigger belongs to this tool selection, independently of the Save guard.
+  const newTrigger: NewTriggerDraft | undefined =
+    typeof chosen === "object" && chosen?.tool === "add-trigger"
+      ? {
+          value: chosen.draft,
+          change: (draft) => setChosen({ ...chosen, draft }),
+        }
+      : undefined;
   // The workspace keeps the flow mounted, but the tool's opener leaves with edit mode.
   if (!editable && tool) {
     setChosen(null);
@@ -430,6 +444,7 @@ const usePanelSelection = ({
   return {
     describePanel,
     tool,
+    newTrigger,
     selected,
     select,
     setChosen,
@@ -626,6 +641,7 @@ const FlowCanvas = ({
   const {
     describePanel,
     tool,
+    newTrigger,
     selected,
     select,
     setChosen,
@@ -853,6 +869,7 @@ const FlowCanvas = ({
                     // belonged to the definition being left.
                     key={`${panel.key}:${history.jumps}`}
                     tool={tool}
+                    newTrigger={newTrigger}
                     data={panel.data}
                     document={document}
                     refs={refs}

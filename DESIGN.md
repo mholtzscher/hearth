@@ -824,10 +824,10 @@ square with a 12px Caption for the role. Give the subject the primary 14px
 line. Add a muted detail below only when it tells the reader more.
 
 - Use household names and the configured comparisons. **Deck** with **is on**
-  describes a state. When an applied change sets the whole Boolean state to
-  `true`, **turns on** needs no explicit comparison with the previous state.
-  Use **rises above 25 °C** only if the previous reading establishes a crossing.
-  Otherwise, say **is above 25 °C**. Never infer meaning from an ID or slug.
+  describes a state. Reserve **turns on** and **rises above 25 °C** for rules
+  that require the previous reading to establish the transition. Use **opens**
+  or **closes** only when the device specifies which value means open.
+  Never infer meaning from an ID or slug.
   If a name or expression cannot be resolved, show the exact reference.
 - For **Action**, name the target above the request, such as **Front door**
   above **Lock**. For **Message**, put the destination above the text or its
@@ -878,6 +878,30 @@ it was.
 - **On phones** (720px and below) dragging is off; use Move up and Move down.
   The panel opens as a bottom sheet on phones and in canvases measuring less
   than 760px wide. Editable sheets ignore swipes to protect unfinished text.
+
+**Add Trigger** opens the inspector with four choices and nothing selected.
+Show a live **When…** sentence with the same subject and detail as the card.
+If the draft is incomplete, name the missing choice instead.
+
+- **Schedule** shows the days, time, and household time zone.
+- **Device reading** distinguishes **First report or whole State changes**
+  from **Reports above 25 °C** (including repeats) and **Rises above 25 °C**.
+  Say when a saved rule includes the first report but excludes repeats.
+- **Device event** requires an explicit choice, even for a button with one
+  supported event. Keep an unavailable choice visible until the user replaces it.
+- **Reading stays…** shows the reading and exact duration. Explain beside the
+  fields that a matching report starts the wait, repeats leave it running, and
+  a nonmatch cancels it. At expiry, Hearth checks the last recorded State.
+
+The panel's **Add Trigger** appends one valid alternative in one undoable edit.
+**Cancel** or dismissal discards the draft without adding history. A refused
+addition keeps the draft open.
+
+Edit existing **When** cards in place. If guided controls cannot express the
+exact rule, show the saved details in **Advanced**. Before discarding any
+detail, show the original and proposed rules together. **Replace** applies
+one edit. **Cancel** restores the original, including any custom expression.
+Keep whole-Automation JSON in **Settings**.
 
 A drawn Run keeps the configured subject and detail. Add at most one line of
 recorded evidence per card. Use **Command sent · unconfirmed** for a sent

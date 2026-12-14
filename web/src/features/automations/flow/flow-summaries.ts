@@ -2,23 +2,43 @@ import { automationJsonFieldSource } from "../../../api/automation-json";
 import type { JsonPath } from "../../../api/automation-json";
 import type {
   AutomationBranchCondition,
+  AutomationComparison,
+  AutomationHeldStateTrigger,
+  AutomationObservationTrigger,
   AutomationStep,
   AutomationTrigger,
+  Entity,
 } from "../../../api/types";
+import { zonedClock } from "../../../lib/zoned-time";
+import {
+  isQuantityField,
+  resolveQuantity,
+} from "../../views/bindings/state-fields";
 import { automationDurationText } from "../definition-tree";
 import type { GraphLinearStep } from "../graph/graph-model";
 import { phraseText } from "../plain-run-wording";
 import {
   describeCommand,
   describeCondition,
-  describeTrigger,
   exactValue,
+  plainSchedule,
   plainStep,
   readingLabel,
   sentence,
   unsafeNumber,
 } from "../plain-wording";
 import type { Description, Phrase, PlainFacts } from "../plain-wording";
+import {
+  canonicalNumber,
+  compatible,
+  displayNumber,
+  eventSource,
+  readingsFor,
+  words,
+} from "../reading-values";
+import type { Reading } from "../reading-values";
+import { isSwitch, transition } from "../trigger-draft";
+import { scheduleParts, weekdayNames } from "../trigger-schedule-values";
 import type { FlowFacts } from "./flow-facts";
 
 export interface FlowSummary {
@@ -71,6 +91,189 @@ const literal = (value: unknown): string => {
   return typeof value === "string" ? JSON.stringify(value) : String(value);
 };
 
+// Format a single household wall-clock time without shifting it to browser time.
+const scheduleSentence = (expression: string) => {
+  const schedule = scheduleParts(expression);
+  if (schedule.repeat === "advanced") {
+    return;
+  }
+  const [hour, minute] = schedule.time.split(":").map(Number);
+  const time = Date.UTC(2026, 0, 1, hour, minute);
+  const start = `it's ${zonedClock(time, "UTC")}`;
+  if (schedule.repeat === "daily") {
+    return `${start} every day`;
+  }
+  if (schedule.repeat === "selected") {
+    const names = schedule.days.map((day) => weekdayNames[day]);
+    return `${start} on ${new Intl.ListFormat("en").format(names)}`;
+  }
+  return `${start} on ${schedule.repeat}`;
+};
+
+const symbols = { eq: "=", ne: "≠", gt: ">", gte: "≥", lt: "<", lte: "≤" };
+const relations = {
+  eq: "",
+  ne: "not ",
+  gt: "above ",
+  gte: "at least ",
+  lt: "below ",
+  lte: "at most ",
+};
+
+const canonicalUnit = (reading: Reading | undefined, entity?: Entity) => {
+  if (reading?.quantity) {
+    return reading.quantity.unit;
+  }
+  if (!reading || !isQuantityField(reading.field)) {
+    return;
+  }
+  // The source unit may still be known without a household conversion.
+  try {
+    return resolveQuantity(reading.field, entity?.support).unit;
+  } catch {
+    // An unrecognized quantity has no safe unit label.
+  }
+};
+
+const withUnit = (value: string, unit?: string) =>
+  unit ? `${value} ${unit}` : value;
+
+const displayOperand = (
+  reading: Reading | undefined,
+  test: AutomationComparison,
+  token: string,
+  power: boolean
+) => {
+  if (!reading || !compatible(reading, test, token)) {
+    return;
+  }
+  if (reading.quantity) {
+    const shown = displayNumber(token, reading.quantity);
+    if (shown && canonicalNumber(shown, reading) !== undefined) {
+      return withUnit(shown, reading.quantity.label);
+    }
+    return;
+  }
+  if (power) {
+    return test.operand ? "on" : "off";
+  }
+  return token;
+};
+
+const predicate = (
+  entity: Entity | undefined,
+  readings: Reading[],
+  test: AutomationComparison
+) => {
+  const { value_pointer: path, operator, operand } = test;
+  const reading = readings.find((item) => item.path === path);
+  const field = path
+    ? (reading?.label.toLowerCase() ?? "unavailable reading")
+    : "";
+  const prefix = field ? `${field} ` : "";
+  const token = automationJsonFieldSource(test, "operand") ?? literal(operand);
+  const power = !path && entity !== undefined && isSwitch(entity);
+  const value = displayOperand(reading, test, token, power);
+  const unit =
+    typeof operand === "number" && token !== exactValue
+      ? canonicalUnit(reading, entity)
+      : undefined;
+  const raw = withUnit(token, unit);
+  const technical = (canonical: boolean) => {
+    if (operand !== null && typeof operand === "object") {
+      return `${prefix}Saved comparison`;
+    }
+    const shown = canonical || power ? raw : (value ?? raw);
+    return `${field || "value"} ${symbols[operator]} ${shown}`;
+  };
+  return {
+    draft: { pointer: path, operator, operandSource: token },
+    needsCanonical: typeof operand === "number" && value === undefined,
+    power,
+    prefix,
+    value,
+    technical,
+    words: value === undefined ? undefined : relations[operator] + value,
+  };
+};
+
+type Predicate = ReturnType<typeof predicate>;
+
+const transitionDetail = (before: Predicate, now: Predicate) => {
+  if (before.value === undefined || now.value === undefined) {
+    return;
+  }
+  const match = transition(before.draft, now.draft, now.power);
+  if (match === "on" || match === "off") {
+    return `turns ${match}`;
+  }
+  if (match) {
+    const verb = match === "rise" ? "rises above" : "drops below";
+    return `${now.prefix}${verb} ${now.value}`;
+  }
+};
+
+const criteria = (tests: Predicate[], canonical = false) =>
+  tests.map((test) => test.technical(canonical)).join(" and ");
+
+const reportDetail = (
+  trigger: AutomationObservationTrigger,
+  current: Predicate[],
+  previous: Predicate[]
+) => {
+  const single = current.length === 1 ? current[0] : undefined;
+  const applied = trigger.dispositions.includes("applied");
+  const repeats = trigger.dispositions.includes("unchanged");
+  if (applied && !repeats && single && previous.length === 1) {
+    const change = transitionDetail(previous[0], single);
+    if (change) {
+      return change;
+    }
+  }
+  if (applied && repeats && !previous.length && single?.words) {
+    return `${single.prefix}reports ${single.words}, including repeats`;
+  }
+  let report = "reports an unchanged State";
+  if (applied && repeats) {
+    report = "reports a reading, including repeats";
+  } else if (applied) {
+    report = previous.length
+      ? "reports a change to the whole State"
+      : "reports for the first time or its whole State changes";
+  }
+  // Keep both thresholds in canonical units if either cannot be converted.
+  const canonical = [...current, ...previous].some(
+    (item) => item.needsCanonical
+  );
+  return [
+    report,
+    criteria(current, canonical),
+    previous.length ? `previously ${criteria(previous, canonical)}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+};
+
+const readingDetail = (
+  entity: Entity | undefined,
+  trigger: AutomationObservationTrigger | AutomationHeldStateTrigger
+) => {
+  const readings = readingsFor(entity);
+  const describe = (test: AutomationComparison) =>
+    predicate(entity, readings, test);
+  const current = trigger.comparisons?.map(describe) ?? [];
+  if (trigger.kind === "held_state") {
+    const single = current.length === 1 ? current[0] : undefined;
+    const held = single?.words
+      ? `${single.prefix}stays ${single.words}`
+      : criteria(current);
+    return `${held} for ${automationDurationText(trigger.for_seconds * 1000)}`;
+  }
+
+  const previous = trigger.previous_comparisons?.map(describe) ?? [];
+  return reportDetail(trigger, current, previous);
+};
+
 /** Plain household wording from the read view, with a terse exact fallback. */
 export const flowSummaries = (
   facts: FlowFacts,
@@ -84,14 +287,31 @@ export const flowSummaries = (
       return destination.code ? undefined : destination.subject;
     },
   };
+  const deviceName = (item: Entity) =>
+    facts.devices.find((device) => device.id === item.device_id)?.name;
   const entity = (id: string) =>
-    reference(
-      facts.entities,
-      id,
-      namesOnly ? "Device" : undefined,
-      (item) =>
-        facts.devices.find((device) => device.id === item.device_id)?.name
+    reference(facts.entities, id, namesOnly ? "Device" : undefined, deviceName);
+
+  const eventSubject = (id: string): FlowSummary => {
+    const source = plain.entity(id);
+    if (source?.name !== "Events" || !eventSource(source)) {
+      return entity(id);
+    }
+    const name = deviceName(source);
+    if (!name) {
+      return entity(id);
+    }
+    const ambiguous = facts.entities.some(
+      (peer) =>
+        peer.id !== id &&
+        eventSource(peer) &&
+        (peer.name === name ||
+          (peer.name === "Events" && deviceName(peer) === name))
     );
+    return ambiguous
+      ? entity(id)
+      : reference(facts.devices, source.device_id, namesOnly ? "Device" : undefined);
+  };
 
   const text = (phrase: Phrase) =>
     phraseText(
@@ -112,16 +332,32 @@ export const flowSummaries = (
   };
 
   const triggerCard = (trigger: AutomationTrigger): FlowSummary => {
-    const description = describeTrigger(plain, trigger, "inline");
-    if (!description) {
-      return { subject: namesOnly ? "Trigger" : trigger.id, code: true };
+    if (trigger.kind === "cron") {
+      const sentence = scheduleSentence(trigger.expression);
+      if (sentence) {
+        return { subject: sentence };
+      }
+      const subject = plainSchedule(trigger.expression);
+      if (!subject) {
+        return { subject: trigger.expression, code: true };
+      }
+      return { subject: subject.charAt(0).toUpperCase() + subject.slice(1) };
     }
-    const summary = card(description);
-    if (trigger.kind !== "cron" || summary.code) {
-      return summary;
+    if (trigger.kind === "entity_event") {
+      return {
+        ...eventSubject(trigger.entity_id),
+        detail: `sends “${words(trigger.event_name)}”`,
+      };
     }
-    const { subject } = summary;
-    return { subject: subject.charAt(0).toUpperCase() + subject.slice(1) };
+    return {
+      ...entity(trigger.entity_id),
+      detail: readingDetail(plain.entity(trigger.entity_id), trigger),
+    };
+  };
+
+  const inlineTrigger = (trigger: AutomationTrigger) => {
+    const { subject, detail } = triggerCard(trigger);
+    return detail ? `${subject} ${detail}` : subject;
   };
 
   const conditionCard = (
@@ -134,7 +370,7 @@ export const flowSummaries = (
       condition,
       path,
       triggers,
-      namesOnly ? "names" : "inline"
+      inlineTrigger
     );
     const summary = card(description);
     if (summary.code) {

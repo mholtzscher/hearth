@@ -27,7 +27,32 @@ const supportList = (entity: Entity, path: string): string[] | undefined => {
 export const supportedNames = (entity: Entity, path: string): string[] =>
   supportList(entity, path) ?? [];
 
+export const eventSource = (entity: Entity) =>
+  entity.type === "hearth.enumevent/v1";
+
+const eventSlug = /^[a-z0-9][a-z0-9_-]{0,62}$/u;
+
+export const eventNames = (entity: Entity): readonly string[] | undefined => {
+  if (!eventSource(entity)) {
+    return;
+  }
+  try {
+    const names = pointer(entity.support, "/events/names");
+    if (
+      Array.isArray(names) &&
+      names.length <= 64 &&
+      new Set(names).size === names.length &&
+      names.every((name) => typeof name === "string" && eventSlug.test(name))
+    ) {
+      return names;
+    }
+  } catch {
+    return undefined;
+  }
+};
+
 interface Quantity extends Affine {
+  unit: string;
   label: string;
   minimum?: number;
   maximum?: number;
@@ -61,7 +86,7 @@ const quantityFor = (
     }
     const label =
       shown?.label ?? { Cel: "°C", "1": "", deg: "°" }[display] ?? display;
-    return { ...conversion, label, ...bounds(field, entity) };
+    return { ...conversion, unit, label, ...bounds(field, entity) };
   } catch {
     return undefined;
   }
@@ -156,6 +181,28 @@ export const readingsFor = (entity: Entity | undefined): Reading[] => {
     .toSorted((a, b) => priority(b) - priority(a));
 };
 
+// Conditions can show a saved free-form value without support. A new Trigger
+// must not treat a missing choices list as permission to enter arbitrary text.
+export const triggerReadings = (entity: Entity | undefined) =>
+  readingsFor(entity).filter((reading) => {
+    if (isQuantityField(reading.field)) {
+      return Boolean(reading.quantity);
+    }
+    const path = entity && supportPaths.get(entity.type + reading.path);
+    if (!entity || !path) {
+      return true;
+    }
+    try {
+      const choices = pointer(entity.support, path);
+      return (
+        Array.isArray(choices) &&
+        choices.every((choice) => typeof choice === "string")
+      );
+    } catch {
+      return false;
+    }
+  });
+
 export const defaultComparison = (reading: Reading): AutomationComparison => {
   const { field, options, quantity } = reading;
   let operand: unknown = options?.[0]?.value ?? "";
@@ -246,6 +293,12 @@ const compareBound = (value: Ratio, bound: number) => {
     return;
   }
   return value[0] * limit[1] - limit[0] * value[1];
+};
+
+export const sameNumber = (left: string, right: string) => {
+  const a = fraction(left);
+  const b = fraction(right);
+  return Boolean(a && b && a[0] * b[1] === b[0] * a[1]);
 };
 
 const validCanonicalNumber = (raw: string, reading: Reading) => {

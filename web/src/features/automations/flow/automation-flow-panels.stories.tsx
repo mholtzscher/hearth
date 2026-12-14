@@ -16,10 +16,17 @@ import {
   hallwayDocument,
 } from "../../../../.storybook/automation-graph-fixtures";
 import { hallwayRunning } from "../../../../.storybook/automation-run-fixtures";
-import { entityId, fixtureNow } from "../../../../.storybook/fixtures";
+import { fixtureNow } from "../../../../.storybook/fixtures";
+import { expectNoHorizontalOverflow } from "../../../../.storybook/play";
 import { Button } from "../../../components/button";
 import { AutomationFlow } from "./automation-flow";
-import { flowMeta, node, phone, placed } from "./flow-story-helpers";
+import {
+  clickChoice,
+  flowMeta,
+  node,
+  phone,
+  placed,
+} from "./flow-story-helpers";
 
 const meta = {
   title: "Components/Automations/Flow/Panels",
@@ -278,25 +285,21 @@ export const HeldReading: Story = {
     await userEvent.click(
       await canvas.findByRole("button", { name: "Add Trigger" })
     );
-    await userEvent.click(
-      await canvas.findByRole("combobox", { name: "Trigger type" })
-    );
-    await userEvent.click(
-      await canvas.findByRole("option", { name: "State held for a time" })
-    );
-    // A held trigger needs a readable entity, which can load after the canvas.
-    const add = canvas.getByRole("button", { name: "Add" });
-    await waitFor(() => expect(add).toBeEnabled());
-    await userEvent.click(add);
-    await userEvent.click(
-      await canvas.findByRole("combobox", { name: "Device" })
-    );
-    await userEvent.click(
-      await canvas.findByRole("option", {
-        name: `Garage door · ${entityId(706)}`,
-      })
-    );
-    const position = await canvas.findByLabelText("Position (%)");
+    await clickChoice(canvasElement, "Trigger type", "Reading stays…");
+    await clickChoice(canvasElement, "Device", "Garage door opener");
+    await clickChoice(canvasElement, "Reading", "Garage door");
+    await clickChoice(canvasElement, "Field", "Position");
+    await clickChoice(canvasElement, "Comparison", "Above");
+    await userEvent.type(canvas.getByLabelText("Value · %"), "1");
+    await userEvent.type(canvas.getByLabelText("Duration"), "61");
+    const panel = await canvas.findByRole("region", { name: "Add Trigger" });
+    const confirm = within(panel).getByRole("button", { name: "Add Trigger" });
+    confirm.scrollIntoView({ block: "nearest" });
+    await waitFor(() => expectHit(confirm));
+    await userEvent.click(confirm);
+    await canvas.findByRole("button", { name: "Remove Trigger" });
+    await expect(canvas.getByLabelText("Duration")).toHaveValue("61");
+    const position = await canvas.findByLabelText("Value · %");
     await fireEvent.change(position, { target: { value: "34" } });
     await userEvent.clear(position);
     await userEvent.type(position, "101");
@@ -317,6 +320,8 @@ export const HeldReading: Story = {
       expectHit(undo);
       expectHit(canvas.getByRole("button", { name: "Close" }));
     });
+    await expectNoHorizontalOverflow(canvasElement);
+    await expect(host.scrollWidth).toBeLessThanOrEqual(host.clientWidth);
     await expect(position).toHaveValue("101");
     await expect(args.onValidityChange).toHaveBeenLastCalledWith(false);
     await userEvent.click(
@@ -326,9 +331,9 @@ export const HeldReading: Story = {
       expect(args.onValidityChange).toHaveBeenLastCalledWith(true)
     );
     host.style.width = "";
-    await expect(canvas.getByLabelText("Position (%)")).toHaveValue("1");
+    await expect(canvas.getByLabelText("Value · %")).toHaveValue("1");
     await userEvent.click(canvas.getByRole("article", { name: /^Only if:/u }));
-    await expect(canvas.queryByLabelText("Position (%)")).toBeNull();
+    await expect(canvas.queryByLabelText("Value · %")).toBeNull();
   },
 };
 
