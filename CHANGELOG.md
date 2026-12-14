@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.40.0](https://github.com/mholtzscher/hearth/compare/v0.39.0...v0.40.0) (2026-12-14)
+
+
+### Features
+
+* **automations:** edit household readings and inspect Run evidence on the flow ([#603](https://github.com/mholtzscher/hearth/issues/603)) ([9cf2555](https://github.com/mholtzscher/hearth/commit/9cf25559719ecf934b422c6b6a682fcf0767451b))
+* **automations:** show each trigger and label choices by condition ([#597](https://github.com/mholtzscher/hearth/issues/597)) ([fdc0221](https://github.com/mholtzscher/hearth/commit/fdc02217dcdd1b73794cd381de0f6529b003760c))
+* **web:** fit the iPhone Home Screen and recover suspended reads and replies ([#594](https://github.com/mholtzscher/hearth/issues/594)) ([8b7e79c](https://github.com/mholtzscher/hearth/commit/8b7e79c73a58db31a7157bb0533b522bd72f1a22))
+
+
+### Bug Fixes
+
+* **web:** keep the standalone dashboard steady during touch gestures ([#595](https://github.com/mholtzscher/hearth/issues/595)) ([f8aec16](https://github.com/mholtzscher/hearth/commit/f8aec164696495b9e46af42007d43ecac41b7833))
+
 ## [0.39.0](https://github.com/mholtzscher/hearth/compare/v0.38.0...v0.39.0) (2026-12-13)
 
 
