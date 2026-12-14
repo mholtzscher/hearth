@@ -5,7 +5,7 @@ import { hallwayDocument } from "../../../../.storybook/automation-graph-fixture
 import { entityId } from "../../../../.storybook/fixtures";
 import { readAutomationDocument } from "../document";
 import { AutomationFlow } from "./automation-flow";
-import { flowMeta, node, placed } from "./flow-story-helpers";
+import { clickChoice, flowMeta, node, placed } from "./flow-story-helpers";
 
 const porchLights = readAutomationDocument(`{
   "name": "Light the porch",
@@ -167,17 +167,11 @@ export const GarageMotion: Story = {
       await canvas.findByRole("article", { name: /^When: Garage door/u })
     );
     await expect(await canvas.findByLabelText("Position (%)")).toHaveValue("0");
-    await userEvent.click(canvas.getByRole("combobox", { name: "Reading" }));
-    await userEvent.click(
-      await canvas.findByRole("option", { name: "Motion" })
-    );
+    await clickChoice(canvasElement, "Reading", "Motion");
     await expect(
       await canvas.findByRole("combobox", { name: "State" })
     ).toHaveTextContent("Idle");
-    await userEvent.click(canvas.getByRole("combobox", { name: "State" }));
-    await userEvent.click(
-      await canvas.findByRole("option", { name: "Opening" })
-    );
+    await clickChoice(canvasElement, "State", "Opening");
     await waitFor(() =>
       expect(args.onChange).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -213,8 +207,7 @@ export const DoorCondition: Story = {
     await expect(
       canvas.queryByRole("combobox", { name: "Reading" })
     ).toBeNull();
-    await userEvent.click(canvas.getByRole("combobox", { name: "Comparison" }));
-    await userEvent.click(await canvas.findByRole("option", { name: "Is" }));
+    await clickChoice(canvasElement, "Comparison", "Is");
     await waitFor(() =>
       expect(args.onChange).toHaveBeenLastCalledWith(
         expect.objectContaining({

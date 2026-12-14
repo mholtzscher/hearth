@@ -1,9 +1,5 @@
-import {
-  NodeToolbar,
-  Position,
-  useInternalNode,
-  useViewportStore,
-} from "@xyflow/react";
+import { NodeToolbar, useInternalNode, useViewportStore } from "@xyflow/react";
+import { useCallback, useState } from "react";
 import type { ReactNode } from "react";
 
 import { Button } from "../../../components/button";
@@ -15,6 +11,7 @@ import {
   DialogTitle,
 } from "../../../components/dialog";
 
+const gap = 20;
 const topInset = 16;
 // Clear the 90px overview, its bottom margin and the gap above it.
 const bottomInset = 120;
@@ -45,14 +42,27 @@ export const FlowPanelHost = ({
 }) => {
   const height = useViewportStore((state) => state.height);
   const node = useInternalNode(nodeId);
-  const center = useViewportStore(({ transform }) => {
-    if (!node) {
-      return 0;
+  const [x, y, zoom] = useViewportStore((state) => state.transform);
+  const [panelHeight, setPanelHeight] = useState(0);
+  const measure = useCallback((element: HTMLElement | null) => {
+    if (!element) {
+      return;
     }
-    const y =
-      node.internals.positionAbsolute.y + (node.measured.height ?? 0) / 2;
-    return y * transform[2] + transform[1];
-  });
+    const resize = () => setPanelHeight(element.getBoundingClientRect().height);
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(element, { box: "border-box" });
+    return () => observer.disconnect();
+  }, []);
+  const position = node?.internals.positionAbsolute;
+  const left =
+    x + ((position?.x ?? 0) + (node?.measured.width ?? 0)) * zoom + gap;
+  const center =
+    y + ((position?.y ?? 0) + (node?.measured.height ?? 0) / 2) * zoom;
+  const top = Math.max(
+    topInset,
+    Math.min(center - panelHeight / 2, height - bottomInset - panelHeight)
+  );
 
   return phone ? (
     <Dialog
@@ -81,22 +91,17 @@ export const FlowPanelHost = ({
     <NodeToolbar
       nodeId={nodeId}
       isVisible
-      position={Position.Right}
-      align="center"
-      // Translate independently of React Flow's transform. Percentages use
-      // the live toolbar height, including any newly opened disclosures.
+      // A transformed toolbar can create a compositor dependency cycle in
+      // Chromium when a CSS-anchored picker opens inside it.
       style={
         docked
           ? { transform: "none", inset: "auto 0 0", maxWidth: "100%" }
-          : {
-              translate: `0 clamp(calc(${topInset - center}px + 50%), 0px, calc(${height - bottomInset - center}px - 50%))`,
-            }
+          : { transform: "none", left, top }
       }
-      offset={20}
       className="nowheel nodrag nopan"
     >
       <Card
-        render={<section aria-label={title} />}
+        render={<section ref={measure} aria-label={title} />}
         size="compact"
         style={{
           maxHeight: Math.min(

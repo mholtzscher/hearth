@@ -1,5 +1,5 @@
 import type { Meta } from "@storybook/react-vite";
-import { expect, waitFor } from "storybook/test";
+import { expect, userEvent, waitFor, within } from "storybook/test";
 
 import {
   automationGraphHandlers,
@@ -85,3 +85,60 @@ export const placed = (canvasElement: HTMLElement) =>
     expect(viewport?.style.transform).toMatch(/scale/u);
     expect(cards(canvasElement)).toBeGreaterThan(0);
   });
+
+const afterPaint = () => {
+  const frame = Promise.withResolvers<number>();
+  requestAnimationFrame(() => requestAnimationFrame(frame.resolve));
+  return frame.promise;
+};
+
+// A clamped toolbar can appear stationary while its canvas is still panning.
+// Check both, and wait for the actual click target to be at the painted point.
+const clickSettled = async (target: HTMLElement, viewport: HTMLElement) => {
+  await waitFor(async () => {
+    const { transform } = viewport.style;
+    const before = target.getBoundingClientRect();
+    await afterPaint();
+    const { x, y, width, height } = target.getBoundingClientRect();
+    expect(viewport.style.transform).toBe(transform);
+    expect([x, y, width, height]).toStrictEqual([
+      before.x,
+      before.y,
+      before.width,
+      before.height,
+    ]);
+    const hit = target.ownerDocument.elementFromPoint(
+      x + width / 2,
+      y + height / 2
+    );
+    expect(target.contains(hit)).toBe(true);
+  });
+  await userEvent.click(target);
+};
+
+/** A click on a non-interactive option inside a label can also activate the
+ * trigger. Check again after the browser has delivered the popover toggle. */
+export const clickChoice = async (
+  canvasElement: HTMLElement,
+  label: string,
+  name: string | RegExp
+) => {
+  const canvas = within(canvasElement);
+  const trigger = await canvas.findByRole("combobox", { name: label });
+  const viewport = canvasElement.querySelector<HTMLElement>(
+    ".react-flow__viewport"
+  );
+  if (!viewport) {
+    throw new Error("Missing flow viewport");
+  }
+  await clickSettled(trigger, viewport);
+  await clickSettled(await canvas.findByRole("option", { name }), viewport);
+  await waitFor(() =>
+    expect(trigger).toHaveAttribute("aria-expanded", "false")
+  );
+  await afterPaint();
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await expect(canvas.queryByRole("listbox")).not.toBeInTheDocument();
+  await expect(trigger).toHaveFocus();
+  return trigger;
+};

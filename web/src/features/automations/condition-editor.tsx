@@ -185,12 +185,11 @@ export const Condition = ({
   };
   return (
     <div className={condition}>
-      <label className={field} htmlFor={kindID}>
-        <span>Condition type</span>
+      <div className={field}>
+        <label htmlFor={kindID}>Condition type</label>
         <Select
           id={kindID}
           size="auto"
-          aria-label="Condition type"
           value={none ? "none" : value.kind}
           options={kinds}
           onValueChange={(next) => {
@@ -199,7 +198,7 @@ export const Condition = ({
             }
           }}
         />
-      </label>
+      </div>
       {value.kind === "entity_state" && (
         <>
           <DevicePick

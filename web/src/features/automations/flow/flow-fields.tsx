@@ -134,19 +134,23 @@ export const StepSelect = ({
   label,
   value,
   fallback = value,
+  labeled = true,
   options,
   onChange,
 }: {
   label: string;
   value: string;
   fallback?: string;
+  labeled?: boolean;
   options: SelectOption[];
   onChange: (value: string) => void;
-}) => (
-  <Field label={label}>
+}) => {
+  const id = useId();
+  const selector = (
     <Select
+      id={id}
       size="auto"
-      aria-label={label}
+      aria-label={labeled ? undefined : label}
       value={value}
       options={
         options.some((option) => option.value === value)
@@ -159,8 +163,21 @@ export const StepSelect = ({
         }
       }}
     />
-  </Field>
-);
+  );
+  if (!labeled) {
+    return selector;
+  }
+  // The SDK listbox stays in the DOM beside its trigger. Wrapping both in
+  // a label forwards option clicks to the trigger and reopens the list.
+  return (
+    <div className="text-label grid min-w-0 grid-cols-1 gap-1.5">
+      <label htmlFor={id} className="font-medium">
+        {label}
+      </label>
+      {selector}
+    </div>
+  );
+};
 
 const units = [
   { label: "seconds", ms: 1000 },
@@ -193,12 +210,12 @@ export const DurationInput = ({
     />
   );
   const selector = (
-    <Select
-      size="auto"
-      aria-label="Unit"
+    <StepSelect
+      labeled={labeled}
+      label="Unit"
       value={unit.label}
       options={units.map(({ label }) => ({ value: label, label }))}
-      onValueChange={(value) => {
+      onChange={(value) => {
         const next = units.find((u) => u.label === value);
         if (next) {
           onCommit(Math.round((ms / unit.ms) * next.ms));
@@ -210,7 +227,7 @@ export const DurationInput = ({
     return (
       <div className="grid grid-cols-2 gap-3">
         <Field label="Duration">{duration}</Field>
-        <Field label="Unit">{selector}</Field>
+        {selector}
       </div>
     );
   }
