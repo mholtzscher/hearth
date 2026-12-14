@@ -102,8 +102,11 @@ const stubFetch = (respond: (path: string, init?: RequestInit) => unknown) => {
   );
 };
 
-const stubHouseholdFetch = () => {
+const stubHouseholdFetch = (shell?: Response) => {
   stubFetch((path) => {
+    if (path === "/") {
+      return shell;
+    }
     if (path === "/readyz") {
       return { status: "ready" };
     }
@@ -440,6 +443,50 @@ describe(App, () => {
     fireEvent.click(screen.getByRole("link", { name: "Go home" }));
     await screen.findByRole("textbox", { name: "Ask Hearth" });
   });
+
+  it.each([
+    { entry: "/assets/index-new.js", status: 200, reload: true },
+    { entry: "/assets/index-new.js", status: 503, reload: false },
+    { entry: "./assets/index-old.js", status: 200, reload: false },
+    { entry: "https://other.test/assets/index.js", status: 200, reload: false },
+  ])(
+    "checks $entry from HTTP $status after an opaque import failure",
+    async ({ entry, status, reload }) => {
+      const script = document.createElement("script");
+      script.type = "module";
+      script.src = "/assets/index-old.js";
+      document.head.append(script);
+      try {
+        const shell = new Response(
+          `<script type="module" src="${entry}"></script>`,
+          { headers: { "Content-Type": "text/html; charset=utf-8" }, status }
+        );
+        stubHouseholdFetch(shell);
+        const gate = Promise.withResolvers<undefined>();
+        renderFailures(gate.promise);
+        await screen.findByRole("textbox", { name: "Ask Hearth" });
+        await act(async () => {
+          const navigation = router?.navigate("/missing-chunk");
+          gate.reject(new TypeError("Load failed"));
+          await navigation;
+        });
+        const alert = screen.getByRole("alert");
+        expect(alert.textContent).toContain(
+          reload
+            ? "You may lose unsaved changes"
+            : "Could not display this page"
+        );
+        const button = screen.queryByRole("button", { name: "Reload Hearth" });
+        expect(Boolean(button)).toBe(reload);
+        expect(fetch).toHaveBeenCalledWith(
+          "/",
+          expect.objectContaining({ cache: "no-cache" })
+        );
+      } finally {
+        script.remove();
+      }
+    }
+  );
 
   it("can return home when the shell itself fails", async () => {
     stubHouseholdFetch();
