@@ -93,10 +93,12 @@ export const KeyboardInsertion: Story = {
     };
     await expectNoHorizontalOverflow(canvasElement);
     const json = canvas.getByRole("button", { name: "JSON" });
+    const add = canvas.getByRole("button", { name: "Add Trigger" });
     await waitFor(() => {
       expectInside(canvas.getByRole("button", { name: "Undo" }));
       expectInside(canvas.getByRole("button", { name: "Redo" }));
       expectInside(json);
+      expectInside(add);
     });
     canvas.getByRole("button", { name: "Fit View" }).focus();
     await userEvent.tab();
@@ -110,6 +112,8 @@ export const KeyboardInsertion: Story = {
     expectInside(source);
     await expectNoHorizontalOverflow(canvasElement);
     await userEvent.keyboard("{Enter}");
+    await userEvent.tab();
+    await expect(add).toHaveFocus();
     const pluses = await canvas.findAllByRole("button", {
       name: "Add a Step here",
     });

@@ -102,41 +102,36 @@ const expectHit = (button: HTMLElement) => {
   expect(button.contains(hit)).toBe(true);
 };
 
-const expectAddBesideInspector = async (canvasElement: HTMLElement) => {
+const trackAddTrigger = async (canvasElement: HTMLElement) => {
   const canvas = within(canvasElement);
   const add = await canvas.findByRole("button", { name: "Add Trigger" });
-  const close = await canvas.findByRole("button", { name: "Close" });
-  const inspector = close.closest("section");
-  const toolbar = canvas
-    .getByRole("button", { name: "Undo" })
-    .closest(".react-flow__panel");
-  const frame = add.closest(".react-flow");
-  if (!inspector || !toolbar || !frame) {
-    throw new Error("Missing flow inspector, toolbar or frame");
-  }
-  await waitFor(() => {
+  const json = canvas.getByRole("button", { name: "JSON" });
+  await waitFor(() => expectHit(add));
+  const initial = add.getBoundingClientRect();
+  const expectStable = () => {
     const button = add.getBoundingClientRect();
-    const bounds = frame.getBoundingClientRect();
-    const panel = inspector.getBoundingClientRect();
-    expect(panel.right).toBeLessThanOrEqual(bounds.right);
-    expect(button.left).toBeGreaterThanOrEqual(bounds.left);
-    expect(button.right).toBeLessThanOrEqual(panel.left);
-    expect(button.top).toBeGreaterThanOrEqual(
-      toolbar.getBoundingClientRect().bottom
+    expect(button.left).toBeCloseTo(initial.left, 0);
+    expect(button.top).toBeCloseTo(initial.top, 0);
+    expect(button.left).toBeGreaterThanOrEqual(
+      json.getBoundingClientRect().right
     );
+    expect(button.top).toBeCloseTo(json.getBoundingClientRect().top, 0);
+    expect(add).toHaveTextContent("Add Trigger");
     expectHit(add);
-  });
+  };
+  return { add, expectStable };
 };
 
 export const EditOneAlternative: Story = {
   args: { mode: "edit", onChange: fn() },
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
+    const { expectStable } = await trackAddTrigger(canvasElement);
     const [dark, home, evening] = porchLights.definition.triggers;
     await userEvent.click(node(canvasElement, "#start/trigger/evening"));
     const time = await canvas.findByLabelText("Time");
     await expect(time).toHaveValue("17:30");
-    await expectAddBesideInspector(canvasElement);
+    await waitFor(expectStable);
     await expect(canvas.queryByLabelText("Name")).toBeNull();
     await expect(canvas.queryByLabelText("Trigger type")).toBeNull();
     await expect(
@@ -220,21 +215,15 @@ export const AddTrigger: Story = {
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
     const dusk = /When: Every day at 5:30\s+PM/u;
-    const existing = await canvas.findByRole("article", { name: dusk });
-    const add = await canvas.findByRole("button", { name: "Add Trigger" });
-    await waitFor(() => {
-      const card = existing.getBoundingClientRect();
-      const button = add.getBoundingClientRect();
-      expect(button.left).toBeGreaterThan(card.right);
-      expect(button.top).toBeLessThan(card.bottom);
-      expect(button.bottom).toBeGreaterThan(card.top);
-    });
+    await canvas.findByRole("article", { name: dusk });
+    const { add, expectStable } = await trackAddTrigger(canvasElement);
     await userEvent.click(add);
     const picker = await canvas.findByRole("combobox", {
       name: "Trigger type",
     });
     const confirm = canvas.getByRole("button", { name: "Add" });
     await expect(picker).toHaveTextContent("Schedule");
+    await waitFor(expectStable);
     expectAlignedPicker(picker, confirm);
     await expect(args.onChange).not.toHaveBeenCalled();
     await userEvent.click(confirm);
@@ -250,7 +239,7 @@ export const AddTrigger: Story = {
     await waitFor(() =>
       expect(canvas.getByRole("combobox", { name: "Schedule" })).toHaveFocus()
     );
-    await expectAddBesideInspector(canvasElement);
+    await waitFor(expectStable);
     await expect(canvas.queryByLabelText("Trigger type")).toBeNull();
     await expect(canvas.queryByLabelText("Name")).toBeNull();
     await expect(args.onChange).toHaveBeenLastCalledWith(
@@ -267,7 +256,7 @@ export const AddTrigger: Story = {
   },
 };
 
-/** A middle Trigger's inspector can cover the last card on a smaller canvas. */
+/** The action stays reachable while a narrow desktop inspector changes cards. */
 export const AddWithInspectorOpen: Story = {
   args: { mode: "edit", onChange: fn() },
   decorators: [
@@ -279,12 +268,19 @@ export const AddWithInspectorOpen: Story = {
   ],
   play: async ({ canvas, canvasElement }) => {
     await placed(canvasElement);
+    const { add, expectStable } = await trackAddTrigger(canvasElement);
     await userEvent.click(node(canvasElement, "#start/trigger/home"));
-    await expectAddBesideInspector(canvasElement);
-    await userEvent.click(canvas.getByRole("button", { name: "Add Trigger" }));
+    await canvas.findByRole("button", { name: "Remove Trigger" });
+    await waitFor(expectStable);
+    await userEvent.click(add);
+    await canvas.findByRole("combobox", { name: "Trigger type" });
+    await waitFor(expectStable);
+    await userEvent.click(canvas.getByRole("button", { name: "Close" }));
+    await expect(add).toHaveFocus();
+    await userEvent.click(add);
     await userEvent.click(await canvas.findByRole("button", { name: "Add" }));
     await expect(await canvas.findByLabelText("Time")).toHaveValue("07:00");
-    await expectAddBesideInspector(canvasElement);
+    await waitFor(expectStable);
   },
 };
 
@@ -297,9 +293,9 @@ export const FirstTriggerOnPhone: Story = {
   args: { document: manual, mode: "edit", onChange: fn() },
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
-    const add = await canvas.findByRole("button", { name: "Add Trigger" });
+    const { add, expectStable } = await trackAddTrigger(canvasElement);
     const doc = canvasElement.ownerDocument;
-    await waitFor(() => expectHit(add));
+    await expectNoHorizontalOverflow(canvasElement);
     await userEvent.click(add);
     const sheet = within(await within(doc.body).findByRole("dialog"));
     const picker = await sheet.findByRole("combobox", { name: "Trigger type" });
@@ -309,6 +305,7 @@ export const FirstTriggerOnPhone: Story = {
     await expect(await sheet.findByLabelText("Time")).toHaveValue("07:00");
     await expectNoHorizontalOverflow(canvasElement);
     await userEvent.click(sheet.getByRole("button", { name: "Close" }));
+    await waitFor(expectStable);
     await userEvent.click(await canvas.findByRole("button", { name: "Undo" }));
     await waitFor(() => expect(args.onChange).toHaveBeenLastCalledWith(manual));
     await expect(

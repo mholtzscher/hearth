@@ -28,7 +28,7 @@ import { readAutomationDocument } from "../document";
 import type { AutomationDocument } from "../document";
 import { drawnDocument } from "../drawn-document";
 import { graphStartId } from "../graph/graph-model";
-import { AddTriggerButton, FlowChrome } from "./flow-chrome";
+import { FlowChrome } from "./flow-chrome";
 import {
   canStart,
   conditionStart,
@@ -406,10 +406,8 @@ const usePanelSelection = ({
       return;
     }
     const name = panelTitle(panel.data, words, triggers);
-    const anchor = view.box(panel.id);
     return {
       ...panel,
-      anchorRight: anchor.x + anchor.width,
       fixed: Boolean(tool),
       title: tool ? toolTitles[tool] : `${name.label}: ${name.title}`,
       key: tool ?? panel.id,
@@ -418,7 +416,6 @@ const usePanelSelection = ({
   return {
     describePanel,
     tool,
-    lastStart,
     selected,
     select,
     setChosen,
@@ -460,7 +457,11 @@ const FlowCanvas = ({
     () => new Map(model.nodes.map((node) => [node.id, node.data])),
     [model]
   );
-  const view = useFlowViewport(model, frame, preview, editable);
+  const view = useFlowViewport(model, frame, {
+    preview,
+    editable,
+    canEdit: Boolean(onChange),
+  });
   // The panel opens beside its card only where the canvas has room for both;
   // a narrow canvas, such as the workspace's beside the conversation, gets the
   // sheet a phone gets.
@@ -472,7 +473,6 @@ const FlowCanvas = ({
   const {
     describePanel,
     tool,
-    lastStart,
     selected,
     select,
     setChosen,
@@ -692,17 +692,11 @@ const FlowCanvas = ({
               proOptions={{ hideAttribution: true }}
             >
               <Background gap={20} size={1} />
-              {editable && (
-                <AddTriggerButton
-                  start={view.box(lastStart)}
-                  inspector={panel}
-                  onOpen={(target) => openTool("add-trigger", target)}
-                />
-              )}
               {!preview && (
                 <FlowChrome
                   docked={docked}
-                  compact={view.width < 232}
+                  compact={view.width < 368}
+                  onAddTrigger={(opener) => openTool("add-trigger", opener)}
                   editable={editable}
                   phone={sheet}
                   history={history}

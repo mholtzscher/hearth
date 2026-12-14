@@ -22,15 +22,11 @@ import type { FlowModel } from "./flow-model";
 /** The tallest a preview grows; a taller plan fades out and pans by dragging. */
 export const previewMaxHeight = 480;
 /** Room the floating panel takes beside a card: its width plus its gap. */
-export const panelRoom = 400;
+const panelRoom = 400;
 /** Narrower canvases use a sheet, so they only need to fit the card. */
 export const sheetBelow = 760;
-/** Add Trigger keeps its touch size at any zoom, plus a gap and edge inset. */
-export const triggerRoom = 164;
-/** Room above the first card: the toolbar in a panel, a margin in a preview. */
-const topRoom = { panel: 64, preview: 16 } as const;
-// Clear the edit bar plus the 44px button and its gap above the When row.
-const wrappedTriggerTop = 136;
+// At high zoom the edit bar wraps its fourth action onto a second line.
+const editBarRoom = (width: number) => (width < 272 ? 104 : 80);
 
 const focusMargin = 8;
 const focusShift = (start: number, end: number, low: number, high: number) => {
@@ -54,17 +50,19 @@ export interface Box {
   height: number;
 }
 
-// Keep the inspector clear of the edit bar, including its 20px gap.
-const leftRoom = 212;
 const rightLimit = (width: number) => width - panelRoom - 16;
-const panelShift = (edge: number, width: number) =>
+const panelShift = (edge: number, width: number, leftRoom: number) =>
   Math.min(rightLimit(width), Math.max(leftRoom, edge)) - edge;
 
 // React Flow bounds the visible world, not the translation. Convert the
 // screen space reserved on either side of the card's right edge at this zoom.
 export const usePanelExtent = (
   panel: { id: string } | undefined,
-  { width, box }: { width: number; box: (id: string) => Box },
+  {
+    width,
+    box,
+    leftRoom,
+  }: { width: number; box: (id: string) => Box; leftRoom: number },
   floating: boolean
 ) => {
   const card = panel && floating ? box(panel.id) : undefined;
@@ -78,11 +76,11 @@ export const usePanelExtent = (
       return;
     }
     const viewport = flow.getViewport();
-    const dx = panelShift(viewport.x + right * viewport.zoom, width);
+    const dx = panelShift(viewport.x + right * viewport.zoom, width, leftRoom);
     if (Math.abs(dx) > 0.01) {
       void flow.setViewport({ ...viewport, x: viewport.x + dx });
     }
-  }, [flow, right, width]);
+  }, [flow, right, width, leftRoom]);
   useOnViewportChange({ onEnd: constrain });
 
   // Let the opening pan finish. A later resize or reflow has no move event.
@@ -106,7 +104,7 @@ export const usePanelExtent = (
       [right - rightLimit(width) / zoom, -Infinity],
       [right + (width - leftRoom) / zoom, Infinity],
     ];
-  }, [right, width, zoom]);
+  }, [right, width, zoom, leftRoom]);
 };
 
 /**
@@ -117,14 +115,21 @@ export const usePanelExtent = (
 export const useFlowViewport = (
   model: FlowModel,
   canvas: RefObject<HTMLDivElement | null>,
-  preview: boolean,
-  editable: boolean
+  {
+    preview,
+    editable,
+    canEdit,
+  }: { preview: boolean; editable: boolean; canEdit: boolean }
 ) => {
   const flow = useReactFlow();
   const [measured, setMeasured] = useState<ReadonlyMap<string, Size>>(
     () => new Map()
   );
   const [width, setWidth] = useState(0);
+  // Keep the floating inspector clear of the full edit bar at its left pan limit.
+  const leftRoom = editable ? 336 : 212;
+  // The workspace keeps its viewport when Edit reveals the toolbar.
+  const above = canEdit ? editBarRoom(width) : 64;
   useEffect(() => {
     const element = canvas.current;
     if (!element || typeof ResizeObserver === "undefined") {
@@ -188,18 +193,7 @@ export const useFlowViewport = (
       ? Math.max(0.5, Math.min(0.85, fit))
       : Math.min(cardFit, Math.max(0.55, Math.min(1, fit)));
     const center = width / 2 - ((left + right) / 2) * zoom;
-    const wraps =
-      editable &&
-      model.nodes.some(({ id, data }) => {
-        if (data.kind !== "start") {
-          return false;
-        }
-        const start = box(id);
-        return center + (start.x + start.width) * zoom + triggerRoom > width;
-      });
-    const offset = wraps
-      ? wrappedTriggerTop
-      : topRoom[preview ? "preview" : "panel"];
+    const offset = preview ? 16 : above;
     const full = (bottom - top) * zoom + 2 * offset;
     return {
       viewport: {
@@ -210,14 +204,14 @@ export const useFlowViewport = (
       height: Math.min(previewMaxHeight, full),
       cut: full > previewMaxHeight,
     };
-  }, [width, measured, model.nodes, positions, box, preview, editable]);
-  const placed = useRef<boolean | null>(null);
+  }, [width, measured, model.nodes.length, positions, box, preview, above]);
+  const placed = useRef(false);
   useEffect(() => {
-    if (opening && (placed.current === null || (editable && !placed.current))) {
-      placed.current = editable;
+    if (opening && !placed.current) {
+      placed.current = true;
       void flow.setViewport(opening.viewport);
     }
-  }, [opening, flow, editable]);
+  }, [opening, flow]);
 
   // One focus pan for both cards and insertion points. React Flow's built-in
   // pan accepts partly visible cards and doesn't account for floating controls.
@@ -261,9 +255,7 @@ export const useFlowViewport = (
     const revealFocus = ({ target }: FocusEvent) => {
       if (
         target instanceof HTMLElement &&
-        target.matches(
-          ".react-flow__node, [data-flow-insert], [data-flow-trigger]"
-        )
+        target.matches(".react-flow__node, [data-flow-insert]")
       ) {
         // Measure after React Flow resets the browser's native focus scroll.
         cancelAnimationFrame(focusFrame.current);
@@ -305,11 +297,12 @@ export const useFlowViewport = (
             frame.clientWidth - room - 8
           );
       if (room) {
-        dx += panelShift(left + card.width * zoom + dx, frame.clientWidth);
+        dx += panelShift(
+          left + card.width * zoom + dx,
+          frame.clientWidth,
+          leftRoom
+        );
       }
-      // Only the When row starts at y=0. Opening its inspector can wrap Add Trigger.
-      const above =
-        editable && card.y === 0 ? wrappedTriggerTop : topRoom.panel;
       const dy = center
         ? (frame.clientHeight - card.height * zoom) / 2 - top
         : focusShift(
@@ -325,7 +318,7 @@ export const useFlowViewport = (
         );
       }
     },
-    [box, flow, canvas, editable]
+    [box, flow, canvas, above, leftRoom]
   );
 
   // A card asked to be revealed comes into view once it is measured and placed.
@@ -345,6 +338,7 @@ export const useFlowViewport = (
   return {
     /** The canvas's own width, 0 until measured. */
     width,
+    leftRoom,
     measured,
     positions,
     box,
