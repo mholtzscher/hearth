@@ -250,12 +250,8 @@ export const AutomationViewHeader = ({
   </PageHeader>
 );
 
-/**
- * The same bar while the Automation is edited in place: its state turns to
- * editing, and the actions become Ask, Cancel and Save, with Save as new
- * behind ⋯. Undo, Redo and the JSON view float on the flow.
- */
 export const AutomationEditHeader = ({
+  settings,
   name,
   unsaved,
   saving,
@@ -273,6 +269,7 @@ export const AutomationEditHeader = ({
   onAsk: () => void;
   onCancel: () => void;
   onSave: () => void;
+  settings: ReactNode;
   onSaveAsNew: () => Promise<boolean>;
 }) => (
   <PageHeader
@@ -293,6 +290,7 @@ export const AutomationEditHeader = ({
       disabled={saving || invalid}
       onClick={onAsk}
     />
+    {settings}
     <Button variant="outline" size="touch" disabled={saving} onClick={onCancel}>
       <XIcon />
       Cancel

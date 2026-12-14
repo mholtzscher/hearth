@@ -93,10 +93,12 @@ export const KeyboardInsertion: Story = {
     };
     await expectNoHorizontalOverflow(canvasElement);
     const json = canvas.getByRole("button", { name: "JSON" });
+    const add = canvas.getByRole("button", { name: "Add Trigger" });
     await waitFor(() => {
       expectInside(canvas.getByRole("button", { name: "Undo" }));
       expectInside(canvas.getByRole("button", { name: "Redo" }));
       expectInside(json);
+      expectInside(add);
     });
     canvas.getByRole("button", { name: "Fit View" }).focus();
     await userEvent.tab();
@@ -110,6 +112,8 @@ export const KeyboardInsertion: Story = {
     expectInside(source);
     await expectNoHorizontalOverflow(canvasElement);
     await userEvent.keyboard("{Enter}");
+    await userEvent.tab();
+    await expect(add).toHaveFocus();
     const pluses = await canvas.findAllByRole("button", {
       name: "Add a Step here",
     });
@@ -476,9 +480,13 @@ export const NoRemovalWhileInvalid: Story = {
     await userEvent.clear(operand);
     await userEvent.click(settings);
     await expect(
-      canvas.getByRole("switch", { name: "Automatic Runs" })
+      canvas.queryByRole("switch", { name: "Automatic Runs" })
+    ).toBeNull();
+    await expect(
+      await canvas.findByText(/Correct, apply or reset/u)
     ).toBeVisible();
-    await userEvent.click(settings);
+    await userEvent.click(canvas.getByRole("button", { name: "Add Trigger" }));
+    await expect(canvas.queryByLabelText("Trigger type")).toBeNull();
     await expect(operand).toHaveAttribute("aria-invalid", "true");
     await userEvent.click(
       canvas.getByRole("button", { name: "Remove Trigger" })
@@ -533,7 +541,9 @@ export const EditStartingVariables: Story = {
   args: { document: variablesDocument },
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
-    await userEvent.click(await canvas.findByLabelText(/^When:/u));
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Automation settings" })
+    );
     const disclosure = await canvas.findByRole("button", {
       name: "Edit the whole Automation as JSON",
     });

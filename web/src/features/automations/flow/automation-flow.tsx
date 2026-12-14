@@ -1,6 +1,7 @@
 import "@xyflow/react/dist/style.css";
 import { Background, ReactFlow, ReactFlowProvider } from "@xyflow/react";
 import type { NodeChangeset } from "@xyflow/react";
+import { SettingsIcon } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -9,9 +10,11 @@ import {
   useRef,
   useState,
 } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
+import { createPortal } from "react-dom";
 
 import type { AutomationHistoryEntry } from "../../../api/types";
+import { Button } from "../../../components/button";
 import { Card } from "../../../components/card";
 import { usePhoneLayout } from "../../../components/details-surface";
 import { cn } from "../../../lib/utils";
@@ -24,6 +27,7 @@ import type { AutomationReferences } from "../automation-references";
 import { readAutomationDocument } from "../document";
 import type { AutomationDocument } from "../document";
 import { drawnDocument } from "../drawn-document";
+import { graphStartId } from "../graph/graph-model";
 import { FlowChrome } from "./flow-chrome";
 import {
   canStart,
@@ -56,6 +60,7 @@ import { describeFlowRun } from "./flow-run";
 import type { FlowRun } from "./flow-run";
 import { flowSummaries } from "./flow-summaries";
 import type { FlowWords } from "./flow-summaries";
+import { toolTitles } from "./panel-header";
 import { pathOf, useFlowDrag } from "./use-flow-drag";
 import { useFlowHistory } from "./use-flow-history";
 import { useFlowKeys } from "./use-flow-keys";
@@ -81,6 +86,8 @@ export interface AutomationFlowProps {
   variant: FlowVariant;
   /** Host-controlled mode. `preview` and a drawn Run are always "view". */
   mode?: FlowMode;
+  /** Editor action slot in the page or workspace header. */
+  settingsHost?: HTMLElement | null;
   /** Every accepted change, including undo and redo. Absent means read-only. */
   onChange?: (document: AutomationDocument) => void;
   /** False while a field in the panel holds text it can't apply yet. */
@@ -200,6 +207,8 @@ const RunSummary = ({
 };
 
 interface CanvasProps {
+  standalone: boolean;
+  settingsHost?: HTMLElement | null;
   initial: AutomationDocument;
   variant: FlowVariant;
   editable: boolean;
@@ -297,7 +306,129 @@ const usePanelValidity = (
   };
 };
 
+/** Tools share the panel and its draft guard without selecting a Trigger. */
+const usePanelSelection = ({
+  frame,
+  editable,
+  byId,
+  triggers,
+  sheet,
+  guard,
+  view,
+}: {
+  frame: RefObject<HTMLDivElement | null>;
+  editable: boolean;
+  byId: ReadonlyMap<string, FlowNodeData>;
+  triggers: AutomationDocument["definition"]["triggers"];
+  sheet: boolean;
+  guard: ReturnType<typeof usePanelValidity>["guard"];
+  view: ReturnType<typeof useFlowViewport>;
+}) => {
+  const [chosen, setChosen] = useState<
+    | string
+    | { tool: keyof typeof toolTitles; opener: HTMLElement | null }
+    | null
+  >(null);
+  // Selection survives edits; it lapses when its node is gone.
+  const lastStart = startNodeId(triggers.at(-1)?.id ?? "", triggers.length);
+  const tool = typeof chosen === "object" ? chosen?.tool : undefined;
+  // The workspace keeps the flow mounted, but the tool's opener leaves with edit mode.
+  if (!editable && tool) {
+    setChosen(null);
+  }
+  const selected =
+    typeof chosen === "string" && byId.has(chosen) ? chosen : null;
+  const focusPanel = () => {
+    requestAnimationFrame(() => {
+      frame.current
+        ?.querySelector<HTMLElement>(
+          ".react-flow__node-toolbar :is(input, [role=combobox], button:not([aria-label=Close]))"
+        )
+        ?.focus({ preventScroll: true });
+    });
+  };
+  const openTool = (
+    name: keyof typeof toolTitles,
+    target: HTMLElement | null
+  ) =>
+    guard(() => {
+      setChosen({ tool: name, opener: target });
+      if (!sheet) {
+        focusPanel();
+      }
+    });
+  const select = (id: string | null) => {
+    if (editable && id === graphStartId && !triggers.length) {
+      return openTool(
+        "settings",
+        frame.current?.querySelector<HTMLElement>(".react-flow__node-start") ??
+          null
+      );
+    }
+    return guard(() => {
+      setChosen(id);
+      if (id && !sheet) {
+        view.bringIntoView(id);
+      }
+    });
+  };
+  const closePanel = () =>
+    guard(() => {
+      setChosen(null);
+      if (typeof chosen === "object") {
+        chosen?.opener?.focus({ preventScroll: true });
+      } else if (selected) {
+        frame.current
+          ?.querySelector<HTMLElement>(
+            `.react-flow__node[data-id="${CSS.escape(selected)}"]`
+          )
+          ?.focus({ preventScroll: true });
+      }
+    });
+
+  const { revealLater } = view;
+  const selectInserted = useCallback(
+    (id: string) => {
+      setChosen(id);
+      revealLater(id);
+    },
+    [revealLater]
+  );
+  const describePanel = (dragging: boolean, words: FlowWords) => {
+    // Undoing the first insertion restores the manual entry under the same graph id.
+    const manual = editable && selected === graphStartId && !triggers.length;
+    const panel = panelOf(
+      tool ? lastStart : selected,
+      byId,
+      dragging || manual
+    );
+    if (!panel) {
+      return;
+    }
+    const name = panelTitle(panel.data, words, triggers);
+    return {
+      ...panel,
+      fixed: Boolean(tool),
+      title: tool ? toolTitles[tool] : `${name.label}: ${name.title}`,
+      key: tool ?? panel.id,
+    };
+  };
+  return {
+    describePanel,
+    tool,
+    selected,
+    select,
+    setChosen,
+    openTool,
+    closePanel,
+    focusPanel,
+    selectInserted,
+  };
+};
+
 const FlowCanvas = ({
+  standalone,
+  settingsHost,
   initial,
   variant,
   editable,
@@ -315,7 +446,6 @@ const FlowCanvas = ({
   const history = useFlowHistory(initial, onChange, frozen);
   const { commit } = history;
   const document = historyModel ? initial : history.document;
-  const [chosen, setChosen] = useState<string | null>(null);
   const words = useMemo(() => flowSummaries(facts), [facts]);
   const editContext = useMemo(() => editContextOf(facts), [facts]);
 
@@ -327,9 +457,11 @@ const FlowCanvas = ({
     () => new Map(model.nodes.map((node) => [node.id, node.data])),
     [model]
   );
-  // Selection survives edits; it lapses when its node is gone.
-  const selected = chosen && byId.has(chosen) ? chosen : null;
-  const view = useFlowViewport(model, frame, preview);
+  const view = useFlowViewport(model, frame, {
+    preview,
+    editable,
+    canEdit: Boolean(onChange),
+  });
   // The panel opens beside its card only where the canvas has room for both;
   // a narrow canvas, such as the workspace's beside the conversation, gets the
   // sheet a phone gets.
@@ -337,13 +469,26 @@ const FlowCanvas = ({
   const { held, blocked, sheet, docked, floating, report, guard } =
     usePanelValidity(onValidityChange, narrow);
 
-  const select = (id: string | null) =>
-    guard(() => {
-      setChosen(id);
-      if (id && !narrow) {
-        view.bringIntoView(id);
-      }
-    });
+  const { triggers } = document.definition;
+  const {
+    describePanel,
+    tool,
+    selected,
+    select,
+    setChosen,
+    openTool,
+    closePanel,
+    focusPanel,
+    selectInserted,
+  } = usePanelSelection({
+    frame,
+    editable,
+    byId,
+    triggers,
+    sheet,
+    guard,
+    view,
+  });
   const drag = useFlowDrag({
     model,
     box: view.box,
@@ -353,7 +498,6 @@ const FlowCanvas = ({
   });
 
   const draggedPath = drag.drag ? pathOf(byId.get(drag.drag.id)) : undefined;
-  const { triggers } = document.definition;
   const { choices, paths } = choicePaths(
     model.edges,
     byId,
@@ -431,14 +575,6 @@ const FlowCanvas = ({
     }
   };
 
-  const { revealLater } = view;
-  const selectInserted = useCallback(
-    (id: string) => {
-      setChosen(id);
-      revealLater(id);
-    },
-    [revealLater]
-  );
   const actions = useMemo<FlowActions>(
     () => ({
       editable,
@@ -460,18 +596,6 @@ const FlowCanvas = ({
     }),
     [editable, commit, drag.drag, editContext, selectInserted, held, guard]
   );
-
-  const closePanel = () =>
-    guard(() => {
-      setChosen(null);
-      if (selected) {
-        frame.current
-          ?.querySelector<HTMLElement>(
-            `.react-flow__node[data-id="${CSS.escape(selected)}"]`
-          )
-          ?.focus({ preventScroll: true });
-      }
-    });
 
   const onKeyDown = useFlowKeys({
     enabled: !preview,
@@ -501,15 +625,28 @@ const FlowCanvas = ({
     onRedo: history.redo,
   });
 
-  const panel = panelOf(selected, byId, Boolean(drag.drag));
-  const panelExtent = usePanelExtent(panel, view, floating);
-  const panelName =
-    panel && panelTitle(panel.data, words, document.definition.triggers);
-
+  const panel = describePanel(Boolean(drag.drag), words);
+  const panelExtent = usePanelExtent(panel, view, floating && !tool);
   return (
     <FlowWordsContext.Provider value={words}>
       <FlowRunContext.Provider value={run}>
         <FlowActionsContext.Provider value={actions}>
+          {settingsHost &&
+            editable &&
+            createPortal(
+              <Button
+                variant="ghost"
+                size="icon-touch"
+                aria-label="Automation settings"
+                title="Automation settings"
+                aria-expanded={tool === "settings"}
+                disabled={frozen}
+                onClick={(event) => openTool("settings", event.currentTarget)}
+              >
+                <SettingsIcon aria-hidden />
+              </Button>,
+              settingsHost
+            )}
           {/* The keys this region handles are listed in the canvas's help. */}
           {/* oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- keyboard shortcuts for the canvas's own controls */}
           <Card
@@ -517,7 +654,11 @@ const FlowCanvas = ({
             data-slot="automation-flow-canvas"
             data-variant={variant}
             onKeyDown={onKeyDown}
-            className={cn(flowTheme, !preview && "h-full min-h-[420px]")}
+            className={cn(
+              flowTheme,
+              !preview && "h-full min-h-[420px]",
+              standalone && "min-h-[376px]"
+            )}
             style={preview ? { height: view.previewSize.height } : undefined}
           >
             <ReactFlow<FlowNode, FlowEdge>
@@ -554,7 +695,8 @@ const FlowCanvas = ({
               {!preview && (
                 <FlowChrome
                   docked={docked}
-                  compact={view.width < 232}
+                  compact={view.width < 368}
+                  onAddTrigger={(opener) => openTool("add-trigger", opener)}
                   editable={editable}
                   phone={sheet}
                   history={history}
@@ -574,13 +716,15 @@ const FlowCanvas = ({
                   editable={editable}
                   phone={sheet}
                   nodeId={panel.id}
-                  title={`${panelName?.label}: ${panelName?.title}`}
+                  fixed={panel.fixed}
+                  title={panel.title}
                   onClose={closePanel}
                 >
                   <FlowPanel
                     // Undo and redo start the panel over: text it held back
                     // belonged to the definition being left.
-                    key={`${panel.id}:${history.jumps}`}
+                    key={`${panel.key}:${history.jumps}`}
+                    tool={tool}
                     data={panel.data}
                     document={document}
                     refs={refs}
@@ -588,9 +732,12 @@ const FlowCanvas = ({
                     editContext={editContext}
                     commit={commit}
                     run={run?.nodes.get(panel.id)}
-                    onTriggerAdded={(id) =>
-                      selectInserted(startNodeId(id, triggers.length + 1))
-                    }
+                    onInserted={(id) => {
+                      selectInserted(id);
+                      if (!sheet) {
+                        focusPanel();
+                      }
+                    }}
                     onValidityChange={report}
                     onClose={closePanel}
                   />
@@ -727,6 +874,7 @@ const useDrawnFlow = (
  * change is refused with the reason and the drawing stays as it was.
  */
 export const AutomationFlow = ({
+  settingsHost,
   document,
   variant,
   mode = "view",
@@ -741,6 +889,7 @@ export const AutomationFlow = ({
   frozen = false,
 }: AutomationFlowProps) => {
   const headingId = useId();
+  const [localActions, setLocalActions] = useState<HTMLDivElement | null>(null);
   const Heading = `h${headingLevel}` as const;
   const facts = useFlowFacts();
   const [nearRef, near] = useNearScreen(variant === "preview");
@@ -776,12 +925,21 @@ export const AutomationFlow = ({
         className
       )}
     >
-      <Heading
-        id={headingId}
-        className={showHeading ? "text-title m-0 mb-3" : "sr-only"}
-      >
-        {valid.definition.name}
-      </Heading>
+      <div className="flex items-center justify-between gap-2">
+        <Heading
+          id={headingId}
+          className={
+            showHeading
+              ? "text-title m-0 mb-3 min-w-0 [overflow-wrap:anywhere]"
+              : "sr-only"
+          }
+        >
+          {valid.definition.name}
+        </Heading>
+        {editable && settingsHost === undefined && (
+          <div ref={setLocalActions} className="ms-auto" />
+        )}
+      </div>
       <RunSummary
         run={run}
         pending={runPending}
@@ -792,6 +950,8 @@ export const AutomationFlow = ({
         {near ? (
           <ReactFlowProvider key={canvasKey}>
             <FlowCanvas
+              standalone={editable && settingsHost === undefined}
+              settingsHost={settingsHost ?? localActions}
               initial={valid}
               variant={variant}
               editable={editable}

@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import MockDate from "mockdate";
 import { useState } from "react";
+import type { ComponentProps } from "react";
 import {
   expect,
   fireEvent,
@@ -158,6 +159,52 @@ const expectHit = (button: HTMLElement) => {
   expect(button.contains(hit)).toBe(true);
 };
 
+const NarrowWorkspace = (props: ComponentProps<typeof AutomationFlow>) => {
+  const [editing, setEditing] = useState(false);
+  const [actions, setActions] = useState<HTMLDivElement | null>(null);
+  return (
+    <div className="flex h-full w-[240px] max-w-full flex-col">
+      <div className="flex items-center">
+        <Button size="touch" onClick={() => setEditing(!editing)}>
+          {editing ? "Done editing" : "Edit"}
+        </Button>
+        <div ref={setActions} />
+      </div>
+      <AutomationFlow
+        {...props}
+        settingsHost={actions}
+        mode={editing ? "edit" : "view"}
+      />
+    </div>
+  );
+};
+
+/** Workspace editing keeps the mounted canvas and its current pan. */
+export const NarrowEditTransition: Story = {
+  render: (args) => <NarrowWorkspace {...args} />,
+  play: async ({ canvas, canvasElement }) => {
+    await placed(canvasElement);
+    const when = await canvas.findByRole("article", { name: /^When:/u });
+    await waitFor(() => expectHit(when));
+    const initial = when.getBoundingClientRect();
+    await fireEvent.wheel(when, { deltaX: -24 });
+    await waitFor(() =>
+      expect(when.getBoundingClientRect().left).toBeGreaterThan(initial.left)
+    );
+    const panned = when.getBoundingClientRect();
+    await userEvent.click(canvas.getByRole("button", { name: "Edit" }));
+    const add = await canvas.findByRole("button", { name: "Add Trigger" });
+    await waitFor(() => {
+      const card = when.getBoundingClientRect();
+      expect(card.top).toBeGreaterThan(add.getBoundingClientRect().bottom);
+      expect(card.left).toBeCloseTo(panned.left, 0);
+      expect(card.width).toBeCloseTo(panned.width, 0);
+      expectHit(when);
+      expectHit(add);
+    });
+  },
+};
+
 export const PanLimits: Story = {
   decorators: ShortCanvas.decorators,
   play: async ({ canvas, canvasElement }) => {
@@ -172,10 +219,16 @@ export const PanLimits: Story = {
     const bounds = frame.getBoundingClientRect();
     const zoom = canvas.getByRole("button", { name: /zoom in/iu });
     const json = canvas.getByRole("button", { name: "JSON" });
+    const add = canvas.getByRole("button", { name: "Add Trigger" });
+    const initial = add.getBoundingClientRect();
     const fits = () => {
       const box = panel.getBoundingClientRect();
       expect(box.left - card.getBoundingClientRect().right).toBeCloseTo(20, 0);
-      expect(box.left).toBeGreaterThan(json.getBoundingClientRect().right);
+      const button = add.getBoundingClientRect();
+      expect(button.left).toBeCloseTo(initial.left, 0);
+      expect(button.top).toBeCloseTo(initial.top, 0);
+      expect(box.left).toBeGreaterThan(button.right);
+      expectHit(add);
       expect(box.right).toBeLessThanOrEqual(bounds.right);
       expectHit(close);
       expectHit(json);
@@ -223,7 +276,7 @@ export const HeldReading: Story = {
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
     await userEvent.click(
-      await canvas.findByRole("article", { name: /^When:/u })
+      await canvas.findByRole("button", { name: "Add Trigger" })
     );
     await userEvent.click(
       await canvas.findByRole("combobox", { name: "Trigger type" })
@@ -231,7 +284,7 @@ export const HeldReading: Story = {
     await userEvent.click(
       await canvas.findByRole("option", { name: "State held for a time" })
     );
-    await userEvent.click(canvas.getByRole("button", { name: "Add Trigger" }));
+    await userEvent.click(canvas.getByRole("button", { name: "Add" }));
     await userEvent.click(
       await canvas.findByRole("combobox", { name: "Device" })
     );
@@ -445,15 +498,20 @@ export const ProgrammaticBounds: Story = {
       expect(right.getBoundingClientRect().width).toBeLessThan(width);
       fits();
     });
+    const add = canvas.getByRole("button", { name: "Add Trigger" });
+    const fitted = panel.getBoundingClientRect().left;
     await fireEvent.wheel(right, { deltaX: 1200 });
-    await waitFor(() =>
-      expect(panel.getBoundingClientRect().left).toBeLessThan(bounds.left + 245)
-    );
+    await waitFor(() => {
+      expect(panel.getBoundingClientRect().left).toBeLessThan(fitted);
+      expect(panel.getBoundingClientRect().left).toBeGreaterThan(
+        add.getBoundingClientRect().right
+      );
+      expectHit(add);
+    });
+    const panned = panel.getBoundingClientRect().left;
     await userEvent.click(fit);
     await waitFor(() => {
-      expect(panel.getBoundingClientRect().left).toBeGreaterThan(
-        bounds.left + 300
-      );
+      expect(panel.getBoundingClientRect().left).toBeGreaterThan(panned);
       fits();
     });
     // At a small zoom the whole leftmost card can fit under the edit bar.
@@ -464,10 +522,15 @@ export const ProgrammaticBounds: Story = {
     );
     await userEvent.click(left);
     const reopened = await canvas.findByRole("button", { name: "Close" });
+    const reopenedPanel = reopened.closest("section");
+    if (!reopenedPanel) {
+      throw new Error("Missing reopened inspector");
+    }
     await waitFor(() => {
-      expect(left.getBoundingClientRect().right).toBeGreaterThanOrEqual(
-        bounds.left + 211
+      expect(reopenedPanel.getBoundingClientRect().left).toBeGreaterThan(
+        add.getBoundingClientRect().right
       );
+      expectHit(add);
       expectHit(reopened);
     });
   },

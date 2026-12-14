@@ -564,6 +564,8 @@ Fields use Label (14px/1.5) by default. On coarse pointers, they use Body
   on fine pointers and 2px on coarse pointers. The
   `touch` size is 44px with 8px vertical padding; `auto` uses 32px with a fine
   pointer and 44px with a coarse pointer.
+- When a field and its action share a row, use matching sizing policies so
+  their top and bottom edges align on both fine and coarse pointers.
 - Select opens a themed listbox on desktop and phone. A check marks the selected
   option; a highlighted row shows keyboard focus.
 - Use NumberInput for bounded values that should clamp and round on Enter or
@@ -832,9 +834,11 @@ line. Add a muted detail below only when it tells the reader more.
 
 Pressing a card opens its exact configuration in a panel.
 
-- **Chrome** floats on the canvas: zoom controls bottom left, an overview map
-  bottom right on wider screens, and, while editing, Undo, Redo and JSON top
-  left in an 8px-cornered bar.
+- **Chrome** floats on the canvas: zoom controls bottom left and an overview
+  map bottom right on wider screens. While editing, the toolbar holds **Undo**,
+  **Redo**, **JSON**, and **Add Trigger** in an 8px-cornered bar. It stays
+  fixed at the top left as the canvas pans or zooms and as the inspector
+  opens or closes.
 - **The preview** in a conversation never captures the page's wheel or pinch;
   it grows to fit the plan up to 480px, and a taller plan fades out at the
   bottom with "Drag to see more, or open in canvas". It renders only once it
@@ -850,8 +854,8 @@ it was.
   the pointer reads "Drop here". Dropping into an empty side creates it;
   moving the last Step out of an Else or Otherwise removes that side.
 - **The panel** opens beside the selected card, 380px wide, and the canvas pans
-  so both stay on screen: the name and Automatic Runs on When, the Trigger
-  editor, the Condition editor on checks (a Choose's choices move up and down,
+  so both stay on screen: the Trigger editor on its **When** card, the
+  Condition editor on checks (a Choose's choices move up and down,
   because the first that matches runs), fields for Actions, Waits, Messages
   and Run automation, Move up and Move down, Delete, and the Step as
   JSON for kinds without a form. A selected Wait or Message edits its duration
@@ -961,10 +965,11 @@ and History opens beside it only when asked for.
   label and title, and **⋯**. The ⋯ menu holds the less frequent actions: the
   Automatic Runs switch and **Remove…**.
 - **Edit** edits in place. The header turns to "Editing · unsaved changes" in
-  violet, and its actions become Ask Hearth to change, Cancel, and a primary
-  **Save**, with Save as a new Automation behind ⋯. The flow becomes editable
-  with Undo, Redo and JSON floating on it; the workspace canvas's own header is
-  not shown. Save leaves editing once it lands and the page rereads the new
+  violet, and its actions include **Automation settings** for the name and
+  Automatic Runs, Ask Hearth to change, Cancel, and a primary **Save**, with
+  Save as a new Automation behind ⋯. The flow shows its fixed top-left edit
+  toolbar (Undo, Redo, JSON, Add Trigger) without the workspace canvas's own
+  header. Save leaves editing once it lands and the page rereads the new
   revision; Cancel asks first when there are changes.
 - **Run now** creates exactly one Run and selects it, so it draws as it goes. A
   Run Core refused says why in household words ("It's already running, so no

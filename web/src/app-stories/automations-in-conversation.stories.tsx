@@ -137,11 +137,6 @@ const openAutomationName = async (
   { userEvent }: ApplicationContext,
   editor: ReturnType<typeof within>
 ) => {
-  // Cards are hidden until the canvas has measured them; query them fresh.
-  await waitFor(() =>
-    expect(editor.getByRole("article", { name: /^When:/u })).toBeVisible()
-  );
-  await userEvent.click(editor.getByRole("article", { name: /^When:/u }));
   await userEvent.click(
     await editor.findByRole("button", { name: "Automation settings" })
   );
@@ -152,6 +147,31 @@ const openAutomationName = async (
   );
   await waitFor(() => expect(name).toBeVisible());
   return name;
+};
+
+export const ReturnToEditing: ApplicationStory = {
+  parameters: CloseUnchangedAutomationFromDetail.parameters,
+  beforeEach: CloseUnchangedAutomationFromDetail.beforeEach,
+  play: async (context) => {
+    const editor = await openSavedAutomationEditor(context);
+    await openAutomationName(context, editor);
+    await context.userEvent.click(
+      editor.getByRole("button", { name: "Done editing" })
+    );
+    await context.userEvent.click(
+      await editor.findByRole("button", { name: "Edit" })
+    );
+    const settings = await editor.findByRole("button", {
+      name: "Automation settings",
+    });
+    await expect(settings).toHaveAttribute("aria-expanded", "false");
+    await expect(editor.queryByRole("textbox", { name: "Name" })).toBeNull();
+    await openAutomationName(context, editor);
+    await context.userEvent.click(
+      editor.getByRole("button", { name: "Close" })
+    );
+    await expect(settings).toHaveFocus();
+  },
 };
 
 export const DiscardAutomationFromDetail: ApplicationStory = {
