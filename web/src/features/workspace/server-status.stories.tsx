@@ -26,26 +26,26 @@ type Story = StoryObj<typeof meta>;
 
 export const Ready: Story = {
   play: async ({ canvas }) => {
-    await expect(
-      await canvas.findByText("Ready", { exact: true })
-    ).toBeVisible();
+    const status = await canvas.findByRole("status");
+    await expect(status).toBeVisible();
+    await expect(status).toHaveTextContent(/^Hearth Ready$/u);
   },
 };
 
-export const NotReady: Story = {
+export const Limited: Story = {
   parameters: { applicationScenario: { server: "not-ready" } },
   play: async ({ canvas }) => {
-    await expect(
-      await canvas.findByText("Not ready", { exact: true })
-    ).toBeVisible();
+    const status = await canvas.findByRole("status");
+    await expect(status).toBeVisible();
+    await expect(status).toHaveTextContent(/^Hearth Limited$/u);
   },
 };
 
 export const Unavailable: Story = {
   parameters: { applicationScenario: { server: "unavailable" } },
   play: async ({ canvas }) => {
-    await expect(
-      await canvas.findByText("Status unavailable", { exact: true })
-    ).toBeVisible();
+    const status = await canvas.findByRole("status");
+    await expect(status).toBeVisible();
+    await expect(status).toHaveTextContent(/^Hearth Unavailable$/u);
   },
 };

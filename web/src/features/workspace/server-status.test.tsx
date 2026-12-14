@@ -20,7 +20,7 @@ type FetchStub = (input: RequestInfo | URL) => Response | Promise<Response>;
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 
 const expectStatus = (label: string) => {
-  expect(screen.getByRole("status").textContent).toBe(`Hearth server ${label}`);
+  expect(screen.getByRole("status").textContent).toBe(`Hearth ${label}`);
 };
 
 const advance = async (ms: number) => {
@@ -37,7 +37,7 @@ describe("server status", () => {
     vi.unstubAllGlobals();
   });
 
-  it("shows a pending check without claiming readiness", async () => {
+  it("keeps the status hidden and empty until the first check settles", async () => {
     const check = Promise.withResolvers<Response>();
     vi.stubGlobal(
       "fetch",
@@ -47,18 +47,20 @@ describe("server status", () => {
       reactStrictMode: true,
       wrapper: HearthQueryProvider,
     });
-    expectStatus("Checking…");
-    expect(screen.getByRole("status").getAttribute("aria-busy")).toBe("true");
+    expect(screen.queryByRole("status")).toBeNull();
+    const slot = screen.getByRole("status", { hidden: true });
+    expect(slot.textContent).toBe("");
+    expect(slot.getAttribute("aria-busy")).toBe("true");
     await act(() => check.resolve(json({ status: "ready" })));
     await waitFor(() => expectStatus("Ready"));
-    expect(screen.getByRole("status").getAttribute("aria-busy")).toBe("false");
+    expect(slot.getAttribute("aria-busy")).toBe("false");
   });
 
   it.each([
     [200, "ready", "Ready"],
-    [503, "not_ready", "Not ready"],
-    [200, "not_ready", "Not ready"],
-    [200, "unexpected", "Status unknown"],
+    [503, "not_ready", "Limited"],
+    [200, "not_ready", "Limited"],
+    [200, "unexpected", "Unavailable"],
   ])("reports HTTP %i / %s as %s", async (status, value, label) => {
     const fetcher = vi.fn<FetchStub>((_input) =>
       json({ status: value }, status)
@@ -73,9 +75,9 @@ describe("server status", () => {
   });
 
   it.each([
-    ['{"status":"not_ready"}', "Not ready", "not_ready"],
-    ["", "Status unavailable", "unreachable"],
-    ["<html>Proxy failure</html>", "Status unavailable", "unreachable"],
+    ['{"status":"not_ready"}', "Limited", "not_ready"],
+    ["", "Unavailable", "unreachable"],
+    ["<html>Proxy failure</html>", "Unavailable", "unreachable"],
   ])("shows HTTP 503 with %j in both displays", async (body, label, badge) => {
     vi.stubGlobal(
       "fetch",
@@ -122,7 +124,7 @@ describe("server status", () => {
     await advance(1);
     expectStatus("Ready");
     await advance(10_000);
-    expectStatus("Status unavailable");
+    expectStatus("Unavailable");
     await advance(10_000);
     expectStatus("Ready");
     expect(fetcher).toHaveBeenCalledTimes(3);
@@ -141,13 +143,13 @@ describe("server status", () => {
       wrapper: HearthQueryProvider,
     });
     await advance(1);
-    expectStatus("Not ready");
+    expectStatus("Limited");
     await advance(10_000);
     expect(fetcher).toHaveBeenCalledTimes(2);
-    expectStatus("Not ready");
+    expectStatus("Limited");
     await advance(20_000);
     expect(fetcher).toHaveBeenCalledTimes(2);
-    expectStatus("Not ready");
+    expectStatus("Limited");
     retry.resolve(json({ status: "ready" }));
     await advance(1);
     expectStatus("Ready");
@@ -178,10 +180,10 @@ describe("server status", () => {
     expectStatus("Ready");
     next.resolve(json({ status: "not_ready" }, 503));
     await advance(1);
-    expectStatus("Not ready");
+    expectStatus("Limited");
     await advance(10_000);
     expect(fetcher).toHaveBeenCalledTimes(3);
-    expectStatus("Not ready");
+    expectStatus("Limited");
     next.resolve(json({ status: "ready" }));
     await advance(1);
     expectStatus("Ready");
@@ -205,9 +207,9 @@ describe("server status", () => {
     await act(() => {
       setBaseUrl("http://new-server");
     });
-    expectStatus("Checking…");
+    expect(screen.queryByRole("status")).toBeNull();
     await act(() => next.resolve(json({ status: "not_ready" }, 503)));
-    await waitFor(() => expectStatus("Not ready"));
+    await waitFor(() => expectStatus("Limited"));
     expect(fetcher.mock.calls.map(([url]) => url)).toStrictEqual([
       "/readyz",
       "http://new-server/readyz",

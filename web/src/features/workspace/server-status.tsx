@@ -6,43 +6,28 @@ import { readyOptions } from "../../api/queries";
 import { cn } from "../../lib/utils";
 
 export const serverLabels = {
-  checking: "Checking…",
   ready: "Ready",
-  "not-ready": "Not ready",
-  unavailable: "Status unavailable",
-  unknown: "Status unknown",
+  "not-ready": "Limited",
+  unavailable: "Unavailable",
 };
 
-export type ServerState = keyof typeof serverLabels;
+export type ServerState = keyof typeof serverLabels | "checking";
 
 const stateForCheck = (
   status: string | undefined,
   error: Error | null
 ): ServerState => {
-  if (error) {
-    return "unavailable";
-  }
-  if (status === "ready") {
+  if (!error && status === "ready") {
     return "ready";
   }
-  if (status === "not_ready") {
+  if (!error && status === "not_ready") {
     return "not-ready";
   }
-  return "unknown";
+  return "unavailable";
 };
 
-const toneForState = (state: ServerState) => {
-  if (state === "ready") {
-    return "text-success";
-  }
-  if (state === "not-ready") {
-    return "text-warning";
-  }
-  if (state === "unavailable") {
-    return "text-destructive";
-  }
-  return "text-muted-foreground";
-};
+const tone =
+  "group-data-[state=ready]/server:text-success group-data-[state=not-ready]/server:text-warning group-data-[state=unavailable]/server:text-destructive";
 
 const ConnectedServerStatus = ({
   version,
@@ -64,27 +49,32 @@ const ConnectedServerStatus = ({
   }
   useEffect(() => onChange?.(state), [onChange, state]);
 
-  const tone = toneForState(state);
+  const checking = state === "checking";
   return (
     <output
       data-slot="server-status"
       className={cn(
-        "border-border text-label text-muted-foreground m-0 flex shrink-0 items-center gap-2 border-t px-3 pt-3",
+        "group/server border-border text-label text-muted-foreground m-0 flex shrink-0 items-center gap-2 border-t px-3 pt-3 aria-busy:invisible",
         rail && "text-caption mt-auto flex-col gap-1 px-0 text-center",
         className
       )}
       data-state={state}
-      aria-busy={state === "checking"}
+      aria-busy={checking}
+      aria-hidden={checking}
     >
       <span
         className={cn("size-1.5 shrink-0 rounded-full bg-current", tone)}
         aria-hidden="true"
       />
-      <span>
-        Hearth server{" "}
-        <strong className={cn("ms-2 font-medium", rail && "ms-0", tone)}>
-          {serverLabels[state]}
-        </strong>
+      <span className={rail ? "min-h-[2lh]" : "min-h-[1lh]"}>
+        {!checking && (
+          <>
+            Hearth{" "}
+            <strong className={cn("ms-2 font-medium", rail && "ms-0", tone)}>
+              {serverLabels[state]}
+            </strong>
+          </>
+        )}
       </span>
     </output>
   );
