@@ -87,7 +87,7 @@ const PhoneNavigationBar = ({
         )}
         aria-label={
           serverProblem
-            ? `Open navigation, Hearth server ${serverLabels[server]}`
+            ? `Open navigation, Hearth ${serverLabels[server]}`
             : "Open navigation"
         }
         aria-expanded={drawerOpen}

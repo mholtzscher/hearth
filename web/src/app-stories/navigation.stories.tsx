@@ -240,11 +240,11 @@ export const RecentConversation: ApplicationStory = {
   },
 };
 
-export const ServerNotReady: ApplicationStory = {
+export const ServerLimited: ApplicationStory = {
   parameters: { applicationScenario: { server: "not-ready" } },
   play: async ({ canvas }) => {
     await expect(
-      await canvas.findByText("Not ready", { exact: true })
+      await canvas.findByText("Limited", { exact: true })
     ).toBeVisible();
     await expect(
       canvas.getByRole("textbox", { name: "Ask Hearth" })
@@ -277,7 +277,7 @@ export const PhoneHistorySearch: ApplicationStory = {
     const brand = canvasElement.querySelector('[data-slot="sidebar-brand"]');
     await waitFor(() => expect(navigation).toBeVisible());
     await expect(newConversation).toBeVisible();
-    await expect(serverStatus).toBeVisible();
+    await waitFor(() => expect(serverStatus).toBeVisible());
     await expect(brand).toBeVisible();
     await expectNoHorizontalOverflow(canvasElement);
     await userEvent.click(search);

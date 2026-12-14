@@ -276,10 +276,12 @@ const stubBackgroundConversation = () => {
   return { finish, getSignal: () => signal };
 };
 
-const stubPhoneDashboardFetch = () => {
+const stubPhoneDashboardFetch = (
+  readiness = Response.json({ status: "not_ready" }, { status: 503 })
+) => {
   stubFetch((path, init) => {
     if (path === "/readyz") {
-      return Response.json({ status: "not_ready" }, { status: 503 });
+      return readiness.clone();
     }
     if (path === "/v1/agent/conversations") {
       return {
@@ -526,7 +528,7 @@ describe(App, () => {
       within(
         screen.getByRole("complementary", { name: "Hearth navigation" })
       ).getByRole("status").textContent
-    ).toBe("Hearth server Ready");
+    ).toBe("Hearth Ready");
   });
 
   it("keeps connection setup in Development, not the household workspace", async () => {
@@ -751,6 +753,17 @@ describe(App, () => {
     expect(background.getSignal()).toMatchObject({ aborted: false });
   });
 
+  it("warns on the phone menu when Hearth returns an unfamiliar status", async () => {
+    stubWidth(390);
+    stubPhoneDashboardFetch(Response.json({ status: "unexpected" }));
+    renderApp();
+    await expect(
+      screen.findByRole("button", {
+        name: "Open navigation, Hearth Unavailable",
+      })
+    ).resolves.toBeTruthy();
+  });
+
   it("puts all navigation in one drawer behind a phone bar", async () => {
     stubWidth(390);
     stubPhoneDashboardFetch();
@@ -758,7 +771,7 @@ describe(App, () => {
     const bar = within(screen.getByRole("banner"));
     await expect(bar.findByText("Dashboards")).resolves.toBeTruthy();
     const menu = await bar.findByRole("button", {
-      name: "Open navigation, Hearth server Not ready",
+      name: "Open navigation, Hearth Limited",
     });
     expect(container.contains(screen.getByRole("main"))).toBeTruthy();
     fireEvent.click(menu);
@@ -783,7 +796,7 @@ describe(App, () => {
     const { container } = renderApp();
     const bar = within(screen.getByRole("banner"));
     const menu = await bar.findByRole("button", {
-      name: "Open navigation, Hearth server Not ready",
+      name: "Open navigation, Hearth Limited",
     });
     expect(container.contains(screen.getByRole("main"))).toBeTruthy();
     fireEvent.click(menu);
@@ -804,7 +817,7 @@ describe(App, () => {
     renderApp();
     const bar = within(screen.getByRole("banner"));
     const menu = await bar.findByRole("button", {
-      name: "Open navigation, Hearth server Not ready",
+      name: "Open navigation, Hearth Limited",
     });
     fireEvent.click(menu);
     expect(menu.getAttribute("aria-expanded")).toBe("true");
@@ -822,7 +835,7 @@ describe(App, () => {
     renderApp();
     const bar = within(screen.getByRole("banner"));
     const menu = await bar.findByRole("button", {
-      name: "Open navigation, Hearth server Not ready",
+      name: "Open navigation, Hearth Limited",
     });
     fireEvent.click(
       await screen.findByRole("button", { name: "Ask Hearth to change" })
