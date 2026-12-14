@@ -81,6 +81,9 @@ const RUNNING_POLL_MS = 5000;
 const pageFrame =
   "max-tablet:px-5 max-tablet:pt-4 mx-auto max-w-[1440px] px-7 pt-[22px] pb-10";
 
+const canvasHeight =
+  "max-tablet:h-[min(78dvh,900px)] max-tablet:min-h-[480px] tablet:min-h-0 tablet:flex-1";
+
 const isNotFound = (error: Error | null) =>
   (error instanceof ApiError && error.status === 404) ||
   problemCode(error) === "not_found";
@@ -422,7 +425,10 @@ const HistorySurface = ({
   ) : (
     <Card
       data-slot="automation-history-panel"
-      className="border-gray-4 bg-background h-[min(78dvh,900px)] min-h-[480px] overflow-y-auto px-4 py-3"
+      className={cn(
+        "border-gray-4 bg-background overflow-y-auto px-4 py-3",
+        canvasHeight
+      )}
     >
       {children(close)}
     </Card>
@@ -489,7 +495,7 @@ const AutomationDrawing = ({
   onSelect: (id: string | null) => void;
 }) =>
   document ? (
-    <div className="h-[min(78dvh,900px)] min-h-[480px]">
+    <div className={canvasHeight}>
       <LazyAutomationFlow
         document={document}
         variant="panel"
@@ -741,17 +747,12 @@ const AutomationPageContent = ({
     />
   );
   const graph = (
-    <div className="min-w-0">
-      <EntryNotice
-        error={selectedId ? entryRequest.error : null}
-        stale={Boolean(entry)}
-        onRetry={() => entryRequest.refresh()}
-      />
+    <div className="tablet:flex tablet:flex-col min-w-0">
       {editing ? (
         <AutomationDraftEditor
           editor
           headingLevel={2}
-          className="h-[min(78dvh,900px)] min-h-[480px]"
+          className={canvasHeight}
         />
       ) : (
         <AutomationDrawing
@@ -768,7 +769,12 @@ const AutomationPageContent = ({
   const showHistory = historyOpen && !editing;
 
   return (
-    <div className={pageFrame}>
+    <div
+      className={cn(
+        pageFrame,
+        "tablet:flex tablet:h-full tablet:flex-col tablet:pb-4"
+      )}
+    >
       {editing ? (
         <EditingHeader />
       ) : (
@@ -797,9 +803,14 @@ const AutomationPageContent = ({
           onRetry={retryDetail}
         />
       )}
+      <EntryNotice
+        error={selectedId ? entryRequest.error : null}
+        stale={Boolean(entry)}
+        onRetry={() => entryRequest.refresh()}
+      />
       <div
         className={cn(
-          "grid items-start gap-4",
+          "tablet:min-h-[480px] tablet:flex-1 tablet:grid-rows-1 grid gap-4",
           showHistory && !phone && "grid-cols-[minmax(0,1fr)_340px]"
         )}
       >
