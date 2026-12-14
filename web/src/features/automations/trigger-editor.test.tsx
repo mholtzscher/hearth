@@ -263,20 +263,15 @@ describe(TriggerEditor, () => {
     expect(saved().expression).toBe(expression);
   });
 
-  it("shows four examples only until a Trigger type is chosen", async () => {
+  it("shows only the Trigger type picker before selection", () => {
     render(<Harness />);
     expect(
-      screen.getAllByRole("term").map((term) => term.textContent)
-    ).toStrictEqual([
-      "Schedule",
-      "Device reading",
-      "Device event",
-      "Reading stays…",
-    ]);
-    expect(screen.getAllByRole("definition")).toHaveLength(4);
-    expect(screen.queryByText("Choose a Trigger.")).toBeNull();
-    await choose("Trigger type", "Schedule");
+      screen.getByRole("combobox", { name: "Trigger type" }).textContent
+    ).toBe("Choose…");
     expect(screen.queryByRole("definition")).toBeNull();
+    expect(screen.queryByText("Choose a Trigger.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add Trigger" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
   });
 
   it("does not preselect a sole channel or event", async () => {
@@ -322,9 +317,9 @@ describe(TriggerEditor, () => {
   it("keeps Add disabled until a day is selected and cancels without inserting", async () => {
     const cancel = vi.fn<() => void>();
     render(<Harness onCancel={cancel} />, { wrapper: Household });
+    await choose("Trigger type", "Schedule");
     const submit = screen.getByRole("button", { name: "Add Trigger" });
     expect(submit).toHaveProperty("disabled", true);
-    await choose("Trigger type", "Schedule");
     await choose("Schedule", "Selected days");
     fireEvent.change(screen.getByLabelText("Time"), {
       target: { value: "07:15" },
@@ -350,8 +345,8 @@ describe(TriggerEditor, () => {
   it("previews before insertion and retains the draft after a refused Add", async () => {
     const add = vi.fn<(id: string, source: string) => boolean>(() => false);
     render(<Harness onAdd={add} />, { wrapper: Household });
-    const submit = screen.getByRole("button", { name: "Add Trigger" });
     await choose("Trigger type", "Schedule");
+    const submit = screen.getByRole("button", { name: "Add Trigger" });
     await choose("Schedule", "Selected days");
     fireEvent.change(screen.getByLabelText("Time"), {
       target: { value: "07:15" },

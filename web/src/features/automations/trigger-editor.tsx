@@ -19,43 +19,13 @@ import type { Candidate, TriggerDraft } from "./trigger-draft";
 import { Schedule } from "./trigger-schedule";
 
 const fields = "grid min-w-0 grid-cols-1 gap-3";
-const choices = [
-  {
-    value: "cron",
-    label: "Schedule",
-    example: "When it’s 7:15 AM on Monday and Thursday.",
-  },
-  {
-    value: "observation",
-    label: "Device reading",
-    example: "When Bedroom temperature rises above 25 °C.",
-  },
-  {
-    value: "entity_event",
-    label: "Device event",
-    example: "When Hall button sends “Double press”.",
-  },
-  {
-    value: "held_state",
-    label: "Reading stays…",
-    example: "When Desk lamp stays on for 5 minutes.",
-  },
-];
 const kinds = [
   { value: "", label: "Choose…", disabled: true },
-  ...choices.map(({ value, label }) => ({ value, label })),
+  { value: "cron", label: "Schedule" },
+  { value: "observation", label: "Device reading" },
+  { value: "entity_event", label: "Device event" },
+  { value: "held_state", label: "Reading stays…" },
 ];
-
-const TriggerExamples = () => (
-  <dl className="text-label grid min-w-0 grid-cols-1 gap-3">
-    {choices.map(({ value, label, example }) => (
-      <div key={value}>
-        <dt className="font-medium">{label}</dt>
-        <dd className={hint}>{example}</dd>
-      </div>
-    ))}
-  </dl>
-);
 
 type Guided = Exclude<TriggerDraft, { kind: "advanced" }>;
 
@@ -159,7 +129,7 @@ const NewTrigger = ({
         value={draft?.kind ?? ""}
         change={(kind) => setDraft(blank(kind))}
       />
-      {draft ? (
+      {draft && (
         <>
           <GuidedFields
             key={draft.kind}
@@ -168,23 +138,21 @@ const NewTrigger = ({
             onChange={setDraft}
           />
           <Preview candidate={candidate} words={words} />
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              size="touch"
+              disabled={!candidate.ok || !zoneReady}
+              onClick={add}
+            >
+              Add Trigger
+            </Button>
+            <Button variant="ghost" size="touch" onClick={onCancel}>
+              Cancel
+            </Button>
+          </div>
         </>
-      ) : (
-        <TriggerExamples />
       )}
-      <div className="flex flex-wrap gap-2">
-        <Button
-          variant="outline"
-          size="touch"
-          disabled={!candidate.ok || !zoneReady}
-          onClick={add}
-        >
-          Add Trigger
-        </Button>
-        <Button variant="ghost" size="touch" onClick={onCancel}>
-          Cancel
-        </Button>
-      </div>
     </section>
   );
 };

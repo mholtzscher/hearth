@@ -207,9 +207,12 @@ const beginTrigger = async (canvasElement: HTMLElement, kind: string) => {
     throw new Error("Missing Trigger form");
   }
   const panel = within(form);
+  await expect(picker).toHaveTextContent("Choose…");
+  await expect(panel.queryAllByRole("definition")).toHaveLength(0);
+  await expect(panel.queryAllByRole("button")).toHaveLength(0);
+  await clickChoice(canvasElement, "Trigger type", kind);
   const confirm = panel.getByRole("button", { name: "Add Trigger" });
   const cancel = panel.getByRole("button", { name: "Cancel" });
-  await expect(picker).toHaveTextContent("Choose…");
   await expect(confirm).toBeDisabled();
   await waitFor(() => {
     const field = picker.getBoundingClientRect();
@@ -228,8 +231,6 @@ const beginTrigger = async (canvasElement: HTMLElement, kind: string) => {
     expect(dismiss.left - action.right).toBeCloseTo(8, 0);
     expect(dismiss.right).toBeLessThanOrEqual(field.right);
   });
-  await clickChoice(canvasElement, "Trigger type", kind);
-  await expect(confirm).toBeDisabled();
   const preview = async (sentence: string) => {
     await expect(await panel.findByText(sentence)).toHaveAttribute(
       "aria-live",

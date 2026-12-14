@@ -879,7 +879,9 @@ it was.
   The panel opens as a bottom sheet on phones and in canvases measuring less
   than 760px wide. Editable sheets ignore swipes to protect unfinished text.
 
-**Add Trigger** opens the inspector with four choices and nothing selected.
+**Add Trigger** opens with only the **Trigger type** dropdown set to **Choose…**
+and the header’s close button. Choosing a type reveals its fields, the preview,
+and the **Add Trigger** and **Cancel** buttons.
 Show a live **When…** sentence with the same subject and detail as the card.
 If the draft is incomplete, name the missing choice instead.
 
