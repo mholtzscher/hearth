@@ -1,5 +1,11 @@
-import { Controls, MiniMap, Panel } from "@xyflow/react";
-import { BracesIcon, Redo2Icon, Undo2Icon } from "lucide-react";
+import {
+  Controls,
+  MiniMap,
+  Panel,
+  useViewportStore,
+  ViewportPortal,
+} from "@xyflow/react";
+import { BracesIcon, PlusIcon, Redo2Icon, Undo2Icon } from "lucide-react";
 import { useState } from "react";
 
 import { formatJsonSource } from "../../../api/automation-json";
@@ -7,6 +13,8 @@ import { Button } from "../../../components/button";
 import { Textarea } from "../../../components/textarea";
 import { cn } from "../../../lib/utils";
 import type { FlowHistory } from "./use-flow-history";
+import { panelRoom, triggerRoom } from "./use-flow-viewport";
+import type { Box } from "./use-flow-viewport";
 
 const floating =
   "bg-gray-1/90 border-gray-4 rounded-md border shadow-[0_8px_30px_#0008] backdrop-blur";
@@ -79,6 +87,57 @@ const EditBar = ({
         </div>
       )}
     </Panel>
+  );
+};
+
+/** A full-size target beside the last When, wrapping above the row if needed. */
+export const AddTriggerButton = ({
+  start,
+  inspector,
+  onOpen,
+}: {
+  start: Box;
+  inspector: { anchorRight: number; fixed: boolean } | undefined;
+  onOpen: (target: HTMLElement) => void;
+}) => {
+  const [x, , zoom] = useViewportStore((state) => state.transform);
+  const width = useViewportStore((state) => state.width);
+  const right = x + (start.x + start.width) * zoom;
+  // The inspector opens just beyond its card. Even a different card's
+  // inspector can cover the last When, so wrap over the visible row.
+  const limit = inspector?.fixed ? width - panelRoom : width;
+  const available =
+    inspector && !inspector.fixed
+      ? Math.min(width, x + inspector.anchorRight * zoom)
+      : limit;
+  const wraps = right + triggerRoom > available;
+  if (!start.width) {
+    return null;
+  }
+  return (
+    <ViewportPortal>
+      <div
+        className="nodrag nopan pointer-events-auto absolute origin-top-left"
+        style={{
+          left: wraps
+            ? (Math.min(right, available - 8) - x) / zoom
+            : start.x + start.width,
+          top: wraps ? start.y : start.y + start.height / 2,
+          transform: `scale(${1 / zoom}) ${wraps ? "translate(-100%, -52px)" : "translate(16px, -50%)"}`,
+        }}
+      >
+        <Button
+          size="touch"
+          variant="outline"
+          data-flow-trigger=""
+          className="bg-background border-dashed"
+          onClick={(event) => onOpen(event.currentTarget)}
+        >
+          <PlusIcon aria-hidden />
+          Add Trigger
+        </Button>
+      </div>
+    </ViewportPortal>
   );
 };
 

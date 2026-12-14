@@ -223,7 +223,7 @@ export const HeldReading: Story = {
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
     await userEvent.click(
-      await canvas.findByRole("article", { name: /^When:/u })
+      await canvas.findByRole("button", { name: "Add Trigger" })
     );
     await userEvent.click(
       await canvas.findByRole("combobox", { name: "Trigger type" })
@@ -231,7 +231,7 @@ export const HeldReading: Story = {
     await userEvent.click(
       await canvas.findByRole("option", { name: "State held for a time" })
     );
-    await userEvent.click(canvas.getByRole("button", { name: "Add Trigger" }));
+    await userEvent.click(canvas.getByRole("button", { name: "Add" }));
     await userEvent.click(
       await canvas.findByRole("combobox", { name: "Device" })
     );

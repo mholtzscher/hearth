@@ -12,6 +12,7 @@ import { Condition } from "../condition-editor";
 import type { Context } from "../condition-editor";
 import { editAutomationDocument, sequenceDocument } from "../document";
 import type { AutomationDocument } from "../document";
+import { graphAdmissionId } from "../graph/graph-model";
 import { RunDetails } from "../graph/run-details";
 import { TriggerEditor } from "../trigger-editor";
 import { CommandFields } from "./command-fields";
@@ -28,7 +29,6 @@ import {
 import type { EditContext } from "./flow-edits";
 import type { FlowFacts } from "./flow-facts";
 import {
-  Disclosure,
   DurationInput,
   Field,
   HeldBack,
@@ -36,6 +36,7 @@ import {
   SourceEditor,
   StepSelect,
 } from "./flow-fields";
+import { startNodeId } from "./flow-model";
 import type { FlowNodeData } from "./flow-model";
 import { useFlowWords } from "./flow-parts";
 import type { FlowRunNode } from "./flow-run";
@@ -290,6 +291,7 @@ const StepFields = ({
 
 export interface FlowPanelProps {
   data: FlowNodeData;
+  tool?: "settings" | "add-trigger";
   document: AutomationDocument;
   /** Names for the exact configuration and Run evidence. */
   refs: ReadReferences;
@@ -300,7 +302,7 @@ export interface FlowPanelProps {
   run?: FlowRunNode;
   /** Whether every field holds text it can apply; false holds Save back. */
   onValidityChange?: (valid: boolean) => void;
-  onTriggerAdded: (id: string) => void;
+  onInserted: (id: string) => void;
   onClose: () => void;
 }
 
@@ -381,6 +383,7 @@ const EditPanel = (props: FlowPanelProps) => {
   return (
     <HeldBack.Provider value={ctx.hold}>
       <PanelHeader
+        tool={props.tool}
         data={props.data}
         document={props.document}
         onClose={props.onClose}
@@ -395,85 +398,96 @@ const EditPanelBody = ({
   document,
   editContext,
   onClose,
-  onTriggerAdded,
+  onInserted,
+  tool,
   ctx,
 }: FlowPanelProps & { ctx: EditorContext }) => {
   const phone = usePhoneLayout();
   const words = useFlowWords();
   const { reshape, commit } = ctx;
+  if (tool === "settings") {
+    return (
+      <>
+        <Section>
+          <Field label="Name">
+            <LazyInput
+              value={document.definition.name}
+              onCommit={(value) =>
+                commit((doc) => setField(doc, ["name"], value))
+              }
+            />
+          </Field>
+          <div className="text-label flex items-center justify-between gap-3">
+            <span>Automatic Runs</span>
+            <Switch
+              size="touch"
+              aria-label="Automatic Runs"
+              checked={document.definition.enabled}
+              onCheckedChange={(checked) =>
+                commit((doc) => setField(doc, ["enabled"], checked))
+              }
+            />
+          </div>
+        </Section>
+        {!document.definition.conditions && (
+          <Section>
+            <Button
+              size="touch"
+              variant="outline"
+              disabled={!editContext.entityId}
+              onClick={() => {
+                if (reshape((doc) => addOnlyIf(doc, editContext))) {
+                  onInserted(graphAdmissionId);
+                }
+              }}
+            >
+              Add an Only if
+            </Button>
+          </Section>
+        )}
+        <Section>
+          <SourceEditor
+            document={document}
+            path={[]}
+            commit={reshape}
+            label="Edit the whole Automation as JSON"
+          />
+        </Section>
+      </>
+    );
+  }
   switch (data.kind) {
     case "start": {
       return (
-        <>
-          <Section>
-            <TriggerEditor
-              ctx={ctx}
-              triggerId={data.trigger?.id}
-              onAdd={(id, source) => {
-                const added = reshape((doc) =>
-                  sequenceDocument(doc, ["triggers"], (children) => [
-                    ...children,
-                    source,
-                  ])
+        <Section>
+          <TriggerEditor
+            ctx={ctx}
+            triggerId={tool === "add-trigger" ? undefined : data.trigger?.id}
+            onAdd={(id, source) => {
+              const added = reshape((doc) =>
+                sequenceDocument(doc, ["triggers"], (children) => [
+                  ...children,
+                  source,
+                ])
+              );
+              if (added) {
+                onInserted(
+                  startNodeId(id, document.definition.triggers.length + 1)
                 );
-                if (added) {
-                  onTriggerAdded(id);
-                }
-              }}
-              onRemove={(index) => {
-                const removed = reshape((doc) =>
-                  sequenceDocument(doc, ["triggers"], (children) =>
-                    children.filter((_, i) => i !== index)
-                  )
-                );
-                if (removed) {
-                  onClose();
-                }
-              }}
-            />
-            {!document.definition.conditions && editContext.entityId && (
-              <Button
-                size="touch"
-                variant="outline"
-                onClick={() => reshape((doc) => addOnlyIf(doc, editContext))}
-              >
-                Add an Only if
-              </Button>
-            )}
-          </Section>
-          <Section>
-            <Disclosure label="Automation settings">
-              <Field label="Name">
-                <LazyInput
-                  value={document.definition.name}
-                  onCommit={(value) =>
-                    commit((doc) => setField(doc, ["name"], value))
-                  }
-                />
-              </Field>
-              <div className="text-label flex items-center justify-between gap-3">
-                <span>Automatic Runs</span>
-                <Switch
-                  size="touch"
-                  aria-label="Automatic Runs"
-                  checked={document.definition.enabled}
-                  onCheckedChange={(checked) =>
-                    commit((doc) => setField(doc, ["enabled"], checked))
-                  }
-                />
-              </div>
-            </Disclosure>
-          </Section>
-          <Section>
-            {/* What no form covers, such as the starting variables, edits here. */}
-            <SourceEditor
-              document={document}
-              path={[]}
-              commit={reshape}
-              label="Edit the whole Automation as JSON"
-            />
-          </Section>
-        </>
+              }
+            }}
+            onRemove={(index) => {
+              const removed = reshape((doc) =>
+                sequenceDocument(doc, ["triggers"], (children) =>
+                  children.filter((_, i) => i !== index)
+                )
+              );
+              if (removed) {
+                onClose();
+              }
+            }}
+          />
+        </Section>
       );
     }
     case "admission": {

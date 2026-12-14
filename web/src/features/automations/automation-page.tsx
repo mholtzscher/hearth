@@ -361,7 +361,7 @@ const useEditHere = (
 };
 
 /** The workspace reconciles the saved revision before we close the editor. */
-const EditingHeader = () => {
+const EditingHeader = ({ settings }: { settings: ReactNode }) => {
   const { workspace, draft, invalid, unsaved, saving } =
     useAutomationDraftState();
   const [saved, setSaved] = useState(false);
@@ -373,6 +373,7 @@ const EditingHeader = () => {
   }, [saved, draft.dirty, closeDraft]);
   return (
     <AutomationEditHeader
+      settings={settings}
       name={draft.document.definition.name}
       unsaved={unsaved}
       saving={saving}
@@ -547,6 +548,7 @@ const AutomationPageContent = ({
   );
   const [line, setLine] = useState<ActionLine>();
   const [requested, setRequested] = useState<boolean>();
+  const [settings, setSettings] = useState<HTMLDivElement | null>(null);
   const [toggling, setToggling] = useState(false);
   const [runStarting, setRunStarting] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -750,6 +752,7 @@ const AutomationPageContent = ({
     <div className="tablet:flex tablet:flex-col min-w-0">
       {editing ? (
         <AutomationDraftEditor
+          settingsHost={settings}
           editor
           headingLevel={2}
           className={canvasHeight}
@@ -776,7 +779,7 @@ const AutomationPageContent = ({
       )}
     >
       {editing ? (
-        <EditingHeader />
+        <EditingHeader settings={<div ref={setSettings} />} />
       ) : (
         <AutomationViewHeader
           name={automation.definition.name}

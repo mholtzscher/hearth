@@ -1,6 +1,6 @@
 import { Maximize2Icon, Minimize2Icon, XIcon } from "lucide-react";
 import { useState } from "react";
-import type { RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 
 import { Button } from "../../components/button";
 import { Notice, StatusNotice } from "../../components/notice";
@@ -173,6 +173,7 @@ const CanvasSaveActions = ({
 };
 
 const CanvasWindowActions = ({
+  settings,
   expanded,
   setExpanded,
   expandButton,
@@ -181,11 +182,13 @@ const CanvasWindowActions = ({
 }: {
   expanded: boolean;
   setExpanded: (value: boolean) => void;
+  settings: ReactNode;
   expandButton: RefObject<HTMLButtonElement | null>;
   onClose?: () => void;
   saving: boolean;
 }) => (
   <div className={canvasWindowActions}>
+    {settings}
     <Button
       ref={expandButton}
       variant="ghost"
@@ -219,6 +222,7 @@ const CanvasWindowActions = ({
 );
 
 const CanvasHeader = ({
+  settings,
   draft,
   editor,
   setEditor,
@@ -235,6 +239,7 @@ const CanvasHeader = ({
   setEditor: (value: boolean) => void;
   expanded: boolean;
   setExpanded: (value: boolean) => void;
+  settings: ReactNode;
   expandButton: RefObject<HTMLButtonElement | null>;
   onClose?: () => void;
   saving: boolean;
@@ -259,6 +264,7 @@ const CanvasHeader = ({
       />
     </div>
     <CanvasWindowActions
+      settings={settings}
       expanded={expanded}
       setExpanded={setExpanded}
       expandButton={expandButton}
@@ -341,12 +347,14 @@ export const useAutomationDraftState = () => {
  * in place under its page header.
  */
 export const AutomationDraftEditor = ({
+  settingsHost,
   editor,
   onEditStep,
   className = "h-[min(78dvh,960px)]",
   headingLevel,
 }: {
   editor: boolean;
+  settingsHost: HTMLElement | null;
   /** The flow's own heading level under the host's headings. */
   headingLevel?: 2 | 3 | 4;
   /** A save problem's Step was chosen; the host shows the editor. */
@@ -378,6 +386,7 @@ export const AutomationDraftEditor = ({
         disabled={saving}
       >
         <LazyAutomationFlow
+          settingsHost={settingsHost}
           key={`${workspace.editorEpoch}:${draft.origin_artifact_id ?? ""}`}
           document={draft.document}
           variant="panel"
@@ -409,6 +418,7 @@ export const AutomationCanvasBody = ({
 }) => {
   const { draft, invalid, unsaved, saving } = useAutomationDraftState();
   const [editor, setEditor] = useState(initialEditor || unsaved);
+  const [settings, setSettings] = useState<HTMLDivElement | null>(null);
   return (
     <div
       className={cn(
@@ -418,6 +428,7 @@ export const AutomationCanvasBody = ({
       )}
     >
       <CanvasHeader
+        settings={editor && <div ref={setSettings} />}
         draft={draft}
         editor={editor}
         setEditor={setEditor}
@@ -430,6 +441,7 @@ export const AutomationCanvasBody = ({
         unsaved={unsaved}
       />
       <AutomationDraftEditor
+        settingsHost={settings}
         editor={editor}
         onEditStep={() => setEditor(true)}
       />

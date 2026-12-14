@@ -1,4 +1,4 @@
-import { XIcon } from "lucide-react";
+import { PlusIcon, SettingsIcon, XIcon } from "lucide-react";
 
 import { Button } from "../../../components/button";
 import type { AutomationDocument } from "../document";
@@ -27,11 +27,20 @@ export const panelTitle = (
   };
 };
 
+export const toolTitles = {
+  settings: "Automation settings",
+  "add-trigger": "Add Trigger",
+};
+
+const toolIcons = { settings: SettingsIcon, "add-trigger": PlusIcon };
+
 export const PanelHeader = ({
+  tool,
   data,
   document,
   onClose,
 }: {
+  tool?: keyof typeof toolTitles;
   data: FlowNodeData;
   document: AutomationDocument;
   onClose: () => void;
@@ -45,7 +54,8 @@ export const PanelHeader = ({
     return null;
   }
   const { kind, label, summary } = header;
-  const { icon: Icon, tone } = kindLook[kind];
+  const { icon, tone } = kindLook[kind];
+  const Icon = tool ? toolIcons[tool] : icon;
   return (
     <header className="bg-gray-2 sticky top-0 z-10 flex shrink-0 items-start gap-2.5 px-4 py-3">
       <span
@@ -54,11 +64,11 @@ export const PanelHeader = ({
         <Icon aria-hidden="true" className="size-4" />
       </span>
       <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-        <p className="text-caption text-muted-foreground">{label}</p>
+        {!tool && <p className="text-caption text-muted-foreground">{label}</p>}
         <h2 className="text-label font-medium whitespace-pre-wrap">
-          {summary.subject}
+          {tool ? toolTitles[tool] : summary.subject}
         </h2>
-        {summary.detail && (
+        {!tool && summary.detail && (
           <p className="text-caption text-muted-foreground whitespace-pre-wrap">
             {summary.detail}
           </p>

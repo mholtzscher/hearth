@@ -391,8 +391,42 @@ export const TriggerEditor = ({
   onAdd: (id: string, source: string) => void;
   onRemove: (index: number) => void;
 }) => {
-  const [kind, setKind] = useState("cron");
+  if (!triggerId) {
+    return <NewTrigger ctx={ctx} onAdd={onAdd} />;
+  }
   const { triggers } = ctx.document.definition;
+  const index = triggers.findIndex((trigger) => trigger.id === triggerId);
+  const trigger = triggers[index];
+  if (!trigger) {
+    return null;
+  }
+  const path: JsonPath = ["triggers", index];
+  return (
+    <section className={fields}>
+      {trigger.kind === "cron" ? (
+        <Schedule
+          ctx={ctx}
+          path={[...path, "expression"]}
+          expression={trigger.expression}
+        />
+      ) : (
+        <DeviceFields ctx={ctx} path={path} trigger={trigger} />
+      )}
+      <Button variant="ghost" size="touch" onClick={() => onRemove(index)}>
+        Remove Trigger
+      </Button>
+    </section>
+  );
+};
+
+const NewTrigger = ({
+  ctx,
+  onAdd,
+}: {
+  ctx: Context;
+  onAdd: (id: string, source: string) => void;
+}) => {
+  const [kind, setKind] = useState("cron");
   const [eventName, setEventName] = useState("");
   const entity = ctx.resources.entities.find(
     kind === "entity_event" ? eventDevice : hasReadings
@@ -427,34 +461,7 @@ export const TriggerEditor = ({
   };
   return (
     <section className={fields}>
-      {triggers.length === 0 && <p className={hint}>Manual start only</p>}
-      {triggers.map((trigger, index) => {
-        if (trigger.id !== triggerId) {
-          return null;
-        }
-        const path: JsonPath = ["triggers", index];
-        return (
-          <div key={trigger.id} className={fields}>
-            {trigger.kind === "cron" ? (
-              <Schedule
-                ctx={ctx}
-                path={[...path, "expression"]}
-                expression={trigger.expression}
-              />
-            ) : (
-              <DeviceFields ctx={ctx} path={path} trigger={trigger} />
-            )}
-            <Button
-              variant="ghost"
-              size="touch"
-              onClick={() => onRemove(index)}
-            >
-              Remove Trigger
-            </Button>
-          </div>
-        );
-      })}
-      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-end gap-2 border-t pt-3">
+      <div className="flex flex-wrap items-end gap-2">
         <Pick
           label="Trigger type"
           options={kinds}
@@ -469,7 +476,7 @@ export const TriggerEditor = ({
           }
           onClick={add}
         >
-          Add Trigger
+          Add
         </Button>
       </div>
       {needsName && (

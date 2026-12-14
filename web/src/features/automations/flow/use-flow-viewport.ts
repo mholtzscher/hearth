@@ -22,11 +22,15 @@ import type { FlowModel } from "./flow-model";
 /** The tallest a preview grows; a taller plan fades out and pans by dragging. */
 export const previewMaxHeight = 480;
 /** Room the floating panel takes beside a card: its width plus its gap. */
-const panelRoom = 400;
+export const panelRoom = 400;
 /** Narrower canvases use a sheet, so they only need to fit the card. */
 export const sheetBelow = 760;
+/** Add Trigger keeps its touch size at any zoom, plus a gap and edge inset. */
+export const triggerRoom = 164;
 /** Room above the first card: the toolbar in a panel, a margin in a preview. */
 const topRoom = { panel: 64, preview: 16 } as const;
+// Clear the edit bar plus the 44px button and its gap above the When row.
+const wrappedTriggerTop = 136;
 
 const focusMargin = 8;
 const focusShift = (start: number, end: number, low: number, high: number) => {
@@ -113,7 +117,8 @@ export const usePanelExtent = (
 export const useFlowViewport = (
   model: FlowModel,
   canvas: RefObject<HTMLDivElement | null>,
-  preview: boolean
+  preview: boolean,
+  editable: boolean
 ) => {
   const flow = useReactFlow();
   const [measured, setMeasured] = useState<ReadonlyMap<string, Size>>(
@@ -182,25 +187,37 @@ export const useFlowViewport = (
     const zoom = preview
       ? Math.max(0.5, Math.min(0.85, fit))
       : Math.min(cardFit, Math.max(0.55, Math.min(1, fit)));
-    const offset = topRoom[preview ? "preview" : "panel"];
+    const center = width / 2 - ((left + right) / 2) * zoom;
+    const wraps =
+      editable &&
+      model.nodes.some(({ id, data }) => {
+        if (data.kind !== "start") {
+          return false;
+        }
+        const start = box(id);
+        return center + (start.x + start.width) * zoom + triggerRoom > width;
+      });
+    const offset = wraps
+      ? wrappedTriggerTop
+      : topRoom[preview ? "preview" : "panel"];
     const full = (bottom - top) * zoom + 2 * offset;
     return {
       viewport: {
-        x: width / 2 - ((left + right) / 2) * zoom,
+        x: center,
         y: offset - top * zoom,
         zoom,
       },
       height: Math.min(previewMaxHeight, full),
       cut: full > previewMaxHeight,
     };
-  }, [width, measured, model.nodes.length, positions, box, preview]);
-  const placed = useRef(false);
+  }, [width, measured, model.nodes, positions, box, preview, editable]);
+  const placed = useRef<boolean | null>(null);
   useEffect(() => {
-    if (opening && !placed.current) {
-      placed.current = true;
+    if (opening && (placed.current === null || (editable && !placed.current))) {
+      placed.current = editable;
       void flow.setViewport(opening.viewport);
     }
-  }, [opening, flow]);
+  }, [opening, flow, editable]);
 
   // One focus pan for both cards and insertion points. React Flow's built-in
   // pan accepts partly visible cards and doesn't account for floating controls.
@@ -244,7 +261,9 @@ export const useFlowViewport = (
     const revealFocus = ({ target }: FocusEvent) => {
       if (
         target instanceof HTMLElement &&
-        target.matches(".react-flow__node, [data-flow-insert]")
+        target.matches(
+          ".react-flow__node, [data-flow-insert], [data-flow-trigger]"
+        )
       ) {
         // Measure after React Flow resets the browser's native focus scroll.
         cancelAnimationFrame(focusFrame.current);
@@ -288,12 +307,15 @@ export const useFlowViewport = (
       if (room) {
         dx += panelShift(left + card.width * zoom + dx, frame.clientWidth);
       }
+      // Only the When row starts at y=0. Opening its inspector can wrap Add Trigger.
+      const above =
+        editable && card.y === 0 ? wrappedTriggerTop : topRoom.panel;
       const dy = center
         ? (frame.clientHeight - card.height * zoom) / 2 - top
         : focusShift(
             top,
             top + card.height * zoom,
-            64,
+            above,
             frame.clientHeight - 112
           );
       if (dx || dy || zoom !== viewport.zoom) {
@@ -303,7 +325,7 @@ export const useFlowViewport = (
         );
       }
     },
-    [box, flow, canvas]
+    [box, flow, canvas, editable]
   );
 
   // A card asked to be revealed comes into view once it is measured and placed.

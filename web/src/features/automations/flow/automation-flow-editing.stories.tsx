@@ -476,9 +476,13 @@ export const NoRemovalWhileInvalid: Story = {
     await userEvent.clear(operand);
     await userEvent.click(settings);
     await expect(
-      canvas.getByRole("switch", { name: "Automatic Runs" })
+      canvas.queryByRole("switch", { name: "Automatic Runs" })
+    ).toBeNull();
+    await expect(
+      await canvas.findByText(/Correct, apply or reset/u)
     ).toBeVisible();
-    await userEvent.click(settings);
+    await userEvent.click(canvas.getByRole("button", { name: "Add Trigger" }));
+    await expect(canvas.queryByLabelText("Trigger type")).toBeNull();
     await expect(operand).toHaveAttribute("aria-invalid", "true");
     await userEvent.click(
       canvas.getByRole("button", { name: "Remove Trigger" })
@@ -533,7 +537,9 @@ export const EditStartingVariables: Story = {
   args: { document: variablesDocument },
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
-    await userEvent.click(await canvas.findByLabelText(/^When:/u));
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Automation settings" })
+    );
     const disclosure = await canvas.findByRole("button", {
       name: "Edit the whole Automation as JSON",
     });

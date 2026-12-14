@@ -26,6 +26,7 @@ export const FlowPanelHost = ({
   editable,
   held,
   nodeId,
+  fixed,
   title,
   onClose,
   children,
@@ -35,6 +36,7 @@ export const FlowPanelHost = ({
   editable: boolean;
   held: boolean;
   nodeId: string;
+  fixed: boolean;
   /** Names the sheet for assistive technology; the panel shows its own header. */
   title: string;
   onClose: () => void;
@@ -63,6 +65,10 @@ export const FlowPanelHost = ({
     topInset,
     Math.min(center - panelHeight / 2, height - bottomInset - panelHeight)
   );
+
+  const placement = fixed
+    ? { left: "auto", right: 16, top: topInset }
+    : { left, top };
 
   return phone ? (
     <Dialog
@@ -96,7 +102,7 @@ export const FlowPanelHost = ({
       style={
         docked
           ? { transform: "none", inset: "auto 0 0", maxWidth: "100%" }
-          : { transform: "none", left, top }
+          : { transform: "none", ...placement }
       }
       className="nowheel nodrag nopan"
     >
