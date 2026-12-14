@@ -32,18 +32,20 @@ export const Pick = ({
   value,
   options,
   change,
+  size = "auto",
 }: {
   label: string;
   value: string;
   options: Option[];
   change: (next: string) => void;
+  size?: "auto" | "touch";
 }) => {
   const id = useId();
   return (
     <div className={field}>
       <span id={id}>{label}</span>
       <Select
-        size="auto"
+        size={size}
         aria-labelledby={id}
         className="w-full"
         value={value}

@@ -198,6 +198,22 @@ export const RemoveSecondTrigger: Story = {
   },
 };
 
+const expectAlignedPicker = (picker: HTMLElement, add: HTMLElement) => {
+  const row = add.parentElement;
+  if (!row) {
+    throw new Error("Missing trigger picker row");
+  }
+  const bounds = row.getBoundingClientRect();
+  const field = picker.getBoundingClientRect();
+  const action = add.getBoundingClientRect();
+  expect(field.left).toBeCloseTo(bounds.left, 0);
+  expect(action.right).toBeCloseTo(bounds.right, 0);
+  expect(field.top).toBeCloseTo(action.top, 0);
+  expect(field.bottom).toBeCloseTo(action.bottom, 0);
+  expect(field.height).toBeCloseTo(44, 0);
+  expect(action.left - field.right).toBeCloseTo(8, 0);
+};
+
 /** Adding a morning schedule opens it for editing and keeps the dusk start. */
 export const AddTrigger: Story = {
   args: { document: hallwayDocument, mode: "edit", onChange: fn() },
@@ -214,11 +230,14 @@ export const AddTrigger: Story = {
       expect(button.bottom).toBeGreaterThan(card.top);
     });
     await userEvent.click(add);
-    await expect(
-      await canvas.findByRole("combobox", { name: "Trigger type" })
-    ).toHaveTextContent("Schedule");
+    const picker = await canvas.findByRole("combobox", {
+      name: "Trigger type",
+    });
+    const confirm = canvas.getByRole("button", { name: "Add" });
+    await expect(picker).toHaveTextContent("Schedule");
+    expectAlignedPicker(picker, confirm);
     await expect(args.onChange).not.toHaveBeenCalled();
-    await userEvent.click(await canvas.findByRole("button", { name: "Add" }));
+    await userEvent.click(confirm);
     await expect(
       await canvas.findByRole("article", {
         name: /When: Every day at 7:00\s+AM/u,
@@ -283,7 +302,10 @@ export const FirstTriggerOnPhone: Story = {
     await waitFor(() => expectHit(add));
     await userEvent.click(add);
     const sheet = within(await within(doc.body).findByRole("dialog"));
-    await userEvent.click(await sheet.findByRole("button", { name: "Add" }));
+    const picker = await sheet.findByRole("combobox", { name: "Trigger type" });
+    const confirm = sheet.getByRole("button", { name: "Add" });
+    expectAlignedPicker(picker, confirm);
+    await userEvent.click(confirm);
     await expect(await sheet.findByLabelText("Time")).toHaveValue("07:00");
     await expectNoHorizontalOverflow(canvasElement);
     await userEvent.click(sheet.getByRole("button", { name: "Close" }));

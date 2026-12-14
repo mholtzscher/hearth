@@ -461,9 +461,10 @@ const NewTrigger = ({
   };
   return (
     <section className={fields}>
-      <div className="flex flex-wrap items-end gap-2">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
         <Pick
           label="Trigger type"
+          size="touch"
           options={kinds}
           value={kind}
           change={setKind}

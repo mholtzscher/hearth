@@ -564,6 +564,8 @@ Fields use Label (14px/1.5) by default. On coarse pointers, they use Body
   on fine pointers and 2px on coarse pointers. The
   `touch` size is 44px with 8px vertical padding; `auto` uses 32px with a fine
   pointer and 44px with a coarse pointer.
+- When a field and its action share a row, use matching sizing policies so
+  their top and bottom edges align on both fine and coarse pointers.
 - Select opens a themed listbox on desktop and phone. A check marks the selected
   option; a highlighted row shows keyboard focus.
 - Use NumberInput for bounded values that should clamp and round on Enter or
