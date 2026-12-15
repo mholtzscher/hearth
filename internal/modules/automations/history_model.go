@@ -27,7 +27,13 @@ func (Skip) isHistoryEntry() {}
 //sumtype:decl
 type HistorySummaryBody interface{ isHistorySummaryBody() }
 
-type RunHistorySummary struct{ Status RunStatus }
+type RunHistorySummary struct {
+	Status      RunStatus
+	StartedAt   *time.Time
+	CompletedAt *time.Time
+	Context     *ActivityContext
+}
+
 type SkipHistorySummary struct{ Reason SkipReason }
 
 func (RunHistorySummary) isHistorySummaryBody()  {}
@@ -51,9 +57,11 @@ type ListHistoryParams struct {
 	BeforeRecordedAt *time.Time
 	BeforeID         *string
 	Limit            int
+	Filter           ActivityFilter
 }
 
 // ActivityFilter selects matching Runs and Skips before pagination.
+// The zero value requests plain summaries; explicit filters include Run evidence.
 type ActivityFilter string
 
 const (
@@ -64,11 +72,11 @@ const (
 	ActivityFilterRunning   ActivityFilter = "running"
 )
 
-// ActivityParams scopes a history page to an explicit Activity filter.
-type ActivityParams struct {
-	ListHistoryParams
+// HistoryPage includes Automation-wide counts on the first page of an explicit filter.
+type HistoryPage struct {
+	Page[HistorySummary]
 
-	Filter ActivityFilter
+	Counts *ActivityCounts
 }
 
 // ActivityCounts covers all retained history for one Automation. Problems
@@ -87,18 +95,3 @@ const (
 	ActivityContextCoreRestarted ActivityContext = FailureCoreRestarted
 	ActivityContextExecutorFault ActivityContext = FailureExecutorFault
 )
-
-// ActivityItem adds optional Run evidence to a history summary.
-type ActivityItem struct {
-	HistorySummary
-
-	StartedAt, CompletedAt *time.Time
-	Context                *ActivityContext
-}
-
-// ActivityPage includes Automation-wide counts only on the first page.
-type ActivityPage struct {
-	Page[ActivityItem]
-
-	Counts *ActivityCounts
-}

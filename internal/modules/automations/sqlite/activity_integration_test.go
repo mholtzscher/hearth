@@ -62,14 +62,14 @@ func assertActivityPages(
 	counts automations.ActivityCounts,
 ) {
 	t.Helper()
-	params := automations.ActivityParams{Filter: filter, AutomationID: parent, Limit: 2}
+	params := automations.ListHistoryParams{Filter: filter, AutomationID: parent, Limit: 2}
 	size := 2
 	if filter == automations.ActivityFilterAll {
 		params.Limit = 0 // Default page ends immediately before the failure.
 		size = 50
 	}
 	for len(want) > 0 {
-		page, err := repo.ListActivity(t.Context(), params)
+		page, err := repo.ListHistory(t.Context(), params)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -132,10 +132,10 @@ func TestActivityUsesOnlyRecordedRunAndExecutionEvidence(t *testing.T) {
 			want[id] = ""
 		}
 	}
-	params := automations.ActivityParams{
+	params := automations.ListHistoryParams{
 		Filter: automations.ActivityFilterAll, AutomationID: automations.AutomationID(parent),
 	}
-	page, err := repo.ListActivity(t.Context(), params)
+	page, err := repo.ListHistory(t.Context(), params)
 	if err != nil || len(page.Items) != len(want) {
 		t.Fatalf("got %d items, %v", len(page.Items), err)
 	}
@@ -144,29 +144,33 @@ func TestActivityUsesOnlyRecordedRunAndExecutionEvidence(t *testing.T) {
 
 func assertActivityEvidence(
 	t *testing.T,
-	page automations.ActivityPage,
+	page automations.HistoryPage,
 	want map[string]automations.ActivityContext,
 	skip, failed, running string,
 	at time.Time,
 ) {
 	t.Helper()
 	for _, item := range page.Items {
-		code, ok := want[item.ID]
-		if !ok || (item.Context == nil) != (code == "") || (item.Context != nil && *item.Context != code) {
-			t.Fatalf("item %s: context %v, want %q", item.ID, item.Context, code)
+		code, found := want[item.ID]
+		if !found {
+			t.Fatalf("unexpected item %s", item.ID)
 		}
 		delete(want, item.ID)
 		if item.ID == skip {
-			if item.StartedAt != nil || item.CompletedAt != nil {
-				t.Fatal("Skip has Run timing")
+			if _, ok := item.Body.(automations.SkipHistorySummary); !ok {
+				t.Fatalf("Skip has body %T", item.Body)
 			}
 			continue
 		}
-		if item.StartedAt == nil || !item.StartedAt.Equal(at) || (item.CompletedAt == nil) != (item.ID == running) {
-			t.Fatalf("item %s: start %v, end %v", item.ID, item.StartedAt, item.CompletedAt)
+		run, ok := item.Body.(automations.RunHistorySummary)
+		if !ok || (run.Context == nil) != (code == "") || (run.Context != nil && *run.Context != code) {
+			t.Fatalf("item %s: body %+v, want context %q", item.ID, item.Body, code)
 		}
-		if item.ID == failed && !item.CompletedAt.Equal(at.Add(12*time.Second)) {
-			t.Fatalf("failed Run finished at %v", item.CompletedAt)
+		if run.StartedAt == nil || !run.StartedAt.Equal(at) || (run.CompletedAt == nil) != (item.ID == running) {
+			t.Fatalf("item %s: start %v, end %v", item.ID, run.StartedAt, run.CompletedAt)
+		}
+		if item.ID == failed && !run.CompletedAt.Equal(at.Add(12*time.Second)) {
+			t.Fatalf("failed Run finished at %v", run.CompletedAt)
 		}
 	}
 }
@@ -175,10 +179,10 @@ func TestActivityEmptyAndInvalidReads(t *testing.T) {
 	t.Parallel()
 	db := openAutomationDatabase(t)
 	repo := newAutomationRepository(t, db)
-	params := automations.ActivityParams{
+	params := automations.ListHistoryParams{
 		Filter: automations.ActivityFilterProblems, AutomationID: automations.AutomationID(newAutomationIDString(t)),
 	}
-	page, err := repo.ListActivity(t.Context(), params)
+	page, err := repo.ListHistory(t.Context(), params)
 	if err != nil || page.Items == nil || len(page.Items) != 0 || page.HasMore ||
 		page.Counts == nil || *page.Counts != (automations.ActivityCounts{}) {
 		t.Fatalf("empty page = %+v, %v", page, err)
@@ -186,12 +190,20 @@ func TestActivityEmptyAndInvalidReads(t *testing.T) {
 	at := time.Date(2026, time.September, 1, 0, 0, 0, 0, time.UTC)
 	id := insertRetainedHistoryRun(t, db, string(params.AutomationID), "failed", at)
 	mustExec(t, db, `UPDATE automation_history SET run_started_at = 'invalid' WHERE id = ?`, id)
-	_, err = repo.ListActivity(t.Context(), params)
+	_, err = repo.ListHistory(t.Context(), params)
 	if err == nil || errors.Is(err, automations.ErrInvalidAutomation) {
 		t.Fatalf("stored timestamp error = %v", err)
 	}
+	plain, err := repo.ListHistory(t.Context(), automations.ListHistoryParams{AutomationID: params.AutomationID})
+	if err != nil || len(plain.Items) != 1 || plain.Items[0].ID != id || plain.Counts != nil {
+		t.Fatalf("plain page = %+v, %v", plain, err)
+	}
+	run, ok := plain.Items[0].Body.(automations.RunHistorySummary)
+	if !ok || run.StartedAt != nil || run.CompletedAt != nil || run.Context != nil {
+		t.Fatalf("plain summary = %+v", plain.Items[0].Body)
+	}
 	params.BeforeID = &id
-	if _, err = repo.ListActivity(t.Context(), params); !errors.Is(err, automations.ErrInvalidAutomation) {
+	if _, err = repo.ListHistory(t.Context(), params); !errors.Is(err, automations.ErrInvalidAutomation) {
 		t.Fatalf("partial cursor error = %v", err)
 	}
 }

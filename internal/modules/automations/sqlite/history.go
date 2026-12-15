@@ -100,61 +100,64 @@ func (repo *AutomationRepository) GetHistoryEntry(
 func (repo *AutomationRepository) ListHistory(
 	ctx context.Context,
 	params automations.ListHistoryParams,
-) (automations.Page[automations.HistorySummary], error) {
-	page := automations.Page[automations.HistorySummary]{
-		Items: []automations.HistorySummary{},
-	}
-	limit, err := automations.PageLimit(params.Limit)
+) (automations.HistoryPage, error) {
+	params, err := automations.NormalizeListHistoryParams(params)
 	if err != nil {
-		return page, err
+		return automations.HistoryPage{}, err
 	}
-	if (params.BeforeRecordedAt == nil) != (params.BeforeID == nil) {
-		return page, fmt.Errorf("%w: history cursor requires a time and an ID", automations.ErrInvalidAutomation)
+	if params.Filter != "" {
+		return repo.listActivity(ctx, params)
 	}
-	var rows []historySummaryRow
+
+	var rows []dbsqlc.ListHistoryFirstPageRow
 	err = repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
-		var queryErr error
-		if params.BeforeRecordedAt == nil {
-			pageRows, listErr := queries.ListHistoryFirstPage(ctx, dbsqlc.ListHistoryFirstPageParams{
-				AutomationID: string(params.AutomationID),
-				Limit:        int64(limit + 1),
-			})
-			queryErr = listErr
-			rows = make([]historySummaryRow, len(pageRows))
-			for i, row := range pageRows {
-				rows[i] = historySummaryRow(row)
-			}
-		} else {
-			recordedAt := encodeAutomationTimestamp(*params.BeforeRecordedAt)
-			pageRows, listErr := queries.ListHistoryAfter(ctx, dbsqlc.ListHistoryAfterParams{
-				AutomationID: string(params.AutomationID),
-				RecordedAt:   recordedAt,
-				ID:           *params.BeforeID,
-				PageLimit:    int64(limit + 1),
-			})
-			queryErr = listErr
-			rows = make([]historySummaryRow, len(pageRows))
-			for i, row := range pageRows {
-				rows[i] = historySummaryRow(row)
-			}
-		}
-		return queryErr
+		var readErr error
+		rows, readErr = historyRows(ctx, queries, params)
+		return readErr
 	})
 	if err != nil {
-		return page, err
+		return automations.HistoryPage{}, err
 	}
-	if len(rows) > limit {
+	var page automations.HistoryPage
+	if len(rows) > params.Limit {
 		page.HasMore = true
-		rows = rows[:limit]
+		rows = rows[:params.Limit]
 	}
-	for _, row := range rows {
-		summary, summaryErr := historySummaryFromRow(row)
-		if summaryErr != nil {
-			return page, summaryErr
+	page.Items = make([]automations.HistorySummary, len(rows))
+	for i, row := range rows {
+		page.Items[i], err = historySummaryFromRow(historySummaryRow(row))
+		if err != nil {
+			return automations.HistoryPage{}, err
 		}
-		page.Items = append(page.Items, summary)
 	}
 	return page, nil
+}
+
+func historyRows(
+	ctx context.Context,
+	queries *dbsqlc.Queries,
+	params automations.ListHistoryParams,
+) ([]dbsqlc.ListHistoryFirstPageRow, error) {
+	if params.BeforeID == nil {
+		return queries.ListHistoryFirstPage(ctx, dbsqlc.ListHistoryFirstPageParams{
+			AutomationID: string(params.AutomationID),
+			Limit:        int64(params.Limit + 1),
+		})
+	}
+	after, err := queries.ListHistoryAfter(ctx, dbsqlc.ListHistoryAfterParams{
+		AutomationID: string(params.AutomationID),
+		RecordedAt:   encodeAutomationTimestamp(*params.BeforeRecordedAt),
+		ID:           *params.BeforeID,
+		PageLimit:    int64(params.Limit + 1),
+	})
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]dbsqlc.ListHistoryFirstPageRow, len(after))
+	for i, row := range after {
+		rows[i] = dbsqlc.ListHistoryFirstPageRow(row)
+	}
+	return rows, nil
 }
 
 // DeleteHistoryBefore removes at most limit terminal history records older than

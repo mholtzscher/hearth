@@ -11,10 +11,10 @@ func activityCountsFromRow(row dbsqlc.CountActivityRow) *automations.ActivityCou
 	}
 }
 
-func activityItemFromRow(
+func activitySummaryFromRow(
 	row dbsqlc.ListActivityFirstPageRow,
 	facts dbsqlc.ListActivityExecutionEvidenceRow,
-) (automations.ActivityItem, error) {
+) (automations.HistorySummary, error) {
 	summary, err := historySummaryFromRow(historySummaryRow{
 		ID: row.ID, AutomationID: row.AutomationID, AutomationName: row.AutomationName,
 		Kind: row.Kind, Revision: row.Revision, RecordedAt: row.RecordedAt,
@@ -30,32 +30,32 @@ func activityItemFromRow(
 		ParentAutomationID: row.ParentAutomationID, ParentRunID: row.ParentRunID, ParentStepID: row.ParentStepID,
 	})
 	if err != nil {
-		return automations.ActivityItem{}, err
+		return automations.HistorySummary{}, err
 	}
-	item := automations.ActivityItem{HistorySummary: summary}
 	run, ok := summary.Body.(automations.RunHistorySummary)
 	if !ok {
-		return item, nil
+		return summary, nil
 	}
 	// SQLite enforces lifecycle nullability. Decode only the projected timestamps.
-	item.StartedAt, err = parseNullableAutomationTimestamp(row.RunStartedAt)
+	run.StartedAt, err = parseNullableAutomationTimestamp(row.RunStartedAt)
 	if err != nil {
-		return automations.ActivityItem{}, storedDataErrorf("stored Run %q run_started_at: %w", row.ID, err)
+		return automations.HistorySummary{}, storedDataErrorf("stored Run %q run_started_at: %w", row.ID, err)
 	}
-	item.CompletedAt, err = parseNullableAutomationTimestamp(row.RunCompletedAt)
+	run.CompletedAt, err = parseNullableAutomationTimestamp(row.RunCompletedAt)
 	if err != nil {
-		return automations.ActivityItem{}, storedDataErrorf("stored Run %q run_completed_at: %w", row.ID, err)
+		return automations.HistorySummary{}, storedDataErrorf("stored Run %q run_completed_at: %w", row.ID, err)
 	}
 	switch {
 	case run.Status == automations.RunFailed && facts.FailedCommands > 0:
-		item.Context = new(automations.ActivityContextCommandFailed)
+		run.Context = new(automations.ActivityContextCommandFailed)
 	case run.Status == automations.RunRunning && facts.RunningDelays > 0:
-		item.Context = new(automations.ActivityContextWaiting)
+		run.Context = new(automations.ActivityContextWaiting)
 	case run.Status == automations.RunInterrupted:
 		switch row.RunFailureCode.String {
 		case automations.FailureCoreStopping, automations.FailureCoreRestarted, automations.FailureExecutorFault:
-			item.Context = new(automations.ActivityContext(row.RunFailureCode.String))
+			run.Context = new(automations.ActivityContext(row.RunFailureCode.String))
 		}
 	}
-	return item, nil
+	summary.Body = run
+	return summary, nil
 }

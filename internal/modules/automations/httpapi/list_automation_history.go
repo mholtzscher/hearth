@@ -48,7 +48,9 @@ func (handler *handler) listHistory(
 	if err != nil {
 		return nil, newProblem(http.StatusBadRequest, "invalid_automation_id", "automation_id is not canonical")
 	}
-	params := automations.ListHistoryParams{AutomationID: id, Limit: input.Limit}
+	params := automations.ListHistoryParams{
+		AutomationID: id, Limit: input.Limit, Filter: automations.ActivityFilter(input.Filter),
+	}
 	if input.Cursor != "" {
 		recordedAt, entryID, cursorErr := apicursor.DecodeHistory(input.Cursor, id)
 		if cursorErr != nil {
@@ -57,31 +59,7 @@ func (handler *handler) listHistory(
 		params.BeforeRecordedAt = recordedAt
 		params.BeforeID = entryID
 	}
-	if input.Filter != "" {
-		return handler.listActivity(ctx, automations.ActivityParams{
-			ListHistoryParams: params, Filter: automations.ActivityFilter(input.Filter),
-		})
-	}
 	page, err := handler.automations.ListHistory(ctx, params)
-	if err != nil {
-		return nil, handler.mapError(ctx, "list-automation-history", err)
-	}
-	output := &AutomationHistoryCollectionOutput{}
-	output.Body.Items = make([]AutomationHistorySummaryBody, len(page.Items))
-	for index, summary := range page.Items {
-		output.Body.Items[index] = historySummaryBody(automations.ActivityItem{HistorySummary: summary})
-	}
-	if page.HasMore && len(page.Items) > 0 {
-		return handler.withHistoryCursor(ctx, output, page.Items[len(page.Items)-1])
-	}
-	return output, nil
-}
-
-func (handler *handler) listActivity(
-	ctx context.Context,
-	params automations.ActivityParams,
-) (*AutomationHistoryCollectionOutput, error) {
-	page, err := handler.automations.ListActivity(ctx, params)
 	if err != nil {
 		return nil, handler.mapError(ctx, "list-automation-history", err)
 	}
@@ -92,22 +70,14 @@ func (handler *handler) listActivity(
 	}
 	output.Body.Counts = (*ActivityCountsBody)(page.Counts)
 	if page.HasMore && len(page.Items) > 0 {
-		return handler.withHistoryCursor(ctx, output, page.Items[len(page.Items)-1].HistorySummary)
+		last := page.Items[len(page.Items)-1]
+		cursor, cursorErr := apicursor.EncodeHistory(last.AutomationID, last.RecordedAt, last.ID)
+		if cursorErr != nil {
+			handler.logInternalFailure(ctx, "list-automation-history", "mapping", cursorErr)
+			return nil, newProblem(http.StatusInternalServerError, "internal_error", "internal error")
+		}
+		output.Body.NextCursor = &cursor
 	}
-	return output, nil
-}
-
-func (handler *handler) withHistoryCursor(
-	ctx context.Context,
-	output *AutomationHistoryCollectionOutput,
-	last automations.HistorySummary,
-) (*AutomationHistoryCollectionOutput, error) {
-	cursor, err := apicursor.EncodeHistory(last.AutomationID, last.RecordedAt, last.ID)
-	if err != nil {
-		handler.logInternalFailure(ctx, "list-automation-history", "mapping", err)
-		return nil, newProblem(http.StatusInternalServerError, "internal_error", "internal error")
-	}
-	output.Body.NextCursor = &cursor
 	return output, nil
 }
 
@@ -137,7 +107,7 @@ type ActivityCountsBody struct {
 	Running   int64 `json:"running"   minimum:"0"`
 }
 
-func historySummaryBody(summary automations.ActivityItem) AutomationHistorySummaryBody {
+func historySummaryBody(summary automations.HistorySummary) AutomationHistorySummaryBody {
 	body := AutomationHistorySummaryFields{
 		ID:             summary.ID,
 		AutomationID:   string(summary.AutomationID),
@@ -146,7 +116,7 @@ func historySummaryBody(summary automations.ActivityItem) AutomationHistorySumma
 		RecordedAt:     summary.RecordedAt,
 		Cause:          admissionCauseBody(summary.Cause),
 	}
-	return historySummaryVariantBody(body, summary, summary.ConditionSummary)
+	return historySummaryVariantBody(body, summary)
 }
 
 // AutomationHistorySummaryBody contains a concrete Run or Skip summary.
@@ -227,92 +197,62 @@ func (EvaluatedSkipHistorySummaryBody) isAutomationHistorySummaryBody() {}
 
 func historySummaryVariantBody(
 	fields AutomationHistorySummaryFields,
-	item automations.ActivityItem,
-	condition automations.ConditionDecisionSummary,
+	summary automations.HistorySummary,
 ) AutomationHistorySummaryBody {
-	// Each concrete DTO contains only its own history and Condition fields.
-	var dto AutomationHistorySummaryVariant
-	switch condition := condition.(type) {
+	var unevaluated UnevaluatedConditionSummaryFields
+	var evaluated *EvaluatedConditionSummaryFields
+	switch condition := summary.ConditionSummary.(type) {
 	case automations.NotConfiguredSummary:
-		dto = unevaluatedHistorySummaryBody(
-			fields,
-			item,
-			UnevaluatedConditionSummaryFields{ConditionMode: "not_configured"},
-		)
+		unevaluated.ConditionMode = "not_configured"
 	case automations.NotEvaluatedSummary:
-		dto = unevaluatedHistorySummaryBody(
-			fields,
-			item,
-			UnevaluatedConditionSummaryFields{ConditionMode: "not_evaluated"},
-		)
+		unevaluated.ConditionMode = "not_evaluated"
 	case automations.BypassedSummary:
-		dto = unevaluatedHistorySummaryBody(
-			fields,
-			item,
-			UnevaluatedConditionSummaryFields{ConditionMode: "bypassed", BypassRequested: true},
-		)
+		unevaluated = UnevaluatedConditionSummaryFields{ConditionMode: "bypassed", BypassRequested: true}
 	case automations.EvaluatedSummary:
-		dto = evaluatedHistorySummaryBody(fields, item, EvaluatedConditionSummaryFields{
+		evaluated = &EvaluatedConditionSummaryFields{
 			ConditionMode: "evaluated", ConditionResult: string(condition.Result),
-		})
+		}
 	default:
 		panic("invalid retained Condition summary")
 	}
+
+	var dto AutomationHistorySummaryVariant
+	switch history := summary.Body.(type) {
+	case automations.RunHistorySummary:
+		run := RunHistorySummaryFields{
+			AutomationHistorySummaryFields: fields,
+			Kind:                           string(automations.HistoryRun),
+			Status:                         string(history.Status),
+			StartedAt:                      history.StartedAt,
+			CompletedAt:                    history.CompletedAt,
+			Context:                        (*string)(history.Context),
+		}
+		if evaluated != nil {
+			dto = EvaluatedRunHistorySummaryBody{
+				RunHistorySummaryFields: run, EvaluatedConditionSummaryFields: *evaluated,
+			}
+		} else {
+			dto = UnevaluatedRunHistorySummaryBody{
+				RunHistorySummaryFields: run, UnevaluatedConditionSummaryFields: unevaluated,
+			}
+		}
+	case automations.SkipHistorySummary:
+		skip := SkipHistorySummaryFields{
+			AutomationHistorySummaryFields: fields,
+			Kind:                           string(automations.HistorySkip),
+			Reason:                         string(history.Reason),
+		}
+		if evaluated != nil {
+			dto = EvaluatedSkipHistorySummaryBody{
+				SkipHistorySummaryFields: skip, EvaluatedConditionSummaryFields: *evaluated,
+			}
+		} else {
+			dto = UnevaluatedSkipHistorySummaryBody{
+				SkipHistorySummaryFields: skip, UnevaluatedConditionSummaryFields: unevaluated,
+			}
+		}
+	default:
+		panic("invalid retained history summary")
+	}
 	return AutomationHistorySummaryBody{Variant: dto}
-}
-
-func unevaluatedHistorySummaryBody(
-	fields AutomationHistorySummaryFields,
-	item automations.ActivityItem,
-	condition UnevaluatedConditionSummaryFields,
-) AutomationHistorySummaryVariant {
-	switch history := item.Body.(type) {
-	case automations.RunHistorySummary:
-		return UnevaluatedRunHistorySummaryBody{
-			AutomationHistorySummaryFields:    fields,
-			Kind:                              string(automations.HistoryRun),
-			Status:                            string(history.Status),
-			StartedAt:                         item.StartedAt,
-			CompletedAt:                       item.CompletedAt,
-			Context:                           (*string)(item.Context),
-			UnevaluatedConditionSummaryFields: condition,
-		}
-	case automations.SkipHistorySummary:
-		return UnevaluatedSkipHistorySummaryBody{
-			AutomationHistorySummaryFields:    fields,
-			Kind:                              string(automations.HistorySkip),
-			Reason:                            string(history.Reason),
-			UnevaluatedConditionSummaryFields: condition,
-		}
-	default:
-		panic("invalid retained history summary")
-	}
-}
-
-func evaluatedHistorySummaryBody(
-	fields AutomationHistorySummaryFields,
-	item automations.ActivityItem,
-	condition EvaluatedConditionSummaryFields,
-) AutomationHistorySummaryVariant {
-	switch history := item.Body.(type) {
-	case automations.RunHistorySummary:
-		return EvaluatedRunHistorySummaryBody{
-			AutomationHistorySummaryFields:  fields,
-			Kind:                            string(automations.HistoryRun),
-			Status:                          string(history.Status),
-			StartedAt:                       item.StartedAt,
-			CompletedAt:                     item.CompletedAt,
-			Context:                         (*string)(item.Context),
-			EvaluatedConditionSummaryFields: condition,
-		}
-	case automations.SkipHistorySummary:
-		return EvaluatedSkipHistorySummaryBody{
-			AutomationHistorySummaryFields:  fields,
-			Kind:                            string(automations.HistorySkip),
-			Reason:                          string(history.Reason),
-			EvaluatedConditionSummaryFields: condition,
-		}
-	default:
-		panic("invalid retained history summary")
-	}
 }

@@ -561,13 +561,13 @@ func (stub *recordingAutomations) GetHistoryEntry(
 func (stub *recordingAutomations) ListHistory(
 	_ context.Context,
 	params automations.ListHistoryParams,
-) (automations.Page[automations.HistorySummary], error) {
+) (automations.HistoryPage, error) {
 	stub.callCount++
 	stub.historyQueries = append(stub.historyQueries, params)
 	if stub.historyErr != nil {
-		return automations.Page[automations.HistorySummary]{}, stub.historyErr
+		return automations.HistoryPage{}, stub.historyErr
 	}
-	return automations.Page[automations.HistorySummary]{}, nil
+	return automations.HistoryPage{}, nil
 }
 
 var _ automationsapi.Automations = (*recordingAutomations)(nil)

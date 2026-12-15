@@ -7,19 +7,15 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/automations/sqlite/dbsqlc"
 )
 
-// ListActivity reads the page, first-page totals and execution facts from one snapshot.
-func (repo *AutomationRepository) ListActivity(
+// listActivity reads the page, first-page totals and execution facts from one snapshot.
+func (repo *AutomationRepository) listActivity(
 	ctx context.Context,
-	params automations.ActivityParams,
-) (automations.ActivityPage, error) {
-	params, err := automations.NormalizeActivityParams(params)
-	if err != nil {
-		return automations.ActivityPage{}, err
-	}
-	var page automations.ActivityPage
+	params automations.ListHistoryParams,
+) (automations.HistoryPage, error) {
+	var page automations.HistoryPage
 	var rows []dbsqlc.ListActivityFirstPageRow
 	var evidence map[string]dbsqlc.ListActivityExecutionEvidenceRow
-	err = repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
+	err := repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
 		var readErr error
 		rows, readErr = activityRows(ctx, queries, params)
 		if readErr != nil {
@@ -42,13 +38,13 @@ func (repo *AutomationRepository) ListActivity(
 		return readErr
 	})
 	if err != nil {
-		return automations.ActivityPage{}, err
+		return automations.HistoryPage{}, err
 	}
-	page.Items = make([]automations.ActivityItem, len(rows))
+	page.Items = make([]automations.HistorySummary, len(rows))
 	for i, row := range rows {
-		page.Items[i], err = activityItemFromRow(row, evidence[row.ID])
+		page.Items[i], err = activitySummaryFromRow(row, evidence[row.ID])
 		if err != nil {
-			return automations.ActivityPage{}, err
+			return automations.HistoryPage{}, err
 		}
 	}
 	return page, nil
@@ -57,7 +53,7 @@ func (repo *AutomationRepository) ListActivity(
 func activityRows(
 	ctx context.Context,
 	queries *dbsqlc.Queries,
-	params automations.ActivityParams,
+	params automations.ListHistoryParams,
 ) ([]dbsqlc.ListActivityFirstPageRow, error) {
 	if params.BeforeID == nil {
 		return queries.ListActivityFirstPage(ctx, dbsqlc.ListActivityFirstPageParams{

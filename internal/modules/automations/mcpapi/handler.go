@@ -27,7 +27,7 @@ type Automations interface {
 	ListHistory(
 		context.Context,
 		automations.ListHistoryParams,
-	) (automations.Page[automations.HistorySummary], error)
+	) (automations.HistoryPage, error)
 }
 
 // handler owns the Automation MCP operations.

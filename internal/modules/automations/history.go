@@ -32,45 +32,38 @@ func (service *Service) GetHistoryEntry(
 func (service *Service) ListHistory(
 	ctx context.Context,
 	params ListHistoryParams,
-) (Page[HistorySummary], error) {
-	if _, err := ParseAutomationID(string(params.AutomationID)); err != nil {
-		return Page[HistorySummary]{}, err
+) (HistoryPage, error) {
+	params, err := NormalizeListHistoryParams(params)
+	if err != nil {
+		return HistoryPage{}, err
 	}
 	return service.repository.ListHistory(ctx, params)
 }
 
-// ListActivity pages matching Runs and Skips newest first for one Automation.
-func (service *Service) ListActivity(ctx context.Context, params ActivityParams) (ActivityPage, error) {
-	params, err := NormalizeActivityParams(params)
-	if err != nil {
-		return ActivityPage{}, err
-	}
-	return service.repository.ListActivity(ctx, params)
-}
-
-// NormalizeActivityParams validates a filtered history read and resolves its page size.
-func NormalizeActivityParams(params ActivityParams) (ActivityParams, error) {
+// NormalizeListHistoryParams validates a history read and resolves its page size.
+func NormalizeListHistoryParams(params ListHistoryParams) (ListHistoryParams, error) {
 	if _, err := ParseAutomationID(string(params.AutomationID)); err != nil {
-		return ActivityParams{}, err
+		return ListHistoryParams{}, err
 	}
 	switch params.Filter {
-	case ActivityFilterAll,
+	case "",
+		ActivityFilterAll,
 		ActivityFilterProblems,
 		ActivityFilterCompleted,
 		ActivityFilterSkipped,
 		ActivityFilterRunning:
 	default:
-		return ActivityParams{}, fmt.Errorf("%w: invalid activity filter", ErrInvalidAutomation)
+		return ListHistoryParams{}, fmt.Errorf("%w: invalid activity filter", ErrInvalidAutomation)
 	}
 	limit, err := PageLimit(params.Limit)
 	if err != nil {
-		return ActivityParams{}, err
+		return ListHistoryParams{}, err
 	}
 	if (params.BeforeRecordedAt == nil) != (params.BeforeID == nil) {
-		return ActivityParams{}, fmt.Errorf("%w: history cursor requires a time and an ID", ErrInvalidAutomation)
+		return ListHistoryParams{}, fmt.Errorf("%w: history cursor requires a time and an ID", ErrInvalidAutomation)
 	}
-	if params.BeforeID != nil && (params.BeforeRecordedAt.IsZero() || *params.BeforeID == "") {
-		return ActivityParams{}, fmt.Errorf("%w: invalid history cursor", ErrInvalidAutomation)
+	if params.Filter != "" && params.BeforeID != nil && (params.BeforeRecordedAt.IsZero() || *params.BeforeID == "") {
+		return ListHistoryParams{}, fmt.Errorf("%w: invalid history cursor", ErrInvalidAutomation)
 	}
 	params.Limit = limit
 	return params, nil

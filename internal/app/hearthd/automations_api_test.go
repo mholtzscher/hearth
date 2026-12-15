@@ -76,15 +76,8 @@ func (*stubAutomations) GetHistoryEntry(
 func (*stubAutomations) ListHistory(
 	context.Context,
 	automations.ListHistoryParams,
-) (automations.Page[automations.HistorySummary], error) {
+) (automations.HistoryPage, error) {
 	panic("unexpected ListHistory call")
-}
-
-func (*stubAutomations) ListActivity(
-	context.Context,
-	automations.ActivityParams,
-) (automations.ActivityPage, error) {
-	panic("unexpected ListActivity call")
 }
 
 func (stub *stubAutomations) AdmissionOpen() bool {

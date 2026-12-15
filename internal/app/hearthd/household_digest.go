@@ -42,7 +42,7 @@ type digestAutomationReads interface {
 	ListHistory(
 		ctx context.Context,
 		params automations.ListHistoryParams,
-	) (automations.Page[automations.HistorySummary], error)
+	) (automations.HistoryPage, error)
 }
 
 // householdDigestReader implements agent.HouseholdDigestReader over Devices

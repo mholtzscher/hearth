@@ -11,22 +11,22 @@ import (
 
 const activityAutomationID = "aut_01980000-0000-7000-8000-000000000001"
 
-type activityReader struct {
+type historyReader struct {
 	automations.Repository
 
-	reads []automations.ActivityParams
+	reads []automations.ListHistoryParams
 	err   error
 }
 
-func (reader *activityReader) ListActivity(
-	_ context.Context, params automations.ActivityParams,
-) (automations.ActivityPage, error) {
+func (reader *historyReader) ListHistory(
+	_ context.Context, params automations.ListHistoryParams,
+) (automations.HistoryPage, error) {
 	reader.reads = append(reader.reads, params)
-	return automations.ActivityPage{}, reader.err
+	return automations.HistoryPage{}, reader.err
 }
 
 // Invalid filters and incomplete cursors must never fall back to an unfiltered first page.
-func TestListActivityRejectsInvalidReadsBeforeStorage(t *testing.T) {
+func TestListHistoryRejectsInvalidReadsBeforeStorage(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
 	id := "arn_01980000-0000-7000-8000-000000000002"
@@ -39,7 +39,10 @@ func TestListActivityRejectsInvalidReadsBeforeStorage(t *testing.T) {
 		id     *string
 	}{
 		{name: "invalid automation", scope: "bad", filter: "all"},
-		{name: "missing filter", scope: activityAutomationID},
+		{name: "plain invalid automation", scope: "bad"},
+		{name: "plain negative limit", scope: activityAutomationID, limit: -1},
+		{name: "plain missing time", scope: activityAutomationID, id: &id},
+		{name: "plain missing ID", scope: activityAutomationID, before: &at},
 		{name: "unknown filter", scope: activityAutomationID, filter: "failed"},
 		{name: "negative limit", scope: activityAutomationID, filter: "all", limit: -1},
 		{name: "oversized limit", scope: activityAutomationID, filter: "all", limit: 201},
@@ -51,9 +54,9 @@ func TestListActivityRejectsInvalidReadsBeforeStorage(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			reader := &activityReader{}
+			reader := &historyReader{}
 			service := automations.NewService(reader, nil, automations.Dependencies{})
-			_, err := service.ListActivity(t.Context(), automations.ActivityParams{
+			_, err := service.ListHistory(t.Context(), automations.ListHistoryParams{
 				AutomationID:     test.scope,
 				Limit:            test.limit,
 				BeforeRecordedAt: test.before,
@@ -68,7 +71,7 @@ func TestListActivityRejectsInvalidReadsBeforeStorage(t *testing.T) {
 }
 
 // The service resolves omitted limits without losing the selected filter or keyset.
-func TestListActivityScopesReadsAndPreservesStorageErrors(t *testing.T) {
+func TestListHistoryScopesReadsAndPreservesStorageErrors(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
 	id := "ask_01980000-0000-7000-8000-000000000002"
@@ -79,6 +82,9 @@ func TestListActivityScopesReadsAndPreservesStorageErrors(t *testing.T) {
 		before    *time.Time
 		id        *string
 	}{
+		{wantLimit: 50},
+		// Plain history accepts any paired keyset position, including zero values.
+		{limit: 1, wantLimit: 1, before: new(time.Time), id: new(string)},
 		{filter: "all", wantLimit: 50},
 		{filter: "problems", limit: 200, wantLimit: 200, before: &at, id: &id},
 		{filter: "completed", limit: 1, wantLimit: 1},
@@ -86,18 +92,25 @@ func TestListActivityScopesReadsAndPreservesStorageErrors(t *testing.T) {
 		{filter: "running", wantLimit: 50},
 	}
 	for _, test := range tests {
-		t.Run(string(test.filter), func(t *testing.T) {
+		name := string(test.filter)
+		if name == "" {
+			name = "plain"
+			if test.before != nil {
+				name = "plain continuation"
+			}
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			reader := &activityReader{err: errors.New("history unavailable")}
+			reader := &historyReader{err: errors.New("history unavailable")}
 			service := automations.NewService(reader, nil, automations.Dependencies{})
-			params := automations.ActivityParams{
+			params := automations.ListHistoryParams{
 				AutomationID:     activityAutomationID,
 				Limit:            test.limit,
 				BeforeRecordedAt: test.before,
 				BeforeID:         test.id,
 				Filter:           test.filter,
 			}
-			_, err := service.ListActivity(t.Context(), params)
+			_, err := service.ListHistory(t.Context(), params)
 			if !errors.Is(err, reader.err) {
 				t.Fatalf("error = %v, want %v", err, reader.err)
 			}

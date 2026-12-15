@@ -24,11 +24,7 @@ type Automations interface {
 	DeleteAutomation(context.Context, automations.AutomationID, int64) error
 	StartManualRun(context.Context, automations.ManualRunInput) (automations.Run, error)
 	GetHistoryEntry(context.Context, automations.AutomationID, string) (automations.HistoryEntry, error)
-	ListHistory(
-		context.Context,
-		automations.ListHistoryParams,
-	) (automations.Page[automations.HistorySummary], error)
-	ListActivity(context.Context, automations.ActivityParams) (automations.ActivityPage, error)
+	ListHistory(context.Context, automations.ListHistoryParams) (automations.HistoryPage, error)
 }
 
 // handler owns the automation HTTP operations.

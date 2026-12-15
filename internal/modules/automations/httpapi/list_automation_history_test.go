@@ -23,25 +23,15 @@ const (
 type historyReader struct {
 	automationsapi.Automations
 
-	plain    []automations.ListHistoryParams
-	activity []automations.ActivityParams
-	page     automations.ActivityPage
-	err      error
+	calls []automations.ListHistoryParams
+	page  automations.HistoryPage
+	err   error
 }
 
 func (reader *historyReader) ListHistory(
 	_ context.Context, params automations.ListHistoryParams,
-) (automations.Page[automations.HistorySummary], error) {
-	reader.plain = append(reader.plain, params)
-	return automations.Page[automations.HistorySummary]{
-		Items: []automations.HistorySummary{reader.page.Items[0].HistorySummary},
-	}, nil
-}
-
-func (reader *historyReader) ListActivity(
-	_ context.Context, params automations.ActivityParams,
-) (automations.ActivityPage, error) {
-	reader.activity = append(reader.activity, params)
+) (automations.HistoryPage, error) {
+	reader.calls = append(reader.calls, params)
 	return reader.page, reader.err
 }
 
@@ -59,18 +49,8 @@ func TestHistoryActivityOptIn(t *testing.T) {
 	skip.ID = "skip"
 	skip.Body = automations.SkipHistorySummary{Reason: "automation_busy"}
 	skip.ConditionSummary = automations.NotEvaluatedSummary{}
-	reader := &historyReader{page: automations.ActivityPage{
-		Page: automations.Page[automations.ActivityItem]{
-			Items: []automations.ActivityItem{
-				{
-					HistorySummary: run, StartedAt: &start, CompletedAt: &end,
-					Context: new(automations.ActivityContextCommandFailed),
-				},
-				{HistorySummary: skip},
-			},
-			HasMore: true,
-		},
-		Counts: &automations.ActivityCounts{All: 3, Problems: 2, Skipped: 1, Running: 1},
+	reader := &historyReader{page: automations.HistoryPage{
+		Page: automations.Page[automations.HistorySummary]{Items: []automations.HistorySummary{run}},
 	}}
 	client := newHTTPScenario(t, reader)
 	document := runtimeOpenAPIMap(t, client.api)
@@ -85,14 +65,22 @@ func TestHistoryActivityOptIn(t *testing.T) {
 		return body
 	}
 	plain := get("?limit=1")
-	want := []automations.ListHistoryParams{{AutomationID: historyAutomation, Limit: 1}}
-	if !reflect.DeepEqual(reader.plain, want) || len(reader.activity) != 0 {
-		t.Fatalf("plain calls = %+v, activity = %+v", reader.plain, reader.activity)
-	}
+	plainParams := automations.ListHistoryParams{AutomationID: historyAutomation, Limit: 1}
 	const shared = `"automation_id":"` + historyAutomation + `","automation_name":"Lights","revision":2,"recorded_at":"2026-12-01T10:00:00Z","cause":{"kind":"manual"}`
 	const failed = shared + `,"id":"run","kind":"run","status":"failed","condition_mode":"evaluated","condition_result":"true","bypass_requested":false`
 	assertHistoryJSON(t, plain, `{"items":[{`+failed+`}]}`)
 
+	run.Body = automations.RunHistorySummary{
+		Status: automations.RunFailed, StartedAt: &start, CompletedAt: &end,
+		Context: new(automations.ActivityContextCommandFailed),
+	}
+	reader.page = automations.HistoryPage{
+		Page: automations.Page[automations.HistorySummary]{
+			Items:   []automations.HistorySummary{run, skip},
+			HasMore: true,
+		},
+		Counts: &automations.ActivityCounts{All: 3, Problems: 2, Skipped: 1, Running: 1},
+	}
 	first := get("?filter=all&limit=2")
 	cursor, err := apicursor.EncodeHistory(historyAutomation, start, skip.ID)
 	if err != nil {
@@ -102,16 +90,15 @@ func TestHistoryActivityOptIn(t *testing.T) {
 		"started_at":"2026-12-01T10:00:00Z","completed_at":"2026-12-01T10:00:02Z","context":"command_failed"},
 		{`+shared+`,"id":"skip","kind":"skip","reason":"automation_busy","condition_mode":"not_evaluated","bypass_requested":false}],
 		"counts":{"all":3,"problems":2,"completed":0,"skipped":1,"running":1},"next_cursor":"`+cursor+`"}`)
-	reader.page = automations.ActivityPage{}
+	reader.page = automations.HistoryPage{}
 	assertHistoryJSON(t, get("?filter=all&limit=2&cursor="+cursor), `{"items":[]}`)
-	params := automations.ListHistoryParams{AutomationID: historyAutomation, Limit: 2}
+	params := automations.ListHistoryParams{
+		AutomationID: historyAutomation, Limit: 2, Filter: automations.ActivityFilterAll,
+	}
 	continueParams := params
 	continueParams.BeforeRecordedAt, continueParams.BeforeID = &start, &skip.ID
-	if len(reader.plain) != 1 || !reflect.DeepEqual(reader.activity, []automations.ActivityParams{
-		{ListHistoryParams: params, Filter: automations.ActivityFilterAll},
-		{ListHistoryParams: continueParams, Filter: automations.ActivityFilterAll},
-	}) {
-		t.Fatalf("unexpected history calls: plain=%+v activity=%+v", reader.plain, reader.activity)
+	if !reflect.DeepEqual(reader.calls, []automations.ListHistoryParams{plainParams, params, continueParams}) {
+		t.Fatalf("unexpected history calls: %+v", reader.calls)
 	}
 
 	items := first["items"].([]any)
@@ -128,14 +115,14 @@ func TestHistoryActivityOptIn(t *testing.T) {
 
 func TestHistoryEmptyActivityFilters(t *testing.T) {
 	t.Parallel()
-	reader := &historyReader{page: automations.ActivityPage{Counts: &automations.ActivityCounts{}}}
+	reader := &historyReader{page: automations.HistoryPage{Counts: &automations.ActivityCounts{}}}
 	client := newHTTPScenario(t, reader)
 	for i, filter := range []string{"problems", "running", "completed", "skipped"} {
 		body := restJSON(t, client.router, historyPath+"?filter="+filter)
 		assertHistoryJSON(t, body, `{"items":[],"counts":{"all":0,"problems":0,"completed":0,"skipped":0,"running":0}}`)
-		if len(reader.activity) != i+1 || string(reader.activity[i].Filter) != filter ||
-			reader.activity[i].Limit != 50 {
-			t.Fatalf("filter %s: %+v", filter, reader.activity)
+		if len(reader.calls) != i+1 || string(reader.calls[i].Filter) != filter ||
+			reader.calls[i].Limit != 50 {
+			t.Fatalf("filter %s: %+v", filter, reader.calls)
 		}
 	}
 }
@@ -175,8 +162,8 @@ func TestHistoryActivityProblems(t *testing.T) {
 		delete(problem, "$schema")
 		assertHistoryJSON(t, problem, test.want)
 	}
-	if len(reader.activity) != 1 || reader.activity[0].Filter != automations.ActivityFilterProblems {
-		t.Fatalf("unexpected activity calls: %+v", reader.activity)
+	if len(reader.calls) != 1 || reader.calls[0].Filter != automations.ActivityFilterProblems {
+		t.Fatalf("unexpected history calls: %+v", reader.calls)
 	}
 }
 

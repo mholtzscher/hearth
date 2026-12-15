@@ -53,8 +53,8 @@ func (*definitionTestRepository) GetHistoryEntry(
 
 func (*definitionTestRepository) ListHistory(
 	context.Context, automations.ListHistoryParams,
-) (automations.Page[automations.HistorySummary], error) {
-	return automations.Page[automations.HistorySummary]{}, errRuntimePersistenceUnavailable
+) (automations.HistoryPage, error) {
+	return automations.HistoryPage{}, errRuntimePersistenceUnavailable
 }
 
 func (*definitionTestRepository) InterruptActiveRuns(context.Context, time.Time, string) error {

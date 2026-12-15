@@ -84,26 +84,29 @@ func benchmarkActivityPage(
 	if filter == automations.ActivityFilterProblems {
 		stride = failureStride
 	}
-	list, wantID := historyBenchmarkPage(parent, limit, after, stride)
-	params := automations.ActivityParams{ListHistoryParams: list, Filter: filter}
-	sample, sampleErr := repository.ListActivity(b.Context(), params)
+	params, wantID := historyBenchmarkPage(parent, limit, after, stride)
+	params.Filter = filter
+	sample, sampleErr := repository.ListHistory(b.Context(), params)
 	if sampleErr != nil {
 		b.Fatal(sampleErr)
 	}
 	var ids []string
 	for _, item := range sample.Items {
-		if item.Context != nil {
+		if run, ok := item.Body.(automations.RunHistorySummary); ok && run.Context != nil {
 			ids = append(ids, item.ID)
 		}
 	}
 	payload := activityListingPayload(b, database, params, ids)
 	b.ReportAllocs()
 	for b.Loop() {
-		page, err := repository.ListActivity(b.Context(), params)
+		page, err := repository.ListHistory(b.Context(), params)
 		if err != nil || len(page.Items) != limit || !page.HasMore || page.Items[0].ID != wantID ||
-			(page.Counts == nil) != after ||
-			(filter == automations.ActivityFilterProblems && page.Items[0].Context == nil) {
+			(page.Counts == nil) != after {
 			b.Fatalf("activity = %d items, more=%t, %v", len(page.Items), page.HasMore, err)
+		}
+		if run, ok := page.Items[0].Body.(automations.RunHistorySummary); !ok ||
+			(filter == automations.ActivityFilterProblems && run.Context == nil) {
+			b.Fatalf("unexpected activity summary: %+v", page.Items[0].Body)
 		}
 	}
 	b.ReportMetric(float64(payload), "db_payload_B/op")
@@ -203,7 +206,7 @@ func (capture *historyQueryCapture) QueryRowContext(ctx context.Context, query s
 func activityListingPayload(
 	b *testing.B,
 	database *sql.DB,
-	params automations.ActivityParams,
+	params automations.ListHistoryParams,
 	ids []string,
 ) int {
 	b.Helper()
