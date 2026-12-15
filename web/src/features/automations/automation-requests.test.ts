@@ -7,7 +7,7 @@ import {
 } from "../../api/automation-json";
 import { ReadFailure, setBaseUrl } from "../../api/client";
 import { HearthQueryProvider } from "../../api/query-provider";
-import type { ActivityFilter, Automation } from "../../api/types";
+import type { Automation } from "../../api/types";
 import {
   AUTOMATION_ID,
   automationFixture,
@@ -131,40 +131,6 @@ describe("Automation requests", () => {
     completed_at: "2026-05-01T10:00:02Z",
     context: "command_failed",
   };
-
-  it("keeps plain history and each Activity filter in separate queries", async () => {
-    const fetch = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(Response.json({ items: [] }))
-      .mockResolvedValueOnce(Response.json({ items: [failed], counts }))
-      .mockResolvedValueOnce(Response.json({ items: [], counts }));
-    const { result, rerender } = renderHook(
-      (filter: ActivityFilter | undefined) =>
-        useAutomationHistoryPage({
-          automationId: AUTOMATION_ID,
-          cursor: undefined,
-          filter,
-          nonce: 0,
-        }),
-      { initialProps: undefined, wrapper: HearthQueryProvider }
-    );
-    await waitFor(() => expect(result.current.data?.items).toStrictEqual([]));
-    rerender("all");
-    await waitFor(() =>
-      expect(result.current.data).toStrictEqual({ items: [failed], counts })
-    );
-    rerender("running");
-    expect(result.current.data).toBeNull();
-    await waitFor(() =>
-      expect(result.current.data).toStrictEqual({ items: [], counts })
-    );
-    const path = `/v1/automations/${AUTOMATION_ID}/history?limit=50`;
-    expect(fetch.mock.calls.map(([url]) => url)).toStrictEqual([
-      path,
-      `${path}&filter=all`,
-      `${path}&filter=running`,
-    ]);
-  });
 
   it("continues a filtered page without requiring counts again", async () => {
     const fetch = vi

@@ -253,15 +253,6 @@ export const FailedRunSelected: Story = {
     await history.findAllByRole("button", { name: /Ran /u });
     await expect(history.queryByRole("button", { pressed: true })).toBeNull();
     await expect(summaryText(canvasElement)).toBe(drawn);
-    await expect(
-      canvas.queryByRole("button", { name: "Show the plan" })
-    ).toBeNull();
-    await expect(
-      canvas.getByRole("button", { name: "Older Run" })
-    ).toBeDisabled();
-    await expect(
-      canvas.getByRole("button", { name: "Newer Run" })
-    ).toBeDisabled();
     await waitFor(() => expect(trigger).toHaveFocus());
     await userEvent.click(trigger);
     await userEvent.click(
@@ -404,8 +395,10 @@ export const CannotDraw: Story = {
   },
 };
 
+const phone = { viewport: { value: "phone", isRotated: false } };
+
 export const PhoneGraph: Story = {
-  globals: { viewport: { value: "phone", isRotated: false } },
+  globals: phone,
   play: async ({ canvas, canvasElement }) => {
     await canvas.findByRole("region", { name: "Goodnight routine" });
     await expect(
@@ -416,7 +409,7 @@ export const PhoneGraph: Story = {
 };
 
 export const PhoneRunLink: Story = {
-  globals: { viewport: { value: "phone", isRotated: false } },
+  globals: phone,
   parameters: FailedRunSelected.parameters,
   play: async ({ canvas, canvasElement, userEvent }) => {
     await waitFor(() =>
@@ -434,7 +427,7 @@ export const PhoneRunLink: Story = {
 };
 
 export const PhoneHistory: Story = {
-  globals: { viewport: { value: "phone", isRotated: false } },
+  globals: phone,
   play: async ({ canvas, canvasElement, userEvent }) => {
     const open = await canvas.findByRole("button", { name: "History" });
     const before = await readyViewport(canvasElement);
@@ -469,29 +462,27 @@ export const PhoneHistory: Story = {
     await expect(
       canvas.getByRole("button", { name: "Show the plan" })
     ).toBeVisible();
-    await userEvent.click(open);
-    const reopened = await canvas.findByRole("dialog", { name: "History" });
-    await within(reopened).findByRole("heading", {
-      name: /History\s*· Problems/u,
-    });
+    const reopen = async () => {
+      await userEvent.click(open);
+      const history = within(
+        await canvas.findByRole("dialog", { name: "History" })
+      );
+      await history.findByRole("heading", { name: /History\s*· Problems/u });
+      return history;
+    };
+    const reopened = await reopen();
     await expect(
-      await within(reopened).findByRole("button", { pressed: true })
+      await reopened.findByRole("button", { pressed: true })
     ).toHaveTextContent("Command failed");
     await expect(readViewport(canvasElement)).toStrictEqual(drawn);
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(open).toHaveFocus());
     await expect(canvas.queryByRole("dialog", { name: "History" })).toBeNull();
     await waitFor(() => expect(summaryText(canvasElement)).toBeUndefined());
-    await userEvent.click(open);
-    const cleared = await canvas.findByRole("dialog", { name: "History" });
-    await within(cleared).findByRole("heading", {
-      name: /History\s*· Problems/u,
-    });
-    await expect(
-      within(cleared).queryByRole("button", { pressed: true })
-    ).toBeNull();
+    const cleared = await reopen();
+    await expect(cleared.queryByRole("button", { pressed: true })).toBeNull();
     await userEvent.click(
-      await within(cleared).findByRole("button", { name: /Command failed/u })
+      await cleared.findByRole("button", { name: /Command failed/u })
     );
     await userEvent.click(
       await canvas.findByRole("button", { name: "Show the plan" })

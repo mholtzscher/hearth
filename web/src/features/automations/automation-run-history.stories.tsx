@@ -173,15 +173,7 @@ export const PorchBusyNights: Story = {
 
 /** A busy night expanded in place, then collapsed; focus stays on the control. */
 export const PorchNightExpanded: Story = {
-  args: {
-    summaries: porchNights,
-    counts: {
-      ...emptyCounts,
-      all: porchNights.length,
-      completed: porchNights.length - 1,
-      problems: 1,
-    },
-  },
+  args: PorchBusyNights.args,
   play: async ({ canvas, canvasElement }) => {
     await rowsReady(canvasElement);
     const before = canvasElement.querySelectorAll(
@@ -312,39 +304,26 @@ export const ProblemsFilter: Story = {
   },
 };
 
-const measure = (row: HTMLElement) => {
-  const { x, y, width, height } = row.getBoundingClientRect();
-  return {
-    x,
-    y,
-    width,
-    height,
-    text: row.textContent,
-    icon: row.querySelector("svg")?.innerHTML,
-  };
-};
-
 export const StableRows: Story = {
   args: {
     summaries: porchNights.slice(3, 5),
     counts: { ...emptyCounts, all: 2, completed: 2 },
   },
-  play: async ({ canvasElement }) => {
+  play: async ({ args, canvasElement }) => {
     await rowsReady(canvasElement);
-    const [first, second] = [
-      ...canvasElement.querySelectorAll<HTMLElement>(
-        "[data-entry-id] > button"
-      ),
-    ];
-    const before = [measure(first), measure(second)];
+    const rows = args.summaries.map(({ id }) => rowOf(canvasElement, id));
+    const [first] = rows;
+    const bounds = () =>
+      rows.map((row) => row.getBoundingClientRect().toJSON());
+    const before = bounds();
     await expect(before.map((row) => row.height)).toEqual([53, 53]);
     await expect(before[1].y - before[0].y).toBe(53);
     await userEvent.click(first);
     await expect(first).toHaveAttribute("aria-pressed", "true");
-    await expect([measure(first), measure(second)]).toEqual(before);
+    await expect(bounds()).toEqual(before);
     await userEvent.keyboard("{Enter}");
     await expect(first).toHaveAttribute("aria-pressed", "false");
-    await expect([measure(first), measure(second)]).toEqual(before);
+    await expect(bounds()).toEqual(before);
   },
 };
 
@@ -368,8 +347,7 @@ export const RefreshFailed: Story = {
 /** Pressing the selected row again clears the selection. */
 export const SelectedRow: Story = {
   args: {
-    summaries: goodnightWeek,
-    counts: goodnightCounts,
+    ...Goodnight.args,
     selectedId: lockFailedId,
   },
   play: async ({ args, canvasElement }) => {
@@ -410,9 +388,7 @@ export const PagingHasMore: Story = {
 
 export const PagingLoadingMore: Story = {
   args: {
-    summaries: goodnightWeek.slice(0, 4),
-    counts: goodnightCounts,
-    hasMore: true,
+    ...PagingHasMore.args,
     loadingMore: true,
   },
   play: async ({ canvas, canvasElement }) => {
@@ -426,9 +402,7 @@ export const PagingLoadingMore: Story = {
 /** An earlier page failed: the loaded rows stay, and the notice retries in place. */
 export const PagingLoadMoreFailed: Story = {
   args: {
-    summaries: goodnightWeek.slice(0, 4),
-    counts: goodnightCounts,
-    hasMore: true,
+    ...PagingHasMore.args,
     loadMoreFailed: true,
   },
   play: async ({ args, canvas, canvasElement }) => {
@@ -507,7 +481,7 @@ export const LoadFailed: Story = {
 };
 
 export const GoodnightPhone: Story = {
-  args: { summaries: goodnightWeek, counts: goodnightCounts },
+  args: Goodnight.args,
   globals: phone,
   play: async ({ canvasElement }) => {
     await rowsReady(canvasElement);

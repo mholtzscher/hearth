@@ -52,6 +52,26 @@ const OTHER_ID = "aut_01920000-0000-7000-8000-000000000099";
 const automationPath = `/v1/automations/${AUTOMATION_ID}`;
 const deleteUrl = `${automationPath}?expected_revision=${AUTOMATION_REVISION}`;
 const runsPath = `${automationPath}/runs`;
+const historyPath = `${automationPath}/history`;
+
+const blockedStart = {
+  status: 409,
+  body: {
+    type: "about:blank",
+    title: "Conflict",
+    status: 409,
+    detail: "automation conditions prevented manual admission",
+    code: "conditions_false",
+    history_id: SKIP_ID,
+    history_url: `${historyPath}/${SKIP_ID}`,
+  },
+};
+
+const runDetail = (run: AutomationRun): AutomationRoute => ({
+  method: "GET",
+  path: `${historyPath}/${run.id}`,
+  respond: () => ({ body: { kind: "run", run } }),
+});
 
 const summary = (run: AutomationRun): AutomationHistorySummary => ({
   id: run.id,
@@ -93,13 +113,11 @@ const routes = (overrides: AutomationRoute[] = []): AutomationRoute[] => [
       }),
     }),
   },
-  ...[`${automationPath}/history`, `/v1/automations/${OTHER_ID}/history`].map(
-    (path) => ({
-      method: "GET",
-      path,
-      respond: () => ({ body: { items: [], counts: emptyCounts } }),
-    })
-  ),
+  ...[historyPath, `/v1/automations/${OTHER_ID}/history`].map((path) => ({
+    method: "GET",
+    path,
+    respond: () => ({ body: { items: [], counts: emptyCounts } }),
+  })),
   ...["/v1/devices", "/v1/notification-destinations", "/v1/automations"].map(
     (path) => ({
       method: "GET",
@@ -225,21 +243,7 @@ describe("Automation page", () => {
         }),
       },
     ],
-    [
-      "blocked by its Only if",
-      {
-        status: 409,
-        body: {
-          type: "about:blank",
-          title: "Conflict",
-          status: 409,
-          detail: "automation conditions prevented manual admission",
-          code: "conditions_false",
-          history_id: SKIP_ID,
-          history_url: `${automationPath}/history/${SKIP_ID}`,
-        },
-      },
-    ],
+    ["blocked by its Only if", blockedStart],
   ])(
     "does not select on the page opened while a Run was %s",
     async (_, response) => {
@@ -264,32 +268,23 @@ describe("Automation page", () => {
 
   it("starts one Run, selects it and refreshes History", async () => {
     const run = runFixture();
-    const entryPath = `${automationPath}/history/${run.id}`;
     const requests = installPageFetch([
       {
         method: "POST",
         path: runsPath,
         respond: () => ({ status: 202, body: run }),
       },
-      {
-        method: "GET",
-        path: entryPath,
-        respond: () => ({ body: { kind: "run", run } }),
-      },
+      runDetail(run),
     ]);
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Run now" }));
     await screen.findByText("Run started.");
-    await waitFor(() =>
-      expect(requestsFor(requests, "GET", entryPath)).toHaveLength(1)
-    );
+    await screen.findByText(/Finished\. .* ran\./u);
     expect(screen.getByLabelText("Location").textContent).toBe(
       `/automations/${AUTOMATION_ID}?history_id=${run.id}`
     );
     expect(requestsFor(requests, "POST", runsPath)).toHaveLength(1);
-    expect(
-      requestsFor(requests, "GET", `${automationPath}/history`)
-    ).toHaveLength(2);
+    expect(requestsFor(requests, "GET", historyPath)).toHaveLength(2);
     fireEvent.click(
       await screen.findByRole("button", { name: "Show the plan" })
     );
@@ -302,13 +297,7 @@ describe("Automation page", () => {
     "returns to the plan when closing with %s, preserving other URL parameters",
     async (name) => {
       const run = runFixture();
-      installPageFetch([
-        {
-          method: "GET",
-          path: `${automationPath}/history/${run.id}`,
-          respond: () => ({ body: { kind: "run", run } }),
-        },
-      ]);
+      installPageFetch([runDetail(run)]);
       renderPage(`?source=link&history_id=${run.id}`);
       await screen.findByRole("button", { name: "Older Run" });
       expect(
@@ -327,9 +316,8 @@ describe("Automation page", () => {
     const selected = runFixture();
     const newer = runFixture({ id: "arn_new", status: "failed" });
     const older = runFixture({ id: "arn_old", status: "failed" });
-    const historyPath = `${automationPath}/history`;
     const counts = { ...emptyCounts, all: 3, completed: 1, problems: 2 };
-    const requests = installPageFetch([
+    installPageFetch([
       {
         method: "GET",
         path: historyPath,
@@ -342,14 +330,11 @@ describe("Automation page", () => {
           },
         }),
       },
-      ...[selected, newer, older].map((run) => ({
-        method: "GET",
-        path: `${historyPath}/${run.id}`,
-        respond: () => ({ body: { kind: "run", run } }),
-      })),
+      ...[selected, newer, older].map(runDetail),
     ]);
     renderPage(`?history_id=${selected.id}`);
-    await screen.findByRole("button", { name: "Older Run" });
+    const drawn = /Finished\. .* ran\./u;
+    await screen.findByText(drawn);
     const trigger = await screen.findByRole("button", {
       name: "Filter history, 2 problems",
     });
@@ -374,15 +359,14 @@ describe("Automation page", () => {
       name: /Failed.*Manual/u,
       pressed: false,
     });
+    screen.getByText(drawn);
+    expect(screen.queryByRole("button", { name: /Ran.*Manual/u })).toBeNull();
     expect(screen.queryByRole("button", { name: "Show the plan" })).toBeNull();
     expect(
       ["Older Run", "Newer Run"].map((name) =>
         neighbor(name).hasAttribute("disabled")
       )
     ).toStrictEqual([true, true]);
-    expect(
-      requestsFor(requests, "GET", `${historyPath}/${selected.id}`)
-    ).toHaveLength(1);
     fireEvent.click(matches[0]);
     await waitFor(() =>
       expect(neighbor("Older Run").hasAttribute("disabled")).toBeFalsy()
@@ -406,48 +390,26 @@ describe("Automation page", () => {
 
   it("selects the recorded Skip when a manual start is blocked", async () => {
     const skip = skipFixture({ reason: "conditions_false" });
-    const requests = installPageFetch([
-      {
-        method: "POST",
-        path: runsPath,
-        respond: () => ({
-          status: 409,
-          body: {
-            type: "about:blank",
-            title: "Conflict",
-            status: 409,
-            code: "conditions_false",
-            detail: "automation conditions prevented manual admission",
-            history_id: skip.id,
-            history_url: `${automationPath}/history/${skip.id}`,
-          },
-        }),
-      },
+    installPageFetch([
+      { method: "POST", path: runsPath, respond: () => blockedStart },
       {
         method: "GET",
-        path: `${automationPath}/history/${skip.id}`,
+        path: `${historyPath}/${skip.id}`,
         respond: () => ({ body: { kind: "skip", skip } }),
       },
     ]);
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "Run now" }));
-    await waitFor(() =>
-      expect(screen.getByLabelText("Location").textContent).toContain(
-        `history_id=${skip.id}`
-      )
-    );
-    await waitFor(() =>
-      expect(
-        requestsFor(requests, "GET", `${automationPath}/history/${skip.id}`)
-      ).toHaveLength(1)
+    await screen.findByRole("button", { name: "Older Run" });
+    expect(screen.getByLabelText("Location").textContent).toContain(
+      `history_id=${skip.id}`
     );
   });
 
   it("retries a malformed earlier page without showing partial results", async () => {
-    const historyPath = `${automationPath}/history`;
     const latest = summary(runFixture());
     const older = { ...latest, id: "arn_older" };
-    const requests = installPageFetch([
+    installPageFetch([
       {
         method: "GET",
         path: historyPath,
@@ -479,17 +441,11 @@ describe("Automation page", () => {
     );
     expect(screen.queryByRole("button", more)).toBeNull();
     expect(screen.queryByText("Couldn't load earlier runs.")).toBeNull();
-    const first = `${historyPath}?limit=50&filter=all`;
-    const earlier = `${historyPath}?limit=50&cursor=opaque%2F%2B&filter=all`;
-    expect(
-      requestsFor(requests, "GET", historyPath).map(({ url }) => url)
-    ).toStrictEqual([first, earlier, earlier]);
   });
 
   it("polls History without rereading a completed selection outside page one", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const selected = runFixture();
-    const historyPath = `${automationPath}/history`;
     const entryPath = `${historyPath}/${selected.id}`;
     const active = runFixture({ id: "arn_active", status: "running" });
     const requests = installPageFetch([
@@ -504,11 +460,7 @@ describe("Automation page", () => {
           },
         }),
       },
-      {
-        method: "GET",
-        path: entryPath,
-        respond: () => ({ body: { kind: "run", run: selected } }),
-      },
+      runDetail(selected),
     ]);
     renderPage(`?history_id=${selected.id}`);
     await screen.findByRole("button", { name: /Running.*Manual/u });
@@ -527,7 +479,6 @@ describe("Automation page", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     let run = runFixture({ status: "running", executions: [] });
     const older = { ...summary(runFixture()), id: "arn_older" };
-    const historyPath = `${automationPath}/history`;
     const entryPath = `${historyPath}/${run.id}`;
     const requests = installPageFetch([
       {

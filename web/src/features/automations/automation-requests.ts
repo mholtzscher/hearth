@@ -325,40 +325,31 @@ export const fetchAutomationHistoryPage = async (
     "Automation history page"
   );
 
-/**
- * One page of history summaries; `nonce` restarts it from Core. A polling
- * interval rereads it while something on it can still change.
- */
+/** The detail view reads a single page at its current cursor. */
 export const useAutomationHistoryPage = ({
   automationId,
   cursor,
-  filter,
   nonce,
-  intervalMs = null,
 }: {
   automationId: string;
   cursor: string | undefined;
-  filter?: ActivityFilter;
   nonce: number;
-  intervalMs?: number | null;
 }) => {
   const version = useBaseUrlVersion();
   const { data, error, isFetching, refetch } = useQuery({
     queryKey: [
       ...automationHistoryKey(version, automationId),
       "summaries",
-      { cursor: cursor ?? null, filter, limit: HISTORY_PAGE_LIMIT, nonce },
+      { cursor: cursor ?? null, limit: HISTORY_PAGE_LIMIT, nonce },
     ],
     queryFn: coreRead((signal) =>
       fetchAutomationHistoryPage(
         automationId,
         cursor,
         HISTORY_PAGE_LIMIT,
-        signal,
-        filter
+        signal
       )
     ),
-    refetchInterval: intervalMs ?? false,
     structuralSharing: false,
   });
   const refresh = useCallback(async () => {

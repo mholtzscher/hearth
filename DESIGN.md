@@ -1024,10 +1024,11 @@ and History opens beside it only when asked for.
   still show that entry. No row is pressed and both arrows are disabled.
   A Run that is no longer kept says so and shows the plan.
 - **Freshness.** While the global **Running** count is positive or the selected
-  Run is in progress, the page refreshes the first page and counts every five
-  seconds. The selected detail refreshes independently of the filter. Older
-  matches stay visible as new entries arrive. Rows that stop matching drop
-  out. Polling stops when no Runs are active.
+  Run is in progress, `useInfiniteQuery` refreshes all loaded pages in order
+  from page one every five seconds. Page one supplies the counts. Existing
+  rows stay visible during refresh. The page count stays fixed, so new entries
+  can push the oldest rows out of view. The selected detail refreshes
+  independently of the filter.
 - **States:** the first load shows still frames; a missing Automation says
   "This Automation no longer exists" with a link to the list; a failed load
   shows only its notice with Try again; a definition this version cannot draw
