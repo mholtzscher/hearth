@@ -7,3 +7,8 @@ import _ "embed"
 //
 //go:embed revisions.json
 var Revisions []byte
+
+// Changes exercises ordered changes against unsaved Automation drafts.
+//
+//go:embed changes.json
+var Changes []byte

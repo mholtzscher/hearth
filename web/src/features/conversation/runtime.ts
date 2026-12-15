@@ -223,7 +223,10 @@ export const pendingArtifactCalls = (
         kind: "view",
       });
     }
-    if (call.name === "present_automation") {
+    if (
+      call.name === "present_automation" ||
+      call.name === "propose_automation_changes"
+    ) {
       pending.set(`automation:${call.id}`, { id: call.id, kind: "automation" });
     }
   }

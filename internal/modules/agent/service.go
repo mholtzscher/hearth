@@ -636,7 +636,7 @@ func (service *Service) runTurn(
 		return fail(turnStageHistory, err)
 	}
 	trace = &turnTrace{service: service, conversationID: conversationID, emit: listener.send}
-	agentRunner, err := service.newAgentRunner(turnCtx, trace, messageInput.ViewContext)
+	agentRunner, err := service.newAgentRunner(turnCtx, trace, messageInput)
 	if err != nil {
 		return fail(turnStageRunner, err)
 	}

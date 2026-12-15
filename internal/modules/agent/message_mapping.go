@@ -47,10 +47,16 @@ func storedMessageFromRow(row dbsqlc.ListMessagesRow) (StoredMessage, error) {
 			stored.Artifacts = []Artifact{viewArtifact(artifact)}
 		}
 	}
-	if message.Role == schema.Tool && message.ToolName == "present_automation" &&
+	if message.Role == schema.Tool && message.ToolName == presentAutomationName &&
 		message.Extra[modeledToolFailureKey] != true {
 		if artifact, err := automations.ReadArtifact([]byte(message.Content)); err == nil {
 			stored.Artifacts = []Artifact{automationArtifact(artifact)}
+		}
+	}
+	if message.Role == schema.Tool && message.ToolName == proposeChangesName &&
+		message.Extra[modeledToolFailureKey] != true {
+		if artifact, err := automations.ParseChangeArtifact([]byte(message.Content)); err == nil {
+			stored.Artifacts = []Artifact{{Changes: &artifact}}
 		}
 	}
 	return stored, nil

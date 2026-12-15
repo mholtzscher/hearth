@@ -35,10 +35,17 @@ const automationProposalVariants = [
     definition_json: definitionJSON,
   }),
 ] as const;
-export const automationContextSchema = z.discriminatedUnion(
-  "mode",
-  automationProposalVariants
-);
+const nodeTarget = z
+  .string()
+  .regex(
+    /^(?:(?:trigger|step):[a-z0-9][a-z0-9_-]{0,62}|branch:[a-z0-9][a-z0-9_-]{0,62}\/[a-z0-9][a-z0-9_-]{0,62})$/u
+  );
+const target = z.union([z.literal("automation"), nodeTarget]);
+const focus = z.array(target).max(16).optional();
+export const automationContextSchema = z.discriminatedUnion("mode", [
+  automationProposalVariants[0].extend({ focus }),
+  automationProposalVariants[1].extend({ focus }),
+]);
 const automationArtifactHeader = {
   kind: z.literal("hearth.automation"),
   artifact_id: z
@@ -58,6 +65,73 @@ export const automationArtifactSchema = z.discriminatedUnion("mode", [
     variant.extend(automationArtifactHeader)
   ),
 ]);
+const at = z.union([
+  z.strictObject({ before: nodeTarget }),
+  z.strictObject({ after: nodeTarget }),
+  z.strictObject({
+    into: z
+      .string()
+      .regex(
+        /^(?:steps|triggers|step:[a-z0-9][a-z0-9_-]{0,62}\/(?:then|else|default|branches)|branch:[a-z0-9][a-z0-9_-]{0,62}\/[a-z0-9][a-z0-9_-]{0,62})$/u
+      ),
+    position: z.enum(["start", "end"]),
+  }),
+]);
+const pointer = z.string().regex(/^(?:\/(?:[^~/]|~[01])*)*$/u);
+const change = z.discriminatedUnion("op", [
+  z.strictObject({ op: z.literal("set"), target, pointer, value: z.json() }),
+  z.strictObject({
+    op: z.literal("remove"),
+    target,
+    pointer: pointer.optional(),
+  }),
+  z.strictObject({ op: z.literal("insert"), at, value: z.json() }),
+  z.strictObject({ op: z.literal("move"), target: nodeTarget, at }),
+]);
+const definitionHash = z.string().regex(/^[0-9a-f]{64}$/u);
+const automationChangesSchema = z.strictObject({
+  ...automationArtifactHeader,
+  kind: z.literal("hearth.automation_changes"),
+  base: z.discriminatedUnion("mode", [
+    z.strictObject({
+      mode: z.literal("create"),
+      definition_sha256: definitionHash,
+    }),
+    z.strictObject({
+      mode: z.literal("replace"),
+      automation_id: canonicalID,
+      expected_revision: revision,
+      definition_sha256: definitionHash,
+    }),
+  ]),
+  summary: z
+    .string()
+    .refine((text) => text.trim().length > 0 && [...text].length <= 240),
+  changes: z.array(change).min(1).max(32),
+  definition_json: definitionJSON,
+});
+export type AutomationChanges = z.infer<typeof automationChangesSchema>;
+
+export const automationPresentation = (
+  artifact: AutomationChanges
+): AutomationArtifact => {
+  const { artifact_id, schema_version, definition_json, base } = artifact;
+  const header = {
+    artifact_id,
+    schema_version,
+    definition_json,
+    kind: "hearth.automation" as const,
+  };
+  if (base.mode === "create") {
+    return { ...header, mode: "create" };
+  }
+  return {
+    ...header,
+    mode: "replace",
+    automation_id: base.automation_id,
+    expected_revision: base.expected_revision,
+  };
+};
 const viewArtifactSchema = z.object({
   kind: z.literal("hearth.view"),
   artifact_id: z.string().min(1),
@@ -66,6 +140,7 @@ const viewArtifactSchema = z.object({
 export const artifactSchema = z.union([
   viewArtifactSchema,
   automationArtifactSchema,
+  automationChangesSchema,
 ]);
 // Compatibility reads retain an unusable artifact without rejecting its whole conversation.
 const retainedArtifactSchema = z.unknown().transform((value) => {

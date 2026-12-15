@@ -9,24 +9,36 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 )
 
+const maxAutomationFocus = 16
 const automationContextKey = "hearth_automation_context_v1"
 
 // AutomationContext carries an unsaved proposal, never permission to save it.
 type AutomationContext struct {
-	Mode             string `json:"mode"`
-	AutomationID     string `json:"automation_id,omitempty"`
-	ExpectedRevision int64  `json:"expected_revision,omitempty"`
-	DefinitionJSON   string `json:"definition_json"`
+	Focus            []string `json:"focus,omitempty"`
+	Mode             string   `json:"mode"`
+	AutomationID     string   `json:"automation_id,omitempty"`
+	ExpectedRevision int64    `json:"expected_revision,omitempty"`
+	DefinitionJSON   string   `json:"definition_json"`
 }
 
 //nolint:goconst // JSON Schema keywords are clearer as literals.
 func (*AutomationContext) Schema(_ huma.Registry) *huma.Schema {
+	focus := map[string]any{
+		"type":     "array",
+		"maxItems": maxAutomationFocus,
+		"items": map[string]any{
+			"type":    "string",
+			"pattern": `^(automation|(trigger|step):[a-z0-9][a-z0-9_-]{0,62}|branch:[a-z0-9][a-z0-9_-]{0,62}/[a-z0-9][a-z0-9_-]{0,62})$`,
+		},
+	}
 	create := map[string]any{
 		"type":                 "object",
 		"additionalProperties": false,
 		"required":             []string{"mode", "definition_json"},
 		"properties": map[string]any{
-			"mode": map[string]any{"const": "create"}, "definition_json": map[string]any{"type": "string"},
+			"focus":           focus,
+			"mode":            map[string]any{"const": "create"},
+			"definition_json": map[string]any{"type": "string"},
 		},
 	}
 	replace := map[string]any{
@@ -34,6 +46,7 @@ func (*AutomationContext) Schema(_ huma.Registry) *huma.Schema {
 		"additionalProperties": false,
 		"required":             []string{"mode", "automation_id", "expected_revision", "definition_json"},
 		"properties": map[string]any{
+			"focus": focus,
 			"mode": map[string]any{
 				"const": "replace",
 			},
@@ -63,6 +76,12 @@ func (context *AutomationContext) UnmarshalJSON(raw []byte) error {
 	default:
 		return fmt.Errorf("invalid automation context mode")
 	}
+	if focus, ok := fields["focus"]; ok {
+		if string(focus) == "null" {
+			return fmt.Errorf("invalid automation focus")
+		}
+		required = append(required, "focus")
+	}
 	if len(fields) != len(required) {
 		return fmt.Errorf("invalid automation context fields")
 	}
@@ -81,6 +100,14 @@ func (context *AutomationContext) UnmarshalJSON(raw []byte) error {
 }
 
 func (context *AutomationContext) validate() error {
+	if len(context.Focus) > maxAutomationFocus {
+		return fmt.Errorf("too many automation focus targets")
+	}
+	for _, target := range context.Focus {
+		if !automations.ValidChangeTarget(target) {
+			return fmt.Errorf("invalid automation focus target")
+		}
+	}
 	switch context.Mode {
 	case "create":
 		if context.AutomationID != "" || context.ExpectedRevision != 0 {

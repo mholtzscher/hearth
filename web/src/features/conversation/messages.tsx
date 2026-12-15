@@ -169,7 +169,10 @@ const ReadyArtifact = ({
 }) => {
   const { select, openId, visible } = useContext(ArtifactContext);
   const arrival = useBlockArrival();
-  if (data.artifact.kind === "hearth.automation") {
+  if (
+    data.artifact.kind === "hearth.automation" ||
+    data.artifact.kind === "hearth.automation_changes"
+  ) {
     return (
       <div {...arrival}>
         <AutomationArtifactPreview

@@ -45,7 +45,7 @@ func automationSkillReminder(toolName string) string {
 
 // newAgentRunner gives ADK the loop, instruction composition, native call IDs,
 // and input repair. Hearth's hooks own durable evidence and public turn events.
-func (service *Service) newAgentRunner(ctx context.Context, trace *turnTrace, draft *ViewContext) (*adk.Runner, error) {
+func (service *Service) newAgentRunner(ctx context.Context, trace *turnTrace, input MessageInput) (*adk.Runner, error) {
 	skills, err := skill.NewMiddleware(ctx, &skill.Config{
 		Backend: service.skills,
 		CustomSystemPrompt: func(_ context.Context, toolName string) string {
@@ -66,9 +66,9 @@ func (service *Service) newAgentRunner(ctx context.Context, trace *turnTrace, dr
 	if err != nil {
 		return nil, err
 	}
-	tools := service.tools
+	tools := automationTurnTools(slices.Clone(service.tools), input.AutomationContext)
 	if service.viewAuthoring != nil {
-		tools = append(slices.Clone(tools), composeViewTool{composeViewContract: service.viewAuthoring, draft: draft})
+		tools = append(tools, composeViewTool{composeViewContract: service.viewAuthoring, draft: input.ViewContext})
 	}
 	trace.bridgedTools = bridgeToolNames(tools)
 	staticTools, search, err := agentToolSearch(ctx, tools)

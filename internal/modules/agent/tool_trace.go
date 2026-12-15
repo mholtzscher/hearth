@@ -196,7 +196,13 @@ func (trace *turnTrace) recordAccepted(call *adk.ToolContext, rowID int64, outpu
 			return
 		}
 		projected, eventType = viewArtifact(artifact), EventViewPresented
-	case "present_automation":
+	case proposeChangesName:
+		artifact, err := automations.ParseChangeArtifact([]byte(output))
+		if err != nil {
+			return
+		}
+		projected, eventType = Artifact{Changes: &artifact}, EventAutomationPresented
+	case presentAutomationName:
 		artifact, err := automations.ParseArtifact([]byte(output))
 		if err != nil {
 			return

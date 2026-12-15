@@ -55,8 +55,14 @@ func TestHTTPTransportContractSnapshot(t *testing.T) {
 	}
 	turn := schemas["TurnBody"].(map[string]any)["properties"].(map[string]any)
 	artifactSchema := turn["artifacts"].(map[string]any)["items"].(map[string]any)
-	if len(artifactSchema["oneOf"].([]any)) != 2 {
-		t.Fatal("turn artifacts must publish view and automation variants")
+	variants := artifactSchema["oneOf"].([]any)
+	if len(variants) != 3 {
+		t.Fatal("turn artifacts must publish view, automation and automation change variants")
+	}
+	proposal := variants[2].(map[string]any)["properties"].(map[string]any)
+	if proposal["kind"].(map[string]any)["const"] != "hearth.automation_changes" ||
+		proposal["changes"].(map[string]any)["maxItems"] != float64(32) {
+		t.Fatal("missing bounded Automation Change Proposal schema")
 	}
 	entity := schemas["EntityBody"].(map[string]any)["properties"].(map[string]any)
 	if _, exists := entity["quantities"]; !exists {
@@ -67,7 +73,7 @@ func TestHTTPTransportContractSnapshot(t *testing.T) {
 	// Includes paths, wire schemas, component names, references and publication
 	// metadata. Intentional API extensions update this digest alongside contract tests.
 	got := fmt.Sprintf("%x", sha256.Sum256(response.Body.Bytes()))
-	const want = "9fd88d0895789c094223036e0fe508073ce3ae5fd76e74ef7efa67387b2e1dda"
+	const want = "f7e1317f1395a34e673c05f475218b78653914a83129c7e0a012c18baa472c77"
 	if got != want {
 		t.Fatalf("HTTP/OpenAPI contract changed: SHA-256 = %s, want %s", got, want)
 	}

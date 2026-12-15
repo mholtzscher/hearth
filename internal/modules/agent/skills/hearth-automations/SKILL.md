@@ -11,6 +11,18 @@ description: Show saved Automation cards, or create and edit Hearth Automations 
 
 Reference presentation requires only the saved ID. It does not save, enable, or run the Automation.
 
+## Edit an open draft
+
+Use the current turn's selected Automation draft. For “this”, follow its `focus` targets; clarify ambiguous selections. Resolve any new Device or Entity targets as below.
+
+Prefer `propose_automation_changes` with a short person-facing summary and the smallest ordered list of edits. Within this turn, build on the last successful proposal. If a call fails, retry from that same base with the corrected edits. Example: `{"summary":"Wait five seconds","changes":[{"op":"set","target":"step:wait","pointer":"/duration_ms","value":5000}]}`.
+
+- Target `automation`, `trigger:<id>`, `step:<id>` or `branch:<choose_step_id>/<branch_id>`. Preserve IDs.
+- `set` takes a relative JSON pointer and value. `remove` takes a pointer for a field; omit it to delete a node.
+- `insert` takes a new node as `value`; `move` takes a target. Place either with `at`: before or after a sibling, or into a container at position start or end. Containers: `steps`, `triggers`, `step:<id>/then`, `/else`, `/branches`, `/default` or `branch:<choose_step_id>/<branch_id>`.
+
+Show the suggestion for review and browser Save. If validation fails, correct the reported issues and retry.
+
 ## Resolve targets before authoring
 
 Discover Devices with `list_devices` and inspect relevant candidates with `get_device` (follow pagination). Match each requested button and target to the user's description.
@@ -21,7 +33,7 @@ Discover Devices with `list_devices` and inspect relevant candidates with `get_d
 
 1. Use the selected Devices' discovered Entities for the following steps.
 2. Inspect each referenced Entity's `state.value` with `get_entity`. Use its actual type, support, availability, and State to choose supported event names and Command operations/parameters. For a `hearth.enumevent/v1` button, use `support.events.names`; do not assume the names for single and double presses. For on/off targets, select their `hearth.power/v1` Entities and use their supported `set` operation. Set only power so existing brightness and color settings remain unchanged.
-3. Use `present_automation` in create or replace mode to present the proposal. Presentation does not save, enable, or run anything; only the user's explicit browser Save creates or replaces a definition. The example below illustrates routing by trigger ID. Each Command Step has `kind`, `id`, `entity_id`, `operation`, and `parameters`; substitute discovered IDs, event names, and supported parameters.
+3. For a new Automation or a rewrite of most of the definition, use `present_automation` in create or replace mode. Presentation does not save, enable, or run anything; only the user's explicit browser Save creates or replaces a definition. The example below illustrates routing by trigger ID. Each Command Step has `kind`, `id`, `entity_id`, `operation`, and `parameters`; substitute discovered IDs, event names, and supported parameters.
 4. If presentation rejects the definition for schema or reference validation, inspect its diagnostics, correct the definition, and present it again.
 5. Tell the user to review and save the proposal in the browser. Authoring does not authorize running it or dispatching Commands to test it.
 

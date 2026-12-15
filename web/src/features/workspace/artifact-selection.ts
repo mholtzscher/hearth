@@ -1,14 +1,21 @@
+import { automationPresentation } from "../../api/agent";
+import type { Artifact } from "../../api/agent";
 import type { PresentedArtifact } from "../conversation/runtime";
 import { fromArtifact } from "../dashboards/draft";
 import { fromAutomationArtifact, isAutomationDraft } from "./draft";
 import type { CanvasDraft } from "./draft";
+
+const presentation = (artifact: Artifact) =>
+  artifact.kind === "hearth.automation_changes"
+    ? automationPresentation(artifact)
+    : artifact;
 
 // An explicit selection can switch draft kinds. References load separately.
 export const selectedArtifactDraft = (
   item: PresentedArtifact,
   draft: CanvasDraft | null
 ) => {
-  const { artifact } = item;
+  const artifact = presentation(item.artifact);
   if (artifact.kind === "hearth.automation" && artifact.mode !== "reference") {
     return fromAutomationArtifact(
       artifact,
@@ -23,24 +30,25 @@ export const streamedArtifactDraft = (
   item: PresentedArtifact,
   draft: CanvasDraft | null
 ) => {
-  if (item.artifact.kind === "hearth.automation") {
-    if (!isAutomationDraft(draft) || item.artifact.mode === "reference") {
+  const artifact = presentation(item.artifact);
+  if (artifact.kind === "hearth.automation") {
+    if (!isAutomationDraft(draft) || artifact.mode === "reference") {
       return null;
     }
-    if (item.artifact.mode !== draft.mode) {
+    if (artifact.mode !== draft.mode) {
       return null;
     }
     if (
-      item.artifact.mode === "replace" &&
+      artifact.mode === "replace" &&
       (draft.mode !== "replace" ||
-        draft.base.automation_id !== item.artifact.automation_id ||
-        draft.base.revision !== item.artifact.expected_revision)
+        draft.base.automation_id !== artifact.automation_id ||
+        draft.base.revision !== artifact.expected_revision)
     ) {
       return null;
     }
-    return fromAutomationArtifact(item.artifact, draft);
+    return fromAutomationArtifact(artifact, draft);
   }
-  if (item.artifact.kind !== "hearth.view" || isAutomationDraft(draft)) {
+  if (artifact.kind !== "hearth.view" || isAutomationDraft(draft)) {
     return null;
   }
   return fromArtifact(item, draft);

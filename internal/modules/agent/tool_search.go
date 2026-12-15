@@ -25,7 +25,7 @@ func agentToolSearch(
 		switch info.Name {
 		case legacyViewToolName:
 			continue
-		case "list_devices", "get_device", "list_entities", "get_entity", "list_labels":
+		case proposeChangesName, "list_devices", "get_device", "list_entities", "get_entity", "list_labels":
 			static = append(static, candidate)
 		default:
 			dynamic = append(dynamic, candidate)

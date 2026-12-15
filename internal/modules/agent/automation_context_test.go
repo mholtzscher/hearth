@@ -15,6 +15,7 @@ func TestAutomationContextStrictAndExactModelPreparation(t *testing.T) {
 	raw, err := json.Marshal(
 		map[string]any{
 			"mode":              "replace",
+			"focus":             []string{"step:wait", "branch:c/b"},
 			"automation_id":     "aut_01890f47-7a6b-7c4d-8e9f-0123456789ab",
 			"expected_revision": 3,
 			"definition_json":   automationDraftDefinition,
@@ -33,7 +34,9 @@ func TestAutomationContextStrictAndExactModelPreparation(t *testing.T) {
 		Extra:   map[string]any{automationContextKey: json.RawMessage(raw)},
 	}
 	prepared := prepareModelMessage(message)
-	if !strings.Contains(prepared.Content, "9007199254740993") || !strings.Contains(prepared.Content, "user data") ||
+	if !strings.Contains(prepared.Content, `"focus":["step:wait","branch:c/b"]`) ||
+		!strings.Contains(prepared.Content, "9007199254740993") ||
+		!strings.Contains(prepared.Content, "user data") ||
 		!strings.Contains(prepared.Content, `"expected_revision":3`) {
 		t.Fatalf("prepared=%s", prepared.Content)
 	}
@@ -49,6 +52,9 @@ func TestAutomationContextStrictAndExactModelPreparation(t *testing.T) {
 		strings.Replace(string(raw), `"mode":"replace"`, `"mode":"create"`, 1),
 		strings.Replace(string(raw), `"expected_revision":3`, `"expected_revision":0`, 1),
 		strings.TrimSuffix(string(raw), "}") + `,"unknown":true}`,
+		strings.Replace(string(raw), `"step:wait"`, `"step:bad/arm"`, 1),
+		strings.Replace(string(raw), `["step:wait","branch:c/b"]`, "null", 1),
+		strings.Replace(string(raw), `"step:wait",`, strings.Repeat(`"automation",`, 16), 1),
 		strings.Replace(string(raw), `aut_01890f47`, `bad_01890f47`, 1),
 	} {
 		var value AutomationContext
