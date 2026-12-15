@@ -129,8 +129,13 @@ gates.
 MCP create/replace and manual admission return compact receipts rather than
 complete HTTP bodies. Follow `run_id` as `entry_id` with
 `get_automation_history_entry` for direct Run detail and canonical Delay
-evidence. History lists return summaries. HTTP keeps its existing response
-envelopes and published schemas; MCP publishes input schemas only.
+evidence. MCP publishes input schemas only.
+
+MCP and HTTP without a `filter` return plain history summaries. To request
+Activity summaries over HTTP, add `?filter=all` to the history list URL.
+Run summaries then include timing and context when available. For example,
+`context: "waiting"` means a Delay is running. The first page also includes
+counts for all filters across the Automation's saved history.
 
 ## Active Runs and interruption
 
@@ -196,8 +201,9 @@ and no fake Entity links. Empty evidence means no delay was reached, not that
 the definition contained none.
 
 The dashboard editor can author Delay Steps and display their history. Disabling
-an Automation still does not stop an active Run. Refresh history manually; there
-is no live countdown.
+an Automation still does not stop an active Run. While a Run is active,
+**History** beside the flow refreshes every five seconds. The row shows
+elapsed Run time when available, not a countdown to the end of the Delay.
 
 ## Compatibility and rollback
 

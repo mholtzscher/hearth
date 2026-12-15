@@ -8,6 +8,7 @@ package dbsqlc
 import (
 	"context"
 	"database/sql"
+	"strings"
 )
 
 const advanceScheduleWatermark = `-- name: AdvanceScheduleWatermark :exec
@@ -152,6 +153,42 @@ func (q *Queries) CountFactReceipts(ctx context.Context, arg CountFactReceiptsPa
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const countHistory = `-- name: CountHistory :one
+SELECT count(*) AS total,
+    count(CASE WHEN run_status IN ('failed', 'interrupted')
+        OR skip_reason IN ('automation_busy', 'stale_fact', 'conditions_unknown') THEN 1 END) AS problems,
+    count(CASE WHEN run_status = 'succeeded' THEN 1 END) AS completed,
+    count(CASE WHEN kind = 'skip' THEN 1 END) AS skipped,
+    count(CASE WHEN run_status = 'running' THEN 1 END) AS running
+FROM automation_history
+WHERE automation_id = ?
+`
+
+type CountHistoryParams struct {
+	AutomationID string
+}
+
+type CountHistoryRow struct {
+	Total     int64
+	Problems  int64
+	Completed int64
+	Skipped   int64
+	Running   int64
+}
+
+func (q *Queries) CountHistory(ctx context.Context, arg CountHistoryParams) (CountHistoryRow, error) {
+	row := q.db.QueryRowContext(ctx, countHistory, arg.AutomationID)
+	var i CountHistoryRow
+	err := row.Scan(
+		&i.Total,
+		&i.Problems,
+		&i.Completed,
+		&i.Skipped,
+		&i.Running,
+	)
+	return i, err
 }
 
 const countRunningRuns = `-- name: CountRunningRuns :one
@@ -884,19 +921,31 @@ SELECT id, automation_id, automation_name, kind, revision, recorded_at,
     fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
     fact_value_json, fact_previous_value_json, fact_emitted_at,
     hold_trigger_id, hold_started_at, hold_due_at,
-    condition_mode, condition_result, condition_bypassed, parent_automation_id, parent_run_id, parent_step_id
+    condition_mode, condition_result, condition_bypassed, parent_automation_id, parent_run_id, parent_step_id,
+    run_started_at, run_completed_at, run_failure_code
 FROM automation_history
 WHERE automation_id = ?1
-  AND (recorded_at, id) < (?2, ?3)
+  AND CASE CAST(?2 AS TEXT)
+      WHEN '' THEN 1
+      WHEN 'all' THEN 1
+      WHEN 'problems' THEN run_status IN ('failed', 'interrupted')
+          OR skip_reason IN ('automation_busy', 'stale_fact', 'conditions_unknown')
+      WHEN 'completed' THEN run_status = 'succeeded'
+      WHEN 'skipped' THEN kind = 'skip'
+      WHEN 'running' THEN run_status = 'running'
+      ELSE 0
+  END
+  AND (recorded_at, id) < (?3, ?4)
 ORDER BY recorded_at DESC, id DESC
-LIMIT ?4
+LIMIT ?5
 `
 
 type ListHistoryAfterParams struct {
-	AutomationID string
-	RecordedAt   string
-	ID           string
-	PageLimit    int64
+	AutomationID   string
+	ActivityFilter string
+	RecordedAt     string
+	ID             string
+	PageLimit      int64
 }
 
 type ListHistoryAfterRow struct {
@@ -927,11 +976,15 @@ type ListHistoryAfterRow struct {
 	ParentAutomationID    sql.NullString
 	ParentRunID           sql.NullString
 	ParentStepID          sql.NullString
+	RunStartedAt          sql.NullString
+	RunCompletedAt        sql.NullString
+	RunFailureCode        sql.NullString
 }
 
 func (q *Queries) ListHistoryAfter(ctx context.Context, arg ListHistoryAfterParams) ([]ListHistoryAfterRow, error) {
 	rows, err := q.db.QueryContext(ctx, listHistoryAfter,
 		arg.AutomationID,
+		arg.ActivityFilter,
 		arg.RecordedAt,
 		arg.ID,
 		arg.PageLimit,
@@ -971,7 +1024,62 @@ func (q *Queries) ListHistoryAfter(ctx context.Context, arg ListHistoryAfterPara
 			&i.ParentAutomationID,
 			&i.ParentRunID,
 			&i.ParentStepID,
+			&i.RunStartedAt,
+			&i.RunCompletedAt,
+			&i.RunFailureCode,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listHistoryExecutionEvidence = `-- name: ListHistoryExecutionEvidence :many
+SELECT run_id,
+    count(CASE WHEN kind = 'command' AND phase = 'failed' THEN 1 END) AS failed_commands,
+    count(CASE WHEN kind = 'delay' AND phase = 'running' THEN 1 END) AS running_delays
+FROM automation_step_executions
+WHERE run_id IN (/*SLICE:run_ids*/?)
+GROUP BY run_id
+`
+
+type ListHistoryExecutionEvidenceParams struct {
+	RunIds []string
+}
+
+type ListHistoryExecutionEvidenceRow struct {
+	RunID          string
+	FailedCommands int64
+	RunningDelays  int64
+}
+
+func (q *Queries) ListHistoryExecutionEvidence(ctx context.Context, arg ListHistoryExecutionEvidenceParams) ([]ListHistoryExecutionEvidenceRow, error) {
+	query := listHistoryExecutionEvidence
+	var queryParams []interface{}
+	if len(arg.RunIds) > 0 {
+		for _, v := range arg.RunIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:run_ids*/?", strings.Repeat(",?", len(arg.RunIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:run_ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListHistoryExecutionEvidenceRow
+	for rows.Next() {
+		var i ListHistoryExecutionEvidenceRow
+		if err := rows.Scan(&i.RunID, &i.FailedCommands, &i.RunningDelays); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -991,16 +1099,28 @@ SELECT id, automation_id, automation_name, kind, revision, recorded_at,
     fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
     fact_value_json, fact_previous_value_json, fact_emitted_at,
     hold_trigger_id, hold_started_at, hold_due_at,
-    condition_mode, condition_result, condition_bypassed, parent_automation_id, parent_run_id, parent_step_id
+    condition_mode, condition_result, condition_bypassed, parent_automation_id, parent_run_id, parent_step_id,
+    run_started_at, run_completed_at, run_failure_code
 FROM automation_history
-WHERE automation_id = ?
+WHERE automation_id = ?1
+  AND CASE CAST(?2 AS TEXT)
+      WHEN '' THEN 1
+      WHEN 'all' THEN 1
+      WHEN 'problems' THEN run_status IN ('failed', 'interrupted')
+          OR skip_reason IN ('automation_busy', 'stale_fact', 'conditions_unknown')
+      WHEN 'completed' THEN run_status = 'succeeded'
+      WHEN 'skipped' THEN kind = 'skip'
+      WHEN 'running' THEN run_status = 'running'
+      ELSE 0
+  END
 ORDER BY recorded_at DESC, id DESC
-LIMIT ?
+LIMIT ?3
 `
 
 type ListHistoryFirstPageParams struct {
-	AutomationID string
-	Limit        int64
+	AutomationID   string
+	ActivityFilter string
+	PageLimit      int64
 }
 
 type ListHistoryFirstPageRow struct {
@@ -1031,10 +1151,13 @@ type ListHistoryFirstPageRow struct {
 	ParentAutomationID    sql.NullString
 	ParentRunID           sql.NullString
 	ParentStepID          sql.NullString
+	RunStartedAt          sql.NullString
+	RunCompletedAt        sql.NullString
+	RunFailureCode        sql.NullString
 }
 
 func (q *Queries) ListHistoryFirstPage(ctx context.Context, arg ListHistoryFirstPageParams) ([]ListHistoryFirstPageRow, error) {
-	rows, err := q.db.QueryContext(ctx, listHistoryFirstPage, arg.AutomationID, arg.Limit)
+	rows, err := q.db.QueryContext(ctx, listHistoryFirstPage, arg.AutomationID, arg.ActivityFilter, arg.PageLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -1070,6 +1193,9 @@ func (q *Queries) ListHistoryFirstPage(ctx context.Context, arg ListHistoryFirst
 			&i.ParentAutomationID,
 			&i.ParentRunID,
 			&i.ParentStepID,
+			&i.RunStartedAt,
+			&i.RunCompletedAt,
+			&i.RunFailureCode,
 		); err != nil {
 			return nil, err
 		}

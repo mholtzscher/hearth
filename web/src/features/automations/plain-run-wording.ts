@@ -702,7 +702,7 @@ export const admissionWords = (
     }
     case "not-passed": {
       return {
-        tone: "warn",
+        tone: "neutral",
         outcome: "No, so nothing happened",
         ...(read ? { evidence: read } : {}),
         code: "conditions_false",

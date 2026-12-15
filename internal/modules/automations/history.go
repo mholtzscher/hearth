@@ -32,11 +32,41 @@ func (service *Service) GetHistoryEntry(
 func (service *Service) ListHistory(
 	ctx context.Context,
 	params ListHistoryParams,
-) (Page[HistorySummary], error) {
-	if _, err := ParseAutomationID(string(params.AutomationID)); err != nil {
-		return Page[HistorySummary]{}, err
+) (HistoryPage, error) {
+	params, err := NormalizeListHistoryParams(params)
+	if err != nil {
+		return HistoryPage{}, err
 	}
 	return service.repository.ListHistory(ctx, params)
+}
+
+// NormalizeListHistoryParams validates a history read and resolves its page size.
+func NormalizeListHistoryParams(params ListHistoryParams) (ListHistoryParams, error) {
+	if _, err := ParseAutomationID(string(params.AutomationID)); err != nil {
+		return ListHistoryParams{}, err
+	}
+	switch params.Filter {
+	case "",
+		ActivityFilterAll,
+		ActivityFilterProblems,
+		ActivityFilterCompleted,
+		ActivityFilterSkipped,
+		ActivityFilterRunning:
+	default:
+		return ListHistoryParams{}, fmt.Errorf("%w: invalid activity filter", ErrInvalidAutomation)
+	}
+	limit, err := PageLimit(params.Limit)
+	if err != nil {
+		return ListHistoryParams{}, err
+	}
+	if (params.BeforeRecordedAt == nil) != (params.BeforeID == nil) {
+		return ListHistoryParams{}, fmt.Errorf("%w: history cursor requires a time and an ID", ErrInvalidAutomation)
+	}
+	if params.Filter != "" && params.BeforeID != nil && (params.BeforeRecordedAt.IsZero() || *params.BeforeID == "") {
+		return ListHistoryParams{}, fmt.Errorf("%w: invalid history cursor", ErrInvalidAutomation)
+	}
+	params.Limit = limit
+	return params, nil
 }
 
 // PruneHistory deletes terminal Runs and Skips older than the cutoff derived

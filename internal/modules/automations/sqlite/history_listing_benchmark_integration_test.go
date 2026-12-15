@@ -3,66 +3,53 @@
 package sqlite_test
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	automationssqlite "github.com/mholtzscher/hearth/internal/modules/automations/sqlite"
-	"github.com/mholtzscher/hearth/internal/modules/automations/sqlite/dbsqlc"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 	platformdb "github.com/mholtzscher/hearth/internal/platform/db"
 )
 
-// BenchmarkHistoryListing measures the complete repository read, including the
-// transaction, limit+1 fetch, summary validation, and domain mapping. The synthetic
-// retained Runs have valid ~60 KiB snapshots; setup and payload accounting are untimed.
+// BenchmarkHistoryListing measures warm first-page reads over 20,000 tied Runs
+// sharing a 60 KiB definition. Every 40th Run has one failed Command Step.
 func BenchmarkHistoryListing(b *testing.B) {
 	database, parent := historyBenchmarkDatabase(b)
 	repository := automationssqlite.NewAutomationRepository(
-		database,
-		automations.Dependencies{},
-		automations.DiscardRunCompleted,
+		database, automations.Dependencies{}, automations.DiscardRunCompleted,
 	)
-	for _, limit := range []int{50, 200} {
-		for _, continuation := range []bool{false, true} {
-			b.Run(fmt.Sprintf("limit=%d/after=%t", limit, continuation), func(b *testing.B) {
-				params, wantID := historyBenchmarkPage(parent, limit, continuation)
-				payload := historyListingPayload(b, database, params)
-				b.ReportAllocs()
-				b.ResetTimer()
-				for b.Loop() {
-					page, listErr := repository.ListHistory(b.Context(), params)
-					if listErr != nil || len(page.Items) != limit || !page.HasMore {
-						b.Fatalf("listing = %d items, more=%t, %v", len(page.Items), page.HasMore, listErr)
-					}
-					if page.Items[0].ID != wantID || page.Items[0].AutomationName != "Large retained snapshot" {
-						b.Fatalf("unexpected first summary: %#v", page.Items[0])
-					}
+	for _, test := range []struct {
+		name   string
+		filter automations.ActivityFilter
+		limit  int
+		last   int
+	}{
+		{"sparse/plain/limit=1/after=false", "", 1, 20000},
+		{"sparse/all/limit=50/after=false", automations.ActivityFilterAll, 50, 19951},
+		{"sparse/problems/limit=50/after=false", automations.ActivityFilterProblems, 50, 18040},
+	} {
+		b.Run(test.name, func(b *testing.B) {
+			params := automations.ListHistoryParams{AutomationID: parent, Filter: test.filter, Limit: test.limit}
+			wantLast := fmt.Sprintf("arn_00000000-0000-7000-8000-%012d", test.last)
+			b.ReportAllocs()
+			for b.Loop() {
+				page, err := repository.ListHistory(b.Context(), params)
+				if err != nil {
+					b.Fatal(err)
 				}
-				b.ReportMetric(float64(payload), "db_payload_B/op")
-			})
-		}
+				if len(page.Items) != test.limit || !page.HasMore {
+					b.Fatalf("got %d items, more=%t", len(page.Items), page.HasMore)
+				}
+				if last := page.Items[test.limit-1].ID; last != wantLast {
+					b.Fatalf("last ID = %s, want %s", last, wantLast)
+				}
+			}
+		})
 	}
-}
-
-func historyBenchmarkPage(
-	parent automations.AutomationID,
-	limit int,
-	continuation bool,
-) (automations.ListHistoryParams, string) {
-	params := automations.ListHistoryParams{AutomationID: parent, Limit: limit}
-	if !continuation {
-		return params, "arn_00000000-0000-7000-8000-000000001000"
-	}
-	at := time.Date(2026, time.September, 1, 0, 0, 0, 0, time.UTC)
-	cursor := "arn_00000000-0000-7000-8000-000000000501"
-	params.BeforeRecordedAt, params.BeforeID = &at, &cursor
-	return params, "arn_00000000-0000-7000-8000-000000000500"
 }
 
 func historyBenchmarkDatabase(b *testing.B) (*sql.DB, automations.AutomationID) {
@@ -96,84 +83,25 @@ func historyBenchmarkDatabase(b *testing.B) (*sql.DB, automations.AutomationID) 
 		b.Fatal(err)
 	}
 	_, err = database.ExecContext(b.Context(), `WITH RECURSIVE entries(n) AS (
-		VALUES(1) UNION ALL SELECT n + 1 FROM entries WHERE n < 1000
+		VALUES(1) UNION ALL SELECT n + 1 FROM entries WHERE n < 20000
 	) INSERT INTO automation_history (
 		id, automation_id, automation_name, kind, revision, recorded_at,
-		definition_revision, run_source, run_status, run_started_at, run_completed_at,
+		definition_revision, run_source, run_status, run_failure_code, run_started_at, run_completed_at,
 		run_matched_trigger_ids_json, condition_decision_json
 	) SELECT printf('arn_00000000-0000-7000-8000-%012d', n), ?, 'Large retained snapshot',
-		'run', 7, ?, 7, 'manual', 'succeeded', ?, ?, '[]',
+		'run', 7, ?, 7, 'manual', CASE WHEN n % ? = 0 THEN 'failed' ELSE 'succeeded' END,
+		CASE WHEN n % ? = 0 THEN 'invalid_value' END, ?, ?, '[]',
 		'{"mode":"not_configured","bypass_requested":false}' FROM entries`,
-		string(parent), migrationTimestamp, migrationTimestamp, migrationTimestamp)
+		string(parent), migrationTimestamp, 40, 40, migrationTimestamp, migrationTimestamp)
+	if err != nil {
+		b.Fatal(err)
+	}
+	_, err = database.ExecContext(b.Context(), `INSERT INTO automation_step_executions
+		(run_id, step_id, sequence, kind, phase, started_at, completed_at, evidence_json)
+		SELECT id, 'command', 0, 'command', 'failed', run_started_at, run_completed_at, ?
+		FROM automation_history WHERE run_status = 'failed'`, failedCommandEvidence)
 	if err != nil {
 		b.Fatal(err)
 	}
 	return database, parent
-}
-
-// historyQueryCapture observes the actual generated query without maintaining a
-// second projection in the benchmark or its payload calculation.
-type historyQueryCapture struct {
-	*sql.DB
-
-	query string
-	args  []any
-}
-
-func (capture *historyQueryCapture) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	capture.query, capture.args = query, args
-	return capture.DB.QueryContext(ctx, query, args...)
-}
-
-func historyListingPayload(b *testing.B, database *sql.DB, params automations.ListHistoryParams) int {
-	b.Helper()
-	capture := &historyQueryCapture{DB: database}
-	queries := dbsqlc.New(capture)
-	if params.BeforeID == nil {
-		if _, err := queries.ListHistoryFirstPage(b.Context(), dbsqlc.ListHistoryFirstPageParams{
-			AutomationID: string(params.AutomationID), Limit: int64(params.Limit + 1),
-		}); err != nil {
-			b.Fatal(err)
-		}
-	} else if _, err := queries.ListHistoryAfter(b.Context(), dbsqlc.ListHistoryAfterParams{
-		AutomationID: string(params.AutomationID), RecordedAt: migrationTimestamp,
-		ID: *params.BeforeID, PageLimit: int64(params.Limit + 1),
-	}); err != nil {
-		b.Fatal(err)
-	}
-	rows, err := database.QueryContext(b.Context(), capture.query, capture.args...)
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer func() { _ = rows.Close() }()
-	columns, err := rows.Columns()
-	if err != nil {
-		b.Fatal(err)
-	}
-	values, targets := make([]any, len(columns)), make([]any, len(columns))
-	for i := range targets {
-		targets[i] = &values[i]
-	}
-	var payload, count int
-	for rows.Next() {
-		if err = rows.Scan(targets...); err != nil {
-			b.Fatal(err)
-		}
-		count++
-		for _, value := range values {
-			switch value := value.(type) {
-			case string:
-				payload += len(value)
-			case int64:
-				payload += 8
-			case nil:
-			default:
-				b.Fatalf("unexpected SQLite value %T", value)
-			}
-		}
-	}
-	if err = rows.Err(); err != nil || count != params.Limit+1 {
-		b.Fatalf("payload read: rows=%d, %v", count, err)
-	}
-	return payload
 }

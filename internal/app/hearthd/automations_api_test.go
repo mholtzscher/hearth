@@ -76,7 +76,7 @@ func (*stubAutomations) GetHistoryEntry(
 func (*stubAutomations) ListHistory(
 	context.Context,
 	automations.ListHistoryParams,
-) (automations.Page[automations.HistorySummary], error) {
+) (automations.HistoryPage, error) {
 	panic("unexpected ListHistory call")
 }
 

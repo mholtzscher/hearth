@@ -127,7 +127,7 @@ describe("Runs on the flow", () => {
     );
     expect(pathInto(run, "lamp-on", "settle")).toBe("taken");
     expect(pathInto(run, "#admission", "#skip")).toBe("not-taken");
-    expect(run.stuck).toBeUndefined();
+    expect(run.runningAt).toBeUndefined();
   });
 
   it("takes every matched schedule by id, even among identical kinds", () => {
@@ -275,8 +275,8 @@ describe("Runs on the flow", () => {
     expect(run.summary).toMatch(/^Requested by hand · /u);
     expect(run.nodes.get("#start")).toMatchObject({
       state: "skipped",
-      line: { text: "Didn't start: it was already running" },
-      details: { words: { code: "automation_busy" } },
+      line: { tone: "warn", text: "Didn't start: it was already running" },
+      details: { words: { tone: "warn", code: "automation_busy" } },
     });
   });
 
@@ -305,7 +305,7 @@ describe("Runs on the flow", () => {
     }
   );
 
-  it("stops the path at a failed Step and names where to jump", () => {
+  it("stops the path at a failed Step", () => {
     const { run } = draw(hallwayDocument.definition, hallwayFailed);
     expect(run.nodes.get("lamp-on")?.state).toBe("failed");
     expect(run.nodes.get("lamp-on")?.line?.text).toBe(
@@ -313,14 +313,12 @@ describe("Runs on the flow", () => {
     );
     expect(run.nodes.get("settle")?.state).toBe("not-reached");
     expect(pathInto(run, "lamp-on", "settle")).toBe("not-taken");
-    expect(run.stuck).toStrictEqual({
-      id: "lamp-on",
-      label: "Jump to where it stopped",
-    });
+    expect(run.runningAt).toBeUndefined();
   });
 
   it("names the running Step in the summary", () => {
     const { run } = draw(hallwayDocument.definition, hallwayRunning);
+    expect(run.runningAt).toBe("settle");
     expect(run.summary).toContain("Running: “Wait 10 minutes”.");
   });
 
@@ -349,6 +347,7 @@ describe("Runs on the flow", () => {
         completed_at: "2026-11-09T09:57:00Z",
       },
     });
+    expect(run.runningAt).toBeUndefined();
     expect(run.nodes.get("settle")?.details?.times).toStrictEqual({
       started: "2026-11-09T09:56:04Z",
     });
@@ -373,6 +372,10 @@ describe("Runs on the flow", () => {
 
   it("sends a Skip down the Only if's dead end", () => {
     const { run } = draw(hallwayDocument.definition, hallwaySkipped);
+    expect(run.nodes.get("#admission")).toMatchObject({
+      line: { tone: "neutral" },
+      details: { words: { tone: "neutral" } },
+    });
     expect(pathInto(run, "#admission", "#skip")).toBe("taken");
     expect(run.nodes.get("#skip")?.state).toBe("skipped");
     expect(run.nodes.get("lamp-on")?.state).toBe("not-reached");

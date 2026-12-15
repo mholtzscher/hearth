@@ -862,6 +862,13 @@ describe(admissionWords, () => {
     operand: false,
   };
 
+  it("warns when the Only if check couldn't tell", () => {
+    expect(admissionWords(facts, "unknown", condition, [])).toMatchObject({
+      tone: "warn",
+      code: "conditions_unknown",
+    });
+  });
+
   it.each<
     [Parameters<typeof admissionWords>[1], boolean, string, string | undefined]
   >([

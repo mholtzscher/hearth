@@ -556,7 +556,7 @@ describe(admissionCardLine, () => {
     [
       "not-passed",
       [reading("lamp-off", true, "false")],
-      ["warn", "No · was on"],
+      ["neutral", "No · was on"],
     ],
     ["unknown", [], ["warn", "Couldn't tell"]],
     ["bypassed", [], ["neutral", "Not checked: started by hand"]],

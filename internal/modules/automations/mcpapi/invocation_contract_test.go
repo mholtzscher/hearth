@@ -22,8 +22,10 @@ type invocationSummaryService struct {
 
 func (s *invocationSummaryService) ListHistory(
 	context.Context, automations.ListHistoryParams,
-) (automations.Page[automations.HistorySummary], error) {
-	return automations.Page[automations.HistorySummary]{Items: []automations.HistorySummary{s.summary}}, nil
+) (automations.HistoryPage, error) {
+	return automations.HistoryPage{
+		Page: automations.Page[automations.HistorySummary]{Items: []automations.HistorySummary{s.summary}},
+	}, nil
 }
 
 //nolint:gocognit // Each lifecycle projection checks its public fields and schema together.

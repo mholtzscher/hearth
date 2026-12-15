@@ -59,8 +59,7 @@ export interface FlowRun {
   entry: AutomationHistoryEntry;
   nodes: ReadonlyMap<string, FlowRunNode>;
   edges: ReadonlyMap<string, RunPath>;
-  /** Where a failed, interrupted or running Run is, and what Jump says. */
-  stuck?: { id: string; label: string };
+  runningAt?: string;
   /** One sentence for the whole entry: when, and how it went. */
   summary: string;
 }
@@ -311,18 +310,6 @@ const endNode = (overlay: RunOverlay) => {
   return state ? node(state) : undefined;
 };
 
-const stuckOf = (overlay: RunOverlay): FlowRun["stuck"] => {
-  if (overlay.entry.kind !== "run") {
-    return;
-  }
-  if (overlay.runningAt) {
-    return { id: overlay.runningAt, label: "Jump to where it is" };
-  }
-  return overlay.stoppedAt
-    ? { id: overlay.stoppedAt, label: "Jump to where it stopped" }
-    : undefined;
-};
-
 const runEdges = (
   model: FlowModel,
   overlay: RunOverlay,
@@ -403,7 +390,10 @@ export const describeFlowRun = (
       nodes.set(id, run);
     }
   }
-  const stuck = stuckOf(overlay);
+  const runningAt =
+    entry.kind === "run" && entry.run.status === "running"
+      ? overlay.runningAt
+      : undefined;
   const summary = runSummary({
     entry,
     at,
@@ -416,7 +406,7 @@ export const describeFlowRun = (
     entry,
     nodes,
     edges: runEdges(model, overlay, unmatched),
-    ...(stuck ? { stuck } : {}),
+    ...(runningAt ? { runningAt } : {}),
     summary: cause ? `${cause} · ${summary}` : summary,
   };
 };

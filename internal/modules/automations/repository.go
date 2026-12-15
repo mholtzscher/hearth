@@ -81,7 +81,7 @@ type Repository interface {
 	// GetHistoryEntry reads one retained Run or Skip scoped to its Automation.
 	GetHistoryEntry(context.Context, AutomationID, string) (HistoryEntry, error)
 	// ListHistory pages retained Run and Skip summaries newest first.
-	ListHistory(context.Context, ListHistoryParams) (Page[HistorySummary], error)
+	ListHistory(context.Context, ListHistoryParams) (HistoryPage, error)
 	// InterruptActiveRuns marks every running Step and Run as interrupted with the
 	// supplied reason.
 	InterruptActiveRuns(context.Context, time.Time, string) error

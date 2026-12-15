@@ -171,7 +171,7 @@ export const SaveAsNewShowsTheCopy: ApplicationStory = {
   },
 };
 
-/** A Run link opens the page with that Run selected and drawn. */
+/** A Run link draws the selected Run until Close History restores the plan. */
 export const RunLinkDrawsTheRun: ApplicationStory = {
   parameters: {
     appPath: `/automations/${goodnightAutomationId}?history_id=${goodnightLockFailedId}`,
@@ -186,13 +186,17 @@ export const RunLinkDrawsTheRun: ApplicationStory = {
       `[data-entry-id="${goodnightLockFailedId}"] > button`
     );
     await expect(row).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      canvas.queryByRole("button", { name: "Show the plan" })
+    ).toBeNull();
     await userEvent.click(
-      canvas.getByRole("button", { name: "Show the plan" })
+      canvas.getByRole("button", { name: "Close History" })
     );
     await waitFor(() =>
       expect(pathOf({ loaded })).toBe(`/automations/${goodnightAutomationId}`)
     );
     await expect(summaryText(canvasElement)).toBeUndefined();
+    await expect(canvas.queryByRole("region", { name: "History" })).toBeNull();
   },
 };
 
@@ -233,7 +237,7 @@ export const RunNowSelectsTheRun: ApplicationStory = {
         throw new Error(`Missing new Run ${newId}`);
       }
       const row = within(entry).getByRole("button", { pressed: true });
-      expect(row).toHaveTextContent(/Running\s*·\s*started by hand/u);
+      expect(row).toHaveAccessibleName("Today, Running Manual 5:00 AM <1s");
     });
     await waitFor(() =>
       expect(summaryText(canvasElement)).toMatch(

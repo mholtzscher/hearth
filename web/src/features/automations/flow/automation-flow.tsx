@@ -700,12 +700,10 @@ const FlowCanvas = ({
                   editable={editable}
                   phone={sheet}
                   history={history}
-                  {...(run?.stuck ? { jump: run.stuck.label } : {})}
-                  onJump={() => {
-                    if (run?.stuck) {
-                      view.bringIntoView(run.stuck.id, true);
-                      setChosen(run.stuck.id);
-                    }
+                  runningAt={run?.runningAt}
+                  onJump={(id) => {
+                    view.bringIntoView(id, true);
+                    setChosen(id);
                   }}
                 />
               )}

@@ -48,20 +48,6 @@ const run = (
   ({ ...base, kind: "run", status, ...extra }) as AutomationHistorySummary;
 const skip = (reason: string): AutomationHistorySummary =>
   ({ ...base, kind: "skip", reason }) as AutomationHistorySummary;
-/** What a row shows: tone, outcome, code and note, and its two flags. */
-const say = (
-  summary: AutomationHistorySummary,
-  options?: Parameters<typeof historyRowWords>[1]
-) => {
-  const words = historyRowWords(summary, options);
-  return [
-    words.tone,
-    [words.outcome, words.code, words.note].filter(Boolean).join(" | "),
-    words.ordinary ? "ordinary" : "",
-    words.problem ? "problem" : "",
-  ];
-};
-
 /** Entries by kind letter: o ordinary, anything else not. */
 const items = (pattern: string) =>
   [...pattern].map((kind, index) => ({ id: `e${index}`, kind }));
@@ -75,9 +61,9 @@ const shape = (pattern: string) =>
 describe(historyRowWords, () => {
   it.each([
     ["a success", run("succeeded"), ["neutral", "Ran", "ordinary", ""]],
-    ["a failure", run("failed"), ["error", "Failed", "", "problem"]],
-    ["a stop", run("interrupted"), ["warn", "Stopped", "", "problem"]],
-    ["a running Run", run("running"), ["info", "Running", "", ""]],
+    ["a failure", run("failed"), ["error", "Failed", "", ""]],
+    ["a stop", run("interrupted"), ["warn", "Stopped", "", ""]],
+    ["a running Run", run("running"), ["info", "Running", "", "pending"]],
     [
       "an Only if no, which is the Automation working",
       skip("conditions_false"),
@@ -86,54 +72,75 @@ describe(historyRowWords, () => {
     [
       "a check that couldn't answer",
       skip("conditions_unknown"),
-      [
-        "warn",
-        "Didn't run: the Only if check couldn't be answered",
-        "",
-        "problem",
-      ],
+      ["warn", "Didn't run: the Only if check couldn't be answered", "", ""],
     ],
     [
       "a Skip while busy",
       skip("automation_busy"),
-      ["warn", "Didn't run: it was already running", "", "problem"],
+      ["warn", "Didn't run: it was already running", "", ""],
     ],
     [
       "a late report",
       skip("stale_fact"),
-      [
-        "warn",
-        "Didn't run: the report that matched came too late",
-        "",
-        "problem",
-      ],
+      ["warn", "Didn't run: the report that matched came too late", "", ""],
     ],
     [
       "an unknown status, by its code",
       run("paused"),
-      ["warn", "Ended | paused", "", "problem"],
+      ["warn", "Ended | paused", "", ""],
+    ],
+    [
+      "an unknown status that is an inherited property",
+      run("constructor"),
+      ["warn", "Ended | constructor", "", ""],
     ],
     [
       "an unknown reason, by its code",
       skip("quota_exceeded"),
-      ["warn", "Didn't run | quota_exceeded", "", "problem"],
+      ["warn", "Didn't run | quota_exceeded", "", ""],
     ],
   ])("words %s", (_, summary, expected) => {
-    expect(say(summary)).toStrictEqual(expected);
+    const words = historyRowWords(summary);
+    expect([
+      words.tone,
+      [words.outcome, words.code].filter(Boolean).join(" | "),
+      words.ordinary ? "ordinary" : "",
+      words.pending ? "pending" : "",
+    ]).toStrictEqual(expected);
   });
 
   it.each([
+    ["the usual schedule", run("succeeded"), "schedule", true],
     [
-      "a manual start, with its bypassed check",
-      run("succeeded", {
-        cause: { kind: "manual" },
-        condition_mode: "bypassed",
-        bypass_requested: true,
-      } as Partial<AutomationHistorySummary>),
-      "Ran | started by hand, check bypassed",
+      "the usual device",
+      run("succeeded", { cause: button }),
+      startSignature(button),
+      true,
     ],
     [
-      "a start by another Automation",
+      "a different device",
+      run("succeeded", { cause: button }),
+      "device_fact:ent_motion",
+      false,
+    ],
+    ["an unusual schedule", run("succeeded"), startSignature(button), false],
+    [
+      "a manual start",
+      run("succeeded", { cause: { kind: "manual" } }),
+      undefined,
+      false,
+    ],
+    [
+      "a bypassed check",
+      run("succeeded", {
+        condition_mode: "bypassed",
+        bypass_requested: true,
+      }),
+      "schedule",
+      false,
+    ],
+    [
+      "another Automation",
       run("succeeded", {
         cause: {
           kind: "invocation",
@@ -142,34 +149,11 @@ describe(historyRowWords, () => {
           parent_step_id: "s",
         },
       }),
-      "Ran | started by another Automation",
+      undefined,
+      false,
     ],
-    [
-      "an unusual device start, by its Entity",
-      run("succeeded", { cause: button }),
-      "Ran | started by Button (Bedside button)",
-    ],
-    ["the usual schedule start, unsaid", run("succeeded"), "Ran"],
-  ])("notes %s", (_, summary, expected) => {
-    expect(
-      say(summary, {
-        usual: "schedule",
-        entityLabel: (id) =>
-          id === "ent_button" ? "Button (Bedside button)" : undefined,
-      })[1]
-    ).toBe(expected);
-  });
-
-  it("says a device report without a name it does not know", () => {
-    expect(
-      say(run("succeeded", { cause: button }), { usual: "schedule" })[1]
-    ).toBe("Ran | started by a device report");
-  });
-
-  it("keeps a noted success out of a collapsed run", () => {
-    expect(
-      historyRowWords(run("succeeded", { cause: { kind: "manual" } })).ordinary
-    ).toBeFalsy();
+  ])("checks grouping for %s", (_, summary, usual, expected) => {
+    expect(historyRowWords(summary, usual).ordinary).toBe(expected);
   });
 });
 
@@ -273,7 +257,7 @@ describe(collapseOrdinary, () => {
     expect(shape("oooooo")).toStrictEqual(["o", "+5"]);
   });
 
-  it("never folds a problem or a noted entry, and splits runs around them", () => {
+  it("never folds a problem or an unusual start, and splits runs around them", () => {
     expect(shape("ooooofoooon")).toStrictEqual([
       "o",
       "+4",

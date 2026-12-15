@@ -14,6 +14,8 @@ import {
 import { coreRead } from "../../api/core-read";
 import { problemCode } from "../../api/problem";
 import type {
+  ActivityFilter,
+  ActivityPage,
   Automation,
   AutomationDefinition,
   AutomationHistoryEntry,
@@ -41,11 +43,12 @@ export const HISTORY_PAGE_LIMIT = 50;
 const automationHistoryPath = (
   automationId: string,
   cursor: string | undefined,
-  limit: number
+  limit: number,
+  filter?: ActivityFilter
 ): string =>
   `/v1/automations/${automationId}/history?limit=${limit}${
     cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""
-  }`;
+  }${filter ? `&filter=${filter}` : ""}`;
 
 const listSchema = z.object({
   items: z.array(automationRowSchema),
@@ -97,12 +100,39 @@ const summarySchema = z.object({
 const historySchema = z.object({
   items: z.array(
     z.discriminatedUnion("kind", [
-      summarySchema.extend({ kind: z.literal("run"), status: z.string() }),
-      summarySchema.extend({ kind: z.literal("skip"), reason: z.string() }),
+      summarySchema.extend({
+        kind: z.literal("run"),
+        status: z.string(),
+        started_at: z.iso.datetime({ offset: true }).optional(),
+        completed_at: z.iso.datetime({ offset: true }).optional(),
+        context: z
+          .enum([
+            "command_failed",
+            "waiting",
+            "core_stopping",
+            "core_restarted",
+            "executor_fault",
+          ])
+          .optional(),
+      }),
+      summarySchema.extend({
+        kind: z.literal("skip"),
+        reason: z.string(),
+        started_at: z.never().optional(),
+        completed_at: z.never().optional(),
+        context: z.never().optional(),
+      }),
     ])
   ),
   next_cursor: z.string().nullish(),
+  counts: z
+    .record(
+      z.enum(["all", "problems", "completed", "skipped", "running"]),
+      z.int().nonnegative()
+    )
+    .optional(),
 });
+const firstActivityPageSchema = historySchema.required({ counts: true });
 
 const comparisons = z.array(
   z.object({ value_pointer: z.string(), operator: z.string() })
@@ -283,31 +313,27 @@ export const fetchAutomationHistoryPage = async (
   automationId: string,
   cursor: string | undefined,
   limit: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  filter?: ActivityFilter
 ) =>
   checked(
-    await automationFetch<Collection<AutomationHistorySummary>>(
-      automationHistoryPath(automationId, cursor, limit),
+    await automationFetch<ActivityPage>(
+      automationHistoryPath(automationId, cursor, limit, filter),
       signal ? { signal } : undefined
     ),
-    historySchema,
+    filter && !cursor ? firstActivityPageSchema : historySchema,
     "Automation history page"
   );
 
-/**
- * One page of history summaries; `nonce` restarts it from Core. A polling
- * interval rereads it while something on it can still change.
- */
+/** The detail view reads a single page at its current cursor. */
 export const useAutomationHistoryPage = ({
   automationId,
   cursor,
   nonce,
-  intervalMs = null,
 }: {
   automationId: string;
   cursor: string | undefined;
   nonce: number;
-  intervalMs?: number | null;
 }) => {
   const version = useBaseUrlVersion();
   const { data, error, isFetching, refetch } = useQuery({
@@ -324,7 +350,6 @@ export const useAutomationHistoryPage = ({
         signal
       )
     ),
-    refetchInterval: intervalMs ?? false,
     structuralSharing: false,
   });
   const refresh = useCallback(async () => {

@@ -73,11 +73,13 @@ func (fake *fakeDigestAutomations) ListAutomations(
 func (fake *fakeDigestAutomations) ListHistory(
 	_ context.Context,
 	params automations.ListHistoryParams,
-) (automations.Page[automations.HistorySummary], error) {
+) (automations.HistoryPage, error) {
 	if fake.err != nil {
-		return automations.Page[automations.HistorySummary]{}, fake.err
+		return automations.HistoryPage{}, fake.err
 	}
-	return automations.Page[automations.HistorySummary]{Items: fake.history[params.AutomationID]}, nil
+	return automations.HistoryPage{
+		Page: automations.Page[automations.HistorySummary]{Items: fake.history[params.AutomationID]},
+	}, nil
 }
 
 func digestView(

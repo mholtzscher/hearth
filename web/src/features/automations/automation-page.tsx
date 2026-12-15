@@ -18,7 +18,6 @@ import type {
   Automation,
   AutomationHistoryEntry,
   AutomationHistorySummary,
-  Collection,
 } from "../../api/types";
 import { Button } from "../../components/button";
 import { Card } from "../../components/card";
@@ -56,19 +55,16 @@ import {
 import {
   automationReferenceIds,
   blockedSkipId,
-  fetchAutomationHistoryPage,
-  HISTORY_PAGE_LIMIT,
   manualRunProblem,
   replaceEnablement,
   startManualRun,
   useAutomationHistoryEntry,
-  useAutomationHistoryPage,
   useEntityLabels,
 } from "./automation-requests";
 import { AutomationRunHistory } from "./automation-run-history";
 import { LazyAutomationFlow } from "./flow/lazy-automation-flow";
-import { anyRunning, mergeHistoryRows } from "./history-rows";
 import { automationsPath } from "./paths";
+import { useRunHistory } from "./use-run-history";
 
 /**
  * How often a running Run is reread while it is on screen. A Command settles
@@ -132,73 +128,6 @@ const runNowLine = (error: unknown): ActionLine => {
       };
     }
   }
-};
-
-/** Loaded history: the first page, reread while a Run runs, and earlier pages appended. */
-const useRunHistory = (automationId: string, polling: boolean) => {
-  const first = useAutomationHistoryPage({
-    automationId,
-    cursor: undefined,
-    nonce: 0,
-    intervalMs: polling ? RUNNING_POLL_MS : null,
-  });
-  const [history, setHistory] = useState<{
-    firstPage: Collection<AutomationHistorySummary> | null;
-    rows: AutomationHistorySummary[];
-    cursor: string | null | undefined;
-    earlier: "idle" | "loading" | "failed";
-  }>({
-    firstPage: null,
-    rows: [],
-    cursor: undefined,
-    earlier: "idle",
-  });
-  // Incorporate each poll before paint, keeping rows pushed off the first page.
-  if (first.data && first.data !== history.firstPage) {
-    setHistory({
-      ...history,
-      firstPage: first.data,
-      rows: mergeHistoryRows(first.data.items, history.rows),
-    });
-  }
-  // The first page controls the cursor until an earlier page loads successfully.
-  const cursor =
-    history.cursor === undefined ? first.data?.next_cursor : history.cursor;
-  const loadEarlier = async () => {
-    if (!cursor || history.earlier === "loading") {
-      return;
-    }
-    setHistory((current) => ({ ...current, earlier: "loading" }));
-    try {
-      const page = await fetchAutomationHistoryPage(
-        automationId,
-        cursor,
-        HISTORY_PAGE_LIMIT
-      );
-      setHistory((current) => ({
-        ...current,
-        rows: mergeHistoryRows(current.rows, page.items),
-        cursor: page.next_cursor ?? null,
-        earlier: "idle",
-      }));
-    } catch {
-      setHistory((current) => ({ ...current, earlier: "failed" }));
-    }
-  };
-  let status: "loading" | "failed" | "ready" = "ready";
-  if (!first.data) {
-    status = first.error ? "failed" : "loading";
-  }
-  return {
-    summaries: history.rows,
-    stale: Boolean(first.data && first.error),
-    status,
-    hasMore: Boolean(cursor),
-    loadingEarlier: history.earlier === "loading",
-    earlierFailed: history.earlier === "failed",
-    loadEarlier,
-    refresh: first.refresh,
-  };
 };
 
 const entryRunning = (entry: AutomationHistoryEntry | null) =>
@@ -440,10 +369,12 @@ const HistorySurface = ({
 const RunControls = ({
   summaries,
   selectedId,
+  historyVisible,
   onSelect,
 }: {
   summaries: readonly AutomationHistorySummary[];
   selectedId: string;
+  historyVisible: boolean;
   onSelect: (id: string | null) => void;
 }) => {
   const index = summaries.findIndex((summary) => summary.id === selectedId);
@@ -471,10 +402,12 @@ const RunControls = ({
       >
         <ChevronRightIcon />
       </Button>
-      <Button variant="outline" size="touch" onClick={() => onSelect(null)}>
-        <XIcon />
-        Show the plan
-      </Button>
+      {!historyVisible && (
+        <Button variant="outline" size="touch" onClick={() => onSelect(null)}>
+          <XIcon />
+          Show the plan
+        </Button>
+      )}
     </>
   );
 };
@@ -484,16 +417,12 @@ const AutomationDrawing = ({
   document,
   revision,
   drawn,
-  summaries,
-  selectedId,
-  onSelect,
+  runControls,
 }: {
   document: ReturnType<typeof graphDocument>;
   revision: number;
   drawn: AutomationHistoryEntry | undefined;
-  summaries: readonly AutomationHistorySummary[];
-  selectedId: string | undefined;
-  onSelect: (id: string | null) => void;
+  runControls: ReactNode;
 }) =>
   document ? (
     <div className={canvasHeight}>
@@ -502,15 +431,7 @@ const AutomationDrawing = ({
         variant="panel"
         headingLevel={2}
         documentRevision={revision}
-        runControls={
-          selectedId && (
-            <RunControls
-              summaries={summaries}
-              selectedId={selectedId}
-              onSelect={onSelect}
-            />
-          )
-        }
+        runControls={runControls}
         {...(drawn ? { historyEntry: drawn } : {})}
       />
     </div>
@@ -560,18 +481,17 @@ const AutomationPageContent = ({
   );
   const retryDetail = () => refetch();
   const [polling, setPolling] = useState(false);
-  const history = useRunHistory(automationId, polling);
   const entryRequest = useAutomationHistoryEntry(
     automationId,
     selectedId,
     polling ? RUNNING_POLL_MS : null
   );
   const entry = entryRequest.data;
-  // Poll only while a loaded Run or the drawn Run is still running.
-  const running = anyRunning(history.summaries) || entryRunning(entry);
+  const running = entryRunning(entry);
   if (running !== polling) {
     setPolling(running);
   }
+  const history = useRunHistory(automationId, running);
   // After unmount, completed writes still reconcile the original Core's cache.
   const mounted = useRef(true);
   useEffect(() => {
@@ -600,8 +520,15 @@ const AutomationPageContent = ({
       next.delete("history_id");
     }
     setSearchParams(next);
-    if (id && phone) {
+    if (phone) {
       setHistoryOpen(false);
+    }
+  };
+
+  const handleCloseHistory = () => {
+    setHistoryOpen(false);
+    if (selectedId !== undefined) {
+      select(null);
     }
   };
 
@@ -731,11 +658,15 @@ const AutomationPageContent = ({
 
   const document = graphDocument(automation);
   const drawn = entry ?? undefined;
+  const { onFilterChange: handleFilterChange } = history;
   const list = (close: ReactNode) => (
     <AutomationRunHistory
       summaries={history.summaries}
       selectedId={selectedId ?? null}
-      selectedLoading={Boolean(selectedId) && entryRequest.loading && !entry}
+      filter={history.filter}
+      counts={history.counts}
+      onFilterChange={handleFilterChange}
+      refreshFailed={history.refreshFailed}
       onSelect={select}
       status={history.status}
       onRetry={() => history.refresh()}
@@ -748,6 +679,7 @@ const AutomationPageContent = ({
       headerAction={close}
     />
   );
+  const showHistory = historyOpen && !editing;
   const graph = (
     <div className="tablet:flex tablet:flex-col min-w-0">
       {editing ? (
@@ -762,15 +694,20 @@ const AutomationPageContent = ({
           document={document}
           revision={automation.revision}
           drawn={drawn}
-          summaries={history.summaries}
-          selectedId={selectedId}
-          onSelect={select}
+          runControls={
+            selectedId && (
+              <RunControls
+                summaries={history.summaries}
+                selectedId={selectedId}
+                historyVisible={showHistory}
+                onSelect={select}
+              />
+            )
+          }
         />
       )}
     </div>
   );
-  const showHistory = historyOpen && !editing;
-
   return (
     <div
       className={cn(
@@ -789,7 +726,9 @@ const AutomationPageContent = ({
           runStarting={runStarting}
           history={{
             open: historyOpen,
-            onToggle: () => setHistoryOpen((open) => !open),
+            onToggle: historyOpen
+              ? handleCloseHistory
+              : () => setHistoryOpen(true),
           }}
           onToggle={(enabled) => {
             void toggle(enabled);
@@ -819,18 +758,8 @@ const AutomationPageContent = ({
       >
         {graph}
         {showHistory && (
-          <HistorySurface phone={phone} onClose={() => setHistoryOpen(false)}>
-            {(close) => (
-              <>
-                {history.stale && (
-                  <ReadFailureNotice
-                    message="Couldn't refresh History."
-                    onRetry={() => history.refresh()}
-                  />
-                )}
-                {list(close)}
-              </>
-            )}
+          <HistorySurface phone={phone} onClose={handleCloseHistory}>
+            {list}
           </HistorySurface>
         )}
       </div>

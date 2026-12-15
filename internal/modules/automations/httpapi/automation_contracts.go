@@ -25,7 +25,11 @@ func automationOutputSchema(name string) map[string]any {
 	definitions := map[string]any{"definition": definition, "history": history}
 	definitions["automation"] = automationRecordSchema("#/$defs/definition")
 	definitions["automationCollection"] = outputPageSchema("#/$defs/automation")
-	definitions["historyCollection"] = outputPageSchema("#/$defs/history/$defs/historySummary")
+	collection := outputPageSchema("#/$defs/history/$defs/historySummary")
+	if name == "historySummary" || name == "historyCollection" {
+		extendActivitySchemas(history, collection)
+	}
+	definitions["historyCollection"] = collection
 	ref := "#/$defs/history/$defs/" + name
 	switch name {
 	case "automation", "automationCollection", "historyCollection", "definition":
@@ -36,6 +40,39 @@ func automationOutputSchema(name string) map[string]any {
 		ref = "#/$defs/definition/$defs/" + name
 	}
 	return map[string]any{"type": "object", "$ref": ref, "$defs": definitions}
+}
+
+// Extend only the HTTP copy of the closed summary contract. MCP shares the
+// canonical document but does not expose Activity evidence or counts.
+func extendActivitySchemas(history, collection map[string]any) {
+	summary := outputSchemaObject(outputSchemaObject(history, "$defs"), "historySummary")
+	properties := outputSchemaObject(summary, "properties")
+	properties["started_at"] = map[string]any{"$ref": "#/$defs/history/$defs/time"}
+	properties["completed_at"] = map[string]any{"$ref": "#/$defs/history/$defs/time"}
+	properties["context"] = map[string]any{
+		"enum": []string{"command_failed", "waiting", "core_stopping", "core_restarted", "executor_fault"},
+	}
+	summary["if"] = map[string]any{"properties": map[string]any{"kind": map[string]any{"const": "skip"}}}
+	summary["then"] = map[string]any{"properties": map[string]any{
+		"started_at": false, "completed_at": false, "context": false,
+	}}
+
+	filters := []string{"all", "problems", "completed", "skipped", "running"}
+	counts := make(map[string]any, len(filters))
+	for _, filter := range filters {
+		counts[filter] = map[string]any{"type": "integer", "minimum": 0}
+	}
+	outputSchemaObject(collection, "properties")["counts"] = map[string]any{
+		"type": "object", "additionalProperties": false, "required": filters, "properties": counts,
+	}
+}
+
+func outputSchemaObject(parent map[string]any, key string) map[string]any {
+	object, ok := parent[key].(map[string]any)
+	if !ok {
+		panic("missing automation output schema object: " + key)
+	}
+	return object
 }
 
 func automationRecordSchema(definitionRef string) map[string]any {
