@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { z } from "zod";
 
-import { apiFetch, useBaseUrlVersion } from "../../../api/client";
+import { useBaseUrlVersion } from "../../../api/client";
+import { fetchAllCollectionPages } from "../../../api/pagination";
 import { Button } from "../../../components/button";
 import {
   Collapsible,
@@ -46,27 +47,17 @@ import { gridSchema } from "../layout/schema";
 import { EditorField } from "./editor-label";
 import { TextField } from "./text-field";
 
-const entityPage = z.object({
-  items: z.array(
-    z.object({
-      id: z.string(),
-      name: z.string(),
-      type: z.string(),
-      support: z.unknown().optional(),
-      quantities: z.record(z.string(), quantitySchema).optional(),
-      device_id: z.string().optional(),
-    })
-  ),
-  next_cursor: z.string().nullish(),
-});
-const devicePage = z.object({
-  items: z.array(z.object({ id: z.string(), name: z.string() })),
-  next_cursor: z.string().nullish(),
-});
-interface Page<T> {
-  items: T[];
-  next_cursor?: string | null;
-}
+const entityItems = z.array(
+  z.object({
+    id: z.string(),
+    name: z.string(),
+    type: z.string(),
+    support: z.unknown().optional(),
+    quantities: z.record(z.string(), quantitySchema).optional(),
+    device_id: z.string().optional(),
+  })
+);
+const deviceItems = z.array(z.object({ id: z.string(), name: z.string() }));
 const readable = new Set<string>([
   ...fieldTypes,
   forecastTypes.hourly,
@@ -79,24 +70,6 @@ type LayoutElement = Extract<
   { type: "Heading" | "Note" | "Grid" | "Stack" }
 >;
 type CardElement = Exclude<ViewElement, LayoutElement>;
-
-const fetchPages = async <T,>(
-  path: string,
-  signal: AbortSignal,
-  decode: (text: string) => Page<T>,
-  cursor?: string
-): Promise<T[]> => {
-  const query = new URLSearchParams({
-    limit: "200",
-    ...(cursor ? { cursor } : {}),
-  });
-  const page = await apiFetch<Page<T>>(`${path}?${query}`, { signal }, decode);
-  const next = page.next_cursor ?? undefined;
-  if (!next || signal.aborted) {
-    return page.items;
-  }
-  return [...page.items, ...(await fetchPages(path, signal, decode, next))];
-};
 
 const LayoutChildren = ({
   node,
@@ -510,22 +483,22 @@ export const ViewEditor = ({
     const controller = new AbortController();
     const load = async () => {
       try {
-        const entityItems = await fetchPages(
+        const entities = await fetchAllCollectionPages(
           "/v1/entities",
-          controller.signal,
-          (text) => entityPage.parse(JSON.parse(text))
+          controller.signal
         );
-        const all: SensorChoice[] = entityItems.filter((item) =>
-          readable.has(item.type)
-        );
+        const all: SensorChoice[] = entityItems
+          .parse(entities.items)
+          .filter((item) => readable.has(item.type));
         if (deviceNames) {
-          const devices = await fetchPages(
+          const devices = await fetchAllCollectionPages(
             "/v1/devices",
-            controller.signal,
-            (text) => devicePage.parse(JSON.parse(text))
+            controller.signal
           );
           const names = new Map(
-            devices.map((device) => [device.id, device.name])
+            deviceItems
+              .parse(devices.items)
+              .map((device) => [device.id, device.name])
           );
           for (const choice of all) {
             if (choice.device_id) {
