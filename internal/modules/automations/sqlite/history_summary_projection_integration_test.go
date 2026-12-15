@@ -3,6 +3,7 @@
 package sqlite_test
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"reflect"
@@ -26,7 +27,7 @@ func TestHistoryListingProjectsOnlySummaryColumns(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-		} else if _, err := queries.ListHistoryFirstPage(t.Context(), dbsqlc.ListHistoryFirstPageParams{Limit: 1}); err != nil {
+		} else if _, err := queries.ListHistoryFirstPage(t.Context(), dbsqlc.ListHistoryFirstPageParams{PageLimit: 1}); err != nil {
 			t.Fatal(err)
 		}
 		columns := historyQueryColumns(t, capture)
@@ -38,11 +39,25 @@ func TestHistoryListingProjectsOnlySummaryColumns(t *testing.T) {
 			"hold_trigger_id", "hold_started_at", "hold_due_at",
 			"condition_mode", "condition_result", "condition_bypassed",
 			"parent_automation_id", "parent_run_id", "parent_step_id",
+			"run_started_at", "run_completed_at", "run_failure_code",
 		}
 		if !slices.Equal(columns, want) {
 			t.Fatalf("after=%t selected columns = %v, want %v", continuation, columns, want)
 		}
 	}
+}
+
+// historyQueryCapture records the query for the summary projection test.
+type historyQueryCapture struct {
+	*sql.DB
+
+	query string
+	args  []any
+}
+
+func (capture *historyQueryCapture) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	capture.query, capture.args = query, args
+	return capture.DB.QueryContext(ctx, query, args...)
 }
 
 func historyQueryColumns(t *testing.T, capture *historyQueryCapture) []string {
@@ -98,7 +113,7 @@ func assertProjectionSummaryPages(t *testing.T, source, outcome string) {
 			params.BeforeRecordedAt, params.BeforeID = &at, &cursor
 		}
 		page, err := repository.ListHistory(t.Context(), params)
-		if err != nil || len(page.Items) != 1 || page.HasMore {
+		if err != nil || len(page.Items) != 1 || page.HasMore || page.Counts != nil {
 			t.Fatalf("after=%t page = %#v, %v", continuation, page, err)
 		}
 		if !reflect.DeepEqual(page.Items[0], want) {

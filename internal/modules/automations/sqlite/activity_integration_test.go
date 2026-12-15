@@ -194,6 +194,8 @@ func TestActivityEmptyAndInvalidReads(t *testing.T) {
 	if err == nil || errors.Is(err, automations.ErrInvalidAutomation) {
 		t.Fatalf("stored timestamp error = %v", err)
 	}
+	// Plain history must not query executions even for a failed Run.
+	mustExec(t, db, "DROP TABLE automation_step_executions")
 	plain, err := repo.ListHistory(t.Context(), automations.ListHistoryParams{AutomationID: params.AutomationID})
 	if err != nil || len(plain.Items) != 1 || plain.Items[0].ID != id || plain.Counts != nil {
 		t.Fatalf("plain page = %+v, %v", plain, err)

@@ -7,14 +7,18 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/automations/sqlite/dbsqlc"
 )
 
-func historySummaryFromRow(row historySummaryRow) (automations.HistorySummary, error) {
+func historySummaryFromRow(
+	row historySummaryRow,
+	includeActivity bool,
+	facts dbsqlc.ListHistoryExecutionEvidenceRow,
+) (automations.HistorySummary, error) {
 	summary, err := newHistorySummaryBase(row)
 	if err != nil {
 		return automations.HistorySummary{}, err
 	}
 	switch automations.HistoryKind(row.Kind) {
 	case automations.HistoryRun:
-		err = applyRunSummary(row, &summary)
+		err = applyRunSummary(row, &summary, includeActivity, facts)
 	case automations.HistorySkip:
 		err = applySkipSummary(row, &summary)
 	default:
@@ -65,6 +69,8 @@ func newHistorySummaryBase(
 func applyRunSummary(
 	row historySummaryRow,
 	summary *automations.HistorySummary,
+	includeActivity bool,
+	facts dbsqlc.ListHistoryExecutionEvidenceRow,
 ) error {
 	if !row.RunStatus.Valid || !row.RunSource.Valid {
 		return storedDataErrorf(
@@ -77,7 +83,13 @@ func applyRunSummary(
 	default:
 		return storedDataErrorf("stored history %q has unknown Run status", row.ID)
 	}
-	summary.Body = automations.RunHistorySummary{Status: status}
+	run := automations.RunHistorySummary{Status: status}
+	if includeActivity {
+		if err := applyActivityEvidence(row, facts, &run); err != nil {
+			return err
+		}
+	}
+	summary.Body = run
 	cause, err := causeFromRow(row, automations.RunSource(row.RunSource.String))
 	if err != nil {
 		return err

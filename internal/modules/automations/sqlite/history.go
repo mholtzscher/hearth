@@ -105,27 +105,41 @@ func (repo *AutomationRepository) ListHistory(
 	if err != nil {
 		return automations.HistoryPage{}, err
 	}
-	if params.Filter != "" {
-		return repo.listActivity(ctx, params)
-	}
-
+	includeActivity := params.Filter != ""
+	var page automations.HistoryPage
 	var rows []dbsqlc.ListHistoryFirstPageRow
+	var evidence map[string]dbsqlc.ListHistoryExecutionEvidenceRow
 	err = repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
 		var readErr error
 		rows, readErr = historyRows(ctx, queries, params)
+		if readErr != nil {
+			return readErr
+		}
+		if len(rows) > params.Limit {
+			page.HasMore = true
+			rows = rows[:params.Limit]
+		}
+		if !includeActivity {
+			return nil
+		}
+		if params.BeforeID == nil {
+			counts, countErr := queries.CountHistory(ctx, dbsqlc.CountHistoryParams{
+				AutomationID: string(params.AutomationID),
+			})
+			if countErr != nil {
+				return countErr
+			}
+			page.Counts = activityCountsFromRow(counts)
+		}
+		evidence, readErr = activityExecutionEvidence(ctx, queries, rows)
 		return readErr
 	})
 	if err != nil {
 		return automations.HistoryPage{}, err
 	}
-	var page automations.HistoryPage
-	if len(rows) > params.Limit {
-		page.HasMore = true
-		rows = rows[:params.Limit]
-	}
 	page.Items = make([]automations.HistorySummary, len(rows))
 	for i, row := range rows {
-		page.Items[i], err = historySummaryFromRow(historySummaryRow(row))
+		page.Items[i], err = historySummaryFromRow(row, includeActivity, evidence[row.ID])
 		if err != nil {
 			return automations.HistoryPage{}, err
 		}
@@ -140,15 +154,17 @@ func historyRows(
 ) ([]dbsqlc.ListHistoryFirstPageRow, error) {
 	if params.BeforeID == nil {
 		return queries.ListHistoryFirstPage(ctx, dbsqlc.ListHistoryFirstPageParams{
-			AutomationID: string(params.AutomationID),
-			Limit:        int64(params.Limit + 1),
+			AutomationID:   string(params.AutomationID),
+			ActivityFilter: string(params.Filter),
+			PageLimit:      int64(params.Limit + 1),
 		})
 	}
 	after, err := queries.ListHistoryAfter(ctx, dbsqlc.ListHistoryAfterParams{
-		AutomationID: string(params.AutomationID),
-		RecordedAt:   encodeAutomationTimestamp(*params.BeforeRecordedAt),
-		ID:           *params.BeforeID,
-		PageLimit:    int64(params.Limit + 1),
+		AutomationID:   string(params.AutomationID),
+		ActivityFilter: string(params.Filter),
+		RecordedAt:     encodeAutomationTimestamp(*params.BeforeRecordedAt),
+		ID:             *params.BeforeID,
+		PageLimit:      int64(params.Limit + 1),
 	})
 	if err != nil {
 		return nil, err
@@ -158,6 +174,32 @@ func historyRows(
 		rows[i] = dbsqlc.ListHistoryFirstPageRow(row)
 	}
 	return rows, nil
+}
+
+func activityExecutionEvidence(
+	ctx context.Context,
+	queries *dbsqlc.Queries,
+	rows []dbsqlc.ListHistoryFirstPageRow,
+) (map[string]dbsqlc.ListHistoryExecutionEvidenceRow, error) {
+	var ids []string
+	for _, row := range rows {
+		status := automations.RunStatus(row.RunStatus.String)
+		if status == automations.RunFailed || status == automations.RunRunning {
+			ids = append(ids, row.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return map[string]dbsqlc.ListHistoryExecutionEvidenceRow{}, nil
+	}
+	facts, err := queries.ListHistoryExecutionEvidence(ctx, dbsqlc.ListHistoryExecutionEvidenceParams{RunIds: ids})
+	if err != nil {
+		return nil, err
+	}
+	evidence := make(map[string]dbsqlc.ListHistoryExecutionEvidenceRow, len(facts))
+	for _, fact := range facts {
+		evidence[fact.RunID] = fact
+	}
+	return evidence, nil
 }
 
 // DeleteHistoryBefore removes at most limit terminal history records older than
