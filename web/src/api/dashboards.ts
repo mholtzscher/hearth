@@ -33,10 +33,10 @@ export const getDashboard = (id: string) =>
     undefined,
     parse(dashboardSchema)
   );
-export const listDashboards = (cursor?: string) =>
+export const listDashboards = (cursor?: string, signal?: AbortSignal) =>
   apiFetch(
     `/v1/dashboards${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
-    undefined,
+    { signal },
     parse(pageSchema)
   );
 export const createDashboard = (definition: ViewDefinition) =>

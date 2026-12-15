@@ -805,37 +805,28 @@ describe("views editor", () => {
     expect(plug.props.metric).toBeUndefined();
   });
 
-  it("names new switch rows by Device and prevents duplicate source choices", async () => {
+  it("names switches across Entity and Device pages and excludes duplicates", async () => {
     const first = "ent_019a3e6a-4111-7000-8000-000000000001";
     const second = "ent_019a3e6a-4111-7000-8000-000000000002";
     const a = "dev_019a3e6a-4111-7000-8000-000000000001";
     const b = "dev_019a3e6a-4111-7000-8000-000000000002";
-    vi.spyOn(globalThis, "fetch").mockImplementation((input) =>
-      Promise.resolve(
-        Response.json({
-          items: String(input).startsWith("/v1/devices")
-            ? [
-                { id: a, name: "Office Fan" },
-                { id: b, name: "Living Room Fan" },
-              ]
-            : [
-                {
-                  id: first,
-                  name: "Power",
-                  type: "hearth.power/v1",
-                  device_id: a,
-                },
-                {
-                  id: second,
-                  name: "Power",
-                  type: "hearth.power/v1",
-                  device_id: b,
-                },
-              ],
-          next_cursor: null,
-        })
-      )
-    );
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = new URL(String(input), "http://localhost");
+      const devices = url.pathname === "/v1/devices";
+      const next = url.searchParams.get("cursor") === "next";
+      const device = next ? b : a;
+      const item = devices
+        ? { id: device, name: next ? "Living Room Fan" : "Office Fan" }
+        : {
+            id: next ? second : first,
+            name: "Power",
+            type: "hearth.power/v1",
+            device_id: device,
+          };
+      return Promise.resolve(
+        Response.json({ items: [item], next_cursor: next ? null : "next" })
+      );
+    });
     const definition: ViewDefinition = {
       schema_version: 1,
       catalog_version: "hearth.dashboard/v1",
