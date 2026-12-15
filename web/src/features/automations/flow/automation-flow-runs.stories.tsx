@@ -151,8 +151,8 @@ export const HallwayFailed: Story = {
       "Failed: the device was unavailable"
     );
     await expect(
-      canvas.getByRole("button", { name: "Jump to where it stopped" })
-    ).toBeVisible();
+      canvas.queryByRole("button", { name: /^Jump to where it /u })
+    ).toBeNull();
     await expect(cardLine(canvasElement, "settle")).toBeUndefined();
     await expect(lineInto(canvasElement, "lamp-on", "settle")).toBe(
       "not-taken"
@@ -171,15 +171,14 @@ export const HallwayRunning: Story = {
       "data-state",
       "running"
     );
-    await expect(
-      canvas.getByRole("button", { name: "Jump to where it is" })
-    ).toBeVisible();
+    const jump = canvas.getByRole("button", { name: "Jump to where it is" });
+    await expect(jump).toBeVisible();
     await expect(
       await canvas.findByRole("article", {
         name: "Action: Lamp brightness, Set brightness to 40 %, not yet",
       })
     ).toHaveAttribute("data-state", "upcoming");
-    await userEvent.click(node(canvasElement, "settle"));
+    await userEvent.click(jump);
     await expect(await canvas.findByText("4 min 26 s elapsed")).toBeVisible();
   },
 };
@@ -317,10 +316,17 @@ export const GoodnightManualBypass: Story = {
 export const GoodnightInterrupted: Story = {
   name: "Goodnight · interrupted",
   args: { document: goodnightDocument, historyEntry: goodnightInterrupted },
-  play: async ({ canvas }) => {
+  play: async ({ canvas, canvasElement }) => {
+    await waitFor(() =>
+      expect(node(canvasElement, "settle")).toHaveAttribute(
+        "data-state",
+        "interrupted"
+      )
+    );
+    await expect(summary(canvasElement)).toContain("Hearth restarted");
     await expect(
-      await canvas.findByRole("button", { name: "Jump to where it stopped" })
-    ).toBeVisible();
+      canvas.queryByRole("button", { name: /^Jump to where it /u })
+    ).toBeNull();
   },
 };
 

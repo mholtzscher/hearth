@@ -104,7 +104,7 @@ export const FlowChrome = ({
   editable,
   phone,
   history,
-  jump,
+  runningAt,
   onJump,
 }: {
   compact: boolean;
@@ -113,9 +113,8 @@ export const FlowChrome = ({
   phone: boolean;
   docked: boolean;
   history: FlowHistory;
-  /** What Jump says, when a drawn Run stopped or is somewhere. */
-  jump?: string;
-  onJump: () => void;
+  runningAt: string | undefined;
+  onJump: (id: string) => void;
 }) => (
   <>
     {!docked && (
@@ -142,15 +141,15 @@ export const FlowChrome = ({
         onAddTrigger={onAddTrigger}
       />
     )}
-    {jump && (
+    {runningAt && (
       <Panel position="top-left" className="m-3!">
         <Button
           size="touch"
           variant="outline"
           className={floating}
-          onClick={onJump}
+          onClick={() => onJump(runningAt)}
         >
-          {jump}
+          Jump to where it is
         </Button>
       </Panel>
     )}

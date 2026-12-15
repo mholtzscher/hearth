@@ -896,8 +896,8 @@ If Hearth knows only that a provider accepted a message, say **Message accepted
 - **The summary** above the canvas gives the local start time and outcome.
   It may prefix the outcome with what started the Run. The bordered strip
   ends with the host's controls for the drawn Run.
-- **Jump to where it stopped**, or Jump to where it is for a running Run,
-  centres that card and selects it.
+- **Jump to where it is** centres and selects the current Step only while
+  the Run is running.
 - **A Skip from an older revision** shows only the saved Triggers and Only if.
   End with **No steps ran** and the detail "History saved only the triggers and
   the Only if check for this version." This explains why the Steps are missing
