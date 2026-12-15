@@ -635,8 +635,8 @@ feedback. Recovery actions are caller-owned shared Buttons.
 ### Timeline
 
 `Timeline` from `components/timeline.tsx` lists timed entries newest first
-under group headings. The State timeline card's Feed and an Automation's Run
-history both use it; each keeps its own grouping and wording.
+under group headings. The State timeline card uses it for **Feed**.
+Automation [Run history](#run-history) uses Activity rows.
 
 - **Keyboard:** Arrow keys move focus within a group. Tab still reaches inner
   links and buttons. Only activation changes the visible selection.
@@ -905,43 +905,63 @@ If Hearth knows only that a provider accepted a message, say **Message accepted
 
 ### Run history
 
-An Automation's Run history is a [Timeline](#timeline) of its retained Runs and
-Skips, newest first, in a 340px panel beside the flow or a bottom sheet on a
-phone, opened on demand. Selecting a row draws that entry on the flow.
+An Automation's **History** shows retained Runs and Skips as two-line Activity
+rows, newest first. Selecting a row updates the flow and inspector.
 
-- **Day headings** read Today, Yesterday, then the day ("Sat, Nov 7"), with the
-  year for an earlier year, and follow the household's calendar day: a Run at
-  11:30 PM household time stays on that day wherever the browser is, and Today
-  rolls at household midnight. A run log is read by night, so the conversation
-  list's week and month buckets do not apply.
-- **Each row** is a pressable entry: the household time, a status dot, and one line.
-  The line says what happened: Ran, Failed, Stopped, Running, or a Skip's
-  reason in the flow's own words ("Didn't run: the Only if check said no"). An
-  unrecognised status or reason shows its code in monospace. A few words follow
-  only when the start was out of the ordinary: "started by hand", "started by
-  another Automation", a device start that is not the usual one ("started by
-  Button (Bedside button)"), or "check bypassed". A summary carries no Steps, so
-  a row never says where a Run failed; the flow does once it is selected.
-- **Ran** takes the neutral tone and `muted-foreground` words, so a column of
-  successes reads calm; Failed is `error`, Stopped and Skips that are not an
-  Only if "no" are `warn`, and Running is `info` with the Pending dot. Words
-  always carry the outcome.
-- **Selection** is one row at most. Pressing the selected row again, or **Show
-  the plan** in the drawn Run's strip, returns the flow to the plan. The host
-  may put one control beside the heading, such as Close History.
-- **A busy day stays short.** More than three plain successes in a row, which
-  have no note, show their newest and fold the rest into one line, "14 more
-  runs" with its time span, which expands in place with Expand and Collapse.
-  Failures, stops, Skips, noted rows and the selected row are never folded.
-- **The filter** is a `SegmentedControl` of All and Problems: failures, stops,
-  and Skips other than an Only if "no", which is the Automation working as
-  designed. Problems shows its count only when every page is loaded.
-- **Paging** ends the list with **Show earlier runs** while more exist; a failed
-  page shows a notice with Try again under the loaded rows.
-- **States:** the first load shows six still placeholder rows at a row's height;
-  a failed first load shows only its notice; an Automation that has never run
-  says "Hasn't run yet" and what will appear; a filter with no matches says "No
-  problems in what's loaded." while more pages exist.
+- **Filter menu.** The Hearth menu starts on **All runs**. Its trigger shows
+  the total **Problems** count and has an accessible label. The menu checks
+  and announces the current choice. Nondefault choices also appear beside
+  **History**. **Close History** is a separate button. Reopening the panel
+  preserves the filter.
+- **Counts** cover the Automation's entire saved history. Core filters before
+  paging, so even a problem older than the first 50 entries can appear first
+  in **Problems**. A busy Skip counts in three choices.
+
+| Choice | Entries |
+| --- | --- |
+| **All runs** | Every Run and Skip |
+| **Problems** | Failed or interrupted Runs and Skips for `automation_busy`, `stale_fact`, or `conditions_unknown` |
+| **Completed** | Successful Runs |
+| **Skipped** | Every Skip, including `conditions_false` |
+| **Running** | Runs in progress |
+
+- **Day headings** read **Today**, **Yesterday**, then the date ("Sat, Nov 7"),
+  with the year for earlier years. Days change at household midnight.
+- **Each row** is a full-width button, 53px high at default text size. The
+  first line pairs a status icon and **Ran**, **Running**, **Failed**,
+  **Stopped**, or **Skipped** with the household time on the right. The second
+  pairs muted context with a right-aligned duration in tabular figures.
+  Long context truncates visually. Assistive technology gets the full text
+  and day. Unknown codes stay visible in monospace.
+- **Context** comes from recorded evidence. **Command failed** requires a
+  failed Command execution in a failed Run. **Waiting** requires a running
+  Delay in a running Run. Only `core_stopping`, `core_restarted`, and
+  `executor_fault` explain an interruption. Skips show their recorded reason.
+  Otherwise the row names the source: a manual start (including any bypass),
+  a schedule, a held State, a parent Automation, or a labeled device report.
+  Today's definition cannot explain a past outcome.
+- **Duration** measures time from the recorded start to completion, or to now
+  for a running Run (`<1s`, `12s`, `2m 4s`). Skips and missing, invalid, or
+  negative intervals leave the duration blank.
+- **Selection** changes only the violet border and background. At most one
+  button has `aria-pressed="true"`. Each row reserves both lines and the border
+  even when evidence is missing. Selecting a row, loading detail, and clearing
+  selection never change its words, icon, height, or neighboring positions.
+- **Success groups** form within a day after more than three consecutive
+  ordinary successes. The newest stays visible. A chevron button shows the
+  count and time span of the rest ("14 more successes") and announces
+  `aria-expanded`. Pressing it reveals or hides those rows in place. A group
+  containing the selection stays open. The usual Trigger source determines
+  which successes qualify, even though every row shows context. Manual starts,
+  parent starts, unusual sources, and bypassed checks never qualify.
+- **Paging** starts over on a filter change, with fresh groups. **Show earlier
+  runs** appends older matches. If a page fails, **Try again** stays below
+  the loaded rows. Controls preserve keyboard focus and have at least 44px
+  targets on phones.
+- **Loading and empty states.** Six still rows reserve space on first load.
+  A failed first load offers **Try again**. A failed refresh leaves the rows
+  visible with a notice. Empty states distinguish no history from no matches.
+  The menu stays available to clear the filter.
 
 **Household time.** Run times, the flow's summary sentence, Run details, Wait
 times and history days use the household's time zone from Core's household
@@ -983,20 +1003,31 @@ and History opens beside it only when asked for.
 - **Remove** confirms with the destructive button, then returns to the list. It
   says a Run already going finishes; retained history is not mentioned because
   deleting does not remove it.
-- **History** opens and closes from its header button. On wider screens it is
-  a 340px panel docked beside the flow, framed exactly like the flow's `Card`
-  (border, 12px corners, height), and the flow narrows to make room; nothing is
-  covered, so it stays open while Runs are picked. A link to a Run opens it. At
-  720px and below it is a bottom sheet, and choosing a Run closes it.
-- **A drawn Run** shows as one bordered strip above the flow: its summary, then
-  ‹ and › for the older and newer loaded entry, and **Show the plan**.
-- **Selection is the address**: `?history_id=` draws that Run, Back restores the
-  previous one, and Show the plan removes it. While the Run loads the flow keeps
-  the plan and its row breathes (Pending). A Run that is no longer kept says so
-  and shows the plan.
-- **Freshness:** while the newest entry or the drawn Run is still running, the
-  page rereads them every 5 seconds; otherwise it reads once more when the
-  window regains focus and never polls.
+- **History** opens and closes from its header button. On wider screens, a
+  340px panel docks beside the flow and matches the flow's `Card` border,
+  12px corners, and height. A link to a Run opens the panel. It stays open
+  when you select an entry. When the canvas width changes, the graph recenters
+  horizontally at the current zoom.
+- **At 720px and below**, the History sheet overlays the flow without moving
+  the graph. Selecting an entry automatically dismisses the sheet and keeps
+  the entry selected.
+- **A selected entry** has a bordered strip above the flow with its summary,
+  **Older Run**, and **Newer Run**. The arrows follow loaded matches. An arrow
+  is disabled when its neighbor is unavailable. The strip shows **Show the
+  plan** only when **History** is hidden, as after a selection on a phone.
+- **Selection follows `?history_id=`.** Back restores the previous selection.
+  With **History** visible, press the selected row again or close **History**
+  to return to the plan. Toggling **History** off in the toolbar also closes
+  it. With **History** hidden, choose **Show the plan**. Each action removes
+  `history_id` from the URL.
+  If the selection falls outside the loaded matches, the flow and inspector
+  still show that entry. No row is pressed and both arrows are disabled.
+  A Run that is no longer kept says so and shows the plan.
+- **Freshness.** While the global **Running** count is positive or the selected
+  Run is in progress, the page refreshes the first page and counts every five
+  seconds. The selected detail refreshes independently of the filter. Older
+  matches stay visible as new entries arrive. Rows that stop matching drop
+  out. Polling stops when no Runs are active.
 - **States:** the first load shows still frames; a missing Automation says
   "This Automation no longer exists" with a link to the list; a failed load
   shows only its notice with Try again; a definition this version cannot draw

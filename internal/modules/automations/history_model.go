@@ -52,3 +52,53 @@ type ListHistoryParams struct {
 	BeforeID         *string
 	Limit            int
 }
+
+// ActivityFilter selects matching Runs and Skips before pagination.
+type ActivityFilter string
+
+const (
+	ActivityFilterAll       ActivityFilter = "all"
+	ActivityFilterProblems  ActivityFilter = "problems"
+	ActivityFilterCompleted ActivityFilter = "completed"
+	ActivityFilterSkipped   ActivityFilter = "skipped"
+	ActivityFilterRunning   ActivityFilter = "running"
+)
+
+// ActivityParams scopes a history page to an explicit Activity filter.
+type ActivityParams struct {
+	ListHistoryParams
+
+	Filter ActivityFilter
+}
+
+// ActivityCounts covers all retained history for one Automation. Problems
+// overlaps Skipped, so the individual counts need not sum to All.
+type ActivityCounts struct {
+	All, Problems, Completed, Skipped, Running int64
+}
+
+// ActivityContext identifies recorded Run or Step evidence for a summary.
+type ActivityContext string
+
+const (
+	ActivityContextCommandFailed ActivityContext = "command_failed"
+	ActivityContextWaiting       ActivityContext = "waiting"
+	ActivityContextCoreStopping  ActivityContext = FailureCoreStopping
+	ActivityContextCoreRestarted ActivityContext = FailureCoreRestarted
+	ActivityContextExecutorFault ActivityContext = FailureExecutorFault
+)
+
+// ActivityItem adds optional Run evidence to a history summary.
+type ActivityItem struct {
+	HistorySummary
+
+	StartedAt, CompletedAt *time.Time
+	Context                *ActivityContext
+}
+
+// ActivityPage includes Automation-wide counts only on the first page.
+type ActivityPage struct {
+	Page[ActivityItem]
+
+	Counts *ActivityCounts
+}

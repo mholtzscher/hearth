@@ -2,7 +2,19 @@ import { setupServer } from "msw/node";
 import { describe, expect, it } from "vitest";
 
 import revisions from "../../contracts/automations/v1/revisions.json";
-import { householdAutomationHandlers } from "./household-automation-fixtures";
+import type { ActivityPage, AutomationHistorySummary } from "../src/api/types";
+import { hallwayWeek, summaryOf } from "./automation-history-fixtures";
+import {
+  hallwayFailed,
+  hallwaySkipped,
+  hallwaySucceeded,
+  id,
+} from "./automation-run-fixtures";
+import {
+  goodnightAutomationId,
+  hallwayAutomationId,
+  householdAutomationHandlers,
+} from "./household-automation-fixtures";
 
 const collection = new URL("/v1/automations", window.location.href);
 const headers = { "Content-Type": "application/json" };
@@ -52,6 +64,96 @@ const applyStep = async (path: string, step: RevisionStep) => {
 };
 
 describe(householdAutomationHandlers, () => {
+  it("finds a failure behind 50 successes and pages tied Skips with global counts", async ({
+    onTestFinished,
+  }) => {
+    const failure = summaryOf(hallwayFailed);
+    const successes = Array.from({ length: 50 }, (_, index) => ({
+      ...summaryOf(hallwaySucceeded),
+      id: id("arn", 100 + index),
+    }));
+    const { automation_id, automation_name, cause, revision } =
+      summaryOf(hallwaySkipped);
+    const busy = (n: number): AutomationHistorySummary => ({
+      automation_id,
+      automation_name,
+      cause,
+      revision,
+      kind: "skip",
+      reason: "automation_busy",
+      id: id("ask", n),
+      recorded_at: "2026-11-05T22:30:00Z",
+      condition_mode: "not_evaluated",
+      bypass_requested: false,
+    });
+    const server = setupServer(
+      ...householdAutomationHandlers({
+        history: {
+          [hallwayAutomationId]: [...successes, failure, busy(1), busy(2)],
+        },
+      })
+    );
+    server.listen({ onUnhandledRequest: "error" });
+    onTestFinished(() => server.close());
+
+    const path = `${collection}/${hallwayAutomationId}/history`;
+    const response = await fetch(`${path}?filter=problems&limit=2`);
+    const first: ActivityPage = await response.json();
+    expect(first.counts).toStrictEqual({
+      all: 53,
+      problems: 3,
+      skipped: 2,
+      running: 0,
+      completed: 50,
+    });
+    expect(first.items).toMatchObject([
+      {
+        id: failure.id,
+        started_at: failure.recorded_at,
+        completed_at: "2026-11-06T22:30:06Z",
+        context: "command_failed",
+      },
+      busy(2),
+    ]);
+    const next = await fetch(
+      `${path}?filter=problems&limit=2&cursor=${first.next_cursor}`
+    );
+    await expect(next.json()).resolves.toStrictEqual({ items: [busy(1)] });
+    const wrong = await fetch(
+      `${collection}/${goodnightAutomationId}/history?filter=all&cursor=${first.next_cursor}`
+    );
+    expect(wrong.status).toBe(400);
+    await expect(wrong.json()).resolves.toMatchObject({
+      code: "invalid_cursor",
+    });
+  });
+
+  it("keeps evidence exclusive to Activity and counts independent of matches", async ({
+    onTestFinished,
+  }) => {
+    const server = setupServer(...householdAutomationHandlers());
+    server.listen({ onUnhandledRequest: "error" });
+    onTestFinished(() => server.close());
+    const path = `${collection}/${hallwayAutomationId}/history`;
+    const running = await fetch(`${path}?filter=running`);
+    await expect(running.json()).resolves.toMatchObject({
+      items: [{ context: "waiting", started_at: "2026-11-09T09:56:00Z" }],
+      counts: { all: 8, problems: 1, skipped: 1, running: 1, completed: 5 },
+    });
+    const plain = await fetch(`${path}?limit=1`);
+    await expect(plain.json()).resolves.toStrictEqual({
+      items: hallwayWeek.slice(0, 1),
+      next_cursor: "1",
+    });
+    const empty = await fetch(
+      `${collection}/${goodnightAutomationId}/history?filter=skipped`
+    );
+    await expect(empty.json()).resolves.toMatchObject({
+      items: [],
+      counts: { all: 9, problems: 3, skipped: 0 },
+    });
+  });
+
   it("preserves the current Automation until a revision-matched retry", async ({
     onTestFinished,
   }) => {

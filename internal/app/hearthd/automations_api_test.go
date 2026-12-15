@@ -80,6 +80,13 @@ func (*stubAutomations) ListHistory(
 	panic("unexpected ListHistory call")
 }
 
+func (*stubAutomations) ListActivity(
+	context.Context,
+	automations.ActivityParams,
+) (automations.ActivityPage, error) {
+	panic("unexpected ListActivity call")
+}
+
 func (stub *stubAutomations) AdmissionOpen() bool {
 	return stub == nil || !stub.admissionClosed
 }

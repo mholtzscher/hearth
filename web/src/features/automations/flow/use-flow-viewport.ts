@@ -136,7 +136,11 @@ export const useFlowViewport = (
       return;
     }
     const observer = new ResizeObserver(([entry]) => {
-      if (entry) {
+      if (
+        entry &&
+        Number.isFinite(entry.contentRect.width) &&
+        entry.contentRect.width > 0
+      ) {
         setWidth(entry.contentRect.width);
       }
     });
@@ -205,13 +209,28 @@ export const useFlowViewport = (
       cut: full > previewMaxHeight,
     };
   }, [width, measured, model.nodes.length, positions, box, preview, above]);
-  const placed = useRef(false);
+  const placedWidth = useRef<number | null>(null);
   useEffect(() => {
-    if (opening && !placed.current) {
-      placed.current = true;
+    if (opening && placedWidth.current === null) {
+      placedWidth.current = width;
       void flow.setViewport(opening.viewport);
     }
-  }, [opening, flow]);
+  }, [opening, flow, width]);
+
+  // Keep the same world point at the horizontal center before the floating
+  // inspector constrains the resized viewport.
+  useLayoutEffect(() => {
+    const previous = placedWidth.current;
+    if (preview || previous === null || previous === width) {
+      return;
+    }
+    placedWidth.current = width;
+    const viewport = flow.getViewport();
+    void flow.setViewport({
+      ...viewport,
+      x: viewport.x + (width - previous) / 2,
+    });
+  }, [flow, preview, width]);
 
   // One focus pan for both cards and insertion points. React Flow's built-in
   // pan accepts partly visible cards and doesn't account for floating controls.

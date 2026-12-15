@@ -28,6 +28,7 @@ type Automations interface {
 		context.Context,
 		automations.ListHistoryParams,
 	) (automations.Page[automations.HistorySummary], error)
+	ListActivity(context.Context, automations.ActivityParams) (automations.ActivityPage, error)
 }
 
 // handler owns the automation HTTP operations.

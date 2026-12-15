@@ -808,12 +808,34 @@ export type AutomationConditionSummary =
       bypass_requested: false;
       condition_result: AutomationConditionResult;
     };
+export type ActivityFilter =
+  | "all"
+  | "problems"
+  | "completed"
+  | "skipped"
+  | "running";
+
+export interface ActivityEvidence {
+  started_at?: string;
+  completed_at?: string;
+  context?:
+    | "command_failed"
+    | "waiting"
+    | "core_stopping"
+    | "core_restarted"
+    | "executor_fault";
+}
+
 export type AutomationHistorySummary = AutomationHistorySummaryIdentity &
   AutomationConditionSummary &
   (
-    | { kind: "run"; status: AutomationRunStatus }
+    | ({ kind: "run"; status: AutomationRunStatus } & ActivityEvidence)
     | { kind: "skip"; reason: AutomationSkipReason }
   );
+
+export type ActivityPage = Collection<AutomationHistorySummary> & {
+  counts?: Record<ActivityFilter, number>;
+};
 
 /** Exactly one retained Run snapshot or Skip detail; the other side is absent. */
 export type AutomationHistoryEntry =

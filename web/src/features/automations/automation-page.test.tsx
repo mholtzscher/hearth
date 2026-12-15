@@ -8,6 +8,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { createAgent } from "@ui-sdk/react/agent";
 import { useEffect } from "react";
 import {
   MemoryRouter,
@@ -38,6 +39,7 @@ import {
   requestsFor,
   runFixture,
   SKIP_ID,
+  skipFixture,
 } from "../../pages/automation-fetch-fake.ts";
 import type {
   AutomationResponse,
@@ -64,6 +66,16 @@ const summary = (run: AutomationRun): AutomationHistorySummary => ({
   bypass_requested: false,
 });
 
+const neighbor = (name: string) => screen.getByRole("button", { name });
+
+const emptyCounts = {
+  all: 0,
+  problems: 0,
+  completed: 0,
+  skipped: 0,
+  running: 0,
+};
+
 const routes = (overrides: AutomationRoute[] = []): AutomationRoute[] => [
   ...overrides,
   {
@@ -81,17 +93,20 @@ const routes = (overrides: AutomationRoute[] = []): AutomationRoute[] => [
       }),
     }),
   },
-  ...[
-    `${automationPath}/history`,
-    `/v1/automations/${OTHER_ID}/history`,
-    "/v1/devices",
-    "/v1/notification-destinations",
-    "/v1/automations",
-  ].map((path) => ({
-    method: "GET",
-    path,
-    respond: () => ({ body: { items: [] } }),
-  })),
+  ...[`${automationPath}/history`, `/v1/automations/${OTHER_ID}/history`].map(
+    (path) => ({
+      method: "GET",
+      path,
+      respond: () => ({ body: { items: [], counts: emptyCounts } }),
+    })
+  ),
+  ...["/v1/devices", "/v1/notification-destinations", "/v1/automations"].map(
+    (path) => ({
+      method: "GET",
+      path,
+      respond: () => ({ body: { items: [] } }),
+    })
+  ),
   {
     method: "GET",
     path: "/v1/entities",
@@ -275,6 +290,157 @@ describe("Automation page", () => {
     expect(
       requestsFor(requests, "GET", `${automationPath}/history`)
     ).toHaveLength(2);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Show the plan" })
+    );
+    expect(screen.getByLabelText("Location").textContent).toBe(
+      `/automations/${AUTOMATION_ID}`
+    );
+  });
+
+  it.each(["History", "Close History"])(
+    "returns to the plan when closing with %s, preserving other URL parameters",
+    async (name) => {
+      const run = runFixture();
+      installPageFetch([
+        {
+          method: "GET",
+          path: `${automationPath}/history/${run.id}`,
+          respond: () => ({ body: { kind: "run", run } }),
+        },
+      ]);
+      renderPage(`?source=link&history_id=${run.id}`);
+      await screen.findByRole("button", { name: "Older Run" });
+      expect(
+        screen.queryByRole("button", { name: "Show the plan" })
+      ).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name }));
+      expect(screen.getByLabelText("Location").textContent).toBe(
+        `/automations/${AUTOMATION_ID}?source=link`
+      );
+      expect(screen.queryByRole("region", { name: "History" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Older Run" })).toBeNull();
+    }
+  );
+
+  it("keeps a deep-linked Run drawn outside filtered matches and navigates loaded matches", async () => {
+    const selected = runFixture();
+    const newer = runFixture({ id: "arn_new", status: "failed" });
+    const older = runFixture({ id: "arn_old", status: "failed" });
+    const historyPath = `${automationPath}/history`;
+    const counts = { ...emptyCounts, all: 3, completed: 1, problems: 2 };
+    const requests = installPageFetch([
+      {
+        method: "GET",
+        path: historyPath,
+        respond: ({ url }) => ({
+          body: {
+            counts,
+            items: url.includes("filter=problems")
+              ? [summary(newer), summary(older)]
+              : [summary(selected), summary(newer), summary(older)],
+          },
+        }),
+      },
+      ...[selected, newer, older].map((run) => ({
+        method: "GET",
+        path: `${historyPath}/${run.id}`,
+        respond: () => ({ body: { kind: "run", run } }),
+      })),
+    ]);
+    renderPage(`?history_id=${selected.id}`);
+    await screen.findByRole("button", { name: "Older Run" });
+    const trigger = await screen.findByRole("button", {
+      name: "Filter history, 2 problems",
+    });
+    // jsdom lacks the scrolling API used when the menu focuses an item.
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      value: vi.fn<() => void>(),
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    });
+    const agent = createAgent();
+    expect(agent.snapshot()).toContainEqual(
+      expect.objectContaining({
+        component: "menu",
+        label: "Filter history, 2 problems",
+      })
+    );
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Problems/u }));
+    const matches = await screen.findAllByRole("button", {
+      name: /Failed.*Manual/u,
+      pressed: false,
+    });
+    expect(screen.queryByRole("button", { name: "Show the plan" })).toBeNull();
+    expect(
+      ["Older Run", "Newer Run"].map((name) =>
+        neighbor(name).hasAttribute("disabled")
+      )
+    ).toStrictEqual([true, true]);
+    expect(
+      requestsFor(requests, "GET", `${historyPath}/${selected.id}`)
+    ).toHaveLength(1);
+    fireEvent.click(matches[0]);
+    await waitFor(() =>
+      expect(neighbor("Older Run").hasAttribute("disabled")).toBeFalsy()
+    );
+    fireEvent.click(neighbor("Older Run"));
+    await waitFor(() =>
+      expect(matches[1].getAttribute("aria-pressed")).toBe("true")
+    );
+    await waitFor(() =>
+      expect(neighbor("Newer Run").hasAttribute("disabled")).toBeFalsy()
+    );
+    fireEvent.click(neighbor("Newer Run"));
+    await waitFor(() =>
+      expect(matches[0].getAttribute("aria-pressed")).toBe("true")
+    );
+    fireEvent.click(matches[0]);
+    expect(screen.getByLabelText("Location").textContent).toBe(
+      `/automations/${AUTOMATION_ID}`
+    );
+  });
+
+  it("selects the recorded Skip when a manual start is blocked", async () => {
+    const skip = skipFixture({ reason: "conditions_false" });
+    const requests = installPageFetch([
+      {
+        method: "POST",
+        path: runsPath,
+        respond: () => ({
+          status: 409,
+          body: {
+            type: "about:blank",
+            title: "Conflict",
+            status: 409,
+            code: "conditions_false",
+            detail: "automation conditions prevented manual admission",
+            history_id: skip.id,
+            history_url: `${automationPath}/history/${skip.id}`,
+          },
+        }),
+      },
+      {
+        method: "GET",
+        path: `${automationPath}/history/${skip.id}`,
+        respond: () => ({ body: { kind: "skip", skip } }),
+      },
+    ]);
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "Run now" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Location").textContent).toContain(
+        `history_id=${skip.id}`
+      )
+    );
+    await waitFor(() =>
+      expect(
+        requestsFor(requests, "GET", `${automationPath}/history/${skip.id}`)
+      ).toHaveLength(1)
+    );
   });
 
   it("retries a malformed earlier page without showing partial results", async () => {
@@ -288,7 +454,11 @@ describe("Automation page", () => {
         respond: vi
           .fn<AutomationRoute["respond"]>(() => ({ body: { items: [older] } }))
           .mockReturnValueOnce({
-            body: { items: [latest], next_cursor: "opaque/+" },
+            body: {
+              items: [latest],
+              counts: { ...emptyCounts, all: 2, completed: 2 },
+              next_cursor: "opaque/+",
+            },
           })
           .mockReturnValueOnce({
             body: { items: [older], next_cursor: 42 },
@@ -298,7 +468,7 @@ describe("Automation page", () => {
     renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "History" }));
     const more = { name: "Show earlier runs" };
-    const ran = { name: /Ran.*started by hand/u };
+    const ran = { name: /Ran.*Manual/u };
     fireEvent.click(await screen.findByRole("button", more));
     await screen.findByText("Couldn't load earlier runs.");
     expect(screen.getAllByRole("button", ran)).toHaveLength(1);
@@ -309,14 +479,50 @@ describe("Automation page", () => {
     );
     expect(screen.queryByRole("button", more)).toBeNull();
     expect(screen.queryByText("Couldn't load earlier runs.")).toBeNull();
-    const first = `${historyPath}?limit=50`;
-    const earlier = `${first}&cursor=opaque%2F%2B`;
+    const first = `${historyPath}?limit=50&filter=all`;
+    const earlier = `${historyPath}?limit=50&cursor=opaque%2F%2B&filter=all`;
     expect(
       requestsFor(requests, "GET", historyPath).map(({ url }) => url)
     ).toStrictEqual([first, earlier, earlier]);
   });
 
-  it("keeps displaced rows and stops polling History and the selected Run on success", async () => {
+  it("polls History without rereading a completed selection outside page one", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const selected = runFixture();
+    const historyPath = `${automationPath}/history`;
+    const entryPath = `${historyPath}/${selected.id}`;
+    const active = runFixture({ id: "arn_active", status: "running" });
+    const requests = installPageFetch([
+      {
+        method: "GET",
+        path: historyPath,
+        respond: () => ({
+          body: {
+            items: [summary(active)],
+            counts: { ...emptyCounts, all: 2, completed: 1, running: 1 },
+            next_cursor: "older",
+          },
+        }),
+      },
+      {
+        method: "GET",
+        path: entryPath,
+        respond: () => ({ body: { kind: "run", run: selected } }),
+      },
+    ]);
+    renderPage(`?history_id=${selected.id}`);
+    await screen.findByRole("button", { name: /Running.*Manual/u });
+    await screen.findByRole("button", { name: "Older Run" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    await waitFor(() =>
+      expect(requestsFor(requests, "GET", historyPath)).toHaveLength(2)
+    );
+    expect(requestsFor(requests, "GET", entryPath)).toHaveLength(1);
+  });
+
+  it("stops polling History and the selected Run on success", async () => {
     // Control the polling clock while the fetch fake delivers on real timers.
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     let run = runFixture({ status: "running", executions: [] });
@@ -329,8 +535,13 @@ describe("Automation page", () => {
         path: historyPath,
         respond: () => ({
           body: {
-            items:
-              run.status === "running" ? [summary(run), older] : [summary(run)],
+            items: [summary(run), older],
+            counts: {
+              ...emptyCounts,
+              all: 2,
+              completed: run.status === "running" ? 1 : 2,
+              running: run.status === "running" ? 1 : 0,
+            },
           },
         }),
       },
@@ -345,7 +556,7 @@ describe("Automation page", () => {
       entry: requestsFor(requests, "GET", entryPath).length,
     });
     renderPage(`?history_id=${run.id}`);
-    await screen.findByRole("button", { name: /Running.*started by hand/u });
+    await screen.findByRole("button", { name: /Running.*Manual/u });
     await screen.findByText(/Running.*so far\./u);
     expect(reads()).toStrictEqual({ history: 1, entry: 1 });
 
@@ -355,7 +566,7 @@ describe("Automation page", () => {
     });
     await waitFor(() =>
       expect(
-        screen.getAllByRole("button", { name: /Ran.*started by hand/u })
+        screen.getAllByRole("button", { name: /Ran.*Manual/u })
       ).toHaveLength(2)
     );
     await screen.findByText(/Finished\. .* ran\./u);

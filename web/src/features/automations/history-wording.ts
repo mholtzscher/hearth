@@ -8,9 +8,7 @@ import { clockTime, skipOutcome } from "./plain-run-wording";
 import type { RunTone } from "./plain-run-wording";
 
 /**
- * One history summary as a row says it: an outcome, and a few words on how it
- * started only when that is out of the ordinary. A summary carries no Steps,
- * so a row never says where a Run failed; the selected entry's detail does.
+ * Compact wording for the library and grouping rules for Activity.
  */
 export interface HistoryRowWords {
   tone: RunTone;
@@ -18,14 +16,10 @@ export interface HistoryRowWords {
   outcome: string;
   /** An unrecognised status or reason, shown as its exact code. */
   code?: string;
-  /** "started by hand, check bypassed" */
-  note?: string;
   /** Still running: the dot breathes (Pending). */
   pending: boolean;
   /** A plain success, which may wait inside a collapsed run of them. */
   ordinary: boolean;
-  /** Worth a look: shown by the Problems filter. */
-  problem: boolean;
 }
 
 const runOutcomes: Record<string, { outcome: string; tone: RunTone }> = {
@@ -41,7 +35,7 @@ const skipReasons = new Set<string>([
   "stale_fact",
 ] satisfies AutomationSkipReason[]);
 
-/** How an entry began, so the usual start can go unsaid. */
+/** Group device starts by the reporting Entity. */
 export const startSignature = (cause: AutomationAdmissionCause): string =>
   cause.kind === "device_fact"
     ? `device_fact:${cause.fact.entity_id}`
@@ -70,98 +64,48 @@ export const usualStart = (
   return usual?.[0];
 };
 
-const startNote = (
-  cause: AutomationAdmissionCause,
-  usual: string | undefined,
-  entityLabel: (id: string) => string | undefined
-): string | undefined => {
-  switch (cause.kind) {
-    case "manual": {
-      return "started by hand";
-    }
-    case "invocation": {
-      return "started by another Automation";
-    }
-    default: {
-      break;
-    }
-  }
-  if (usual === undefined || startSignature(cause) === usual) {
-    return undefined;
-  }
-  switch (cause.kind) {
-    case "schedule": {
-      return "started on schedule";
-    }
-    case "held_state": {
-      return "started after a held State";
-    }
-    default: {
-      return `started by ${entityLabel(cause.fact.entity_id) ?? "a device report"}`;
-    }
-  }
-};
-
-const noLabel = (_id: string): string | undefined => undefined;
-
-/** A history summary's row words; `usual` is the start not worth saying. */
 export const historyRowWords = (
   summary: AutomationHistorySummary,
-  {
-    usual,
-    entityLabel = noLabel,
-  }: {
-    usual?: string;
-    entityLabel?: (id: string) => string | undefined;
-  } = {}
+  usual?: string
 ): HistoryRowWords => {
-  const notes = [
-    startNote(summary.cause, usual, entityLabel),
-    summary.condition_mode === "bypassed" ? "check bypassed" : undefined,
-  ].filter((note): note is string => note !== undefined);
-  const note = notes.length > 0 ? notes.join(", ") : undefined;
-  const base = note ? { note } : {};
   if (summary.kind === "run") {
     const known = runOutcomes[summary.status];
-    if (!known) {
+    if (!Object.hasOwn(runOutcomes, summary.status)) {
       return {
-        ...base,
         tone: "warn",
         outcome: "Ended",
         code: summary.status,
         pending: false,
         ordinary: false,
-        problem: true,
       };
     }
     return {
-      ...base,
       ...known,
       pending: summary.status === "running",
-      ordinary: summary.status === "succeeded" && note === undefined,
-      problem: summary.status === "failed" || summary.status === "interrupted",
+      ordinary:
+        summary.status === "succeeded" &&
+        summary.condition_mode !== "bypassed" &&
+        summary.cause.kind !== "manual" &&
+        summary.cause.kind !== "invocation" &&
+        (usual === undefined || startSignature(summary.cause) === usual),
     };
   }
   if (!skipReasons.has(summary.reason)) {
     return {
-      ...base,
       tone: "warn",
       outcome: "Didn't run",
       code: summary.reason,
       pending: false,
       ordinary: false,
-      problem: true,
     };
   }
   // An Only if "no" is the Automation working as designed; the others are not.
   const designed = summary.reason === "conditions_false";
   return {
-    ...base,
     tone: designed ? "neutral" : "warn",
     outcome: skipOutcome(summary.reason),
     pending: false,
     ordinary: false,
-    problem: !designed,
   };
 };
 
@@ -230,8 +174,7 @@ export const historyDays = <T extends { recorded_at: string }>(
 
 /**
  * A run of more plain successes than this in a row shows its newest and folds
- * the rest into one line. Four rows is about 180px, the most a calm stretch
- * should take in a 900px column; a daily Automation never reaches it, and a
+ * the rest into one line. A daily Automation never reaches it, and a
  * busy motion light's evening reads as one time and a count.
  */
 export const ordinaryRunLimit = 3;
@@ -247,7 +190,7 @@ export type HistoryLine<T> =
 
 /**
  * One day's entries with each long run of plain successes collapsed after its
- * newest. Problems and entries with a note always stay visible; the list
+ * newest. Problems and unusual starts always stay visible; the list
  * keeps a run holding the selected entry expanded.
  */
 export const collapseOrdinary = <T extends { id: string }>(

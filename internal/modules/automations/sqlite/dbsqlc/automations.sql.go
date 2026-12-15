@@ -8,6 +8,7 @@ package dbsqlc
 import (
 	"context"
 	"database/sql"
+	"strings"
 )
 
 const advanceScheduleWatermark = `-- name: AdvanceScheduleWatermark :exec
@@ -135,6 +136,42 @@ func (q *Queries) ConsumeDueHeldState(ctx context.Context, arg ConsumeDueHeldSta
 		arg.DueAt,
 	)
 	return err
+}
+
+const countActivity = `-- name: CountActivity :one
+SELECT count(*) AS total,
+    count(CASE WHEN run_status IN ('failed', 'interrupted')
+        OR skip_reason IN ('automation_busy', 'stale_fact', 'conditions_unknown') THEN 1 END) AS problems,
+    count(CASE WHEN run_status = 'succeeded' THEN 1 END) AS completed,
+    count(CASE WHEN kind = 'skip' THEN 1 END) AS skipped,
+    count(CASE WHEN run_status = 'running' THEN 1 END) AS running
+FROM automation_history
+WHERE automation_id = ?
+`
+
+type CountActivityParams struct {
+	AutomationID string
+}
+
+type CountActivityRow struct {
+	Total     int64
+	Problems  int64
+	Completed int64
+	Skipped   int64
+	Running   int64
+}
+
+func (q *Queries) CountActivity(ctx context.Context, arg CountActivityParams) (CountActivityRow, error) {
+	row := q.db.QueryRowContext(ctx, countActivity, arg.AutomationID)
+	var i CountActivityRow
+	err := row.Scan(
+		&i.Total,
+		&i.Problems,
+		&i.Completed,
+		&i.Skipped,
+		&i.Running,
+	)
+	return i, err
 }
 
 const countFactReceipts = `-- name: CountFactReceipts :one
@@ -655,6 +692,299 @@ func (q *Queries) InterruptRuns(ctx context.Context, arg InterruptRunsParams) ([
 			&i.ParentAutomationID,
 			&i.ParentRunID,
 			&i.ParentStepID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listActivityAfter = `-- name: ListActivityAfter :many
+SELECT id, automation_id, automation_name, kind, revision, recorded_at,
+    run_status, run_source, skip_reason, skip_source,
+    fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
+    fact_value_json, fact_previous_value_json, fact_emitted_at,
+    hold_trigger_id, hold_started_at, hold_due_at,
+    condition_mode, condition_result, condition_bypassed, parent_automation_id, parent_run_id, parent_step_id,
+    run_started_at, run_completed_at, run_failure_code
+FROM automation_history
+WHERE automation_id = ?1
+  AND CASE CAST(?2 AS TEXT)
+      WHEN 'all' THEN 1
+      WHEN 'problems' THEN run_status IN ('failed', 'interrupted')
+          OR skip_reason IN ('automation_busy', 'stale_fact', 'conditions_unknown')
+      WHEN 'completed' THEN run_status = 'succeeded'
+      WHEN 'skipped' THEN kind = 'skip'
+      WHEN 'running' THEN run_status = 'running'
+      ELSE 0
+  END
+  AND (recorded_at, id) < (?3, ?4)
+ORDER BY recorded_at DESC, id DESC
+LIMIT ?5
+`
+
+type ListActivityAfterParams struct {
+	AutomationID   string
+	ActivityFilter string
+	RecordedAt     string
+	ID             string
+	PageLimit      int64
+}
+
+type ListActivityAfterRow struct {
+	ID                    string
+	AutomationID          string
+	AutomationName        string
+	Kind                  string
+	Revision              int64
+	RecordedAt            string
+	RunStatus             sql.NullString
+	RunSource             sql.NullString
+	SkipReason            sql.NullString
+	SkipSource            sql.NullString
+	FactID                sql.NullString
+	FactFamily            sql.NullString
+	FactEntityID          sql.NullString
+	FactVariant           sql.NullString
+	FactCausationID       sql.NullString
+	FactValueJson         sql.NullString
+	FactPreviousValueJson sql.NullString
+	FactEmittedAt         sql.NullString
+	HoldTriggerID         sql.NullString
+	HoldStartedAt         sql.NullString
+	HoldDueAt             sql.NullString
+	ConditionMode         string
+	ConditionResult       sql.NullString
+	ConditionBypassed     int64
+	ParentAutomationID    sql.NullString
+	ParentRunID           sql.NullString
+	ParentStepID          sql.NullString
+	RunStartedAt          sql.NullString
+	RunCompletedAt        sql.NullString
+	RunFailureCode        sql.NullString
+}
+
+func (q *Queries) ListActivityAfter(ctx context.Context, arg ListActivityAfterParams) ([]ListActivityAfterRow, error) {
+	rows, err := q.db.QueryContext(ctx, listActivityAfter,
+		arg.AutomationID,
+		arg.ActivityFilter,
+		arg.RecordedAt,
+		arg.ID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActivityAfterRow
+	for rows.Next() {
+		var i ListActivityAfterRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AutomationID,
+			&i.AutomationName,
+			&i.Kind,
+			&i.Revision,
+			&i.RecordedAt,
+			&i.RunStatus,
+			&i.RunSource,
+			&i.SkipReason,
+			&i.SkipSource,
+			&i.FactID,
+			&i.FactFamily,
+			&i.FactEntityID,
+			&i.FactVariant,
+			&i.FactCausationID,
+			&i.FactValueJson,
+			&i.FactPreviousValueJson,
+			&i.FactEmittedAt,
+			&i.HoldTriggerID,
+			&i.HoldStartedAt,
+			&i.HoldDueAt,
+			&i.ConditionMode,
+			&i.ConditionResult,
+			&i.ConditionBypassed,
+			&i.ParentAutomationID,
+			&i.ParentRunID,
+			&i.ParentStepID,
+			&i.RunStartedAt,
+			&i.RunCompletedAt,
+			&i.RunFailureCode,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listActivityExecutionEvidence = `-- name: ListActivityExecutionEvidence :many
+SELECT run_id,
+    count(CASE WHEN kind = 'command' AND phase = 'failed' THEN 1 END) AS failed_commands,
+    count(CASE WHEN kind = 'delay' AND phase = 'running' THEN 1 END) AS running_delays
+FROM automation_step_executions
+WHERE run_id IN (/*SLICE:run_ids*/?)
+GROUP BY run_id
+`
+
+type ListActivityExecutionEvidenceParams struct {
+	RunIds []string
+}
+
+type ListActivityExecutionEvidenceRow struct {
+	RunID          string
+	FailedCommands int64
+	RunningDelays  int64
+}
+
+func (q *Queries) ListActivityExecutionEvidence(ctx context.Context, arg ListActivityExecutionEvidenceParams) ([]ListActivityExecutionEvidenceRow, error) {
+	query := listActivityExecutionEvidence
+	var queryParams []interface{}
+	if len(arg.RunIds) > 0 {
+		for _, v := range arg.RunIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:run_ids*/?", strings.Repeat(",?", len(arg.RunIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:run_ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActivityExecutionEvidenceRow
+	for rows.Next() {
+		var i ListActivityExecutionEvidenceRow
+		if err := rows.Scan(&i.RunID, &i.FailedCommands, &i.RunningDelays); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listActivityFirstPage = `-- name: ListActivityFirstPage :many
+SELECT id, automation_id, automation_name, kind, revision, recorded_at,
+    run_status, run_source, skip_reason, skip_source,
+    fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
+    fact_value_json, fact_previous_value_json, fact_emitted_at,
+    hold_trigger_id, hold_started_at, hold_due_at,
+    condition_mode, condition_result, condition_bypassed, parent_automation_id, parent_run_id, parent_step_id,
+    run_started_at, run_completed_at, run_failure_code
+FROM automation_history
+WHERE automation_id = ?1
+  AND CASE CAST(?2 AS TEXT)
+      WHEN 'all' THEN 1
+      WHEN 'problems' THEN run_status IN ('failed', 'interrupted')
+          OR skip_reason IN ('automation_busy', 'stale_fact', 'conditions_unknown')
+      WHEN 'completed' THEN run_status = 'succeeded'
+      WHEN 'skipped' THEN kind = 'skip'
+      WHEN 'running' THEN run_status = 'running'
+      ELSE 0
+  END
+ORDER BY recorded_at DESC, id DESC
+LIMIT ?3
+`
+
+type ListActivityFirstPageParams struct {
+	AutomationID   string
+	ActivityFilter string
+	PageLimit      int64
+}
+
+type ListActivityFirstPageRow struct {
+	ID                    string
+	AutomationID          string
+	AutomationName        string
+	Kind                  string
+	Revision              int64
+	RecordedAt            string
+	RunStatus             sql.NullString
+	RunSource             sql.NullString
+	SkipReason            sql.NullString
+	SkipSource            sql.NullString
+	FactID                sql.NullString
+	FactFamily            sql.NullString
+	FactEntityID          sql.NullString
+	FactVariant           sql.NullString
+	FactCausationID       sql.NullString
+	FactValueJson         sql.NullString
+	FactPreviousValueJson sql.NullString
+	FactEmittedAt         sql.NullString
+	HoldTriggerID         sql.NullString
+	HoldStartedAt         sql.NullString
+	HoldDueAt             sql.NullString
+	ConditionMode         string
+	ConditionResult       sql.NullString
+	ConditionBypassed     int64
+	ParentAutomationID    sql.NullString
+	ParentRunID           sql.NullString
+	ParentStepID          sql.NullString
+	RunStartedAt          sql.NullString
+	RunCompletedAt        sql.NullString
+	RunFailureCode        sql.NullString
+}
+
+func (q *Queries) ListActivityFirstPage(ctx context.Context, arg ListActivityFirstPageParams) ([]ListActivityFirstPageRow, error) {
+	rows, err := q.db.QueryContext(ctx, listActivityFirstPage, arg.AutomationID, arg.ActivityFilter, arg.PageLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActivityFirstPageRow
+	for rows.Next() {
+		var i ListActivityFirstPageRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AutomationID,
+			&i.AutomationName,
+			&i.Kind,
+			&i.Revision,
+			&i.RecordedAt,
+			&i.RunStatus,
+			&i.RunSource,
+			&i.SkipReason,
+			&i.SkipSource,
+			&i.FactID,
+			&i.FactFamily,
+			&i.FactEntityID,
+			&i.FactVariant,
+			&i.FactCausationID,
+			&i.FactValueJson,
+			&i.FactPreviousValueJson,
+			&i.FactEmittedAt,
+			&i.HoldTriggerID,
+			&i.HoldStartedAt,
+			&i.HoldDueAt,
+			&i.ConditionMode,
+			&i.ConditionResult,
+			&i.ConditionBypassed,
+			&i.ParentAutomationID,
+			&i.ParentRunID,
+			&i.ParentStepID,
+			&i.RunStartedAt,
+			&i.RunCompletedAt,
+			&i.RunFailureCode,
 		); err != nil {
 			return nil, err
 		}

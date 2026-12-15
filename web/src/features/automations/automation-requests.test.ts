@@ -7,7 +7,7 @@ import {
 } from "../../api/automation-json";
 import { ReadFailure, setBaseUrl } from "../../api/client";
 import { HearthQueryProvider } from "../../api/query-provider";
-import type { Automation } from "../../api/types";
+import type { ActivityFilter, Automation } from "../../api/types";
 import {
   AUTOMATION_ID,
   automationFixture,
@@ -19,6 +19,7 @@ import {
 } from "../../pages/automation-fetch-fake";
 import {
   checkedAutomationList,
+  fetchAutomationHistoryPage,
   replaceEnablement,
   startManualRun,
   useAutomationHistoryEntry,
@@ -117,6 +118,92 @@ describe("Automation requests", () => {
     );
     expect(fetch).toHaveBeenCalledOnce();
     expect(fetch.mock.calls[0][1]?.method).toBe("POST");
+  });
+
+  const counts = { all: 2, problems: 1, completed: 1, skipped: 0, running: 0 };
+  const failed = {
+    id: RUN_ID,
+    kind: "run",
+    status: "failed",
+    cause: { kind: "manual" },
+    recorded_at: "2026-05-01T10:00:00Z",
+    started_at: "2026-05-01T12:00:00.123456789+02:00",
+    completed_at: "2026-05-01T10:00:02Z",
+    context: "command_failed",
+  };
+
+  it("keeps plain history and each Activity filter in separate queries", async () => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ items: [] }))
+      .mockResolvedValueOnce(Response.json({ items: [failed], counts }))
+      .mockResolvedValueOnce(Response.json({ items: [], counts }));
+    const { result, rerender } = renderHook(
+      (filter: ActivityFilter | undefined) =>
+        useAutomationHistoryPage({
+          automationId: AUTOMATION_ID,
+          cursor: undefined,
+          filter,
+          nonce: 0,
+        }),
+      { initialProps: undefined, wrapper: HearthQueryProvider }
+    );
+    await waitFor(() => expect(result.current.data?.items).toStrictEqual([]));
+    rerender("all");
+    await waitFor(() =>
+      expect(result.current.data).toStrictEqual({ items: [failed], counts })
+    );
+    rerender("running");
+    expect(result.current.data).toBeNull();
+    await waitFor(() =>
+      expect(result.current.data).toStrictEqual({ items: [], counts })
+    );
+    const path = `/v1/automations/${AUTOMATION_ID}/history?limit=50`;
+    expect(fetch.mock.calls.map(([url]) => url)).toStrictEqual([
+      path,
+      `${path}&filter=all`,
+      `${path}&filter=running`,
+    ]);
+  });
+
+  it("continues a filtered page without requiring counts again", async () => {
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ items: [failed] }));
+    await expect(
+      fetchAutomationHistoryPage(AUTOMATION_ID, "a/+", 1, undefined, "problems")
+    ).resolves.toStrictEqual({ items: [failed] });
+    expect(fetch.mock.calls[0][0]).toBe(
+      `/v1/automations/${AUTOMATION_ID}/history?limit=1&cursor=a%2F%2B&filter=problems`
+    );
+  });
+
+  it.each([
+    undefined,
+    { all: 0 },
+    { ...counts, problems: -1 },
+    { ...counts, skipped: 0.5 },
+  ])("rejects missing or invalid first-page counts %#", async (invalid) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      Response.json({ items: [], counts: invalid })
+    );
+    await expect(
+      fetchAutomationHistoryPage(AUTOMATION_ID, undefined, 50, undefined, "all")
+    ).rejects.toThrow(ReadFailure);
+  });
+
+  it.each([
+    { ...failed, context: "unknown" },
+    { ...failed, started_at: "yesterday" },
+    { ...failed, completed_at: null },
+    { ...failed, kind: "skip", reason: "automation_busy" },
+  ])("rejects invalid Activity evidence %#", async (item) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      Response.json({ items: [item], counts })
+    );
+    await expect(
+      fetchAutomationHistoryPage(AUTOMATION_ID, undefined, 50, undefined, "all")
+    ).rejects.toThrow(ReadFailure);
   });
 
   it("restarts the same page on nonce changes and refreshes the active cursor", async () => {

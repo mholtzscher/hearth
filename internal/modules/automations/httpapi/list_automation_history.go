@@ -31,6 +31,8 @@ type ListHistoryInput struct {
 	AutomationID string `path:"automation_id" doc:"Canonical Hearth Automation ID"`
 	Limit        int    `                                                          query:"limit"  default:"50" minimum:"1" maximum:"200"`
 	Cursor       string `                                                          query:"cursor"`
+
+	Filter string `query:"filter" enum:"all,problems,completed,skipped,running" doc:"Run evidence and first-page counts"`
 }
 
 // AutomationHistoryCollectionOutput is a history page.
@@ -55,6 +57,11 @@ func (handler *handler) listHistory(
 		params.BeforeRecordedAt = recordedAt
 		params.BeforeID = entryID
 	}
+	if input.Filter != "" {
+		return handler.listActivity(ctx, automations.ActivityParams{
+			ListHistoryParams: params, Filter: automations.ActivityFilter(input.Filter),
+		})
+	}
 	page, err := handler.automations.ListHistory(ctx, params)
 	if err != nil {
 		return nil, handler.mapError(ctx, "list-automation-history", err)
@@ -62,17 +69,45 @@ func (handler *handler) listHistory(
 	output := &AutomationHistoryCollectionOutput{}
 	output.Body.Items = make([]AutomationHistorySummaryBody, len(page.Items))
 	for index, summary := range page.Items {
-		output.Body.Items[index] = historySummaryBody(summary)
+		output.Body.Items[index] = historySummaryBody(automations.ActivityItem{HistorySummary: summary})
 	}
 	if page.HasMore && len(page.Items) > 0 {
-		last := page.Items[len(page.Items)-1]
-		cursor, cursorErr := apicursor.EncodeHistory(id, last.RecordedAt, last.ID)
-		if cursorErr != nil {
-			handler.logInternalFailure(ctx, "list-automation-history", "mapping", cursorErr)
-			return nil, newProblem(http.StatusInternalServerError, "internal_error", "internal error")
-		}
-		output.Body.NextCursor = &cursor
+		return handler.withHistoryCursor(ctx, output, page.Items[len(page.Items)-1])
 	}
+	return output, nil
+}
+
+func (handler *handler) listActivity(
+	ctx context.Context,
+	params automations.ActivityParams,
+) (*AutomationHistoryCollectionOutput, error) {
+	page, err := handler.automations.ListActivity(ctx, params)
+	if err != nil {
+		return nil, handler.mapError(ctx, "list-automation-history", err)
+	}
+	output := &AutomationHistoryCollectionOutput{}
+	output.Body.Items = make([]AutomationHistorySummaryBody, len(page.Items))
+	for index, item := range page.Items {
+		output.Body.Items[index] = historySummaryBody(item)
+	}
+	output.Body.Counts = (*ActivityCountsBody)(page.Counts)
+	if page.HasMore && len(page.Items) > 0 {
+		return handler.withHistoryCursor(ctx, output, page.Items[len(page.Items)-1].HistorySummary)
+	}
+	return output, nil
+}
+
+func (handler *handler) withHistoryCursor(
+	ctx context.Context,
+	output *AutomationHistoryCollectionOutput,
+	last automations.HistorySummary,
+) (*AutomationHistoryCollectionOutput, error) {
+	cursor, err := apicursor.EncodeHistory(last.AutomationID, last.RecordedAt, last.ID)
+	if err != nil {
+		handler.logInternalFailure(ctx, "list-automation-history", "mapping", err)
+		return nil, newProblem(http.StatusInternalServerError, "internal_error", "internal error")
+	}
+	output.Body.NextCursor = &cursor
 	return output, nil
 }
 
@@ -90,9 +125,19 @@ type AutomationHistorySummaryFields struct {
 type AutomationHistoryCollectionBody struct {
 	Items      []AutomationHistorySummaryBody `json:"items"`
 	NextCursor *string                        `json:"next_cursor,omitempty"`
+	Counts     *ActivityCountsBody            `json:"counts,omitempty"`
 }
 
-func historySummaryBody(summary automations.HistorySummary) AutomationHistorySummaryBody {
+// ActivityCountsBody reports overlapping totals across all retained history.
+type ActivityCountsBody struct {
+	All       int64 `json:"all"       minimum:"0"`
+	Problems  int64 `json:"problems"  minimum:"0"`
+	Completed int64 `json:"completed" minimum:"0"`
+	Skipped   int64 `json:"skipped"   minimum:"0"`
+	Running   int64 `json:"running"   minimum:"0"`
+}
+
+func historySummaryBody(summary automations.ActivityItem) AutomationHistorySummaryBody {
 	body := AutomationHistorySummaryFields{
 		ID:             summary.ID,
 		AutomationID:   string(summary.AutomationID),
@@ -101,7 +146,7 @@ func historySummaryBody(summary automations.HistorySummary) AutomationHistorySum
 		RecordedAt:     summary.RecordedAt,
 		Cause:          admissionCauseBody(summary.Cause),
 	}
-	return historySummaryVariantBody(body, summary.Body, summary.ConditionSummary)
+	return historySummaryVariantBody(body, summary, summary.ConditionSummary)
 }
 
 // AutomationHistorySummaryBody contains a concrete Run or Skip summary.
@@ -128,6 +173,10 @@ type RunHistorySummaryFields struct {
 
 	Kind   string `json:"kind"   enum:"run"`
 	Status string `json:"status" enum:"running,succeeded,failed,interrupted"`
+
+	StartedAt   *time.Time `json:"started_at,omitempty"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	Context     *string    `json:"context,omitempty"`
 }
 
 type SkipHistorySummaryFields struct {
@@ -178,7 +227,7 @@ func (EvaluatedSkipHistorySummaryBody) isAutomationHistorySummaryBody() {}
 
 func historySummaryVariantBody(
 	fields AutomationHistorySummaryFields,
-	history automations.HistorySummaryBody,
+	item automations.ActivityItem,
 	condition automations.ConditionDecisionSummary,
 ) AutomationHistorySummaryBody {
 	// Each concrete DTO contains only its own history and Condition fields.
@@ -187,23 +236,23 @@ func historySummaryVariantBody(
 	case automations.NotConfiguredSummary:
 		dto = unevaluatedHistorySummaryBody(
 			fields,
-			history,
+			item,
 			UnevaluatedConditionSummaryFields{ConditionMode: "not_configured"},
 		)
 	case automations.NotEvaluatedSummary:
 		dto = unevaluatedHistorySummaryBody(
 			fields,
-			history,
+			item,
 			UnevaluatedConditionSummaryFields{ConditionMode: "not_evaluated"},
 		)
 	case automations.BypassedSummary:
 		dto = unevaluatedHistorySummaryBody(
 			fields,
-			history,
+			item,
 			UnevaluatedConditionSummaryFields{ConditionMode: "bypassed", BypassRequested: true},
 		)
 	case automations.EvaluatedSummary:
-		dto = evaluatedHistorySummaryBody(fields, history, EvaluatedConditionSummaryFields{
+		dto = evaluatedHistorySummaryBody(fields, item, EvaluatedConditionSummaryFields{
 			ConditionMode: "evaluated", ConditionResult: string(condition.Result),
 		})
 	default:
@@ -214,15 +263,18 @@ func historySummaryVariantBody(
 
 func unevaluatedHistorySummaryBody(
 	fields AutomationHistorySummaryFields,
-	history automations.HistorySummaryBody,
+	item automations.ActivityItem,
 	condition UnevaluatedConditionSummaryFields,
 ) AutomationHistorySummaryVariant {
-	switch history := history.(type) {
+	switch history := item.Body.(type) {
 	case automations.RunHistorySummary:
 		return UnevaluatedRunHistorySummaryBody{
 			AutomationHistorySummaryFields:    fields,
 			Kind:                              string(automations.HistoryRun),
 			Status:                            string(history.Status),
+			StartedAt:                         item.StartedAt,
+			CompletedAt:                       item.CompletedAt,
+			Context:                           (*string)(item.Context),
 			UnevaluatedConditionSummaryFields: condition,
 		}
 	case automations.SkipHistorySummary:
@@ -239,15 +291,18 @@ func unevaluatedHistorySummaryBody(
 
 func evaluatedHistorySummaryBody(
 	fields AutomationHistorySummaryFields,
-	history automations.HistorySummaryBody,
+	item automations.ActivityItem,
 	condition EvaluatedConditionSummaryFields,
 ) AutomationHistorySummaryVariant {
-	switch history := history.(type) {
+	switch history := item.Body.(type) {
 	case automations.RunHistorySummary:
 		return EvaluatedRunHistorySummaryBody{
 			AutomationHistorySummaryFields:  fields,
 			Kind:                            string(automations.HistoryRun),
 			Status:                          string(history.Status),
+			StartedAt:                       item.StartedAt,
+			CompletedAt:                     item.CompletedAt,
+			Context:                         (*string)(item.Context),
 			EvaluatedConditionSummaryFields: condition,
 		}
 	case automations.SkipHistorySummary:

@@ -39,6 +39,43 @@ func (service *Service) ListHistory(
 	return service.repository.ListHistory(ctx, params)
 }
 
+// ListActivity pages matching Runs and Skips newest first for one Automation.
+func (service *Service) ListActivity(ctx context.Context, params ActivityParams) (ActivityPage, error) {
+	params, err := NormalizeActivityParams(params)
+	if err != nil {
+		return ActivityPage{}, err
+	}
+	return service.repository.ListActivity(ctx, params)
+}
+
+// NormalizeActivityParams validates a filtered history read and resolves its page size.
+func NormalizeActivityParams(params ActivityParams) (ActivityParams, error) {
+	if _, err := ParseAutomationID(string(params.AutomationID)); err != nil {
+		return ActivityParams{}, err
+	}
+	switch params.Filter {
+	case ActivityFilterAll,
+		ActivityFilterProblems,
+		ActivityFilterCompleted,
+		ActivityFilterSkipped,
+		ActivityFilterRunning:
+	default:
+		return ActivityParams{}, fmt.Errorf("%w: invalid activity filter", ErrInvalidAutomation)
+	}
+	limit, err := PageLimit(params.Limit)
+	if err != nil {
+		return ActivityParams{}, err
+	}
+	if (params.BeforeRecordedAt == nil) != (params.BeforeID == nil) {
+		return ActivityParams{}, fmt.Errorf("%w: history cursor requires a time and an ID", ErrInvalidAutomation)
+	}
+	if params.BeforeID != nil && (params.BeforeRecordedAt.IsZero() || *params.BeforeID == "") {
+		return ActivityParams{}, fmt.Errorf("%w: invalid history cursor", ErrInvalidAutomation)
+	}
+	params.Limit = limit
+	return params, nil
+}
+
 // PruneHistory deletes terminal Runs and Skips older than the cutoff derived
 // from Dependencies.HistoryRetention, in batches bounded by
 // automationHistoryPruneBatch. Running Runs are never selected, and matched-Fact

@@ -82,6 +82,8 @@ type Repository interface {
 	GetHistoryEntry(context.Context, AutomationID, string) (HistoryEntry, error)
 	// ListHistory pages retained Run and Skip summaries newest first.
 	ListHistory(context.Context, ListHistoryParams) (Page[HistorySummary], error)
+	// ListActivity filters before paging and counts all filters on the first page.
+	ListActivity(context.Context, ActivityParams) (ActivityPage, error)
 	// InterruptActiveRuns marks every running Step and Run as interrupted with the
 	// supplied reason.
 	InterruptActiveRuns(context.Context, time.Time, string) error

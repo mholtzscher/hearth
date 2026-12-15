@@ -209,6 +209,69 @@ WHERE automation_id = sqlc.arg(automation_id)
 ORDER BY recorded_at DESC, id DESC
 LIMIT sqlc.arg(page_limit);
 
+-- name: ListActivityFirstPage :many
+SELECT id, automation_id, automation_name, kind, revision, recorded_at,
+    run_status, run_source, skip_reason, skip_source,
+    fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
+    fact_value_json, fact_previous_value_json, fact_emitted_at,
+    hold_trigger_id, hold_started_at, hold_due_at,
+    condition_mode, condition_result, condition_bypassed, parent_automation_id, parent_run_id, parent_step_id,
+    run_started_at, run_completed_at, run_failure_code
+FROM automation_history
+WHERE automation_id = sqlc.arg(automation_id)
+  AND CASE CAST(sqlc.arg(activity_filter) AS TEXT)
+      WHEN 'all' THEN 1
+      WHEN 'problems' THEN run_status IN ('failed', 'interrupted')
+          OR skip_reason IN ('automation_busy', 'stale_fact', 'conditions_unknown')
+      WHEN 'completed' THEN run_status = 'succeeded'
+      WHEN 'skipped' THEN kind = 'skip'
+      WHEN 'running' THEN run_status = 'running'
+      ELSE 0
+  END
+ORDER BY recorded_at DESC, id DESC
+LIMIT sqlc.arg(page_limit);
+
+-- name: ListActivityAfter :many
+SELECT id, automation_id, automation_name, kind, revision, recorded_at,
+    run_status, run_source, skip_reason, skip_source,
+    fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
+    fact_value_json, fact_previous_value_json, fact_emitted_at,
+    hold_trigger_id, hold_started_at, hold_due_at,
+    condition_mode, condition_result, condition_bypassed, parent_automation_id, parent_run_id, parent_step_id,
+    run_started_at, run_completed_at, run_failure_code
+FROM automation_history
+WHERE automation_id = sqlc.arg(automation_id)
+  AND CASE CAST(sqlc.arg(activity_filter) AS TEXT)
+      WHEN 'all' THEN 1
+      WHEN 'problems' THEN run_status IN ('failed', 'interrupted')
+          OR skip_reason IN ('automation_busy', 'stale_fact', 'conditions_unknown')
+      WHEN 'completed' THEN run_status = 'succeeded'
+      WHEN 'skipped' THEN kind = 'skip'
+      WHEN 'running' THEN run_status = 'running'
+      ELSE 0
+  END
+  AND (recorded_at, id) < (sqlc.arg(recorded_at), sqlc.arg(id))
+ORDER BY recorded_at DESC, id DESC
+LIMIT sqlc.arg(page_limit);
+
+-- name: CountActivity :one
+SELECT count(*) AS total,
+    count(CASE WHEN run_status IN ('failed', 'interrupted')
+        OR skip_reason IN ('automation_busy', 'stale_fact', 'conditions_unknown') THEN 1 END) AS problems,
+    count(CASE WHEN run_status = 'succeeded' THEN 1 END) AS completed,
+    count(CASE WHEN kind = 'skip' THEN 1 END) AS skipped,
+    count(CASE WHEN run_status = 'running' THEN 1 END) AS running
+FROM automation_history
+WHERE automation_id = ?;
+
+-- name: ListActivityExecutionEvidence :many
+SELECT run_id,
+    count(CASE WHEN kind = 'command' AND phase = 'failed' THEN 1 END) AS failed_commands,
+    count(CASE WHEN kind = 'delay' AND phase = 'running' THEN 1 END) AS running_delays
+FROM automation_step_executions
+WHERE run_id IN (sqlc.slice(run_ids))
+GROUP BY run_id;
+
 -- name: DeleteHistoryBefore :execrows
 DELETE FROM automation_history
 WHERE id IN (

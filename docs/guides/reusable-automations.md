@@ -96,7 +96,11 @@ decision from being recorded.
 ## Read the history
 
 List the parent's history with `GET /v1/automations/{automation_id}/history` or
-MCP `list_automation_history` with `automation_id`. Read an entry with
+MCP `list_automation_history` with `automation_id`. For Activity summaries,
+append `?filter=all` to the HTTP list URL. The first page includes counts
+for the parent Automation only.
+
+Read an entry with
 `GET /v1/automations/{automation_id}/history/{entry_id}` or MCP
 `get_automation_history_entry` with `automation_id` and `entry_id`. Use the
 target Automation ID and linked child Run or Skip ID to read the child's detail
@@ -109,8 +113,11 @@ Skip has `cause.kind: "invocation"` and records `parent_automation_id`,
 
 The dashboard links target definitions, child history, and the parent Run.
 Related histories have independent retention: an expired child link does not
-invalidate the parent's retained outcome. Refresh history explicitly to see
-new completion evidence.
+invalidate the parent's retained outcome.
+
+While a Run is active, **History** beside that Automation's flow refreshes
+every five seconds, even if the filter hides the Run. To check completion
+through HTTP or MCP, read the Run detail again.
 
 ## Upgrade and rollback
 

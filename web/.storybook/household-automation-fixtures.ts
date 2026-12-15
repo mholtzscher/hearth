@@ -7,6 +7,11 @@ import type {
   AutomationRun,
 } from "../src/api/types";
 import {
+  activityPage,
+  isActivityFilter,
+  plainSummary,
+} from "./automation-activity-fixtures";
+import {
   goodnightDocument,
   hallwayDocument,
   porchDocument,
@@ -74,15 +79,19 @@ const notFound = () =>
 const revisionConflict = () =>
   problem(409, "Conflict", "automation revision conflict", "revision_conflict");
 
-// Huma reports query validation before dispatching to the DELETE handler.
-const queryProblem = (url: URL, message: string, value: string | number) =>
+const queryProblem = (
+  url: URL,
+  message: string,
+  value: string | number,
+  field = "expected_revision"
+) =>
   HttpResponse.json(
     {
       $schema: new URL("/schemas/ErrorModel.json", url).href,
       status: 422,
       title: "Unprocessable Entity",
       detail: "validation failed",
-      errors: [{ location: "query.expected_revision", message, value }],
+      errors: [{ location: `query.${field}`, message, value }],
     },
     { status: 422, headers: { "Content-Type": "application/problem+json" } }
   );
@@ -132,11 +141,33 @@ export const householdAutomationHandlers = (
       return found ? HttpResponse.json(found) : notFound();
     }),
     http.get("/v1/automations/:id/history", ({ params, request }) => {
-      const items = history.get(String(params.id)) ?? [];
+      const id = String(params.id);
+      const items = (history.get(id) ?? []).filter(
+        (item) => item.automation_id === id
+      );
       const url = new URL(request.url);
       const limit = Number(url.searchParams.get("limit") ?? 50);
-      const from = Number(url.searchParams.get("cursor") ?? 0);
-      const page = items.slice(from, from + limit);
+      const filter = url.searchParams.get("filter");
+      const cursor = url.searchParams.get("cursor");
+      if (filter !== null) {
+        if (!isActivityFilter(filter)) {
+          return queryProblem(url, "invalid activity filter", filter, "filter");
+        }
+        if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+          return queryProblem(url, "expected 1 to 200", limit, "limit");
+        }
+        const activity = activityPage(items, entries, filter, limit, cursor);
+        return activity
+          ? HttpResponse.json(activity)
+          : problem(
+              400,
+              "Bad Request",
+              "history cursor is invalid",
+              "invalid_cursor"
+            );
+      }
+      const from = Number(cursor ?? 0);
+      const page = items.slice(from, from + limit).map(plainSummary);
       const next = from + limit < items.length ? String(from + limit) : "";
       return HttpResponse.json({
         items: page,

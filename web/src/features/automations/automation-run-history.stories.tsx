@@ -7,15 +7,53 @@ import {
   goodnightLockFailedId as lockFailedId,
   goodnightWeek,
   hallwayFailedId,
-  hallwayQuietWeek,
+  hallwayRunningId,
   hallwayWeek,
+  historyEntries,
   historyEntityLabels,
   porchNights,
 } from "../../../.storybook/automation-history-fixtures";
 import { expectNoHorizontalOverflow } from "../../../.storybook/play";
+import type { AutomationHistorySummary } from "../../api/types";
+import { Button } from "../../components/button";
 import { AutomationRunHistory } from "./automation-run-history";
 
 const phone = { viewport: { value: "phone", isRotated: false } };
+
+const withActivityEvidence = (
+  summary: AutomationHistorySummary
+): AutomationHistorySummary => {
+  const entry = historyEntries.get(summary.id);
+  if (summary.kind !== "run" || entry?.kind !== "run") {
+    return summary;
+  }
+  const { run } = entry;
+  const { started_at } = run;
+  if (run.status === "running") {
+    return { ...summary, started_at, context: "waiting" };
+  }
+  return {
+    ...summary,
+    started_at,
+    completed_at: run.completed_at,
+    ...(summary.id === lockFailedId ? { context: "command_failed" } : {}),
+  };
+};
+
+const goodnightCounts = {
+  all: 9,
+  problems: 3,
+  completed: 5,
+  running: 1,
+  skipped: 0,
+};
+const emptyCounts = {
+  all: 0,
+  problems: 0,
+  completed: 0,
+  running: 0,
+  skipped: 0,
+};
 
 /** The list with its selection held here, as a host page would hold it. */
 const Selectable = (args: ComponentProps<typeof AutomationRunHistory>) => {
@@ -23,6 +61,7 @@ const Selectable = (args: ComponentProps<typeof AutomationRunHistory>) => {
   return (
     <AutomationRunHistory
       {...args}
+      summaries={args.summaries.map(withActivityEvidence)}
       selectedId={selected}
       onSelect={(id) => {
         setSelected(id);
@@ -48,6 +87,9 @@ const meta = {
   ],
   args: {
     summaries: hallwayWeek,
+    filter: "all",
+    counts: { all: 8, problems: 1, completed: 5, skipped: 1, running: 1 },
+    onFilterChange: fn(),
     selectedId: null,
     onSelect: fn(),
     status: "ready",
@@ -63,7 +105,7 @@ type Story = StoryObj<typeof meta>;
 
 const rowOf = (canvasElement: HTMLElement, id: string) => {
   const found = canvasElement.querySelector<HTMLElement>(
-    `[data-slot="timeline-item"][data-entry-id="${id}"] > [data-timeline-entry-press]`
+    `[data-slot="timeline-item"][data-entry-id="${id}"] > button`
   );
   if (!found) {
     throw new Error(`No row ${id}`);
@@ -91,14 +133,12 @@ export const Hallway: Story = {
     ).toBeVisible();
     await expect(dayHeadings(canvasElement)[0]).toBe("Today");
     await expect(
-      canvasElement.querySelectorAll("[data-timeline-entry-press]")
+      canvasElement.querySelectorAll("[data-entry-id] > button")
     ).toHaveLength(hallwayWeek.length);
-    await expect(
-      canvas.getByText("Didn't run: the Only if check said no")
-    ).toBeVisible();
+    await expect(canvas.getByText("The Only if check said no")).toBeVisible();
     // The day is in each row's name, even though its heading sits outside.
     await expect(rowOf(canvasElement, hallwayFailedId)).toHaveAccessibleName(
-      /^\w{3}, \w{3} \d+, \d+:\d{2}\s[AP]M Failed$/u
+      /^\w{3}, \w{3} \d+, Failed Schedule \d+:\d{2}\s[AP]M/u
     );
     await userEvent.click(rowOf(canvasElement, hallwayFailedId));
     await expect(args.onSelect).toHaveBeenCalledWith(hallwayFailedId);
@@ -112,82 +152,226 @@ export const Hallway: Story = {
 
 /** Three busy nights of the motion light: each long run of successes folds. */
 export const PorchBusyNights: Story = {
-  args: { summaries: porchNights },
+  args: {
+    summaries: porchNights,
+    counts: {
+      ...emptyCounts,
+      all: porchNights.length,
+      completed: porchNights.length - 1,
+      problems: 1,
+    },
+  },
   play: async ({ canvas, canvasElement }) => {
     await rowsReady(canvasElement);
     const more = canvasElement.querySelectorAll('[data-slot="history-more"]');
     await expect(more.length).toBeGreaterThanOrEqual(3);
     // The failure never hides inside a folded run.
     await expect(canvas.getByText("Failed")).toBeVisible();
-    // A motion light's ordinary start goes unsaid.
-    await expect(canvas.queryByText(/started by/u)).not.toBeInTheDocument();
+    await expect(canvas.getAllByText("Motion (Porch sensor)")[0]).toBeVisible();
   },
 };
 
 /** A busy night expanded in place, then collapsed; focus stays on the control. */
 export const PorchNightExpanded: Story = {
-  args: { summaries: porchNights },
+  args: {
+    summaries: porchNights,
+    counts: {
+      ...emptyCounts,
+      all: porchNights.length,
+      completed: porchNights.length - 1,
+      problems: 1,
+    },
+  },
   play: async ({ canvas, canvasElement }) => {
     await rowsReady(canvasElement);
     const before = canvasElement.querySelectorAll(
-      "[data-timeline-entry-press]"
+      "[data-entry-id] > button"
     ).length;
     const [expand] = canvas.getAllByRole("button", {
-      name: /^Expand: \d+ more runs$/u,
+      name: /more successes/u,
     });
-    await userEvent.click(expand);
+    expand.focus();
+    await userEvent.keyboard("{Enter}");
     await expect(expand).toHaveFocus();
     await expect(expand).toHaveAttribute("aria-expanded", "true");
     await expect(
-      canvasElement.querySelectorAll("[data-timeline-entry-press]").length
+      canvasElement.querySelectorAll("[data-entry-id] > button").length
     ).toBeGreaterThan(before);
+    const revealed = expand
+      .closest("li")
+      ?.nextElementSibling?.querySelector("button");
+    if (!revealed) {
+      throw new Error("Expected a revealed success");
+    }
+    await userEvent.click(revealed);
+    await expect(expand).toBeDisabled();
+    await expect(revealed).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(revealed);
     await userEvent.click(expand);
     await expect(expand).toHaveFocus();
     await expect(
-      canvasElement.querySelectorAll("[data-timeline-entry-press]")
+      canvasElement.querySelectorAll("[data-entry-id] > button")
     ).toHaveLength(before);
+  },
+};
+
+const NeighborSelection = (
+  args: ComponentProps<typeof AutomationRunHistory>
+) => {
+  const [selected, setSelected] = useState(args.selectedId);
+  const index = args.summaries.findIndex((item) => item.id === selected);
+  const older = index === -1 ? undefined : args.summaries[index + 1];
+  return (
+    <>
+      <Button
+        variant="outline"
+        disabled={!older}
+        onClick={() => older && setSelected(older.id)}
+      >
+        Older Run
+      </Button>
+      <AutomationRunHistory
+        {...args}
+        selectedId={selected}
+        onSelect={setSelected}
+      />
+    </>
+  );
+};
+
+/** A linked or neighboring Run reveals its group until the reader closes it. */
+export const LinkedSuccess: Story = {
+  args: {
+    summaries: porchNights.slice(3, 7),
+    counts: { ...emptyCounts, all: 4, completed: 4 },
+    selectedId: porchNights[4].id,
+  },
+  render: (args) => <NeighborSelection {...args} />,
+  play: async ({ args, canvas, canvasElement }) => {
+    await rowsReady(canvasElement);
+    const group = canvas.getByRole("button", { name: /3 more successes/u });
+    const clearSelection = async () => {
+      const row = rowOf(canvasElement, args.summaries[1].id);
+      await expect(row).toHaveAttribute("aria-pressed", "true");
+      await expect(group).toBeDisabled();
+      row.focus();
+      await userEvent.keyboard("{Enter}");
+      await expect(row).toHaveFocus();
+      await expect(row).toHaveAttribute("aria-pressed", "false");
+      await expect(group).toHaveAttribute("aria-expanded", "true");
+    };
+    await clearSelection();
+    await userEvent.click(group);
+    await expect(group).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(rowOf(canvasElement, args.summaries[0].id));
+    await userEvent.click(canvas.getByRole("button", { name: "Older Run" }));
+    await clearSelection();
   },
 };
 
 /** The bedtime routine's week, a Run still going at the top. */
 export const Goodnight: Story = {
-  args: { summaries: goodnightWeek },
+  args: { summaries: goodnightWeek, counts: goodnightCounts },
   play: async ({ canvas, canvasElement }) => {
     await rowsReady(canvasElement);
     await expect(canvas.getByText("Running")).toBeVisible();
-    await expect(
-      canvas.getByText(/started by Button \(Bedside button\)/u)
-    ).toBeVisible();
-    await expect(
-      canvas.getByText(/started by hand, check bypassed/u)
-    ).toBeVisible();
+    await expect(canvas.getByText("Waiting")).toBeVisible();
+    await expect(canvas.getByText(/Button \(Bedside button\)/u)).toBeVisible();
+    await expect(canvas.getByText(/Manual · Check bypassed/u)).toBeVisible();
   },
 };
 
-/** Problems keeps failures and stops; an Only if "no" is the Automation working. */
+/** The host supplies the matches, even if none of them were on the first page. */
 export const ProblemsFilter: Story = {
-  args: { summaries: goodnightWeek },
-  play: async ({ canvas, canvasElement }) => {
+  args: {
+    summaries: goodnightWeek.filter(
+      (item) =>
+        item.kind === "run" &&
+        (item.status === "failed" || item.status === "interrupted")
+    ),
+    counts: goodnightCounts,
+    filter: "problems",
+  },
+  play: async ({ args, canvas, canvasElement }) => {
     await rowsReady(canvasElement);
-    const problems = canvas.getByRole("radio", { name: "Problems 3" });
-    await userEvent.click(problems);
-    await expect(problems).toHaveFocus();
-    const rows = [
+    await expect(
+      canvas.getByRole("heading", { name: /History\s*· Problems/u })
+    ).toBeVisible();
+    await expect(canvas.getByText("Command failed")).toBeVisible();
+    const trigger = canvas.getByRole("button", {
+      name: "Filter history, 3 problems",
+    });
+    trigger.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect(
+      await canvas.findByRole("menuitem", { name: "Current: Problems 3" })
+    ).toBeVisible();
+    await userEvent.keyboard("{Home}{Enter}");
+    await expect(args.onFilterChange).toHaveBeenCalledWith("all");
+    await waitFor(() => expect(trigger).toHaveFocus());
+  },
+};
+
+const measure = (row: HTMLElement) => {
+  const { x, y, width, height } = row.getBoundingClientRect();
+  return {
+    x,
+    y,
+    width,
+    height,
+    text: row.textContent,
+    icon: row.querySelector("svg")?.innerHTML,
+  };
+};
+
+export const StableRows: Story = {
+  args: {
+    summaries: porchNights.slice(3, 5),
+    counts: { ...emptyCounts, all: 2, completed: 2 },
+  },
+  play: async ({ canvasElement }) => {
+    await rowsReady(canvasElement);
+    const [first, second] = [
       ...canvasElement.querySelectorAll<HTMLElement>(
-        '[data-slot="timeline-item"]'
+        "[data-entry-id] > button"
       ),
     ];
-    await expect(rows.map((row) => row.dataset.tone)).toStrictEqual([
-      "error",
-      "warn",
-      "warn",
-    ]);
+    const before = [measure(first), measure(second)];
+    await expect(before.map((row) => row.height)).toEqual([53, 53]);
+    await expect(before[1].y - before[0].y).toBe(53);
+    await userEvent.click(first);
+    await expect(first).toHaveAttribute("aria-pressed", "true");
+    await expect([measure(first), measure(second)]).toEqual(before);
+    await userEvent.keyboard("{Enter}");
+    await expect(first).toHaveAttribute("aria-pressed", "false");
+    await expect([measure(first), measure(second)]).toEqual(before);
   },
 };
 
-/** A selected row is drawn on the graph; Show the plan clears it. */
+export const RefreshFailed: Story = {
+  args: {
+    refreshFailed: true,
+    summaries: hallwayWeek.filter((entry) => entry.id !== hallwayRunningId),
+    counts: { ...emptyCounts, all: 7, problems: 1, completed: 5, skipped: 1 },
+  },
+  play: async ({ args, canvas, canvasElement }) => {
+    await rowsReady(canvasElement);
+    await expect(canvas.getByRole("alert")).toHaveTextContent(
+      "Couldn't refresh history."
+    );
+    await expect(rowOf(canvasElement, hallwayFailedId)).toBeVisible();
+    await userEvent.click(canvas.getByRole("button", { name: "Try again" }));
+    await expect(args.onRetry).toHaveBeenCalledTimes(1);
+  },
+};
+
+/** Pressing the selected row again clears the selection. */
 export const SelectedRow: Story = {
-  args: { summaries: goodnightWeek, selectedId: lockFailedId },
+  args: {
+    summaries: goodnightWeek,
+    counts: goodnightCounts,
+    selectedId: lockFailedId,
+  },
   play: async ({ args, canvasElement }) => {
     await rowsReady(canvasElement);
     await expect(rowOf(canvasElement, lockFailedId)).toHaveAttribute(
@@ -196,7 +380,7 @@ export const SelectedRow: Story = {
     );
     await expect(
       canvasElement.querySelectorAll(
-        '[data-timeline-entry-press][aria-pressed="true"]'
+        '[data-entry-id] > button[aria-pressed="true"]'
       )
     ).toHaveLength(1);
     // Pressing the drawn entry again goes back to the plan.
@@ -205,12 +389,18 @@ export const SelectedRow: Story = {
   },
 };
 
-/** More pages exist: Show earlier asks for them, and Problems shows no count. */
+/** More pages exist: Show earlier asks for them, with global counts. */
 export const PagingHasMore: Story = {
-  args: { summaries: goodnightWeek, hasMore: true },
+  args: {
+    summaries: goodnightWeek.slice(0, 4),
+    counts: goodnightCounts,
+    hasMore: true,
+  },
   play: async ({ args, canvas, canvasElement }) => {
     await rowsReady(canvasElement);
-    await expect(canvas.getByRole("radio", { name: "Problems" })).toBeVisible();
+    await expect(
+      canvas.getByRole("button", { name: "Filter history, 3 problems" })
+    ).toBeVisible();
     await userEvent.click(
       canvas.getByRole("button", { name: "Show earlier runs" })
     );
@@ -219,7 +409,12 @@ export const PagingHasMore: Story = {
 };
 
 export const PagingLoadingMore: Story = {
-  args: { summaries: goodnightWeek, hasMore: true, loadingMore: true },
+  args: {
+    summaries: goodnightWeek.slice(0, 4),
+    counts: goodnightCounts,
+    hasMore: true,
+    loadingMore: true,
+  },
   play: async ({ canvas, canvasElement }) => {
     await rowsReady(canvasElement);
     await expect(
@@ -230,67 +425,77 @@ export const PagingLoadingMore: Story = {
 
 /** An earlier page failed: the loaded rows stay, and the notice retries in place. */
 export const PagingLoadMoreFailed: Story = {
-  args: { summaries: goodnightWeek, hasMore: true, loadMoreFailed: true },
+  args: {
+    summaries: goodnightWeek.slice(0, 4),
+    counts: goodnightCounts,
+    hasMore: true,
+    loadMoreFailed: true,
+  },
   play: async ({ args, canvas, canvasElement }) => {
     await rowsReady(canvasElement);
     await expect(canvas.getByRole("alert")).toHaveTextContent(
       "Couldn't load earlier runs."
     );
     await expect(
-      canvasElement.querySelectorAll("[data-timeline-entry-press]")
-    ).toHaveLength(goodnightWeek.length);
+      canvasElement.querySelectorAll("[data-entry-id] > button")
+    ).toHaveLength(4);
     await userEvent.click(canvas.getByRole("button", { name: "Try again" }));
     await expect(args.onLoadMore).toHaveBeenCalled();
   },
 };
 
-/** Problems with none loaded, while more pages exist. */
-export const NoProblemsLoaded: Story = {
+export const NoProblems: Story = {
   args: {
-    summaries: hallwayQuietWeek,
-    hasMore: true,
+    summaries: [],
+    filter: "problems",
+    counts: { ...emptyCounts, all: 7, completed: 7 },
   },
-  play: async ({ canvas, canvasElement }) => {
+  globals: phone,
+  play: async ({ args, canvas, canvasElement }) => {
     await rowsReady(canvasElement);
-    await userEvent.click(canvas.getByRole("radio", { name: "Problems" }));
-    await expect(
-      canvas.getByText("No problems in what's loaded.")
-    ).toBeVisible();
-    await expect(
-      canvas.getByRole("button", { name: "Show earlier runs" })
-    ).toBeVisible();
+    await expect(canvas.getByText("No problems.")).toBeVisible();
+    const trigger = canvas.getByRole("button", {
+      name: "Filter history, 0 problems",
+    });
+    await expect(trigger.getBoundingClientRect().height).toBeGreaterThanOrEqual(
+      44
+    );
+    await userEvent.click(trigger);
+    const all = await canvas.findByRole("menuitem", { name: "All runs 7" });
+    await expect(all.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    await userEvent.click(all);
+    await expect(args.onFilterChange).toHaveBeenCalledWith("all");
+    await waitFor(() => expect(trigger).toHaveFocus());
   },
 };
 
 /** The first page is loading: placeholder rows at a ready row's height. */
 export const FirstLoad: Story = {
-  args: { summaries: [], status: "loading" },
+  args: { summaries: [], counts: undefined, status: "loading" },
   play: async ({ canvas, canvasElement }) => {
     await expect(
       canvas.getByRole("list", { name: "Loading history" })
     ).toBeVisible();
-    const placeholder = canvasElement.querySelector(
+    const placeholders = canvasElement.querySelectorAll(
       '[data-slot="history-placeholder"]'
     );
-    // A row at a desk is 36px, and 44px for touch or on a phone; the placeholder matches.
-    await expect(
-      placeholder?.getBoundingClientRect().height
-    ).toBeGreaterThanOrEqual(36);
+    await expect(placeholders).toHaveLength(6);
+    await expect(placeholders[0].getBoundingClientRect().height).toBe(53);
   },
 };
 
 export const NeverRun: Story = {
-  args: { summaries: [] },
+  args: { summaries: [], counts: emptyCounts },
   play: async ({ canvas, canvasElement }) => {
     await rowsReady(canvasElement);
     await expect(canvas.getByText("Hasn't run yet")).toBeVisible();
-    await expect(canvas.queryByRole("radiogroup", { name: "Show" })).toBeNull();
+    await expect(canvas.queryByText("No problems.")).toBeNull();
   },
 };
 
 /** The first page failed: an error with retry, never the empty state. */
 export const LoadFailed: Story = {
-  args: { summaries: [], status: "failed" },
+  args: { summaries: [], counts: undefined, status: "failed" },
   play: async ({ args, canvas }) => {
     await expect(canvas.getByRole("alert")).toHaveTextContent(
       "Couldn't load this Automation's history."
@@ -302,12 +507,12 @@ export const LoadFailed: Story = {
 };
 
 export const GoodnightPhone: Story = {
-  args: { summaries: goodnightWeek },
+  args: { summaries: goodnightWeek, counts: goodnightCounts },
   globals: phone,
   play: async ({ canvasElement }) => {
     await rowsReady(canvasElement);
     await expectNoHorizontalOverflow(canvasElement);
-    const row = canvasElement.querySelector("[data-timeline-entry-press]");
+    const row = canvasElement.querySelector("[data-entry-id] > button");
     await expect(row?.getBoundingClientRect().height).toBeGreaterThanOrEqual(
       44
     );
