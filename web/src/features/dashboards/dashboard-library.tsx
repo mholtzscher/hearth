@@ -1,8 +1,11 @@
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import type { QueryFunctionContext } from "@tanstack/react-query";
 import { LayoutDashboardIcon, Trash2Icon } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { useBaseUrlVersion } from "../../api/client";
+import { getBaseUrl, useBaseUrlVersion } from "../../api/client";
+import { coreRead } from "../../api/core-read";
 import { deleteDashboard, listDashboards } from "../../api/dashboards";
 import type { DashboardSummary } from "../../api/dashboards";
 import { Button } from "../../components/button";
@@ -15,12 +18,6 @@ import {
 import { Notice } from "../../components/notice";
 import { PageHeader } from "../../components/page-header";
 import { observationAge, useMinuteClock } from "../views/cards/observation";
-
-interface LoadedPage {
-  page: DashboardSummary[];
-  nextCursor: string | null;
-  failure: string | null;
-}
 
 const RECENT_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -117,80 +114,67 @@ const LoadingCards = () => (
 );
 
 const ConnectedLibrary = () => {
-  const [items, setItems] = useState<DashboardSummary[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [error, setError] = useState("");
+  const version = useBaseUrlVersion();
+  const client = useQueryClient();
+  // A different tab can change the Core without advancing this tab's version.
+  const [libraryUrl, setLibraryUrl] = useState(getBaseUrl);
+  const { queryKey, queryFn } = useMemo(() => {
+    const key = ["core", version, "dashboards", "list", libraryUrl] as const;
+    return {
+      queryKey: key,
+      queryFn: coreRead(
+        (signal, { pageParam }: QueryFunctionContext<typeof key, string>) =>
+          listDashboards(pageParam, signal)
+      ),
+    };
+  }, [libraryUrl, version]);
+  const {
+    data,
+    error: listError,
+    fetchNextPage,
+    hasNextPage,
+    isFetching: loading,
+  } = useInfiniteQuery({
+    queryKey,
+    initialPageParam: "",
+    queryFn,
+    getNextPageParam: (page) => page.next_cursor || undefined,
+  });
+  const items = data?.pages.flatMap((page) => page.items) ?? [];
+  const [deleteError, setDeleteError] = useState("");
   const [confirming, setConfirming] = useState<DashboardSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [loading, setLoading] = useState(true);
   const now = useMinuteClock();
-
-  const fetchPage = useCallback(async (next?: string): Promise<LoadedPage> => {
-    try {
-      const result = await listDashboards(next);
-      return {
-        page: result.items,
-        nextCursor: result.next_cursor ?? null,
-        failure: null,
-      };
-    } catch (error_) {
-      return {
-        page: [],
-        nextCursor: null,
-        failure:
-          error_ instanceof Error
-            ? error_.message
-            : "Could not load dashboards.",
-      };
-    }
-  }, []);
-
-  useEffect(() => {
-    // The first page starts on mount; server switches remount this library by
-    // key, so an old backend's in-flight page cannot land in the new list.
-    let cancelled = false;
-    const loadFirstPage = async () => {
-      const result = await fetchPage();
-      if (cancelled) {
-        return;
-      }
-      setLoading(false);
-      if (result.failure !== null) {
-        setError(result.failure);
-        return;
-      }
-      setItems(result.page);
-      setCursor(result.nextCursor);
-    };
-    loadFirstPage();
-    return () => {
-      cancelled = true;
-    };
-  }, [fetchPage]);
-
-  const load = async (next?: string) => {
-    const result = await fetchPage(next);
-    setLoading(false);
-    if (result.failure !== null) {
-      setError(result.failure);
-      return;
-    }
-    setItems((previous) =>
-      next ? [...previous, ...result.page] : result.page
-    );
-    setCursor(result.nextCursor);
-  };
+  const error =
+    deleteError ||
+    (!loading &&
+      listError &&
+      (listError.message || "Could not load dashboards."));
 
   const reload = () => {
-    setLoading(true);
-    setError("");
-    load();
-  };
-
-  const loadMore = (next: string) => {
-    setLoading(true);
-    setError("");
-    load(next);
+    setDeleteError("");
+    const currentUrl = getBaseUrl();
+    if (currentUrl !== libraryUrl) {
+      setLibraryUrl(currentUrl);
+      return;
+    }
+    // Infinite queries refetch every cached page. Keep all cards visible as
+    // one page until the fresh first page replaces them.
+    client.setQueryData<typeof data>(queryKey, (current) => {
+      if (!current || current.pages.length < 2) {
+        return current;
+      }
+      return {
+        pages: [
+          {
+            items: current.pages.flatMap((page) => page.items),
+            next_cursor: current.pages.at(-1)?.next_cursor,
+          },
+        ],
+        pageParams: [""],
+      };
+    });
+    return client.refetchQueries({ queryKey, type: "active" });
   };
 
   const remove = async (item: DashboardSummary) => {
@@ -198,7 +182,7 @@ const ConnectedLibrary = () => {
     try {
       await deleteDashboard(item.id, item.revision);
     } catch (error_) {
-      setError(
+      setDeleteError(
         error_ instanceof Error
           ? `${error_.message} Reload the library before trying again.`
           : "Could not delete dashboard."
@@ -209,9 +193,7 @@ const ConnectedLibrary = () => {
     }
     setConfirming(null);
     setDeleting(false);
-    setLoading(true);
-    setError("");
-    await load();
+    await reload();
   };
 
   const firstLoad = loading && items.length === 0;
@@ -266,14 +248,15 @@ const ConnectedLibrary = () => {
             {firstLoad && <LoadingCards />}
           </div>
         )}
-        {cursor && (
+        {hasNextPage && (
           <Button
             variant="outline"
             size="touch"
             className="mt-4"
             disabled={loading}
             onClick={() => {
-              loadMore(cursor);
+              setDeleteError("");
+              fetchNextPage({ cancelRefetch: false });
             }}
           >
             Load more

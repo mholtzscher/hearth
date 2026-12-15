@@ -1,8 +1,15 @@
 import { getBaseUrl } from "./client.ts";
 
-export const coreRead = <T>(read: (signal: AbortSignal) => Promise<T>) => {
+interface ReadContext {
+  signal: AbortSignal;
+}
+
+export const coreRead = <T, Context extends ReadContext = ReadContext>(
+  read: (signal: AbortSignal, context: Context) => Promise<T>
+) => {
   const baseUrl = getBaseUrl();
-  return async ({ signal }: { signal: AbortSignal }): Promise<T> => {
+  return async (context: Context): Promise<T> => {
+    const { signal } = context;
     // Let Strict Mode discard its first subscription before dispatch.
     await Promise.resolve();
     signal.throwIfAborted();
@@ -10,6 +17,6 @@ export const coreRead = <T>(read: (signal: AbortSignal) => Promise<T>) => {
     if (getBaseUrl() !== baseUrl) {
       throw new DOMException("Core changed", "AbortError");
     }
-    return read(signal);
+    return read(signal, context);
   };
 };

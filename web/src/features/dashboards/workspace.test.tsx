@@ -129,6 +129,14 @@ const startDashboardListRace = async (request: RaceRequest) => {
   if (request === "pagination") {
     fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
   }
+  await waitFor(() =>
+    expect(race.fetcher).toHaveBeenCalledWith(
+      request === "pagination"
+        ? "/v1/dashboards?cursor=old-next"
+        : "/v1/dashboards",
+      expect.anything()
+    )
+  );
   await act(() => {
     setBaseUrl("http://new-backend");
   });
@@ -795,6 +803,83 @@ describe("dashboard workspace", () => {
       expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
     }
   );
+
+  it("never sends a dashboard cursor to a Core selected in another tab", async () => {
+    const race = dashboardListRace("pagination");
+    race.mountLibrary();
+    const more = await screen.findByRole("button", { name: "Load more" });
+    localStorage.setItem("hearth.baseUrl", "http://new-backend");
+    // Re-render the same library before requesting its next page.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete Old first page" })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(more);
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    await act(race.finishNew);
+    await screen.findByRole("heading", { name: "New backend" });
+    expectNoStaleDashboards();
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByRole("heading", { name: "New second page" });
+    expect(race.fetcher).not.toHaveBeenCalledWith(
+      "http://new-backend/v1/dashboards?cursor=old-next",
+      expect.anything()
+    );
+  });
+
+  it("retries a failed page and discards a pending append when deletion refreshes page one", async () => {
+    const pending = createGate<Response>();
+    const dashboards = vi
+      .fn<FetchStub>()
+      .mockReturnValueOnce(
+        json({ items: [dashboardListItem("First")], next_cursor: "second" })
+      )
+      .mockRejectedValueOnce(new Error("Offline"))
+      .mockReturnValueOnce(
+        json({ items: [dashboardListItem("Second")], next_cursor: "third" })
+      )
+      .mockReturnValueOnce(pending.promise)
+      .mockReturnValueOnce(new Response(null, { status: 204 }))
+      .mockReturnValueOnce(
+        json({ items: [dashboardListItem("Fresh")], next_cursor: "fresh" })
+      );
+    const fetcher: FetchStub = (input, init) =>
+      String(input).startsWith("/v1/dashboards")
+        ? dashboards(input, init)
+        : json({ items: [] });
+    vi.stubGlobal("fetch", fetcher);
+    mount("/dashboards");
+
+    const more = await screen.findByRole("button", { name: "Load more" });
+    fireEvent.click(more);
+    await screen.findByRole("alert");
+    expect(screen.getByRole("heading", { name: "First" })).toBeTruthy();
+    fireEvent.click(more);
+    await screen.findByRole("heading", { name: "Second" });
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    fireEvent.click(more);
+    await screen.findByRole("status");
+    fireEvent.click(screen.getByRole("button", { name: "Delete First" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete dashboard" }));
+    await screen.findByRole("heading", { name: "Fresh" });
+    expect(dashboards.mock.calls[3]?.[1]?.signal?.aborted).toBeTruthy();
+    await act(() => {
+      pending.resolve(json({ items: [dashboardListItem("Stale")] }));
+    });
+    expect(
+      screen.queryByRole("heading", { name: /^(?:Stale|Second)$/u })
+    ).toBeNull();
+    expect(dashboards.mock.calls.map(([url]) => url)).toStrictEqual([
+      "/v1/dashboards",
+      "/v1/dashboards?cursor=second",
+      "/v1/dashboards?cursor=second",
+      "/v1/dashboards?cursor=third",
+      "/v1/dashboards/First?expected_revision=1",
+      "/v1/dashboards",
+    ]);
+  });
 
   it("clears the old backend's delete confirmation when switching connections", async () => {
     vi.stubGlobal(
