@@ -150,6 +150,61 @@ export const Hallway: Story = {
   },
 };
 
+const porchSkips: AutomationHistorySummary[] = (
+  [
+    {
+      reason: "conditions_false",
+      condition_mode: "evaluated",
+      condition_result: "false",
+    },
+    { reason: "automation_busy", condition_mode: "not_evaluated" },
+    { reason: "stale_fact", condition_mode: "not_evaluated" },
+    {
+      reason: "conditions_unknown",
+      condition_mode: "evaluated",
+      condition_result: "unknown",
+    },
+  ] as const
+).map((skip, index) => {
+  const { id, automation_id, automation_name, revision, cause, recorded_at } =
+    porchNights[index];
+  return {
+    id: id.replace("arn_", "ask_"),
+    automation_id,
+    automation_name,
+    revision,
+    cause,
+    recorded_at,
+    kind: "skip",
+    bypass_requested: false,
+    ...skip,
+  };
+});
+
+/** Only a check that said no is an expected Skip. */
+export const SkipReasons: Story = {
+  args: {
+    summaries: porchSkips,
+    counts: { ...emptyCounts, all: 4, skipped: 4, problems: 3 },
+  },
+  play: async ({ canvas, canvasElement }) => {
+    await rowsReady(canvasElement);
+    const theme = getComputedStyle(canvasElement);
+    const muted = theme.getPropertyValue("--muted-foreground").trim();
+    const warning = theme.getPropertyValue("--warning").trim();
+    const expectIcon = async (name: RegExp, color: string) => {
+      const row = canvas.getByRole("button", { name });
+      const icon = row.querySelector('[data-slot="activity-icon"]');
+      await expect(icon).toBeVisible();
+      await expect(icon).toHaveStyle({ color });
+    };
+    await expectIcon(/The Only if check said no/u, muted);
+    await expectIcon(/Already running/u, warning);
+    await expectIcon(/The matching report came too late/u, warning);
+    await expectIcon(/The Only if check couldn't be answered/u, warning);
+  },
+};
+
 /** Three busy nights of the motion light: each long run of successes folds. */
 export const PorchBusyNights: Story = {
   args: {

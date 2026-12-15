@@ -933,6 +933,9 @@ rows, newest first. Selecting a row updates the flow and inspector.
   pairs muted context with a right-aligned duration in tabular figures.
   Long context truncates visually. Assistive technology gets the full text
   and day. Unknown codes stay visible in monospace.
+- **Skip colors** match on the graph and the History icon. An expected
+  `conditions_false` is gray (`muted-foreground`). Skips counted in **Problems**
+  are yellow (`warning`). History labels keep their usual text color.
 - **Context** comes from recorded evidence. **Command failed** requires a
   failed Command execution in a failed Run. **Waiting** requires a running
   Delay in a running Run. Only `core_stopping`, `core_restarted`, and

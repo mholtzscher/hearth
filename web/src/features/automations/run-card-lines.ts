@@ -363,7 +363,7 @@ export const admissionCardLine = (
       return line("ok", answer("Yes", reading));
     }
     case "not-passed": {
-      return line("warn", answer("No", reading));
+      return line("neutral", answer("No", reading));
     }
     case "unknown": {
       return line("warn", "Couldn't tell");

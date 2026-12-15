@@ -20,6 +20,7 @@ import {
   hallwaySucceeded,
   porchDark,
   porchLight,
+  skipWith,
 } from "../../../../.storybook/automation-run-fixtures";
 import { expectNoHorizontalOverflow } from "../../../../.storybook/play";
 import { AutomationFlow } from "./automation-flow";
@@ -110,12 +111,21 @@ export const HallwayDetails: Story = {
   },
 };
 
+const expectAdmissionColor = async (root: HTMLElement, token: string) => {
+  const color = getComputedStyle(root).getPropertyValue(token).trim();
+  const line = node(root, "#admission").querySelector(
+    '[data-slot="flow-run-line"]'
+  );
+  await expect(line).toHaveStyle({ color });
+};
+
 /** The lamp was already on: the Only if said no and nothing ran. */
 export const HallwaySkipped: Story = {
   name: "Hallway · skipped",
   args: { historyEntry: hallwaySkipped, documentRevision: 3 },
   play: async ({ canvas, canvasElement }) => {
     await findLine(canvasElement, "#admission", "No · was on");
+    await expectAdmissionColor(canvasElement, "--muted-foreground");
     await expect(node(canvasElement, "lamp-on")).toHaveAttribute(
       "data-state",
       "not-reached"
@@ -124,6 +134,22 @@ export const HallwaySkipped: Story = {
       canvas.getByRole("article", { name: "Wait: 10 minutes, not reached" })
     ).toBeVisible();
     await expect(lineInto(canvasElement, "#admission", "#skip")).toBe("taken");
+  },
+};
+
+const goodnightUnknown = skipWith("conditions_unknown");
+
+/** Missing State left the Only if check unanswered. */
+export const GoodnightUnknown: Story = {
+  name: "Goodnight · Only if unknown",
+  args: {
+    document: goodnightDocument,
+    documentRevision: 3,
+    historyEntry: goodnightUnknown,
+  },
+  play: async ({ canvasElement }) => {
+    await findLine(canvasElement, "#admission", "Couldn't tell");
+    await expectAdmissionColor(canvasElement, "--warning");
   },
 };
 

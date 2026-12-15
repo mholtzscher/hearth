@@ -275,8 +275,8 @@ describe("Runs on the flow", () => {
     expect(run.summary).toMatch(/^Requested by hand · /u);
     expect(run.nodes.get("#start")).toMatchObject({
       state: "skipped",
-      line: { text: "Didn't start: it was already running" },
-      details: { words: { code: "automation_busy" } },
+      line: { tone: "warn", text: "Didn't start: it was already running" },
+      details: { words: { tone: "warn", code: "automation_busy" } },
     });
   });
 
@@ -372,6 +372,10 @@ describe("Runs on the flow", () => {
 
   it("sends a Skip down the Only if's dead end", () => {
     const { run } = draw(hallwayDocument.definition, hallwaySkipped);
+    expect(run.nodes.get("#admission")).toMatchObject({
+      line: { tone: "neutral" },
+      details: { words: { tone: "neutral" } },
+    });
     expect(pathInto(run, "#admission", "#skip")).toBe("taken");
     expect(run.nodes.get("#skip")?.state).toBe("skipped");
     expect(run.nodes.get("lamp-on")?.state).toBe("not-reached");

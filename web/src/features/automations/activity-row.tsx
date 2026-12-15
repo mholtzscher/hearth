@@ -19,7 +19,10 @@ const marks = {
   running: [ClockIcon, "text-info"],
   failed: [CircleAlertIcon, "text-destructive"],
   interrupted: [OctagonPauseIcon, "text-warning"],
-  skip: [SkipForwardIcon, "text-muted-foreground"],
+  skip: [
+    SkipForwardIcon,
+    "text-muted-foreground group-data-[tone=warn]/entry:text-warning",
+  ],
   unknown: [CircleAlertIcon, "text-warning"],
 } as const;
 
@@ -67,6 +70,7 @@ export const ActivityRow = ({
   const context = words.code ?? activityContext(summary, entityLabels);
   return (
     <li
+      className="group/entry"
       data-slot="timeline-item"
       data-entry-id={summary.id}
       data-tone={words.tone}
@@ -78,7 +82,11 @@ export const ActivityRow = ({
         variant="ghost"
       >
         <span className="flex h-5 items-center justify-center">
-          <Icon aria-hidden="true" className={cn(color, "size-4")} />
+          <Icon
+            aria-hidden="true"
+            className={cn(color, "size-4")}
+            data-slot="activity-icon"
+          />
         </span>
         <span className="min-w-0">
           <span className="sr-only">{day}, </span>
