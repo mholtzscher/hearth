@@ -192,7 +192,9 @@ export const ApplyFromView: ApplicationStory = {
     const { canvas, userEvent, loaded } = context;
     const sent = suggestWait(context);
     await userEvent.type(await openChat(context), "Shorten this wait{Enter}");
-    await expect(await canvas.findByText("Applied to the draft")).toBeVisible();
+    await waitFor(() =>
+      expect(canvas.getByText("Applied to the draft")).toBeVisible()
+    );
     await expect(canvas.getByText("Editing · unsaved changes")).toBeVisible();
     await expect(sent()).toMatchObject({
       automation_context: {
