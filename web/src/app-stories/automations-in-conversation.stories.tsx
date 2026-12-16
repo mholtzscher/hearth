@@ -1,14 +1,19 @@
 import type { Meta } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
-import { expect } from "storybook/test";
+import { expect, within } from "storybook/test";
 
 import { applicationMeta } from "../../.storybook/application";
 import type {
   ApplicationContext,
   ApplicationStory,
 } from "../../.storybook/application";
-import { conversationPath } from "../../.storybook/application-fixtures";
+import {
+  conversationId,
+  conversationPath,
+} from "../../.storybook/application-fixtures";
 import { automationId } from "../../.storybook/automation-fixtures";
+import { fixtureNow } from "../../.storybook/fixtures";
+import { expectNoHorizontalOverflow } from "../../.storybook/play";
 import App from "../app";
 
 const meta = {
@@ -34,6 +39,16 @@ const openAutomation = async (
     await canvas.findByRole("heading", { name, level: 1 })
   ).toBeVisible();
   await expect(loaded.router.state.location.pathname).toBe(path);
+  await expect(loaded.router.state.location.search).toBe(
+    `?conversation=${conversationId}`
+  );
+  await expect(
+    await canvas.findByRole("link", { name: "Open conversation full-page" })
+  ).toHaveAttribute("href", conversationPath);
+  await expect(
+    await canvas.findByText("Here is the hallway Automation.")
+  ).toBeVisible();
+  await expect(canvas.queryByRole("button", { name: "Open" })).toBeNull();
 };
 
 export const OpenCreateInEditor: ApplicationStory = {
@@ -46,6 +61,23 @@ export const OpenCreateInEditor: ApplicationStory = {
     await expect(
       context.canvas.getByRole("button", { name: "Save" })
     ).toBeEnabled();
+  },
+};
+
+export const OpenOnPhone: ApplicationStory = {
+  globals: { viewport: { value: "phone", isRotated: false } },
+  parameters: {
+    appPath: conversationPath,
+    applicationScenario: { messages: "automation-create" },
+  },
+  play: async (context) => {
+    await openAutomation(context, "Hallway light at dusk", "/automations/new");
+    const { canvasElement } = context;
+    const body = within(canvasElement.ownerDocument.body);
+    await expect(
+      await body.findByRole("radio", { name: "Chat" })
+    ).toBeChecked();
+    await expectNoHorizontalOverflow(canvasElement);
   },
 };
 
@@ -92,5 +124,42 @@ export const OpenSavedReference: ApplicationStory = {
     await expect(
       context.canvas.getByRole("button", { name: "Edit" })
     ).toBeVisible();
+  },
+};
+
+export const ReloadConversation: ApplicationStory = {
+  parameters: {
+    appPath: `${savedPath}?conversation=${conversationId}`,
+    applicationScenario: { messages: "automation-replace" },
+  },
+  beforeEach: (context) => {
+    emptyHistory(context);
+    context.msw.use(
+      http.get("/v1/agent/conversations", () =>
+        HttpResponse.json({
+          conversations: [
+            {
+              id: "newer",
+              created_at: fixtureNow,
+              preview: "Another discussion",
+              message_count: 2,
+              automation: {
+                automation_id: automationId,
+                name: "Hallway light at dusk",
+              },
+            },
+          ],
+        })
+      )
+    );
+  },
+  play: async ({ canvas }) => {
+    await expect(
+      await canvas.findByText("Here is the hallway Automation.")
+    ).toBeVisible();
+    await expect(
+      canvas.getByRole("link", { name: "Open conversation full-page" })
+    ).toHaveAttribute("href", conversationPath);
+    await expect(canvas.getByRole("button", { name: "Edit" })).toBeVisible();
   },
 };

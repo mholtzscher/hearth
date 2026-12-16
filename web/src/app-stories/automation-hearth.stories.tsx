@@ -271,10 +271,18 @@ export const DraftAwayFromEditor: ApplicationStory = {
     await expect(
       canvas.queryByRole("group", { name: "Selected Automation" })
     ).toBeNull();
+    const source = loaded.router.state.location.pathname;
+    await expect(source).toMatch(/^\/conversations\//u);
     await userEvent.click(await canvas.findByRole("button", { name: "Open" }));
     await waitFor(() =>
       expect(loaded.router.state.location.pathname).toBe(path)
     );
+    await expect(
+      await canvas.findByRole("link", { name: "Open conversation full-page" })
+    ).toHaveAttribute("href", source);
+    await expect(
+      await canvas.findByText("I shortened the wait.")
+    ).toBeVisible();
     await expect(
       await canvas.findByRole("article", { name: /^Wait: 5 minutes/u })
     ).toBeVisible();
@@ -282,6 +290,15 @@ export const DraftAwayFromEditor: ApplicationStory = {
     await expect(
       await canvas.findByRole("article", { name: /^Wait: 7 minutes/u })
     ).toBeVisible();
+    await userEvent.click(
+      canvas.getByRole("button", {
+        name: "New conversation about this Automation",
+      })
+    );
+    await expect(loaded.router.state.location.search).toBe("");
+    await expect(
+      canvas.queryByRole("link", { name: "Open conversation full-page" })
+    ).toBeNull();
   },
 };
 

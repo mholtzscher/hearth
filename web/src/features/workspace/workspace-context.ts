@@ -10,6 +10,7 @@ import type {
 import type { PresentedArtifact } from "../conversation/runtime";
 import type { Draft, draftContext } from "../dashboards/draft";
 import type { ViewDefinition } from "../views/catalog";
+import type { ArtifactSelection } from "./artifact-selection";
 import type { automationDraftContext } from "./draft";
 
 interface WorkspaceValue {
@@ -32,7 +33,7 @@ interface WorkspaceValue {
   setEditorValid: (valid: boolean) => void;
   editorEpoch: number;
   selectArtifact: (
-    artifact: PresentedArtifact,
+    artifact: ArtifactSelection,
     onSelected?: () => void,
     transition?: (action: () => void) => void
   ) => void;

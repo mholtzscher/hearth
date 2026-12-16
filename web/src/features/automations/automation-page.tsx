@@ -277,10 +277,12 @@ const LoadingPage = () => (
 
 const useChatPanel = (closeHistory?: () => void) => {
   const { state } = useLocation();
+  const [params, setParams] = useSearchParams();
+  const source = params.get("conversation");
   const [visible, setVisible] = useState<boolean | undefined>(
-    state?.chatOpen || undefined
+    !!source || state?.chatOpen || undefined
   );
-  const [conversation, setConversation] = useState<string | null>(null);
+  const [conversation, setConversation] = useState<string | null>(source);
   const conversations = useOptionalConversations();
   const [question, setQuestion] = useState<PanelQuestion | null>(null);
   const phone = usePhoneLayout();
@@ -342,7 +344,15 @@ const useChatPanel = (closeHistory?: () => void) => {
       visible !== undefined && (
         <div className={cn("min-h-0 min-w-0", !visible && "hidden")}>
           <AutomationChat
+            initialConversation={source}
             onConversation={setConversation}
+            onNew={() => {
+              if (source) {
+                const next = new URLSearchParams(params);
+                next.delete("conversation");
+                setParams(next, { replace: true });
+              }
+            }}
             automation={automation}
             visible={visible}
             editing={editing}

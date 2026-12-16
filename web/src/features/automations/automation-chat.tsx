@@ -19,6 +19,8 @@ export interface PanelQuestion {
   answer?: QuestionAnswer;
 }
 interface PanelProps {
+  initialConversation: string | null;
+  onNew: () => void;
   onConversation: (id: string | null) => void;
   automation?: Automation;
   visible: boolean;
@@ -31,7 +33,9 @@ interface PanelProps {
 // Wait for the initial sidebar read, then pin this session across list refreshes.
 export const AutomationChat = (props: PanelProps) => {
   const { conversations, loading } = useConversations();
-  const [initial, setInitial] = useState<string | null>();
+  const [initial, setInitial] = useState<string | null | undefined>(
+    props.initialConversation || undefined
+  );
   if (initial === undefined) {
     if (!loading || conversations.length || !props.automation) {
       setInitial(
@@ -49,6 +53,7 @@ export const AutomationChat = (props: PanelProps) => {
 
 const PanelSession = ({
   initial,
+  onNew,
   onConversation,
   automation,
   visible,
@@ -175,6 +180,7 @@ const PanelSession = ({
             aria-label="New conversation about this Automation"
             disabled={busy || !!question}
             onClick={() => {
+              onNew();
               setId(null);
               setKey(crypto.randomUUID());
               requestAnimationFrame(() => prompt.current?.focus());

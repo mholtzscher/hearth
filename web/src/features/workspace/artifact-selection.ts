@@ -11,6 +11,10 @@ import {
 } from "./draft";
 import type { WorkspaceDraft } from "./draft";
 
+export interface ArtifactSelection extends PresentedArtifact {
+  conversationId?: string;
+}
+
 export const matchesSuggestion = (
   artifact: AutomationChanges,
   draft: WorkspaceDraft | null

@@ -2,7 +2,7 @@ import { useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { automationPath, newAutomationPath } from "../automations/paths";
-import type { PresentedArtifact } from "../conversation/runtime";
+import type { ArtifactSelection } from "./artifact-selection";
 import { matchesSuggestion, selectedArtifactDraft } from "./artifact-selection";
 import { isAutomationDraft } from "./draft";
 import type { useWorkspaceDraft } from "./use-workspace-draft";
@@ -23,7 +23,7 @@ export const useArtifactSelection = (
   const navigate = useNavigate();
   return useCallback(
     (
-      item: PresentedArtifact,
+      item: ArtifactSelection,
       onSelected?: () => void,
       transition?: (action: () => void) => void
     ) => {
@@ -33,12 +33,15 @@ export const useArtifactSelection = (
         );
         return;
       }
-      const { artifact } = item;
+      const { artifact, conversationId } = item;
+      const conversation = conversationId
+        ? `?conversation=${encodeURIComponent(conversationId)}`
+        : "";
       if (
         artifact.kind === "hearth.automation" &&
         artifact.mode === "reference"
       ) {
-        navigate(automationPath(artifact.automation_id));
+        navigate(automationPath(artifact.automation_id) + conversation);
         onSelected?.();
         return;
       }
@@ -48,11 +51,11 @@ export const useArtifactSelection = (
             artifact.kind === "hearth.automation_changes"
               ? artifact.base
               : artifact;
-          navigateRetainingDraft(
+          const path =
             target.mode === "create"
               ? newAutomationPath
-              : automationPath(target.automation_id)
-          );
+              : automationPath(target.automation_id);
+          navigateRetainingDraft(path + conversation);
         }
         onSelected?.();
       };

@@ -148,7 +148,7 @@ const AgentPage = () => {
   const select = (item: PresentedArtifact) => {
     const { artifact } = item;
     if (artifact.kind !== "hearth.view") {
-      workspace.selectArtifact(item);
+      workspace.selectArtifact({ ...item, conversationId: id });
     } else if (draft?.origin_artifact_id === artifact.artifact_id) {
       showCanvas();
     } else {
