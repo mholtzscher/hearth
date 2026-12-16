@@ -1020,7 +1020,7 @@ and either History or Hearth opens beside it on request.
 
 - **The header** is one `PageHeader` row. On the left are the Automation's name
   and, beside it in the `status` slot, its state ("Runs automatically" or
-  "Paused · Run now still works") followed by the one reserved line every
+  "Paused") followed by the one reserved line every
   action speaks on. On the right are **History**, **Edit**, then
   icon buttons for **Run now** and **Ask Hearth**, each named by its
   label and title, and **⋯**. The ⋯ menu holds

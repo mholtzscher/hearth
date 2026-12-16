@@ -134,9 +134,7 @@ const AutomaticRunsSwitch = ({
     {runs.afterSave ? (
       <span>Turn on after saving</span>
     ) : (
-      <span>
-        {runs.enabled ? "Runs automatically" : "Paused · Run now still works"}
-      </span>
+      <span>{runs.enabled ? "Runs automatically" : "Paused"}</span>
     )}
   </span>
 );

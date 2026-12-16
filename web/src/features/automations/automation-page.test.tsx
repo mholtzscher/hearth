@@ -748,7 +748,7 @@ describe("Automation page", () => {
         .map((entry) => entry.label)
     ).toContain("Automatic Runs");
     fireEvent.click(automatic);
-    await screen.findByText("Paused · Run now still works");
+    await screen.findByText("Paused");
     await waitFor(() =>
       expect(switchState(automatic)).toStrictEqual({
         checked: "false",
@@ -868,7 +868,7 @@ describe("Automation page", () => {
       })
     );
     await finishRetry({ body: automationFixture() });
-    await screen.findByText("Paused · Run now still works");
+    await screen.findByText("Paused");
     expect(requestsFor(requests, "PUT", automationPath)).toHaveLength(2);
   });
 });

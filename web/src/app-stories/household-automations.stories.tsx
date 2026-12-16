@@ -332,9 +332,7 @@ export const TurnOffAndOn: ApplicationStory = {
     );
     await expect(toggle).toBeChecked();
     await userEvent.click(toggle);
-    await expect(
-      await canvas.findByText("Paused · Run now still works")
-    ).toBeVisible();
+    await expect(await canvas.findByText("Paused")).toBeVisible();
     await waitFor(() => expect(toggle).toBeEnabled());
     await expect(toggle).not.toBeChecked();
     await userEvent.click(toggle);
