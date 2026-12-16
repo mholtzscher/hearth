@@ -284,7 +284,10 @@ export const HeldReading: Story = {
     await userEvent.click(
       await canvas.findByRole("option", { name: "State held for a time" })
     );
-    await userEvent.click(canvas.getByRole("button", { name: "Add" }));
+    // A held trigger needs a readable entity, which can load after the canvas.
+    const add = canvas.getByRole("button", { name: "Add" });
+    await waitFor(() => expect(add).toBeEnabled());
+    await userEvent.click(add);
     await userEvent.click(
       await canvas.findByRole("combobox", { name: "Device" })
     );

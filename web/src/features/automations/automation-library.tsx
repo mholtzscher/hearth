@@ -20,7 +20,6 @@ import {
   zonedDay,
   zonedDayName,
 } from "../../lib/zoned-time";
-import { useOptionalConversations } from "../conversation/conversations-provider";
 import { useHouseholdTime } from "../household/household-settings";
 import { StatusDot } from "../views/controls/status-dot";
 import { useOptionalWorkspace } from "../workspace/workspace";
@@ -223,7 +222,6 @@ const triggerEntityIds = (automations: readonly Automation[]) =>
 
 const ConnectedLibrary = () => {
   const workspace = useOptionalWorkspace();
-  const conversations = useOptionalConversations();
   const version = useBaseUrlVersion();
   const list = useQuery({
     ...allAutomationsOptions(version),
@@ -240,12 +238,6 @@ const ConnectedLibrary = () => {
     destinationName: unnamed,
   };
   const firstLoad = list.isLoading;
-  const newAutomation = () => {
-    workspace?.startFresh(() => {
-      conversations?.startNew();
-      workspace.navigateRetainingDraft("/");
-    });
-  };
   return (
     <div className="max-tablet:px-5 max-tablet:pt-4 mx-auto max-w-[1440px] px-7 pt-[22px] pb-10">
       <PageHeader
@@ -253,7 +245,11 @@ const ConnectedLibrary = () => {
         description="What Hearth does on its own, and when it last did it."
       >
         {workspace && (
-          <Button variant="outline" size="touch" onClick={newAutomation}>
+          <Button
+            variant="outline"
+            size="touch"
+            onClick={() => workspace.newAutomation("household")}
+          >
             New Automation
           </Button>
         )}

@@ -38,7 +38,7 @@ const meta = {
     docs: {
       description: {
         component:
-          "An Automation's household page: Run history beside the Automation flow, with Run now, On and Off, Edit, Ask Hearth to change and Remove. It takes no props. Synthetic Core only.",
+          "An Automation's household page: Run history beside the Automation flow, with Run now, On and Off, Edit, Ask Hearth and Remove. It takes no props. Synthetic Core only.",
       },
     },
   },

@@ -85,6 +85,28 @@ export const AutomationShowingInCanvas: ApplicationStory = {
     ),
 };
 
+export const OpenCreateInEditor: ApplicationStory = {
+  parameters: {
+    appPath: conversationPath,
+    applicationScenario: { messages: "automation-create" },
+  },
+  play: async ({ canvas, loaded, userEvent }) => {
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Open in editor" })
+    );
+    await expect(
+      await canvas.findByRole("heading", {
+        name: "Hallway light at dusk",
+        level: 1,
+      })
+    ).toBeVisible();
+    await expect(loaded.router.state.location.pathname).toBe(
+      "/automations/new"
+    );
+    await expect(canvas.getByRole("button", { name: "Save" })).toBeEnabled();
+  },
+};
+
 export const ReplacementInCanvas: ApplicationStory = {
   parameters: {
     appPath: conversationPath,

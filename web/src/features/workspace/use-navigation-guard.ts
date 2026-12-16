@@ -3,6 +3,7 @@ import { useBlocker, useLocation, useNavigate } from "react-router-dom";
 
 import {
   automationPath,
+  newAutomationPath,
   automationsPath,
   developmentAutomationPath,
   developmentAutomationsPath,
@@ -70,7 +71,10 @@ export const useNavigationGuard = (
       }
       if (location.pathname.startsWith(`${developmentAutomationsPath}/`)) {
         navigateRetainingDraft(developmentAutomationPath(id));
-      } else if (asNew && location.pathname.startsWith(`${automationsPath}/`)) {
+      } else if (
+        location.pathname === newAutomationPath ||
+        (asNew && location.pathname.startsWith(`${automationsPath}/`))
+      ) {
         // A copy saved from an Automation's page is shown on its own page.
         navigateRetainingDraft(automationPath(id));
       }

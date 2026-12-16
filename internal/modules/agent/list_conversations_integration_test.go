@@ -134,3 +134,26 @@ func TestListConversationsPreviewUsesTheFirstUserMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestConversationAutomationFollowsLatestUserMessage(t *testing.T) {
+	t.Parallel()
+	fix := newListFixture(t)
+	id := fix.create().ID
+	for _, draft := range []AutomationContext{
+		{Mode: "create", DefinitionJSON: automationDraftDefinition},
+		{Mode: "replace", AutomationID: "aut_01890f47-7a6b-7c4d-8e9f-0123456789ab", ExpectedRevision: 2, DefinitionJSON: automationDraftDefinition},
+	} {
+		message := schema.UserMessage("Change this")
+		message.Extra = map[string]any{automationContextKey: draft}
+		fix.persist(id, message)
+		fix.persist(id, schema.AssistantMessage("Done", nil))
+		if got := fix.list()[0].Automation; got == nil || got.AutomationID != draft.AutomationID ||
+			got.Name != "Precise" {
+			t.Fatalf("wrong Automation label: %+v", got)
+		}
+	}
+	fix.persist(id, schema.UserMessage("What's the temperature?"))
+	if got := fix.list()[0].Automation; got != nil {
+		t.Fatalf("stale Automation label: %+v", got)
+	}
+}

@@ -716,12 +716,16 @@ card per Automation, ordered by name, whose title link covers the card.
   yesterday at 11:12 PM", "Failed today at 5:30 PM", "Hasn't run yet").
 - Each card reads its own latest entry, so outcomes arrive one by one into a
   reserved line and a card whose read fails stays quiet.
-- **New Automation** is an outline button that starts a new conversation on
-  Home, since Automations are made by asking Hearth.
+- **New Automation** opens a disabled draft at `/automations/new`. The first
+  Save creates it and opens its own page. Cancel returns to the library.
 - The first load shows empty card frames at a ready card's height. A failed
   load shows only its notice, never the empty state.
 
 ### Conversation
+
+A conversation whose latest prompt carried an Automation shows its name below
+the preview in Recent. Saved Automations use their current name when available;
+otherwise the label uses the name sent with the prompt.
 
 Every reply shares one left edge. Reply text, view cards, tables, and the
 composer start on it. Metadata rows (the Hearth label, tool activity, Copy)
@@ -779,7 +783,8 @@ conversation shows its history without motion.
   reverses it. Phones switch screens without motion.
 - An Automation Hearth shows draws as the [Automation flow](#automation-flow)'s
   read-only preview under its header. Open in canvas opens it in the workspace
-  canvas, whose Edit switches the flow to editing.
+  canvas, whose Edit switches the flow to editing. A proposal for a new
+  Automation also offers **Open in editor** to take that draft to `/automations/new`.
 - Copy changes to Copied with Confirm.
 
 ### Automation flow
@@ -993,18 +998,29 @@ Creating an Automation or saving a copy skips this confirmation.
 
 An Automation's household page lives at `/automations/:id`. The
 [Automation flow](#automation-flow) is its focus: it takes the page's width,
-and History opens beside it only when asked for.
+and either History or Hearth opens beside it on request.
+
+- **Ask Hearth** toggles a conversation on the right and focuses the composer.
+  It resumes the most recent conversation for this Automation. **New conversation**
+  starts fresh on the first send. A link opens the full conversation. Phones use
+  **Chat / Editor** in the top bar so the flow keeps its height.
+- Sending opens the editor in place and includes the current draft and selection.
+  **Ask Hearth about this…** in a card or settings panel sends that part as the
+  focus. Opening a suggestion shows the draft, switching to Editor on phones.
+  Suggestions edit the draft immediately. Only the person pressing **Save** saves it.
+- Save problems appear above the flow. A diagnostic can focus its Step; a
+  conflict offers **Reload saved version** and **Save as new**.
 
 - **The header** is one `PageHeader` row. On the left are the Automation's name
   and, beside it in the `status` slot, its state ("On · runs by itself" or "Off
   · runs only by hand") followed by the one reserved line every action speaks
   on. On the right are **History**, **Edit**, then
-  icon buttons for **Run now** and **Ask Hearth to change**, each named by its
+  icon buttons for **Run now** and **Ask Hearth**, each named by its
   label and title, and **⋯**. The ⋯ menu holds the less frequent actions: the
   Automatic Runs switch and **Remove…**.
 - **Edit** edits in place. The header turns to "Editing · unsaved changes" in
   violet, and its actions include **Automation settings** for the name and
-  Automatic Runs, Ask Hearth to change, Cancel, and a primary **Save**, with
+  Automatic Runs, Ask Hearth, Cancel, and a primary **Save**, with
   Save as a new Automation behind ⋯. The flow shows its fixed top-left edit
   toolbar (Undo, Redo, JSON, Add Trigger) without the workspace canvas's own
   header. Save leaves editing once it lands and the page rereads the new

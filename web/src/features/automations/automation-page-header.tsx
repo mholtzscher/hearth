@@ -51,16 +51,19 @@ const IconAction = ({
   icon,
   onClick,
   disabled,
+  expanded,
 }: {
   label: string;
   icon: ReactNode;
   onClick: () => void;
   disabled?: boolean;
+  expanded?: boolean;
 }) => (
   <Button
     variant="outline"
     size="icon-touch"
     aria-label={label}
+    aria-expanded={expanded}
     title={label}
     disabled={disabled}
     onClick={onClick}
@@ -172,6 +175,7 @@ export const AutomationViewHeader = ({
   onRunNow,
   onEdit,
   onAsk,
+  chatOpen,
   onRemove,
 }: {
   name: string;
@@ -184,6 +188,7 @@ export const AutomationViewHeader = ({
   onToggle: (enabled: boolean) => void;
   onRunNow: () => void;
   onEdit: (() => void) | undefined;
+  chatOpen: boolean;
   onAsk: (() => void) | undefined;
   onRemove: () => void;
 }) => (
@@ -213,7 +218,8 @@ export const AutomationViewHeader = ({
     />
     {onAsk && (
       <IconAction
-        label="Ask Hearth to change"
+        expanded={chatOpen}
+        label={chatOpen ? "Close Hearth" : "Ask Hearth"}
         icon={<SparklesIcon />}
         onClick={onAsk}
       />
@@ -257,6 +263,7 @@ export const AutomationEditHeader = ({
   saving,
   invalid,
   onAsk,
+  chatOpen,
   onCancel,
   onSave,
   onSaveAsNew,
@@ -266,11 +273,12 @@ export const AutomationEditHeader = ({
   saving: boolean;
   /** A field holds text it can't apply, or the definition has issues. */
   invalid: boolean;
+  chatOpen: boolean;
   onAsk: () => void;
   onCancel: () => void;
   onSave: () => void;
   settings: ReactNode;
-  onSaveAsNew: () => Promise<boolean>;
+  onSaveAsNew?: () => Promise<boolean>;
 }) => (
   <PageHeader
     title={name}
@@ -280,14 +288,14 @@ export const AutomationEditHeader = ({
           aria-hidden="true"
           className="bg-violet size-1.5 shrink-0 rounded-full"
         />
-        {unsaved ? "Editing · unsaved changes" : "Editing · no changes yet"}
+        Editing · {unsaved ? "unsaved changes" : "no changes yet"}
       </span>
     }
   >
     <IconAction
-      label="Ask Hearth to change"
+      expanded={chatOpen}
+      label={chatOpen ? "Close Hearth" : "Ask Hearth"}
       icon={<SparklesIcon />}
-      disabled={saving || invalid}
       onClick={onAsk}
     />
     {settings}
@@ -302,21 +310,23 @@ export const AutomationEditHeader = ({
     >
       {saving ? "Saving…" : "Save"}
     </Button>
-    <Menu>
-      <MenuTrigger render={moreButton} />
-      <MenuContent align="end" aria-label="More actions" className="w-64">
-        <MenuItem
-          className={cn(
-            menuItem,
-            "text-muted-foreground data-highlighted:text-foreground gap-2"
-          )}
-          disabled={saving || invalid}
-          onSelect={() => onSaveAsNew()}
-        >
-          <CopyIcon aria-hidden className="size-4 shrink-0" />
-          Save as a new Automation
-        </MenuItem>
-      </MenuContent>
-    </Menu>
+    {onSaveAsNew && (
+      <Menu>
+        <MenuTrigger render={moreButton} />
+        <MenuContent align="end" aria-label="More actions" className="w-64">
+          <MenuItem
+            className={cn(
+              menuItem,
+              "text-muted-foreground data-highlighted:text-foreground gap-2"
+            )}
+            disabled={saving || invalid}
+            onSelect={() => onSaveAsNew()}
+          >
+            <CopyIcon aria-hidden className="size-4 shrink-0" />
+            Save as a new Automation
+          </MenuItem>
+        </MenuContent>
+      </Menu>
+    )}
   </PageHeader>
 );

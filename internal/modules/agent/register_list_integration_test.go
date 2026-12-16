@@ -98,7 +98,11 @@ func TestListConversationsRoute(t *testing.T) {
 	if createErr != nil {
 		t.Fatal(createErr)
 	}
-	raw, marshalErr := json.Marshal(schema.UserMessage("what devices do you see?"))
+	message := schema.UserMessage("what devices do you see?")
+	message.Extra = map[string]any{
+		automationContextKey: AutomationContext{Mode: "create", DefinitionJSON: automationDraftDefinition},
+	}
+	raw, marshalErr := json.Marshal(message)
 	if marshalErr != nil {
 		t.Fatal(marshalErr)
 	}
@@ -128,6 +132,9 @@ func TestListConversationsRoute(t *testing.T) {
 	entry := body.Conversations[0]
 	if entry.ID != conversation.ID {
 		t.Fatalf("id = %s, want %s", entry.ID, conversation.ID)
+	}
+	if entry.Automation == nil || entry.Automation.Name != "Precise" || entry.Automation.AutomationID != "" {
+		t.Fatalf("unexpected draft tag: %+v", entry.Automation)
 	}
 	if entry.MessageCount != 1 {
 		t.Fatalf("message_count = %d, want 1", entry.MessageCount)

@@ -5,6 +5,7 @@ import type { JsonPath } from "../../../api/automation-json";
 import type { AutomationStep } from "../../../api/types";
 import { Button } from "../../../components/button";
 import { usePhoneLayout } from "../../../components/details-surface";
+import { Input } from "../../../components/input";
 import { Switch } from "../../../components/switch";
 import { useHouseholdTime } from "../../household/household-settings";
 import type { ReadReferences } from "../automation-read";
@@ -36,7 +37,7 @@ import {
   SourceEditor,
   StepSelect,
 } from "./flow-fields";
-import { startNodeId } from "./flow-model";
+import { focusTarget, startNodeId } from "./flow-model";
 import type { FlowNodeData } from "./flow-model";
 import { useFlowWords } from "./flow-parts";
 import type { FlowRunNode } from "./flow-run";
@@ -308,6 +309,8 @@ export interface FlowPanelProps {
   /** Whether every field holds text it can apply; false holds Save back. */
   onValidityChange?: (valid: boolean) => void;
   onInserted: (id: string) => void;
+  onAsk?: (text: string, focus: string) => void;
+  askDisabled?: boolean;
   onBranchFocus?: (target: string) => void;
   onClose: () => void;
 }
@@ -380,6 +383,9 @@ export const FlowPanel = (props: FlowPanelProps) =>
 /** Holds the panel's field validity, which Save waits on, around its body. */
 const EditPanel = (props: FlowPanelProps) => {
   const words = useFlowWords();
+  const [question, setQuestion] = useState("");
+  const focus =
+    props.tool === "settings" ? "automation" : focusTarget(props.data);
   const ctx = useEditorContext(
     props.document,
     words.facts,
@@ -394,6 +400,36 @@ const EditPanel = (props: FlowPanelProps) => {
         document={props.document}
         onClose={props.onClose}
       />
+      {props.onAsk && focus && props.tool !== "add-trigger" && (
+        <form
+          className="flex gap-2 px-4 py-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (question.trim() && !props.askDisabled) {
+              props.onClose();
+              props.onAsk?.(question.trim(), focus);
+            }
+          }}
+        >
+          <Input
+            size="touch"
+            className="min-w-0 flex-1"
+            aria-label="Ask Hearth about this"
+            placeholder="Ask Hearth about this…"
+            maxLength={4000}
+            value={question}
+            onValueChange={setQuestion}
+          />
+          <Button
+            type="submit"
+            variant="outline"
+            size="touch"
+            disabled={!question.trim() || props.askDisabled}
+          >
+            Ask
+          </Button>
+        </form>
+      )}
       <EditPanelBody {...props} ctx={ctx} />
     </HeldBack.Provider>
   );

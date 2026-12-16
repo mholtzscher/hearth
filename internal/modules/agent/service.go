@@ -486,6 +486,7 @@ func (service *Service) History(ctx context.Context, conversationID string) ([]S
 // ConversationSummary is one conversation list row with its sidebar display
 // fields.
 type ConversationSummary struct {
+	Automation    *ConversationAutomation
 	ID            string
 	CreatedAt     time.Time
 	MessageCount  int

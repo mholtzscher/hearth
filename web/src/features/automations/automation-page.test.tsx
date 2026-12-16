@@ -11,6 +11,8 @@ import {
 import { createAgent } from "@ui-sdk/react/agent";
 import { useEffect } from "react";
 import {
+  createMemoryRouter,
+  RouterProvider,
   MemoryRouter,
   Route,
   Routes,
@@ -45,6 +47,8 @@ import type {
   AutomationResponse,
   AutomationRoute,
 } from "../../pages/automation-fetch-fake.ts";
+import { ConversationsProvider } from "../conversation/conversations-provider";
+import { WorkspaceProvider } from "../workspace/workspace";
 import { AutomationPage } from "./automation-page";
 import { stubFlowLayout } from "./flow/flow-test-dom";
 
@@ -229,6 +233,114 @@ describe("Automation page", () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it("starts a separate chat on demand and sends the new draft with the selected Step", async () => {
+    const conversations = "/v1/agent/conversations";
+    const requests = installPageFetch([
+      {
+        method: "GET",
+        path: conversations,
+        respond: () => ({
+          body: {
+            conversations: [
+              {
+                id: "unrelated",
+                created_at: "2026-02-01T09:00:00Z",
+                preview: "Other",
+                message_count: 1,
+                automation: { name: "New Automation" },
+              },
+            ],
+          },
+        }),
+      },
+      {
+        method: "GET",
+        path: "/v1/agent/starter-questions",
+        respond: () => ({
+          body: { starter_questions: [], generated_at: null, enabled: false },
+        }),
+      },
+      {
+        method: "POST",
+        path: conversations,
+        respond: () => ({ body: { id: "fresh" } }),
+      },
+      {
+        method: "GET",
+        path: `${conversations}/fresh/messages`,
+        respond: () => ({ body: { messages: [] } }),
+      },
+      {
+        method: "POST",
+        path: `${conversations}/fresh/messages/stream`,
+        respond: () => ({ status: 503, body: { detail: "No provider" } }),
+      },
+    ]);
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/automations/:automationId",
+          element: (
+            <ConversationsProvider>
+              <WorkspaceProvider>
+                <AutomationPage />
+              </WorkspaceProvider>
+            </ConversationsProvider>
+          ),
+        },
+      ],
+      { initialEntries: ["/automations/new"] }
+    );
+    render(<RouterProvider router={router} />, {
+      wrapper: HearthQueryProvider,
+    });
+    await screen.findByRole("heading", { level: 1, name: "New Automation" });
+    fireEvent.click(screen.getByRole("button", { name: "Ask Hearth" }));
+    await screen.findByRole("textbox", { name: "Ask Hearth" });
+    expect(requestsFor(requests, "POST", conversations)).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Close Hearth" }));
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    const step = await waitFor(() => {
+      const card = document.querySelector('[data-node-id="wait"]');
+      if (!card) {
+        throw new Error("No Wait yet");
+      }
+      return card;
+    });
+    fireEvent.click(step);
+    const field = await screen.findByRole("textbox", {
+      name: "Ask Hearth about this",
+    });
+    expect(
+      createAgent()
+        .snapshot()
+        .map((entry) => entry.label)
+    ).toContain("Ask Hearth about this");
+    fireEvent.input(field, { target: { value: "Why wait?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    await screen.findByRole("button", { name: "Retry message" });
+    expect(requestsFor(requests, "POST", conversations)).toHaveLength(1);
+    expect(
+      requestsFor(
+        requests,
+        "POST",
+        `${conversations}/fresh/messages/stream`
+      ).map((request) => request.body)
+    ).toStrictEqual([
+      {
+        text: "Why wait?",
+        automation_context: {
+          mode: "create",
+          focus: ["step:wait"],
+          definition_json: expect.stringContaining("New Automation"),
+        },
+      },
+    ]);
+    expect(router.state.location.pathname).toBe("/automations/new");
   });
 
   it.each([

@@ -5,6 +5,7 @@
 
 /** The household list of Automations. */
 export const automationsPath = "/automations";
+export const newAutomationPath = "/automations/new";
 
 /** An Automation's household page, optionally with one retained Run or Skip drawn. */
 export const automationPath = (id: string, historyId?: string): string =>

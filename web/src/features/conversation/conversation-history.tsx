@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/react/tooltip";
 import { SearchIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -8,6 +9,7 @@ import { Button } from "../../components/button";
 import { Input, InputClear, InputGroup } from "../../components/input";
 import { useLocalDay } from "../../lib/local-day";
 import { cn } from "../../lib/utils";
+import { allAutomationsOptions } from "../automations/automation-queries";
 import { useConversations } from "./conversations-provider";
 import { groupByRecency } from "./recency";
 
@@ -20,11 +22,13 @@ const ConversationLink = ({
   id,
   current,
   title,
+  automation,
   onNavigate,
 }: {
   id: string;
   current: boolean;
   title: string;
+  automation?: string;
   onNavigate?: () => void;
 }) => {
   const link = useRef<HTMLAnchorElement>(null);
@@ -50,9 +54,16 @@ const ConversationLink = ({
         }
       >
         {title}
+        {automation && " "}
+        {automation && (
+          <span className="text-caption text-violet-text block truncate">
+            {automation}
+          </span>
+        )}
       </TooltipTrigger>
       <TooltipContent className="border-border bg-card text-foreground text-label max-w-[min(22rem,90vw)] rounded-md border px-3 py-2 wrap-anywhere shadow-md">
         {title}
+        {automation && ` ${automation}`}
       </TooltipContent>
     </Tooltip>
   );
@@ -82,7 +93,15 @@ export const ConversationHistory = ({
   onClose?: () => void;
   classNames?: { root?: string; header?: string; close?: string };
 }) => {
-  const { conversations, error, loading, refresh } = useConversations();
+  const { conversations, error, loading, refresh, version } =
+    useConversations();
+  const names = useQuery({
+    ...allAutomationsOptions(version),
+    enabled: conversations.some((row) => row.automation?.automation_id),
+  });
+  const labels = new Map(
+    names.data?.items.map((item) => [item.id, item.definition.name])
+  );
   const current = useMatch("/conversations/:id")?.params.id;
   const [localQuery, setLocalQuery] = useState("");
   const query = search?.query ?? localQuery;
@@ -234,6 +253,11 @@ export const ConversationHistory = ({
                       id={conversation.id}
                       current={current === conversation.id}
                       title={label(conversation.preview)}
+                      automation={
+                        labels.get(
+                          conversation.automation?.automation_id ?? ""
+                        ) ?? conversation.automation?.name
+                      }
                       onNavigate={onNavigate}
                     />
                   </li>

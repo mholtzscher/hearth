@@ -12,7 +12,10 @@ import {
 import type { DraftChange } from "../automations/draft-changes";
 import { draftChanges } from "../automations/draft-changes";
 import { cachedFlowFacts } from "../automations/flow/flow-facts";
-import { developmentNewAutomationPath } from "../automations/paths";
+import {
+  developmentNewAutomationPath,
+  newAutomationPath,
+} from "../automations/paths";
 import { SaveAutomationDialog } from "../automations/save-automation-dialog";
 import { draftContext, isUneditedGeneratedView } from "../dashboards/draft";
 import { automationDraftContext, isAutomationDraft } from "./draft";
@@ -137,13 +140,20 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     [choose, clearDraft, draft, editorValid, saving]
   );
   const selectArtifact = useArtifactSelection(selection, choose);
-  const newAutomation = useCallback(() => {
-    choose(() => {
-      beginSelection();
-      replaceDraft(newAutomationDraft());
-      navigateRetainingDraft(developmentNewAutomationPath);
-    });
-  }, [choose, navigateRetainingDraft, beginSelection, replaceDraft]);
+  const newAutomation = useCallback(
+    (destination: "household" | "development" = "development") => {
+      choose(() => {
+        beginSelection();
+        replaceDraft(newAutomationDraft());
+        navigateRetainingDraft(
+          destination === "household"
+            ? newAutomationPath
+            : developmentNewAutomationPath
+        );
+      });
+    },
+    [choose, navigateRetainingDraft, beginSelection, replaceDraft]
+  );
   const selectAutomation = useCallback(
     (automation: Automation, onSelected?: () => void) => {
       choose(() => {

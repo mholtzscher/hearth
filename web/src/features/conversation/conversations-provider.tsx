@@ -290,10 +290,10 @@ export const ConversationsProvider = ({
 };
 
 /** Only the page subscription follows routes. Its session and requests live above them. */
-export const useConversationSession = (id?: string) => {
+export const useConversationSession = (id?: string, newKey?: string) => {
   const { session, newEpoch } = useConversations();
   // Keep a pending/failed creation recoverable from Home. Successful creation removes its Home key.
-  const key = id ?? `new:${newEpoch}`;
+  const key = id ?? newKey ?? `new:${newEpoch}`;
   const current = useMemo(() => session(key, id), [session, key, id]);
   const state = useSyncExternalStore(current.subscribe, current.getSnapshot);
   useEffect(() => {

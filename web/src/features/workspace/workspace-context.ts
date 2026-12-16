@@ -23,7 +23,7 @@ interface WorkspaceValue {
   canvasDraft: CanvasDraft | null;
   automationDraft: AutomationDraft | null;
   automationContext: ReturnType<typeof automationDraftContext> | undefined;
-  newAutomation: () => void;
+  newAutomation: (destination?: "household" | "development") => void;
   selectAutomation: (automation: Automation, onSelected?: () => void) => void;
   handleFocusTarget: (focus?: string) => void;
   decisions: Record<string, string>;

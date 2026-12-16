@@ -121,11 +121,12 @@ type ListConversationsBody struct {
 
 // ConversationSummaryBody is one conversation with sidebar display fields.
 type ConversationSummaryBody struct {
-	ID            string  `json:"id"                        doc:"Canonical agent conversation ID"`
-	CreatedAt     string  `json:"created_at"                doc:"Creation time, RFC3339"`
-	MessageCount  int     `json:"message_count"             doc:"Persisted message rows"`
-	LastMessageAt *string `json:"last_message_at,omitempty" doc:"Newest message time, RFC3339"`
-	Preview       string  `json:"preview"                   doc:"First user message, truncated for the sidebar"`
+	Automation    *ConversationAutomation `json:"automation,omitempty"      doc:"Automation attached to the latest user message"`
+	ID            string                  `json:"id"                        doc:"Canonical agent conversation ID"`
+	CreatedAt     string                  `json:"created_at"                doc:"Creation time, RFC3339"`
+	MessageCount  int                     `json:"message_count"             doc:"Persisted message rows"`
+	LastMessageAt *string                 `json:"last_message_at,omitempty" doc:"Newest message time, RFC3339"`
+	Preview       string                  `json:"preview"                   doc:"First user message, truncated for the sidebar"`
 }
 
 // ListConversations reads every conversation newest-activity-first.
@@ -142,7 +143,7 @@ func (handler *Handler) ListConversations(
 	for index, summary := range summaries {
 		entry := ConversationSummaryBody{
 			ID: summary.ID, CreatedAt: summary.CreatedAt.Format(rfc3339Nano),
-			MessageCount: summary.MessageCount, Preview: summary.Preview,
+			MessageCount: summary.MessageCount, Preview: summary.Preview, Automation: summary.Automation,
 		}
 		if summary.LastMessageAt != nil {
 			formatted := summary.LastMessageAt.Format(rfc3339Nano)
