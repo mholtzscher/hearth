@@ -40,6 +40,7 @@ import {
   PlaceholderMotion,
   ViewRenderer,
 } from "../views/renderer/view-renderer";
+import { useOptionalWorkspace } from "../workspace/workspace-context";
 import {
   ArrivalProvider,
   arriveClass,
@@ -169,6 +170,7 @@ const ReadyArtifact = ({
 }) => {
   const { select, openId, visible } = useContext(ArtifactContext);
   const arrival = useBlockArrival();
+  const workspace = useOptionalWorkspace();
   if (
     data.artifact.kind === "hearth.automation" ||
     data.artifact.kind === "hearth.automation_changes"
@@ -177,6 +179,7 @@ const ReadyArtifact = ({
       <div {...arrival}>
         <AutomationArtifactPreview
           artifact={data.artifact}
+          status={workspace?.decisions[data.artifact.artifact_id]}
           open={openId === data.artifact.artifact_id}
           active={visible && near}
           onSelect={() => select(data)}

@@ -222,7 +222,7 @@ const AgentPage = () => {
   const select = (item: PresentedArtifact) => {
     if (
       draft?.origin_artifact_id === item.artifact.artifact_id ||
-      workspace.automationDraft?.review?.artifactIds.includes(
+      workspace.automationDraft?.appliedSuggestions?.includes(
         item.artifact.artifact_id
       )
     ) {

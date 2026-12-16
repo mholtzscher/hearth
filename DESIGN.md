@@ -974,6 +974,18 @@ than show a wrong one. If the settings cannot be read, times use this device's
 zone and say so in a quiet line: "Times are in this device's time zone".
 Dashboard cards and Source details still use the browser's zone.
 
+### Automation draft changes
+
+Hearth applies each suggestion to the matching draft in one undoable edit.
+A conversation card reports **Applied to the draft** or **Couldn’t apply**
+and the reason. The graph stays in place. **Added** and **Changed** mark
+differences from the saved definition, whoever made them. Every node of a
+new Automation is new. Undo, Cancel and Save update these marks.
+
+Before replacing an Automation, **Save** lists added, changed and removed
+nodes by name, with the path where useful. Offer **Save** and **Keep editing**.
+Creating an Automation or saving a copy skips this confirmation.
+
 ### Automation page
 
 An Automation's household page lives at `/automations/:id`. The

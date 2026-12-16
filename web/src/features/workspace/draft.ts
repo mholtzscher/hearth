@@ -61,6 +61,7 @@ export const editAutomationDraft = (
   document: AutomationDocument
 ): AutomationDraft => ({
   ...draft,
+  suggestionPast: undefined,
   document,
   dirty:
     draft.mode === "create" ||

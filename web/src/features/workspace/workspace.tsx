@@ -8,7 +8,9 @@ import {
   fromSavedAutomation,
   newAutomationDraft,
 } from "../automations/document";
+import { draftChanges } from "../automations/draft-changes";
 import { developmentNewAutomationPath } from "../automations/paths";
+import { SaveAutomationDialog } from "../automations/save-automation-dialog";
 import { draftContext, isUneditedGeneratedView } from "../dashboards/draft";
 import { automationDraftContext, isAutomationDraft } from "./draft";
 import { UnsavedChangesDialog } from "./unsaved-changes-dialog";
@@ -35,7 +37,6 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     error,
     edit,
     handleFocusTarget,
-    handleReview,
     decisions,
     editAutomation,
     clearDraft,
@@ -67,10 +68,25 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     proceed,
     stay,
   } = useNavigationGuard(draft?.dirty, editorValid, saving);
+  const [confirmation, setConfirmation] = useState<{
+    resolve: (saved: boolean) => void;
+  }>();
+  const changes = useMemo(
+    () =>
+      automationDraft?.base && automationDraft.dirty
+        ? draftChanges(automationDraft.original, automationDraft.document).rows
+        : [],
+    [automationDraft]
+  );
   const save = useCallback(
     (asNew = false) => {
-      if (!draft || !editorValid) {
+      if (!draft || !editorValid || saving || confirmation) {
         return Promise.resolve(false);
+      }
+      if (!asNew && changes.length) {
+        const { promise, resolve } = Promise.withResolvers<boolean>();
+        setConfirmation({ resolve });
+        return promise;
       }
       const navigateAfterSave = isAutomationDraft(draft)
         ? navigateAfterAutomationSave
@@ -79,6 +95,9 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     },
     [
       draft,
+      changes,
+      confirmation,
+      saving,
       editorValid,
       navigateAfterAutomationSave,
       navigateAfterDashboardSave,
@@ -171,7 +190,6 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
       newAutomation,
       selectAutomation,
       handleFocusTarget,
-      handleReview,
       decisions,
       editAutomation,
       draftVersion,
@@ -210,7 +228,6 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
       draftVersion,
       edit,
       handleFocusTarget,
-      handleReview,
       decisions,
       editAutomation,
       editorEpoch,
@@ -234,6 +251,22 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
   return (
     <WorkspaceContext.Provider value={value}>
       {children}
+      {confirmation && automationDraft && (
+        <SaveAutomationDialog
+          name={automationDraft.original.definition.name}
+          changes={changes}
+          onClose={() => {
+            setConfirmation(undefined);
+            confirmation.resolve(false);
+          }}
+          onSave={() => {
+            setConfirmation(undefined);
+            void persist(false, (id) =>
+              navigateAfterAutomationSave(id, false)
+            ).then(confirmation.resolve);
+          }}
+        />
+      )}
       {confirming && (
         <UnsavedChangesDialog
           stay={stay}

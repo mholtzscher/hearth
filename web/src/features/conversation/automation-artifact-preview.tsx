@@ -10,11 +10,9 @@ import { Button } from "../../components/button";
 import { Card } from "../../components/card";
 import { Notice } from "../../components/notice";
 import { cn } from "../../lib/utils";
-import { applyChanges } from "../automations/changes";
 import { readAutomationDocument } from "../automations/document";
 import type { AutomationDocument } from "../automations/document";
 import { LazyAutomationFlow } from "../automations/flow/lazy-automation-flow";
-import { useOptionalWorkspace } from "../workspace/workspace-context";
 import {
   artifactAction,
   artifactFrame,
@@ -94,37 +92,8 @@ const previewReset = (
   return null;
 };
 
-const useReviewStatus = (id: string, open: boolean) => {
-  const workspace = useOptionalWorkspace();
-  const draft = workspace?.automationDraft;
-  const pending = draft?.review?.artifactIds.includes(id) ?? false;
-  const failed = useMemo(
-    () =>
-      draft?.review &&
-      pending &&
-      applyChanges(draft.document, draft.review.changes).outcomes.every(
-        (outcome) => !outcome.applied
-      ),
-    [draft, pending]
-  );
-  if (pending) {
-    return {
-      pending,
-      status: failed ? "Couldn’t apply" : "Waiting for review",
-    };
-  }
-  return {
-    pending,
-    status:
-      workspace?.decisions[id] ??
-      (open ? "Opened as draft" : "Waiting for review"),
-  };
-};
-const actionLabel = (pending: boolean, open: boolean) => {
-  if (pending) {
-    return "Show in canvas";
-  }
-  return open ? (
+const actionLabel = (open: boolean) =>
+  open ? (
     <>
       <CheckIcon aria-hidden="true" />
       Showing in canvas
@@ -135,20 +104,20 @@ const actionLabel = (pending: boolean, open: boolean) => {
       <ArrowRightIcon aria-hidden="true" />
     </>
   );
-};
 
 export const AutomationArtifactPreview = ({
   artifact: source,
+  status,
   open,
   active,
   onSelect,
 }: {
   artifact: AutomationArtifact | AutomationChanges;
+  status?: string;
   open: boolean;
   active: boolean;
   onSelect: () => void;
 }) => {
-  const { pending, status } = useReviewStatus(source.artifact_id, open);
   const changes = source.kind === "hearth.automation_changes" ? source : null;
   const artifact = useMemo(
     () =>
@@ -217,7 +186,7 @@ export const AutomationArtifactPreview = ({
           </h3>
           <p className={artifactSummary}>
             {artifactSummaryLabel(source, document)}
-            {changes && (
+            {changes && status && (
               <span className="text-violet-text block">{status}</span>
             )}
           </p>
@@ -228,7 +197,7 @@ export const AutomationArtifactPreview = ({
           className={artifactAction(open)}
           onClick={onSelect}
         >
-          {actionLabel(pending, open)}
+          {actionLabel(open)}
         </Button>
       </div>
       {error && <Notice role="alert">{error}</Notice>}

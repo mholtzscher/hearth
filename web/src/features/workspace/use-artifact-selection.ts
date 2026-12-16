@@ -1,7 +1,8 @@
 import { useCallback } from "react";
 
+import { newAutomationDraft } from "../automations/document";
 import type { PresentedArtifact } from "../conversation/runtime";
-import { reviewDraft, selectedArtifactDraft } from "./artifact-selection";
+import { matchesSuggestion, selectedArtifactDraft } from "./artifact-selection";
 import type { useWorkspaceDraft } from "./use-workspace-draft";
 
 export const useArtifactSelection = (
@@ -28,8 +29,13 @@ export const useArtifactSelection = (
         );
         return;
       }
-      if (reviewDraft(item, draft)) {
-        receiveArtifact(item, draftVersion);
+      if (
+        item.artifact.kind === "hearth.automation_changes" &&
+        matchesSuggestion(item.artifact, draft)
+      ) {
+        if (!draft.appliedSuggestions?.includes(item.artifact.artifact_id)) {
+          receiveArtifact(item, draftVersion);
+        }
         onSelected?.();
         return;
       }
@@ -40,6 +46,29 @@ export const useArtifactSelection = (
           artifact.mode === "reference"
         ) {
           await openAutomationReference(artifact, onSelected);
+          return;
+        }
+        if (artifact.kind === "hearth.automation_changes") {
+          const apply = () => {
+            receiveArtifact(item, draftVersion);
+            onSelected?.();
+          };
+          if (artifact.base.mode === "replace") {
+            await openAutomationReference(
+              {
+                kind: "hearth.automation",
+                mode: "reference",
+                schema_version: 1,
+                automation_id: artifact.base.automation_id,
+                artifact_id: artifact.artifact_id,
+              },
+              apply
+            );
+          } else {
+            beginSelection();
+            replaceDraft(newAutomationDraft());
+            apply();
+          }
           return;
         }
         try {

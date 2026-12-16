@@ -26,11 +26,9 @@ import { useMinuteClock } from "../../views/cards/observation";
 import type { AutomationReferences } from "../automation-references";
 import { readAutomationDocument } from "../document";
 import type { AutomationDocument } from "../document";
+import { draftChanges } from "../draft-changes";
 import { drawnDocument } from "../drawn-document";
 import { graphStartId } from "../graph/graph-model";
-import { ReviewBar, ReviewDetails, useChangeReview } from "./change-review";
-import type { ReviewProps } from "./change-review";
-import { focusTarget } from "./change-review-model";
 import { FlowChrome } from "./flow-chrome";
 import {
   canStart,
@@ -42,7 +40,7 @@ import {
 import type { EditContext, NewStepKind } from "./flow-edits";
 import { commandStart, flowReferences, useFlowFacts } from "./flow-facts";
 import type { FlowFacts } from "./flow-facts";
-import { describeFlow, startNodeId } from "./flow-model";
+import { focusTarget, describeFlow, startNodeId } from "./flow-model";
 import type {
   FlowEdgeModel,
   FlowModel,
@@ -84,7 +82,13 @@ export type FlowMode = "view" | "edit";
  */
 export type FlowVariant = "panel" | "preview";
 
-export interface AutomationFlowProps extends ReviewProps {
+interface DraftProps {
+  saved?: AutomationDocument | null;
+  suggestionPast?: AutomationDocument[];
+  onFocusTarget?: (target?: string) => void;
+}
+
+export interface AutomationFlowProps extends DraftProps {
   document: AutomationDocument;
   variant: FlowVariant;
   /** Host-controlled mode. `preview` and a drawn Run are always "view". */
@@ -209,7 +213,7 @@ const RunSummary = ({
   );
 };
 
-interface CanvasProps extends ReviewProps {
+interface CanvasProps extends DraftProps {
   standalone: boolean;
   settingsHost?: HTMLElement | null;
   initial: AutomationDocument;
@@ -437,7 +441,7 @@ const useSelectionFocus = (
   selected: string | null,
   byId: Map<string, FlowNodeData>,
   tool: string | undefined,
-  onFocusTarget: ReviewProps["onFocusTarget"]
+  onFocusTarget: DraftProps["onFocusTarget"]
 ) => {
   const [detailFocus, setDetailFocus] = useState<{
     id: string;
@@ -470,7 +474,7 @@ const canvasNodes = ({
   view,
   words,
   triggers,
-  pending,
+  diff,
   selected,
   preview,
   editable,
@@ -484,7 +488,7 @@ const canvasNodes = ({
   view: ReturnType<typeof useFlowViewport>;
   words: FlowWords;
   triggers: AutomationDocument["definition"]["triggers"];
-  pending: ReturnType<typeof useChangeReview>["pending"];
+  diff: ReturnType<typeof draftChanges> | null;
   selected: string | null;
   preview: boolean;
   editable: boolean;
@@ -499,7 +503,7 @@ const canvasNodes = ({
     view.box,
     words,
     triggers,
-    pending?.branches
+    diff?.branches
   );
 
   const nodes = model.nodes.map((node): FlowNode => {
@@ -515,7 +519,7 @@ const canvasNodes = ({
       type: node.data.kind,
       data: {
         ...node.data,
-        mark: pending?.marks.get(node.id),
+        mark: diff?.marks.get(node.id),
         triggers,
         lanes: choices.get(node.id),
       },
@@ -566,9 +570,9 @@ const FlowCanvas = ({
   settingsHost,
   initial,
   variant,
-  editable: canEdit,
-  review,
-  onReview,
+  editable,
+  saved,
+  suggestionPast,
   onFocusTarget,
   onChange,
   onValidityChange,
@@ -581,14 +585,13 @@ const FlowCanvas = ({
   const preview = variant === "preview";
   const phone = usePhoneLayout();
   const frame = useRef<HTMLDivElement>(null);
-  const history = useFlowHistory(initial, onChange, frozen);
+  const history = useFlowHistory(initial, onChange, frozen, suggestionPast);
   const { commit } = history;
   const words = useMemo(() => flowSummaries(facts), [facts]);
-  const { pending, editable, document } = useChangeReview(
-    historyModel ? initial : history.document,
-    words,
-    canEdit,
-    review
+  const document = historyModel ? initial : history.document;
+  const diff = useMemo(
+    () => (saved === undefined ? null : draftChanges(saved, document)),
+    [saved, document]
   );
   const editContext = useMemo(() => editContextOf(facts), [facts]);
 
@@ -648,7 +651,7 @@ const FlowCanvas = ({
     view,
     words,
     triggers,
-    pending,
+    diff,
     selected,
     preview,
     editable,
@@ -727,25 +730,6 @@ const FlowCanvas = ({
     <FlowWordsContext.Provider value={words}>
       <FlowRunContext.Provider value={run}>
         <FlowActionsContext.Provider value={actions}>
-          {pending && (
-            <ReviewBar
-              review={pending}
-              frozen={frozen}
-              commit={commit}
-              finish={(decision) => {
-                setChosen(null);
-                setDetailFocus(null);
-                onReview?.(pending.id, decision);
-              }}
-              focus={(id, focus) => {
-                setDetailFocus({
-                  id,
-                  target: focus === "conditions" ? "automation" : focus,
-                });
-                select(id);
-              }}
-            />
-          )}
           {settingsHost &&
             editable &&
             createPortal(
@@ -772,7 +756,6 @@ const FlowCanvas = ({
             className={cn(
               flowTheme,
               !preview && "h-full min-h-[420px]",
-              pending ? "min-h-[280px] flex-1" : undefined,
               standalone && "min-h-[376px]"
             )}
             style={preview ? { height: view.previewSize.height } : undefined}
@@ -834,7 +817,6 @@ const FlowCanvas = ({
                   title={panel.title}
                   onClose={closePanel}
                 >
-                  <ReviewDetails review={pending} id={panel.id} />
                   <FlowPanel
                     // Undo and redo start the panel over: text it held back
                     // belonged to the definition being left.
@@ -1005,8 +987,8 @@ export const AutomationFlow = ({
   className,
   runControls,
   frozen = false,
-  review,
-  onReview,
+  saved,
+  suggestionPast,
   onFocusTarget,
 }: AutomationFlowProps) => {
   const headingId = useId();
@@ -1067,18 +1049,15 @@ export const AutomationFlow = ({
         deviceTime={deviceTime}
         controls={runControls}
       />
-      <div
-        ref={nearRef}
-        className={cn("min-h-0 flex-1", review && "flex flex-col")}
-      >
+      <div ref={nearRef} className="min-h-0 flex-1">
         {near ? (
           <ReactFlowProvider key={canvasKey}>
             <FlowCanvas
               standalone={editable && settingsHost === undefined}
               settingsHost={settingsHost ?? localActions}
               initial={valid}
-              review={review}
-              onReview={onReview}
+              saved={saved}
+              suggestionPast={suggestionPast}
               onFocusTarget={onFocusTarget}
               variant={variant}
               editable={editable}

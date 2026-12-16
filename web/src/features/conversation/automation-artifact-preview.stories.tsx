@@ -85,7 +85,6 @@ export const SuggestedChanges: Story = {
     },
   },
   play: async ({ canvas, userEvent, args }) => {
-    await expect(canvas.getByText("Waiting for review")).toBeVisible();
     await expect(
       canvas.getByText("2 proposed changes · Hallway light before dinner")
     ).toBeVisible();
@@ -93,5 +92,16 @@ export const SuggestedChanges: Story = {
       canvas.getByRole("button", { name: "Open in canvas" })
     );
     await expect(args.onSelect).toHaveBeenCalledOnce();
+  },
+};
+
+export const Applied: Story = {
+  args: { ...SuggestedChanges.args, status: "Applied to the draft" },
+};
+export const CouldNotApply: Story = {
+  args: {
+    ...SuggestedChanges.args,
+    status:
+      "Couldn’t apply: The item or its destination is no longer in the draft.",
   },
 };

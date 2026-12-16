@@ -32,10 +32,11 @@ export const useFlowHistory = (
   initial: AutomationDocument,
   onChange: ((document: AutomationDocument) => void) | undefined,
   /** Refuses every edit, undo and redo included, as while a save is in flight. */
-  frozen = false
+  frozen = false,
+  suggestionPast?: AutomationDocument[]
 ) => {
   const [history, setHistory] = useState<History>({
-    past: [],
+    past: suggestionPast ?? [],
     present: initial,
     future: [],
   });
@@ -52,24 +53,33 @@ export const useFlowHistory = (
 
   const reported = useRef(initial);
   const received = useRef(initial.source);
-  // The workspace can edit the draft while this editor displays a review.
-  // A parent echo of our own edit must not add another undo entry.
+  // A stream can deliver several suggestions before React renders, even
+  // before the editor mounts. Each intermediate document is one undo step.
+  const previousPast = useRef(suggestionPast);
   useLayoutEffect(() => {
-    if (initial.source === received.current) {
+    const offset = previousPast.current?.length ?? 0;
+    previousPast.current = suggestionPast;
+    const additions = suggestionPast?.slice(offset);
+    if (!additions?.length && initial.source === received.current) {
       return;
     }
     received.current = initial.source;
-    if (initial.source === present.current.source) {
+    if (!additions?.length && initial.source === present.current.source) {
       return;
     }
     present.current = initial;
     reported.current = initial;
+    setJumps((count) => count + 1);
+    setError(null);
     setHistory((current) => ({
-      past: [...current.past, current.present],
+      past: [
+        ...current.past,
+        ...(additions?.length ? additions : [current.present]),
+      ],
       present: initial,
       future: [],
     }));
-  }, [initial]);
+  }, [initial, suggestionPast]);
   useEffect(() => {
     if (
       history.present === present.current &&

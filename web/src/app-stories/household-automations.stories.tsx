@@ -138,6 +138,9 @@ export const EditAndSave: ApplicationStory = {
       await canvas.findByText("Editing · unsaved changes")
     ).toBeVisible();
     await userEvent.click(canvas.getByRole("button", { name: "Save" }));
+    const dialog = within(await canvas.findByRole("alertdialog"));
+    await expect(dialog.getByText("Changed: Wait")).toBeVisible();
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
     await expect(
       await canvas.findByRole("button", { name: "Edit" })
     ).toBeVisible();

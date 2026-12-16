@@ -1,7 +1,6 @@
 import Ajv2020 from "ajv/dist/2020";
 
 import schema from "../../../../internal/modules/automations/automation-definition.schema.json";
-import type { AutomationChanges } from "../../api/agent";
 import {
   automationJsonSource,
   editJsonSequence,
@@ -31,10 +30,8 @@ export type AutomationDraft = {
   original: AutomationDocument;
   origin_artifact_id: string | null;
   pendingProposal: boolean;
-  review?: AutomationChanges & {
-    artifactIds: string[];
-    queued: AutomationChanges[];
-  };
+  suggestionPast?: AutomationDocument[];
+  appliedSuggestions?: string[];
   focus?: string;
   dirty: boolean;
 } & (

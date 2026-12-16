@@ -1,4 +1,3 @@
-import { createHash, webcrypto } from "node:crypto";
 // Router blockers and deferred fetch updates settle across a full event-loop turn.
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -86,12 +85,6 @@ const insert = {
 } satisfies AutomationChanges;
 const update = {
   ...suggestion,
-  base: {
-    ...suggestion.base,
-    definition_sha256: createHash("sha256")
-      .update(insert.definition_json)
-      .digest("hex"),
-  },
   summary: "Extend the new wait",
   changes: [
     { op: "set", target: "step:extra", pointer: "/duration_ms", value: 3000 },
@@ -242,6 +235,7 @@ const Harness = ({
         <AutomationArtifactPreview
           key={artifact.artifact_id}
           artifact={artifact}
+          status={workspace.decisions[artifact.artifact_id]}
           active
           open={false}
           onSelect={() => workspace.selectArtifact({ artifact, base: null })}
@@ -344,76 +338,34 @@ describe("automation workspace", () => {
     localStorage.clear();
   });
 
-  it("reviews an insert and its dependent edit together from either card", async () => {
-    vi.stubGlobal("crypto", webcrypto);
+  it("applies successive suggestions in order with a separate undo for each", async () => {
     vi.stubGlobal("fetch", () => Promise.resolve(json({ items: [] })));
     mount(true, undefined, [insert, update]);
     fireEvent.click(screen.getByText("Open saved"));
     fireEvent.click(screen.getByText("Start turn"));
     fireEvent.click(screen.getByText("Receive changes"));
-    await screen.findByRole("heading", {
-      name: "Add a wait · Extend the new wait",
-    });
-    const cards = screen.getAllByRole("button", { name: "Show in canvas" });
-    expect(cards).toHaveLength(2);
-    for (const card of cards) {
-      fireEvent.click(card);
-    }
-    fireEvent.click(screen.getByRole("button", { name: "Accept selected" }));
-    expect(screen.getAllByText("Accepted")).toHaveLength(2);
-    expect(JSON.parse(context().definition_json).steps).toStrictEqual([
-      { id: "wait", kind: "delay", duration_ms: 1000 },
-      { ...inserted, duration_ms: 3000 },
-    ]);
-  });
-
-  it("replaces a pending review when the next base hash is unrelated", async () => {
-    vi.stubGlobal("crypto", webcrypto);
-    vi.stubGlobal("fetch", () => Promise.resolve(json({ items: [] })));
-    mount(true, undefined, [insert, suggestion]);
-    fireEvent.click(screen.getByText("Open saved"));
-    fireEvent.click(screen.getByText("Start turn"));
-    fireEvent.click(screen.getByText("Receive changes"));
-    await screen.findByRole("heading", { name: suggestion.summary });
-    fireEvent.click(screen.getByRole("button", { name: "Accept selected" }));
-    expect(screen.getAllByText("Accepted")).toHaveLength(1);
-    expect(context().definition_json).toBe(suggestion.definition_json);
-  });
-
-  it("rebases streamed changes over edits, accepts a subset in one undo and rejects without changing the draft", async () => {
-    vi.stubGlobal("fetch", () => Promise.resolve(json({ items: [] })));
-    mount(true);
-    fireEvent.click(screen.getByText("Open saved"));
-    fireEvent.click(screen.getByText("Start turn"));
-    fireEvent.click(screen.getByText("Edit name"));
-    fireEvent.click(screen.getByText("Receive changes"));
+    expect(screen.getAllByText("Applied to the draft")).toHaveLength(2);
+    expect(JSON.parse(context().definition_json).steps[1].duration_ms).toBe(
+      3000
+    );
     await act(async () => {
       await vi.dynamicImportSettled();
     });
-    const manual = raw.replace("Exact", "Manual");
-    const row = await screen.findByRole("button", {
-      name: "Wait: 1 second → 10 seconds",
-    });
-    fireEvent.click(row);
-    expect(context()).toMatchObject({
-      focus: ["step:wait"],
-      definition_json: manual,
-    });
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: /Include Automation settings/u })
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Accept selected" }));
-    await waitFor(() =>
-      expect(context().definition_json).toBe(manual.replace("1000", "10000"))
-    );
-    expect(screen.getByText("Partly accepted")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    expect(context().definition_json).toBe(insert.definition_json);
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    expect(context().definition_json).toBe(manual);
-    fireEvent.click(screen.getByRole("button", { name: "Open in canvas" }));
-    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
-    screen.getByText("Rejected");
-    expect(context().definition_json).toBe(manual);
+    expect(context().definition_json).toBe(raw);
+  });
+
+  it("keeps the entire draft if a later operation fails", () => {
+    mount(false, undefined, [
+      { ...suggestion, changes: [...suggestion.changes, ...update.changes] },
+    ]);
+    fireEvent.click(screen.getByText("Open saved"));
+    fireEvent.click(screen.getByText("Receive changes"));
+    expect(context().definition_json).toBe(raw);
+    screen.getByText(/Couldn’t apply: The item or its destination/u);
   });
 
   it("explains a blocked suggestion when an editor field is unfinished", () => {
@@ -423,36 +375,18 @@ describe("automation workspace", () => {
     fireEvent.click(screen.getByText("Invalidate"));
     fireEvent.click(screen.getByText("Receive changes"));
     expect(
-      screen.getByText(/Couldn’t apply · Fix the unfinished field/u)
+      screen.getByText(/Couldn’t apply: Fix the unfinished field/u)
     ).toBeTruthy();
   });
 
-  it("updates a pending preview when the draft changes and falls back to a proposal for a different revision", async () => {
-    vi.stubGlobal("fetch", () => Promise.resolve(json({ items: [] })));
-    mount(true);
+  it("applies a card from an older revision to the current draft and keeps its save revision", () => {
+    mount();
     fireEvent.click(screen.getByText("Open saved"));
-    fireEvent.click(screen.getByText("Start turn"));
-    fireEvent.click(screen.getByText("Receive changes"));
-    await act(async () => {
-      await vi.dynamicImportSettled();
-    });
-    await expect(
-      screen.findByText(/name: Exact → Proposed/u)
-    ).resolves.toBeTruthy();
-    fireEvent.click(screen.getByText("Edit name"));
-    await expect(
-      screen.findByText(/name: Manual → Proposed/u)
-    ).resolves.toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
     fireEvent.click(screen.getByText("Open stale suggestion"));
-    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     expect(context()).toMatchObject({
-      expected_revision: 2,
+      expected_revision: 3,
       definition_json: suggestion.definition_json,
     });
-    expect(
-      screen.queryByRole("button", { name: "Accept selected" })
-    ).toBeNull();
   });
 
   it("keeps a replacement proposal unsaved after editing and reverting its proposed value", async () => {
@@ -668,6 +602,10 @@ describe("automation workspace", () => {
     fireEvent.click(screen.getByText("Open saved"));
     fireEvent.click(screen.getByText("Edit name"));
     fireEvent.click(screen.getByText("Persist"));
+    screen.getByText("Changed: Name");
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    fireEvent.click(screen.getByText("Persist"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByRole("alert");
     expect(requests).toHaveLength(1);
     expect(requests[0].method).toBe("PUT");
@@ -689,6 +627,7 @@ describe("automation workspace", () => {
     fireEvent.click(screen.getByText("Open saved"));
     fireEvent.click(screen.getByText("Edit name"));
     fireEvent.click(screen.getByText("Persist"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     fireEvent.click(screen.getByText("Persist"));
     expect(fetcher).toHaveBeenCalledOnce();
     await act(async () => {

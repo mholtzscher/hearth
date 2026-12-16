@@ -187,22 +187,10 @@ describe("Automation artifact conversation flow", () => {
         base: { automation_id: id, revision: 3 },
         document: { source: definition },
       });
-      const changes = presented.kind === "hearth.automation_changes";
       expect(streamedArtifactDraft(item, opened)).toStrictEqual(
-        changes
-          ? {
-              ...opened,
-              review: {
-                ...presented,
-                artifactIds: [presented.artifact_id],
-                queued: [],
-              },
-            }
-          : opened
+        presented.kind === "hearth.automation_changes" ? null : opened
       );
-      expect(streamedArtifactDraft(item, null)).toStrictEqual(
-        changes ? opened : null
-      );
+      expect(streamedArtifactDraft(item, null)).toBeNull();
     }
   );
 
