@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { TurnState } from "../../api/agent";
+import { parseAutomationResponse } from "../../api/automation-json";
+import type { Automation } from "../../api/types";
+import { fromSavedAutomation } from "../automations/document";
+import { applySuggestion } from "../workspace/artifact-selection";
 import {
   ConversationSession,
   FOLLOW_INTERVAL_MS,
@@ -217,6 +221,142 @@ describe(ConversationSession, () => {
     await sending;
     await conversation.load();
     expect(card()).toMatchObject({ state: "answered", selected: ["bedside"] });
+  });
+
+  it("applies Goodnight changes once across streaming, reconciliation and history reload", async () => {
+    const automation_id = "aut_019a5b00-0000-7000-8000-000000000001";
+    const base = {
+      mode: "replace",
+      automation_id,
+      expected_revision: 1,
+    } as const;
+    const lights = ["hallway", "living_room"].map((id, index) => ({
+      id,
+      kind: "command",
+      operation: "set",
+      parameters: { value: false },
+      entity_id: `ent_019a5b00-0000-7000-8000-00000000000${index}`,
+    }));
+    const quiet = {
+      name: "Goodnight",
+      enabled: true,
+      triggers: [{ id: "daily", kind: "cron", expression: "30 22 * * *" }],
+      steps: lights,
+    };
+    const notification = {
+      id: "notify",
+      kind: "notification",
+      destination_id: "ndst_019a5b00-0000-7000-8000-000000000001",
+      title: "Goodnight",
+      message: "The lights are off. Goodnight!",
+    };
+    const whimsical = {
+      ...notification,
+      title: "Goodnight, dreamer",
+      message:
+        "The lights are tucked in and the stars are on duty. Sweet dreams!",
+    };
+    const saved = { ...quiet, steps: [...lights, notification] };
+    const restored = { ...quiet, steps: [...lights, whimsical] };
+    const remove = {
+      kind: "hearth.automation_changes",
+      schema_version: 1,
+      artifact_id: "aart_019a5b00-0000-7000-8000-000000000001",
+      base: { ...base, definition_sha256: "a".repeat(64) },
+      summary: "Remove the Goodnight notification message",
+      changes: [{ op: "remove", target: "step:notify" }],
+      definition_json: JSON.stringify(quiet),
+    };
+    const insert = {
+      ...remove,
+      artifact_id: "aart_019a5b00-0000-7000-8000-000000000002",
+      base: { ...base, definition_sha256: "b".repeat(64) },
+      summary: "Re-add the Goodnight message with a whimsical wording",
+      changes: [
+        {
+          op: "insert",
+          at: { into: "steps", position: "end" },
+          value: whimsical,
+        },
+      ],
+      definition_json: JSON.stringify(restored),
+    };
+    const messages: unknown[] = [];
+    const turns = [remove, insert];
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!String(input).endsWith("/messages/stream")) {
+        return json({ messages });
+      }
+      const { text, automation_context } = JSON.parse(String(init?.body));
+      const artifact = turns.shift();
+      const name = "propose_automation_changes";
+      const call_id = `call-${messages.length}`;
+      const first = messages.length + 1;
+      messages.push(
+        { ...userRow(text), message_id: first, automation_context },
+        {
+          ...replyRow(""),
+          message_id: first + 1,
+          calls: [{ id: call_id, name, arguments: "{}" }],
+        },
+        {
+          role: "tool",
+          message_id: first + 2,
+          content: "ok",
+          created_at: "",
+          tool_call_id: call_id,
+          tool_name: name,
+          artifacts: [artifact],
+        }
+      );
+      const event = { type: "automation.presented", call_id, artifact };
+      return new Response(
+        `data: ${JSON.stringify(event)}\n\ndata: {"type":"turn.finished","reply":"Done"}\n\n`
+      );
+    });
+    let draft = fromSavedAutomation(
+      parseAutomationResponse<Automation>(
+        JSON.stringify({
+          id: automation_id,
+          revision: 1,
+          created_at: "now",
+          updated_at: "now",
+          definition: saved,
+        })
+      )
+    );
+    const statuses: string[] = [];
+    const { conversation } = session();
+    await conversation.load();
+    conversation.subscribeArtifacts(({ artifact }) => {
+      if (artifact.kind === "hearth.automation_changes") {
+        const result = applySuggestion(draft, artifact);
+        ({ draft } = result);
+        statuses.push(result.status);
+      }
+    });
+    const send = (text: string) =>
+      conversation.send(text, {
+        ...options,
+        context: { ...base, definition_json: draft.document.source },
+      });
+    await send("remove the message");
+    expect(JSON.parse(draft.document.source)).toStrictEqual(quiet);
+    await send("re-add the message but make it whimsical");
+    expect(JSON.parse(draft.document.source)).toStrictEqual(restored);
+    expect(statuses).toStrictEqual([
+      "Applied to the draft",
+      "Applied to the draft",
+    ]);
+
+    const refreshed = session().conversation;
+    const receive = vi.fn<() => void>();
+    refreshed.subscribeArtifacts(receive);
+    await refreshed.load();
+    expect(
+      refreshed.getSnapshot().items.flatMap((item) => item.artifacts)
+    ).toHaveLength(2);
+    expect(receive).not.toHaveBeenCalled();
   });
 
   it("loads an existing canonical owner before handing it a newly created prompt", async () => {
