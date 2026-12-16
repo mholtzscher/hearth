@@ -139,9 +139,9 @@ export const EditAndSave: ApplicationStory = {
     ).toBeVisible();
     await userEvent.click(canvas.getByRole("button", { name: "Save" }));
     const dialog = within(await canvas.findByRole("alertdialog"));
-    await expect(
-      dialog.getByText("Wait · 10 minutes → 5 minutes")
-    ).toBeVisible();
+    await expect(dialog.getByRole("list")).toHaveTextContent(
+      "Wait · 10 minutes to 5 minutes"
+    );
     await userEvent.click(dialog.getByRole("button", { name: "Save" }));
     await expect(
       await canvas.findByRole("button", { name: "Edit" })

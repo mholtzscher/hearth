@@ -23,7 +23,7 @@ const base = readAutomationDocument(JSON.stringify(definition));
 
 describe("draft changes", () => {
   it("lists only changed nodes, including branch names and removed triggers", () => {
-    const next = readAutomationDocument(
+    const edited = readAutomationDocument(
       JSON.stringify({
         ...definition,
         triggers: [],
@@ -42,12 +42,12 @@ describe("draft changes", () => {
         ],
       })
     );
-    const diff = draftChanges(base, next);
-    expect(diff.rows.map((row) => row.label)).toStrictEqual([
-      "Trigger · Every day at 10:30 PM",
-      "Automatic Runs · Off → On",
-      "Path 1 · true → false",
-      "Wait (Otherwise) · 1 second",
+    const diff = draftChanges(base, edited);
+    expect(diff.rows.map(({ label, next }) => [label, next])).toStrictEqual([
+      ["Trigger · Every day at 10:30 PM", undefined],
+      ["Automatic Runs · Off", "On"],
+      ["Path 1 · true", "false"],
+      ["Wait (Otherwise) · 1 second", undefined],
     ]);
     expect(diff.marks.get(graphStartId)).toBe("Changed");
     expect(diff.branches.get("branch:choose/path")).toBe("Changed");
@@ -98,21 +98,22 @@ describe("draft changes", () => {
       automationsLoaded: true,
     };
     expect(
-      draftChanges(saved, current, facts).rows.map(({ kind, label }) => [
+      draftChanges(saved, current, facts).rows.map(({ kind, label, next }) => [
         kind,
         label,
+        next,
       ])
     ).toStrictEqual([
-      ["Changed", "When · Every day at 10:30 PM → Every day at 11:00 PM"],
-      ["Changed", "Name · Lights → Evening"],
-      ["Changed", "Brightness (Living room color light) · 40% → 25%"],
-      ["Removed", "Wait · 1 second"],
-      ["Changed", "Message · title changed"],
-      ["Added", 'Message · "Closed"'],
+      ["Changed", "When · Every day at 10:30 PM", "Every day at 11:00 PM"],
+      ["Changed", "Name · Lights", "Evening"],
+      ["Changed", "Brightness (Living room color light) · 40%", "25%"],
+      ["Removed", "Wait · 1 second", undefined],
+      ["Changed", "Message · title changed", undefined],
+      ["Added", 'Message · "Closed"', undefined],
     ]);
     expect(
       draftChanges(saved, current)
-        .rows.map((row) => row.label)
+        .rows.flatMap(({ label, next }) => [label, next])
         .join(" ")
     ).not.toContain("private-");
   });

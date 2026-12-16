@@ -602,7 +602,7 @@ describe("automation workspace", () => {
     fireEvent.click(screen.getByText("Open saved"));
     fireEvent.click(screen.getByText("Edit name"));
     fireEvent.click(screen.getByText("Persist"));
-    screen.getByText("Name · Exact → Manual");
+    screen.getByTitle("Name · Exact to Manual");
     fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
     fireEvent.click(screen.getByText("Persist"));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));

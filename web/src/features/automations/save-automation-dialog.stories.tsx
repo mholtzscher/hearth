@@ -19,18 +19,26 @@ const meta = {
       {
         key: "trigger:night",
         kind: "Changed",
-        label: "When · Every day at 10:30 PM → Every day at 11:00 PM",
+        label: "When · Every day at 10:30 PM",
+        next: "Every day at 11:00 PM",
       },
-      { key: "enabled", kind: "Changed", label: "Automatic Runs · Off → On" },
+      {
+        key: "enabled",
+        kind: "Changed",
+        label: "Automatic Runs · Off",
+        next: "On",
+      },
       {
         key: "step:light",
         kind: "Changed",
-        label: "Brightness (Living room color light) · 40% → 25%",
+        label: "Brightness (Living room color light) · 40%",
+        next: "25%",
       },
       {
         key: "step:wait",
         kind: "Changed",
-        label: "Wait · 10 minutes → 5 minutes",
+        label: "Wait · 10 minutes",
+        next: "5 minutes",
       },
       { key: "step:notice", kind: "Changed", label: "Message · title changed" },
       {
@@ -56,6 +64,9 @@ export const Desktop: Story = {
     const rows = canvas.getAllByRole("listitem");
     await expect(rows[0]).toHaveTextContent(
       "−Removed: Trigger · Every day at 7:00 AM"
+    );
+    await expect(rows[4]).toHaveTextContent(
+      "~Changed: Wait · 10 minutes to 5 minutes"
     );
     await expect(rows[5]).toHaveTextContent(
       "~Changed: Message · title changed"

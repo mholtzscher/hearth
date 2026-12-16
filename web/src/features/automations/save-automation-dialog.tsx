@@ -1,3 +1,5 @@
+import { ArrowRightIcon } from "lucide-react";
+
 import { Button } from "../../components/button";
 import {
   DecisionDialog,
@@ -23,7 +25,7 @@ export const SaveAutomationDialog = ({
     onClose={onClose}
   >
     <ul className="text-label my-4 grid max-h-[min(45dvh,16rem)] gap-2 overflow-y-auto">
-      {changes.map(({ key, kind, label }) => (
+      {changes.map(({ key, kind, label, next }) => (
         <li
           key={key}
           data-change={kind}
@@ -37,10 +39,20 @@ export const SaveAutomationDialog = ({
           </span>
           <span className="sr-only">{kind}: </span>
           <span
-            title={label}
+            title={next === undefined ? label : `${label} to ${next}`}
             className="min-w-0 [overflow-wrap:anywhere] sm:truncate"
           >
             {label}
+            {next !== undefined && (
+              <>
+                {" "}
+                <ArrowRightIcon
+                  aria-hidden="true"
+                  className="inline size-[1em] align-middle"
+                />
+                <span className="sr-only">to</span> {next}
+              </>
+            )}
           </span>
         </li>
       ))}

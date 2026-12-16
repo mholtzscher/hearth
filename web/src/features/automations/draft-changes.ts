@@ -150,6 +150,7 @@ export interface DraftChange {
   key: string;
   kind: "Added" | "Changed" | "Removed";
   label: string;
+  next?: string;
 }
 
 // Anchor removals to the next surviving node in the saved flow.
@@ -235,10 +236,16 @@ const commandChange = (
     const from = commandDescription(target, old)?.value;
     const to = commandDescription(target, step)?.value;
     if (from && to) {
-      return `${name.replace(kindLabel.command, "Brightness")} (${after.subject}) · ${from.replace("\u00A0%", "%")} → ${to.replace("\u00A0%", "%")}`;
+      return {
+        label: `${name.replace(kindLabel.command, "Brightness")} (${after.subject}) · ${from.replace("\u00A0%", "%")}`,
+        next: to.replace("\u00A0%", "%"),
+      };
     }
   }
-  return `${name} (${after.subject}) · ${before.detail} → ${after.detail}`;
+  return {
+    label: `${name} (${after.subject}) · ${before.detail}`,
+    next: after.detail,
+  };
 };
 
 const changeRow = (
@@ -270,19 +277,21 @@ const changeRow = (
     old.step.entity_id === entry.step.entity_id &&
     old.name === entry.name
   ) {
-    const label = commandChange(words, entry.name, old.step, entry.step);
-    if (label) {
-      return { key, kind: "Changed", label };
+    const change = commandChange(words, entry.name, old.step, entry.step);
+    if (change) {
+      return { key, kind: "Changed", ...change };
     }
   }
   const current = entry.summary(words);
   const previous = old.summary(words);
   const name = entry.name === "Trigger" ? "When" : entry.name;
-  const detail =
-    previous === current
-      ? hiddenChange(old, entry)
-      : `${previous} → ${current}`;
-  return { key, kind: "Changed", label: `${name} · ${detail}` };
+  return {
+    key,
+    kind: "Changed",
+    ...(previous === current
+      ? { label: `${name} · ${hiddenChange(old, entry)}` }
+      : { label: `${name} · ${previous}`, next: current }),
+  };
 };
 
 export const draftChanges = (
@@ -357,7 +366,9 @@ export const draftChanges = (
         settings.push({
           key,
           kind: "Changed",
-          label: `${name} · ${previous === next ? "values changed" : `${previous} → ${next}`}`,
+          ...(previous === next
+            ? { label: `${name} · values changed` }
+            : { label: `${name} · ${previous}`, next }),
         });
         marks.set(start, "Changed");
         if (key === "conditions" && conditions) {

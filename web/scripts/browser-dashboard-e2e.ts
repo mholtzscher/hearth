@@ -198,7 +198,7 @@ const checkAutomation = async (page: Page) => {
   const dialog = page.getByRole("alertdialog", {
     name: "Save 1 change to Office light control?",
   });
-  await dialog.getByText(/^Action \(.+\) · Turn on → Turn off$/u).waitFor();
+  await dialog.getByText(/^Action \(.+\) · Turn on to Turn off$/u).waitFor();
   const saved = await submit(page, "Save", path, "PUT", dialog);
   assert.equal(saved.revision, 2);
   const started = await submit(page, "Run now", `${path}/runs`);
