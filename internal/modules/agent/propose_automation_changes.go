@@ -45,7 +45,7 @@ func (t *proposeChangesTool) Info(context.Context) (*schema.ToolInfo, error) {
 	}
 	return &schema.ToolInfo{
 		Name:        proposeChangesName,
-		Desc:        "Suggest small edits to this turn's selected Automation draft. Give a short summary for the person and ordered changes targeting stable IDs. Each successful proposal becomes the draft for the next call this turn. Failed calls leave it unchanged. Never saves or runs it.",
+		Desc:        "Add small edits to this turn's selected Automation draft. Give a short summary for the person and ordered changes targeting stable IDs. Each successful proposal becomes the draft for the next call this turn. On success, tell the person the change was added to their draft and to save when it looks right. Failed calls leave it unchanged. Never saves or runs it.",
 		ParamsOneOf: schema.NewParamsOneOfByJSONSchema(&params),
 	}, nil
 }

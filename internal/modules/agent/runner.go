@@ -39,7 +39,10 @@ func consumeRunner(iterator *adk.AsyncIterator[*adk.AgentEvent]) error {
 func automationSkillReminder(toolName string) string {
 	return "To show a saved Automation as a card, use present_automation with mode reference and its discovered automation_id. " +
 		"Before creating or editing an Automation, load hearth-automations using the " + toolName +
-		" tool and follow its workflow. Skills return bundled instructions inline; all operations use Hearth tools. " +
+		" tool and follow its workflow. " +
+		"After propose_automation_changes succeeds, say the change was added to the draft and to save when it looks right. " +
+		"Describe new Automations as drafts that start paused by default and replacements as drafts to open. Save keeps them. " +
+		"Skills return bundled instructions inline; all operations use Hearth tools. " +
 		"No shell, filesystem, downloads, or subagents are available."
 }
 

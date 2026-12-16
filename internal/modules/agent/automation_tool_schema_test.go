@@ -57,6 +57,11 @@ func TestAutomationModelSchemaExposesTypedArguments(t *testing.T) {
 	if !reflect.DeepEqual(sent[0].Function.Parameters, parameters) {
 		t.Fatal("Chat provider changed the parameter contract")
 	}
+	for _, guidance := range []string{"starts paused", "open the replacement draft"} {
+		if !strings.Contains(sent[0].Function.Description, guidance) {
+			t.Fatalf("model-facing presentation tool omits %q", guidance)
+		}
+	}
 	if !strings.Contains(sent[0].Function.Description, `"mode":"reference"`) {
 		t.Fatal("model-facing presentation tool omits the saved-reference invocation")
 	}

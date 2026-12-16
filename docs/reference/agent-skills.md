@@ -13,6 +13,13 @@ the next call in that turn. Failed calls leave the draft unchanged. The base
 hash identifies the definition each call started from. Optional `focus` targets identify the
 person's selection. Opening the card loads the full proposal in the canvas.
 
+After a successful edit, Hearth says “I've added that to your draft — save
+when it looks right.” Each suggestion is undoable in one step. For a new
+Automation, Hearth says “I've drafted it — it starts paused; save to keep it.”
+If the person explicitly requests automatic running, Hearth describes that
+setting instead. A replacement opens as a whole draft to save when it looks
+right. A reference shows the saved Automation.
+
 The Agent cannot call the direct `create_automation` or `replace_automation` MCP tools.
 Only an explicit browser Save persists a draft. A model turn is not permission
 to save or run an Automation. See [dashboard draft and save behavior](dashboards.md).
