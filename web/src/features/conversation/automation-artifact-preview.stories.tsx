@@ -43,9 +43,11 @@ export const Missing: Story = {
 };
 
 export const Loading: Story = {
+  args: { onSelect: undefined },
   parameters: { applicationScenario: { messages: "automation-loading" } },
   play: async ({ canvas }) => {
     await expect(await canvas.findByText("Loading Automation…")).toBeVisible();
+    await expect(canvas.queryByRole("button", { name: "Open" })).toBeNull();
     await expect(
       canvas.getByText("Saved reference · current definition")
     ).toBeVisible();
@@ -92,7 +94,15 @@ export const SuggestedChanges: Story = {
 };
 
 export const Applied: Story = {
-  args: { ...SuggestedChanges.args, status: "Applied to the draft" },
+  args: {
+    ...SuggestedChanges.args,
+    status: "Applied to the draft",
+    onSelect: undefined,
+  },
+  play: async ({ canvas }) => {
+    await expect(canvas.getByText("Applied to the draft")).toBeVisible();
+    await expect(canvas.queryByRole("button", { name: "Open" })).toBeNull();
+  },
 };
 export const CouldNotApply: Story = {
   args: {

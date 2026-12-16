@@ -296,6 +296,12 @@ export const ApplyFromView: ApplicationStory = {
     await expect(
       await canvas.findByText("Editing · unsaved changes")
     ).toBeVisible();
+    await expect(canvas.queryByRole("button", { name: "Open" })).toBeNull();
+    await userEvent.click(canvas.getByRole("button", { name: "Close Hearth" }));
+    await openChat(context);
+    await waitFor(() =>
+      expect(canvas.getByText("Applied to the draft")).toBeVisible()
+    );
     await expect(sent()).toMatchObject({
       automation_context: {
         mode: "replace",
@@ -362,7 +368,9 @@ export const PhoneTabs: ApplicationStory = {
       await canvas.findByRole("textbox", { name: "Ask Hearth" }),
       "Shorten this wait{Enter}"
     );
-    await userEvent.click(await canvas.findByRole("button", { name: "Open" }));
+    await canvas.findByText("Applied to the draft");
+    await expect(canvas.queryByRole("button", { name: "Open" })).toBeNull();
+    await userEvent.click(await body.findByRole("radio", { name: "Editor" }));
     await expect(
       await body.findByRole("radio", { name: "Editor", checked: true })
     ).toBeVisible();

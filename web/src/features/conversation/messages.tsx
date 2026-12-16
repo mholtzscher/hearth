@@ -65,6 +65,7 @@ import type { QuestionPresentation } from "./questions";
 import type { Activity, ConversationItem, PresentedArtifact } from "./runtime";
 
 interface ArtifactDisplay {
+  docked?: boolean;
   select: (item: PresentedArtifact) => void;
   openId: string | null;
   visible: boolean;
@@ -168,7 +169,7 @@ const ReadyArtifact = ({
   near: boolean;
   morphName?: string;
 }) => {
-  const { select, openId, visible } = useContext(ArtifactContext);
+  const { docked, select, openId, visible } = useContext(ArtifactContext);
   const arrival = useBlockArrival();
   const workspace = useOptionalWorkspace();
   if (
@@ -182,7 +183,7 @@ const ReadyArtifact = ({
           status={workspace?.decisions[data.artifact.artifact_id]}
           open={openId === data.artifact.artifact_id}
           active={visible && near}
-          onSelect={() => select(data)}
+          onSelect={docked ? undefined : () => select(data)}
         />
       </div>
     );
@@ -728,6 +729,7 @@ const AssistantMessage = ({
 };
 
 export const ConversationMessages = ({
+  docked,
   select,
   openId,
   visible,
@@ -750,8 +752,8 @@ export const ConversationMessages = ({
   followedId?: string;
 }) => {
   const value = useMemo(
-    () => ({ select, openId, visible }),
-    [openId, select, visible]
+    () => ({ docked, select, openId, visible }),
+    [docked, openId, select, visible]
   );
   const cardAnswers = new Set<string>();
   for (const question of questions.values()) {

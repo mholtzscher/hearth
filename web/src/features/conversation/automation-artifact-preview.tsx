@@ -103,7 +103,7 @@ export const AutomationArtifactPreview = ({
   status?: string;
   open: boolean;
   active: boolean;
-  onSelect: () => void;
+  onSelect?: () => void;
 }) => {
   const changes = source.kind === "hearth.automation_changes" ? source : null;
   const artifact = useMemo(
@@ -176,14 +176,16 @@ export const AutomationArtifactPreview = ({
             {status && <span className="text-violet-text block">{status}</span>}
           </p>
         </div>
-        <Button
-          variant={open ? "ghost" : "outline"}
-          size="touch"
-          className={artifactAction(open)}
-          onClick={onSelect}
-        >
-          Open <ArrowRightIcon aria-hidden="true" />
-        </Button>
+        {onSelect && (
+          <Button
+            variant={open ? "ghost" : "outline"}
+            size="touch"
+            className={artifactAction(open)}
+            onClick={onSelect}
+          >
+            Open <ArrowRightIcon aria-hidden="true" />
+          </Button>
+        )}
       </div>
       {error && <Notice role="alert">{error}</Notice>}
       {!changes && !open && document && (

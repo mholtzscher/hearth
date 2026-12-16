@@ -130,6 +130,7 @@ export const SessionThread = ({
           onRetryHistory: () => session.load(),
         }}
         display={{
+          docked,
           select,
           openId:
             (docked ? workspace.automationDraft : workspace.draft)

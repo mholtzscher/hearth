@@ -49,6 +49,7 @@ export interface StarterQuestionControls {
 export interface ThreadDisplay {
   /** Selects an artifact for the canvas. */
   select: (item: PresentedArtifact) => void;
+  docked?: boolean;
   openId: string | null;
   visible: boolean;
   threadKey: string;
@@ -311,6 +312,7 @@ export const ConversationThread = ({
               sendBlocked={composer.sendBlocked}
             />
             <ConversationMessages
+              docked={display.docked}
               select={display.select}
               openId={display.openId}
               visible={display.visible}
