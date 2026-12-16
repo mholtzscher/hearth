@@ -157,6 +157,7 @@ describe("Automation artifact conversation flow", () => {
           automation_id: id,
           expected_revision: 3,
           definition_json: definition,
+          focus: ["step:wait"],
         },
         (turnEvent) => events.push(turnEvent),
         new AbortController().signal
@@ -168,6 +169,7 @@ describe("Automation artifact conversation flow", () => {
           automation_id: id,
           expected_revision: 3,
           definition_json: definition,
+          focus: ["step:wait"],
         },
       });
       let turn = emptyTurn();
@@ -185,8 +187,22 @@ describe("Automation artifact conversation flow", () => {
         base: { automation_id: id, revision: 3 },
         document: { source: definition },
       });
-      expect(streamedArtifactDraft(item, opened)).toStrictEqual(opened);
-      expect(streamedArtifactDraft(item, null)).toBeNull();
+      const changes = presented.kind === "hearth.automation_changes";
+      expect(streamedArtifactDraft(item, opened)).toStrictEqual(
+        changes
+          ? {
+              ...opened,
+              review: {
+                ...presented,
+                artifactIds: [presented.artifact_id],
+                queued: [],
+              },
+            }
+          : opened
+      );
+      expect(streamedArtifactDraft(item, null)).toStrictEqual(
+        changes ? opened : null
+      );
     }
   );
 

@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import type { AutomationDocument } from "../document";
 
@@ -45,8 +51,30 @@ export const useFlowHistory = (
   }, [frozen]);
 
   const reported = useRef(initial);
+  const received = useRef(initial.source);
+  // The workspace can edit the draft while this editor displays a review.
+  // A parent echo of our own edit must not add another undo entry.
+  useLayoutEffect(() => {
+    if (initial.source === received.current) {
+      return;
+    }
+    received.current = initial.source;
+    if (initial.source === present.current.source) {
+      return;
+    }
+    present.current = initial;
+    reported.current = initial;
+    setHistory((current) => ({
+      past: [...current.past, current.present],
+      present: initial,
+      future: [],
+    }));
+  }, [initial]);
   useEffect(() => {
-    if (history.present !== reported.current) {
+    if (
+      history.present === present.current &&
+      history.present !== reported.current
+    ) {
       reported.current = history.present;
       onChange?.(history.present);
     }

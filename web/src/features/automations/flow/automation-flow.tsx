@@ -28,6 +28,9 @@ import { readAutomationDocument } from "../document";
 import type { AutomationDocument } from "../document";
 import { drawnDocument } from "../drawn-document";
 import { graphStartId } from "../graph/graph-model";
+import { ReviewBar, ReviewDetails, useChangeReview } from "./change-review";
+import type { ReviewProps } from "./change-review";
+import { focusTarget } from "./change-review-model";
 import { FlowChrome } from "./flow-chrome";
 import {
   canStart,
@@ -81,7 +84,7 @@ export type FlowMode = "view" | "edit";
  */
 export type FlowVariant = "panel" | "preview";
 
-export interface AutomationFlowProps {
+export interface AutomationFlowProps extends ReviewProps {
   document: AutomationDocument;
   variant: FlowVariant;
   /** Host-controlled mode. `preview` and a drawn Run are always "view". */
@@ -206,7 +209,7 @@ const RunSummary = ({
   );
 };
 
-interface CanvasProps {
+interface CanvasProps extends ReviewProps {
   standalone: boolean;
   settingsHost?: HTMLElement | null;
   initial: AutomationDocument;
@@ -226,7 +229,8 @@ const choicePaths = (
   byId: ReadonlyMap<string, FlowNodeData>,
   getBox: (id: string) => Box,
   words: FlowWords,
-  triggers: AutomationDocument["definition"]["triggers"]
+  triggers: AutomationDocument["definition"]["triggers"],
+  branches?: Map<string, string>
 ) => {
   const choices = new Map<string, ChoiceLane[]>();
   const paths = new Map<string, string>();
@@ -249,9 +253,12 @@ const choicePaths = (
       continue;
     }
     const lanes = choices.get(edge.source) ?? [];
+    const branch = source.step.branches[lanes.length];
+    const mark =
+      branch && branches?.get(`branch:${source.step.id}/${branch.id}`);
     lanes.push({
       target: edge.target,
-      label,
+      label: mark ? `${mark} · ${label}` : label,
       offset: center(edge.target) - center(edge.source),
       code: summary?.code,
     });
@@ -426,12 +433,143 @@ const usePanelSelection = ({
   };
 };
 
+const useSelectionFocus = (
+  selected: string | null,
+  byId: Map<string, FlowNodeData>,
+  tool: string | undefined,
+  onFocusTarget: ReviewProps["onFocusTarget"]
+) => {
+  const [detailFocus, setDetailFocus] = useState<{
+    id: string;
+    target: string;
+  } | null>(null);
+  let target = selected ? focusTarget(byId.get(selected)) : undefined;
+  if (tool === "settings") {
+    target = "automation";
+  }
+  if (detailFocus && selected !== detailFocus.id) {
+    setDetailFocus(null);
+  }
+  if (detailFocus && selected === detailFocus.id) {
+    ({ target } = detailFocus);
+  }
+  const lastTarget = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (lastTarget.current !== target) {
+      lastTarget.current = target;
+      onFocusTarget?.(target);
+    }
+  }, [target, onFocusTarget]);
+  return setDetailFocus;
+};
+
+const canvasNodes = ({
+  model,
+  drag,
+  byId,
+  view,
+  words,
+  triggers,
+  pending,
+  selected,
+  preview,
+  editable,
+  frozen,
+  phone,
+  held,
+}: {
+  model: FlowModel;
+  drag: ReturnType<typeof useFlowDrag>;
+  byId: Map<string, FlowNodeData>;
+  view: ReturnType<typeof useFlowViewport>;
+  words: FlowWords;
+  triggers: AutomationDocument["definition"]["triggers"];
+  pending: ReturnType<typeof useChangeReview>["pending"];
+  selected: string | null;
+  preview: boolean;
+  editable: boolean;
+  frozen: boolean;
+  phone: boolean;
+  held: boolean;
+}) => {
+  const draggedPath = drag.drag ? pathOf(byId.get(drag.drag.id)) : undefined;
+  const { choices, paths } = choicePaths(
+    model.edges,
+    byId,
+    view.box,
+    words,
+    triggers,
+    pending?.branches
+  );
+
+  const nodes = model.nodes.map((node): FlowNode => {
+    const path = pathOf(node.data);
+    const carried =
+      draggedPath &&
+      node.id !== drag.drag?.id &&
+      path &&
+      within(path, draggedPath);
+    const size = view.measured.get(node.id);
+    return {
+      id: node.id,
+      type: node.data.kind,
+      data: {
+        ...node.data,
+        mark: pending?.marks.get(node.id),
+        triggers,
+        lanes: choices.get(node.id),
+      },
+      // The focusable group names the incoming path; its article names the Step.
+      ariaLabel: paths.get(node.id),
+      position:
+        drag.draggedAt?.id === node.id
+          ? drag.draggedAt.position
+          : (view.positions.get(node.id) ?? { x: 0, y: 0 }),
+      selected: node.id === selected,
+      selectable: !preview && !inert.has(node.data.kind),
+      focusable: !preview && !inert.has(node.data.kind),
+      draggable: editable && !frozen && !phone && !held && movable(node.data),
+      connectable: false,
+      className: cn(
+        "focus-visible:outline-ring! focus-visible:outline-2! focus-visible:-outline-offset-2",
+        carried && "opacity-30"
+      ),
+      zIndex: drag.draggedAt?.id === node.id ? 10 : 0,
+      ...(size ? { measured: size } : {}),
+    };
+  });
+  const edges = model.edges.map((edge): FlowEdge => ({
+    id: edge.id,
+    source: edge.source,
+    target: edge.target,
+    type: "flow",
+    selectable: false,
+    focusable: false,
+    // Lines are drawing only; each card's name says what happened there.
+    domAttributes: { "aria-hidden": true },
+    ...(edge.sourceHandle ? { sourceHandle: edge.sourceHandle } : {}),
+    ...(edge.targetHandle ? { targetHandle: edge.targetHandle } : {}),
+    data: {
+      choice: choices.has(edge.source),
+      label: choices.has(edge.source) ? undefined : edge.label,
+      insert: edge.insert,
+      plusAt: edge.plusAt,
+      quietPlus: edge.quietPlus,
+    },
+  }));
+
+  return { nodes, edges };
+};
+
 const FlowCanvas = ({
   standalone,
   settingsHost,
   initial,
   variant,
-  editable,
+  editable: canEdit,
+  review,
+  onReview,
+  onFocusTarget,
   onChange,
   onValidityChange,
   facts,
@@ -445,8 +583,13 @@ const FlowCanvas = ({
   const frame = useRef<HTMLDivElement>(null);
   const history = useFlowHistory(initial, onChange, frozen);
   const { commit } = history;
-  const document = historyModel ? initial : history.document;
   const words = useMemo(() => flowSummaries(facts), [facts]);
+  const { pending, editable, document } = useChangeReview(
+    historyModel ? initial : history.document,
+    words,
+    canEdit,
+    review
+  );
   const editContext = useMemo(() => editContextOf(facts), [facts]);
 
   const model = useMemo(
@@ -489,6 +632,7 @@ const FlowCanvas = ({
     guard,
     view,
   });
+  const setDetailFocus = useSelectionFocus(selected, byId, tool, onFocusTarget);
   const drag = useFlowDrag({
     model,
     box: view.box,
@@ -497,69 +641,21 @@ const FlowCanvas = ({
     onMoved: view.revealLater,
   });
 
-  const draggedPath = drag.drag ? pathOf(byId.get(drag.drag.id)) : undefined;
-  const { choices, paths } = choicePaths(
-    model.edges,
+  const { nodes, edges } = canvasNodes({
+    model,
+    drag,
     byId,
-    view.box,
+    view,
     words,
-    triggers
-  );
-
-  const nodes = model.nodes.map((node): FlowNode => {
-    const path = pathOf(node.data);
-    const carried =
-      draggedPath &&
-      node.id !== drag.drag?.id &&
-      path &&
-      within(path, draggedPath);
-    const size = view.measured.get(node.id);
-    return {
-      id: node.id,
-      type: node.data.kind,
-      data:
-        node.data.kind === "check" || node.data.kind === "admission"
-          ? { ...node.data, triggers, lanes: choices.get(node.id) }
-          : node.data,
-      // The focusable group names the incoming path; its article names the Step.
-      ariaLabel: paths.get(node.id),
-      position:
-        drag.draggedAt?.id === node.id
-          ? drag.draggedAt.position
-          : (view.positions.get(node.id) ?? { x: 0, y: 0 }),
-      selected: node.id === selected,
-      selectable: !preview && !inert.has(node.data.kind),
-      focusable: !preview && !inert.has(node.data.kind),
-      draggable: editable && !frozen && !phone && !held && movable(node.data),
-      connectable: false,
-      className: cn(
-        "focus-visible:outline-ring! focus-visible:outline-2! focus-visible:-outline-offset-2",
-        carried && "opacity-30"
-      ),
-      zIndex: drag.draggedAt?.id === node.id ? 10 : 0,
-      ...(size ? { measured: size } : {}),
-    };
+    triggers,
+    pending,
+    selected,
+    preview,
+    editable,
+    frozen,
+    phone,
+    held,
   });
-  const edges = model.edges.map((edge): FlowEdge => ({
-    id: edge.id,
-    source: edge.source,
-    target: edge.target,
-    type: "flow",
-    selectable: false,
-    focusable: false,
-    // Lines are drawing only; each card's name says what happened there.
-    domAttributes: { "aria-hidden": true },
-    ...(edge.sourceHandle ? { sourceHandle: edge.sourceHandle } : {}),
-    ...(edge.targetHandle ? { targetHandle: edge.targetHandle } : {}),
-    data: {
-      choice: choices.has(edge.source),
-      label: choices.has(edge.source) ? undefined : edge.label,
-      insert: edge.insert,
-      plusAt: edge.plusAt,
-      quietPlus: edge.quietPlus,
-    },
-  }));
-
   const onNodesChange = (changes: NodeChangeset<FlowNode>) => {
     const sizes: { id: string; size: { width: number; height: number } }[] = [];
     for (const change of changes) {
@@ -631,6 +727,25 @@ const FlowCanvas = ({
     <FlowWordsContext.Provider value={words}>
       <FlowRunContext.Provider value={run}>
         <FlowActionsContext.Provider value={actions}>
+          {pending && (
+            <ReviewBar
+              review={pending}
+              frozen={frozen}
+              commit={commit}
+              finish={(decision) => {
+                setChosen(null);
+                setDetailFocus(null);
+                onReview?.(pending.id, decision);
+              }}
+              focus={(id, focus) => {
+                setDetailFocus({
+                  id,
+                  target: focus === "conditions" ? "automation" : focus,
+                });
+                select(id);
+              }}
+            />
+          )}
           {settingsHost &&
             editable &&
             createPortal(
@@ -657,6 +772,7 @@ const FlowCanvas = ({
             className={cn(
               flowTheme,
               !preview && "h-full min-h-[420px]",
+              pending ? "min-h-[280px] flex-1" : undefined,
               standalone && "min-h-[376px]"
             )}
             style={preview ? { height: view.previewSize.height } : undefined}
@@ -718,6 +834,7 @@ const FlowCanvas = ({
                   title={panel.title}
                   onClose={closePanel}
                 >
+                  <ReviewDetails review={pending} id={panel.id} />
                   <FlowPanel
                     // Undo and redo start the panel over: text it held back
                     // belonged to the definition being left.
@@ -736,6 +853,9 @@ const FlowCanvas = ({
                         focusPanel();
                       }
                     }}
+                    onBranchFocus={(target) =>
+                      setDetailFocus({ id: panel.id, target })
+                    }
                     onValidityChange={report}
                     onClose={closePanel}
                   />
@@ -885,6 +1005,9 @@ export const AutomationFlow = ({
   className,
   runControls,
   frozen = false,
+  review,
+  onReview,
+  onFocusTarget,
 }: AutomationFlowProps) => {
   const headingId = useId();
   const [localActions, setLocalActions] = useState<HTMLDivElement | null>(null);
@@ -944,13 +1067,19 @@ export const AutomationFlow = ({
         deviceTime={deviceTime}
         controls={runControls}
       />
-      <div ref={nearRef} className="min-h-0 flex-1">
+      <div
+        ref={nearRef}
+        className={cn("min-h-0 flex-1", review && "flex flex-col")}
+      >
         {near ? (
           <ReactFlowProvider key={canvasKey}>
             <FlowCanvas
               standalone={editable && settingsHost === undefined}
               settingsHost={settingsHost ?? localActions}
               initial={valid}
+              review={review}
+              onReview={onReview}
+              onFocusTarget={onFocusTarget}
               variant={variant}
               editable={editable}
               onChange={onChange}

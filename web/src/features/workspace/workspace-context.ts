@@ -11,6 +11,7 @@ import type { PresentedArtifact } from "../conversation/runtime";
 import type { Draft, draftContext } from "../dashboards/draft";
 import type { ViewDefinition } from "../views/catalog";
 import type { CanvasDraft, automationDraftContext } from "./draft";
+import type { ReviewDecision } from "./use-workspace-draft";
 
 interface WorkspaceValue {
   draft: Draft | null;
@@ -25,6 +26,9 @@ interface WorkspaceValue {
   automationContext: ReturnType<typeof automationDraftContext> | undefined;
   newAutomation: () => void;
   selectAutomation: (automation: Automation, onSelected?: () => void) => void;
+  handleFocusTarget: (focus?: string) => void;
+  handleReview: (id: string, decision: ReviewDecision) => void;
+  decisions: Record<string, string>;
   editAutomation: (document: AutomationDocument) => void;
   diagnostics: AutomationSaveDiagnostic[];
   editorValid: boolean;

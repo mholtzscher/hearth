@@ -1,12 +1,14 @@
 import { useCallback } from "react";
 
 import type { PresentedArtifact } from "../conversation/runtime";
-import { selectedArtifactDraft } from "./artifact-selection";
+import { reviewDraft, selectedArtifactDraft } from "./artifact-selection";
 import type { useWorkspaceDraft } from "./use-workspace-draft";
 
 export const useArtifactSelection = (
   {
     draft,
+    receiveArtifact,
+    draftVersion,
     beginSelection,
     openAutomationReference,
     replaceDraft,
@@ -24,6 +26,11 @@ export const useArtifactSelection = (
         setError(
           "This artifact cannot be edited in this Hearth version. Its original tool result is retained in the conversation."
         );
+        return;
+      }
+      if (reviewDraft(item, draft)) {
+        receiveArtifact(item, draftVersion);
+        onSelected?.();
         return;
       }
       choose(async () => {
@@ -58,6 +65,8 @@ export const useArtifactSelection = (
     },
     [
       choose,
+      receiveArtifact,
+      draftVersion,
       draft,
       openAutomationReference,
       beginSelection,

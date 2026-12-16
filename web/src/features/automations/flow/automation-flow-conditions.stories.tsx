@@ -158,7 +158,7 @@ export const InvalidTextReportedOnce: Story = {
 /** The first choice that matches runs, so choices move up and down. */
 export const ReorderChoices: Story = {
   name: "Reorder choices",
-  args: { document: goodnightDocument },
+  args: { document: goodnightDocument, onFocusTarget: fn() },
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
     await userEvent.click(node(canvasElement, "heating"));
@@ -171,6 +171,9 @@ export const ReorderChoices: Story = {
       canvas.getByRole("button", {
         name: /^Move down: Outdoor temperature is below 0\s+°C$/u,
       })
+    );
+    await expect(args.onFocusTarget).toHaveBeenCalledWith(
+      "branch:heating/freezing"
     );
     await waitFor(() =>
       expect(args.onChange).toHaveBeenLastCalledWith(

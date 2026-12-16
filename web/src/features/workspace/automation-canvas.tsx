@@ -94,7 +94,11 @@ const CanvasPrimaryActions = ({
         className="aria-expanded:bg-card aria-expanded:hover:bg-gray-3"
         variant="outline"
         size="touch"
-        disabled={saving || !workspace.editorValid}
+        disabled={
+          saving ||
+          !workspace.editorValid ||
+          Boolean(workspace.automationDraft?.review)
+        }
         aria-expanded={editor}
         onClick={() => setEditor(!editor)}
       >
@@ -389,6 +393,9 @@ export const AutomationDraftEditor = ({
           settingsHost={settingsHost}
           key={`${workspace.editorEpoch}:${draft.origin_artifact_id ?? ""}`}
           document={draft.document}
+          review={draft.review}
+          onReview={workspace.handleReview}
+          onFocusTarget={workspace.handleFocusTarget}
           variant="panel"
           mode={editor ? "edit" : "view"}
           frozen={saving}

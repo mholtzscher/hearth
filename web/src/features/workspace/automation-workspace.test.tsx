@@ -1,3 +1,4 @@
+import { createHash, webcrypto } from "node:crypto";
 // Router blockers and deferred fetch updates settle across a full event-loop turn.
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -16,7 +17,7 @@ import type { ReactNode } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AutomationArtifact } from "../../api/agent";
+import type { AutomationArtifact, AutomationChanges } from "../../api/agent";
 import { parseAutomationResponse } from "../../api/automation-json";
 import { setBaseUrl, useBaseUrlVersion } from "../../api/client";
 import { HearthQueryProvider } from "../../api/query-provider";
@@ -30,6 +31,7 @@ import {
   setAutomationName,
   stubFlowLayout,
 } from "../automations/flow/flow-test-dom";
+import { AutomationArtifactPreview } from "../conversation/automation-artifact-preview";
 import { Canvas } from "../dashboards/canvas";
 import { WorkspaceProvider, useWorkspace } from "./workspace";
 
@@ -57,9 +59,55 @@ const proposal = {
   expected_revision: 3,
   definition_json: raw.replace('"Exact"', '"Proposed"'),
 } satisfies AutomationArtifact;
+const suggestion = {
+  kind: "hearth.automation_changes",
+  artifact_id: proposal.artifact_id,
+  schema_version: 1,
+  base: {
+    mode: "replace",
+    automation_id: id,
+    expected_revision: 3,
+    definition_sha256: "a".repeat(64),
+  },
+  summary: "Rename and wait longer",
+  changes: [
+    { op: "set", target: "step:wait", pointer: "/duration_ms", value: 10_000 },
+    { op: "set", target: "automation", pointer: "/name", value: "Proposed" },
+  ],
+  definition_json: proposal.definition_json.replace("1000", "10000"),
+} satisfies AutomationChanges;
+const inserted = { id: "extra", kind: "delay", duration_ms: 2000 };
+const insert = {
+  ...suggestion,
+  artifact_id: id.replace("aut_", "aart_"),
+  summary: "Add a wait",
+  changes: [{ op: "insert", at: { after: "step:wait" }, value: inserted }],
+  definition_json: raw.replace("]}", `,${JSON.stringify(inserted)}]}`),
+} satisfies AutomationChanges;
+const update = {
+  ...suggestion,
+  base: {
+    ...suggestion.base,
+    definition_sha256: createHash("sha256")
+      .update(insert.definition_json)
+      .digest("hex"),
+  },
+  summary: "Extend the new wait",
+  changes: [
+    { op: "set", target: "step:extra", pointer: "/duration_ms", value: 3000 },
+  ],
+  definition_json: insert.definition_json.replace("2000", "3000"),
+} satisfies AutomationChanges;
+
 const json = (value: unknown, status = 200) => Response.json(value, { status });
 
-const Harness = ({ canvas = false }: { canvas?: boolean }) => {
+const Harness = ({
+  canvas = false,
+  suggestions,
+}: {
+  canvas?: boolean;
+  suggestions: AutomationChanges[];
+}) => {
   const workspace = useWorkspace();
   const version = useRef(0);
   return (
@@ -163,6 +211,42 @@ const Harness = ({ canvas = false }: { canvas?: boolean }) => {
       >
         Reload
       </button>
+      <button
+        type="button"
+        onClick={() => {
+          for (const artifact of suggestions) {
+            workspace.receiveArtifact(
+              { artifact, base: null },
+              version.current
+            );
+          }
+        }}
+      >
+        Receive changes
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          workspace.selectArtifact({
+            artifact: {
+              ...suggestion,
+              base: { ...suggestion.base, expected_revision: 2 },
+            },
+            base: null,
+          })
+        }
+      >
+        Open stale suggestion
+      </button>
+      {suggestions.map((artifact) => (
+        <AutomationArtifactPreview
+          key={artifact.artifact_id}
+          artifact={artifact}
+          active
+          open={false}
+          onSelect={() => workspace.selectArtifact({ artifact, base: null })}
+        />
+      ))}
       <output>
         {workspace.automationDraft?.document.definition.name} ·{" "}
         {workspace.automationDraft?.base?.revision} ·{" "}
@@ -213,7 +297,11 @@ const Library = ({ refresh }: { refresh: () => Promise<Automation[]> }) => {
     </p>
   );
 };
-const mount = (canvas = false, library?: ReactNode) => {
+const mount = (
+  canvas = false,
+  library?: ReactNode,
+  suggestions: AutomationChanges[] = [suggestion]
+) => {
   const router = createMemoryRouter([
     {
       path: "*",
@@ -221,7 +309,7 @@ const mount = (canvas = false, library?: ReactNode) => {
         <WorkspaceProvider>
           {library}
           <ProposalControls />
-          <Harness canvas={canvas} />
+          <Harness canvas={canvas} suggestions={suggestions} />
         </WorkspaceProvider>
       ),
     },
@@ -246,12 +334,125 @@ const establishSavedControl = (action: string) => {
   return screen.getByRole("button", { name: "Discard changes" });
 };
 
+const context = () =>
+  JSON.parse(screen.getByTestId("context").textContent ?? "{}");
 describe("automation workspace", () => {
   beforeEach(stubFlowLayout);
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
     localStorage.clear();
+  });
+
+  it("reviews an insert and its dependent edit together from either card", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    vi.stubGlobal("fetch", () => Promise.resolve(json({ items: [] })));
+    mount(true, undefined, [insert, update]);
+    fireEvent.click(screen.getByText("Open saved"));
+    fireEvent.click(screen.getByText("Start turn"));
+    fireEvent.click(screen.getByText("Receive changes"));
+    await screen.findByRole("heading", {
+      name: "Add a wait · Extend the new wait",
+    });
+    const cards = screen.getAllByRole("button", { name: "Show in canvas" });
+    expect(cards).toHaveLength(2);
+    for (const card of cards) {
+      fireEvent.click(card);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Accept selected" }));
+    expect(screen.getAllByText("Accepted")).toHaveLength(2);
+    expect(JSON.parse(context().definition_json).steps).toStrictEqual([
+      { id: "wait", kind: "delay", duration_ms: 1000 },
+      { ...inserted, duration_ms: 3000 },
+    ]);
+  });
+
+  it("replaces a pending review when the next base hash is unrelated", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    vi.stubGlobal("fetch", () => Promise.resolve(json({ items: [] })));
+    mount(true, undefined, [insert, suggestion]);
+    fireEvent.click(screen.getByText("Open saved"));
+    fireEvent.click(screen.getByText("Start turn"));
+    fireEvent.click(screen.getByText("Receive changes"));
+    await screen.findByRole("heading", { name: suggestion.summary });
+    fireEvent.click(screen.getByRole("button", { name: "Accept selected" }));
+    expect(screen.getAllByText("Accepted")).toHaveLength(1);
+    expect(context().definition_json).toBe(suggestion.definition_json);
+  });
+
+  it("rebases streamed changes over edits, accepts a subset in one undo and rejects without changing the draft", async () => {
+    vi.stubGlobal("fetch", () => Promise.resolve(json({ items: [] })));
+    mount(true);
+    fireEvent.click(screen.getByText("Open saved"));
+    fireEvent.click(screen.getByText("Start turn"));
+    fireEvent.click(screen.getByText("Edit name"));
+    fireEvent.click(screen.getByText("Receive changes"));
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    const manual = raw.replace("Exact", "Manual");
+    const row = await screen.findByRole("button", {
+      name: "Wait: 1 second → 10 seconds",
+    });
+    fireEvent.click(row);
+    expect(context()).toMatchObject({
+      focus: ["step:wait"],
+      definition_json: manual,
+    });
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: /Include Automation settings/u })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Accept selected" }));
+    await waitFor(() =>
+      expect(context().definition_json).toBe(manual.replace("1000", "10000"))
+    );
+    expect(screen.getByText("Partly accepted")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(context().definition_json).toBe(manual);
+    fireEvent.click(screen.getByRole("button", { name: "Open in canvas" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+    screen.getByText("Rejected");
+    expect(context().definition_json).toBe(manual);
+  });
+
+  it("explains a blocked suggestion when an editor field is unfinished", () => {
+    mount();
+    fireEvent.click(screen.getByText("Open saved"));
+    fireEvent.click(screen.getByText("Start turn"));
+    fireEvent.click(screen.getByText("Invalidate"));
+    fireEvent.click(screen.getByText("Receive changes"));
+    expect(
+      screen.getByText(/Couldn’t apply · Fix the unfinished field/u)
+    ).toBeTruthy();
+  });
+
+  it("updates a pending preview when the draft changes and falls back to a proposal for a different revision", async () => {
+    vi.stubGlobal("fetch", () => Promise.resolve(json({ items: [] })));
+    mount(true);
+    fireEvent.click(screen.getByText("Open saved"));
+    fireEvent.click(screen.getByText("Start turn"));
+    fireEvent.click(screen.getByText("Receive changes"));
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    await expect(
+      screen.findByText(/name: Exact → Proposed/u)
+    ).resolves.toBeTruthy();
+    fireEvent.click(screen.getByText("Edit name"));
+    await expect(
+      screen.findByText(/name: Manual → Proposed/u)
+    ).resolves.toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+    fireEvent.click(screen.getByText("Open stale suggestion"));
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(context()).toMatchObject({
+      expected_revision: 2,
+      definition_json: suggestion.definition_json,
+    });
+    expect(
+      screen.queryByRole("button", { name: "Accept selected" })
+    ).toBeNull();
   });
 
   it("keeps a replacement proposal unsaved after editing and reverting its proposed value", async () => {

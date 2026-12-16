@@ -85,6 +85,7 @@ export const SuggestedChanges: Story = {
     },
   },
   play: async ({ canvas, userEvent, args }) => {
+    await expect(canvas.getByText("Waiting for review")).toBeVisible();
     await expect(
       canvas.getByText("2 proposed changes · Hallway light before dinner")
     ).toBeVisible();

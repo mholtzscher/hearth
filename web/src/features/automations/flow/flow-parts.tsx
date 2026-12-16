@@ -52,6 +52,7 @@ export type FlowNode = Node<
   FlowNodeData & {
     triggers?: readonly AutomationTrigger[];
     lanes?: ChoiceLane[];
+    mark?: "Changed" | "Added";
   }
 >;
 export type FlowEdge = Edge<{
@@ -353,7 +354,19 @@ const NodeCard = ({
         <Icon className="size-4" />
       </span>
       <div>
-        <p className="text-caption text-muted-foreground">{label}</p>
+        <p className="text-caption text-muted-foreground">
+          {label}
+          {data.mark && (
+            <strong
+              className={
+                data.mark === "Added" ? "text-success" : "text-violet-text"
+              }
+            >
+              {" "}
+              · {data.mark}
+            </strong>
+          )}
+        </p>
         {!(editor && look === "delay") && (
           <p
             className={cn(

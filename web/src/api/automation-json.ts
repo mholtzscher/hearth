@@ -640,18 +640,19 @@ export const editJsonSource = (
   const span = { start: 0, end: parent.length };
   let updated: string;
   if (typeof key === "number") {
-    const children = elements(parent, span).map((item) =>
-      parent.slice(item.start, item.end)
-    );
-    if (key < 0 || key >= children.length) {
+    const items = elements(parent, span);
+    const field = items[key];
+    if (!field) {
       throw new Error("The selected Step no longer exists.");
     }
     if (replacement === undefined) {
+      const children = items.map((item) => parent.slice(item.start, item.end));
       children.splice(key, 1);
+      updated = `[${children.join(",")}]`;
     } else {
-      children[key] = replacement;
+      updated =
+        parent.slice(0, field.start) + replacement + parent.slice(field.end);
     }
-    updated = `[${children.join(",")}]`;
   } else {
     const fields = members(parent, span);
     const field = fields.get(key);

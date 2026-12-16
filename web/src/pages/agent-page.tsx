@@ -220,7 +220,12 @@ const AgentPage = () => {
     requestAnimationFrame(() => canvas.current?.focus());
   };
   const select = (item: PresentedArtifact) => {
-    if (draft?.origin_artifact_id === item.artifact.artifact_id) {
+    if (
+      draft?.origin_artifact_id === item.artifact.artifact_id ||
+      workspace.automationDraft?.review?.artifactIds.includes(
+        item.artifact.artifact_id
+      )
+    ) {
       showCanvas();
     } else {
       workspace.selectArtifact(
