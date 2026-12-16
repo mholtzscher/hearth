@@ -271,9 +271,7 @@ export const AutomationEditHeader = ({
         {runs && (
           <AutomaticRunsSwitch
             runs={runs}
-            blocked={
-              (!runs.afterSave && unsaved) || invalid || saving
-            }
+            blocked={(!runs.afterSave && unsaved) || invalid || saving}
           />
         )}
         <span className="text-violet-text inline-flex items-center gap-1.5">
