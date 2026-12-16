@@ -1,14 +1,17 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 
-import { getBaseUrl, setBaseUrl } from "../../api/client";
+import { getBaseUrl, setBaseUrl, useBaseUrlVersion } from "../../api/client";
 import type { Automation } from "../../api/types";
 import {
   automationDocumentIssues,
   fromSavedAutomation,
   newAutomationDraft,
 } from "../automations/document";
+import type { DraftChange } from "../automations/draft-changes";
 import { draftChanges } from "../automations/draft-changes";
+import { cachedFlowFacts } from "../automations/flow/flow-facts";
 import { developmentNewAutomationPath } from "../automations/paths";
 import { SaveAutomationDialog } from "../automations/save-automation-dialog";
 import { draftContext, isUneditedGeneratedView } from "../dashboards/draft";
@@ -68,25 +71,28 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     proceed,
     stay,
   } = useNavigationGuard(draft?.dirty, editorValid, saving);
+  const client = useQueryClient();
+  const backend = useBaseUrlVersion();
   const [confirmation, setConfirmation] = useState<{
     resolve: (saved: boolean) => void;
+    changes: DraftChange[];
   }>();
-  const changes = useMemo(
-    () =>
-      automationDraft?.base && automationDraft.dirty
-        ? draftChanges(automationDraft.original, automationDraft.document).rows
-        : [],
-    [automationDraft]
-  );
   const save = useCallback(
     (asNew = false) => {
       if (!draft || !editorValid || saving || confirmation) {
         return Promise.resolve(false);
       }
-      if (!asNew && changes.length) {
-        const { promise, resolve } = Promise.withResolvers<boolean>();
-        setConfirmation({ resolve });
-        return promise;
+      if (!asNew && automationDraft?.base && automationDraft.dirty) {
+        const { rows: changes } = draftChanges(
+          automationDraft.original,
+          automationDraft.document,
+          cachedFlowFacts(client, backend)
+        );
+        if (changes.length) {
+          const { promise, resolve } = Promise.withResolvers<boolean>();
+          setConfirmation({ resolve, changes });
+          return promise;
+        }
       }
       const navigateAfterSave = isAutomationDraft(draft)
         ? navigateAfterAutomationSave
@@ -95,7 +101,9 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     },
     [
       draft,
-      changes,
+      automationDraft,
+      backend,
+      client,
       confirmation,
       saving,
       editorValid,
@@ -254,7 +262,7 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
       {confirmation && automationDraft && (
         <SaveAutomationDialog
           name={automationDraft.original.definition.name}
-          changes={changes}
+          changes={confirmation.changes}
           onClose={() => {
             setConfirmation(undefined);
             confirmation.resolve(false);

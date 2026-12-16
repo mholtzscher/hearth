@@ -983,7 +983,10 @@ differences from the saved definition, whoever made them. Every node of a
 new Automation is new. Undo, Cancel and Save update these marks.
 
 Before replacing an Automation, **Save** lists added, changed and removed
-nodes by name, with the path where useful. Offer **Save** and **Keep editing**.
+nodes in flow order. Pair a green **+**, violet **~** or red **−** with a
+screen-reader label. Show the path and card summary, comparing old → new
+or naming the changed field. Wrap on phones; give truncated desktop rows
+a full title. Offer **Save** and **Keep editing**.
 Creating an Automation or saving a copy skips this confirmation.
 
 ### Automation page

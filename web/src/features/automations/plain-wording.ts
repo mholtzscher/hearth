@@ -626,7 +626,7 @@ const heldDetail = (
 };
 
 /** Keep exact references for rich read views; inline the criteria on the flow. */
-type Fallback = "reference" | "inline";
+type Fallback = "reference" | "inline" | "names";
 
 export const describeTrigger = (
   facts: PlainFacts,
@@ -639,9 +639,9 @@ export const describeTrigger = (
       if (schedule !== undefined) {
         return { phrase: [schedule] };
       }
-      return fallback === "inline"
-        ? expressionDescription(trigger.expression)
-        : undefined;
+      return fallback === "reference"
+        ? undefined
+        : expressionDescription(trigger.expression);
     }
     case "entity_event": {
       return {
@@ -729,6 +729,11 @@ const groupPhrase = (kind: "all" | "any", children: Phrase[]): Phrase => {
   ];
 };
 
+const missingTrigger = (ids: string[], fallback: Fallback) =>
+  fallback === "names"
+    ? "started by an unavailable trigger"
+    : `started by ${ids.join(" or ")}`;
+
 export const describeCondition = (
   facts: PlainFacts,
   condition: AutomationBranchCondition,
@@ -771,7 +776,7 @@ export const describeCondition = (
       if (indices.includes(-1)) {
         return fallback === "reference"
           ? exact
-          : { phrase: [`started by ${condition.trigger_ids.join(" or ")}`] };
+          : { phrase: [missingTrigger(condition.trigger_ids, fallback)] };
       }
       const phrases = indices.map((index): Phrase => {
         const trigger = triggers[index];
@@ -980,6 +985,19 @@ const commandRules: Record<string, CommandRule> = {
   ),
 };
 
+export const commandDescription = (
+  entity: Entity | undefined,
+  { operation, parameters }: AutomationCommandStep
+) => {
+  const rule = entity && commandRules[`${entity.type} ${operation}`];
+  return entity &&
+    parameters &&
+    rule &&
+    getOperationParametersSchema(entity.type, operation)
+    ? rule(parameters, entity)
+    : undefined;
+};
+
 /** An unrecognised command has a card label but no household sentence. */
 export const describeCommand = (
   facts: PlainFacts,
@@ -990,14 +1008,7 @@ export const describeCommand = (
   if (parameters && Object.values(parameters).some(unsafeNumber)) {
     return { detail: `${operation} · ${exactValue}` };
   }
-  const rule = entity && commandRules[`${entity.type} ${operation}`];
-  const command =
-    entity &&
-    parameters &&
-    rule &&
-    getOperationParametersSchema(entity.type, operation)
-      ? rule(parameters, entity)
-      : undefined;
+  const command = commandDescription(entity, step);
   if (!command) {
     const label = entity ? operation : `Unknown entity · ${operation}`;
     return {

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 
+import { fixtureEntity } from "../../../.storybook/fixtures";
 import { readAutomationDocument } from "./document";
 import { draftChanges } from "./draft-changes";
 import { graphStartId } from "./graph/graph-model";
@@ -43,14 +44,77 @@ describe("draft changes", () => {
     );
     const diff = draftChanges(base, next);
     expect(diff.rows.map((row) => row.label)).toStrictEqual([
-      "Changed: Automatic Runs",
-      "Changed: Path 1",
-      "Added: Wait (Otherwise)",
-      "Removed: Trigger",
+      "Trigger · Every day at 10:30 PM",
+      "Automatic Runs · Off → On",
+      "Path 1 · true → false",
+      "Wait (Otherwise) · 1 second",
     ]);
     expect(diff.marks.get(graphStartId)).toBe("Changed");
     expect(diff.branches.get("branch:choose/path")).toBe("Changed");
     expect(diff.marks.get("extra")).toBe("Added");
+  });
+
+  it("interleaves removed steps with edits, using household names and hidden field labels", () => {
+    const message = {
+      id: "note",
+      kind: "notification",
+      title: "Home",
+      message: "Closed",
+      destination_id: "ndst_019a5b00-0000-7000-8000-000000000001",
+    };
+    const light = {
+      id: "dim",
+      kind: "command",
+      entity_id: "private-light",
+      operation: "set",
+      parameters: { value: 40 },
+    };
+    const saved = readAutomationDocument(
+      JSON.stringify({ ...definition, steps: [light, wait, message] })
+    );
+    const current = readAutomationDocument(
+      JSON.stringify({
+        ...definition,
+        name: "Evening",
+        triggers: [{ ...definition.triggers[0], expression: "0 23 * * *" }],
+        steps: [
+          { ...light, parameters: { value: 25 } },
+          { ...message, title: "Away" },
+          { ...message, id: "new" },
+        ],
+      })
+    );
+    const facts = {
+      entities: [
+        fixtureEntity(1, {
+          id: "private-light",
+          name: "Living room color light",
+          type: "hearth.brightness/v1",
+        }),
+      ],
+      devices: [],
+      destinations: [],
+      automations: [],
+      automationsLoaded: true,
+    };
+    expect(
+      draftChanges(saved, current, facts).rows.map(({ kind, label }) => [
+        kind,
+        label,
+      ])
+    ).toStrictEqual([
+      ["Changed", "When · Every day at 10:30 PM → Every day at 11:00 PM"],
+      ["Changed", "Name · Lights → Evening"],
+      ["Changed", "Brightness (Living room color light) · 40% → 25%"],
+      ["Removed", "Wait · 1 second"],
+      ["Changed", "Message · title changed"],
+      ["Added", 'Message · "Closed"'],
+    ]);
+    expect(
+      draftChanges(saved, current)
+        .rows.map((row) => row.label)
+        .join(" ")
+    ).not.toContain("private-");
   });
 
   it("marks the whole new flow and clears marks against a saved baseline", () => {

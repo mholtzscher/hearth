@@ -11,9 +11,34 @@ const meta = {
   args: {
     name: "Hallway light at dusk",
     changes: [
-      { key: "step:message", label: "Added: Message (Otherwise)" },
-      { key: "step:wait", label: "Changed: Wait" },
-      { key: "trigger:dusk", label: "Removed: Trigger" },
+      {
+        key: "trigger:morning",
+        kind: "Removed",
+        label: "Trigger · Every day at 7:00 AM",
+      },
+      {
+        key: "trigger:night",
+        kind: "Changed",
+        label: "When · Every day at 10:30 PM → Every day at 11:00 PM",
+      },
+      { key: "enabled", kind: "Changed", label: "Automatic Runs · Off → On" },
+      {
+        key: "step:light",
+        kind: "Changed",
+        label: "Brightness (Living room color light) · 40% → 25%",
+      },
+      {
+        key: "step:wait",
+        kind: "Changed",
+        label: "Wait · 10 minutes → 5 minutes",
+      },
+      { key: "step:notice", kind: "Changed", label: "Message · title changed" },
+      {
+        key: "step:message",
+        kind: "Added",
+        label:
+          'Message (Otherwise) · "The garage door is closed for the night."',
+      },
     ],
     onSave: fn(),
     onClose: fn(),
@@ -25,9 +50,17 @@ export const Desktop: Story = {
   play: async ({ canvas }) => {
     await expect(
       await canvas.findByRole("alertdialog", {
-        name: "Save 3 changes to Hallway light at dusk?",
+        name: "Save 7 changes to Hallway light at dusk?",
       })
     ).toBeVisible();
+    const rows = canvas.getAllByRole("listitem");
+    await expect(rows[0]).toHaveTextContent(
+      "−Removed: Trigger · Every day at 7:00 AM"
+    );
+    await expect(rows[5]).toHaveTextContent(
+      "~Changed: Message · title changed"
+    );
+    await expect(rows[6]).toHaveTextContent("+Added: Message (Otherwise)");
   },
 };
 export const Phone: Story = {

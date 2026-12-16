@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import type { UseQueryResult } from "@tanstack/react-query";
+import type { QueryClient, UseQueryResult } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { useBaseUrlVersion } from "../../../api/client";
@@ -101,6 +101,31 @@ export const commandStart = (
     }
   }
   return undefined;
+};
+
+/** Read the graph's existing names when Save opens, without starting new requests. */
+export const cachedFlowFacts = (
+  client: QueryClient,
+  backend: number
+): FlowFacts => {
+  const automations = client.getQueryData(
+    allAutomationsOptions(backend).queryKey
+  );
+  return {
+    entities:
+      client.getQueryData(allEntitiesOptions(backend).queryKey)?.items ?? [],
+    devices:
+      client.getQueryData(allDevicesOptions(backend).queryKey)?.items ?? [],
+    destinations:
+      client.getQueryData(allNotificationDestinationsOptions(backend).queryKey)
+        ?.items ?? [],
+    automations:
+      automations?.items?.map(({ id, definition }) => ({
+        id,
+        name: definition.name,
+      })) ?? [],
+    automationsLoaded: Boolean(automations),
+  };
 };
 
 /** An Entity a Command can target: one with at least one Operation. */

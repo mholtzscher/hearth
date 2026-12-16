@@ -5,6 +5,8 @@ import {
 } from "../../components/decision-dialog";
 import type { DraftChange } from "./draft-changes";
 
+const marker = { Added: "+", Changed: "~", Removed: "−" };
+
 export const SaveAutomationDialog = ({
   name,
   changes,
@@ -20,9 +22,27 @@ export const SaveAutomationDialog = ({
     title={`Save ${changes.length} ${changes.length === 1 ? "change" : "changes"} to ${name}?`}
     onClose={onClose}
   >
-    <ul className="text-foreground my-4 grid max-h-[45dvh] gap-2 overflow-y-auto [overflow-wrap:anywhere]">
-      {changes.map(({ key, label }) => (
-        <li key={key}>{label}</li>
+    <ul className="text-label my-4 grid max-h-[min(45dvh,16rem)] gap-2 overflow-y-auto">
+      {changes.map(({ key, kind, label }) => (
+        <li
+          key={key}
+          data-change={kind}
+          className="data-[change=Added]:text-success data-[change=Changed]:text-violet-text data-[change=Removed]:text-destructive flex min-w-0 gap-2"
+        >
+          <span
+            aria-hidden="true"
+            className="w-4 shrink-0 text-center font-mono font-bold"
+          >
+            {marker[kind]}
+          </span>
+          <span className="sr-only">{kind}: </span>
+          <span
+            title={label}
+            className="min-w-0 [overflow-wrap:anywhere] sm:truncate"
+          >
+            {label}
+          </span>
+        </li>
       ))}
     </ul>
     <div className="flex flex-wrap justify-end gap-2">
