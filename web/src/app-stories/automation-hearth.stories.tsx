@@ -235,30 +235,6 @@ export const ApplyFromView: ApplicationStory = {
     ).toBeEnabled();
   },
 };
-export const AskFromStep: ApplicationStory = {
-  play: async (context) => {
-    const { canvas, canvasElement, userEvent } = context;
-    const sent = suggestWait(context);
-    await userEvent.click(await canvas.findByRole("button", { name: "Edit" }));
-    await placed(canvasElement);
-    await userEvent.click(node(canvasElement, "lamp-on"));
-    const field = await within(canvasElement.ownerDocument.body).findByRole(
-      "textbox",
-      { name: "Ask Hearth about this" }
-    );
-    await userEvent.type(field, "Shorten this wait{Enter}");
-    await waitFor(() =>
-      expect(canvas.getByText("Applied to the draft")).toBeVisible()
-    );
-    await expect(sent()).toMatchObject({
-      text: "Shorten this wait",
-      automation_context: {
-        automation_id: hallwayAutomationId,
-        focus: ["step:lamp-on"],
-      },
-    });
-  },
-};
 export const PhoneChat: ApplicationStory = {
   globals: { viewport: { value: "phone", isRotated: false } },
   beforeEach: ({ msw }) => {

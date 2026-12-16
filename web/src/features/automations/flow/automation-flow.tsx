@@ -83,7 +83,6 @@ export type FlowMode = "view" | "edit";
 export type FlowVariant = "panel" | "preview";
 
 interface DraftProps {
-  onAsk?: (text: string, focus: string) => void;
   saved?: AutomationDocument | null;
   suggestionPast?: AutomationDocument[];
   onFocusTarget?: (target?: string) => void;
@@ -575,7 +574,6 @@ const FlowCanvas = ({
   saved,
   suggestionPast,
   onFocusTarget,
-  onAsk,
   onChange,
   onValidityChange,
   facts,
@@ -837,8 +835,6 @@ const FlowCanvas = ({
                         focusPanel();
                       }
                     }}
-                    onAsk={onAsk}
-                    askDisabled={held}
                     onBranchFocus={(target) =>
                       setDetailFocus({ id: panel.id, target })
                     }
@@ -994,7 +990,6 @@ export const AutomationFlow = ({
   saved,
   suggestionPast,
   onFocusTarget,
-  onAsk,
 }: AutomationFlowProps) => {
   const headingId = useId();
   const [localActions, setLocalActions] = useState<HTMLDivElement | null>(null);
@@ -1064,7 +1059,6 @@ export const AutomationFlow = ({
               saved={saved}
               suggestionPast={suggestionPast}
               onFocusTarget={onFocusTarget}
-              onAsk={onAsk}
               variant={variant}
               editable={editable}
               onChange={onChange}

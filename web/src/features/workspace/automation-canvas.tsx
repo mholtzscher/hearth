@@ -350,7 +350,6 @@ export const AutomationDraftEditor = ({
   settingsHost,
   editor,
   onEditStep,
-  onAsk,
   className = "h-[min(78dvh,960px)]",
   headingLevel,
 }: {
@@ -359,7 +358,6 @@ export const AutomationDraftEditor = ({
   /** The flow's own heading level under the host's headings. */
   headingLevel?: 2 | 3 | 4;
   /** A save problem's Step was chosen; the host shows the editor. */
-  onAsk?: (text: string, focus: string) => void;
   onEditStep?: () => void;
   className?: string;
 }) => {
@@ -394,7 +392,6 @@ export const AutomationDraftEditor = ({
           saved={draft.base ? draft.original : null}
           suggestionPast={draft.suggestionPast}
           onFocusTarget={workspace.handleFocusTarget}
-          onAsk={onAsk}
           variant="panel"
           mode={editor ? "edit" : "view"}
           frozen={saving}

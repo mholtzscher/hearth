@@ -336,16 +336,17 @@ describe("Automation page", () => {
       return card;
     });
     fireEvent.click(step);
+    fireEvent.click(screen.getByRole("button", { name: "Ask Hearth" }));
     const field = await screen.findByRole("textbox", {
-      name: "Ask Hearth about this",
+      name: "Ask Hearth",
     });
     expect(
       createAgent()
         .snapshot()
         .map((entry) => entry.label)
-    ).toContain("Ask Hearth about this");
+    ).toContain("Ask Hearth");
     fireEvent.input(field, { target: { value: "Why wait?" } });
-    fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await screen.findByRole("button", { name: "Retry message" });
     expect(requestsFor(requests, "POST", conversations)).toHaveLength(1);
     expect(

@@ -1004,9 +1004,9 @@ and either History or Hearth opens beside it on request.
   It resumes the most recent conversation for this Automation. **New conversation**
   starts fresh on the first send. A link opens the full conversation. Phones use
   **Chat / Editor** in the top bar so the flow keeps its height.
-- Sending opens the editor in place and includes the current draft and selection.
-  **Ask Hearth about this…** in a card or settings panel sends that part as the
-  focus. Opening a suggestion shows the draft, switching to Editor on phones.
+- Sending from the Hearth panel opens the editor in place and includes the
+  current draft and selection automatically. Opening a suggestion shows the
+  draft, switching to Editor on phones.
   Suggestions edit the draft immediately. Only the person pressing **Save** saves it.
 - Save problems appear above the flow. A diagnostic can focus its Step; a
   conflict offers **Reload saved version** and **Save as new**.

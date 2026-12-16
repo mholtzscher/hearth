@@ -298,10 +298,6 @@ const useChatPanel = (closeHistory?: () => void) => {
     }
     requestAnimationFrame(() => graph.current?.focus());
   };
-  const ask = (text: string, focus: string) => {
-    setQuestion({ text, focus });
-    show(true);
-  };
   return {
     creation: {
       chatOpen: !!visible,
@@ -321,7 +317,6 @@ const useChatPanel = (closeHistory?: () => void) => {
       graph.current = element;
     },
     visible: !!visible,
-    handleAsk: ask,
     handleToggle: () => show(!visible),
     close: () => {
       if (visible) {
@@ -798,7 +793,6 @@ const AutomationPageContent = ({
       {editing ? (
         <AutomationDraftEditor
           settingsHost={settings}
-          onAsk={(text, focus) => chat.handleAsk(text, focus)}
           editor
           headingLevel={2}
           className={canvasHeight}
@@ -925,7 +919,6 @@ const NewAutomationPage = () => {
             editor
             headingLevel={2}
             className={canvasHeight}
-            onAsk={(text, focus) => chat.handleAsk(text, focus)}
           />
         </div>
         {chat.panel(true)}

@@ -17,7 +17,6 @@ import { automationPath, newAutomationPath } from "./paths";
 
 export interface PanelQuestion {
   text: string;
-  focus?: string;
   answer?: QuestionAnswer;
 }
 interface PanelProps {
@@ -128,7 +127,7 @@ const PanelSession = ({
       });
     }
   };
-  // A node may open a closed chat, and the first prompt may open the editor.
+  // The first prompt may open the editor.
   // Send only after both the history and the selected draft are ready.
   useEffect(() => {
     if (
@@ -144,9 +143,7 @@ const PanelSession = ({
     }
     setQuestion(null);
     void session.send(question.text, {
-      context: question.focus
-        ? { ...automationContext, focus: [question.focus] }
-        : automationContext,
+      context: automationContext,
       answer: question.answer,
       draftVersion,
       onCreated: setId,
