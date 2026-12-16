@@ -6,16 +6,24 @@ import type {
   AutomationSetVariablesStep,
 } from "../../../api/types";
 import { Button } from "../../../components/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  DialogDescription,
+} from "../../../components/dialog";
+import { entityLabelText } from "../automation-read";
 import type { Context } from "../condition-editor";
 import {
   documentValue,
   newDocumentID,
   readAutomationDocument,
 } from "../document";
-import { DevicePick } from "../reading-fields";
 import { hasReadings, readingsFor } from "../reading-values";
 import { replaceAt, setField } from "./flow-edits";
 import { Field, LazyInput, StepSelect } from "./flow-fields";
+import type { InsertPoint } from "./flow-model";
+import { useFlowWords } from "./flow-parts";
 import type { Commit } from "./use-flow-history";
 
 interface Fields<Step> {
@@ -23,6 +31,76 @@ interface Fields<Step> {
   path: JsonPath;
   step: Step;
 }
+
+const ReadDevice = ({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (id: string) => void;
+}) => {
+  const { facts } = useFlowWords();
+  const devices = new Map(
+    facts.devices.map((device) => [device.id, device.name])
+  );
+  const options = facts.entities.filter(hasReadings).map((entity) => ({
+    value: entity.id,
+    label: entityLabelText(entity.name, devices.get(entity.device_id)),
+  }));
+  const counts = new Map<string, number>();
+  for (const option of options) {
+    counts.set(option.label, (counts.get(option.label) ?? 0) + 1);
+  }
+  return (
+    <StepSelect
+      label="Device"
+      value={value}
+      fallback={value || "Choose a device"}
+      options={options.map((option) =>
+        (counts.get(option.label) ?? 0) > 1
+          ? { ...option, label: `${option.label} · ${option.value}` }
+          : option
+      )}
+      onChange={onChange}
+    />
+  );
+};
+
+export const ReadDeviceDialog = ({
+  at,
+  close,
+  choose,
+}: {
+  close: () => void;
+  at?: InsertPoint;
+  choose: (at: InsertPoint, id: string) => void;
+}) =>
+  at && (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) {
+          close();
+        }
+      }}
+    >
+      <DialogContent>
+        <DialogTitle>Read state</DialogTitle>
+        <DialogDescription>Choose a device to add this step.</DialogDescription>
+        <ReadDevice
+          value=""
+          onChange={(id) => {
+            if (id) {
+              choose(at, id);
+            }
+          }}
+        />
+        <Button variant="ghost" onClick={close}>
+          Cancel
+        </Button>
+      </DialogContent>
+    </Dialog>
+  );
 
 export const ReadStateFields = ({
   ctx,
@@ -46,14 +124,12 @@ export const ReadStateFields = ({
     });
   return (
     <>
-      <DevicePick
-        ctx={ctx}
-        entityId={step.entity_id}
-        entities={entities.filter(hasReadings)}
-        change={(entity) =>
+      <ReadDevice
+        value={step.entity_id}
+        onChange={(id) =>
           ctx.commit((doc) =>
             setField(
-              setField(doc, [...path, "entity_id"], entity.id),
+              setField(doc, [...path, "entity_id"], id),
               [...path, "value_pointer"],
               ""
             )

@@ -55,6 +55,7 @@ export const conditionStart = (entities: readonly Entity[]): ConditionStart => {
 
 /** Steps are available once the household can supply valid starting values. */
 export type EditContext = ConditionStart & {
+  readEntityId?: string;
   /** The Command a new Action starts with; absent when none can start valid. */
   command?: CommandStart;
   /** A destination a new Notification uses. */
@@ -121,8 +122,8 @@ const newStep = (
       return {
         id: freshId(document, "read", taken),
         kind,
-        entity_id: needed(ctx.entityId, "devices with readings"),
-        value_pointer: ctx.comparison?.value_pointer ?? "",
+        entity_id: needed(ctx.readEntityId, "devices with readings"),
+        value_pointer: "",
       };
     }
     case "set_variables": {

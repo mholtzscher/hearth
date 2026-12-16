@@ -23,6 +23,7 @@ const entity = (id: string, type: string) =>
 const lamp = entity("ent_lamp", "power");
 const sensor = entity("ent_temperature", "temperature");
 const ctx: EditContext = {
+  readEntityId: lamp.id,
   ...conditionStart([sensor, lamp]),
   command: {
     entityId: "ent_lamp",

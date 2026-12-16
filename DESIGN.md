@@ -865,7 +865,8 @@ it was.
   Condition editor on checks (a Choose's choices move up and down,
   because the first that matches runs), fields for Actions, Waits, Messages
   and Run automation, plus Read state, Set variables and Function arguments.
-  Read state offers the whole State or a known reading, an optional age limit
+  Adding Read state asks for a Device before inserting the Step. The picker
+  pairs each Entity with its Device name. Read state offers the whole State or a known reading, an optional age limit
   and a fallback. Variables pair names with JSON values or expressions. A
   Function keeps its Adapter, key and fingerprint while its arguments change.
   Each Step offers Move up and Move down, Delete and **Edit as JSON**.
@@ -1042,7 +1043,7 @@ and either History or Hearth opens beside it on request.
   automatic Runs immediately against the saved revision. A clean editor
   adopts that revision. Save or cancel edits first when the draft has changes;
   the switch also waits for invalid fields to be corrected.
-  A new draft has no switch until saved.
+  On new drafts, **Turn on after saving** changes only the draft. Duplicate starts Off.
   The switch shows the requested state with a pending line until Core answers,
   returns to the observed state on failure, and a revision conflict reloads and
   says it changed elsewhere.

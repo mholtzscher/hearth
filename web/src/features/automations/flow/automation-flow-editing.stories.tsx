@@ -657,3 +657,40 @@ export const MultilineMessage: Story = {
     );
   },
 };
+
+export const AddReadState: Story = {
+  play: async ({ canvas, canvasElement, args }) => {
+    await placed(canvasElement);
+    const body = within(canvasElement.ownerDocument.body);
+    const open = async () => {
+      const [plus] = await canvas.findAllByRole("button", {
+        name: "Add a Step here",
+      });
+      await userEvent.click(plus);
+      const read = await body.findByRole("menuitem", { name: /^Read state/u });
+      await waitFor(() =>
+        expect(read).not.toHaveAttribute("aria-disabled", "true")
+      );
+      await userEvent.click(read);
+      return body.findByRole("dialog", { name: "Read state" });
+    };
+    const first = await open();
+    await userEvent.click(
+      within(first).getByRole("button", { name: "Cancel" })
+    );
+    await expect(args.onChange).not.toHaveBeenCalled();
+    const dialog = await open();
+    const device = within(dialog).getByRole("combobox", { name: "Device" });
+    await expect(device).toHaveTextContent("Choose a device");
+    await userEvent.click(device);
+    await userEvent.click(
+      await body.findByRole("option", {
+        name: "Garage door (Garage door opener)",
+      })
+    );
+    await expect(
+      await canvas.findByRole("combobox", { name: "Device" })
+    ).toHaveTextContent("Garage door (Garage door opener)");
+    await expect(args.onChange).toHaveBeenCalledTimes(1);
+  },
+};

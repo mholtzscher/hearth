@@ -175,9 +175,10 @@ export const DuplicateBeforeSaving: ApplicationStory = {
     const name = "Copy of Hallway light at dusk";
     await canvas.findByRole("heading", { level: 1, name });
     await expect(pathOf({ loaded })).toBe("/automations/new");
-    await expect(
-      canvas.queryByRole("switch", { name: "Automatic Runs" })
-    ).toBeNull();
+    const afterSave = canvas.getByRole("switch", {
+      name: "Turn on after saving",
+    });
+    await expect(afterSave).not.toBeChecked();
     await userEvent.click(
       await canvas.findByRole("button", { name: "Automation settings" })
     );

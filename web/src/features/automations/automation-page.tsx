@@ -69,6 +69,7 @@ import {
   useEntityLabels,
 } from "./automation-requests";
 import { AutomationRunHistory } from "./automation-run-history";
+import { editAutomationDocument } from "./document";
 import { LazyAutomationFlow } from "./flow/lazy-automation-flow";
 import { automationsPath } from "./paths";
 import { useRunHistory } from "./use-run-history";
@@ -395,7 +396,24 @@ const EditingHeader = ({
   }, [saved, draft.dirty, closeDraft]);
   return (
     <AutomationEditHeader
-      runs={runs}
+      runs={
+        draft.mode === "create"
+          ? {
+              afterSave: true,
+              enabled: draft.document.definition.enabled,
+              toggling: false,
+              line: undefined,
+              onToggle: (enabled) =>
+                workspace.editAutomation(
+                  editAutomationDocument(
+                    draft.document,
+                    ["enabled"],
+                    JSON.stringify(enabled)
+                  )
+                ),
+            }
+          : runs
+      }
       settings={settings}
       name={draft.document.definition.name}
       unsaved={unsaved}

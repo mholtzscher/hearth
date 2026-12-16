@@ -107,6 +107,7 @@ const StatusLine = ({
 );
 
 export interface AutomaticRuns {
+  afterSave?: boolean;
   enabled: boolean;
   toggling: boolean;
   onToggle: (enabled: boolean) => void;
@@ -122,17 +123,21 @@ const AutomaticRunsSwitch = ({
 }) => (
   <span
     className="text-muted-foreground inline-flex items-center gap-2"
-    title={blocked ? "Save or cancel your changes first" : "Automatic Runs"}
+    title={blocked ? "Save or cancel your changes first" : undefined}
   >
     <Switch
-      aria-label="Automatic Runs"
+      aria-label={runs.afterSave ? "Turn on after saving" : "Automatic Runs"}
       checked={runs.enabled}
       disabled={runs.toggling || blocked}
       onCheckedChange={(enabled) => runs.onToggle(enabled)}
     />
-    <span>
-      {runs.enabled ? "On · runs by itself" : "Off · runs only by hand"}
-    </span>
+    {runs.afterSave ? (
+      <span>Turn on after saving</span>
+    ) : (
+      <span>
+        {runs.enabled ? "On · runs by itself" : "Off · runs only by hand"}
+      </span>
+    )}
   </span>
 );
 
@@ -268,7 +273,9 @@ export const AutomationEditHeader = ({
         {runs && (
           <AutomaticRunsSwitch
             runs={runs}
-            blocked={unsaved || invalid || saving}
+            blocked={
+              (!runs.afterSave && unsaved) || invalid || saving
+            }
           />
         )}
         <span className="text-violet-text inline-flex items-center gap-1.5">
