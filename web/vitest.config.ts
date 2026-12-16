@@ -38,9 +38,8 @@ const storybookProject = (test: {
 
 // Each application story runs the whole app with streamed replies and animated
 // layout, so the command-line run takes the files in `src/app-stories/` one at
-// a time. Storybook's own test runner (its UI and MCP test tools) names its
-// project after the config directory and accepts only one, so it gets a single
-// project; it usually runs a focused selection.
+// a time. Storybook's UI runner accepts only one project, named after the
+// config directory.
 const storybookProjects =
   process.env.VITEST_STORYBOOK === "true"
     ? [storybookProject({ name: "storybook" })]
