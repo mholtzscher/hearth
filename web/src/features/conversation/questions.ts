@@ -52,10 +52,6 @@ export const shownQuestion = (call: Activity): Question | null => {
   }
 };
 
-/** Optimistic user items carry this prefix until history replaces them. */
-const isPendingUser = (item: ConversationItem) =>
-  item.id.startsWith("pending-user-");
-
 /**
  * Each shown Question's state, keyed by activity key. The first user message
  * after a Question decides it: a pick for this call answers it, anything else
@@ -78,7 +74,7 @@ export const questionStates = (
       let state: QuestionState = "open";
       let selected: string[] = [];
       if (next?.answer?.call_id === call.id) {
-        state = isPendingUser(next) ? "sending" : "answered";
+        state = next.pending ? "sending" : "answered";
         ({ selected } = next.answer);
       } else if (next) {
         state = "passed";

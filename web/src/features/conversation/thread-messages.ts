@@ -13,7 +13,7 @@ export const conversationItems = ({
   queued: ConversationItem | null;
 }): ConversationItem[] => [
   ...items,
-  ...(optimistic ? [optimistic] : []),
+  ...(optimistic ? [{ ...optimistic, pending: !live?.started }] : []),
   ...(live
     ? [
         {

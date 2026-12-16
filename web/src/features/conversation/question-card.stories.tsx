@@ -165,7 +165,7 @@ const findCard = async (canvasElement: HTMLElement) => {
 
 export const PickOne: Story = {
   parameters: { conversation: { history: askedHistory(single) } },
-  play: async ({ canvasElement, userEvent }) => {
+  play: async ({ canvasElement, userEvent, loaded }) => {
     const card = await findCard(canvasElement);
     const scope = within(card);
     await expect(
@@ -202,6 +202,17 @@ export const PickOne: Story = {
     const chosen = card.querySelector("[data-chosen]");
     await expect(chosen).toHaveTextContent("Lamps only");
     await expect(chosen).toHaveTextContent("(your answer)");
+
+    loaded.conversation.apply([{ type: "turn.started" }]);
+    await waitFor(() =>
+      expect(
+        canvasElement.querySelector("[data-slot=question-card]")
+      ).toHaveAttribute("data-state", "answered")
+    );
+    const folded = within(await findCard(canvasElement));
+    await expect(
+      folded.getByRole("button", { name: /Lamps only/u })
+    ).toHaveAttribute("aria-expanded", "false");
   },
 };
 
