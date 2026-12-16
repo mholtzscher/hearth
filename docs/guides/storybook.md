@@ -85,8 +85,14 @@ workflow below for component verification.
    when a component is not documented yet.
 3. Get the server's story-authoring instructions. Add or update colocated
    `*.stories.tsx` files with typed args and one clearly named use case per story.
-4. Use the test tool for affected stories. Fix render, interaction, and
-   accessibility failures rather than suppressing them.
+4. Run `mise run --skip-deps storybook-test -- <story-file>` for affected stories.
+   Pass a path relative to `web/`, such as `src/components/button.stories.tsx`.
+   Vitest matches substrings, so `table.stories.tsx` also matches
+   `facts-table.stories.tsx`. The `hearth-storybook` server disables test tools
+   because they leave a Vitest watch process and Chromium running after tests
+   finish. Fix render, interaction, and accessibility failures rather than
+   suppressing them. Fix semantic accessibility issues directly. Ask before
+   making visual or design changes.
 5. Open direct story previews in a real browser using the printed `Local:` URL.
    Do not assume 6006; linked worktrees use a different port. Check desktop and
    phone widths, keyboard interaction, focus, overlays, and the relevant

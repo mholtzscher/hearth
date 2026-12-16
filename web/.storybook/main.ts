@@ -9,7 +9,11 @@ const config: StorybookConfig = {
     "@storybook/addon-vitest",
     "@storybook/addon-a11y",
     "@storybook/addon-docs",
-    "@storybook/addon-mcp",
+    {
+      name: "@storybook/addon-mcp",
+      // MCP test runs leave Vitest watching and Chromium running.
+      options: { toolsets: { test: false } },
+    },
     "msw-storybook-addon",
   ],
   framework: {
