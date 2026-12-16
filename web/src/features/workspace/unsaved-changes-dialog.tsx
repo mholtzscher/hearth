@@ -95,9 +95,7 @@ export const UnsavedChangesDialog = ({
             }
           }}
         >
-          {automationDraft?.document.definition.enabled
-            ? "Save and enable"
-            : "Save"}
+          Save
         </Button>
       </div>
     </DecisionDialog>

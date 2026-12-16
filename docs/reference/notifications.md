@@ -224,9 +224,10 @@ value failure has neither an attempt ID nor provider outcome. A reserved link ma
 never have admitted a send.
 Startup interruption records `core_restarted` without inventing provider evidence.
 
-The browser renders notification definitions and immutable Run evidence read-only.
-Enablement replacement preserves the complete definition, including nested leaves;
-notification authoring remains API/MCP-only. Attempt links open independent
+On the Automation page, add a **Message** Step to choose a destination and
+edit the title and message. Existing expression fields show their source;
+**Edit as JSON** can switch between literal and expression forms. Save the
+draft to apply changes. Run evidence is read-only. Attempt links open independent
 notification history. A missing/pruned attempt returns 404 and does **not** turn
 a retained accepted Step into a failure. Unknown means submission may have
 occurred, not proof of non-delivery. Provider setup is documented in the

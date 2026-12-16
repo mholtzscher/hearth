@@ -5,7 +5,6 @@ import type { JsonPath } from "../../../api/automation-json";
 import type { AutomationStep } from "../../../api/types";
 import { Button } from "../../../components/button";
 import { usePhoneLayout } from "../../../components/details-surface";
-import { Switch } from "../../../components/switch";
 import { useHouseholdTime } from "../../household/household-settings";
 import type { ReadReferences } from "../automation-read";
 import { Condition } from "../condition-editor";
@@ -16,6 +15,11 @@ import { graphAdmissionId } from "../graph/graph-model";
 import { RunDetails } from "../graph/run-details";
 import { TriggerEditor } from "../trigger-editor";
 import { CommandFields } from "./command-fields";
+import {
+  FunctionFields,
+  ReadStateFields,
+  VariableFields,
+} from "./data-step-fields";
 import {
   addOnlyIf,
   addSide,
@@ -195,16 +199,15 @@ const Section = ({
 );
 
 const StepFields = ({
-  document,
+  ctx,
   step,
   path,
-  commit,
 }: {
-  document: AutomationDocument;
+  ctx: EditorContext;
   step: AutomationStep;
   path: JsonPath;
-  commit: Commit;
 }) => {
+  const { document, commit } = ctx;
   const { facts } = useFlowWords();
   const set = (key: string, value: unknown) =>
     commit((doc) => setField(doc, [...path, key], value));
@@ -284,12 +287,24 @@ const StepFields = ({
         />
       );
     }
-    default: {
+    case "read_state": {
+      return <ReadStateFields ctx={ctx} step={step} path={path} />;
+    }
+    case "set_variables": {
       return (
-        <p className="text-label text-muted-foreground">
-          No form for this kind of Step yet; edit it as JSON below.
-        </p>
+        <VariableFields
+          ctx={ctx}
+          step={step}
+          path={path}
+          reshape={ctx.reshape}
+        />
       );
+    }
+    case "function": {
+      return <FunctionFields ctx={ctx} step={step} path={path} />;
+    }
+    default: {
+      return null;
     }
   }
 };
@@ -426,14 +441,7 @@ const EditPanelBody = ({
           </Field>
           <div className="text-label flex items-center justify-between gap-3">
             <span>Automatic Runs</span>
-            <Switch
-              size="touch"
-              aria-label="Automatic Runs"
-              checked={document.definition.enabled}
-              onCheckedChange={(checked) =>
-                commit((doc) => setField(doc, ["enabled"], checked))
-              }
-            />
+            <span>{document.definition.enabled ? "On" : "Off"}</span>
           </div>
         </Section>
         {!document.definition.conditions && (
@@ -535,12 +543,7 @@ const EditPanelBody = ({
       return (
         <>
           <Section>
-            <StepFields
-              document={document}
-              step={step}
-              path={path}
-              commit={commit}
-            />
+            <StepFields ctx={ctx} step={step} path={path} />
           </Section>
           <Section>
             <SourceEditor

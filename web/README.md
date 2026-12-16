@@ -48,7 +48,7 @@ Review safe fixes before rerunning checks. Ultracite's default rules apply; buil
 
 ### Automation editor safety
 
-Agent proposals and current-definition references open in the canvas, separate from dashboard views. Only explicit browser **Save** persists a definition; **Save and enable** also enables it. External HTTP/MCP CRUD is unchanged. The exact-JSON inspector preserves untouched literal/expression tokens, including large integers, but cannot guarantee that a model reproduces original literals. Core rechecks current support on save.
+Edit Automations on their household page. Review Hearth’s suggestions on the canvas. **Duplicate** opens an unsaved copy with automatic Runs off. **Save** persists a draft. The header’s On/Off switch immediately updates the saved definition when there are no pending edits. External HTTP/MCP CRUD is unchanged. The exact-JSON inspector preserves untouched literal/expression tokens, including large integers, but cannot guarantee that a model reproduces original literals. Core rechecks current support on save.
 
 Failed saves keep the draft. Conflicts offer reload or explicit save-as-new; ambiguous creation is never automatically retried. Check the library before another creation. Referenced children are read-only previews of their current definitions. Editing a draft does not execute or simulate it; use retained Run/Skip detail for execution evidence.
 

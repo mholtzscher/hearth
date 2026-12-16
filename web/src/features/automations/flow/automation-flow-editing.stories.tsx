@@ -141,7 +141,15 @@ export const KeyboardInsertion: Story = {
       expect(rect.top).toBeGreaterThanOrEqual(0);
       expect(rect.bottom).toBeLessThanOrEqual(window.innerHeight);
     });
-    await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}");
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
+    await expect(
+      within(picker).getByRole("menuitem", { name: /^Read state/u })
+    ).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect(
+      within(picker).getByRole("menuitem", { name: /^Set variables/u })
+    ).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
     const choose = within(picker).getByRole("menuitem", { name: /^Choose/u });
     await expect(choose).toHaveFocus();
     await waitFor(() => {

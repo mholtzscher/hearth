@@ -121,6 +121,11 @@ export const EditAndSave: ApplicationStory = {
   play: async ({ canvas, canvasElement, userEvent }) => {
     await userEvent.click(await canvas.findByRole("button", { name: "Edit" }));
     await canvas.findByText("Editing · no changes yet");
+    const toggle = canvas.getByRole("switch", { name: "Automatic Runs" });
+    await userEvent.click(toggle);
+    await waitFor(() => expect(toggle).toBeEnabled());
+    await expect(toggle).not.toBeChecked();
+    await expect(canvas.getByRole("button", { name: "Save" })).toBeDisabled();
     const card = await waitFor(() => {
       const found = canvasElement.querySelector<HTMLElement>(
         '[data-node-id="settle"]'
@@ -137,6 +142,7 @@ export const EditAndSave: ApplicationStory = {
     await expect(
       await canvas.findByText("Editing · unsaved changes")
     ).toBeVisible();
+    await expect(toggle).toBeDisabled();
     await userEvent.click(canvas.getByRole("button", { name: "Save" }));
     const dialog = within(await canvas.findByRole("alertdialog"));
     await expect(dialog.getByRole("list")).toHaveTextContent(
@@ -149,6 +155,41 @@ export const EditAndSave: ApplicationStory = {
     await expect(
       await canvas.findByRole("article", { name: /^Wait: 5 minutes/u })
     ).toBeVisible();
+    await expect(
+      canvas.getByRole("switch", { name: "Automatic Runs" })
+    ).not.toBeChecked();
+  },
+};
+
+export const DuplicateBeforeSaving: ApplicationStory = {
+  parameters: { appPath: `/automations/${hallwayAutomationId}` },
+  play: async ({ canvas, canvasElement, loaded, userEvent }) => {
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "More actions" })
+    );
+    await userEvent.click(
+      await within(canvasElement.ownerDocument.body).findByRole("menuitem", {
+        name: "Duplicate",
+      })
+    );
+    const name = "Copy of Hallway light at dusk";
+    await canvas.findByRole("heading", { level: 1, name });
+    await expect(pathOf({ loaded })).toBe("/automations/new");
+    await expect(
+      canvas.queryByRole("switch", { name: "Automatic Runs" })
+    ).toBeNull();
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Automation settings" })
+    );
+    await expect(await canvas.findByText("Off")).toBeVisible();
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(pathOf({ loaded })).toMatch(/^\/automations\/aut_01950000-/u)
+    );
+    await expect(
+      await canvas.findByRole("switch", { name: "Automatic Runs" })
+    ).not.toBeChecked();
+    await expect(canvas.getByRole("heading", { level: 1, name })).toBeVisible();
   },
 };
 
@@ -284,9 +325,6 @@ export const RunNowWhileBusy: ApplicationStory = {
 export const TurnOffAndOn: ApplicationStory = {
   parameters: { appPath: `/automations/${hallwayAutomationId}` },
   play: async ({ canvas, canvasElement, userEvent }) => {
-    await userEvent.click(
-      await canvas.findByRole("button", { name: "More actions" })
-    );
     const toggle = await within(canvasElement.ownerDocument.body).findByRole(
       "switch",
       { name: "Automatic Runs" }
@@ -312,7 +350,9 @@ export const RemoveReturnsToTheList: ApplicationStory = {
       await canvas.findByRole("button", { name: "More actions" })
     );
     const body = within(canvasElement.ownerDocument.body);
-    await userEvent.click(await body.findByRole("button", { name: "Remove…" }));
+    await userEvent.click(
+      await body.findByRole("menuitem", { name: "Remove…" })
+    );
     const dialog = body.getByRole("alertdialog", {
       name: "Remove this Automation?",
     });

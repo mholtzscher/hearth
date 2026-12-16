@@ -258,9 +258,24 @@ export const fromSavedAutomation = (
   };
 };
 
-export const newAutomationDraft = (): AutomationDraft => {
+const duplicateSource = (automation: Automation) => {
+  const name = [...`Copy of ${automation.definition.name}`]
+    .slice(0, 200)
+    .join("")
+    .trimEnd();
+  const source = automationJsonSource(automation.definition);
+  return editJsonSource(
+    editJsonSource(source, ["enabled"], "false"),
+    ["name"],
+    JSON.stringify(name)
+  );
+};
+
+export const newAutomationDraft = (copy?: Automation): AutomationDraft => {
   const document = readAutomationDocument(
-    '{"name":"New Automation","enabled":false,"triggers":[],"steps":[{"id":"wait","kind":"delay","duration_ms":1000}]}'
+    copy
+      ? duplicateSource(copy)
+      : '{"name":"New Automation","enabled":false,"triggers":[],"steps":[{"id":"wait","kind":"delay","duration_ms":1000}]}'
   );
   return {
     kind: "automation",

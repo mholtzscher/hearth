@@ -100,6 +100,19 @@ describe("flow edits", () => {
     expect(() => addOnlyIf(automation([wait("a")]), none)).toThrow(/readings/u);
   });
 
+  it("starts a State read only with a reading and can assign variables without Devices", () => {
+    const at = { path: ["steps"], index: 0 };
+    const doc = automation([wait("a")]);
+    expect(canStart("read_state", {})).toBeFalsy();
+    expect(canStart("set_variables", {})).toBeTruthy();
+    expect(
+      insertStep(doc, at, "set_variables", {}).document.definition.steps[0]
+    ).toMatchObject({ assignments: { value_1: null } });
+    expect(
+      insertStep(doc, at, "read_state", ctx).document.definition.steps[0]
+    ).toMatchObject({ entity_id: lamp.id, value_pointer: "" });
+  });
+
   it("moves a Step into another sequence", () => {
     const document = automation([wait("a"), check("c", [wait("b")])]);
     const moved = moveStepTo(document, ["steps", 0], {
@@ -224,6 +237,8 @@ describe("flow edits", () => {
         "command",
         "delay",
         "notification",
+        "set_variables",
+        "read_state",
         "if",
         "choose",
       ] as const) {
@@ -240,6 +255,8 @@ describe("flow edits", () => {
     expect(document.definition.steps.map((step) => step.kind)).toStrictEqual([
       "choose",
       "if",
+      "read_state",
+      "set_variables",
       "notification",
       "delay",
       "command",

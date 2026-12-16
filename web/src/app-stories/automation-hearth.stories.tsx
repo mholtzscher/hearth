@@ -458,6 +458,9 @@ export const NewAutomation: ApplicationStory = {
       await canvas.findByRole("button", { name: "New Automation" })
     );
     await canvas.findByRole("heading", { name: "New Automation", level: 1 });
+    await expect(
+      canvas.queryByRole("switch", { name: "Automatic Runs" })
+    ).toBeNull();
     await expect(loaded.router.state.location.pathname).toBe(
       "/automations/new"
     );

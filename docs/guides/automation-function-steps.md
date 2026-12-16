@@ -78,8 +78,10 @@ existing diagnostic policy. Runtime invocation classifications are unchanged.
 
 Function Steps share the effect/data leaf bound with Commands, Notifications, and
 data Steps. See the [authoring bounds](automation-branching.md#authoring-bounds)
-for the current definition limits. The dashboard editor also lets you select a
-discovered Function and edit its Step as exact JSON.
+for the current definition limits. On the Automation page, use the
+definition JSON editor to add a discovered Function. Its Step panel shows
+the Adapter and Function key and edits the arguments object or expression.
+Use **Edit as JSON** to change the reference and its fingerprint.
 
 ## Adapter restarts and contract changes
 

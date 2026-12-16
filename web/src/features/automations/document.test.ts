@@ -18,6 +18,26 @@ const condition = `{"id":"state","kind":"entity_state","entity_id":"ent_example"
 const source = `{"name":"Exact","enabled":false,"triggers":[],"variables":${literal},"steps":[${leaf("root")},{"id":"if","kind":"if","conditions":${condition},"then":[${leaf("then")}],"else":[${leaf("else")}]},{"id":"choose","kind":"choose","branches":[{"id":"first","conditions":${condition},"steps":[${leaf("branch")}]}],"default":[${leaf("default")}]}]}`;
 
 describe("exact Automation authoring document", () => {
+  it("duplicates the saved definition as an off, unsaved copy with exact literals", () => {
+    const { definition } = readAutomationDocument(
+      source.replace('"enabled":false', '"enabled":true')
+    );
+    const copy = newAutomationDraft({
+      id: "original",
+      revision: 4,
+      created_at: "",
+      updated_at: "",
+      definition,
+    });
+    expect(copy.mode).toBe("create");
+    expect(copy.base).toBeNull();
+    expect(copy.dirty).toBeTruthy();
+    expect(serializeAutomationDocument(copy.document)).toBe(
+      source.replace('"Exact"', '"Copy of Exact"')
+    );
+    expect(definition.enabled).toBeTruthy();
+  });
+
   it("edits names and nested Conditions while retaining sibling tokens across all arms", () => {
     const document = editAutomationDocument(
       readAutomationDocument(source),
