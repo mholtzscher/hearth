@@ -1,9 +1,10 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 
 import { getBaseUrl, setBaseUrl, useBaseUrlVersion } from "../../api/client";
 import type { Automation } from "../../api/types";
+import { automationDetailOptions } from "../automations/automation-queries";
 import {
   automationDocumentIssues,
   fromSavedAutomation,
@@ -53,7 +54,23 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     selection,
   } = useWorkspaceDraft();
   const dashboardDraft = isAutomationDraft(draft) ? null : draft;
-  const automationDraft = isAutomationDraft(draft) ? draft : null;
+  // A whole replacement opened from a conversation carries the proposed
+  // definition only. Its page loads the saved one for the graph and Save.
+  const proposal =
+    isAutomationDraft(draft) && draft.pendingProposal ? draft.base : null;
+  const version = useBaseUrlVersion();
+  const baseline = useQuery({
+    ...automationDetailOptions(version, proposal?.automation_id ?? ""),
+    enabled: false,
+    select: fromSavedAutomation,
+  });
+  const saved = baseline.data?.document;
+  const automationDraft = useMemo(() => {
+    if (!isAutomationDraft(draft)) {
+      return null;
+    }
+    return saved ? { ...draft, original: saved } : draft;
+  }, [draft, saved]);
   const document = automationDraft?.document;
   const automationIssues = useMemo(
     () => (document ? automationDocumentIssues(document) : []),
@@ -79,7 +96,6 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
         : newAutomationPath)
   );
   const client = useQueryClient();
-  const backend = useBaseUrlVersion();
   const [confirmation, setConfirmation] = useState<{
     resolve: (saved: boolean) => void;
     document: NonNullable<typeof document>;
@@ -97,7 +113,7 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
         const { rows: changes } = draftChanges(
           automationDraft.original,
           automationDraft.document,
-          cachedFlowFacts(client, backend)
+          cachedFlowFacts(client, version)
         );
         if (changes.length) {
           const { promise, resolve } = Promise.withResolvers<boolean>();
@@ -123,7 +139,7 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     [
       draft,
       automationDraft,
-      backend,
+      version,
       client,
       confirmation,
       saving,
@@ -316,7 +332,7 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
           }}
         />
       )}
-      {confirming && (
+      {confirming && !confirmation && (
         <UnsavedChangesDialog
           stay={stay}
           proceed={proceed}

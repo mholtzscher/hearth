@@ -66,9 +66,18 @@ export const OpenReplacement: ApplicationStory = {
   beforeEach: emptyHistory,
   play: async (context) => {
     await openAutomation(context, "Hallway light before dinner", savedPath);
+    const { canvas, userEvent } = context;
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }));
     await expect(
-      context.canvas.getByRole("button", { name: "Save" })
-    ).toBeEnabled();
+      await canvas.findByRole("alertdialog", {
+        name: "Save 2 changes to Hallway light at dusk?",
+      })
+    ).toBeVisible();
+    await expect(
+      canvas.getByTitle("When · Every day at 6:00 PM to Every day at 5:00 PM")
+    ).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect(canvas.getByRole("button", { name: "Save" })).toHaveFocus();
   },
 };
 

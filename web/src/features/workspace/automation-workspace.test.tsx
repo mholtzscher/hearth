@@ -264,7 +264,7 @@ const Library = ({ refresh }: { refresh: () => Promise<Automation[]> }) => {
   });
   return (
     <p>
-      Revision {detail.data.revision} · {list.status}
+      Revision {detail.data?.revision} · {list.status}
     </p>
   );
 };
@@ -618,6 +618,7 @@ describe("automation workspace", () => {
     fireEvent.click(screen.getByText("Open proposal"));
     await act(() => router.navigate("/elsewhere"));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText("Revision 4 · success");
     expect(refresh).toHaveBeenCalledOnce();
     expect(router.state.location.pathname).toBe("/elsewhere");
@@ -641,6 +642,7 @@ describe("automation workspace", () => {
       await act(() => router.navigate("/elsewhere"));
       const save = screen.getByRole("button", { name: "Save" });
       fireEvent.click(save);
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
       act(() => {
         setBaseUrl("https://other.example");
         setBaseUrl("");
@@ -734,6 +736,7 @@ describe("automation workspace", () => {
       mount(false, <Library refresh={refresh} />);
       fireEvent.click(screen.getByText("Open proposal"));
       fireEvent.click(screen.getByText("Persist"));
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
       const alert = await screen.findByRole("alert");
       const code = status === 502 ? " (HTTP 502)" : "";
       expect(alert.textContent).toBe(
@@ -748,13 +751,35 @@ describe("automation workspace", () => {
     }
   );
 
+  it("asks before opening a suggestion for another Automation", async () => {
+    const fetcher = vi.fn<() => Promise<Response>>(() =>
+      Promise.resolve(
+        new Response(
+          `{"id":"${id}","revision":3,"definition":${raw},"created_at":"now","updated_at":"now"}`,
+          { headers: { "Content-Type": "application/json" } }
+        )
+      )
+    );
+    vi.stubGlobal("fetch", fetcher);
+    mount();
+    fireEvent.click(screen.getByText("New draft"));
+    fireEvent.click(screen.getByText("Open stale suggestion"));
+    expect(fetcher).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    await screen.findByText("Applied to the draft");
+    expect(context()).toMatchObject({
+      expected_revision: 3,
+      definition_json: suggestion.definition_json,
+    });
+  });
+
   it("does not replace edits made while a suggestion is loading", async () => {
     const { promise: pending, resolve: finish } =
       Promise.withResolvers<Response>();
     vi.stubGlobal("fetch", () => pending);
     mount();
-    fireEvent.click(screen.getByText("Open saved"));
     fireEvent.click(screen.getByText("Open stale suggestion"));
+    fireEvent.click(screen.getByText("Open saved"));
     fireEvent.click(screen.getByText("Edit name"));
     await act(async () => {
       finish(json(saved()));

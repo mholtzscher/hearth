@@ -271,11 +271,17 @@ export const DraftAwayFromEditor: ApplicationStory = {
     await expect(
       canvas.queryByRole("group", { name: "Selected Automation" })
     ).toBeNull();
-    await loaded.router.navigate(path);
+    await userEvent.click(await canvas.findByRole("button", { name: "Open" }));
+    await waitFor(() =>
+      expect(loaded.router.state.location.pathname).toBe(path)
+    );
+    await expect(
+      await canvas.findByRole("article", { name: /^Wait: 5 minutes/u })
+    ).toBeVisible();
+    await userEvent.click(await canvas.findByRole("button", { name: "Undo" }));
     await expect(
       await canvas.findByRole("article", { name: /^Wait: 7 minutes/u })
     ).toBeVisible();
-    await expect(canvas.queryByText("Applied to the draft")).toBeNull();
   },
 };
 
@@ -284,10 +290,12 @@ export const ApplyFromView: ApplicationStory = {
     const { canvas, userEvent, loaded } = context;
     const sent = suggestWait(context);
     await userEvent.type(await openChat(context), "Shorten this wait{Enter}");
+    await waitFor(() =>
+      expect(canvas.getByText("Applied to the draft")).toBeVisible()
+    );
     await expect(
-      await canvas.findByRole("button", { name: "Undo" })
+      await canvas.findByText("Editing · unsaved changes")
     ).toBeVisible();
-    await expect(canvas.getByText("Editing · unsaved changes")).toBeVisible();
     await expect(sent()).toMatchObject({
       automation_context: {
         mode: "replace",
