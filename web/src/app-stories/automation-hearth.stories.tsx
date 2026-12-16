@@ -68,6 +68,26 @@ const openChat = async ({ canvas, userEvent }: ApplicationContext) => {
   );
   return field;
 };
+const expectCentered = (canvasElement: HTMLElement) =>
+  waitFor(() => {
+    const canvas = canvasElement.querySelector(
+      '[data-slot="automation-flow-canvas"]'
+    );
+    if (!canvas) {
+      throw new Error("Missing flow canvas");
+    }
+    const frame = canvas.getBoundingClientRect();
+    const cards = Array.from(
+      canvas.querySelectorAll(".react-flow__node"),
+      (card) => card.getBoundingClientRect()
+    );
+    const left = Math.min(...cards.map((card) => card.left));
+    const right = Math.max(...cards.map((card) => card.right));
+    expect(right).toBeGreaterThan(left);
+    expect(left - frame.left).toBeCloseTo(frame.right - right, 0);
+    return frame.width;
+  });
+
 export const RecentConversation: ApplicationStory = {
   beforeEach: ({ msw }) => {
     const row = {
@@ -97,8 +117,10 @@ export const RecentConversation: ApplicationStory = {
     );
   },
   play: async (context) => {
-    const { canvas, loaded } = context;
+    const { canvas, canvasElement, loaded, userEvent } = context;
+    const width = await expectCentered(canvasElement);
     await openChat(context);
+    await expect(await expectCentered(canvasElement)).toBeLessThan(width);
     await expect(
       canvas.getByRole("link", { name: "Open conversation full-page" })
     ).toHaveAttribute("href", conversationPath);
@@ -108,6 +130,8 @@ export const RecentConversation: ApplicationStory = {
     await expect(row).toHaveAttribute("href", conversationPath);
     await expect(canvas.getByRole("button", { name: "Edit" })).toBeVisible();
     await expect(loaded.router.state.location.pathname).toBe(path);
+    await userEvent.click(canvas.getByRole("button", { name: "Close Hearth" }));
+    await expect(await expectCentered(canvasElement)).toBe(width);
   },
 };
 export const EditWithHearth: ApplicationStory = {
@@ -295,6 +319,7 @@ export const PhoneTabs: ApplicationStory = {
     await expect(
       await canvas.findByRole("button", { name: "Undo" })
     ).toBeVisible();
+    await expectCentered(canvasElement);
     await expectNoHorizontalOverflow(canvasElement);
   },
 };
