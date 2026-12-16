@@ -36,7 +36,9 @@ const withSavedAutomation = (
     return row;
   }
   const key = associationKey(base, row.id);
-  const id = links.get(key) ?? localStorage.getItem(key);
+  // Only restore create-context tags; ordinary chats have no Automation.
+  const id =
+    links.get(key) ?? (row.automation ? localStorage.getItem(key) : null);
   return id
     ? {
         ...row,
