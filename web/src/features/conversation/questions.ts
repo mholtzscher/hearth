@@ -32,6 +32,8 @@ export interface QuestionPresentation {
   callId: string;
   question: Question;
   state: QuestionState;
+  /** The exact message shown in this card; call IDs can recur across turns. */
+  answerMessageId?: string;
   /** The picked option ids, for sending and answered Questions. */
   selected: string[];
 }
@@ -71,15 +73,21 @@ export const questionStates = (
       if (!question) {
         continue;
       }
-      let state: QuestionState = "open";
-      let selected: string[] = [];
+      const card = { callId: call.id, question };
       if (next?.answer?.call_id === call.id) {
-        state = next.pending ? "sending" : "answered";
-        ({ selected } = next.answer);
-      } else if (next) {
-        state = "passed";
+        states.set(call.key, {
+          ...card,
+          state: next.pending ? "sending" : "answered",
+          selected: next.answer.selected,
+          answerMessageId: next.id,
+        });
+      } else {
+        states.set(call.key, {
+          ...card,
+          state: next ? "passed" : "open",
+          selected: [],
+        });
       }
-      states.set(call.key, { callId: call.id, question, state, selected });
     }
   }
   return states;

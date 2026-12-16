@@ -163,6 +163,16 @@ const findCard = async (canvasElement: HTMLElement) => {
   return card as HTMLElement;
 };
 
+const expectNoAnswerBubble = async (
+  canvasElement: HTMLElement,
+  text: string
+) => {
+  const outsideCard = within(canvasElement)
+    .queryAllByText(text)
+    .filter((element) => !element.closest("[data-slot=question-card]"));
+  await expect(outsideCard).toHaveLength(0);
+};
+
 export const PickOne: Story = {
   parameters: { conversation: { history: askedHistory(single) } },
   play: async ({ canvasElement, userEvent, loaded }) => {
@@ -203,12 +213,14 @@ export const PickOne: Story = {
     await expect(chosen).toHaveTextContent("Lamps only");
     await expect(chosen).toHaveTextContent("(your answer)");
 
+    await expectNoAnswerBubble(canvasElement, "Lamps only");
     loaded.conversation.apply([{ type: "turn.started" }]);
     await waitFor(() =>
       expect(
         canvasElement.querySelector("[data-slot=question-card]")
       ).toHaveAttribute("data-state", "answered")
     );
+    await expectNoAnswerBubble(canvasElement, "Lamps only");
     const folded = within(await findCard(canvasElement));
     await expect(
       folded.getByRole("button", { name: /Lamps only/u })
@@ -218,7 +230,7 @@ export const PickOne: Story = {
 
 export const PickSeveral: Story = {
   parameters: { conversation: { history: askedHistory(multiple) } },
-  play: async ({ canvasElement, userEvent }) => {
+  play: async ({ canvasElement, userEvent, loaded }) => {
     const card = await findCard(canvasElement);
     const scope = within(card);
     const send = scope.getByRole("button", { name: "Send" });
@@ -252,10 +264,15 @@ export const PickSeveral: Story = {
       await userEvent.keyboard("{Enter}");
       await expect(card).toHaveAttribute("data-state", "sending");
     });
-    // The sent text lists the picks in the order offered; it arrives with a fade.
-    const sent = within(canvasElement).getByText("Living room, Hallway");
-    await waitFor(() => expect(sent).toBeVisible());
     await expect(card.querySelectorAll("[data-chosen]")).toHaveLength(2);
+    await expectNoAnswerBubble(canvasElement, "Living room, Hallway");
+    loaded.conversation.apply([{ type: "turn.started" }]);
+    await expect(
+      await within(canvasElement).findByRole("button", {
+        name: /Living room, Hallway/u,
+      })
+    ).toHaveAttribute("aria-expanded", "false");
+    await expectNoAnswerBubble(canvasElement, "Living room, Hallway");
   },
 };
 
@@ -272,17 +289,33 @@ export const SendBlocked: Story = {
   },
 };
 
+const pickedLamps: AgentMessage = {
+  message_id: 4,
+  role: "user",
+  content: "Lamps only",
+  answer: { call_id: "ask-1", selected: ["lamps"] },
+  created_at: fixtureNow,
+};
+
+export const UnreadableQuestion: Story = {
+  parameters: {
+    conversation: {
+      history: askedHistory({ question: single.question }, [pickedLamps]),
+    },
+  },
+  play: async ({ canvasElement, canvas }) => {
+    await expect(
+      canvasElement.querySelector("[data-slot=question-card]")
+    ).toBeNull();
+    await expect(canvas.getByText("Lamps only")).toBeVisible();
+  },
+};
+
 export const Answered: Story = {
   parameters: {
     conversation: {
       history: askedHistory(single, [
-        {
-          message_id: 4,
-          role: "user",
-          content: "Lamps only",
-          answer: { call_id: "ask-1", selected: ["lamps"] },
-          created_at: fixtureNow,
-        },
+        pickedLamps,
         reply(5, "I dimmed the floor lamp and reading lamp to 30%."),
       ]),
     },
@@ -290,6 +323,7 @@ export const Answered: Story = {
   play: async ({ canvasElement, userEvent }) => {
     const card = await findCard(canvasElement);
     await expect(card).toHaveAttribute("data-state", "answered");
+    await expectNoAnswerBubble(canvasElement, "Lamps only");
     // Folded: the question and the pick, no options.
     const trigger = within(card).getByRole("button");
     await expect(trigger).toHaveAttribute("aria-expanded", "false");
@@ -327,6 +361,9 @@ export const AnsweredInOwnWords: Story = {
   play: async ({ canvasElement }) => {
     const card = await findCard(canvasElement);
     await expect(card).toHaveAttribute("data-state", "passed");
+    await expect(
+      within(canvasElement).getByText("Just the reading lamp")
+    ).toBeVisible();
     await expect(
       card.querySelector("[data-slot=question-outcome]")
     ).toHaveTextContent("Answered in your own words");

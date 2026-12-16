@@ -55,6 +55,23 @@ describe(ConversationMessages, () => {
     vi.unstubAllGlobals();
   });
 
+  it("keeps a picked answer visible when its Question is missing", () => {
+    render(
+      messages(
+        {
+          id: "row-4",
+          role: "user",
+          text: "Lamps only",
+          answer: { call_id: "ask-1", selected: ["lamps"] },
+          activities: [],
+          artifacts: [],
+        },
+        false
+      )
+    );
+    expect(screen.getByText("Lamps only")).toBeTruthy();
+  });
+
   it("announces a rejected clipboard write and retries the original response", async () => {
     const writeText = vi
       .fn<Clipboard["writeText"]>()
