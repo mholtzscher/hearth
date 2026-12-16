@@ -123,7 +123,13 @@ export const AutomationArtifactPreview = ({
     showFlow
   );
   return (
-    <Card className={cn(artifactFrame, open && "border-violet/45")}>
+    <Card
+      className={cn(
+        artifactFrame,
+        "flex flex-col gap-3",
+        open && "border-violet/45"
+      )}
+    >
       <div className={artifactHeader}>
         <span className={artifactIcon}>
           <WorkflowIcon className="size-5" aria-hidden="true" />
