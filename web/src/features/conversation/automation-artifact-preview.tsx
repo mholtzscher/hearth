@@ -26,17 +26,48 @@ import {
   artifactTitle,
 } from "./artifact-styles";
 
-const savedDocument = (automation: Automation) =>
-  readAutomationDocument(automationJsonSource(automation.definition));
+const savedPreview = (automation: Automation) => ({
+  revision: automation.revision,
+  document: readAutomationDocument(automationJsonSource(automation.definition)),
+});
 
-const artifactSummaryLabel = (artifact: AutomationArtifact) => {
+const proposalState = (
+  artifact: AutomationArtifact,
+  saved: ReturnType<typeof savedPreview> | undefined,
+  missing: boolean
+) => {
   if (artifact.mode === "reference") {
-    return "Saved reference · current definition";
+    return {
+      summary: "Saved reference · current definition",
+      state: "open",
+    };
   }
-  if (artifact.mode === "replace") {
-    return `Changes to revision ${artifact.expected_revision} · not saved`;
+  if (artifact.mode === "create") {
+    return saved && !missing
+      ? {
+          summary: `Saved as ${saved.document.definition.name}`,
+          state: "open",
+        }
+      : {
+          summary: "New Automation · not saved",
+          state: "draft",
+        };
   }
-  return "New Automation · not saved";
+  if (missing) {
+    return { summary: "No longer saved", state: "open" };
+  }
+  // A newer revision counts as saved even if the proposal was edited before Save.
+  if (saved && saved.revision > artifact.expected_revision) {
+    return {
+      summary: `Saved as revision ${saved.revision}`,
+      state: "open",
+    };
+  }
+  const unsaved = saved?.revision === artifact.expected_revision;
+  return {
+    summary: `Changes to revision ${artifact.expected_revision}${unsaved ? " · not saved" : ""}`,
+    state: unsaved ? "draft" : "unknown",
+  };
 };
 
 const parseProposal = (
@@ -58,43 +89,53 @@ const parseProposal = (
   }
 };
 
+const isMissing = (error: unknown) =>
+  (error instanceof ApiError && error.status === 404) ||
+  problemCode(error) === "not_found";
+
 const usePreview = (
   artifact: AutomationArtifact,
   active: boolean,
-  showFlow: boolean
+  linkedAutomationId?: string
 ) => {
   const reference = artifact.mode === "reference";
+  const id =
+    artifact.mode === "create" ? linkedAutomationId : artifact.automation_id;
   const saved = useQuery({
-    ...automationDetailOptions(
-      useBaseUrlVersion(),
-      artifact.mode === "create" ? "" : artifact.automation_id
-    ),
-    enabled: active && (reference || (artifact.mode === "replace" && showFlow)),
-    select: savedDocument,
+    ...automationDetailOptions(useBaseUrlVersion(), id ?? ""),
+    enabled: active && !!id,
+    select: savedPreview,
   });
+  const missing = isMissing(saved.error);
+  const { summary, state } = proposalState(artifact, saved.data, missing);
   const proposal = useMemo(
     () => (artifact.mode === "reference" ? null : parseProposal(artifact)),
     [artifact]
   );
-  const document = reference ? saved.data : proposal?.document;
+  const document = reference ? saved.data?.document : proposal?.document;
   let error = proposal?.error;
   if (reference && saved.error && !document) {
-    error =
-      (saved.error instanceof ApiError && saved.error.status === 404) ||
-      problemCode(saved.error) === "not_found"
-        ? "This Automation no longer exists. Its earlier tool result is retained below."
-        : "Could not load this Automation. Open it in Automations to try again.";
+    error = missing
+      ? "This Automation no longer exists. Its earlier tool result is retained below."
+      : "Could not load this Automation. Open it in Automations to try again.";
   }
   return {
     document,
     error,
     loading: !document && !error && active,
-    baseline: artifact.mode === "replace" ? saved.data : undefined,
+    summary,
+    unsaved: state === "draft",
+    openId: state === "open" ? id : undefined,
+    baseline:
+      artifact.mode === "replace" && state === "draft"
+        ? saved.data?.document
+        : undefined,
   };
 };
 
 export const AutomationArtifactPreview = ({
   artifact: source,
+  linkedAutomationId,
   status,
   open,
   active,
@@ -104,7 +145,8 @@ export const AutomationArtifactPreview = ({
   status?: string;
   open: boolean;
   active: boolean;
-  onSelect?: () => void;
+  linkedAutomationId?: string;
+  onSelect?: (artifact: AutomationArtifact | AutomationChanges) => void;
 }) => {
   const changes = source.kind === "hearth.automation_changes" ? source : null;
   const artifact = useMemo(
@@ -114,14 +156,19 @@ export const AutomationArtifactPreview = ({
         : source,
     [source]
   );
-  const reference = artifact.mode === "reference";
   const applied = !onSelect && status === "Applied to the draft";
   const showFlow = !open && !!onSelect;
-  const { document, error, baseline, loading } = usePreview(
-    artifact,
-    active,
-    showFlow
-  );
+  const { document, error, baseline, loading, summary, unsaved, openId } =
+    usePreview(artifact, active, linkedAutomationId);
+  const selection: AutomationArtifact | AutomationChanges = openId
+    ? {
+        kind: "hearth.automation",
+        schema_version: artifact.schema_version,
+        artifact_id: artifact.artifact_id,
+        mode: "reference",
+        automation_id: openId,
+      }
+    : source;
   return (
     <Card
       className={cn(
@@ -139,14 +186,14 @@ export const AutomationArtifactPreview = ({
             <h3 className={artifactTitle}>
               {changes?.summary ?? document?.definition.name ?? "Automation"}
             </h3>
-            {!reference && !applied && (
+            {unsaved && !applied && (
               <Badge variant="outline">
                 <span className="text-warning">Unsaved draft</span>
               </Badge>
             )}
           </div>
           <p className={artifactSummary}>
-            {artifactSummaryLabel(artifact)}
+            {summary}
             {status && <span className="text-violet-text block">{status}</span>}
           </p>
         </div>
@@ -155,9 +202,9 @@ export const AutomationArtifactPreview = ({
             variant={open ? "ghost" : "outline"}
             size="touch"
             className={artifactAction(open)}
-            onClick={onSelect}
+            onClick={() => onSelect(selection)}
           >
-            {reference ? "Open" : "Review and save"}{" "}
+            {openId ? "Open" : "Review and save"}{" "}
             <ArrowRightIcon aria-hidden="true" />
           </Button>
         )}

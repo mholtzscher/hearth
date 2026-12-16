@@ -50,6 +50,7 @@ export interface ThreadDisplay {
   /** Selects an artifact for the canvas. */
   select: (item: PresentedArtifact) => void;
   docked?: boolean;
+  linkedAutomationId?: string;
   openId: string | null;
   visible: boolean;
   threadKey: string;
@@ -313,6 +314,7 @@ export const ConversationThread = ({
             />
             <ConversationMessages
               docked={display.docked}
+              linkedAutomationId={display.linkedAutomationId}
               select={display.select}
               openId={display.openId}
               visible={display.visible}

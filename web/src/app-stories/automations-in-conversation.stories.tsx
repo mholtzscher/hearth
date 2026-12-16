@@ -11,7 +11,7 @@ import {
   conversationId,
   conversationPath,
 } from "../../.storybook/application-fixtures";
-import { automationId } from "../../.storybook/automation-fixtures";
+import { automation, automationId } from "../../.storybook/automation-fixtures";
 import { fixtureNow } from "../../.storybook/fixtures";
 import { expectNoHorizontalOverflow } from "../../.storybook/play";
 import App from "../app";
@@ -162,5 +162,47 @@ export const ReloadConversation: ApplicationStory = {
       canvas.getByRole("link", { name: "Open conversation full-page" })
     ).toHaveAttribute("href", conversationPath);
     await expect(canvas.getByRole("button", { name: "Edit" })).toBeVisible();
+  },
+};
+
+export const FirstSaveFromConversation: ApplicationStory = {
+  parameters: {
+    appPath: conversationPath,
+    applicationScenario: { messages: "automation-create" },
+  },
+  beforeEach: (context) => {
+    emptyHistory(context);
+    const key = JSON.stringify(["hearth.automation", "", conversationId]);
+    const previous = localStorage.getItem(key);
+    localStorage.removeItem(key);
+    context.msw.use(
+      http.post("/v1/automations", () =>
+        HttpResponse.json(automation, { status: 201 })
+      )
+    );
+    return () => {
+      if (previous === null) {
+        localStorage.removeItem(key);
+      } else {
+        localStorage.setItem(key, previous);
+      }
+    };
+  },
+  play: async (context) => {
+    const { canvas, userEvent } = context;
+    await openAutomation(context, "Hallway light at dusk", "/automations/new");
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }));
+    await expect(
+      await canvas.findByText("Saved as Hallway light at dusk")
+    ).toBeVisible();
+    await expect(canvas.queryByText("Unsaved draft")).toBeNull();
+    await userEvent.click(
+      canvas.getByRole("link", { name: "Open conversation full-page" })
+    );
+    await canvas.findByRole("button", { name: "Open" });
+    await openAutomation(context, "Hallway light at dusk", savedPath, "Open");
+    await expect(
+      await canvas.findByRole("button", { name: "Edit" })
+    ).toBeVisible();
   },
 };

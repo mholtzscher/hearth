@@ -52,6 +52,7 @@ const withSavedAutomation = (
 };
 
 interface ConversationsValue {
+  linkedAutomationId: (conversation?: string) => string | undefined;
   associateAutomation: (conversation: string, automation: string) => void;
   version: number;
   conversations: ConversationSummary[];
@@ -262,6 +263,16 @@ export const ConversationsProvider = ({
     [sessions, refreshAfterTurn, version]
   );
   const [links, setLinks] = useState(new Map<string, string>());
+  const linkedAutomationId = useCallback(
+    (conversation?: string) => {
+      if (!conversation) {
+        return;
+      }
+      const key = associationKey(baseUrl, conversation);
+      return links.get(key) ?? localStorage.getItem(key) ?? undefined;
+    },
+    [baseUrl, links]
+  );
   const associateAutomation = useCallback(
     (conversation: string, automation: string) => {
       const key = associationKey(baseUrl, conversation);
@@ -298,6 +309,7 @@ export const ConversationsProvider = ({
     () => ({
       version,
       associateAutomation,
+      linkedAutomationId,
       conversations,
       error,
       loading,
@@ -316,6 +328,7 @@ export const ConversationsProvider = ({
     [
       version,
       associateAutomation,
+      linkedAutomationId,
       conversations,
       error,
       loading,

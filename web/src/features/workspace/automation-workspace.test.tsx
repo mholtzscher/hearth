@@ -211,7 +211,7 @@ const Harness = ({
           key={artifact.artifact_id}
           artifact={artifact}
           status={workspace.decisions[artifact.artifact_id]}
-          active
+          active={false}
           open={false}
         />
       ))}

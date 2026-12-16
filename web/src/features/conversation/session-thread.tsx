@@ -71,6 +71,7 @@ export const SessionThread = ({
   const questions = useMemo(() => questionStates(replies), [replies]);
   const {
     version,
+    linkedAutomationId,
     starterQuestions,
     starterQuestionsEnabled,
     starterQuestionsPending,
@@ -131,6 +132,7 @@ export const SessionThread = ({
         }}
         display={{
           docked,
+          linkedAutomationId: linkedAutomationId(conversation.id),
           select,
           openId:
             (docked ? workspace.automationDraft : workspace.draft)
