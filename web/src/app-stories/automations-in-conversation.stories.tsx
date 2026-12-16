@@ -32,9 +32,10 @@ export default meta;
 const openAutomation = async (
   { canvas, loaded, userEvent }: ApplicationContext,
   name: string,
-  path: string
+  path: string,
+  action = "Review and save"
 ) => {
-  await userEvent.click(await canvas.findByRole("button", { name: "Open" }));
+  await userEvent.click(await canvas.findByRole("button", { name: action }));
   await expect(
     await canvas.findByRole("heading", { name, level: 1 })
   ).toBeVisible();
@@ -48,7 +49,7 @@ const openAutomation = async (
   await expect(
     await canvas.findByText("Here is the hallway Automation.")
   ).toBeVisible();
-  await expect(canvas.queryByRole("button", { name: "Open" })).toBeNull();
+  await expect(canvas.queryByRole("button", { name: action })).toBeNull();
 };
 
 export const OpenCreateInEditor: ApplicationStory = {
@@ -120,7 +121,7 @@ export const OpenSavedReference: ApplicationStory = {
   },
   beforeEach: emptyHistory,
   play: async (context) => {
-    await openAutomation(context, "Hallway light at dusk", savedPath);
+    await openAutomation(context, "Hallway light at dusk", savedPath, "Open");
     await expect(
       context.canvas.getByRole("button", { name: "Edit" })
     ).toBeVisible();

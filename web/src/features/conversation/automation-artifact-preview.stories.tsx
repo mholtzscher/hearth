@@ -55,6 +55,7 @@ export const Loading: Story = {
 };
 
 export const SuggestedChanges: Story = {
+  parameters: { applicationScenario: { messages: "automation-replace" } },
   args: {
     artifact: {
       kind: "hearth.automation_changes",
@@ -86,9 +87,13 @@ export const SuggestedChanges: Story = {
   },
   play: async ({ canvas, userEvent, args }) => {
     await expect(
-      canvas.getByText("2 proposed changes · Hallway light before dinner")
+      canvas.getByText("Changes to revision 3 · not saved")
     ).toBeVisible();
-    await userEvent.click(canvas.getByRole("button", { name: "Open" }));
+    await expect(canvas.getByText("Unsaved draft")).toBeVisible();
+    await expect(await canvas.findByText(/· Changed/u)).toBeVisible();
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Review and save" })
+    );
     await expect(args.onSelect).toHaveBeenCalledOnce();
   },
 };
@@ -100,14 +105,21 @@ export const Applied: Story = {
     onSelect: undefined,
   },
   play: async ({ canvas }) => {
+    await expect(canvas.queryByText("Unsaved draft")).toBeNull();
     await expect(canvas.getByText("Applied to the draft")).toBeVisible();
-    await expect(canvas.queryByRole("button", { name: "Open" })).toBeNull();
+    await expect(
+      canvas.queryByRole("button", { name: "Review and save" })
+    ).toBeNull();
   },
 };
 export const CouldNotApply: Story = {
   args: {
     ...SuggestedChanges.args,
+    onSelect: undefined,
     status:
       "Couldn’t apply: The item or its destination is no longer in the draft.",
+  },
+  play: async ({ canvas }) => {
+    await expect(canvas.getByText("Unsaved draft")).toBeVisible();
   },
 };

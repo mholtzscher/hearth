@@ -1,15 +1,19 @@
+import { useQuery } from "@tanstack/react-query";
 import { ArrowRightIcon, WorkflowIcon } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 
 import { automationPresentation } from "../../api/agent";
 import type { AutomationArtifact, AutomationChanges } from "../../api/agent";
 import { automationJsonSource } from "../../api/automation-json";
-import { getAutomation } from "../../api/automations";
 import { ApiError, useBaseUrlVersion } from "../../api/client";
+import { problemCode } from "../../api/problem";
+import type { Automation } from "../../api/types";
+import { Badge } from "../../components/badge";
 import { Button } from "../../components/button";
 import { Card } from "../../components/card";
 import { Notice } from "../../components/notice";
 import { cn } from "../../lib/utils";
+import { automationDetailOptions } from "../automations/automation-queries";
 import { readAutomationDocument } from "../automations/document";
 import type { AutomationDocument } from "../automations/document";
 import { LazyAutomationFlow } from "../automations/flow/lazy-automation-flow";
@@ -22,32 +26,17 @@ import {
   artifactTitle,
 } from "./artifact-styles";
 
-interface PreviewRequest {
-  artifact: AutomationArtifact;
-  version: number;
-}
-interface PreviewState {
-  request: PreviewRequest;
-  started: boolean;
-  document: AutomationDocument | null;
-  error: string;
-}
+const savedDocument = (automation: Automation) =>
+  readAutomationDocument(automationJsonSource(automation.definition));
 
-const artifactSummaryLabel = (
-  artifact: AutomationArtifact | AutomationChanges,
-  document: AutomationDocument | null
-) => {
-  if (artifact.kind === "hearth.automation_changes") {
-    const count = artifact.changes.length;
-    return `${count} proposed ${count === 1 ? "change" : "changes"} · ${document?.definition.name ?? "Automation"}`;
-  }
+const artifactSummaryLabel = (artifact: AutomationArtifact) => {
   if (artifact.mode === "reference") {
     return "Saved reference · current definition";
   }
   if (artifact.mode === "replace") {
-    return `Replacement proposal · based on revision ${artifact.expected_revision}`;
+    return `Changes to revision ${artifact.expected_revision} · not saved`;
   }
-  return "Unsaved proposal · not created";
+  return "New Automation · not saved";
 };
 
 const parseProposal = (
@@ -69,27 +58,39 @@ const parseProposal = (
   }
 };
 
-const previewReset = (
-  state: PreviewState,
-  request: PreviewRequest,
-  active: boolean
-): PreviewState | null => {
-  if (active && (!state.started || state.request !== request)) {
-    const proposal =
-      request.artifact.mode === "reference"
-        ? null
-        : parseProposal(request.artifact);
-    return {
-      request,
-      started: true,
-      document: proposal?.document ?? state.document,
-      error: proposal?.error ?? "",
-    };
+const usePreview = (
+  artifact: AutomationArtifact,
+  active: boolean,
+  showFlow: boolean
+) => {
+  const reference = artifact.mode === "reference";
+  const saved = useQuery({
+    ...automationDetailOptions(
+      useBaseUrlVersion(),
+      artifact.mode === "create" ? "" : artifact.automation_id
+    ),
+    enabled: active && (reference || (artifact.mode === "replace" && showFlow)),
+    select: savedDocument,
+  });
+  const proposal = useMemo(
+    () => (artifact.mode === "reference" ? null : parseProposal(artifact)),
+    [artifact]
+  );
+  const document = reference ? saved.data : proposal?.document;
+  let error = proposal?.error;
+  if (reference && saved.error && !document) {
+    error =
+      (saved.error instanceof ApiError && saved.error.status === 404) ||
+      problemCode(saved.error) === "not_found"
+        ? "This Automation no longer exists. Its earlier tool result is retained below."
+        : "Could not load this Automation. Open it in Automations to try again.";
   }
-  if (!active && state.started) {
-    return { ...state, started: false };
-  }
-  return null;
+  return {
+    document,
+    error,
+    loading: !document && !error && active,
+    baseline: artifact.mode === "replace" ? saved.data : undefined,
+  };
 };
 
 export const AutomationArtifactPreview = ({
@@ -113,54 +114,14 @@ export const AutomationArtifactPreview = ({
         : source,
     [source]
   );
-  const version = useBaseUrlVersion();
-  const request = useMemo(() => ({ artifact, version }), [artifact, version]);
-  const [state, setState] = useState<PreviewState>(() => ({
-    request,
-    started: false,
-    document: null,
-    error: "",
-  }));
-  const reset = previewReset(state, request, active);
-  if (reset) {
-    setState(reset);
-  }
-
-  useEffect(() => {
-    if (!active || request.artifact.mode !== "reference") {
-      return;
-    }
-    const { automation_id } = request.artifact;
-    const controller = new AbortController();
-    const load = async () => {
-      try {
-        const saved = await getAutomation(automation_id, controller.signal);
-        if (!controller.signal.aborted) {
-          const document = readAutomationDocument(
-            automationJsonSource(saved.definition)
-          );
-          setState((previous) => ({
-            ...previous,
-            document,
-          }));
-        }
-      } catch (error_) {
-        if (!controller.signal.aborted) {
-          setState((previous) => ({
-            ...previous,
-            error:
-              error_ instanceof ApiError && error_.status === 404
-                ? "This Automation no longer exists. Its earlier tool result is retained below."
-                : "Could not load this Automation. Open it in Automations to try again.",
-          }));
-        }
-      }
-    };
-    void load();
-    return () => controller.abort();
-  }, [request, active]);
-
-  const { document, error } = state;
+  const reference = artifact.mode === "reference";
+  const applied = !onSelect && status === "Applied to the draft";
+  const showFlow = !open && !!onSelect;
+  const { document, error, baseline, loading } = usePreview(
+    artifact,
+    active,
+    showFlow
+  );
   return (
     <Card className={cn(artifactFrame, open && "border-violet/45")}>
       <div className={artifactHeader}>
@@ -168,11 +129,18 @@ export const AutomationArtifactPreview = ({
           <WorkflowIcon className="size-5" aria-hidden="true" />
         </span>
         <div>
-          <h3 className={artifactTitle}>
-            {changes?.summary ?? document?.definition.name ?? "Automation"}
-          </h3>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <h3 className={artifactTitle}>
+              {changes?.summary ?? document?.definition.name ?? "Automation"}
+            </h3>
+            {!reference && !applied && (
+              <Badge variant="outline">
+                <span className="text-warning">Unsaved draft</span>
+              </Badge>
+            )}
+          </div>
           <p className={artifactSummary}>
-            {artifactSummaryLabel(source, document)}
+            {artifactSummaryLabel(artifact)}
             {status && <span className="text-violet-text block">{status}</span>}
           </p>
         </div>
@@ -183,21 +151,21 @@ export const AutomationArtifactPreview = ({
             className={artifactAction(open)}
             onClick={onSelect}
           >
-            Open <ArrowRightIcon aria-hidden="true" />
+            {reference ? "Open" : "Review and save"}{" "}
+            <ArrowRightIcon aria-hidden="true" />
           </Button>
         )}
       </div>
       {error && <Notice role="alert">{error}</Notice>}
-      {!changes && !open && document && (
+      {showFlow && document && (
         <LazyAutomationFlow
           document={document}
+          saved={baseline}
           variant="preview"
           headingLevel={4}
         />
       )}
-      {!document && !error && active && (
-        <output className="block">Loading Automation…</output>
-      )}
+      {loading && <output className="block">Loading Automation…</output>}
     </Card>
   );
 };

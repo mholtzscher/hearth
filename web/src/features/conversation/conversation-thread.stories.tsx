@@ -314,7 +314,7 @@ export const AutomationCreatePreview: Story = {
   play: async ({ canvas }) => {
     const log = within(await canvas.findByRole("log"));
     await expect(
-      await log.findByText("Unsaved proposal · not created")
+      await log.findByText("New Automation · not saved")
     ).toBeVisible();
     await expect(
       await log.findByRole("heading", {
@@ -329,7 +329,11 @@ export const AutomationCreatePreview: Story = {
     await expect(
       await log.findByRole("article", { name: /^Action: .*Office plug/u })
     ).toBeInTheDocument();
-    await expect(log.getByRole("button", { name: "Open" })).toBeEnabled();
+    await expect(log.getByText("Unsaved draft")).toBeVisible();
+    await expect(log.queryByText(/· (?:Added|Changed)/u)).toBeNull();
+    await expect(
+      log.getByRole("button", { name: "Review and save" })
+    ).toBeEnabled();
   },
 };
 
@@ -341,8 +345,10 @@ export const AutomationReplacePreview: Story = {
   play: async ({ canvas }) => {
     const log = within(await canvas.findByRole("log"));
     await expect(
-      await log.findByText("Replacement proposal · based on revision 3")
+      await log.findByText("Changes to revision 3 · not saved")
     ).toBeVisible();
+    await expect(log.getByText("Unsaved draft")).toBeVisible();
+    await expect(await log.findByText(/· Changed/u)).toBeVisible();
     await expect(
       await log.findByRole("heading", {
         name: "Hallway light before dinner",

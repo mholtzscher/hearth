@@ -213,7 +213,6 @@ const Harness = ({
           status={workspace.decisions[artifact.artifact_id]}
           active
           open={false}
-          onSelect={() => workspace.selectArtifact({ artifact, base: null })}
         />
       ))}
       <output>

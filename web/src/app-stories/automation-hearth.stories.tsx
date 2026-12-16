@@ -239,7 +239,9 @@ export const ApplyFromConversation: ApplicationStory = {
     await waitFor(() => expect(prompt).not.toHaveAttribute("readonly"));
     await expect(sent()).not.toHaveProperty("automation_context");
     await expect(canvas.queryByText("Applied to the draft")).toBeNull();
-    await userEvent.click(await canvas.findByRole("button", { name: "Open" }));
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Review and save" })
+    );
     await waitFor(() =>
       expect(loaded.router.state.location.pathname).toBe(path)
     );
@@ -273,7 +275,9 @@ export const DraftAwayFromEditor: ApplicationStory = {
     ).toBeNull();
     const source = loaded.router.state.location.pathname;
     await expect(source).toMatch(/^\/conversations\//u);
-    await userEvent.click(await canvas.findByRole("button", { name: "Open" }));
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Review and save" })
+    );
     await waitFor(() =>
       expect(loaded.router.state.location.pathname).toBe(path)
     );
@@ -313,7 +317,9 @@ export const ApplyFromView: ApplicationStory = {
     await expect(
       await canvas.findByText("Editing · unsaved changes")
     ).toBeVisible();
-    await expect(canvas.queryByRole("button", { name: "Open" })).toBeNull();
+    await expect(
+      canvas.queryByRole("button", { name: "Review and save" })
+    ).toBeNull();
     await userEvent.click(canvas.getByRole("button", { name: "Close Hearth" }));
     await openChat(context);
     await waitFor(() =>
@@ -386,7 +392,9 @@ export const PhoneTabs: ApplicationStory = {
       "Shorten this wait{Enter}"
     );
     await canvas.findByText("Applied to the draft");
-    await expect(canvas.queryByRole("button", { name: "Open" })).toBeNull();
+    await expect(
+      canvas.queryByRole("button", { name: "Review and save" })
+    ).toBeNull();
     await userEvent.click(await body.findByRole("radio", { name: "Editor" }));
     await expect(
       await body.findByRole("radio", { name: "Editor", checked: true })
