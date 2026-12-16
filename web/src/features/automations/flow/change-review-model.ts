@@ -5,7 +5,7 @@ import { automationDurationText } from "../definition-tree";
 import type { AutomationDocument } from "../document";
 import { describeFlow } from "./flow-model";
 import type { FlowNodeData } from "./flow-model";
-import type { FlowWords } from "./flow-summaries";
+import type { FlowSummary, FlowWords } from "./flow-summaries";
 
 export const focusTarget = (data?: FlowNodeData) => {
   switch (data?.kind) {
@@ -28,6 +28,7 @@ export const focusTarget = (data?: FlowNodeData) => {
 interface Entry {
   id: string;
   name: string;
+  summary?: FlowSummary;
   value: unknown;
 }
 const indexFlow = (doc: AutomationDocument, words: FlowWords) => {
@@ -52,6 +53,7 @@ const indexFlow = (doc: AutomationDocument, words: FlowWords) => {
           entries.set(target, {
             id,
             name: `trigger ${[summary.subject, summary.detail].filter(Boolean).join(" ")}`,
+            summary,
             value: data.trigger,
           });
         }
@@ -69,6 +71,7 @@ const indexFlow = (doc: AutomationDocument, words: FlowWords) => {
         entries.set(target, {
           id,
           name: data.step.kind === "if" ? "If" : "Choose",
+          summary: words.stepCard(data.step),
           value: data.step,
         });
         if (data.step.kind === "choose") {
@@ -95,6 +98,7 @@ const indexFlow = (doc: AutomationDocument, words: FlowWords) => {
             step.kind === "delay"
               ? `Wait ${automationDurationText(step.duration_ms)}`
               : words.step(step),
+          summary: words.stepCard(step),
           value: step,
         });
         break;
@@ -190,6 +194,35 @@ const replacementLabel = (name: string, before: unknown, after: unknown) => {
   return `${name}: ${changed.map((key) => `${key.replaceAll("_", " ")} ${display(old[key], key)} → ${display(next[key], key)}`).join("; ")}`;
 };
 
+const summaryText = ({ subject, detail }: FlowSummary) =>
+  [subject, detail].filter(Boolean).join(" ");
+
+const summaryChange = (target: string, previous?: Entry, current?: Entry) => {
+  const old = previous?.summary;
+  const next = current?.summary;
+  if (!old || !next) {
+    return;
+  }
+  const before = summaryText(old);
+  const after = summaryText(next);
+  if (before === after) {
+    return;
+  }
+  if (target.startsWith("trigger:")) {
+    return `When: ${before} → ${after}`;
+  }
+  if (old.subject === next.subject && old.detail && next.detail) {
+    const prefix = old.detail.slice(0, old.detail.indexOf(" to ") + 4);
+    if (prefix.startsWith("Set ") && next.detail.startsWith(prefix)) {
+      const value = (detail: string) =>
+        detail.slice(prefix.length).replace(" %", "%");
+      return `${old.subject}: ${value(old.detail)} → ${value(next.detail)}`;
+    }
+    return `${old.subject}: ${old.detail} → ${next.detail}`;
+  }
+  return `${before} → ${after}`;
+};
+
 const describe = (
   change: Change,
   target: string,
@@ -204,6 +237,12 @@ const describe = (
   }
   if (change.pointer === undefined) {
     return `Removed ${name}`;
+  }
+  if (change.op === "set" && change.pointer !== "/duration_ms") {
+    const label = summaryChange(target, old, next);
+    if (label) {
+      return label;
+    }
   }
   if (change.op === "set" && !change.pointer) {
     return replacementLabel(name, old?.value, change.value);
@@ -266,6 +305,16 @@ export const reviewChanges = (
     ) {
       marks.set(id, "Changed");
     }
+    // A second field on this node must not borrow the first field's summary.
+    const shared =
+      change.op === "set" &&
+      review.changes.some(
+        (other) => other !== change && changeTarget(other) === target
+      );
+    let proposed = checked ? after : complete;
+    if (shared) {
+      proposed = indexFlow(applyChanges(base, [change]).document, words);
+    }
     return {
       change,
       key: `${review.artifact_id}:${i}`,
@@ -273,7 +322,7 @@ export const reviewChanges = (
       id,
       checked,
       outcome,
-      label: describe(change, target, before, checked ? after : complete),
+      label: describe(change, target, before, proposed),
     };
   });
   return { all, selected, rows, marks, branches, summary: review.summary };
