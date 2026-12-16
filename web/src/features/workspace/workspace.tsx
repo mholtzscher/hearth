@@ -82,7 +82,10 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     changes: DraftChange[];
   }>();
   const save = useCallback(
-    (asNew = false) => {
+    (
+      asNew = false,
+      creation?: { chatOpen: boolean; onSaved: (id: string) => void }
+    ) => {
       if (!draft || !editorValid || saving || confirmation) {
         return Promise.resolve(false);
       }
@@ -105,7 +108,13 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
       const navigateAfterSave = isAutomationDraft(draft)
         ? navigateAfterAutomationSave
         : navigateAfterDashboardSave;
-      return persist(asNew, (id) => navigateAfterSave(id, asNew));
+      return persist(asNew, (id) => {
+        if (creation) {
+          creation.onSaved(id);
+          clearDraft();
+        }
+        navigateAfterSave(id, asNew, creation?.chatOpen);
+      });
     },
     [
       draft,
@@ -114,6 +123,7 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
       client,
       confirmation,
       saving,
+      clearDraft,
       editorValid,
       navigateAfterAutomationSave,
       navigateAfterDashboardSave,

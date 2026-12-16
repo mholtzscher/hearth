@@ -25,7 +25,31 @@ import { ConversationSession } from "./conversation-session";
 type ConversationSummary = Awaited<
   ReturnType<typeof listConversations>
 >[number];
+const associationKey = (base: string, id: string) =>
+  JSON.stringify(["hearth.automation", base, id]);
+const withSavedAutomation = (
+  row: ConversationSummary,
+  base: string,
+  links: Map<string, string>
+) => {
+  if (row.automation?.automation_id) {
+    return row;
+  }
+  const key = associationKey(base, row.id);
+  const id = links.get(key) ?? localStorage.getItem(key);
+  return id
+    ? {
+        ...row,
+        automation: {
+          automation_id: id,
+          name: row.automation?.name ?? "Automation",
+        },
+      }
+    : row;
+};
+
 interface ConversationsValue {
+  associateAutomation: (conversation: string, automation: string) => void;
   version: number;
   conversations: ConversationSummary[];
   error: Error | null;
@@ -234,6 +258,19 @@ export const ConversationsProvider = ({
     },
     [sessions, refreshAfterTurn, version]
   );
+  const [links, setLinks] = useState(new Map<string, string>());
+  const associateAutomation = useCallback(
+    (conversation: string, automation: string) => {
+      const key = associationKey(baseUrl, conversation);
+      setLinks((previous) => new Map(previous).set(key, automation));
+      try {
+        localStorage.setItem(key, automation);
+      } catch {
+        // Storage can be full. Keep the live association for this session.
+      }
+    },
+    [baseUrl]
+  );
   // A just-created conversation is navigable before its first server list refresh.
   const conversations = useMemo(() => {
     const known = new Set((data ?? []).map((item) => item.id));
@@ -242,8 +279,8 @@ export const ConversationsProvider = ({
         ? created.items.filter((item) => !known.has(item.id))
         : []),
       ...(data ?? []),
-    ];
-  }, [created, data, version]);
+    ].map((row) => withSavedAutomation(row, baseUrl, links));
+  }, [created, data, version, baseUrl, links]);
   const serverIds = new Set((data ?? []).map((item) => item.id));
   if (data && created.version === version) {
     const items = created.items.filter((item) => !serverIds.has(item.id));
@@ -255,6 +292,7 @@ export const ConversationsProvider = ({
   const value = useMemo(
     () => ({
       version,
+      associateAutomation,
       conversations,
       error,
       loading,
@@ -272,6 +310,7 @@ export const ConversationsProvider = ({
     }),
     [
       version,
+      associateAutomation,
       conversations,
       error,
       loading,

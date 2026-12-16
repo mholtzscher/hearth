@@ -11,6 +11,7 @@ import {
   createApplicationHandlers,
   conversationId,
   conversationPath,
+  sentReply,
 } from "../../.storybook/application-fixtures";
 import {
   automationGraphHandlers,
@@ -232,6 +233,45 @@ export const AskFromStep: ApplicationStory = {
     });
   },
 };
+export const PhoneChat: ApplicationStory = {
+  globals: { viewport: { value: "phone", isRotated: false } },
+  beforeEach: ({ msw }) => {
+    msw.use(
+      http.get("/v1/agent/conversations", () =>
+        HttpResponse.json({
+          conversations: [
+            {
+              id: conversationId,
+              created_at: fixtureNow,
+              preview: "Check room 1.",
+              message_count: 30,
+              automation: {
+                automation_id: hallwayAutomationId,
+                name: "Hallway light at dusk",
+              },
+            },
+          ],
+        })
+      ),
+      ...createApplicationHandlers({ messages: "long" })
+    );
+  },
+  play: async ({ canvas, canvasElement, userEvent }) => {
+    await canvas.findByRole("button", { name: "Edit" });
+    const body = within(canvasElement.ownerDocument.body);
+    await userEvent.click(await body.findByRole("radio", { name: "Chat" }));
+    await canvas.findByText("Check room 15.");
+    const send = canvas.getByRole("button", { name: "Send message" });
+    await expect(send).toBeVisible();
+    await expect(send.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      window.innerHeight
+    );
+    await expect(
+      canvas.getByRole("heading", { level: 1 }).getBoundingClientRect().top
+    ).toBeGreaterThanOrEqual(0);
+    await expectNoHorizontalOverflow(canvasElement);
+  },
+};
 export const PhoneTabs: ApplicationStory = {
   globals: { viewport: { value: "phone", isRotated: false } },
   play: async (context) => {
@@ -270,12 +310,29 @@ export const NewAutomation: ApplicationStory = {
     await expect(
       await canvas.findByRole("textbox", { name: "Ask Hearth" })
     ).toHaveAttribute("placeholder", "Describe the Automation you want…");
+    await userEvent.type(
+      canvas.getByRole("textbox", { name: "Ask Hearth" }),
+      "Check the living room{Enter}"
+    );
+    await canvas.findByText(sentReply);
+    const href = canvas
+      .getByRole("link", { name: "Open conversation full-page" })
+      .getAttribute("href");
     await userEvent.click(canvas.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(loaded.router.state.location.pathname).toMatch(
         /^\/automations\/aut_01950000-/u
       )
     );
+    await canvas.findByRole("button", { name: "Edit" });
+    await expect(
+      await canvas.findByRole("link", { name: "Open conversation full-page" })
+    ).toHaveAttribute("href", href);
+    await expect(
+      await canvas.findByRole("link", {
+        name: "Check the living room New Automation",
+      })
+    ).toHaveAttribute("href", href);
     await expect(
       await canvas.findByRole("heading", { name: "New Automation", level: 1 })
     ).toBeVisible();

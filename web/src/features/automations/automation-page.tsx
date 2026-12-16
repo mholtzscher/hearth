@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   Link,
+  useLocation,
   useNavigate,
   useParams,
   useSearchParams,
@@ -38,6 +39,7 @@ import { Notice, StatusNotice } from "../../components/notice";
 import { PageHeader } from "../../components/page-header";
 import { SegmentedControl } from "../../components/segmented-control";
 import { cn } from "../../lib/utils";
+import { useOptionalConversations } from "../conversation/conversations-provider";
 import {
   AutomationDraftEditor,
   useAutomationDraftState,
@@ -274,7 +276,12 @@ const LoadingPage = () => (
 );
 
 const useChatPanel = (closeHistory?: () => void) => {
-  const [visible, setVisible] = useState<boolean>();
+  const { state } = useLocation();
+  const [visible, setVisible] = useState<boolean | undefined>(
+    state?.chatOpen || undefined
+  );
+  const [conversation, setConversation] = useState<string | null>(null);
+  const conversations = useOptionalConversations();
   const [question, setQuestion] = useState<PanelQuestion | null>(null);
   const phone = usePhoneLayout();
   const phoneBar = usePhoneBarSlot();
@@ -296,6 +303,20 @@ const useChatPanel = (closeHistory?: () => void) => {
     show(true);
   };
   return {
+    creation: {
+      chatOpen: !!visible,
+      onSaved: (id: string) => {
+        if (conversation) {
+          conversations?.associateAutomation(conversation, id);
+        }
+      },
+    },
+    frame: cn(
+      pageFrame,
+      "tablet:flex tablet:h-full tablet:flex-col tablet:pb-4",
+      visible &&
+        "max-tablet:flex max-tablet:h-full max-tablet:flex-col max-tablet:pb-0"
+    ),
     graphRef: (element: HTMLDivElement | null) => {
       graph.current = element;
     },
@@ -324,10 +345,9 @@ const useChatPanel = (closeHistory?: () => void) => {
       ),
     panel: (editing: boolean, automation?: Automation) =>
       visible !== undefined && (
-        <div
-          className={cn("min-h-0 min-w-0", canvasHeight, !visible && "hidden")}
-        >
+        <div className={cn("min-h-0 min-w-0", !visible && "hidden")}>
           <AutomationChat
+            onConversation={setConversation}
             automation={automation}
             visible={visible}
             editing={editing}
@@ -343,7 +363,8 @@ const useChatPanel = (closeHistory?: () => void) => {
     ),
     gridClass: cn(
       "tablet:min-h-[480px] tablet:flex-1 tablet:grid-rows-1 grid gap-4",
-      visible && "tablet:grid-cols-[minmax(0,1fr)_clamp(330px,30vw,440px)]"
+      visible &&
+        "tablet:grid-cols-[minmax(0,1fr)_clamp(330px,30vw,440px)] min-h-0 flex-1 grid-rows-1"
     ),
   };
 };
@@ -381,7 +402,11 @@ const EditingHeader = ({
             )
           : closeDraft()
       }
-      onSave={() => workspace.save().then(setSaved)}
+      onSave={() =>
+        workspace
+          .save(false, draft.mode === "create" ? chat.creation : undefined)
+          .then(setSaved)
+      }
       onSaveAsNew={draft.base ? () => workspace.save(true) : undefined}
     />
   );
@@ -798,12 +823,7 @@ const AutomationPageContent = ({
     </div>
   );
   return (
-    <div
-      className={cn(
-        pageFrame,
-        "tablet:flex tablet:h-full tablet:flex-col tablet:pb-4"
-      )}
-    >
+    <div className={chat.frame}>
       {editing ? (
         <EditingHeader chat={chat} settings={<div ref={setSettings} />} />
       ) : (
@@ -891,12 +911,7 @@ const NewAutomationPage = () => {
     return null;
   }
   return (
-    <div
-      className={cn(
-        pageFrame,
-        "tablet:flex tablet:h-full tablet:flex-col tablet:pb-4"
-      )}
-    >
+    <div className={chat.frame}>
       <EditingHeader chat={chat} settings={<div ref={setSettings} />} />
       {chat.tabs}
       <div className={chat.gridClass}>

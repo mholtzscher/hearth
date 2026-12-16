@@ -21,6 +21,7 @@ export interface PanelQuestion {
   answer?: QuestionAnswer;
 }
 interface PanelProps {
+  onConversation: (id: string | null) => void;
   automation?: Automation;
   visible: boolean;
   editing: boolean;
@@ -50,6 +51,7 @@ export const AutomationChat = (props: PanelProps) => {
 
 const PanelSession = ({
   initial,
+  onConversation,
   automation,
   visible,
   editing,
@@ -59,6 +61,7 @@ const PanelSession = ({
 }: PanelProps & { initial: string | null }) => {
   const workspace = useWorkspace();
   const [id, setId] = useState(initial);
+  useEffect(() => onConversation(id), [onConversation, id]);
   const [key, setKey] = useState(() => crypto.randomUUID());
   const conversation = useConversationSession(
     id ?? undefined,

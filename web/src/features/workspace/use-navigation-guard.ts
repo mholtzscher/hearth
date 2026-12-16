@@ -42,12 +42,12 @@ export const useNavigationGuard = (
   }, [dirty, editorValid, saving]);
 
   const navigateRetainingDraft = useCallback(
-    (path: string) => {
+    (path: string, chatOpen = false) => {
       if (location.pathname === path) {
         return;
       }
       allowNavigation.current = true;
-      navigate(path);
+      navigate(path, { state: chatOpen ? { chatOpen } : null });
     },
     [navigate, location.pathname]
   );
@@ -65,7 +65,7 @@ export const useNavigationGuard = (
     [dirty, editorValid, saving]
   );
   const navigateAfterAutomationSave = useCallback(
-    (id: string, asNew: boolean) => {
+    (id: string, asNew: boolean, chatOpen = false) => {
       if (pending || blocker.state === "blocked") {
         return;
       }
@@ -76,7 +76,7 @@ export const useNavigationGuard = (
         (asNew && location.pathname.startsWith(`${automationsPath}/`))
       ) {
         // A copy saved from an Automation's page is shown on its own page.
-        navigateRetainingDraft(automationPath(id));
+        navigateRetainingDraft(automationPath(id), chatOpen);
       }
     },
     [blocker.state, location.pathname, navigateRetainingDraft, pending]

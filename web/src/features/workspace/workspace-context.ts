@@ -43,7 +43,10 @@ interface WorkspaceValue {
   ) => void;
   openDashboard: (id: string) => Promise<void>;
   edit: (definition: ViewDefinition) => void;
-  save: (asNew?: boolean) => Promise<boolean>;
+  save: (
+    asNew?: boolean,
+    creation?: { chatOpen: boolean; onSaved: (id: string) => void }
+  ) => Promise<boolean>;
   reload: () => Promise<void>;
   discard: () => Promise<void>;
   customize: () => void;

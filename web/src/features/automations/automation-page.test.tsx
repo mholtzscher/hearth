@@ -226,6 +226,33 @@ const switchState = (control: HTMLElement) => ({
   disabled: control.hasAttribute("disabled"),
 });
 
+const mount = (path: string) => {
+  const router = createMemoryRouter(
+    [
+      {
+        path: "/automations/:automationId",
+        element: (
+          <ConversationsProvider>
+            <WorkspaceProvider>
+              <AutomationPage />
+            </WorkspaceProvider>
+          </ConversationsProvider>
+        ),
+      },
+    ],
+    { initialEntries: [path] }
+  );
+  render(<RouterProvider router={router} />, {
+    wrapper: HearthQueryProvider,
+  });
+  return router;
+};
+const expectConversation = async () => {
+  const link = await screen.findByRole("link", {
+    name: "Open conversation full-page",
+  });
+  expect(link.getAttribute("href")).toBe("/conversations/fresh");
+};
 describe("Automation page", () => {
   beforeEach(stubFlowLayout);
   afterEach(() => {
@@ -236,6 +263,8 @@ describe("Automation page", () => {
   });
 
   it("starts a separate chat on demand and sends the new draft with the selected Step", async () => {
+    localStorage.clear();
+    onTestFinished(() => localStorage.clear());
     const conversations = "/v1/agent/conversations";
     const requests = installPageFetch([
       {
@@ -244,6 +273,13 @@ describe("Automation page", () => {
         respond: () => ({
           body: {
             conversations: [
+              {
+                id: "fresh",
+                created_at: "2026-02-01T09:00:00Z",
+                preview: "Why wait?",
+                message_count: 1,
+                automation: { name: "New Automation" },
+              },
               {
                 id: "unrelated",
                 created_at: "2026-02-01T09:00:00Z",
@@ -264,6 +300,11 @@ describe("Automation page", () => {
       },
       {
         method: "POST",
+        path: "/v1/automations",
+        respond: () => ({ body: automationFixture() }),
+      },
+      {
+        method: "POST",
         path: conversations,
         respond: () => ({ body: { id: "fresh" } }),
       },
@@ -278,24 +319,7 @@ describe("Automation page", () => {
         respond: () => ({ status: 503, body: { detail: "No provider" } }),
       },
     ]);
-    const router = createMemoryRouter(
-      [
-        {
-          path: "/automations/:automationId",
-          element: (
-            <ConversationsProvider>
-              <WorkspaceProvider>
-                <AutomationPage />
-              </WorkspaceProvider>
-            </ConversationsProvider>
-          ),
-        },
-      ],
-      { initialEntries: ["/automations/new"] }
-    );
-    render(<RouterProvider router={router} />, {
-      wrapper: HearthQueryProvider,
-    });
+    const router = mount("/automations/new");
     await screen.findByRole("heading", { level: 1, name: "New Automation" });
     fireEvent.click(screen.getByRole("button", { name: "Ask Hearth" }));
     await screen.findByRole("textbox", { name: "Ask Hearth" });
@@ -340,7 +364,19 @@ describe("Automation page", () => {
         },
       },
     ]);
-    expect(router.state.location.pathname).toBe("/automations/new");
+    const beforeSave = router.state.location.pathname;
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("button", { name: "Edit" });
+    expect([beforeSave, router.state.location.pathname]).toStrictEqual([
+      "/automations/new",
+      `/automations/${AUTOMATION_ID}`,
+    ]);
+    await expectConversation();
+    cleanup();
+    router.dispose();
+    mount(`/automations/${AUTOMATION_ID}`);
+    fireEvent.click(await screen.findByRole("button", { name: "Ask Hearth" }));
+    await expectConversation();
   });
 
   it.each([
