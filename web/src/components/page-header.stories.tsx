@@ -40,13 +40,13 @@ export const Phone: Story = {
 export const WithStatus: Story = {
   args: {
     title: "Goodnight routine",
-    status: <span className="text-muted-foreground">On · runs by itself</span>,
+    status: <span className="text-muted-foreground">Runs automatically</span>,
     description: undefined,
   },
   play: async ({ canvas }) => {
     await expect(canvas.getByRole("heading", { level: 1 })).toHaveTextContent(
       "Goodnight routine"
     );
-    await expect(canvas.getByText("On · runs by itself")).toBeVisible();
+    await expect(canvas.getByText("Runs automatically")).toBeVisible();
   },
 };

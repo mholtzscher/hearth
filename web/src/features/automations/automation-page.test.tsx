@@ -748,7 +748,7 @@ describe("Automation page", () => {
         .map((entry) => entry.label)
     ).toContain("Automatic Runs");
     fireEvent.click(automatic);
-    await screen.findByText("Off · runs only by hand");
+    await screen.findByText("Paused · Run now still works");
     await waitFor(() =>
       expect(switchState(automatic)).toStrictEqual({
         checked: "false",
@@ -758,7 +758,7 @@ describe("Automation page", () => {
     await screen.findAllByRole("heading", { name: saved.name });
 
     fireEvent.click(automatic);
-    await screen.findByText("On · runs by itself");
+    await screen.findByText("Runs automatically");
     await waitFor(() =>
       expect(switchState(automatic)).toStrictEqual({
         checked: "true",
@@ -868,7 +868,7 @@ describe("Automation page", () => {
       })
     );
     await finishRetry({ body: automationFixture() });
-    await screen.findByText("Off · runs only by hand");
+    await screen.findByText("Paused · Run now still works");
     expect(requestsFor(requests, "PUT", automationPath)).toHaveLength(2);
   });
 });

@@ -134,7 +134,7 @@ export const Plan: Story = {
         name: "Goodnight routine",
       })
     ).toBeVisible();
-    await expect(await canvas.findByText("On · runs by itself")).toBeVisible();
+    await expect(await canvas.findByText("Runs automatically")).toBeVisible();
     await expect(
       await canvas.findByRole("region", { name: "Goodnight routine" })
     ).toBeVisible();
