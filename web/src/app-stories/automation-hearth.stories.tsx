@@ -204,9 +204,9 @@ export const ApplyFromView: ApplicationStory = {
     });
     await expect(loaded.router.state.location.pathname).toBe(path);
     await expect(canvas.getByRole("button", { name: "Save" })).toBeEnabled();
-    await waitFor(() =>
-      expect(canvas.getByText("Applied to the draft")).toBeVisible()
-    );
+    await expect(
+      await canvas.findByRole("button", { name: "Undo" })
+    ).toBeEnabled();
   },
 };
 export const AskFromStep: ApplicationStory = {

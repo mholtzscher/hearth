@@ -190,9 +190,7 @@ export const AutomationArtifactPreview = ({
           </h3>
           <p className={artifactSummary}>
             {artifactSummaryLabel(source, document)}
-            {status && (
-              <span className="text-violet-text block">{status}</span>
-            )}
+            {status && <span className="text-violet-text block">{status}</span>}
           </p>
         </div>
         <Button
