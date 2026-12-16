@@ -38,9 +38,7 @@ export const Missing: Story = {
     await expect(await canvas.findByRole("alert")).toHaveTextContent(
       "This Automation no longer exists. Its earlier tool result is retained below."
     );
-    await expect(
-      canvas.getByRole("button", { name: "Open in canvas" })
-    ).toBeEnabled();
+    await expect(canvas.getByRole("button", { name: "Open" })).toBeEnabled();
   },
 };
 
@@ -88,9 +86,7 @@ export const SuggestedChanges: Story = {
     await expect(
       canvas.getByText("2 proposed changes · Hallway light before dinner")
     ).toBeVisible();
-    await userEvent.click(
-      canvas.getByRole("button", { name: "Open in canvas" })
-    );
+    await userEvent.click(canvas.getByRole("button", { name: "Open" }));
     await expect(args.onSelect).toHaveBeenCalledOnce();
   },
 };

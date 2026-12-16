@@ -6,9 +6,9 @@ import type {
 } from "../automations/document";
 import type { Draft } from "../dashboards/draft";
 
-export type CanvasDraft = Draft | AutomationDraft;
+export type WorkspaceDraft = Draft | AutomationDraft;
 export const isAutomationDraft = (
-  draft: CanvasDraft | null
+  draft: WorkspaceDraft | null
 ): draft is AutomationDraft =>
   !!draft && "kind" in draft && draft.kind === "automation";
 export const automationDraftContext = (

@@ -1,32 +1,29 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
-import type { AutomationArtifact } from "../../api/agent";
-import { getAutomation } from "../../api/automations";
+import type { AutomationChanges } from "../../api/agent";
 import type { AutomationSaveDiagnostic } from "../../api/automations";
-import { getBaseUrl } from "../../api/client";
+import { getBaseUrl, useBaseUrlVersion } from "../../api/client";
 import { getDashboard } from "../../api/dashboards";
+import { automationDetailOptions } from "../automations/automation-queries";
 import { fromSavedAutomation } from "../automations/document";
 import type { AutomationDocument } from "../automations/document";
 import type { PresentedArtifact } from "../conversation/runtime";
 import { fromDashboard, editDraft } from "../dashboards/draft";
 import type { ViewDefinition } from "../views/catalog";
 import {
-  matchesSuggestion,
   applySuggestion,
+  matchesSuggestion,
   streamedArtifactDraft,
 } from "./artifact-selection";
-import {
-  fromAutomationArtifact,
-  editAutomationDraft,
-  isAutomationDraft,
-} from "./draft";
-import type { CanvasDraft } from "./draft";
+import { editAutomationDraft, isAutomationDraft } from "./draft";
+import type { WorkspaceDraft } from "./draft";
 import { useDraftPersistence } from "./draft-persistence";
 
 export const useWorkspaceDraft = () => {
   const [draftState, setDraftState] = useState<{
-    draft: CanvasDraft | null;
+    draft: WorkspaceDraft | null;
     version: number;
     selectionVersion: number;
     decisions: Record<string, string>;
@@ -34,18 +31,15 @@ export const useWorkspaceDraft = () => {
   const { draft, version: draftVersion } = draftState;
   const loadSequence = useRef(0);
   const draftBackend = useRef(getBaseUrl());
-  const draftVersionRef = useRef(draftVersion);
-  useLayoutEffect(() => {
-    draftVersionRef.current = draftVersion;
-  }, [draftVersion]);
-  // User changes invalidate a turn's canvas updates; agent replacements retain its version.
+  // User changes invalidate a turn's draft updates; agent replacements retain its version.
   const setDraft = useCallback(
     (
       next:
-        | CanvasDraft
+        | WorkspaceDraft
         | null
-        | ((current: CanvasDraft | null) => CanvasDraft | null)
+        | ((current: WorkspaceDraft | null) => WorkspaceDraft | null)
     ) => {
+      loadSequence.current += 1;
       setDraftState((current) => ({
         ...current,
         draft: typeof next === "function" ? next(current.draft) : next,
@@ -67,6 +61,7 @@ export const useWorkspaceDraft = () => {
   const [editorEpoch, setEditorEpoch] = useState(0);
   const editorValidRef = useRef(true);
   const invalidateTurn = useCallback(() => {
+    loadSequence.current += 1;
     setDraftState((current) => ({ ...current, version: current.version + 1 }));
   }, []);
   const updateEditorValid = useCallback(
@@ -85,7 +80,7 @@ export const useWorkspaceDraft = () => {
     setDiagnostics([]);
   }, [updateEditorValid]);
   const replaceDraft = useCallback(
-    (next: CanvasDraft | null) => {
+    (next: WorkspaceDraft | null) => {
       setDraft(next);
       resetEditor();
       setError("");
@@ -97,64 +92,72 @@ export const useWorkspaceDraft = () => {
     loadSequence.current += 1;
   }, []);
   const discardForLeave = useCallback(() => {
-    cancelLoad();
     setDraft(null);
     resetEditor();
-  }, [cancelLoad, resetEditor, setDraft]);
+  }, [resetEditor, setDraft]);
   const beginSelection = useCallback(() => {
     cancelLoad();
     draftBackend.current = getBaseUrl();
   }, [cancelLoad]);
-  const openAutomationReference = useCallback(
-    async (
-      artifact: Exclude<AutomationArtifact, { mode: "create" }>,
-      onSelected?: () => void
-    ) => {
-      cancelLoad();
-      const sequence = loadSequence.current;
-      const backend = getBaseUrl();
-      const selectedVersion = draftVersionRef.current;
-      const isCurrent = () =>
-        sequence === loadSequence.current &&
-        backend === getBaseUrl() &&
-        selectedVersion === draftVersionRef.current;
-      try {
-        const automation = await getAutomation(artifact.automation_id);
-        if (!isCurrent() || !editorValidRef.current) {
-          return;
-        }
-        draftBackend.current = backend;
-        const saved = fromSavedAutomation(automation);
-        replaceDraft(
-          artifact.mode === "replace"
-            ? {
-                ...fromAutomationArtifact(artifact, saved),
-                original: saved.document,
-              }
-            : { ...saved, origin_artifact_id: artifact.artifact_id }
-        );
-        onSelected?.();
-      } catch (error_) {
-        if (isCurrent()) {
-          setError(
-            error_ instanceof Error
-              ? error_.message
-              : "Could not load Automation."
-          );
-        }
-      }
-    },
-    [cancelLoad, replaceDraft]
-  );
   const location = useLocation();
   const locationRef = useRef(location.pathname);
   useLayoutEffect(() => {
     locationRef.current = location.pathname;
   }, [location.pathname]);
+  const client = useQueryClient();
+  const baseVersion = useBaseUrlVersion();
+  const openSavedChanges = useCallback(
+    async (artifact: AutomationChanges, onSelected: () => void) => {
+      if (artifact.base.mode !== "replace") {
+        return;
+      }
+      cancelLoad();
+      const sequence = loadSequence.current;
+      const path = location.pathname;
+      const backend = getBaseUrl();
+      const isCurrent = () =>
+        sequence === loadSequence.current &&
+        path === locationRef.current &&
+        backend === getBaseUrl();
+      try {
+        const automation = await client.fetchQuery(
+          automationDetailOptions(baseVersion, artifact.base.automation_id)
+        );
+        if (!isCurrent() || !editorValidRef.current) {
+          return;
+        }
+        draftBackend.current = backend;
+        const { draft: next, status } = applySuggestion(
+          fromSavedAutomation(automation),
+          artifact
+        );
+        replaceDraft(next);
+        setDraftState((current) => ({
+          ...current,
+          decisions: { ...current.decisions, [artifact.artifact_id]: status },
+        }));
+        onSelected();
+      } catch (error_) {
+        if (isCurrent()) {
+          const reason =
+            error_ instanceof Error
+              ? error_.message
+              : "Could not load Automation.";
+          setDraftState((current) => ({
+            ...current,
+            decisions: {
+              ...current.decisions,
+              [artifact.artifact_id]: `Couldn’t apply: ${reason}`,
+            },
+          }));
+        }
+      }
+    },
+    [baseVersion, cancelLoad, client, location.pathname, replaceDraft]
+  );
   const openDashboard = useCallback(
     async (id: string) => {
       loadSequence.current += 1;
-      const sequence = loadSequence.current;
       const path = location.pathname;
       const backend = getBaseUrl();
       if (
@@ -163,6 +166,7 @@ export const useWorkspaceDraft = () => {
       ) {
         setDraft(null);
       }
+      const sequence = loadSequence.current;
       try {
         const dashboard = await getDashboard(id);
         if (
@@ -302,7 +306,6 @@ export const useWorkspaceDraft = () => {
     edit,
     editAutomation,
     clearDraft,
-    cancelLoad,
     discardForLeave,
     openDashboard,
     saving,
@@ -317,7 +320,7 @@ export const useWorkspaceDraft = () => {
       draftVersion,
       draft,
       beginSelection,
-      openAutomationReference,
+      openSavedChanges,
       replaceDraft,
       setError,
     },

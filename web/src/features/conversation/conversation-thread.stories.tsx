@@ -54,7 +54,6 @@ const meta = {
       prompt: { current: null },
       onSend: fn(),
       sendBlocked: false,
-      automationName: undefined,
       viewTitle: undefined,
       onShow: fn(),
       onCloseDraft: fn(),
@@ -330,9 +329,7 @@ export const AutomationCreatePreview: Story = {
     await expect(
       await log.findByRole("article", { name: /^Action: .*Office plug/u })
     ).toBeInTheDocument();
-    await expect(
-      log.getByRole("button", { name: "Open in canvas" })
-    ).toBeEnabled();
+    await expect(log.getByRole("button", { name: "Open" })).toBeEnabled();
   },
 };
 

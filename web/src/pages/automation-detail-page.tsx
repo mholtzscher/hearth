@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 
 import { automationJsonText } from "../api/automation-json.ts";
 import { useBaseUrlVersion } from "../api/client.ts";
@@ -27,25 +27,20 @@ import { AutomationDefinitionView } from "../features/automations/detail/automat
 import { AutomationHistorySection } from "../features/automations/detail/history-section";
 import { useAutomationActions } from "../features/automations/detail/use-automation-actions";
 import { useAutomationHistory } from "../features/automations/detail/use-automation-history";
-import { Canvas } from "../features/dashboards/canvas";
-import { useOptionalWorkspace } from "../features/workspace/workspace";
+import { automationPath } from "../features/automations/paths";
 
 const AutomationDetailHeader = ({
   automation,
   automationId,
-  editing,
   error,
   loading,
   onRefresh,
-  onCloseDraft,
 }: {
   automation: Automation | null;
   automationId: string;
-  editing: boolean;
   error: Error | null;
   loading: boolean;
   onRefresh: () => void;
-  onCloseDraft?: () => void;
 }) => (
   <>
     <PageHeader
@@ -62,6 +57,13 @@ const AutomationDetailHeader = ({
       {automation && (
         <StatusChip label="revision" status={String(automation.revision)} />
       )}
+      <Button
+        size="default"
+        variant="outline"
+        render={<Link to={automationPath(automationId)} />}
+      >
+        Open in Automations
+      </Button>
       <Button size="default" variant="outline" onClick={onRefresh}>
         Refresh
       </Button>
@@ -73,7 +75,6 @@ const AutomationDetailHeader = ({
     {error && automation && (
       <output>Automation not refreshed. Showing the last result.</output>
     )}
-    {editing && <Canvas automationEditing onClose={onCloseDraft} />}
   </>
 );
 
@@ -101,7 +102,6 @@ const AutomationDetailContent = ({
   automationId: string;
   baseVersion: number;
 }) => {
-  const workspace = useOptionalWorkspace();
   const [searchParams] = useSearchParams();
   const linkedEntryId = searchParams.get("history_id") ?? undefined;
 
@@ -111,10 +111,6 @@ const AutomationDetailContent = ({
   });
   const { data = null, isFetching: loading, refetch } = result;
   const error = loading ? null : result.error;
-  const refresh = async () => {
-    const { isSuccess } = await refetch({ cancelRefetch: false });
-    return isSuccess;
-  };
 
   const {
     entry,
@@ -137,21 +133,9 @@ const AutomationDetailContent = ({
   const automation = visibleAutomation(data, error);
   const definition = automation?.definition;
 
-  const {
-    conflictNotice,
-    refreshDefinition,
-    runError,
-    runNow,
-    runStarting,
-    setEnabled,
-    startedRun,
-    toggleError,
-    toggling,
-  } = useAutomationActions({
-    automation,
+  const { runError, runNow, runStarting, startedRun } = useAutomationActions({
     automationId,
     baseVersion,
-    refresh,
     selectEntry,
     setHistoryCursor,
   });
@@ -165,19 +149,15 @@ const AutomationDetailContent = ({
       [definition, entry, startedRun]
     )
   );
-  const editing =
-    workspace?.automationDraft?.base?.automation_id === automationId;
 
   return (
     <div>
       <AutomationDetailHeader
         automation={automation}
         automationId={automationId}
-        editing={editing}
         error={error}
         loading={loading}
-        onRefresh={refreshDefinition}
-        onCloseDraft={workspace?.closeDraft}
+        onRefresh={() => refetch({ cancelRefetch: false })}
       />
       {result.data === null && !loading && !error && (
         <p role="alert">
@@ -187,21 +167,11 @@ const AutomationDetailContent = ({
       {automation && (
         <AutomationDefinitionView
           automation={automation}
-          conflictNotice={conflictNotice}
-          editing={editing}
-          error={error}
           labels={labels}
-          loading={loading}
-          onEdit={
-            workspace ? () => workspace.selectAutomation(automation) : undefined
-          }
           onRun={runNow}
-          onToggle={setEnabled}
           runError={runError}
           runStarting={runStarting}
           startedRun={startedRun}
-          toggleError={toggleError}
-          toggling={toggling}
         />
       )}
       <AutomationHistorySection

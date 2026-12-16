@@ -11,10 +11,13 @@ result through presentation, and returns an Automation Change Proposal in
 `automation.presented` and history. Each successful proposal becomes the draft for
 the next call in that turn. Failed calls leave the draft unchanged. The base
 hash identifies the definition each call started from. Optional `focus` targets identify the
-person's selection. The dashboard applies each suggestion to the current
-matching draft as one undoable edit. A replacement targets the Automation ID;
+person's selection. Only the docked Hearth panel sends the Automation draft
+and focus with a message. In full-page conversations, suggestions stay in
+the conversation until the person chooses **Open**. This opens the Automation
+page with a whole proposal as an unsaved draft or suggested changes applied
+as one undoable edit per suggestion. A replacement targets the Automation ID;
 the draft keeps its own saved revision for Save. If any operation fails, the
-card explains why and none of the edits apply.
+card explains why and none of the edits apply. A saved reference opens the current Automation.
 
 After a successful edit, Hearth says “I've added that to your draft — save
 when it looks right.” Each suggestion is undoable in one step. For a new

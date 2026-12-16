@@ -46,9 +46,9 @@ describe("Automation artifact preview", () => {
     );
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe(
-      "Could not load this Automation. Open it in the canvas to try again."
+      "Could not load this Automation. Open it in Automations to try again."
     );
     expect(screen.queryByText("Loading Automation…")).toBeNull();
-    expect(screen.getByRole("button", { name: "Open in canvas" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
   });
 });

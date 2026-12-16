@@ -182,7 +182,10 @@ describe("Automation artifact conversation flow", () => {
         turn.artifacts.map(({ artifact: received }) => received)
       ).toStrictEqual([presented]);
       const [item] = turn.artifacts;
-      const opened = selectedArtifactDraft(item, null);
+      const opened = selectedArtifactDraft(
+        { artifact: automationArtifactSchema.parse(artifact), base: null },
+        null
+      );
       expect(opened).toMatchObject({
         mode: "replace",
         pendingProposal: true,

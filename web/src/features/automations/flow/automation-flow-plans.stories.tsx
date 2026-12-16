@@ -177,7 +177,7 @@ export const PreviewLong: Story = {
     // The preview starts over once names arrive, so query it fresh.
     await waitFor(() =>
       expect(
-        canvas.getByText("Drag to see more, or open in canvas")
+        canvas.getByText("Drag to see more, or open in Automations")
       ).toBeVisible()
     );
   },

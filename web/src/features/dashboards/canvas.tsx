@@ -21,7 +21,6 @@ import { readDefinition } from "../views/catalog/compatibility";
 import type { ReadView } from "../views/catalog/compatibility";
 import { ViewEditor } from "../views/editor/view-editor";
 import { ViewRenderer } from "../views/renderer/view-renderer";
-import { AutomationCanvasBody } from "../workspace/automation-canvas";
 import {
   canvasInner,
   canvasSubtitle,
@@ -229,7 +228,6 @@ export const Canvas = ({
   dashboardPage = false,
   active = true,
   placement = "nested",
-  automationEditing = false,
   slide,
   onClose,
   ref,
@@ -237,7 +235,6 @@ export const Canvas = ({
   dashboardPage?: boolean;
   active?: boolean;
   placement?: "page" | "conversation" | "nested";
-  automationEditing?: boolean;
   /** A shared view traveling in from the conversation does not also slide. */
   slide?: boolean;
   onClose?: () => void;
@@ -249,7 +246,7 @@ export const Canvas = ({
   const backendVersion = useBaseUrlVersion();
   const [editor, setEditor] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const hasCanvasDraft = !!workspace.canvasDraft;
+  const hasCanvasDraft = !!draft;
   const [hadCanvasDraft, setHadCanvasDraft] = useState(hasCanvasDraft);
   if (hadCanvasDraft !== hasCanvasDraft) {
     setHadCanvasDraft(hasCanvasDraft);
@@ -309,25 +306,6 @@ export const Canvas = ({
     setExpanded(false);
     onClose?.();
   };
-  if (workspace.automationDraft) {
-    return (
-      <CanvasSection
-        expanded={expanded}
-        label="Automation canvas"
-        surface={surface}
-        canvas={canvas}
-      >
-        <AutomationCanvasBody
-          wide={wide}
-          expanded={expanded}
-          setExpanded={setExpanded}
-          expandButton={expandButton}
-          onClose={onClose}
-          initialEditor={automationEditing}
-        />
-      </CanvasSection>
-    );
-  }
   return (
     <CanvasSection
       expanded={expanded}

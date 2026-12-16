@@ -10,7 +10,7 @@ import type {
 import type { PresentedArtifact } from "../conversation/runtime";
 import type { Draft, draftContext } from "../dashboards/draft";
 import type { ViewDefinition } from "../views/catalog";
-import type { CanvasDraft, automationDraftContext } from "./draft";
+import type { automationDraftContext } from "./draft";
 
 interface WorkspaceValue {
   draft: Draft | null;
@@ -20,10 +20,9 @@ interface WorkspaceValue {
   unsaved: boolean;
   canSave: boolean;
   automationIssues: DocumentIssue[];
-  canvasDraft: CanvasDraft | null;
   automationDraft: AutomationDraft | null;
   automationContext: ReturnType<typeof automationDraftContext> | undefined;
-  newAutomation: (destination?: "household" | "development") => void;
+  newAutomation: () => void;
   selectAutomation: (automation: Automation, onSelected?: () => void) => void;
   handleFocusTarget: (focus?: string) => void;
   decisions: Record<string, string>;

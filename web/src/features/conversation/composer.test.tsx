@@ -18,7 +18,6 @@ const setup = () => {
       saving={false}
       editorValid
       sendBlocked={false}
-      automationName={undefined}
       viewTitle={undefined}
       onShow={vi.fn<() => void>()}
       onCloseDraft={vi.fn<() => void>()}

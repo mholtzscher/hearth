@@ -183,15 +183,15 @@ const editAutomation = async (page: Page, value: boolean) => {
 
 const checkAutomation = async (page: Page) => {
   await page.goto("/#/development/automations");
-  await page.getByRole("button", { name: "New Automation" }).click();
+  await page.getByRole("link", { name: "New Automation" }).click();
+  await page.waitForURL("/#/automations/new");
   await editAutomation(page, true);
-  const created = await submit(page, "Save Automation", "/v1/automations");
+  const created = await submit(page, "Save", "/v1/automations");
   assert.equal(created.revision, 1);
-  await page.getByText("Automation · revision 1").waitFor();
+  await page.waitForURL(`/#/automations/${created.id}`);
+  await page.reload();
 
-  await page.getByRole("button", { name: "Close Automation" }).click();
   const path = `/v1/automations/${created.id}`;
-  await page.goto(`/#/automations/${created.id}`);
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await editAutomation(page, false);
   await page.getByRole("button", { name: "Save", exact: true }).click();

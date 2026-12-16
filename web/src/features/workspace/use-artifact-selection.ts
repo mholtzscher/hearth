@@ -1,5 +1,7 @@
 import { useCallback } from "react";
+import { useNavigate } from "react-router-dom";
 
+import { automationPath, newAutomationPath } from "../automations/paths";
 import type { PresentedArtifact } from "../conversation/runtime";
 import { matchesSuggestion, selectedArtifactDraft } from "./artifact-selection";
 import { isAutomationDraft } from "./draft";
@@ -11,13 +13,15 @@ export const useArtifactSelection = (
     receiveArtifact,
     draftVersion,
     beginSelection,
-    openAutomationReference,
+    openSavedChanges,
     replaceDraft,
     setError,
   }: ReturnType<typeof useWorkspaceDraft>["selection"],
-  choose: (action: () => void) => void
-) =>
-  useCallback(
+  choose: (action: () => void) => void,
+  navigateRetainingDraft: (path: string) => void
+) => {
+  const navigate = useNavigate();
+  return useCallback(
     (
       item: PresentedArtifact,
       onSelected?: () => void,
@@ -29,52 +33,51 @@ export const useArtifactSelection = (
         );
         return;
       }
+      const { artifact } = item;
       if (
-        item.artifact.kind === "hearth.automation_changes" &&
-        matchesSuggestion(item.artifact, draft)
+        artifact.kind === "hearth.automation" &&
+        artifact.mode === "reference"
       ) {
-        if (!draft.appliedSuggestions?.includes(item.artifact.artifact_id)) {
-          receiveArtifact(item, draftVersion);
-        }
+        navigate(automationPath(artifact.automation_id));
         onSelected?.();
         return;
       }
-      choose(async () => {
-        const { artifact } = item;
-        if (
-          artifact.kind === "hearth.automation" &&
-          artifact.mode === "reference"
-        ) {
-          await openAutomationReference(artifact, onSelected);
-          return;
+      const selected = () => {
+        if (artifact.kind !== "hearth.view") {
+          const target =
+            artifact.kind === "hearth.automation_changes"
+              ? artifact.base
+              : artifact;
+          navigateRetainingDraft(
+            target.mode === "create"
+              ? newAutomationPath
+              : automationPath(target.automation_id)
+          );
         }
+        onSelected?.();
+      };
+      if (
+        isAutomationDraft(draft) &&
+        (draft.origin_artifact_id === artifact.artifact_id ||
+          draft.appliedSuggestions?.includes(artifact.artifact_id))
+      ) {
+        selected();
+        return;
+      }
+      if (
+        artifact.kind === "hearth.automation_changes" &&
+        matchesSuggestion(artifact, draft)
+      ) {
+        receiveArtifact(item, draftVersion);
+        selected();
+        return;
+      }
+      choose(() => {
         if (
           artifact.kind === "hearth.automation_changes" &&
           artifact.base.mode === "replace"
         ) {
-          await openAutomationReference(
-            {
-              kind: "hearth.automation",
-              mode: "reference",
-              schema_version: 1,
-              automation_id: artifact.base.automation_id,
-              artifact_id: artifact.artifact_id,
-            },
-            () => {
-              receiveArtifact(item, null);
-              onSelected?.();
-            }
-          );
-          return;
-        }
-        if (
-          artifact.kind === "hearth.automation" &&
-          artifact.mode === "replace" &&
-          (!isAutomationDraft(draft) ||
-            draft.base?.automation_id !== artifact.automation_id ||
-            draft.base.revision !== artifact.expected_revision)
-        ) {
-          await openAutomationReference(artifact, onSelected);
+          void openSavedChanges(artifact, selected);
           return;
         }
         try {
@@ -82,7 +85,7 @@ export const useArtifactSelection = (
           const next = selectedArtifactDraft(item, draft);
           const apply = () => {
             replaceDraft(next);
-            onSelected?.();
+            selected();
           };
           if (transition) {
             transition(apply);
@@ -100,12 +103,15 @@ export const useArtifactSelection = (
     },
     [
       choose,
+      navigate,
+      navigateRetainingDraft,
       receiveArtifact,
       draftVersion,
       draft,
-      openAutomationReference,
+      openSavedChanges,
       beginSelection,
       replaceDraft,
       setError,
     ]
   );
+};

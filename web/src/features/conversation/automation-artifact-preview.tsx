@@ -1,4 +1,4 @@
-import { ArrowRightIcon, CheckIcon, WorkflowIcon } from "lucide-react";
+import { ArrowRightIcon, WorkflowIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { automationPresentation } from "../../api/agent";
@@ -13,8 +13,6 @@ import { cn } from "../../lib/utils";
 import { readAutomationDocument } from "../automations/document";
 import type { AutomationDocument } from "../automations/document";
 import { LazyAutomationFlow } from "../automations/flow/lazy-automation-flow";
-import { newAutomationPath } from "../automations/paths";
-import { useOptionalWorkspace } from "../workspace/workspace-context";
 import {
   artifactAction,
   artifactFrame,
@@ -94,19 +92,6 @@ const previewReset = (
   return null;
 };
 
-const actionLabel = (open: boolean) =>
-  open ? (
-    <>
-      <CheckIcon aria-hidden="true" />
-      Showing in canvas
-    </>
-  ) : (
-    <>
-      Open in canvas
-      <ArrowRightIcon aria-hidden="true" />
-    </>
-  );
-
 export const AutomationArtifactPreview = ({
   artifact: source,
   status,
@@ -120,8 +105,6 @@ export const AutomationArtifactPreview = ({
   active: boolean;
   onSelect: () => void;
 }) => {
-  const workspace = useOptionalWorkspace();
-  const openPage = () => workspace?.navigateRetainingDraft(newAutomationPath);
   const changes = source.kind === "hearth.automation_changes" ? source : null;
   const artifact = useMemo(
     () =>
@@ -168,7 +151,7 @@ export const AutomationArtifactPreview = ({
             error:
               error_ instanceof ApiError && error_.status === 404
                 ? "This Automation no longer exists. Its earlier tool result is retained below."
-                : "Could not load this Automation. Open it in the canvas to try again.",
+                : "Could not load this Automation. Open it in Automations to try again.",
           }));
         }
       }
@@ -199,29 +182,9 @@ export const AutomationArtifactPreview = ({
           className={artifactAction(open)}
           onClick={onSelect}
         >
-          {actionLabel(open)}
+          Open <ArrowRightIcon aria-hidden="true" />
         </Button>
       </div>
-      {workspace &&
-        source.kind === "hearth.automation" &&
-        source.mode === "create" && (
-          <Button
-            variant="outline"
-            size="touch"
-            onClick={() => {
-              if (open) {
-                openPage();
-              } else {
-                workspace.selectArtifact(
-                  { artifact: source, base: null },
-                  openPage
-                );
-              }
-            }}
-          >
-            Open in editor
-          </Button>
-        )}
       {error && <Notice role="alert">{error}</Notice>}
       {!changes && !open && document && (
         <LazyAutomationFlow

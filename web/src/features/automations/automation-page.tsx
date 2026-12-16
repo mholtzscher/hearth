@@ -40,14 +40,14 @@ import { PageHeader } from "../../components/page-header";
 import { SegmentedControl } from "../../components/segmented-control";
 import { cn } from "../../lib/utils";
 import { useOptionalConversations } from "../conversation/conversations-provider";
-import {
-  AutomationDraftEditor,
-  useAutomationDraftState,
-} from "../workspace/automation-canvas";
 import { usePhoneBarSlot } from "../workspace/phone-bar-slot";
 import { useOptionalWorkspace } from "../workspace/workspace";
 import { AutomationChat } from "./automation-chat";
 import type { PanelQuestion } from "./automation-chat";
+import {
+  AutomationDraftEditor,
+  useAutomationDraftState,
+} from "./automation-draft-editor";
 import {
   AutomationEditHeader,
   AutomationViewHeader,
@@ -793,8 +793,6 @@ const AutomationPageContent = ({
       {editing ? (
         <AutomationDraftEditor
           settingsHost={settings}
-          editor
-          headingLevel={2}
           className={canvasHeight}
         />
       ) : (
@@ -898,7 +896,7 @@ const NewAutomationPage = () => {
     }
     initialized.current = true;
     if (!creating) {
-      workspace.newAutomation("household");
+      workspace.newAutomation();
     }
   }, [workspace, creating]);
   if (!creating) {
@@ -916,8 +914,6 @@ const NewAutomationPage = () => {
         >
           <AutomationDraftEditor
             settingsHost={settings}
-            editor
-            headingLevel={2}
             className={canvasHeight}
           />
         </div>

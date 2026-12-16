@@ -1,11 +1,8 @@
-import { ApiError } from "../../../api/client.ts";
 import type { Automation, AutomationRun } from "../../../api/types.ts";
 import { Button } from "../../../components/button.tsx";
 import { Card } from "../../../components/card.tsx";
 import { ErrorBox } from "../../../components/error-box.tsx";
 import { Facts } from "../../../components/facts.tsx";
-import { Label } from "../../../components/label.tsx";
-import { Switch } from "../../../components/switch.tsx";
 import { blockedSkipId, manualRunProblem } from "../automation-requests";
 import type { describeAutomationSteps } from "../definition-tree";
 import { AutomationRunView } from "./run-view";
@@ -32,29 +29,14 @@ const manualRunFailure = (error: unknown): string | null => {
   }
 };
 
-export const AutomationEnablementCard = ({
+export const AutomationFactsCard = ({
   automation,
-  conflictNotice,
-  editing,
-  error,
-  loading,
-  onToggle,
   stepSummary,
-  toggleError,
-  toggling,
 }: {
   automation: Automation;
-  conflictNotice: string | null;
-  editing: boolean;
-  error: Error | null;
-  loading: boolean;
-  onToggle: (enabled: boolean) => void;
   stepSummary: ReturnType<typeof describeAutomationSteps>;
-  toggleError: Error | null;
-  toggling: boolean;
 }) => {
   const { definition } = automation;
-  const uncertain = toggleError !== null && !(toggleError instanceof ApiError);
   return (
     <Card size="compact">
       <Facts
@@ -71,48 +53,17 @@ export const AutomationEnablementCard = ({
           ["Functions", String(stepSummary.functionCount)],
         ]}
       />
-      <div className="mt-3 flex items-center gap-2">
-        <Switch
-          id="automation-enabled"
-          checked={definition.enabled}
-          // A stale revision must not stay actionable.
-          disabled={
-            editing || toggling || loading || error !== null || uncertain
-          }
-          onCheckedChange={onToggle}
-        />
-        <Label htmlFor="automation-enabled" className="text-label">
-          Enabled
-        </Label>
-        <span className="text-muted-foreground text-label font-mono">
-          PUT /v1/automations/{"{id}"}
-        </span>
-      </div>
-      <p className="text-muted-foreground text-label mt-1.5">
-        Enablement governs automatic Runs; a manual Run works either way.
-      </p>
-      {conflictNotice && (
-        <p
-          role="alert"
-          className="border-warning/35 bg-warning/10 text-warning text-label mt-2 rounded-md border px-2 py-1.5"
-        >
-          {conflictNotice}
-        </p>
-      )}
-      {toggleError && <ErrorBox error={toggleError} />}
     </Card>
   );
 };
 
 export const AutomationManualRunCard = ({
-  editing,
   labels,
   onRun,
   runError,
   runStarting,
   startedRun,
 }: {
-  editing: boolean;
   labels: ReadonlyMap<string, string>;
   onRun: () => void;
   runError: Error | null;
@@ -132,11 +83,7 @@ export const AutomationManualRunCard = ({
       request is never retried: check the history before running again.
     </p>
     <div className="mt-3">
-      <Button
-        size="default"
-        disabled={runStarting || !!editing}
-        onClick={onRun}
-      >
+      <Button size="default" disabled={runStarting} onClick={onRun}>
         {runStarting ? "Starting…" : "Run now"}
       </Button>
     </div>

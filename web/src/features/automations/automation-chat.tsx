@@ -13,7 +13,6 @@ import {
 import type { PresentedArtifact } from "../conversation/runtime";
 import { SessionThread } from "../conversation/session-thread";
 import { useWorkspace } from "../workspace/workspace";
-import { automationPath, newAutomationPath } from "./paths";
 
 export interface PanelQuestion {
   text: string;
@@ -152,57 +151,17 @@ const PanelSession = ({
   ]);
   const select = (item: PresentedArtifact) => {
     const { artifact } = item;
-    const draft = workspace.automationDraft;
-    if (
-      editing &&
-      (draft?.origin_artifact_id === artifact.artifact_id ||
-        draft?.appliedSuggestions?.includes(artifact.artifact_id))
-    ) {
-      showCanvas();
-      return;
-    }
-    if (
-      artifact.kind === "hearth.automation_changes" &&
-      !editing &&
-      automation &&
-      artifact.base.mode === "replace" &&
-      artifact.base.automation_id === automation.id
-    ) {
-      workspace.selectAutomation(automation, () => {
-        receiveArtifact(item, null);
-        showCanvas();
+    if (artifact.kind === "hearth.view") {
+      workspace.selectArtifact(item, () => {
+        if (id) {
+          workspace.navigateRetainingDraft(
+            `/conversations/${encodeURIComponent(id)}`
+          );
+        }
       });
       return;
     }
-    workspace.selectArtifact(item, () => {
-      if (artifact.kind === "unsupported") {
-        return;
-      }
-      if (artifact.kind === "hearth.view") {
-        if (!id) {
-          return;
-        }
-        workspace.navigateRetainingDraft(
-          `/conversations/${encodeURIComponent(id)}`
-        );
-        return;
-      }
-      const target =
-        artifact.kind === "hearth.automation_changes"
-          ? artifact.base
-          : artifact;
-
-      if (target.mode === "create" && automation) {
-        workspace.navigateRetainingDraft(newAutomationPath);
-      } else if (
-        target.mode !== "create" &&
-        target.automation_id !== automation?.id
-      ) {
-        workspace.navigateRetainingDraft(automationPath(target.automation_id));
-      } else {
-        showCanvas();
-      }
-    });
+    workspace.selectArtifact(item, showCanvas);
   };
   return (
     <Card className="bg-background border-gray-4 grid h-full min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] overflow-hidden p-0">

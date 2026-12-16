@@ -5,16 +5,14 @@ import type { RefObject } from "react";
 import { Button } from "../../components/button";
 import { Textarea } from "../../components/textarea";
 
-// The view or Automation on the canvas travels with the next message; the chip shows it and closes it like the canvas's own Close.
+// The view on the canvas travels with the next message; the chip shows it and closes it like the canvas's own Close.
 // Its revision and saved state stay in the canvas header, which is beside the composer or one tap away.
 const SelectedContextChip = ({
-  kind,
   title,
   closeDisabled,
   onShow,
   onClose,
 }: {
-  kind: string;
   title: string;
   closeDisabled: boolean;
   onShow: () => void;
@@ -22,14 +20,14 @@ const SelectedContextChip = ({
 }) => (
   <fieldset
     className="border-violet/35 text-label text-violet-text -ms-2 flex max-w-[calc(100%+8px)] min-w-0 justify-self-start rounded-md border [min-inline-size:0]"
-    aria-label={`Selected ${kind}`}
+    aria-label="Selected view"
   >
     <Button
       variant="ghost"
       size="touch"
       type="button"
       className="text-violet-text hover:bg-violet-soft min-w-0 shrink justify-start gap-2 ps-[7px] pe-1 text-left"
-      aria-label={`Show selected ${kind}: ${title}`}
+      aria-label={`Show selected view: ${title}`}
       title={title}
       onClick={onShow}
     >
@@ -41,8 +39,8 @@ const SelectedContextChip = ({
       size="icon-touch"
       type="button"
       className="hover:bg-violet-soft"
-      aria-label={`Close selected ${kind}`}
-      title={`Close ${kind}`}
+      aria-label="Close selected view"
+      title="Close view"
       disabled={closeDisabled}
       onClick={onClose}
     >
@@ -59,7 +57,6 @@ export interface ComposerProps {
   busy: boolean;
   loading: boolean;
   failedPrompt: string;
-  automationName: string | undefined;
   viewTitle: string | undefined;
   saving: boolean;
   editorValid: boolean;
@@ -75,7 +72,6 @@ export const ConversationComposer = ({
   busy,
   loading,
   failedPrompt,
-  automationName,
   viewTitle,
   saving,
   editorValid,
@@ -92,12 +88,6 @@ export const ConversationComposer = ({
     setText(failedPrompt);
   }
   const disabled = sendBlocked || !text.trim();
-  let selected: { kind: string; title: string } | undefined;
-  if (automationName !== undefined) {
-    selected = { kind: "Automation", title: automationName };
-  } else if (viewTitle !== undefined) {
-    selected = { kind: "view", title: viewTitle };
-  }
   return (
     <form
       onSubmit={(event) => {
@@ -130,9 +120,9 @@ export const ConversationComposer = ({
         {/* The selected view and any note share Send's row rather than adding rows of their own. */}
         <div className="flex items-center gap-3">
           <div className="grid min-w-0 flex-1 gap-0.5 px-2">
-            {selected && (
+            {viewTitle !== undefined && (
               <SelectedContextChip
-                {...selected}
+                title={viewTitle}
                 closeDisabled={saving}
                 onShow={onShow}
                 onClose={onCloseDraft}

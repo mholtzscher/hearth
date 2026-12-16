@@ -271,7 +271,6 @@ export const ConversationThread = ({
     | "placeholder"
     | "onSend"
     | "sendBlocked"
-    | "automationName"
     | "viewTitle"
     | "onShow"
     | "onCloseDraft"

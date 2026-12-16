@@ -12,10 +12,7 @@ import {
 import type { DraftChange } from "../automations/draft-changes";
 import { draftChanges } from "../automations/draft-changes";
 import { cachedFlowFacts } from "../automations/flow/flow-facts";
-import {
-  developmentNewAutomationPath,
-  newAutomationPath,
-} from "../automations/paths";
+import { automationPath, newAutomationPath } from "../automations/paths";
 import { SaveAutomationDialog } from "../automations/save-automation-dialog";
 import { draftContext, isUneditedGeneratedView } from "../dashboards/draft";
 import { automationDraftContext, isAutomationDraft } from "./draft";
@@ -46,7 +43,6 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     decisions,
     editAutomation,
     clearDraft,
-    cancelLoad,
     discardForLeave,
     openDashboard,
     saving,
@@ -73,7 +69,15 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     confirming,
     proceed,
     stay,
-  } = useNavigationGuard(draft?.dirty, editorValid, saving);
+  } = useNavigationGuard(
+    draft?.dirty,
+    editorValid,
+    saving,
+    automationDraft &&
+      (automationDraft.base
+        ? automationPath(automationDraft.base.automation_id)
+        : newAutomationPath)
+  );
   const client = useQueryClient();
   const backend = useBaseUrlVersion();
   const [confirmation, setConfirmation] = useState<{
@@ -149,21 +153,18 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     },
     [choose, clearDraft, draft, editorValid, saving]
   );
-  const selectArtifact = useArtifactSelection(selection, choose);
-  const newAutomation = useCallback(
-    (destination: "household" | "development" = "development") => {
-      choose(() => {
-        beginSelection();
-        replaceDraft(newAutomationDraft());
-        navigateRetainingDraft(
-          destination === "household"
-            ? newAutomationPath
-            : developmentNewAutomationPath
-        );
-      });
-    },
-    [choose, navigateRetainingDraft, beginSelection, replaceDraft]
+  const selectArtifact = useArtifactSelection(
+    selection,
+    choose,
+    navigateRetainingDraft
   );
+  const newAutomation = useCallback(() => {
+    choose(() => {
+      beginSelection();
+      replaceDraft(newAutomationDraft());
+      navigateRetainingDraft(newAutomationPath);
+    });
+  }, [choose, navigateRetainingDraft, beginSelection, replaceDraft]);
   const selectAutomation = useCallback(
     (automation: Automation, onSelected?: () => void) => {
       choose(() => {
@@ -183,12 +184,11 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
   const startFresh = useCallback(
     (action: () => void) => {
       choose(() => {
-        cancelLoad();
         clearDraft();
         action();
       });
     },
-    [choose, cancelLoad, clearDraft]
+    [choose, clearDraft]
   );
   const changeBackend = useCallback(
     (url: string) => {
@@ -207,7 +207,6 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
   const value = useMemo(
     () => ({
       draft: dashboardDraft,
-      canvasDraft: draft,
       context,
       unsaved,
       automationIssues,
@@ -257,7 +256,6 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
       dashboardDraft,
       diagnostics,
       discard,
-      draft,
       draftVersion,
       edit,
       handleFocusTarget,

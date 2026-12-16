@@ -48,11 +48,6 @@ const ARBITRARY_LEADING_AND_TRACKING: Record<string, string[]> = {
     "leading-[1.25]",
   ],
   "src/features/views/cards/state-timeline/lanes.tsx": ["leading-[18px]"],
-  "src/features/workspace/automation-canvas.tsx": [
-    "leading-[1.25]",
-    "leading-[1.25]",
-    "leading-[1.25]",
-  ],
   "src/features/workspace/sidebar.tsx": ["tracking-[-.03em]"],
 };
 

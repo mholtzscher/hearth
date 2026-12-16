@@ -5,14 +5,13 @@ import {
   automationPath,
   newAutomationPath,
   automationsPath,
-  developmentAutomationPath,
-  developmentAutomationsPath,
 } from "../automations/paths";
 
 export const useNavigationGuard = (
   dirty: boolean | undefined,
   editorValid: boolean,
-  saving: boolean
+  saving: boolean,
+  draftPath: string | null
 ) => {
   const [pending, setPending] = useState<(() => void) | null>(null);
   const allowNavigation = useRef(false);
@@ -21,6 +20,17 @@ export const useNavigationGuard = (
   const blocker = useBlocker(({ currentLocation, nextLocation }) => {
     if (allowNavigation.current) {
       allowNavigation.current = false;
+      return false;
+    }
+    // A valid Automation draft survives switching to a conversation and back.
+    if (
+      draftPath &&
+      editorValid &&
+      !saving &&
+      (nextLocation.pathname === draftPath ||
+        nextLocation.pathname === "/" ||
+        nextLocation.pathname.startsWith("/conversations/"))
+    ) {
       return false;
     }
     return (
@@ -69,9 +79,7 @@ export const useNavigationGuard = (
       if (pending || blocker.state === "blocked") {
         return;
       }
-      if (location.pathname.startsWith(`${developmentAutomationsPath}/`)) {
-        navigateRetainingDraft(developmentAutomationPath(id));
-      } else if (
+      if (
         location.pathname === newAutomationPath ||
         (asNew && location.pathname.startsWith(`${automationsPath}/`))
       ) {

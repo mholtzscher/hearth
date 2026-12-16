@@ -131,7 +131,9 @@ export const SessionThread = ({
         }}
         display={{
           select,
-          openId: workspace.canvasDraft?.origin_artifact_id ?? null,
+          openId:
+            (docked ? workspace.automationDraft : workspace.draft)
+              ?.origin_artifact_id ?? null,
           visible,
           threadKey,
           replies,
@@ -153,10 +155,6 @@ export const SessionThread = ({
           placeholder,
           onSend: send,
           sendBlocked,
-          automationName:
-            !docked && workspace.automationDraft
-              ? workspace.automationDraft.document.definition.name
-              : undefined,
           viewTitle: docked ? undefined : workspace.context?.definition.title,
           onShow: showCanvas,
           onCloseDraft: closeCanvas,
