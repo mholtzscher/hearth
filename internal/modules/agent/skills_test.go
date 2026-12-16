@@ -83,6 +83,9 @@ func TestEmbeddedAutomationSkillGuidesCreation(t *testing.T) {
 		"use `value_pointer: \"\"` for a scalar",
 		"Never use `/state/value`",
 		"only the user's explicit browser Save",
+		"propose `enabled: false`",
+		"it will start off when saved unless they explicitly ask for it to run automatically",
+		`"enabled": false`,
 		"inspect the Automation's history",
 	} {
 		if !strings.Contains(loaded.Content, guidance) {
