@@ -28,6 +28,7 @@ import { readingsFor } from "./reading-values";
 /** One piece of a phrase: text, or a reference its renderer names. */
 export type PlainPart =
   | string
+  | { keyword: "and" | "or" | "started by" | "previously" }
   | { entity: string }
   | { automation: string }
   /** A link to one retained Run or Skip of an Automation. */
@@ -382,7 +383,7 @@ export type Description =
   | { entity: string; detail: Phrase }
   | { phrase: Phrase; code?: boolean };
 
-const sentence = (description: Description): Phrase =>
+export const sentence = (description: Description): Phrase =>
   "entity" in description
     ? [{ entity: description.entity }, " ", ...description.detail]
     : description.phrase;
@@ -429,9 +430,9 @@ export const unsafeNumber = (value: unknown) =>
 
 const operators = { eq: "=", ne: "≠", lt: "<", lte: "≤", gt: ">", gte: "≥" };
 
-const joinPhrases = (phrases: Phrase[], separator: string): PlainPart[] =>
+const joinPhrases = (phrases: Phrase[], separator: Phrase): PlainPart[] =>
   phrases.flatMap((phrase, index) =>
-    index === 0 ? [...phrase] : [separator, ...phrase]
+    index === 0 ? [...phrase] : [...separator, ...phrase]
   );
 
 const unavailableReading = "Unavailable reading";
@@ -468,7 +469,7 @@ const criteria = (
       };
       return [field, ` ${operators[operator]} `, value];
     }),
-    " and "
+    [" ", { keyword: "and" }, " "]
   );
 
 const exactObservation = (
@@ -492,7 +493,7 @@ const exactObservation = (
     detail.push(" · ", ...now);
   }
   if (before.length) {
-    detail.push(" · previously ", ...before);
+    detail.push(" · ", { keyword: "previously" }, " ", ...before);
   }
   return detail;
 };
@@ -721,18 +722,30 @@ const groupPhrase = (kind: "all" | "any", children: Phrase[]): Phrase => {
     return children[0];
   }
   if (children.length === 2) {
-    return joinPhrases(children, kind === "all" ? " and " : " or ");
+    return joinPhrases(children, [
+      " ",
+      { keyword: kind === "all" ? "and" : "or" },
+      " ",
+    ]);
   }
   return [
     kind === "all" ? "all of these: " : "any of these: ",
-    ...joinPhrases(children, "; "),
+    ...joinPhrases(children, ["; "]),
   ];
 };
 
+const startedBy = (phrases: Phrase[]): Description => ({
+  phrase: [
+    { keyword: "started by" },
+    " ",
+    ...joinPhrases(phrases, [" ", { keyword: "or" }, " "]),
+  ],
+});
+
 const missingTrigger = (ids: string[], fallback: Fallback) =>
-  fallback === "names"
-    ? "started by an unavailable trigger"
-    : `started by ${ids.join(" or ")}`;
+  startedBy(
+    fallback === "names" ? [["an unavailable trigger"]] : ids.map((id) => [id])
+  );
 
 export const describeCondition = (
   facts: PlainFacts,
@@ -776,7 +789,7 @@ export const describeCondition = (
       if (indices.includes(-1)) {
         return fallback === "reference"
           ? exact
-          : { phrase: [missingTrigger(condition.trigger_ids, fallback)] };
+          : missingTrigger(condition.trigger_ids, fallback);
       }
       const phrases = indices.map((index): Phrase => {
         const trigger = triggers[index];
@@ -785,7 +798,7 @@ export const describeCondition = (
           ? sentence(description)
           : [{ exactTrigger: trigger, path: ["triggers", index] }];
       });
-      return { phrase: ["started by ", ...joinPhrases(phrases, " or ")] };
+      return startedBy(phrases);
     }
     case "all":
     case "any": {
@@ -804,7 +817,9 @@ export const describeCondition = (
         const children = inner.children.map((value, index) =>
           child(value, [...path, "child", "children", index])
         );
-        return { phrase: ["none of these: ", ...joinPhrases(children, "; ")] };
+        return {
+          phrase: ["none of these: ", ...joinPhrases(children, ["; "])],
+        };
       }
       if (
         inner.kind === "entity_state" &&

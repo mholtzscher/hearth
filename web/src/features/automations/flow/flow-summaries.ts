@@ -15,6 +15,7 @@ import {
   exactValue,
   plainStep,
   readingLabel,
+  sentence,
   unsafeNumber,
 } from "../plain-wording";
 import type { Description, Phrase, PlainFacts } from "../plain-wording";
@@ -24,6 +25,7 @@ export interface FlowSummary {
   subject: string;
   detail?: string;
   code?: boolean;
+  parts?: { part: Phrase[number]; text: string }[];
 }
 
 interface Named {
@@ -123,16 +125,26 @@ export const flowSummaries = (
     condition: AutomationBranchCondition,
     path: JsonPath,
     triggers: readonly AutomationTrigger[]
-  ): FlowSummary =>
-    card(
-      describeCondition(
-        plain,
-        condition,
-        path,
-        triggers,
-        namesOnly ? "names" : "inline"
-      )
+  ): FlowSummary => {
+    const description = describeCondition(
+      plain,
+      condition,
+      path,
+      triggers,
+      namesOnly ? "names" : "inline"
     );
+    const summary = card(description);
+    if (summary.code) {
+      return summary;
+    }
+    return {
+      ...summary,
+      parts: sentence(description).map((part) => ({
+        part,
+        text: text([part]),
+      })),
+    };
+  };
 
   const stepCard = (step: AutomationStep): FlowSummary => {
     switch (step.kind) {
