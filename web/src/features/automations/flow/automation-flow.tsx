@@ -482,6 +482,7 @@ const canvasNodes = ({
   frozen,
   phone,
   held,
+  run,
 }: {
   model: FlowModel;
   drag: ReturnType<typeof useFlowDrag>;
@@ -496,6 +497,7 @@ const canvasNodes = ({
   frozen: boolean;
   phone: boolean;
   held: boolean;
+  run: FlowRun | undefined;
 }) => {
   const draggedPath = drag.drag ? pathOf(byId.get(drag.drag.id)) : undefined;
   const { choices, paths } = choicePaths(
@@ -543,7 +545,14 @@ const canvasNodes = ({
       ...(size ? { measured: size } : {}),
     };
   });
-  const edges = model.edges.map((edge): FlowEdge => ({
+  // Lines share segments where they join, and later lines paint over earlier
+  // ones, so the path a Run took goes last to stay orange end to end.
+  const taken = (edge: FlowEdgeModel) => run?.edges.get(edge.id) === "taken";
+  const ordered = [
+    ...model.edges.filter((edge) => !taken(edge)),
+    ...model.edges.filter(taken),
+  ];
+  const edges = ordered.map((edge): FlowEdge => ({
     id: edge.id,
     source: edge.source,
     target: edge.target,
@@ -659,6 +668,7 @@ const FlowCanvas = ({
     frozen,
     phone,
     held,
+    run,
   });
   const onNodesChange = (changes: NodeChangeset<FlowNode>) => {
     const sizes: { id: string; size: { width: number; height: number } }[] = [];

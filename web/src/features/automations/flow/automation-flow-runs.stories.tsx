@@ -319,6 +319,16 @@ export const GoodnightSecondChoice: Story = {
       expect(lineInto(canvasElement, "heating", "heat-mid")).toBe("taken");
       expect(lineInto(canvasElement, "heating", "heat-low")).toBe("not-taken");
     });
+    // Lines share segments where they join, so the path taken is drawn last
+    // and stays orange over the lines it didn't take.
+    const runs = [
+      ...canvasElement.querySelectorAll<SVGElement>(
+        ".react-flow__edge path[data-run]"
+      ),
+    ].map((path) => path.dataset.run);
+    await expect(runs.lastIndexOf("not-taken")).toBeLessThan(
+      runs.indexOf("taken")
+    );
     await userEvent.click(node(canvasElement, "heating"));
     const panel = await within(canvasElement).findByRole("region", {
       name: /Choose/u,
