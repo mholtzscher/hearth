@@ -43,6 +43,8 @@ import type { FlowSummary, FlowWords } from "./flow-summaries";
 import type { Commit } from "./use-flow-history";
 
 export interface ChoiceLane {
+  mark?: string;
+  parts?: FlowSummary["parts"];
   target: string;
   label: string;
   offset: number;
@@ -445,6 +447,58 @@ const StepNode = ({ id, data, selected, dragging }: NodeProps<FlowNode>) => {
   );
 };
 
+const choiceLabel = ({ label, mark, parts }: ChoiceLane) => {
+  if (!parts) {
+    return label;
+  }
+  let depth = 0;
+  return (
+    <>
+      {mark && `${mark} · `}
+      {parts.map(({ part, text }, index) => {
+        if (typeof part === "string") {
+          if (part === "(") {
+            depth += 1;
+          } else if (part === ")") {
+            depth -= 1;
+          }
+          return text;
+        }
+        if ("keyword" in part) {
+          const { keyword } = part;
+          const operator = keyword === "and" || keyword === "or";
+          return (
+            <span
+              key={index}
+              className={keyword === "or" && depth === 0 ? "block" : undefined}
+            >
+              <span
+                data-slot="flow-choice-keyword"
+                className={cn(
+                  "text-caption font-semibold uppercase",
+                  operator
+                    ? "text-violet-text bg-violet-soft rounded px-1"
+                    : "text-success"
+                )}
+              >
+                {keyword}
+              </span>
+            </span>
+          );
+        }
+        if ("entity" in part) {
+          return (
+            <span key={index} className="font-medium">
+              {text}
+            </span>
+          );
+        }
+        return text;
+      })}
+    </>
+  );
+};
+
 const CheckNode = ({ id, data, selected, dragging }: NodeProps<FlowNode>) => {
   const card = (
     <NodeCard id={id} data={data} selected={selected} dragging={dragging} />
@@ -468,7 +522,7 @@ const CheckNode = ({ id, data, selected, dragging }: NodeProps<FlowNode>) => {
             )}
             style={{ transform: `translateX(${lane.offset}px)` }}
           >
-            {lane.label}
+            {choiceLabel(lane)}
           </span>
         ))}
       </div>

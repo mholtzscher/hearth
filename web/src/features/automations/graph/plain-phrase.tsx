@@ -23,8 +23,9 @@ const Part = ({
   part: PlainPart;
   first: boolean;
 }) => {
-  if (typeof part === "string") {
-    return first ? capitalized(part) : part;
+  if (typeof part === "string" || "keyword" in part) {
+    const text = typeof part === "string" ? part : part.keyword;
+    return first ? capitalized(text) : text;
   }
   if ("entity" in part) {
     return <EntityRef ctx={ctx} id={part.entity} />;

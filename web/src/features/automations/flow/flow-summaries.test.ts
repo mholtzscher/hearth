@@ -254,6 +254,14 @@ describe("flow conditions", () => {
     expect(words.conditionCard(state, [], [])).toStrictEqual({
       subject: "Deck",
       detail: "is on (reading at most 1 minute old)",
+      parts: [
+        { part: { entity: "deck" }, text: "Deck" },
+        { part: " ", text: " " },
+        {
+          part: "is on (reading at most 1 minute old)",
+          text: "is on (reading at most 1 minute old)",
+        },
+      ],
     });
     expect(
       words.conditionCard(

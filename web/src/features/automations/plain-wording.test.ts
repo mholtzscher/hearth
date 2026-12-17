@@ -9,12 +9,15 @@ import type {
   Entity,
   Quantity,
 } from "../../api/types";
+import { phraseText } from "./plain-run-wording";
 import {
+  describeCondition,
   describeTrigger,
   plainCondition,
   plainSchedule,
   plainStep,
   plainTrigger,
+  sentence,
 } from "./plain-wording";
 import type { Phrase, PlainFacts } from "./plain-wording";
 
@@ -98,6 +101,9 @@ const text = (phrase: Phrase | undefined): string | undefined =>
     ?.map((part) => {
       if (typeof part === "string") {
         return part;
+      }
+      if ("keyword" in part) {
+        return part.keyword;
       }
       if ("entity" in part) {
         return facts.entity(part.entity)?.name ?? part.entity;
@@ -202,7 +208,39 @@ describe(plainSchedule, () => {
   });
 });
 
+const renderedText = (phrase: Phrase) =>
+  phraseText(
+    phrase,
+    (id) => facts.entity(id)?.name,
+    () => {}
+  );
+
+const keywords = (phrase: Phrase) =>
+  phrase.filter((part) => typeof part !== "string" && "keyword" in part);
+
 describe(plainTrigger, () => {
+  it("keeps and in observation prose as plain text", () => {
+    const phrase =
+      plainTrigger(facts, observation("lux", [compare("gt", 10)])) ?? [];
+    expect(keywords(phrase)).toStrictEqual([]);
+    expect(renderedText(phrase)).toBe("Illuminance changes and is above 10 lx");
+  });
+
+  it("keeps and in held-state prose as plain text", () => {
+    const phrase =
+      plainTrigger(facts, {
+        id: "held",
+        kind: "held_state",
+        entity_id: "outside",
+        comparisons: [compare("gt", 20_000), compare("lt", 30_000)],
+        for_seconds: 3600,
+      }) ?? [];
+    expect(keywords(phrase)).toStrictEqual([]);
+    expect(renderedText(phrase)).toBe(
+      "Outdoor temperature has been above 20 °C and below 30 °C for 1 hour"
+    );
+  });
+
   it("names catalogued readings even when both operands must stay exact", () => {
     const trigger = observation("garage", [compare("gt", 10, "/position")], {
       previous: [compare("eq", [1], "/missing_field")],
@@ -384,6 +422,61 @@ describe(plainCondition, () => {
   };
   const say = (condition: AutomationBranchCondition) =>
     text(plainCondition(facts, condition, ["conditions"], triggers));
+
+  const alternatives = (...children: AutomationBranchCondition[]) =>
+    plainCondition(facts, { id: "any", kind: "any", children }, [], triggers);
+
+  it("uses or for two alternatives and plain semicolons for longer lists", () => {
+    const lamp = state("lamp", compare("eq", true));
+    const lock = state("lock", compare("eq", "locked"));
+    const pair = alternatives(lamp, lock);
+    expect(keywords(pair)).toStrictEqual([{ keyword: "or" }]);
+    expect(renderedText(pair)).toBe("Lamp is on or Lock is locked");
+
+    const list = alternatives(lamp, lock, state("lux", compare("lt", 10)));
+    expect(keywords(list)).toStrictEqual([]);
+    expect(list.filter((part) => part === "; ")).toHaveLength(2);
+    expect(renderedText(list)).toBe(
+      "any of these: Lamp is on; Lock is locked; Illuminance is below 10 lx"
+    );
+  });
+
+  it("marks condition and comparison connectives as keywords", () => {
+    const observed = observation(
+      "lux",
+      [compare("gte", 5), compare("lt", 10)],
+      {
+        previous: [compare("lt", 5)],
+      }
+    );
+    const phrase = sentence(
+      describeCondition(
+        facts,
+        {
+          id: "both",
+          kind: "all",
+          children: [
+            state("lamp", compare("eq", true)),
+            {
+              id: "source",
+              kind: "trigger",
+              trigger_ids: [observed.id, "minute"],
+            },
+          ],
+        },
+        [],
+        [...triggers, observed],
+        "inline"
+      )
+    );
+    expect(keywords(phrase)).toStrictEqual([
+      { keyword: "and" },
+      { keyword: "started by" },
+      { keyword: "and" },
+      { keyword: "previously" },
+      { keyword: "or" },
+    ]);
+  });
 
   it("keeps exact references at their original paths inside groups", () => {
     const unknown = state("missing", compare("eq", true));

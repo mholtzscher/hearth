@@ -757,6 +757,9 @@ export const phraseText = (
         // Normalize generated unit spacing, never code or literal data.
         return part.replaceAll("\u00A0", " ");
       }
+      if ("keyword" in part) {
+        return part.keyword;
+      }
       if ("entity" in part) {
         return entityLabel(part.entity) ?? part.entity;
       }

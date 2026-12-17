@@ -15,7 +15,9 @@ import {
   hallwayDocument,
   porchDocument,
 } from "../../../../.storybook/automation-graph-fixtures";
-import { editAutomationDocument } from "../document";
+import { entityId, fixtureEntity } from "../../../../.storybook/fixtures";
+import { coreFixture } from "../../../../.storybook/msw-handlers";
+import { editAutomationDocument, readAutomationDocument } from "../document";
 import { AutomationFlow } from "./automation-flow";
 import {
   cards,
@@ -43,6 +45,194 @@ const meta = {
 } satisfies Meta<typeof AutomationFlow>;
 export default meta;
 type Story = StoryObj<typeof meta>;
+
+const office = readAutomationDocument(`{
+  "name": "Office air CO2 light",
+  "enabled": true,
+  "triggers": [
+    {
+      "id": "clear", "kind": "observation", "entity_id": "${entityId(6)}",
+      "dispositions": ["applied"],
+      "previous_comparisons": [{"value_pointer": "", "operator": "gte", "operand": 800}],
+      "comparisons": [{"value_pointer": "", "operator": "lt", "operand": 800}]
+    },
+    {
+      "id": "rise-moderate", "kind": "observation", "entity_id": "${entityId(6)}",
+      "dispositions": ["applied"],
+      "previous_comparisons": [{"value_pointer": "", "operator": "lt", "operand": 800}],
+      "comparisons": [
+        {"value_pointer": "", "operator": "gte", "operand": 800},
+        {"value_pointer": "", "operator": "lt", "operand": 1500}
+      ]
+    },
+    {
+      "id": "fall-moderate", "kind": "observation", "entity_id": "${entityId(6)}",
+      "dispositions": ["applied"],
+      "previous_comparisons": [{"value_pointer": "", "operator": "gte", "operand": 1500}],
+      "comparisons": [
+        {"value_pointer": "", "operator": "gte", "operand": 800},
+        {"value_pointer": "", "operator": "lt", "operand": 1500}
+      ]
+    },
+    {
+      "id": "rise-high", "kind": "observation", "entity_id": "${entityId(6)}",
+      "dispositions": ["applied"],
+      "previous_comparisons": [{"value_pointer": "", "operator": "lt", "operand": 1500}],
+      "comparisons": [{"value_pointer": "", "operator": "gte", "operand": 1500}]
+    }
+  ],
+  "steps": [{
+    "id": "choose-color", "kind": "choose",
+    "branches": [
+      {
+        "id": "green",
+        "conditions": {"id": "is-green", "kind": "trigger", "trigger_ids": ["clear"]},
+        "steps": [{
+          "id": "set-green", "kind": "command", "entity_id": "${entityId(2)}",
+          "operation": "set", "parameters": {"value": true, "rgb": [0, 255, 0]}
+        }]
+      },
+      {
+        "id": "amber",
+        "conditions": {"id": "is-amber", "kind": "trigger", "trigger_ids": ["rise-moderate", "fall-moderate"]},
+        "steps": [{
+          "id": "set-amber", "kind": "command", "entity_id": "${entityId(2)}",
+          "operation": "set", "parameters": {"value": true, "rgb": [255, 191, 0]}
+        }]
+      },
+      {
+        "id": "red",
+        "conditions": {"id": "is-red", "kind": "trigger", "trigger_ids": ["rise-high"]},
+        "steps": [{
+          "id": "set-red", "kind": "command", "entity_id": "${entityId(2)}",
+          "operation": "set", "parameters": {"value": true, "rgb": [255, 0, 0]}
+        }]
+      }
+    ]
+  }]
+}`);
+
+const sensor = fixtureEntity(6);
+const officeFixture = coreFixture({
+  entities: [
+    {
+      ...sensor,
+      name: "CO2 (Office Air Quality)",
+      support: { state: { unit: "ppm" }, operations: {} },
+      quantities: { "": { unit: "ppm", label: "ppm", fraction_digits: 0 } },
+      state: sensor.state && { ...sensor.state, value: 850 },
+    },
+    { ...fixtureEntity(2), name: "Office RGB light" },
+  ],
+});
+
+const choiceLabels = (canvas: HTMLElement) =>
+  canvas.querySelectorAll<HTMLElement>('[data-slot="flow-choice-label"]');
+
+const keywordSelector = '[data-slot="flow-choice-keyword"]';
+
+const tops = (range: Range) =>
+  [...range.getClientRects()]
+    .filter((rect) => rect.width > 0)
+    .map((rect) => rect.top);
+
+// The alternatives wrap, so compare only the text lines adjacent to the pill.
+const orLineGaps = (label: HTMLElement) => {
+  const or = within(label).getByText("or", { selector: keywordSelector });
+  const before = label.ownerDocument.createRange();
+  before.selectNodeContents(label);
+  const after = before.cloneRange();
+  before.setEndBefore(or);
+  after.setStartAfter(or);
+  const { top } = or.getBoundingClientRect();
+  return [top - Math.max(...tops(before)), Math.min(...tops(after)) - top];
+};
+
+export const OfficeCO2Light: Story = {
+  name: "Office CO2 light",
+  args: { document: office, mode: "view" },
+  parameters: officeFixture,
+  play: async ({ canvasElement }) => {
+    await placed(canvasElement);
+    const [, middle] = choiceLabels(canvasElement);
+    const moderate =
+      "CO2 (Office Air Quality) changes · value ≥ 800 ppm and value < 1500 ppm · previously value";
+    await waitFor(() =>
+      expect(middle.textContent).toBe(
+        `started by ${moderate} < 800 ppm or ${moderate} ≥ 1500 ppm`
+      )
+    );
+    const labelStyle = getComputedStyle(middle);
+    const styles = (keyword: string) =>
+      within(middle)
+        .getAllByText(keyword, { selector: keywordSelector })
+        .map((element) => getComputedStyle(element));
+    const operators = [...styles("and"), ...styles("or")];
+    const qualifiers = [...styles("started by"), ...styles("previously")];
+    await waitFor(() => {
+      for (const style of [...operators, ...qualifiers]) {
+        expect(style.textTransform).toBe("uppercase");
+        expect(Number(style.fontWeight)).toBeGreaterThanOrEqual(600);
+      }
+      for (const style of operators) {
+        expect(style.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+      }
+      for (const style of qualifiers) {
+        expect(style.color).not.toBe(labelStyle.color);
+      }
+    });
+    const [device] = within(middle).getAllByText("CO2 (Office Air Quality)");
+    await expect(getComputedStyle(device).fontWeight).toBe("500");
+
+    // React Flow scales the canvas, while computed line-height is unscaled.
+    const zoom = middle.getBoundingClientRect().width / middle.offsetWidth;
+    const lineHeight = Number(labelStyle.lineHeight.replace("px", "")) * zoom;
+    const [above, below] = orLineGaps(middle);
+    await expect(Math.abs(above - lineHeight)).toBeLessThan(1);
+    await expect(Math.abs(below - lineHeight)).toBeLessThan(1);
+  },
+};
+
+export const NestedTriggerAlternatives: Story = {
+  args: {
+    mode: "view",
+    document: readAutomationDocument(`{
+      "name": "Turn off the office light",
+      "enabled": true,
+      "triggers": [
+        {"id": "morning", "kind": "cron", "expression": "0 8 * * *"},
+        {"id": "evening", "kind": "cron", "expression": "0 20 * * *"}
+      ],
+      "steps": [{
+        "id": "choose", "kind": "choose",
+        "branches": [{
+          "id": "lit",
+          "conditions": {
+            "id": "both", "kind": "all",
+            "children": [
+              {"id": "on", "kind": "entity_state", "entity_id": "${entityId(2)}", "value_pointer": "", "operator": "eq", "operand": true},
+              {"id": "either", "kind": "trigger", "trigger_ids": ["morning", "evening"]}
+            ]
+          },
+          "steps": [{
+            "id": "off", "kind": "command", "entity_id": "${entityId(2)}",
+            "operation": "set", "parameters": {"value": false}
+          }]
+        }]
+      }]
+    }`),
+  },
+  parameters: officeFixture,
+  play: async ({ canvasElement }) => {
+    await placed(canvasElement);
+    const [label] = choiceLabels(canvasElement);
+    await waitFor(() =>
+      expect(label).toHaveTextContent("Office RGB light is on and (started by")
+    );
+    const gaps = orLineGaps(label);
+    await expect(Math.max(...gaps.map(Math.abs))).toBeLessThan(1);
+  },
+};
 
 /** A host that renders again on every validity report, with a new callback each time. */
 const RerenderingHost = (props: ComponentProps<typeof AutomationFlow>) => {

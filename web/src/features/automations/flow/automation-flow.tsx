@@ -264,6 +264,8 @@ const choicePaths = (
     lanes.push({
       target: edge.target,
       label: mark ? `${mark} · ${label}` : label,
+      mark,
+      parts: summary?.parts,
       offset: center(edge.target) - center(edge.source),
       code: summary?.code,
     });
