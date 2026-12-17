@@ -138,49 +138,49 @@ url_api = "https://api.github.com/repos/leostera/semguard/releases/assets/846024
 provenance = "github-attestations"
 
 [[tools."github:nats-io/nats-server"]]
-version = "2.15.3"
+version = "2.15.4"
 backend = "github:nats-io/nats-server"
 
 [tools."github:nats-io/nats-server"."platforms.linux-arm64"]
-checksum = "sha256:4a2088b3ec7103bf79d6484f55e80ab5d10204811d9ae6f7a33e8544d98dd45d"
+checksum = "sha256:8ce448e40add804c5ed7be3fffe6d0e821d62afe4206c3241dad5c1266434d93"
 checksum_source = "mise-versions"
-url = "https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-arm64.tar.gz"
-url_api = "https://api.github.com/repos/nats-io/nats-server/releases/assets/735434673"
+url = "https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/nats-io/nats-server/releases/assets/885505070"
 
 [tools."github:nats-io/nats-server"."platforms.linux-arm64-musl"]
-checksum = "sha256:4a2088b3ec7103bf79d6484f55e80ab5d10204811d9ae6f7a33e8544d98dd45d"
+checksum = "sha256:8ce448e40add804c5ed7be3fffe6d0e821d62afe4206c3241dad5c1266434d93"
 checksum_source = "mise-versions"
-url = "https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-arm64.tar.gz"
-url_api = "https://api.github.com/repos/nats-io/nats-server/releases/assets/735434673"
+url = "https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/nats-io/nats-server/releases/assets/885505070"
 
 [tools."github:nats-io/nats-server"."platforms.linux-x64"]
-checksum = "sha256:32e18c1e78d7ef4f86e483070eef3abb2647c3d4d67e29668077c7ad81da0797"
-url = "https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-amd64.tar.gz"
-url_api = "https://api.github.com/repos/nats-io/nats-server/releases/assets/735434596"
+checksum = "sha256:f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85"
+url = "https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz"
+url_api = "https://api.github.com/repos/nats-io/nats-server/releases/assets/885505242"
 
 [tools."github:nats-io/nats-server"."platforms.linux-x64-musl"]
-checksum = "sha256:32e18c1e78d7ef4f86e483070eef3abb2647c3d4d67e29668077c7ad81da0797"
+checksum = "sha256:f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85"
 checksum_source = "mise-versions"
-url = "https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-linux-amd64.tar.gz"
-url_api = "https://api.github.com/repos/nats-io/nats-server/releases/assets/735434596"
+url = "https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz"
+url_api = "https://api.github.com/repos/nats-io/nats-server/releases/assets/885505242"
 
 [tools."github:nats-io/nats-server"."platforms.macos-arm64"]
-checksum = "sha256:a7e25e32247024449e32dcb7129ff416dca3a2cd569fe3c205603ecf8fe5f810"
+checksum = "sha256:d66e8400b8451259f3908b7098e3df59942de32266503c71ae04132b381de783"
 checksum_source = "mise-versions"
-url = "https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-darwin-arm64.tar.gz"
-url_api = "https://api.github.com/repos/nats-io/nats-server/releases/assets/735434744"
+url = "https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-darwin-arm64.tar.gz"
+url_api = "https://api.github.com/repos/nats-io/nats-server/releases/assets/885504958"
 
 [tools."github:nats-io/nats-server"."platforms.macos-x64"]
-checksum = "sha256:d274cfb9d6e26ffbb04007bfe744d46a8b4f4e5d218741f8ee89aa687c658bc1"
+checksum = "sha256:1242c2f024a838cc4fe3f36150cf02322df8142e718e5e6b801941d0285fd6c4"
 checksum_source = "mise-versions"
-url = "https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-darwin-amd64.tar.gz"
-url_api = "https://api.github.com/repos/nats-io/nats-server/releases/assets/735434729"
+url = "https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-darwin-amd64.tar.gz"
+url_api = "https://api.github.com/repos/nats-io/nats-server/releases/assets/885504953"
 
 [tools."github:nats-io/nats-server"."platforms.windows-x64"]
-checksum = "sha256:b202c46689a56b17e88939b6c53a25294021b000b9c7225209bcb1bbda347bad"
+checksum = "sha256:77775b4a249eaceb3c582c3332cd8861ad0588fbdfaef07107cacb8ab601530e"
 checksum_source = "mise-versions"
-url = "https://github.com/nats-io/nats-server/releases/download/v2.15.3/nats-server-v2.15.3-windows-amd64.zip"
-url_api = "https://api.github.com/repos/nats-io/nats-server/releases/assets/735434713"
+url = "https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-windows-amd64.zip"
+url_api = "https://api.github.com/repos/nats-io/nats-server/releases/assets/885505200"
 
 [[tools.go]]
 version = "1.27.3"
@@ -261,43 +261,49 @@ url_api = "https://api.github.com/repos/golangci/golangci-lint/releases/assets/8
 provenance = "github-attestations"
 
 [[tools.ko]]
-version = "0.19.1"
+version = "0.19.2"
 backend = "aqua:ko-build/ko"
 
 [tools.ko."platforms.linux-arm64"]
-checksum = "sha256:4099b2d1170d3b8a70e049237462efc2dd14d5fa30e9d2e5e108fb4f778cdd3f"
-url = "https://github.com/ko-build/ko/releases/download/v0.19.1/ko_0.19.1_Linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/ko-build/ko/releases/assets/461171819"
+checksum = "sha256:fbc3b2cd37ada3938ac6c7ad6e797d36a1c6e70ec5a6eda633536d8e06c83cc4"
+checksum_source = "mise-versions"
+url = "https://github.com/ko-build/ko/releases/download/v0.19.2/ko_0.19.2_Linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/ko-build/ko/releases/assets/885362487"
 
 [tools.ko."platforms.linux-arm64-musl"]
-checksum = "sha256:4099b2d1170d3b8a70e049237462efc2dd14d5fa30e9d2e5e108fb4f778cdd3f"
-url = "https://github.com/ko-build/ko/releases/download/v0.19.1/ko_0.19.1_Linux_arm64.tar.gz"
-url_api = "https://api.github.com/repos/ko-build/ko/releases/assets/461171819"
+checksum = "sha256:fbc3b2cd37ada3938ac6c7ad6e797d36a1c6e70ec5a6eda633536d8e06c83cc4"
+checksum_source = "mise-versions"
+url = "https://github.com/ko-build/ko/releases/download/v0.19.2/ko_0.19.2_Linux_arm64.tar.gz"
+url_api = "https://api.github.com/repos/ko-build/ko/releases/assets/885362487"
 
 [tools.ko."platforms.linux-x64"]
-checksum = "sha256:635ac6ea3fd376c935fee597fbb29ab2c2449f49ef1655085fe3aa9c25fed7a5"
-url = "https://github.com/ko-build/ko/releases/download/v0.19.1/ko_0.19.1_Linux_x86_64.tar.gz"
-url_api = "https://api.github.com/repos/ko-build/ko/releases/assets/461171792"
+checksum = "sha256:2ef517e70f5a9cfc5479f2ad1e0a81616c1b2353f60104332a59d8a7fffdfac9"
+url = "https://github.com/ko-build/ko/releases/download/v0.19.2/ko_0.19.2_Linux_x86_64.tar.gz"
+url_api = "https://api.github.com/repos/ko-build/ko/releases/assets/885362492"
 
 [tools.ko."platforms.linux-x64-musl"]
-checksum = "sha256:635ac6ea3fd376c935fee597fbb29ab2c2449f49ef1655085fe3aa9c25fed7a5"
-url = "https://github.com/ko-build/ko/releases/download/v0.19.1/ko_0.19.1_Linux_x86_64.tar.gz"
-url_api = "https://api.github.com/repos/ko-build/ko/releases/assets/461171792"
+checksum = "sha256:2ef517e70f5a9cfc5479f2ad1e0a81616c1b2353f60104332a59d8a7fffdfac9"
+checksum_source = "mise-versions"
+url = "https://github.com/ko-build/ko/releases/download/v0.19.2/ko_0.19.2_Linux_x86_64.tar.gz"
+url_api = "https://api.github.com/repos/ko-build/ko/releases/assets/885362492"
 
 [tools.ko."platforms.macos-arm64"]
-checksum = "sha256:a1338c4140c8c94e789733e21b161a3de177b467cd3c388b634fe1a869574509"
-url = "https://github.com/ko-build/ko/releases/download/v0.19.1/ko_0.19.1_Darwin_arm64.tar.gz"
-url_api = "https://api.github.com/repos/ko-build/ko/releases/assets/461171820"
+checksum = "sha256:f45e8826bceb0c90ae8a423b20e333e7724147fd1ff394088c07dad27a2309ca"
+checksum_source = "mise-versions"
+url = "https://github.com/ko-build/ko/releases/download/v0.19.2/ko_0.19.2_Darwin_arm64.tar.gz"
+url_api = "https://api.github.com/repos/ko-build/ko/releases/assets/885362762"
 
 [tools.ko."platforms.macos-x64"]
-checksum = "sha256:1b4ed52a5e506a55b085c7f106eb743ee756c776cc90fa232a539a47ad665310"
-url = "https://github.com/ko-build/ko/releases/download/v0.19.1/ko_0.19.1_Darwin_x86_64.tar.gz"
-url_api = "https://api.github.com/repos/ko-build/ko/releases/assets/461171805"
+checksum = "sha256:649a9803d32d24a31642f4af2bbf4226f53ae3e66ddc5ba3c373e642de36c1dd"
+checksum_source = "mise-versions"
+url = "https://github.com/ko-build/ko/releases/download/v0.19.2/ko_0.19.2_Darwin_x86_64.tar.gz"
+url_api = "https://api.github.com/repos/ko-build/ko/releases/assets/885362743"
 
 [tools.ko."platforms.windows-x64"]
-checksum = "sha256:f70b0c9ea1874e81358a1886d478ebee9eb17d4f07e8dcaa779c4250a2aaea70"
-url = "https://github.com/ko-build/ko/releases/download/v0.19.1/ko_0.19.1_Windows_x86_64.tar.gz"
-url_api = "https://api.github.com/repos/ko-build/ko/releases/assets/461171790"
+checksum = "sha256:e2f8c724cda00032053bfbffbc87f73a209d40180c8e7ba01124a8fddadc7240"
+checksum_source = "mise-versions"
+url = "https://github.com/ko-build/ko/releases/download/v0.19.2/ko_0.19.2_Windows_x86_64.tar.gz"
+url_api = "https://api.github.com/repos/ko-build/ko/releases/assets/885362490"
 
 [[tools.node]]
 version = "26.13.0"
