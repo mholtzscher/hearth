@@ -28,8 +28,9 @@ export const useWorkspaceDraft = () => {
   const [draftState, setDraftState] = useState<{
     draft: CanvasDraft | null;
     version: number;
+    selectionVersion: number;
     decisions: Record<string, string>;
-  }>({ draft: null, version: 0, decisions: {} });
+  }>({ draft: null, version: 0, selectionVersion: 0, decisions: {} });
   const { draft, version: draftVersion } = draftState;
   const loadSequence = useRef(0);
   const draftBackend = useRef(getBaseUrl());
@@ -48,6 +49,11 @@ export const useWorkspaceDraft = () => {
       setDraftState((current) => ({
         ...current,
         draft: typeof next === "function" ? next(current.draft) : next,
+        // Edits advance the version within a selection; replacements start a new one.
+        selectionVersion:
+          typeof next === "function"
+            ? current.selectionVersion
+            : current.version + 1,
         version: current.version + 1,
       }));
     },
@@ -225,7 +231,7 @@ export const useWorkspaceDraft = () => {
     );
   }, []);
   const receiveArtifact = useCallback(
-    (item: PresentedArtifact, expectedVersion: number) => {
+    (item: PresentedArtifact, expectedVersion: number | null) => {
       const savingNow = savingRef.current;
       const valid = editorValidRef.current;
       const backendMatches = draftBackend.current === getBaseUrl();
@@ -233,6 +239,18 @@ export const useWorkspaceDraft = () => {
         const { artifact } = item;
         const blocked = savingNow || !valid || !backendMatches;
         if (artifact.kind === "hearth.automation_changes") {
+          if (
+            expectedVersion !== null &&
+            expectedVersion < current.selectionVersion
+          ) {
+            return {
+              ...current,
+              decisions: {
+                ...current.decisions,
+                [artifact.artifact_id]: "Not applied",
+              },
+            };
+          }
           if (!blocked && matchesSuggestion(artifact, current.draft)) {
             const { draft: next, status } = applySuggestion(
               current.draft,

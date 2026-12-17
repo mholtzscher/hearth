@@ -61,7 +61,7 @@ export const useArtifactSelection = (
               artifact_id: artifact.artifact_id,
             },
             () => {
-              receiveArtifact(item, draftVersion);
+              receiveArtifact(item, null);
               onSelected?.();
             }
           );

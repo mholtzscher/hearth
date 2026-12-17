@@ -102,7 +102,7 @@ const Harness = ({
   suggestions: AutomationChanges[];
 }) => {
   const workspace = useWorkspace();
-  const version = useRef(0);
+  const version = useRef<number | null>(null);
   return (
     <>
       <button type="button" onClick={() => workspace.selectAutomation(saved())}>
@@ -141,7 +141,7 @@ const Harness = ({
         onClick={() =>
           workspace.receiveArtifact(
             { artifact: proposal, base: null },
-            version.current
+            version.current ?? workspace.draftVersion
           )
         }
       >
@@ -155,7 +155,7 @@ const Harness = ({
               artifact: { ...proposal, automation_id: id.replace(/1$/u, "9") },
               base: null,
             },
-            version.current
+            version.current ?? workspace.draftVersion
           )
         }
       >
@@ -210,7 +210,7 @@ const Harness = ({
           for (const artifact of suggestions) {
             workspace.receiveArtifact(
               { artifact, base: null },
-              version.current
+              version.current ?? workspace.draftVersion
             );
           }
         }}
@@ -365,6 +365,31 @@ describe("automation workspace", () => {
       mode: "create",
       definition_json: update.definition_json,
     });
+  });
+
+  it("does not stream a rename into a different create draft", () => {
+    mount(false, undefined, [
+      {
+        ...suggestion,
+        base: { mode: "create", definition_sha256: "a".repeat(64) },
+        changes: [
+          {
+            op: "set",
+            target: "automation",
+            pointer: "/name",
+            value: "Proposed",
+          },
+        ],
+      },
+    ]);
+    fireEvent.click(screen.getByText("New draft"));
+    fireEvent.click(screen.getByText("Start turn"));
+    fireEvent.click(screen.getByText("New draft"));
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    const next = context();
+    fireEvent.click(screen.getByText("Receive changes"));
+    expect(context()).toStrictEqual(next);
+    screen.getByText("Not applied");
   });
 
   it("reviews a whole proposal against the saved definition", async () => {
