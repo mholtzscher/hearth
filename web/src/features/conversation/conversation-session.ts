@@ -525,8 +525,16 @@ export class ConversationSession {
       .flatMap((item) => item.artifacts)
       .filter((value) => !previous.has(value.artifact.artifact_id));
     const latest = discovered.at(-1);
-    if (latest && sent.context) {
-      this.present(latest, sent);
+    if (!sent.context) {
+      return;
+    }
+    for (const item of discovered) {
+      if (
+        item.artifact.kind === "hearth.automation_changes" ||
+        item === latest
+      ) {
+        this.present(item, sent);
+      }
     }
   }
 
