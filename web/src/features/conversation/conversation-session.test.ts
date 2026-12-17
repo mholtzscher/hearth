@@ -10,6 +10,9 @@ import {
   failedTurn,
   runningTurn,
 } from "./conversation-test-fixtures";
+import { questionStates } from "./questions";
+import { groupReplies } from "./runtime";
+import { conversationItems } from "./thread-messages";
 
 const options = { context: undefined, draftVersion: 0, onCreated: () => {} };
 const json = (value: unknown) => Response.json(value);
@@ -138,6 +141,83 @@ const session = (settled = vi.fn<() => void>()) => ({
 
 describe(ConversationSession, () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it("folds a Question when Core stores the pick, before the reply finishes", async () => {
+    const answer = { call_id: "ask", selected: ["bedside"] };
+    const question = {
+      question: "Which light?",
+      options: [
+        { id: "bedside", label: "Bedside light" },
+        { id: "other", label: "Other" },
+      ],
+    };
+    const messages = [
+      userRow("Turn on the bedroom light"),
+      {
+        ...replyRow(""),
+        calls: [
+          { id: "ask", name: "ask_user", arguments: JSON.stringify(question) },
+        ],
+      },
+      {
+        message_id: 3,
+        role: "tool",
+        content: "Question shown.",
+        tool_call_id: "ask",
+        created_at: "",
+      },
+    ];
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        stream = controller;
+      },
+    });
+    const stored = [
+      ...messages,
+      { ...userRow("Bedside light"), message_id: 4, answer },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(json({ messages }))
+        .mockResolvedValueOnce(
+          new Response('{"detail":"Try again"}', { status: 400 })
+        )
+        .mockResolvedValueOnce(json({ messages }))
+        .mockResolvedValueOnce(new Response(body))
+        .mockResolvedValueOnce(json({ messages: stored }))
+        .mockResolvedValueOnce(json({ messages: stored }))
+    );
+    const { conversation } = session();
+    const card = () =>
+      questionStates(
+        groupReplies(conversationItems(conversation.getSnapshot()))
+      ).get("row-2:ask");
+    const pick = () =>
+      conversation.send("Bedside light", { ...options, answer });
+    await conversation.load();
+    await pick();
+    expect(conversation.getSnapshot().error).toBeTruthy();
+    expect(card()?.state).toBe("open");
+
+    const sending = pick();
+    expect(card()?.state).toBe("sending");
+    stream.enqueue(
+      new TextEncoder().encode('data: {"type":"turn.started"}\n\n')
+    );
+    await vi.waitFor(() => expect(card()?.state).toBe("answered"));
+    stream.enqueue(
+      new TextEncoder().encode(
+        'data: {"type":"turn.finished","reply":"Done"}\n\n'
+      )
+    );
+    stream.close();
+    await sending;
+    await conversation.load();
+    expect(card()).toMatchObject({ state: "answered", selected: ["bedside"] });
+  });
 
   it("loads an existing canonical owner before handing it a newly created prompt", async () => {
     let resolveHistory!: (value: Response) => void;

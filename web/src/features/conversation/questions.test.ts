@@ -85,7 +85,10 @@ describe(questionStates, () => {
   it("marks a pick that is still sending", () => {
     const answer = { call_id: "ask-1", selected: ["lamps"] };
     expect(
-      stateOf([reply([ask()]), user("pending-user-1", { answer })])
+      stateOf([
+        reply([ask()]),
+        user("pending-user-1", { answer, pending: true }),
+      ])
     ).toMatchObject({ state: "sending", selected: ["lamps"] });
   });
 

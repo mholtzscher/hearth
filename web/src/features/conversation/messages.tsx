@@ -747,6 +747,12 @@ export const ConversationMessages = ({
     () => ({ select, openId, visible }),
     [openId, select, visible]
   );
+  const cardAnswers = new Set<string>();
+  for (const question of questions.values()) {
+    if (question.answerMessageId) {
+      cardAnswers.add(question.answerMessageId);
+    }
+  }
   return (
     <ArtifactContext.Provider value={value}>
       <ArrivalProvider
@@ -755,6 +761,9 @@ export const ConversationMessages = ({
         messageCount={replies.length}
       >
         {replies.map((item, index) => {
+          if (item.answer && cardAnswers.has(item.id)) {
+            return null;
+          }
           const key = messageId(item, index);
           return item.role === "user" ? (
             <UserMessage key={key} item={item} index={index} />

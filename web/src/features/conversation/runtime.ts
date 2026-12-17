@@ -38,6 +38,8 @@ export interface ConversationItem {
   context?: unknown;
   /** The Question a user message answers. */
   answer?: QuestionAnswer;
+  /** True until Core acknowledges storing this user message. */
+  pending?: boolean;
   pendingArtifacts?: PendingArtifact[];
 }
 
@@ -175,6 +177,8 @@ export const groupReplies = (items: ConversationItem[]): ConversationItem[] => {
 
 /** preparing holds calls the model has begun writing, until each call finishes. */
 export interface LiveTurn {
+  /** Core emits turn.started after persisting the user message. */
+  started: boolean;
   reply: string;
   activities: Activity[];
   artifacts: PresentedArtifact[];
@@ -183,6 +187,7 @@ export interface LiveTurn {
   terminal: boolean;
 }
 export const emptyTurn = (): LiveTurn => ({
+  started: false,
   reply: "",
   activities: [],
   artifacts: [],
@@ -249,6 +254,9 @@ export const reduceTurn = (
   scope: string,
   base: Base
 ): LiveTurn => {
+  if (event.type === "turn.started") {
+    return { ...turn, started: true };
+  }
   if (
     event.type === "tool.preparing" &&
     event.call_id &&

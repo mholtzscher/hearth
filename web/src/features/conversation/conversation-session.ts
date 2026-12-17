@@ -568,6 +568,14 @@ export class ConversationSession {
     }
   }
 
+  private reportSendFailure(error: unknown, prompt: string) {
+    this.update({
+      error: error instanceof Error ? error.message : "The request failed.",
+      failedPrompt: prompt,
+      ...(!this.state.live?.started && { optimistic: null }),
+    });
+  }
+
   private async run(prompt: string, options: SendOptions) {
     const { context, draftVersion, onCreated, answer } = options;
     const controller = new AbortController();
@@ -639,10 +647,7 @@ export class ConversationSession {
       // A connection lost after the request left can still have started a turn.
       dropped = streaming && !(error instanceof ApiError) && !live.failed;
       if (!(controller.signal.aborted || dropped)) {
-        this.update({
-          error: error instanceof Error ? error.message : "The request failed.",
-          failedPrompt: prompt,
-        });
+        this.reportSendFailure(error, prompt);
       }
     } finally {
       const follow =
