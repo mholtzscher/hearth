@@ -54,7 +54,9 @@ const focusCard = async (canvasElement: HTMLElement) => {
   if (!card) {
     throw new Error("Missing Action card");
   }
+  await waitFor(() => expect(card).toBeVisible());
   card.focus();
+  await expect(card).toHaveFocus();
   return card;
 };
 
