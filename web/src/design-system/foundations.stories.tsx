@@ -488,7 +488,10 @@ const LAYOUT_FACTS: [string, string][] = [
   ["Sidebar", "clamp(218px, 22vw, 340px); a 104px rail at 721–980px"],
   ["Conversation beside a canvas", "clamp(368px, 28vw, 480px)"],
   ["Canvas content", "1080px beside the conversation, 1440px alone"],
-  ["Pages", "1440px maximum, 28px gutters, 20px on phones"],
+  [
+    "Pages",
+    "1440px maximum, 28px gutters, 20px on phones; an Automation's flow takes the full width",
+  ],
   ["Grid minimum", "248px; 160px for tile and Metric or State grids"],
   ["Grid gap", "12px; stacks use 8, 16, or 24px"],
 ];
