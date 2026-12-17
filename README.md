@@ -152,6 +152,8 @@ the platform-specific setup in the [Storybook guide](docs/guides/storybook.md).
 - [Telemetry](docs/guides/telemetry.md) covers OpenTelemetry trace, log, and metric export and the local ClickStack.
 - [Verification recipes](.agents/skills/verify-hearth/features/README.md) cover
   bounded simulator journeys, including Core-only recovery.
+- [Walkthrough videos](.agents/skills/hearth-walkthrough-video/SKILL.md) cover
+  narrated videos of Hearth changes built from real screens and live data.
 
 ## Documentation
 
