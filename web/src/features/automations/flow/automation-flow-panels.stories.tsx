@@ -287,8 +287,8 @@ export const HeldReading: Story = {
     );
     await clickChoice(canvasElement, "Trigger type", "Reading stays…");
     await clickChoice(canvasElement, "Device", "Garage door opener");
-    await clickChoice(canvasElement, "Reading", "Garage door");
-    await clickChoice(canvasElement, "Field", "Position");
+    await clickChoice(canvasElement, "Entity", "Garage door");
+    await clickChoice(canvasElement, "Reading", "Position");
     await clickChoice(canvasElement, "Comparison", "Above");
     await userEvent.type(canvas.getByLabelText("Value · %"), "1");
     await userEvent.type(canvas.getByLabelText("Duration"), "61");

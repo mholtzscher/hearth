@@ -167,7 +167,7 @@ export const RemoveSecondTrigger: Story = {
     await canvas.findByRole("article", { name: home });
     await userEvent.click(node(canvasElement, "#start/trigger/home"));
     await expect(
-      await canvas.findByRole("combobox", { name: "Reading" })
+      await canvas.findByRole("combobox", { name: "Entity" })
     ).toHaveTextContent("Away mode");
     await userEvent.click(
       canvas.getByRole("button", { name: "Remove Trigger" })
@@ -470,7 +470,7 @@ export const AddReading: Story = {
       "Device reading"
     );
     await clickChoice(canvasElement, "Device", "Bedroom sensor");
-    await clickChoice(canvasElement, "Reading", "Bedroom temperature");
+    await clickChoice(canvasElement, "Entity", "Bedroom temperature");
     await clickChoice(canvasElement, "Start when", "Rises above");
     await expect(confirm).toBeDisabled();
     await userEvent.type(panel.getByLabelText("Value · °C"), "25");
@@ -507,7 +507,7 @@ export const AddHold: Story = {
       "Reading stays…"
     );
     await clickChoice(canvasElement, "Device", "Porch switch");
-    await clickChoice(canvasElement, "Reading", "Porch light");
+    await clickChoice(canvasElement, "Entity", "Porch light");
     await clickChoice(canvasElement, "Comparison", "Is");
     await clickChoice(canvasElement, "Value", "On");
     await clickChoice(canvasElement, "Unit", "Minutes");
@@ -608,7 +608,7 @@ export const FirstTriggerOnPhone: Story = {
     );
     const sheet = within(dialog);
     await clickChoice(canvasElement, "Device", "Hall button");
-    await clickChoice(canvasElement, "Event source", "Hall button");
+    await clickChoice(canvasElement, "Entity", "Hall button");
     await expect(confirm).toBeDisabled();
     await clickChoice(canvasElement, "Event", "Double press");
     await preview("When Hall button sends “Double press”.");
@@ -750,7 +750,7 @@ export const GarageMotion: Story = {
       await canvas.findByRole("article", { name: /^When: Garage door/u })
     );
     await expect(await canvas.findByLabelText("Value · %")).toHaveValue("0");
-    await clickChoice(canvasElement, "Field", "Motion");
+    await clickChoice(canvasElement, "Reading", "Motion");
     const replace = await canvas.findByRole("button", { name: "Replace" });
     await expect(replace).toBeDisabled();
     await clickChoice(canvasElement, "Comparison", "Is");

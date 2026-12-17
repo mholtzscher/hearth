@@ -289,7 +289,7 @@ describe(TriggerEditor, () => {
     await choose("Trigger type", "Device event");
     await choose("Device", "Desk");
     expect(screen.queryByRole("combobox", { name: "Event" })).toBeNull();
-    await choose("Event source", "Desk button");
+    await choose("Entity", "Desk button");
     const submit = screen.getByRole("button", { name: "Add Trigger" });
     expect(submit).toHaveProperty("disabled", true);
     await choose("Event", "Long press");
@@ -370,7 +370,7 @@ describe(TriggerEditor, () => {
     const { rerender } = render(<Harness />);
     await choose("Trigger type", "Device event");
     await choose("Device", "Hall");
-    await choose("Event source", "Hall button");
+    await choose("Entity", "Hall button");
     const submit = screen.getByRole("button", { name: "Add Trigger" });
     expect(submit).toHaveProperty("disabled", true);
     await choose("Event", "Double press");
@@ -378,7 +378,7 @@ describe(TriggerEditor, () => {
       screen.getByText("When Hall button sends “Double press”.")
     ).toBeTruthy();
     for (const [names, message] of [
-      [[], /advertises no events/u],
+      [[], /provides no events/u],
       [["Bad name"], /missing or malformed/u],
       [["other"], /is unavailable/u],
     ] as const) {
@@ -401,7 +401,7 @@ describe(TriggerEditor, () => {
       />
     );
     await choose("Device", "Desk");
-    await choose("Event source", "Desk button");
+    await choose("Entity", "Desk button");
     expect(screen.getByText(/is unavailable/u)).toBeTruthy();
     await choose("Event", "Long press");
     expect({
@@ -422,7 +422,7 @@ describe(TriggerEditor, () => {
     const { rerender } = render(<Harness />);
     await choose("Trigger type", "Device reading");
     await choose("Device", "Hall");
-    await choose("Reading", "Bedroom temperature");
+    await choose("Entity", "Bedroom temperature");
     await choose("Start when", "Rises above");
     const value = screen.getByLabelText("Value · °C");
     fireEvent.change(value, { target: { value: "25" } });
@@ -454,7 +454,7 @@ describe(TriggerEditor, () => {
     render(<Harness />);
     await choose("Trigger type", "Reading stays…");
     await choose("Device", "Desk");
-    await choose("Reading", "Desk lamp");
+    await choose("Entity", "Desk lamp");
     await choose("Comparison", "Is");
     await choose("Value", "On");
     const submit = screen.getByRole("button", { name: "Add Trigger" });
@@ -529,8 +529,8 @@ describe(TriggerEditor, () => {
       true
     );
     expect(saved()).toMatchObject(trigger);
-    await choose("Field", "Motion");
-    await choose("Field", "Position");
+    await choose("Reading", "Motion");
+    await choose("Reading", "Position");
     expect(screen.getByLabelText("Value · %")).toHaveProperty("value", "");
   });
 
@@ -587,7 +587,7 @@ describe(TriggerEditor, () => {
       "disabled",
       true
     );
-    await choose("Field", "Motion");
+    await choose("Reading", "Motion");
     await choose("Comparison", "Is");
     await choose("Value", "Opening");
     fireEvent.click(screen.getByRole("button", { name: "Replace" }));

@@ -133,11 +133,11 @@ export const PredicateFields = ({
   return (
     <>
       {!readings.length && (
-        <p className={hint}>No supported fields. Choose another source.</p>
+        <p className={hint}>No supported readings. Choose another Entity.</p>
       )}
       {(readings.length > 1 || !reading || reading.path !== "") && (
         <Pick
-          label="Field"
+          label="Reading"
           value={field}
           options={optionsFor(
             readings.map((item) => ({
@@ -306,7 +306,7 @@ const ObservationFields = ({
         }}
       />
       {match === "first-or-changed" && (
-        <p className={hint}>A change to any field in this State counts.</p>
+        <p className={hint}>Any change to this Entity’s State counts.</p>
       )}
       {match === "report" && (
         <p className={hint}>
@@ -424,7 +424,7 @@ export const DeviceFields = ({
       />
       {value.deviceId && (
         <Pick
-          label={event ? "Event source" : "Reading"}
+          label="Entity"
           options={optionsFor(entities, selectedId)}
           value={selectedId ?? ""}
           change={chooseSource}

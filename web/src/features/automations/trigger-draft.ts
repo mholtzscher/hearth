@@ -388,13 +388,13 @@ const eventError = (entity: Entity, name?: string): Invalid | undefined => {
   if (!names) {
     return invalid(
       "eventName",
-      "Event names are missing or malformed. Choose another source."
+      "Event names are missing or malformed. Choose another Entity."
     );
   }
   if (!names.length) {
     return invalid(
       "eventName",
-      "This source advertises no events. Choose another source."
+      "This Entity provides no events. Choose another Entity."
     );
   }
   if (!name || !names.includes(name)) {
@@ -563,7 +563,7 @@ const resolveSource = (
   }
   const entity = selectedEntity(facts, draft);
   if (!entity || !eligible.includes(entity)) {
-    return invalid("entityId", "Choose an available source on this device.");
+    return invalid("entityId", "Choose an available Entity on this device.");
   }
   return entity;
 };
@@ -719,7 +719,7 @@ const advancedError = (
         );
   }
   if (prior.kind === "cron" || prior.entity_id !== trigger.entity_id) {
-    return invalid("entityId", "Choose a replacement source in the builder.");
+    return invalid("entityId", "Choose a replacement Entity in the builder.");
   }
   const entity = facts.entities.find((item) => item.id === trigger.entity_id);
   if (
@@ -728,14 +728,14 @@ const advancedError = (
   ) {
     return invalid(
       "entityId",
-      "This source is unavailable. Choose a replacement."
+      "This Entity is unavailable. Choose a replacement."
     );
   }
   if (trigger.kind === "entity_event") {
     return eventError(entity, trigger.event_name);
   }
   if (prior.kind === "entity_event" || !hasReadings(entity)) {
-    return invalid("entityId", "Choose an available reading source.");
+    return invalid("entityId", "Choose an Entity with readings.");
   }
   if (
     trigger.kind === "held_state" &&
