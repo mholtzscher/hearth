@@ -41,7 +41,7 @@ Aim for about 3.5–4 minutes for a five-PR stack.
 ## Look
 
 - Background `#07070a`, with a faint drifting dot grid (48 px pitch) like Hearth's canvas.
-- Purple `#a77bff` for chapter and rail, light purple `#c4a8ff` for chip text, orange `#ff8a3d` for accept and severity HIGH, green `#65dfa1` for Added, white `#fafafa`, muted `#aaaab5`. These are sampled from the dashboard; resample if its theme changes.
+- Purple `#a77bff` for chapter and rail, light purple `#c4a8ff` for chip text, orange `#ff8a3d` for Save and severity HIGH, green `#65dfa1` for Added, white `#fafafa`, muted `#aaaab5`. These are sampled from the dashboard; resample if its theme changes.
 - DM Sans Medium for all text. Use a monospace face (Liberation Mono) only for tool names and operations.
 - Easing: ease-in-out (1 s) for camera moves; a spring (stiffness 160, damping 20) for entrances; 0.3–0.36 s fades. Each screen keeps a slow 3–4 % drift so a hold never freezes.
 
@@ -53,4 +53,4 @@ Aim for about 3.5–4 minutes for a five-PR stack.
 - Findings name their severity, the observed behavior, and the PR that owns the fix.
 - On-screen text is a key phrase of at most 8 words. The voice carries the explanation.
 
-Hearth's walkthrough of PRs #613–#617 is the reference: `/home/michael/code/hearth-walkthrough/video/src/lib.rs` (components `window`, `outline`, `chip`, `node`, `phones`, `findings`), with captures in `../captures/`, when that folder exists on this machine.
+Build the reusable pieces as components in the video crate: `window`, `outline` (callout), `chip`, `node` (flow card), `phones`, and `findings`. Keep the video project and captures outside the repository, and attach the rendered video to the PR it explains.
