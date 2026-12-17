@@ -1,7 +1,8 @@
 import { ArrowRightIcon, CheckIcon, WorkflowIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
-import type { AutomationArtifact } from "../../api/agent";
+import { automationPresentation } from "../../api/agent";
+import type { AutomationArtifact, AutomationChanges } from "../../api/agent";
 import { automationJsonSource } from "../../api/automation-json";
 import { getAutomation } from "../../api/automations";
 import { ApiError, useBaseUrlVersion } from "../../api/client";
@@ -32,7 +33,14 @@ interface PreviewState {
   error: string;
 }
 
-const artifactSummaryLabel = (artifact: AutomationArtifact) => {
+const artifactSummaryLabel = (
+  artifact: AutomationArtifact | AutomationChanges,
+  document: AutomationDocument | null
+) => {
+  if (artifact.kind === "hearth.automation_changes") {
+    const count = artifact.changes.length;
+    return `${count} proposed ${count === 1 ? "change" : "changes"} · ${document?.definition.name ?? "Automation"}`;
+  }
   if (artifact.mode === "reference") {
     return "Saved reference · current definition";
   }
@@ -85,16 +93,24 @@ const previewReset = (
 };
 
 export const AutomationArtifactPreview = ({
-  artifact,
+  artifact: source,
   open,
   active,
   onSelect,
 }: {
-  artifact: AutomationArtifact;
+  artifact: AutomationArtifact | AutomationChanges;
   open: boolean;
   active: boolean;
   onSelect: () => void;
 }) => {
+  const changes = source.kind === "hearth.automation_changes" ? source : null;
+  const artifact = useMemo(
+    () =>
+      source.kind === "hearth.automation_changes"
+        ? automationPresentation(source)
+        : source,
+    [source]
+  );
   const version = useBaseUrlVersion();
   const request = useMemo(() => ({ artifact, version }), [artifact, version]);
   const [state, setState] = useState<PreviewState>(() => ({
@@ -151,9 +167,11 @@ export const AutomationArtifactPreview = ({
         </span>
         <div>
           <h3 className={artifactTitle}>
-            {document?.definition.name ?? "Automation"}
+            {changes?.summary ?? document?.definition.name ?? "Automation"}
           </h3>
-          <p className={artifactSummary}>{artifactSummaryLabel(artifact)}</p>
+          <p className={artifactSummary}>
+            {artifactSummaryLabel(source, document)}
+          </p>
         </div>
         <Button
           variant={open ? "ghost" : "outline"}
@@ -175,7 +193,7 @@ export const AutomationArtifactPreview = ({
         </Button>
       </div>
       {error && <Notice role="alert">{error}</Notice>}
-      {!open && document && (
+      {!changes && !open && document && (
         <LazyAutomationFlow
           document={document}
           variant="preview"

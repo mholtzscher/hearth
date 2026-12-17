@@ -39,13 +39,16 @@ func consumeRunner(iterator *adk.AsyncIterator[*adk.AgentEvent]) error {
 func automationSkillReminder(toolName string) string {
 	return "To show a saved Automation as a card, use present_automation with mode reference and its discovered automation_id. " +
 		"Before creating or editing an Automation, load hearth-automations using the " + toolName +
-		" tool and follow its workflow. Skills return bundled instructions inline; all operations use Hearth tools. " +
+		" tool and follow its workflow. " +
+		"After propose_automation_changes succeeds, say the change was added to the draft and to save when it looks right. " +
+		"Describe new Automations as drafts that start paused by default and replacements as drafts to open. Save keeps them. " +
+		"Skills return bundled instructions inline; all operations use Hearth tools. " +
 		"No shell, filesystem, downloads, or subagents are available."
 }
 
 // newAgentRunner gives ADK the loop, instruction composition, native call IDs,
 // and input repair. Hearth's hooks own durable evidence and public turn events.
-func (service *Service) newAgentRunner(ctx context.Context, trace *turnTrace, draft *ViewContext) (*adk.Runner, error) {
+func (service *Service) newAgentRunner(ctx context.Context, trace *turnTrace, input MessageInput) (*adk.Runner, error) {
 	skills, err := skill.NewMiddleware(ctx, &skill.Config{
 		Backend: service.skills,
 		CustomSystemPrompt: func(_ context.Context, toolName string) string {
@@ -66,9 +69,9 @@ func (service *Service) newAgentRunner(ctx context.Context, trace *turnTrace, dr
 	if err != nil {
 		return nil, err
 	}
-	tools := service.tools
+	tools := automationTurnTools(slices.Clone(service.tools), input.AutomationContext)
 	if service.viewAuthoring != nil {
-		tools = append(slices.Clone(tools), composeViewTool{composeViewContract: service.viewAuthoring, draft: draft})
+		tools = append(tools, composeViewTool{composeViewContract: service.viewAuthoring, draft: input.ViewContext})
 	}
 	trace.bridgedTools = bridgeToolNames(tools)
 	staticTools, search, err := agentToolSearch(ctx, tools)
@@ -84,8 +87,12 @@ func (service *Service) newAgentRunner(ctx context.Context, trace *turnTrace, dr
 	handlers = append(handlers, trace)
 	agent, err := adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
 		Name: "hearth", Instruction: defaultSystemPrompt,
-		Model:         turnModel{BaseChatModel: service.chatModel, trace: trace},
-		ToolsConfig:   adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{Tools: staticTools}},
+		Model: turnModel{BaseChatModel: service.chatModel, trace: trace},
+		ToolsConfig: adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{
+			Tools: staticTools,
+			// A draft's proposals must run in model order, not lock acquisition order.
+			ExecuteSequentially: input.AutomationContext != nil,
+		}},
 		MaxIterations: service.maxIterations,
 		Handlers:      handlers,
 	})

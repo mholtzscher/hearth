@@ -7,6 +7,11 @@ import {
   reduceTurn,
 } from "../features/conversation/runtime";
 import {
+  selectedArtifactDraft,
+  streamedArtifactDraft,
+} from "../features/workspace/artifact-selection";
+import {
+  artifactSchema,
   automationArtifactSchema,
   automationContextSchema,
   loadHistory,
@@ -25,6 +30,22 @@ const artifact = {
   mode: "replace",
   automation_id: id,
   expected_revision: 3,
+  definition_json: definition,
+};
+const suggestion = {
+  kind: "hearth.automation_changes",
+  schema_version: 1,
+  artifact_id: artifactID,
+  base: {
+    mode: "replace",
+    automation_id: id,
+    expected_revision: 3,
+    definition_sha256: "a".repeat(64),
+  },
+  summary: "Wait one second",
+  changes: [
+    { op: "set", target: "step:wait", pointer: "/duration_ms", value: 1000 },
+  ],
   definition_json: definition,
 };
 describe("Automation artifact conversation flow", () => {
@@ -110,48 +131,76 @@ describe("Automation artifact conversation flow", () => {
     }
   });
 
-  it("sends exact selected Automation context and projects one artifact across repeated live events", async () => {
-    let sent = "";
-    const event = { type: "automation.presented", call_id: "call", artifact };
-    vi.stubGlobal("fetch", (_url: unknown, init: RequestInit) => {
-      sent = String(init.body);
-      return Promise.resolve(
-        new Response(
-          `data: ${JSON.stringify(event)}\n\ndata: ${JSON.stringify(event)}\n\ndata: {"type":"turn.finished"}\n\n`
-        )
+  it.each([artifact, suggestion])(
+    "sends exact context and projects one $kind across repeated live events",
+    async (presented) => {
+      let sent = "";
+      const event = {
+        type: "automation.presented",
+        call_id: "call",
+        artifact: presented,
+      };
+      vi.stubGlobal("fetch", (_url: unknown, init: RequestInit) => {
+        sent = String(init.body);
+        return Promise.resolve(
+          new Response(
+            `data: ${JSON.stringify(event)}\n\ndata: ${JSON.stringify(event)}\n\ndata: {"type":"turn.finished"}\n\n`
+          )
+        );
+      });
+      const events: TurnEvent[] = [];
+      await streamTurn(
+        "conversation",
+        "edit it",
+        {
+          mode: "replace",
+          automation_id: id,
+          expected_revision: 3,
+          definition_json: definition,
+        },
+        (turnEvent) => events.push(turnEvent),
+        new AbortController().signal
       );
-    });
-    const events: TurnEvent[] = [];
-    await streamTurn(
-      "conversation",
-      "edit it",
-      {
+      expect(JSON.parse(sent)).toStrictEqual({
+        text: "edit it",
+        automation_context: {
+          mode: "replace",
+          automation_id: id,
+          expected_revision: 3,
+          definition_json: definition,
+        },
+      });
+      let turn = emptyTurn();
+      for (const turnEvent of events) {
+        turn = reduceTurn(turn, turnEvent, "scope", null);
+      }
+      expect(
+        turn.artifacts.map(({ artifact: received }) => received)
+      ).toStrictEqual([presented]);
+      const [item] = turn.artifacts;
+      const opened = selectedArtifactDraft(item, null);
+      expect(opened).toMatchObject({
         mode: "replace",
-        automation_id: id,
-        expected_revision: 3,
-        definition_json: definition,
-      },
-      (turnEvent) => events.push(turnEvent),
-      new AbortController().signal
-    );
-    expect(JSON.parse(sent)).toStrictEqual({
-      text: "edit it",
-      automation_context: {
-        mode: "replace",
-        automation_id: id,
-        expected_revision: 3,
-        definition_json: definition,
-      },
-    });
-    expect(JSON.parse(sent).automation_context.definition_json).toContain(
-      "9007199254740993"
-    );
-    let turn = emptyTurn();
-    for (const turnEvent of events) {
-      turn = reduceTurn(turn, turnEvent, "scope", null);
+        pendingProposal: true,
+        base: { automation_id: id, revision: 3 },
+        document: { source: definition },
+      });
+      expect(streamedArtifactDraft(item, opened)).toStrictEqual(opened);
+      expect(streamedArtifactDraft(item, null)).toBeNull();
     }
-    expect(turn.artifacts).toHaveLength(1);
-    expect(turn.artifacts[0].artifact).toStrictEqual(artifact);
+  );
+
+  it("rejects malformed proposals", () => {
+    for (const invalid of [
+      { ...suggestion, extra: true },
+      { ...suggestion, changes: [] },
+      { ...suggestion, changes: [{ ...suggestion.changes[0], extra: true }] },
+      { ...suggestion, definition_json: "{}" },
+      { ...suggestion, base: { ...suggestion.base, definition_sha256: "bad" } },
+      { ...suggestion, base: { ...suggestion.base, mode: "create" } },
+    ]) {
+      expect(artifactSchema.safeParse(invalid).success).toBeFalsy();
+    }
   });
 
   it("retains unsupported artifacts without rejecting surrounding conversation rows", async () => {
@@ -178,6 +227,10 @@ describe("Automation artifact conversation flow", () => {
         tool_call_id: "call",
         artifacts: [
           artifact,
+          {
+            ...suggestion,
+            artifact_id: "aart_019a5b00-0000-7000-8000-000000000003",
+          },
           { ...artifact, artifact_id: "future", schema_version: 99 },
         ],
       },
@@ -191,6 +244,10 @@ describe("Automation artifact conversation flow", () => {
     expect(history[1].activities[0].result).toBe("exact original");
     expect(
       history[1].artifacts.map((item) => item.artifact.kind)
-    ).toStrictEqual(["hearth.automation", "unsupported"]);
+    ).toStrictEqual([
+      "hearth.automation",
+      "hearth.automation_changes",
+      "unsupported",
+    ]);
   });
 });

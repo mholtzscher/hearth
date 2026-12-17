@@ -53,3 +53,44 @@ export const Loading: Story = {
     ).toBeVisible();
   },
 };
+
+export const SuggestedChanges: Story = {
+  args: {
+    artifact: {
+      kind: "hearth.automation_changes",
+      schema_version: 1,
+      artifact_id: automationArtifacts.replace.artifact_id,
+      base: {
+        mode: "replace",
+        automation_id: automationArtifacts.replace.automation_id,
+        expected_revision: 3,
+        definition_sha256: "a".repeat(64),
+      },
+      summary: "Turn on the hallway light at 5 pm and rename the Automation",
+      changes: [
+        {
+          op: "set",
+          target: "trigger:evening",
+          pointer: "/expression",
+          value: "0 17 * * *",
+        },
+        {
+          op: "set",
+          target: "automation",
+          pointer: "/name",
+          value: "Hallway light before dinner",
+        },
+      ],
+      definition_json: automationArtifacts.replace.definition_json,
+    },
+  },
+  play: async ({ canvas, userEvent, args }) => {
+    await expect(
+      canvas.getByText("2 proposed changes · Hallway light before dinner")
+    ).toBeVisible();
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Open in canvas" })
+    );
+    await expect(args.onSelect).toHaveBeenCalledOnce();
+  },
+};

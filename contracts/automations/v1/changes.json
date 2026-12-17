@@ -1,0 +1,174 @@
+[
+  {
+    "name": "Keep empty arrays in Step-shaped variable data",
+    "base": {"name":"Wait","enabled":false,"triggers":[],"steps":[{"id":"a","kind":"delay","duration_ms":10}],"variables":{"data":{"kind":"if","else":[1]}}},
+    "changes": [
+      {"op":"remove","target":"automation","pointer":"/variables/data/else/0"}
+    ],
+    "expect": {"definition":{"name":"Wait","enabled":false,"triggers":[],"steps":[{"id":"a","kind":"delay","duration_ms":10}],"variables":{"data":{"kind":"if","else":[]}}}}
+  },
+  {
+    "name": "Pointer escaping and array edits",
+    "base": {"name":"Wait","enabled":false,"triggers":[],"steps":[{"id":"a","kind":"delay","duration_ms":10}]},
+    "changes": [
+      {"op":"set","target":"automation","pointer":"/variables","value":{"data":{"a/b~":[1,2]}}},
+      {"op":"set","target":"automation","pointer":"/variables/data/a~1b~0/-","value":3},
+      {"op":"remove","target":"automation","pointer":"/variables/data/a~1b~0/0"},
+      {"op":"set","target":"automation","pointer":"/variables/data/a~1b~0/1","value":4},
+      {"op":"set","target":"step:a","pointer":"","value":{"id":"a","kind":"delay","duration_ms":20}}
+    ],
+    "expect": {"definition":{"name":"Wait","enabled":false,"triggers":[],"steps":[{"id":"a","kind":"delay","duration_ms":20}],"variables":{"data":{"a/b~":[2,4]}}}}
+  },
+  {
+    "name": "Trigger siblings",
+    "base": {"name":"Wait","enabled":false,"triggers":[],"steps":[{"id":"a","kind":"delay","duration_ms":10}]},
+    "changes": [
+      {"op":"insert","value":{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"},"at":{"into":"triggers","position":"end"}},
+      {"op":"insert","value":{"id":"y","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"},"at":{"before":"trigger:x"}},
+      {"op":"move","target":"trigger:x","at":{"before":"trigger:y"}},
+      {"op":"remove","target":"trigger:y"},
+      {"op":"set","target":"trigger:x","pointer":"/event_name","value":"hold"}
+    ],
+    "expect": {"definition":{"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"hold"}],"steps":[{"id":"a","kind":"delay","duration_ms":10}]}}
+  },
+  {
+    "name": "Create optional arms",
+    "base": {"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"}],"steps":[{"id":"i","kind":"if","conditions":{"id":"when_i","kind":"trigger","trigger_ids":["x"]},"then":[{"id":"c","kind":"choose","branches":[{"id":"b","conditions":{"id":"when_b","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"a","kind":"delay","duration_ms":10}]}]}]}]},
+    "changes": [
+      {"op":"insert","value":{"id":"e","kind":"delay","duration_ms":10},"at":{"into":"step:i/else","position":"end"}},
+      {"op":"insert","value":{"id":"f","kind":"delay","duration_ms":10},"at":{"into":"step:c/default","position":"end"}},
+      {"op":"insert","value":{"id":"g","kind":"delay","duration_ms":10},"at":{"into":"step:i/then","position":"start"}},
+      {"op":"insert","value":{"id":"h","kind":"delay","duration_ms":10},"at":{"into":"branch:c/b","position":"end"}},
+      {"op":"set","target":"step:a","pointer":"/duration_ms","value":20}
+    ],
+    "expect": {"definition":{"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"}],"steps":[{"id":"i","kind":"if","conditions":{"id":"when_i","kind":"trigger","trigger_ids":["x"]},"then":[{"id":"g","kind":"delay","duration_ms":10},{"id":"c","kind":"choose","branches":[{"id":"b","conditions":{"id":"when_b","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"a","kind":"delay","duration_ms":20},{"id":"h","kind":"delay","duration_ms":10}]}],"default":[{"id":"f","kind":"delay","duration_ms":10}]}],"else":[{"id":"e","kind":"delay","duration_ms":10}]}]}}
+  },
+  {
+    "name": "Drop empty optional arms",
+    "base": {"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"}],"steps":[{"id":"i","kind":"if","conditions":{"id":"when_i","kind":"trigger","trigger_ids":["x"]},"then":[{"id":"g","kind":"delay","duration_ms":10},{"id":"c","kind":"choose","branches":[{"id":"b","conditions":{"id":"when_b","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"a","kind":"delay","duration_ms":20},{"id":"h","kind":"delay","duration_ms":10}]}],"default":[{"id":"f","kind":"delay","duration_ms":10}]}],"else":[{"id":"e","kind":"delay","duration_ms":10}]}]},
+    "changes": [
+      {"op":"move","target":"step:f","at":{"into":"steps","position":"start"}},
+      {"op":"remove","target":"step:e"},
+      {"op":"move","target":"step:g","at":{"after":"step:f"}},
+      {"op":"remove","target":"step:h"}
+    ],
+    "expect": {"definition":{"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"}],"steps":[{"id":"f","kind":"delay","duration_ms":10},{"id":"g","kind":"delay","duration_ms":10},{"id":"i","kind":"if","conditions":{"id":"when_i","kind":"trigger","trigger_ids":["x"]},"then":[{"id":"c","kind":"choose","branches":[{"id":"b","conditions":{"id":"when_b","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"a","kind":"delay","duration_ms":20}]}]}]}]}}
+  },
+  {
+    "name": "Branch siblings",
+    "base": {"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"}],"steps":[{"id":"i","kind":"if","conditions":{"id":"when_i","kind":"trigger","trigger_ids":["x"]},"then":[{"id":"c","kind":"choose","branches":[{"id":"b","conditions":{"id":"when_b","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"a","kind":"delay","duration_ms":10}]}]}]}]},
+    "changes": [
+      {"op":"insert","value":{"id":"z","conditions":{"id":"when_z","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"z","kind":"delay","duration_ms":10}]},"at":{"into":"step:c/branches","position":"end"}},
+      {"op":"move","target":"branch:c/b","at":{"after":"branch:c/z"}},
+      {"op":"set","target":"branch:c/z","pointer":"/conditions/id","value":"new"},
+      {"op":"remove","target":"branch:c/b"}
+    ],
+    "expect": {"definition":{"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"}],"steps":[{"id":"i","kind":"if","conditions":{"id":"when_i","kind":"trigger","trigger_ids":["x"]},"then":[{"id":"c","kind":"choose","branches":[{"id":"z","conditions":{"id":"new","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"z","kind":"delay","duration_ms":10}]}]}]}]}}
+  },
+  {
+    "name": "Keep identity",
+    "base": {"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"}],"steps":[{"id":"i","kind":"if","conditions":{"id":"when_i","kind":"trigger","trigger_ids":["x"]},"then":[{"id":"c","kind":"choose","branches":[{"id":"b","conditions":{"id":"when_b","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"a","kind":"delay","duration_ms":10}]}]}]}]},
+    "changes": [
+      {"op":"set","target":"step:a","pointer":"","value":{"id":"other","kind":"delay","duration_ms":10}}
+    ],
+    "expect": {"error":{"change":0,"code":"id_mismatch"}}
+  },
+  {
+    "name": "Missing after deletion",
+    "base": {"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"}],"steps":[{"id":"i","kind":"if","conditions":{"id":"when_i","kind":"trigger","trigger_ids":["x"]},"then":[{"id":"c","kind":"choose","branches":[{"id":"b","conditions":{"id":"when_b","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"a","kind":"delay","duration_ms":10}]}]}]}]},
+    "changes": [
+      {"op":"remove","target":"step:a"},
+      {"op":"remove","target":"step:a"}
+    ],
+    "expect": {"error":{"change":1,"code":"target_not_found"}}
+  },
+  {
+    "name": "Move under descendant",
+    "base": {"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"}],"steps":[{"id":"i","kind":"if","conditions":{"id":"when_i","kind":"trigger","trigger_ids":["x"]},"then":[{"id":"c","kind":"choose","branches":[{"id":"b","conditions":{"id":"when_b","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"a","kind":"delay","duration_ms":10}]}]}]}]},
+    "changes": [
+      {"op":"move","target":"step:i","at":{"into":"branch:c/b","position":"end"}}
+    ],
+    "expect": {"error":{"change":0,"code":"invalid_position"}}
+  },
+  {
+    "name": "Move to self",
+    "base": {"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"}],"steps":[{"id":"i","kind":"if","conditions":{"id":"when_i","kind":"trigger","trigger_ids":["x"]},"then":[{"id":"c","kind":"choose","branches":[{"id":"b","conditions":{"id":"when_b","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"a","kind":"delay","duration_ms":10}]}]}]}]},
+    "changes": [
+      {"op":"move","target":"step:a","at":{"after":"step:a"}}
+    ],
+    "expect": {"error":{"change":0,"code":"invalid_position"}}
+  },
+  {
+    "name": "Wrong kind",
+    "base": {"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"}],"steps":[{"id":"i","kind":"if","conditions":{"id":"when_i","kind":"trigger","trigger_ids":["x"]},"then":[{"id":"c","kind":"choose","branches":[{"id":"b","conditions":{"id":"when_b","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"a","kind":"delay","duration_ms":10}]}]}]}]},
+    "changes": [
+      {"op":"move","target":"step:a","at":{"into":"triggers","position":"end"}}
+    ],
+    "expect": {"error":{"change":0,"code":"invalid_position"}}
+  },
+  {
+    "name": "Bad escape",
+    "base": {"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"}],"steps":[{"id":"i","kind":"if","conditions":{"id":"when_i","kind":"trigger","trigger_ids":["x"]},"then":[{"id":"c","kind":"choose","branches":[{"id":"b","conditions":{"id":"when_b","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"a","kind":"delay","duration_ms":10}]}]}]}]},
+    "changes": [
+      {"op":"set","target":"automation","pointer":"/a~2","value":1}
+    ],
+    "expect": {"error":{"change":0,"code":"invalid_pointer"}}
+  },
+  {
+    "name": "Missing parent",
+    "base": {"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"}],"steps":[{"id":"i","kind":"if","conditions":{"id":"when_i","kind":"trigger","trigger_ids":["x"]},"then":[{"id":"c","kind":"choose","branches":[{"id":"b","conditions":{"id":"when_b","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"a","kind":"delay","duration_ms":10}]}]}]}]},
+    "changes": [
+      {"op":"set","target":"step:a","pointer":"/x/y","value":1}
+    ],
+    "expect": {"error":{"change":0,"code":"invalid_pointer"}}
+  },
+  {
+    "name": "Empty branch",
+    "base": {"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"}],"steps":[{"id":"i","kind":"if","conditions":{"id":"when_i","kind":"trigger","trigger_ids":["x"]},"then":[{"id":"c","kind":"choose","branches":[{"id":"b","conditions":{"id":"when_b","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"a","kind":"delay","duration_ms":10}]}]}]}]},
+    "changes": [
+      {"op":"remove","target":"step:a"}
+    ],
+    "expect": {"error":{"change":0,"code":"invalid_definition"}}
+  },
+  {
+    "name": "Unknown field",
+    "base": {"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"}],"steps":[{"id":"i","kind":"if","conditions":{"id":"when_i","kind":"trigger","trigger_ids":["x"]},"then":[{"id":"c","kind":"choose","branches":[{"id":"b","conditions":{"id":"when_b","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"a","kind":"delay","duration_ms":10}]}]}]}]},
+    "changes": [
+      {"op":"remove","target":"step:a","extra":true}
+    ],
+    "expect": {"error":{"change":0,"code":"invalid_change"}}
+  },
+  {
+    "name": "Unknown operation",
+    "base": {"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"}],"steps":[{"id":"i","kind":"if","conditions":{"id":"when_i","kind":"trigger","trigger_ids":["x"]},"then":[{"id":"c","kind":"choose","branches":[{"id":"b","conditions":{"id":"when_b","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"a","kind":"delay","duration_ms":10}]}]}]}]},
+    "changes": [
+      {"op":"swap"}
+    ],
+    "expect": {"error":{"change":0,"code":"invalid_change"}}
+  },
+  {
+    "name": "Remove optional arms by pointer",
+    "base": {"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"}],"steps":[{"id":"i","kind":"if","conditions":{"id":"when_i","kind":"trigger","trigger_ids":["x"]},"then":[{"id":"g","kind":"delay","duration_ms":10},{"id":"c","kind":"choose","branches":[{"id":"b","conditions":{"id":"when_b","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"a","kind":"delay","duration_ms":20},{"id":"h","kind":"delay","duration_ms":10}]}],"default":[{"id":"f","kind":"delay","duration_ms":10}]}],"else":[{"id":"e","kind":"delay","duration_ms":10}]}]},
+    "changes": [
+      {"op":"remove","target":"step:i","pointer":"/else/0"},
+      {"op":"remove","target":"step:c","pointer":"/default/0"}
+    ],
+    "expect": {"definition":{"name":"Wait","enabled":false,"triggers":[{"id":"x","kind":"entity_event","entity_id":"ent_01980000-0000-7000-8000-000000000001","event_name":"press"}],"steps":[{"id":"i","kind":"if","conditions":{"id":"when_i","kind":"trigger","trigger_ids":["x"]},"then":[{"id":"g","kind":"delay","duration_ms":10},{"id":"c","kind":"choose","branches":[{"id":"b","conditions":{"id":"when_b","kind":"trigger","trigger_ids":["x"]},"steps":[{"id":"a","kind":"delay","duration_ms":20},{"id":"h","kind":"delay","duration_ms":10}]}]}]}]}}
+  },
+  {
+    "name": "Root replacement",
+    "base": {"name":"Wait","enabled":false,"triggers":[],"steps":[{"id":"a","kind":"delay","duration_ms":10}]},
+    "changes": [
+      {"op":"set","target":"automation","pointer":"","value":{"name":"Changed","enabled":false,"triggers":[],"steps":[{"id":"a","kind":"delay","duration_ms":10}]}}
+    ],
+    "expect": {"definition":{"name":"Changed","enabled":false,"triggers":[],"steps":[{"id":"a","kind":"delay","duration_ms":10}]}}
+  },
+  {
+    "name": "Unexpected position field",
+    "base": {"name":"Wait","enabled":false,"triggers":[],"steps":[{"id":"a","kind":"delay","duration_ms":10}]},
+    "changes": [
+      {"op":"move","target":"step:a","at":{"into":"steps","position":"end","extra":true}}
+    ],
+    "expect": {"error":{"change":0,"code":"invalid_position"}}
+  }
+]

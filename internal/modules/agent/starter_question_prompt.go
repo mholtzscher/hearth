@@ -25,7 +25,7 @@ living in this home would actually ask:
   write at most one such question.
 - Ask only what the assistant can answer from the digest. It can read current state and history,
   explain why an Automation failed or was skipped, chart readings over time, build dashboard
-  views, and draft Automations for the person to review and save. One question may suggest an
+  views, and draft Automations for the person to save. One question may suggest an
   Automation or dashboard view that would suit this home.
 - Never ask the assistant to change anything. Do not write requests to turn on or off, lock,
   unlock, open, close, set, start, stop, play, or adjust anything.

@@ -182,6 +182,10 @@ optional Conditions and an ordered Step sequence. An empty Trigger list permits
 explicit invocation only. Disablement prevents automatic execution, not manual
 or Step invocation.
 
+**Automation Change Proposal**: A suggestion to edit an open Automation draft.
+It records ordered changes, the draft identity and hash, and the resulting
+definition for review. Only the person's explicit Save persists the definition.
+
 **Trigger**: An identified reason for automatic Automation admission: a matching
 Device Fact, a completed held-State requirement or a scheduled occurrence.
 Manual invocation does not have a Trigger. The Entity Operation named `trigger`

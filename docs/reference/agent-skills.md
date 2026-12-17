@@ -4,8 +4,23 @@ The household agent uses an embedded `hearth-automations` skill through native
 ADK skill middleware. The model decides when to load it; it is guidance, not
 a write-authorization gate. It describes discovery, clarification, supported
 Entity capabilities, trigger routing, validation recovery, and existing
-Automations. The Agent can present a draft through `present_automation`, but
-cannot call the direct `create_automation` or `replace_automation` MCP tools.
+Automations. Use `present_automation` for a new Automation or a substantial
+rewrite. A turn with an open draft also offers `propose_automation_changes`.
+It applies a short list of edits to the current draft, validates the
+result through presentation, and returns an Automation Change Proposal in
+`automation.presented` and history. Each successful proposal becomes the draft for
+the next call in that turn. Failed calls leave the draft unchanged. The base
+hash identifies the definition each call started from. Optional `focus` targets identify the
+person's selection. Opening the card loads the full proposal in the canvas.
+
+After a successful edit, Hearth says “I've added that to your draft — save
+when it looks right.” Each suggestion is undoable in one step. For a new
+Automation, Hearth says “I've drafted it — it starts paused; save to keep it.”
+If the person explicitly requests automatic running, Hearth describes that
+setting instead. A replacement opens as a whole draft to save when it looks
+right. A reference shows the saved Automation.
+
+The Agent cannot call the direct `create_automation` or `replace_automation` MCP tools.
 Only an explicit browser Save persists a draft. A model turn is not permission
 to save or run an Automation. See [dashboard draft and save behavior](dashboards.md).
 
