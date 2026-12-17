@@ -80,9 +80,11 @@ import { useRunHistory } from "./use-run-history";
  */
 const RUNNING_POLL_MS = 5000;
 
-/** The page's container, as the Dashboards library lays out a page. */
-const pageFrame =
-  "max-tablet:px-5 max-tablet:pt-4 mx-auto max-w-[1440px] px-7 pt-[22px] pb-10";
+/** The page's padding, as the Dashboards library lays out a page. */
+const framePadding = "max-tablet:px-5 max-tablet:pt-4 px-7 pt-[22px] pb-10";
+
+/** A page of words keeps the library's readable width. */
+const pageFrame = cn(framePadding, "mx-auto max-w-[1440px]");
 
 const canvasHeight =
   "max-tablet:h-[min(78dvh,900px)] max-tablet:min-h-[480px] tablet:min-h-0 tablet:flex-1";
@@ -309,8 +311,9 @@ const useChatPanel = (closeHistory?: () => void) => {
         }
       },
     },
+    // The flow is a surface to look across, so it takes the full width.
     frame: cn(
-      pageFrame,
+      framePadding,
       "tablet:flex tablet:h-full tablet:flex-col tablet:pb-4",
       visible &&
         "max-tablet:flex max-tablet:h-full max-tablet:flex-col max-tablet:pb-0"
@@ -912,7 +915,9 @@ const AutomationPageContent = ({
       <div
         className={cn(
           chat.gridClass,
-          showHistory && !phone && "grid-cols-[minmax(0,1fr)_340px]"
+          showHistory &&
+            !phone &&
+            "grid-cols-[minmax(0,1fr)_clamp(340px,22vw,480px)]"
         )}
       >
         {graph}
