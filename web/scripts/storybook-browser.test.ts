@@ -37,10 +37,19 @@ describe("Storybook Chromium selection", () => {
     executable(directory, "chromium");
     expect(
       resolveChromium({
+        GITHUB_ACTIONS: "true",
         PATH: directory,
         PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: "/custom/chrome",
       })
     ).toBe("/custom/chrome");
+  });
+
+  it("uses Playwright's bundled browser over the Actions runner snapshot", () => {
+    const directory = fixture();
+    executable(directory, "chromium");
+    expect(
+      resolveChromium({ GITHUB_ACTIONS: "true", PATH: directory })
+    ).toBeUndefined();
   });
 
   it.each(["chromium", "chromium-browser"])(

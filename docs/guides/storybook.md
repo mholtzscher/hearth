@@ -25,8 +25,10 @@ mise run storybook-browser-install
 Managed Storybook and the test commands use the same browser selection:
 
 1. `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`, if set.
-2. The first executable `chromium` or `chromium-browser` on `PATH`.
-3. Playwright's bundled Chromium.
+2. On GitHub Actions, Playwright's bundled Chromium, so runner image updates
+   cannot change the browser independently of the lockfile.
+3. Elsewhere, the first executable `chromium` or `chromium-browser` on `PATH`,
+   falling back to Playwright's bundled Chromium.
 
 No OS detection or environment export is needed. System Chromium can differ
 from Playwright's bundled version; browser compatibility depends on that version.
