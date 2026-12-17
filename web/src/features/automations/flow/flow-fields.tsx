@@ -69,6 +69,10 @@ const LazyDraft = ({ value, onCommit, multiline, ...props }: LazyProps) => {
     held.hold(next);
   };
   const done = () => {
+    // A retried edit must still respect other fields’ holds, but not its own.
+    if (refused) {
+      held.hold(false);
+    }
     if (draft === value) {
       settle(false);
     } else if (onCommit(draft) === false) {

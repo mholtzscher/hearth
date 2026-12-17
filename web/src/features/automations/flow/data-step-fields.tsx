@@ -248,7 +248,7 @@ export const VariableFields = ({
                 <LazyInput
                   value={name}
                   onCommit={(next) =>
-                    ctx.commit((doc) => {
+                    reshape((doc) => {
                       if (names.includes(next)) {
                         throw new Error(
                           "Use a different name for each variable."

@@ -694,3 +694,30 @@ export const AddReadState: Story = {
     await expect(args.onChange).toHaveBeenCalledTimes(1);
   },
 };
+
+export const RenameWithInvalidValue: Story = {
+  args: {
+    document: readAutomationDocument(
+      '{"name":"Remember","enabled":false,"triggers":[],"steps":[{"id":"remember","kind":"set_variables","assignments":{"count":1}}]}'
+    ),
+  },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "remember"));
+    const value = await canvas.findByLabelText("Value (JSON)");
+    await userEvent.clear(value);
+    await userEvent.type(value, "oops");
+    const name = canvas.getByLabelText("Variable name");
+    await userEvent.clear(name);
+    await userEvent.type(name, "total");
+    await userEvent.tab();
+    await expect(canvas.getByLabelText("Value (JSON)")).toHaveValue("oops");
+    await expect(value).toHaveAttribute("aria-invalid", "true");
+    await expect(args.onChange).not.toHaveBeenCalled();
+    await userEvent.click(value);
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(name);
+    await userEvent.tab();
+    await expect(args.onChange).toHaveBeenCalledOnce();
+  },
+};
