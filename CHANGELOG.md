@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.41.0](https://github.com/mholtzscher/hearth/compare/v0.40.0...v0.41.0) (2026-12-17)
+
+
+### Features
+
+* **automations:** add triggers from the canvas and open settings from the header ([#608](https://github.com/mholtzscher/hearth/issues/608)) ([d4d57ea](https://github.com/mholtzscher/hearth/commit/d4d57ea51933e9bb01d4e43079190257ebe23cf0))
+* **automations:** apply Hearth's suggestions to the draft and list changes on Save ([#614](https://github.com/mholtzscher/hearth/issues/614)) ([777fa5a](https://github.com/mholtzscher/hearth/commit/777fa5abae40a56f2bc09fabe4c332e40e488735))
+* **automations:** dock Hearth beside the Automation editor ([#615](https://github.com/mholtzscher/hearth/issues/615)) ([f1613e7](https://github.com/mholtzscher/hearth/commit/f1613e79b614052e6d5be2ff3be11b3641228b9b))
+* **automations:** edit Automations only on their page ([#616](https://github.com/mholtzscher/hearth/issues/616)) ([abf4881](https://github.com/mholtzscher/hearth/commit/abf48815384f93e5218d407ae0955b6f12623453))
+* **automations:** filter saved history and keep Run selection stable ([#611](https://github.com/mholtzscher/hearth/issues/611)) ([667d7e1](https://github.com/mholtzscher/hearth/commit/667d7e1a642f223345a1145aafe1d4df866cb413))
+* **automations:** let Hearth suggest ID-targeted changes to an open Automation draft ([#613](https://github.com/mholtzscher/hearth/issues/613)) ([e8c7f5c](https://github.com/mholtzscher/hearth/commit/e8c7f5c5b7ae5cf18a57ac3e4f591b55fc49fdbc))
+* **automations:** one On/Off switch, Duplicate, and forms for every step kind ([#617](https://github.com/mholtzscher/hearth/issues/617)) ([85efffe](https://github.com/mholtzscher/hearth/commit/85efffe9a107bd84f67bf056db5fc7b88f89ff67))
+* **web:** fill the available height on Automation pages ([#607](https://github.com/mholtzscher/hearth/issues/607)) ([0951d82](https://github.com/mholtzscher/hearth/commit/0951d8279056bd4f0f3166affdaae3d9d8299f92))
+* **web:** simplify Hearth status to Ready, Limited, and Unavailable ([#606](https://github.com/mholtzscher/hearth/issues/606)) ([c872906](https://github.com/mholtzscher/hearth/commit/c87290688adb01c8828a44d72392ee81db85c619))
+
+
+### Bug Fixes
+
+* **conversation:** settle Question cards when the answer is accepted ([#621](https://github.com/mholtzscher/hearth/issues/621)) ([e992930](https://github.com/mholtzscher/hearth/commit/e992930b3814e30875070eefeb4337c85f8cc925))
+* **web:** recover outdated dashboards after a deployment ([#604](https://github.com/mholtzscher/hearth/issues/604)) ([131eeba](https://github.com/mholtzscher/hearth/commit/131eeba25a0c2c46e27781e0438de05958b5b705))
+* **web:** run agent story tests once instead of through Storybook MCP ([#620](https://github.com/mholtzscher/hearth/issues/620)) ([b349e9b](https://github.com/mholtzscher/hearth/commit/b349e9b06f03a0ad1d33af0b84944cca56da570c))
+* **web:** stabilize Storybook CI and remove deleted Automations from the cached list ([#623](https://github.com/mholtzscher/hearth/issues/623)) ([bfe8866](https://github.com/mholtzscher/hearth/commit/bfe8866d828a665497c470cb7b077609258ff29c))
+
 ## [0.40.0](https://github.com/mholtzscher/hearth/compare/v0.39.0...v0.40.0) (2026-12-14)
 
 
