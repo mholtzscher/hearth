@@ -156,6 +156,23 @@ const PanelSession = ({
   ]);
   const select = (item: PresentedArtifact) => {
     const { artifact } = item;
+    if (artifact.kind === "hearth.automation_changes") {
+      const apply = () => {
+        receiveArtifact(item, null);
+        showCanvas();
+      };
+      if (
+        !editing &&
+        automation &&
+        artifact.base.mode === "replace" &&
+        artifact.base.automation_id === automation.id
+      ) {
+        workspace.selectAutomation(automation, apply);
+      } else {
+        apply();
+      }
+      return;
+    }
     if (artifact.kind === "hearth.view") {
       workspace.selectArtifact(item, () => {
         if (id) {

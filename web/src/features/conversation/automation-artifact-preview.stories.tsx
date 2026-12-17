@@ -107,12 +107,16 @@ export const Applied: Story = {
   parameters: SuggestedChanges.parameters,
   args: {
     ...SuggestedChanges.args,
+    onApply: fn(),
     status: "Applied to the draft",
     onSelect: undefined,
   },
   play: async ({ canvas }) => {
     await expect(canvas.queryByText("Unsaved draft")).toBeNull();
     await expect(canvas.getByText("Applied to the draft")).toBeVisible();
+    await expect(
+      canvas.queryByRole("button", { name: "Apply to draft" })
+    ).toBeNull();
     await expect(
       canvas.queryByRole("button", { name: "Review and save" })
     ).toBeNull();
@@ -122,12 +126,17 @@ export const CouldNotApply: Story = {
   parameters: SuggestedChanges.parameters,
   args: {
     ...SuggestedChanges.args,
+    onApply: fn(),
     onSelect: undefined,
     status:
       "Couldn’t apply: The item or its destination is no longer in the draft.",
   },
-  play: async ({ canvas }) => {
+  play: async ({ canvas, userEvent, args }) => {
     await expect(await canvas.findByText("Unsaved draft")).toBeVisible();
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Apply to draft" })
+    );
+    await expect(args.onApply).toHaveBeenCalledOnce();
   },
 };
 

@@ -212,6 +212,39 @@ const suggestWait = ({ msw }: ApplicationContext, release?: Promise<void>) => {
   return () => sent;
 };
 
+export const RetryAfterRepair: ApplicationStory = {
+  play: async (context) => {
+    const { canvas, canvasElement, userEvent } = context;
+    const release = Promise.withResolvers<undefined>();
+    const sent = suggestWait(context, release.promise);
+    await userEvent.type(await openChat(context), "Shorten this wait{Enter}");
+    await waitFor(() => expect(sent()).toBeDefined());
+    await placed(canvasElement);
+    const body = within(canvasElement.ownerDocument.body);
+    const card = node(canvasElement, "settle");
+    await userEvent.click(card);
+    await userEvent.keyboard("{Enter}");
+    await userEvent.click(await body.findByText("Edit as JSON"));
+    const source = await body.findByRole("textbox", { name: "Edit as JSON" });
+    await userEvent.clear(source);
+    await userEvent.type(source, "unfinished");
+    release.resolve(undefined);
+    await canvas.findByText(/Couldn’t apply: Fix the unfinished field/u);
+    await expect(source).toHaveValue("unfinished");
+    await userEvent.click(body.getByRole("button", { name: "Reset" }));
+    if (body.queryByRole("dialog")) {
+      await userEvent.keyboard("{Escape}");
+    }
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Apply to draft" })
+    );
+    await canvas.findByText("Applied to the draft");
+    await expect(
+      await canvas.findByRole("article", { name: /^Wait: 5 minutes/u })
+    ).toBeVisible();
+  },
+};
+
 export const CancelDuringTurn: ApplicationStory = {
   play: async (context) => {
     const { canvas, userEvent } = context;
@@ -224,6 +257,18 @@ export const CancelDuringTurn: ApplicationStory = {
     release.resolve(undefined);
     await canvas.findByText("Not applied");
     await expect(canvas.getByRole("button", { name: "Edit" })).toBeVisible();
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Apply to draft" })
+    );
+    await waitFor(() =>
+      expect(canvas.getByText("Applied to the draft")).toBeVisible()
+    );
+    await expect(
+      await canvas.findByRole("article", { name: /^Wait: 5 minutes/u })
+    ).toBeVisible();
+    await expect(
+      canvas.queryByRole("button", { name: "Apply to draft" })
+    ).toBeNull();
   },
 };
 

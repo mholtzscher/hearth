@@ -133,6 +133,22 @@ const usePreview = (
   };
 };
 
+const dockedSuggestion = (
+  changes: AutomationChanges | null,
+  status: string | undefined,
+  openId: string | undefined,
+  docked: boolean,
+  onApply?: () => void
+) => {
+  const applied = docked && status === "Applied to the draft";
+  const retry = changes && !applied && !openId ? onApply : undefined;
+  return {
+    applied,
+    retry,
+    decision: status ?? (retry ? "Not applied" : undefined),
+  };
+};
+
 export const AutomationArtifactPreview = ({
   artifact: source,
   linkedAutomationId,
@@ -140,12 +156,14 @@ export const AutomationArtifactPreview = ({
   open,
   active,
   onSelect,
+  onApply,
 }: {
   artifact: AutomationArtifact | AutomationChanges;
   status?: string;
   open: boolean;
   active: boolean;
   linkedAutomationId?: string;
+  onApply?: () => void;
   onSelect?: (artifact: AutomationArtifact | AutomationChanges) => void;
 }) => {
   const changes = source.kind === "hearth.automation_changes" ? source : null;
@@ -156,10 +174,16 @@ export const AutomationArtifactPreview = ({
         : source,
     [source]
   );
-  const applied = !onSelect && status === "Applied to the draft";
   const showFlow = !open && !!onSelect;
   const { document, error, baseline, loading, summary, unsaved, openId } =
     usePreview(artifact, active, linkedAutomationId);
+  const { applied, retry, decision } = dockedSuggestion(
+    changes,
+    status,
+    openId,
+    !onSelect,
+    onApply
+  );
   const selection: AutomationArtifact | AutomationChanges = openId
     ? {
         kind: "hearth.automation",
@@ -194,9 +218,21 @@ export const AutomationArtifactPreview = ({
           </div>
           <p className={artifactSummary}>
             {summary}
-            {status && <span className="text-violet-text block">{status}</span>}
+            {decision && (
+              <span className="text-violet-text block">{decision}</span>
+            )}
           </p>
         </div>
+        {retry && (
+          <Button
+            variant="outline"
+            size="touch"
+            className={artifactAction(false)}
+            onClick={retry}
+          >
+            Apply to draft
+          </Button>
+        )}
         {onSelect && (
           <Button
             variant={open ? "ghost" : "outline"}

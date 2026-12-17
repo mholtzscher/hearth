@@ -161,6 +161,13 @@ const ArtifactBody = ({
   );
 };
 
+const useAutomationDecision = (id: string) => {
+  const workspace = useOptionalWorkspace();
+  return workspace?.automationDraft?.appliedSuggestions?.includes(id)
+    ? "Applied to the draft"
+    : workspace?.decisions[id];
+};
+
 const ReadyArtifact = ({
   data,
   near,
@@ -173,7 +180,7 @@ const ReadyArtifact = ({
   const { docked, linkedAutomationId, select, openId, visible } =
     useContext(ArtifactContext);
   const arrival = useBlockArrival();
-  const workspace = useOptionalWorkspace();
+  const decision = useAutomationDecision(data.artifact.artifact_id);
   if (
     data.artifact.kind === "hearth.automation" ||
     data.artifact.kind === "hearth.automation_changes"
@@ -183,9 +190,10 @@ const ReadyArtifact = ({
         <AutomationArtifactPreview
           artifact={data.artifact}
           linkedAutomationId={linkedAutomationId?.(data.artifact.artifact_id)}
-          status={workspace?.decisions[data.artifact.artifact_id]}
+          status={decision}
           open={openId === data.artifact.artifact_id}
           active={visible && near}
+          onApply={docked ? () => select(data) : undefined}
           onSelect={
             docked ? undefined : (artifact) => select({ ...data, artifact })
           }
