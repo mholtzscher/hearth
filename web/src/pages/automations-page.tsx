@@ -35,9 +35,8 @@ import { describeAutomationSteps } from "../features/automations/definition-tree
 import { readAutomationDocument } from "../features/automations/document";
 import {
   developmentAutomationPath,
-  developmentNewAutomationPath,
+  newAutomationPath,
 } from "../features/automations/paths";
-import { useOptionalWorkspace } from "../features/workspace/workspace";
 
 type Layout = "cards" | "table";
 
@@ -52,7 +51,6 @@ const AutomationsLibrary = ({
   layout: Layout;
   onLayoutChange: (layout: Layout) => void;
 }) => {
-  const workspace = useOptionalWorkspace();
   const [cursor, setCursor] = useState<string | undefined>(undefined);
   const version = useBaseUrlVersion();
   const { data, error, isFetching, refetch } = useQuery({
@@ -78,18 +76,10 @@ const AutomationsLibrary = ({
         title="Automations"
         description="Current definitions in ID order (GET /v1/automations). Enablement governs automatic Runs; a manual Run from the detail page works either way."
       >
-        {workspace ? (
-          <Button size="default" onClick={() => workspace.newAutomation()}>
-            New Automation
-          </Button>
-        ) : (
-          <Button
-            size="default"
-            render={<RouterLink to={developmentNewAutomationPath} />}
-          >
-            New Automation
-          </Button>
-        )}
+        <Button size="default" render={<RouterLink to={newAutomationPath} />}>
+          New Automation
+        </Button>
+
         <SegmentedControl
           label="Library layout"
           value={layout}
@@ -116,7 +106,8 @@ const AutomationsLibrary = ({
             <div className="my-[18px] grid grid-cols-[repeat(auto-fit,minmax(min(100%,420px),1fr))] items-start gap-4">
               {data.items.length === 0 && (
                 <p className="min-w-0">
-                  No automations. Create one here or ask Hearth for a proposal.
+                  No automations. Choose New Automation or ask Hearth for a
+                  proposal.
                 </p>
               )}
               {data.items.map((automation) => {

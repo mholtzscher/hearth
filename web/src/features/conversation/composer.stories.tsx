@@ -29,7 +29,6 @@ const meta = {
     busy: false,
     loading: false,
     failedPrompt: "",
-    automationName: undefined,
     viewTitle: undefined,
     saving: false,
     editorValid: true,
@@ -55,7 +54,7 @@ const meta = {
     docs: {
       description: {
         component:
-          "The prompt field, the selected view or Automation that travels with the next message, and Send. These stories use the fixture conversation, so Send records the prompt instead of calling Core.",
+          "The prompt field, the selected view that travels with the next message, and Send. These stories use the fixture conversation, so Send records the prompt instead of calling Core.",
       },
     },
   },
@@ -122,20 +121,6 @@ export const SelectedView: Story = {
       selected.getByRole("button", { name: "Close selected view" })
     );
     await expect(args.onCloseDraft).toHaveBeenCalledOnce();
-  },
-};
-
-export const SelectedAutomation: Story = {
-  args: { automationName: "Hallway light at dusk" },
-  play: async ({ canvas }) => {
-    const selected = within(
-      canvas.getByRole("group", { name: "Selected Automation" })
-    );
-    await expect(
-      selected.getByRole("button", {
-        name: "Show selected Automation: Hallway light at dusk",
-      })
-    ).toBeVisible();
   },
 };
 

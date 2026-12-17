@@ -49,6 +49,8 @@ export interface StarterQuestionControls {
 export interface ThreadDisplay {
   /** Selects an artifact for the canvas. */
   select: (item: PresentedArtifact) => void;
+  docked?: boolean;
+  linkedAutomationId?: (artifact: string) => string | undefined;
   openId: string | null;
   visible: boolean;
   threadKey: string;
@@ -271,7 +273,6 @@ export const ConversationThread = ({
     | "placeholder"
     | "onSend"
     | "sendBlocked"
-    | "automationName"
     | "viewTitle"
     | "onShow"
     | "onCloseDraft"
@@ -312,6 +313,8 @@ export const ConversationThread = ({
               sendBlocked={composer.sendBlocked}
             />
             <ConversationMessages
+              docked={display.docked}
+              linkedAutomationId={display.linkedAutomationId}
               select={display.select}
               openId={display.openId}
               visible={display.visible}

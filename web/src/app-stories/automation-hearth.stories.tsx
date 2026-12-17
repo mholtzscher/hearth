@@ -212,6 +212,39 @@ const suggestWait = ({ msw }: ApplicationContext, release?: Promise<void>) => {
   return () => sent;
 };
 
+export const RetryAfterRepair: ApplicationStory = {
+  play: async (context) => {
+    const { canvas, canvasElement, userEvent } = context;
+    const release = Promise.withResolvers<undefined>();
+    const sent = suggestWait(context, release.promise);
+    await userEvent.type(await openChat(context), "Shorten this wait{Enter}");
+    await waitFor(() => expect(sent()).toBeDefined());
+    await placed(canvasElement);
+    const body = within(canvasElement.ownerDocument.body);
+    const card = node(canvasElement, "settle");
+    await userEvent.click(card);
+    await userEvent.keyboard("{Enter}");
+    await userEvent.click(await body.findByText("Edit as JSON"));
+    const source = await body.findByRole("textbox", { name: "Edit as JSON" });
+    await userEvent.clear(source);
+    await userEvent.type(source, "unfinished");
+    release.resolve(undefined);
+    await canvas.findByText(/Couldn’t apply: Fix the unfinished field/u);
+    await expect(source).toHaveValue("unfinished");
+    await userEvent.click(body.getByRole("button", { name: "Reset" }));
+    if (body.queryByRole("dialog")) {
+      await userEvent.keyboard("{Escape}");
+    }
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Apply to draft" })
+    );
+    await canvas.findByText("Applied to the draft");
+    await expect(
+      await canvas.findByRole("article", { name: /^Wait: 5 minutes/u })
+    ).toBeVisible();
+  },
+};
+
 export const CancelDuringTurn: ApplicationStory = {
   play: async (context) => {
     const { canvas, userEvent } = context;
@@ -224,6 +257,97 @@ export const CancelDuringTurn: ApplicationStory = {
     release.resolve(undefined);
     await canvas.findByText("Not applied");
     await expect(canvas.getByRole("button", { name: "Edit" })).toBeVisible();
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Apply to draft" })
+    );
+    await waitFor(() =>
+      expect(canvas.getByText("Applied to the draft")).toBeVisible()
+    );
+    await expect(
+      await canvas.findByRole("article", { name: /^Wait: 5 minutes/u })
+    ).toBeVisible();
+    await expect(
+      canvas.queryByRole("button", { name: "Apply to draft" })
+    ).toBeNull();
+  },
+};
+
+export const ApplyFromConversation: ApplicationStory = {
+  parameters: { appPath: conversationPath },
+  play: async (context) => {
+    const { canvas, userEvent, loaded } = context;
+    const sent = suggestWait(context);
+    const prompt = await canvas.findByRole("textbox", { name: "Ask Hearth" });
+    await waitFor(() => expect(prompt).toBeEnabled());
+    await userEvent.type(prompt, "Shorten this wait{Enter}");
+    await canvas.findByText("I shortened the wait.");
+    await waitFor(() => expect(prompt).not.toHaveAttribute("readonly"));
+    await expect(sent()).not.toHaveProperty("automation_context");
+    await expect(canvas.queryByText("Applied to the draft")).toBeNull();
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Review and save" })
+    );
+    await waitFor(() =>
+      expect(loaded.router.state.location.pathname).toBe(path)
+    );
+    await expect(
+      await canvas.findByRole("button", { name: "Undo" })
+    ).toBeVisible();
+    await expect(canvas.getByRole("button", { name: "Save" })).toBeEnabled();
+  },
+};
+
+export const DraftAwayFromEditor: ApplicationStory = {
+  play: async (context) => {
+    const { canvas, canvasElement, userEvent, loaded } = context;
+    const sent = suggestWait(context);
+    await userEvent.click(await canvas.findByRole("button", { name: "Edit" }));
+    await placed(canvasElement);
+    const card = node(canvasElement, "settle");
+    await userEvent.click(card);
+    const duration = await within(card).findByLabelText("Duration");
+    await userEvent.clear(duration);
+    await userEvent.type(duration, "7{Enter}");
+    await canvas.findByText("Editing · unsaved changes");
+    await userEvent.click(canvas.getByRole("link", { name: "Home" }));
+    const prompt = await canvas.findByRole("textbox", { name: "Ask Hearth" });
+    await waitFor(() => expect(prompt).toBeEnabled());
+    await userEvent.type(prompt, "Shorten this wait{Enter}");
+    await canvas.findByText("I shortened the wait.");
+    await expect(sent()).not.toHaveProperty("automation_context");
+    await expect(
+      canvas.queryByRole("group", { name: "Selected Automation" })
+    ).toBeNull();
+    const source = loaded.router.state.location.pathname;
+    await expect(source).toMatch(/^\/conversations\//u);
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Review and save" })
+    );
+    await waitFor(() =>
+      expect(loaded.router.state.location.pathname).toBe(path)
+    );
+    await expect(
+      await canvas.findByRole("link", { name: "Open conversation full-page" })
+    ).toHaveAttribute("href", source);
+    await expect(
+      await canvas.findByText("I shortened the wait.")
+    ).toBeVisible();
+    await expect(
+      await canvas.findByRole("article", { name: /^Wait: 5 minutes/u })
+    ).toBeVisible();
+    await userEvent.click(await canvas.findByRole("button", { name: "Undo" }));
+    await expect(
+      await canvas.findByRole("article", { name: /^Wait: 7 minutes/u })
+    ).toBeVisible();
+    await userEvent.click(
+      canvas.getByRole("button", {
+        name: "New conversation about this Automation",
+      })
+    );
+    await expect(loaded.router.state.location.search).toBe("");
+    await expect(
+      canvas.queryByRole("link", { name: "Open conversation full-page" })
+    ).toBeNull();
   },
 };
 
@@ -235,7 +359,17 @@ export const ApplyFromView: ApplicationStory = {
     await waitFor(() =>
       expect(canvas.getByText("Applied to the draft")).toBeVisible()
     );
-    await expect(canvas.getByText("Editing · unsaved changes")).toBeVisible();
+    await expect(
+      await canvas.findByText("Editing · unsaved changes")
+    ).toBeVisible();
+    await expect(
+      canvas.queryByRole("button", { name: "Review and save" })
+    ).toBeNull();
+    await userEvent.click(canvas.getByRole("button", { name: "Close Hearth" }));
+    await openChat(context);
+    await waitFor(() =>
+      expect(canvas.getByText("Applied to the draft")).toBeVisible()
+    );
     await expect(sent()).toMatchObject({
       automation_context: {
         mode: "replace",
@@ -302,9 +436,11 @@ export const PhoneTabs: ApplicationStory = {
       await canvas.findByRole("textbox", { name: "Ask Hearth" }),
       "Shorten this wait{Enter}"
     );
-    await userEvent.click(
-      await canvas.findByRole("button", { name: "Open in canvas" })
-    );
+    await canvas.findByText("Applied to the draft");
+    await expect(
+      canvas.queryByRole("button", { name: "Review and save" })
+    ).toBeNull();
+    await userEvent.click(await body.findByRole("radio", { name: "Editor" }));
     await expect(
       await body.findByRole("radio", { name: "Editor", checked: true })
     ).toBeVisible();

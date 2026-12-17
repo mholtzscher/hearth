@@ -21,6 +21,7 @@ import { parseAutomationResponse } from "../../api/automation-json";
 import { setBaseUrl, useBaseUrlVersion } from "../../api/client";
 import { HearthQueryProvider } from "../../api/query-provider";
 import type { Automation } from "../../api/types";
+import { AutomationDraftEditor } from "../automations/automation-draft-editor";
 import {
   automationDetailOptions,
   automationListKey,
@@ -31,7 +32,6 @@ import {
   stubFlowLayout,
 } from "../automations/flow/flow-test-dom";
 import { AutomationArtifactPreview } from "../conversation/automation-artifact-preview";
-import { Canvas } from "../dashboards/canvas";
 import { WorkspaceProvider, useWorkspace } from "./workspace";
 
 const id = "aut_019a5b00-0000-7000-8000-000000000001";
@@ -95,10 +95,10 @@ const update = {
 const json = (value: unknown, status = 200) => Response.json(value, { status });
 
 const Harness = ({
-  canvas = false,
+  editor = false,
   suggestions,
 }: {
-  canvas?: boolean;
+  editor?: boolean;
   suggestions: AutomationChanges[];
 }) => {
   const workspace = useWorkspace();
@@ -107,23 +107,6 @@ const Harness = ({
     <>
       <button type="button" onClick={() => workspace.selectAutomation(saved())}>
         Open saved
-      </button>
-      <button
-        type="button"
-        onClick={() =>
-          workspace.selectArtifact({
-            artifact: {
-              kind: "hearth.automation",
-              schema_version: 1,
-              artifact_id: "aart_019a5b00-0000-7000-8000-000000000003",
-              mode: "reference",
-              automation_id: id,
-            },
-            base: null,
-          })
-        }
-      >
-        Open reference
       </button>
       <button type="button" onClick={() => workspace.newAutomation()}>
         New draft
@@ -191,14 +174,6 @@ const Harness = ({
       <button
         type="button"
         onClick={() => {
-          void workspace.save(true);
-        }}
-      >
-        Copy
-      </button>
-      <button
-        type="button"
-        onClick={() => {
           void workspace.reload();
         }}
       >
@@ -236,12 +211,16 @@ const Harness = ({
           key={artifact.artifact_id}
           artifact={artifact}
           status={workspace.decisions[artifact.artifact_id]}
-          active
+          onSelect={
+            artifact.base.mode === "create"
+              ? () => workspace.selectArtifact({ artifact, base: null })
+              : undefined
+          }
+          active={false}
           open={false}
-          onSelect={() => workspace.selectArtifact({ artifact, base: null })}
         />
       ))}
-      <output aria-label="Draft status">
+      <output>
         {workspace.automationDraft?.document.definition.name} ·{" "}
         {workspace.automationDraft?.base?.revision} ·{" "}
         {workspace.automationDraft?.dirty ? "dirty" : "clean"}
@@ -250,7 +229,9 @@ const Harness = ({
         {JSON.stringify(workspace.automationContext)}
       </pre>
       {workspace.error && <p role="alert">{workspace.error}</p>}
-      {canvas && workspace.automationDraft && <Canvas />}
+      {editor && workspace.automationDraft && (
+        <AutomationDraftEditor settingsHost={null} />
+      )}
     </>
   );
 };
@@ -287,12 +268,12 @@ const Library = ({ refresh }: { refresh: () => Promise<Automation[]> }) => {
   });
   return (
     <p>
-      Revision {detail.data.revision} · {list.status}
+      Revision {detail.data?.revision} · {list.status}
     </p>
   );
 };
 const mount = (
-  canvas = false,
+  editor = false,
   library?: ReactNode,
   suggestions: AutomationChanges[] = [suggestion]
 ) => {
@@ -301,9 +282,12 @@ const mount = (
       path: "*",
       element: (
         <WorkspaceProvider>
-          {library}
+          {library ??
+            (editor ? (
+              <Library refresh={() => Promise.resolve([saved()])} />
+            ) : null)}
           <ProposalControls />
-          <Harness canvas={canvas} suggestions={suggestions} />
+          <Harness editor={editor} suggestions={suggestions} />
         </WorkspaceProvider>
       ),
     },
@@ -313,36 +297,11 @@ const mount = (
   });
   return router;
 };
-const openProposal = async () => {
-  const previous = globalThis.fetch;
-  vi.stubGlobal("fetch", (url: RequestInfo | URL, init?: RequestInit) =>
-    String(url) === `/v1/automations/${id}`
-      ? Promise.resolve(
-          new Response(
-            `{"id":"${id}","revision":3,"definition":${raw},"created_at":"now","updated_at":"now"}`
-          )
-        )
-      : previous(url, init)
-  );
-  fireEvent.click(screen.getByText("Open proposal"));
-  await screen.findByText("Proposed · 3 · dirty");
-  vi.stubGlobal("fetch", previous);
-};
 const openProposalWithEdit = async () => {
-  await openProposal();
+  fireEvent.click(screen.getByText("Open proposal"));
   await setAutomationName("Temporary");
   await setAutomationName("Proposed");
 };
-const establishSavedControl = (action: string) => {
-  if (action === "save") {
-    return screen.getByRole("button", { name: "Save changes" });
-  }
-  if (action === "reload") {
-    return screen.getByText("Reload");
-  }
-  return screen.getByRole("button", { name: "Discard changes" });
-};
-
 const context = () =>
   JSON.parse(screen.getByTestId("context").textContent ?? "{}");
 describe("automation workspace", () => {
@@ -351,20 +310,6 @@ describe("automation workspace", () => {
     cleanup();
     vi.unstubAllGlobals();
     localStorage.clear();
-  });
-
-  it("opens the complete create suggestion without the source draft", () => {
-    mount(false, undefined, [
-      {
-        ...update,
-        base: { mode: "create", definition_sha256: "a".repeat(64) },
-      },
-    ]);
-    fireEvent.click(screen.getByRole("button", { name: "Open in canvas" }));
-    expect(context()).toMatchObject({
-      mode: "create",
-      definition_json: update.definition_json,
-    });
   });
 
   it("does not stream a rename into a different create draft", () => {
@@ -392,9 +337,23 @@ describe("automation workspace", () => {
     screen.getByText("Not applied");
   });
 
-  it("reviews a whole proposal against the saved definition", async () => {
-    mount();
-    await openProposal();
+  it("opens the complete create suggestion without the source draft", () => {
+    mount(false, undefined, [
+      {
+        ...update,
+        base: { mode: "create", definition_sha256: "a".repeat(64) },
+      },
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Review and save" }));
+    expect(context()).toMatchObject({
+      mode: "create",
+      definition_json: update.definition_json,
+    });
+  });
+
+  it("reviews a whole proposal against the saved definition", () => {
+    mount(false, <Library refresh={() => Promise.resolve([saved()])} />);
+    fireEvent.click(screen.getByText("Open proposal"));
     fireEvent.click(screen.getByText("Persist"));
     expect(screen.getByText("Save 1 change to Exact?")).toBeTruthy();
   });
@@ -427,7 +386,6 @@ describe("automation workspace", () => {
     await act(async () => {
       await vi.dynamicImportSettled();
     });
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
     expect(context().definition_json).toBe(insert.definition_json);
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
@@ -474,13 +432,19 @@ describe("automation workspace", () => {
     );
     mount(true);
     await openProposalWithEdit();
-    expect(screen.getByText("· Unsaved changes").textContent).toBe(
-      "· Unsaved changes"
-    );
-    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
-      "disabled",
-      false
-    );
+    expect(screen.getByText("Proposed · 3 · dirty")).toBeTruthy();
+  });
+
+  it("retains local edits when returning from a full-page conversation to the same proposal", async () => {
+    const router = mount();
+    fireEvent.click(screen.getByText("Open proposal"));
+    fireEvent.click(screen.getByText("Edit name"));
+    await act(() => router.navigate("/"));
+    expect(router.state.location.pathname).toBe("/");
+    fireEvent.click(screen.getByText("Open proposal"));
+    expect(router.state.location.pathname).toBe(`/automations/${id}`);
+    expect(screen.getByText("Manual · 3 · dirty")).toBeTruthy();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 
   it("blocks closing and navigating away from an edited replacement proposal", async () => {
@@ -504,7 +468,7 @@ describe("automation workspace", () => {
       screen.getByRole("alertdialog", { name: "Keep your changes?" })
         .textContent
     ).toContain("This draft has unsaved changes.");
-    expect(router.state.location.pathname).toBe("/");
+    expect(router.state.location.pathname).toBe(`/automations/${id}`);
     expect(
       fetcher.mock.calls.filter(
         ([, init]) => init?.method && init.method !== "GET"
@@ -512,7 +476,7 @@ describe("automation workspace", () => {
     ).toStrictEqual([]);
   });
 
-  it.each(["save", "reload", "discard"])(
+  it.each(["Persist", "Reload"])(
     "clears pending proposal state after %s establishes a saved definition",
     async (action) => {
       const fetcher = vi.fn<
@@ -525,14 +489,14 @@ describe("automation workspace", () => {
       vi.stubGlobal("fetch", fetcher);
       mount(true);
       await openProposalWithEdit();
-      fireEvent.click(establishSavedControl(action));
-      if (action === "save") {
+      fireEvent.click(screen.getByText(action));
+      if (action === "Persist") {
         fireEvent.click(screen.getByRole("button", { name: "Save" }));
       }
       await waitFor(() =>
-        expect(
-          screen.getByRole("status", { name: "Draft status" }).textContent
-        ).toBe("Proposed · 4 · clean")
+        expect(screen.getByRole("status").textContent).toBe(
+          "Proposed · 4 · clean"
+        )
       );
       const requests = fetcher.mock.calls.filter(
         ([url]) => url === `/v1/automations/${id}`
@@ -540,43 +504,34 @@ describe("automation workspace", () => {
       expect(requests).toHaveLength(1);
       await setAutomationName("Temporary");
       await setAutomationName("Proposed");
-      expect(screen.getByText("· Saved").textContent).toBe("· Saved");
-      expect(
-        screen.getByRole("button", { name: "Save changes" })
-      ).toHaveProperty("disabled", true);
+      expect(screen.getByText("Proposed · 4 · clean")).toBeTruthy();
     }
   );
 
-  it.each(["reload", "discard"])(
-    "keeps edits and the original revision when %s fails, then allows retry",
-    async (action) => {
-      const restore = vi
-        .fn<() => Promise<Response>>()
-        .mockRejectedValueOnce(new Error("Saved version unavailable"))
-        .mockResolvedValueOnce(json(committed()));
-      vi.stubGlobal("fetch", (url: unknown) =>
-        url === `/v1/automations/${id}`
-          ? restore()
-          : Promise.resolve(json({ items: [] }))
-      );
-      mount(true);
-      await openProposal();
-      await setAutomationName("Local edit");
-      fireEvent.click(establishSavedControl(action));
-      await screen.findAllByText("Could not reach Hearth.");
-      expect(
-        screen.getByRole("status", { name: "Draft status" }).textContent
-      ).toBe("Local edit · 3 · dirty");
-      expect(screen.getByLabelText("Name")).toHaveProperty(
-        "value",
-        "Local edit"
-      );
-      fireEvent.click(establishSavedControl(action));
-      await screen.findByText("Proposed · 4 · clean");
-      expect(screen.queryByText("Could not reach Hearth.")).toBeNull();
-      expect(restore).toHaveBeenCalledTimes(2);
-    }
-  );
+  it("keeps edits and the original revision when reload fails, then allows retry", async () => {
+    const restore = vi
+      .fn<() => Promise<Response>>()
+      .mockRejectedValueOnce(new Error("Saved version unavailable"))
+      .mockResolvedValueOnce(json(committed()));
+    vi.stubGlobal("fetch", (url: unknown) =>
+      url === `/v1/automations/${id}`
+        ? restore()
+        : Promise.resolve(json({ items: [] }))
+    );
+    mount(true);
+    fireEvent.click(screen.getByText("Open proposal"));
+    await setAutomationName("Local edit");
+    fireEvent.click(screen.getByText("Reload"));
+    await screen.findAllByText("Could not reach Hearth.");
+    expect(screen.getByRole("status").textContent).toBe(
+      "Local edit · 3 · dirty"
+    );
+    expect(screen.getByLabelText("Name")).toHaveProperty("value", "Local edit");
+    fireEvent.click(screen.getByText("Reload"));
+    await screen.findByText("Proposed · 4 · clean");
+    expect(screen.queryByText("Could not reach Hearth.")).toBeNull();
+    expect(restore).toHaveBeenCalledTimes(2);
+  });
 
   it("guards a new Automation before any edits and discards it without loading", async () => {
     const fetcher = vi.fn<() => Promise<Response>>();
@@ -584,9 +539,9 @@ describe("automation workspace", () => {
     const router = mount();
     fireEvent.click(screen.getByText("New draft"));
     fireEvent.click(screen.getByText("Reload"));
-    expect(
-      screen.getByRole("status", { name: "Draft status" }).textContent
-    ).toBe("New Automation ·  · dirty");
+    expect(screen.getByRole("status").textContent).toBe(
+      "New Automation ·  · dirty"
+    );
     await act(() => router.navigate("/elsewhere"));
     const dialog = screen.getByRole("alertdialog");
     expect(within(dialog).getByRole("button", { name: "Save" })).toHaveProperty(
@@ -596,26 +551,6 @@ describe("automation workspace", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Discard" }));
     expect(router.state.location.pathname).toBe("/elsewhere");
     expect(screen.getByTestId("context").textContent).toBe("");
-    expect(fetcher).not.toHaveBeenCalled();
-  });
-
-  it("discards a new Automation from the canvas without fetching", () => {
-    const fetcher = vi.fn<() => Promise<Response>>(() =>
-      Promise.resolve(json({ items: [] }))
-    );
-    vi.stubGlobal("fetch", fetcher);
-    mount(true);
-    fireEvent.click(screen.getByText("New draft"));
-    const discard = screen.getByRole("button", { name: "Discard changes" });
-    expect(screen.getByTestId("context").textContent).toContain(
-      "New Automation"
-    );
-
-    // Exclude the flow's initial catalog requests.
-    fetcher.mockClear();
-    fireEvent.click(discard);
-    expect(screen.getByTestId("context").textContent).toBe("");
-    expect(discard.isConnected).toBeFalsy();
     expect(fetcher).not.toHaveBeenCalled();
   });
 
@@ -630,12 +565,12 @@ describe("automation workspace", () => {
     vi.stubGlobal("fetch", fetcher);
     mount(true);
     await openProposalWithEdit();
-    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByText("Persist"));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
-      expect(
-        screen.getByRole("status", { name: "Draft status" }).textContent
-      ).toBe("Proposed · 4 · clean")
+      expect(screen.getByRole("status").textContent).toBe(
+        "Proposed · 4 · clean"
+      )
     );
     const requests = fetcher.mock.calls.filter(
       ([url]) => url === `/v1/automations/${id}`
@@ -647,26 +582,18 @@ describe("automation workspace", () => {
     });
   });
 
-  it("keeps a saved reference clean when an edit is reverted", async () => {
+  it("keeps a saved Automation clean when an edit is reverted", async () => {
     vi.stubGlobal("fetch", (url: unknown) =>
       Promise.resolve(
         json(url === `/v1/automations/${id}` ? saved() : { items: [] })
       )
     );
     mount(true);
-    fireEvent.click(screen.getByText("Open reference"));
-    await screen.findByRole("button", { name: "Edit" });
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByText("Open saved"));
     await setAutomationName("Temporary");
-    expect(screen.getByText("· Unsaved changes").textContent).toBe(
-      "· Unsaved changes"
-    );
+    expect(screen.getByText("Temporary · 3 · dirty")).toBeTruthy();
     await setAutomationName("Exact");
-    expect(screen.getByText("· Saved").textContent).toBe("· Saved");
-    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
-      "disabled",
-      true
-    );
+    expect(screen.getByText("Exact · 3 · clean")).toBeTruthy();
     fireEvent.click(screen.getByText("Close draft"));
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(screen.queryByLabelText("Name")).toBeNull();
@@ -692,9 +619,7 @@ describe("automation workspace", () => {
     expect(requests[0].body).toBe(
       `{"expected_revision":3,"definition":${raw.replace('"Exact"', '"Manual"')}}`
     );
-    expect(
-      screen.getByRole("status", { name: "Draft status" }).textContent
-    ).toBe("Manual · 3 · dirty");
+    expect(screen.getByRole("status").textContent).toBe("Manual · 3 · dirty");
     expect(screen.getByTestId("context").textContent).toContain(
       "9007199254740993"
     );
@@ -723,9 +648,9 @@ describe("automation workspace", () => {
       await delay(0);
     });
     await waitFor(() =>
-      expect(
-        screen.getByRole("status", { name: "Draft status" }).textContent
-      ).toBe("Committed · 4 · clean")
+      expect(screen.getByRole("status").textContent).toBe(
+        "Committed · 4 · clean"
+      )
     );
   });
 
@@ -737,22 +662,16 @@ describe("automation workspace", () => {
     );
     vi.stubGlobal("fetch", fetcher);
     const router = mount(false, <Library refresh={refresh} />);
-    await openProposal();
+    fireEvent.click(screen.getByText("Open proposal"));
     await act(() => router.navigate("/elsewhere"));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    fireEvent.click(
-      within(
-        screen.getByRole("alertdialog", { name: "Save 1 change to Exact?" })
-      ).getByRole("button", { name: "Save" })
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText("Revision 4 · success");
     expect(refresh).toHaveBeenCalledOnce();
     expect(router.state.location.pathname).toBe("/elsewhere");
     pending.reject(new Error("Library unavailable"));
     await screen.findByText("Revision 4 · error");
-    expect(
-      screen.getByRole("status", { name: "Draft status" }).textContent
-    ).toBe("Proposed · 4 · clean");
+    expect(screen.getByRole("status").textContent).toBe("Proposed · 4 · clean");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(fetcher).toHaveBeenCalledOnce();
   });
@@ -766,15 +685,11 @@ describe("automation workspace", () => {
         Promise.resolve([committed()])
       );
       const router = mount(false, <Library refresh={refresh} />);
-      await openProposal();
+      fireEvent.click(screen.getByText("Open proposal"));
       await act(() => router.navigate("/elsewhere"));
       const save = screen.getByRole("button", { name: "Save" });
       fireEvent.click(save);
-      fireEvent.click(
-        within(
-          screen.getByRole("alertdialog", { name: "Save 1 change to Exact?" })
-        ).getByRole("button", { name: "Save" })
-      );
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
       act(() => {
         setBaseUrl("https://other.example");
         setBaseUrl("");
@@ -787,15 +702,15 @@ describe("automation workspace", () => {
         pending.resolve(json(status === 200 ? committed() : failure, status));
         await delay(0);
       });
-      expect(router.state.location.pathname).toBe("/");
+      expect(router.state.location.pathname).toBe(`/automations/${id}`);
       expect(screen.getByRole("alertdialog").textContent).not.toContain(
         "invalid_name"
       );
       expect(screen.queryByRole("alert")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Stay" }));
-      expect(
-        screen.getByRole("status", { name: "Draft status" }).textContent
-      ).toBe("Proposed · 3 · dirty");
+      expect(screen.getByRole("status").textContent).toBe(
+        "Proposed · 3 · dirty"
+      );
       expect(refresh).not.toHaveBeenCalled();
     }
   );
@@ -805,18 +720,12 @@ describe("automation workspace", () => {
     fireEvent.click(screen.getByText("Open saved"));
     fireEvent.click(screen.getByText("Start turn"));
     fireEvent.click(screen.getByText("Receive different target"));
-    expect(
-      screen.getByRole("status", { name: "Draft status" }).textContent
-    ).toBe("Exact · 3 · clean");
+    expect(screen.getByRole("status").textContent).toBe("Exact · 3 · clean");
     fireEvent.click(screen.getByText("Receive proposal"));
-    expect(
-      screen.getByRole("status", { name: "Draft status" }).textContent
-    ).toBe("Proposed · 3 · dirty");
+    expect(screen.getByRole("status").textContent).toBe("Proposed · 3 · dirty");
     fireEvent.click(screen.getByText("Edit name"));
     fireEvent.click(screen.getByText("Receive proposal"));
-    expect(
-      screen.getByRole("status", { name: "Draft status" }).textContent
-    ).toBe("Manual · 3 · dirty");
+    expect(screen.getByRole("status").textContent).toBe("Manual · 3 · dirty");
   });
 
   it("keeps invalid edits and route navigation under the same blocker", async () => {
@@ -838,9 +747,7 @@ describe("automation workspace", () => {
     );
     fireEvent.click(within(dialog).getByRole("button", { name: "Stay" }));
     expect(router.state.location.pathname).toBe("/");
-    expect(
-      screen.getByRole("status", { name: "Draft status" }).textContent
-    ).toBe("Exact · 3 · clean");
+    expect(screen.getByRole("status").textContent).toBe("Exact · 3 · clean");
   });
 
   it("makes an ambiguous create recoverable without automatically sending it again", async () => {
@@ -856,9 +763,7 @@ describe("automation workspace", () => {
       "Hearth could not confirm whether the Automation was saved. Check the Automation library before trying again."
     );
     expect(fetcher).toHaveBeenCalledOnce();
-    expect(
-      screen.getByRole("status", { name: "Draft status" }).textContent
-    ).toContain("New Automation");
+    expect(screen.getByRole("status").textContent).toContain("New Automation");
   });
 
   it.each([
@@ -876,7 +781,7 @@ describe("automation workspace", () => {
         Promise.resolve([committed()])
       );
       mount(false, <Library refresh={refresh} />);
-      await openProposal();
+      fireEvent.click(screen.getByText("Open proposal"));
       fireEvent.click(screen.getByText("Persist"));
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
       const alert = await screen.findByRole("alert");
@@ -884,29 +789,49 @@ describe("automation workspace", () => {
       expect(alert.textContent).toBe(
         `Hearth could not confirm whether the Automation was saved${code}. Check the Automation library before trying again.`
       );
-      expect(
-        screen.getByRole("status", { name: "Draft status" }).textContent
-      ).toBe("Proposed · 3 · dirty");
+      expect(screen.getByRole("status").textContent).toBe(
+        "Proposed · 3 · dirty"
+      );
       expect(screen.getByText("Revision 3 · success")).toBeTruthy();
       expect(refresh).not.toHaveBeenCalled();
       expect(fetcher).toHaveBeenCalledOnce();
     }
   );
 
-  it("does not replace edits made while a saved reference is loading", async () => {
+  it("asks before opening a suggestion for another Automation", async () => {
+    const fetcher = vi.fn<() => Promise<Response>>(() =>
+      Promise.resolve(
+        new Response(
+          `{"id":"${id}","revision":3,"definition":${raw},"created_at":"now","updated_at":"now"}`,
+          { headers: { "Content-Type": "application/json" } }
+        )
+      )
+    );
+    vi.stubGlobal("fetch", fetcher);
+    mount();
+    fireEvent.click(screen.getByText("New draft"));
+    fireEvent.click(screen.getByText("Open stale suggestion"));
+    expect(fetcher).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    await screen.findByText("Applied to the draft");
+    expect(context()).toMatchObject({
+      expected_revision: 3,
+      definition_json: suggestion.definition_json,
+    });
+  });
+
+  it("does not replace edits made while a suggestion is loading", async () => {
     const { promise: pending, resolve: finish } =
       Promise.withResolvers<Response>();
     vi.stubGlobal("fetch", () => pending);
     mount();
+    fireEvent.click(screen.getByText("Open stale suggestion"));
     fireEvent.click(screen.getByText("Open saved"));
-    fireEvent.click(screen.getByText("Open reference"));
     fireEvent.click(screen.getByText("Edit name"));
     await act(async () => {
       finish(json(saved()));
       await delay(0);
     });
-    expect(
-      screen.getByRole("status", { name: "Draft status" }).textContent
-    ).toBe("Manual · 3 · dirty");
+    expect(screen.getByRole("status").textContent).toBe("Manual · 3 · dirty");
   });
 });

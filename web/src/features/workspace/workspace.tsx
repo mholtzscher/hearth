@@ -1,9 +1,10 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 
 import { getBaseUrl, setBaseUrl, useBaseUrlVersion } from "../../api/client";
 import type { Automation } from "../../api/types";
+import { automationDetailOptions } from "../automations/automation-queries";
 import {
   automationDocumentIssues,
   fromSavedAutomation,
@@ -12,10 +13,7 @@ import {
 import type { DraftChange } from "../automations/draft-changes";
 import { draftChanges } from "../automations/draft-changes";
 import { cachedFlowFacts } from "../automations/flow/flow-facts";
-import {
-  developmentNewAutomationPath,
-  newAutomationPath,
-} from "../automations/paths";
+import { automationPath, newAutomationPath } from "../automations/paths";
 import { SaveAutomationDialog } from "../automations/save-automation-dialog";
 import { draftContext, isUneditedGeneratedView } from "../dashboards/draft";
 import { automationDraftContext, isAutomationDraft } from "./draft";
@@ -46,7 +44,6 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     decisions,
     editAutomation,
     clearDraft,
-    cancelLoad,
     discardForLeave,
     openDashboard,
     saving,
@@ -57,7 +54,23 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     selection,
   } = useWorkspaceDraft();
   const dashboardDraft = isAutomationDraft(draft) ? null : draft;
-  const automationDraft = isAutomationDraft(draft) ? draft : null;
+  // A whole replacement opened from a conversation carries the proposed
+  // definition only. Its page loads the saved one for the graph and Save.
+  const proposal =
+    isAutomationDraft(draft) && draft.pendingProposal ? draft.base : null;
+  const version = useBaseUrlVersion();
+  const baseline = useQuery({
+    ...automationDetailOptions(version, proposal?.automation_id ?? ""),
+    enabled: false,
+    select: fromSavedAutomation,
+  });
+  const saved = baseline.data?.document;
+  const automationDraft = useMemo(() => {
+    if (!isAutomationDraft(draft)) {
+      return null;
+    }
+    return saved ? { ...draft, original: saved } : draft;
+  }, [draft, saved]);
   const document = automationDraft?.document;
   const automationIssues = useMemo(
     () => (document ? automationDocumentIssues(document) : []),
@@ -73,9 +86,16 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     confirming,
     proceed,
     stay,
-  } = useNavigationGuard(draft?.dirty, editorValid, saving);
+  } = useNavigationGuard(
+    draft?.dirty,
+    editorValid,
+    saving,
+    automationDraft &&
+      (automationDraft.base
+        ? automationPath(automationDraft.base.automation_id)
+        : newAutomationPath)
+  );
   const client = useQueryClient();
-  const backend = useBaseUrlVersion();
   const [confirmation, setConfirmation] = useState<{
     resolve: (saved: boolean) => void;
     document: NonNullable<typeof document>;
@@ -84,16 +104,25 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
   const save = useCallback(
     (
       asNew = false,
-      creation?: { chatOpen: boolean; onSaved: (id: string) => void }
+      creation?: {
+        chatOpen: boolean;
+        onSaved: (id: string, artifacts: string[]) => void;
+      }
     ) => {
-      if (!draft || !editorValid || saving || confirmation) {
+      if (
+        !draft ||
+        !editorValid ||
+        saving ||
+        confirmation ||
+        (!asNew && proposal && !saved)
+      ) {
         return Promise.resolve(false);
       }
       if (!asNew && automationDraft?.base && automationDraft.dirty) {
         const { rows: changes } = draftChanges(
           automationDraft.original,
           automationDraft.document,
-          cachedFlowFacts(client, backend)
+          cachedFlowFacts(client, version)
         );
         if (changes.length) {
           const { promise, resolve } = Promise.withResolvers<boolean>();
@@ -110,7 +139,11 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
         : navigateAfterDashboardSave;
       return persist(asNew, (id) => {
         if (creation) {
-          creation.onSaved(id);
+          const ids = new Set(automationDraft?.appliedSuggestions);
+          if (automationDraft?.origin_artifact_id) {
+            ids.add(automationDraft.origin_artifact_id);
+          }
+          creation.onSaved(id, [...ids]);
           clearDraft();
         }
         navigateAfterSave(id, asNew, creation?.chatOpen);
@@ -119,9 +152,11 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     [
       draft,
       automationDraft,
-      backend,
+      version,
       client,
       confirmation,
+      proposal,
+      saved,
       saving,
       clearDraft,
       editorValid,
@@ -149,21 +184,18 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     },
     [choose, clearDraft, draft, editorValid, saving]
   );
-  const selectArtifact = useArtifactSelection(selection, choose);
-  const newAutomation = useCallback(
-    (destination: "household" | "development" = "development") => {
-      choose(() => {
-        beginSelection();
-        replaceDraft(newAutomationDraft());
-        navigateRetainingDraft(
-          destination === "household"
-            ? newAutomationPath
-            : developmentNewAutomationPath
-        );
-      });
-    },
-    [choose, navigateRetainingDraft, beginSelection, replaceDraft]
+  const selectArtifact = useArtifactSelection(
+    selection,
+    choose,
+    navigateRetainingDraft
   );
+  const newAutomation = useCallback(() => {
+    choose(() => {
+      beginSelection();
+      replaceDraft(newAutomationDraft());
+      navigateRetainingDraft(newAutomationPath);
+    });
+  }, [choose, navigateRetainingDraft, beginSelection, replaceDraft]);
   const selectAutomation = useCallback(
     (automation: Automation, onSelected?: () => void) => {
       choose(() => {
@@ -183,12 +215,11 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
   const startFresh = useCallback(
     (action: () => void) => {
       choose(() => {
-        cancelLoad();
         clearDraft();
         action();
       });
     },
-    [choose, cancelLoad, clearDraft]
+    [choose, clearDraft]
   );
   const changeBackend = useCallback(
     (url: string) => {
@@ -207,7 +238,6 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
   const value = useMemo(
     () => ({
       draft: dashboardDraft,
-      canvasDraft: draft,
       context,
       unsaved,
       automationIssues,
@@ -257,7 +287,6 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
       dashboardDraft,
       diagnostics,
       discard,
-      draft,
       draftVersion,
       edit,
       handleFocusTarget,
@@ -297,7 +326,7 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
               const { rows } = draftChanges(
                 automationDraft.original,
                 automationDraft.document,
-                cachedFlowFacts(client, backend)
+                cachedFlowFacts(client, version)
               );
               if (rows.length) {
                 setConfirmation({
@@ -318,7 +347,7 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
           }}
         />
       )}
-      {confirming && (
+      {confirming && !confirmation && (
         <UnsavedChangesDialog
           stay={stay}
           proceed={proceed}

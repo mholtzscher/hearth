@@ -71,6 +71,7 @@ export const SessionThread = ({
   const questions = useMemo(() => questionStates(replies), [replies]);
   const {
     version,
+    linkedAutomationId,
     starterQuestions,
     starterQuestionsEnabled,
     starterQuestionsPending,
@@ -130,8 +131,13 @@ export const SessionThread = ({
           onRetryHistory: () => session.load(),
         }}
         display={{
+          docked,
+          linkedAutomationId: (artifact) =>
+            linkedAutomationId(conversation.id, artifact),
           select,
-          openId: workspace.canvasDraft?.origin_artifact_id ?? null,
+          openId:
+            (docked ? workspace.automationDraft : workspace.draft)
+              ?.origin_artifact_id ?? null,
           visible,
           threadKey,
           replies,
@@ -153,10 +159,6 @@ export const SessionThread = ({
           placeholder,
           onSend: send,
           sendBlocked,
-          automationName:
-            !docked && workspace.automationDraft
-              ? workspace.automationDraft.document.definition.name
-              : undefined,
           viewTitle: docked ? undefined : workspace.context?.definition.title,
           onShow: showCanvas,
           onCloseDraft: closeCanvas,

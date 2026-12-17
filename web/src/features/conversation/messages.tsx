@@ -65,6 +65,8 @@ import type { QuestionPresentation } from "./questions";
 import type { Activity, ConversationItem, PresentedArtifact } from "./runtime";
 
 interface ArtifactDisplay {
+  docked?: boolean;
+  linkedAutomationId?: (artifact: string) => string | undefined;
   select: (item: PresentedArtifact) => void;
   openId: string | null;
   visible: boolean;
@@ -159,6 +161,13 @@ const ArtifactBody = ({
   );
 };
 
+const useAutomationDecision = (id: string) => {
+  const workspace = useOptionalWorkspace();
+  return workspace?.automationDraft?.appliedSuggestions?.includes(id)
+    ? "Applied to the draft"
+    : workspace?.decisions[id];
+};
+
 const ReadyArtifact = ({
   data,
   near,
@@ -168,9 +177,10 @@ const ReadyArtifact = ({
   near: boolean;
   morphName?: string;
 }) => {
-  const { select, openId, visible } = useContext(ArtifactContext);
+  const { docked, linkedAutomationId, select, openId, visible } =
+    useContext(ArtifactContext);
   const arrival = useBlockArrival();
-  const workspace = useOptionalWorkspace();
+  const decision = useAutomationDecision(data.artifact.artifact_id);
   if (
     data.artifact.kind === "hearth.automation" ||
     data.artifact.kind === "hearth.automation_changes"
@@ -179,10 +189,14 @@ const ReadyArtifact = ({
       <div {...arrival}>
         <AutomationArtifactPreview
           artifact={data.artifact}
-          status={workspace?.decisions[data.artifact.artifact_id]}
+          linkedAutomationId={linkedAutomationId?.(data.artifact.artifact_id)}
+          status={decision}
           open={openId === data.artifact.artifact_id}
           active={visible && near}
-          onSelect={() => select(data)}
+          onApply={docked ? () => select(data) : undefined}
+          onSelect={
+            docked ? undefined : (artifact) => select({ ...data, artifact })
+          }
         />
       </div>
     );
@@ -728,6 +742,8 @@ const AssistantMessage = ({
 };
 
 export const ConversationMessages = ({
+  docked,
+  linkedAutomationId,
   select,
   openId,
   visible,
@@ -750,8 +766,8 @@ export const ConversationMessages = ({
   followedId?: string;
 }) => {
   const value = useMemo(
-    () => ({ select, openId, visible }),
-    [openId, select, visible]
+    () => ({ docked, linkedAutomationId, select, openId, visible }),
+    [docked, linkedAutomationId, openId, select, visible]
   );
   const cardAnswers = new Set<string>();
   for (const question of questions.values()) {

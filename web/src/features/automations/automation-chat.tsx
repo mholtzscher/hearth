@@ -13,13 +13,14 @@ import {
 import type { PresentedArtifact } from "../conversation/runtime";
 import { SessionThread } from "../conversation/session-thread";
 import { useWorkspace } from "../workspace/workspace";
-import { automationPath, newAutomationPath } from "./paths";
 
 export interface PanelQuestion {
   text: string;
   answer?: QuestionAnswer;
 }
 interface PanelProps {
+  initialConversation: string | null;
+  onNew: () => void;
   onConversation: (id: string | null) => void;
   automation?: Automation;
   visible: boolean;
@@ -32,7 +33,9 @@ interface PanelProps {
 // Wait for the initial sidebar read, then pin this session across list refreshes.
 export const AutomationChat = (props: PanelProps) => {
   const { conversations, loading } = useConversations();
-  const [initial, setInitial] = useState<string | null>();
+  const [initial, setInitial] = useState<string | null | undefined>(
+    props.initialConversation || undefined
+  );
   if (initial === undefined) {
     if (!loading || conversations.length || !props.automation) {
       setInitial(
@@ -50,6 +53,7 @@ export const AutomationChat = (props: PanelProps) => {
 
 const PanelSession = ({
   initial,
+  onNew,
   onConversation,
   automation,
   visible,
@@ -152,57 +156,34 @@ const PanelSession = ({
   ]);
   const select = (item: PresentedArtifact) => {
     const { artifact } = item;
-    const draft = workspace.automationDraft;
-    if (
-      editing &&
-      (draft?.origin_artifact_id === artifact.artifact_id ||
-        draft?.appliedSuggestions?.includes(artifact.artifact_id))
-    ) {
-      showCanvas();
-      return;
-    }
-    if (
-      artifact.kind === "hearth.automation_changes" &&
-      !editing &&
-      automation &&
-      artifact.base.mode === "replace" &&
-      artifact.base.automation_id === automation.id
-    ) {
-      workspace.selectAutomation(automation, () => {
+    if (artifact.kind === "hearth.automation_changes") {
+      const apply = () => {
         receiveArtifact(item, null);
         showCanvas();
+      };
+      if (
+        !editing &&
+        automation &&
+        artifact.base.mode === "replace" &&
+        artifact.base.automation_id === automation.id
+      ) {
+        workspace.selectAutomation(automation, apply);
+      } else {
+        apply();
+      }
+      return;
+    }
+    if (artifact.kind === "hearth.view") {
+      workspace.selectArtifact(item, () => {
+        if (id) {
+          workspace.navigateRetainingDraft(
+            `/conversations/${encodeURIComponent(id)}`
+          );
+        }
       });
       return;
     }
-    workspace.selectArtifact(item, () => {
-      if (artifact.kind === "unsupported") {
-        return;
-      }
-      if (artifact.kind === "hearth.view") {
-        if (!id) {
-          return;
-        }
-        workspace.navigateRetainingDraft(
-          `/conversations/${encodeURIComponent(id)}`
-        );
-        return;
-      }
-      const target =
-        artifact.kind === "hearth.automation_changes"
-          ? artifact.base
-          : artifact;
-
-      if (target.mode === "create" && automation) {
-        workspace.navigateRetainingDraft(newAutomationPath);
-      } else if (
-        target.mode !== "create" &&
-        target.automation_id !== automation?.id
-      ) {
-        workspace.navigateRetainingDraft(automationPath(target.automation_id));
-      } else {
-        showCanvas();
-      }
-    });
+    workspace.selectArtifact(item, showCanvas);
   };
   return (
     <Card className="bg-background border-gray-4 grid h-full min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] overflow-hidden p-0">
@@ -216,6 +197,7 @@ const PanelSession = ({
             aria-label="New conversation about this Automation"
             disabled={busy || !!question}
             onClick={() => {
+              onNew();
               setId(null);
               setKey(crypto.randomUUID());
               requestAnimationFrame(() => prompt.current?.focus());

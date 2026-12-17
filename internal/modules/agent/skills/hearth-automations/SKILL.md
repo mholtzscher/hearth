@@ -7,7 +7,7 @@ description: Show saved Automation cards, or create and edit Hearth Automations 
 ## Show a saved Automation
 
 1. Discover the requested Automation with `list_automations`. If its identity is ambiguous, ask which one the user means.
-2. Call `present_automation` with `mode: "reference"` and the discovered `automation_id`. Hearth renders its current saved definition as an Automation card in the conversation, with an option to open it in the canvas. The card is separate from the Entity and Device dashboard catalog.
+2. Call `present_automation` with `mode: "reference"` and the discovered `automation_id`. Hearth renders its current saved definition as an Automation card in the conversation, with an option to open it on its Automation page. The card is separate from the Entity and Device dashboard catalog.
 
 Reference presentation requires only the saved ID. It does not save, enable, or run the Automation.
 

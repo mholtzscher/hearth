@@ -1,4 +1,5 @@
 import type { Meta } from "@storybook/react-vite";
+import { http, HttpResponse } from "msw";
 import { expect, within } from "storybook/test";
 
 import { applicationMeta } from "../../.storybook/application";
@@ -42,18 +43,38 @@ export const Library: ApplicationStory = {
   },
 };
 
+export const OpenInAutomations: ApplicationStory = {
+  parameters: { appPath: `/development/automations/${automationId}` },
+  beforeEach: ({ msw }) => {
+    msw.use(
+      http.get(`/v1/automations/${automationId}/history`, () =>
+        HttpResponse.json({ items: [], next_cursor: null })
+      )
+    );
+  },
+  play: async ({ canvas, userEvent }) => {
+    await canvas.findByRole("heading", {
+      level: 1,
+      name: "Hallway light at dusk",
+    });
+    await expect(canvas.queryByRole("switch", { name: "Enabled" })).toBeNull();
+    await userEvent.click(
+      canvas.getByRole("link", { name: "Open in Automations" })
+    );
+    await expect(
+      await canvas.findByRole("button", { name: "Edit" })
+    ).toBeVisible();
+  },
+};
+
 export const NewDraft: ApplicationStory = {
   play: async ({ canvas, canvasElement, userEvent }) => {
     const body = within(canvasElement.ownerDocument.body);
     await canvas.findByRole("link", { name: "Open Hallway light at dusk" });
-    await userEvent.click(
-      canvas.getByRole("button", { name: "New Automation" })
-    );
-    const automationCanvas = within(
-      await canvas.findByRole("region", { name: "Automation canvas" })
-    );
+    await userEvent.click(canvas.getByRole("link", { name: "New Automation" }));
+    await canvas.findByRole("heading", { level: 1, name: "New Automation" });
     // A new draft opens in the flow's edit mode: add a Message after its Wait.
-    const pluses = await automationCanvas.findAllByRole("button", {
+    const pluses = await canvas.findAllByRole("button", {
       name: "Add a Step here",
     });
     await userEvent.click(pluses.at(-1) ?? pluses[0]);
@@ -61,9 +82,9 @@ export const NewDraft: ApplicationStory = {
       await body.findByRole("menuitem", { name: /^Message/u })
     );
     await expect(
-      await automationCanvas.findByRole("article", { name: /^Message:/u })
+      await canvas.findByRole("article", { name: /^Message:/u })
     ).toBeInTheDocument();
-    const destination = await automationCanvas.findByRole("combobox", {
+    const destination = await canvas.findByRole("combobox", {
       name: "Send to",
     });
     await userEvent.click(destination);
@@ -72,11 +93,7 @@ export const NewDraft: ApplicationStory = {
     ).toBeVisible();
     await userEvent.keyboard("{Escape}");
     await expect(destination).toHaveTextContent("Household");
-    await expect(
-      canvas.getByText(
-        "Draft changes do not execute. Run a saved Automation with Run now on its page."
-      )
-    ).toBeVisible();
+    await expect(canvas.getByRole("button", { name: "Save" })).toBeVisible();
   },
 };
 

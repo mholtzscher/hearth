@@ -1,5 +1,5 @@
 import { automationPresentation } from "../../api/agent";
-import type { Artifact, AutomationChanges } from "../../api/agent";
+import type { AutomationChanges } from "../../api/agent";
 import { applyChanges } from "../automations/changes";
 import type { AutomationDraft } from "../automations/document";
 import type { PresentedArtifact } from "../conversation/runtime";
@@ -9,11 +9,15 @@ import {
   fromAutomationArtifact,
   isAutomationDraft,
 } from "./draft";
-import type { CanvasDraft } from "./draft";
+import type { WorkspaceDraft } from "./draft";
+
+export interface ArtifactSelection extends PresentedArtifact {
+  conversationId?: string;
+}
 
 export const matchesSuggestion = (
   artifact: AutomationChanges,
-  draft: CanvasDraft | null
+  draft: WorkspaceDraft | null
 ): draft is AutomationDraft =>
   isAutomationDraft(draft) &&
   artifact.base.mode === draft.mode &&
@@ -46,17 +50,15 @@ export const applySuggestion = (
   };
 };
 
-const presentation = (artifact: Artifact) =>
-  artifact.kind === "hearth.automation_changes"
-    ? automationPresentation(artifact)
-    : artifact;
-
-// An explicit selection can switch draft kinds. References load separately.
+// An explicit selection can switch draft kinds.
 export const selectedArtifactDraft = (
   item: PresentedArtifact,
-  draft: CanvasDraft | null
+  draft: WorkspaceDraft | null
 ) => {
-  const artifact = presentation(item.artifact);
+  const artifact =
+    item.artifact.kind === "hearth.automation_changes"
+      ? automationPresentation(item.artifact)
+      : item.artifact;
   if (artifact.kind === "hearth.automation" && artifact.mode !== "reference") {
     const next = fromAutomationArtifact(
       artifact,
@@ -72,7 +74,7 @@ export const selectedArtifactDraft = (
 // Whole proposals only replace a matching target.
 export const streamedArtifactDraft = (
   item: PresentedArtifact,
-  draft: CanvasDraft | null
+  draft: WorkspaceDraft | null
 ) => {
   const { artifact } = item;
   if (artifact.kind === "hearth.automation") {

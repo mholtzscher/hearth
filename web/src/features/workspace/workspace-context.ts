@@ -10,7 +10,8 @@ import type {
 import type { PresentedArtifact } from "../conversation/runtime";
 import type { Draft, draftContext } from "../dashboards/draft";
 import type { ViewDefinition } from "../views/catalog";
-import type { CanvasDraft, automationDraftContext } from "./draft";
+import type { ArtifactSelection } from "./artifact-selection";
+import type { automationDraftContext } from "./draft";
 
 interface WorkspaceValue {
   draft: Draft | null;
@@ -20,10 +21,9 @@ interface WorkspaceValue {
   unsaved: boolean;
   canSave: boolean;
   automationIssues: DocumentIssue[];
-  canvasDraft: CanvasDraft | null;
   automationDraft: AutomationDraft | null;
   automationContext: ReturnType<typeof automationDraftContext> | undefined;
-  newAutomation: (destination?: "household" | "development") => void;
+  newAutomation: () => void;
   selectAutomation: (automation: Automation, onSelected?: () => void) => void;
   handleFocusTarget: (focus?: string) => void;
   decisions: Record<string, string>;
@@ -33,7 +33,7 @@ interface WorkspaceValue {
   setEditorValid: (valid: boolean) => void;
   editorEpoch: number;
   selectArtifact: (
-    artifact: PresentedArtifact,
+    artifact: ArtifactSelection,
     onSelected?: () => void,
     transition?: (action: () => void) => void
   ) => void;
@@ -45,7 +45,10 @@ interface WorkspaceValue {
   edit: (definition: ViewDefinition) => void;
   save: (
     asNew?: boolean,
-    creation?: { chatOpen: boolean; onSaved: (id: string) => void }
+    creation?: {
+      chatOpen: boolean;
+      onSaved: (id: string, artifacts: string[]) => void;
+    }
   ) => Promise<boolean>;
   reload: () => Promise<void>;
   discard: () => Promise<void>;

@@ -855,7 +855,7 @@ const FlowCanvas = ({
                 className="from-background pointer-events-none absolute inset-x-0 bottom-0 flex h-24 items-end justify-center bg-gradient-to-t to-transparent pb-3"
               >
                 <span className="text-caption text-muted-foreground">
-                  Drag to see more, or open in canvas
+                  Drag to see more, or open in Automations
                 </span>
               </div>
             )}
@@ -969,7 +969,7 @@ const useDrawnFlow = (
 
 /**
  * An Automation drawn on a React Flow canvas: read in a conversation, viewed
- * and edited in the workspace canvas, and with a selected Run drawn on it on
+ * and edited or shown with a selected Run on
  * the Automation page. Every edit goes through the definition, so an invalid
  * change is refused with the reason and the drawing stays as it was.
  */

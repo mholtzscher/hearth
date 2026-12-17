@@ -97,7 +97,9 @@ const AgentPage = () => {
   useEffect(
     () =>
       session.subscribeArtifacts((item, expectedVersion) => {
-        receiveArtifact(item, expectedVersion);
+        if (item.artifact.kind === "hearth.view") {
+          receiveArtifact(item, expectedVersion);
+        }
       }),
     [session, receiveArtifact]
   );
@@ -116,7 +118,7 @@ const AgentPage = () => {
     }
     await session.send(text, {
       answer,
-      context: workspace.automationContext ?? workspace.context,
+      context: workspace.context,
       draftVersion: workspace.draftVersion,
       onCreated: (createdId) => {
         if (visibleSession.current === session) {
@@ -127,7 +129,7 @@ const AgentPage = () => {
       },
     });
   };
-  const draft = workspace.canvasDraft;
+  const { draft } = workspace;
   const [traveled, setTraveled] = useState<string | null>(null);
   const shareSelection = (artifactId: string) => (action: () => void) => {
     if (!canTravel()) {
@@ -144,20 +146,16 @@ const AgentPage = () => {
     requestAnimationFrame(() => canvas.current?.focus());
   };
   const select = (item: PresentedArtifact) => {
-    if (
-      draft?.origin_artifact_id === item.artifact.artifact_id ||
-      workspace.automationDraft?.appliedSuggestions?.includes(
-        item.artifact.artifact_id
-      )
-    ) {
+    const { artifact } = item;
+    if (artifact.kind !== "hearth.view") {
+      workspace.selectArtifact({ ...item, conversationId: id });
+    } else if (draft?.origin_artifact_id === artifact.artifact_id) {
       showCanvas();
     } else {
       workspace.selectArtifact(
         item,
         showCanvas,
-        item.artifact.kind === "hearth.view"
-          ? shareSelection(item.artifact.artifact_id)
-          : undefined
+        shareSelection(artifact.artifact_id)
       );
     }
   };

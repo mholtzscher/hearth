@@ -109,9 +109,7 @@ export const appRoutes: RouteObject[] = [
               },
               {
                 path: "development/automations/new",
-                lazy: lazyPage(
-                  () => import("./pages/automation-draft-page.tsx")
-                ),
+                element: <Navigate to="/automations/new" replace />,
               },
               {
                 path: "development/automations/:automationId",

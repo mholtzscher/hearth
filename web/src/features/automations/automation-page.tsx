@@ -40,14 +40,14 @@ import { PageHeader } from "../../components/page-header";
 import { SegmentedControl } from "../../components/segmented-control";
 import { cn } from "../../lib/utils";
 import { useOptionalConversations } from "../conversation/conversations-provider";
-import {
-  AutomationDraftEditor,
-  useAutomationDraftState,
-} from "../workspace/automation-canvas";
 import { usePhoneBarSlot } from "../workspace/phone-bar-slot";
 import { useOptionalWorkspace } from "../workspace/workspace";
 import { AutomationChat } from "./automation-chat";
 import type { PanelQuestion } from "./automation-chat";
+import {
+  AutomationDraftEditor,
+  useAutomationDraftState,
+} from "./automation-draft-editor";
 import {
   AutomationEditHeader,
   AutomationViewHeader,
@@ -277,10 +277,12 @@ const LoadingPage = () => (
 
 const useChatPanel = (closeHistory?: () => void) => {
   const { state } = useLocation();
+  const [params, setParams] = useSearchParams();
+  const source = params.get("conversation");
   const [visible, setVisible] = useState<boolean | undefined>(
-    state?.chatOpen || undefined
+    !!source || state?.chatOpen || undefined
   );
-  const [conversation, setConversation] = useState<string | null>(null);
+  const [conversation, setConversation] = useState<string | null>(source);
   const conversations = useOptionalConversations();
   const [question, setQuestion] = useState<PanelQuestion | null>(null);
   const phone = usePhoneLayout();
@@ -301,9 +303,9 @@ const useChatPanel = (closeHistory?: () => void) => {
   return {
     creation: {
       chatOpen: !!visible,
-      onSaved: (id: string) => {
+      onSaved: (id: string, artifacts: string[]) => {
         if (conversation) {
-          conversations?.associateAutomation(conversation, id);
+          conversations?.associateAutomation(conversation, id, artifacts);
         }
       },
     },
@@ -342,7 +344,15 @@ const useChatPanel = (closeHistory?: () => void) => {
       visible !== undefined && (
         <div className={cn("min-h-0 min-w-0", !visible && "hidden")}>
           <AutomationChat
+            initialConversation={source}
             onConversation={setConversation}
+            onNew={() => {
+              if (source) {
+                const next = new URLSearchParams(params);
+                next.delete("conversation");
+                setParams(next, { replace: true });
+              }
+            }}
             automation={automation}
             visible={visible}
             editing={editing}
@@ -793,8 +803,6 @@ const AutomationPageContent = ({
       {editing ? (
         <AutomationDraftEditor
           settingsHost={settings}
-          editor
-          headingLevel={2}
           className={canvasHeight}
         />
       ) : (
@@ -898,7 +906,7 @@ const NewAutomationPage = () => {
     }
     initialized.current = true;
     if (!creating) {
-      workspace.newAutomation("household");
+      workspace.newAutomation();
     }
   }, [workspace, creating]);
   if (!creating) {
@@ -916,8 +924,6 @@ const NewAutomationPage = () => {
         >
           <AutomationDraftEditor
             settingsHost={settings}
-            editor
-            headingLevel={2}
             className={canvasHeight}
           />
         </div>

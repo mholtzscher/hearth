@@ -753,7 +753,7 @@ focus border, and a violet caret.
 - Send is orange when enabled and sits in its own row below the text, so it
   never floats between lines. The selected view and any editor note share that
   row, to the left of Send.
-- The selected view or Automation is a chip on the composer's 8px inset,
+- The selected view is a chip on the composer's 8px inset,
   mirroring Send: a 1px violet border, its icon on the text's edge, and a name
   truncated to one line. The name shows the canvas, on phones by switching to
   the Canvas tab. Its close button closes the view like the canvas's own Close,
@@ -781,18 +781,19 @@ conversation shows its history without motion.
 - Open in canvas moves the view's cards together into the canvas, and the inline
   header becomes the compact Showing in canvas preview (Travel). Closing
   reverses it. Phones switch screens without motion.
-- An Automation Hearth shows draws as the [Automation flow](#automation-flow)'s
-  read-only preview under its header. Open in canvas opens it in the workspace
-  canvas, whose Edit switches the flow to editing. A proposal for a new
-  Automation also offers **Open in editor** to take that draft to `/automations/new`.
+- An Automation card opens its household page with **Open**. A saved reference
+  shows the current definition. A replacement opens an unsaved draft; suggested
+  changes apply to the current matching draft. A new proposal opens as a draft
+  at `/automations/new`. Full-page conversations never send or edit an
+  Automation draft. Only the docked Hearth panel includes it in messages.
 - Copy changes to Copied with Confirm.
 
 ### Automation flow
 
 The Automation flow draws one Automation on a pannable, zoomable canvas
 (React Flow) everywhere an Automation appears in the household dashboard: a
-read-only preview in a conversation, view and edit modes in the workspace
-canvas, and view mode with a selected Run on the Automation page. Its region is
+read-only preview in a conversation, and view (optionally with a selected Run)
+and edit modes on the Automation page. Its region is
 named by the Automation's heading; the preview keeps the heading for assistive
 technology only.
 
@@ -846,7 +847,7 @@ Pressing a card opens its exact configuration in a panel.
   opens or closes.
 - **The preview** in a conversation never captures the page's wheel or pinch;
   it grows to fit the plan up to 480px, and a taller plan fades out at the
-  bottom with "Drag to see more, or open in canvas". It renders only once it
+  bottom with "Drag to see more, or open in Automations". It renders only once it
   comes near the screen.
 
 Editing changes the definition, never the drawing; every change is validated,
@@ -1005,7 +1006,7 @@ and either History or Hearth opens beside it on request.
   starts fresh on the first send. A link opens the full conversation. Phones use
   **Chat / Editor** in the top bar so the flow keeps its height.
 - Sending from the Hearth panel opens the editor in place and includes the
-  current draft and selection automatically. Opening a suggestion shows the
+  current draft and selection automatically. **Open** shows the
   draft, switching to Editor on phones.
   Suggestions edit the draft immediately. Only the person pressing **Save** saves it.
 - Save problems appear above the flow. A diagnostic can focus its Step; a
@@ -1018,13 +1019,14 @@ and either History or Hearth opens beside it on request.
   icon buttons for **Run now** and **Ask Hearth**, each named by its
   label and title, and **⋯**. The ⋯ menu holds the less frequent actions: the
   Automatic Runs switch and **Remove…**.
+- **Open in Automations** links from the read-only Development definition to
+  this page. The Development library sends **New Automation** to `/automations/new`.
 - **Edit** edits in place. The header turns to "Editing · unsaved changes" in
   violet, and its actions include **Automation settings** for the name and
   Automatic Runs, Ask Hearth, Cancel, and a primary **Save**, with
   Save as a new Automation behind ⋯. The flow shows its fixed top-left edit
-  toolbar (Undo, Redo, JSON, Add Trigger) without the workspace canvas's own
-  header. Save leaves editing once it lands and the page rereads the new
-  revision; Cancel asks first when there are changes.
+  toolbar (Undo, Redo, JSON, Add Trigger). Save leaves editing once it lands and
+  the page rereads the new revision; Cancel asks first when there are changes.
 - **Run now** creates exactly one Run and selects it, so it draws as it goes. A
   Run Core refused says why in household words ("It's already running, so no
   new Run started."); an Only if check that said no selects the Skip it

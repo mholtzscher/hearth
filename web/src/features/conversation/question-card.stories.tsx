@@ -116,7 +116,6 @@ const meta = {
       prompt: { current: null },
       onSend: fn(),
       sendBlocked: false,
-      automationName: undefined,
       viewTitle: undefined,
       onShow: fn(),
       onCloseDraft: fn(),

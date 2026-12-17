@@ -39,7 +39,6 @@ const action = "max-w-full";
 
 interface Props {
   document: AutomationDocument;
-  onEdit?: () => void;
   children?: ReactNode;
   automationId?: string;
   compact?: boolean;
@@ -298,7 +297,6 @@ const ChildPreview = ({
 
 export const AutomationCard = ({
   document,
-  onEdit,
   children,
   automationId,
   compact = false,
@@ -334,16 +332,6 @@ export const AutomationCard = ({
                   : "Automatic Runs disabled"}
               </p>
             </div>
-            {onEdit && (
-              <Button
-                size="touch"
-                variant="outline"
-                className={action}
-                onClick={onEdit}
-              >
-                Edit Automation
-              </Button>
-            )}
           </header>
           <CardContent
             document={valid}

@@ -24,7 +24,7 @@ import type { Draft } from "../dashboards/draft";
 import type { ViewDefinition } from "../views/catalog";
 import { readDefinition } from "../views/catalog/compatibility";
 import { isAutomationDraft } from "./draft";
-import type { CanvasDraft } from "./draft";
+import type { WorkspaceDraft } from "./draft";
 
 const saveAutomationDraft = (draft: AutomationDraft, asNew: boolean) => {
   if (!asNew && draft.mode === "replace") {
@@ -66,7 +66,7 @@ const saveDashboardDraft = (
 
 const saveErrorMessage = (
   error_: unknown,
-  draft: CanvasDraft,
+  draft: WorkspaceDraft,
   dispatched: boolean
 ) => {
   const noun = isAutomationDraft(draft) ? "Automation" : "dashboard";
@@ -103,10 +103,10 @@ export const useDraftPersistence = ({
 }: {
   openDashboard: (id: string) => Promise<void>;
   draftBackend: RefObject<string>;
-  draft: CanvasDraft | null;
-  setDraft: (draft: CanvasDraft | null) => void;
+  draft: WorkspaceDraft | null;
+  setDraft: (draft: WorkspaceDraft | null) => void;
   invalidateTurn: () => void;
-  replaceDraft: (draft: CanvasDraft | null) => void;
+  replaceDraft: (draft: WorkspaceDraft | null) => void;
   setDiagnostics: (issues: AutomationSaveDiagnostic[]) => void;
   setError: (message: string) => void;
 }) => {

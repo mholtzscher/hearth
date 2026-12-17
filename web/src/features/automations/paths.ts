@@ -16,9 +16,6 @@ export const automationPath = (id: string, historyId?: string): string =>
 /** The Development list of Automations. */
 export const developmentAutomationsPath = "/development/automations";
 
-/** The Development page for a new draft. */
-export const developmentNewAutomationPath = "/development/automations/new";
-
 /** An Automation's Development page, optionally with one retained entry selected. */
 export const developmentAutomationPath = (
   id: string,

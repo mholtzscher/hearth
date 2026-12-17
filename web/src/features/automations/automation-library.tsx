@@ -248,7 +248,7 @@ const ConnectedLibrary = () => {
           <Button
             variant="outline"
             size="touch"
-            onClick={() => workspace.newAutomation("household")}
+            onClick={() => workspace.newAutomation()}
           >
             New Automation
           </Button>

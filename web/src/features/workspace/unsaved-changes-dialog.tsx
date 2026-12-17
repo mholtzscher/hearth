@@ -18,7 +18,7 @@ export const UnsavedChangesDialog = ({
 }) => {
   const {
     automationDraft,
-    canvasDraft: draft,
+    draft,
     canSave,
     diagnostics,
     editorValid,
@@ -57,7 +57,7 @@ export const UnsavedChangesDialog = ({
         >
           Discard
         </Button>
-        {error && draft?.base && (
+        {error && (draft?.base || automationDraft?.base) && (
           <>
             <Button
               variant="outline"

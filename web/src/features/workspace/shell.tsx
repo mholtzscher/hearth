@@ -128,7 +128,7 @@ export const HouseholdShell = () => {
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   const title = useSectionTitle();
   const home = location.pathname === "/" || !!conversationId;
-  const nav = useNavMode(home && !!workspace.canvasDraft);
+  const nav = useNavMode(home && !!workspace.draft);
   const routeKey = `${location.pathname}:${nav}`;
   const [lastRouteKey, setLastRouteKey] = useState(routeKey);
   if (lastRouteKey !== routeKey) {
@@ -137,10 +137,19 @@ export const HouseholdShell = () => {
   }
   const newConversation = () => {
     setDrawerOpen(false);
-    workspace.startFresh(() => {
+    const open = () => {
       startNew();
       workspace.navigateRetainingDraft("/");
-    });
+    };
+    if (
+      workspace.automationDraft &&
+      workspace.editorValid &&
+      !workspace.saving
+    ) {
+      open();
+    } else {
+      workspace.startFresh(open);
+    }
   };
   const closeDrawer = () => setDrawerOpen(false);
   const sidebar = (

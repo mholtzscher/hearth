@@ -1,14 +1,20 @@
 import type { Meta } from "@storybook/react-vite";
 import { http, HttpResponse } from "msw";
-import { expect, waitFor, within } from "storybook/test";
+import { expect, within } from "storybook/test";
 
 import { applicationMeta } from "../../.storybook/application";
 import type {
   ApplicationContext,
   ApplicationStory,
 } from "../../.storybook/application";
-import { conversationPath } from "../../.storybook/application-fixtures";
-import { automationId } from "../../.storybook/automation-fixtures";
+import {
+  automationArtifacts,
+  conversationId,
+  conversationPath,
+} from "../../.storybook/application-fixtures";
+import { automation, automationId } from "../../.storybook/automation-fixtures";
+import { fixtureNow } from "../../.storybook/fixtures";
+import { expectNoHorizontalOverflow } from "../../.storybook/play";
 import App from "../app";
 
 const meta = {
@@ -24,65 +30,27 @@ const meta = {
 } satisfies Meta<typeof App>;
 export default meta;
 
-const openSavedAutomationEditor = async ({
-  canvas,
-  userEvent,
-}: ApplicationContext) => {
-  await userEvent.click(
-    await canvas.findByRole("link", { name: "Development" })
-  );
-  const development = within(
-    await canvas.findByRole("navigation", { name: "Hearth Debug" })
-  );
-  await userEvent.click(
-    await development.findByRole("link", { name: "Automations" })
-  );
-  await userEvent.click(
-    await canvas.findByRole("link", { name: "Open Hallway light at dusk" })
-  );
-  await userEvent.click(
-    await canvas.findByRole("button", { name: "Edit Automation" })
-  );
-  return within(
-    await canvas.findByRole("region", { name: "Automation canvas" })
-  );
-};
-
-const openAutomationPreview = async (
-  { canvas, userEvent }: ApplicationContext,
+const openAutomation = async (
+  { canvas, loaded, userEvent }: ApplicationContext,
   name: string,
-  status: "· Saved" | "· Unsaved changes"
+  path: string,
+  action = "Review and save"
 ) => {
-  const log = within(await canvas.findByRole("log"));
+  await userEvent.click(await canvas.findByRole("button", { name: action }));
   await expect(
-    await log.findByRole("heading", { name, level: 4 })
+    await canvas.findByRole("heading", { name, level: 1 })
   ).toBeVisible();
-  await userEvent.click(log.getByRole("button", { name: "Open in canvas" }));
+  await expect(loaded.router.state.location.pathname).toBe(path);
+  await expect(loaded.router.state.location.search).toBe(
+    `?conversation=${conversationId}`
+  );
   await expect(
-    await log.findByRole("button", { name: "Showing in canvas" })
-  ).toBeVisible();
-  const automationCanvas = await canvas.findByRole("region", {
-    name: "Automation canvas",
-  });
-  await waitFor(() => expect(automationCanvas).toBeVisible());
-  const editor = within(automationCanvas);
+    await canvas.findByRole("link", { name: "Open conversation full-page" })
+  ).toHaveAttribute("href", conversationPath);
   await expect(
-    await editor.findByRole("heading", { name, level: 2 })
+    await canvas.findByText("Here is the hallway Automation.")
   ).toBeVisible();
-  await expect(editor.getByText(status)).toBeVisible();
-};
-
-export const AutomationShowingInCanvas: ApplicationStory = {
-  parameters: {
-    appPath: conversationPath,
-    applicationScenario: { messages: "automation-create" },
-  },
-  play: (context) =>
-    openAutomationPreview(
-      context,
-      "Hallway light at dusk",
-      "· Unsaved changes"
-    ),
+  await expect(canvas.queryByRole("button", { name: action })).toBeNull();
 };
 
 export const OpenCreateInEditor: ApplicationStory = {
@@ -90,153 +58,190 @@ export const OpenCreateInEditor: ApplicationStory = {
     appPath: conversationPath,
     applicationScenario: { messages: "automation-create" },
   },
-  play: async ({ canvas, loaded, userEvent }) => {
-    await userEvent.click(
-      await canvas.findByRole("button", { name: "Open in editor" })
-    );
+  play: async (context) => {
+    await openAutomation(context, "Hallway light at dusk", "/automations/new");
     await expect(
-      await canvas.findByRole("heading", {
-        name: "Hallway light at dusk",
-        level: 1,
-      })
-    ).toBeVisible();
-    await expect(loaded.router.state.location.pathname).toBe(
-      "/automations/new"
-    );
-    await expect(canvas.getByRole("button", { name: "Save" })).toBeEnabled();
+      context.canvas.getByRole("button", { name: "Save" })
+    ).toBeEnabled();
   },
 };
 
-export const ReplacementInCanvas: ApplicationStory = {
+/** A saved conversation tag alone does not identify a later proposal as saved. */
+export const AnotherCreateInConversation: ApplicationStory = {
+  parameters: OpenCreateInEditor.parameters,
+  beforeEach: () => {
+    const key = JSON.stringify(["hearth.automation", "", conversationId]);
+    const previous = localStorage.getItem(key);
+    localStorage.setItem(key, automationId);
+    return () => {
+      if (previous === null) {
+        localStorage.removeItem(key);
+      } else {
+        localStorage.setItem(key, previous);
+      }
+    };
+  },
+  play: async (context) => {
+    await expect(
+      await context.canvas.findByText("New Automation · not saved")
+    ).toBeVisible();
+    await openAutomation(context, "Hallway light at dusk", "/automations/new");
+  },
+};
+
+export const OpenOnPhone: ApplicationStory = {
+  globals: { viewport: { value: "phone", isRotated: false } },
+  parameters: {
+    appPath: conversationPath,
+    applicationScenario: { messages: "automation-create" },
+  },
+  play: async (context) => {
+    await openAutomation(context, "Hallway light at dusk", "/automations/new");
+    const { canvasElement } = context;
+    const body = within(canvasElement.ownerDocument.body);
+    await expect(
+      await body.findByRole("radio", { name: "Chat" })
+    ).toBeChecked();
+    await expectNoHorizontalOverflow(canvasElement);
+  },
+};
+
+const savedPath = `/automations/${automationId}`;
+const emptyHistory = ({ msw }: ApplicationContext) => {
+  msw.use(
+    http.get(`/v1/automations/${automationId}/history`, () =>
+      HttpResponse.json({ items: [], next_cursor: null })
+    )
+  );
+};
+
+export const OpenReplacement: ApplicationStory = {
   parameters: {
     appPath: conversationPath,
     applicationScenario: { messages: "automation-replace" },
   },
-  play: (context) =>
-    openAutomationPreview(
-      context,
-      "Hallway light before dinner",
-      "· Unsaved changes"
-    ),
+  beforeEach: emptyHistory,
+  play: async (context) => {
+    await openAutomation(context, "Hallway light before dinner", savedPath);
+    const { canvas, userEvent } = context;
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }));
+    await expect(
+      await canvas.findByRole("alertdialog", {
+        name: "Save 2 changes to Hallway light at dusk?",
+      })
+    ).toBeVisible();
+    await expect(
+      canvas.getByTitle("When · Every day at 6:00 PM to Every day at 5:00 PM")
+    ).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect(canvas.getByRole("button", { name: "Save" })).toHaveFocus();
+  },
 };
 
-export const SavedReferenceInCanvas: ApplicationStory = {
+export const OpenSavedReference: ApplicationStory = {
   parameters: {
     appPath: conversationPath,
     applicationScenario: { messages: "automation-reference" },
   },
-  play: (context) =>
-    openAutomationPreview(context, "Hallway light at dusk", "· Saved"),
+  beforeEach: emptyHistory,
+  play: async (context) => {
+    await openAutomation(context, "Hallway light at dusk", savedPath, "Open");
+    await expect(
+      context.canvas.getByRole("button", { name: "Edit" })
+    ).toBeVisible();
+  },
 };
 
-export const CloseUnchangedAutomationFromDetail: ApplicationStory = {
+export const ReloadConversation: ApplicationStory = {
   parameters: {
-    appPath: conversationPath,
-    applicationScenario: { messages: "automation-reference" },
+    appPath: `${savedPath}?conversation=${conversationId}`,
+    applicationScenario: { messages: "automation-replace" },
   },
-  beforeEach: ({ msw }) => {
-    msw.use(
-      http.get(`/v1/automations/${automationId}/history`, () =>
-        HttpResponse.json({ items: [], next_cursor: null })
+  beforeEach: (context) => {
+    emptyHistory(context);
+    context.msw.use(
+      http.get("/v1/agent/conversations", () =>
+        HttpResponse.json({
+          conversations: [
+            {
+              id: "newer",
+              created_at: fixtureNow,
+              preview: "Another discussion",
+              message_count: 2,
+              automation: {
+                automation_id: automationId,
+                name: "Hallway light at dusk",
+              },
+            },
+          ],
+        })
       )
     );
   },
-  play: async (context) => {
-    const editor = await openSavedAutomationEditor(context);
-    await context.userEvent.click(
-      editor.getByRole("button", { name: "Close Automation" })
-    );
+  play: async ({ canvas }) => {
     await expect(
-      await context.canvas.findByRole("button", { name: "Edit Automation" })
+      await canvas.findByText("Here is the hallway Automation.")
     ).toBeVisible();
     await expect(
-      context.canvas.queryByRole("region", { name: "Automation canvas" })
-    ).not.toBeInTheDocument();
+      canvas.getByRole("link", { name: "Open conversation full-page" })
+    ).toHaveAttribute("href", conversationPath);
+    await expect(canvas.getByRole("button", { name: "Edit" })).toBeVisible();
   },
 };
 
-const openAutomationName = async (
-  { userEvent }: ApplicationContext,
-  editor: ReturnType<typeof within>
-) => {
-  await userEvent.click(
-    await editor.findByRole("button", { name: "Automation settings" })
-  );
-  const name = await editor.findByRole(
-    "textbox",
-    { name: "Name" },
-    { timeout: 3000 }
-  );
-  await waitFor(() => expect(name).toBeVisible());
-  return name;
-};
-
-export const ReturnToEditing: ApplicationStory = {
-  parameters: CloseUnchangedAutomationFromDetail.parameters,
-  beforeEach: CloseUnchangedAutomationFromDetail.beforeEach,
-  play: async (context) => {
-    const editor = await openSavedAutomationEditor(context);
-    await openAutomationName(context, editor);
-    await context.userEvent.click(
-      editor.getByRole("button", { name: "Done editing" })
-    );
-    await context.userEvent.click(
-      await editor.findByRole("button", { name: "Edit" })
-    );
-    const settings = await editor.findByRole("button", {
-      name: "Automation settings",
-    });
-    await expect(settings).toHaveAttribute("aria-expanded", "false");
-    await expect(editor.queryByRole("textbox", { name: "Name" })).toBeNull();
-    await openAutomationName(context, editor);
-    await context.userEvent.click(
-      editor.getByRole("button", { name: "Close" })
-    );
-    await expect(settings).toHaveFocus();
-  },
-};
-
-export const DiscardAutomationFromDetail: ApplicationStory = {
+export const FirstSaveFromConversation: ApplicationStory = {
   parameters: {
     appPath: conversationPath,
-    applicationScenario: { messages: "automation-reference" },
+    applicationScenario: { messages: "automation-create" },
   },
-  beforeEach: ({ msw }) => {
-    msw.use(
-      http.get(`/v1/automations/${automationId}/history`, () =>
-        HttpResponse.json({ items: [], next_cursor: null })
+  beforeEach: (context) => {
+    emptyHistory(context);
+    const key = JSON.stringify(["hearth.automation", "", conversationId]);
+    const artifactKey = JSON.stringify([
+      "hearth.automation",
+      "",
+      conversationId,
+      automationArtifacts.create.artifact_id,
+    ]);
+    const previous = [key, artifactKey].map(
+      (k) => [k, localStorage.getItem(k)] as const
+    );
+    localStorage.removeItem(key);
+    localStorage.removeItem(artifactKey);
+    context.msw.use(
+      http.post("/v1/automations", () =>
+        HttpResponse.json(automation, { status: 201 })
       )
     );
+    return () => {
+      for (const [storageKey, value] of previous) {
+        if (value === null) {
+          localStorage.removeItem(storageKey);
+        } else {
+          localStorage.setItem(storageKey, value);
+        }
+      }
+    };
   },
   play: async (context) => {
-    const editor = await openSavedAutomationEditor(context);
-    const name = await openAutomationName(context, editor);
-    await context.userEvent.clear(name);
-    await context.userEvent.type(name, "Changed hallway");
-    await context.userEvent.click(
-      editor.getByRole("button", { name: "Close Automation" })
-    );
-    const body = within(context.canvasElement.ownerDocument.body);
-    const dialog = within(
-      await body.findByRole("alertdialog", { name: "Keep your changes?" })
-    );
-    await context.userEvent.click(
-      dialog.getByRole("button", { name: "Discard" })
+    const { canvas, userEvent } = context;
+    await openAutomation(context, "Hallway light at dusk", "/automations/new");
+    await userEvent.click(canvas.getByRole("button", { name: "Save" }));
+    await canvas.findByRole("button", { name: "Edit" });
+    await expect(context.loaded.router.state.location.search).toBe(
+      `?conversation=${conversationId}`
     );
     await expect(
-      await context.canvas.findByRole("button", { name: "Edit Automation" })
+      await canvas.findByText("Saved as Hallway light at dusk")
     ).toBeVisible();
+    await expect(canvas.queryByText("Unsaved draft")).toBeNull();
+    await userEvent.click(
+      canvas.getByRole("link", { name: "Open conversation full-page" })
+    );
+    await canvas.findByRole("button", { name: "Open" });
+    await openAutomation(context, "Hallway light at dusk", savedPath, "Open");
     await expect(
-      body.queryByRole("alertdialog", { name: "Keep your changes?" })
-    ).not.toBeInTheDocument();
-    await context.userEvent.click(
-      context.canvas.getByRole("button", { name: "Edit Automation" })
-    );
-    const reopened = within(
-      await context.canvas.findByRole("region", { name: "Automation canvas" })
-    );
-    await expect(await openAutomationName(context, reopened)).toHaveValue(
-      "Hallway light at dusk"
-    );
+      await canvas.findByRole("button", { name: "Edit" })
+    ).toBeVisible();
   },
 };

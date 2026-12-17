@@ -10,7 +10,7 @@ import { AutomationCard } from "../automation-card";
 import { describeAutomationSteps } from "../definition-tree";
 import { fromSavedAutomation } from "../document";
 import {
-  AutomationEnablementCard,
+  AutomationFactsCard,
   AutomationManualRunCard,
 } from "./automation-actions";
 import AutomationStepTree, {
@@ -40,14 +40,13 @@ const AutomationDefinitionSections = ({
       />
       {stepSummary.functionCount > 0 && (
         <p className="text-muted-foreground text-label">
-          Function Steps use the exact-JSON inspector in the stack builder.
-          Untouched arguments and contract fingerprints are preserved.
+          Function Steps use the exact-JSON inspector in Automations. Untouched
+          arguments and contract fingerprints are preserved.
         </p>
       )}
       {stepSummary.notificationCount > 0 && (
         <p className="text-muted-foreground text-label">
-          Notification Steps are editable in the stack builder. Enablement
-          changes preserve the complete definition.
+          Edit Notification Steps in Automations.
         </p>
       )}
       {definition.conditions && (
@@ -66,34 +65,18 @@ const AutomationDefinitionSections = ({
 
 export const AutomationDefinitionView = ({
   automation,
-  conflictNotice,
-  editing,
-  error,
   labels,
-  loading,
-  onEdit,
   onRun,
-  onToggle,
   runError,
   runStarting,
   startedRun,
-  toggleError,
-  toggling,
 }: {
   automation: Automation;
-  conflictNotice: string | null;
-  editing: boolean;
-  error: Error | null;
   labels: ReadonlyMap<string, string>;
-  loading: boolean;
-  onEdit?: () => void;
   onRun: () => void;
-  onToggle: (enabled: boolean) => void;
   runError: Error | null;
   runStarting: boolean;
   startedRun: AutomationRun | null;
-  toggleError: Error | null;
-  toggling: boolean;
 }) => {
   const { definition } = automation;
   const stepSummary = describeAutomationSteps(definition.steps);
@@ -107,29 +90,20 @@ export const AutomationDefinitionView = ({
 
   return (
     <>
-      {!editing && authoringDocument && (
+      {authoringDocument && (
         <AutomationCard
           document={authoringDocument}
           automationId={automation.id}
           entityLabels={labels}
           headingLevel={2}
-          onEdit={onEdit}
         />
       )}
       <div className="mt-3 grid gap-3 lg:grid-cols-2">
-        <AutomationEnablementCard
+        <AutomationFactsCard
           automation={automation}
-          conflictNotice={conflictNotice}
-          editing={editing}
-          error={error}
-          loading={loading}
-          onToggle={onToggle}
           stepSummary={stepSummary}
-          toggleError={toggleError}
-          toggling={toggling}
         />
         <AutomationManualRunCard
-          editing={editing}
           labels={labels}
           onRun={onRun}
           runError={runError}

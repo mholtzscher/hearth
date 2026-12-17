@@ -168,16 +168,6 @@ const detailRoutes = (overrides: AutomationRoute[] = []): AutomationRoute[] => [
     respond: () => ({ body: automationFixture() }),
   },
   {
-    method: "PUT",
-    path: DEFINITION_PATH,
-    respond: () => ({
-      body: automationFixture({
-        revision: AUTOMATION_REVISION + 1,
-        definition: { ...automationFixture().definition, enabled: false },
-      }),
-    }),
-  },
-  {
     method: "GET",
     path: HISTORY_PATH,
     respond: () => ({ body: { items: [] } }),
@@ -363,18 +353,14 @@ describe("Automation detail page", () => {
   });
 
   describe("Automation Function Steps", () => {
-    it("preserves literal Function argument numbers in display and the enablement PUT", async () => {
+    it("preserves literal Function argument numbers in display", async () => {
       const rawArguments = String.raw`{"large":9007199254740993,"decimal":0.123456789012345678901,"expr":"vendor data","nested":[1E+003,{"tiny":1e-999,"negative":-0,"text":"9007199254740993 \" [1e3] \u0031"}]}`;
       const def = `{"name":"Exact arguments","enabled":true,"triggers":[],"variables":{"n":-9223372036854775808},"variables_expr":{"origin":"trigger.kind"},"steps":[{"id":"exact","kind":"function","adapter_id":"example","function_key":"refresh","contract_fingerprint":"${FUNCTION_FINGERPRINT}","arguments":${rawArguments}},{"id":"set","kind":"set_variables","assignments":{"max":9223372036854775807},"assignments_expr":{"next":"vars.n + 1"}},{"id":"command","kind":"command","entity_id":"${ENTITY_ID}","operation":"set","parameters":{"n":9007199254740993}},{"id":"notify","kind":"notification","destination_id":"ndst_static","title":"hello","message_expr":"string(vars.n)"},{"id":"delay","kind":"delay","duration_ms":1001}]}`;
       const wire = `{"id":"${AUTOMATION_ID}","revision":3,"created_at":"2026-10-23T10:00:00Z","updated_at":"2026-10-23T10:00:00Z","definition":${def}}`;
-      const puts: string[] = [];
       const requests = installAutomationFetch(detailRoutes());
       const serve = globalThis.fetch;
       vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
         if (String(input) === DEFINITION_PATH) {
-          if (init?.method === "PUT") {
-            puts.push(String(init.body));
-          }
           return new Response(wire, {
             headers: { "content-type": "application/json" },
           });
@@ -383,13 +369,6 @@ describe("Automation detail page", () => {
       });
       renderDetailPage();
       const args = await screen.findByLabelText("Arguments for exact");
-      // Check the outgoing wire before the display assertion so the original
-      // data-corrupting PUT (not only its rounded display) is a regression failure.
-      fireEvent.click(screen.getByRole("switch", { name: "Enabled" }));
-      await waitFor(() => expect(puts).toHaveLength(1));
-      expect(puts[0]).toBe(
-        `{"expected_revision":3,"definition":${def.replace('"enabled":true', '"enabled":false')}}`
-      );
       for (const literal of [
         '"large": 9007199254740993',
         '"decimal": 0.123456789012345678901',
@@ -402,7 +381,7 @@ describe("Automation detail page", () => {
       expect(requests.map((request) => request.path)).toContain(HISTORY_PATH);
     });
 
-    it("shows every defined arm, fingerprint and opaque arguments without discovery, and preserves them on enablement changes", async () => {
+    it("shows every defined arm, fingerprint and opaque arguments without discovery", async () => {
       const definition = functionDefinition();
       const requests = installAutomationFetch(
         detailRoutes([
@@ -434,7 +413,7 @@ describe("Automation detail page", () => {
       expect(
         screen.getByText(/Function Steps use the exact-JSON inspector/u)
           .textContent
-      ).toContain("stack builder");
+      ).toContain("Automations");
       expect({
         functions:
           screen.getByText("Functions").nextElementSibling?.textContent,
@@ -446,16 +425,6 @@ describe("Automation detail page", () => {
         ["GET", DEFINITION_PATH],
         ["GET", HISTORY_PATH],
       ]);
-      fireEvent.click(screen.getByRole("switch", { name: "Enabled" }));
-      await waitFor(() =>
-        expect(requestsFor(requests, "PUT", DEFINITION_PATH)).toHaveLength(1)
-      );
-      expect(
-        requestsFor(requests, "PUT", DEFINITION_PATH)[0].body
-      ).toStrictEqual({
-        expected_revision: AUTOMATION_REVISION,
-        definition: { ...definition, enabled: false },
-      });
     });
 
     const started_at = "2026-10-23T10:00:00Z";
@@ -718,7 +687,7 @@ describe("Automation detail page", () => {
     });
   });
 
-  it("renders nested notification definitions read-only and preserves them in enablement replacements", async () => {
+  it("renders nested notification definitions read-only", async () => {
     const definition = branchingDefinitionFixture();
     definition.steps.push({
       id: "notify-route",
@@ -758,20 +727,16 @@ describe("Automation detail page", () => {
     expect(
       screen.getByRole("link", { name: "ndst_household" }).getAttribute("href")
     ).toBe("/notification-destinations/ndst_household");
+    expect({
+      input: screen.queryByRole("textbox"),
+      toggle: screen.queryByRole("switch"),
+    }).toStrictEqual({ input: null, toggle: null });
     expect(
-      screen.getByText(/Notification Steps are editable in the stack builder/u)
-    ).not.toBeNull();
-    expect(screen.queryByRole("textbox")).toBeNull();
-    fireEvent.click(screen.getByRole("switch", { name: "Enabled" }));
-    await waitFor(() =>
-      expect(requestsFor(requests, "PUT", DEFINITION_PATH)).toHaveLength(1)
-    );
-    expect(requestsFor(requests, "PUT", DEFINITION_PATH)[0].body).toStrictEqual(
-      {
-        expected_revision: AUTOMATION_REVISION,
-        definition: { ...definition, enabled: !definition.enabled },
-      }
-    );
+      screen
+        .getByRole("link", { name: "Open in Automations" })
+        .getAttribute("href")
+    ).toBe(`/automations/${AUTOMATION_ID}`);
+    expect(requests.every(({ method }) => method === "GET")).toBeTruthy();
   });
 
   it("shows initialization and data Steps in the unified timeline without calling provider success a failure", async () => {
@@ -1326,7 +1291,7 @@ describe("Automation detail page", () => {
   });
 
   describe("reusable Automation history", () => {
-    it("shows triggerless targets and preserves invocation when toggling enablement", async () => {
+    it("shows triggerless targets", async () => {
       const definition = subAutomationDefinition();
       const requests = installAutomationFetch(
         detailRoutes([
@@ -1353,16 +1318,6 @@ describe("Automation detail page", () => {
         HISTORY_PATH,
         `/v1/automations/${SECOND_AUTOMATION_ID}`,
       ]);
-      fireEvent.click(screen.getByRole("switch", { name: "Enabled" }));
-      await waitFor(() =>
-        expect(requestsFor(requests, "PUT", DEFINITION_PATH)).toHaveLength(1)
-      );
-      expect(
-        requestsFor(requests, "PUT", DEFINITION_PATH)[0].body
-      ).toStrictEqual({
-        expected_revision: AUTOMATION_REVISION,
-        definition: { ...definition, enabled: false },
-      });
     });
 
     it("opens a linked child Run outside the current history page and links back to its parent", async () => {
@@ -1572,7 +1527,7 @@ describe("Automation detail page", () => {
   });
 
   describe("AutomationDetailPage manual Run", () => {
-    it("completes manual Run and enablement actions after StrictMode effect replay", async () => {
+    it("completes manual Run after StrictMode effect replay", async () => {
       const requests = installAutomationFetch(
         detailRoutes([
           {
@@ -1586,13 +1541,6 @@ describe("Automation detail page", () => {
       fireEvent.click(await screen.findByRole("button", { name: "Run now" }));
       await expect(screen.findByText("Step executions")).resolves.toBeTruthy();
       expect(requestsFor(requests, "POST", RUNS_PATH)).toHaveLength(1);
-      const toggle = screen.getByRole("switch");
-      await waitFor(() => expect(toggle).not.toHaveProperty("disabled", true));
-      fireEvent.click(toggle);
-      await waitFor(() =>
-        expect(requestsFor(requests, "PUT", DEFINITION_PATH)).toHaveLength(1)
-      );
-      await waitFor(() => expect(toggle).not.toHaveProperty("disabled", true));
     });
 
     it("starts exactly one Run, shows its outcome, and restarts history", async () => {
@@ -1757,274 +1705,6 @@ describe("Automation detail page", () => {
       // Non-idempotent: an ambiguous or rejected attempt is never repeated.
       expect(requestsFor(requests, "POST", RUNS_PATH)).toHaveLength(1);
       expect(screen.queryByText("Step executions")).toBeNull();
-    });
-  });
-
-  describe("AutomationDetailPage enablement", () => {
-    it("preserves nested delay nodes exactly in enablement replacement", async () => {
-      const definition = delayDefinitionFixture();
-      const requests = installAutomationFetch(
-        detailRoutes([
-          {
-            method: "GET",
-            path: DEFINITION_PATH,
-            respond: () => ({ body: automationFixture({ definition }) }),
-          },
-        ])
-      );
-      renderDetailPage();
-      fireEvent.click(await screen.findByRole("switch"));
-      await waitFor(() =>
-        expect(requestsFor(requests, "PUT", DEFINITION_PATH)).toHaveLength(1)
-      );
-      expect(
-        requestsFor(requests, "PUT", DEFINITION_PATH)[0].body
-      ).toStrictEqual({
-        expected_revision: AUTOMATION_REVISION,
-        definition: { ...definition, enabled: false },
-      });
-    });
-
-    it("replaces the definition with its expected revision when toggled", async () => {
-      const requests = installAutomationFetch(detailRoutes());
-      renderDetailPage();
-
-      fireEvent.click(await screen.findByRole("switch"));
-
-      await waitFor(() =>
-        expect(requestsFor(requests, "PUT", DEFINITION_PATH)).toHaveLength(1)
-      );
-      const [put] = requestsFor(requests, "PUT", DEFINITION_PATH);
-      expect(put.body).toStrictEqual({
-        expected_revision: AUTOMATION_REVISION,
-        definition: { ...automationFixture().definition, enabled: false },
-      });
-      const toggle = screen.getByRole("switch");
-      await waitFor(() =>
-        expect(toggle.getAttribute("aria-checked")).toBe("false")
-      );
-      fireEvent.click(toggle);
-      await waitFor(() =>
-        expect(
-          requestsFor(requests, "PUT", DEFINITION_PATH)[1]?.body
-        ).toMatchObject({ expected_revision: AUTOMATION_REVISION + 1 })
-      );
-      expect(requestsFor(requests, "GET", DEFINITION_PATH)).toHaveLength(1);
-    });
-
-    it("keeps stale detail visible but disables enablement until a retry succeeds", async () => {
-      let reads = 0;
-      installAutomationFetch(
-        detailRoutes([
-          {
-            method: "GET",
-            path: DEFINITION_PATH,
-            respond: () => {
-              reads += 1;
-              return reads === 2
-                ? problemResponse(503, "unavailable", "Unavailable")
-                : { body: automationFixture() };
-            },
-          },
-        ])
-      );
-      renderDetailPage();
-      const toggle = await screen.findByRole("switch");
-      const refresh = screen.getByRole("button", { name: "Refresh" });
-      fireEvent.click(refresh);
-      await screen.findByText(/Automation not refreshed/u);
-      expect(toggle.hasAttribute("disabled")).toBeTruthy();
-      fireEvent.click(refresh);
-      await waitFor(() => expect(toggle.hasAttribute("disabled")).toBeFalsy());
-      expect(screen.queryByText(/Automation not refreshed/u)).toBeNull();
-      expect(reads).toBe(3);
-    });
-
-    it.each(["network", "malformed success"])(
-      "requires a status check after an uncertain enablement change (%s)",
-      async (failure) => {
-        const requests = installAutomationFetch(
-          detailRoutes([
-            {
-              method: "PUT",
-              path: DEFINITION_PATH,
-              respond: () => {
-                if (failure === "network") {
-                  throw new TypeError("Private transport details");
-                }
-                return { body: { id: AUTOMATION_ID } };
-              },
-            },
-          ])
-        );
-        renderDetailPage();
-        const toggle = await screen.findByRole("switch");
-        fireEvent.click(toggle);
-        const alert = await screen.findByRole("alert");
-        expect(alert.textContent).toContain(
-          "couldn't confirm the enablement change. Refresh"
-        );
-        expect(alert.textContent).not.toContain("Private transport details");
-        expect(toggle.hasAttribute("disabled")).toBeTruthy();
-        fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-        await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-        expect(requestsFor(requests, "PUT", DEFINITION_PATH)).toHaveLength(1);
-      }
-    );
-
-    it("does not claim a conflict reload succeeded when the read failed", async () => {
-      let reads = 0;
-      installAutomationFetch(
-        detailRoutes([
-          {
-            method: "PUT",
-            path: DEFINITION_PATH,
-            respond: () =>
-              problemResponse(409, "revision_conflict", "Revision conflict"),
-          },
-          {
-            method: "GET",
-            path: DEFINITION_PATH,
-            respond: () => {
-              reads += 1;
-              return reads === 1
-                ? { body: automationFixture() }
-                : problemResponse(503, "unavailable", "Unavailable");
-            },
-          },
-        ])
-      );
-      renderDetailPage();
-      const toggle = await screen.findByRole("switch");
-      fireEvent.click(toggle);
-      await screen.findByText(/Automation not refreshed/u);
-      expect(screen.getByText(/Revision conflict/u).textContent).not.toContain(
-        "was reloaded"
-      );
-      expect(toggle.hasAttribute("disabled")).toBeTruthy();
-    });
-
-    it("reports a revision conflict and reloads instead of overwriting", async () => {
-      let definitionReads = 0;
-      const requests = installAutomationFetch(
-        detailRoutes([
-          {
-            method: "PUT",
-            path: DEFINITION_PATH,
-            respond: () =>
-              problemResponse(
-                409,
-                "revision_conflict",
-                "automation revision conflict"
-              ),
-          },
-          {
-            method: "GET",
-            path: DEFINITION_PATH,
-            respond: () => {
-              definitionReads += 1;
-              // Another writer bumped the revision before this click landed.
-              return {
-                body: automationFixture({
-                  revision: definitionReads === 1 ? 3 : 4,
-                }),
-              };
-            },
-          },
-        ])
-      );
-      renderDetailPage();
-
-      fireEvent.click(await screen.findByRole("switch"));
-
-      const notice = await screen.findByRole("alert");
-      expect(notice.textContent).toContain("Revision conflict");
-      expect(notice.textContent).toContain("not changed");
-      expect(
-        requestsFor(requests, "PUT", DEFINITION_PATH)[0].body
-      ).toStrictEqual({
-        expected_revision: 3,
-        definition: { ...automationFixture().definition, enabled: false },
-      });
-      // Reloaded, not overwritten: the current revision and enablement are shown.
-      await waitFor(() => expect(definitionReads).toBe(2));
-      expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe(
-        "true"
-      );
-    });
-
-    it("keeps the switch disabled through a pending conflict reload so no stale revision is resubmitted", async () => {
-      let definitionReads = 0;
-      const requests = installAutomationFetch(
-        detailRoutes([
-          {
-            method: "PUT",
-            path: DEFINITION_PATH,
-            respond: () =>
-              problemResponse(409, "revision_conflict", "Revision conflict"),
-          },
-          {
-            method: "GET",
-            path: DEFINITION_PATH,
-            respond: () => {
-              definitionReads += 1;
-              return {
-                body: automationFixture({
-                  revision:
-                    definitionReads === 1
-                      ? AUTOMATION_REVISION
-                      : AUTOMATION_REVISION + 1,
-                  definition: {
-                    ...automationFixture().definition,
-                    enabled: definitionReads === 1,
-                  },
-                }),
-              };
-            },
-          },
-        ])
-      );
-      // Gate the reload (the definition's second read) behind a promise the test
-      // releases, so the in-flight window is deterministic instead of timing-based.
-      const servedFetch = globalThis.fetch;
-      const reloadGate = Promise.withResolvers<undefined>();
-      let gatedReads = 0;
-      vi.stubGlobal(
-        "fetch",
-        async (input: RequestInfo | URL, init?: RequestInit) => {
-          const method = (init?.method ?? "GET").toUpperCase();
-          const path = new URL(String(input), "http://hearthd.test").pathname;
-          if (method === "GET" && path === DEFINITION_PATH) {
-            gatedReads += 1;
-            if (gatedReads === 2) {
-              await reloadGate.promise;
-            }
-          }
-          return servedFetch(input, init);
-        }
-      );
-
-      renderDetailPage();
-
-      const toggle = await screen.findByRole("switch");
-      fireEvent.click(toggle);
-      // The reload started but has not answered: the switch must stay disabled.
-      await waitFor(() => expect(gatedReads).toBe(2));
-      expect(screen.getByRole("alert").textContent).not.toContain(
-        "was reloaded"
-      );
-      expect(toggle.hasAttribute("disabled")).toBeTruthy();
-
-      // A second click while the reload is pending must not resubmit.
-      fireEvent.click(toggle);
-      expect(requestsFor(requests, "PUT", DEFINITION_PATH)).toHaveLength(1);
-
-      reloadGate.resolve(undefined);
-      // The reloaded definition is the truth shown, and the switch works again.
-      await waitFor(() =>
-        expect(toggle.getAttribute("aria-checked")).toBe("false")
-      );
-      expect(toggle.hasAttribute("disabled")).toBeFalsy();
     });
   });
 
@@ -2299,7 +1979,7 @@ describe("Automation detail page", () => {
         ).toContain(text);
       }
       expect(within(outline).queryByText(/position/u)).toBeNull();
-      expect(screen.queryByRole("link")).toBeNull();
+      expect(within(outline).queryByRole("link")).toBeNull();
       expect(requestsFor(requests, "GET", "/v1/entities")).toHaveLength(0);
     });
 
@@ -3056,7 +2736,7 @@ describe("Automation detail page", () => {
         ])
       );
       renderDetailPage();
-      await screen.findByRole("switch");
+      await screen.findByRole("button", { name: "Run now" });
       fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
       await screen.findByText(/This Automation cannot be shown/u);
       expect(screen.queryByRole("switch")).toBeNull();
@@ -3142,17 +2822,20 @@ describe("Automation detail page", () => {
 
       // The definition loaded, so its controls are actionable.
       expect({
-        hasSwitch: (await screen.findByRole("switch")) !== null,
-        runNow: screen.queryByRole("button", { name: "Run now" }) !== null,
+        hasSwitch: screen.queryByRole("switch") !== null,
+        runNow:
+          (await screen.findByRole("button", { name: "Run now" })) !== null,
         rawJson: screen.queryByText("Raw automation JSON") !== null,
-      }).toStrictEqual({ hasSwitch: true, runNow: true, rawJson: true });
+      }).toStrictEqual({ hasSwitch: false, runNow: true, rawJson: true });
 
       fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
 
       // The refresh reports the Automation gone: the retained definition must not
       // keep rendering its header, definition, actions, or raw JSON.
       await waitFor(() => expect(definitionReads).toBe(2));
-      await waitFor(() => expect(screen.queryByRole("switch")).toBeNull());
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Run now" })).toBeNull()
+      );
       // History is read from its own endpoint and stays independently available.
       const historyButton = await screen.findByRole("button", { name: RUN_ID });
       expect({
