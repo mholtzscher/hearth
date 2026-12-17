@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, within } from "storybook/test";
+import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 
 import {
   goodnightDocument,
@@ -10,6 +10,7 @@ import {
   hallwaySkipped,
 } from "../../../../.storybook/automation-run-fixtures";
 import { entityId } from "../../../../.storybook/fixtures";
+import { readAutomationDocument } from "../document";
 import { AutomationFlow } from "./automation-flow";
 import { flowMeta, node, placed } from "./flow-story-helpers";
 
@@ -95,5 +96,158 @@ export const StartAndAdmissionLinks: Story = {
     await expect(
       await canvas.findByRole("link", { name: /Away mode/u })
     ).toHaveAttribute("href", `/entities/${entityId(713)}`);
+  },
+};
+
+const dataSteps =
+  readAutomationDocument(`{"name":"Read the garage","enabled":false,"triggers":[],"variables":{"exact":9007199254740993},"steps":[
+{"id":"door","kind":"read_state","entity_id":"${entityId(706)}","value_pointer":"/position","on_unusable":"null"},
+{"id":"remember","kind":"set_variables","assignments":{"counter":9007199254740993},"assignments_expr":{"open":"steps.door.output > 0"}},
+{"id":"forecast","kind":"function","adapter_id":"weather","function_key":"hourly","contract_fingerprint":"sha256-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","arguments":{"hours":1}},
+{"id":"later","kind":"function","adapter_id":"weather","function_key":"hourly","contract_fingerprint":"sha256-v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","arguments_expr":"{hours: vars.counter}"}
+]}`);
+
+const fill = async (field: HTMLElement, text: string) => {
+  await userEvent.clear(field);
+  if (text) {
+    await userEvent.paste(text);
+  }
+  await userEvent.tab();
+};
+
+export const ReadState: Story = {
+  args: {
+    document: dataSteps,
+    mode: "edit",
+    onChange: fn(),
+    onValidityChange: fn(),
+  },
+  play: async ({ canvas, canvasElement, args }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "door"));
+    await waitFor(() =>
+      expect(
+        canvas.getByRole("combobox", { name: "Reading" })
+      ).toHaveTextContent("Position")
+    );
+    await expect(
+      canvas.getByRole("combobox", { name: "Device" })
+    ).toHaveTextContent(/Garage door/u);
+    const age = canvas.getByLabelText(/Maximum age/u);
+    await fill(age, "0");
+    await waitFor(() =>
+      expect(args.onValidityChange).toHaveBeenLastCalledWith(false)
+    );
+    await fill(age, "300");
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: dataSteps.source.replace(
+            '"on_unusable":"null"',
+            '"on_unusable":"null","max_age_seconds":300'
+          ),
+        })
+      )
+    );
+    await fill(canvas.getByLabelText(/Maximum age/u), "");
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(dataSteps)
+    );
+  },
+};
+
+export const SetVariables: Story = {
+  args: {
+    document: dataSteps,
+    mode: "edit",
+    onChange: fn(),
+    onValidityChange: fn(),
+  },
+  play: async ({ canvas, canvasElement, args }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "remember"));
+    const name = await canvas.findByDisplayValue("counter");
+    await fill(name, "open");
+    await expect(name).toHaveAttribute("aria-invalid", "true");
+    await fill(name, "count");
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: dataSteps.source.replace('"counter":', '"count":'),
+        })
+      )
+    );
+    const value = canvas.getByLabelText("Value (JSON)");
+    await fill(value, "[");
+    await waitFor(() =>
+      expect(args.onValidityChange).toHaveBeenLastCalledWith(false)
+    );
+    await fill(value, "false");
+    await fill(canvas.getByLabelText("Expression"), "vars.exact > 1");
+    await userEvent.click(canvas.getByRole("button", { name: "Add value" }));
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Remove variable value_1" })
+    );
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: dataSteps.source
+            .replace('"counter":9007199254740993', '"count":false')
+            .replace("steps.door.output > 0", "vars.exact > 1"),
+        })
+      )
+    );
+  },
+};
+
+export const FunctionArguments: Story = {
+  args: {
+    document: dataSteps,
+    mode: "edit",
+    onChange: fn(),
+    onValidityChange: fn(),
+  },
+  play: async ({ canvas, canvasElement, args }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "forecast"));
+    const field = await canvas.findByLabelText("Arguments (JSON object)");
+    await fill(field, "[]");
+    await waitFor(() =>
+      expect(args.onValidityChange).toHaveBeenLastCalledWith(false)
+    );
+    await fill(field, '{"hours":12}');
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: dataSteps.source.replace('"hours":1', '"hours":12'),
+        })
+      )
+    );
+  },
+};
+
+export const FunctionExpression: Story = {
+  args: {
+    document: dataSteps,
+    mode: "edit",
+    onChange: fn(),
+    onValidityChange: fn(),
+  },
+  play: async ({ canvas, canvasElement, args }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "later"));
+    const field = await canvas.findByLabelText("Arguments expression");
+    await fill(field, "");
+    await waitFor(() =>
+      expect(args.onValidityChange).toHaveBeenLastCalledWith(false)
+    );
+    await fill(field, "{hours: 6}");
+    await waitFor(() =>
+      expect(args.onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          source: dataSteps.source.replace("hours: vars.counter", "hours: 6"),
+        })
+      )
+    );
   },
 };

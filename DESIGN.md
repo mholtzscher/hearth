@@ -854,7 +854,8 @@ Editing changes the definition, never the drawing; every change is validated,
 and a refused change says why in a floating notice while the drawing stays as
 it was.
 
-- **+** on a line inserts an Action, Wait, Message, Check or Choose there.
+- **+** on a line inserts an Action, Wait, Message, Read state, Set variables,
+  Check or Choose there. Read state needs an available reading to start from.
 - **Dragging** a card onto a line moves its Step, with everything inside a
   check. Only drops that change the plan show "Move here", and the one under
   the pointer reads "Drop here". Dropping into an empty side creates it;
@@ -863,8 +864,13 @@ it was.
   so both stay on screen: the Trigger editor on its **When** card, the
   Condition editor on checks (a Choose's choices move up and down,
   because the first that matches runs), fields for Actions, Waits, Messages
-  and Run automation, Move up and Move down, Delete, and the Step as
-  JSON for kinds without a form. A selected Wait or Message edits its duration
+  and Run automation, plus Read state, Set variables and Function arguments.
+  Adding Read state asks for a Device before inserting the Step. The picker
+  pairs each Entity with its Device name. Read state offers the whole State or a known reading, an optional age limit
+  and a fallback. Variables pair names with JSON values or expressions. A
+  Function keeps its Adapter, key and fingerprint while its arguments change.
+  Each Step offers Move up and Move down, Delete and **Edit as JSON**.
+  A selected Wait or Message edits its duration
   or text on its own card.
 - **Keys** act on the canvas only and never while typing: Enter or Space opens
   the focused card, Escape closes the panel, Delete removes the selected Step,
@@ -1013,17 +1019,18 @@ and either History or Hearth opens beside it on request.
   conflict offers **Reload saved version** and **Save as new**.
 
 - **The header** is one `PageHeader` row. On the left are the Automation's name
-  and, beside it in the `status` slot, its state ("On · runs by itself" or "Off
-  · runs only by hand") followed by the one reserved line every action speaks
-  on. On the right are **History**, **Edit**, then
+  and, beside it in the `status` slot, its state ("Runs automatically" or
+  "Paused") followed by the one reserved line every
+  action speaks on. On the right are **History**, **Edit**, then
   icon buttons for **Run now** and **Ask Hearth**, each named by its
-  label and title, and **⋯**. The ⋯ menu holds the less frequent actions: the
-  Automatic Runs switch and **Remove…**.
+  label and title, and **⋯**. The ⋯ menu holds
+  **Duplicate** and **Remove…**. Duplicate opens the saved definition at
+  `/automations/new` as an unsaved, off draft named "Copy of …".
 - **Open in Automations** links from the read-only Development definition to
   this page. The Development library sends **New Automation** to `/automations/new`.
 - **Edit** edits in place. The header turns to "Editing · unsaved changes" in
   violet, and its actions include **Automation settings** for the name and
-  Automatic Runs, Ask Hearth, Cancel, and a primary **Save**, with
+  read-only Automatic Runs state, Ask Hearth, Cancel, and a primary **Save**, with
   Save as a new Automation behind ⋯. The flow shows its fixed top-left edit
   toolbar (Undo, Redo, JSON, Add Trigger). Save leaves editing once it lands and
   the page rereads the new revision; Cancel asks first when there are changes.
@@ -1032,7 +1039,11 @@ and either History or Hearth opens beside it on request.
   new Run started."); an Only if check that said no selects the Skip it
   recorded; an unclear failure says "It may have started. Check History before
   running it again." and is never retried.
-- **On and Off**, the ⋯ menu's switch, replace the definition at its revision.
+- **On and Off** sit beside the name in view and edit modes. The switch updates
+  automatic Runs immediately against the saved revision. A clean editor
+  adopts that revision. Save or cancel edits first when the draft has changes;
+  the switch also waits for invalid fields to be corrected.
+  On new drafts, **Turn on after saving** changes only the draft. Duplicate starts Off.
   The switch shows the requested state with a pending line until Core answers,
   returns to the observed state on failure, and a revision conflict reloads and
   says it changed elsewhere.

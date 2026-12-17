@@ -90,9 +90,11 @@ export const useAutomationDraftState = () => {
 
 export const AutomationDraftEditor = ({
   settingsHost,
+  toggling = false,
   className,
 }: {
   settingsHost: HTMLElement | null;
+  toggling?: boolean;
   className?: string;
 }) => {
   const { workspace, draft, issues, invalid, saving } =
@@ -114,7 +116,7 @@ export const AutomationDraftEditor = ({
       {invalid && <InvalidNotice issues={issues} />}
       <fieldset
         className={cn("m-0 min-w-0 border-0 p-0", className)}
-        disabled={saving}
+        disabled={saving || toggling}
       >
         <LazyAutomationFlow
           settingsHost={settingsHost}
@@ -125,7 +127,7 @@ export const AutomationDraftEditor = ({
           onFocusTarget={workspace.handleFocusTarget}
           variant="panel"
           mode="edit"
-          frozen={saving}
+          frozen={saving || toggling}
           headingLevel={2}
           onChange={(document) => workspace.editAutomation(document)}
           onValidityChange={(valid) => workspace.setEditorValid(valid)}

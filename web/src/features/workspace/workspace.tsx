@@ -189,13 +189,16 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     choose,
     navigateRetainingDraft
   );
-  const newAutomation = useCallback(() => {
-    choose(() => {
-      beginSelection();
-      replaceDraft(newAutomationDraft());
-      navigateRetainingDraft(newAutomationPath);
-    });
-  }, [choose, navigateRetainingDraft, beginSelection, replaceDraft]);
+  const newAutomation = useCallback(
+    (copy?: Automation) => {
+      choose(() => {
+        beginSelection();
+        replaceDraft(newAutomationDraft(copy));
+        navigateRetainingDraft(newAutomationPath);
+      });
+    },
+    [choose, navigateRetainingDraft, beginSelection, replaceDraft]
+  );
   const selectAutomation = useCallback(
     (automation: Automation, onSelected?: () => void) => {
       choose(() => {

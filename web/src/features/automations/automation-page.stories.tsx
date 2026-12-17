@@ -127,21 +127,20 @@ export const HistoryViewport: Story = {
 
 /** The plan, with the week's history beside it. */
 export const Plan: Story = {
-  play: async ({ canvas, canvasElement, userEvent }) => {
+  play: async ({ canvas, canvasElement }) => {
     await expect(
       await canvas.findByRole("heading", {
         level: 1,
         name: "Goodnight routine",
       })
     ).toBeVisible();
-    await expect(await canvas.findByText("On · runs by itself")).toBeVisible();
+    await expect(await canvas.findByText("Runs automatically")).toBeVisible();
     await expect(
       await canvas.findByRole("region", { name: "Goodnight routine" })
     ).toBeVisible();
     await expect(summaryText(canvasElement)).toBeUndefined();
-    // History waits to be asked for, and the switch sits behind ⋯.
+    // History waits to be asked for.
     await expect(canvas.queryByRole("region", { name: "History" })).toBeNull();
-    await userEvent.click(canvas.getByRole("button", { name: "More actions" }));
     await expect(
       await within(canvasElement.ownerDocument.body).findByRole("switch", {
         name: "Automatic Runs",

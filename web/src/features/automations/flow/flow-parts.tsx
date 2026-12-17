@@ -588,6 +588,12 @@ const menu: { kind: NewStepKind; label: string; hint: string }[] = [
   { kind: "command", label: "Action", hint: "Control a device" },
   { kind: "delay", label: "Wait", hint: "Pause for a while" },
   { kind: "notification", label: "Message", hint: "Tell someone" },
+  { kind: "read_state", label: "Read state", hint: "Read a device" },
+  {
+    kind: "set_variables",
+    label: "Set variables",
+    hint: "Keep values for this Run",
+  },
   { kind: "if", label: "Check", hint: "Yes or no" },
   { kind: "choose", label: "Choose", hint: "One of several ways" },
 ];

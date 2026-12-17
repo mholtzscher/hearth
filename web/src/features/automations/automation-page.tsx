@@ -52,7 +52,7 @@ import {
   AutomationEditHeader,
   AutomationViewHeader,
 } from "./automation-page-header";
-import type { ActionLine } from "./automation-page-header";
+import type { ActionLine, AutomaticRuns } from "./automation-page-header";
 import {
   automationDetailOptions,
   automationListKey,
@@ -69,6 +69,7 @@ import {
   useEntityLabels,
 } from "./automation-requests";
 import { AutomationRunHistory } from "./automation-run-history";
+import { editAutomationDocument } from "./document";
 import { LazyAutomationFlow } from "./flow/lazy-automation-flow";
 import { automationsPath } from "./paths";
 import { useRunHistory } from "./use-run-history";
@@ -376,10 +377,12 @@ const useChatPanel = (closeHistory?: () => void) => {
 
 /** The workspace reconciles the saved revision before we close the editor. */
 const EditingHeader = ({
+  runs,
   settings,
   chat,
 }: {
   settings: ReactNode;
+  runs?: AutomaticRuns;
   chat: ReturnType<typeof useChatPanel>;
 }) => {
   const { workspace, draft, invalid, unsaved, saving } =
@@ -393,6 +396,24 @@ const EditingHeader = ({
   }, [saved, draft.dirty, closeDraft]);
   return (
     <AutomationEditHeader
+      runs={
+        draft.mode === "create"
+          ? {
+              afterSave: true,
+              enabled: draft.document.definition.enabled,
+              toggling: false,
+              line: undefined,
+              onToggle: (enabled) =>
+                workspace.editAutomation(
+                  editAutomationDocument(
+                    draft.document,
+                    ["enabled"],
+                    JSON.stringify(enabled)
+                  )
+                ),
+            }
+          : runs
+      }
       settings={settings}
       name={draft.document.definition.name}
       unsaved={unsaved}
@@ -563,6 +584,7 @@ const pageActions = (
   return {
     editing: workspace.automationDraft?.base?.automation_id === automation.id,
     edit: () => workspace.selectAutomation(automation),
+    duplicate: () => workspace.newAutomation(automation),
     ask: chat.handleToggle,
     tabs: chat.tabs,
   };
@@ -618,7 +640,11 @@ const AutomationPageContent = ({
     };
   }, []);
   const chat = useChatPanel(() => setHistoryOpen(false));
-  const { editing, edit, ask, tabs } = pageActions(workspace, automation, chat);
+  const { editing, edit, duplicate, ask, tabs } = pageActions(
+    workspace,
+    automation,
+    chat
+  );
   const labels = useEntityLabels(
     useMemo(
       () => referenceIds(automation, entry ?? null, history.summaries),
@@ -703,6 +729,13 @@ const AutomationPageContent = ({
     setRunStarting(false);
   };
 
+  const refreshEnablement = async () => {
+    const latest = await refetch();
+    if (editing && mounted.current && latest.isSuccess) {
+      workspace?.selectAutomation(latest.data);
+    }
+  };
+
   const toggle = async (enabled: boolean) => {
     setToggling(true);
     setRequested(enabled);
@@ -716,6 +749,9 @@ const AutomationPageContent = ({
     try {
       // The saved Automation, not a reread that may fail, is what the switch shows.
       const saved = await replaceEnablement(automation, enabled);
+      if (editing && mounted.current) {
+        workspace?.selectAutomation(saved);
+      }
       await reconcileAutomation(client, version, saved);
       setLine(undefined);
     } catch (error) {
@@ -727,7 +763,7 @@ const AutomationPageContent = ({
           tone: "warn",
           words: "It changed elsewhere, so nothing changed here.",
         });
-        await refetch();
+        await refreshEnablement();
       } else if (error instanceof ApiError) {
         setLine({
           tone: "error",
@@ -738,7 +774,7 @@ const AutomationPageContent = ({
           tone: "warn",
           words: "Hearth couldn't confirm the change.",
         });
-        await refetch();
+        await refreshEnablement();
       }
     }
     setRequested(undefined);
@@ -770,6 +806,12 @@ const AutomationPageContent = ({
     }
   };
 
+  const runs = {
+    enabled: requested ?? automation.definition.enabled,
+    toggling,
+    line,
+    onToggle: toggle,
+  };
   const document = graphDocument(automation);
   const drawn = entry ?? undefined;
   const { onFilterChange: handleFilterChange } = history;
@@ -802,6 +844,7 @@ const AutomationPageContent = ({
     >
       {editing ? (
         <AutomationDraftEditor
+          toggling={toggling}
           settingsHost={settings}
           className={canvasHeight}
         />
@@ -827,13 +870,16 @@ const AutomationPageContent = ({
   return (
     <div className={chat.frame}>
       {editing ? (
-        <EditingHeader chat={chat} settings={<div ref={setSettings} />} />
+        <EditingHeader
+          runs={runs}
+          chat={chat}
+          settings={<div ref={setSettings} />}
+        />
       ) : (
         <AutomationViewHeader
           name={automation.definition.name}
-          enabled={requested ?? automation.definition.enabled}
-          toggling={toggling}
-          line={line}
+          runs={runs}
+          onDuplicate={document && duplicate}
           runStarting={runStarting}
           history={{
             open: historyOpen,
@@ -845,9 +891,6 @@ const AutomationPageContent = ({
                 setHistoryOpen(true);
               }
             },
-          }}
-          onToggle={(enabled) => {
-            void toggle(enabled);
           }}
           onRunNow={runNow}
           onEdit={edit}

@@ -212,14 +212,17 @@ const deferredRoute = (method: string, path: string) => {
 
 const confirmRemoval = async () => {
   fireEvent.click(await screen.findByRole("button", { name: "More actions" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Remove…" }));
+  const remove = screen.getByRole("menuitem", { name: "Remove…" });
+  // jsdom lacks the scrolling API the menu uses when focusing an item.
+  Object.defineProperty(remove, "scrollIntoView", {
+    value: vi.fn<HTMLElement["scrollIntoView"]>(),
+  });
+  fireEvent.click(remove);
   fireEvent.click(screen.getByRole("button", { name: "Remove Automation" }));
 };
 
-const openAutomaticRuns = async () => {
-  fireEvent.click(await screen.findByRole("button", { name: "More actions" }));
-  return screen.findByRole("switch", { name: "Automatic Runs" });
-};
+const automaticRuns = () =>
+  screen.findByRole("switch", { name: "Automatic Runs" });
 
 const switchState = (control: HTMLElement) => ({
   checked: control.getAttribute("aria-checked"),
@@ -738,9 +741,14 @@ describe("Automation page", () => {
       },
     ]);
     renderPage();
-    const automatic = await openAutomaticRuns();
+    const automatic = await automaticRuns();
+    expect(
+      createAgent()
+        .snapshot()
+        .map((entry) => entry.label)
+    ).toContain("Automatic Runs");
     fireEvent.click(automatic);
-    await screen.findByText("Off · runs only by hand");
+    await screen.findByText("Paused");
     await waitFor(() =>
       expect(switchState(automatic)).toStrictEqual({
         checked: "false",
@@ -750,7 +758,7 @@ describe("Automation page", () => {
     await screen.findAllByRole("heading", { name: saved.name });
 
     fireEvent.click(automatic);
-    await screen.findByText("On · runs by itself");
+    await screen.findByText("Runs automatically");
     await waitFor(() =>
       expect(switchState(automatic)).toStrictEqual({
         checked: "true",
@@ -782,7 +790,7 @@ describe("Automation page", () => {
       },
     ]);
     renderPage();
-    const automatic = await openAutomaticRuns();
+    const automatic = await automaticRuns();
     fireEvent(window, new Event("offline"));
     fireEvent.click(automatic);
     await screen.findByText("Hearth couldn't confirm the change.");
@@ -830,7 +838,7 @@ describe("Automation page", () => {
       },
     ]);
     renderPage();
-    const automatic = await openAutomaticRuns();
+    const automatic = await automaticRuns();
     fireEvent.click(automatic);
     const finish = await refresh.sent(requests, automationPath, 1);
     await screen.findByText("It changed elsewhere, so nothing changed here.");
@@ -860,7 +868,7 @@ describe("Automation page", () => {
       })
     );
     await finishRetry({ body: automationFixture() });
-    await screen.findByText("Off · runs only by hand");
+    await screen.findByText("Paused");
     expect(requestsFor(requests, "PUT", automationPath)).toHaveLength(2);
   });
 });

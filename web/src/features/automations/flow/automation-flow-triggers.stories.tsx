@@ -321,9 +321,10 @@ export const IndependentSettings: Story = {
     await userEvent.click(
       canvas.getByRole("button", { name: "Automation settings" })
     );
-    await userEvent.click(
-      await canvas.findByRole("switch", { name: "Automatic Runs" })
-    );
+    await expect(await canvas.findByText("Off")).toBeVisible();
+    await expect(
+      canvas.queryByRole("switch", { name: "Automatic Runs" })
+    ).toBeNull();
     const add = await canvas.findByRole("button", { name: "Add an Only if" });
     await waitFor(() => expect(add).toBeEnabled());
     await userEvent.click(add);
@@ -334,7 +335,7 @@ export const IndependentSettings: Story = {
       expect(args.onChange).toHaveBeenLastCalledWith(
         expect.objectContaining({
           definition: expect.objectContaining({
-            enabled: true,
+            enabled: false,
             triggers: [],
             conditions: expect.anything(),
           }),

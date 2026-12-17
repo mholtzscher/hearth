@@ -8,7 +8,6 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { useId } from "react";
 import type { ReactNode } from "react";
 
 import { Button } from "../../components/button";
@@ -19,12 +18,6 @@ import {
   MenuTrigger,
 } from "../../components/menu";
 import { PageHeader } from "../../components/page-header";
-import {
-  Popover,
-  PopoverClose,
-  PopoverContent,
-  PopoverTrigger,
-} from "../../components/popover";
 import { Switch } from "../../components/switch";
 import { cn } from "../../lib/utils";
 import { StatusDot } from "../views/controls/status-dot";
@@ -113,31 +106,38 @@ const StatusLine = ({
   </p>
 );
 
-/** The Automatic Runs switch as a menu row; the whole row toggles it. */
-const AutomaticRunsItem = ({
-  enabled,
-  toggling,
-  onToggle,
-}: {
+export interface AutomaticRuns {
+  afterSave?: boolean;
   enabled: boolean;
   toggling: boolean;
   onToggle: (enabled: boolean) => void;
-}) => {
-  const id = useId();
-  return (
-    <div className={cn(menuItem, "text-label flex items-center gap-2")}>
-      <label htmlFor={id} className="flex-1 cursor-pointer">
-        Automatic Runs
-      </label>
-      <Switch
-        id={id}
-        checked={enabled}
-        disabled={toggling}
-        onCheckedChange={onToggle}
-      />
-    </div>
-  );
-};
+  line: ActionLine | undefined;
+}
+
+const AutomaticRunsSwitch = ({
+  runs,
+  blocked = false,
+}: {
+  runs: AutomaticRuns;
+  blocked?: boolean;
+}) => (
+  <span
+    className="text-muted-foreground inline-flex items-center gap-2"
+    title={blocked ? "Save or cancel your changes first" : undefined}
+  >
+    <Switch
+      aria-label={runs.afterSave ? "Turn on after saving" : "Automatic Runs"}
+      checked={runs.enabled}
+      disabled={runs.toggling || blocked}
+      onCheckedChange={(enabled) => runs.onToggle(enabled)}
+    />
+    {runs.afterSave ? (
+      <span>Turn on after saving</span>
+    ) : (
+      <span>{runs.enabled ? "Runs automatically" : "Paused"}</span>
+    )}
+  </span>
+);
 
 /** History opens on demand, beside the flow or as a sheet on phones. */
 const HistoryAction = ({
@@ -159,19 +159,12 @@ const HistoryAction = ({
   </Button>
 );
 
-/**
- * The page's one bar while viewing: the name and its state on the left;
- * History, Edit and the icon actions on the right, with Automatic Runs and
- * Remove behind ⋯.
- */
 export const AutomationViewHeader = ({
   name,
-  enabled,
-  toggling,
-  line,
+  runs,
+  onDuplicate,
   runStarting,
   history,
-  onToggle,
   onRunNow,
   onEdit,
   onAsk,
@@ -179,13 +172,10 @@ export const AutomationViewHeader = ({
   onRemove,
 }: {
   name: string;
-  /** The state shown, including one asked for that is still pending. */
-  enabled: boolean;
-  toggling: boolean;
-  line: ActionLine | undefined;
+  runs: AutomaticRuns;
+  onDuplicate?: () => void;
   runStarting: boolean;
   history: { open: boolean; onToggle: () => void };
-  onToggle: (enabled: boolean) => void;
   onRunNow: () => void;
   onEdit: (() => void) | undefined;
   chatOpen: boolean;
@@ -195,17 +185,19 @@ export const AutomationViewHeader = ({
   <PageHeader
     title={name}
     status={
-      <StatusLine line={line}>
-        <span className="text-muted-foreground inline-flex items-center gap-1.5">
-          <StatusDot tone={enabled ? "ok" : "neutral"} />
-          {enabled ? "On · runs by itself" : "Off · runs only by hand"}
-        </span>
+      <StatusLine line={runs.line}>
+        <AutomaticRunsSwitch runs={runs} />
       </StatusLine>
     }
   >
     <HistoryAction {...history} />
     {onEdit && (
-      <Button variant="outline" size="touch" onClick={onEdit}>
+      <Button
+        variant="outline"
+        size="touch"
+        disabled={runs.toggling}
+        onClick={onEdit}
+      >
         <PencilIcon />
         Edit
       </Button>
@@ -224,40 +216,31 @@ export const AutomationViewHeader = ({
         onClick={onAsk}
       />
     )}
-    <Popover>
-      <PopoverTrigger render={moreButton} />
-      <PopoverContent
-        align="end"
-        aria-label="More actions"
-        className="w-64 gap-0.5 p-1.5"
-      >
-        <AutomaticRunsItem
-          enabled={enabled}
-          toggling={toggling}
-          onToggle={onToggle}
-        />
-        <PopoverClose
-          render={
-            <Button
-              variant="ghost"
-              className={cn(
-                menuItem,
-                "text-destructive hover:text-destructive"
-              )}
-            />
-          }
-          onClick={onRemove}
+    <Menu
+      onAction={(value) => (value === "remove" ? onRemove() : onDuplicate?.())}
+    >
+      <MenuTrigger render={moreButton} />
+      <MenuContent align="end" aria-label="More actions" className="w-52">
+        {onDuplicate && (
+          <MenuItem value="duplicate" disabled={runs.toggling}>
+            <CopyIcon aria-hidden className="size-4" /> Duplicate
+          </MenuItem>
+        )}
+        <MenuItem
+          className="text-destructive"
+          value="remove"
+          disabled={runs.toggling}
         >
-          <Trash2Icon />
-          Remove…
-        </PopoverClose>
-      </PopoverContent>
-    </Popover>
+          <Trash2Icon aria-hidden className="size-4" /> Remove…
+        </MenuItem>
+      </MenuContent>
+    </Menu>
   </PageHeader>
 );
 
 export const AutomationEditHeader = ({
   settings,
+  runs,
   name,
   unsaved,
   saving,
@@ -278,18 +261,27 @@ export const AutomationEditHeader = ({
   onCancel: () => void;
   onSave: () => void;
   settings: ReactNode;
+  runs?: AutomaticRuns;
   onSaveAsNew?: () => Promise<boolean>;
 }) => (
   <PageHeader
     title={name}
     status={
-      <span className="text-violet-text inline-flex items-center gap-1.5">
-        <span
-          aria-hidden="true"
-          className="bg-violet size-1.5 shrink-0 rounded-full"
-        />
-        Editing · {unsaved ? "unsaved changes" : "no changes yet"}
-      </span>
+      <StatusLine line={runs?.line}>
+        {runs && (
+          <AutomaticRunsSwitch
+            runs={runs}
+            blocked={(!runs.afterSave && unsaved) || invalid || saving}
+          />
+        )}
+        <span className="text-violet-text inline-flex items-center gap-1.5">
+          <span
+            aria-hidden="true"
+            className="bg-violet size-1.5 shrink-0 rounded-full"
+          />
+          Editing · {unsaved ? "unsaved changes" : "no changes yet"}
+        </span>
+      </StatusLine>
     }
   >
     <IconAction
@@ -299,13 +291,18 @@ export const AutomationEditHeader = ({
       onClick={onAsk}
     />
     {settings}
-    <Button variant="outline" size="touch" disabled={saving} onClick={onCancel}>
+    <Button
+      variant="outline"
+      size="touch"
+      disabled={saving || runs?.toggling}
+      onClick={onCancel}
+    >
       <XIcon />
       Cancel
     </Button>
     <Button
       size="touch"
-      disabled={saving || invalid || !unsaved}
+      disabled={saving || runs?.toggling || invalid || !unsaved}
       onClick={onSave}
     >
       {saving ? "Saving…" : "Save"}
@@ -319,7 +316,7 @@ export const AutomationEditHeader = ({
               menuItem,
               "text-muted-foreground data-highlighted:text-foreground gap-2"
             )}
-            disabled={saving || invalid}
+            disabled={saving || runs?.toggling || invalid}
             onSelect={() => onSaveAsNew()}
           >
             <CopyIcon aria-hidden className="size-4 shrink-0" />

@@ -141,7 +141,15 @@ export const KeyboardInsertion: Story = {
       expect(rect.top).toBeGreaterThanOrEqual(0);
       expect(rect.bottom).toBeLessThanOrEqual(window.innerHeight);
     });
-    await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}");
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
+    await expect(
+      within(picker).getByRole("menuitem", { name: /^Read state/u })
+    ).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect(
+      within(picker).getByRole("menuitem", { name: /^Set variables/u })
+    ).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
     const choose = within(picker).getByRole("menuitem", { name: /^Choose/u });
     await expect(choose).toHaveFocus();
     await waitFor(() => {
@@ -647,5 +655,69 @@ export const MultilineMessage: Story = {
         })
       )
     );
+  },
+};
+
+export const AddReadState: Story = {
+  play: async ({ canvas, canvasElement, args }) => {
+    await placed(canvasElement);
+    const body = within(canvasElement.ownerDocument.body);
+    const open = async () => {
+      const [plus] = await canvas.findAllByRole("button", {
+        name: "Add a Step here",
+      });
+      await userEvent.click(plus);
+      const read = await body.findByRole("menuitem", { name: /^Read state/u });
+      await waitFor(() =>
+        expect(read).not.toHaveAttribute("aria-disabled", "true")
+      );
+      await userEvent.click(read);
+      return body.findByRole("dialog", { name: "Read state" });
+    };
+    const first = await open();
+    await userEvent.click(
+      within(first).getByRole("button", { name: "Cancel" })
+    );
+    await expect(args.onChange).not.toHaveBeenCalled();
+    const dialog = await open();
+    const device = within(dialog).getByRole("combobox", { name: "Device" });
+    await expect(device).toHaveTextContent("Choose a device");
+    await userEvent.click(device);
+    await userEvent.click(
+      await body.findByRole("option", {
+        name: "Garage door (Garage door opener)",
+      })
+    );
+    await expect(
+      await canvas.findByRole("combobox", { name: "Device" })
+    ).toHaveTextContent("Garage door (Garage door opener)");
+    await expect(args.onChange).toHaveBeenCalledTimes(1);
+  },
+};
+
+export const RenameWithInvalidValue: Story = {
+  args: {
+    document: readAutomationDocument(
+      '{"name":"Remember","enabled":false,"triggers":[],"steps":[{"id":"remember","kind":"set_variables","assignments":{"count":1}}]}'
+    ),
+  },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(node(canvasElement, "remember"));
+    const value = await canvas.findByLabelText("Value (JSON)");
+    await userEvent.clear(value);
+    await userEvent.type(value, "oops");
+    const name = canvas.getByLabelText("Variable name");
+    await userEvent.clear(name);
+    await userEvent.type(name, "total");
+    await userEvent.tab();
+    await expect(canvas.getByLabelText("Value (JSON)")).toHaveValue("oops");
+    await expect(value).toHaveAttribute("aria-invalid", "true");
+    await expect(args.onChange).not.toHaveBeenCalled();
+    await userEvent.click(value);
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(name);
+    await userEvent.tab();
+    await expect(args.onChange).toHaveBeenCalledOnce();
   },
 };

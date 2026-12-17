@@ -29,6 +29,7 @@ import type { AutomationDocument } from "../document";
 import { draftChanges } from "../draft-changes";
 import { drawnDocument } from "../drawn-document";
 import { graphStartId } from "../graph/graph-model";
+import { ReadDeviceDialog } from "./data-step-fields";
 import { FlowChrome } from "./flow-chrome";
 import {
   canStart,
@@ -674,6 +675,24 @@ const FlowCanvas = ({
     }
   };
 
+  const [readAt, setReadAt] = useState<InsertPoint>();
+  const insert = useCallback(
+    (at: InsertPoint, kind: NewStepKind, readEntityId?: string) => {
+      let id: string | null = null;
+      const ok = commit((current) => {
+        const result = insertStep(current, at, kind, {
+          ...editContext,
+          readEntityId,
+        });
+        ({ id } = result);
+        return result.document;
+      });
+      if (ok && id) {
+        selectInserted(id);
+      }
+    },
+    [commit, editContext, selectInserted]
+  );
   const actions = useMemo<FlowActions>(
     () => ({
       editable,
@@ -682,18 +701,14 @@ const FlowCanvas = ({
       drag: drag.drag,
       insert: (at: InsertPoint, kind: NewStepKind) =>
         guard(() => {
-          let id: string | null = null;
-          const ok = commit((current) => {
-            const result = insertStep(current, at, kind, editContext);
-            ({ id } = result);
-            return result.document;
-          });
-          if (ok && id) {
-            selectInserted(id);
+          if (kind === "read_state") {
+            setReadAt(at);
+          } else {
+            insert(at, kind);
           }
         }),
     }),
-    [editable, commit, drag.drag, editContext, selectInserted, held, guard]
+    [editable, commit, drag.drag, editContext, insert, held, guard]
   );
 
   const onKeyDown = useFlowKeys({
@@ -730,6 +745,14 @@ const FlowCanvas = ({
     <FlowWordsContext.Provider value={words}>
       <FlowRunContext.Provider value={run}>
         <FlowActionsContext.Provider value={actions}>
+          <ReadDeviceDialog
+            at={readAt}
+            close={() => setReadAt(undefined)}
+            choose={(at, id) => {
+              setReadAt(undefined);
+              insert(at, "read_state", id);
+            }}
+          />
           {settingsHost &&
             editable &&
             createPortal(

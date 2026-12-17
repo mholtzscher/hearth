@@ -23,7 +23,7 @@ interface WorkspaceValue {
   automationIssues: DocumentIssue[];
   automationDraft: AutomationDraft | null;
   automationContext: ReturnType<typeof automationDraftContext> | undefined;
-  newAutomation: () => void;
+  newAutomation: (copy?: Automation) => void;
   selectAutomation: (automation: Automation, onSelected?: () => void) => void;
   handleFocusTarget: (focus?: string) => void;
   decisions: Record<string, string>;

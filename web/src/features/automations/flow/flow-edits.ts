@@ -24,6 +24,8 @@ import type { InsertPoint } from "./flow-model";
 
 /** The Steps the `+` menu offers, each with a valid starting definition. */
 export type NewStepKind =
+  | "read_state"
+  | "set_variables"
   | "command"
   | "delay"
   | "notification"
@@ -53,6 +55,7 @@ export const conditionStart = (entities: readonly Entity[]): ConditionStart => {
 
 /** Steps are available once the household can supply valid starting values. */
 export type EditContext = ConditionStart & {
+  readEntityId?: string;
   /** The Command a new Action starts with; absent when none can start valid. */
   command?: CommandStart;
   /** A destination a new Notification uses. */
@@ -67,7 +70,7 @@ export const canStart = (kind: NewStepKind, ctx: EditContext) => {
   if (kind === "command") {
     return Boolean(ctx.command);
   }
-  return kind === "delay" || Boolean(ctx.entityId);
+  return kind === "delay" || kind === "set_variables" || Boolean(ctx.entityId);
 };
 
 const needed = (value: string | undefined, what: string) => {
@@ -115,6 +118,21 @@ const newStep = (
 ): Record<string, unknown> => {
   const taken = new Set<string>();
   switch (kind) {
+    case "read_state": {
+      return {
+        id: freshId(document, "read", taken),
+        kind,
+        entity_id: needed(ctx.readEntityId, "devices with readings"),
+        value_pointer: "",
+      };
+    }
+    case "set_variables": {
+      return {
+        id: freshId(document, "set", taken),
+        kind,
+        assignments: { [newDocumentID(document, "value")]: null },
+      };
+    }
     case "command": {
       return {
         id: freshId(document, "action", taken),

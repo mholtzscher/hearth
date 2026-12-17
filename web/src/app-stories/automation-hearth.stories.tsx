@@ -458,6 +458,13 @@ export const NewAutomation: ApplicationStory = {
       await canvas.findByRole("button", { name: "New Automation" })
     );
     await canvas.findByRole("heading", { name: "New Automation", level: 1 });
+    const afterSave = canvas.getByRole("switch", {
+      name: "Turn on after saving",
+    });
+    await expect(afterSave).not.toBeChecked();
+    afterSave.focus();
+    await userEvent.keyboard(" ");
+    await expect(afterSave).toBeChecked();
     await expect(loaded.router.state.location.pathname).toBe(
       "/automations/new"
     );
@@ -480,6 +487,9 @@ export const NewAutomation: ApplicationStory = {
       )
     );
     await canvas.findByRole("button", { name: "Edit" });
+    await expect(
+      canvas.getByRole("switch", { name: "Automatic Runs" })
+    ).toBeChecked();
     await expect(
       await canvas.findByRole("link", { name: "Open conversation full-page" })
     ).toHaveAttribute("href", href);
