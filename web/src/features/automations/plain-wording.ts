@@ -752,12 +752,13 @@ export const describeCondition = (
   condition: AutomationBranchCondition,
   path: JsonPath,
   triggers: readonly AutomationTrigger[],
-  fallback: Fallback
+  fallback: Fallback,
+  inlineTrigger?: (trigger: AutomationTrigger) => Phrase
 ): Description => {
   const exact: Description = { phrase: [{ exactCondition: condition, path }] };
   const child = (value: AutomationBranchCondition, at: JsonPath): Phrase => {
     const phrase = sentence(
-      describeCondition(facts, value, at, triggers, fallback)
+      describeCondition(facts, value, at, triggers, fallback, inlineTrigger)
     );
     return composite(value) ? ["(", ...phrase, ")"] : phrase;
   };
@@ -793,6 +794,9 @@ export const describeCondition = (
       }
       const phrases = indices.map((index): Phrase => {
         const trigger = triggers[index];
+        if (fallback !== "reference" && inlineTrigger) {
+          return inlineTrigger(trigger);
+        }
         const description = describeTrigger(facts, trigger, fallback);
         return description
           ? sentence(description)

@@ -8,12 +8,12 @@ import { usePhoneLayout } from "../../../components/details-surface";
 import { useHouseholdTime } from "../../household/household-settings";
 import type { ReadReferences } from "../automation-read";
 import { Condition } from "../condition-editor";
-import type { Context } from "../condition-editor";
 import { editAutomationDocument, sequenceDocument } from "../document";
 import type { AutomationDocument } from "../document";
 import { graphAdmissionId } from "../graph/graph-model";
 import { RunDetails } from "../graph/run-details";
 import { TriggerEditor } from "../trigger-editor";
+import type { NewTriggerDraft, TriggerContext } from "../trigger-editor";
 import { CommandFields } from "./command-fields";
 import {
   FunctionFields,
@@ -61,7 +61,7 @@ const heldInside = (invalid: Record<string, string>, path: JsonPath) =>
   });
 
 /** The production editors' context, plus the panel's own guarded edits. */
-type EditorContext = Context & {
+type EditorContext = TriggerContext & {
   hold: (key: string, held: boolean) => void;
   /** Commits a change that moves, removes or adds parts; refused while a field is held back. */
   reshape: Commit;
@@ -125,7 +125,7 @@ const useEditorContext = (
       entities: [...facts.entities],
     },
     commit,
-    apply: (path, raw) => {
+    apply: (path, raw) =>
       commit((doc) => {
         // Replacing a part would orphan any held-back field inside it.
         if (heldInside(latest.current, path)) {
@@ -134,8 +134,7 @@ const useEditorContext = (
           );
         }
         return editAutomationDocument(doc, path, raw);
-      });
-    },
+      }),
     sequence: (path, update) => {
       commit((doc) => {
         // Keys hold array indices, so a held-back draft could land elsewhere.
@@ -312,6 +311,7 @@ const StepFields = ({
 export interface FlowPanelProps {
   data: FlowNodeData;
   tool?: "settings" | "add-trigger";
+  newTrigger?: NewTriggerDraft;
   document: AutomationDocument;
   /** Names for the exact configuration and Run evidence. */
   refs: ReadReferences;
@@ -422,6 +422,7 @@ const EditPanelBody = ({
   onInserted,
   onBranchFocus,
   tool,
+  newTrigger,
   ctx,
 }: FlowPanelProps & { ctx: EditorContext }) => {
   const phone = usePhoneLayout();
@@ -477,6 +478,9 @@ const EditPanelBody = ({
         <Section>
           <TriggerEditor
             ctx={ctx}
+            newTrigger={newTrigger}
+            words={words}
+            onCancel={onClose}
             triggerId={tool === "add-trigger" ? undefined : data.trigger?.id}
             onAdd={(id, source) => {
               const added = reshape((doc) =>
@@ -490,6 +494,7 @@ const EditPanelBody = ({
                   startNodeId(id, document.definition.triggers.length + 1)
                 );
               }
+              return added;
             }}
             onRemove={(index) => {
               const removed = reshape((doc) =>

@@ -156,7 +156,7 @@ export const OfficeCO2Light: Story = {
     await placed(canvasElement);
     const [, middle] = choiceLabels(canvasElement);
     const moderate =
-      "CO2 (Office Air Quality) changes · value ≥ 800 ppm and value < 1500 ppm · previously value";
+      "CO2 (Office Air Quality) reports a change to the whole State · value ≥ 800 ppm and value < 1500 ppm · previously value";
     await waitFor(() =>
       expect(middle.textContent).toBe(
         `started by ${moderate} < 800 ppm or ${moderate} ≥ 1500 ppm`

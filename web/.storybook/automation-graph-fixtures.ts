@@ -18,7 +18,16 @@ import { coreFixture } from "./msw-handlers";
  */
 export const porchOffAutomationId = "aut_01920000-0000-7000-8000-000000000004";
 
-const devices: Device[] = [
+const graphDevices = (entries: [number, string][]): Device[] =>
+  entries.map(([number, name]) => ({
+    id: deviceId(number),
+    kind: "device",
+    name,
+    adapter_name: name,
+    name_override: null,
+  }));
+
+const devices = graphDevices([
   [701, "Porch sensor"],
   [702, "Porch switch"],
   [704, "Bedside button"],
@@ -31,13 +40,7 @@ const devices: Device[] = [
   [711, "Hallway dimmer"],
   [712, "Bedroom window"],
   [713, "House"],
-].map(([number, name]) => ({
-  id: deviceId(Number(number)),
-  kind: "device",
-  name: String(name),
-  adapter_name: String(name),
-  name_override: null,
-}));
+]);
 
 const graphBase = fixtureEntity(1);
 const graphEntity = (
@@ -671,6 +674,26 @@ const porchOff: Automation = {
 export const graphHousehold = coreFixture({
   entities: graphEntities,
   extraDevices: devices,
+});
+
+/** Trigger stories use the Porch light for holds and Core's °C → mCel pairing. */
+export const triggerHousehold = coreFixture({
+  entities: [
+    ...graphEntities,
+    fixtureEntity(114, { device_id: deviceId(714) }),
+    {
+      ...graphEntity(716, 715, "Hall button", "enumevent", null),
+      state: null,
+      support: { events: { names: ["single_press", "double_press"] } },
+    },
+  ],
+  extraDevices: [
+    ...devices,
+    ...graphDevices([
+      [714, "Bedroom sensor"],
+      [715, "Hall button"],
+    ]),
+  ],
 });
 
 export const graphWithHallwayLamp = (state: EntityState) =>

@@ -495,13 +495,19 @@ export const NoRemovalWhileInvalid: Story = {
     ).toBeVisible();
     await userEvent.click(canvas.getByRole("button", { name: "Add Trigger" }));
     await expect(canvas.queryByLabelText("Trigger type")).toBeNull();
-    await expect(operand).toHaveAttribute("aria-invalid", "true");
-    await userEvent.click(
-      canvas.getByRole("button", { name: "Remove Trigger" })
-    );
+    await expect(operand).toBeRequired();
+    await expect(operand).toBeInvalid();
     await expect(
-      await canvas.findByText(/Fix or reset the highlighted field/u)
+      canvas.getByText("Choose a time in the household time zone.")
     ).toBeVisible();
+    await expect(
+      canvas.queryByRole("button", { name: "Remove Trigger" })
+    ).toBeNull();
+    await userEvent.click(canvas.getByRole("button", { name: "Reset" }));
+    await expect(await canvas.findByLabelText("Time")).toHaveValue("17:30");
+    await expect(
+      canvas.getByRole("button", { name: "Remove Trigger" })
+    ).toBeEnabled();
     await expect(args.onChange).not.toHaveBeenCalled();
   },
 };

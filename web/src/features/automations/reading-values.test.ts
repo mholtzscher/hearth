@@ -6,6 +6,7 @@ import {
   compatible,
   defaultComparison,
   displayNumber,
+  eventNames,
   readingsFor,
 } from "./reading-values";
 
@@ -17,7 +18,18 @@ const entity = (type: string, overrides: Partial<Entity> = {}) =>
     ...overrides,
   }) as Entity;
 
+const advertised = (names: string[]) =>
+  eventNames(entity("enumevent", { support: { events: { names } } }));
+
 describe("catalog readings", () => {
+  it("distinguishes empty event support from duplicate or oversized lists", () => {
+    const names = Array.from({ length: 64 }, (_, index) => `press_${index}`);
+    expect(advertised([])).toStrictEqual([]);
+    expect(advertised(names)).toStrictEqual(names);
+    expect(advertised(["press", "press"])).toBeUndefined();
+    expect(advertised([...names, "hold"])).toBeUndefined();
+  });
+
   it("distinguishes garage position bounds from the motion enum", () => {
     const [position, motion] = readingsFor(entity("cover"));
     expect(defaultComparison(position)).toStrictEqual({
