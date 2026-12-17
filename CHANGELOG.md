@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.42.0](https://github.com/mholtzscher/hearth/compare/v0.41.0...v0.42.0) (2026-12-17)
+
+
+### Features
+
+* **automations:** highlight keywords in Choose path labels ([#626](https://github.com/mholtzscher/hearth/issues/626)) ([2dc33fb](https://github.com/mholtzscher/hearth/commit/2dc33fbced0831951757258653c34488314e6e0b))
+* **automations:** preview and configure triggers before adding them ([#609](https://github.com/mholtzscher/hearth/issues/609)) ([27fd196](https://github.com/mholtzscher/hearth/commit/27fd196a2641c4c4cb004f47b8994543be34afdb))
+* **automations:** show device names first in entity labels ([#629](https://github.com/mholtzscher/hearth/issues/629)) ([304298e](https://github.com/mholtzscher/hearth/commit/304298e6c8b8e75ee5966e6c4e01b8f702939b19))
+* **automations:** use the full width of wide screens on an Automation's page ([#624](https://github.com/mholtzscher/hearth/issues/624)) ([817f246](https://github.com/mholtzscher/hearth/commit/817f2461dbde2868b97b310bf6a26561c0e0fe85))
+
+
+### Bug Fixes
+
+* **automations:** keep the run path visible at splits and joins ([#628](https://github.com/mholtzscher/hearth/issues/628)) ([ad3771a](https://github.com/mholtzscher/hearth/commit/ad3771abad4f06c17f9028df41fc2d3ab3477f01))
+
 ## [0.41.0](https://github.com/mholtzscher/hearth/compare/v0.40.0...v0.41.0) (2026-12-17)
 
 
