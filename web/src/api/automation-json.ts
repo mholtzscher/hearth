@@ -264,6 +264,59 @@ const elements = (text: string, span: Span): Span[] => {
   return result;
 };
 
+// Keep the wire tokens on the validated objects, after schema parsing has copied them.
+export const retainChangeValues = (text: string, body: unknown) => {
+  if (!object(body)) {
+    return;
+  }
+  const root = { start: skipSpace(text, 0), end: text.trimEnd().length };
+  const each = (
+    values: unknown,
+    span: Span | undefined,
+    visit: (value: Record<string, unknown>, location: Span) => void
+  ) => {
+    if (!Array.isArray(values) || !span) {
+      return;
+    }
+    const locations = elements(text, span);
+    for (const [index, value] of values.entries()) {
+      if (object(value)) {
+        visit(value, locations[index]);
+      }
+    }
+  };
+  const artifact = (item: Record<string, unknown>, span: Span) => {
+    if (item.kind !== "hearth.automation_changes") {
+      return;
+    }
+    each(
+      item.changes,
+      members(text, span).get("changes"),
+      (change, location) => {
+        const value = members(text, location).get("value");
+        if (value) {
+          fieldSources.set(
+            change,
+            new Map([["value", text.slice(value.start, value.end)]])
+          );
+        }
+      }
+    );
+  };
+  const message = (item: Record<string, unknown>, span: Span) => {
+    if (Array.isArray(item.artifacts)) {
+      each(item.artifacts, members(text, span).get("artifacts"), artifact);
+    }
+  };
+  const fields = members(text, root);
+  const event = fields.get("artifact");
+  if (object(body.artifact) && event) {
+    artifact(body.artifact, event);
+  }
+  message(body, root);
+  each(body.messages, fields.get("messages"), message);
+};
+
 /** Native parsing still owns JSON validity and ordinary numeric semantics.
  * Source navigation follows only Automation envelopes and every Step arm, never
  * treating vendor argument fields as Steps or Entity references. */
@@ -640,18 +693,19 @@ export const editJsonSource = (
   const span = { start: 0, end: parent.length };
   let updated: string;
   if (typeof key === "number") {
-    const children = elements(parent, span).map((item) =>
-      parent.slice(item.start, item.end)
-    );
-    if (key < 0 || key >= children.length) {
+    const items = elements(parent, span);
+    const field = items[key];
+    if (!field) {
       throw new Error("The selected Step no longer exists.");
     }
     if (replacement === undefined) {
+      const children = items.map((item) => parent.slice(item.start, item.end));
       children.splice(key, 1);
+      updated = `[${children.join(",")}]`;
     } else {
-      children[key] = replacement;
+      updated =
+        parent.slice(0, field.start) + replacement + parent.slice(field.end);
     }
-    updated = `[${children.join(",")}]`;
   } else {
     const fields = members(parent, span);
     const field = fields.get(key);

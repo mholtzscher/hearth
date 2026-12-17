@@ -16,12 +16,17 @@ export const automationDraftContext = (
 ): AutomationContext =>
   draft.mode === "replace"
     ? {
+        ...(draft.focus ? { focus: [draft.focus] } : {}),
         mode: "replace",
         automation_id: draft.base.automation_id,
         expected_revision: draft.base.revision,
         definition_json: draft.document.source,
       }
-    : { mode: "create", definition_json: draft.document.source };
+    : {
+        ...(draft.focus ? { focus: [draft.focus] } : {}),
+        mode: "create",
+        definition_json: draft.document.source,
+      };
 export const fromAutomationArtifact = (
   artifact: Exclude<AutomationArtifact, { mode: "reference" }>,
   previous?: AutomationDraft | null
@@ -56,6 +61,7 @@ export const editAutomationDraft = (
   document: AutomationDocument
 ): AutomationDraft => ({
   ...draft,
+  suggestionPast: undefined,
   document,
   dirty:
     draft.mode === "create" ||

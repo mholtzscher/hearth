@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import type { AutomationDocument } from "../document";
 
@@ -26,10 +32,11 @@ export const useFlowHistory = (
   initial: AutomationDocument,
   onChange: ((document: AutomationDocument) => void) | undefined,
   /** Refuses every edit, undo and redo included, as while a save is in flight. */
-  frozen = false
+  frozen = false,
+  suggestionPast?: AutomationDocument[]
 ) => {
   const [history, setHistory] = useState<History>({
-    past: [],
+    past: suggestionPast ?? [],
     present: initial,
     future: [],
   });
@@ -45,8 +52,39 @@ export const useFlowHistory = (
   }, [frozen]);
 
   const reported = useRef(initial);
+  const received = useRef(initial.source);
+  // A stream can deliver several suggestions before React renders, even
+  // before the editor mounts. Each intermediate document is one undo step.
+  const previousPast = useRef(suggestionPast);
+  useLayoutEffect(() => {
+    const offset = previousPast.current?.length ?? 0;
+    previousPast.current = suggestionPast;
+    const additions = suggestionPast?.slice(offset);
+    if (!additions?.length && initial.source === received.current) {
+      return;
+    }
+    received.current = initial.source;
+    if (!additions?.length && initial.source === present.current.source) {
+      return;
+    }
+    present.current = initial;
+    reported.current = initial;
+    setJumps((count) => count + 1);
+    setError(null);
+    setHistory((current) => ({
+      past: [
+        ...current.past,
+        ...(additions?.length ? additions : [current.present]),
+      ],
+      present: initial,
+      future: [],
+    }));
+  }, [initial, suggestionPast]);
   useEffect(() => {
-    if (history.present !== reported.current) {
+    if (
+      history.present === present.current &&
+      history.present !== reported.current
+    ) {
       reported.current = history.present;
       onChange?.(history.present);
     }

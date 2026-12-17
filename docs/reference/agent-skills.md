@@ -11,7 +11,10 @@ result through presentation, and returns an Automation Change Proposal in
 `automation.presented` and history. Each successful proposal becomes the draft for
 the next call in that turn. Failed calls leave the draft unchanged. The base
 hash identifies the definition each call started from. Optional `focus` targets identify the
-person's selection. Opening the card loads the full proposal in the canvas.
+person's selection. The dashboard applies each suggestion to the current
+matching draft as one undoable edit. A replacement targets the Automation ID;
+the draft keeps its own saved revision for Save. If any operation fails, the
+card explains why and none of the edits apply.
 
 After a successful edit, Hearth says “I've added that to your draft — save
 when it looks right.” Each suggestion is undoable in one step. For a new

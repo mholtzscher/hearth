@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { readAutomationDocument } from "../features/automations/document";
 import type { ViewDefinition } from "../features/views/catalog";
+import { retainChangeValues } from "./automation-json";
 import { ApiError, apiFetch, getBaseUrl } from "./client";
 
 const canonicalID = z
@@ -78,7 +79,7 @@ const at = z.union([
   }),
 ]);
 const pointer = z.string().regex(/^(?:\/(?:[^~/]|~[01])*)*$/u);
-const change = z.discriminatedUnion("op", [
+export const automationChangeSchema = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("set"), target, pointer, value: z.json() }),
   z.strictObject({
     op: z.literal("remove"),
@@ -107,7 +108,7 @@ const automationChangesSchema = z.strictObject({
   summary: z
     .string()
     .refine((text) => text.trim().length > 0 && [...text].length <= 240),
-  changes: z.array(change).min(1).max(32),
+  changes: z.array(automationChangeSchema).min(1).max(32),
   definition_json: definitionJSON,
 });
 export type AutomationChanges = z.infer<typeof automationChangesSchema>;
@@ -262,8 +263,11 @@ const messageBody = (
 
 const parse =
   <T>(schema: z.ZodType<T>) =>
-  (text: string): T =>
-    schema.parse(JSON.parse(text));
+  (text: string): T => {
+    const body = schema.parse(JSON.parse(text));
+    retainChangeValues(text, body);
+    return body;
+  };
 export const listConversations = async (signal?: AbortSignal) => {
   const response = await apiFetch(
     "/v1/agent/conversations",
@@ -401,7 +405,7 @@ export const streamTurn = async (
         .map((line) => line.slice(5).trimStart())
         .join("\n");
       if (data) {
-        onEvent(eventSchema.parse(JSON.parse(data)));
+        onEvent(parse(eventSchema)(data));
       }
     }
     if (!done) {

@@ -1,6 +1,7 @@
 import { http, HttpResponse } from "msw";
 
 import type { Automation, Device, Entity, EntityState } from "../src/api/types";
+import { applyChanges } from "../src/features/automations/changes";
 import { readAutomationDocument } from "../src/features/automations/document";
 import type { AutomationDocument } from "../src/features/automations/document";
 import {
@@ -136,6 +137,28 @@ const graphEntities: Entity[] = [
   graphEntity(714, 713, "Guest mode", "power", false),
   graphEntity(715, 712, "Contact", "binarysensor", true),
 ];
+
+export const porchWait = readAutomationDocument(
+  '{"name":"Porch lights","enabled":false,"triggers":[],"steps":[{"kind":"delay","id":"pause","duration_ms":300000},{"kind":"delay","id":"extra","duration_ms":60000}]}'
+);
+export const porchSuggestion = applyChanges(porchWait, [
+  {
+    op: "set",
+    target: "step:pause",
+    pointer: "/duration_ms",
+    value: 600_000,
+  },
+  {
+    op: "insert",
+    at: { after: "step:pause" },
+    value: {
+      id: "ready",
+      kind: "set_variables",
+      assignments: { porch_ready: true },
+    },
+  },
+  { op: "remove", target: "step:extra" },
+]).document;
 
 /** A cron Trigger, one admission Condition and a straight line of Steps. */
 export const hallwayDocument: AutomationDocument = readAutomationDocument(`{

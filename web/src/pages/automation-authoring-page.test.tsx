@@ -145,6 +145,7 @@ describe("automation authoring", () => {
     await openEditor();
     await setAutomationName("Changed");
     fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(
         screen.getByRole("region", { name: "Automation canvas" }).textContent

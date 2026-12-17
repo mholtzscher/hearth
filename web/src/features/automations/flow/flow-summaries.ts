@@ -35,11 +35,12 @@ interface Named {
 const reference = <T extends Named>(
   items: readonly T[],
   id: string,
+  fallback?: string,
   qualifier?: (item: T) => string | undefined
 ): FlowSummary => {
   const item = items.find((candidate) => candidate.id === id);
   if (!item?.name) {
-    return { subject: id, code: true };
+    return { subject: fallback ?? id, code: true };
   }
   const peers = items.filter(
     (other) => other.id !== id && other.name === item.name
@@ -49,7 +50,7 @@ const reference = <T extends Named>(
   }
   const extra = qualifier?.(item);
   const unique = extra && peers.every((peer) => qualifier?.(peer) !== extra);
-  return { subject: `${item.name} (${unique ? extra : id})` };
+  return { subject: `${item.name} (${unique ? extra : (fallback ?? id)})` };
 };
 
 const literal = (value: unknown): string => {
@@ -66,7 +67,11 @@ const literal = (value: unknown): string => {
 };
 
 /** Plain household wording from the read view, with a terse exact fallback. */
-export const flowSummaries = (facts: FlowFacts) => {
+export const flowSummaries = (
+  facts: FlowFacts,
+  references: "exact" | "names" = "exact"
+) => {
+  const namesOnly = references === "names";
   const plain: PlainFacts = {
     entity: (id) => facts.entities.find((item) => item.id === id),
     destinationName: (id) => {
@@ -78,6 +83,7 @@ export const flowSummaries = (facts: FlowFacts) => {
     reference(
       facts.entities,
       id,
+      namesOnly ? "Device" : undefined,
       (item) =>
         facts.devices.find((device) => device.id === item.device_id)?.name
     );
@@ -103,7 +109,7 @@ export const flowSummaries = (facts: FlowFacts) => {
   const triggerCard = (trigger: AutomationTrigger): FlowSummary => {
     const description = describeTrigger(plain, trigger, "inline");
     if (!description) {
-      return { subject: trigger.id, code: true };
+      return { subject: namesOnly ? "Trigger" : trigger.id, code: true };
     }
     const summary = card(description);
     if (trigger.kind !== "cron" || summary.code) {
@@ -118,14 +124,25 @@ export const flowSummaries = (facts: FlowFacts) => {
     path: JsonPath,
     triggers: readonly AutomationTrigger[]
   ): FlowSummary =>
-    card(describeCondition(plain, condition, path, triggers, "inline"));
+    card(
+      describeCondition(
+        plain,
+        condition,
+        path,
+        triggers,
+        namesOnly ? "names" : "inline"
+      )
+    );
 
   const stepCard = (step: AutomationStep): FlowSummary => {
     switch (step.kind) {
       case "command": {
         return {
           ...entity(step.entity_id),
-          detail: describeCommand(plain, step).detail,
+          detail:
+            namesOnly && step.parameters_expr !== undefined
+              ? "Parameters from expression"
+              : describeCommand(plain, step).detail,
         };
       }
       case "delay": {
@@ -139,7 +156,11 @@ export const flowSummaries = (facts: FlowFacts) => {
       }
       case "sub_automation": {
         return {
-          ...reference(facts.automations, step.automation_id),
+          ...reference(
+            facts.automations,
+            step.automation_id,
+            namesOnly ? "Automation" : undefined
+          ),
           detail: "Waits for success",
         };
       }

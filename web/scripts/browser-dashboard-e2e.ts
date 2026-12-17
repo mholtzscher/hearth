@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 
 import { chromium } from "playwright";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import { preview } from "vite";
 
 import { resolveChromium } from "./storybook-browser";
@@ -14,14 +14,15 @@ const submit = async (
   page: Page,
   name: string,
   path: string,
-  method = "POST"
+  method = "POST",
+  scope: Locator | Page = page
 ) => {
   const [response] = await Promise.all([
     page.waitForResponse(
       (r) =>
         new URL(r.url()).pathname === path && r.request().method() === method
     ),
-    page.getByRole("button", { name, exact: true }).click(),
+    scope.getByRole("button", { name, exact: true }).click(),
   ]);
   assert.ok(response.ok(), `${method} ${path}: ${await response.text()}`);
   return response.json();
@@ -193,7 +194,12 @@ const checkAutomation = async (page: Page) => {
   await page.goto(`/#/automations/${created.id}`);
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await editAutomation(page, false);
-  const saved = await submit(page, "Save", path, "PUT");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const dialog = page.getByRole("alertdialog", {
+    name: "Save 1 change to Office light control?",
+  });
+  await dialog.getByText(/^Action \(.+\) · Turn on to Turn off$/u).waitFor();
+  const saved = await submit(page, "Save", path, "PUT", dialog);
   assert.equal(saved.revision, 2);
   const started = await submit(page, "Run now", `${path}/runs`);
   await page

@@ -94,3 +94,14 @@ export const SuggestedChanges: Story = {
     await expect(args.onSelect).toHaveBeenCalledOnce();
   },
 };
+
+export const Applied: Story = {
+  args: { ...SuggestedChanges.args, status: "Applied to the draft" },
+};
+export const CouldNotApply: Story = {
+  args: {
+    ...SuggestedChanges.args,
+    status:
+      "Couldn’t apply: The item or its destination is no longer in the draft.",
+  },
+};

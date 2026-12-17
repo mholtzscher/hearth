@@ -11,8 +11,16 @@ import type { AutomationDocument } from "../automations/document";
 import type { PresentedArtifact } from "../conversation/runtime";
 import { fromDashboard, editDraft } from "../dashboards/draft";
 import type { ViewDefinition } from "../views/catalog";
-import { streamedArtifactDraft } from "./artifact-selection";
-import { editAutomationDraft, isAutomationDraft } from "./draft";
+import {
+  matchesSuggestion,
+  applySuggestion,
+  streamedArtifactDraft,
+} from "./artifact-selection";
+import {
+  fromAutomationArtifact,
+  editAutomationDraft,
+  isAutomationDraft,
+} from "./draft";
 import type { CanvasDraft } from "./draft";
 import { useDraftPersistence } from "./draft-persistence";
 
@@ -20,7 +28,9 @@ export const useWorkspaceDraft = () => {
   const [draftState, setDraftState] = useState<{
     draft: CanvasDraft | null;
     version: number;
-  }>({ draft: null, version: 0 });
+    selectionVersion: number;
+    decisions: Record<string, string>;
+  }>({ draft: null, version: 0, selectionVersion: 0, decisions: {} });
   const { draft, version: draftVersion } = draftState;
   const loadSequence = useRef(0);
   const draftBackend = useRef(getBaseUrl());
@@ -37,7 +47,13 @@ export const useWorkspaceDraft = () => {
         | ((current: CanvasDraft | null) => CanvasDraft | null)
     ) => {
       setDraftState((current) => ({
+        ...current,
         draft: typeof next === "function" ? next(current.draft) : next,
+        // Edits advance the version within a selection; replacements start a new one.
+        selectionVersion:
+          typeof next === "function"
+            ? current.selectionVersion
+            : current.version + 1,
         version: current.version + 1,
       }));
     },
@@ -91,7 +107,7 @@ export const useWorkspaceDraft = () => {
   }, [cancelLoad]);
   const openAutomationReference = useCallback(
     async (
-      artifact: Extract<AutomationArtifact, { mode: "reference" }>,
+      artifact: Exclude<AutomationArtifact, { mode: "create" }>,
       onSelected?: () => void
     ) => {
       cancelLoad();
@@ -108,10 +124,15 @@ export const useWorkspaceDraft = () => {
           return;
         }
         draftBackend.current = backend;
-        replaceDraft({
-          ...fromSavedAutomation(automation),
-          origin_artifact_id: artifact.artifact_id,
-        });
+        const saved = fromSavedAutomation(automation);
+        replaceDraft(
+          artifact.mode === "replace"
+            ? {
+                ...fromAutomationArtifact(artifact, saved),
+                original: saved.document,
+              }
+            : { ...saved, origin_artifact_id: artifact.artifact_id }
+        );
         onSelected?.();
       } catch (error_) {
         if (isCurrent()) {
@@ -202,16 +223,65 @@ export const useWorkspaceDraft = () => {
     [setDraft]
   );
 
+  const handleFocusTarget = useCallback((focus?: string) => {
+    setDraftState((current) =>
+      isAutomationDraft(current.draft) && current.draft.focus !== focus
+        ? { ...current, draft: { ...current.draft, focus } }
+        : current
+    );
+  }, []);
   const receiveArtifact = useCallback(
-    (item: PresentedArtifact, expectedVersion: number) => {
-      if (savingRef.current || !editorValidRef.current) {
-        return;
-      }
+    (item: PresentedArtifact, expectedVersion: number | null) => {
+      const savingNow = savingRef.current;
+      const valid = editorValidRef.current;
+      const backendMatches = draftBackend.current === getBaseUrl();
       setDraftState((current) => {
-        if (
-          current.version !== expectedVersion ||
-          draftBackend.current !== getBaseUrl()
-        ) {
+        const { artifact } = item;
+        const blocked = savingNow || !valid || !backendMatches;
+        if (artifact.kind === "hearth.automation_changes") {
+          if (
+            expectedVersion !== null &&
+            expectedVersion < current.selectionVersion
+          ) {
+            return {
+              ...current,
+              decisions: {
+                ...current.decisions,
+                [artifact.artifact_id]: "Not applied",
+              },
+            };
+          }
+          if (!blocked && matchesSuggestion(artifact, current.draft)) {
+            const { draft: next, status } = applySuggestion(
+              current.draft,
+              artifact
+            );
+            return {
+              ...current,
+              draft: next,
+              decisions: {
+                ...current.decisions,
+                [artifact.artifact_id]: status,
+              },
+            };
+          }
+          let reason = "Open this suggestion on its Automation.";
+          if (savingNow) {
+            reason =
+              "The draft was being saved. Open this suggestion to try again.";
+          }
+          if (!valid) {
+            reason = "Fix the unfinished field before opening this suggestion.";
+          }
+          return {
+            ...current,
+            decisions: {
+              ...current.decisions,
+              [artifact.artifact_id]: `Couldn’t apply: ${reason}`,
+            },
+          };
+        }
+        if (blocked || current.version !== expectedVersion) {
           return current;
         }
         const next = streamedArtifactDraft(item, current.draft);
@@ -240,7 +310,11 @@ export const useWorkspaceDraft = () => {
     reload,
     discard,
     receiveArtifact,
+    handleFocusTarget,
+    decisions: draftState.decisions,
     selection: {
+      receiveArtifact,
+      draftVersion,
       draft,
       beginSelection,
       openAutomationReference,

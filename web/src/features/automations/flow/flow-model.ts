@@ -356,3 +356,21 @@ export const describeFlow = (
     root: { type: "sequence", items: root },
   };
 };
+
+export const focusTarget = (data?: FlowNodeData) => {
+  switch (data?.kind) {
+    case "start": {
+      return data.trigger ? `trigger:${data.trigger.id}` : "automation";
+    }
+    case "admission": {
+      return "automation";
+    }
+    case "check":
+    case "step": {
+      return `step:${data.step.id}`;
+    }
+    default: {
+      break;
+    }
+  }
+};

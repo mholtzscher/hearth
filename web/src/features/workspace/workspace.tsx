@@ -1,14 +1,19 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 
-import { getBaseUrl, setBaseUrl } from "../../api/client";
+import { getBaseUrl, setBaseUrl, useBaseUrlVersion } from "../../api/client";
 import type { Automation } from "../../api/types";
 import {
   automationDocumentIssues,
   fromSavedAutomation,
   newAutomationDraft,
 } from "../automations/document";
+import type { DraftChange } from "../automations/draft-changes";
+import { draftChanges } from "../automations/draft-changes";
+import { cachedFlowFacts } from "../automations/flow/flow-facts";
 import { developmentNewAutomationPath } from "../automations/paths";
+import { SaveAutomationDialog } from "../automations/save-automation-dialog";
 import { draftContext, isUneditedGeneratedView } from "../dashboards/draft";
 import { automationDraftContext, isAutomationDraft } from "./draft";
 import { UnsavedChangesDialog } from "./unsaved-changes-dialog";
@@ -34,6 +39,8 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     diagnostics,
     error,
     edit,
+    handleFocusTarget,
+    decisions,
     editAutomation,
     clearDraft,
     cancelLoad,
@@ -64,10 +71,33 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     proceed,
     stay,
   } = useNavigationGuard(draft?.dirty, editorValid, saving);
+  const client = useQueryClient();
+  const backend = useBaseUrlVersion();
+  const [confirmation, setConfirmation] = useState<{
+    resolve: (saved: boolean) => void;
+    document: NonNullable<typeof document>;
+    changes: DraftChange[];
+  }>();
   const save = useCallback(
     (asNew = false) => {
-      if (!draft || !editorValid) {
+      if (!draft || !editorValid || saving || confirmation) {
         return Promise.resolve(false);
+      }
+      if (!asNew && automationDraft?.base && automationDraft.dirty) {
+        const { rows: changes } = draftChanges(
+          automationDraft.original,
+          automationDraft.document,
+          cachedFlowFacts(client, backend)
+        );
+        if (changes.length) {
+          const { promise, resolve } = Promise.withResolvers<boolean>();
+          setConfirmation({
+            resolve,
+            changes,
+            document: automationDraft.document,
+          });
+          return promise;
+        }
       }
       const navigateAfterSave = isAutomationDraft(draft)
         ? navigateAfterAutomationSave
@@ -76,6 +106,11 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
     },
     [
       draft,
+      automationDraft,
+      backend,
+      client,
+      confirmation,
+      saving,
       editorValid,
       navigateAfterAutomationSave,
       navigateAfterDashboardSave,
@@ -167,6 +202,8 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
           : undefined,
       newAutomation,
       selectAutomation,
+      handleFocusTarget,
+      decisions,
       editAutomation,
       draftVersion,
       error,
@@ -203,6 +240,8 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
       draft,
       draftVersion,
       edit,
+      handleFocusTarget,
+      decisions,
       editAutomation,
       editorEpoch,
       editorValid,
@@ -225,6 +264,40 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
   return (
     <WorkspaceContext.Provider value={value}>
       {children}
+      {confirmation && automationDraft && (
+        <SaveAutomationDialog
+          name={automationDraft.original.definition.name}
+          changes={confirmation.changes}
+          onClose={() => {
+            setConfirmation(undefined);
+            confirmation.resolve(false);
+          }}
+          onSave={() => {
+            if (confirmation.document !== automationDraft.document) {
+              const { rows } = draftChanges(
+                automationDraft.original,
+                automationDraft.document,
+                cachedFlowFacts(client, backend)
+              );
+              if (rows.length) {
+                setConfirmation({
+                  ...confirmation,
+                  changes: rows,
+                  document: automationDraft.document,
+                });
+              } else {
+                setConfirmation(undefined);
+                confirmation.resolve(false);
+              }
+              return;
+            }
+            setConfirmation(undefined);
+            void persist(false, (id) =>
+              navigateAfterAutomationSave(id, false)
+            ).then(confirmation.resolve);
+          }}
+        />
+      )}
       {confirming && (
         <UnsavedChangesDialog
           stay={stay}

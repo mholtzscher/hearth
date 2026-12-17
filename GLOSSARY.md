@@ -184,7 +184,8 @@ or Step invocation.
 
 **Automation Change Proposal**: A suggestion to edit an open Automation draft.
 It records ordered changes, the draft identity and hash, and the resulting
-definition for review. Only the person's explicit Save persists the definition.
+definition. The dashboard applies the changes together as one undoable edit to
+the current matching draft. Only the person's explicit Save persists the definition.
 
 **Trigger**: An identified reason for automatic Automation admission: a matching
 Device Fact, a completed held-State requirement or a scheduled occurrence.

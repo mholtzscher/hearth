@@ -127,6 +127,7 @@ const pendingUser = (
 
 /** A turn this page sent, followed or reconciled after its stream ended. */
 interface SentTurn {
+  presentedSuggestions: Set<string>;
   prompt: string;
   /** The newest stored user row before the send, so a repeated prompt is not mistaken for this one. */
   recordedBefore: string | undefined;
@@ -221,9 +222,20 @@ export class ConversationSession {
       this.artifactListeners.delete(listener);
     };
   }
-  private present(artifact: PresentedArtifact, draftVersion: number) {
+  private present(artifact: PresentedArtifact, sent: SentTurn) {
+    // History can repeat a streamed edit before the live turn becomes stored items.
+    if (
+      artifact.artifact.kind === "hearth.automation_changes" &&
+      this.artifactListeners.size
+    ) {
+      const id = artifact.artifact.artifact_id;
+      if (sent.presentedSuggestions.has(id)) {
+        return;
+      }
+      sent.presentedSuggestions.add(id);
+    }
     for (const listener of this.artifactListeners) {
-      listener(artifact, draftVersion);
+      listener(artifact, sent.draftVersion);
     }
   }
   private releaseWhenUnused() {
@@ -383,7 +395,7 @@ export class ConversationSession {
           }
           const items = projectHistory(history.messages);
           if (sent) {
-            this.presentNewArtifact(items, sent.context, sent.draftVersion);
+            this.presentNewArtifact(items, sent);
           }
           this.update({ items, live: null, optimistic: null, error: "" });
           if (history.turn?.state !== "running") {
@@ -503,11 +515,7 @@ export class ConversationSession {
     await this.send(queued.text, options);
   }
 
-  private presentNewArtifact(
-    items: ConversationItem[],
-    context: SelectedContext | undefined,
-    draftVersion: number
-  ) {
+  private presentNewArtifact(items: ConversationItem[], sent: SentTurn) {
     const previous = new Set(
       this.state.items.flatMap((item) =>
         item.artifacts.map((value) => value.artifact.artifact_id)
@@ -517,8 +525,16 @@ export class ConversationSession {
       .flatMap((item) => item.artifacts)
       .filter((value) => !previous.has(value.artifact.artifact_id));
     const latest = discovered.at(-1);
-    if (latest && context) {
-      this.present(latest, draftVersion);
+    if (!sent.context) {
+      return;
+    }
+    for (const item of discovered) {
+      if (
+        item.artifact.kind === "hearth.automation_changes" ||
+        item === latest
+      ) {
+        this.present(item, sent);
+      }
     }
   }
 
@@ -535,14 +551,13 @@ export class ConversationSession {
     if (!id) {
       return false;
     }
-    const { context, draftVersion } = sent;
     try {
       const history = await loadHistory(id, controller.signal);
       if (controller.signal.aborted) {
         return false;
       }
       const items = projectHistory(history.messages);
-      this.presentNewArtifact(items, context, draftVersion);
+      this.presentNewArtifact(items, sent);
       this.update({ items, live: null, optimistic: null });
       if (!dropped) {
         return false;
@@ -582,6 +597,7 @@ export class ConversationSession {
     this.request = controller;
     const base = turnBase(context);
     const sent: SentTurn = {
+      presentedSuggestions: new Set(),
       prompt,
       recordedBefore: lastUser(this.state.items)?.id,
       context,
@@ -630,7 +646,7 @@ export class ConversationSession {
             event.artifact &&
             context
           ) {
-            this.present({ artifact: event.artifact, base }, draftVersion);
+            this.present({ artifact: event.artifact, base }, sent);
           }
         },
         controller.signal

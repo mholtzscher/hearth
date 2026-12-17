@@ -173,13 +173,18 @@ const useEditorContext = (
 };
 
 const Section = ({
+  onFocus,
   title,
   children,
 }: {
   title?: ReactNode;
+  onFocus?: () => void;
   children: ReactNode;
 }) => (
-  <section className="border-border mx-4 grid min-w-0 grid-cols-1 gap-3 border-t py-3">
+  <section
+    onFocusCapture={onFocus}
+    className="border-border mx-4 grid min-w-0 grid-cols-1 gap-3 border-t py-3"
+  >
     {title && (
       <h3 className="text-label font-medium [overflow-wrap:anywhere]">
         {title}
@@ -303,6 +308,7 @@ export interface FlowPanelProps {
   /** Whether every field holds text it can apply; false holds Save back. */
   onValidityChange?: (valid: boolean) => void;
   onInserted: (id: string) => void;
+  onBranchFocus?: (target: string) => void;
   onClose: () => void;
 }
 
@@ -399,6 +405,7 @@ const EditPanelBody = ({
   editContext,
   onClose,
   onInserted,
+  onBranchFocus,
   tool,
   ctx,
 }: FlowPanelProps & { ctx: EditorContext }) => {
@@ -640,7 +647,13 @@ const EditPanelBody = ({
               )
             );
             return (
-              <Section key={branch.id} title={title}>
+              <Section
+                key={branch.id}
+                title={title}
+                onFocus={() =>
+                  onBranchFocus?.(`branch:${step.id}/${branch.id}`)
+                }
+              >
                 <Condition
                   ctx={ctx}
                   value={branch.conditions}

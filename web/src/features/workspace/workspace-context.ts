@@ -25,6 +25,8 @@ interface WorkspaceValue {
   automationContext: ReturnType<typeof automationDraftContext> | undefined;
   newAutomation: () => void;
   selectAutomation: (automation: Automation, onSelected?: () => void) => void;
+  handleFocusTarget: (focus?: string) => void;
+  decisions: Record<string, string>;
   editAutomation: (document: AutomationDocument) => void;
   diagnostics: AutomationSaveDiagnostic[];
   editorValid: boolean;

@@ -92,13 +92,28 @@ const previewReset = (
   return null;
 };
 
+const actionLabel = (open: boolean) =>
+  open ? (
+    <>
+      <CheckIcon aria-hidden="true" />
+      Showing in canvas
+    </>
+  ) : (
+    <>
+      Open in canvas
+      <ArrowRightIcon aria-hidden="true" />
+    </>
+  );
+
 export const AutomationArtifactPreview = ({
   artifact: source,
+  status,
   open,
   active,
   onSelect,
 }: {
   artifact: AutomationArtifact | AutomationChanges;
+  status?: string;
   open: boolean;
   active: boolean;
   onSelect: () => void;
@@ -171,6 +186,9 @@ export const AutomationArtifactPreview = ({
           </h3>
           <p className={artifactSummary}>
             {artifactSummaryLabel(source, document)}
+            {changes && status && (
+              <span className="text-violet-text block">{status}</span>
+            )}
           </p>
         </div>
         <Button
@@ -179,17 +197,7 @@ export const AutomationArtifactPreview = ({
           className={artifactAction(open)}
           onClick={onSelect}
         >
-          {open ? (
-            <>
-              <CheckIcon aria-hidden="true" />
-              Showing in canvas
-            </>
-          ) : (
-            <>
-              Open in canvas
-              <ArrowRightIcon aria-hidden="true" />
-            </>
-          )}
+          {actionLabel(open)}
         </Button>
       </div>
       {error && <Notice role="alert">{error}</Notice>}

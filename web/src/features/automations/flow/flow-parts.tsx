@@ -33,6 +33,7 @@ import {
   MenuTrigger,
 } from "../../../components/menu";
 import { cn } from "../../../lib/utils";
+import { kindLabel } from "../step-label";
 import { setField } from "./flow-edits";
 import type { NewStepKind } from "./flow-edits";
 import { DurationInput, LazyInput } from "./flow-fields";
@@ -52,6 +53,7 @@ export type FlowNode = Node<
   FlowNodeData & {
     triggers?: readonly AutomationTrigger[];
     lanes?: ChoiceLane[];
+    mark?: "Changed" | "Added";
   }
 >;
 export type FlowEdge = Edge<{
@@ -143,18 +145,6 @@ const RunLine = ({ line }: { line: NonNullable<FlowRunNode["line"]> }) => (
     <span>{line.text}</span>
   </p>
 );
-
-export const kindLabel: Record<AutomationStep["kind"], string> = {
-  command: "Action",
-  delay: "Wait",
-  notification: "Message",
-  function: "Function",
-  sub_automation: "Run automation",
-  set_variables: "Set variables",
-  read_state: "Read state",
-  if: "Check",
-  choose: "Choose",
-};
 
 /** A colour and icon per kind, so a long plan scans by shape. */
 export const kindLook: Record<
@@ -353,7 +343,19 @@ const NodeCard = ({
         <Icon className="size-4" />
       </span>
       <div>
-        <p className="text-caption text-muted-foreground">{label}</p>
+        <p className="text-caption text-muted-foreground">
+          {label}
+          {data.mark && (
+            <strong
+              className={
+                data.mark === "Added" ? "text-success" : "text-violet-text"
+              }
+            >
+              {" "}
+              · {data.mark}
+            </strong>
+          )}
+        </p>
         {!(editor && look === "delay") && (
           <p
             className={cn(

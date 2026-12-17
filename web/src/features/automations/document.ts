@@ -30,6 +30,9 @@ export type AutomationDraft = {
   original: AutomationDocument;
   origin_artifact_id: string | null;
   pendingProposal: boolean;
+  suggestionPast?: AutomationDocument[];
+  appliedSuggestions?: string[];
+  focus?: string;
   dirty: boolean;
 } & (
   | { mode: "create"; base: null }
