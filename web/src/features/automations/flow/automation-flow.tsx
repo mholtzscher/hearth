@@ -470,6 +470,7 @@ const useSelectionFocus = (
 
 const canvasNodes = ({
   model,
+  run,
   drag,
   byId,
   view,
@@ -484,6 +485,7 @@ const canvasNodes = ({
   held,
 }: {
   model: FlowModel;
+  run: FlowRun | undefined;
   drag: ReturnType<typeof useFlowDrag>;
   byId: Map<string, FlowNodeData>;
   view: ReturnType<typeof useFlowViewport>;
@@ -548,6 +550,8 @@ const canvasNodes = ({
     source: edge.source,
     target: edge.target,
     type: "flow",
+    // Keep shared stems orange at splits and joins without lifting lines above cards.
+    zIndex: run && run.edges.get(edge.id) !== "taken" ? -1 : 0,
     selectable: false,
     focusable: false,
     // Lines are drawing only; each card's name says what happened there.
@@ -647,6 +651,7 @@ const FlowCanvas = ({
 
   const { nodes, edges } = canvasNodes({
     model,
+    run,
     drag,
     byId,
     view,
@@ -801,6 +806,7 @@ const FlowCanvas = ({
               autoPanOnNodeFocus={false}
               nodeDragThreshold={4}
               elementsSelectable={!preview}
+              elevateEdgesOnSelect={!run}
               deleteKeyCode={null}
               forceColorMode="dark"
               minZoom={0.2}
