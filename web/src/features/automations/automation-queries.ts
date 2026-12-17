@@ -142,6 +142,22 @@ export const reconcileAutomation = async (
   void refreshAfterEdit(client, automationListKey(version));
 };
 
+export const reconcileAutomationRemoval = async (
+  client: QueryClient,
+  version: number,
+  id: string
+) => {
+  const queryKey = automationListKey(version);
+  await client.cancelQueries({ queryKey });
+  // The library renders the canvas's cached rows while it refreshes.
+  client.setQueryData(
+    allAutomationsOptions(version).queryKey,
+    (list) =>
+      list && { ...list, items: list.items.filter((row) => row.id !== id) }
+  );
+  void client.invalidateQueries({ queryKey });
+};
+
 export const invalidateAutomationHistory = async (
   client: QueryClient,
   version: number,

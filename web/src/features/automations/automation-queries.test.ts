@@ -9,12 +9,14 @@ import {
 import { createHearthQueryClient } from "../../api/query-client";
 import type { Automation } from "../../api/types";
 import {
+  allAutomationsOptions,
   automationDetailOptions,
   automationDetailSchema,
   automationHistoryKey,
   automationListKey,
   invalidateAutomationHistory,
   reconcileAutomation,
+  reconcileAutomationRemoval,
 } from "./automation-queries";
 import { readAutomationDocument } from "./document";
 
@@ -119,6 +121,25 @@ describe("Automation queries", () => {
     expect(signal.aborted).toBeTruthy();
     expect(client.getQueryData(options.queryKey)).toBe(saved);
     expect(client.getQueryState(list)?.isInvalidated).toBeTruthy();
+  });
+
+  it("drops a removed Automation before the library refresh can finish", async () => {
+    const client = createHearthQueryClient();
+    const { queryKey } = allAutomationsOptions(1);
+    const kept = { id: "aut_other", definition: { name: "Goodnight" } };
+    const list = { items: [kept, { id, definition: { name: "Hallway" } }] };
+    client.setQueryData(queryKey, list);
+    const pending = Promise.withResolvers<typeof list>();
+    const read = client.fetchQuery({
+      queryKey,
+      queryFn: () => pending.promise,
+    });
+
+    await reconcileAutomationRemoval(client, 1, id);
+    pending.resolve(list);
+    await read;
+    expect(client.getQueryData(queryKey)?.items).toStrictEqual([kept]);
+    expect(client.getQueryState(queryKey)?.isInvalidated).toBeTruthy();
   });
 
   it("invalidates history and latest runs only for the initiating Core and Automation", async () => {

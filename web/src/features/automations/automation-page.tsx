@@ -15,7 +15,6 @@ import { automationJsonSource } from "../../api/automation-json";
 import { deleteAutomation } from "../../api/automations";
 import { ApiError, useBaseUrlVersion } from "../../api/client";
 import { problemCode } from "../../api/problem";
-import { refreshAfterEdit } from "../../api/query-client";
 import type {
   Automation,
   AutomationHistoryEntry,
@@ -55,9 +54,9 @@ import {
 import type { ActionLine, AutomaticRuns } from "./automation-page-header";
 import {
   automationDetailOptions,
-  automationListKey,
   invalidateAutomationHistory,
   reconcileAutomation,
+  reconcileAutomationRemoval,
 } from "./automation-queries";
 import {
   automationReferenceIds,
@@ -785,7 +784,7 @@ const AutomationPageContent = ({
     setRemoving(true);
     try {
       await deleteAutomation(automationId, automation.revision);
-      void refreshAfterEdit(client, automationListKey(version));
+      await reconcileAutomationRemoval(client, version, automationId);
       if (mounted.current) {
         navigate(automationsPath);
       }
