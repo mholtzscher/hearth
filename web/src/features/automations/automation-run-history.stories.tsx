@@ -222,7 +222,7 @@ export const PorchBusyNights: Story = {
     await expect(more.length).toBeGreaterThanOrEqual(3);
     // The failure never hides inside a folded run.
     await expect(canvas.getByText("Failed")).toBeVisible();
-    await expect(canvas.getAllByText("Motion (Porch sensor)")[0]).toBeVisible();
+    await expect(canvas.getAllByText("Porch sensor (Motion)")[0]).toBeVisible();
   },
 };
 
@@ -323,7 +323,7 @@ export const Goodnight: Story = {
     await rowsReady(canvasElement);
     await expect(canvas.getByText("Running")).toBeVisible();
     await expect(canvas.getByText("Waiting")).toBeVisible();
-    await expect(canvas.getByText(/Button \(Bedside button\)/u)).toBeVisible();
+    await expect(canvas.getByText(/Bedside button \(Button\)/u)).toBeVisible();
     await expect(canvas.getByText(/Manual · Check bypassed/u)).toBeVisible();
   },
 };

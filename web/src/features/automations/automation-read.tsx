@@ -29,7 +29,7 @@ export const stepKindText = (kind: AutomationStep["kind"]) =>
   kind.replaceAll("_", " ");
 /** Same-named Entities, such as several "Power" Entities, are told apart by their Device. */
 export const entityLabelText = (name: string, device?: string) =>
-  device ? `${name} (${device})` : name;
+  device ? `${device} (${name})` : name;
 
 /** Display names for referenced resources; undefined while unknown, so the reference shows its ID. */
 export interface ReadReferences {
@@ -75,7 +75,7 @@ const join = (nodes: ReactNode[], separator: string) =>
 /** A reference to another resource inside read-view text. */
 export const readLinkClass =
   "text-link focus-visible:outline-ring underline underline-offset-[3px] focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-solid";
-/** An Entity reads as its name and Device; the ID stays in the link's tooltip and target. */
+/** An Entity reads as its Device and name; the ID stays in the link's tooltip and target. */
 export const EntityRef = ({ ctx, id }: { ctx: ReadReferences; id: string }) => (
   <Link
     className={readLinkClass}

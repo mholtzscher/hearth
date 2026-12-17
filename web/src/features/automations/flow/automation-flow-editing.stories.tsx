@@ -685,12 +685,12 @@ export const AddReadState: Story = {
     await userEvent.click(device);
     await userEvent.click(
       await body.findByRole("option", {
-        name: "Garage door (Garage door opener)",
+        name: "Garage door opener (Garage door)",
       })
     );
     await expect(
       await canvas.findByRole("combobox", { name: "Device" })
-    ).toHaveTextContent("Garage door (Garage door opener)");
+    ).toHaveTextContent("Garage door opener (Garage door)");
     await expect(args.onChange).toHaveBeenCalledTimes(1);
   },
 };

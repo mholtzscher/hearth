@@ -62,7 +62,9 @@ export const DeviceNamesInTheList: Story = {
     await placed(canvasElement);
     await userEvent.click(node(canvasElement, "lamp-on"));
     const device = await canvas.findByRole("combobox", { name: "Device" });
-    await waitFor(() => expect(device).toHaveTextContent(/^.+ \(.+\)$/u));
+    await waitFor(() =>
+      expect(device).toHaveTextContent(/^Hallway lamp \(Lamp power\)$/u)
+    );
   },
 };
 
@@ -80,11 +82,13 @@ export const CommandTargetsTakeOperations: Story = {
       expect(list.getAllByRole("option").length).toBeGreaterThan(1)
     );
     await expect(
-      list.queryByRole("option", { name: /^Illuminance/u })
-    ).toBeNull();
-    await expect(
-      await list.findByRole("option", { name: /^Kitchen light/u })
+      await list.findByRole("option", {
+        name: "Kitchen switch (Kitchen light)",
+      })
     ).toBeVisible();
+    await expect(
+      list.queryByRole("option", { name: /Illuminance/u })
+    ).toBeNull();
     await userEvent.keyboard("{Escape}");
   },
 };
@@ -231,7 +235,9 @@ export const ChangeToBrightness: Story = {
     await user.click(node(canvasElement, "lamp-on"));
     await user.click(await canvas.findByRole("combobox", { name: "Device" }));
     await user.click(
-      await canvas.findByRole("option", { name: /^Lamp brightness/u })
+      await canvas.findByRole("option", {
+        name: "Hallway lamp (Lamp brightness)",
+      })
     );
     await expect(await canvas.findByRole("alert")).toHaveTextContent(
       "Update the parameters"
@@ -310,7 +316,9 @@ export const DisjointChoices: Story = {
     await user.click(node(canvasElement, "mode"));
     await user.click(await canvas.findByRole("combobox", { name: "Device" }));
     await user.click(
-      await canvas.findByRole("option", { name: /^Fan level/u })
+      await canvas.findByRole("option", {
+        name: "Living room purifier (Fan level)",
+      })
     );
     await expect(await canvas.findByRole("alert")).toHaveTextContent(
       "1, 2, 3, 4"

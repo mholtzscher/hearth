@@ -281,6 +281,19 @@ describe("flow conditions", () => {
     );
   });
 
+  it("keeps the ID or placeholder when duplicate entities lack a device name", () => {
+    const ambiguous = {
+      ...facts,
+      entities: [facts.entities[0], { ...facts.entities[0], id: "second" }],
+    };
+    expect(flowSummaries(ambiguous).triggerCard(on).subject).toBe(
+      "Deck (deck)"
+    );
+    expect(flowSummaries(ambiguous, "names").triggerCard(on).subject).toBe(
+      "Deck (Device)"
+    );
+  });
+
   it("uses a device name to distinguish identically named entities", () => {
     const duplicate = flowSummaries({
       ...facts,
@@ -298,15 +311,15 @@ describe("flow conditions", () => {
         },
       ],
     });
-    expect(duplicate.conditionCard(state, [], []).subject).toBe("Deck (Lamp)");
-    expect(duplicate.triggerCard(on).subject).toBe("Deck (Lamp)");
+    expect(duplicate.conditionCard(state, [], []).subject).toBe("Lamp (Deck)");
+    expect(duplicate.triggerCard(on).subject).toBe("Lamp (Deck)");
     expect(
       panelTitle(
         { kind: "admission", condition: state, path: ["conditions"] },
         duplicate,
         []
       ).title
-    ).toBe("Deck (Lamp) is on (reading at most 1 minute old)");
+    ).toBe("Lamp (Deck) is on (reading at most 1 minute old)");
   });
 });
 

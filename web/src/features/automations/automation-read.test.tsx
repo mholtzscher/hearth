@@ -95,7 +95,7 @@ describe("Automation read views", () => {
     );
     await waitFor(() => {
       expect(result.current.card.entityLabel("ent_a")).toBe(
-        "Hall sensor (Hallway multisensor)"
+        "Hallway multisensor (Hall sensor)"
       );
       expect(result.current.card.destinationName(destination)).toBe("My phone");
       expect(result.current.facts.automationsLoaded).toBeTruthy();
@@ -231,7 +231,7 @@ describe("Automation read views", () => {
     expect(sentence.tagName).toBe("DIV");
     const article = screen.getByRole("article");
     for (const text of [
-      "Hall sensor (Hallway multisensor)",
+      "Hallway multisensor (Hall sensor)",
       "9007199254740993",
       "1e-999",
       "123.456789012345678901",
@@ -270,7 +270,7 @@ describe("Automation read views", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Steps" }));
     const [stack] = screen.getAllByLabelText("Step stack sequence");
     const [entityLink] = within(stack).getAllByRole("link", {
-      name: "Hall sensor (Hallway multisensor)",
+      name: "Hallway multisensor (Hall sensor)",
     });
     expect(entityLink.getAttribute("href")).toBe("/entities/ent_a");
     expect(entityLink.getAttribute("title")).toBe("ent_a");
