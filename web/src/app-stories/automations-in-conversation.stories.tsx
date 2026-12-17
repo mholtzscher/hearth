@@ -227,6 +227,10 @@ export const FirstSaveFromConversation: ApplicationStory = {
     const { canvas, userEvent } = context;
     await openAutomation(context, "Hallway light at dusk", "/automations/new");
     await userEvent.click(canvas.getByRole("button", { name: "Save" }));
+    await canvas.findByRole("button", { name: "Edit" });
+    await expect(context.loaded.router.state.location.search).toBe(
+      `?conversation=${conversationId}`
+    );
     await expect(
       await canvas.findByText("Saved as Hallway light at dusk")
     ).toBeVisible();

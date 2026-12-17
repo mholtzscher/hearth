@@ -84,10 +84,24 @@ export const useNavigationGuard = (
         (asNew && location.pathname.startsWith(`${automationsPath}/`))
       ) {
         // A copy saved from an Automation's page is shown on its own page.
-        navigateRetainingDraft(automationPath(id), chatOpen);
+        // An explicit source chat can be untagged in Recent.
+        const source =
+          chatOpen && location.pathname === newAutomationPath
+            ? new URLSearchParams(location.search).get("conversation")
+            : null;
+        const query = source
+          ? `?conversation=${encodeURIComponent(source)}`
+          : "";
+        navigateRetainingDraft(automationPath(id) + query, chatOpen);
       }
     },
-    [blocker.state, location.pathname, navigateRetainingDraft, pending]
+    [
+      blocker.state,
+      location.pathname,
+      location.search,
+      navigateRetainingDraft,
+      pending,
+    ]
   );
   const navigateAfterDashboardSave = useCallback(
     (id: string, asNew: boolean) => {
