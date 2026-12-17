@@ -211,6 +211,11 @@ const Harness = ({
           key={artifact.artifact_id}
           artifact={artifact}
           status={workspace.decisions[artifact.artifact_id]}
+          onSelect={
+            artifact.base.mode === "create"
+              ? () => workspace.selectArtifact({ artifact, base: null })
+              : undefined
+          }
           active={false}
           open={false}
         />
@@ -277,7 +282,10 @@ const mount = (
       path: "*",
       element: (
         <WorkspaceProvider>
-          {library}
+          {library ??
+            (editor ? (
+              <Library refresh={() => Promise.resolve([saved()])} />
+            ) : null)}
           <ProposalControls />
           <Harness editor={editor} suggestions={suggestions} />
         </WorkspaceProvider>
@@ -327,6 +335,42 @@ describe("automation workspace", () => {
     fireEvent.click(screen.getByText("Receive changes"));
     expect(context()).toStrictEqual(next);
     screen.getByText("Not applied");
+  });
+
+  it("opens the complete create suggestion without the source draft", () => {
+    mount(false, undefined, [
+      {
+        ...update,
+        base: { mode: "create", definition_sha256: "a".repeat(64) },
+      },
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Review and save" }));
+    expect(context()).toMatchObject({
+      mode: "create",
+      definition_json: update.definition_json,
+    });
+  });
+
+  it("reviews a whole proposal against the saved definition", () => {
+    mount(false, <Library refresh={() => Promise.resolve([saved()])} />);
+    fireEvent.click(screen.getByText("Open proposal"));
+    fireEvent.click(screen.getByText("Persist"));
+    expect(screen.getByText("Save 1 change to Exact?")).toBeTruthy();
+  });
+
+  it("requires fresh review after a suggestion changes the draft during confirmation", () => {
+    const fetcher = vi.fn<() => Promise<Response>>(() =>
+      Promise.resolve(json(committed()))
+    );
+    vi.stubGlobal("fetch", fetcher);
+    mount();
+    fireEvent.click(screen.getByText("Open saved"));
+    fireEvent.click(screen.getByText("Edit name"));
+    fireEvent.click(screen.getByText("Persist"));
+    fireEvent.click(screen.getByText("Receive changes"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(screen.getByText("Save 2 changes to Exact?")).toBeTruthy();
   });
 
   it("applies successive suggestions in order with a separate undo for each", async () => {
@@ -446,6 +490,9 @@ describe("automation workspace", () => {
       mount(true);
       await openProposalWithEdit();
       fireEvent.click(screen.getByText(action));
+      if (action === "Persist") {
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      }
       await waitFor(() =>
         expect(screen.getByRole("status").textContent).toBe(
           "Proposed · 4 · clean"
@@ -519,6 +566,7 @@ describe("automation workspace", () => {
     mount(true);
     await openProposalWithEdit();
     fireEvent.click(screen.getByText("Persist"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(screen.getByRole("status").textContent).toBe(
         "Proposed · 4 · clean"

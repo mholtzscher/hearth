@@ -8,6 +8,7 @@ import type {
   ApplicationStory,
 } from "../../.storybook/application";
 import {
+  automationArtifacts,
   conversationId,
   conversationPath,
 } from "../../.storybook/application-fixtures";
@@ -62,6 +63,29 @@ export const OpenCreateInEditor: ApplicationStory = {
     await expect(
       context.canvas.getByRole("button", { name: "Save" })
     ).toBeEnabled();
+  },
+};
+
+/** A saved conversation tag alone does not identify a later proposal as saved. */
+export const AnotherCreateInConversation: ApplicationStory = {
+  parameters: OpenCreateInEditor.parameters,
+  beforeEach: () => {
+    const key = JSON.stringify(["hearth.automation", "", conversationId]);
+    const previous = localStorage.getItem(key);
+    localStorage.setItem(key, automationId);
+    return () => {
+      if (previous === null) {
+        localStorage.removeItem(key);
+      } else {
+        localStorage.setItem(key, previous);
+      }
+    };
+  },
+  play: async (context) => {
+    await expect(
+      await context.canvas.findByText("New Automation · not saved")
+    ).toBeVisible();
+    await openAutomation(context, "Hallway light at dusk", "/automations/new");
   },
 };
 
@@ -173,18 +197,29 @@ export const FirstSaveFromConversation: ApplicationStory = {
   beforeEach: (context) => {
     emptyHistory(context);
     const key = JSON.stringify(["hearth.automation", "", conversationId]);
-    const previous = localStorage.getItem(key);
+    const artifactKey = JSON.stringify([
+      "hearth.automation",
+      "",
+      conversationId,
+      automationArtifacts.create.artifact_id,
+    ]);
+    const previous = [key, artifactKey].map(
+      (k) => [k, localStorage.getItem(k)] as const
+    );
     localStorage.removeItem(key);
+    localStorage.removeItem(artifactKey);
     context.msw.use(
       http.post("/v1/automations", () =>
         HttpResponse.json(automation, { status: 201 })
       )
     );
     return () => {
-      if (previous === null) {
-        localStorage.removeItem(key);
-      } else {
-        localStorage.setItem(key, previous);
+      for (const [storageKey, value] of previous) {
+        if (value === null) {
+          localStorage.removeItem(storageKey);
+        } else {
+          localStorage.setItem(storageKey, value);
+        }
       }
     };
   },

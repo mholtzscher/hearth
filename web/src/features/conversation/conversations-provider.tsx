@@ -27,6 +27,9 @@ type ConversationSummary = Awaited<
 >[number];
 const associationKey = (base: string, id: string) =>
   JSON.stringify(["hearth.automation", base, id]);
+// Legacy conversation keys identify the sidebar tag only, never individual cards.
+const artifactKey = (base: string, conversation: string, artifact: string) =>
+  JSON.stringify(["hearth.automation", base, conversation, artifact]);
 const withSavedAutomation = (
   row: ConversationSummary,
   base: string,
@@ -52,8 +55,15 @@ const withSavedAutomation = (
 };
 
 interface ConversationsValue {
-  linkedAutomationId: (conversation?: string) => string | undefined;
-  associateAutomation: (conversation: string, automation: string) => void;
+  linkedAutomationId: (
+    conversation: string | undefined,
+    artifact: string
+  ) => string | undefined;
+  associateAutomation: (
+    conversation: string,
+    automation: string,
+    artifacts: string[]
+  ) => void;
   version: number;
   conversations: ConversationSummary[];
   error: Error | null;
@@ -264,21 +274,32 @@ export const ConversationsProvider = ({
   );
   const [links, setLinks] = useState(new Map<string, string>());
   const linkedAutomationId = useCallback(
-    (conversation?: string) => {
+    (conversation: string | undefined, artifact: string) => {
       if (!conversation) {
         return;
       }
-      const key = associationKey(baseUrl, conversation);
+      const key = artifactKey(baseUrl, conversation, artifact);
       return links.get(key) ?? localStorage.getItem(key) ?? undefined;
     },
     [baseUrl, links]
   );
   const associateAutomation = useCallback(
-    (conversation: string, automation: string) => {
-      const key = associationKey(baseUrl, conversation);
-      setLinks((previous) => new Map(previous).set(key, automation));
+    (conversation: string, automation: string, artifacts: string[]) => {
+      const keys = [
+        associationKey(baseUrl, conversation),
+        ...artifacts.map((id) => artifactKey(baseUrl, conversation, id)),
+      ];
+      setLinks((previous) => {
+        const next = new Map(previous);
+        for (const key of keys) {
+          next.set(key, automation);
+        }
+        return next;
+      });
       try {
-        localStorage.setItem(key, automation);
+        for (const key of keys) {
+          localStorage.setItem(key, automation);
+        }
       } catch {
         // Storage can be full. Keep the live association for this session.
       }

@@ -66,7 +66,7 @@ import type { Activity, ConversationItem, PresentedArtifact } from "./runtime";
 
 interface ArtifactDisplay {
   docked?: boolean;
-  linkedAutomationId?: string;
+  linkedAutomationId?: (artifact: string) => string | undefined;
   select: (item: PresentedArtifact) => void;
   openId: string | null;
   visible: boolean;
@@ -182,7 +182,7 @@ const ReadyArtifact = ({
       <div {...arrival}>
         <AutomationArtifactPreview
           artifact={data.artifact}
-          linkedAutomationId={linkedAutomationId}
+          linkedAutomationId={linkedAutomationId?.(data.artifact.artifact_id)}
           status={workspace?.decisions[data.artifact.artifact_id]}
           open={openId === data.artifact.artifact_id}
           active={visible && near}

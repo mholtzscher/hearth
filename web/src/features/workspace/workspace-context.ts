@@ -45,7 +45,10 @@ interface WorkspaceValue {
   edit: (definition: ViewDefinition) => void;
   save: (
     asNew?: boolean,
-    creation?: { chatOpen: boolean; onSaved: (id: string) => void }
+    creation?: {
+      chatOpen: boolean;
+      onSaved: (id: string, artifacts: string[]) => void;
+    }
   ) => Promise<boolean>;
   reload: () => Promise<void>;
   discard: () => Promise<void>;

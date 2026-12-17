@@ -104,9 +104,18 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
   const save = useCallback(
     (
       asNew = false,
-      creation?: { chatOpen: boolean; onSaved: (id: string) => void }
+      creation?: {
+        chatOpen: boolean;
+        onSaved: (id: string, artifacts: string[]) => void;
+      }
     ) => {
-      if (!draft || !editorValid || saving || confirmation) {
+      if (
+        !draft ||
+        !editorValid ||
+        saving ||
+        confirmation ||
+        (!asNew && proposal && !saved)
+      ) {
         return Promise.resolve(false);
       }
       if (!asNew && automationDraft?.base && automationDraft.dirty) {
@@ -130,7 +139,11 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
         : navigateAfterDashboardSave;
       return persist(asNew, (id) => {
         if (creation) {
-          creation.onSaved(id);
+          const ids = new Set(automationDraft?.appliedSuggestions);
+          if (automationDraft?.origin_artifact_id) {
+            ids.add(automationDraft.origin_artifact_id);
+          }
+          creation.onSaved(id, [...ids]);
           clearDraft();
         }
         navigateAfterSave(id, asNew, creation?.chatOpen);
@@ -142,6 +155,8 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
       version,
       client,
       confirmation,
+      proposal,
+      saved,
       saving,
       clearDraft,
       editorValid,
@@ -311,7 +326,7 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
               const { rows } = draftChanges(
                 automationDraft.original,
                 automationDraft.document,
-                cachedFlowFacts(client, backend)
+                cachedFlowFacts(client, version)
               );
               if (rows.length) {
                 setConfirmation({

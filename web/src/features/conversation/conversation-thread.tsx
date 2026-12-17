@@ -50,7 +50,7 @@ export interface ThreadDisplay {
   /** Selects an artifact for the canvas. */
   select: (item: PresentedArtifact) => void;
   docked?: boolean;
-  linkedAutomationId?: string;
+  linkedAutomationId?: (artifact: string) => string | undefined;
   openId: string | null;
   visible: boolean;
   threadKey: string;

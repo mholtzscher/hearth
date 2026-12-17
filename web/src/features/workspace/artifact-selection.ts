@@ -55,7 +55,10 @@ export const selectedArtifactDraft = (
   item: PresentedArtifact,
   draft: WorkspaceDraft | null
 ) => {
-  const artifact = item.artifact.kind === "hearth.automation_changes" ? automationPresentation(item.artifact) : item.artifact;
+  const artifact =
+    item.artifact.kind === "hearth.automation_changes"
+      ? automationPresentation(item.artifact)
+      : item.artifact;
   if (artifact.kind === "hearth.automation" && artifact.mode !== "reference") {
     const next = fromAutomationArtifact(
       artifact,

@@ -303,9 +303,9 @@ const useChatPanel = (closeHistory?: () => void) => {
   return {
     creation: {
       chatOpen: !!visible,
-      onSaved: (id: string) => {
+      onSaved: (id: string, artifacts: string[]) => {
         if (conversation) {
-          conversations?.associateAutomation(conversation, id);
+          conversations?.associateAutomation(conversation, id, artifacts);
         }
       },
     },

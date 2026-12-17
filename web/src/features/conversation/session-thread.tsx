@@ -132,7 +132,8 @@ export const SessionThread = ({
         }}
         display={{
           docked,
-          linkedAutomationId: linkedAutomationId(conversation.id),
+          linkedAutomationId: (artifact) =>
+            linkedAutomationId(conversation.id, artifact),
           select,
           openId:
             (docked ? workspace.automationDraft : workspace.draft)

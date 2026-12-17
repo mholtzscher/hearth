@@ -48,6 +48,15 @@ const Controls = () => {
   );
 };
 
+const mount = () =>
+  renderHook(useConversations, {
+    wrapper: ({ children }) => (
+      <HearthQueryProvider>
+        <ConversationsProvider>{children}</ConversationsProvider>
+      </HearthQueryProvider>
+    ),
+  });
+
 describe(ConversationsProvider, () => {
   afterEach(() => {
     cleanup();
@@ -74,15 +83,9 @@ describe(ConversationsProvider, () => {
           : questions("First")
       )
     );
-    const { result } = renderHook(useConversations, {
-      wrapper: ({ children }) => (
-        <HearthQueryProvider>
-          <ConversationsProvider>{children}</ConversationsProvider>
-        </HearthQueryProvider>
-      ),
-    });
+    const { result } = mount();
     await waitFor(() => expect(result.current.conversations).toHaveLength(1));
-    act(() => result.current.associateAutomation("c-created", "hallway"));
+    act(() => result.current.associateAutomation("c-created", "hallway", []));
     expect(result.current.conversations[0]?.automation?.automation_id).toBe(
       "hallway"
     );
@@ -92,6 +95,31 @@ describe(ConversationsProvider, () => {
       expect(result.current.conversations[0]?.preview).toBe("Ordinary")
     );
     expect(result.current.conversations[0]?.automation).toBeUndefined();
+  });
+
+  it("links only the create artifacts saved from a conversation, including after reload", () => {
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(Response.json({ conversations: [] }))
+    );
+    const first = mount();
+    act(() =>
+      first.result.current.associateAutomation("chat", "first", [
+        "proposal",
+        "change",
+      ])
+    );
+    expect(
+      first.result.current.linkedAutomationId("chat", "second")
+    ).toBeUndefined();
+    act(() =>
+      first.result.current.associateAutomation("chat", "another", ["second"])
+    );
+    first.unmount();
+    const { result } = mount();
+    expect(result.current.linkedAutomationId("chat", "proposal")).toBe("first");
+    expect(result.current.linkedAutomationId("chat", "change")).toBe("first");
+    expect(result.current.linkedAutomationId("chat", "second")).toBe("another");
+    expect(result.current.linkedAutomationId("chat", "third")).toBeUndefined();
   });
 
   it("keeps regenerated questions when an older read finishes last", async () => {
@@ -114,13 +142,7 @@ describe(ConversationsProvider, () => {
           : pending.promise;
       })
     );
-    const { result } = renderHook(useConversations, {
-      wrapper: ({ children }) => (
-        <HearthQueryProvider>
-          <ConversationsProvider>{children}</ConversationsProvider>
-        </HearthQueryProvider>
-      ),
-    });
+    const { result } = mount();
     const title = () => result.current.starterQuestions?.[0]?.title;
     await waitFor(() => expect(title()).toBe("First"));
     act(() => result.current.refreshStarterQuestions());
