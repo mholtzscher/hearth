@@ -25,7 +25,34 @@ import { ConversationSession } from "./conversation-session";
 type ConversationSummary = Awaited<
   ReturnType<typeof listConversations>
 >[number];
+const associationKey = (base: string, id: string) =>
+  JSON.stringify(["hearth.automation", base, id]);
+const withSavedAutomation = (
+  row: ConversationSummary,
+  base: string,
+  links: Map<string, string>,
+  optimistic: boolean
+) => {
+  if (row.automation?.automation_id || (!optimistic && !row.automation)) {
+    return row;
+  }
+  const key = associationKey(base, row.id);
+  // Only restore create-context tags; ordinary chats have no Automation.
+  const id =
+    links.get(key) ?? (row.automation ? localStorage.getItem(key) : null);
+  return id
+    ? {
+        ...row,
+        automation: {
+          automation_id: id,
+          name: row.automation?.name ?? "Automation",
+        },
+      }
+    : row;
+};
+
 interface ConversationsValue {
+  associateAutomation: (conversation: string, automation: string) => void;
   version: number;
   conversations: ConversationSummary[];
   error: Error | null;
@@ -234,6 +261,19 @@ export const ConversationsProvider = ({
     },
     [sessions, refreshAfterTurn, version]
   );
+  const [links, setLinks] = useState(new Map<string, string>());
+  const associateAutomation = useCallback(
+    (conversation: string, automation: string) => {
+      const key = associationKey(baseUrl, conversation);
+      setLinks((previous) => new Map(previous).set(key, automation));
+      try {
+        localStorage.setItem(key, automation);
+      } catch {
+        // Storage can be full. Keep the live association for this session.
+      }
+    },
+    [baseUrl]
+  );
   // A just-created conversation is navigable before its first server list refresh.
   const conversations = useMemo(() => {
     const known = new Set((data ?? []).map((item) => item.id));
@@ -242,8 +282,10 @@ export const ConversationsProvider = ({
         ? created.items.filter((item) => !known.has(item.id))
         : []),
       ...(data ?? []),
-    ];
-  }, [created, data, version]);
+    ].map((row) =>
+      withSavedAutomation(row, baseUrl, links, !known.has(row.id))
+    );
+  }, [created, data, version, baseUrl, links]);
   const serverIds = new Set((data ?? []).map((item) => item.id));
   if (data && created.version === version) {
     const items = created.items.filter((item) => !serverIds.has(item.id));
@@ -255,6 +297,7 @@ export const ConversationsProvider = ({
   const value = useMemo(
     () => ({
       version,
+      associateAutomation,
       conversations,
       error,
       loading,
@@ -272,6 +315,7 @@ export const ConversationsProvider = ({
     }),
     [
       version,
+      associateAutomation,
       conversations,
       error,
       loading,
@@ -290,10 +334,10 @@ export const ConversationsProvider = ({
 };
 
 /** Only the page subscription follows routes. Its session and requests live above them. */
-export const useConversationSession = (id?: string) => {
+export const useConversationSession = (id?: string, newKey?: string) => {
   const { session, newEpoch } = useConversations();
   // Keep a pending/failed creation recoverable from Home. Successful creation removes its Home key.
-  const key = id ?? `new:${newEpoch}`;
+  const key = id ?? newKey ?? `new:${newEpoch}`;
   const current = useMemo(() => session(key, id), [session, key, id]);
   const state = useSyncExternalStore(current.subscribe, current.getSnapshot);
   useEffect(() => {

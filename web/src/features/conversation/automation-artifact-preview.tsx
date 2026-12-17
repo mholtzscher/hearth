@@ -13,6 +13,8 @@ import { cn } from "../../lib/utils";
 import { readAutomationDocument } from "../automations/document";
 import type { AutomationDocument } from "../automations/document";
 import { LazyAutomationFlow } from "../automations/flow/lazy-automation-flow";
+import { newAutomationPath } from "../automations/paths";
+import { useOptionalWorkspace } from "../workspace/workspace-context";
 import {
   artifactAction,
   artifactFrame,
@@ -118,6 +120,8 @@ export const AutomationArtifactPreview = ({
   active: boolean;
   onSelect: () => void;
 }) => {
+  const workspace = useOptionalWorkspace();
+  const openPage = () => workspace?.navigateRetainingDraft(newAutomationPath);
   const changes = source.kind === "hearth.automation_changes" ? source : null;
   const artifact = useMemo(
     () =>
@@ -186,9 +190,7 @@ export const AutomationArtifactPreview = ({
           </h3>
           <p className={artifactSummary}>
             {artifactSummaryLabel(source, document)}
-            {changes && status && (
-              <span className="text-violet-text block">{status}</span>
-            )}
+            {status && <span className="text-violet-text block">{status}</span>}
           </p>
         </div>
         <Button
@@ -200,6 +202,26 @@ export const AutomationArtifactPreview = ({
           {actionLabel(open)}
         </Button>
       </div>
+      {workspace &&
+        source.kind === "hearth.automation" &&
+        source.mode === "create" && (
+          <Button
+            variant="outline"
+            size="touch"
+            onClick={() => {
+              if (open) {
+                openPage();
+              } else {
+                workspace.selectArtifact(
+                  { artifact: source, base: null },
+                  openPage
+                );
+              }
+            }}
+          >
+            Open in editor
+          </Button>
+        )}
       {error && <Notice role="alert">{error}</Notice>}
       {!changes && !open && document && (
         <LazyAutomationFlow

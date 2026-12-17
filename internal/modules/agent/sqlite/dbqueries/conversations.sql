@@ -19,7 +19,8 @@ SELECT
     (SELECT COUNT(*) FROM agent_messages AS counted
      WHERE counted.conversation_id = c.id) AS message_count,
     latest.created_at AS last_message_at,
-    first_user.message_json AS first_user_message_json
+    first_user.message_json AS first_user_message_json,
+    last_user.message_json AS last_user_message_json
 FROM agent_conversations AS c
 LEFT JOIN agent_messages AS latest ON latest.conversation_id = c.id
     AND latest.id = (
@@ -30,6 +31,10 @@ LEFT JOIN agent_messages AS latest ON latest.conversation_id = c.id
     )
 LEFT JOIN agent_messages AS first_user ON first_user.id = (
     SELECT MIN(candidate.id) FROM agent_messages AS candidate
+    WHERE candidate.conversation_id = c.id AND candidate.role = 'user'
+)
+LEFT JOIN agent_messages AS last_user ON last_user.id = (
+    SELECT MAX(candidate.id) FROM agent_messages AS candidate
     WHERE candidate.conversation_id = c.id AND candidate.role = 'user'
 )
 ORDER BY COALESCE(latest.created_at, c.created_at) DESC;

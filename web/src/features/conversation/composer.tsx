@@ -52,6 +52,7 @@ const SelectedContextChip = ({
 );
 
 export interface ComposerProps {
+  placeholder?: string;
   prompt: RefObject<HTMLTextAreaElement | null>;
   onSend: (text: string) => Promise<void>;
   sendBlocked: boolean;
@@ -67,6 +68,7 @@ export interface ComposerProps {
 }
 
 export const ConversationComposer = ({
+  placeholder = "Ask about your home, or ask for a view…",
   prompt,
   onSend,
   sendBlocked,
@@ -123,7 +125,7 @@ export const ConversationComposer = ({
           onBlur={() => setFocused(false)}
           disabled={loading || (busy && !focused)}
           readOnly={busy}
-          placeholder="Ask about your home, or ask for a view…"
+          placeholder={placeholder}
         />
         {/* The selected view and any note share Send's row rather than adding rows of their own. */}
         <div className="flex items-center gap-3">

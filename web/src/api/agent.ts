@@ -195,6 +195,9 @@ const messageSchema = z.object({
   created_at: z.string(),
 });
 const summarySchema = z.object({
+  automation: z
+    .object({ automation_id: z.string().optional(), name: z.string() })
+    .optional(),
   id: z.string(),
   created_at: z.string(),
   message_count: z.number(),

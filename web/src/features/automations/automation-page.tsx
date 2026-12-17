@@ -2,8 +2,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeftIcon, ChevronRightIcon, XIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
   Link,
+  useLocation,
   useNavigate,
   useParams,
   useSearchParams,
@@ -35,12 +37,17 @@ import {
 } from "../../components/dialog";
 import { Notice, StatusNotice } from "../../components/notice";
 import { PageHeader } from "../../components/page-header";
+import { SegmentedControl } from "../../components/segmented-control";
 import { cn } from "../../lib/utils";
+import { useOptionalConversations } from "../conversation/conversations-provider";
 import {
   AutomationDraftEditor,
   useAutomationDraftState,
 } from "../workspace/automation-canvas";
+import { usePhoneBarSlot } from "../workspace/phone-bar-slot";
 import { useOptionalWorkspace } from "../workspace/workspace";
+import { AutomationChat } from "./automation-chat";
+import type { PanelQuestion } from "./automation-chat";
 import {
   AutomationEditHeader,
   AutomationViewHeader,
@@ -268,29 +275,103 @@ const LoadingPage = () => (
   </div>
 );
 
-/**
- * Edit opens this Automation's draft in place of the drawing, as Development
- * does, and Ask opens it in the composer.
- */
-const useEditHere = (
-  workspace: ReturnType<typeof useOptionalWorkspace>,
-  automationId: string,
-  automation: Automation | null | undefined
-) => {
-  const editing =
-    workspace?.automationDraft?.base?.automation_id === automationId;
-  if (!workspace || !automation || editing) {
-    return { editing, edit: undefined, ask: undefined };
-  }
+const useChatPanel = (closeHistory?: () => void) => {
+  const { state } = useLocation();
+  const [visible, setVisible] = useState<boolean | undefined>(
+    state?.chatOpen || undefined
+  );
+  const [conversation, setConversation] = useState<string | null>(null);
+  const conversations = useOptionalConversations();
+  const [question, setQuestion] = useState<PanelQuestion | null>(null);
+  const phone = usePhoneLayout();
+  const phoneBar = usePhoneBarSlot();
+  const graph = useRef<HTMLDivElement>(null);
+  const show = (next: boolean) => {
+    if (next) {
+      closeHistory?.();
+    }
+    setVisible(next);
+  };
+  const showCanvas = () => {
+    if (phone) {
+      setVisible(false);
+    }
+    requestAnimationFrame(() => graph.current?.focus());
+  };
   return {
-    editing,
-    edit: () => workspace.selectAutomation(automation),
-    ask: () => workspace.selectAutomation(automation, workspace.customize),
+    creation: {
+      chatOpen: !!visible,
+      onSaved: (id: string) => {
+        if (conversation) {
+          conversations?.associateAutomation(conversation, id);
+        }
+      },
+    },
+    frame: cn(
+      pageFrame,
+      "tablet:flex tablet:h-full tablet:flex-col tablet:pb-4",
+      visible &&
+        "max-tablet:flex max-tablet:h-full max-tablet:flex-col max-tablet:pb-0"
+    ),
+    graphRef: (element: HTMLDivElement | null) => {
+      graph.current = element;
+    },
+    visible: !!visible,
+    handleToggle: () => show(!visible),
+    close: () => {
+      if (visible) {
+        show(false);
+      }
+    },
+    tabs:
+      phoneBar &&
+      createPortal(
+        <SegmentedControl
+          label="Automation panels"
+          size="touch"
+          value={visible ? "chat" : "editor"}
+          options={[
+            { value: "chat", label: "Chat" },
+            { value: "editor", label: "Editor" },
+          ]}
+          onValueChange={(value) => show(value === "chat")}
+        />,
+        phoneBar
+      ),
+    panel: (editing: boolean, automation?: Automation) =>
+      visible !== undefined && (
+        <div className={cn("min-h-0 min-w-0", !visible && "hidden")}>
+          <AutomationChat
+            onConversation={setConversation}
+            automation={automation}
+            visible={visible}
+            editing={editing}
+            question={question}
+            setQuestion={setQuestion}
+            showCanvas={showCanvas}
+          />
+        </div>
+      ),
+    graphClass: cn(
+      "tablet:flex tablet:flex-col min-w-0",
+      visible && "max-tablet:hidden"
+    ),
+    gridClass: cn(
+      "tablet:min-h-[480px] tablet:flex-1 tablet:grid-rows-1 grid gap-4",
+      visible &&
+        "tablet:grid-cols-[minmax(0,1fr)_clamp(330px,30vw,440px)] min-h-0 flex-1 grid-rows-1"
+    ),
   };
 };
 
 /** The workspace reconciles the saved revision before we close the editor. */
-const EditingHeader = ({ settings }: { settings: ReactNode }) => {
+const EditingHeader = ({
+  settings,
+  chat,
+}: {
+  settings: ReactNode;
+  chat: ReturnType<typeof useChatPanel>;
+}) => {
   const { workspace, draft, invalid, unsaved, saving } =
     useAutomationDraftState();
   const [saved, setSaved] = useState(false);
@@ -307,10 +388,21 @@ const EditingHeader = ({ settings }: { settings: ReactNode }) => {
       unsaved={unsaved}
       saving={saving}
       invalid={invalid}
-      onAsk={() => workspace.customize()}
-      onCancel={() => closeDraft()}
-      onSave={() => workspace.save().then(setSaved)}
-      onSaveAsNew={() => workspace.save(true)}
+      onAsk={chat.handleToggle}
+      chatOpen={chat.visible}
+      onCancel={() =>
+        draft.mode === "create"
+          ? workspace.startFresh(() =>
+              workspace.navigateRetainingDraft(automationsPath)
+            )
+          : closeDraft()
+      }
+      onSave={() =>
+        workspace
+          .save(false, draft.mode === "create" ? chat.creation : undefined)
+          .then(setSaved)
+      }
+      onSaveAsNew={draft.base ? () => workspace.save(true) : undefined}
     />
   );
 };
@@ -450,6 +542,21 @@ const useAutomationDetail = (version: number, automationId: string) => {
   };
 };
 
+const pageActions = (
+  workspace: ReturnType<typeof useOptionalWorkspace>,
+  automation: Automation | null,
+  chat: ReturnType<typeof useChatPanel>
+) => {
+  if (!workspace || !automation) {
+    return { editing: false };
+  }
+  return {
+    editing: workspace.automationDraft?.base?.automation_id === automation.id,
+    edit: () => workspace.selectAutomation(automation),
+    ask: chat.handleToggle,
+    tabs: chat.tabs,
+  };
+};
 const AutomationPageContent = ({
   automationId,
   version,
@@ -500,11 +607,8 @@ const AutomationPageContent = ({
       mounted.current = false;
     };
   }, []);
-  const { editing, edit, ask } = useEditHere(
-    workspace,
-    automationId,
-    automation
-  );
+  const chat = useChatPanel(() => setHistoryOpen(false));
+  const { editing, edit, ask, tabs } = pageActions(workspace, automation, chat);
   const labels = useEntityLabels(
     useMemo(
       () => referenceIds(automation, entry ?? null, history.summaries),
@@ -681,7 +785,11 @@ const AutomationPageContent = ({
   );
   const showHistory = historyOpen && !editing;
   const graph = (
-    <div className="tablet:flex tablet:flex-col min-w-0">
+    <div
+      className={chat.graphClass}
+      ref={(element) => chat.graphRef(element)}
+      tabIndex={-1}
+    >
       {editing ? (
         <AutomationDraftEditor
           settingsHost={settings}
@@ -709,14 +817,9 @@ const AutomationPageContent = ({
     </div>
   );
   return (
-    <div
-      className={cn(
-        pageFrame,
-        "tablet:flex tablet:h-full tablet:flex-col tablet:pb-4"
-      )}
-    >
+    <div className={chat.frame}>
       {editing ? (
-        <EditingHeader settings={<div ref={setSettings} />} />
+        <EditingHeader chat={chat} settings={<div ref={setSettings} />} />
       ) : (
         <AutomationViewHeader
           name={automation.definition.name}
@@ -726,9 +829,14 @@ const AutomationPageContent = ({
           runStarting={runStarting}
           history={{
             open: historyOpen,
-            onToggle: historyOpen
-              ? handleCloseHistory
-              : () => setHistoryOpen(true),
+            onToggle: () => {
+              if (historyOpen) {
+                handleCloseHistory();
+              } else {
+                chat.close();
+                setHistoryOpen(true);
+              }
+            },
           }}
           onToggle={(enabled) => {
             void toggle(enabled);
@@ -736,6 +844,7 @@ const AutomationPageContent = ({
           onRunNow={runNow}
           onEdit={edit}
           onAsk={ask}
+          chatOpen={chat.visible}
           onRemove={() => setConfirming(true)}
         />
       )}
@@ -752,11 +861,13 @@ const AutomationPageContent = ({
       />
       <div
         className={cn(
-          "tablet:min-h-[480px] tablet:flex-1 tablet:grid-rows-1 grid gap-4",
+          chat.gridClass,
           showHistory && !phone && "grid-cols-[minmax(0,1fr)_340px]"
         )}
       >
         {graph}
+        {tabs}
+        {chat.panel(editing, automation)}
         {showHistory && (
           <HistorySurface phone={phone} onClose={handleCloseHistory}>
             {list}
@@ -775,17 +886,62 @@ const AutomationPageContent = ({
   );
 };
 
+const NewAutomationPage = () => {
+  const workspace = useOptionalWorkspace();
+  const [settings, setSettings] = useState<HTMLDivElement | null>(null);
+  const chat = useChatPanel();
+  const creating = workspace?.automationDraft?.mode === "create";
+  const initialized = useRef(false);
+  useEffect(() => {
+    if (initialized.current || !workspace) {
+      return;
+    }
+    initialized.current = true;
+    if (!creating) {
+      workspace.newAutomation("household");
+    }
+  }, [workspace, creating]);
+  if (!creating) {
+    return null;
+  }
+  return (
+    <div className={chat.frame}>
+      <EditingHeader chat={chat} settings={<div ref={setSettings} />} />
+      {chat.tabs}
+      <div className={chat.gridClass}>
+        <div
+          className={chat.graphClass}
+          ref={(element) => chat.graphRef(element)}
+          tabIndex={-1}
+        >
+          <AutomationDraftEditor
+            settingsHost={settings}
+            editor
+            headingLevel={2}
+            className={canvasHeight}
+          />
+        </div>
+        {chat.panel(true)}
+      </div>
+    </div>
+  );
+};
+
 /** An Automation's household page: its graph, its Run history, and its actions. */
 export const AutomationPage = () => {
   const { automationId = "" } = useParams();
   const baseVersion = useBaseUrlVersion();
   return (
     <section className="flex-1 overflow-auto">
-      <AutomationPageContent
-        key={`${automationId}:${baseVersion}`}
-        automationId={automationId}
-        version={baseVersion}
-      />
+      {automationId === "new" ? (
+        <NewAutomationPage key={baseVersion} />
+      ) : (
+        <AutomationPageContent
+          key={`${automationId}:${baseVersion}`}
+          automationId={automationId}
+          version={baseVersion}
+        />
+      )}
     </section>
   );
 };

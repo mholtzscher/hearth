@@ -37,6 +37,9 @@ func conversationSummaryFromRow(row dbsqlc.ListConversationSummariesRow) (Conver
 		}
 		summary.Preview = preview
 	}
+	if row.LastUserMessageJson.Valid {
+		summary.Automation = conversationAutomation(row.LastUserMessageJson.String)
+	}
 	return summary, nil
 }
 
@@ -52,4 +55,29 @@ func previewFromMessageJSON(raw string) (string, error) {
 		preview = string([]rune(preview)[:maxPreviewRunes]) + "…"
 	}
 	return preview, nil
+}
+
+// ConversationAutomation names a draft as it was when the user sent it.
+type ConversationAutomation struct {
+	AutomationID string `json:"automation_id,omitempty"`
+	Name         string `json:"name"`
+}
+
+// Read only the label: an older draft need not pass today's authoring rules.
+func conversationAutomation(message string) *ConversationAutomation {
+	raw := rawAutomationContext([]byte(message))
+	var context struct {
+		AutomationID   string `json:"automation_id"`
+		DefinitionJSON string `json:"definition_json"`
+	}
+	if raw == nil || json.Unmarshal(raw, &context) != nil {
+		return nil
+	}
+	var definition struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal([]byte(context.DefinitionJSON), &definition) != nil || definition.Name == "" {
+		return nil
+	}
+	return &ConversationAutomation{AutomationID: context.AutomationID, Name: definition.Name}
 }

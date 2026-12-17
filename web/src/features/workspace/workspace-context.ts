@@ -23,7 +23,7 @@ interface WorkspaceValue {
   canvasDraft: CanvasDraft | null;
   automationDraft: AutomationDraft | null;
   automationContext: ReturnType<typeof automationDraftContext> | undefined;
-  newAutomation: () => void;
+  newAutomation: (destination?: "household" | "development") => void;
   selectAutomation: (automation: Automation, onSelected?: () => void) => void;
   handleFocusTarget: (focus?: string) => void;
   decisions: Record<string, string>;
@@ -39,11 +39,14 @@ interface WorkspaceValue {
   ) => void;
   receiveArtifact: (
     artifact: PresentedArtifact,
-    expectedVersion: number
+    expectedVersion: number | null
   ) => void;
   openDashboard: (id: string) => Promise<void>;
   edit: (definition: ViewDefinition) => void;
-  save: (asNew?: boolean) => Promise<boolean>;
+  save: (
+    asNew?: boolean,
+    creation?: { chatOpen: boolean; onSaved: (id: string) => void }
+  ) => Promise<boolean>;
   reload: () => Promise<void>;
   discard: () => Promise<void>;
   customize: () => void;

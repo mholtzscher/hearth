@@ -3,6 +3,7 @@ import { useBlocker, useLocation, useNavigate } from "react-router-dom";
 
 import {
   automationPath,
+  newAutomationPath,
   automationsPath,
   developmentAutomationPath,
   developmentAutomationsPath,
@@ -41,12 +42,12 @@ export const useNavigationGuard = (
   }, [dirty, editorValid, saving]);
 
   const navigateRetainingDraft = useCallback(
-    (path: string) => {
+    (path: string, chatOpen = false) => {
       if (location.pathname === path) {
         return;
       }
       allowNavigation.current = true;
-      navigate(path);
+      navigate(path, { state: chatOpen ? { chatOpen } : null });
     },
     [navigate, location.pathname]
   );
@@ -64,15 +65,18 @@ export const useNavigationGuard = (
     [dirty, editorValid, saving]
   );
   const navigateAfterAutomationSave = useCallback(
-    (id: string, asNew: boolean) => {
+    (id: string, asNew: boolean, chatOpen = false) => {
       if (pending || blocker.state === "blocked") {
         return;
       }
       if (location.pathname.startsWith(`${developmentAutomationsPath}/`)) {
         navigateRetainingDraft(developmentAutomationPath(id));
-      } else if (asNew && location.pathname.startsWith(`${automationsPath}/`)) {
+      } else if (
+        location.pathname === newAutomationPath ||
+        (asNew && location.pathname.startsWith(`${automationsPath}/`))
+      ) {
         // A copy saved from an Automation's page is shown on its own page.
-        navigateRetainingDraft(automationPath(id));
+        navigateRetainingDraft(automationPath(id), chatOpen);
       }
     },
     [blocker.state, location.pathname, navigateRetainingDraft, pending]

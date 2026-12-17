@@ -51,7 +51,47 @@ const Controls = () => {
 describe(ConversationsProvider, () => {
   afterEach(() => {
     cleanup();
+    localStorage.clear();
     vi.unstubAllGlobals();
+  });
+
+  it("respects a cleared Automation tag after saving a create draft", async () => {
+    let tagged = true;
+    vi.stubGlobal("fetch", (input: string) =>
+      Promise.resolve(
+        String(input).endsWith("/conversations")
+          ? Response.json({
+              conversations: [
+                {
+                  id: "c-created",
+                  preview: tagged ? "Create" : "Ordinary",
+                  created_at: "",
+                  message_count: 1,
+                  automation: tagged ? { name: "Hallway" } : undefined,
+                },
+              ],
+            })
+          : questions("First")
+      )
+    );
+    const { result } = renderHook(useConversations, {
+      wrapper: ({ children }) => (
+        <HearthQueryProvider>
+          <ConversationsProvider>{children}</ConversationsProvider>
+        </HearthQueryProvider>
+      ),
+    });
+    await waitFor(() => expect(result.current.conversations).toHaveLength(1));
+    act(() => result.current.associateAutomation("c-created", "hallway"));
+    expect(result.current.conversations[0]?.automation?.automation_id).toBe(
+      "hallway"
+    );
+    tagged = false;
+    act(() => result.current.refresh());
+    await waitFor(() =>
+      expect(result.current.conversations[0]?.preview).toBe("Ordinary")
+    );
+    expect(result.current.conversations[0]?.automation).toBeUndefined();
   });
 
   it("keeps regenerated questions when an older read finishes last", async () => {

@@ -268,6 +268,7 @@ export const ConversationThread = ({
   composer: Pick<
     ComposerProps,
     | "prompt"
+    | "placeholder"
     | "onSend"
     | "sendBlocked"
     | "automationName"

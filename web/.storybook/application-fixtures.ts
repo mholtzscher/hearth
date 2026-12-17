@@ -7,7 +7,7 @@ import type {
   TurnEvent,
   TurnState,
 } from "../src/api/agent";
-import { viewContextSchema } from "../src/api/agent";
+import { automationContextSchema, viewContextSchema } from "../src/api/agent";
 import type { Dashboard } from "../src/api/dashboards";
 import {
   failedTurn,
@@ -141,7 +141,11 @@ const fixtureToolResult = (
 
 const fixtureTurnOutcome = (
   messages: AgentMessage[],
-  prompt: { text: string; view_context?: AgentMessage["view_context"] },
+  prompt: {
+    automation_context?: AgentMessage["automation_context"];
+    text: string;
+    view_context?: AgentMessage["view_context"];
+  },
   started: Parameters<typeof fixtureToolResult>[0] & { type: "tool.started" },
   view: FixtureView | undefined,
   reusedViewCall: boolean,
@@ -165,6 +169,7 @@ const fixtureTurnOutcome = (
       message_id: next,
       role: "user",
       content: prompt.text,
+      automation_context: prompt.automation_context,
       view_context: prompt.view_context,
       created_at: fixtureNow,
     },
@@ -565,6 +570,20 @@ export const fixtureTurn = (
   return { toolStarted, events, outcome, viewReady, reusedViewCall };
 };
 
+const conversationAutomation = (messages: AgentMessage[]) => {
+  const context = messages.findLast(
+    (message) => message.role === "user"
+  )?.automation_context;
+  if (!context) {
+    return;
+  }
+  return {
+    name: JSON.parse(context.definition_json).name,
+    automation_id:
+      context.mode === "replace" ? context.automation_id : undefined,
+  };
+};
+
 /** Each factory owns its history, stream attempts, and saved revision; stories never share writes. */
 export const createApplicationHandlers = (
   scenario: ApplicationScenario = {}
@@ -633,6 +652,7 @@ export const createApplicationHandlers = (
           created_at: fixtureNow,
           ...(messages.length ? { last_message_at: fixtureNow } : {}),
           message_count: messages.length,
+          automation: conversationAutomation(messages),
           preview:
             messages.find((message) => message.role === "user")?.content ?? "",
         })),
@@ -715,10 +735,11 @@ export const createApplicationHandlers = (
             { status: 404 }
           );
         }
-        const { text, view_context } = z
+        const { text, view_context, automation_context } = z
           .object({
             text: z.string(),
             view_context: viewContextSchema.optional(),
+            automation_context: automationContextSchema.optional(),
           })
           .parse(await request.json());
         if (scenario.turn === "view-edit" && !view_context?.definition) {
@@ -740,6 +761,7 @@ export const createApplicationHandlers = (
           fixtureTurn(scenario.turn, histories.get(String(params.id)) ?? [], {
             text,
             view_context,
+            automation_context,
           });
         if (
           scenario.turn === "queue-collision" &&
