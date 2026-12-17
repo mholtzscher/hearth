@@ -226,7 +226,7 @@ export const RunLinkDrawsTheRun: ApplicationStory = {
   play: async ({ canvas, canvasElement, loaded, userEvent }) => {
     await waitFor(() =>
       expect(summaryText(canvasElement)).toMatch(
-        /^Nov 4, 10:30\sPM · Failed at “Lock Front door \(Front door lock\)”/u
+        /^Nov 4, 10:30\sPM · Failed at “Lock Front door lock \(Front door\)”/u
       )
     );
     const row = canvasElement.querySelector(

@@ -320,7 +320,7 @@ describe("Automation requests", () => {
       wrapper: HearthQueryProvider,
     });
     await waitFor(() =>
-      expect(result.current.get(entity.id)).toBe(`${entity.name} (Remote)`)
+      expect(result.current.get(entity.id)).toBe(`Remote (${entity.name})`)
     );
     act(() => setBaseUrl("https://next.test"));
     expect(result.current.size).toBe(0);

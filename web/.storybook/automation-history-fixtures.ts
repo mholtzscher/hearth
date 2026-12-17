@@ -200,8 +200,8 @@ export const historyEntries: ReadonlyMap<string, AutomationHistoryEntry> =
 
 /** Entity names the summaries mention, as a host would pass them. */
 export const historyEntityLabels: ReadonlyMap<string, string> = new Map([
-  [entityId(701), "Motion (Porch sensor)"],
-  [entityId(704), "Button (Bedside button)"],
+  [entityId(701), "Porch sensor (Motion)"],
+  [entityId(704), "Bedside button (Button)"],
 ]);
 
 /** The Goodnight Run that failed at the lock, by its history id. */

@@ -52,7 +52,10 @@ const reference = <T extends Named>(
   }
   const extra = qualifier?.(item);
   const unique = extra && peers.every((peer) => qualifier?.(peer) !== extra);
-  return { subject: `${item.name} (${unique ? extra : (fallback ?? id)})` };
+  if (unique) {
+    return { subject: `${extra} (${item.name})` };
+  }
+  return { subject: `${item.name} (${fallback ?? id})` };
 };
 
 const literal = (value: unknown): string => {
