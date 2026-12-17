@@ -1,6 +1,7 @@
 import { automationChangeSchema } from "../../api/agent";
 import type { AutomationChanges } from "../../api/agent";
 import {
+  automationJsonFieldSource,
   editJsonSequence,
   editJsonSource,
   jsonSourceAt,
@@ -197,7 +198,8 @@ const sequenceKind = (path: JsonPath) => {
 const place = (
   source: string,
   root: ObjectNode,
-  change: Extract<Change, { op: "insert" | "move" }>
+  change: Extract<Change, { op: "insert" | "move" }>,
+  rawValue: string | undefined
 ) => {
   let to: ReturnType<typeof destination>;
   let detached = source;
@@ -220,7 +222,7 @@ const place = (
     }
   } else {
     to = destination(root, change.at);
-    value = JSON.stringify(change.value);
+    value = rawValue ?? JSON.stringify(change.value);
   }
   return to.exists
     ? editJsonSequence(detached, to.path, (items) =>
@@ -260,9 +262,12 @@ const parseChange = (input: unknown) => {
 };
 const applyOne = (source: string, input: unknown) => {
   const change = parseChange(input);
+  const rawValue = object(input)
+    ? automationJsonFieldSource(input, "value")
+    : undefined;
   const root = JSON.parse(source);
   if (change.op === "move" || change.op === "insert") {
-    return place(source, root, change);
+    return place(source, root, change, rawValue);
   }
   const loc = find(root, change.target);
   if (change.pointer) {
@@ -270,7 +275,9 @@ const applyOne = (source: string, input: unknown) => {
       source,
       loc,
       change.pointer,
-      change.op === "set" ? JSON.stringify(change.value) : undefined
+      change.op === "set"
+        ? (rawValue ?? JSON.stringify(change.value))
+        : undefined
     );
   }
   if (change.op === "remove") {
@@ -288,7 +295,11 @@ const applyOne = (source: string, input: unknown) => {
   ) {
     throw new ChangeError("id_mismatch");
   }
-  return editJsonSource(source, loc.path, JSON.stringify(change.value));
+  return editJsonSource(
+    source,
+    loc.path,
+    rawValue ?? JSON.stringify(change.value)
+  );
 };
 
 export type Outcome =

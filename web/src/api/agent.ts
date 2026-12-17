@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { readAutomationDocument } from "../features/automations/document";
 import type { ViewDefinition } from "../features/views/catalog";
+import { retainChangeValues } from "./automation-json";
 import { ApiError, apiFetch, getBaseUrl } from "./client";
 
 const canonicalID = z
@@ -262,8 +263,11 @@ const messageBody = (
 
 const parse =
   <T>(schema: z.ZodType<T>) =>
-  (text: string): T =>
-    schema.parse(JSON.parse(text));
+  (text: string): T => {
+    const body = schema.parse(JSON.parse(text));
+    retainChangeValues(text, body);
+    return body;
+  };
 export const listConversations = async (signal?: AbortSignal) => {
   const response = await apiFetch(
     "/v1/agent/conversations",
@@ -401,7 +405,7 @@ export const streamTurn = async (
         .map((line) => line.slice(5).trimStart())
         .join("\n");
       if (data) {
-        onEvent(eventSchema.parse(JSON.parse(data)));
+        onEvent(parse(eventSchema)(data));
       }
     }
     if (!done) {

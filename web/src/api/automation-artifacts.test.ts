@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { applyChanges } from "../features/automations/changes";
+import { readAutomationDocument } from "../features/automations/document";
 import {
   emptyTurn,
   pendingArtifactCalls,
@@ -193,6 +195,67 @@ describe("Automation artifact conversation flow", () => {
       expect(streamedArtifactDraft(item, null)).toBeNull();
     }
   );
+
+  it("keeps exact scalar, nested and inserted Step values in streamed and stored changes", async () => {
+    const exact = "9007199254740993";
+    const wire = JSON.stringify({
+      ...suggestion,
+      changes: [
+        {
+          op: "set",
+          target: "automation",
+          pointer: "/variables/n",
+          value: "TOKEN",
+        },
+        {
+          op: "set",
+          target: "automation",
+          pointer: "/variables/data",
+          value: { values: ["TOKEN"] },
+        },
+        {
+          op: "insert",
+          at: { after: "step:wait" },
+          value: {
+            id: "set",
+            kind: "set_variables",
+            assignments: { n: "TOKEN" },
+          },
+        },
+      ],
+    }).replaceAll('"TOKEN"', exact);
+    vi.stubGlobal("fetch", (url: unknown) =>
+      Promise.resolve(
+        new Response(
+          String(url).endsWith("/stream")
+            ? `data: {"type":"automation.presented","call_id":"a","artifact":${wire}}\n\ndata: {"type":"turn.finished"}\n\n`
+            : `{"messages":[{"message_id":1,"role":"tool","content":"","created_at":"","artifacts":[${wire}]}]}`
+        )
+      )
+    );
+    const events: TurnEvent[] = [];
+    await streamTurn(
+      "conversation",
+      "edit",
+      undefined,
+      (event) => events.push(event),
+      new AbortController().signal
+    );
+    const history = await loadHistory("conversation");
+    for (const received of [
+      events[0].artifact,
+      history.messages[0].artifacts?.[0],
+    ]) {
+      if (received?.kind !== "hearth.automation_changes") {
+        throw new Error("Missing suggestion");
+      }
+      const result = applyChanges(
+        readAutomationDocument(definition.replace(exact, "1")),
+        received.changes
+      );
+      expect(result.document.source.split(exact)).toHaveLength(4);
+    }
+  });
 
   it("rejects malformed proposals", () => {
     for (const invalid of [
