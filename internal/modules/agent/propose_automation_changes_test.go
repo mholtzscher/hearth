@@ -104,3 +104,51 @@ func storedChangeProposal(t *testing.T, output string) *automations.ChangeArtifa
 	}
 	return row.Artifacts[0].Changes
 }
+
+func TestConcurrentProposalsChainDrafts(t *testing.T) {
+	t.Parallel()
+	draft := AutomationContext{Mode: "create", DefinitionJSON: automationDraftDefinition}
+	proposal := &proposeChangesTool{draft: draft, present: &mcpBridgeTool{
+		invoke: func(_ context.Context, input string) (string, error) {
+			var request struct {
+				Definition json.RawMessage `json:"definition"`
+			}
+			if err := json.Unmarshal([]byte(input), &request); err != nil {
+				return "", err
+			}
+			raw, err := json.Marshal(automations.Artifact{
+				ArtifactID:   "aart_01890f47-7a6b-7c4d-8e9f-0123456789ab",
+				Presentation: automations.PresentCreate{DefinitionJSON: string(request.Definition)},
+			})
+			return string(raw), err
+		},
+	}}
+	start := make(chan struct{})
+	outputs := make(chan string, 2)
+	for _, args := range []string{
+		`{"summary":"Wait longer","changes":[{"op":"set","target":"step:wait","pointer":"/duration_ms","value":5000}]}`,
+		`{"summary":"Rename","changes":[{"op":"set","target":"automation","pointer":"/name","value":"Updated"}]}`,
+	} {
+		go func() {
+			<-start
+			output, err := proposal.InvokableRun(t.Context(), args)
+			if err != nil {
+				t.Error(err)
+			}
+			outputs <- output
+		}()
+	}
+	close(start)
+	a, b := <-outputs, <-outputs
+	first, second := storedChangeProposal(t, a), storedChangeProposal(t, b)
+	base := fmt.Sprintf("%x", sha256.Sum256([]byte(draft.DefinitionJSON)))
+	if second.Base.DefinitionSHA256 == base {
+		first, second = second, first
+	}
+	if first.Base.DefinitionSHA256 != base ||
+		second.Base.DefinitionSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(first.DefinitionJSON))) ||
+		!strings.Contains(second.DefinitionJSON, `"duration_ms":5000`) ||
+		!strings.Contains(second.DefinitionJSON, `"name":"Updated"`) {
+		t.Fatalf("proposals did not chain: %+v then %+v", first, second)
+	}
+}

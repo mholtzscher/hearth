@@ -9,19 +9,19 @@ import (
 
 var changePointerPattern = regexp.MustCompile(`^(/([^~/]|~[01])*)*$`)
 
-func editPointer(node changeObject, pointer string, value any, remove bool) string {
+func editPointer(loc changeLocation, pointer string, value any, remove bool) string {
 	tokens := strings.Split(pointer[1:], "/")
 	for i, t := range tokens {
 		tokens[i] = strings.ReplaceAll(strings.ReplaceAll(t, "~1", "/"), "~0", "~")
 	}
-	_, ok := editPointerValue(node, tokens, value, remove)
+	_, ok := editPointerValue(loc.node, tokens, value, remove, loc.kind())
 	if !ok {
 		return invalidPointer
 	}
 	return ""
 }
 
-func editPointerValue(current any, tokens []string, value any, remove bool) (any, bool) {
+func editPointerValue(current any, tokens []string, value any, remove bool, position string) (any, bool) {
 	key := tokens[0]
 	last := len(tokens) == 1
 	switch container := current.(type) {
@@ -32,11 +32,11 @@ func editPointerValue(current any, tokens []string, value any, remove bool) (any
 		}
 		switch {
 		case !last:
-			next, ok := editPointerValue(child, tokens[1:], value, remove)
+			next, ok := editPointerValue(child, tokens[1:], value, remove, childPosition(position, key))
 			if !ok {
 				return nil, false
 			}
-			if remove && emptyOptionalArm(container, key, next) {
+			if remove && position == changeStep && emptyOptionalArm(container, key, next) {
 				delete(container, key)
 				return current, true
 			}
@@ -47,14 +47,14 @@ func editPointerValue(current any, tokens []string, value any, remove bool) (any
 			container[key] = value
 		}
 	case []any:
-		return editArray(container, tokens, value, remove)
+		return editArray(container, tokens, value, remove, position)
 	default:
 		return nil, false
 	}
 	return current, true
 }
 
-func editArray(container []any, tokens []string, value any, remove bool) (any, bool) {
+func editArray(container []any, tokens []string, value any, remove bool, position string) (any, bool) {
 	key, last := tokens[0], len(tokens) == 1
 	if last && !remove && key == "-" {
 		return append(container, value), true
@@ -65,7 +65,7 @@ func editArray(container []any, tokens []string, value any, remove bool) (any, b
 	}
 	switch {
 	case !last:
-		next, ok := editPointerValue(container[i], tokens[1:], value, remove)
+		next, ok := editPointerValue(container[i], tokens[1:], value, remove, position)
 		if !ok {
 			return nil, false
 		}
@@ -76,6 +76,25 @@ func editArray(container []any, tokens []string, value any, remove bool) (any, b
 		container[i] = value
 	}
 	return container, true
+}
+
+// Only structural sequences lead to Steps. Once a pointer enters arbitrary
+// JSON, even a nested "steps" field is ordinary data.
+func childPosition(position, key string) string {
+	switch position {
+	case changeRoot, changeBranch:
+		if key == changeSteps {
+			return changeStep
+		}
+	case changeStep:
+		switch key {
+		case changeThen, changeElse, changeDefault:
+			return changeStep
+		case changeBranches:
+			return changeBranch
+		}
+	}
+	return ""
 }
 
 func emptyOptionalArm(node changeObject, key string, value any) bool {

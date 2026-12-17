@@ -87,8 +87,12 @@ func (service *Service) newAgentRunner(ctx context.Context, trace *turnTrace, in
 	handlers = append(handlers, trace)
 	agent, err := adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
 		Name: "hearth", Instruction: defaultSystemPrompt,
-		Model:         turnModel{BaseChatModel: service.chatModel, trace: trace},
-		ToolsConfig:   adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{Tools: staticTools}},
+		Model: turnModel{BaseChatModel: service.chatModel, trace: trace},
+		ToolsConfig: adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{
+			Tools: staticTools,
+			// A draft's proposals must run in model order, not lock acquisition order.
+			ExecuteSequentially: input.AutomationContext != nil,
+		}},
 		MaxIterations: service.maxIterations,
 		Handlers:      handlers,
 	})

@@ -14,12 +14,14 @@ type changeLocation struct {
 
 func (loc changeLocation) kind() string {
 	switch loc.key {
+	case "":
+		return changeRoot
 	case changeTriggers:
 		return "trigger"
 	case changeBranches:
-		return "branch"
+		return changeBranch
 	default:
-		return "step"
+		return changeStep
 	}
 }
 
@@ -44,7 +46,7 @@ func findChangeTarget(root changeObject, target string) (changeLocation, bool) {
 	if strings.HasPrefix(target, "trigger:") {
 		return searchChangeList(root, changeTriggers, "trigger:", target)
 	}
-	return searchChangeList(root, "steps", "step:", target)
+	return searchChangeList(root, changeSteps, "step:", target)
 }
 
 func searchChangeList(parent changeObject, key, prefix, target string) (changeLocation, bool) {
@@ -56,7 +58,7 @@ func searchChangeList(parent changeObject, key, prefix, target string) (changeLo
 			return changeLocation{node, parent, key, i}, true
 		}
 		if key == changeBranches {
-			if found, ok := searchChangeList(node, "steps", "step:", target); ok {
+			if found, ok := searchChangeList(node, changeSteps, "step:", target); ok {
 				return found, true
 			}
 		} else if key != changeTriggers {
@@ -95,7 +97,7 @@ func changeContainer(root, at changeObject) (changeLocation, string) {
 	if strings.Contains(into, ":") {
 		target, arm, _ := strings.Cut(into, "/")
 		if strings.HasPrefix(into, "branch:") {
-			target, arm = into, "steps"
+			target, arm = into, changeSteps
 		}
 		owner, ok := findChangeTarget(root, target)
 		if !ok {

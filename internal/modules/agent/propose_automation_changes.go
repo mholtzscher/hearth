@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"sync"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
@@ -21,6 +22,7 @@ const proposeChangesName = "propose_automation_changes"
 var proposeChangesSchema []byte
 
 type proposeChangesTool struct {
+	mu      sync.Mutex
 	draft   AutomationContext
 	present *mcpBridgeTool
 }
@@ -60,6 +62,10 @@ func (t *proposeChangesTool) InvokableRun(ctx context.Context, arguments string,
 		json.Unmarshal(fields["changes"], &changes) != nil {
 		return rejectChanges(ctx, "Expected a summary of 1–240 characters and a changes array.")
 	}
+	// Presentation must succeed before another proposal can use this draft.
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	draft := []byte(t.draft.DefinitionJSON)
 	result, err := automations.ApplyChanges(draft, changes)
 	if err != nil {

@@ -84,3 +84,22 @@ func TestChangeCount(t *testing.T) {
 		}
 	}
 }
+
+func TestRemovePreservesStepShapedDataInsideParameters(t *testing.T) {
+	t.Parallel()
+	base := []byte(
+		`{"steps":[{"id":"send","kind":"command","parameters":{"steps":[{"kind":"choose","default":[1]}]}}]}`,
+	)
+	raw, err := automations.ApplyChanges(base, automations.Changes{
+		json.RawMessage(`{"op":"remove","target":"step:send","pointer":"/parameters/steps/0/default/0"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, want any
+	expected := `{"steps":[{"id":"send","kind":"command","parameters":{"steps":[{"kind":"choose","default":[]}]}}]}`
+	if json.Unmarshal(raw, &got) != nil || json.Unmarshal([]byte(expected), &want) != nil ||
+		!reflect.DeepEqual(got, want) {
+		t.Fatalf("got %s, want %s", raw, expected)
+	}
+}

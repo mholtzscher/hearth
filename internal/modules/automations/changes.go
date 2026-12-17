@@ -9,6 +9,9 @@ import (
 
 const (
 	changeRoot     = "automation"
+	changeStep     = "step"
+	changeSteps    = "steps"
+	changeBranch   = "branch"
 	changeTriggers = "triggers"
 	changeBranches = "branches"
 	changeDefault  = "default"
@@ -41,9 +44,9 @@ func ValidChangeTarget(target string) bool {
 	}
 	kind, id, _ := strings.Cut(target, ":")
 	switch kind {
-	case "trigger", "step":
+	case "trigger", changeStep:
 		return subjectSlugPattern.MatchString(id)
-	case "branch":
+	case changeBranch:
 		choose, branch, _ := strings.Cut(id, "/")
 		return subjectSlugPattern.MatchString(choose) && subjectSlugPattern.MatchString(branch)
 	}
@@ -120,7 +123,7 @@ func validChangePosition(value any) bool {
 		return false
 	}
 	into, _ := at["into"].(string)
-	if into == "steps" || into == changeTriggers || strings.HasPrefix(into, "branch:") && ValidChangeTarget(into) {
+	if into == changeSteps || into == changeTriggers || strings.HasPrefix(into, "branch:") && ValidChangeTarget(into) {
 		return true
 	}
 	target, arm, _ := strings.Cut(into, "/")
@@ -189,7 +192,7 @@ func applyChange(root, op changeObject) string {
 		return ""
 	}
 	if pointer != "" {
-		return editPointer(loc.node, pointer, op["value"], op["op"] == changeRemove)
+		return editPointer(loc, pointer, op["value"], op["op"] == changeRemove)
 	}
 	replacement, ok := op["value"].(changeObject)
 	oldID, _ := loc.node["id"].(string)

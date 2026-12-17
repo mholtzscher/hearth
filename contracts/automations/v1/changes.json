@@ -1,5 +1,13 @@
 [
   {
+    "name": "Keep empty arrays in Step-shaped variable data",
+    "base": {"name":"Wait","enabled":false,"triggers":[],"steps":[{"id":"a","kind":"delay","duration_ms":10}],"variables":{"data":{"kind":"if","else":[1]}}},
+    "changes": [
+      {"op":"remove","target":"automation","pointer":"/variables/data/else/0"}
+    ],
+    "expect": {"definition":{"name":"Wait","enabled":false,"triggers":[],"steps":[{"id":"a","kind":"delay","duration_ms":10}],"variables":{"data":{"kind":"if","else":[]}}}}
+  },
+  {
     "name": "Pointer escaping and array edits",
     "base": {"name":"Wait","enabled":false,"triggers":[],"steps":[{"id":"a","kind":"delay","duration_ms":10}]},
     "changes": [
