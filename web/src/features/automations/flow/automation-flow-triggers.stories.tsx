@@ -522,12 +522,12 @@ export const AddHold: Story = {
       panel.getByText(/restart cancels pending waits/iu)
     ).toBeVisible();
     await userEvent.click(timing);
-    await preview("When Porch light (Porch switch) stays on for 5 minutes.");
+    await preview("When Porch switch (Porch light) stays on for 5 minutes.");
     await expect(args.onChange).not.toHaveBeenCalled();
     await userEvent.click(confirm);
     await expect(
       await canvas.findByRole("article", {
-        name: "When: Porch light (Porch switch), stays on for 5 minutes",
+        name: "When: Porch switch (Porch light), stays on for 5 minutes",
       })
     ).toBeVisible();
     await expect(args.onChange).toHaveBeenCalledTimes(1);

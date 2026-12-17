@@ -288,7 +288,7 @@ describe("starting a flow", () => {
     );
   });
 
-  it("names a generic Events source by its device without hiding distinct channels", () => {
+  describe("event trigger labels", () => {
     const device = {
       id: "remote",
       name: "Simulated button",
@@ -302,28 +302,51 @@ describe("starting a flow", () => {
       type: "hearth.enumevent/v1",
       device_id: device.id,
     });
-    const preview = (entities = [source], devices = [device]) =>
-      flowSummaries({ ...facts, entities, devices }).triggerCard({
-        id: "start",
-        kind: "entity_event",
-        entity_id: source.id,
-        event_name: "double_press",
+    const trigger = {
+      id: "start",
+      kind: "entity_event" as const,
+      entity_id: source.id,
+      event_name: "double_press",
+    };
+
+    it("keeps the device name on the entity token in conditions", () => {
+      const condition = flowSummaries({
+        ...facts,
+        entities: [source],
+        devices: [device],
+      }).conditionCard(
+        { kind: "trigger", id: "source", trigger_ids: [trigger.id] },
+        [],
+        [trigger]
+      );
+      expect(condition.subject).toBe(
+        "started by Simulated button sends “Double press”"
+      );
+      expect(condition.parts).toContainEqual({
+        part: { entity: source.id },
+        text: "Simulated button",
       });
-    expect(preview()).toStrictEqual({
-      subject: "Simulated button",
-      detail: "sends “Double press”",
     });
-    expect(preview([{ ...source, name: "Top button" }]).subject).toBe(
-      "Top button"
-    );
-    expect(preview([source, { ...source, id: "second" }]).subject).toBe(
-      "Events (press)"
-    );
-    expect(preview([source], []).subject).toBe("Events");
-    expect(preview([])).toStrictEqual({
-      subject: "press",
-      code: true,
-      detail: "sends “Double press”",
+
+    it("names a generic Events source by its device without hiding distinct channels", () => {
+      const preview = (entities = [source], devices = [device]) =>
+        flowSummaries({ ...facts, entities, devices }).triggerCard(trigger);
+      expect(preview()).toStrictEqual({
+        subject: "Simulated button",
+        detail: "sends “Double press”",
+      });
+      expect(preview([{ ...source, name: "Top button" }]).subject).toBe(
+        "Top button"
+      );
+      expect(preview([source, { ...source, id: "second" }]).subject).toBe(
+        "Events (press)"
+      );
+      expect(preview([source], []).subject).toBe("Events");
+      expect(preview([])).toStrictEqual({
+        subject: "press",
+        code: true,
+        detail: "sends “Double press”",
+      });
     });
   });
 
@@ -471,6 +494,58 @@ describe("flow conditions", () => {
       ).subject
     ).toBe(
       `Deck is on (reading at most 1 minute old) and (${expected} or Hall button sends “Double press”)`
+    );
+  });
+
+  it("keeps trigger keywords and entity labels in nested flow conditions", () => {
+    const range = {
+      ...on,
+      entity_id: "fahrenheit",
+      comparisons: [comparison("lt", 25_000), comparison("gt", 0)],
+      previous_comparisons: [comparison("gte", 25_000)],
+    };
+    const summary = words.conditionCard(
+      {
+        kind: "all",
+        id: "group",
+        children: [
+          state,
+          { kind: "trigger", id: "source", trigger_ids: [range.id] },
+        ],
+      },
+      [],
+      [range]
+    );
+    expect(summary.subject).toBe(
+      "Deck is on (reading at most 1 minute old) and started by Kitchen reports a change to the whole State · value < 77 °F and value > 32 °F · previously value ≥ 77 °F"
+    );
+    expect(
+      summary.parts?.flatMap(({ part }) =>
+        typeof part !== "string" && "keyword" in part ? [part.keyword] : []
+      )
+    ).toStrictEqual(["and", "started by", "and", "previously"]);
+    expect(summary.parts).toContainEqual({
+      part: { entity: "fahrenheit" },
+      text: "Kitchen",
+    });
+  });
+
+  it("hides missing trigger IDs only in names-only conditions", () => {
+    const condition: AutomationBranchCondition = {
+      kind: "all",
+      id: "group",
+      children: [
+        state,
+        { kind: "trigger", id: "source", trigger_ids: [on.id, "missing"] },
+      ],
+    };
+    expect(words.conditionCard(condition, [], [on]).subject).toBe(
+      "Deck is on (reading at most 1 minute old) and (started by deck-on or missing)"
+    );
+    expect(
+      flowSummaries(facts, "names").conditionCard(condition, [], [on]).subject
+    ).toBe(
+      "Deck is on (reading at most 1 minute old) and (started by an unavailable trigger)"
     );
   });
 

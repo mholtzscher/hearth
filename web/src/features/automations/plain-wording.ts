@@ -752,12 +752,13 @@ export const describeCondition = (
   condition: AutomationBranchCondition,
   path: JsonPath,
   triggers: readonly AutomationTrigger[],
-  fallback: "reference" | ((trigger: AutomationTrigger) => string)
+  fallback: Fallback,
+  inlineTrigger?: (trigger: AutomationTrigger) => Phrase
 ): Description => {
   const exact: Description = { phrase: [{ exactCondition: condition, path }] };
   const child = (value: AutomationBranchCondition, at: JsonPath): Phrase => {
     const phrase = sentence(
-      describeCondition(facts, value, at, triggers, fallback)
+      describeCondition(facts, value, at, triggers, fallback, inlineTrigger)
     );
     return composite(value) ? ["(", ...phrase, ")"] : phrase;
   };
@@ -793,15 +794,13 @@ export const describeCondition = (
       }
       const phrases = indices.map((index): Phrase => {
         const trigger = triggers[index];
-        if (fallback !== "reference") {
-          // The flow has already formatted the card, including literal tokens.
-          return [{ expression: fallback(trigger) }];
+        if (fallback !== "reference" && inlineTrigger) {
+          return inlineTrigger(trigger);
         }
-        return (
-          plainTrigger(facts, trigger) ?? [
-            { exactTrigger: trigger, path: ["triggers", index] },
-          ]
-        );
+        const description = describeTrigger(facts, trigger, fallback);
+        return description
+          ? sentence(description)
+          : [{ exactTrigger: trigger, path: ["triggers", index] }];
       });
       return startedBy(phrases);
     }

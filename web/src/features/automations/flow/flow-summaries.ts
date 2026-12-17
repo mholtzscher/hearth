@@ -214,24 +214,31 @@ const transitionDetail = (before: Predicate, now: Predicate) => {
 };
 
 const criteria = (tests: Predicate[], canonical = false) =>
-  tests.map((test) => test.technical(canonical)).join(" and ");
+  tests.flatMap((test, index): Phrase => {
+    const value = { expression: test.technical(canonical) };
+    return index === 0 ? [value] : [" ", { keyword: "and" }, " ", value];
+  });
 
 const reportDetail = (
   trigger: AutomationObservationTrigger,
   current: Predicate[],
   previous: Predicate[]
-) => {
+): Phrase => {
   const single = current.length === 1 ? current[0] : undefined;
   const applied = trigger.dispositions.includes("applied");
   const repeats = trigger.dispositions.includes("unchanged");
   if (applied && !repeats && single && previous.length === 1) {
     const change = transitionDetail(previous[0], single);
     if (change) {
-      return change;
+      return [change];
     }
   }
   if (applied && repeats && !previous.length && single?.words) {
-    return `${single.prefix}reports ${single.words}, including repeats`;
+    return [
+      {
+        expression: `${single.prefix}reports ${single.words}, including repeats`,
+      },
+    ];
   }
   let report = "reports an unchanged State";
   if (applied && repeats) {
@@ -245,19 +252,25 @@ const reportDetail = (
   const canonical = [...current, ...previous].some(
     (item) => item.needsCanonical
   );
-  return [
-    report,
-    criteria(current, canonical),
-    previous.length ? `previously ${criteria(previous, canonical)}` : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const detail: Phrase[number][] = [report];
+  if (current.length) {
+    detail.push(" · ", ...criteria(current, canonical));
+  }
+  if (previous.length) {
+    detail.push(
+      " · ",
+      { keyword: "previously" },
+      " ",
+      ...criteria(previous, canonical)
+    );
+  }
+  return detail;
 };
 
 const readingDetail = (
   entity: Entity | undefined,
   trigger: AutomationObservationTrigger | AutomationHeldStateTrigger
-) => {
+): Phrase => {
   const readings = readingsFor(entity);
   const describe = (test: AutomationComparison) =>
     predicate(entity, readings, test);
@@ -265,14 +278,19 @@ const readingDetail = (
   if (trigger.kind === "held_state") {
     const single = current.length === 1 ? current[0] : undefined;
     const held = single?.words
-      ? `${single.prefix}stays ${single.words}`
+      ? [{ expression: `${single.prefix}stays ${single.words}` }]
       : criteria(current);
-    return `${held} for ${automationDurationText(trigger.for_seconds * 1000)}`;
+    return [
+      ...held,
+      ` for ${automationDurationText(trigger.for_seconds * 1000)}`,
+    ];
   }
 
   const previous = trigger.previous_comparisons?.map(describe) ?? [];
   return reportDetail(trigger, current, previous);
 };
+
+const eventDetail = (name: string) => `sends “${words(name)}”`;
 
 /** Plain household wording from the read view, with a terse exact fallback. */
 export const flowSummaries = (
@@ -310,13 +328,17 @@ export const flowSummaries = (
     );
     return ambiguous
       ? entity(id)
-      : reference(facts.devices, source.device_id, namesOnly ? "Device" : undefined);
+      : reference(
+          facts.devices,
+          source.device_id,
+          namesOnly ? "Device" : undefined
+        );
   };
 
   const text = (phrase: Phrase) =>
     phraseText(
       phrase,
-      (id) => entity(id).subject,
+      (id) => eventSubject(id).subject,
       (id) => reference(facts.automations, id).subject
     );
 
@@ -333,9 +355,12 @@ export const flowSummaries = (
 
   const triggerCard = (trigger: AutomationTrigger): FlowSummary => {
     if (trigger.kind === "cron") {
-      const sentence = scheduleSentence(trigger.expression);
-      if (sentence) {
-        return { subject: sentence };
+      // The save dialog lists standalone changes; the flow completes “When …”.
+      const schedule = namesOnly
+        ? undefined
+        : scheduleSentence(trigger.expression);
+      if (schedule) {
+        return { subject: schedule };
       }
       const subject = plainSchedule(trigger.expression);
       if (!subject) {
@@ -346,18 +371,24 @@ export const flowSummaries = (
     if (trigger.kind === "entity_event") {
       return {
         ...eventSubject(trigger.entity_id),
-        detail: `sends “${words(trigger.event_name)}”`,
+        detail: eventDetail(trigger.event_name),
       };
     }
     return {
       ...entity(trigger.entity_id),
-      detail: readingDetail(plain.entity(trigger.entity_id), trigger),
+      detail: text(readingDetail(plain.entity(trigger.entity_id), trigger)),
     };
   };
 
-  const inlineTrigger = (trigger: AutomationTrigger) => {
-    const { subject, detail } = triggerCard(trigger);
-    return detail ? `${subject} ${detail}` : subject;
+  const inlineTrigger = (trigger: AutomationTrigger): Phrase => {
+    if (trigger.kind === "cron") {
+      return [{ expression: triggerCard(trigger).subject }];
+    }
+    const detail =
+      trigger.kind === "entity_event"
+        ? [eventDetail(trigger.event_name)]
+        : readingDetail(plain.entity(trigger.entity_id), trigger);
+    return [{ entity: trigger.entity_id }, " ", ...detail];
   };
 
   const conditionCard = (
@@ -370,6 +401,7 @@ export const flowSummaries = (
       condition,
       path,
       triggers,
+      namesOnly ? "names" : "inline",
       inlineTrigger
     );
     const summary = card(description);
