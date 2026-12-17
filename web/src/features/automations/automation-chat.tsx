@@ -68,8 +68,7 @@ const PanelSession = ({
   );
   const { session, loading, busy, needsRecovery } = conversation;
   const prompt = useRef<HTMLTextAreaElement>(null);
-  const { receiveArtifact, automationContext, draftVersion, selectAutomation } =
-    workspace;
+  const { receiveArtifact, automationContext, draftVersion } = workspace;
   useEffect(() => {
     if (!visible || loading) {
       return;
@@ -77,39 +76,30 @@ const PanelSession = ({
     const frame = requestAnimationFrame(() => prompt.current?.focus());
     return () => cancelAnimationFrame(frame);
   }, [visible, loading]);
-  useEffect(() => {
-    let editingNow = editing;
-    return session.subscribeArtifacts((item, version) => {
-      const { artifact } = item;
-      if (
-        artifact.kind !== "hearth.automation_changes" &&
-        artifact.kind !== "hearth.automation"
-      ) {
-        return;
-      }
-      const target =
-        artifact.kind === "hearth.automation_changes"
-          ? artifact.base
-          : artifact;
-      if (
-        target.mode === "create"
-          ? !automation
-          : target.automation_id === automation?.id
-      ) {
-        if (editingNow) {
-          receiveArtifact(item, version);
-        } else if (
-          automation &&
-          artifact.kind === "hearth.automation_changes"
+  useEffect(
+    () =>
+      session.subscribeArtifacts((item, version) => {
+        const { artifact } = item;
+        if (
+          artifact.kind !== "hearth.automation_changes" &&
+          artifact.kind !== "hearth.automation"
         ) {
-          selectAutomation(automation, () => {
-            editingNow = true;
-            receiveArtifact(item, version);
-          });
+          return;
         }
-      }
-    });
-  }, [session, receiveArtifact, editing, automation, selectAutomation]);
+        const target =
+          artifact.kind === "hearth.automation_changes"
+            ? artifact.base
+            : artifact;
+        if (
+          target.mode === "create"
+            ? !automation
+            : target.automation_id === automation?.id
+        ) {
+          receiveArtifact(item, version);
+        }
+      }),
+    [session, receiveArtifact, automation]
+  );
 
   const send = async (text: string, answer?: QuestionAnswer) => {
     if (!editing && automation) {
@@ -179,7 +169,7 @@ const PanelSession = ({
       artifact.base.automation_id === automation.id
     ) {
       workspace.selectAutomation(automation, () => {
-        receiveArtifact(item, draftVersion);
+        receiveArtifact(item, null);
         showCanvas();
       });
       return;

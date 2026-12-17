@@ -39,7 +39,7 @@ interface WorkspaceValue {
   ) => void;
   receiveArtifact: (
     artifact: PresentedArtifact,
-    expectedVersion: number
+    expectedVersion: number | null
   ) => void;
   openDashboard: (id: string) => Promise<void>;
   edit: (definition: ViewDefinition) => void;

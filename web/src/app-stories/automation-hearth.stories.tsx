@@ -166,7 +166,7 @@ const proposal: AutomationChanges = {
   ],
   definition_json: hallwayDocument.source.replace("600000", "300000"),
 };
-const suggestWait = ({ msw }: ApplicationContext) => {
+const suggestWait = ({ msw }: ApplicationContext, release?: Promise<void>) => {
   let sent: unknown;
   const call = "wait";
   const event = {
@@ -179,6 +179,7 @@ const suggestWait = ({ msw }: ApplicationContext) => {
       "/v1/agent/conversations/:id/messages/stream",
       async ({ request }) => {
         sent = await request.json();
+        await release;
         return new HttpResponse(
           [event, { type: "turn.finished", reply: "I shortened the wait." }]
             .map((item) => `data: ${JSON.stringify(item)}\n\n`)
@@ -209,6 +210,21 @@ const suggestWait = ({ msw }: ApplicationContext) => {
     )
   );
   return () => sent;
+};
+
+export const CancelDuringTurn: ApplicationStory = {
+  play: async (context) => {
+    const { canvas, userEvent } = context;
+    const release = Promise.withResolvers<undefined>();
+    const sent = suggestWait(context, release.promise);
+    await userEvent.type(await openChat(context), "Shorten this wait{Enter}");
+    await waitFor(() => expect(sent()).toBeDefined());
+    await userEvent.click(canvas.getByRole("button", { name: "Cancel" }));
+    await canvas.findByRole("button", { name: "Edit" });
+    release.resolve(undefined);
+    await canvas.findByText("Not applied");
+    await expect(canvas.getByRole("button", { name: "Edit" })).toBeVisible();
+  },
 };
 
 export const ApplyFromView: ApplicationStory = {
