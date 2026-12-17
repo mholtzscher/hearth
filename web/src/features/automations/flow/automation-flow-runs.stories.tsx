@@ -261,7 +261,7 @@ const edgeZIndex = (root: HTMLElement, source: string, target: string) => {
 
 /** Dark outside: the Yes side ran. */
 export const PorchYes: Story = {
-  name: "Porch · yes",
+  name: "Porch · dark outside, light turns on",
   args: { document: porchDocument, historyEntry: porchDark },
   play: async ({ canvasElement }) => {
     await findLine(canvasElement, "dark", "Yes · was 4 lx");
@@ -287,7 +287,7 @@ export const PorchYes: Story = {
 
 /** Light outside with the house locked: the No side sent the message. */
 export const PorchNo: Story = {
-  name: "Porch · no",
+  name: "Porch · daylight, locked door sends notification",
   args: { document: porchDocument, historyEntry: porchLight },
   play: async ({ canvasElement }) => {
     await findLine(canvasElement, "dark", "No · was 40 lx");
@@ -324,7 +324,7 @@ export const GoodnightFailedAtLock: Story = {
 };
 
 export const GoodnightSecondChoice: Story = {
-  name: "Goodnight · second choice",
+  name: "Goodnight · cold weather selects heating range",
   args: { document: goodnightDocument, historyEntry: goodnightCold },
   play: async ({ canvasElement }) => {
     await findLine(canvasElement, "heating", "Matched · was 3 °C");
