@@ -249,6 +249,16 @@ export const HallwayOlderRevision: Story = {
   },
 };
 
+const edgeZIndex = (root: HTMLElement, source: string, target: string) => {
+  const svg = root.querySelector(
+    `svg:has([data-id="${CSS.escape(`${source}->${target}`)}"])`
+  );
+  if (!svg) {
+    throw new Error(`Missing edge from ${source} to ${target}`);
+  }
+  return Number(getComputedStyle(svg).zIndex);
+};
+
 /** Dark outside: the Yes side ran. */
 export const PorchYes: Story = {
   name: "Porch · yes",
@@ -259,6 +269,19 @@ export const PorchYes: Story = {
     await expect(lineInto(canvasElement, "dark", "locked-up")).toBe(
       "not-taken"
     );
+    const expectYesAboveNo = () =>
+      expect(edgeZIndex(canvasElement, "dark", "porch-on")).toBeGreaterThan(
+        edgeZIndex(canvasElement, "dark", "locked-up")
+      );
+    await expectYesAboveNo();
+    await userEvent.click(node(canvasElement, "locked-up"));
+    await waitFor(() => {
+      const selected = canvasElement.querySelector('[data-id="locked-up"]');
+      expect(
+        selected && Number(getComputedStyle(selected).zIndex)
+      ).toBeGreaterThan(0);
+    });
+    await expectYesAboveNo();
   },
 };
 
@@ -319,6 +342,9 @@ export const GoodnightSecondChoice: Story = {
       expect(lineInto(canvasElement, "heating", "heat-mid")).toBe("taken");
       expect(lineInto(canvasElement, "heating", "heat-low")).toBe("not-taken");
     });
+    await expect(
+      edgeZIndex(canvasElement, nightly, "#start/join")
+    ).toBeGreaterThan(edgeZIndex(canvasElement, bedside, "#start/join"));
     await userEvent.click(node(canvasElement, "heating"));
     const panel = await within(canvasElement).findByRole("region", {
       name: /Choose/u,
