@@ -30,9 +30,10 @@ const associationKey = (base: string, id: string) =>
 const withSavedAutomation = (
   row: ConversationSummary,
   base: string,
-  links: Map<string, string>
+  links: Map<string, string>,
+  optimistic: boolean
 ) => {
-  if (row.automation?.automation_id) {
+  if (row.automation?.automation_id || (!optimistic && !row.automation)) {
     return row;
   }
   const key = associationKey(base, row.id);
@@ -281,7 +282,9 @@ export const ConversationsProvider = ({
         ? created.items.filter((item) => !known.has(item.id))
         : []),
       ...(data ?? []),
-    ].map((row) => withSavedAutomation(row, baseUrl, links));
+    ].map((row) =>
+      withSavedAutomation(row, baseUrl, links, !known.has(row.id))
+    );
   }, [created, data, version, baseUrl, links]);
   const serverIds = new Set((data ?? []).map((item) => item.id));
   if (data && created.version === version) {
