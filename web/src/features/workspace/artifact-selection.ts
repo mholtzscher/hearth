@@ -58,10 +58,13 @@ export const selectedArtifactDraft = (
 ) => {
   const artifact = presentation(item.artifact);
   if (artifact.kind === "hearth.automation" && artifact.mode !== "reference") {
-    return fromAutomationArtifact(
+    const next = fromAutomationArtifact(
       artifact,
       isAutomationDraft(draft) ? draft : null
     );
+    return item.artifact.kind === "hearth.automation_changes"
+      ? { ...next, appliedSuggestions: [artifact.artifact_id] }
+      : next;
   }
   return fromArtifact(item, isAutomationDraft(draft) ? null : draft);
 };

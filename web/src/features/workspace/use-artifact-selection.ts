@@ -1,8 +1,8 @@
 import { useCallback } from "react";
 
-import { newAutomationDraft } from "../automations/document";
 import type { PresentedArtifact } from "../conversation/runtime";
 import { matchesSuggestion, selectedArtifactDraft } from "./artifact-selection";
+import { isAutomationDraft } from "./draft";
 import type { useWorkspaceDraft } from "./use-workspace-draft";
 
 export const useArtifactSelection = (
@@ -48,27 +48,33 @@ export const useArtifactSelection = (
           await openAutomationReference(artifact, onSelected);
           return;
         }
-        if (artifact.kind === "hearth.automation_changes") {
-          const apply = () => {
-            receiveArtifact(item, draftVersion);
-            onSelected?.();
-          };
-          if (artifact.base.mode === "replace") {
-            await openAutomationReference(
-              {
-                kind: "hearth.automation",
-                mode: "reference",
-                schema_version: 1,
-                automation_id: artifact.base.automation_id,
-                artifact_id: artifact.artifact_id,
-              },
-              apply
-            );
-          } else {
-            beginSelection();
-            replaceDraft(newAutomationDraft());
-            apply();
-          }
+        if (
+          artifact.kind === "hearth.automation_changes" &&
+          artifact.base.mode === "replace"
+        ) {
+          await openAutomationReference(
+            {
+              kind: "hearth.automation",
+              mode: "reference",
+              schema_version: 1,
+              automation_id: artifact.base.automation_id,
+              artifact_id: artifact.artifact_id,
+            },
+            () => {
+              receiveArtifact(item, draftVersion);
+              onSelected?.();
+            }
+          );
+          return;
+        }
+        if (
+          artifact.kind === "hearth.automation" &&
+          artifact.mode === "replace" &&
+          (!isAutomationDraft(draft) ||
+            draft.base?.automation_id !== artifact.automation_id ||
+            draft.base.revision !== artifact.expected_revision)
+        ) {
+          await openAutomationReference(artifact, onSelected);
           return;
         }
         try {

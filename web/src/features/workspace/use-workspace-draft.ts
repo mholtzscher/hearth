@@ -16,7 +16,11 @@ import {
   applySuggestion,
   streamedArtifactDraft,
 } from "./artifact-selection";
-import { editAutomationDraft, isAutomationDraft } from "./draft";
+import {
+  fromAutomationArtifact,
+  editAutomationDraft,
+  isAutomationDraft,
+} from "./draft";
 import type { CanvasDraft } from "./draft";
 import { useDraftPersistence } from "./draft-persistence";
 
@@ -97,7 +101,7 @@ export const useWorkspaceDraft = () => {
   }, [cancelLoad]);
   const openAutomationReference = useCallback(
     async (
-      artifact: Extract<AutomationArtifact, { mode: "reference" }>,
+      artifact: Exclude<AutomationArtifact, { mode: "create" }>,
       onSelected?: () => void
     ) => {
       cancelLoad();
@@ -114,10 +118,15 @@ export const useWorkspaceDraft = () => {
           return;
         }
         draftBackend.current = backend;
-        replaceDraft({
-          ...fromSavedAutomation(automation),
-          origin_artifact_id: artifact.artifact_id,
-        });
+        const saved = fromSavedAutomation(automation);
+        replaceDraft(
+          artifact.mode === "replace"
+            ? {
+                ...fromAutomationArtifact(artifact, saved),
+                original: saved.document,
+              }
+            : { ...saved, origin_artifact_id: artifact.artifact_id }
+        );
         onSelected?.();
       } catch (error_) {
         if (isCurrent()) {

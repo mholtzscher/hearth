@@ -75,6 +75,7 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
   const backend = useBaseUrlVersion();
   const [confirmation, setConfirmation] = useState<{
     resolve: (saved: boolean) => void;
+    document: NonNullable<typeof document>;
     changes: DraftChange[];
   }>();
   const save = useCallback(
@@ -90,7 +91,11 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
         );
         if (changes.length) {
           const { promise, resolve } = Promise.withResolvers<boolean>();
-          setConfirmation({ resolve, changes });
+          setConfirmation({
+            resolve,
+            changes,
+            document: automationDraft.document,
+          });
           return promise;
         }
       }
@@ -268,6 +273,24 @@ export const WorkspaceProvider = ({ children }: { children: ReactNode }) => {
             confirmation.resolve(false);
           }}
           onSave={() => {
+            if (confirmation.document !== automationDraft.document) {
+              const { rows } = draftChanges(
+                automationDraft.original,
+                automationDraft.document,
+                cachedFlowFacts(client, backend)
+              );
+              if (rows.length) {
+                setConfirmation({
+                  ...confirmation,
+                  changes: rows,
+                  document: automationDraft.document,
+                });
+              } else {
+                setConfirmation(undefined);
+                confirmation.resolve(false);
+              }
+              return;
+            }
             setConfirmation(undefined);
             void persist(false, (id) =>
               navigateAfterAutomationSave(id, false)
