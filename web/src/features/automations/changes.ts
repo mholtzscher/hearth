@@ -109,11 +109,33 @@ const destination = (root: ObjectNode, at: Position) => {
   };
 };
 
+// A Step is reached only through structural sequences, never through JSON
+// payloads that happen to contain the same field names.
+const isStepPath = (path: JsonPath) => {
+  let needsSteps = true;
+  for (let i = 0; i < path.length; i += 2) {
+    const key = path[i];
+    if (typeof path[i + 1] !== "number") {
+      return false;
+    }
+    if (
+      needsSteps
+        ? key !== "steps"
+        : !["then", "else", "default", "branches"].includes(String(key))
+    ) {
+      return false;
+    }
+    needsSteps = key === "branches";
+  }
+  return !needsSteps;
+};
+
 const remove = (source: string, path: JsonPath) => {
   const key = path.at(-2);
   if (
     typeof path.at(-1) === "number" &&
-    (key === "else" || key === "default")
+    (key === "else" || key === "default") &&
+    isStepPath(path.slice(0, -2))
   ) {
     const parent = JSON.parse(jsonSourceAt(source, path.slice(0, -2)));
     if (
