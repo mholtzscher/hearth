@@ -114,8 +114,7 @@ func smartPlugElectricalSensors() []numericSensorMapping {
 // binarySensorMapping maps one exact Zigbee2MQTT binary expose to a
 // read-only Hearth Entity. The record carries capability identity only: the
 // root's Device-unique State property, endpoint, and declared value_on/
-// value_off all come from inventory, so a new on/off capability such as
-// contact, leak, or smoke is one record plus capture tests.
+// value_off all come from inventory. Hearth true means value_on.
 //
 // This is capability data, not a device-model catalog or a planning language.
 type binarySensorMapping struct {
@@ -129,11 +128,11 @@ type binarySensorMapping struct {
 // keeps illuminance before occupancy.
 func binarySensorMappings() []binarySensorMapping {
 	return []binarySensorMapping{
-		{
-			// The Third Reality 3RSNL02043Z night light reports a device-root
-			// occupancy expose with declared true/false scalars.
-			exposeName: "occupancy", key: "occupancy", displayName: "Occupancy",
-		},
+		{exposeName: "occupancy", key: "occupancy", displayName: "Occupancy"},
+		// Captured contacts declare value_on false, so Hearth true means open.
+		{exposeName: "contact", key: "contact", displayName: "Contact Open"},
+		{exposeName: "water_leak", key: "water_leak", displayName: "Water Leak"},
+		{exposeName: "vibration", key: "vibration", displayName: "Vibration"},
 	}
 }
 

@@ -69,12 +69,10 @@ interface, registry, or empty planner object.
 Planner order is observable. The first non-empty light or relay family is
 primary and keeps Device kind `light` or `relay`; every later family is
 supplemental, so a light that also reports occupancy stays a light while an
-occupancy-only Device is a sensor. Within the sensor family, ambient temperature
-precedes the ambient numeric table, whose capability records run humidity,
-illuminance, then battery, followed by the binary table, whose capability
-records run occupancy. Binary planning is therefore part of the sensor family,
-not a separate planner. Link quality follows the sensor family, then the
-read-only action Event last, in that order. Relay power and power-on behavior
+occupancy-only Device is a sensor. Within the sensor family, temperature comes first,
+then humidity, illuminance, and battery. Binary records follow in this order:
+`occupancy`, `contact`, `water_leak`, `vibration`. Link quality follows the sensor
+family, then the read-only action Event. Relay power and power-on behavior
 precede electrical sensors, then numeric settings, then reset. Family precedence
 and color/power dependencies remain explicit in the existing planners.
 
@@ -116,13 +114,18 @@ only that Entity without affecting valid siblings. The contribution is
 supplemental, so a light or relay that also reports a binary reading keeps its
 actuator kind and a binary-only Device is a sensor.
 
-Occupancy is the first `binarySensorMappings` record and the only one with
-captured evidence. A record describes capability data — one exact expose name
-and its Entity identity — not a device model, and a new model with the same
-declared expose needs only a captured regression fixture. A future contact,
-leak, or smoke capability is one more record plus captured contract tests, not
-new translation code; none of those capabilities is implemented yet, and
-discovery does not support an expose without a matching record.
+Discovery requires a matching record. A new model with the same declared
+expose needs only a captured regression fixture.
+
+The [binary sensor tests](../../adapters/zigbee2mqtt/provider/binarysensor_capture_test.go)
+use sanitized inventory and State from Zigbee2MQTT 2.14.4 on 2026-12-18.
+All five binary readings are publish-only (access 1):
+
+- Aqara MCCGQ11LM, Visonic MCT-340 E, and SmartThings F-MLT-US-2 declare
+  `contact` with `value_on: false`. The Entity is named **Contact Open**:
+  raw `false` means open (Hearth `true`), and raw `true` means closed (Hearth `false`).
+- Aqara SJCGQ11LM (`water_leak`) and Third Reality 3RVS01031Z (`vibration`)
+  declare `value_on: true`. Both captured readings were `false`.
 
 Evidence: [`bridge-devices-3rsnl02043z.json`](../../adapters/zigbee2mqtt/provider/testdata/bridge-devices-3rsnl02043z.json) and
 [`state-3rsnl02043z.json`](../../adapters/zigbee2mqtt/provider/testdata/state-3rsnl02043z.json) are handcrafted minimal sanitized shapes of a
