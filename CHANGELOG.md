@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.43.0](https://github.com/mholtzscher/hearth/compare/v0.42.0...v0.43.0) (2026-12-18)
+
+
+### Features
+
+* **automations:** name event triggers by their device ([#630](https://github.com/mholtzscher/hearth/issues/630)) ([e2eac25](https://github.com/mholtzscher/hearth/commit/e2eac2540396ca84569be8042221e455a5853555))
+* **zigbee2mqtt:** report battery low and tamper sensors ([#633](https://github.com/mholtzscher/hearth/issues/633)) ([6994ec0](https://github.com/mholtzscher/hearth/commit/6994ec0e3b1d424f638c23f796ca3c87d9ba93f8))
+* **zigbee2mqtt:** report contact, water leak and vibration sensors ([#632](https://github.com/mholtzscher/hearth/issues/632)) ([3c31845](https://github.com/mholtzscher/hearth/commit/3c318454edce0afaff19619ea33e323bf838b43a))
+
 ## [0.42.0](https://github.com/mholtzscher/hearth/compare/v0.41.0...v0.42.0) (2026-12-17)
 
 
