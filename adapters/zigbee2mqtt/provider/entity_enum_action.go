@@ -11,15 +11,11 @@ import (
 	"github.com/mholtzscher/hearth/sdk/adapter/typed"
 )
 
-const effectExposeName = "effect"
-
-const resetTotalEnergyExposeName = "reset_total_energy"
-
 // newEnumActionPlan builds the complete stateless enum-action translation
-// for one set-only property. The plan claims no State properties, runs no
+// for one writable property. The plan claims no State properties, runs no
 // decoder, requests no refresh, and translates trigger Commands to
 // dispatched plans: after /set PUBACK and acceptance the runtime releases
-// the FIFO slot with no /get, no matcher, and no observation. Light effects
+// the FIFO slot with no /get, no matcher, and no observation. Light actions
 // and the smart-plug reset action share this constructor.
 func newEnumActionPlan(
 	metadata adapter.EntityMetadata,
@@ -90,49 +86,15 @@ func enumActionTranslator(
 	}
 }
 
-// planEffect discovers the optional device-root set-only effect action once
-// per device. Access must be exactly set-only with a device-unique
-// property; the constructor validates the expose values against the shared
-// choice bounds and omits the Entity on error.
-func planEffect(input devicePlanningInput) *entityPlan {
-	root, ok := input.Exposes.UniqueRoot(upstreamExposeEnum, effectExposeName)
-	if !ok || !root.resolved {
-		return nil
-	}
-	expose := root.expose
-	if expose.Property == "" || expose.Access != exposeSetAccessBit ||
-		!input.Exposes.PropertyUnique(expose.Property) {
-		return nil
-	}
-	key, name := scopedIdentity(
-		"effect",
-		"Effect",
-		expose.Endpoint,
-		root.endpoint,
-		root.scoped,
-	)
-	if !validDescriptorName(name) {
-		return nil
-	}
-	plan, err := newEnumActionPlan(adapter.EntityMetadata{
-		Key:        key,
-		ExternalID: input.IEEE + "/" + entityLocation(root) + "/effect",
-		Name:       name,
-	}, expose.Property, expose.Values)
-	if err != nil {
-		return nil
-	}
-	return &plan
+func planResetTotalEnergy(input devicePlanningInput) *entityPlan {
+	return planEnumAction(input, enumActionMapping{
+		exposeName: "reset_total_energy", key: "resettotalenergy", displayName: "Reset Total Energy",
+	})
 }
 
-// planResetTotalEnergy discovers the optional device-root reset action once
-// per device. Unlike the light effect it accepts any access granting set
-// (the Third Reality plug advertises access 7): only set access, a unique
-// nonempty property, and valid discovered values are required. The shared
-// stateless constructor validates values; the plan publishes one set and
-// completes as dispatched with no get, matcher, or observation.
-func planResetTotalEnergy(input devicePlanningInput) *entityPlan {
-	root, ok := input.Exposes.UniqueRoot(upstreamExposeEnum, resetTotalEnergyExposeName)
+// planEnumAction accepts writable root enums even when they also publish State.
+func planEnumAction(input devicePlanningInput, mapping enumActionMapping) *entityPlan {
+	root, ok := input.Exposes.UniqueRoot(upstreamExposeEnum, mapping.exposeName)
 	if !ok || !root.resolved {
 		return nil
 	}
@@ -142,8 +104,8 @@ func planResetTotalEnergy(input devicePlanningInput) *entityPlan {
 		return nil
 	}
 	key, name := scopedIdentity(
-		"resettotalenergy",
-		"Reset Total Energy",
+		mapping.key,
+		mapping.displayName,
 		expose.Endpoint,
 		root.endpoint,
 		root.scoped,
@@ -153,7 +115,7 @@ func planResetTotalEnergy(input devicePlanningInput) *entityPlan {
 	}
 	plan, err := newEnumActionPlan(adapter.EntityMetadata{
 		Key:        key,
-		ExternalID: input.IEEE + "/" + entityLocation(root) + "/resettotalenergy",
+		ExternalID: input.IEEE + "/" + entityLocation(root) + "/" + mapping.key,
 		Name:       name,
 	}, expose.Property, expose.Values)
 	if err != nil {

@@ -166,3 +166,17 @@ func smartPlugNumericSettings() []numericSettingMapping {
 		},
 	}
 }
+
+type enumActionMapping struct {
+	exposeName  string
+	key         string
+	displayName string
+}
+
+// lightEnumActions preserves planner order regardless of expose order.
+func lightEnumActions() []enumActionMapping {
+	return []enumActionMapping{
+		{exposeName: "effect", key: "effect", displayName: "Effect"},
+		{exposeName: "gradient_scene", key: "gradientscene", displayName: "Gradient Scene"},
+	}
+}

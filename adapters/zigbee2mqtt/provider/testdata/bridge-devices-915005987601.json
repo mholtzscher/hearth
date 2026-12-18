@@ -1,0 +1,402 @@
+[
+  {
+    "ieee_address": "0x00124b0024abcd0b",
+    "type": "Router",
+    "supported": true,
+    "disabled": false,
+    "friendly_name": "fixture-gradient-lamp",
+    "interview_state": "SUCCESSFUL",
+    "endpoints": {
+      "11": {},
+      "242": {}
+    },
+    "definition": {
+      "model": "915005987601",
+      "vendor": "Philips",
+      "description": "Hue Gradient Signe floor lamp (black)",
+      "exposes": [
+        {
+          "features": [
+            {
+              "access": 7,
+              "description": "On/off state of this light",
+              "label": "State",
+              "name": "state",
+              "property": "state",
+              "type": "binary",
+              "value_off": "OFF",
+              "value_on": "ON",
+              "value_toggle": "TOGGLE"
+            },
+            {
+              "access": 7,
+              "description": "Brightness of this light",
+              "label": "Brightness",
+              "name": "brightness",
+              "property": "brightness",
+              "type": "numeric",
+              "value_max": 254,
+              "value_min": 0
+            },
+            {
+              "access": 7,
+              "description": "Color temperature of this light",
+              "label": "Color temp",
+              "name": "color_temp",
+              "presets": [
+                {
+                  "description": "Coolest temperature supported",
+                  "name": "coolest",
+                  "value": 153
+                },
+                {
+                  "description": "Cool temperature (250 mireds / 4000 Kelvin)",
+                  "name": "cool",
+                  "value": 250
+                },
+                {
+                  "description": "Neutral temperature (370 mireds / 2700 Kelvin)",
+                  "name": "neutral",
+                  "value": 370
+                },
+                {
+                  "description": "Warm temperature (454 mireds / 2200 Kelvin)",
+                  "name": "warm",
+                  "value": 454
+                },
+                {
+                  "description": "Warmest temperature supported",
+                  "name": "warmest",
+                  "value": 500
+                }
+              ],
+              "property": "color_temp",
+              "type": "numeric",
+              "unit": "mired",
+              "value_max": 500,
+              "value_min": 153
+            },
+            {
+              "access": 7,
+              "description": "Color temperature after cold power on of this light",
+              "label": "Color temp startup",
+              "name": "color_temp_startup",
+              "presets": [
+                {
+                  "description": "Coolest temperature supported",
+                  "name": "coolest",
+                  "value": 153
+                },
+                {
+                  "description": "Cool temperature (250 mireds / 4000 Kelvin)",
+                  "name": "cool",
+                  "value": 250
+                },
+                {
+                  "description": "Neutral temperature (370 mireds / 2700 Kelvin)",
+                  "name": "neutral",
+                  "value": 370
+                },
+                {
+                  "description": "Warm temperature (454 mireds / 2200 Kelvin)",
+                  "name": "warm",
+                  "value": 454
+                },
+                {
+                  "description": "Warmest temperature supported",
+                  "name": "warmest",
+                  "value": 500
+                },
+                {
+                  "description": "Restore previous color_temp on cold power on",
+                  "name": "previous",
+                  "value": 65535
+                }
+              ],
+              "property": "color_temp_startup",
+              "type": "numeric",
+              "unit": "mired",
+              "value_max": 500,
+              "value_min": 153
+            },
+            {
+              "access": 7,
+              "description": "Color of this light in the CIE 1931 color space (x/y)",
+              "features": [
+                {
+                  "access": 7,
+                  "label": "X",
+                  "name": "x",
+                  "property": "x",
+                  "type": "numeric"
+                },
+                {
+                  "access": 7,
+                  "label": "Y",
+                  "name": "y",
+                  "property": "y",
+                  "type": "numeric"
+                }
+              ],
+              "label": "Color (X/Y)",
+              "name": "color_xy",
+              "property": "color",
+              "type": "composite"
+            },
+            {
+              "access": 7,
+              "description": "Color of this light expressed as hue/saturation",
+              "features": [
+                {
+                  "access": 7,
+                  "label": "Hue",
+                  "name": "hue",
+                  "property": "hue",
+                  "type": "numeric"
+                },
+                {
+                  "access": 7,
+                  "label": "Saturation",
+                  "name": "saturation",
+                  "property": "saturation",
+                  "type": "numeric"
+                }
+              ],
+              "label": "Color (HS)",
+              "name": "color_hs",
+              "property": "color",
+              "type": "composite"
+            }
+          ],
+          "type": "light"
+        },
+        {
+          "access": 7,
+          "category": "config",
+          "description": "Controls the behavior when the device is powered on after power loss",
+          "label": "Power-on behavior",
+          "name": "power_on_behavior",
+          "property": "power_on_behavior",
+          "type": "enum",
+          "values": [
+            "off",
+            "on",
+            "toggle",
+            "previous"
+          ]
+        },
+        {
+          "access": 2,
+          "label": "Gradient scene",
+          "name": "gradient_scene",
+          "property": "gradient_scene",
+          "type": "enum",
+          "values": [
+            "blossom",
+            "crocus",
+            "precious",
+            "narcissa",
+            "beginnings",
+            "first_light",
+            "horizon",
+            "valley_dawn",
+            "sunflare",
+            "emerald_flutter",
+            "memento",
+            "resplendent",
+            "scarlet_dream",
+            "lovebirds",
+            "smitten",
+            "glitz_and_glam",
+            "promise",
+            "ruby_romance",
+            "city_of_love",
+            "honolulu",
+            "savanna_sunset",
+            "golden_pond",
+            "runy_glow",
+            "tropical_twilight",
+            "miami",
+            "cancun",
+            "rio",
+            "chinatown",
+            "ibiza",
+            "osaka",
+            "tokyo",
+            "motown",
+            "fairfax",
+            "galaxy",
+            "starlight",
+            "blood moon",
+            "artic_aurora",
+            "moonlight",
+            "nebula",
+            "sundown",
+            "blue_lagoon",
+            "palm_beach",
+            "lake_placid",
+            "mountain_breeze",
+            "lake_mist",
+            "ocean_dawn",
+            "frosty_dawn",
+            "sunday_morning",
+            "emerald_isle",
+            "spring_blossom",
+            "midsummer_sun",
+            "autumn_gold",
+            "spring_lake",
+            "winter_mountain",
+            "midwinter",
+            "amber_bloom",
+            "lily",
+            "painted_sky",
+            "winter_beauty",
+            "orange_fields",
+            "forest_adventure",
+            "blue_planet",
+            "soho",
+            "vapor_wave",
+            "magneto",
+            "tyrell",
+            "disturbia",
+            "hal",
+            "golden_star",
+            "under_the_tree",
+            "silent_night",
+            "rosy_sparkle",
+            "festive_fun",
+            "colour_burst",
+            "crystalline"
+          ]
+        },
+        {
+          "access": 7,
+          "description": "List of RGB HEX colors",
+          "item_type": {
+            "access": 7,
+            "description": "Color in RGB HEX format (eg #663399)",
+            "label": "Hex",
+            "name": "hex",
+            "type": "text"
+          },
+          "label": "Gradient",
+          "length_max": 9,
+          "length_min": 1,
+          "name": "gradient",
+          "property": "gradient",
+          "type": "list"
+        },
+        {
+          "access": 3,
+          "label": "Effect",
+          "name": "effect",
+          "property": "effect",
+          "type": "enum",
+          "values": [
+            "blink",
+            "breathe",
+            "okay",
+            "channel_change",
+            "candle",
+            "fireplace",
+            "colorloop",
+            "sunset",
+            "sunrise",
+            "sparkle",
+            "opal",
+            "glisten",
+            "underwater",
+            "cosmos",
+            "sunbeam",
+            "enchant",
+            "none",
+            "finish_effect",
+            "stop_effect",
+            "stop_hue_effect"
+          ]
+        },
+        {
+          "access": 3,
+          "description": "Animation speed for the active effect (0=slowest, 1=fastest)",
+          "label": "Effect speed",
+          "name": "effect_speed",
+          "property": "effect_speed",
+          "type": "numeric",
+          "value_max": 1,
+          "value_min": 0,
+          "value_step": 0.01
+        },
+        {
+          "access": 2,
+          "description": "Set the base color of the active effect without stopping it (hex e.g. #FF4400, or JSON {\"x\":0.6,\"y\":0.3})",
+          "label": "Effect color",
+          "name": "effect_color",
+          "property": "effect_color",
+          "type": "text"
+        },
+        {
+          "access": 7,
+          "description": "Gradient rendering style: linear (smooth blend), scattered (color per segment), mirrored (symmetric from center)",
+          "label": "Gradient style",
+          "name": "gradient_style",
+          "property": "gradient_style",
+          "type": "enum",
+          "values": [
+            "linear",
+            "scattered",
+            "mirrored"
+          ]
+        },
+        {
+          "access": 2,
+          "description": "Gradient scale (0=auto fit, 1.0+=number of colors visible)",
+          "label": "Gradient scale",
+          "name": "gradient_scale",
+          "property": "gradient_scale",
+          "type": "numeric",
+          "value_max": 31,
+          "value_min": 0,
+          "value_step": 0.125
+        },
+        {
+          "access": 2,
+          "description": "Gradient color offset (0=start from first color)",
+          "label": "Gradient offset",
+          "name": "gradient_offset",
+          "property": "gradient_offset",
+          "type": "numeric",
+          "value_max": 31,
+          "value_min": 0,
+          "value_step": 0.125
+        },
+        {
+          "access": 2,
+          "category": "config",
+          "description": "Initiate device identification",
+          "label": "Identify",
+          "name": "identify",
+          "property": "identify",
+          "type": "enum",
+          "values": [
+            "identify"
+          ]
+        },
+        {
+          "access": 1,
+          "category": "diagnostic",
+          "description": "Link quality (signal strength)",
+          "label": "Linkquality",
+          "name": "linkquality",
+          "property": "linkquality",
+          "type": "numeric",
+          "unit": "lqi",
+          "value_max": 255,
+          "value_min": 0
+        }
+      ]
+    },
+    "software_build_id": "1.163.5",
+    "power_source": "Mains (single phase)",
+    "description": "Sanitized Fixture Gradient Lamp"
+  }
+]

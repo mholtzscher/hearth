@@ -75,7 +75,7 @@ func bulbTestDevice() upstreamDevice {
 					Access: 7, Values: []string{"off", "on", "toggle", "previous"},
 				},
 				{
-					Type: upstreamExposeEnum, Name: effectExposeName, Property: effectExposeName,
+					Type: upstreamExposeEnum, Name: "effect", Property: "effect",
 					Access: 2, Values: []string{"blink", "breathe"},
 				},
 			},
@@ -463,12 +463,12 @@ func TestBulbAttributeEligibilityAndIsolation(t *testing.T) {
 			wantKeys: without("poweronbehavior"), wantKind: "light",
 		},
 		{
-			name:     "effect with get access is not set-only",
+			name:     "writable effect with get access",
 			edit:     func(device *upstreamDevice) { device.Definition.Exposes[3].Access = 7 },
-			wantKeys: without("effect"), wantKind: "light",
+			wantKeys: fullKeys, wantKind: "light",
 		},
 		{
-			name:     "effect publish-only is not set-only",
+			name:     "publish-only effect lacks set access",
 			edit:     func(device *upstreamDevice) { device.Definition.Exposes[3].Access = 1 },
 			wantKeys: without("effect"), wantKind: "light",
 		},
