@@ -65,8 +65,10 @@ func planLightFamily(input devicePlanningInput) plannerContribution {
 		if powerOnBehavior := planPowerOnBehavior(input); powerOnBehavior != nil {
 			contribution.Entities = append(contribution.Entities, *powerOnBehavior)
 		}
-		if effect := planEffect(input); effect != nil {
-			contribution.Entities = append(contribution.Entities, *effect)
+		for _, mapping := range lightEnumActions() {
+			if action := planEnumAction(input, mapping); action != nil {
+				contribution.Entities = append(contribution.Entities, *action)
+			}
 		}
 	}
 	return contribution

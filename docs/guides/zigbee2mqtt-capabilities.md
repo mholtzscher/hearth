@@ -77,6 +77,15 @@ Relay power and power-on behavior precede electrical sensors, then numeric
 settings, then reset. Family precedence
 and color/power dependencies remain explicit in the existing planners.
 
+After the light roots, the planner adds device-wide Power-On Behavior,
+Effect (`effect`), then Gradient Scene (`gradientscene`). The latter two
+map writable root enums `effect` and `gradient_scene` to stateless
+`hearth.enumaction/v1` Entities. The set bit is required, so access 2 and
+3 both qualify. Trigger names preserve discovery order and spelling (up to
+128 choices). A trigger sends the selected name under the exposed property
+on `/set` and completes as `dispatched`. Published values are ignored;
+neither action requests a refresh or matches State.
+
 ## Add a read-only binary sensor
 
 A binary reading is boolean, so it uses the generic read-only
