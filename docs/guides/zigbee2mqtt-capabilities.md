@@ -70,10 +70,11 @@ Planner order is observable. The first non-empty light or relay family is
 primary and keeps Device kind `light` or `relay`; every later family is
 supplemental, so a light that also reports occupancy stays a light while an
 occupancy-only Device is a sensor. Within the sensor family, temperature comes first,
-then humidity, illuminance, and battery. Binary records follow in this order:
-`occupancy`, `contact`, `water_leak`, `vibration`. Link quality follows the sensor
-family, then the read-only action Event. Relay power and power-on behavior
-precede electrical sensors, then numeric settings, then reset. Family precedence
+then humidity, illuminance, and battery. Binary Entity keys follow in this order:
+`occupancy`, `contact`, `waterleak`, `vibration`, `batterylow`, `tamper`.
+Link quality follows the sensor family, then the read-only action Event.
+Relay power and power-on behavior precede electrical sensors, then numeric
+settings, then reset. Family precedence
 and color/power dependencies remain explicit in the existing planners.
 
 ## Add a read-only binary sensor
@@ -119,13 +120,16 @@ expose needs only a captured regression fixture.
 
 The [binary sensor tests](../../adapters/zigbee2mqtt/provider/binarysensor_capture_test.go)
 use sanitized inventory and State from Zigbee2MQTT 2.14.4 on 2026-12-18.
-All five binary readings are publish-only (access 1):
+The mapped binary exposes on all five devices are publish-only (access 1):
 
 - Aqara MCCGQ11LM, Visonic MCT-340 E, and SmartThings F-MLT-US-2 declare
   `contact` with `value_on: false`. The Entity is named **Contact Open**:
   raw `false` means open (Hearth `true`), and raw `true` means closed (Hearth `false`).
-- Aqara SJCGQ11LM (`water_leak`) and Third Reality 3RVS01031Z (`vibration`)
-  declare `value_on: true`. Both captured readings were `false`.
+- Aqara SJCGQ11LM exposes `water_leak` (Entity key `waterleak`) and Third Reality
+  3RVS01031Z exposes `vibration`. Both declare `value_on: true`.
+- SJCGQ11LM, MCT-340 E, and F-MLT-US-2 expose `battery_low` (key `batterylow`).
+  The latter two also expose `tamper`. Hearth `true` means low battery or tampering.
+  State alone creates no Entity: 3RVS01031Z reports both properties but exposes neither.
 
 Evidence: [`bridge-devices-3rsnl02043z.json`](../../adapters/zigbee2mqtt/provider/testdata/bridge-devices-3rsnl02043z.json) and
 [`state-3rsnl02043z.json`](../../adapters/zigbee2mqtt/provider/testdata/state-3rsnl02043z.json) are handcrafted minimal sanitized shapes of a
