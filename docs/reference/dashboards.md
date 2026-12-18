@@ -564,9 +564,12 @@ Read-only lights retain their brightness reading. The button opens an anchored
 desktop popover or a modal phone sheet, outside the card grid. Hue and
 saturation sliders update a live swatch; RGB and hex forms accept precise values.
 Native RGB channels remain exact. Hue/saturation-only lights convert RGB input
-and state that limitation without changing brightness. White temperature shows
-mireds and equivalent Kelvin, using the Entity's bounds and absolute step
-multiples. Ambiguous endpoints and unsupported XY-only controls are omitted.
+and state that limitation without changing brightness. A hue/saturation Command
+is satisfied when that mode is active and the reported hue is within 5° of the
+target (wrapping at 360°) and saturation is within 5 percentage points.
+White temperature shows mireds and equivalent Kelvin, using the Entity's bounds
+and absolute step multiples. Ambiguous endpoints and unsupported XY-only
+controls are omitted.
 Choosing a tab or opening the picker sends nothing. A color set changes mode
 through the upstream light; the read-only color-mode Entity receives no Command.
 Pending and failure feedback reuses the card's existing control-status rows.

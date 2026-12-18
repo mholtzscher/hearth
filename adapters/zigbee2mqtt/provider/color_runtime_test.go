@@ -88,6 +88,44 @@ func TestColorXYCommandExactPayloadAndRefresh(t *testing.T) {
 	}
 }
 
+func TestColorXYCommandLinksGamutAdjustedReport(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		recorder := &runtimeRecorder{}
+		session := newFakeSession(recorder)
+		z2m, _, _, device := commandReadyAdapterFor(t, recorder, session, "bridge-devices-color-dual.json")
+		entityID := entityByKey(device, "colorxy").entityID
+		responder := newFakeResponder(session)
+		ctx := context.Background()
+		if err := z2m.HandleCommand(ctx, testCommand(entityID, `{"x":1500,"y":3240}`), responder); err != nil {
+			t.Fatal(err)
+		}
+		responder.RequireResponse(t, adaptertest.Accepted)
+		synctest.Wait()
+
+		report := func(payload string) {
+			t.Helper()
+			// Reports must arrive strictly after dispatch.
+			time.Sleep(time.Millisecond)
+			if err := publishState(ctx, z2m, device, payload, time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+		}
+		report(`{"color":{"x":0.1750,"y":0.3240},"color_mode":"xy"}`)
+		if len(session.linked) != 0 {
+			t.Fatalf("report 250 units away linked: %#v", session.linked)
+		}
+
+		// A Hue lamp reported these coordinates for the requested color.
+		report(`{"color":{"x":0.1603,"y":0.3237},"color_mode":"xy"}`)
+		if len(session.linked) != 1 || session.linked[0].EntityID != entityID ||
+			string(session.linked[0].Value) != `{"active":true,"x":1603,"y":3237}` {
+			t.Fatalf("linked=%#v", session.linked)
+		}
+	})
+}
+
 // This test protects exact native HS translation with the same no-leakage
 // and mandatory-refresh contract as XY.
 func TestColorHSCommandExactPayloadAndRefresh(t *testing.T) {

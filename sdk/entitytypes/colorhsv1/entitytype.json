@@ -10,8 +10,8 @@
       "outcome": "observed",
       "satisfied_when": [
         {"op": "is_true", "left": {"root": "state", "path": "/active"}},
-        {"op": "circular_near", "left": {"root": "parameters", "path": "/hue"}, "right": {"root": "state", "path": "/hue"}, "tolerance": 2, "modulus": 360},
-        {"op": "near", "left": {"root": "parameters", "path": "/saturation"}, "right": {"root": "state", "path": "/saturation"}, "tolerance": 1}
+        {"op": "circular_near", "left": {"root": "parameters", "path": "/hue"}, "right": {"root": "state", "path": "/hue"}, "tolerance": 5, "modulus": 360},
+        {"op": "near", "left": {"root": "parameters", "path": "/saturation"}, "right": {"root": "state", "path": "/saturation"}, "tolerance": 5}
       ]
     }
   },

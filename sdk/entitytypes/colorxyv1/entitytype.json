@@ -10,8 +10,8 @@
       "outcome": "observed",
       "satisfied_when": [
         {"op": "is_true", "left": {"root": "state", "path": "/active"}},
-        {"op": "near", "left": {"root": "parameters", "path": "/x"}, "right": {"root": "state", "path": "/x"}, "tolerance": 1},
-        {"op": "near", "left": {"root": "parameters", "path": "/y"}, "right": {"root": "state", "path": "/y"}, "tolerance": 1}
+        {"op": "near", "left": {"root": "parameters", "path": "/x"}, "right": {"root": "state", "path": "/x"}, "tolerance": 200},
+        {"op": "near", "left": {"root": "parameters", "path": "/y"}, "right": {"root": "state", "path": "/y"}, "tolerance": 200}
       ]
     }
   },
