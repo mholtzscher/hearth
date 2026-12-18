@@ -131,8 +131,10 @@ func binarySensorMappings() []binarySensorMapping {
 		{exposeName: "occupancy", key: "occupancy", displayName: "Occupancy"},
 		// Captured contacts declare value_on false, so Hearth true means open.
 		{exposeName: "contact", key: "contact", displayName: "Contact Open"},
-		{exposeName: "water_leak", key: "water_leak", displayName: "Water Leak"},
+		{exposeName: "water_leak", key: "waterleak", displayName: "Water Leak"},
 		{exposeName: "vibration", key: "vibration", displayName: "Vibration"},
+		{exposeName: "battery_low", key: "batterylow", displayName: "Battery Low"},
+		{exposeName: "tamper", key: "tamper", displayName: "Tamper"},
 	}
 }
 
