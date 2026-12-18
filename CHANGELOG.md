@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.44.0](https://github.com/mholtzscher/hearth/compare/v0.43.0...v0.44.0) (2026-12-18)
+
+
+### Features
+
+* **zigbee2mqtt:** Hue gradient scenes and effects ([#634](https://github.com/mholtzscher/hearth/issues/634)) ([24eddfe](https://github.com/mholtzscher/hearth/commit/24eddfee7b55d295be4c4f0d2faaaa87871e8399))
+
+
+### Bug Fixes
+
+* **entitytypes:** tolerate gamut-adjusted light colors ([#635](https://github.com/mholtzscher/hearth/issues/635)) ([caa1bd6](https://github.com/mholtzscher/hearth/commit/caa1bd639ef557238e2d1049151687f77d4111b3))
+
 ## [0.43.0](https://github.com/mholtzscher/hearth/compare/v0.42.0...v0.43.0) (2026-12-18)
 
 
