@@ -1,0 +1,13 @@
+{
+  "battery": 81,
+  "battery_low": false,
+  "contact": true,
+  "linkquality": 192,
+  "moving": false,
+  "tamper": false,
+  "temperature": 16.96,
+  "voltage": 2400,
+  "x_axis": 20,
+  "y_axis": -10,
+  "z_axis": 984
+}

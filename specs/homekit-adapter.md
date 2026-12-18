@@ -269,7 +269,7 @@ If `mode` is not assigned, the target mode reads Manual but is not writable. Thi
 
 `pm25`, `pm10` and `aqi` share one `AirQualitySensor` with `PM2_5Density` and `PM10Density` for the assigned readings. `AirQuality` uses US AQI bands when `aqi` is assigned: excellent ≤ 50, good ≤ 100, fair ≤ 150, inferior ≤ 200, poor above. Otherwise it uses the air purifier's PM2.5 bands. With only `pm10` it is unknown. `pm25` needs the `epa_pm25_2024` scale standard and `aqi` needs `us_aqi`, both for inference and for explicit assignments, because other indexes such as VOC share the `air_quality_index` quantity kind. No current Adapter marks a reading as US AQI, so `aqi` is not available yet. The service takes the lowest slot among its current assignments. The store keeps slots of removed assignments, so re-adding a role that once had a lower slot, or removing the lowest one, gives the service a new IID. `contact`, `motion`, `occupancy` and `leak` give the matching sensor service.
 
-`binarysensor/v1` defines true only as the upstream "on" reading, and upstream conventions disagree. An ESPHome door sensor is on when open, while Zigbee2MQTT reports `contact: true` when closed. No Hearth Adapter reports contact sensors yet. Each binary sensor assignment therefore has an optional `inverted` flag, default false:
+`binarysensor/v1` defines true only as the upstream "on" reading, and upstream conventions disagree. Each binary sensor assignment has an optional `inverted` flag. The default `inverted: false` fits Zigbee2MQTT contact Entities: the expose declares `value_on: false`, so Hearth reports true when open and false when closed:
 
 | Role | `inverted: false` | `inverted: true` |
 | --- | --- | --- |

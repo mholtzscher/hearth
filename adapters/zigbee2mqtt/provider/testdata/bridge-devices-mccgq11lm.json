@@ -1,0 +1,109 @@
+[
+  {
+    "ieee_address": "0x00124b0024abcd06",
+    "type": "EndDevice",
+    "supported": true,
+    "disabled": false,
+    "friendly_name": "fixture-door-contact",
+    "interview_state": "SUCCESSFUL",
+    "endpoints": {
+      "1": {}
+    },
+    "definition": {
+      "model": "MCCGQ11LM",
+      "vendor": "Aqara",
+      "description": "Door and window sensor",
+      "exposes": [
+        {
+          "access": 1,
+          "category": "diagnostic",
+          "description": "Remaining battery in %, can take up to 24 hours before reported",
+          "label": "Battery",
+          "name": "battery",
+          "property": "battery",
+          "type": "numeric",
+          "unit": "%",
+          "value_max": 100,
+          "value_min": 0
+        },
+        {
+          "access": 1,
+          "description": "Indicates if the contact is closed (= true) or open (= false)",
+          "homeassistant": {
+            "name": null
+          },
+          "label": "Contact",
+          "name": "contact",
+          "property": "contact",
+          "type": "binary",
+          "value_off": true,
+          "value_on": false
+        },
+        {
+          "access": 1,
+          "category": "diagnostic",
+          "description": "Temperature of the device",
+          "label": "Device temperature",
+          "name": "device_temperature",
+          "property": "device_temperature",
+          "type": "numeric",
+          "unit": "\u00b0C"
+        },
+        {
+          "access": 1,
+          "category": "diagnostic",
+          "description": "Voltage of the battery in millivolts",
+          "label": "Voltage",
+          "name": "voltage",
+          "property": "voltage",
+          "type": "numeric",
+          "unit": "mV"
+        },
+        {
+          "access": 1,
+          "category": "diagnostic",
+          "description": "Number of power outages",
+          "label": "Power outage count",
+          "name": "power_outage_count",
+          "property": "power_outage_count",
+          "type": "numeric"
+        },
+        {
+          "access": 1,
+          "category": "diagnostic",
+          "description": "Indicates how many times the sensor was triggered (since last scheduled report)",
+          "label": "Trigger count",
+          "name": "trigger_count",
+          "property": "trigger_count",
+          "type": "numeric"
+        },
+        {
+          "access": 2,
+          "category": "config",
+          "description": "Initiate device identification. This device is asleep by default.You may need to wake it up first before sending the identify command.",
+          "label": "Identify",
+          "name": "identify",
+          "property": "identify",
+          "type": "enum",
+          "values": [
+            "identify"
+          ]
+        },
+        {
+          "access": 1,
+          "category": "diagnostic",
+          "description": "Link quality (signal strength)",
+          "label": "Linkquality",
+          "name": "linkquality",
+          "property": "linkquality",
+          "type": "numeric",
+          "unit": "lqi",
+          "value_max": 255,
+          "value_min": 0
+        }
+      ]
+    },
+    "power_source": "Battery",
+    "description": "Sanitized Fixture Door Contact"
+  }
+]

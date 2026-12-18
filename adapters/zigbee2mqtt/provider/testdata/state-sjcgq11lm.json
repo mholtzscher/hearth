@@ -1,0 +1,11 @@
+{
+  "battery": 100,
+  "battery_low": false,
+  "device_temperature": 19,
+  "linkquality": 144,
+  "power_outage_count": 18,
+  "tamper": false,
+  "trigger_count": 0,
+  "voltage": 3045,
+  "water_leak": false
+}

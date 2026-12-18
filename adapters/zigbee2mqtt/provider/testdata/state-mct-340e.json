@@ -1,0 +1,9 @@
+{
+  "battery": 4,
+  "battery_low": false,
+  "contact": false,
+  "linkquality": 84,
+  "tamper": false,
+  "temperature": 10,
+  "voltage": 2300
+}
