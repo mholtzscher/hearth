@@ -328,16 +328,32 @@ describe("starting a flow", () => {
       });
     });
 
-    it("names a generic Events source by its device without hiding distinct channels", () => {
-      const preview = (entities = [source], devices = [device]) =>
-        flowSummaries({ ...facts, entities, devices }).triggerCard(trigger);
+    const preview = (entities = [source], devices = [device]) =>
+      flowSummaries({ ...facts, entities, devices }).triggerCard(trigger);
+
+    it("names an event source by its device without hiding distinct channels", () => {
       expect(preview()).toStrictEqual({
         subject: "Simulated button",
         detail: "sends “Double press”",
       });
-      expect(preview([{ ...source, name: "Top button" }]).subject).toBe(
-        "Top button"
+      expect(preview([{ ...source, name: "Action" }]).subject).toBe(
+        "Simulated button"
       );
+      expect(
+        preview([
+          { ...source, name: "Top button" },
+          { ...source, id: "bottom", name: "Bottom button" },
+        ]).subject
+      ).toBe("Simulated button (Top button)");
+    });
+
+    it("keeps the entity label when the device cannot tell sources apart", () => {
+      expect(
+        preview(
+          [source, { ...source, id: "twin", device_id: "twin" }],
+          [device, { ...device, id: "twin" }]
+        ).subject
+      ).toBe("Events (press)");
       expect(preview([source, { ...source, id: "second" }]).subject).toBe(
         "Events (press)"
       );

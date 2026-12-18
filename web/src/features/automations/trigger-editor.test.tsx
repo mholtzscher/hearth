@@ -374,9 +374,7 @@ describe(TriggerEditor, () => {
     const submit = screen.getByRole("button", { name: "Add Trigger" });
     expect(submit).toHaveProperty("disabled", true);
     await choose("Event", "Double press");
-    expect(
-      screen.getByText("When Hall button sends “Double press”.")
-    ).toBeTruthy();
+    expect(screen.getByText("When Hall sends “Double press”.")).toBeTruthy();
     for (const [names, message] of [
       [[], /provides no events/u],
       [["Bad name"], /missing or malformed/u],
