@@ -25,5 +25,5 @@ func ValidateSetParameters(support Support, operationSupport SetSupport, paramet
 }
 
 func SetSatisfied(parameters SetParameters, state State) bool {
-	return (bool(state.Active)) && ((int64(parameters.X) >= int64(state.X) && int64(parameters.X)-int64(state.X) <= 1) || (int64(state.X) > int64(parameters.X) && int64(state.X)-int64(parameters.X) <= 1)) && ((int64(parameters.Y) >= int64(state.Y) && int64(parameters.Y)-int64(state.Y) <= 1) || (int64(state.Y) > int64(parameters.Y) && int64(state.Y)-int64(parameters.Y) <= 1))
+	return (bool(state.Active)) && ((int64(parameters.X) >= int64(state.X) && int64(parameters.X)-int64(state.X) <= 200) || (int64(state.X) > int64(parameters.X) && int64(state.X)-int64(parameters.X) <= 200)) && ((int64(parameters.Y) >= int64(state.Y) && int64(parameters.Y)-int64(state.Y) <= 200) || (int64(state.Y) > int64(parameters.Y) && int64(state.Y)-int64(parameters.Y) <= 200))
 }

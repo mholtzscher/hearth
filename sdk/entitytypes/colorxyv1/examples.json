@@ -22,9 +22,9 @@
           ],
           "outcomes": [
             {"parameters": {"x": 3125, "y": 3291}, "state": {"active": true, "x": 3125, "y": 3291}, "satisfied": true},
-            {"parameters": {"x": 3125, "y": 3291}, "state": {"active": true, "x": 3126, "y": 3290}, "satisfied": true},
-            {"parameters": {"x": 3125, "y": 3291}, "state": {"active": true, "x": 3127, "y": 3291}, "satisfied": false},
-            {"parameters": {"x": 3125, "y": 3291}, "state": {"active": true, "x": 3125, "y": 3293}, "satisfied": false},
+            {"parameters": {"x": 3125, "y": 3291}, "state": {"active": true, "x": 3325, "y": 3091}, "satisfied": true},
+            {"parameters": {"x": 3125, "y": 3291}, "state": {"active": true, "x": 3326, "y": 3291}, "satisfied": false},
+            {"parameters": {"x": 3125, "y": 3291}, "state": {"active": true, "x": 3125, "y": 3492}, "satisfied": false},
             {"parameters": {"x": 3125, "y": 3291}, "state": {"active": false, "x": 3125, "y": 3291}, "satisfied": false}
           ]
         }

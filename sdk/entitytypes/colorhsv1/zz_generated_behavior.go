@@ -34,6 +34,6 @@ func SetSatisfied(parameters SetParameters, state State) bool {
 		} else {
 			d = r - l
 		}
-		return d <= 2 || 360-d <= 2
-	}()) && ((int64(parameters.Saturation) >= int64(state.Saturation) && int64(parameters.Saturation)-int64(state.Saturation) <= 1) || (int64(state.Saturation) > int64(parameters.Saturation) && int64(state.Saturation)-int64(parameters.Saturation) <= 1))
+		return d <= 5 || 360-d <= 5
+	}()) && ((int64(parameters.Saturation) >= int64(state.Saturation) && int64(parameters.Saturation)-int64(state.Saturation) <= 5) || (int64(state.Saturation) > int64(parameters.Saturation) && int64(state.Saturation)-int64(parameters.Saturation) <= 5))
 }

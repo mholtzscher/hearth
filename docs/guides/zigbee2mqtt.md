@@ -85,7 +85,14 @@ routes, not identity. Read the discovered Entity's support and State before
 considering any separately authorized operation.
 
 An observed Command becomes `satisfied` only after matching fresh, non-retained
-evidence. Stateless effects and energy reset instead report `dispatched` after
+evidence. For an XY or hue/saturation Command, the requested mode must be active.
+Each XY coordinate may differ from the target by up to 200 units (0.0200).
+Hue may differ by up to 5° (wrapping at 360°) and saturation by up to 5
+percentage points. A target already within these margins of the current color
+can be satisfied by a report that shows no change. These margins allow for a
+lamp adjusting the color to its gamut.
+
+Stateless effects and energy reset instead report `dispatched` after
 MQTT acceptance, without proof of a physical effect. The Third Reality bulb
 attribute/effect fixture is synthetic; its real startup values and effects are
 not established by that fixture. MQTT QoS 1 can duplicate delivery. Hearth

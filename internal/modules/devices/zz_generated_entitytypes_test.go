@@ -137,10 +137,10 @@ func TestGeneratedBuiltinCatalogWiring(t *testing.T) {
 		if resolvedSet.Outcome != OutcomeObserved {
 			t.Errorf("catalog set outcome = %v, want %v", resolvedSet.Outcome, OutcomeObserved)
 		}
-		if satisfied, err := catalog.Satisfies(entity, CommandRecord{OperationName: OperationName("set"), Parameters: CommandParameters("{\"hue\":359,\"saturation\":50}")}, Value("{\"active\":true,\"hue\":1,\"saturation\":50}")); err != nil || !satisfied {
+		if satisfied, err := catalog.Satisfies(entity, CommandRecord{OperationName: OperationName("set"), Parameters: CommandParameters("{\"hue\":359,\"saturation\":50}")}, Value("{\"active\":true,\"hue\":4,\"saturation\":50}")); err != nil || !satisfied {
 			t.Errorf("catalog set satisfied outcome = %v, %v", satisfied, err)
 		}
-		if satisfied, err := catalog.Satisfies(entity, CommandRecord{OperationName: OperationName("set"), Parameters: CommandParameters("{\"hue\":359,\"saturation\":50}")}, Value("{\"active\":true,\"hue\":2,\"saturation\":50}")); err != nil || satisfied {
+		if satisfied, err := catalog.Satisfies(entity, CommandRecord{OperationName: OperationName("set"), Parameters: CommandParameters("{\"hue\":359,\"saturation\":50}")}, Value("{\"active\":true,\"hue\":5,\"saturation\":50}")); err != nil || satisfied {
 			t.Errorf("catalog set unsatisfied outcome = %v, %v", satisfied, err)
 		}
 		if equal, err := catalog.EqualState(entity, Value("{\"active\":true,\"hue\":120,\"saturation\":80}"), Value("{\"active\":true,\"hue\":120,\"saturation\":80}")); err != nil || !equal {
@@ -347,7 +347,7 @@ func TestGeneratedBuiltinCatalogWiring(t *testing.T) {
 		if satisfied, err := catalog.Satisfies(entity, CommandRecord{OperationName: OperationName("set"), Parameters: CommandParameters("{\"x\":3125,\"y\":3291}")}, Value("{\"active\":true,\"x\":3125,\"y\":3291}")); err != nil || !satisfied {
 			t.Errorf("catalog set satisfied outcome = %v, %v", satisfied, err)
 		}
-		if satisfied, err := catalog.Satisfies(entity, CommandRecord{OperationName: OperationName("set"), Parameters: CommandParameters("{\"x\":3125,\"y\":3291}")}, Value("{\"active\":true,\"x\":3127,\"y\":3291}")); err != nil || satisfied {
+		if satisfied, err := catalog.Satisfies(entity, CommandRecord{OperationName: OperationName("set"), Parameters: CommandParameters("{\"x\":3125,\"y\":3291}")}, Value("{\"active\":true,\"x\":3326,\"y\":3291}")); err != nil || satisfied {
 			t.Errorf("catalog set unsatisfied outcome = %v, %v", satisfied, err)
 		}
 		if equal, err := catalog.EqualState(entity, Value("{\"active\":true,\"x\":3125,\"y\":3291}"), Value("{\"active\":true,\"x\":3125,\"y\":3291}")); err != nil || !equal {
