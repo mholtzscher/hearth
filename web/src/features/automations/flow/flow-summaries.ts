@@ -310,29 +310,27 @@ export const flowSummaries = (
   const entity = (id: string) =>
     reference(facts.entities, id, namesOnly ? "Device" : undefined, deviceName);
 
-  const eventSubject = (id: string): FlowSummary => {
-    const source = plain.entity(id);
-    if (source?.name !== "Events" || !eventSource(source)) {
-      return entity(id);
+  // An event source's own name, such as "Action", rarely says which button it
+  // is. Name its Device, adding the source's name only to tell apart several
+  // sources on one Device.
+  const sources = facts.entities.filter(eventSource);
+  const eventLabel = (source: Entity) => {
+    const device = deviceName(source);
+    if (!device) {
+      return;
     }
-    const name = deviceName(source);
-    if (!name) {
-      return entity(id);
-    }
-    const ambiguous = facts.entities.some(
-      (peer) =>
-        peer.id !== id &&
-        eventSource(peer) &&
-        (peer.name === name ||
-          (peer.name === "Events" && deviceName(peer) === name))
+    const channels = sources.some(
+      (peer) => peer.id !== source.id && peer.device_id === source.device_id
     );
-    return ambiguous
-      ? entity(id)
-      : reference(
-          facts.devices,
-          source.device_id,
-          namesOnly ? "Device" : undefined
-        );
+    return channels ? `${device} (${source.name})` : device;
+  };
+  const eventSubject = (id: string): FlowSummary => {
+    const source = sources.find((item) => item.id === id);
+    const label = source && eventLabel(source);
+    const ambiguous = sources.some(
+      (peer) => peer.id !== id && eventLabel(peer) === label
+    );
+    return label && !ambiguous ? { subject: label } : entity(id);
   };
 
   const text = (phrase: Phrase) =>

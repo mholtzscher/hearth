@@ -80,7 +80,7 @@ export const StartAndAdmissionLinks: Story = {
   play: async ({ canvas, canvasElement, userEvent: user }) => {
     await placed(canvasElement);
     await user.click(
-      await canvas.findByRole("article", { name: /^When: Button/u })
+      await canvas.findByRole("article", { name: /^When: Bedside button/u })
     );
     await user.click(
       await canvas.findByRole("button", { name: "Technical details" })
