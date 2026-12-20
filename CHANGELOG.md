@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.44.1](https://github.com/mholtzscher/hearth/compare/v0.44.0...v0.44.1) (2026-12-20)
+
+
+### Performance Improvements
+
+* **core,homekit:** cache automations, tune SQLite WAL/read pool, batch prune, and filter HomeKit facts ([#638](https://github.com/mholtzscher/hearth/issues/638)) ([2715a94](https://github.com/mholtzscher/hearth/commit/2715a94e7fcda3723ab8aa0ee0a717ff6e73d46e))
+
 ## [0.44.0](https://github.com/mholtzscher/hearth/compare/v0.43.0...v0.44.0) (2026-12-18)
 
 
