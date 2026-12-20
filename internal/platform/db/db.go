@@ -16,6 +16,19 @@ import (
 
 // Open opens the core SQLite database with the required connection policy.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
+	const options = "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	return openPool(ctx, path, options, 1)
+}
+
+const readOnlyMaxOpenConns = 4
+
+// OpenReadOnly opens a reader pool after Open has enabled WAL on the file.
+func OpenReadOnly(ctx context.Context, path string) (*sql.DB, error) {
+	const options = "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	return openPool(ctx, path, options, readOnlyMaxOpenConns, attribute.String("db.sqlite.role", "read"))
+}
+
+func openPool(ctx context.Context, path, options string, size int, attrs ...attribute.KeyValue) (*sql.DB, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("SQLite path is required")
 	}
@@ -23,16 +36,16 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	if strings.Contains(path, "?") {
 		separator = "&"
 	}
-	dsn := path + separator + "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	dsn := path + separator + options
 	database, err := openTraced(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open SQLite: %w", err)
 	}
-	database.SetMaxOpenConns(1)
-	// Pool metrics show time spent waiting for the single connection. They
-	// read the global MeterProvider and cost nothing while metrics are off.
+	database.SetMaxOpenConns(size)
+	database.SetMaxIdleConns(size)
+	attrs = append(attrs, attribute.String("db.system.name", "sqlite"))
 	if _, metricsErr := otelsql.RegisterDBStatsMetrics(database,
-		otelsql.WithAttributes(attribute.String("db.system.name", "sqlite"))); metricsErr != nil {
+		otelsql.WithAttributes(attrs...)); metricsErr != nil {
 		_ = database.Close()
 		return nil, fmt.Errorf("register SQLite metrics: %w", metricsErr)
 	}

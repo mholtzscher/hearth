@@ -21,7 +21,7 @@ func (repository *DeviceRepository) ListDevices(
 	if params.AfterID != nil {
 		afterID = string(*params.AfterID)
 	}
-	rows, err := repository.queries.ListDevices(ctx, dbsqlc.ListDevicesParams{
+	rows, err := repository.readQueries.ListDevices(ctx, dbsqlc.ListDevicesParams{
 		ID: afterID, Limit: int64(params.Limit + 1),
 	})
 	if err != nil {
@@ -32,7 +32,7 @@ func (repository *DeviceRepository) ListDevices(
 		items[index] = deviceFromRow(dbsqlc.GetDeviceRow(row))
 	}
 	page := pageFromExtra(items, params.Limit)
-	if err = attachDeviceLabels(ctx, repository.queries, page.Items); err != nil {
+	if err = attachDeviceLabels(ctx, repository.readQueries, page.Items); err != nil {
 		return devices.Page[devices.Device]{}, err
 	}
 	return page, nil
@@ -45,7 +45,7 @@ func (repository *DeviceRepository) GetDevice(
 	if !devices.ValidPageLimit(params.EntityLimit) {
 		return devices.DeviceAggregate{}, devices.ErrInvalidPage
 	}
-	queries := repository.queries
+	queries := repository.readQueries
 	row, err := queries.GetDevice(ctx, dbsqlc.GetDeviceParams{ID: string(params.ID)})
 	if errors.Is(err, sql.ErrNoRows) {
 		return devices.DeviceAggregate{}, devices.ErrDeviceNotFound
@@ -86,11 +86,11 @@ func (repository *DeviceRepository) ListEntities(
 	if params.AfterID != nil {
 		afterID = string(*params.AfterID)
 	}
-	queries := repository.queries
+	queries := repository.readQueries
 	var rows []dbsqlc.EntityReadProjection
 	switch {
 	case !selector.IsZero():
-		rows, err = listEntitiesBySelector(ctx, repository.database, queries, params, afterID)
+		rows, err = listEntitiesBySelector(ctx, repository.readDB, queries, params, afterID)
 	case params.DeviceID != nil:
 		rows, err = queries.ListEntitiesByDevice(ctx, dbsqlc.ListEntitiesByDeviceParams{
 			DeviceID: string(*params.DeviceID), ID: afterID, Limit: int64(params.Limit + 1),
@@ -126,7 +126,7 @@ func (repository *DeviceRepository) ListEntityCommands(
 	if !devices.ValidPageLimit(params.Limit) || (params.BeforeRequestedAt == nil) != (params.BeforeID == nil) {
 		return devices.Page[devices.CommandRecord]{}, devices.ErrInvalidPage
 	}
-	queries := repository.queries
+	queries := repository.readQueries
 	var rows []dbsqlc.Command
 	var err error
 	if params.BeforeRequestedAt == nil {
@@ -161,7 +161,7 @@ func (repository *DeviceRepository) ListCommands(
 	if !devices.ValidPageLimit(params.Limit) || (params.BeforeRequestedAt == nil) != (params.BeforeID == nil) {
 		return devices.Page[devices.CommandRecord]{}, devices.ErrInvalidPage
 	}
-	queries := repository.queries
+	queries := repository.readQueries
 	limit := int64(params.Limit + 1)
 	var rows []dbsqlc.Command
 	var err error
@@ -247,7 +247,7 @@ func (repository *DeviceRepository) GetEntity(
 	ctx context.Context,
 	id devices.EntityID,
 ) (devices.EntityWithState, error) {
-	row, err := repository.queries.GetEntity(ctx, dbsqlc.GetEntityParams{ID: string(id)})
+	row, err := repository.readQueries.GetEntity(ctx, dbsqlc.GetEntityParams{ID: string(id)})
 	if errors.Is(err, sql.ErrNoRows) {
 		return devices.EntityWithState{}, devices.ErrEntityNotFound
 	}
@@ -258,5 +258,5 @@ func (repository *DeviceRepository) GetEntity(
 	if err != nil {
 		return devices.EntityWithState{}, err
 	}
-	return withEntityLabels(ctx, repository.queries, view)
+	return withEntityLabels(ctx, repository.readQueries, view)
 }

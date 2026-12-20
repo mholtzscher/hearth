@@ -1,8 +1,10 @@
 package db_test
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/mholtzscher/hearth/internal/platform/db"
 )
@@ -71,6 +73,57 @@ func benchmarkWALCommit(b *testing.B, mode string) {
 		}
 		if err = tx.Commit(); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+func TestOpenReadOnlyDuringWrite(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "wal.db")
+	writer, err := db.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if _, err = writer.ExecContext(ctx, "CREATE TABLE sample (id INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := db.OpenReadOnly(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	var journal string
+	if err = reader.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journal); err != nil || journal != "wal" {
+		t.Fatalf("journal_mode = %q, err = %v", journal, err)
+	}
+	var queryOnly int
+	if err = reader.QueryRowContext(ctx, "PRAGMA query_only").Scan(&queryOnly); err != nil || queryOnly != 1 {
+		t.Fatalf("query_only = %d, err = %v", queryOnly, err)
+	}
+	const insert = "INSERT INTO sample VALUES (1)"
+	if _, err = reader.ExecContext(ctx, insert); err == nil {
+		t.Fatal("reader accepted a write")
+	}
+	tx, err := writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, insert); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		conn, connErr := reader.Conn(ctx)
+		if connErr != nil {
+			t.Fatal(connErr)
+		}
+		defer conn.Close()
+		var count int
+		if err = conn.QueryRowContext(ctx, "SELECT count(*) FROM sample").Scan(&count); err != nil || count != 0 {
+			t.Fatalf("visible rows = %d, err = %v", count, err)
 		}
 	}
 }

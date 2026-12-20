@@ -12,20 +12,56 @@ import (
 
 const deleteExpiredObservations = `-- name: DeleteExpiredObservations :execrows
 DELETE FROM observations
-WHERE observed_at < CAST(?1 AS TEXT)
-  AND NOT EXISTS (
-      SELECT 1
-      FROM entity_states
-      WHERE entity_states.observation_id = observations.observation_id
-  )
+WHERE receive_order IN (
+    SELECT receive_order
+    FROM observations
+    WHERE observed_at < CAST(?1 AS TEXT)
+      AND NOT EXISTS (
+          SELECT 1
+          FROM entity_states
+          WHERE entity_states.observation_id = observations.observation_id
+      )
+    ORDER BY observed_at ASC, receive_order ASC
+    LIMIT 1000
+)
 `
 
 type DeleteExpiredObservationsParams struct {
 	ObservedAt string
 }
 
+// Single bounded page for callers without a configurable batch size.
 func (q *Queries) DeleteExpiredObservations(ctx context.Context, arg DeleteExpiredObservationsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteExpiredObservations, arg.ObservedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteExpiredObservationsBatch = `-- name: DeleteExpiredObservationsBatch :execrows
+DELETE FROM observations
+WHERE receive_order IN (
+    SELECT receive_order
+    FROM observations
+    WHERE observed_at < CAST(?1 AS TEXT)
+      AND NOT EXISTS (
+          SELECT 1
+          FROM entity_states
+          WHERE entity_states.observation_id = observations.observation_id
+      )
+    ORDER BY observed_at ASC, receive_order ASC
+    LIMIT CAST(?2 AS INTEGER)
+)
+`
+
+type DeleteExpiredObservationsBatchParams struct {
+	ObservedAt string
+	BatchLimit int64
+}
+
+func (q *Queries) DeleteExpiredObservationsBatch(ctx context.Context, arg DeleteExpiredObservationsBatchParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteExpiredObservationsBatch, arg.ObservedAt, arg.BatchLimit)
 	if err != nil {
 		return 0, err
 	}

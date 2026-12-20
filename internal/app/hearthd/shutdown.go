@@ -48,6 +48,7 @@ type registeredDrain struct {
 type coreShutdown struct {
 	runContext                context.Context
 	logger                    *slog.Logger
+	readDatabase              *sql.DB
 	database                  *sql.DB
 	connection                *natsgo.Conn
 	relay                     *devicesnats.DeviceFactRelay
@@ -151,10 +152,17 @@ func (shutdown *coreShutdown) run() error {
 		fail("drain_nats", drainErr)
 		shutdown.connection.Close()
 	}
+	shutdown.closeDatabases(fail)
+	return firstErr
+}
+
+func (shutdown *coreShutdown) closeDatabases(fail func(string, error)) {
+	if shutdown.readDatabase != nil {
+		fail("close_read_database", shutdown.readDatabase.Close())
+	}
 	if shutdown.database != nil {
 		fail("close_database", shutdown.database.Close())
 	}
-	return firstErr
 }
 
 // stopMetrics unregisters the state metrics, which read SQLite and JetStream,

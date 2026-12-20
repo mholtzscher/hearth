@@ -370,13 +370,24 @@ func (repository *DeviceRepository) satisfyCommand(
 	return &result, &command, nil
 }
 
+const observationPruneBatchSize = 1000
+
 func (repository *DeviceRepository) DeleteExpiredObservations(ctx context.Context, before time.Time) error {
-	_, err := repository.queries.
-		DeleteExpiredObservations(ctx, dbsqlc.DeleteExpiredObservationsParams{
-			ObservedAt: formatSortableTime(before),
-		})
-	if err != nil {
-		return fmt.Errorf("delete expired observations: %w", err)
+	params := dbsqlc.DeleteExpiredObservationsBatchParams{
+		ObservedAt: formatSortableTime(before),
+		BatchLimit: observationPruneBatchSize,
 	}
-	return nil
+	// Each statement releases the writer connection so queued writes can proceed.
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		deleted, err := repository.queries.DeleteExpiredObservationsBatch(ctx, params)
+		if err != nil {
+			return fmt.Errorf("delete expired observations: %w", err)
+		}
+		if deleted < observationPruneBatchSize {
+			return nil
+		}
+	}
 }
