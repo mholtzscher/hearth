@@ -1,3 +1,5 @@
+//go:build integration
+
 package sqlite_test
 
 import (
@@ -12,9 +14,10 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices/sqlite"
 	"github.com/mholtzscher/hearth/internal/modules/devices/sqlite/dbsqlc"
 	"github.com/mholtzscher/hearth/internal/platform/db"
+	"github.com/mholtzscher/hearth/internal/platform/db/dbtest"
 )
 
-func pruneDatabase(t testing.TB) (*sql.DB, string) {
+func pruneDatabase(t *testing.B) *sql.DB {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "prune.db")
 	writer, err := db.Open(t.Context(), path)
@@ -25,7 +28,7 @@ func pruneDatabase(t testing.TB) (*sql.DB, string) {
 	if err = db.Migrate(t.Context(), writer); err != nil {
 		t.Fatal(err)
 	}
-	return writer, path
+	return writer
 }
 
 func seedExpiredRows(t testing.TB, writer *sql.DB, count int) {
@@ -42,7 +45,7 @@ func seedExpiredRows(t testing.TB, writer *sql.DB, count int) {
 
 func TestPruneMultipleBatchesKeepsCurrentAndRecent(t *testing.T) {
 	t.Parallel()
-	writer, _ := pruneDatabase(t)
+	writer := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "prune.db"))
 	ctx := t.Context()
 	seedExpiredRows(t, writer, 2005)
 	if _, err := writer.ExecContext(ctx, `
@@ -70,7 +73,8 @@ func TestPruneMultipleBatchesKeepsCurrentAndRecent(t *testing.T) {
 
 func TestListDevicesDuringWrite(t *testing.T) {
 	t.Parallel()
-	writer, path := pruneDatabase(t)
+	path := filepath.Join(t.TempDir(), "devices.db")
+	writer := dbtest.OpenMigrated(t, path)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	reader, err := db.OpenReadOnly(ctx, path)
@@ -96,7 +100,7 @@ func TestListDevicesDuringWrite(t *testing.T) {
 }
 
 func BenchmarkDeleteExpiredObservationsBatch(b *testing.B) {
-	writer, _ := pruneDatabase(b)
+	writer := pruneDatabase(b)
 	queries := dbsqlc.New(writer)
 	params := dbsqlc.DeleteExpiredObservationsBatchParams{
 		ObservedAt: "2026-01-01T00:00:00.000000000Z", BatchLimit: 1000,
@@ -129,20 +133,24 @@ func TestListEntitiesWithEffectiveLabels(t *testing.T) {
 
 func checkListEntitiesWithEffectiveLabels(t *testing.T, mode string) {
 	t.Helper()
-	path := ":memory:"
+	var writer *sql.DB
+	var path string
 	if mode == "WAL" {
 		path = filepath.Join(t.TempDir(), "entities.db")
-	}
-	writer, err := db.Open(t.Context(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer writer.Close()
-	if err = db.Migrate(t.Context(), writer); err != nil {
-		t.Fatal(err)
+		writer = dbtest.OpenMigrated(t, path)
+	} else {
+		var err error
+		writer, err = db.Open(t.Context(), ":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Close()
+		if err = db.Migrate(t.Context(), writer); err != nil {
+			t.Fatal(err)
+		}
 	}
 	const tag = "lbl_01890f47-7a6b-7c4d-8e9f-0123456789ff"
-	if _, err = writer.ExecContext(t.Context(), `
+	if _, err := writer.ExecContext(t.Context(), `
 		INSERT INTO labels(id, name, name_key, kind, created_at, updated_at)
 			VALUES (?1,'Light','light','tag','2025','2025');
 		INSERT INTO devices(id, kind, name, created_at, updated_at)

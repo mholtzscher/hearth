@@ -249,12 +249,6 @@ func topologyChanged(exposures map[string]Exposure, before, after Inventory) boo
 }
 
 func (r *Runtime) applyFact(fact Fact) {
-	// A directly assembled generation may not yet have indexes.
-	if r.accessors != nil && r.bindingsByEntity == nil {
-		r.mu.Lock()
-		r.setAccessorsLocked(r.accessors)
-		r.mu.Unlock()
-	}
 	switch fact := fact.(type) {
 	case ObservationFact:
 		r.applyObservation(fact)
@@ -329,7 +323,6 @@ func (r *Runtime) startHAP(ctx context.Context) error {
 	r.mu.Lock()
 	r.hap = run
 	r.setAccessorsLocked(generation)
-	r.reloading = false
 	r.published = Inventory{Devices: maps.Clone(r.inventory.Devices), Entities: maps.Clone(r.inventory.Entities)}
 	r.mu.Unlock()
 	return nil
@@ -343,6 +336,7 @@ func (r *Runtime) setAccessorsLocked(items []*accessoryBuilder) {
 	if items == nil {
 		return
 	}
+	r.reloading = false
 	r.bindingsByEntity = make(map[string][]characteristicBinding)
 	r.buttonsByEntity = make(map[string][]buttonBinding)
 	for _, item := range items {
@@ -353,6 +347,12 @@ func (r *Runtime) setAccessorsLocked(items []*accessoryBuilder) {
 			r.buttonsByEntity[button.entity] = append(r.buttonsByEntity[button.entity], button)
 		}
 	}
+}
+
+func (r *Runtime) markReloading() {
+	r.mu.Lock()
+	r.reloading = true
+	r.mu.Unlock()
 }
 
 func (r *Runtime) watchesEntity(id string) bool {

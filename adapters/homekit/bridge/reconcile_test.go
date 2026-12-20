@@ -55,7 +55,7 @@ func TestBridgeHealthRequiresHAPAndRecentInventoryAndFacts(t *testing.T) {
 func TestRebuildRequestsShareOneWindow(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		coordinator := reconciler{}
+		coordinator := reconciler{r: &Runtime{}}
 		started := time.Now()
 		coordinator.scheduleReload()
 		first := coordinator.reload

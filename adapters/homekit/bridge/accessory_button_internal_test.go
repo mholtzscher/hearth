@@ -79,7 +79,8 @@ func TestHeldRepeatsBecomeOneLongPressAndRepeatedPressesAllNotify(t *testing.T) 
 	built, _ := buildButtons(t)
 	start := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
 	current := start
-	r := Runtime{accessors: []*accessoryBuilder{built}, presses: pressFilter{now: func() time.Time { return current }}}
+	r := Runtime{presses: pressFilter{now: func() time.Time { return current }}}
+	r.setAccessorsLocked([]*accessoryBuilder{built})
 	presses := map[string][]any{}
 	for _, button := range built.accessory.Ss[2:4] {
 		entity := map[uint64]string{200: "up", 300: "down"}[button.ID]
@@ -117,7 +118,8 @@ func TestStaleEntityEventsDoNotPress(t *testing.T) {
 	t.Parallel()
 	built, _ := buildButtons(t)
 	now := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
-	r := Runtime{accessors: []*accessoryBuilder{built}, presses: pressFilter{now: func() time.Time { return now }}}
+	r := Runtime{presses: pressFilter{now: func() time.Time { return now }}}
+	r.setAccessorsLocked([]*accessoryBuilder{built})
 	var presses []any
 	built.accessory.Ss[2].C(characteristic.TypeProgrammableSwitchEvent).OnCValueUpdate(
 		func(_ *characteristic.C, next, _ any, _ *http.Request) { presses = append(presses, next) })

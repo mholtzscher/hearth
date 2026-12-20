@@ -220,7 +220,8 @@ func TestDeleteExpiredObservationsComparesTimestampsChronologically(t *testing.T
 	}
 
 	deleted, err := dbsqlc.New(database).
-		DeleteExpiredObservations(ctx, dbsqlc.DeleteExpiredObservationsParams{
+		DeleteExpiredObservationsBatch(ctx, dbsqlc.DeleteExpiredObservationsBatchParams{
+			BatchLimit: 1000,
 			ObservedAt: "2026-08-22T12:00:00.000000000Z",
 		})
 	if err != nil {

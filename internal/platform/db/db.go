@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"strings"
 
 	"github.com/XSAM/otelsql"
@@ -17,15 +18,35 @@ import (
 // Open opens the core SQLite database with the required connection policy.
 func Open(ctx context.Context, path string) (*sql.DB, error) {
 	const options = "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
-	return openPool(ctx, path, options, 1)
+	return openPool(ctx, path, options, 1, attribute.String("hearth.sqlite.pool", "write"))
 }
 
 const readOnlyMaxOpenConns = 4
 
+// IsInMemoryPath reports whether SQLite uses an in-memory database.
+func IsInMemoryPath(path string) bool {
+	name, query, _ := strings.Cut(strings.TrimSpace(path), "?")
+	if name == ":memory:" || strings.HasPrefix(name, "file::memory:") {
+		return true
+	}
+	params, _ := url.ParseQuery(query)
+	return params.Get("mode") == "memory"
+}
+
 // OpenReadOnly opens a reader pool after Open has enabled WAL on the file.
 func OpenReadOnly(ctx context.Context, path string) (*sql.DB, error) {
+	if IsInMemoryPath(path) {
+		return nil, errors.New("read-only SQLite pool requires a file-backed database")
+	}
+	if strings.TrimSpace(path) != "" && !strings.HasPrefix(path, "file:") {
+		name, query, hasQuery := strings.Cut(path, "?")
+		path = "file:" + (&url.URL{Path: name}).EscapedPath()
+		if hasQuery {
+			path += "?" + query
+		}
+	}
 	const options = "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
-	return openPool(ctx, path, options, readOnlyMaxOpenConns, attribute.String("db.sqlite.role", "read"))
+	return openPool(ctx, path, options, readOnlyMaxOpenConns, attribute.String("hearth.sqlite.pool", "read"))
 }
 
 func openPool(ctx context.Context, path, options string, size int, attrs ...attribute.KeyValue) (*sql.DB, error) {

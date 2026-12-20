@@ -18,9 +18,12 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-// cacheStore supplies fixed definition rows and counts database calls. The
+// cacheStore supplies definition rows and counts database calls. The
 // integration suite separately checks SQLite persistence and receipt semantics.
 type cacheStore struct {
+	onList   func()
+	onCreate func()
+
 	rows   [][]driver.Value
 	lists  atomic.Int64
 	begins atomic.Int64
@@ -43,6 +46,9 @@ func (s *cacheStore) Begin() (driver.Tx, error) {
 }
 
 func (s *cacheStore) ExecContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
+	if s.onCreate != nil && strings.Contains(query, "CreateAutomation") {
+		s.onCreate()
+	}
 	if strings.Contains(query, "StartHeldStateFact") {
 		s.holds.Add(1)
 	}
@@ -53,7 +59,11 @@ func (s *cacheStore) QueryContext(_ context.Context, query string, _ []driver.Na
 	switch {
 	case strings.Contains(query, "ListEnabledAutomations"):
 		s.lists.Add(1)
-		return &cacheRows{values: s.rows}, nil
+		rows := &cacheRows{values: s.rows}
+		if s.onList != nil {
+			s.onList()
+		}
+		return rows, nil
 	case strings.Contains(query, "GetAutomation"):
 		return &cacheRows{values: s.rows[:1]}, nil
 	case strings.Contains(query, "GetHeldStateObservationReceiveOrder"):
@@ -234,6 +244,43 @@ func TestEnabledCacheRoutesEntityEventsInOrder(t *testing.T) {
 	runs := got.StartedRuns
 	if err != nil || len(runs) != 2 || runs[0].AutomationID >= runs[1].AutomationID {
 		t.Fatalf("event runs = %v, %v", runs, err)
+	}
+}
+
+func TestEnabledCacheRejectsColdSnapshotAcrossCommit(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	def := cacheDefinition(1)
+	repo, store := cacheRepository(t, def)
+	created := store.rows
+	store.rows = nil
+	store.onCreate = func() { store.rows = created }
+
+	captured := make(chan struct{})
+	release := make(chan struct{})
+	store.onList = sync.OnceFunc(func() {
+		close(captured)
+		<-release
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := repo.ListEnabledAutomations(ctx)
+		done <- err
+	}()
+	select {
+	case <-captured:
+	case err := <-done:
+		t.Fatalf("cold read returned before capturing rows: %v", err)
+	}
+	_, createErr := repo.CreateAutomation(ctx, def)
+	close(release)
+	if err := <-done; err != nil || createErr != nil {
+		t.Fatalf("cold read: %v, create: %v", err, createErr)
+	}
+
+	got, err := repo.ListEnabledAutomations(ctx)
+	if err != nil || len(got) != 1 || got[0].Definition.Name != def.Name {
+		t.Fatalf("list after create = %v, %v; want %q", got, err, def.Name)
 	}
 }
 

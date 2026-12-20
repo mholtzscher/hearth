@@ -1,7 +1,11 @@
+//go:build integration
+
 package db_test
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -120,10 +124,54 @@ func TestOpenReadOnlyDuringWrite(t *testing.T) {
 		if connErr != nil {
 			t.Fatal(connErr)
 		}
-		defer conn.Close()
+		t.Cleanup(func() { _ = conn.Close() })
 		var count int
 		if err = conn.QueryRowContext(ctx, "SELECT count(*) FROM sample").Scan(&count); err != nil || count != 0 {
 			t.Fatalf("visible rows = %d, err = %v", count, err)
 		}
+	}
+}
+
+func TestOpenReadOnlyRequiresExistingFile(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "missing.db")
+	for _, name := range []string{
+		path, ":memory:", " :memory:?cache=shared ", "file::memory:?cache=shared", "file:test?cache=shared&mode=memory",
+	} {
+		reader, err := db.OpenReadOnly(t.Context(), name)
+		if err == nil {
+			_ = reader.Close()
+			t.Errorf("OpenReadOnly(%q) succeeded", name)
+		}
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stat missing database: %v, want file not found", err)
+	}
+}
+
+func TestOpenReadOnlyPreservesPathQuery(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	dsn := filepath.Join(t.TempDir(), "query.db") + "?cache=shared"
+	writer, err := db.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if _, err = writer.ExecContext(
+		ctx,
+		"CREATE TABLE sample (id INTEGER); INSERT INTO sample VALUES (42)",
+	); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := db.OpenReadOnly(ctx, dsn)
+	if err != nil {
+		t.Fatalf("OpenReadOnly(%q): %v", dsn, err)
+	}
+	defer reader.Close()
+	var id int
+	if err = reader.QueryRowContext(ctx, "SELECT id FROM sample").Scan(&id); err != nil || id != 42 {
+		t.Fatalf("id = %d, err = %v", id, err)
 	}
 }

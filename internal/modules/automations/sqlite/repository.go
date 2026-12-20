@@ -107,12 +107,11 @@ func (repo *AutomationRepository) transaction(
 	if collector.definitionsChanged {
 		repo.enabledMu.Lock()
 		defer repo.enabledMu.Unlock()
+		// A commit error can leave the transaction outcome uncertain.
+		defer repo.invalidateEnabledCache()
 	}
 	if err = transaction.Commit(); err != nil {
 		return fmt.Errorf("automation transaction commit: %w", err)
-	}
-	if collector.definitionsChanged {
-		repo.invalidateEnabledCache()
 	}
 	collector.Report(ctx, "automations", repo.completed)
 	return nil

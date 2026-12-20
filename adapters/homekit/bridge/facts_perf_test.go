@@ -91,6 +91,24 @@ func TestFactBindingsFanOutByEntity(t *testing.T) {
 	assert.Equal(t, 2, presses)
 }
 
+func TestFactFilterFailsOpenUntilReloadPublishes(t *testing.T) {
+	t.Parallel()
+	var r Runtime
+	r.setAccessorsLocked([]*accessoryBuilder{{buttons: []buttonBinding{{entity: "old"}}}})
+	assert.False(t, r.watchesEntity("new"))
+
+	coordinator := reconciler{r: &r}
+	coordinator.scheduleReload()
+	defer coordinator.reloadTimer.Stop()
+	assert.True(t, r.watchesEntity("new"))
+	assert.True(t, r.watchesEntity("other"))
+
+	r.setAccessorsLocked([]*accessoryBuilder{{buttons: []buttonBinding{{entity: "new"}}}})
+	assert.True(t, r.watchesEntity("new"))
+	assert.False(t, r.watchesEntity("old"))
+	assert.False(t, r.watchesEntity("other"))
+}
+
 func TestFactFilterAcrossGenerations(t *testing.T) {
 	t.Parallel()
 	var r Runtime

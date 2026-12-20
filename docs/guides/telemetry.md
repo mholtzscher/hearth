@@ -349,7 +349,7 @@ completion counters above, so there are no duplicate request histograms.
 | --- | --- | --- |
 | `go.*` (for example `go.goroutine.count`, `go.memory.used`) | All | Go runtime state. |
 | `hearth.telemetry.export.failures` | All | Failed OpenTelemetry exports. |
-| `db.sql.connection.*` | Core | SQLite pool state, including time spent waiting for the single connection. |
+| `db.sql.connection.*` | Core | SQLite pool state and wait time by `hearth.sqlite.pool`: `write` for the single writer and `read` for the read-only WAL pool on file-backed databases. |
 | `hearth.outbox.pending`, `hearth.outbox.oldest_age` | Core | Unpublished Device Facts and Adapter health updates (`hearth.outbox`), and the age of the oldest. |
 | `hearth.nats.consumer.pending`, `.ack_pending`, `.redelivered` | Core | Depth of each durable consumer (`messaging.consumer.group.name`). |
 | `hearth.ingest.lag` | Core | Seconds from an Adapter receiving a report to JetStream storing it, by `hearth.adapter.id` and `hearth.fact.family`. |
