@@ -176,6 +176,7 @@ func (c *reconciler) scheduleReload() {
 	if c.reload != nil {
 		return
 	}
+	c.r.markReloading()
 	c.reloadTimer = time.NewTimer(reloadDelay)
 	c.reload = c.reloadTimer.C
 }

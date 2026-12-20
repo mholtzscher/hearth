@@ -45,7 +45,7 @@ LIMIT ?7`
 // a caller holding a stale ID can tell.
 func listEntitiesBySelector(
 	ctx context.Context,
-	database *sql.DB,
+	database dbsqlc.DBTX,
 	queries *dbsqlc.Queries,
 	params devices.ListEntitiesParams,
 	afterID string,

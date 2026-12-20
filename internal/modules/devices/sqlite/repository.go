@@ -30,9 +30,11 @@ var (
 // DeviceRepository implements the devices persistence capabilities over one
 // migrated database, keeping related evidence and outbox writes transactional.
 type DeviceRepository struct {
-	database *sql.DB
-	queries  *dbsqlc.Queries
-	catalog  *devices.TypeCatalog
+	readDB      *sql.DB
+	readQueries *dbsqlc.Queries
+	database    *sql.DB
+	queries     *dbsqlc.Queries
+	catalog     *devices.TypeCatalog
 	// deviceFactID mints the stable identity of one Device Fact. It is called
 	// inside the transaction that commits the fact's evidence, so a mint failure
 	// rolls the evidence back and inbound redelivery can retry both together.
@@ -69,13 +71,25 @@ func newDeviceRepository(
 	if deviceFactID == nil {
 		deviceFactID = devices.NewDeviceFactID
 	}
+	queries := dbsqlc.New(database)
 	return &DeviceRepository{
+		readDB:       database,
+		readQueries:  queries,
 		database:     database,
-		queries:      dbsqlc.New(database),
+		queries:      queries,
 		catalog:      catalog,
 		deviceFactID: deviceFactID,
 		completed:    completed,
 	}
+}
+
+// WithReadDB configures a separate reader pool before the repository is shared.
+func (repository *DeviceRepository) WithReadDB(readDB *sql.DB) *DeviceRepository {
+	if readDB != nil {
+		repository.readDB = readDB
+		repository.readQueries = dbsqlc.New(readDB)
+	}
+	return repository
 }
 
 // DeviceStores exposes one SQLite repository through each Service capability.

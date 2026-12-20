@@ -69,7 +69,7 @@ func (repository *DeviceRepository) GetEntityStateSnapshot(
 	if err != nil {
 		return devices.EntityStateSnapshot{}, err
 	}
-	rows, err := repository.database.QueryContext(ctx, getEntityStateSnapshotSQL, requested)
+	rows, err := repository.readDB.QueryContext(ctx, getEntityStateSnapshotSQL, requested)
 	if err != nil {
 		return devices.EntityStateSnapshot{}, fmt.Errorf("get entity state snapshot: %w", err)
 	}

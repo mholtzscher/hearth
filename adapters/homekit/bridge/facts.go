@@ -87,9 +87,10 @@ func (source *FactSource) Open(ctx context.Context) (*FactFeed, error) {
 
 // FactFeed owns one ephemeral consumer. Use Run once and Close after Run returns.
 type FactFeed struct {
-	source   *FactSource
-	stream   jetstream.Stream
-	consumer jetstream.Consumer
+	source        *FactSource
+	stream        jetstream.Stream
+	consumer      jetstream.Consumer
+	watchesEntity func(string) bool
 }
 
 // Run delivers matching Facts in broker order. A broken consumer ends the
@@ -125,11 +126,15 @@ func (feed *FactFeed) Close(ctx context.Context) error {
 func (feed *FactFeed) apply(
 	ctx context.Context, message jetstream.Msg, deliver func(context.Context, Fact) error,
 ) error {
+	route, routeErr := natswire.ParseDeviceFactSubject(message.Subject())
+	if routeErr == nil && feed.watchesEntity != nil && !feed.watchesEntity(route.EntityID) {
+		return acknowledgeFact(message)
+	}
 	ctx, span := natswire.StartConsumerSpan(ctx, "adapter.homekit.fact.apply", message.Headers())
 	defer span.End()
 	message = natswire.TraceSettlement(span, message)
 	fact, err := decodeFact(
-		feed.source.validator, message.Subject(), message.Headers().Get(jetstream.MsgIDHeader), message.Data(),
+		feed.source.validator, route, routeErr, message.Headers().Get(jetstream.MsgIDHeader), message.Data(),
 	)
 	if err != nil {
 		feed.source.logger.WarnContext(ctx, "Device Fact discarded",
@@ -140,7 +145,11 @@ func (feed *FactFeed) apply(
 			return err
 		}
 	}
-	if err = message.Ack(); err != nil {
+	return acknowledgeFact(message)
+}
+
+func acknowledgeFact(message jetstream.Msg) error {
+	if err := message.Ack(); err != nil {
 		return fmt.Errorf("acknowledge Device Fact: %w", err)
 	}
 	return nil
@@ -158,8 +167,9 @@ func factEntityID(fact Fact) string {
 	}
 }
 
-func decodeFact(validator *contractsv1.Validator, subject, messageID string, payload []byte) (Fact, error) {
-	route, err := natswire.ParseDeviceFactSubject(subject)
+func decodeFact(
+	validator *contractsv1.Validator, route natswire.DeviceFactRoute, err error, messageID string, payload []byte,
+) (Fact, error) {
 	if err != nil {
 		return nil, errors.New("expected a Device Fact subject")
 	}

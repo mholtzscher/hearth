@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/modules/automations/sqlite/dbsqlc"
@@ -26,7 +27,8 @@ func (repo *AutomationRepository) CreateAutomation(
 	}
 	now := encodeAutomationTimestamp(repo.now())
 	var record automations.Record
-	err = repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
+	err = repo.transaction(ctx, func(queries *dbsqlc.Queries, collector *runCollector) error {
+		collector.definitionsChanged = true
 		if createErr := queries.CreateDefinitionRevision(ctx, dbsqlc.CreateDefinitionRevisionParams{
 			AutomationID: string(id), Revision: 1, DefinitionJson: string(raw),
 		}); createErr != nil {
@@ -63,22 +65,15 @@ func (repo *AutomationRepository) GetAutomation(
 }
 
 // ListEnabledAutomations reads every currently enabled definition in ascending Automation ID order.
+// Nested definition data is shared and must be treated as read-only.
 func (repo *AutomationRepository) ListEnabledAutomations(
 	ctx context.Context,
 ) ([]automations.Record, error) {
-	rows, err := repo.queries.ListEnabledAutomations(ctx)
+	snap, err := repo.loadEnabledSnapshot(ctx, repo.queries)
 	if err != nil {
 		return nil, err
 	}
-	records := make([]automations.Record, 0, len(rows))
-	for _, row := range rows {
-		record, recordErr := automationRecordFromRow(row)
-		if recordErr != nil {
-			return nil, recordErr
-		}
-		records = append(records, record)
-	}
-	return records, nil
+	return slices.Clone(snap.records), nil
 }
 
 // ListAutomations returns one ID-ascending keyset page, reading limit+1 rows so HasMore is exact.
@@ -131,7 +126,8 @@ func (repo *AutomationRepository) ReplaceAutomation(
 		return automations.Record{}, err
 	}
 	var record automations.Record
-	err = repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
+	err = repo.transaction(ctx, func(queries *dbsqlc.Queries, collector *runCollector) error {
+		collector.definitionsChanged = true
 		if revisionErr := checkAutomationRevision(ctx, queries, id, expectedRevision); revisionErr != nil {
 			return revisionErr
 		}
@@ -167,7 +163,8 @@ func (repo *AutomationRepository) DeleteAutomation(
 	id automations.AutomationID,
 	expectedRevision int64,
 ) error {
-	return repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
+	return repo.transaction(ctx, func(queries *dbsqlc.Queries, collector *runCollector) error {
+		collector.definitionsChanged = true
 		if err := checkAutomationRevision(ctx, queries, id, expectedRevision); err != nil {
 			return err
 		}

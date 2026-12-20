@@ -115,10 +115,16 @@ func runWithOptions(
 	if err := platformdb.Migrate(ctx, database); err != nil {
 		return failStage("migrate_database", err)
 	}
+	if !platformdb.IsInMemoryPath(config.SQLitePath) {
+		shutdown.readDatabase, openErr = platformdb.OpenReadOnly(ctx, config.SQLitePath)
+		if openErr != nil {
+			return failStage("open_read_database", openErr)
+		}
+	}
 	logStartupStage(ctx, coreLogger, startup, "database_migrated")
 	deviceRepository := devicessqlite.NewDeviceRepository(
 		database, catalog, devices.NewCommandCompleted(devicesLogger),
-	)
+	).WithReadDB(shutdown.readDatabase)
 	adapterRepository := adapterssqlite.NewAdapterRepository(
 		database, adapters.NewInvocationCompleted(adaptersLogger),
 	)
