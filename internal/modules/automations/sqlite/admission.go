@@ -51,12 +51,23 @@ func (repo *AutomationRepository) AdmitDeviceFact(
 	if startupAt.IsZero() {
 		return automations.AdmissionResult{}, errors.New("automation Core startup time is required")
 	}
+	var entityID devices.EntityID
+	switch value := fact.(type) {
+	case automations.ObservationFact:
+		entityID = value.EntityID
+	case automations.EntityEventFact:
+		entityID = value.EntityID
+	}
+	snap, err := repo.loadEnabledSnapshot(ctx, repo.queries)
+	if err != nil || len(snap.byEntity[entityID]) == 0 {
+		return automations.AdmissionResult{}, err
+	}
 	summary := automations.CloneDeviceFact(fact)
 	var result automations.AdmissionResult
-	err := repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
-		plans, err := repo.planDeviceFact(ctx, queries, fact, summary, snapshot, admittedAt, startupAt)
-		if err != nil {
-			return err
+	err = repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
+		plans, planErr := repo.planDeviceFact(ctx, queries, entityID, fact, summary, snapshot, admittedAt, startupAt)
+		if planErr != nil {
+			return planErr
 		}
 		return repo.commitDeviceFact(ctx, queries, plans, summary, admittedAt, &result)
 	})
@@ -155,20 +166,22 @@ func (repo *AutomationRepository) admitManualRun(
 func (repo *AutomationRepository) planDeviceFact(
 	ctx context.Context,
 	queries *dbsqlc.Queries,
+	entityID devices.EntityID,
 	fact automations.DeviceFact,
 	summary automations.DeviceFact,
 	snapshot devices.EntityStateSnapshot,
 	admittedAt time.Time,
 	startupAt time.Time,
 ) ([]plannedAutomation, error) {
-	rows, err := queries.ListEnabledAutomations(ctx)
+	snap, err := repo.loadEnabledSnapshot(ctx, queries)
 	if err != nil {
 		return nil, err
 	}
-	plans := make([]plannedAutomation, 0, len(rows))
-	for _, row := range rows {
+	records := snap.byEntity[entityID]
+	plans := make([]plannedAutomation, 0, len(records))
+	for _, record := range records {
 		plan, planErr := repo.planAutomationOutcome(
-			ctx, queries, row, fact, summary, snapshot, admittedAt, startupAt,
+			ctx, queries, record, fact, summary, snapshot, admittedAt, startupAt,
 		)
 		if planErr != nil {
 			return nil, planErr
@@ -185,17 +198,13 @@ func (repo *AutomationRepository) planDeviceFact(
 func (repo *AutomationRepository) planAutomationOutcome(
 	ctx context.Context,
 	queries *dbsqlc.Queries,
-	row dbsqlc.AutomationDefinition,
+	record automations.Record,
 	fact automations.DeviceFact,
 	summary automations.DeviceFact,
 	snapshot devices.EntityStateSnapshot,
 	admittedAt time.Time,
 	startupAt time.Time,
 ) (*plannedAutomation, error) {
-	record, err := automationRecordFromRow(row)
-	if err != nil {
-		return nil, err
-	}
 	if observation, ok := fact.(automations.ObservationFact); ok {
 		if updateErr := repo.updateHeldStateFacts(
 			ctx, queries, record, &observation, admittedAt, startupAt,

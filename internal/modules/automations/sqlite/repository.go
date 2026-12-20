@@ -10,6 +10,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
@@ -27,6 +28,9 @@ var (
 // AutomationRepository persists automation definitions, admission, execution, and
 // history. Run and Skip identities are minted inside their admission transaction.
 type AutomationRepository struct {
+	enabledMu       sync.RWMutex
+	enabledCache    *enabledAutomationsCache
+	enabledVersion  uint64
 	database        *sql.DB
 	queries         *dbsqlc.Queries
 	now             func() time.Time
@@ -74,7 +78,11 @@ func (err *transactionRollbackError) Unwrap() error { return err.rollback }
 
 // runCollector holds the Runs one transaction finalized. They are reported
 // only after Commit succeeds, so a rollback or a no-op write reports nothing.
-type runCollector = telemetry.Changed[automations.Run]
+type runCollector struct {
+	telemetry.Changed[automations.Run]
+
+	definitionsChanged bool
+}
 
 // transaction is the single transaction owner, committing only when the action
 // returns nil and then reporting each Run the action finalized.
@@ -94,8 +102,17 @@ func (repo *AutomationRepository) transaction(
 		}
 		return err
 	}
+	// A new admission can acquire SQLite's connection as soon as Commit
+	// releases it. Keep it from seeing the previous snapshot in that gap.
+	if collector.definitionsChanged {
+		repo.enabledMu.Lock()
+		defer repo.enabledMu.Unlock()
+	}
 	if err = transaction.Commit(); err != nil {
 		return fmt.Errorf("automation transaction commit: %w", err)
+	}
+	if collector.definitionsChanged {
+		repo.invalidateEnabledCache()
 	}
 	collector.Report(ctx, "automations", repo.completed)
 	return nil
