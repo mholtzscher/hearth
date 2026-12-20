@@ -23,7 +23,7 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	if strings.Contains(path, "?") {
 		separator = "&"
 	}
-	dsn := path + separator + "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	dsn := path + separator + "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
 	database, err := openTraced(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open SQLite: %w", err)
