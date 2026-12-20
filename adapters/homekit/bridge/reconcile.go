@@ -87,7 +87,7 @@ func (c *reconciler) disconnectFeed() {
 func (c *reconciler) refresh(ctx context.Context) {
 	changed, err := c.r.refresh(ctx)
 	if changed {
-		c.scheduleReload()
+		c.requestReload()
 	}
 	if err != nil && ctx.Err() == nil {
 		c.r.logger.WarnContext(ctx, "Could not refresh HomeKit inventory",
@@ -105,7 +105,7 @@ func (c *reconciler) recover(ctx context.Context) {
 		}
 	}
 	if c.r.hap == nil || !c.r.hap.active() {
-		c.scheduleReload()
+		c.requestReload()
 	}
 	c.health(ctx)
 }
@@ -163,13 +163,20 @@ func (c *reconciler) mutate(ctx context.Context, request bridgeMutation) {
 	}
 	result := c.r.commitExposure(request)
 	if (result.err == nil && result.changed) || errors.Is(result.err, errStoreDurabilityUncertain) {
-		c.scheduleReload()
+		c.requestReload()
 		c.pending = append(c.pending, pendingMutation{
 			device: request.desired.DeviceID, reply: request.reply, result: result,
 		})
 		return
 	}
 	request.reply <- result
+}
+
+func (c *reconciler) requestReload() {
+	c.r.mu.Lock()
+	c.r.reloading = true
+	c.r.mu.Unlock()
+	c.scheduleReload()
 }
 
 func (c *reconciler) scheduleReload() {

@@ -49,15 +49,18 @@ type Runtime struct {
 	disk    *store
 	logger  *slog.Logger
 
-	mu        sync.RWMutex // protects inventory and reader access to the active HAP server
-	inventory Inventory
-	published Inventory   // descriptor inputs at the last successful HAP publication
-	hap       *runningHAP // retains the last published pairing store between listeners
-	runner    *commandRunner
-	accessors []*accessoryBuilder
-	presses   pressFilter // coordinator only
-	mutations chan bridgeMutation
-	stopping  <-chan struct{} // set before publishing the Function server
+	mu               sync.RWMutex // protects inventory, HAP publication and feed lookups
+	inventory        Inventory
+	published        Inventory   // descriptor inputs at the last successful HAP publication
+	hap              *runningHAP // retains the last published pairing store between listeners
+	runner           *commandRunner
+	accessors        []*accessoryBuilder
+	bindingsByEntity map[string][]characteristicBinding
+	buttonsByEntity  map[string][]buttonBinding
+	reloading        bool
+	presses          pressFilter // coordinator only
+	mutations        chan bridgeMutation
+	stopping         <-chan struct{} // set before publishing the Function server
 }
 
 // NewRuntime opens the bridge's private identity store after the Session claim.
@@ -151,6 +154,7 @@ func (r *Runtime) openFeed(ctx context.Context) (*liveFactFeed, error) {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	live := &liveFactFeed{feed: feed, cancel: cancel, done: make(chan struct{}), facts: make(chan Fact)}
+	feed.watchesEntity = r.watchesEntity
 	go func() {
 		defer close(live.done)
 		_ = feed.Run(ctx, func(ctx context.Context, fact Fact) error {
@@ -245,6 +249,12 @@ func topologyChanged(exposures map[string]Exposure, before, after Inventory) boo
 }
 
 func (r *Runtime) applyFact(fact Fact) {
+	// A directly assembled generation may not yet have indexes.
+	if r.accessors != nil && r.bindingsByEntity == nil {
+		r.mu.Lock()
+		r.setAccessorsLocked(r.accessors)
+		r.mu.Unlock()
+	}
 	switch fact := fact.(type) {
 	case ObservationFact:
 		r.applyObservation(fact)
@@ -253,25 +263,14 @@ func (r *Runtime) applyFact(fact Fact) {
 		if !ok {
 			return
 		}
-		for _, item := range r.accessors {
-			for _, button := range item.buttons {
-				if button.entity == fact.EntityID {
-					button.press(press)
-				}
-			}
+		for _, button := range r.buttonsByEntity[fact.EntityID] {
+			button.press(press)
 		}
 	}
 }
 
 func (r *Runtime) applyObservation(fact ObservationFact) {
-	var bindings []characteristicBinding
-	for _, item := range r.accessors {
-		for _, binding := range item.bindings {
-			if binding.entity == fact.EntityID {
-				bindings = append(bindings, binding)
-			}
-		}
-	}
+	bindings := r.bindingsByEntity[fact.EntityID]
 	if len(bindings) == 0 {
 		return
 	}
@@ -328,16 +327,46 @@ func (r *Runtime) startHAP(ctx context.Context) error {
 		return err
 	}
 	r.mu.Lock()
-	r.hap, r.accessors = run, generation
+	r.hap = run
+	r.setAccessorsLocked(generation)
+	r.reloading = false
 	r.published = Inventory{Devices: maps.Clone(r.inventory.Devices), Entities: maps.Clone(r.inventory.Entities)}
 	r.mu.Unlock()
 	return nil
 }
 
+// The coordinator publishes immutable indexes alongside the HAP generation.
+func (r *Runtime) setAccessorsLocked(items []*accessoryBuilder) {
+	r.accessors = items
+	r.bindingsByEntity = nil
+	r.buttonsByEntity = nil
+	if items == nil {
+		return
+	}
+	r.bindingsByEntity = make(map[string][]characteristicBinding)
+	r.buttonsByEntity = make(map[string][]buttonBinding)
+	for _, item := range items {
+		for _, binding := range item.bindings {
+			r.bindingsByEntity[binding.entity] = append(r.bindingsByEntity[binding.entity], binding)
+		}
+		for _, button := range item.buttons {
+			r.buttonsByEntity[button.entity] = append(r.buttonsByEntity[button.entity], button)
+		}
+	}
+}
+
+func (r *Runtime) watchesEntity(id string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	// The feed can run before initial publication and across HAP reloads.
+	return r.bindingsByEntity == nil || r.reloading ||
+		len(r.bindingsByEntity[id]) != 0 || len(r.buttonsByEntity[id]) != 0
+}
+
 func (r *Runtime) stopHAP() {
 	r.mu.Lock()
 	run := r.hap
-	r.accessors = nil
+	r.setAccessorsLocked(nil)
 	r.mu.Unlock()
 	if run != nil {
 		run.stop()

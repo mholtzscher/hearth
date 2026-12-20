@@ -86,11 +86,17 @@ func (repository *DeviceRepository) ListEntities(
 	if params.AfterID != nil {
 		afterID = string(*params.AfterID)
 	}
-	queries := repository.readQueries
+	// Keep the page and its effective labels on the same SQLite snapshot.
+	tx, err := repository.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return devices.Page[devices.EntityWithState]{}, fmt.Errorf("begin list entities: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	queries := repository.readQueries.WithTx(tx)
 	var rows []dbsqlc.EntityReadProjection
 	switch {
 	case !selector.IsZero():
-		rows, err = listEntitiesBySelector(ctx, repository.readDB, queries, params, afterID)
+		rows, err = listEntitiesBySelector(ctx, tx, queries, params, afterID)
 	case params.DeviceID != nil:
 		rows, err = queries.ListEntitiesByDevice(ctx, dbsqlc.ListEntitiesByDeviceParams{
 			DeviceID: string(*params.DeviceID), ID: afterID, Limit: int64(params.Limit + 1),
