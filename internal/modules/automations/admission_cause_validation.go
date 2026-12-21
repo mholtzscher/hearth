@@ -25,6 +25,8 @@ func ValidateAdmissionCause(cause AdmissionCause, matched []Trigger) error {
 		return validateFactCauseMatches(cause.Fact, matched)
 	case HeldStateCause:
 		return validateHeldCauseMatches(cause.Evidence, matched)
+	case SequenceCause:
+		return validateSequenceCauseMatches(cause.Evidence, matched)
 	case ScheduleCause:
 		if len(matched) == 0 {
 			return invalid("schedule admission lacks matched Triggers")
@@ -32,7 +34,7 @@ func ValidateAdmissionCause(cause AdmissionCause, matched []Trigger) error {
 		for _, trigger := range matched {
 			switch trigger.Body.(type) {
 			case CronTrigger:
-			case ObservationTrigger, EntityEventTrigger, HeldStateTrigger:
+			case ObservationTrigger, EntityEventTrigger, HeldStateTrigger, SequenceTrigger:
 				return invalid("schedule admission matched non-Cron Trigger")
 			default:
 				return invalid("unsupported matched Trigger")

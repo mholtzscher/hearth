@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { createAgent } from "@ui-sdk/react/agent";
 import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
@@ -165,8 +171,81 @@ const choose = async (label: string, name: string) => {
   fireEvent.click(await screen.findByRole("option", { name }));
 };
 
+const pick = async (index: number, label: string, name: string) => {
+  const stage = screen.getByRole("group", { name: `Stage ${index}` });
+  fireEvent.keyDown(within(stage).getByRole("combobox", { name: label }), {
+    key: "ArrowDown",
+  });
+  fireEvent.click(await screen.findByRole("option", { name }));
+};
+const durations = () => screen.getAllByLabelText("Duration");
+
 describe(TriggerEditor, () => {
   afterEach(cleanup);
+
+  it("adds a sequence with different Entities in displayed order", async () => {
+    render(<Harness />);
+    await choose("Trigger type", "Sequence");
+    await pick(1, "Device", "Desk");
+    await pick(1, "Entity", "Desk lamp");
+    await pick(1, "Comparison", "Is");
+    await pick(1, "Value", "On");
+    await pick(2, "Device", "Hall");
+    await pick(2, "Entity", "Bedroom temperature");
+    await pick(2, "Comparison", "Above");
+    fireEvent.change(screen.getByLabelText("Value · °C"), {
+      target: { value: "25" },
+    });
+    for (const field of screen.getAllByLabelText("Duration")) {
+      fireEvent.change(field, { target: { value: "15" } });
+    }
+    fireEvent.click(screen.getAllByRole("button", { name: "Move up" })[1]);
+    fireEvent.click(screen.getByRole("button", { name: "Add Trigger" }));
+    expect(saved()).toMatchObject({
+      kind: "sequence",
+      stages: [
+        { entity_id: "temp", comparisons: [{ operand: 25_000 }] },
+        { entity_id: "lamp", comparisons: [{ operand: true }] },
+      ],
+    });
+  });
+
+  it("keeps an incomplete stage and exact operands through moves", () => {
+    render(
+      <Harness
+        trigger={`{"id":"start","kind":"sequence","stages":[
+        {"kind":"held_state","entity_id":"temp","for_seconds":15,"comparisons":[{"value_pointer":"","operator":"gt","operand":25.00}]},
+        {"kind":"held_state","entity_id":"lamp","for_seconds":10,"comparisons":[{"value_pointer":"","operator":"eq","operand":true}]}
+      ]}`}
+      />
+    );
+    fireEvent.change(durations()[0], { target: { value: "" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Move down" })[0]);
+    expect(screen.getByText(/^Stage 2: Enter a whole duration/u)).toBeTruthy();
+    expect(durations()[1]).toHaveProperty("value", "");
+    expect(saved().stages[0].entity_id).toBe("temp");
+    fireEvent.change(durations()[1], { target: { value: "20" } });
+    expect(saved().stages).toMatchObject([
+      { entity_id: "lamp" },
+      { entity_id: "temp", for_seconds: 20 },
+    ]);
+    expect(screen.getByTestId("source").textContent).toContain("25.00");
+  });
+
+  it("sets and clears the sequence timeout", () => {
+    const stage = {
+      kind: "held_state",
+      entity_id: "lamp",
+      for_seconds: 15,
+      comparisons: [{ value_pointer: "", operator: "eq", operand: true }],
+    };
+    render(<Harness trigger={{ kind: "sequence", stages: [stage, stage] }} />);
+    fireEvent.click(screen.getByLabelText("Limit time to finish"));
+    fireEvent.change(durations()[2], { target: { value: "90" } });
+    expect(saved().within_seconds).toBe(90);
+    fireEvent.click(screen.getByLabelText("Limit time to finish"));
+    expect(saved().within_seconds).toBeUndefined();
+  });
 
   it("edits weekdays in household time and holds invalid custom schedules", async () => {
     render(<Harness trigger={{ kind: "cron", expression: "30 17 * * *" }} />);

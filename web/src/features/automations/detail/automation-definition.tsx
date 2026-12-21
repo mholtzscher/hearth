@@ -21,16 +21,22 @@ import { AutomationTriggerList } from "./trigger-description";
 
 const AutomationDefinitionSections = ({
   definition,
+  statuses,
   labels,
   stepSummary,
 }: {
   definition: AutomationDefinition;
+  statuses: Automation["sequence_statuses"];
   labels: ReadonlyMap<string, string>;
   stepSummary: ReturnType<typeof describeAutomationSteps>;
 }) => (
   <>
     <Section title="Triggers">
-      <AutomationTriggerList triggers={definition.triggers} labels={labels} />
+      <AutomationTriggerList
+        triggers={definition.triggers}
+        labels={labels}
+        statuses={definition.enabled ? statuses : undefined}
+      />
     </Section>
 
     <Section title="Steps">
@@ -113,6 +119,7 @@ export const AutomationDefinitionView = ({
       </div>
       <AutomationDefinitionSections
         definition={definition}
+        statuses={automation.sequence_statuses}
         labels={labels}
         stepSummary={stepSummary}
       />

@@ -18,6 +18,20 @@ type runValues struct {
 	env               exprvalue.Environment
 }
 
+func sequenceRunEvidence(value SequenceEvidence) map[string]any {
+	stages := make([]map[string]time.Time, len(value.Stages))
+	for i, stage := range value.Stages {
+		stages[i] = map[string]time.Time{
+			"started_at": stage.StartedAt, "due_at": stage.DueAt, "confirmed_at": stage.ConfirmedAt,
+		}
+	}
+	evidence := map[string]any{"trigger_id": value.TriggerID, "stages": stages}
+	if value.Deadline != nil {
+		evidence["deadline"] = *value.Deadline
+	}
+	return evidence
+}
+
 func newRunValues(run Run) (*runValues, error) {
 	trigger := map[string]any{
 		"kind":                string(CauseSource(run.Cause)),
@@ -33,6 +47,8 @@ func newRunValues(run Run) (*runValues, error) {
 			"parent_run_id":        cause.ParentRunID,
 			"parent_step_id":       cause.ParentStepID,
 		}
+	case SequenceCause:
+		trigger["evidence"] = sequenceRunEvidence(cause.Evidence)
 	case HeldStateCause:
 		detail = map[string]any{
 			"trigger_id": cause.Evidence.TriggerID,

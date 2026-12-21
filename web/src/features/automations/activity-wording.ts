@@ -44,6 +44,9 @@ export const activityContext = (
     case "schedule": {
       return "Schedule";
     }
+    case "sequence": {
+      return "Sequence completed";
+    }
     case "held_state": {
       return "Held State";
     }

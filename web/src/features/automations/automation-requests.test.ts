@@ -18,6 +18,7 @@ import {
   skipFixture,
 } from "../../pages/automation-fetch-fake";
 import {
+  automationReferenceIds,
   checkedAutomationList,
   fetchAutomationHistoryPage,
   replaceEnablement,
@@ -39,6 +40,72 @@ describe("Automation requests", () => {
     setBaseUrl("");
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("reads retained sequence confirmations and resolves all Skip Entities", async () => {
+    const stages = ["dryer", "door"].map((entity_id) => ({
+      kind: "held_state",
+      entity_id,
+      comparisons: [{ value_pointer: "", operator: "eq", operand: true }],
+      for_seconds: 1,
+    }));
+    const evidence = {
+      trigger_id: "done",
+      stages: [1, 3].map((second) => ({
+        started_at: `2026-12-21T10:00:0${second}Z`,
+        due_at: `2026-12-21T10:00:0${second + 1}Z`,
+        confirmed_at: `2026-12-21T10:00:0${second + 1}Z`,
+      })),
+    };
+    const entry = {
+      kind: "skip",
+      skip: {
+        ...skipFixture(),
+        cause: { kind: "sequence", evidence },
+        matched_triggers: [{ id: "done", kind: "sequence", stages }],
+      },
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(entry));
+    const { result } = renderHook(
+      () => useAutomationHistoryEntry(AUTOMATION_ID, SKIP_ID),
+      { wrapper: HearthQueryProvider }
+    );
+    await waitFor(() => expect(result.current.data).toStrictEqual(entry));
+    expect(
+      automationReferenceIds(undefined, result.current.data, null)
+    ).toStrictEqual(["dryer", "door"]);
+  });
+
+  it("reads a compact sequence cause on history summaries", async () => {
+    const row = {
+      id: SKIP_ID,
+      kind: "skip",
+      recorded_at: "2026-12-21T10:00:04Z",
+      reason: "automation_busy",
+      cause: { kind: "sequence" },
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      Response.json({ items: [row] })
+    );
+    await expect(
+      fetchAutomationHistoryPage(AUTOMATION_ID, undefined, 50)
+    ).resolves.toStrictEqual({ items: [row] });
+  });
+
+  it("requires sequence evidence on a full history entry", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      Response.json({
+        kind: "run",
+        run: { ...runFixture(), cause: { kind: "sequence" } },
+      })
+    );
+    const { result } = renderHook(
+      () => useAutomationHistoryEntry(AUTOMATION_ID, RUN_ID),
+      { wrapper: HearthQueryProvider }
+    );
+    await waitFor(() =>
+      expect(result.current.error).toBeInstanceOf(ReadFailure)
+    );
   });
 
   it("rejects a choose without branches inside a list definition", () => {

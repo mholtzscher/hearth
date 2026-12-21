@@ -653,6 +653,26 @@ export const describeTrigger = (
         ],
       };
     }
+    case "sequence": {
+      const stages: Phrase[] = [];
+      for (const stage of trigger.stages) {
+        const description = describeTrigger(
+          facts,
+          { ...stage, id: trigger.id },
+          fallback
+        );
+        if (!description) {
+          return undefined;
+        }
+        stages.push(sentence(description));
+      }
+      const phrase = joinPhrases(stages, [", then "]);
+      if (trigger.within_seconds !== undefined) {
+        const window = automationDurationText(trigger.within_seconds * 1000);
+        phrase.push(` (finish within ${window} after stage 1 is confirmed)`);
+      }
+      return { phrase };
+    }
     case "held_state": {
       const entity = facts.entity(trigger.entity_id);
       const held = entity && heldDetail(entity, trigger.comparisons);

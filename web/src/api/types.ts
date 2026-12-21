@@ -185,7 +185,15 @@ export interface AutomationCronTrigger {
   expression: string;
 }
 
+export interface AutomationSequenceTrigger {
+  id: string;
+  kind: "sequence";
+  stages: Omit<AutomationHeldStateTrigger, "id">[];
+  within_seconds?: number;
+}
+
 export type AutomationTrigger =
+  | AutomationSequenceTrigger
   | AutomationObservationTrigger
   | AutomationEntityEventTrigger
   | AutomationHeldStateTrigger
@@ -447,6 +455,14 @@ export interface Automation {
   created_at: string;
   updated_at: string;
   definition: AutomationDefinition;
+  sequence_statuses?: AutomationSequenceStatus[];
+}
+
+export interface AutomationSequenceStatus {
+  trigger_id: string;
+  stage: number;
+  due_at?: string;
+  deadline?: string;
 }
 
 /** Immutable Device Fact evidence retained in one Run or Skip. */
@@ -483,7 +499,14 @@ export type AutomationAdmissionCause =
     }
   | { kind: "device_fact"; fact: AutomationDeviceFact }
   | { kind: "held_state"; evidence: HeldStateEvidence }
+  | { kind: "sequence"; evidence: SequenceEvidence }
   | { kind: "schedule" };
+
+export interface SequenceEvidence {
+  trigger_id: string;
+  stages: { started_at: string; due_at: string; confirmed_at: string }[];
+  deadline?: string;
+}
 
 export interface HeldStateEvidence {
   trigger_id: string;
@@ -796,7 +819,9 @@ interface AutomationHistorySummaryIdentity {
   automation_id: string;
   automation_name: string;
   revision: number;
-  cause: AutomationAdmissionCause;
+  cause:
+    | Exclude<AutomationAdmissionCause, { kind: "sequence" }>
+    | { kind: "sequence" };
   recorded_at: string;
 }
 export type AutomationConditionSummary =

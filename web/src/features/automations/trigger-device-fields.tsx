@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import type { Entity } from "../../api/types";
 import {
   Collapsible,
@@ -187,46 +189,52 @@ export interface Duration {
 
 const units: DurationUnit[] = ["seconds", "minutes", "hours", "days"];
 
-export const HoldFields = ({
+export const DurationFields = ({
   value: { amount, unit },
   onChange,
 }: {
   value: Duration;
   onChange: (next: Duration) => void;
 }) => (
-  <>
-    <div className="grid grid-cols-2 gap-2">
-      <label className="text-label grid min-w-0 gap-1.5 font-medium">
-        Duration
-        <Input
-          size="auto"
-          inputMode="numeric"
-          value={amount}
-          aria-invalid={Boolean(amount && !durationSeconds(amount, unit))}
-          onChange={(event) =>
-            onChange({ amount: event.currentTarget.value, unit })
-          }
-        />
-      </label>
-      <Pick
-        label="Unit"
-        value={unit}
-        options={units.map((value) => ({
-          value,
-          label: words(value),
-          disabled:
-            value !== unit &&
-            convertDuration(amount, unit, value) === undefined,
-        }))}
-        change={(next) => {
-          const to = next as DurationUnit;
-          const converted = convertDuration(amount, unit, to);
-          if (converted !== undefined) {
-            onChange({ amount: converted, unit: to });
-          }
-        }}
+  <div className="grid grid-cols-2 gap-2">
+    <label className="text-label grid min-w-0 gap-1.5 font-medium">
+      Duration
+      <Input
+        size="auto"
+        inputMode="numeric"
+        value={amount}
+        aria-invalid={Boolean(amount && !durationSeconds(amount, unit))}
+        onChange={(event) =>
+          onChange({ amount: event.currentTarget.value, unit })
+        }
       />
-    </div>
+    </label>
+    <Pick
+      label="Unit"
+      value={unit}
+      options={units.map((value) => ({
+        value,
+        label: words(value),
+        disabled:
+          value !== unit && convertDuration(amount, unit, value) === undefined,
+      }))}
+      change={(next) => {
+        const to = next as DurationUnit;
+        const converted = convertDuration(amount, unit, to);
+        if (converted !== undefined) {
+          onChange({ amount: converted, unit: to });
+        }
+      }}
+    />
+  </div>
+);
+
+export const HoldFields = (props: {
+  value: Duration;
+  onChange: (next: Duration) => void;
+}) => (
+  <>
+    <DurationFields {...props} />
     <p className={hint}>
       A matching report starts the wait. Repeats leave it running. A nonmatch
       cancels it. At expiry, Hearth checks the last recorded State.
@@ -378,10 +386,12 @@ const EventFields = ({
 
 export const DeviceFields = ({
   facts,
+  stageFields,
   value,
   onChange,
 }: {
   facts: FlowFacts;
+  stageFields?: (entity: Entity) => ReactNode;
   value: DeviceDraft;
   onChange: (next: DeviceDraft) => void;
 }) => {
@@ -436,7 +446,8 @@ export const DeviceFields = ({
       {entity && value.kind === "observation" && (
         <ObservationFields value={value} entity={entity} onChange={onChange} />
       )}
-      {entity && value.kind === "held_state" && (
+      {entity && stageFields?.(entity)}
+      {entity && !stageFields && value.kind === "held_state" && (
         <>
           <PredicateFields
             entity={entity}

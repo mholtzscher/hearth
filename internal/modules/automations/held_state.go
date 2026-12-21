@@ -8,6 +8,8 @@ import (
 
 // HeldStateCandidate identifies one due hold whose Condition entities the service must snapshot.
 type HeldStateCandidate struct {
+	Kind         TriggerKind
+	FinalStage   bool
 	AutomationID AutomationID
 	Revision     int64
 	TriggerID    TriggerID

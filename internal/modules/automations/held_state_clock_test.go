@@ -22,7 +22,7 @@ func (probe *heldAdmissionProbe) ListDueHeldStates(
 	_ int,
 ) ([]automations.HeldStateCandidate, error) {
 	probe.listCutoff = at
-	return []automations.HeldStateCandidate{{AutomationID: "held-automation", Revision: 1}}, nil
+	return []automations.HeldStateCandidate{{AutomationID: "held-automation", Revision: 1, FinalStage: true}}, nil
 }
 
 func (*heldAdmissionProbe) GetAutomation(context.Context, automations.AutomationID) (automations.Record, error) {

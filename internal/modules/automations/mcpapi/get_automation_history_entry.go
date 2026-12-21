@@ -16,7 +16,7 @@ import (
 func registerGetAutomationHistoryEntry(server *mcptools.Server, handler *handler) {
 	mcptools.Register(server, mcptools.Tool[getAutomationHistoryEntryToolInput, HistoryDetail]{
 		Name:        "get_automation_history_entry",
-		Description: "Inspect one direct Run or Skip history detail with its immutable snapshot and canonical evidence",
+		Description: "Inspect one direct Run or Skip history detail with its immutable snapshot and canonical evidence, including ordered sequence confirmations",
 		Handler:     handler.getAutomationHistoryEntry,
 	})
 }
@@ -206,7 +206,8 @@ func (value AdmissionCauseEvidence) MarshalJSON() ([]byte, error) {
 		ScheduleCauseEvidence,
 		InvocationCauseEvidence,
 		DeviceFactCauseEvidence,
-		HeldStateCauseEvidence:
+		HeldStateCauseEvidence,
+		SequenceCauseEvidence:
 		return json.Marshal(value.Variant)
 	default:
 		return nil, fmt.Errorf("invalid retained cause %T", value.Variant)
@@ -312,6 +313,8 @@ func admissionCauseEvidence(cause automations.AdmissionCause) AdmissionCauseEvid
 		return AdmissionCauseEvidence{
 			Variant: DeviceFactCauseEvidence{Kind: "device_fact", Fact: deviceFactEvidence(cause.Fact)},
 		}
+	case automations.SequenceCause:
+		return AdmissionCauseEvidence{Variant: sequenceCause(cause.Evidence)}
 	case automations.HeldStateCause:
 		return AdmissionCauseEvidence{
 			Variant: HeldStateCauseEvidence{Kind: "held_state", Evidence: heldStateEvidence(cause.Evidence)},

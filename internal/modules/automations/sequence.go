@@ -1,0 +1,119 @@
+package automations
+
+import (
+	"fmt"
+	"slices"
+	"time"
+)
+
+// SequenceTrigger requires ordered holds, optionally bounded from the first confirmation.
+type SequenceTrigger struct {
+	Stages        []HeldStateTrigger
+	WithinSeconds *int64
+}
+
+// StageEvidence records one confirmed hold in definition order.
+type StageEvidence struct {
+	StartedAt, DueAt, ConfirmedAt time.Time
+}
+
+// SequenceEvidence retains all confirmations for a completed Trigger.
+type SequenceEvidence struct {
+	TriggerID TriggerID
+	Stages    []StageEvidence
+	Deadline  *time.Time
+}
+
+// SequenceStatus is the one-based active stage on Automation detail.
+type SequenceStatus struct {
+	TriggerID TriggerID
+	Stage     int
+	DueAt     *time.Time
+	Deadline  *time.Time
+}
+
+func (trigger SequenceTrigger) clone() SequenceTrigger {
+	trigger.Stages = slices.Clone(trigger.Stages)
+	for i, stage := range trigger.Stages {
+		trigger.Stages[i].Comparisons = cloneObservationComparisons(stage.Comparisons)
+	}
+	if trigger.WithinSeconds != nil {
+		trigger.WithinSeconds = new(*trigger.WithinSeconds)
+	}
+	return trigger
+}
+
+func (evidence SequenceEvidence) clone() SequenceEvidence {
+	evidence.Stages = slices.Clone(evidence.Stages)
+	if evidence.Deadline != nil {
+		evidence.Deadline = new(*evidence.Deadline)
+	}
+	return evidence
+}
+
+func validateSequenceTrigger(trigger SequenceTrigger) error {
+	if len(trigger.Stages) < 2 || len(trigger.Stages) > 8 {
+		return definitionIssue("/stages", "sequence needs 2 to 8 stages")
+	}
+	if trigger.WithinSeconds != nil {
+		if _, err := HeldStateDuration(*trigger.WithinSeconds); err != nil {
+			return definitionIssue("/within_seconds", "sequence window must be between 1 and 2592000 seconds")
+		}
+	}
+	for i, stage := range trigger.Stages {
+		if field, err := validateHeldStateFields(stage); err != nil {
+			path := fmt.Sprintf("/stages/%d/%s", i, field)
+			switch field {
+			case heldStateEntityIDField:
+				return definitionIssue(path, "invalid stage Entity ID")
+			case "for_seconds":
+				return definitionIssue(path, "stage duration must be between 1 and 2592000 seconds")
+			default:
+				return definitionIssue(path, "invalid stage comparisons")
+			}
+		}
+	}
+	return nil
+}
+
+func validateSequenceCauseMatches(evidence SequenceEvidence, matched []Trigger) error {
+	if len(matched) != 1 || matched[0].ID != evidence.TriggerID {
+		return invalid("sequence evidence disagrees with matched Trigger")
+	}
+	body, ok := matched[0].Body.(SequenceTrigger)
+	if !ok || len(evidence.Stages) != len(body.Stages) {
+		return invalid("sequence evidence disagrees with Trigger stages")
+	}
+	if err := ValidateTrigger(matched[0]); err != nil {
+		return err
+	}
+	return ValidateSequenceProgress(body, evidence.Stages, evidence.Deadline)
+}
+
+// ValidateSequenceProgress checks a retained prefix or a complete series of confirmations.
+func ValidateSequenceProgress(body SequenceTrigger, stages []StageEvidence, deadline *time.Time) error {
+	if len(stages) > len(body.Stages) {
+		return invalid("too many sequence confirmations")
+	}
+	for i, stage := range stages {
+		duration, err := HeldStateDuration(body.Stages[i].ForSeconds)
+		if err != nil || stage.StartedAt.IsZero() || stage.DueAt.IsZero() || stage.ConfirmedAt.IsZero() ||
+			!stage.DueAt.Equal(stage.StartedAt.Add(duration)) || stage.ConfirmedAt.Before(stage.DueAt) ||
+			(i > 0 && !stage.StartedAt.After(stages[i-1].ConfirmedAt)) {
+			return invalid("invalid sequence evidence at stage %d", i+1)
+		}
+	}
+	if len(stages) == 0 || body.WithinSeconds == nil {
+		if deadline != nil {
+			return invalid("unbounded sequence carries a deadline")
+		}
+		return nil
+	}
+	window, err := HeldStateDuration(*body.WithinSeconds)
+	if err != nil || deadline == nil || deadline.IsZero() ||
+		!deadline.Equal(stages[0].ConfirmedAt.Add(window)) ||
+		!stages[len(stages)-1].ConfirmedAt.Before(*deadline) {
+		return invalid("sequence deadline disagrees with Trigger or confirmations")
+	}
+	return nil
+}

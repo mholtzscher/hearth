@@ -112,7 +112,7 @@ const encode = (
   return { source };
 };
 
-const Comparisons = ({
+export const Comparisons = ({
   label,
   entity,
   items,

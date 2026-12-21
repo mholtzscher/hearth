@@ -146,7 +146,7 @@ func runWithOptions(
 	automationRepository := automationssqlite.NewAutomationRepository(
 		database, automations.Dependencies{}, automations.NewRunCompleted(automationsLogger),
 	)
-	if err := automationRepository.ResetPendingHeldStates(ctx); err != nil {
+	if err := automationRepository.ResetPendingHeldStatesAt(ctx, startupTime); err != nil {
 		return failStage("reset_held_states", fmt.Errorf("reset pending held states: %w", err))
 	}
 	if err := automationRepository.InterruptActiveRuns(

@@ -105,10 +105,10 @@ func prepareDefinition(definition Definition) (Definition, error) {
 	}
 	triggers := make([]Trigger, 0, len(definition.Triggers))
 	seenTriggers := make(map[TriggerID]bool, len(definition.Triggers))
-	for _, item := range definition.Triggers {
+	for index, item := range definition.Triggers {
 		trigger, err := normalizeAutomationTriggerValue(item)
 		if err != nil {
-			return Definition{}, err
+			return Definition{}, triggerDefinitionError(index, err)
 		}
 		if seenTriggers[trigger.ID] {
 			return Definition{}, definitionIssue("/triggers", "trigger IDs must be unique")
@@ -146,6 +146,15 @@ func prepareDefinition(definition Definition) (Definition, error) {
 	}, nil
 }
 
+func triggerDefinitionError(index int, err error) error {
+	if failure, ok := errors.AsType[*DefinitionError](err); ok {
+		for i := range failure.Issues {
+			failure.Issues[i].Path = fmt.Sprintf("/triggers/%d%s", index, failure.Issues[i].Path)
+		}
+	}
+	return err
+}
+
 // normalizeAutomationTriggerValue validates a concrete value body and owns its
 // canonical slices, operand bytes, and compiled cron schedule.
 func normalizeAutomationTriggerValue(trigger Trigger) (Trigger, error) {
@@ -179,6 +188,8 @@ func normalizeAutomationTriggerValue(trigger Trigger) (Trigger, error) {
 			EntityID:  entityEvent.EntityID,
 			EventName: entityEvent.EventName,
 		}
+	case SequenceTrigger:
+		normalized.Body = body.clone()
 	case HeldStateTrigger:
 		heldState := body
 		normalized.Body = HeldStateTrigger{

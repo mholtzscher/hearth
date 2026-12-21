@@ -28,6 +28,54 @@ describe("Automation queries", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it.each([
+    { stage: 0 },
+    { stage: 9 },
+    { stage: 1.5 },
+    { stage: 2, due_at: null },
+    { stage: 2, deadline: "later" },
+  ])("rejects malformed sequence progress %j", (status) => {
+    const detail = JSON.parse(response(1, "3"));
+    expect(
+      automationDetailSchema.safeParse({
+        ...detail,
+        sequence_statuses: [{ trigger_id: "dryer", ...status }],
+      }).success
+    ).toBeFalsy();
+  });
+
+  it("reads timing progress while keeping exact stage values in edits", async () => {
+    const stage =
+      '{"kind":"held_state","entity_id":"power","for_seconds":15,"comparisons":[{"value_pointer":"","operator":"gt","operand":1.0000000000000001}]}';
+    const status = {
+      trigger_id: "dryer",
+      stage: 2,
+      due_at: "2026-12-21T15:00:00.123456789Z",
+      deadline: "2026-12-21T17:00:00Z",
+    };
+    const body = response(1, "3")
+      .replace('"enabled":false', '"enabled":true')
+      .replace(
+        '"triggers":[]',
+        `"triggers":[{"id":"dryer","kind":"sequence","stages":[${stage},${stage}]}]`
+      )
+      .replace(
+        '"definition":',
+        `"sequence_statuses":[${JSON.stringify(status)}],"definition":`
+      );
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body)));
+    const client = createHearthQueryClient();
+    const detail = await client.fetchQuery(automationDetailOptions(1, id));
+    expect(detail.sequence_statuses).toStrictEqual([status]);
+    const update = serializeAutomationEnablement(detail, false);
+    expect(update).toContain(`[${stage},${stage}]`);
+    expect(update).not.toContain("sequence_statuses");
+    expect(
+      automationDetailSchema.safeParse(JSON.parse(body.replace(stage, "null")))
+        .success
+    ).toBeFalsy();
+  });
+
+  it.each([
     "null",
     "{}",
     response(1, "3").replace('"triggers":[]', '"triggers":null'),

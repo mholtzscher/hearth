@@ -19,6 +19,8 @@ const (
 	TriggerKindEntityEvent TriggerKind = "entity_event"
 	// TriggerKindHeldState starts an Automation after State has matched for a duration.
 	TriggerKindHeldState TriggerKind = "held_state"
+	// TriggerKindSequence completes an ordered series of held States.
+	TriggerKindSequence TriggerKind = "sequence"
 	// TriggerKindCron matches a household-local minute, hour, and weekday rule.
 	TriggerKindCron TriggerKind = "cron"
 )
@@ -60,12 +62,13 @@ type TriggerBody interface{ isTriggerBody() }
 func (ObservationTrigger) isTriggerBody() {}
 func (EntityEventTrigger) isTriggerBody() {}
 func (HeldStateTrigger) isTriggerBody()   {}
+func (SequenceTrigger) isTriggerBody()    {}
 func (CronTrigger) isTriggerBody()        {}
 
-// EntityID reports the Entity this Trigger constrains, or empty for cron.
+// EntityID reports the Entity this Trigger constrains, or empty for cron and sequences.
 func (trigger Trigger) EntityID() devices.EntityID {
 	switch body := trigger.Body.(type) {
-	case CronTrigger:
+	case CronTrigger, SequenceTrigger:
 		return ""
 	case ObservationTrigger:
 		return body.EntityID
@@ -95,6 +98,8 @@ func validateTriggerFamily(trigger Trigger) error {
 		return validateEntityEventTrigger(body)
 	case HeldStateTrigger:
 		return validateHeldStateTrigger(body)
+	case SequenceTrigger:
+		return validateSequenceTrigger(body)
 	case CronTrigger:
 		return nil
 	default:
@@ -160,22 +165,32 @@ func validateEntityEventTrigger(trigger EntityEventTrigger) error {
 }
 
 func validateHeldStateTrigger(trigger HeldStateTrigger) error {
+	_, err := validateHeldStateFields(trigger)
+	return err
+}
+
+const heldStateEntityIDField = "entity_id"
+
+func validateHeldStateFields(trigger HeldStateTrigger) (string, error) {
 	if _, err := devices.ParseEntityID(string(trigger.EntityID)); err != nil {
-		return fmt.Errorf("%w: held state trigger entity: %w", ErrInvalidAutomation, err)
+		return heldStateEntityIDField, fmt.Errorf("%w: held state trigger entity: %w", ErrInvalidAutomation, err)
 	}
 	if len(trigger.Comparisons) < 1 || len(trigger.Comparisons) > automationComparisonMaxCount {
-		return fmt.Errorf(
+		return "comparisons", fmt.Errorf(
 			"%w: held state trigger needs 1 to %d comparisons",
 			ErrInvalidAutomation, automationComparisonMaxCount,
 		)
 	}
 	if trigger.ForSeconds < 1 || trigger.ForSeconds > 2_592_000 {
-		return fmt.Errorf("%w: held state duration must be between 1 and 2592000 seconds", ErrInvalidAutomation)
+		return "for_seconds", fmt.Errorf(
+			"%w: held state duration must be between 1 and 2592000 seconds",
+			ErrInvalidAutomation,
+		)
 	}
 	for _, comparison := range trigger.Comparisons {
 		if err := ValidateObservationComparison(comparison); err != nil {
-			return err
+			return "comparisons", err
 		}
 	}
-	return nil
+	return "", nil
 }

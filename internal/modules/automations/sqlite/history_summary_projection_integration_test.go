@@ -39,7 +39,7 @@ func TestHistoryListingProjectsOnlySummaryColumns(t *testing.T) {
 			"hold_trigger_id", "hold_started_at", "hold_due_at",
 			"condition_mode", "condition_result", "condition_bypassed",
 			"parent_automation_id", "parent_run_id", "parent_step_id",
-			"run_started_at", "run_completed_at", "run_failure_code",
+			"run_started_at", "run_completed_at", "run_failure_code", "sequence_evidence_json",
 		}
 		if !slices.Equal(columns, want) {
 			t.Fatalf("after=%t selected columns = %v, want %v", continuation, columns, want)

@@ -96,7 +96,7 @@ const runLike = (
   n: number,
   recorded: string,
   status: "succeeded" | "failed" | "interrupted" = "succeeded",
-  cause: AutomationAdmissionCause = like.cause
+  cause: AutomationHistorySummary["cause"] = like.cause
 ): AutomationHistorySummary => ({
   id: synthId("arn", n),
   automation_id: like.automation_id,

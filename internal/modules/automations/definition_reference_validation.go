@@ -53,8 +53,8 @@ func validateAutomationReferences(
 	if automationDevices == nil {
 		return Definition{}, errors.New("automation device validation is not configured")
 	}
-	for _, trigger := range definition.Triggers {
-		if err := validateAutomationTriggerReference(ctx, automationDevices, trigger); err != nil {
+	for index, trigger := range definition.Triggers {
+		if err := validateAutomationTriggerReference(ctx, automationDevices, trigger, index); err != nil {
 			return Definition{}, err
 		}
 	}
@@ -226,6 +226,7 @@ func validateAutomationTriggerReference(
 	ctx context.Context,
 	automationDevices AutomationDevices,
 	trigger Trigger,
+	index int,
 ) error {
 	switch body := trigger.Body.(type) {
 	case CronTrigger:
@@ -247,18 +248,41 @@ func validateAutomationTriggerReference(
 		if err != nil {
 			return fmt.Errorf("trigger %q: %w", trigger.ID, deviceReferenceError(err))
 		}
+	case SequenceTrigger:
+		return validateSequenceTriggerReferences(ctx, automationDevices, trigger.ID, index, body)
 	case HeldStateTrigger:
-		pointers := make([]string, len(body.Comparisons))
-		for index, comparison := range body.Comparisons {
-			pointers[index] = comparison.Pointer
-		}
-		if err := automationDevices.ValidateObservationTrigger(ctx, body.EntityID, pointers); err != nil {
-			return fmt.Errorf("trigger %q: %w", trigger.ID, deviceReferenceError(err))
+		if err := validateHeldStateReference(ctx, automationDevices, body); err != nil {
+			return fmt.Errorf("trigger %q: %w", trigger.ID, err)
 		}
 	default:
 		return fmt.Errorf("%w: trigger %q has unknown kind %q", ErrInvalidAutomation, trigger.ID, trigger.Kind())
 	}
 	return nil
+}
+
+func validateSequenceTriggerReferences(
+	ctx context.Context, automationDevices AutomationDevices, id TriggerID, index int, body SequenceTrigger,
+) error {
+	for i, stage := range body.Stages {
+		err := validateHeldStateReference(ctx, automationDevices, stage)
+		if err == nil {
+			continue
+		}
+		if errors.Is(err, ErrInvalidAutomation) {
+			path := fmt.Sprintf("/triggers/%d/stages/%d/entity_id", index, i)
+			return errors.Join(definitionIssue(path, "invalid stage Entity reference"), err)
+		}
+		return fmt.Errorf("trigger %q stage %d: %w", id, i+1, err)
+	}
+	return nil
+}
+
+func validateHeldStateReference(ctx context.Context, automationDevices AutomationDevices, body HeldStateTrigger) error {
+	pointers := make([]string, len(body.Comparisons))
+	for index, comparison := range body.Comparisons {
+		pointers[index] = comparison.Pointer
+	}
+	return deviceReferenceError(automationDevices.ValidateObservationTrigger(ctx, body.EntityID, pointers))
 }
 
 // validateAutomationConditionReferences checks that every Entity a Condition

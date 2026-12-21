@@ -14,6 +14,9 @@ type DeviceFactCause struct{ Fact DeviceFact }
 // HeldStateCause retains the elapsed window and its matched Trigger.
 type HeldStateCause struct{ Evidence HeldStateEvidence }
 
+// SequenceCause retains the complete ordered confirmations for one sequence.
+type SequenceCause struct{ Evidence SequenceEvidence }
+
 // ScheduleCause identifies a sampled household-local schedule match.
 type ScheduleCause struct{}
 
@@ -27,5 +30,6 @@ type InvocationCause struct {
 func (ManualCause) isAdmissionCause()     {}
 func (DeviceFactCause) isAdmissionCause() {}
 func (HeldStateCause) isAdmissionCause()  {}
+func (SequenceCause) isAdmissionCause()   {}
 func (ScheduleCause) isAdmissionCause()   {}
 func (InvocationCause) isAdmissionCause() {}

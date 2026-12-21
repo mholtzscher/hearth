@@ -88,6 +88,9 @@ func (service *Service) dueConditionEntityIDs(
 ) ([]devices.EntityID, error) {
 	ids := make(map[devices.EntityID]struct{})
 	for _, candidate := range candidates {
+		if !candidate.FinalStage {
+			continue
+		}
 		record, err := service.repository.GetAutomation(ctx, candidate.AutomationID)
 		if err != nil {
 			if errors.Is(err, ErrAutomationNotFound) {

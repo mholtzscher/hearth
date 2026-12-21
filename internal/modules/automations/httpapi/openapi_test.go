@@ -56,6 +56,14 @@ func TestOpenAPIPublishesStrictCronDefinitionAndScheduleSources(t *testing.T) {
 				t.Errorf("%s rejects Cause %s: %v", name, raw, err)
 			}
 		}
+		compact := map[string]any{"kind": "sequence"}
+		full := exactJSONObject(t, `{"kind":"sequence","evidence":{"trigger_id":"cycle","stages":[
+			{"started_at":"2026-10-04T10:00:00Z","due_at":"2026-10-04T10:01:00Z","confirmed_at":"2026-10-04T10:01:00Z"},
+			{"started_at":"2026-10-04T10:02:00Z","due_at":"2026-10-04T10:03:00Z","confirmed_at":"2026-10-04T10:03:00Z"}]}}`)
+		if (cause.Validate(compact) == nil) != (name == "historySummary") ||
+			(cause.Validate(full) == nil) != (name != "historySummary") {
+			t.Errorf("%s does not distinguish sequence summary and detail evidence", name)
+		}
 		if err := cause.Validate(map[string]any{"kind": "manual", "fact": nil}); err == nil {
 			t.Errorf("%s accepts contradictory Cause", name)
 		}

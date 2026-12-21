@@ -25,7 +25,11 @@ func (repo *AutomationRepository) updateHeldStateFacts(
 		return nil
 	}
 	triggers := heldStateTriggersForEntity(record.Definition.Triggers, fact.EntityID)
-	if len(triggers) == 0 {
+	sequences, err := activeSequences(ctx, queries, record, fact.EntityID, admittedAt)
+	if err != nil {
+		return err
+	}
+	if len(triggers) == 0 && len(sequences) == 0 {
 		return nil
 	}
 	observation := dbsqlc.GetHeldStateObservationReceiveOrderParams{
@@ -40,6 +44,11 @@ func (repo *AutomationRepository) updateHeldStateFacts(
 			return nil
 		}
 		return err
+	}
+	for _, progress := range sequences {
+		if err = progress.observe(ctx, queries, fact, receiveOrder, admittedAt, startupAt); err != nil {
+			return err
+		}
 	}
 	for _, trigger := range triggers {
 		if updateErr := repo.updateHeldStateFact(
@@ -64,7 +73,8 @@ func heldStateTriggersForEntity(triggers []automations.Trigger, entityID devices
 			if body.EntityID == entityID {
 				matching = append(matching, heldStateTrigger{id: trigger.ID, body: body})
 			}
-		case automations.ObservationTrigger, automations.EntityEventTrigger, automations.CronTrigger:
+		case automations.SequenceTrigger, automations.ObservationTrigger,
+			automations.EntityEventTrigger, automations.CronTrigger:
 		default:
 			panic("invalid normalized Trigger body")
 		}
@@ -125,23 +135,39 @@ func (repo *AutomationRepository) ListDueHeldStates(
 	if at.IsZero() {
 		return nil, errors.New("automation held-state due time is required")
 	}
-	rows, err := repo.queries.ListDueHeldStateCandidates(ctx, dbsqlc.ListDueHeldStateCandidatesParams{
-		DueAt: sql.NullString{String: encodeAutomationTimestamp(at), Valid: true}, Limit: int64(limit),
+	var candidates []automations.HeldStateCandidate
+	err := repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
+		rows, err := queries.ListDueHeldStateCandidates(ctx, dbsqlc.ListDueHeldStateCandidatesParams{
+			DueAt: sql.NullString{String: encodeAutomationTimestamp(at), Valid: true}, Limit: int64(limit),
+		})
+		if err != nil {
+			return err
+		}
+		candidates = make([]automations.HeldStateCandidate, 0, len(rows))
+		for _, row := range rows {
+			var candidate automations.HeldStateCandidate
+			candidate.Kind = automations.TriggerKind(row.Kind)
+			candidate.FinalStage = true
+			if candidate.Kind == automations.TriggerKindSequence {
+				_, p, loadErr := dueSequence(ctx, queries, row)
+				if loadErr != nil {
+					return loadErr
+				}
+				candidate.FinalStage = !p.expired(at) && len(p.completed)+1 == len(p.body.Stages)
+			}
+			candidate.AutomationID = automations.AutomationID(row.AutomationID)
+			candidate.Revision = row.Revision
+			candidate.TriggerID = automations.TriggerID(row.TriggerID)
+			candidate.DueAt, err = decodeAutomationTimestamp(row.DueAt.String)
+			if err != nil {
+				return err
+			}
+			candidates = append(candidates, candidate)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
-	}
-	candidates := make([]automations.HeldStateCandidate, 0, limit)
-	for _, row := range rows {
-		var candidate automations.HeldStateCandidate
-		candidate.AutomationID = automations.AutomationID(row.AutomationID)
-		candidate.Revision = row.Revision
-		candidate.TriggerID = automations.TriggerID(row.TriggerID)
-		candidate.DueAt, err = decodeAutomationTimestamp(row.DueAt.String)
-		if err != nil {
-			return nil, err
-		}
-		candidates = append(candidates, candidate)
 	}
 	return candidates, nil
 }
@@ -167,18 +193,18 @@ func (repo *AutomationRepository) AdmitDueHeldStates(
 	var result automations.AdmissionResult
 	processed := 0
 	err := repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
-		holds, queryErr := queries.ListDueHeldStateRows(ctx, dbsqlc.ListDueHeldStateRowsParams{
+		holds, queryErr := queries.ListDueHeldStateCandidates(ctx, dbsqlc.ListDueHeldStateCandidatesParams{
 			DueAt: sql.NullString{String: encodeAutomationTimestamp(dueCutoff), Valid: true}, Limit: int64(limit),
 		})
 		if queryErr != nil {
 			return queryErr
 		}
-		for _, hold := range holds {
+		for _, candidate := range holds {
 			processed++
-			if err := repo.admitDueHeldState(
+			if err := repo.processDueCandidate(
 				ctx,
 				queries,
-				hold,
+				candidate,
 				snapshot,
 				dueCutoff,
 				evaluatedAt,
@@ -193,6 +219,22 @@ func (repo *AutomationRepository) AdmitDueHeldStates(
 		return automations.AdmissionResult{}, 0, err
 	}
 	return result, processed, nil
+}
+
+func (repo *AutomationRepository) processDueCandidate(
+	ctx context.Context, queries *dbsqlc.Queries, candidate dbsqlc.ListDueHeldStateCandidatesRow,
+	snapshot devices.EntityStateSnapshot, cutoff, at time.Time, result *automations.AdmissionResult,
+) error {
+	if candidate.Kind == string(automations.TriggerKindSequence) {
+		return repo.advanceSequence(ctx, queries, candidate, snapshot, at.UTC(), result)
+	}
+	hold, err := queries.GetHeldState(ctx, dbsqlc.GetHeldStateParams{
+		AutomationID: candidate.AutomationID, Revision: candidate.Revision, TriggerID: candidate.TriggerID,
+	})
+	if err != nil {
+		return err
+	}
+	return repo.admitDueHeldState(ctx, queries, hold, snapshot, cutoff, at, result)
 }
 
 func (repo *AutomationRepository) admitDueHeldState(
@@ -247,24 +289,15 @@ func (repo *AutomationRepository) admitDueHeldState(
 	if !matched {
 		return cancelHeldState(ctx, queries, hold, &state.ReceiveOrder)
 	}
-	running, err := queries.CountRunningRuns(ctx, dbsqlc.CountRunningRunsParams{AutomationID: hold.AutomationID})
-	if err != nil {
-		return err
-	}
 	evidence, err := heldStateEvidenceFromHoldRow(hold)
 	if err != nil {
 		return err
 	}
-	decision, reason, err := automaticConditionDecision(record.Definition.Conditions, running, snapshot, evaluatedAt)
-	if err != nil {
-		return err
-	}
 	if err = repo.persistDueHeldStateOutcome(
-		ctx, queries, record, triggerID, evidence, decision, reason, evaluatedAt, result,
+		ctx, queries, record, triggerID, automations.HeldStateCause{Evidence: evidence}, snapshot, evaluatedAt, result,
 	); err != nil {
 		return err
 	}
-	result.Outcome.MatchedAutomations++
 	return queries.ConsumeDueHeldState(ctx, dbsqlc.ConsumeDueHeldStateParams{
 		MAX: state.ReceiveOrder, AutomationID: hold.AutomationID,
 		TriggerID: hold.TriggerID, Revision: hold.Revision,
@@ -277,12 +310,20 @@ func (repo *AutomationRepository) persistDueHeldStateOutcome(
 	queries *dbsqlc.Queries,
 	record automations.Record,
 	triggerID automations.TriggerID,
-	evidence automations.HeldStateEvidence,
-	decision automations.ConditionDecision,
-	reason automations.SkipReason,
+	cause automations.AdmissionCause,
+	snapshot devices.EntityStateSnapshot,
 	at time.Time,
 	result *automations.AdmissionResult,
 ) error {
+	running, err := queries.CountRunningRuns(ctx, dbsqlc.CountRunningRunsParams{AutomationID: string(record.ID)})
+	if err != nil {
+		return err
+	}
+	decision, reason, err := automaticConditionDecision(record.Definition.Conditions, running, snapshot, at)
+	if err != nil {
+		return err
+	}
+	result.Outcome.MatchedAutomations++
 	if reason != "" {
 		skipID, idErr := repo.newSkipID()
 		if idErr != nil {
@@ -296,15 +337,15 @@ func (repo *AutomationRepository) persistDueHeldStateOutcome(
 		}
 		skip := automations.Skip{
 			ID: skipID, AutomationID: record.ID, AutomationName: record.Definition.Name,
-			Revision: record.Revision, Cause: automations.HeldStateCause{Evidence: evidence},
+			Revision: record.Revision, Cause: cause,
 			MatchedTriggers: triggers, Reason: reason, ConditionDecision: decision, SkippedAt: at.UTC(),
 		}
-		if err := repo.persistHistorySkip(ctx, queries, skip); err != nil {
+		if err = repo.persistHistorySkip(ctx, queries, skip); err != nil {
 			return err
 		}
 		result.Skips = append(result.Skips, automations.AdmissionSkip{
 			SkipID: skipID, AutomationID: record.ID, Revision: record.Revision,
-			Cause: automations.HeldStateCause{Evidence: evidence}, Reason: reason,
+			Cause: cause, Reason: reason,
 		})
 		result.Outcome.RecordedSkips++
 		return nil
@@ -313,7 +354,7 @@ func (repo *AutomationRepository) persistDueHeldStateOutcome(
 	if err != nil {
 		return fmt.Errorf("allocate automation run ID: %w", err)
 	}
-	run := automations.NewRunSnapshot(record, runID, automations.HeldStateCause{Evidence: evidence},
+	run := automations.NewRunSnapshot(record, runID, cause,
 		[]automations.TriggerID{triggerID}, decision, at)
 	if err = repo.persistRun(ctx, queries, run); err != nil {
 		return err
@@ -345,7 +386,25 @@ func deleteHeldState(ctx context.Context, queries *dbsqlc.Queries, hold dbsqlc.A
 	})
 }
 
-// ResetPendingHeldStates clears deadlines after restart while preserving cursor watermarks and consumed holds.
+// ResetPendingHeldStates clears timers while preserving cursors and unexpired confirmations.
 func (repo *AutomationRepository) ResetPendingHeldStates(ctx context.Context) error {
-	return repo.queries.ResetPendingHeldStates(ctx)
+	return repo.ResetPendingHeldStatesAt(ctx, repo.now())
+}
+
+// ResetPendingHeldStatesAt uses Core's startup cutoff for both expiry and Fact freshness.
+func (repo *AutomationRepository) ResetPendingHeldStatesAt(ctx context.Context, at time.Time) error {
+	return repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
+		if err := validateRetainedSequences(ctx, queries); err != nil {
+			return err
+		}
+		if err := queries.ResetPendingHeldStates(ctx); err != nil {
+			return err
+		}
+		if err := queries.ResetPendingAutomationSequences(ctx); err != nil {
+			return err
+		}
+		return queries.ResetExpiredAutomationSequences(ctx, dbsqlc.ResetExpiredAutomationSequencesParams{
+			AtTime: encodeAutomationTimestamp(at),
+		})
+	})
 }

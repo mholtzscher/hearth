@@ -46,6 +46,15 @@ describe(activityDuration, () => {
 });
 
 describe(activityContext, () => {
+  it("labels a completed sequence", () => {
+    expect(
+      activityContext({
+        ...run,
+        cause: { kind: "sequence" },
+      })
+    ).toBe("Sequence completed");
+  });
+
   it("explains a stop only with recorded evidence", () => {
     const stopped = { ...run, status: "interrupted" } as const;
     expect(activityContext(stopped)).toBe("Schedule");

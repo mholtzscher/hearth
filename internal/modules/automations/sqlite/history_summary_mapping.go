@@ -26,6 +26,7 @@ func historySummaryColumns(row dbsqlc.AutomationHistory) historySummaryRow {
 		ConditionBypassed:  row.ConditionBypassed,
 		ParentAutomationID: row.ParentAutomationID, ParentRunID: row.ParentRunID, ParentStepID: row.ParentStepID,
 		RunStartedAt: row.RunStartedAt, RunCompletedAt: row.RunCompletedAt, RunFailureCode: row.RunFailureCode,
+		SequenceEvidenceJson: row.SequenceEvidenceJson,
 	}
 }
 

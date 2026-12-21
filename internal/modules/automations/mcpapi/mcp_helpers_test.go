@@ -244,7 +244,7 @@ func assertTriggerInputConstraints(t *testing.T, name string, triggers map[strin
 	t.Helper()
 	items := schemaObject(t, name+" triggers items", triggers["items"])
 	branches := schemaArray(t, name+" triggers oneOf", items["oneOf"])
-	observation, entityEvent, heldState, cron := false, false, false, false
+	observation, entityEvent, heldState, cron, sequence := false, false, false, false, false
 	for _, branch := range branches {
 		object := schemaObject(t, name+" trigger branch", branch)
 		branchProperties := schemaObject(
@@ -255,6 +255,9 @@ func assertTriggerInputConstraints(t *testing.T, name string, triggers map[strin
 		if _, present := branchProperties["expression"]; present {
 			cron = true
 			assertCronSchema(t, name, object)
+		} else if required["stages"] {
+			sequence = true
+			assertSequenceInputConstraints(t, name, object, branchProperties, required)
 		} else if !required["entity_id"] {
 			t.Fatalf("%s device Trigger does not require entity_id: %#v", name, object)
 		}
@@ -277,12 +280,27 @@ func assertTriggerInputConstraints(t *testing.T, name string, triggers map[strin
 			assertHeldStateInputConstraints(t, name, branchProperties)
 		}
 	}
-	if !observation || !entityEvent || !heldState || !cron || len(branches) != 4 {
+	if !observation || !entityEvent || !heldState || !cron || !sequence || len(branches) != 5 {
 		t.Fatalf(
-			"%s triggers schema branches = %#v, want Observation, Entity Event, held state, and cron",
+			"%s triggers schema branches = %#v, want Observation, Entity Event, held state, sequence, and cron",
 			name,
 			branches,
 		)
+	}
+}
+
+func assertSequenceInputConstraints(
+	t *testing.T,
+	name string,
+	object, branchProperties map[string]any,
+	required map[string]bool,
+) {
+	t.Helper()
+	stages := schemaObject(t, name+" stages", branchProperties["stages"])
+	kind := schemaObject(t, name+" sequence kind", branchProperties["kind"])
+	if kind["const"] != "sequence" || stages["minItems"] != float64(2) || stages["maxItems"] != float64(8) ||
+		!schemaRejectsEveryValue(object["additionalProperties"]) || required["within_seconds"] {
+		t.Fatalf("%s sequence schema = %#v", name, object)
 	}
 }
 
@@ -535,6 +553,9 @@ func (stub *recordingAutomations) GetHistoryEntry(
 	entryID string,
 ) (automations.HistoryEntry, error) {
 	stub.callCount++
+	if stub.historyErr != nil {
+		return nil, stub.historyErr
+	}
 	started := time.Now().UTC()
 	run := automations.NewRunSnapshot(
 		automations.Record{ID: id, Revision: 1, Definition: recordingDefinition()},

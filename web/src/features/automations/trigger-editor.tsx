@@ -7,6 +7,8 @@ import type { Context } from "./condition-editor";
 import { documentValue } from "./document";
 import type { FlowWords } from "./flow/flow-summaries";
 import { Pick, hint } from "./reading-fields";
+import { newSequenceDraft } from "./sequence-draft";
+import { SequenceEditor } from "./sequence-editor";
 import { AdvancedFields } from "./trigger-advanced";
 import { DeviceFields } from "./trigger-device-fields";
 import {
@@ -25,6 +27,7 @@ const kinds = [
   { value: "observation", label: "Device reading" },
   { value: "entity_event", label: "Device event" },
   { value: "held_state", label: "Reading stays…" },
+  { value: "sequence", label: "Sequence" },
 ];
 
 type Guided = Exclude<TriggerDraft, { kind: "advanced" }>;
@@ -36,6 +39,9 @@ export interface NewTriggerDraft {
 
 const blank = (kind: string): Guided => {
   switch (kind) {
+    case "sequence": {
+      return newSequenceDraft();
+    }
     case "cron": {
       return { kind, repeat: "daily", days: [], time: "" };
     }
@@ -51,6 +57,9 @@ const blank = (kind: string): Guided => {
 
 const sentence = (words: FlowWords, trigger: AutomationTrigger) => {
   const { subject, detail } = words.triggerCard(trigger);
+  if (trigger.kind === "sequence") {
+    return `When ${subject}: ${detail}.`;
+  }
   return `When ${subject}${detail ? ` ${detail}` : ""}.`;
 };
 
@@ -88,12 +97,17 @@ const GuidedFields = ({
   words: FlowWords;
   value: Guided;
   onChange: (next: Guided) => void;
-}) =>
-  value.kind === "cron" ? (
-    <Schedule value={value} onChange={onChange} />
-  ) : (
-    <DeviceFields facts={words.facts} value={value} onChange={onChange} />
-  );
+}) => {
+  if (value.kind === "sequence") {
+    return (
+      <SequenceEditor facts={words.facts} value={value} onChange={onChange} />
+    );
+  }
+  if (value.kind === "cron") {
+    return <Schedule value={value} onChange={onChange} />;
+  }
+  return <DeviceFields facts={words.facts} value={value} onChange={onChange} />;
+};
 
 const NewTrigger = ({
   ctx,
@@ -170,6 +184,23 @@ const Advanced = ({
   words: FlowWords;
   change: (next: TriggerDraft, error?: string) => void;
 }) => {
+  if (trigger.kind === "sequence") {
+    return (
+      <>
+        <p className={hint}>
+          Edit this sequence in Settings or choose a replacement.
+        </p>
+        <code className="text-label wrap-anywhere">{source}</code>
+        <Button
+          variant="outline"
+          size="touch"
+          onClick={() => change(newSequenceDraft())}
+        >
+          Choose a replacement
+        </Button>
+      </>
+    );
+  }
   const entity = words.facts.entities.find(
     (item) => item.id === trigger.entity_id
   );

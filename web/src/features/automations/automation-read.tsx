@@ -198,6 +198,25 @@ export const TriggerText = ({
         </>
       );
     }
+    case "sequence": {
+      return (
+        <>
+          {join(
+            trigger.stages.map((stage, index) => (
+              <TriggerText
+                key={`${trigger.id}:${index}`}
+                ctx={ctx}
+                trigger={{ ...stage, id: trigger.id }}
+                path={[...path, "stages", index]}
+              />
+            )),
+            ", then "
+          )}
+          {trigger.within_seconds !== undefined &&
+            ` (finish within ${trigger.within_seconds} seconds after stage 1 is confirmed)`}
+        </>
+      );
+    }
     case "held_state": {
       return (
         <>

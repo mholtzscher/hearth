@@ -5,6 +5,7 @@ import type { JsonPath } from "../../api/automation-json";
 import type { AutomationBranchCondition, Entity } from "../../api/types";
 import { Button } from "../../components/button";
 import { Select } from "../../components/select";
+import { triggerEntityIds } from "./definition-tree";
 import { documentValue, newDocumentID } from "./document";
 import type { AutomationDocument } from "./document";
 import type { Commit } from "./flow/use-flow-history";
@@ -270,9 +271,13 @@ export const Condition = ({
             const device =
               trigger.kind === "cron"
                 ? (plainSchedule(trigger.expression) ?? trigger.expression)
-                : (ctx.resources.entities.find(
-                    (item) => item.id === trigger.entity_id
-                  )?.name ?? trigger.entity_id);
+                : triggerEntityIds(trigger)
+                    .map(
+                      (id) =>
+                        ctx.resources.entities.find((item) => item.id === id)
+                          ?.name ?? id
+                    )
+                    .join(", then ");
             const detail =
               trigger.kind === "entity_event"
                 ? words(trigger.event_name)

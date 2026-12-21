@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { editJsonSource } from "../../api/automation-json";
 import type { Device, Entity } from "../../api/types";
@@ -11,6 +11,7 @@ import {
 } from "./document";
 import type { FlowFacts } from "./flow/flow-facts";
 import { eventNames } from "./reading-values";
+import { moveStage, newSequenceDraft } from "./sequence-draft";
 import {
   convertDuration,
   durationParts,
@@ -495,5 +496,79 @@ describe("source-backed edits", () => {
       ok: false,
       field: "document",
     });
+  });
+});
+
+describe("sequence Triggers", () => {
+  const first = `{"kind":"held_state","entity_id":"Cel","comparisons":[${decimal},${decimal}],"for_seconds":15}`;
+  const second =
+    '{"kind":"held_state","entity_id":"lamp","comparisons":[{"value_pointer":"","operator":"eq","operand":false}],"for_seconds":60}';
+  const source = `{"kind":"sequence","id":"dryer","stages":[${first},${second}],"within_seconds":14400}`;
+
+  it("creates and reopens independently keyed stages without randomUUID", () => {
+    vi.stubGlobal("crypto", {});
+    try {
+      const created = newSequenceDraft();
+      const restored = opened(source);
+      if (restored.kind !== "sequence") {
+        throw new Error("Expected guided sequence");
+      }
+      const stages = [...created.stages, ...restored.stages];
+      expect(new Set(stages.map((stage) => stage.key)).size).toBe(4);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reopens, moves and submits exact operands without local keys", () => {
+    const draft = opened(source);
+    if (draft.kind !== "sequence") {
+      throw new Error("Expected guided sequence");
+    }
+    expect(draft.within).toStrictEqual({ amount: "4", unit: "hours" });
+    const moved = moveStage(draft, 1, 0);
+    const created = add(moved);
+    expect(created.source).toContain(`[${decimal},${decimal}]`);
+    expect(created.trigger).toMatchObject({
+      kind: "sequence",
+      stages: [{ entity_id: "lamp" }, { entity_id: "Cel" }],
+      within_seconds: 14_400,
+    });
+    expect(opened(created.source)).toMatchObject({ kind: "sequence" });
+  });
+
+  it("removes the window without persisting local keys", () => {
+    const moved = opened(source);
+    if (moved.kind !== "sequence") {
+      throw new Error("Expected guided sequence");
+    }
+    moved.within = undefined;
+    const edited = prepareTrigger(moved, facts, plan(source), "dryer");
+    expect(edited).toMatchObject({ ok: true, trigger: { id: "dryer" } });
+    if (!edited.ok) {
+      throw new Error(edited.message);
+    }
+    expect(edited.source).not.toContain("within_seconds");
+    expect(edited.source).not.toContain('"key"');
+  });
+
+  it("reports the displayed stage and validates the optional window", () => {
+    const draft = opened(source);
+    if (draft.kind !== "sequence") {
+      throw new Error("Expected guided sequence");
+    }
+    draft.within = { amount: "31", unit: "days" };
+    expect(prepareTrigger(draft, facts, plan())).toMatchObject({
+      ok: false,
+      field: "within",
+    });
+    draft.stages[0].amount = "0.5";
+    expect(prepareTrigger(moveStage(draft, 0, 1), facts, plan())).toMatchObject(
+      {
+        ok: false,
+        field: "stages[1].amount",
+        message: expect.stringContaining("Stage 2"),
+      }
+    );
   });
 });

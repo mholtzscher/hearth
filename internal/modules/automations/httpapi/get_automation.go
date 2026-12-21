@@ -39,5 +39,7 @@ func (handler *handler) getAutomation(
 	if err != nil {
 		return nil, handler.mapError(ctx, "get-automation", err)
 	}
-	return &AutomationOutput{Body: automationBody(record)}, nil
+	body := automationBody(record)
+	body.SequenceStatuses = sequenceStatuses(record.SequenceStatuses)
+	return &AutomationOutput{Body: body}, nil
 }

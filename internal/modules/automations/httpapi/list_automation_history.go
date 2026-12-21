@@ -83,12 +83,12 @@ func (handler *handler) listHistory(
 
 // AutomationHistorySummaryFields are the shared lightweight history projection.
 type AutomationHistorySummaryFields struct {
-	ID             string             `json:"id"`
-	AutomationID   string             `json:"automation_id"`
-	AutomationName string             `json:"automation_name"`
-	Revision       int64              `json:"revision"`
-	RecordedAt     time.Time          `json:"recorded_at"`
-	Cause          AdmissionCauseBody `json:"cause"`
+	ID             string                  `json:"id"`
+	AutomationID   string                  `json:"automation_id"`
+	AutomationName string                  `json:"automation_name"`
+	Revision       int64                   `json:"revision"`
+	RecordedAt     time.Time               `json:"recorded_at"`
+	Cause          HistorySummaryCauseBody `json:"cause"`
 }
 
 // AutomationHistoryCollectionBody is one newest-first history page.
@@ -107,6 +107,22 @@ type ActivityCountsBody struct {
 	Running   int64 `json:"running"   minimum:"0"`
 }
 
+// HistorySummaryCauseBody omits sequence confirmations, which are checked on detail reads.
+type HistorySummaryCauseBody struct {
+	value json.Marshaler
+}
+
+func historySummaryCause(cause automations.AdmissionCause) HistorySummaryCauseBody {
+	if _, ok := cause.(automations.SequenceCause); ok {
+		return HistorySummaryCauseBody{value: json.RawMessage(`{"kind":"sequence"}`)}
+	}
+	return HistorySummaryCauseBody{value: admissionCauseBody(cause)}
+}
+
+func (body HistorySummaryCauseBody) MarshalJSON() ([]byte, error) {
+	return body.value.MarshalJSON()
+}
+
 func historySummaryBody(summary automations.HistorySummary) AutomationHistorySummaryBody {
 	body := AutomationHistorySummaryFields{
 		ID:             summary.ID,
@@ -114,7 +130,7 @@ func historySummaryBody(summary automations.HistorySummary) AutomationHistorySum
 		AutomationName: summary.AutomationName,
 		Revision:       summary.Revision,
 		RecordedAt:     summary.RecordedAt,
-		Cause:          admissionCauseBody(summary.Cause),
+		Cause:          historySummaryCause(summary.Cause),
 	}
 	return historySummaryVariantBody(body, summary)
 }

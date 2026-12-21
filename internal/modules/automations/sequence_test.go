@@ -1,0 +1,244 @@
+package automations_test
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mholtzscher/hearth/internal/modules/automations"
+	"github.com/mholtzscher/hearth/internal/modules/devices"
+)
+
+func sequenceDefinition(t *testing.T, count int) automations.Definition {
+	t.Helper()
+	definition := validDomainDefinition(t)
+	stage := automations.HeldStateTrigger{
+		EntityID:   newEntityID(t),
+		ForSeconds: 1,
+		Comparisons: []automations.ObservationComparison{
+			{Operator: automations.ComparisonEqual, Operand: []byte("true")},
+		},
+	}
+	trigger := automations.SequenceTrigger{Stages: slices.Repeat([]automations.HeldStateTrigger{stage}, count)}
+	if count == 2 {
+		trigger.WithinSeconds = new(int64(10))
+	}
+	definition.Triggers = []automations.Trigger{{ID: "dryer", Body: trigger}}
+	return definition
+}
+
+func TestSequenceDefinitionAndSnapshotOwnership(t *testing.T) {
+	t.Parallel()
+	for _, count := range []int{2, 8} {
+		definition := sequenceDefinition(t, count)
+		raw, err := automations.EncodeDefinition(definition)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := automations.DecodeDefinition(raw)
+		if err != nil || !reflect.DeepEqual(decoded.Triggers, definition.Triggers) {
+			t.Fatalf("decoded triggers = %#v, %v", decoded.Triggers, err)
+		}
+		trigger := decoded.Triggers[0]
+		if trigger.Kind() != automations.TriggerKindSequence || trigger.EntityID() != "" {
+			t.Fatalf("sequence identity = %#v", trigger)
+		}
+		snapshots, err := automations.MatchedTriggerSnapshots(decoded, []automations.TriggerID{"dryer"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := trigger.Body.(automations.SequenceTrigger)
+		body.Stages[0].Comparisons[0].Operand[0] = 'x'
+		body.Stages[0].ForSeconds = 99
+		if body.WithinSeconds != nil {
+			*body.WithinSeconds = 99
+		}
+		encoded, err := automations.EncodeMatchedTriggers(snapshots)
+		if err != nil {
+			t.Fatal(err)
+		}
+		retained, err := automations.DecodeMatchedTriggers(encoded)
+		if err != nil || !reflect.DeepEqual(retained, definition.Triggers) {
+			t.Fatalf("retained triggers = %#v, %v", retained, err)
+		}
+	}
+}
+
+func TestSequenceDefinitionLimits(t *testing.T) {
+	t.Parallel()
+	definition := sequenceDefinition(t, 8)
+	trigger := definition.Triggers[0]
+	definition.Triggers = slices.Repeat([]automations.Trigger{trigger}, 32)
+	for i := range definition.Triggers {
+		definition.Triggers[i].ID = automations.TriggerID(fmt.Sprintf("sequence-%d", i))
+	}
+	if _, err := automations.EncodeDefinition(definition); err != nil {
+		t.Fatalf("32 sequences must count as 32 triggers: %v", err)
+	}
+	body := trigger.Body.(automations.SequenceTrigger)
+	for i := range body.Stages {
+		body.Stages[i].Comparisons = slices.Repeat(body.Stages[i].Comparisons, 8)
+	}
+	if _, err := automations.EncodeDefinition(definition); !errors.Is(err, automations.ErrInvalidAutomation) {
+		t.Fatalf("oversized sequence definition: %v", err)
+	}
+}
+
+func TestSequenceDefinitionRejectsInvalidStagesAndWindow(t *testing.T) {
+	t.Parallel()
+	for _, count := range []int{1, 9} {
+		_, err := automations.EncodeDefinition(sequenceDefinition(t, count))
+		if !errors.Is(err, automations.ErrInvalidAutomation) {
+			t.Fatalf("stage count %d: %v", count, err)
+		}
+	}
+	raw, err := automations.EncodeDefinition(sequenceDefinition(t, 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ field, replacement, path string }{
+		{`"held_state"`, `"sequence"`, "stages/0/kind"},
+		{`"held_state"`, `"held_state","id":"nested"`, "stages/0"},
+		{`"held_state"`, `"held_state","dispositions":[]`, "stages/0"},
+		{`"held_state"`, `"held_state","previous_comparisons":[]`, "stages/0"},
+		{`"held_state"`, `"held_state","unknown":1`, "stages/0"},
+		{`"for_seconds":1`, `"for_seconds":1.5`, "stages/0/for_seconds"},
+		{`"for_seconds":1`, `"for_seconds":0`, "stages/0/for_seconds"},
+		{`"for_seconds":1`, `"for_seconds":2592001`, "stages/0/for_seconds"},
+		{`"within_seconds":10`, `"within_seconds":null`, "within_seconds"},
+		{`"within_seconds":10`, `"within_seconds":0`, "within_seconds"},
+		{`"within_seconds":10`, `"within_seconds":1.5`, "within_seconds"},
+		{`"within_seconds":10`, `"within_seconds":2592001`, "within_seconds"},
+	} {
+		invalid := strings.Replace(string(raw), test.field, test.replacement, 1)
+		_, err = automations.DecodeDefinition([]byte(invalid))
+		failure, ok := errors.AsType[*automations.DefinitionError](err)
+		if !ok || len(failure.Issues) != 1 || failure.Issues[0].Path != "/triggers/0/"+test.path {
+			t.Errorf("%s: got %#v, want %s", test.replacement, err, test.path)
+		}
+	}
+}
+
+func TestSequenceStageReportsFirstHeldStateFailure(t *testing.T) {
+	t.Parallel()
+	definition := sequenceDefinition(t, 2)
+	body := definition.Triggers[0].Body.(automations.SequenceTrigger)
+	entity := body.Stages[1].EntityID
+	for _, test := range []struct {
+		stage automations.HeldStateTrigger
+		field string
+		want  string
+	}{
+		{automations.HeldStateTrigger{}, "entity_id", "held state trigger entity"},
+		{automations.HeldStateTrigger{EntityID: entity}, "comparisons", "held state trigger needs 1 to 8 comparisons"},
+		{automations.HeldStateTrigger{
+			EntityID: entity, Comparisons: []automations.ObservationComparison{{}},
+		}, "for_seconds", "held state duration must be between 1 and 2592000 seconds"},
+	} {
+		body.Stages[1] = test.stage
+		_, err := automations.NormalizeDefinition(definition)
+		failure, ok := errors.AsType[*automations.DefinitionError](err)
+		if !ok || len(failure.Issues) != 1 || failure.Issues[0].Path != "/triggers/0/stages/1/"+test.field {
+			t.Errorf("stage field %s: got %#v", test.field, err)
+		}
+		err = automations.ValidateTrigger(automations.Trigger{ID: "held", Body: test.stage})
+		if !errors.Is(err, automations.ErrInvalidAutomation) || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("standalone hold: got %v, want %s", err, test.want)
+		}
+	}
+}
+
+func TestSequenceReferencesAndMatchExclusions(t *testing.T) {
+	t.Parallel()
+	definition := sequenceDefinition(t, 2)
+	body := definition.Triggers[0].Body.(automations.SequenceTrigger)
+	body.Stages[1].EntityID = newEntityID(t)
+	body.Stages[1].Comparisons = slices.Clone(body.Stages[1].Comparisons)
+	body.Stages[1].Comparisons[0].Pointer = "/active"
+	stub := &stubAutomationDevices{observationValue: devices.Value("21600")}
+	repository := &referenceValidationWrites{}
+	service := automations.NewService(repository, stub, automations.Dependencies{})
+	_, err := service.CreateAutomation(t.Context(), definition)
+	failure, ok := errors.AsType[*automations.DefinitionError](err)
+	if !ok || failure.Issues[0].Path != "/triggers/0/stages/1/entity_id" ||
+		!errors.Is(err, devices.ErrAutomationTriggerSource) || repository.writes != 0 ||
+		!slices.Equal(stub.observationCalls, []devices.EntityID{body.Stages[0].EntityID, body.Stages[1].EntityID}) {
+		t.Fatalf("reference validation = %#v, calls = %v, writes = %d", err, stub.observationCalls, repository.writes)
+	}
+	fact := automations.ObservationFact{EntityID: body.Stages[0].EntityID, Value: devices.Value("true")}
+	ids, err := automations.MatchTriggers(fact, definition)
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("immediate match = %v, %v", ids, err)
+	}
+	minute := time.Unix(60, 0).UTC()
+	ids, err = automations.ValidateAndMatchScheduledTriggers(definition, minute, time.UTC)
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("scheduled match = %v, %v", ids, err)
+	}
+}
+
+func TestSequenceCauseRequiresOrderedConfirmationsBeforeDeadline(t *testing.T) {
+	t.Parallel()
+	definition := sequenceDefinition(t, 2)
+	at := func(second int64) time.Time { return time.Unix(second, 0).UTC() }
+	evidence := automations.SequenceEvidence{
+		TriggerID: "dryer", Deadline: new(at(13)),
+		Stages: []automations.StageEvidence{
+			{StartedAt: at(1), DueAt: at(2), ConfirmedAt: at(3)},
+			{StartedAt: at(4), DueAt: at(5), ConfirmedAt: at(5)},
+		},
+	}
+	cause := automations.SequenceCause{Evidence: evidence}
+	if err := automations.ValidateAdmissionCause(cause, definition.Triggers); err != nil {
+		t.Fatal(err)
+	}
+	if automations.CauseSource(cause) != automations.RunSourceSequence {
+		t.Fatal("wrong source")
+	}
+	run := automations.NewRunSnapshot(automations.Record{Definition: definition}, "", cause,
+		[]automations.TriggerID{"dryer"}, automations.NotConfiguredDecision(), at(5))
+	for name, change := range map[string]func(*automations.SequenceEvidence){
+		"wrong ID":       func(e *automations.SequenceEvidence) { e.TriggerID = "another" },
+		"missing stage":  func(e *automations.SequenceEvidence) { e.Stages = e.Stages[:1] },
+		"wrong duration": func(e *automations.SequenceEvidence) { e.Stages[0].DueAt = at(3) },
+		"early":          func(e *automations.SequenceEvidence) { e.Stages[0].ConfirmedAt = at(1) },
+		"overlap":        func(e *automations.SequenceEvidence) { e.Stages[1].StartedAt, e.Stages[1].DueAt = at(3), at(4) },
+		"no deadline":    func(e *automations.SequenceEvidence) { e.Deadline = nil },
+		"wrong deadline": func(e *automations.SequenceEvidence) { e.Deadline = new(at(12)) },
+		"expired":        func(e *automations.SequenceEvidence) { e.Stages[1].ConfirmedAt = at(13) },
+	} {
+		bad := evidence
+		bad.Stages = slices.Clone(evidence.Stages)
+		change(&bad)
+		err := automations.ValidateAdmissionCause(automations.SequenceCause{Evidence: bad}, definition.Triggers)
+		if !errors.Is(err, automations.ErrInvalidAutomation) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	unbounded := sequenceDefinition(t, 2)
+	body := unbounded.Triggers[0].Body.(automations.SequenceTrigger)
+	body.WithinSeconds = nil
+	unbounded.Triggers[0].Body = body
+	if err := automations.ValidateAdmissionCause(
+		cause,
+		unbounded.Triggers,
+	); !errors.Is(
+		err,
+		automations.ErrInvalidAutomation,
+	) {
+		t.Fatalf("unexpected deadline: %v", err)
+	}
+	cause.Evidence.Deadline = nil
+	if err := automations.ValidateAdmissionCause(cause, unbounded.Triggers); err != nil {
+		t.Fatal(err)
+	}
+	evidence.Stages[0].DueAt = at(99)
+	*evidence.Deadline = at(99)
+	if err := automations.ValidateAdmissionCause(run.Cause, run.Snapshot.Triggers); err != nil {
+		t.Fatalf("snapshot retained mutable evidence: %v", err)
+	}
+}

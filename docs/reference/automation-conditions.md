@@ -14,12 +14,10 @@ Conditions are optional. Without `conditions`, admission requires no Condition
 evaluation. When an admission decision reaches Condition evaluation, Hearth
 evaluates the root once against a coherent batch of current State evidence read
 through the devices module. This applies to a Device Fact, completed Held-State
-Trigger, scheduled occurrence, manual invocation, or child invocation from a
+or Sequence Trigger, scheduled occurrence, manual invocation, or child invocation from a
 SubAutomation Step. Earlier admission gates, such as a busy check, may prevent
 Condition evaluation.
-State changes do not start an Automation except when an eligible Observation starts or updates a
-Held-State Trigger; a later State change never re-opens a decision that already
-committed.
+Later State changes never reopen a committed admission decision.
 
 This guide documents the evaluation and admission contract decided in
 [ADR 0022](../adr/0022-evaluate-conditions-from-state-snapshots.md). It
@@ -136,6 +134,74 @@ enablement change, clears that Automation's holds. The expiry check verifies
 current State, not every Observation since the hold began, so a brief
 nonmatching value hidden by Fact-delivery backlog can be missed. Availability or
 enablement changes alone neither cancel a hold nor remove retained State.
+
+### Sequence Triggers
+
+A `sequence` Trigger requires two to eight holds in order. This example
+requires a dryer to run for 15 seconds and then stay idle for 60 seconds.
+A three-second pulse leaves the Trigger at stage 1.
+
+```json
+{
+  "id": "dryer-finished",
+  "kind": "sequence",
+  "within_seconds": 14400,
+  "stages": [
+    {
+      "kind": "held_state",
+      "entity_id": "ent_01950000-0000-7000-8000-000000000011",
+      "comparisons": [{"value_pointer": "", "operator": "eq", "operand": true}],
+      "for_seconds": 15
+    },
+    {
+      "kind": "held_state",
+      "entity_id": "ent_01950000-0000-7000-8000-000000000011",
+      "comparisons": [{"value_pointer": "", "operator": "eq", "operand": false}],
+      "for_seconds": 60
+    }
+  ]
+}
+```
+
+The sequence counts as one Trigger. Only the outer Trigger has an `id`.
+Each stage accepts exactly the four fields shown. Entities and stages may
+repeat. Each stage requires one to eight comparisons, all of which must match.
+Both `for_seconds` and `within_seconds` take whole seconds from 1 to 2,592,000.
+Omitting `within_seconds` leaves the sequence open indefinitely. `null` is invalid.
+
+Each Trigger tracks one active stage independently. The [Held-State report
+rules](#held-state-triggers) apply, with one additional requirement: Core must
+emit the matching `applied` or `unchanged` report strictly after stage activation.
+Hearth checks current State when the timer is due. A newer accepted nonmatch
+or a missing or nonmatching State at that check cancels only the active timer.
+
+Confirmation activates the next stage. It needs a fresh report even for
+identical stages. Hearth never reuses the confirming State or queues reports
+for later stages. In the example, the four-hour window starts when Hearth
+confirms stage 1. Hearth must confirm the last stage strictly before the
+deadline. A check at or after the deadline resets progress without history,
+even if the timer was due earlier.
+
+Only final confirmation triggers the ordinary Held-State busy and Condition
+checks. A Run or Skip resets the sequence to stage 1. A fresh matching report
+can start it again without an intervening nonmatch. Core restart discards
+pending timers, including overdue timers, but preserves unexpired progress
+and the original deadline. Replacing, disabling, or deleting the Automation
+clears progress.
+
+`GET /v1/automations/{automation_id}` and `get_automation` return read-only
+`sequence_statuses` beside the definition, one per enabled sequence in
+definition order. Hearth omits the field when there are none. Each entry
+shows `trigger_id`, the one-based `stage`, `due_at` while timing, and
+`deadline` while a window is active.
+
+For a completed sequence, HTTP Run and Skip history detail sets `cause.kind`
+to `"sequence"`. The `cause.evidence` object records the Trigger ID, optional
+deadline, and each stage's `started_at`, `due_at`, and `confirmed_at`. In HTTP
+history list summaries, the sequence cause contains only `kind`. The MCP
+history list identifies these entries with `source: "sequence"`.
+
+### Admission Condition definitions
 
 Top-level `conditions` is one optional admission root node, not an array. Every
 node has an author-supplied `id` that is unique across the whole tree, uses the
@@ -369,15 +435,15 @@ Availability, enablement, and freshness are separate concepts:
 
 ## Automatic outcomes and history
 
-For each current matching Automation, Hearth applies precedence before admission
-Conditions are evaluated. A duplicate `(fact_id, automation_id)` receipt is
+For immediate Device Fact matches, Hearth checks receipts, age, and busy status
+before evaluating admission Conditions. A duplicate `(fact_id, automation_id)` receipt is
 ignored; a Fact older than 30 seconds records a `stale_fact` Skip; an
 already-running Run records an `automation_busy` Skip. Only then are Conditions considered. A true root admits a
 Run; a false root records a `conditions_false` Skip; an unknown root records a
 `conditions_unknown` Skip. Skips create no Steps and reserve no Command
 identities. The Service may already have pre-read State for matching configured
-admission Conditions before the transaction applies this precedence. Every
-automatic Condition Skip commits a matched-Fact receipt in
+admission Conditions before the transaction applies this precedence. Each
+Condition Skip for an immediate Fact match commits a matched-Fact receipt in
 the same transaction, so redelivery never re-evaluates it against later State.
 
 History summaries expose the decision mode, the root result when evaluated, and

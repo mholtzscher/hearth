@@ -14,6 +14,9 @@ import (
 func TestHistorySchemaEvidenceVariants(t *testing.T) {
 	t.Parallel()
 	compiler := historySchemaCompiler(t)
+	const firstStage = `{"started_at":"2026-10-04T10:00:00Z","due_at":"2026-10-04T10:00:01Z","confirmed_at":"2026-10-04T10:00:01Z"}`
+	const secondStage = `{"started_at":"2026-10-04T10:00:02Z","due_at":"2026-10-04T10:00:03Z","confirmed_at":"2026-10-04T10:00:03Z"}`
+	const sequence = `{"kind":"sequence","evidence":{"trigger_id":"dryer","stages":[`
 	const failedIf = `{"step_id":"if","sequence":0,"kind":"if","phase":"failed","started_at":"2026-10-04T10:00:00Z","completed_at":"2026-10-04T10:00:00Z","evidence":`
 	const unknown = `[{"evaluation":{"evaluated_at":"2026-10-04T10:00:00Z","result":"unknown","nodes":[{"id":"state","kind":"entity_state","result":"unknown","unknown_reason":"entity_missing"}]}}]`
 
@@ -29,6 +32,9 @@ func TestHistorySchemaEvidenceVariants(t *testing.T) {
 		{"empty true intersection", "conditionNode", `{"id":"match","kind":"trigger","result":"true","matched_trigger_ids":[]}`, false},
 		{"not configured", "conditionDecision", `{"mode":"not_configured","bypass_requested":false}`, true},
 		{"contradictory bypass", "conditionDecision", `{"mode":"not_configured","bypass_requested":true}`, false},
+		{"sequence cause", "cause", sequence + firstStage + "," + secondStage + `],"deadline":"2026-10-04T11:00:01Z"}}`, true},
+		{"incomplete sequence", "cause", sequence + firstStage + `]}}`, false},
+		{"null deadline", "cause", sequence + firstStage + "," + secondStage + `],"deadline":null}}`, false},
 		{"manual cause", "cause", `{"kind":"manual"}`, true},
 		{"manual with fact", "cause", `{"kind":"manual","fact":{}}`, false},
 		{"observation null predecessor", "cause", `{"kind":"device_fact","fact":{"family":"observation","fact_id":"fact_1","entity_id":"ent_1","emitted_at":"2026-10-04T10:00:00Z","observation_id":"obs_1","disposition":"applied","value":9007199254740993,"previous_value":null}}`, true},

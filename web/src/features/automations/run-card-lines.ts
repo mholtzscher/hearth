@@ -415,6 +415,9 @@ export const startCardLine = (
         ],
       };
     }
+    case "sequence": {
+      return line("neutral", "Sequence completed");
+    }
     case "held_state": {
       return triggers.some(
         (trigger) => trigger.id === cause.evidence.trigger_id

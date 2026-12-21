@@ -809,3 +809,27 @@ export const DoorCondition: Story = {
     );
   },
 };
+
+export const AddSequence: Story = {
+  parameters: triggerHousehold,
+  args: { document: manual, mode: "edit", onChange: fn() },
+  play: async ({ canvasElement }) => {
+    await placed(canvasElement);
+    const { panel, confirm } = await beginTrigger(canvasElement, "Sequence");
+    const stages = () => panel.getAllByRole("group", { name: /^Stage \d+$/u });
+    await expect(stages()).toHaveLength(2);
+    await userEvent.click(panel.getByRole("button", { name: "Add stage" }));
+    await expect(stages()).toHaveLength(3);
+    const last = within(stages()[2]);
+    await userEvent.type(last.getByLabelText("Duration"), "15");
+    await userEvent.click(last.getByRole("button", { name: "Move up" }));
+    await expect(within(stages()[1]).getByLabelText("Duration")).toHaveValue(
+      "15"
+    );
+    await userEvent.click(
+      within(stages()[0]).getByRole("button", { name: "Remove stage" })
+    );
+    await expect(stages()).toHaveLength(2);
+    await expect(confirm).toBeDisabled();
+  },
+};

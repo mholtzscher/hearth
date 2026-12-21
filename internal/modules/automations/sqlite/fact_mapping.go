@@ -83,7 +83,8 @@ func storedFactColumns(cause automations.AdmissionCause) storedFact {
 	switch cause := cause.(type) {
 	case automations.DeviceFactCause:
 		fact = cause.Fact
-	case automations.ManualCause, automations.HeldStateCause, automations.ScheduleCause, automations.InvocationCause:
+	case automations.ManualCause, automations.HeldStateCause, automations.SequenceCause,
+		automations.ScheduleCause, automations.InvocationCause:
 		return storedFact{}
 	default:
 		return storedFact{}
@@ -121,7 +122,12 @@ func causeFromRow(row historySummaryRow, source automations.RunSource) (automati
 	if err != nil {
 		return nil, err
 	}
+	if err = validateSequenceProvenance(row, source, fact, held); err != nil {
+		return nil, err
+	}
 	switch source {
+	case automations.RunSourceSequence:
+		return sequenceCauseFromRow(row)
 	case automations.RunSourceInvocation:
 		if fact == nil && held == nil {
 			return invocationCauseFromRow(row)
@@ -147,4 +153,20 @@ func causeFromRow(row historySummaryRow, source automations.RunSource) (automati
 		"stored history %q source disagrees with evidence",
 		row.ID,
 	)
+}
+
+func validateSequenceProvenance(
+	row historySummaryRow,
+	source automations.RunSource,
+	fact automations.DeviceFact,
+	held *automations.HeldStateEvidence,
+) error {
+	if row.SequenceEvidenceJson.Valid != (source == automations.RunSourceSequence) {
+		return storedDataErrorf("stored history %q source disagrees with sequence evidence", row.ID)
+	}
+	if row.SequenceEvidenceJson.Valid && (fact != nil || held != nil ||
+		row.ParentAutomationID.Valid || row.ParentRunID.Valid || row.ParentStepID.Valid) {
+		return storedDataErrorf("stored history %q source disagrees with evidence", row.ID)
+	}
+	return nil
 }

@@ -33,6 +33,8 @@ func (trigger Trigger) Kind() TriggerKind {
 		return TriggerKindObservation
 	case EntityEventTrigger:
 		return TriggerKindEntityEvent
+	case SequenceTrigger:
+		return TriggerKindSequence
 	case HeldStateTrigger:
 		return TriggerKindHeldState
 	case CronTrigger:

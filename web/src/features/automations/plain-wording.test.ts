@@ -219,6 +219,26 @@ const keywords = (phrase: Phrase) =>
   phrase.filter((part) => typeof part !== "string" && "keyword" in part);
 
 describe(plainTrigger, () => {
+  it("orders sequence predicates and anchors the window to confirmation", () => {
+    const stage = {
+      kind: "held_state" as const,
+      entity_id: "outside",
+      for_seconds: 60,
+    };
+    const phrase = plainTrigger(facts, {
+      kind: "sequence",
+      id: "temperature",
+      stages: [
+        { ...stage, comparisons: [compare("gt", 20_000)] },
+        { ...stage, comparisons: [compare("lt", 15_000)] },
+      ],
+      within_seconds: 3600,
+    });
+    expect(renderedText(phrase ?? [])).toBe(
+      "Outdoor temperature has been above 20 °C for 1 minute, then Outdoor temperature has been below 15 °C for 1 minute (finish within 1 hour after stage 1 is confirmed)"
+    );
+  });
+
   it("keeps and in observation prose as plain text", () => {
     const phrase =
       plainTrigger(facts, observation("lux", [compare("gt", 10)])) ?? [];

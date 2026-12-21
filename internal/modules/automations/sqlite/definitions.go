@@ -54,14 +54,25 @@ func (repo *AutomationRepository) GetAutomation(
 	ctx context.Context,
 	id automations.AutomationID,
 ) (automations.Record, error) {
-	row, err := repo.queries.GetAutomation(ctx, dbsqlc.GetAutomationParams{ID: string(id)})
-	if errors.Is(err, sql.ErrNoRows) {
-		return automations.Record{}, automations.ErrAutomationNotFound
-	}
+	var record automations.Record
+	err := repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
+		row, err := queries.GetAutomation(ctx, dbsqlc.GetAutomationParams{ID: string(id)})
+		if errors.Is(err, sql.ErrNoRows) {
+			return automations.ErrAutomationNotFound
+		}
+		if err != nil {
+			return err
+		}
+		record, err = automationRecordFromRow(row)
+		if err != nil || !record.Definition.Enabled {
+			return err
+		}
+		return loadSequenceStatuses(ctx, queries, &record, repo.now())
+	})
 	if err != nil {
 		return automations.Record{}, err
 	}
-	return automationRecordFromRow(row)
+	return record, nil
 }
 
 // ListEnabledAutomations reads every currently enabled definition in ascending Automation ID order.
@@ -138,6 +149,11 @@ func (repo *AutomationRepository) ReplaceAutomation(
 		}
 		if replaceErr := queries.ReplaceAutomation(ctx, dbsqlc.ReplaceAutomationParams{
 			ID: string(id), UpdatedAt: encodeAutomationTimestamp(repo.now()), Revision: expectedRevision,
+		}); replaceErr != nil {
+			return replaceErr
+		}
+		if replaceErr := queries.DeleteAutomationSequences(ctx, dbsqlc.DeleteAutomationSequencesParams{
+			AutomationID: string(id),
 		}); replaceErr != nil {
 			return replaceErr
 		}

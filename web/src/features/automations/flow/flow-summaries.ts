@@ -269,7 +269,7 @@ const reportDetail = (
 
 const readingDetail = (
   entity: Entity | undefined,
-  trigger: AutomationObservationTrigger | AutomationHeldStateTrigger
+  trigger: AutomationObservationTrigger | Omit<AutomationHeldStateTrigger, "id">
 ): Phrase => {
   const readings = readingsFor(entity);
   const describe = (test: AutomationComparison) =>
@@ -352,6 +352,21 @@ export const flowSummaries = (
   };
 
   const triggerCard = (trigger: AutomationTrigger): FlowSummary => {
+    if (trigger.kind === "sequence") {
+      const detail = trigger.stages
+        .map(
+          (stage) =>
+            `${entity(stage.entity_id).subject} ${text(readingDetail(plain.entity(stage.entity_id), stage))}`
+        )
+        .join(", then ");
+      const limit = trigger.within_seconds
+        ? ` within ${automationDurationText(trigger.within_seconds * 1000)} of stage 1`
+        : "";
+      return {
+        subject: `${trigger.stages.length} stages finish in order${limit}`,
+        detail,
+      };
+    }
     if (trigger.kind === "cron") {
       // The save dialog lists standalone changes; the flow completes “When …”.
       const schedule = namesOnly
@@ -379,6 +394,10 @@ export const flowSummaries = (
   };
 
   const inlineTrigger = (trigger: AutomationTrigger): Phrase => {
+    if (trigger.kind === "sequence") {
+      const { subject, detail } = triggerCard(trigger);
+      return [`${subject}: ${detail}`];
+    }
     if (trigger.kind === "cron") {
       return [{ expression: triggerCard(trigger).subject }];
     }

@@ -652,6 +652,11 @@ export const causeWords = (
         },
       ];
     }
+    case "sequence": {
+      return [
+        `Sequence completed: ${cause.evidence.stages.length} stages confirmed`,
+      ];
+    }
     case "held_state": {
       const trigger = triggers.find(
         (candidate) => candidate.id === cause.evidence.trigger_id

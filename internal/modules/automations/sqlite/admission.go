@@ -363,11 +363,16 @@ func (repo *AutomationRepository) persistRun(
 		return err
 	}
 	conditionMode, conditionBypassed, conditionResult := decisionSummaryColumns(run.ConditionDecision)
+	sequenceJSON, err := encodeSequenceCause(run.Cause)
+	if err != nil {
+		return err
+	}
 	fact := storedFactColumns(run.Cause)
 	heldState := storedCauseHeldStateColumns(run.Cause)
 	invocation := storedInvocationColumns(run.Cause)
 	recordedAt := encodeAutomationTimestamp(run.StartedAt)
 	if err = queries.CreateHistoryRun(ctx, dbsqlc.CreateHistoryRunParams{
+		SequenceEvidenceJson:     sequenceJSON,
 		ID:                       string(run.ID),
 		AutomationID:             string(run.AutomationID),
 		AutomationName:           run.AutomationName,
@@ -487,10 +492,15 @@ func (repo *AutomationRepository) persistHistorySkip(
 		return err
 	}
 	conditionMode, conditionBypassed, conditionResult := decisionSummaryColumns(skip.ConditionDecision)
+	sequenceJSON, err := encodeSequenceCause(skip.Cause)
+	if err != nil {
+		return err
+	}
 	fact := storedFactColumns(skip.Cause)
 	heldState := storedCauseHeldStateColumns(skip.Cause)
 	invocation := storedInvocationColumns(skip.Cause)
 	return queries.CreateHistorySkip(ctx, dbsqlc.CreateHistorySkipParams{
+		SequenceEvidenceJson:    sequenceJSON,
 		ID:                      string(skip.ID),
 		AutomationID:            string(skip.AutomationID),
 		AutomationName:          skip.AutomationName,

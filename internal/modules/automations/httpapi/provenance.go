@@ -89,6 +89,8 @@ func admissionCauseBody(cause automations.AdmissionCause) AdmissionCauseBody {
 		}}
 	case automations.DeviceFactCause:
 		return AdmissionCauseBody{Variant: DeviceFactCauseBody{Kind: "device_fact", Fact: deviceFactBody(cause.Fact)}}
+	case automations.SequenceCause:
+		return AdmissionCauseBody{Variant: sequenceCause(cause.Evidence)}
 	case automations.HeldStateCause:
 		return AdmissionCauseBody{
 			Variant: HeldStateCauseBody{Kind: "held_state", Evidence: heldStateEvidenceBody(cause.Evidence)},
@@ -137,6 +139,7 @@ func (AdmissionCauseBody) Schema(registry huma.Registry) *huma.Schema {
 		registry.Schema(reflect.TypeFor[ScheduleCauseBody](), true, ""),
 		registry.Schema(reflect.TypeFor[InvocationCauseBody](), true, ""),
 		registry.Schema(reflect.TypeFor[DeviceFactCauseBody](), true, ""),
+		registry.Schema(reflect.TypeFor[SequenceCauseBody](), true, ""),
 		registry.Schema(reflect.TypeFor[HeldStateCauseBody](), true, ""),
 	}}
 }
@@ -150,7 +153,8 @@ func (DeviceFactBody) Schema(registry huma.Registry) *huma.Schema {
 
 func (body AdmissionCauseBody) MarshalJSON() ([]byte, error) {
 	switch body.Variant.(type) {
-	case ManualCauseBody, ScheduleCauseBody, InvocationCauseBody, DeviceFactCauseBody, HeldStateCauseBody:
+	case ManualCauseBody, ScheduleCauseBody, InvocationCauseBody, DeviceFactCauseBody, HeldStateCauseBody,
+		SequenceCauseBody:
 		return json.Marshal(body.Variant)
 	default:
 		return nil, fmt.Errorf("invalid Cause DTO %T", body.Variant)

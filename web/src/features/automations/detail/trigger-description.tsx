@@ -1,14 +1,18 @@
 import type { ReactNode } from "react";
 import { Link as RouterLink } from "react-router-dom";
 
+import { automationJsonFieldSource } from "../../../api/automation-json.ts";
 import type {
   AutomationComparison,
+  AutomationSequenceStatus,
   AutomationTrigger,
 } from "../../../api/types.ts";
 import { Card } from "../../../components/card.tsx";
 import { linkClass } from "../../../components/link-styles.ts";
 import { StatusChip } from "../../../components/status-chip.tsx";
 import { assertNever } from "../definition-tree";
+import { unsafeNumber } from "../plain-wording";
+import { SequenceStatus } from "./sequence-status";
 
 /** Entity reference in a Trigger or Step: always a link to the Entity page,
     labeled with the resolved name when the lookup found one. */
@@ -32,10 +36,18 @@ export const AutomationEntityLink = ({
 };
 
 /** One comparison as `pointer operator operand`, e.g. `value eq true`. */
-const comparisonText = (comparison: AutomationComparison): string =>
-  `${comparison.value_pointer} ${comparison.operator} ${JSON.stringify(comparison.operand)}`;
+const comparisonText = (comparison: AutomationComparison): string => {
+  const operand =
+    automationJsonFieldSource(comparison, "operand") ??
+    (unsafeNumber(comparison.operand)
+      ? "Exact value unavailable"
+      : JSON.stringify(comparison.operand));
+  return `${comparison.value_pointer} ${comparison.operator} ${operand}`;
+};
 
-const triggerDescription = (trigger: AutomationTrigger): ReactNode => {
+const triggerDescription = (
+  trigger: Exclude<AutomationTrigger, { kind: "sequence" }>
+): ReactNode => {
   switch (trigger.kind) {
     case "cron": {
       return trigger.expression;
@@ -81,9 +93,11 @@ const triggerDescription = (trigger: AutomationTrigger): ReactNode => {
 /** Readable Triggers: each one is an alternative reason the Automation starts. */
 export const AutomationTriggerList = ({
   triggers,
+  statuses,
   labels,
 }: {
   triggers: AutomationTrigger[];
+  statuses?: AutomationSequenceStatus[];
   labels: ReadonlyMap<string, string>;
 }) => {
   if (triggers.length === 0) {
@@ -98,7 +112,7 @@ export const AutomationTriggerList = ({
           <div className="flex flex-wrap items-center gap-2">
             <StatusChip status={trigger.kind} />
             <span className="text-label font-mono">{trigger.id}</span>
-            {trigger.kind !== "cron" && (
+            {trigger.kind !== "cron" && trigger.kind !== "sequence" && (
               <>
                 <span className="text-muted-foreground text-label">
                   matches
@@ -110,9 +124,49 @@ export const AutomationTriggerList = ({
               </>
             )}
           </div>
-          <p className="text-label mt-1 font-mono">
-            {triggerDescription(trigger)}
-          </p>
+          {trigger.kind === "sequence" ? (
+            <>
+              {trigger.within_seconds !== undefined && (
+                <p className="text-label">
+                  Finish within {trigger.within_seconds} seconds after stage 1
+                  is confirmed.
+                </p>
+              )}
+              <ol className="text-label grid gap-2 [overflow-wrap:anywhere]">
+                {trigger.stages.map((stage, index) => {
+                  const number = index + 1;
+                  const active = statuses?.find(
+                    (status) =>
+                      status.trigger_id === trigger.id &&
+                      status.stage === number
+                  );
+                  return (
+                    <li key={number} aria-current={active ? "step" : undefined}>
+                      {active ? (
+                        <SequenceStatus
+                          status={active}
+                          total={trigger.stages.length}
+                        />
+                      ) : (
+                        <strong>Stage {number}</strong>
+                      )}
+                      <div>
+                        <AutomationEntityLink
+                          entityId={stage.entity_id}
+                          labels={labels}
+                        />
+                      </div>
+                      <p>{triggerDescription({ ...stage, id: trigger.id })}</p>
+                    </li>
+                  );
+                })}
+              </ol>
+            </>
+          ) : (
+            <p className="text-label mt-1 font-mono">
+              {triggerDescription(trigger)}
+            </p>
+          )}
         </Card>
       ))}
     </ul>

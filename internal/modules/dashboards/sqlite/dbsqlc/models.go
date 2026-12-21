@@ -173,6 +173,7 @@ type AutomationHistory struct {
 	ParentAutomationID       sql.NullString
 	ParentRunID              sql.NullString
 	ParentStepID             sql.NullString
+	SequenceEvidenceJson     sql.NullString
 }
 
 type AutomationHold struct {
@@ -188,6 +189,18 @@ type AutomationHold struct {
 type AutomationScheduleWatermark struct {
 	ID          string
 	HighwaterAt string
+}
+
+type AutomationSequence struct {
+	AutomationID     string
+	Revision         int64
+	TriggerID        string
+	ActivatedAt      string
+	CompletedJson    string
+	StartedAt        sql.NullString
+	DueAt            sql.NullString
+	Deadline         sql.NullString
+	LastReceiveOrder sql.NullInt64
 }
 
 type AutomationStepExecution struct {

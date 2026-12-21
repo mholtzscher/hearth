@@ -52,8 +52,8 @@ Before changing schedule repository capabilities or worker ownership, read the
 
 The devices-facing `AutomationDevices` seam stays in the domain. SQLite never
 executes device Commands, publishes NATS messages, or starts Run workers.
-Conditions read a coherent State snapshot through that seam. Held-state admission
-is the narrow exception: its repository reads device-owned `observations` for
+Conditions read a coherent State snapshot through that seam. For standalone holds and
+sequence stages, the repository reads device-owned `observations` for
 Observation identity and `receive_order` during Fact processing, and
 `entity_states` for current State at expiry, inside the shared SQLite transaction.
 It does not write device tables or maintain a second State projection.
@@ -282,8 +282,8 @@ evidence without executing SQL.
   prepares static notification Steps using Notifications-owned message validation.
   `admission_results.go` carries outcomes.
 - `fact.go` owns the concrete Observation and Entity Event Fact values and their
-  validation. `admission_cause.go` carries owned manual, invocation, Fact, held-state, or
-  schedule provenance; `admission_cause_validation.go` checks retained provenance
+  validation. `admission_cause.go` carries owned manual, invocation, Fact, held-state,
+  sequence, or schedule provenance; `admission_cause_validation.go` checks retained provenance
   against matched Trigger snapshots without applying live Fact freshness limits.
   `fact_labels.go` derives existing receipt, SQL, and log labels.
 - `run.go` owns Run types, outcomes, lifecycle states, completion validation,
@@ -531,19 +531,28 @@ requires the matching pre-upgrade backup and frontend.
 
 File boundaries organize related code; they do not divide existing transactions.
 
-- Fact admission loads current definitions, matches Triggers, checks durable
+- Immediate Fact admission loads current definitions, matches Triggers, checks durable
   duplicate receipts, and commits every matching Run or Skip with its receipt,
   initial Steps, and Condition decision in one transaction. Stale-Fact
   classification precedes busy classification, and the Service pre-reads State
   only for enabled matching definitions with Conditions. A definition edit that
   makes the supplied snapshot incomplete writes nothing and returns a coverage
   error; the Service does not retry the admission.
-- Held-state Fact processing advances each hold's Observation receive-order
+- Standalone held-state Fact processing advances each hold's Observation receive-order
   cursor in the admission transaction. At expiry, the transaction rechecks the
   hold, definition, and current State before committing one Run or Skip and
   consuming the hold. If Condition snapshot coverage is incomplete, the Service
   rereads the candidates and evidence and retries within its two-second admission
   bound. Ordinary Fact and manual coverage errors are returned without retry.
+- Sequence progress belongs to one Automation revision and Trigger ID. Fact
+  processing updates only the active stage's receive-order cursor and timer.
+  The held-state worker checks sequence deadlines even when no timer is
+  running. Expiry takes precedence over confirmation. Each intermediate
+  confirmation advances progress without checking busy status or Conditions.
+  Final confirmation commits the Run or Skip, stage evidence, and reset
+  together. Startup clears timers and retains unexpired confirmations,
+  deadlines, and receive-order cursors. Automation detail projects progress
+  separately from the definition and immutable Run snapshot.
 - Manual admission checks the current definition and active Run before recording
   one immutable Run snapshot, its Condition decision, and its initial Steps.
   Disabled Automations still permit manual invocation.
@@ -554,7 +563,7 @@ File boundaries organize related code; they do not divide existing transactions.
   Condition snapshot coverage retries preparation within the two-second admission
   bound. `sqlite/schedule.go` owns the atomic tick and watermark.
 - Definition replacement and deletion enforce the expected revision atomically.
-  They also remove that Automation's held-state rows.
+  They also remove that Automation's held-state rows and sequence progress.
 - Step and Run writes preserve terminal-outcome checks. Startup interruption
   records interruption; it does not replay execution or infer Command success.
 - Branch decision writes validate the running parent and immutable snapshot, then
@@ -572,6 +581,8 @@ Only after successful admission commits does the Service start Run workers.
 Consumer acknowledgement follows durable admission, not worker completion.
 See the [Held-State Trigger contract](../../../docs/reference/automation-conditions.md#held-state-triggers) for
 the hold cursor, expiry, and restart rules.
+See the [Sequence Trigger contract](../../../docs/reference/automation-conditions.md#sequence-triggers)
+for stage activation, deadlines, status, and history evidence.
 See the [Scheduled Trigger contract](../../../docs/reference/automation-schedules.md)
 for current-minute admission, household-local matching, and no-replay rules.
 

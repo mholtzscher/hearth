@@ -19,11 +19,12 @@ func (body AutomationDefinitionBody) MarshalJSON() ([]byte, error) {
 
 // AutomationBody is one current definition with its revision and timestamps.
 type AutomationBody struct {
-	ID         string                   `json:"id"`
-	Revision   int64                    `json:"revision"`
-	CreatedAt  time.Time                `json:"created_at"`
-	UpdatedAt  time.Time                `json:"updated_at"`
-	Definition AutomationDefinitionBody `json:"definition"`
+	SequenceStatuses []SequenceStatusBody     `json:"sequence_statuses,omitempty"`
+	ID               string                   `json:"id"`
+	Revision         int64                    `json:"revision"`
+	CreatedAt        time.Time                `json:"created_at"`
+	UpdatedAt        time.Time                `json:"updated_at"`
+	Definition       AutomationDefinitionBody `json:"definition"`
 }
 
 // AutomationOutput carries a creation Location or a normal definition read.
