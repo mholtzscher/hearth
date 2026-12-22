@@ -12,14 +12,14 @@ import {
 import type { FlowFacts } from "./flow/flow-facts";
 import { eventNames } from "./reading-values";
 import {
+  convertDuration,
+  durationParts,
+  durationSeconds,
   moveStage,
   newSequenceDraft,
   newSequenceStage,
 } from "./sequence-draft";
 import {
-  convertDuration,
-  durationParts,
-  durationSeconds,
   exactSchedule,
   openTrigger,
   prepareTrigger,

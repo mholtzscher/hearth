@@ -17,18 +17,10 @@ import {
   words,
 } from "./reading-values";
 import type { Reading } from "./reading-values";
-import {
-  convertDuration,
-  durationSeconds,
-  isSwitch,
-  retargetTrigger,
-  sourceOptions,
-} from "./trigger-draft";
-import type {
-  DeviceDraft,
-  DurationUnit,
-  PredicateDraft,
-} from "./trigger-draft";
+import { convertDuration, durationSeconds } from "./sequence-draft";
+import type { DurationUnit } from "./sequence-draft";
+import { isSwitch, retargetTrigger, sourceOptions } from "./trigger-draft";
+import type { DeviceDraft, PredicateDraft } from "./trigger-draft";
 
 const optionsFor = (
   options: { value: string; label: string }[],

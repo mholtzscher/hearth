@@ -14,18 +14,32 @@ import {
 import type { AutomationDocument } from "./document";
 import type { FlowFacts } from "./flow/flow-facts";
 import {
-  canonicalNumber,
-  compatible,
-  displayNumber,
   eventNames,
-  eventSource,
   hasReadings,
   sameNumber,
   triggerReadings,
 } from "./reading-values";
-import type { Reading } from "./reading-values";
-import { newSequenceStage } from "./sequence-draft";
+import { openSequence, sequenceSource } from "./sequence-draft";
 import type { SequenceDraft, SequenceStageDraft } from "./sequence-draft";
+import {
+  availableEntity,
+  exactOperand,
+  invalid,
+  patchPredicate,
+  predicateAt,
+  predicateError,
+  readingAt,
+  resolveSource,
+  selectedEntity,
+  supportedPredicate,
+  triggerEntities,
+} from "./trigger-draft-fields";
+import type {
+  Group,
+  Invalid,
+  PredicateDraft,
+  Selection,
+} from "./trigger-draft-fields";
 import {
   clock,
   exactSchedule,
@@ -35,6 +49,12 @@ import {
 import type { ScheduleDraft } from "./trigger-schedule-values";
 
 export {
+  patchPredicate,
+  supportedPredicate,
+  triggerEntities,
+} from "./trigger-draft-fields";
+export type { PredicateDraft, Selection } from "./trigger-draft-fields";
+export {
   days,
   exactSchedule,
   scheduleExpression,
@@ -43,17 +63,6 @@ export {
 } from "./trigger-schedule-values";
 export type { Day, ScheduleDraft } from "./trigger-schedule-values";
 
-export interface PredicateDraft {
-  pointer?: string;
-  operator?: AutomationComparison["operator"];
-  operandSource?: string;
-  /** Uncommitted display text; only operandSource can enter the definition. */
-  operandText?: string;
-}
-export interface Selection {
-  deviceId?: string;
-  entityId?: string;
-}
 export type TriggerDraft =
   | ScheduleDraft
   | SequenceDraft
@@ -67,59 +76,11 @@ type DeviceTriggerDraft =
       match?: "first-or-changed" | "report" | "rise" | "fall" | "on" | "off";
       test?: PredicateDraft;
     });
-interface Invalid {
-  ok: false;
-  field: string;
-  message: string;
-}
 export type Candidate =
   | Invalid
   | { ok: true; source: string; trigger: AutomationTrigger };
 
-const invalid = (field: string, message: string): Invalid => ({
-  ok: false,
-  field,
-  message,
-});
-
-const digits = /^\d+$/u;
-const units = { days: 86_400, hours: 3600, minutes: 60, seconds: 1 };
-export type DurationUnit = keyof typeof units;
-
-export const durationSeconds = (amount: string, unit: DurationUnit) => {
-  if (!digits.test(amount)) {
-    return;
-  }
-  const seconds = Number(amount) * units[unit];
-  return seconds >= 1 && seconds <= 2_592_000 ? seconds : undefined;
-};
-
-export const durationParts = (seconds: number) => {
-  const unit =
-    (Object.keys(units) as DurationUnit[]).find(
-      (key) => seconds % units[key] === 0
-    ) ?? "seconds";
-  return { amount: String(seconds / units[unit]), unit };
-};
-
-export const convertDuration = (
-  amount: string,
-  from: DurationUnit,
-  to: DurationUnit
-): string | undefined => {
-  if (!amount) {
-    return "";
-  }
-  const seconds = durationSeconds(amount, from);
-  if (seconds !== undefined && seconds % units[to] === 0) {
-    return String(seconds / units[to]);
-  }
-};
-
 export const isSwitch = (entity: Entity) => entity.type === "hearth.power/v1";
-
-export const triggerEntities = (facts: FlowFacts, kind: DeviceDraft["kind"]) =>
-  facts.entities.filter(kind === "entity_event" ? eventSource : hasReadings);
 
 const labeledOptions = (items: { id: string; name: string }[]) => {
   const counts = new Map<string, number>();
@@ -160,45 +121,6 @@ export const sourceOptions = (facts: FlowFacts, draft: DeviceDraft) => {
     devices: labeledOptions(devices),
     entities: labeledOptions(entities),
   };
-};
-
-const selectedEntity = (facts: FlowFacts, selection: Selection) =>
-  facts.devices.some((device) => device.id === selection.deviceId)
-    ? facts.entities.find(
-        (entity) =>
-          entity.id === selection.entityId &&
-          entity.device_id === selection.deviceId
-      )
-    : undefined;
-
-const exactOperand = (reading: Reading, test: PredicateDraft) => {
-  const { operandSource, operator } = test;
-  if (!operator || operandSource === undefined) {
-    return false;
-  }
-  try {
-    const operand: unknown = JSON.parse(operandSource);
-    const comparison = { operator, operand, value_pointer: reading.path };
-    if (!compatible(reading, comparison, operandSource)) {
-      return false;
-    }
-    if (!reading.quantity) {
-      return true;
-    }
-    const shown = displayNumber(operandSource, reading.quantity);
-    const canonical = canonicalNumber(shown, reading);
-    return canonical !== undefined && sameNumber(canonical, operandSource);
-  } catch {
-    return false;
-  }
-};
-
-const readingAt = (entity: Entity | undefined, test: PredicateDraft) =>
-  triggerReadings(entity).find((item) => item.path === test.pointer);
-
-export const supportedPredicate = (entity: Entity, test: PredicateDraft) => {
-  const reading = readingAt(entity, test);
-  return Boolean(reading && exactOperand(reading, test));
 };
 
 const crossingTest = (
@@ -253,19 +175,6 @@ export const retargetTrigger = (
   }
   return canRetainPredicate(test, predicate) ? next : { ...next, test: {} };
 };
-
-type Group = "comparisons" | "previous_comparisons";
-
-const predicateAt = (
-  source: string,
-  group: Group,
-  index: number,
-  comparison: AutomationComparison
-): PredicateDraft => ({
-  pointer: comparison.value_pointer,
-  operator: comparison.operator,
-  operandSource: jsonSourceAt(source, [group, index, "operand"]),
-});
 
 export const transition = (
   previous: PredicateDraft,
@@ -337,53 +246,6 @@ const openObservation = (
   }
 };
 
-const availableEntity = (facts: FlowFacts, id: string) => {
-  const entity = facts.entities.find((item) => item.id === id);
-  return entity &&
-    facts.devices.some((device) => device.id === entity.device_id)
-    ? entity
-    : undefined;
-};
-
-const openSequence = (
-  trigger: Extract<AutomationTrigger, { kind: "sequence" }>,
-  source: string,
-  facts: FlowFacts
-): SequenceDraft | undefined => {
-  const draft: SequenceDraft = { kind: "sequence", stages: [] };
-  if (trigger.within_seconds !== undefined) {
-    if (!digits.test(jsonSourceAt(source, ["within_seconds"]))) {
-      return;
-    }
-    draft.within = durationParts(trigger.within_seconds);
-  }
-  for (const [index, stage] of trigger.stages.entries()) {
-    const entity = availableEntity(facts, stage.entity_id);
-    const raw = jsonSourceAt(source, ["stages", index]);
-    const tests = stage.comparisons.map((comparison, i) =>
-      predicateAt(raw, "comparisons", i, comparison)
-    );
-    if (
-      !entity ||
-      !hasReadings(entity) ||
-      !digits.test(jsonSourceAt(raw, ["for_seconds"])) ||
-      !tests.every((test) => supportedPredicate(entity, test))
-    ) {
-      return;
-    }
-    draft.stages.push({
-      ...newSequenceStage(),
-      originalSource: raw,
-      entityId: entity.id,
-      deviceId: entity.device_id,
-      ...durationParts(stage.for_seconds),
-      test: tests[0],
-      additionalTests: tests.slice(1),
-    });
-  }
-  return draft;
-};
-
 export const openTrigger = (
   trigger: AutomationTrigger,
   source: string,
@@ -443,25 +305,6 @@ const eventError = (entity: Entity, name?: string): Invalid | undefined => {
   }
 };
 
-const predicateError = (
-  entity: Entity,
-  test: PredicateDraft
-): Invalid | undefined => {
-  const reading = readingAt(entity, test);
-  if (!reading) {
-    return invalid("pointer", "Choose an available reading.");
-  }
-  if (!test.operator) {
-    return invalid("operator", "Choose how to compare the reading.");
-  }
-  if (!exactOperand(reading, test)) {
-    return invalid(
-      "operandSource",
-      "Enter an exact, supported value for this reading."
-    );
-  }
-};
-
 interface Tests {
   current?: PredicateDraft;
   previous?: PredicateDraft;
@@ -506,38 +349,6 @@ const observationTests = (
   );
 };
 
-const sameScalar = (original: string, next: string) => {
-  if (original === next) {
-    return true;
-  }
-  if (original.startsWith('"') && next.startsWith('"')) {
-    return JSON.parse(original) === JSON.parse(next);
-  }
-  return sameNumber(original, next);
-};
-
-// Both editors patch supported comparisons one scalar at a time. Equivalent
-// strings and numbers keep their original escapes and decimal spelling.
-export const patchPredicate = (
-  original: string | undefined,
-  test: PredicateDraft
-) => {
-  let source = original ?? "{}";
-  for (const [field, raw] of [
-    ["value_pointer", JSON.stringify(test.pointer)],
-    ["operator", JSON.stringify(test.operator)],
-    ["operand", test.operandSource],
-  ] as const) {
-    if (raw === undefined) {
-      throw new Error("Complete each comparison with a supported value.");
-    }
-    if (!original || !sameScalar(jsonSourceAt(original, [field]), raw)) {
-      source = editJsonSource(source, [field], raw);
-    }
-  }
-  return source;
-};
-
 const patchGroup = (
   source: string,
   group: Group,
@@ -580,29 +391,6 @@ const observationSource = (
     prior?.previous_comparisons,
     tests.previous
   );
-};
-
-const resolveSource = (
-  draft: DeviceDraft,
-  facts: FlowFacts
-): Entity | Invalid => {
-  const eligible = triggerEntities(facts, draft.kind);
-  if (!eligible.length) {
-    return invalid(
-      "deviceId",
-      draft.kind === "entity_event"
-        ? "No devices provide events."
-        : "No devices provide readings."
-    );
-  }
-  if (!facts.devices.some((device) => device.id === draft.deviceId)) {
-    return invalid("deviceId", "Choose an available device.");
-  }
-  const entity = selectedEntity(facts, draft);
-  if (!entity || !eligible.includes(entity)) {
-    return invalid("entityId", "Choose an available Entity on this device.");
-  }
-  return entity;
 };
 
 const deviceSource = (
@@ -661,82 +449,6 @@ const scheduleSource = (
   return original === expression
     ? source
     : editJsonSource(source, ["expression"], JSON.stringify(expression));
-};
-
-const originalComparisons = (source?: string): string[] => {
-  if (!source) {
-    return [];
-  }
-  const { comparisons }: { comparisons: unknown[] } = JSON.parse(source);
-  return comparisons.map((_, i) => jsonSourceAt(source, ["comparisons", i]));
-};
-
-const stageSource = (
-  stage: SequenceStageDraft,
-  facts: FlowFacts
-): string | Invalid => {
-  const entity = resolveSource(stage, facts);
-  if ("ok" in entity) {
-    return entity;
-  }
-  const tests = [stage.test, ...stage.additionalTests];
-  if (tests.length > 8) {
-    return invalid("comparisons", "Use at most 8 comparisons.");
-  }
-  const originals = originalComparisons(stage.originalSource);
-  const comparisons: string[] = [];
-  for (const [i, test] of tests.entries()) {
-    const error = predicateError(entity, test);
-    if (error) {
-      return invalid(`comparisons[${i}].${error.field}`, error.message);
-    }
-    comparisons.push(patchPredicate(originals[i], test));
-  }
-  const seconds = durationSeconds(stage.amount, stage.unit);
-  if (seconds === undefined) {
-    return invalid(
-      "amount",
-      "Enter a whole duration from 1 second to 30 days."
-    );
-  }
-  let base = stage.originalSource ?? "{}";
-  base = editJsonSource(base, ["entity_id"], JSON.stringify(entity.id));
-  base = editJsonSource(base, ["for_seconds"], String(seconds));
-  return editJsonSource(base, ["comparisons"], `[${comparisons.join(",")}]`);
-};
-
-const sequenceSource = (
-  draft: SequenceDraft,
-  facts: FlowFacts,
-  source: string
-): string | Invalid => {
-  if (draft.stages.length < 1 || draft.stages.length > 8) {
-    return invalid("stages", "Use 1 to 8 stages.");
-  }
-  if (draft.stages.length === 1 && draft.within) {
-    return invalid("within", "A window requires at least two stages.");
-  }
-  const stages: string[] = [];
-  for (const [index, stage] of draft.stages.entries()) {
-    const result = stageSource(stage, facts);
-    if (typeof result !== "string") {
-      return invalid(
-        `stages[${index}].${result.field}`,
-        `Stage ${index + 1}: ${result.message}`
-      );
-    }
-    stages.push(result);
-  }
-  const next = editJsonSource(source, ["stages"], `[${stages.join(",")}]`);
-  if (!draft.within) {
-    return "within_seconds" in JSON.parse(source)
-      ? editJsonSource(next, ["within_seconds"], undefined)
-      : next;
-  }
-  const seconds = durationSeconds(draft.within.amount, draft.within.unit);
-  return seconds === undefined
-    ? invalid("within", "Enter a whole window from 1 second to 30 days.")
-    : editJsonSource(next, ["within_seconds"], String(seconds));
 };
 
 const fragment = (
