@@ -124,7 +124,7 @@ func (p *sequenceProgress) observe(
 		return nil
 	}
 	p.cursor = order
-	matched, err := automations.MatchHeldState(p.stage(), fact.Value)
+	matched, err := automations.MatchSequenceStage(p.stage(), fact.Value)
 	if err != nil {
 		return err
 	}
@@ -140,7 +140,7 @@ func (p *sequenceProgress) observe(
 			return p.save(ctx, queries)
 		}
 		// A clearing report may itself start the first stage.
-		matched, err = automations.MatchHeldState(p.stage(), fact.Value)
+		matched, err = automations.MatchSequenceStage(p.stage(), fact.Value)
 		if err != nil {
 			return err
 		}
@@ -156,7 +156,7 @@ func (p *sequenceProgress) applyReport(start, admittedAt, startupAt time.Time, m
 		p.started, p.due = nil, nil
 	} else if p.started == nil && start.After(p.activated) && start.After(startupAt) &&
 		admittedAt.Sub(start) <= automations.FactMaximumAge {
-		duration, durationErr := automations.HeldStateDuration(p.stage().ForSeconds)
+		duration, durationErr := automations.SequenceDuration(p.stage().ForSeconds)
 		if durationErr != nil {
 			return durationErr
 		}

@@ -116,7 +116,7 @@ func (p *sequenceProgress) validateTimer() error {
 		return storedDataErrorf("rearming sequence lacks final receive order")
 	}
 	if p.started != nil {
-		duration, durationErr := automations.HeldStateDuration(p.stage().ForSeconds)
+		duration, durationErr := automations.SequenceDuration(p.stage().ForSeconds)
 		if durationErr != nil || p.cursor == 0 || !p.due.Equal(p.started.Add(duration)) {
 			return storedDataErrorf("invalid sequence timer")
 		}

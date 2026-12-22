@@ -93,7 +93,7 @@ func (repo *AutomationRepository) advanceSequence(
 	}
 	matched := false
 	if err == nil {
-		matched, err = automations.MatchHeldState(p.stage(), devices.Value(state.ValueJson))
+		matched, err = automations.MatchSequenceStage(p.stage(), devices.Value(state.ValueJson))
 		if err != nil {
 			return storedDataErrorf("sequence current State: %w", err)
 		}
@@ -108,7 +108,7 @@ func (repo *AutomationRepository) advanceSequence(
 	})
 	if len(p.completed) < len(p.body.Stages) {
 		if len(p.completed) == 1 && p.body.WithinSeconds != nil {
-			window, windowErr := automations.HeldStateDuration(*p.body.WithinSeconds)
+			window, windowErr := automations.SequenceDuration(*p.body.WithinSeconds)
 			if windowErr != nil {
 				return windowErr
 			}

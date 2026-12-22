@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
 // SequenceTrigger requires ordered holds, optionally bounded from the first confirmation.
@@ -60,7 +62,7 @@ func validateSequenceTrigger(trigger SequenceTrigger) error {
 		if len(trigger.Stages) == 1 {
 			return definitionIssue("/within_seconds", "a sequence window requires at least two stages")
 		}
-		if _, err := HeldStateDuration(*trigger.WithinSeconds); err != nil {
+		if _, err := SequenceDuration(*trigger.WithinSeconds); err != nil {
 			return definitionIssue("/within_seconds", "sequence window must be between 1 and 2592000 seconds")
 		}
 	}
@@ -78,6 +80,54 @@ func validateSequenceTrigger(trigger SequenceTrigger) error {
 		}
 	}
 	return nil
+}
+
+const sequenceStageEntityIDField = "entity_id"
+
+func validateSequenceStageFields(stage SequenceStage) (string, error) {
+	if _, err := devices.ParseEntityID(string(stage.EntityID)); err != nil {
+		return sequenceStageEntityIDField, fmt.Errorf("%w: sequence stage entity: %w", ErrInvalidAutomation, err)
+	}
+	if len(stage.Comparisons) < 1 || len(stage.Comparisons) > automationComparisonMaxCount {
+		return "comparisons", fmt.Errorf(
+			"%w: sequence stage needs 1 to %d comparisons",
+			ErrInvalidAutomation, automationComparisonMaxCount,
+		)
+	}
+	if _, err := SequenceDuration(stage.ForSeconds); err != nil {
+		return "for_seconds", err
+	}
+	for _, comparison := range stage.Comparisons {
+		if err := ValidateObservationComparison(comparison); err != nil {
+			return "comparisons", err
+		}
+	}
+	return "", nil
+}
+
+// SequenceDuration converts a stage duration or sequence window without allowing
+// an integer overflow in [time.Duration]'s nanosecond representation.
+func SequenceDuration(seconds int64) (time.Duration, error) {
+	if seconds < 1 || seconds > 2_592_000 {
+		return 0, invalid("held state duration must be between 1 and 2592000 seconds")
+	}
+	return time.Duration(seconds) * time.Second, nil
+}
+
+// MatchSequenceStage compares a retained State value with every predicate in one
+// sequence stage. Missing/incompatible selected values are non-matches;
+// malformed stored JSON remains a comparison error.
+func MatchSequenceStage(stage SequenceStage, value devices.Value) (bool, error) {
+	if _, err := validateSequenceStageFields(stage); err != nil {
+		return false, err
+	}
+	for _, comparison := range stage.Comparisons {
+		matched, err := MatchObservationComparison(comparison, value)
+		if err != nil || !matched {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func validateSequenceCauseMatches(evidence SequenceEvidence, matched []Trigger) error {
@@ -103,7 +153,7 @@ func ValidateSequenceProgress(body SequenceTrigger, stages []StageEvidence, dead
 		return invalid("too many sequence confirmations")
 	}
 	for i, stage := range stages {
-		duration, err := HeldStateDuration(body.Stages[i].ForSeconds)
+		duration, err := SequenceDuration(body.Stages[i].ForSeconds)
 		if err != nil || stage.StartedAt.IsZero() || stage.DueAt.IsZero() || stage.ConfirmedAt.IsZero() ||
 			!stage.DueAt.Equal(stage.StartedAt.Add(duration)) || stage.ConfirmedAt.Before(stage.DueAt) ||
 			(i > 0 && !stage.StartedAt.After(stages[i-1].ConfirmedAt)) {
@@ -116,7 +166,7 @@ func ValidateSequenceProgress(body SequenceTrigger, stages []StageEvidence, dead
 		}
 		return nil
 	}
-	window, err := HeldStateDuration(*body.WithinSeconds)
+	window, err := SequenceDuration(*body.WithinSeconds)
 	if err != nil || deadline == nil || deadline.IsZero() ||
 		!deadline.Equal(stages[0].ConfirmedAt.Add(window)) ||
 		!stages[len(stages)-1].ConfirmedAt.Before(*deadline) {

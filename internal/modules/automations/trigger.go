@@ -155,26 +155,3 @@ func validateEntityEventTrigger(trigger EntityEventTrigger) error {
 	}
 	return nil
 }
-
-const sequenceStageEntityIDField = "entity_id"
-
-func validateSequenceStageFields(stage SequenceStage) (string, error) {
-	if _, err := devices.ParseEntityID(string(stage.EntityID)); err != nil {
-		return sequenceStageEntityIDField, fmt.Errorf("%w: sequence stage entity: %w", ErrInvalidAutomation, err)
-	}
-	if len(stage.Comparisons) < 1 || len(stage.Comparisons) > automationComparisonMaxCount {
-		return "comparisons", fmt.Errorf(
-			"%w: sequence stage needs 1 to %d comparisons",
-			ErrInvalidAutomation, automationComparisonMaxCount,
-		)
-	}
-	if _, err := HeldStateDuration(stage.ForSeconds); err != nil {
-		return "for_seconds", err
-	}
-	for _, comparison := range stage.Comparisons {
-		if err := ValidateObservationComparison(comparison); err != nil {
-			return "comparisons", err
-		}
-	}
-	return "", nil
-}
