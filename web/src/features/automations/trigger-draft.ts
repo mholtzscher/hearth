@@ -337,6 +337,14 @@ const openObservation = (
   }
 };
 
+const availableEntity = (facts: FlowFacts, id: string) => {
+  const entity = facts.entities.find((item) => item.id === id);
+  return entity &&
+    facts.devices.some((device) => device.id === entity.device_id)
+    ? entity
+    : undefined;
+};
+
 const openSequence = (
   trigger: Extract<AutomationTrigger, { kind: "sequence" }>,
   source: string,
@@ -350,14 +358,13 @@ const openSequence = (
     draft.within = durationParts(trigger.within_seconds);
   }
   for (const [index, stage] of trigger.stages.entries()) {
-    const entity = facts.entities.find((item) => item.id === stage.entity_id);
+    const entity = availableEntity(facts, stage.entity_id);
     const raw = jsonSourceAt(source, ["stages", index]);
     const tests = stage.comparisons.map((comparison, i) =>
       predicateAt(raw, "comparisons", i, comparison)
     );
     if (
       !entity ||
-      !facts.devices.some((device) => device.id === entity.device_id) ||
       !hasReadings(entity) ||
       !digits.test(jsonSourceAt(raw, ["for_seconds"])) ||
       !tests.every((test) => supportedPredicate(entity, test))
@@ -389,11 +396,8 @@ export const openTrigger = (
   if (trigger.kind === "sequence") {
     return openSequence(trigger, source, facts) ?? advanced;
   }
-  const entity = facts.entities.find((item) => item.id === trigger.entity_id);
-  if (
-    !entity ||
-    !facts.devices.some((device) => device.id === entity.device_id)
-  ) {
+  const entity = availableEntity(facts, trigger.entity_id);
+  if (!entity) {
     return advanced;
   }
   const selection = { deviceId: entity.device_id, entityId: entity.id };
@@ -443,13 +447,14 @@ const predicateError = (
   entity: Entity,
   test: PredicateDraft
 ): Invalid | undefined => {
-  if (!readingAt(entity, test)) {
+  const reading = readingAt(entity, test);
+  if (!reading) {
     return invalid("pointer", "Choose an available reading.");
   }
   if (!test.operator) {
     return invalid("operator", "Choose how to compare the reading.");
   }
-  if (!supportedPredicate(entity, test)) {
+  if (!exactOperand(reading, test)) {
     return invalid(
       "operandSource",
       "Enter an exact, supported value for this reading."
@@ -666,6 +671,40 @@ const originalComparisons = (source?: string): string[] => {
   return comparisons.map((_, i) => jsonSourceAt(source, ["comparisons", i]));
 };
 
+const stageSource = (
+  stage: SequenceStageDraft,
+  facts: FlowFacts
+): string | Invalid => {
+  const entity = resolveSource(stage, facts);
+  if ("ok" in entity) {
+    return entity;
+  }
+  const tests = [stage.test, ...stage.additionalTests];
+  if (tests.length > 8) {
+    return invalid("comparisons", "Use at most 8 comparisons.");
+  }
+  const originals = originalComparisons(stage.originalSource);
+  const comparisons: string[] = [];
+  for (const [i, test] of tests.entries()) {
+    const error = predicateError(entity, test);
+    if (error) {
+      return invalid(`comparisons[${i}].${error.field}`, error.message);
+    }
+    comparisons.push(patchPredicate(originals[i], test));
+  }
+  const seconds = durationSeconds(stage.amount, stage.unit);
+  if (seconds === undefined) {
+    return invalid(
+      "amount",
+      "Enter a whole duration from 1 second to 30 days."
+    );
+  }
+  let base = stage.originalSource ?? "{}";
+  base = editJsonSource(base, ["entity_id"], JSON.stringify(entity.id));
+  base = editJsonSource(base, ["for_seconds"], String(seconds));
+  return editJsonSource(base, ["comparisons"], `[${comparisons.join(",")}]`);
+};
+
 const sequenceSource = (
   draft: SequenceDraft,
   facts: FlowFacts,
@@ -679,43 +718,14 @@ const sequenceSource = (
   }
   const stages: string[] = [];
   for (const [index, stage] of draft.stages.entries()) {
-    const issue = (error: Invalid) =>
-      invalid(
-        `stages[${index}].${error.field}`,
-        `Stage ${index + 1}: ${error.message}`
-      );
-    const entity = resolveSource(stage, facts);
-    if ("ok" in entity) {
-      return issue(entity);
-    }
-    const tests = [stage.test, ...stage.additionalTests];
-    if (tests.length > 8) {
-      return issue(invalid("comparisons", "Use at most 8 comparisons."));
-    }
-    const originals = originalComparisons(stage.originalSource);
-    const comparisons: string[] = [];
-    for (const [i, test] of tests.entries()) {
-      const error = predicateError(entity, test);
-      if (error) {
-        return issue({
-          ...error,
-          field: `comparisons[${i}].${error.field}`,
-        });
-      }
-      comparisons.push(patchPredicate(originals[i], test));
-    }
-    const seconds = durationSeconds(stage.amount, stage.unit);
-    if (seconds === undefined) {
-      return issue(
-        invalid("amount", "Enter a whole duration from 1 second to 30 days.")
+    const result = stageSource(stage, facts);
+    if (typeof result !== "string") {
+      return invalid(
+        `stages[${index}].${result.field}`,
+        `Stage ${index + 1}: ${result.message}`
       );
     }
-    let base = stage.originalSource ?? "{}";
-    base = editJsonSource(base, ["entity_id"], JSON.stringify(entity.id));
-    base = editJsonSource(base, ["for_seconds"], String(seconds));
-    stages.push(
-      editJsonSource(base, ["comparisons"], `[${comparisons.join(",")}]`)
-    );
+    stages.push(result);
   }
   const next = editJsonSource(source, ["stages"], `[${stages.join(",")}]`);
   if (!draft.within) {
@@ -818,11 +828,8 @@ const advancedError = (
   if (prior.kind === "cron" || prior.entity_id !== trigger.entity_id) {
     return invalid("entityId", "Choose a replacement Entity in the builder.");
   }
-  const entity = facts.entities.find((item) => item.id === trigger.entity_id);
-  if (
-    !entity ||
-    !facts.devices.some((device) => device.id === entity.device_id)
-  ) {
+  const entity = availableEntity(facts, trigger.entity_id);
+  if (!entity) {
     return invalid(
       "entityId",
       "This Entity is unavailable. Choose a replacement."
