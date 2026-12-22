@@ -141,7 +141,7 @@ func TestAdmitDeviceFactUncoveredSnapshotWritesNothingAndReturnsCompleteSet(t *t
 	}
 	fact := observationFactFor(t, trigger, admissionNow)
 	snapshot := stateSnapshotWith(presentStateEntry(t, firstEntity, `{"level":10}`, admissionNow))
-	_, err := repository.AdmitDeviceFact(ctx, fact, snapshot, admissionNow, admissionNow.Add(-time.Minute))
+	_, err := repository.AdmitDeviceFact(ctx, fact, snapshot, admissionNow, admissionNow.Add(-time.Minute), time.UTC)
 	var coverage *automations.ConditionSnapshotRequiredError
 	if !errors.As(err, &coverage) {
 		t.Fatalf("partial-snapshot admission error = %v, want ConditionSnapshotRequiredError", err)
@@ -192,7 +192,7 @@ func TestAdmitDeviceFactMixedConditionalAndUnconditionalMatchesCommitTogether(t 
 	result, err := repository.AdmitDeviceFact(ctx, observationFactFor(t, trigger, admissionNow), stateSnapshotWith(
 		presentStateEntry(t, firstEntity, `{"level":10}`, admissionNow),
 		absentEntityEntry(secondEntity),
-	), admissionNow, admissionNow.Add(-time.Minute))
+	), admissionNow, admissionNow.Add(-time.Minute), time.UTC)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,6 +246,7 @@ func TestAdmitDeviceFactCoverageIgnoresIneligibleSiblings(t *testing.T) {
 		automations.ManualRunInput{AutomationID: conditional.ID, BypassConditions: true},
 		stateSnapshotWith(),
 		admissionNow,
+		time.UTC,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -256,7 +257,7 @@ func TestAdmitDeviceFactCoverageIgnoresIneligibleSiblings(t *testing.T) {
 
 	fact := observationFactFor(t, trigger, admissionNow)
 	first, err := repository.AdmitDeviceFact(
-		ctx, fact, stateSnapshotWith(), admissionNow, admissionNow.Add(-time.Minute),
+		ctx, fact, stateSnapshotWith(), admissionNow, admissionNow.Add(-time.Minute), time.UTC,
 	)
 	if err != nil {
 		t.Fatalf("busy sibling forced a coverage error: %v", err)
@@ -283,7 +284,7 @@ func TestAdmitDeviceFactCoverageIgnoresIneligibleSiblings(t *testing.T) {
 
 	// A duplicate redelivery is decided before Conditions too.
 	second, err := repository.AdmitDeviceFact(
-		ctx, fact, stateSnapshotWith(), admissionNow, admissionNow.Add(-time.Minute),
+		ctx, fact, stateSnapshotWith(), admissionNow, admissionNow.Add(-time.Minute), time.UTC,
 	)
 	if err != nil {
 		t.Fatalf("duplicate redelivery forced a coverage error: %v", err)
@@ -309,7 +310,7 @@ func TestAdmitDeviceFactStalePrecedesBusyAndConditions(t *testing.T) {
 	}
 	if _, err = repository.AdmitManualRun(ctx,
 		automations.ManualRunInput{AutomationID: record.ID, BypassConditions: true},
-		stateSnapshotWith(), admissionNow); err != nil {
+		stateSnapshotWith(), admissionNow, time.UTC); err != nil {
 		t.Fatal(err)
 	}
 	fact := observationFactFor(t, trigger, admissionNow.Add(-automations.FactMaximumAge-time.Second))
@@ -319,6 +320,7 @@ func TestAdmitDeviceFactStalePrecedesBusyAndConditions(t *testing.T) {
 		stateSnapshotWith(),
 		admissionNow,
 		admissionNow.Add(-time.Hour),
+		time.UTC,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -355,7 +357,14 @@ func TestAdmitDeviceFactEvaluatedRunCommitsWithSnapshotDecision(t *testing.T) {
 	}
 	fact := observationFactFor(t, trigger, admissionNow)
 	snapshot := stateSnapshotWith(presentStateEntry(t, conditionEntity, `{"level":10}`, admissionNow))
-	result, err := repository.AdmitDeviceFact(ctx, fact, snapshot, admissionNow, admissionNow.Add(-time.Minute))
+	result, err := repository.AdmitDeviceFact(
+		ctx,
+		fact,
+		snapshot,
+		admissionNow,
+		admissionNow.Add(-time.Minute),
+		time.UTC,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -416,7 +425,7 @@ func TestAdmitDeviceFactCorruptStateWritesNothing(t *testing.T) {
 	}
 	fact := observationFactFor(t, trigger, admissionNow)
 	snapshot := stateSnapshotWith(presentStateEntry(t, conditionEntity, `{"level":`, admissionNow))
-	_, err := repository.AdmitDeviceFact(ctx, fact, snapshot, admissionNow, admissionNow.Add(-time.Minute))
+	_, err := repository.AdmitDeviceFact(ctx, fact, snapshot, admissionNow, admissionNow.Add(-time.Minute), time.UTC)
 	if !errors.Is(err, devices.ErrEntityStateSnapshotCorrupt) {
 		t.Fatalf("corrupt State error = %v, want ErrEntityStateSnapshotCorrupt", err)
 	}
@@ -455,7 +464,7 @@ func TestAdmitDeviceFactStorageFailureRollsBackEveryWrite(t *testing.T) {
 
 	fact := observationFactFor(t, trigger, admissionNow)
 	if _, err = repository.AdmitDeviceFact(
-		ctx, fact, stateSnapshotWith(), admissionNow, admissionNow.Add(-time.Minute),
+		ctx, fact, stateSnapshotWith(), admissionNow, admissionNow.Add(-time.Minute), time.UTC,
 	); err == nil || !strings.Contains(err.Error(), "injected storage failure") {
 		t.Fatalf("second sibling admission error = %v, want injected storage failure", err)
 	}
@@ -486,7 +495,14 @@ func TestAdmitDeviceFactRedeliveryAfterPruningStaysDuplicate(t *testing.T) {
 	}
 	fact := observationFactFor(t, trigger, admissionNow)
 	snapshot := stateSnapshotWith(presentStateEntry(t, conditionEntity, `{"level":90}`, admissionNow))
-	result, err := repository.AdmitDeviceFact(ctx, fact, snapshot, admissionNow, admissionNow.Add(-time.Minute))
+	result, err := repository.AdmitDeviceFact(
+		ctx,
+		fact,
+		snapshot,
+		admissionNow,
+		admissionNow.Add(-time.Minute),
+		time.UTC,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,6 +526,7 @@ func TestAdmitDeviceFactRedeliveryAfterPruningStaysDuplicate(t *testing.T) {
 		stateSnapshotWith(presentStateEntry(t, conditionEntity, `{"level":5}`, admissionNow)),
 		admissionNow,
 		admissionNow.Add(-time.Minute),
+		time.UTC,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -615,6 +632,7 @@ func TestAdmitManualRunConditionOutcomesCommitOneOutcome(t *testing.T) {
 				automations.ManualRunInput{AutomationID: record.ID},
 				stateSnapshotWith(presentStateEntry(t, conditionEntity, test.value, admissionNow)),
 				admissionNow,
+				time.UTC,
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -664,6 +682,7 @@ func TestAdmitManualRunBypassNeverReadsState(t *testing.T) {
 		automations.ManualRunInput{AutomationID: configured.ID, BypassConditions: true},
 		stateSnapshotWith(),
 		admissionNow,
+		time.UTC,
 	)
 	if err != nil {
 		t.Fatalf("bypass requested a State read: %v", err)
@@ -689,6 +708,7 @@ func TestAdmitManualRunBypassNeverReadsState(t *testing.T) {
 		automations.ManualRunInput{AutomationID: unconditioned.ID, BypassConditions: true},
 		stateSnapshotWith(),
 		admissionNow,
+		time.UTC,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -714,7 +734,7 @@ func TestAdmitManualRunBusyAndCoveragePrecedeWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = repository.AdmitManualRun(
-		ctx, automations.ManualRunInput{AutomationID: record.ID}, stateSnapshotWith(), admissionNow,
+		ctx, automations.ManualRunInput{AutomationID: record.ID}, stateSnapshotWith(), admissionNow, time.UTC,
 	)
 	var coverage *automations.ConditionSnapshotRequiredError
 	if !errors.As(err, &coverage) {
@@ -729,7 +749,7 @@ func TestAdmitManualRunBusyAndCoveragePrecedeWrites(t *testing.T) {
 	// Admit a Run, then prove busy precedes Conditions with no new Skip.
 	admitted, err := repository.AdmitManualRun(
 		ctx, automations.ManualRunInput{AutomationID: record.ID, BypassConditions: true},
-		stateSnapshotWith(), admissionNow,
+		stateSnapshotWith(), admissionNow, time.UTC,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -738,7 +758,7 @@ func TestAdmitManualRunBusyAndCoveragePrecedeWrites(t *testing.T) {
 		t.Fatal("bypassed manual admission did not commit a Run")
 	}
 	if _, err = repository.AdmitManualRun(
-		ctx, automations.ManualRunInput{AutomationID: record.ID}, stateSnapshotWith(), admissionNow,
+		ctx, automations.ManualRunInput{AutomationID: record.ID}, stateSnapshotWith(), admissionNow, time.UTC,
 	); !errors.Is(err, automations.ErrAutomationBusy) {
 		t.Fatalf("busy manual admission error = %v, want ErrAutomationBusy", err)
 	}

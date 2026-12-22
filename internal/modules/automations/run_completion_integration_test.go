@@ -329,6 +329,7 @@ func TestRunCompletionReportsStartupInterruptOnce(t *testing.T) {
 			automations.ManualRunInput{AutomationID: record.ID},
 			devices.EntityStateSnapshot{},
 			runtimeTestNow,
+			time.UTC,
 		)
 		run, ok := result.(automations.Run)
 		if err != nil || !ok {

@@ -17,7 +17,7 @@ import (
 func registerGetAutomationHistoryEntry(server *mcptools.Server, handler *handler) {
 	mcptools.Register(server, mcptools.Tool[getAutomationHistoryEntryToolInput, HistoryDetail]{
 		Name:        "get_automation_history_entry",
-		Description: "Inspect one direct Run or Skip history detail with its immutable snapshot and canonical evidence, including ordered sequence confirmations",
+		Description: "Inspect one direct Run or Skip history detail with its immutable snapshot and canonical evidence, including ordered sequence confirmations. Each date_time result records the local minute, timezone and signed offset in seconds east of UTC.",
 		Handler:     handler.getAutomationHistoryEntry,
 	})
 }

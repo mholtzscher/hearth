@@ -14,7 +14,7 @@ import (
 func registerPresentAutomation(server *mcptools.Server, handler *handler) {
 	mcptools.Register(server, mcptools.Tool[presentationInput, presentationOutput]{
 		Name:        "present_automation",
-		Description: `Show a saved Automation card with {"mode":"reference","automation_id":"<discovered ID>"}, or present an unsaved create or replacement proposal. This never saves or runs it. In create mode, set enabled: false unless the person explicitly asks for it to run automatically. On success, say it is drafted, starts paused (if disabled), and saving keeps it. In replace mode, tell the person to open the replacement draft and save when it looks right. Create/replace takes definition as a JSON object, not a JSON-encoded string. Replace also requires the saved automation_id and integer expected_revision. Output definition_json is a string; input definition is not.`,
+		Description: `Show a saved Automation card with {"mode":"reference","automation_id":"<discovered ID>"}, or present an unsaved create or replacement proposal. This never saves or runs it. In create mode, set enabled: false unless the person explicitly asks for it to run automatically. On success, say it is drafted, starts paused (if disabled), and saving keeps it. In replace mode, tell the person to open the replacement draft and save when it looks right. Create/replace takes definition as a JSON object, not a JSON-encoded string. Replace also requires the saved automation_id and integer expected_revision. Output definition_json is a string; input definition is not.` + dateTimeConditionHelp,
 		Handler:     handler.presentAutomation,
 	})
 }

@@ -1,7 +1,5 @@
 package automations
 
-import "slices"
-
 // ValidateBranchDecisionWithPreparedSnapshot validates arbitrary decision evidence
 // and Run matches against an unchanged snapshot returned by DecodeDefinition,
 // NormalizeDefinition, or NormalizeAndEncodeDefinition. It reuses that snapshot's
@@ -62,12 +60,12 @@ func validateIfDecision(decision BranchDecision, step IfStep, matched map[Trigge
 	case IfError:
 		return nil
 	case IfUnknown:
-		return validateBranchRootEvidence(step.Conditions, result.Evaluation, matched)
+		return validateConditionRootEvidence(step.Conditions, result.Evaluation, matched)
 	case IfSelected:
 		if (result.Arm == IfElse && step.Else == nil) || (result.Arm == IfNoMatch && step.Else != nil) {
 			return invalid("If fallback outcome disagrees with immutable Else presence")
 		}
-		return validateBranchRootEvidence(step.Conditions, result.Evaluation, matched)
+		return validateConditionRootEvidence(step.Conditions, result.Evaluation, matched)
 	default:
 		return invalid("unsupported If result representation")
 	}
@@ -100,7 +98,7 @@ func validateChooseDecision(decision BranchDecision, step ChooseStep, matched ma
 		if item.BranchID != branch.ID {
 			return invalid("Choose evaluations are not an immutable definition-order prefix")
 		}
-		if err := validateBranchRootEvidence(branch.Conditions, item.Evaluation, matched); err != nil {
+		if err := validateConditionRootEvidence(branch.Conditions, item.Evaluation, matched); err != nil {
 			return err
 		}
 	}
@@ -119,156 +117,4 @@ func validateChooseDecision(decision BranchDecision, step ChooseStep, matched ma
 		return invalid("If outcome cannot belong to Choose")
 	}
 	return nil
-}
-
-// Root composition uses recorded leaf results, not current State or another
-// evaluation. Every leaf must occur exactly once in immutable pre-order.
-func validateBranchRootEvidence(root Condition, evaluation ConditionEvaluation, matched map[TriggerID]bool) error {
-	position := 0
-	result, err := composeBranchEvidence(root, evaluation, &position, matched)
-	if err != nil {
-		return err
-	}
-	if position != len(evaluation.Nodes) || result != evaluation.Result {
-		return invalid("branch root result or leaf count disagrees with immutable Condition composition")
-	}
-	return nil
-}
-
-func composeBranchEvidence(
-	root Condition,
-	evaluation ConditionEvaluation,
-	position *int,
-	matched map[TriggerID]bool,
-) (ConditionResult, error) {
-	var predicate EntityStateCondition
-	var triggerIDs []TriggerID
-	isTrigger := false
-	isExpression := false
-	switch body := root.Body.(type) {
-	case ExpressionCondition:
-		isExpression = true
-	case AllCondition:
-		return composeBranchGroup(body.Children, ConditionAll, evaluation, position, matched)
-	case AnyCondition:
-		return composeBranchGroup(body.Children, ConditionAny, evaluation, position, matched)
-	case NotCondition:
-		result, err := composeBranchEvidence(body.Child, evaluation, position, matched)
-		return negateConditionResult(result), err
-	case EntityStateCondition:
-		predicate = body
-	case TriggerCondition:
-		triggerIDs, isTrigger = body.TriggerIDs, true
-	default:
-		return "", invalid("unknown immutable Condition body")
-	}
-	if *position >= len(evaluation.Nodes) {
-		return "", invalid("branch evaluation omits immutable leaf evidence")
-	}
-	node := evaluation.Nodes[*position]
-	*position++
-	_, expressionEvidence := node.Evidence.(ExpressionMatchEvidence)
-	if isExpression {
-		return node.Result(), validateExpressionEvidence(root.ID, node)
-	}
-	if expressionEvidence {
-		return "", invalid("expression evidence cannot belong to State or Trigger")
-	}
-	triggerEvidence, hasTrigger := node.Evidence.(TriggerMatchEvidence)
-	if node.ID != root.ID || isTrigger != hasTrigger {
-		return "", invalid("branch leaf identity, order, or family differs from immutable predicate")
-	}
-	if isTrigger {
-		intersection := make([]TriggerID, 0)
-		for _, id := range triggerIDs {
-			if matched[id] {
-				intersection = append(intersection, id)
-			}
-		}
-		if !slices.Equal(intersection, triggerEvidence.MatchedTriggerIDs) {
-			return "", invalid("Trigger evidence differs from exact configured-order Run intersection")
-		}
-	} else if err := validateStateEvidencePredicate(predicate, node, evaluation); err != nil {
-		return "", err
-	}
-	return node.Result(), nil
-}
-
-func validateExpressionEvidence(id ConditionID, node ConditionNodeResult) error {
-	if _, ok := node.Evidence.(ExpressionMatchEvidence); !ok || node.ID != id {
-		return invalid("expression evidence differs from immutable predicate")
-	}
-	return nil
-}
-
-func validateStateEvidencePredicate(
-	predicate EntityStateCondition,
-	node ConditionNodeResult,
-	evaluation ConditionEvaluation,
-) error {
-	var observation *ObservationEvidence
-	var selection []byte
-	var reason ConditionUnknownReason
-	switch evidence := node.Evidence.(type) {
-	case KnownStateEvidence:
-		observation, selection = &evidence.Observation, evidence.SelectedValue
-	case UnknownStateEvidence:
-		observation, selection, reason = evidence.Observation, evidence.SelectedValue, evidence.Reason
-	case TriggerMatchEvidence, ExpressionMatchEvidence:
-		return invalid("Trigger evidence cannot belong to State predicate")
-	default:
-		return invalid("unsupported State evidence representation")
-	}
-	if observation == nil {
-		// Missing Entity or State was shape-checked.
-		return nil
-	}
-	if predicate.Pointer == "" && selection == nil {
-		return invalid("whole-State pointer cannot omit its selection")
-	}
-	ageReason, bounded := boundedEvidenceUnknownReason(predicate, observation.ObservedAt, evaluation.EvaluatedAt)
-	if bounded {
-		if reason != ageReason {
-			return invalid("State leaf evidence age disagrees with immutable predicate")
-		}
-		return nil
-	}
-	if reason == ConditionUnknownEvidenceExpired || reason == ConditionUnknownEvidenceInFuture {
-		return invalid("State leaf evidence age reason does not apply to immutable predicate")
-	}
-	if selection == nil {
-		return nil
-	}
-	selected, err := decodeJSONValue(selection)
-	if err != nil {
-		return invalid("State leaf selection is malformed")
-	}
-	operand, err := decodeJSONValue(predicate.Operand)
-	if err != nil {
-		return invalid("immutable State predicate operand is malformed")
-	}
-	compatible := conditionComparisonCompatible(predicate.Operator, selected, operand)
-	typeMismatch := reason == ConditionUnknownTypeMismatch
-	if compatible == typeMismatch {
-		return invalid("State leaf type evidence disagrees with immutable predicate")
-	}
-	return nil
-}
-
-func composeBranchGroup(
-	children []Condition,
-	kind ConditionKind,
-	evaluation ConditionEvaluation,
-	position *int,
-	matched map[TriggerID]bool,
-) (ConditionResult, error) {
-	results := make([]ConditionResult, 0, len(children))
-	for _, child := range children {
-		result, err := composeBranchEvidence(child, evaluation, position, matched)
-		if err != nil {
-			return "", err
-		}
-		results = append(results, result)
-	}
-	return combineConditionGroup(kind, results), nil
 }

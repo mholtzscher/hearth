@@ -63,7 +63,12 @@ func (service *Service) processDueSequenceBatch(
 			}
 		}
 		result, processed, err := service.repository.AdmitDueSequences(
-			admissionContext, snapshot, at, service.dependencies.Now(), limit,
+			admissionContext,
+			snapshot,
+			at,
+			service.dependencies.Now().UTC(),
+			service.dependencies.HouseholdLocation,
+			limit,
 		)
 		cancel()
 		if errors.Is(err, ErrConditionSnapshotRequired) {

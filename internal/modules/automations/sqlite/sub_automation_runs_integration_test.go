@@ -39,6 +39,7 @@ func TestCompleteSubAutomationRejectsUnavailableOrMismatchedChildEvidence(t *tes
 				automations.ManualRunInput{AutomationID: parent.ID},
 				devices.EntityStateSnapshot{},
 				at,
+				time.UTC,
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -46,7 +47,7 @@ func TestCompleteSubAutomationRejectsUnavailableOrMismatchedChildEvidence(t *tes
 			run := admitted.(automations.Run)
 			initializeStorageRun(t, repo, run)
 			input := automations.SubAutomationStepInput{ParentRunID: run.ID, StepID: "call"}
-			linked, err := repo.AdmitSubAutomationRun(ctx, input, devices.EntityStateSnapshot{}, at)
+			linked, err := repo.AdmitSubAutomationRun(ctx, input, devices.EntityStateSnapshot{}, at, time.UTC)
 			if err != nil || linked == nil {
 				t.Fatalf("admission = %#v, %v", linked, err)
 			}
@@ -126,6 +127,7 @@ func TestSimultaneousSubAutomationAdmissionsAllowOnlyOneChild(t *testing.T) {
 			automations.ManualRunInput{AutomationID: parents[i].ID},
 			devices.EntityStateSnapshot{},
 			at,
+			time.UTC,
 		)
 		if admitErr != nil {
 			t.Fatal(admitErr)
@@ -156,6 +158,7 @@ func TestSimultaneousSubAutomationAdmissionsAllowOnlyOneChild(t *testing.T) {
 				automations.SubAutomationStepInput{ParentRunID: runs[i].ID, StepID: "call"},
 				devices.EntityStateSnapshot{},
 				at,
+				time.UTC,
 			)
 			results <- result{index: i, run: childRun, err: admitErr}
 		})
@@ -238,6 +241,7 @@ func TestSubAutomationAdmissionLinksAtomicallyAndRefusesUnverifiedCompletion(t *
 		automations.ManualRunInput{AutomationID: parent.ID},
 		devices.EntityStateSnapshot{},
 		time.Now().UTC(),
+		time.UTC,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -245,11 +249,17 @@ func TestSubAutomationAdmissionLinksAtomicallyAndRefusesUnverifiedCompletion(t *
 	run := admitted.(automations.Run)
 	initializeStorageRun(t, repo, run)
 	input := automations.SubAutomationStepInput{ParentRunID: run.ID, StepID: "call"}
-	linked, err := repo.AdmitSubAutomationRun(ctx, input, devices.EntityStateSnapshot{}, time.Now().UTC())
+	linked, err := repo.AdmitSubAutomationRun(ctx, input, devices.EntityStateSnapshot{}, time.Now().UTC(), time.UTC)
 	if err != nil || linked == nil {
 		t.Fatalf("admission = %#v, %v", linked, err)
 	}
-	if _, err = repo.AdmitSubAutomationRun(ctx, input, devices.EntityStateSnapshot{}, time.Now().UTC()); err == nil {
+	if _, err = repo.AdmitSubAutomationRun(
+		ctx,
+		input,
+		devices.EntityStateSnapshot{},
+		time.Now().UTC(),
+		time.UTC,
+	); err == nil {
 		t.Fatal("duplicate reach admitted")
 	}
 	if _, err = repo.CompleteSubAutomationStep(ctx, input, time.Now().UTC()); err == nil {
@@ -313,6 +323,7 @@ func TestSubAutomationAdmissionRollbackOnParentEvidenceFailure(t *testing.T) {
 		automations.ManualRunInput{AutomationID: parent.ID},
 		devices.EntityStateSnapshot{},
 		time.Now().UTC(),
+		time.UTC,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -329,6 +340,7 @@ func TestSubAutomationAdmissionRollbackOnParentEvidenceFailure(t *testing.T) {
 		automations.SubAutomationStepInput{ParentRunID: run.ID, StepID: "call"},
 		devices.EntityStateSnapshot{},
 		time.Now().UTC(),
+		time.UTC,
 	); err == nil {
 		t.Fatal("expected injected failure")
 	}
@@ -366,6 +378,7 @@ func TestRecoveryDoesNotContinueCompletedChildInvocation(t *testing.T) {
 		automations.ManualRunInput{AutomationID: parent.ID},
 		devices.EntityStateSnapshot{},
 		at,
+		time.UTC,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -377,6 +390,7 @@ func TestRecoveryDoesNotContinueCompletedChildInvocation(t *testing.T) {
 		automations.SubAutomationStepInput{ParentRunID: run.ID, StepID: "call"},
 		devices.EntityStateSnapshot{},
 		at,
+		time.UTC,
 	)
 	if err != nil || linked == nil {
 		t.Fatalf("child = %#v, %v", linked, err)
@@ -440,6 +454,7 @@ func TestSubAutomationConditionSkipAndMissingTarget(t *testing.T) {
 				automations.ManualRunInput{AutomationID: parent.ID},
 				stateSnapshotWith(),
 				admissionNow,
+				time.UTC,
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -460,6 +475,7 @@ func TestSubAutomationConditionSkipAndMissingTarget(t *testing.T) {
 				automations.SubAutomationStepInput{ParentRunID: run.ID, StepID: "call"},
 				snapshot,
 				admissionNow,
+				time.UTC,
 			)
 			if err != nil || admitted != nil {
 				t.Fatalf("admission = %#v, %v", admitted, err)

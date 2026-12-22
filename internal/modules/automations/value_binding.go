@@ -152,7 +152,7 @@ func hasExpressionCondition(root Condition, id ConditionID) bool {
 		children = body.Children
 	case NotCondition:
 		return hasExpressionCondition(body.Child, id)
-	case EntityStateCondition, TriggerCondition:
+	case EntityStateCondition, TriggerCondition, DateTimeCondition:
 	}
 	for _, child := range children {
 		if hasExpressionCondition(child, id) {

@@ -31,6 +31,7 @@ func (repo *AutomationRepository) AdmitSubAutomationRun(
 	input automations.SubAutomationStepInput,
 	snapshot devices.EntityStateSnapshot,
 	at time.Time,
+	location *time.Location,
 ) (*automations.Run, error) {
 	if err := validateSubAutomationInput(input, at); err != nil {
 		return nil, err
@@ -99,7 +100,7 @@ func (repo *AutomationRepository) AdmitSubAutomationRun(
 				automations.SubAutomationRejected{CompletedAt: at, ReasonCode: "automation_busy"},
 			)
 		}
-		decision, blocked, err := manualConditionDecision(record.Definition.Conditions, false, snapshot, at)
+		decision, blocked, err := manualConditionDecision(record.Definition.Conditions, false, snapshot, at, location)
 		if err != nil {
 			return err
 		}

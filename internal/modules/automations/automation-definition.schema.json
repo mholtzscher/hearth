@@ -310,6 +310,7 @@
       "oneOf": [
         { "$ref": "#/$defs/expressionCondition" },
         { "$ref": "#/$defs/entityStateCondition" },
+        { "$ref": "#/$defs/dateTimeCondition" },
         { "$ref": "#/$defs/triggerCondition" },
         { "$ref": "#/$defs/branchAllCondition" },
         { "$ref": "#/$defs/branchAnyCondition" },
@@ -369,6 +370,7 @@
     "condition": {
       "oneOf": [
         { "$ref": "#/$defs/entityStateCondition" },
+        { "$ref": "#/$defs/dateTimeCondition" },
         { "$ref": "#/$defs/allCondition" },
         { "$ref": "#/$defs/anyCondition" },
         { "$ref": "#/$defs/notCondition" }
@@ -383,6 +385,41 @@
       "minItems": 1,
       "maxItems": 63,
       "items": { "$ref": "#/$defs/condition" }
+    },
+    "clockMinute": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+    "calendarDate": { "type": "string", "format": "date", "pattern": "^([1-9][0-9]{3}|0[1-9][0-9]{2}|00[1-9][0-9]|000[1-9])-((01|03|05|07|08|10|12)-31|(0[13-9]|1[0-2])-30|(0[1-9]|1[0-2])-(0[1-9]|1[0-9]|2[0-9]))$" },
+    "monthDay": { "type": "string", "pattern": "^((01|03|05|07|08|10|12)-31|(0[13-9]|1[0-2])-30|(0[1-9]|1[0-2])-(0[1-9]|1[0-9]|2[0-9]))$" },
+    "dateTimeCondition": {
+      "description": "All supplied constraints must match the household local day and minute at evaluation. Supply at least one constraint.",
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "kind"], "minProperties": 3,
+      "properties": {
+        "id": { "$ref": "#/$defs/conditionID" },
+        "kind": { "const": "date_time" },
+        "time": {
+          "description": "Distinct household HH:MM bounds. Include start and exclude end. An earlier end crosses midnight.",
+          "type": "object", "additionalProperties": false, "required": ["start", "end"],
+          "properties": { "start": { "$ref": "#/$defs/clockMinute" }, "end": { "$ref": "#/$defs/clockMinute" } }
+        },
+        "date": {
+          "description": "Inclusive Gregorian dates, start on or before end.",
+          "type": "object", "additionalProperties": false, "required": ["start", "end"],
+          "properties": { "start": { "$ref": "#/$defs/calendarDate" }, "end": { "$ref": "#/$defs/calendarDate" } }
+        },
+        "annual": {
+          "description": "Inclusive month-days. An earlier end crosses New Year. February 29 matches only on leap days.",
+          "type": "object", "additionalProperties": false, "required": ["start", "end"],
+          "properties": { "start": { "$ref": "#/$defs/monthDay" }, "end": { "$ref": "#/$defs/monthDay" } }
+        },
+        "weekdays": {
+          "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true,
+          "items": { "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] }
+        },
+        "months": {
+          "type": "array", "minItems": 1, "maxItems": 12, "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 1, "maximum": 12 }
+        }
+      }
     },
     "entityStateCondition": {
       "type": "object",

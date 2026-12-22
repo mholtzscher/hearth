@@ -2,6 +2,7 @@ import { queryOptions } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 
+import { dateTimeConditionSchema } from "../../api/automation-date-time";
 import { getAutomation } from "../../api/automations";
 import { ReadFailure } from "../../api/client";
 import { readCollection } from "../../api/collection-queries";
@@ -14,6 +15,7 @@ import type { Automation } from "../../api/types";
 const node = z.object({ id: z.string() });
 const condition: z.ZodType = z.lazy(() =>
   z.discriminatedUnion("kind", [
+    dateTimeConditionSchema,
     node.extend({ kind: z.literal("not"), child: condition }),
     node.extend({ kind: z.enum(["all", "any"]), children: z.array(condition) }),
     node.extend({ kind: z.literal("entity_state"), entity_id: z.string() }),

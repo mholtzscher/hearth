@@ -105,7 +105,7 @@ func mustEvaluateCondition(
 	evaluatedAt time.Time,
 ) automations.ConditionEvaluation {
 	t.Helper()
-	evaluation, err := automations.EvaluateConditions(root, snapshot, evaluatedAt)
+	evaluation, err := automations.EvaluateConditions(root, snapshot, evaluatedAt, time.UTC)
 	if err != nil {
 		t.Fatalf("EvaluateAutomationConditions: %v", err)
 	}
@@ -460,7 +460,7 @@ func TestAutomationConditionStoredStateCorruptionIsAnError(t *testing.T) {
 	entity := conditionEntity(1)
 	leaf := conditionLeaf("leaf", entity, "", automations.ComparisonEqual, "true", nil)
 	_, err := automations.EvaluateConditions(
-		leaf, conditionSnapshot(conditionState(entity, "{not json", conditionTime())), conditionTime(),
+		leaf, conditionSnapshot(conditionState(entity, "{not json", conditionTime())), conditionTime(), time.UTC,
 	)
 	if !errors.Is(err, devices.ErrEntityStateSnapshotCorrupt) {
 		t.Fatalf("corrupt stored State error = %v, want ErrEntityStateSnapshotCorrupt", err)
@@ -561,7 +561,7 @@ func TestEvaluateAutomationConditionsRequiresCompleteCoverage(t *testing.T) {
 		conditionLeaf("uncovered-low-again", uncoveredLow, "", automations.ComparisonEqual, "true", nil),
 	)
 	snapshot := conditionSnapshot(conditionState(covered, "true", conditionTime()))
-	evaluation, err := automations.EvaluateConditions(tree, snapshot, conditionTime())
+	evaluation, err := automations.EvaluateConditions(tree, snapshot, conditionTime(), time.UTC)
 	if !errors.Is(err, automations.ErrConditionSnapshotRequired) {
 		t.Fatalf("coverage error = %v, want ErrConditionSnapshotRequired", err)
 	}
@@ -712,7 +712,7 @@ func evaluateOrFail(
 	snapshot devices.EntityStateSnapshot,
 ) automations.ConditionEvaluation {
 	t.Helper()
-	evaluation, err := automations.EvaluateConditions(root, snapshot, conditionTime())
+	evaluation, err := automations.EvaluateConditions(root, snapshot, conditionTime(), time.UTC)
 	if err != nil {
 		t.Fatal(err)
 	}

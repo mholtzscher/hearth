@@ -9,6 +9,10 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 )
 
+const dateTimeConditionHelp = " Use date_time Conditions for household time at admission, If or Choose. " +
+	"Combine one or more of time (HH:MM), date (YYYY-MM-DD), annual (MM-DD), weekdays (mon through sun) and months (1–12). " +
+	"All constraints must match. Ranges require start and end. Time excludes the end and can cross midnight; dates include both ends and annual can cross New Year."
+
 const automationIDField = "automation_id"
 
 const canonicalDefinitionsKeyword = "$defs"

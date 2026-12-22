@@ -22,13 +22,13 @@ type definitionTestRepository struct {
 var _ automations.Repository = (*definitionTestRepository)(nil)
 
 func (*definitionTestRepository) AdmitDeviceFact(
-	context.Context, automations.DeviceFact, devices.EntityStateSnapshot, time.Time, time.Time,
+	context.Context, automations.DeviceFact, devices.EntityStateSnapshot, time.Time, time.Time, *time.Location,
 ) (automations.AdmissionResult, error) {
 	return automations.AdmissionResult{}, errRuntimePersistenceUnavailable
 }
 
 func (*definitionTestRepository) AdmitManualRun(
-	context.Context, automations.ManualRunInput, devices.EntityStateSnapshot, time.Time,
+	context.Context, automations.ManualRunInput, devices.EntityStateSnapshot, time.Time, *time.Location,
 ) (automations.ManualAdmissionResult, error) {
 	return nil, errRuntimePersistenceUnavailable
 }

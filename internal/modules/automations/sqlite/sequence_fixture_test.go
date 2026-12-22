@@ -91,7 +91,7 @@ func (f *sequenceFixture) seed(
 func (f *sequenceFixture) deliver(t *testing.T, fact automations.ObservationFact, at time.Time) {
 	t.Helper()
 	f.now = at
-	result, err := f.repo.AdmitDeviceFact(t.Context(), fact, stateSnapshotWith(), at, f.startup)
+	result, err := f.repo.AdmitDeviceFact(t.Context(), fact, stateSnapshotWith(), at, f.startup, time.UTC)
 	if err != nil || result.Outcome.MatchedAutomations != 0 {
 		t.Fatalf("Fact admission at %v: %+v, %v", at, result.Outcome, err)
 	}
@@ -105,7 +105,7 @@ func (f *sequenceFixture) report(t *testing.T, entity devices.EntityID, at time.
 func (f *sequenceFixture) tick(t *testing.T, at time.Time, wantProcessed, wantMatches int) automations.AdmissionResult {
 	t.Helper()
 	f.now = at
-	result, processed, err := f.repo.AdmitDueSequences(t.Context(), stateSnapshotWith(), at, at, 1)
+	result, processed, err := f.repo.AdmitDueSequences(t.Context(), stateSnapshotWith(), at, at, time.UTC, 1)
 	if err != nil || processed != wantProcessed || result.Outcome.MatchedAutomations != wantMatches {
 		t.Fatalf("tick at %v: %d processed, %+v, %v; want %d processed and %d matches",
 			at, processed, result.Outcome, err, wantProcessed, wantMatches)

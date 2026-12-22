@@ -32,7 +32,7 @@ func TestDefinitionRevisionsShareRunsAndSurviveEditsDeletionAndRestart(t *testin
 	for range 3 {
 		admission, admitErr := repository.AdmitManualRun(t.Context(), automations.ManualRunInput{
 			AutomationID: record.ID, BypassConditions: true,
-		}, stateSnapshotWith(), at)
+		}, stateSnapshotWith(), at, time.UTC)
 		if admitErr != nil {
 			t.Fatal(admitErr)
 		}
@@ -79,6 +79,7 @@ func TestDefinitionRevisionsShareRunsAndSurviveEditsDeletionAndRestart(t *testin
 		automations.ManualRunInput{AutomationID: record.ID},
 		stateSnapshotWith(),
 		at,
+		time.UTC,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -168,6 +169,7 @@ func TestDefinitionRevisionsKeepCurrentHeadAndDoNotPinSkipOnlyRevisions(t *testi
 			absentEntityEntry(definition.Conditions.Body.(automations.EntityStateCondition).EntityID),
 		),
 		at,
+		time.UTC,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -191,6 +193,7 @@ func TestDefinitionRevisionsKeepCurrentHeadAndDoNotPinSkipOnlyRevisions(t *testi
 			absentEntityEntry(definition.Conditions.Body.(automations.EntityStateCondition).EntityID),
 		),
 		at,
+		time.UTC,
 	)
 	if err != nil {
 		t.Fatal(err)

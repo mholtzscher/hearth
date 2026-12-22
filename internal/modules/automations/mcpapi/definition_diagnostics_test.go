@@ -24,6 +24,7 @@ func TestDefinitionDiagnosticsLocateMCPArgumentsWithoutValues(t *testing.T) {
 	const leaf = `{"id":"gate","kind":"entity_state","entity_id":"ent_01890f47-7a6b-7c4d-8e9f-0123456789ab","value_pointer":"","operator":"gt","operand":true}`
 	const delay = `{"id":"wait","kind":"delay","duration_ms":1}`
 	for _, test := range []mcpDefinitionDiagnosticCase{
+		{"equal times", `{"id":"gate","kind":"date_time","time":{"start":"15:00","end":"15:00"}}`, delay, "/conditions/time/end", "invalid_condition", "", "gate", nil},
 		{"root", leaf, delay, "/conditions", "invalid_condition", "", "gate", nil},
 		{"nested", `{"id":"all","kind":"all","children":[` + leaf + `]}`, delay, "/conditions/children/0", "invalid_condition", "", "gate", nil},
 		{"Unicode syntax", "", `{"id":"branch","kind":"if","conditions":{"id":"syntax","kind":"expression","expr":"'私' + )"},"then":[` + delay + `]}`, "/steps/0/conditions/expr", "expression_type", "branch", "syntax", map[string]any{"start": float64(8), "end": float64(9)}},
@@ -75,6 +76,9 @@ func TestDefinitionShapeDiagnosticsReachMCPCallers(t *testing.T) {
 				"code": "unknown_kind", "path": "/definition/steps/0/kind", "allowed": stepKinds,
 			}},
 		},
+		{"invalid month in If", `{"id":"check","kind":"if","conditions":{"id":"gate","kind":"date_time","months":[13]},"then":[` + command + `}]}`, []any{map[string]any{
+			"code": "invalid_definition", "path": "/definition/steps/0/conditions/months/0",
+		}}},
 	} {
 		for _, tool := range []string{"create_automation", "replace_automation"} {
 			t.Run(test.name+"/"+tool, func(t *testing.T) {

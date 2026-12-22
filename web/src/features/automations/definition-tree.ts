@@ -144,6 +144,7 @@ export const describeAutomationCondition = (
         }
         break;
       }
+      case "date_time":
       case "entity_state":
       case "expression":
       case "trigger": {

@@ -37,15 +37,15 @@ func TestCoreMetadataPreconditionsAreNotInvalidInput(t *testing.T) {
 	ctx := t.Context()
 	for name, check := range map[string]func() error{
 		"Fact admission time": func() error {
-			_, e := repository.AdmitDeviceFact(ctx, fact, devices.EntityStateSnapshot{}, time.Time{}, at)
+			_, e := repository.AdmitDeviceFact(ctx, fact, devices.EntityStateSnapshot{}, time.Time{}, at, time.UTC)
 			return e
 		},
 		"Fact startup time": func() error {
-			_, e := repository.AdmitDeviceFact(ctx, fact, devices.EntityStateSnapshot{}, at, time.Time{})
+			_, e := repository.AdmitDeviceFact(ctx, fact, devices.EntityStateSnapshot{}, at, time.Time{}, time.UTC)
 			return e
 		},
 		"manual admission time": func() error {
-			_, e := repository.AdmitManualRun(ctx, automations.ManualRunInput{AutomationID: id}, devices.EntityStateSnapshot{}, time.Time{})
+			_, e := repository.AdmitManualRun(ctx, automations.ManualRunInput{AutomationID: id}, devices.EntityStateSnapshot{}, time.Time{}, time.UTC)
 			return e
 		},
 		"schedule activation time": func() error { return repository.InitializeScheduleWatermark(ctx, time.Time{}) },
@@ -60,11 +60,11 @@ func TestCoreMetadataPreconditionsAreNotInvalidInput(t *testing.T) {
 		},
 		"held selection time": func() error { _, e := repository.ListDueSequenceConditions(ctx, time.Time{}, 1); return e },
 		"held admission cutoff": func() error {
-			_, _, e := repository.AdmitDueSequences(ctx, devices.EntityStateSnapshot{}, time.Time{}, at, 1)
+			_, _, e := repository.AdmitDueSequences(ctx, devices.EntityStateSnapshot{}, time.Time{}, at, time.UTC, 1)
 			return e
 		},
 		"held evaluation time": func() error {
-			_, _, e := repository.AdmitDueSequences(ctx, devices.EntityStateSnapshot{}, at, time.Time{}, 1)
+			_, _, e := repository.AdmitDueSequences(ctx, devices.EntityStateSnapshot{}, at, time.Time{}, time.UTC, 1)
 			return e
 		},
 		"interruption time": func() error { return repository.InterruptRun(ctx, runID, time.Time{}) },
@@ -101,6 +101,7 @@ func TestCoreMetadataChecksPreserveInputValidation(t *testing.T) {
 		devices.EntityStateSnapshot{},
 		time.Time{},
 		time.Time{},
+		time.UTC,
 	); !errors.Is(
 		err,
 		automations.ErrInvalidDeviceFact,
@@ -109,12 +110,12 @@ func TestCoreMetadataChecksPreserveInputValidation(t *testing.T) {
 	}
 	for name, check := range map[string]func() error{
 		"manual identity": func() error {
-			_, e := repository.AdmitManualRun(ctx, automations.ManualRunInput{AutomationID: "bad"}, devices.EntityStateSnapshot{}, time.Time{})
+			_, e := repository.AdmitManualRun(ctx, automations.ManualRunInput{AutomationID: "bad"}, devices.EntityStateSnapshot{}, time.Time{}, time.UTC)
 			return e
 		},
 		"held selection limit": func() error { _, e := repository.ListDueSequenceConditions(ctx, time.Time{}, 0); return e },
 		"held admission limit": func() error {
-			_, _, e := repository.AdmitDueSequences(ctx, devices.EntityStateSnapshot{}, time.Time{}, time.Time{}, 0)
+			_, _, e := repository.AdmitDueSequences(ctx, devices.EntityStateSnapshot{}, time.Time{}, time.Time{}, time.UTC, 0)
 			return e
 		},
 		"retention limit":       func() error { _, e := repository.DeleteHistoryBefore(ctx, time.Time{}, 0); return e },

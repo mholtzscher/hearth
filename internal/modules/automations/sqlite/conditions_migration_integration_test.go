@@ -6,6 +6,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 )
@@ -193,6 +194,7 @@ func falseDecisionJSON(t *testing.T) string {
 		*conditions,
 		stateSnapshotWith(presentStateEntry(t, entityID, `{"level":90}`, admissionNow)),
 		admissionNow,
+		time.UTC,
 	)
 	if err != nil {
 		t.Fatal(err)

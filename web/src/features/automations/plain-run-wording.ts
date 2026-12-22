@@ -12,6 +12,7 @@ import type {
   AutomationTrigger,
 } from "../../api/types";
 import { sameZonedDay, zonedClock, zonedDateTime } from "../../lib/zoned-time";
+import { dateTimeReading } from "./date-time-wording";
 import { assertNever } from "./definition-tree";
 import {
   plainCondition,
@@ -432,6 +433,11 @@ export const readingsPhrase = (
   const conditions = conditionsById(root);
   const phrases: Phrase[] = [];
   for (const node of nodes) {
+    if (node.kind === "date_time") {
+      const result = node.result === "true" ? "matched" : "did not match";
+      phrases.push([`${dateTimeReading(node)} ${result}`]);
+      continue;
+    }
     const condition = conditions.get(node.id);
     if (node.kind !== "entity_state" || condition?.kind !== "entity_state") {
       continue;

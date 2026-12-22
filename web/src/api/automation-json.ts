@@ -1,11 +1,29 @@
-import { apiFetch } from "./client.ts";
-import type { Automation } from "./types.ts";
+import {
+  checkDateTimeEvidence,
+  dateTimeConditionSchema,
+  dateTimeEvidenceSchema,
+} from "./automation-date-time.ts";
+import { apiFetch, ReadFailure } from "./client.ts";
+import type {
+  Automation,
+  AutomationDateTimeCondition,
+  AutomationDateTimeEvidence,
+} from "./types.ts";
 
 // Parsed Automation objects are read-only here. Keep source out of their public
 // JSON shape and let it expire with the response. In particular, never serialize
 // parsed literal/evidence numbers: JavaScript may already have rounded them.
 const sources = new WeakMap<object, string>();
 const fieldSources = new WeakMap<object, Map<string, string>>();
+type DateTimeLeaves = Map<string, AutomationDateTimeCondition>;
+type BranchLeaves = Map<string, DateTimeLeaves>;
+const branchKey = (
+  kind: unknown,
+  step: unknown,
+  index: number,
+  branch?: unknown
+) => JSON.stringify([kind, step, index, branch]);
+
 interface Span {
   start: number;
   end: number;
@@ -351,10 +369,16 @@ export const parseAutomationResponse = <T>(text: string): T => {
     }
     saved.set(key, text.slice(location.start, location.end));
   };
-  const evaluation = (value: unknown, span: Span | undefined) => {
+  const evaluation = (
+    value: unknown,
+    span: Span | undefined,
+    leaves?: DateTimeLeaves,
+    decision: { first?: AutomationDateTimeEvidence } = {}
+  ) => {
     if (!object(value) || !span || !Array.isArray(value.nodes)) {
       return;
     }
+    const remaining = leaves && new Map(leaves);
     const nodes = members(text, span).get("nodes");
     if (!nodes) {
       return;
@@ -362,11 +386,33 @@ export const parseAutomationResponse = <T>(text: string): T => {
     for (const [index, location] of elements(text, nodes).entries()) {
       const node = Array.isArray(value.nodes) ? value.nodes[index] : undefined;
       if (object(node)) {
+        if (node.kind === "date_time") {
+          const reading = dateTimeEvidenceSchema.parse(node);
+          const leaf = remaining?.get(reading.id);
+          if (remaining && !leaf) {
+            throw new Error("Unexpected Automation date and time evidence.");
+          }
+          checkDateTimeEvidence(
+            value.evaluated_at,
+            reading,
+            leaf,
+            decision.first
+          );
+          decision.first ??= reading;
+          remaining?.delete(reading.id);
+        }
         saveValueField(node, members(text, location), "selected_value");
       }
     }
+    if (remaining?.size) {
+      throw new Error("Missing Automation date and time evidence.");
+    }
   };
-  const executionEvidence = (value: Record<string, unknown>, span: Span) => {
+  const executionEvidence = (
+    value: Record<string, unknown>,
+    span: Span,
+    branches?: BranchLeaves
+  ) => {
     const location = members(text, span).get("evidence");
     if (object(value.evidence) && value.evidence.value_failure !== undefined) {
       checkFailure(
@@ -398,11 +444,31 @@ export const parseAutomationResponse = <T>(text: string): T => {
     if (!evaluations) {
       return;
     }
+    const decision = {};
     for (const [index, itemSpan] of elements(text, evaluations).entries()) {
       const item = (value.evidence as Record<string, unknown>).evaluations;
       const entry = Array.isArray(item) ? item[index] : undefined;
       if (object(entry)) {
-        evaluation(entry.evaluation, members(text, itemSpan).get("evaluation"));
+        const key = branchKey(
+          value.kind,
+          value.step_id,
+          index,
+          entry.branch_id
+        );
+        const leaves = branches?.get(key);
+        if (branches && !leaves) {
+          throw new ReadFailure(
+            "invalid-response",
+            "Unknown Automation branch evaluation.",
+            { step_id: value.step_id, branch_id: entry.branch_id, index }
+          );
+        }
+        evaluation(
+          entry.evaluation,
+          members(text, itemSpan).get("evaluation"),
+          leaves,
+          decision
+        );
       }
     }
   };
@@ -422,7 +488,12 @@ export const parseAutomationResponse = <T>(text: string): T => {
       saveValueField(value[key], entries, name);
     }
   };
-  const condition = (value: unknown, location: Span | undefined, depth = 1) => {
+  const condition = (
+    value: unknown,
+    location: Span | undefined,
+    leaves: DateTimeLeaves = new Map(),
+    depth = 1
+  ): DateTimeLeaves | undefined => {
     if (!object(value) || !location) {
       return;
     }
@@ -430,11 +501,15 @@ export const parseAutomationResponse = <T>(text: string): T => {
       throw new Error("Automation exceeds source preservation bounds.");
     }
     const fields = members(text, location);
+    if (value.kind === "date_time") {
+      const leaf = dateTimeConditionSchema.parse(value);
+      leaves.set(leaf.id, leaf);
+    }
     if (value.kind === "entity_state") {
       saveValueField(value, fields, "operand");
     }
     if (value.kind === "not") {
-      condition(value.child, fields.get("child"), depth + 1);
+      condition(value.child, fields.get("child"), leaves, depth + 1);
     }
     if (
       (value.kind === "all" || value.kind === "any") &&
@@ -443,10 +518,16 @@ export const parseAutomationResponse = <T>(text: string): T => {
       const children = fields.get("children");
       if (children) {
         for (const [index, span] of elements(text, children).entries()) {
-          condition((value.children as unknown[])[index], span, depth + 1);
+          condition(
+            (value.children as unknown[])[index],
+            span,
+            leaves,
+            depth + 1
+          );
         }
       }
     }
+    return leaves;
   };
   const triggerOperands = (
     triggers: unknown,
@@ -489,6 +570,7 @@ export const parseAutomationResponse = <T>(text: string): T => {
     bindings(value, definitionFields, "variables");
     triggerOperands(value.triggers, definitionFields.get("triggers"));
     condition(value.conditions, definitionFields.get("conditions"));
+    const branchLeaves: BranchLeaves = new Map();
     let count = 0;
     const sequence = (
       steps: unknown,
@@ -524,7 +606,10 @@ export const parseAutomationResponse = <T>(text: string): T => {
         bindings(step, fields, "assignments");
         switch (step.kind) {
           case "if": {
-            condition(step.conditions, fields.get("conditions"));
+            const leaves = condition(step.conditions, fields.get("conditions"));
+            if (leaves) {
+              branchLeaves.set(branchKey(step.kind, step.id, 0), leaves);
+            }
             sequence(step.then, fields.get("then"), depth + 1);
             if (step.else !== undefined) {
               sequence(step.else, fields.get("else"), depth + 1);
@@ -546,7 +631,16 @@ export const parseAutomationResponse = <T>(text: string): T => {
                 throw new Error("Expected Automation branch object.");
               }
               const branchFields = members(text, branchSpans[branchIndex]);
-              condition(branch.conditions, branchFields.get("conditions"));
+              const leaves = condition(
+                branch.conditions,
+                branchFields.get("conditions")
+              );
+              if (leaves) {
+                branchLeaves.set(
+                  branchKey(step.kind, step.id, branchIndex, branch.id),
+                  leaves
+                );
+              }
               sequence(branch.steps, branchFields.get("steps"), depth + 1);
             }
             if (step.default !== undefined) {
@@ -561,6 +655,7 @@ export const parseAutomationResponse = <T>(text: string): T => {
       }
     };
     sequence(value.steps, definitionFields.get("steps"), 1);
+    return branchLeaves;
   };
   const saveCauseValues = (
     value: Record<string, unknown>,
@@ -587,16 +682,20 @@ export const parseAutomationResponse = <T>(text: string): T => {
     if (object(decision) && decisionSpan) {
       const parts = members(text, decisionSpan);
       saveField(decision, parts, "snapshot");
-      condition(decision.snapshot, parts.get("snapshot"));
-      evaluation(decision.evaluation, parts.get("evaluation"));
+      const leaves = condition(decision.snapshot, parts.get("snapshot"));
+      evaluation(decision.evaluation, parts.get("evaluation"), leaves);
     }
   };
-  const saveExecutions = (executions: unknown[], span: Span) => {
+  const saveExecutions = (
+    executions: unknown[],
+    span: Span,
+    branches?: BranchLeaves
+  ) => {
     const spans = elements(text, span);
     for (const [index, execution] of executions.entries()) {
       if (object(execution)) {
         save(execution, spans[index]);
-        executionEvidence(execution, spans[index]);
+        executionEvidence(execution, spans[index], branches);
       }
     }
   };
@@ -609,10 +708,14 @@ export const parseAutomationResponse = <T>(text: string): T => {
     saveCauseValues(value, fields);
     saveDecisionValues(value, fields);
     triggerOperands(value.matched_triggers, fields.get("matched_triggers"));
+    let branches: BranchLeaves | undefined;
     for (const key of ["definition", "snapshot"] as const) {
       const location = fields.get(key);
       if (object(value[key]) && location) {
-        definition(value[key], location);
+        const leaves = definition(value[key], location);
+        if (key === "snapshot") {
+          branches = leaves;
+        }
       }
     }
     const run = fields.get("run");
@@ -632,7 +735,7 @@ export const parseAutomationResponse = <T>(text: string): T => {
     }
     const executions = fields.get("executions");
     if (Array.isArray(value.executions) && executions) {
-      saveExecutions(value.executions, executions);
+      saveExecutions(value.executions, executions, branches);
     }
     const items = fields.get("items");
     if (Array.isArray(value.items) && items) {

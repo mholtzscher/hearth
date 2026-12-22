@@ -18,6 +18,7 @@ import {
 } from "../../components/collapsible";
 import { cn } from "../../lib/utils";
 import { ExpressionCode, JsonCode } from "./automation-code";
+import { dateTimeSummary } from "./date-time-wording";
 import { automationDurationText } from "./definition-tree";
 import { documentValue } from "./document";
 import type { AutomationDocument } from "./document";
@@ -109,6 +110,9 @@ export const ConditionText = ({
   path: JsonPath;
 }): ReactNode => {
   switch (condition.kind) {
+    case "date_time": {
+      return dateTimeSummary(condition);
+    }
     case "entity_state": {
       return (
         <>

@@ -58,6 +58,20 @@ func wireDefinition(t *testing.T, d automations.Definition) json.RawMessage {
 			m["expr"] = body.Value.Body.(automations.ExpressionValue).Source
 		case automations.TriggerCondition:
 			m["trigger_ids"] = body.TriggerIDs
+		case automations.DateTimeCondition:
+			for key, bounds := range map[string]*automations.DateTimeRange{
+				"time": body.Time, "date": body.Date, "annual": body.Annual,
+			} {
+				if bounds != nil {
+					m[key] = map[string]string{"start": bounds.Start, "end": bounds.End}
+				}
+			}
+			if body.Weekdays != nil {
+				m["weekdays"] = body.Weekdays
+			}
+			if body.Months != nil {
+				m["months"] = body.Months
+			}
 		case automations.EntityStateCondition:
 			m["entity_id"], m["value_pointer"], m["operator"], m["operand"] = c.Body.(automations.EntityStateCondition).EntityID, c.Body.(automations.EntityStateCondition).Pointer, c.Body.(automations.EntityStateCondition).Operator, c.Body.(automations.EntityStateCondition).Operand
 		case automations.AllCondition:
@@ -198,7 +212,14 @@ func TestBranchingWireAndStableLeafOrder(t *testing.T) {
 				Conditions: triggerPredicate("a"),
 				Steps:      []automations.Step{ifNode("inner", commandSequence(c, "nested", 1))},
 			},
-			{ID: "second", Conditions: triggerPredicate("a"), Steps: commandSequence(c, "alternative", 1)},
+			{
+				ID: "second",
+				Conditions: automations.Condition{ID: "evening", Body: automations.DateTimeCondition{
+					Time:   &automations.DateTimeRange{Start: "15:00", End: "21:00"},
+					Annual: &automations.DateTimeRange{Start: "12-01", End: "01-06"},
+				}},
+				Steps: commandSequence(c, "alternative", 1),
+			},
 		}, Default: commandSequence(c, "default", 1)}},
 	}
 	ifBody := d.Steps[0].Body.(automations.IfStep)
@@ -456,6 +477,7 @@ func TestTriggerConditionsRemainInvalidAtAdmissionBoundaries(t *testing.T) {
 		root,
 		devices.EntityStateSnapshot{},
 		time.Now(),
+		time.UTC,
 	); !errors.Is(
 		err,
 		automations.ErrInvalidAutomation,

@@ -30,6 +30,8 @@ type ConditionKind string
 const (
 	// ConditionEntityState compares one selected current-State value.
 	ConditionEntityState ConditionKind = "entity_state"
+	// ConditionDateTime matches household calendar and clock constraints.
+	ConditionDateTime ConditionKind = "date_time"
 	// ConditionTrigger matches recorded Trigger IDs, only in branch Conditions.
 	ConditionTrigger ConditionKind = "trigger"
 	// ConditionAll requires every child to be true.
@@ -72,6 +74,7 @@ type AnyCondition struct{ Children []Condition }
 type NotCondition struct{ Child Condition }
 
 func (EntityStateCondition) isConditionBody() {}
+func (DateTimeCondition) isConditionBody()    {}
 func (TriggerCondition) isConditionBody()     {}
 func (AllCondition) isConditionBody()         {}
 func (AnyCondition) isConditionBody()         {}

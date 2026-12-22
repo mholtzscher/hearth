@@ -676,7 +676,16 @@ func TestBranchExpressionGroupsAreEagerAndChooseIsFirstMatch(t *testing.T) {
 	values, _ := newRunValues(flowRun(definition))
 	step := definition.Steps[0]
 	roots, _ := branchRoots(step)
-	decision, err := evaluateBranch(step, roots, nil, nil, devices.EntityStateSnapshot{}, time.Now().UTC(), values)
+	decision, err := evaluateBranch(
+		step,
+		roots,
+		nil,
+		nil,
+		devices.EntityStateSnapshot{},
+		time.Now().UTC(),
+		time.UTC,
+		values,
+	)
 	if err == nil || decision.Outcome() != BranchError || *decision.FailureCode() != "expression_type" {
 		t.Fatalf("group short-circuited: %#v %v", decision, err)
 	}
@@ -695,7 +704,16 @@ func TestBranchExpressionGroupsAreEagerAndChooseIsFirstMatch(t *testing.T) {
 	}}}})
 	step = definition.Steps[0]
 	roots, _ = branchRoots(step)
-	decision, err = evaluateBranch(step, roots, nil, nil, devices.EntityStateSnapshot{}, time.Now().UTC(), values)
+	decision, err = evaluateBranch(
+		step,
+		roots,
+		nil,
+		nil,
+		devices.EntityStateSnapshot{},
+		time.Now().UTC(),
+		time.UTC,
+		values,
+	)
 	if err != nil || decision.Outcome() != BranchChosen ||
 		len(decision.Body.(ChooseDecision).Result.(ChooseSelected).Evaluations) != 2 {
 		t.Fatalf("Choose = %#v %v", decision, err)

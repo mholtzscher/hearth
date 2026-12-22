@@ -220,7 +220,7 @@ func TestEnabledCacheRoutesDeviceFacts(t *testing.T) {
 		t.Helper()
 		fact := cacheFact(entity)
 		at := fact.EmittedAt
-		result, err := repo.AdmitDeviceFact(t.Context(), fact, cacheState(), at, at.Add(-time.Hour))
+		result, err := repo.AdmitDeviceFact(t.Context(), fact, cacheState(), at, at.Add(-time.Hour), time.UTC)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -257,7 +257,7 @@ func TestEnabledCacheRoutesEntityEventsInOrder(t *testing.T) {
 		FactID: cacheFact(1).FactID, EventID: "evt_01980000-0000-7000-8000-000000000001",
 		EntityID: cacheEntity(1), Name: "pressed", EmittedAt: at,
 	}
-	got, err := repo.AdmitDeviceFact(t.Context(), fact, cacheState(), at, at)
+	got, err := repo.AdmitDeviceFact(t.Context(), fact, cacheState(), at, at, time.UTC)
 	runs := got.StartedRuns
 	if err != nil || len(runs) != 2 || runs[0].AutomationID >= runs[1].AutomationID {
 		t.Fatalf("event runs = %v, %v", runs, err)
@@ -346,7 +346,7 @@ func benchmarkCachedAdmission(b *testing.B, entity, runs int) {
 	snapshot := cacheState()
 	b.ReportAllocs()
 	for b.Loop() {
-		got, err := repo.AdmitDeviceFact(ctx, fact, snapshot, at, at)
+		got, err := repo.AdmitDeviceFact(ctx, fact, snapshot, at, at, time.UTC)
 		if err != nil || len(got.StartedRuns) != runs {
 			b.Fatalf("runs = %d, error = %v", len(got.StartedRuns), err)
 		}
@@ -373,7 +373,7 @@ func TestEnabledCacheReadsProgressOncePerRecord(t *testing.T) {
 	fact := cacheFact(2)
 	ctx := t.Context()
 	startup := fact.EmittedAt.Add(-time.Hour)
-	if _, err := repo.AdmitDeviceFact(ctx, fact, cacheState(), fact.EmittedAt, startup); err != nil {
+	if _, err := repo.AdmitDeviceFact(ctx, fact, cacheState(), fact.EmittedAt, startup, time.UTC); err != nil {
 		t.Fatal(err)
 	}
 	if got := store.progressReads.Load(); got != 1 {

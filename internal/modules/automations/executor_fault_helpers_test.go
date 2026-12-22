@@ -28,12 +28,16 @@ type executorFaultRepository struct {
 var errExecutorWrite = errors.New("sensitive injected database error")
 
 func (repo *executorFaultRepository) AdmitManualRun(
-	ctx context.Context, input automations.ManualRunInput, snapshot devices.EntityStateSnapshot, at time.Time,
+	ctx context.Context,
+	input automations.ManualRunInput,
+	snapshot devices.EntityStateSnapshot,
+	at time.Time,
+	location *time.Location,
 ) (automations.ManualAdmissionResult, error) {
 	if input.AutomationID == repo.target && repo.boundary == "admission" {
 		return nil, errExecutorWrite
 	}
-	result, err := repo.Repository.AdmitManualRun(ctx, input, snapshot, at)
+	result, err := repo.Repository.AdmitManualRun(ctx, input, snapshot, at, location)
 	if err == nil && input.AutomationID == repo.target {
 		repo.runID.Store(runEntry(result).ID)
 	}

@@ -203,6 +203,7 @@ func TestNotificationCrashRecoveryNeverResends(t *testing.T) {
 				automations.ManualRunInput{AutomationID: record.ID},
 				devices.EntityStateSnapshot{},
 				runtimeTestNow,
+				time.UTC,
 			)
 			if err != nil {
 				t.Fatal(err)

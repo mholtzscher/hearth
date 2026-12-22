@@ -48,6 +48,7 @@ func TestAutomationHTTPStoredCorruptionIsInternal(t *testing.T) {
 				automations.ManualRunInput{AutomationID: record.ID},
 				devices.EntityStateSnapshot{},
 				time.Now().UTC(),
+				time.UTC,
 			)
 			if err != nil {
 				t.Fatal(err)

@@ -36,12 +36,13 @@ func (repo *changingSubAutomationAdmission) AdmitSubAutomationRun(
 	input automations.SubAutomationStepInput,
 	snapshot devices.EntityStateSnapshot,
 	at time.Time,
+	location *time.Location,
 ) (*automations.Run, error) {
 	first := repo.attempts.Add(1) == 1
 	var run *automations.Run
 	err := repo.change(ctx)
 	if err == nil {
-		run, err = repo.Repository.AdmitSubAutomationRun(ctx, input, snapshot, at)
+		run, err = repo.Repository.AdmitSubAutomationRun(ctx, input, snapshot, at, location)
 	}
 	if first {
 		repo.result <- err
@@ -54,8 +55,9 @@ func (repo *subAutomationAdmissionObserver) AdmitSubAutomationRun(
 	input automations.SubAutomationStepInput,
 	snapshot devices.EntityStateSnapshot,
 	at time.Time,
+	location *time.Location,
 ) (*automations.Run, error) {
-	run, err := repo.Repository.AdmitSubAutomationRun(ctx, input, snapshot, at)
+	run, err := repo.Repository.AdmitSubAutomationRun(ctx, input, snapshot, at, location)
 	if err == nil && run == nil {
 		close(repo.rejected)
 	}

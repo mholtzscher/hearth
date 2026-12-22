@@ -89,6 +89,71 @@ const definition = (operand: string) =>
 describe("Condition editor", () => {
   afterEach(cleanup);
 
+  it("edits nested calendar filters and keeps invalid bounds out of the document", () => {
+    render(
+      <Harness
+        source={`{
+          "name":"Night","enabled":false,"triggers":[],
+          "conditions":{"id":"group","kind":"not","child":{
+            "id":"night","kind":"date_time",
+            "time":{"start":"22:00","end":"06:00"},
+            "date":{"start":"2026-01-01","end":"2026-01-06"}
+          }},
+          "steps":[{"id":"wait","kind":"delay","duration_ms":1}]
+        }`}
+      />
+    );
+    const original = source();
+    const editor = within(screen.getByRole("region", { name: "Only if" }));
+    const change = (name: string, value: string) =>
+      fireEvent.change(editor.getByLabelText(name), { target: { value } });
+    change("End time", "22:00");
+    change("Start date", "2026-01-07");
+    expect(screen.getAllByRole("alert")).toHaveLength(2);
+    expect(source()).toBe(original);
+    change("End time", "05:00");
+    change("End date", "2026-01-07");
+    const toggle = (name: string) =>
+      fireEvent.click(editor.getByRole("checkbox", { name }));
+    toggle("Date range");
+    const withoutDates = source();
+    toggle("Date range");
+    change("Start date", "2026-01-07");
+    expect(source()).toBe(withoutDates);
+    toggle("Date range");
+
+    toggle("Date range");
+    change("Start date", "2026-01-07");
+    change("End date", "2026-01-07");
+    toggle("Annual range");
+    change("Start month and day", "02-29");
+    toggle("Weekdays");
+    toggle("Months");
+    toggle("Feb");
+    toggle("Jan");
+    expect(
+      readAutomationDocument(source()).definition.conditions
+    ).toMatchObject({
+      child: {
+        time: { start: "22:00", end: "05:00" },
+        date: { start: "2026-01-07", end: "2026-01-07" },
+        annual: { start: "02-29", end: "12-31" },
+        weekdays: ["mon", "tue", "wed", "thu", "fri"],
+        months: [2],
+      },
+    });
+    for (const name of ["Time", "Date range", "Annual range", "Weekdays"]) {
+      toggle(name);
+    }
+    expect(
+      readAutomationDocument(source()).definition.conditions
+    ).toStrictEqual({
+      id: "group",
+      kind: "not",
+      child: { id: "night", kind: "date_time", months: [2] },
+    });
+  });
+
   it("lists sequence devices in order under one trigger choice", () => {
     const stages = ["ent_light", "ent_desk", "ent_light"].map((id) => ({
       entity_id: id,

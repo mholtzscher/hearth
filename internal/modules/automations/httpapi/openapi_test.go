@@ -194,3 +194,20 @@ func TestOpenAPIAdvertisesIndependentObservationComparisonLimits(t *testing.T) {
 	}
 	t.Fatal("missing observation Trigger branch")
 }
+
+func TestOpenAPIDateTimeConditions(t *testing.T) {
+	t.Parallel()
+	document := restJSON(t, newHTTPScenario(t, nil).router, "/openapi.json")
+	for _, union := range []string{"condition", "branchCondition"} {
+		const root = "https://hearth.invalid/openapi#/components/schemas/AutomationDefinition/$defs/"
+		schema := compilePublishedSchema(t, document, root+union)
+		leaf := exactJSONObject(t, `{"id":"season","kind":"date_time","annual":{"start":"12-01","end":"01-06"}}`)
+		if err := schema.Validate(leaf); err != nil {
+			t.Fatalf("%s rejects season: %v", union, err)
+		}
+		delete(leaf, "annual")
+		if schema.Validate(leaf) == nil {
+			t.Fatalf("%s accepted a date_time Condition without constraints", union)
+		}
+	}
+}

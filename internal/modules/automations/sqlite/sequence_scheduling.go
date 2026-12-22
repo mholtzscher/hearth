@@ -55,6 +55,7 @@ func (repo *AutomationRepository) AdmitDueSequences(
 	snapshot devices.EntityStateSnapshot,
 	dueCutoff time.Time,
 	evaluatedAt time.Time,
+	location *time.Location,
 	limit int,
 ) (automations.AdmissionResult, int, error) {
 	if limit < 1 {
@@ -84,6 +85,7 @@ func (repo *AutomationRepository) AdmitDueSequences(
 				candidate,
 				snapshot,
 				evaluatedAt.UTC(),
+				location,
 				&result,
 			); err != nil {
 				return err

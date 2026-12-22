@@ -5,6 +5,7 @@ package sqlite_test
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
@@ -87,13 +88,13 @@ func TestSingleStageEvaluatesFreshSnapshotWithoutMovingDueCutoff(t *testing.T) {
 	f.now = evaluated
 	snapshot := stateSnapshotWith(presentStateEntry(t, guard, "true", evaluated))
 	ctx := t.Context()
-	result, count, err := f.repo.AdmitDueSequences(ctx, snapshot, sequenceTime(9), evaluated, 1)
+	result, count, err := f.repo.AdmitDueSequences(ctx, snapshot, sequenceTime(9), evaluated, time.UTC, 1)
 	if err != nil || count != 0 || result.Outcome.MatchedAutomations != 0 ||
 		len(result.StartedRuns) != 0 || len(result.Skips) != 0 {
 		t.Fatalf("early cutoff: %d, %+v, %v", count, result.Outcome, err)
 	}
 	f.status(t, 1, &due, nil)
-	result, count, err = f.repo.AdmitDueSequences(ctx, snapshot, due, evaluated, 1)
+	result, count, err = f.repo.AdmitDueSequences(ctx, snapshot, due, evaluated, time.UTC, 1)
 	if err != nil || count != 1 || result.Outcome.MatchedAutomations != 1 ||
 		len(result.StartedRuns) != 1 || len(result.Skips) != 0 {
 		t.Fatalf("fresh snapshot: %d, %+v, %v", count, result.Outcome, err)

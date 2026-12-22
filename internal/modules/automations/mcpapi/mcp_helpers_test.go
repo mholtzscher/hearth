@@ -320,13 +320,20 @@ func assertConditionInputConstraints(t *testing.T, name string, definition map[s
 	if ref, _ := conditions["$ref"].(string); !strings.HasSuffix(ref, "/$defs/condition") {
 		t.Fatalf("%s conditions schema = %#v, want a $ref to the canonical condition", name, conditions)
 	}
-	condition := schemaObject(
-		t, name+" condition definition",
-		schemaObject(t, name+" definition $defs", definition["$defs"])["condition"],
-	)
-	branches := schemaArray(t, name+" condition oneOf", condition["oneOf"])
-	if len(branches) != 4 {
-		t.Fatalf("%s condition oneOf has %d branches, want the four canonical kinds", name, len(branches))
+	defs := schemaObject(t, name+" definition $defs", definition["$defs"])
+	for union, count := range map[string]int{"condition": 5, "branchCondition": 7} {
+		condition := schemaObject(t, name+" "+union, defs[union])
+		branches := schemaArray(t, name+" "+union+" oneOf", condition["oneOf"])
+		found := false
+		for _, branch := range branches {
+			ref, _ := schemaObject(t, name+" alternative", branch)["$ref"].(string)
+			if strings.HasSuffix(ref, "/$defs/dateTimeCondition") {
+				found = true
+			}
+		}
+		if len(branches) != count || !found {
+			t.Fatalf("%s %s: want %d alternatives including date_time, got %v", name, union, count, branches)
+		}
 	}
 }
 

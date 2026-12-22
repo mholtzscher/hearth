@@ -5,6 +5,7 @@ package sqlite_test
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 )
@@ -20,7 +21,14 @@ func TestGetHistoryEntryKeepsInvalidStoredFactCausePrivate(t *testing.T) {
 	}
 	trigger := definition.Triggers[0].Body.(automations.ObservationTrigger)
 	fact := observationFactFor(t, trigger.EntityID, admissionNow)
-	result, err := repository.AdmitDeviceFact(t.Context(), fact, stateSnapshotWith(), admissionNow, admissionNow)
+	result, err := repository.AdmitDeviceFact(
+		t.Context(),
+		fact,
+		stateSnapshotWith(),
+		admissionNow,
+		admissionNow,
+		time.UTC,
+	)
 	if err != nil || len(result.StartedRuns) != 1 {
 		t.Fatalf("admit Fact: outcome=%#v err=%v, want one Run", result.Outcome, err)
 	}

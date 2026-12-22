@@ -37,7 +37,7 @@ func TestSequenceExpiryWinsAndReadOnlyStatusProjectsReset(t *testing.T) {
 				f.tick(t, expiry, 0, 0)
 			case "late evaluation":
 				result, processed, err := f.repo.AdmitDueSequences(t.Context(), stateSnapshotWith(),
-					sequenceTime(120), expiry.Add(time.Second), 1)
+					sequenceTime(120), expiry.Add(time.Second), time.UTC, 1)
 				if err != nil || processed != 1 || result.Outcome.MatchedAutomations != 0 {
 					t.Fatalf("late evaluation: %+v, %d, %v", result.Outcome, processed, err)
 				}
@@ -101,7 +101,7 @@ func TestSequenceFinalDecisionRollsBackWithRearming(t *testing.T) {
 	due := sequenceTime(76)
 	mustExec(t, f.db, `CREATE TRIGGER abort_reset BEFORE UPDATE ON automation_sequences
 		WHEN NEW.rearming = 1 BEGIN SELECT RAISE(ABORT, 'reset fault'); END`)
-	result, processed, err := f.repo.AdmitDueSequences(t.Context(), stateSnapshotWith(), due, due, 10)
+	result, processed, err := f.repo.AdmitDueSequences(t.Context(), stateSnapshotWith(), due, due, time.UTC, 10)
 	if err == nil || processed != 0 || result.Outcome.MatchedAutomations != 0 || len(result.StartedRuns) != 0 {
 		t.Fatalf("failed reset: %+v, %d, %v", result.Outcome, processed, err)
 	}
@@ -133,7 +133,7 @@ func requireFinalStageSnapshot(t *testing.T, f *sequenceFixture, entity devices.
 	if err != nil || len(roots) != 1 || roots[0].ID != "guard" {
 		t.Fatalf("final stage Conditions: %+v, %v", roots, err)
 	}
-	result, _, err := f.repo.AdmitDueSequences(t.Context(), stateSnapshotWith(), due, due, 1)
+	result, _, err := f.repo.AdmitDueSequences(t.Context(), stateSnapshotWith(), due, due, time.UTC, 1)
 	if !errors.Is(err, automations.ErrConditionSnapshotRequired) || result.Outcome.MatchedAutomations != 0 {
 		t.Fatalf("missing coverage: %+v, %v", result.Outcome, err)
 	}
@@ -156,7 +156,7 @@ func TestSequenceFinalStageRequiresConditionCoverageAndRetainsSkip(t *testing.T)
 			if reason == automations.SkipConditionsFalse {
 				snapshot = stateSnapshotWith(presentStateEntry(t, guard, "false", due))
 			}
-			result, count, err := f.repo.AdmitDueSequences(t.Context(), snapshot, due, due, 1)
+			result, count, err := f.repo.AdmitDueSequences(t.Context(), snapshot, due, due, time.UTC, 1)
 			if err != nil || count != 1 || result.Outcome.MatchedAutomations != 1 ||
 				len(result.Skips) != 1 || result.Skips[0].Reason != reason {
 				t.Fatalf("final decision: %+v, %d, %v", result.Skips, count, err)
@@ -244,7 +244,7 @@ func TestSequenceLengthsShareOrderedBatchLimit(t *testing.T) {
 	}
 	f.report(t, entity, sequenceTime(0), "true")
 	at := sequenceTime(15)
-	result, count, err := f.repo.AdmitDueSequences(t.Context(), stateSnapshotWith(), at, at, 1)
+	result, count, err := f.repo.AdmitDueSequences(t.Context(), stateSnapshotWith(), at, at, time.UTC, 1)
 	if err != nil || count != 1 || result.Outcome.MatchedAutomations != 1 || len(result.StartedRuns) != 1 ||
 		result.StartedRuns[0].MatchedTriggerIDs[0] != "short" {
 		t.Fatalf("first batch: %+v, %d, %v", result.Outcome, count, err)

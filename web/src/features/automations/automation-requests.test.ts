@@ -42,6 +42,53 @@ describe("Automation requests", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps recorded date and time evidence on manual Runs and Skips", async () => {
+    const snapshot = {
+      id: "night",
+      kind: "date_time" as const,
+      time: { start: "22:00", end: "04:05" },
+    };
+    const decision = (minute: string, result: "true" | "false") => ({
+      mode: "evaluated" as const,
+      bypass_requested: false as const,
+      snapshot,
+      evaluation: {
+        evaluated_at: `2026-02-01T10:${minute}:00Z`,
+        result,
+        nodes: [
+          {
+            id: snapshot.id,
+            kind: snapshot.kind,
+            result,
+            local_time: `2026-02-01T04:${minute}`,
+            timezone: "America/Chicago",
+            offset_seconds: -21_600,
+          },
+        ],
+      },
+    });
+    const run = runFixture({
+      snapshot: { ...automationFixture().definition, conditions: snapshot },
+      condition_decision: decision("00", "true"),
+    });
+    const entry = {
+      kind: "skip",
+      skip: skipFixture({
+        reason: "conditions_false",
+        condition_decision: decision("05", "false"),
+      }),
+    };
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json(run))
+      .mockResolvedValueOnce(Response.json(entry));
+    await expect(startManualRun(AUTOMATION_ID)).resolves.toStrictEqual(run);
+    const { result } = renderHook(
+      () => useAutomationHistoryEntry(AUTOMATION_ID, SKIP_ID),
+      { wrapper: HearthQueryProvider }
+    );
+    await waitFor(() => expect(result.current.data).toStrictEqual(entry));
+  });
+
   it.each([1, 2])(
     "reads %i confirmations and resolves Skip Entities",
     async (count) => {

@@ -49,6 +49,8 @@ func (condition Condition) Kind() ConditionKind {
 		return ConditionExpression
 	case EntityStateCondition:
 		return ConditionEntityState
+	case DateTimeCondition:
+		return ConditionDateTime
 	case TriggerCondition:
 		return ConditionTrigger
 	case AllCondition:

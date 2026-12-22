@@ -83,5 +83,7 @@ func (service *Service) admitManualRun(
 			return nil, err
 		}
 	}
-	return service.repository.AdmitManualRun(admissionContext, input, snapshot, service.dependencies.Now())
+	return service.repository.AdmitManualRun(
+		admissionContext, input, snapshot, service.dependencies.Now().UTC(), service.dependencies.HouseholdLocation,
+	)
 }

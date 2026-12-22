@@ -42,7 +42,7 @@ type Repository interface {
 	// supplied snapshot must cover every Entity the transaction's current eligible
 	// Conditions require.
 	AdmitDeviceFact(
-		context.Context, DeviceFact, devices.EntityStateSnapshot, time.Time, time.Time,
+		context.Context, DeviceFact, devices.EntityStateSnapshot, time.Time, time.Time, *time.Location,
 	) (AdmissionResult, error)
 	// ListDueSequenceConditions returns Conditions for unexpired final stages among the first limit due sequences.
 	ListDueSequenceConditions(context.Context, time.Time, int) ([]Condition, error)
@@ -52,16 +52,19 @@ type Repository interface {
 		devices.EntityStateSnapshot,
 		time.Time,
 		time.Time,
+		*time.Location,
 		int,
 	) (AdmissionResult, int, error)
 	// AdmitManualRun starts one Run, or commits one Condition Skip, from the
 	// current definition snapshot even when the Automation is disabled.
 	AdmitManualRun(
-		context.Context, ManualRunInput, devices.EntityStateSnapshot, time.Time,
+		context.Context, ManualRunInput, devices.EntityStateSnapshot, time.Time, *time.Location,
 	) (ManualAdmissionResult, error)
 	// AdmitSubAutomationRun atomically links an admitted child or commits a rejection.
 	// A nil child with no error means the rejection already failed the parent.
-	AdmitSubAutomationRun(context.Context, SubAutomationStepInput, devices.EntityStateSnapshot, time.Time) (*Run, error)
+	AdmitSubAutomationRun(
+		context.Context, SubAutomationStepInput, devices.EntityStateSnapshot, time.Time, *time.Location,
+	) (*Run, error)
 	// CompleteSubAutomationStep verifies the linked child's durable outcome before completing the Step.
 	CompleteSubAutomationStep(context.Context, SubAutomationStepInput, time.Time) (SubAutomationExecutionDetails, error)
 	// RecordRunValueInitialization commits initialization or its failure before any Step.

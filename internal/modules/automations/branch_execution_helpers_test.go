@@ -134,8 +134,9 @@ func (repository malformedRunRepository) AdmitManualRun(
 	input automations.ManualRunInput,
 	snapshot devices.EntityStateSnapshot,
 	at time.Time,
+	location *time.Location,
 ) (automations.ManualAdmissionResult, error) {
-	result, err := repository.Repository.AdmitManualRun(ctx, input, snapshot, at)
+	result, err := repository.Repository.AdmitManualRun(ctx, input, snapshot, at, location)
 	if err == nil && runEntry(result) != nil {
 		repository.malform(&runEntry(result).Snapshot.Steps[0])
 	}

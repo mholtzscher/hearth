@@ -14,6 +14,7 @@ import { stateField, resolveQuantity } from "../views/bindings/state-fields";
 import { stateWords } from "../views/bindings/words";
 import { playbackWords } from "../views/cards/media-player/words";
 import { activityWords, modeWords } from "../views/cards/thermostat/words";
+import { dateTimeSummary } from "./date-time-wording";
 import { automationDurationText } from "./definition-tree";
 import { getOperationParametersSchema } from "./operation-parameters";
 import { readingsFor } from "./reading-values";
@@ -737,6 +738,24 @@ const stateDescription = (
   ],
 });
 
+const negatedStateDescription = (
+  facts: PlainFacts,
+  inner: AutomationBranchCondition
+): Description | undefined => {
+  if (inner.kind !== "entity_state" || inner.max_age_seconds !== undefined) {
+    return undefined;
+  }
+  const entity = facts.entity(inner.entity_id);
+  const predicate = entity && comparisonPredicate(entity, inner);
+  if (!predicate) {
+    return undefined;
+  }
+  return stateDescription(inner.entity_id, {
+    ...predicate,
+    negated: !predicate.negated,
+  });
+};
+
 const expressionDescription = (expression: string): Description => ({
   phrase: [{ expression }],
   code: true,
@@ -805,6 +824,9 @@ export const describeCondition = (
             detail: [...criteria(entity, [condition]), age],
           };
     }
+    case "date_time": {
+      return { phrase: [dateTimeSummary(condition)] };
+    }
     case "expression": {
       return expressionDescription(condition.expr);
     }
@@ -850,18 +872,9 @@ export const describeCondition = (
           phrase: ["none of these: ", ...joinPhrases(children, ["; "])],
         };
       }
-      if (
-        inner.kind === "entity_state" &&
-        inner.max_age_seconds === undefined
-      ) {
-        const entity = facts.entity(inner.entity_id);
-        const predicate = entity && comparisonPredicate(entity, inner);
-        if (predicate) {
-          return stateDescription(inner.entity_id, {
-            ...predicate,
-            negated: !predicate.negated,
-          });
-        }
+      const negated = negatedStateDescription(facts, inner);
+      if (negated) {
+        return negated;
       }
       return { phrase: ["not ", ...child(inner, [...path, "child"])] };
     }

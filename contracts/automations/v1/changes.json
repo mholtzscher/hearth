@@ -1,5 +1,29 @@
 [
   {
+    "name": "Set seasonal evening admission",
+    "base": {"name":"Evening","enabled":false,"triggers":[{"id":"daily","kind":"cron","expression":"0 12 * * *"}],"steps":[{"id":"wait","kind":"delay","duration_ms":10}]},
+    "changes": [
+      {"op":"set","target":"automation","pointer":"/conditions","value":{"id":"evening","kind":"date_time","time":{"start":"15:00","end":"21:00"},"annual":{"start":"12-01","end":"01-06"}}}
+    ],
+    "expect": {"definition":{"name":"Evening","enabled":false,"triggers":[{"id":"daily","kind":"cron","expression":"0 12 * * *"}],"steps":[{"id":"wait","kind":"delay","duration_ms":10}],"conditions":{"id":"evening","kind":"date_time","time":{"start":"15:00","end":"21:00"},"annual":{"start":"12-01","end":"01-06"}}}}
+  },
+  {
+    "name": "Guard daily or evening If by season",
+    "base": {"name":"Evening","enabled":false,"triggers":[{"id":"daily","kind":"cron","expression":"0 12 * * *"}],"steps":[{"id":"check","kind":"if","conditions":{"id":"daily-or-evening","kind":"any","children":[{"id":"daily-match","kind":"trigger","trigger_ids":["daily"]},{"id":"evening","kind":"date_time","time":{"start":"15:00","end":"21:00"}}]},"then":[{"id":"wait","kind":"delay","duration_ms":10}]}]},
+    "changes": [
+      {"op":"set","target":"step:check","pointer":"/conditions","value":{"id":"guard","kind":"all","children":[{"id":"season","kind":"date_time","annual":{"start":"12-01","end":"01-06"}},{"id":"daily-or-evening","kind":"any","children":[{"id":"daily-match","kind":"trigger","trigger_ids":["daily"]},{"id":"evening","kind":"date_time","time":{"start":"15:00","end":"21:00"}}]}]}}
+    ],
+    "expect": {"definition":{"name":"Evening","enabled":false,"triggers":[{"id":"daily","kind":"cron","expression":"0 12 * * *"}],"steps":[{"id":"check","kind":"if","conditions":{"id":"guard","kind":"all","children":[{"id":"season","kind":"date_time","annual":{"start":"12-01","end":"01-06"}},{"id":"daily-or-evening","kind":"any","children":[{"id":"daily-match","kind":"trigger","trigger_ids":["daily"]},{"id":"evening","kind":"date_time","time":{"start":"15:00","end":"21:00"}}]}]},"then":[{"id":"wait","kind":"delay","duration_ms":10}]}]}}
+  },
+  {
+    "name": "Reject duplicate weekdays",
+    "base": {"name":"Evening","enabled":false,"triggers":[{"id":"daily","kind":"cron","expression":"0 12 * * *"}],"steps":[{"id":"wait","kind":"delay","duration_ms":10}]},
+    "changes": [
+      {"op":"set","target":"automation","pointer":"/conditions","value":{"id":"evening","kind":"date_time","time":{"start":"15:00","end":"21:00"},"weekdays":["mon","mon"]}}
+    ],
+    "expect": {"error":{"change":0,"code":"invalid_definition"}}
+  },
+  {
     "name": "Keep empty arrays in Step-shaped variable data",
     "base": {"name":"Wait","enabled":false,"triggers":[],"steps":[{"id":"a","kind":"delay","duration_ms":10}],"variables":{"data":{"kind":"if","else":[1]}}},
     "changes": [

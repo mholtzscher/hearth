@@ -27,7 +27,7 @@ func (repo *elapsedDelayRepository) GetAutomation(
 }
 
 func (repo *elapsedDelayRepository) AdmitManualRun(
-	_ context.Context, _ automations.ManualRunInput, _ devices.EntityStateSnapshot, at time.Time,
+	_ context.Context, _ automations.ManualRunInput, _ devices.EntityStateSnapshot, at time.Time, _ *time.Location,
 ) (automations.ManualAdmissionResult, error) {
 	return automations.NewRunSnapshot(repo.record, "arn_01980000-0000-7000-8000-000000000001",
 		automations.ManualCause{}, nil, automations.NotConfiguredDecision(), at), nil

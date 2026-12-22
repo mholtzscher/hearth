@@ -22,6 +22,7 @@ func EvaluateConditions(
 	root Condition,
 	snapshot devices.EntityStateSnapshot,
 	evaluatedAt time.Time,
+	location *time.Location,
 ) (ConditionEvaluation, error) {
 	required, err := RequiredConditionEntityIDs(root)
 	if err != nil {
@@ -32,7 +33,7 @@ func EvaluateConditions(
 			return ConditionEvaluation{}, &ConditionSnapshotRequiredError{RequiredEntityIDs: required}
 		}
 	}
-	return evaluateCoveredConditions(root, snapshot, evaluatedAt, nil, nil)
+	return evaluateCoveredConditions(root, snapshot, evaluatedAt, location, nil, nil)
 }
 
 // evaluateCoveredConditions consumes a structurally validated root, a snapshot
@@ -43,12 +44,13 @@ func evaluateCoveredConditions(
 	root Condition,
 	snapshot devices.EntityStateSnapshot,
 	evaluatedAt time.Time,
+	location *time.Location,
 	matchedTriggerIDs []TriggerID,
 	values *runValues,
 ) (ConditionEvaluation, error) {
 	decisionAt := evaluatedAt.UTC()
 	nodes := make([]ConditionNodeResult, 0)
-	result, err := evaluateConditionNode(&root, snapshot, decisionAt, &nodes, matchedTriggerIDs, values)
+	result, err := evaluateConditionNode(&root, snapshot, decisionAt, location, &nodes, matchedTriggerIDs, values)
 	if err != nil {
 		return ConditionEvaluation{}, err
 	}
@@ -56,18 +58,33 @@ func evaluateCoveredConditions(
 }
 
 // evaluateConditionNode evaluates one node, appending a result for every
-// State or Trigger leaf in pre-order, and returns the node's three-valued result.
+// leaf in pre-order, and returns the node's three-valued result.
 // Group and not results are derivable from their children, so only leaves are
 // recorded as evidence.
 func evaluateConditionNode(
 	node *Condition,
 	snapshot devices.EntityStateSnapshot,
 	evaluatedAt time.Time,
+	location *time.Location,
 	nodes *[]ConditionNodeResult,
 	matchedTriggerIDs []TriggerID,
 	values *runValues,
 ) (ConditionResult, error) {
 	switch body := node.Body.(type) {
+	case DateTimeCondition:
+		if location == nil {
+			return "", invalid("date_time Condition requires a household location")
+		}
+		local := evaluatedAt.In(location)
+		_, offset := local.Zone()
+		evidence := DateTimeEvidence{
+			LocalTime:     local.Format(localMinuteLayout),
+			Timezone:      location.String(),
+			OffsetSeconds: offset,
+			Matched:       body.matches(local),
+		}
+		*nodes = append(*nodes, ConditionNodeResult{ID: node.ID, Evidence: evidence})
+		return conditionResultFromMatch(evidence.Matched), nil
 	case ExpressionCondition:
 		if values == nil {
 			return "", invalid("expression Condition requires Run values")
@@ -109,6 +126,7 @@ func evaluateConditionNode(
 			ConditionAll,
 			snapshot,
 			evaluatedAt,
+			location,
 			nodes,
 			matchedTriggerIDs,
 			values,
@@ -119,12 +137,15 @@ func evaluateConditionNode(
 			ConditionAny,
 			snapshot,
 			evaluatedAt,
+			location,
 			nodes,
 			matchedTriggerIDs,
 			values,
 		)
 	case NotCondition:
-		child, err := evaluateConditionNode(&body.Child, snapshot, evaluatedAt, nodes, matchedTriggerIDs, values)
+		child, err := evaluateConditionNode(
+			&body.Child, snapshot, evaluatedAt, location, nodes, matchedTriggerIDs, values,
+		)
 		if err != nil {
 			return "", err
 		}
@@ -322,13 +343,16 @@ func evaluateConditionChildren(
 	kind ConditionKind,
 	snapshot devices.EntityStateSnapshot,
 	evaluatedAt time.Time,
+	location *time.Location,
 	nodes *[]ConditionNodeResult,
 	matched []TriggerID,
 	values *runValues,
 ) (ConditionResult, error) {
 	results := make([]ConditionResult, 0, len(children))
 	for index := range children {
-		result, err := evaluateConditionNode(&children[index], snapshot, evaluatedAt, nodes, matched, values)
+		result, err := evaluateConditionNode(
+			&children[index], snapshot, evaluatedAt, location, nodes, matched, values,
+		)
 		if err != nil {
 			return "", err
 		}

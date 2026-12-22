@@ -34,6 +34,7 @@ func TestDefinitionDiagnosticsLocateHTTPRequestsWithoutValues(t *testing.T) {
 		64,
 	) + `","arguments":{"SENSITIVE":true}}`
 	for _, test := range []httpDefinitionDiagnosticCase{
+		{"equal times", `{"id":"gate","kind":"date_time","time":{"start":"15:00","end":"15:00"}}`, delay, "/conditions/time/end", "invalid_condition", "", "gate", nil, 400, ""},
 		{"root", leaf, delay, "/conditions", "invalid_condition", "", "gate", nil, 400, ""},
 		{"nested", `{"id":"all","kind":"all","children":[` + leaf + `]}`, delay, "/conditions/children/0", "invalid_condition", "", "gate", nil, 400, ""},
 		{"Unicode syntax", "", `{"id":"branch","kind":"if","conditions":{"id":"syntax","kind":"expression","expr":"'私' + )"},"then":[` + delay + `]}`, "/steps/0/conditions/expr", "expression_type", "branch", "syntax", map[string]any{"start": float64(8), "end": float64(9)}, 400, ""},
@@ -111,6 +112,9 @@ func TestDefinitionShapeDiagnosticsListAllowedValues(t *testing.T) {
 		{"unknown Step kind", `{"id":"single_on","kind":"branch","then":[` + command + `}]}`, map[string]any{
 			"code": "unknown_kind", "path": "/steps/0/kind",
 			"allowed": []any{"command", "if", "choose", "delay", "notification", "function", "set_variables", "read_state", "sub_automation"},
+		}},
+		{"invalid month in If", `{"id":"check","kind":"if","conditions":{"id":"gate","kind":"date_time","months":[13]},"then":[` + command + `}]}`, map[string]any{
+			"code": "invalid_definition", "path": "/steps/0/conditions/months/0",
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
