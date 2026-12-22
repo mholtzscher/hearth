@@ -1,4 +1,5 @@
-package httpapi
+// Package wire defines JSON projections shared by Automation HTTP and MCP responses.
+package wire
 
 import (
 	"time"
@@ -14,7 +15,7 @@ type SequenceStatusBody struct {
 	Deadline  *time.Time `json:"deadline,omitempty"`
 }
 
-func sequenceStatuses(statuses []automations.SequenceStatus) []SequenceStatusBody {
+func SequenceStatuses(statuses []automations.SequenceStatus) []SequenceStatusBody {
 	result := make([]SequenceStatusBody, len(statuses))
 	for i, status := range statuses {
 		result[i] = SequenceStatusBody{
@@ -32,13 +33,6 @@ func sequenceTime(value *time.Time) *time.Time {
 	return new(value.UTC())
 }
 
-type SequenceCauseBody struct {
-	Kind     string               `json:"kind"     enum:"sequence"`
-	Evidence SequenceEvidenceBody `json:"evidence"`
-}
-
-func (SequenceCauseBody) isAdmissionCauseBody() {}
-
 type SequenceEvidenceBody struct {
 	TriggerID string          `json:"trigger_id"`
 	Stages    []StageEvidence `json:"stages"             minItems:"1" maxItems:"8"`
@@ -51,17 +45,14 @@ type StageEvidence struct {
 	ConfirmedAt time.Time `json:"confirmed_at"`
 }
 
-func sequenceCause(value automations.SequenceEvidence) SequenceCauseBody {
+func SequenceEvidence(value automations.SequenceEvidence) SequenceEvidenceBody {
 	stages := make([]StageEvidence, len(value.Stages))
 	for i, stage := range value.Stages {
 		stages[i] = StageEvidence{
 			StartedAt: stage.StartedAt.UTC(), DueAt: stage.DueAt.UTC(), ConfirmedAt: stage.ConfirmedAt.UTC(),
 		}
 	}
-	return SequenceCauseBody{
-		Kind: "sequence",
-		Evidence: SequenceEvidenceBody{
-			TriggerID: string(value.TriggerID), Stages: stages, Deadline: sequenceTime(value.Deadline),
-		},
+	return SequenceEvidenceBody{
+		TriggerID: string(value.TriggerID), Stages: stages, Deadline: sequenceTime(value.Deadline),
 	}
 }

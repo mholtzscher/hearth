@@ -9,6 +9,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
+	"github.com/mholtzscher/hearth/internal/modules/automations/internal/wire"
 )
 
 // AdmissionCauseBody is one explicit public provenance variant.
@@ -36,10 +37,16 @@ type DeviceFactCauseBody struct {
 	Fact DeviceFactBody `json:"fact"`
 }
 
+type SequenceCauseBody struct {
+	Kind     string                    `json:"kind"     enum:"sequence"`
+	Evidence wire.SequenceEvidenceBody `json:"evidence"`
+}
+
 func (ManualCauseBody) isAdmissionCauseBody()     {}
 func (ScheduleCauseBody) isAdmissionCauseBody()   {}
 func (InvocationCauseBody) isAdmissionCauseBody() {}
 func (DeviceFactCauseBody) isAdmissionCauseBody() {}
+func (SequenceCauseBody) isAdmissionCauseBody()   {}
 
 // DeviceFactBody retains the family-specific identity and complete evidence.
 type DeviceFactBody struct{ Variant DeviceFactVariant }
@@ -85,7 +92,9 @@ func admissionCauseBody(cause automations.AdmissionCause) AdmissionCauseBody {
 	case automations.DeviceFactCause:
 		return AdmissionCauseBody{Variant: DeviceFactCauseBody{Kind: "device_fact", Fact: deviceFactBody(cause.Fact)}}
 	case automations.SequenceCause:
-		return AdmissionCauseBody{Variant: sequenceCause(cause.Evidence)}
+		return AdmissionCauseBody{Variant: SequenceCauseBody{
+			Kind: "sequence", Evidence: wire.SequenceEvidence(cause.Evidence),
+		}}
 	default:
 		panic("invalid retained admission cause")
 	}

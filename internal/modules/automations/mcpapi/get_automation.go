@@ -8,6 +8,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
+	"github.com/mholtzscher/hearth/internal/modules/automations/internal/wire"
 	mcptools "github.com/mholtzscher/hearth/internal/platform/mcpapi"
 )
 
@@ -49,12 +50,12 @@ func (AutomationDetail) Schema(_ huma.Registry) *huma.Schema {
 
 // AutomationDetail owns the MCP inspection projection; definition is canonical v1 JSON.
 type AutomationDetail struct {
-	SequenceStatuses []SequenceStatus `json:"sequence_statuses,omitempty"`
-	AutomationID     string           `json:"automation_id"`
-	Revision         int64            `json:"revision"`
-	CreatedAt        time.Time        `json:"created_at"`
-	UpdatedAt        time.Time        `json:"updated_at"`
-	Definition       json.RawMessage  `json:"definition"`
+	SequenceStatuses []wire.SequenceStatusBody `json:"sequence_statuses,omitempty"`
+	AutomationID     string                    `json:"automation_id"`
+	Revision         int64                     `json:"revision"`
+	CreatedAt        time.Time                 `json:"created_at"`
+	UpdatedAt        time.Time                 `json:"updated_at"`
+	Definition       json.RawMessage           `json:"definition"`
 }
 
 func automationDetail(record automations.Record) (AutomationDetail, error) {
@@ -64,7 +65,7 @@ func automationDetail(record automations.Record) (AutomationDetail, error) {
 	}
 	return AutomationDetail{AutomationID: string(record.ID), Revision: record.Revision,
 		CreatedAt: record.CreatedAt, UpdatedAt: record.UpdatedAt, Definition: definition,
-		SequenceStatuses: sequenceStatuses(record.SequenceStatuses)}, nil
+		SequenceStatuses: wire.SequenceStatuses(record.SequenceStatuses)}, nil
 }
 
 //nolint:goconst // Wire field names stay literal beside this operation's result contract.

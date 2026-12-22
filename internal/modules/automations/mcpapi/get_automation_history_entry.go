@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
+	"github.com/mholtzscher/hearth/internal/modules/automations/internal/wire"
 	mcptools "github.com/mholtzscher/hearth/internal/platform/mcpapi"
 )
 
@@ -240,6 +241,11 @@ type DeviceFactCauseEvidence struct {
 	Fact DeviceFactEvidence `json:"fact"`
 }
 
+type SequenceCauseEvidence struct {
+	Kind     string                    `json:"kind"     enum:"sequence"`
+	Evidence wire.SequenceEvidenceBody `json:"evidence"`
+}
+
 func (ManualCauseEvidence) isAdmissionCauseEvidence() {}
 
 func (ScheduleCauseEvidence) isAdmissionCauseEvidence() {}
@@ -247,6 +253,8 @@ func (ScheduleCauseEvidence) isAdmissionCauseEvidence() {}
 func (InvocationCauseEvidence) isAdmissionCauseEvidence() {}
 
 func (DeviceFactCauseEvidence) isAdmissionCauseEvidence() {}
+
+func (SequenceCauseEvidence) isAdmissionCauseEvidence() {}
 
 // DeviceFactEvidence retains the family-specific identity and complete evidence.
 type DeviceFactEvidence struct{ Variant DeviceFactVariant }
@@ -296,7 +304,9 @@ func admissionCauseEvidence(cause automations.AdmissionCause) AdmissionCauseEvid
 			Variant: DeviceFactCauseEvidence{Kind: "device_fact", Fact: deviceFactEvidence(cause.Fact)},
 		}
 	case automations.SequenceCause:
-		return AdmissionCauseEvidence{Variant: sequenceCause(cause.Evidence)}
+		return AdmissionCauseEvidence{Variant: SequenceCauseEvidence{
+			Kind: "sequence", Evidence: wire.SequenceEvidence(cause.Evidence),
+		}}
 	default:
 		panic("invalid retained admission cause")
 	}

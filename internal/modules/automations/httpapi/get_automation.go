@@ -7,6 +7,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
+	"github.com/mholtzscher/hearth/internal/modules/automations/internal/wire"
 )
 
 //nolint:goconst // Operation metadata stays literal at registration.
@@ -40,6 +41,6 @@ func (handler *handler) getAutomation(
 		return nil, handler.mapError(ctx, "get-automation", err)
 	}
 	body := automationBody(record)
-	body.SequenceStatuses = sequenceStatuses(record.SequenceStatuses)
+	body.SequenceStatuses = wire.SequenceStatuses(record.SequenceStatuses)
 	return &AutomationOutput{Body: body}, nil
 }
