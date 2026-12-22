@@ -14,6 +14,8 @@ import (
 func TestHistorySchemaEvidenceVariants(t *testing.T) {
 	t.Parallel()
 	compiler := historySchemaCompiler(t)
+	const withOffset = `{"id":"now","kind":"date_time","local_time":"2026-12-22T20:00","timezone":"UTC","result":"true","offset_seconds":`
+	const evening = `{"id":"evening","kind":"date_time","local_time":"2026-12-22T15:00","timezone":"America/New_York","offset_seconds":-18000,"result":"true"}`
 	const firstStage = `{"started_at":"2026-10-04T10:00:00Z","due_at":"2026-10-04T10:00:01Z","confirmed_at":"2026-10-04T10:00:01Z"}`
 	const secondStage = `{"started_at":"2026-10-04T10:00:02Z","due_at":"2026-10-04T10:00:03Z","confirmed_at":"2026-10-04T10:00:03Z"}`
 	const sequence = `{"kind":"sequence","evidence":{"trigger_id":"dryer","stages":[`
@@ -24,6 +26,15 @@ func TestHistorySchemaEvidenceVariants(t *testing.T) {
 		name, definition, value string
 		valid                   bool
 	}{
+		{"date and time admission", "admissionEvaluation", `{"evaluated_at":"2026-12-22T20:00:00Z","result":"true","nodes":[` + evening + `]}`, true},
+		{"unknown date and time", "conditionNode", `{"id":"now","kind":"date_time","local_time":"2026-12-22T20:00","timezone":"UTC","offset_seconds":0,"result":"unknown"}`, false},
+		{"year zero", "conditionNode", `{"id":"now","kind":"date_time","local_time":"0000-12-31T20:00","timezone":"UTC","offset_seconds":0,"result":"false"}`, false},
+		{"timezone with whitespace", "conditionNode", `{"id":"now","kind":"date_time","local_time":"2026-12-22T20:00","timezone":"America/New York","offset_seconds":-18000,"result":"false"}`, false},
+		{"minimum offset", "conditionNode", withOffset + "-86399}", true},
+		{"maximum offset", "conditionNode", withOffset + "86399}", true},
+		{"below minimum offset", "conditionNode", withOffset + "-86400}", false},
+		{"above maximum offset", "conditionNode", withOffset + "86400}", false},
+		{"missing offset", "conditionNode", `{"id":"now","kind":"date_time","local_time":"2026-12-22T20:00","timezone":"UTC","result":"false"}`, false},
 		{"known null", "conditionNode", `{"id":"state","kind":"entity_state","result":"true","observation_id":"obs_1","observed_at":"2026-10-04T10:00:00Z","selected_value":null}`, true},
 		{"known missing selection", "conditionNode", `{"id":"state","kind":"entity_state","result":"true","observation_id":"obs_1","observed_at":"2026-10-04T10:00:00Z"}`, false},
 		{"missing entity", "conditionNode", `{"id":"state","kind":"entity_state","result":"unknown","unknown_reason":"entity_missing"}`, true},

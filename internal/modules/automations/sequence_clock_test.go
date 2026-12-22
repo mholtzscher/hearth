@@ -14,6 +14,7 @@ type sequenceAdmissionProbe struct {
 	automations.Repository
 
 	listCutoff, cutoff, evaluatedAt time.Time
+	location                        *time.Location
 }
 
 func (probe *sequenceAdmissionProbe) ListDueSequenceConditions(
@@ -31,9 +32,9 @@ func (probe *sequenceAdmissionProbe) ListDueSequenceConditions(
 }
 
 func (probe *sequenceAdmissionProbe) AdmitDueSequences(
-	_ context.Context, _ devices.EntityStateSnapshot, cutoff, evaluatedAt time.Time, _ int,
+	_ context.Context, _ devices.EntityStateSnapshot, cutoff, evaluatedAt time.Time, location *time.Location, _ int,
 ) (automations.AdmissionResult, int, error) {
-	probe.cutoff, probe.evaluatedAt = cutoff, evaluatedAt
+	probe.cutoff, probe.evaluatedAt, probe.location = cutoff, evaluatedAt, location
 	return automations.AdmissionResult{}, 0, nil
 }
 
@@ -59,12 +60,23 @@ func TestSequenceAdmissionSamplesClockAfterSnapshotAndPreservesCutoff(t *testing
 	startup := cutoff.Add(-time.Hour)
 	current := cutoff.Add(time.Second)
 	observedAt := current.Add(time.Second)
+	location := time.FixedZone("household", 3600)
 	repository := &sequenceAdmissionProbe{}
-	service := automations.NewService(repository, sequenceSnapshotProbe{onRead: func() { current = observedAt }},
-		automations.Dependencies{Now: func() time.Time { return current }, SequenceStartupAt: startup})
+	service := automations.NewService(
+		repository,
+		sequenceSnapshotProbe{onRead: func() { current = observedAt }},
+		automations.Dependencies{
+			Now:               func() time.Time { return current },
+			SequenceStartupAt: startup,
+			HouseholdLocation: location,
+		},
+	)
 	_, err := service.ProcessDueSequences(context.Background(), cutoff, 10)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if repository.location != location {
+		t.Fatalf("admission location = %v, want %v", repository.location, location)
 	}
 	if !repository.listCutoff.Equal(cutoff) {
 		t.Fatalf("listing cutoff = %s, want %s", repository.listCutoff, cutoff)

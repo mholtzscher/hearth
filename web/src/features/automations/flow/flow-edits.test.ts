@@ -93,12 +93,24 @@ describe("flow edits", () => {
     });
   });
 
-  it("does not offer or create conditions without a usable reading", () => {
+  it("starts date and time conditions without a usable reading", () => {
     const none = conditionStart([entity("event", "unknown")]);
-    expect(canStart("if", none)).toBeFalsy();
-    expect(canStart("choose", none)).toBeFalsy();
-    expect(canStart("delay", none)).toBeTruthy();
-    expect(() => addOnlyIf(automation([wait("a")]), none)).toThrow(/readings/u);
+    expect(canStart("if", none)).toBeTruthy();
+    expect(canStart("choose", none)).toBeTruthy();
+    const doc = addOnlyIf(automation([wait("a")]), none);
+    const expected = {
+      kind: "date_time",
+      time: { start: "09:00", end: "17:00" },
+    };
+    const at = { path: ["steps"], index: 0 };
+    const checkDoc = insertStep(doc, at, "if", none).document;
+    const choose = insertStep(checkDoc, at, "choose", none).document;
+    const result = addSide(choose, ["steps", 0], "branch", none);
+    expect(result.definition.conditions).toMatchObject(expected);
+    expect(result.definition.steps[1]).toMatchObject({ conditions: expected });
+    expect(result.definition.steps[0]).toMatchObject({
+      branches: [{ conditions: expected }, { conditions: expected }],
+    });
   });
 
   it("starts a State read only with a reading and can assign variables without Devices", () => {

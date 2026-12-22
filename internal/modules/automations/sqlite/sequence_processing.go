@@ -73,7 +73,7 @@ func dueSequence(
 
 func (repo *AutomationRepository) advanceSequence(
 	ctx context.Context, queries *dbsqlc.Queries, candidate dbsqlc.ListDueSequencesRow,
-	snapshot devices.EntityStateSnapshot, at time.Time, result *automations.AdmissionResult,
+	snapshot devices.EntityStateSnapshot, at time.Time, location *time.Location, result *automations.AdmissionResult,
 ) error {
 	record, p, err := dueSequence(ctx, queries, candidate)
 	if err != nil {
@@ -121,7 +121,7 @@ func (repo *AutomationRepository) advanceSequence(
 	cause := automations.SequenceCause{Evidence: automations.SequenceEvidence{
 		TriggerID: id, Stages: p.completed, Deadline: p.deadline,
 	}}
-	if err = repo.persistSequenceOutcome(ctx, queries, record, cause, snapshot, at, result); err != nil {
+	if err = repo.persistSequenceOutcome(ctx, queries, record, cause, snapshot, at, location, result); err != nil {
 		return err
 	}
 	// State may already include reports whose Facts are still in transit.
@@ -165,13 +165,14 @@ func (repo *AutomationRepository) persistSequenceOutcome(
 	cause automations.SequenceCause,
 	snapshot devices.EntityStateSnapshot,
 	at time.Time,
+	location *time.Location,
 	result *automations.AdmissionResult,
 ) error {
 	running, err := queries.CountRunningRuns(ctx, dbsqlc.CountRunningRunsParams{AutomationID: string(record.ID)})
 	if err != nil {
 		return err
 	}
-	decision, reason, err := automaticConditionDecision(record.Definition.Conditions, running, snapshot, at)
+	decision, reason, err := automaticConditionDecision(record.Definition.Conditions, running, snapshot, at, location)
 	if err != nil {
 		return err
 	}

@@ -5,6 +5,8 @@ import type { JsonPath } from "../../api/automation-json";
 import type { AutomationBranchCondition, Entity } from "../../api/types";
 import { Button } from "../../components/button";
 import { Select } from "../../components/select";
+import { DateTimeEditor } from "./date-time-editor";
+import { defaultTime } from "./date-time-editor-defaults";
 import { triggerEntityIds } from "./definition-tree";
 import { documentValue, newDocumentID } from "./document";
 import type { AutomationDocument } from "./document";
@@ -77,9 +79,12 @@ export const Field = ({
 
 const leafSource = (
   ctx: Context,
-  kind: "entity_state" | "expression" | "trigger",
+  kind: "date_time" | "entity_state" | "expression" | "trigger",
   id: string
 ): string | undefined => {
+  if (kind === "date_time") {
+    return q({ id, kind, time: defaultTime });
+  }
   if (kind === "entity_state") {
     const entity = ctx.resources.entities.find(hasReadings);
     const [reading] = readingsFor(entity);
@@ -113,6 +118,7 @@ export const Condition = ({
   const available = ctx.resources.entities.some(hasReadings);
   const kinds = [
     { value: "entity_state", label: "State", disabled: !available },
+    { value: "date_time", label: "Date and time" },
     { value: "all", label: "All" },
     { value: "any", label: "Any" },
     { value: "none", label: "None (not any)" },
@@ -174,6 +180,7 @@ export const Condition = ({
       return;
     }
     if (
+      kind === "date_time" ||
       kind === "entity_state" ||
       kind === "expression" ||
       kind === "trigger"
@@ -200,6 +207,9 @@ export const Condition = ({
           }}
         />
       </div>
+      {value.kind === "date_time" && (
+        <DateTimeEditor ctx={ctx} path={path} value={value} />
+      )}
       {value.kind === "entity_state" && (
         <>
           <DevicePick
@@ -323,11 +333,10 @@ export const Condition = ({
             variant="outline"
             size="touch"
             className="max-w-full"
-            disabled={!available && !reached}
             onClick={() => {
               const source = leafSource(
                 ctx,
-                reached && !available ? "expression" : "entity_state",
+                available ? "entity_state" : "date_time",
                 newDocumentID(ctx.document, "condition")
               );
               if (source) {

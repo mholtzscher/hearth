@@ -359,7 +359,17 @@
       ]
     },
     "conditionNode": {
-      "oneOf": [{"$ref": "#/$defs/knownState"}, {"$ref": "#/$defs/unknownState"}, {"$ref": "#/$defs/triggerMatch"}, {"$ref": "#/$defs/expressionMatch"}]
+      "oneOf": [{"$ref": "#/$defs/knownState"}, {"$ref": "#/$defs/unknownState"}, {"$ref": "#/$defs/dateTimeMatch"}, {"$ref": "#/$defs/triggerMatch"}, {"$ref": "#/$defs/expressionMatch"}]
+    },
+    "dateTimeMatch": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "kind", "result", "local_time", "timezone", "offset_seconds"],
+      "properties": {
+        "id": {"$ref": "#/$defs/slug"}, "kind": {"const": "date_time"}, "result": {"enum": ["true", "false"]},
+        "local_time": {"type": "string", "pattern": "^([1-9][0-9]{3}|0[1-9][0-9]{2}|00[1-9][0-9]|000[1-9])-((01|03|05|07|08|10|12)-31|(0[13-9]|1[0-2])-30|(0[1-9]|1[0-2])-(0[1-9]|1[0-9]|2[0-9]))T([01][0-9]|2[0-3]):[0-5][0-9]$"},
+        "timezone": {"type": "string", "minLength": 1, "pattern": "^\\S+$", "description": "Household IANA timezone at evaluation."},
+        "offset_seconds": {"type": "integer", "minimum": -86399, "maximum": 86399, "description": "Signed seconds east of UTC at evaluation."}
+      }
     },
     "knownState": {
       "type": "object", "additionalProperties": false,
@@ -419,7 +429,7 @@
     "admissionEvaluation": {
       "allOf": [
         {"$ref": "#/$defs/conditionEvaluation"},
-        {"properties": {"nodes": {"items": {"oneOf": [{"$ref": "#/$defs/knownState"}, {"$ref": "#/$defs/unknownState"}]}}}}
+        {"properties": {"nodes": {"items": {"oneOf": [{"$ref": "#/$defs/knownState"}, {"$ref": "#/$defs/unknownState"}, {"$ref": "#/$defs/dateTimeMatch"}]}}}}
       ]
     },
     "ifEvaluation": {

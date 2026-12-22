@@ -16,6 +16,7 @@ func evaluateBranch(
 	matchedTriggerIDs []TriggerID,
 	snapshot devices.EntityStateSnapshot,
 	evaluatedAt time.Time,
+	location *time.Location,
 	values *runValues,
 ) (BranchDecision, error) {
 	decision := BranchDecision{
@@ -34,6 +35,7 @@ func evaluateBranch(
 			roots[0],
 			snapshot,
 			decision.EvaluatedAt,
+			location,
 			matchedTriggerIDs,
 			values,
 		)
@@ -56,7 +58,7 @@ func evaluateBranch(
 		}
 		return decision, nil
 	case ChooseStep:
-		return evaluateChooseBranch(body, decision, roots, matchedTriggerIDs, snapshot, values)
+		return evaluateChooseBranch(body, decision, roots, matchedTriggerIDs, snapshot, location, values)
 	case CommandStep, DelayStep, NotificationStep, FunctionStep, SubAutomationStep, SetVariablesStep, ReadStateStep:
 		return BranchDecision{}, invalid("Step is not a branch")
 	default:
@@ -70,6 +72,7 @@ func evaluateChooseBranch(
 	roots []Condition,
 	matchedTriggerIDs []TriggerID,
 	snapshot devices.EntityStateSnapshot,
+	location *time.Location,
 	values *runValues,
 ) (BranchDecision, error) {
 	prefix := make([]ChooseEvaluation, 0, len(roots))
@@ -78,6 +81,7 @@ func evaluateChooseBranch(
 			root,
 			snapshot,
 			decision.EvaluatedAt,
+			location,
 			matchedTriggerIDs,
 			values,
 		)

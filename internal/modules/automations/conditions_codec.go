@@ -29,6 +29,47 @@ type stateConditionJSON struct {
 	Operand       json.RawMessage    `json:"operand"`
 	MaxAgeSeconds *int64             `json:"max_age_seconds,omitempty"`
 }
+type dateTimeRangeJSON struct {
+	Start string `json:"start"`
+	End   string `json:"end"`
+}
+
+type dateTimeConditionJSON struct {
+	ID       ConditionID        `json:"id"`
+	Kind     ConditionKind      `json:"kind"`
+	Time     *dateTimeRangeJSON `json:"time,omitempty"`
+	Date     *dateTimeRangeJSON `json:"date,omitempty"`
+	Annual   *dateTimeRangeJSON `json:"annual,omitempty"`
+	Weekdays []string           `json:"weekdays,omitempty"`
+	Months   monthsJSON         `json:"months,omitempty"`
+}
+
+func (dateTimeConditionJSON) isConditionJSONBody() {}
+
+type monthsJSON []int
+
+// JSON Schema integers include decimal and exponent spellings such as 1.0 and 1e0.
+func (months *monthsJSON) UnmarshalJSON(raw []byte) error {
+	var values []json.RawMessage
+	if err := json.Unmarshal(raw, &values); err != nil {
+		return err
+	}
+	decoded := make(monthsJSON, len(values))
+	for i, value := range values {
+		number, ok := jsonNumberValue(json.Number(value))
+		if !ok || !number.IsInt() || !number.Num().IsInt64() {
+			return invalid("months/%d must be an integer", i)
+		}
+		month := number.Num().Int64()
+		if month < 1 || month > 12 {
+			return invalid("months/%d must be between 1 and 12", i)
+		}
+		decoded[i] = int(month)
+	}
+	*months = decoded
+	return nil
+}
+
 type triggerConditionJSON struct {
 	ID         ConditionID   `json:"id"`
 	Kind       ConditionKind `json:"kind"`
@@ -74,6 +115,12 @@ func (value *automationConditionJSON) UnmarshalJSON(raw []byte) error {
 		value.body = body
 	case ConditionEntityState:
 		var body stateConditionJSON
+		if err := decodeStrictDTO(raw, &body); err != nil {
+			return err
+		}
+		value.body = body
+	case ConditionDateTime:
+		var body dateTimeConditionJSON
 		if err := decodeStrictDTO(raw, &body); err != nil {
 			return err
 		}
@@ -142,6 +189,16 @@ func encodeAutomationCondition(condition Condition) automationConditionJSON {
 				MaxAgeSeconds: body.MaxAgeSeconds,
 			},
 		}
+	case DateTimeCondition:
+		return automationConditionJSON{body: dateTimeConditionJSON{
+			ID:       condition.ID,
+			Kind:     ConditionDateTime,
+			Time:     (*dateTimeRangeJSON)(body.Time),
+			Date:     (*dateTimeRangeJSON)(body.Date),
+			Annual:   (*dateTimeRangeJSON)(body.Annual),
+			Weekdays: body.Weekdays,
+			Months:   body.Months,
+		}}
 	case TriggerCondition:
 		return automationConditionJSON{
 			body: triggerConditionJSON{ID: condition.ID, Kind: ConditionTrigger, TriggerIDs: body.TriggerIDs},
@@ -196,6 +253,14 @@ func automationConditionFromJSON(value automationConditionJSON) Condition {
 				MaxAgeSeconds: body.MaxAgeSeconds,
 			},
 		}
+	case dateTimeConditionJSON:
+		return Condition{ID: body.ID, Body: DateTimeCondition{
+			Time:     (*DateTimeRange)(body.Time),
+			Date:     (*DateTimeRange)(body.Date),
+			Annual:   (*DateTimeRange)(body.Annual),
+			Weekdays: body.Weekdays,
+			Months:   body.Months,
+		}}
 	case triggerConditionJSON:
 		return Condition{ID: body.ID, Body: TriggerCondition{TriggerIDs: body.TriggerIDs}}
 	case allConditionJSON:

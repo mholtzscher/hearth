@@ -98,7 +98,11 @@ func TestInterruptActiveRunsClassifiesUnfinishedWork(t *testing.T) {
 
 	// Admit a Run with no worker, exactly like a Run left running by a crash.
 	admitted, err := repository.AdmitManualRun(
-		ctx, automations.ManualRunInput{AutomationID: record.ID}, devices.EntityStateSnapshot{}, runtimeTestNow,
+		ctx,
+		automations.ManualRunInput{AutomationID: record.ID},
+		devices.EntityStateSnapshot{},
+		runtimeTestNow,
+		time.UTC,
 	)
 	if err != nil {
 		t.Fatal(err)

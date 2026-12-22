@@ -27,6 +27,45 @@ const response = (revision: number, n: string) =>
 describe("Automation queries", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("reads date and time in admission and nested branch conditions", async () => {
+    const leaf = {
+      id: "evening",
+      kind: "date_time",
+      time: { start: "15:00", end: "21:00" },
+    };
+    const detail = JSON.parse(response(1, "3"));
+    const definition = {
+      ...detail.definition,
+      conditions: leaf,
+      steps: [
+        {
+          id: "pick",
+          kind: "choose",
+          branches: [
+            {
+              id: "night",
+              conditions: { id: "group", kind: "any", children: [leaf] },
+              steps: detail.definition.steps,
+            },
+          ],
+        },
+      ],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(Response.json({ ...detail, definition }))
+    );
+    const client = createHearthQueryClient();
+    const result = await client.fetchQuery(automationDetailOptions(1, id));
+    expect(result.definition).toStrictEqual(definition);
+    expect(
+      automationDetailSchema.safeParse({
+        ...detail,
+        definition: { ...definition, conditions: { ...leaf, months: [13] } },
+      }).success
+    ).toBeFalsy();
+  });
+
   it.each([
     { stage: 1, rearming: "true" },
     { stage: 0 },

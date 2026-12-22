@@ -116,8 +116,9 @@ func DecideConditions(
 	conditions *Condition,
 	snapshot devices.EntityStateSnapshot,
 	at time.Time,
+	location *time.Location,
 ) (ConditionDecision, SkipReason, error) {
-	evaluation, err := EvaluateConditions(*conditions, snapshot, at)
+	evaluation, err := EvaluateConditions(*conditions, snapshot, at, location)
 	if err != nil {
 		return nil, "", err
 	}

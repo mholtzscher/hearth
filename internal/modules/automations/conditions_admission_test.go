@@ -117,11 +117,12 @@ func (repository *replacingAdmissionRepository) AdmitDeviceFact(
 	snapshot devices.EntityStateSnapshot,
 	now time.Time,
 	startupAt time.Time,
+	location *time.Location,
 ) (automations.AdmissionResult, error) {
 	if repository.attempts.Add(1) == 1 && repository.replace != nil {
 		repository.replace()
 	}
-	return repository.Repository.AdmitDeviceFact(ctx, fact, snapshot, now, startupAt)
+	return repository.Repository.AdmitDeviceFact(ctx, fact, snapshot, now, startupAt, location)
 }
 
 // DecideConditions maps a true, false, or unknown evaluation to the admission
@@ -160,7 +161,7 @@ func TestDecideConditionsOutcome(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			conditions := admissionConditionTree(entity, "30")
-			decision, reason, err := automations.DecideConditions(conditions, test.snapshot, runtimeTestNow)
+			decision, reason, err := automations.DecideConditions(conditions, test.snapshot, runtimeTestNow, time.UTC)
 			if test.wantCoverage {
 				requireConditionCoverage(t, err, entity)
 				return

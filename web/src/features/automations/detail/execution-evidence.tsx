@@ -16,6 +16,7 @@ import {
 } from "../../../components/collapsible";
 import { linkClass } from "../../../components/link-styles";
 import { MonoId } from "../../../components/mono-id";
+import { dateTimeReading } from "../date-time-wording";
 import { assertNever, automationDurationText } from "../definition-tree";
 import { developmentAutomationPath } from "../paths";
 import { delayDueAt, snapshotStep } from "../run-evidence";
@@ -33,6 +34,13 @@ export const ConditionEvaluationView = ({
   <ul className="text-label">
     {evaluation.nodes.map((node) => {
       switch (node.kind) {
+        case "date_time": {
+          return (
+            <li key={node.id}>
+              {node.id}: {node.result} · {dateTimeReading(node)}
+            </li>
+          );
+        }
         case "expression": {
           return (
             <li key={node.id}>

@@ -15,7 +15,7 @@ import (
 func registerGetAutomation(server *mcptools.Server, handler *handler) {
 	mcptools.Register(server, mcptools.Tool[getAutomationToolInput, AutomationDetail]{
 		Name:        "get_automation",
-		Description: "Inspect an Automation revision and its complete canonical definition and current sequence progress, including rearming while waiting for the final predicate to clear",
+		Description: "Inspect an Automation revision and its complete canonical definition and current sequence progress, including rearming while waiting for the final predicate to clear. A date_time Condition uses household time at evaluation.",
 		Handler:     handler.getAutomation,
 	})
 }

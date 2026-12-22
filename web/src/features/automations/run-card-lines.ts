@@ -8,6 +8,7 @@ import type {
   AutomationStepExecution,
   AutomationTrigger,
 } from "../../api/types";
+import { dateTimeReading } from "./date-time-wording";
 import { assertNever } from "./definition-tree";
 import { recordedReading, runTime, waitEnded } from "./plain-run-wording";
 import type { RunTone } from "./plain-run-wording";
@@ -154,6 +155,9 @@ const decidingReading = (
 ): string | undefined => {
   const nodes = evaluation?.nodes ?? [];
   const [node] = nodes;
+  if (nodes.length === 1 && node?.kind === "date_time") {
+    return dateTimeReading(node);
+  }
   if (
     !root ||
     nodes.length !== 1 ||

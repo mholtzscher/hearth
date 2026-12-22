@@ -203,15 +203,50 @@ export interface AutomationStateCondition extends AutomationComparison {
   max_age_seconds?: number;
 }
 
+export interface AutomationDateTimeRange {
+  start: string;
+  end: string;
+}
+
+export type AutomationWeekday =
+  | "mon"
+  | "tue"
+  | "wed"
+  | "thu"
+  | "fri"
+  | "sat"
+  | "sun";
+
+export interface AutomationDateTimeCondition {
+  id: string;
+  kind: "date_time";
+  time?: AutomationDateTimeRange;
+  date?: AutomationDateTimeRange;
+  annual?: AutomationDateTimeRange;
+  weekdays?: AutomationWeekday[];
+  months?: number[];
+}
+
+export interface AutomationDateTimeEvidence {
+  id: string;
+  kind: "date_time";
+  local_time: string;
+  timezone: string;
+  offset_seconds: number;
+  result: "true" | "false";
+}
+
 /** Admission Conditions cannot match Trigger IDs, including inside groups. */
 export type AutomationCondition =
   | AutomationStateCondition
+  | AutomationDateTimeCondition
   | { id: string; kind: "all"; children: AutomationCondition[] }
   | { id: string; kind: "any"; children: AutomationCondition[] }
   | { id: string; kind: "not"; child: AutomationCondition };
 
 export type AutomationBranchCondition =
   | AutomationStateCondition
+  | AutomationDateTimeCondition
   | { id: string; kind: "expression"; expr: string }
   | { id: string; kind: "trigger"; trigger_ids: string[] }
   | { id: string; kind: "all"; children: AutomationBranchCondition[] }
@@ -314,6 +349,7 @@ interface ObservationEvidence {
   observed_at: string;
 }
 export type AutomationConditionNodeResult =
+  | AutomationDateTimeEvidence
   | { id: string; kind: "expression"; result: "true" | "false"; value: boolean }
   | ({
       id: string;

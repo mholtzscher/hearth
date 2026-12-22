@@ -7,7 +7,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-// ConditionEvidence records either State evidence or matched Trigger identities.
+// ConditionEvidence records the observed inputs and result of one Condition leaf.
 //
 //sumtype:decl
 type ConditionEvidence interface{ isConditionEvidence() }
@@ -33,6 +33,18 @@ type UnknownStateEvidence struct {
 	SelectedValue json.RawMessage
 }
 
+const localMinuteLayout = time.DateOnly + "T" + minuteLayout
+
+// DateTimeEvidence records the household clock reading at evaluation.
+type DateTimeEvidence struct {
+	LocalTime     string
+	Timezone      string
+	OffsetSeconds int
+	Matched       bool
+}
+
+func (DateTimeEvidence) isConditionEvidence() {}
+
 // TriggerMatchEvidence records the configured-order match intersection.
 type TriggerMatchEvidence struct{ MatchedTriggerIDs []TriggerID }
 type ExpressionMatchEvidence struct{ Matched bool }
@@ -46,6 +58,8 @@ func (TriggerMatchEvidence) isConditionEvidence() {}
 // Result derives the leaf result from supported evidence values.
 func (node ConditionNodeResult) Result() ConditionResult {
 	switch evidence := node.Evidence.(type) {
+	case DateTimeEvidence:
+		return conditionResultFromMatch(evidence.Matched)
 	case ExpressionMatchEvidence:
 		return conditionResultFromMatch(evidence.Matched)
 	case KnownStateEvidence:

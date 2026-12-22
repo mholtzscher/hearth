@@ -1,19 +1,19 @@
 # Automation Conditions
 
-Automations can require current Entity State before they run. A Trigger decides
+Automations can check household time and current Entity State before they run. A Trigger decides
 *when* an Automation is considered; an Admission Condition decides *whether* that
 consideration may admit a Run.
 
 Branch Conditions evaluate during execution to select nested Step sequences.
-They share the State and Boolean rules below and also support Trigger-ID
+They share the date, time, State, and Boolean rules below and also support Trigger-ID
 matching. See [Automation branching](../guides/automation-branching.md) for authoring,
 branch-time snapshots, and Run failure behavior. Unless stated otherwise, this
 guide's admission, Skip, and bypass rules refer to Admission Conditions.
 
 Conditions are optional. Without `conditions`, admission requires no Condition
 evaluation. When an admission decision reaches Condition evaluation, Hearth
-evaluates the root once against a coherent batch of current State evidence read
-through the devices module. This applies to a Device Fact, completed Sequence
+evaluates the root once. For State comparisons, the devices module supplies
+one coherent batch of current State evidence. This applies to a Device Fact, completed Sequence
 Trigger, scheduled occurrence, manual invocation, or child invocation from a
 SubAutomation Step. Earlier admission gates, such as a busy check, may prevent
 Condition evaluation.
@@ -186,6 +186,7 @@ namespaces. Child order is retained in the recorded evidence.
 | Kind | Required fields | Meaning |
 | --- | --- | --- |
 | `entity_state` | `entity_id`, `value_pointer`, `operator`, `operand`; optional `max_age_seconds` | Compare one selected current-State value with a static operand |
+| `date_time` | At least one of `time`, `weekdays`, `date`, `annual`, `months` | Match every supplied constraint in household time |
 | `all` | nonempty `children` | Every child must be true |
 | `any` | nonempty `children` | At least one child must be true |
 | `not` | exactly one `child` | Negate true/false, preserve unknown |
@@ -206,6 +207,47 @@ all branch roots. Create and replace limit both raw and normalized definitions t
 single-stage sequences. Trigger leaves are
 invalid anywhere inside admission Conditions. Each `entity_state` node is
 compared independently; there is no shared intermediate value.
+
+### Household date and time
+
+A `date_time` Condition checks the household clock at admission or when the
+Run reaches an If or Choose. It uses the same `household_timezone` as
+[cron Triggers](automation-schedules.md). It requires no Entity and schedules
+no work. A missing household timezone causes an evaluation error.
+
+This Condition matches evenings from December 1 through January 6:
+
+```json
+{
+  "id": "evening",
+  "kind": "date_time",
+  "annual": {"start": "12-01", "end": "01-06"},
+  "time": {"start": "15:00", "end": "21:00"}
+}
+```
+
+Every supplied constraint must match. Within `weekdays` or `months`, any
+listed value matches. Each range contains exactly two strings, `start` and
+`end`. Core rejects nulls, empty lists, duplicate entries, and unknown
+fields. It neither trims strings nor converts values between types.
+
+| Field | Accepted values | Match |
+| --- | --- | --- |
+| `time` | Distinct `HH:MM` bounds from `00:00` through `23:59` | Includes the start minute and excludes the end minute. An earlier end crosses midnight. |
+| `weekdays` | Array of `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun` | The current weekday appears in the list. |
+| `date` | Gregorian dates in `YYYY-MM-DD` format, with the start on or before the end | Includes both dates. |
+| `annual` | Valid `MM-DD` bounds, including `02-29` | Includes both days. An earlier end crosses New Year. |
+| `months` | Array of integers from 1 through 12 | The current month appears in the list. |
+
+Equal `date` or `annual` bounds select one day. An annual range of `02-29`
+through `02-29` matches only on February 29. All calendar constraints use
+the current local day. For example, at 01:00 on Monday, a `22:00` to `06:00`
+window with `weekdays` requires `mon`. Both occurrences of a repeated local
+minute give the same result. Skipped minutes never occur.
+
+Core uses one instant for the whole tree and all evaluated alternatives in
+one Choose. A branch first reached after a Delay or recovery uses a fresh
+instant. Core preserves decisions it already committed.
 
 ## A complete create request
 
@@ -465,13 +507,22 @@ and the retained value that did resolve (elided fields are marked `...`):
 ```
 
 Leaves appear once each in definition pre-order; the group and `not` results are
-derivable from the recorded children and are not duplicated. A leaf stores its
+derivable from the recorded children and are not duplicated. An `entity_state` leaf stores its
 selected value when the pointer resolves, its Observation identity and observed
 time when State exists, and any unknown reason. A selected JSON `null` is encoded
 as `null`; missing evidence omits the value entirely. History detail includes the
 Condition tree, so a Skip stays
 explainable after the definition is replaced or deleted; all of this evidence is
 pruned with the Row under the existing automation retention policy.
+
+Run and Skip detail preserve each evaluated `date_time` leaf. The enclosing
+`evaluated_at` gives the precise UTC instant. The leaf records the local
+date and minute, IANA timezone, signed offset in seconds east of UTC, and
+result. Changes to the household timezone do not change these readings.
+
+```json
+{"id":"evening","kind":"date_time","local_time":"2026-12-22T15:00","timezone":"America/New_York","offset_seconds":-18000,"result":"true"}
+```
 
 Evidence values are visible here because State values are already visible through
 the trusted API. Hearth never writes selected values, operands, whole trees, or

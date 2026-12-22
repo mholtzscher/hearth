@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { http, HttpResponse } from "msw";
 import { useState } from "react";
 import type { ComponentProps } from "react";
 import {
@@ -648,5 +649,89 @@ export const IndependentChoiceDrafts: Story = {
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ source: expect.stringContaining(b) })
     );
+  },
+};
+
+export const DateAndTime: Story = {
+  args: { onValidityChange: fn() },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(await canvas.findByLabelText(/^Only if:/u));
+    await clickChoice(canvasElement, "Condition type", "Date and time");
+    await clickChoice(canvasElement, "Condition type", "All");
+    await fireEvent.change(await canvas.findByLabelText("Start time"), {
+      target: { value: "22:00" },
+    });
+    await fireEvent.change(canvas.getByLabelText("End time"), {
+      target: { value: "06:00" },
+    });
+    const toggle = (name: string) =>
+      userEvent.click(canvas.getByRole("checkbox", { name }));
+    await toggle("Date range");
+    await expect(canvas.getByLabelText("Start date")).toHaveValue("");
+    await expect(canvas.getByLabelText("End date")).toHaveValue("");
+    await expect(args.onValidityChange).toHaveBeenLastCalledWith(false);
+    await fireEvent.change(canvas.getByLabelText("Start date"), {
+      target: { value: "2026-01-06" },
+    });
+    await expect(args.onValidityChange).toHaveBeenLastCalledWith(false);
+    await fireEvent.change(canvas.getByLabelText("End date"), {
+      target: { value: "2026-01-06" },
+    });
+    await expect(args.onValidityChange).toHaveBeenLastCalledWith(true);
+    await toggle("Annual range");
+    await toggle("Weekdays");
+    await toggle("Months");
+    const start = canvas.getByLabelText("Start month and day");
+    await fireEvent.change(start, { target: { value: "02-30" } });
+    await expect(await canvas.findByText(/Enter a real month/u)).toBeVisible();
+    await expect(args.onValidityChange).toHaveBeenLastCalledWith(false);
+    await fireEvent.change(start, { target: { value: "12-01" } });
+    await fireEvent.change(canvas.getByLabelText("End month and day"), {
+      target: { value: "01-06" },
+    });
+    await expect(args.onValidityChange).toHaveBeenLastCalledWith(true);
+    await expect(args.onChange).toHaveBeenCalled();
+    await expect(canvas.getByLabelText("Start time")).toHaveValue("22:00");
+  },
+};
+
+export const DeviceFreeConditions: Story = {
+  args: {
+    document: readAutomationDocument(`{
+      "name":"Quiet hours","enabled":false,"triggers":[],
+      "steps":[{"id":"quiet","kind":"choose","branches":[{
+        "id":"night","conditions":{"id":"late","kind":"date_time",
+          "time":{"start":"22:00","end":"06:00"}},
+        "steps":[{"id":"wait","kind":"delay","duration_ms":1000}]
+      }]}]
+    }`),
+  },
+  beforeEach: ({ msw }) => {
+    msw.use(
+      http.get("/v1/entities", () =>
+        HttpResponse.json({ items: [], next_cursor: null })
+      )
+    );
+  },
+  play: async ({ args, canvas, canvasElement }) => {
+    await placed(canvasElement);
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Automation settings" })
+    );
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Add an Only if" })
+    );
+    await expect(await canvas.findByLabelText("Start time")).toHaveValue(
+      "09:00"
+    );
+    await userEvent.click(node(canvasElement, "quiet"));
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Add choice" })
+    );
+    await waitFor(() =>
+      expect(canvas.getAllByLabelText("Start time")).toHaveLength(2)
+    );
+    await expect(args.onChange).toHaveBeenCalledTimes(2);
   },
 };

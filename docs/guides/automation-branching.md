@@ -5,7 +5,7 @@ This guide describes the v1 Automation definition and unified history contracts.
 An Automation can use nested `if` and ordered `choose` Steps to select static
 Command sequences. Admission Conditions decide whether a Run starts. Branch
 Conditions decide what an admitted Run does when it reaches a branching Step.
-They can compare current Entity State, match the Run's recorded Trigger IDs, or
+They can check household dates and times, compare current Entity State, match the Run's recorded Trigger IDs, or
 evaluate a bool value binding. Expression Conditions are branch-only; see
 [Automation expressions](../reference/automation-expressions.md).
 
@@ -94,6 +94,59 @@ independent of HTTP; read direct Run or Skip detail with
 `get_automation_history_entry` for canonical branch evidence.
 The dashboard also provides an editor for definitions and a history view.
 
+## Allow a daily Trigger at any hour and other Triggers in the evening
+
+Before saving a `date_time` Condition, [prepare for rollback](#compatibility-and-rollback).
+Add a [cron Trigger](../reference/automation-schedules.md) to the Automation's
+`triggers` array. This example runs daily at noon in household time:
+
+```json
+{"id": "daily", "kind": "cron", "expression": "0 12 * * *"}
+```
+
+Keep the other Triggers. Set the If Step's `conditions` to this group and
+put the light Commands in `then`. A `trigger` leaf is valid only in a branch.
+
+```json
+{
+  "id": "daily-or-evening",
+  "kind": "any",
+  "children": [
+    {"id": "daily-match", "kind": "trigger", "trigger_ids": ["daily"]},
+    {"id": "evening", "kind": "date_time", "time": {"start": "15:00", "end": "21:00"}}
+  ]
+}
+```
+
+To limit both paths to December 1 through January 6, replace the If Step's
+`conditions` with this group. Putting `annual` on `evening` alone would let
+`daily` pass all year.
+
+```json
+{
+  "id": "in-season",
+  "kind": "all",
+  "children": [
+    {"id": "season", "kind": "date_time", "annual": {"start": "12-01", "end": "01-06"}},
+    {
+      "id": "daily-or-evening",
+      "kind": "any",
+      "children": [
+        {"id": "daily-match", "kind": "trigger", "trigger_ids": ["daily"]},
+        {"id": "evening", "kind": "date_time", "time": {"start": "15:00", "end": "21:00"}}
+      ]
+    }
+  ]
+}
+```
+
+To verify the If, open [Run detail](#inspecting-durable-history) and check
+the matched Trigger IDs, the recorded household time, and the If outcome.
+At noon on January 7, `daily` selects `then` only with the first group.
+On January 6, another Trigger selects `then` at 15:00 and skips it at 21:00.
+Use the time the Run reaches the If, especially after a Delay. A manual Run
+has no Trigger IDs, so it can test only the evening path.
+
 ## Step and Condition contract
 
 - A Command Step has `id`, `"kind":"command"`, `entity_id`, `operation`, and
@@ -109,7 +162,7 @@ The dashboard also provides an editor for definitions and a history view.
   sequence completes, execution continues with the following surrounding Step.
   An all-false construct without a fallback is a successful no-op.
 
-Branch State Conditions reuse `entity_state`, `all`, `any`, and `not` from the
+Branch Conditions reuse `date_time`, `entity_state`, `all`, `any`, and `not` from the
 [Conditions guide](../reference/automation-conditions.md). `value_pointer` selects inside
 the State value, not the Entity API response. The empty string selects the whole
 value. The former `pointer` alias is invalid.
@@ -244,6 +297,13 @@ not change a Run's immutable snapshot or retained evidence. History pruning
 removes decision rows with their parent Run under the existing retention policy.
 
 ## Compatibility and rollback
+
+Back up the SQLite database and upgrade all definition and history readers
+before saving a `date_time` Condition. Existing definitions, expressions, and
+history need no conversion. Older binaries may reject retained revisions or
+evidence even after you remove the Condition. To downgrade after saving it,
+restore a compatible pre-upgrade backup with the older binary. Restoration
+discards all writes since the backup.
 
 The definition schema ID is `urn:hearth:schema:automation-definition:v1`.
 Every Step requires `kind`, including `"kind":"command"`. Comparisons accept

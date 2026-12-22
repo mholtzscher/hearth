@@ -458,6 +458,22 @@ describe(plainCondition, () => {
   const say = (condition: AutomationBranchCondition) =>
     text(plainCondition(facts, condition, ["conditions"], triggers));
 
+  it("lists every household constraint and both wraparounds", () => {
+    expect(
+      say({
+        id: "winter",
+        kind: "date_time",
+        time: { start: "22:00", end: "02:00" },
+        annual: { start: "12-01", end: "01-06" },
+        date: { start: "2026-12-20", end: "2027-01-04" },
+        weekdays: ["mon", "fri"],
+        months: [12, 1],
+      })
+    ).toBe(
+      "Household time: from 22:00 up to but excluding 02:00 (overnight); 2026-12-20 through 2027-01-04; Dec 1 through Jan 6 every year (across New Year); Mon, Fri; Dec, Jan"
+    );
+  });
+
   const alternatives = (...children: AutomationBranchCondition[]) =>
     plainCondition(facts, { id: "any", kind: "any", children }, [], triggers);
 

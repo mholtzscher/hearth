@@ -648,6 +648,27 @@ describe(executionWords, () => {
 });
 
 describe(readingsPhrase, () => {
+  it("keeps the recorded local minute, zone, offset and result", () => {
+    expect(
+      text(
+        readingsPhrase(
+          facts,
+          { id: "winter", kind: "date_time", months: [12] },
+          [
+            {
+              id: "winter",
+              kind: "date_time",
+              local_time: "2026-12-01T00:01",
+              timezone: "Asia/Kathmandu",
+              offset_seconds: 20_700,
+              result: "true",
+            },
+          ]
+        )
+      )
+    ).toBe("2026-12-01 00:01 Asia/Kathmandu (UTC+05:45, +20700 s) matched");
+  });
+
   const lamp: AutomationBranchCondition = {
     id: "lamp",
     kind: "entity_state",

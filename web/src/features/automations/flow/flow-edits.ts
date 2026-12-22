@@ -5,6 +5,7 @@ import {
 } from "../../../api/automation-json";
 import type { JsonPath } from "../../../api/automation-json";
 import type { AutomationComparison, Entity } from "../../../api/types";
+import { defaultTime } from "../date-time-editor-defaults";
 import {
   documentValue,
   editAutomationDocument,
@@ -70,7 +71,7 @@ export const canStart = (kind: NewStepKind, ctx: EditContext) => {
   if (kind === "command") {
     return Boolean(ctx.command);
   }
-  return kind === "delay" || kind === "set_variables" || Boolean(ctx.entityId);
+  return kind !== "read_state" || Boolean(ctx.entityId);
 };
 
 const needed = (value: string | undefined, what: string) => {
@@ -104,12 +105,12 @@ const condition = (
   document: AutomationDocument,
   ctx: EditContext,
   taken: Set<string>
-) => ({
-  id: freshId(document, "check", taken),
-  kind: "entity_state",
-  entity_id: needed(ctx.entityId, "devices with readings"),
-  ...ctx.comparison,
-});
+) => {
+  const id = freshId(document, "check", taken);
+  return ctx.entityId
+    ? { id, kind: "entity_state", entity_id: ctx.entityId, ...ctx.comparison }
+    : { id, kind: "date_time", time: defaultTime };
+};
 
 const newStep = (
   document: AutomationDocument,

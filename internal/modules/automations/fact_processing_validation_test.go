@@ -66,7 +66,12 @@ func (repository *factAdmissionProbe) ListEnabledAutomations(context.Context) ([
 }
 
 func (repository *factAdmissionProbe) AdmitDeviceFact(
-	_ context.Context, _ automations.DeviceFact, _ devices.EntityStateSnapshot, _ time.Time, startupAt time.Time,
+	_ context.Context,
+	_ automations.DeviceFact,
+	_ devices.EntityStateSnapshot,
+	_ time.Time,
+	startupAt time.Time,
+	_ *time.Location,
 ) (automations.AdmissionResult, error) {
 	repository.admitCalls++
 	repository.cutoff = startupAt

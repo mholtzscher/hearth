@@ -28,7 +28,7 @@ func EncodePreparedConditionDecisionEvidence(decision ConditionDecision) (json.R
 	}
 	value := conditionDecisionEvidenceJSON{conditionDecisionHeaderJSON: header}
 	if evaluation := decision.DecisionEvaluation(); evaluation != nil {
-		if err := rejectAdmissionTriggerEvidence(*evaluation); err != nil {
+		if err := validateConditionRootEvidence(*decision.DecisionSnapshot(), *evaluation, nil); err != nil {
 			return nil, err
 		}
 		raw, err := encodeAutomationConditionEvaluation(*evaluation)

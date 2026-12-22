@@ -54,7 +54,7 @@ func collectPreparedConditionEntityIDs(
 		return invalid("prepared Condition exceeds traversal depth")
 	}
 	switch body := root.Body.(type) {
-	case ExpressionCondition:
+	case ExpressionCondition, DateTimeCondition:
 	case EntityStateCondition:
 		if !seen[body.EntityID] {
 			seen[body.EntityID] = true
@@ -151,10 +151,7 @@ func (walk *conditionTreeWalk) prepareNode(node Condition, depth int) (Condition
 	prepared := Condition{ID: node.ID}
 	switch body := node.Body.(type) {
 	case ExpressionCondition:
-		if !walk.allowTrigger {
-			return Condition{}, invalid("expression Conditions are invalid at admission")
-		}
-		condition, err := normalizeExpressionCondition(body)
+		condition, err := walk.prepareExpression(body)
 		if err != nil {
 			return Condition{}, err
 		}
@@ -165,6 +162,11 @@ func (walk *conditionTreeWalk) prepareNode(node Condition, depth int) (Condition
 		}
 		walk.entityIDs = append(walk.entityIDs, body.EntityID)
 		prepared.Body = cloneEntityStateCondition(body)
+	case DateTimeCondition:
+		if err := body.validate(); err != nil {
+			return Condition{}, err
+		}
+		prepared.Body = body.clone()
 	case TriggerCondition:
 		if err := walk.visitTrigger(node.ID, body); err != nil {
 			return Condition{}, err
@@ -194,7 +196,10 @@ func (walk *conditionTreeWalk) prepareNode(node Condition, depth int) (Condition
 	return prepared, nil
 }
 
-func normalizeExpressionCondition(condition ExpressionCondition) (ExpressionCondition, error) {
+func (walk *conditionTreeWalk) prepareExpression(condition ExpressionCondition) (ExpressionCondition, error) {
+	if !walk.allowTrigger {
+		return ExpressionCondition{}, invalid("expression Conditions are invalid at admission")
+	}
 	if _, ok := condition.Value.Body.(ExpressionValue); !ok {
 		return ExpressionCondition{}, invalid("expression Condition requires Expr source")
 	}

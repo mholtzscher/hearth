@@ -679,7 +679,7 @@ func TestScheduleFactSequenceAndManualAdmissionConcurrency(t *testing.T) {
 	started := at.Add(50 * time.Second)
 	report, order := sequenceObservationFact(t, sensor, started, `true`, 1)
 	seedSequenceEntity(t, database, sensor, report, order)
-	if _, err = repository.AdmitDeviceFact(ctx, report, stateSnapshotWith(), started, at); err != nil {
+	if _, err = repository.AdmitDeviceFact(ctx, report, stateSnapshotWith(), started, at, time.UTC); err != nil {
 		t.Fatal(err)
 	}
 	fact, receiveOrder := sequenceObservationFact(t, entityID, at.Add(time.Minute), `true`, 2)
@@ -700,6 +700,7 @@ func TestScheduleFactSequenceAndManualAdmissionConcurrency(t *testing.T) {
 			automations.ManualRunInput{AutomationID: record.ID},
 			stateSnapshotWith(),
 			at.Add(time.Minute),
+			time.UTC,
 		)
 	}()
 	go func() {
@@ -720,6 +721,7 @@ func TestScheduleFactSequenceAndManualAdmissionConcurrency(t *testing.T) {
 			stateSnapshotWith(),
 			at.Add(time.Minute),
 			at.Add(-time.Minute),
+			time.UTC,
 		)
 	}()
 	go func() {
@@ -730,6 +732,7 @@ func TestScheduleFactSequenceAndManualAdmissionConcurrency(t *testing.T) {
 			stateSnapshotWith(),
 			at.Add(time.Minute),
 			at.Add(time.Minute),
+			time.UTC,
 			100,
 		)
 	}()

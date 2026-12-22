@@ -238,7 +238,11 @@ func TestAutomationDecisionLogsCarryNoSensitiveMaterial(t *testing.T) {
 	// startup interruption.
 	interrupted := createRuntimeAutomation(t, service, runtimeDefinitionFor(t, newEntityID(t)))
 	if _, err := repository.AdmitManualRun(
-		ctx, automations.ManualRunInput{AutomationID: interrupted.ID}, devices.EntityStateSnapshot{}, runtimeTestNow,
+		ctx,
+		automations.ManualRunInput{AutomationID: interrupted.ID},
+		devices.EntityStateSnapshot{},
+		runtimeTestNow,
+		time.UTC,
 	); err != nil {
 		t.Fatal(err)
 	}

@@ -94,6 +94,7 @@ func admitUninitializedStorageRun(
 		automations.ManualRunInput{AutomationID: record.ID},
 		stateSnapshotWith(),
 		at,
+		time.UTC,
 	)
 	if err != nil || runEntry(result) == nil {
 		t.Fatalf("admit = %#v, %v", result, err)

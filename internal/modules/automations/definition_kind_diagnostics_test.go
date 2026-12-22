@@ -32,7 +32,7 @@ func allowedStepKinds() []string {
 }
 
 func allowedBranchConditionKinds() []string {
-	return []string{"expression", "entity_state", "trigger", "all", "any", "not"}
+	return []string{"expression", "entity_state", "date_time", "trigger", "all", "any", "not"}
 }
 
 func commandStepProperties() []string {

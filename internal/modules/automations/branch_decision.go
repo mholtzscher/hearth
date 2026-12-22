@@ -215,7 +215,7 @@ func validateBranchObservationTimes(evaluation ConditionEvaluation) error {
 			if evidence.Observation != nil && !jsonEvidenceTime(evidence.Observation.ObservedAt) {
 				return invalid("branch Observation time cannot be encoded")
 			}
-		case TriggerMatchEvidence, ExpressionMatchEvidence:
+		case TriggerMatchEvidence, ExpressionMatchEvidence, DateTimeEvidence:
 		}
 	}
 	return nil
@@ -241,6 +241,7 @@ func validateBranchDecisionShape(decision BranchDecision) error {
 }
 
 func validateIfResultShape(result IfDecisionResult, at time.Time) error {
+	var clock decisionClock
 	switch value := result.(type) {
 	case IfSelected:
 		want := ConditionFalse
@@ -251,9 +252,9 @@ func validateIfResultShape(result IfDecisionResult, at time.Time) error {
 		default:
 			return invalid("invalid If arm")
 		}
-		return validateTimedRoot(value.Evaluation, at, want)
+		return clock.validateTimedRoot(value.Evaluation, at, want)
 	case IfUnknown:
-		return validateTimedRoot(value.Evaluation, at, ConditionUnknown)
+		return clock.validateTimedRoot(value.Evaluation, at, ConditionUnknown)
 	case IfError:
 		return validateBranchErrorCode(value.FailureCode, 0)
 	default:
@@ -295,6 +296,7 @@ func validateChoosePrefix(evaluations []ChooseEvaluation, at time.Time, want Con
 	if len(evaluations) > automationStepMaxCount {
 		return invalid("Choose prefix exceeds alternative bound")
 	}
+	var clock decisionClock
 	seen := make(map[BranchID]bool)
 	for index, item := range evaluations {
 		if !subjectSlugPattern.MatchString(string(item.BranchID)) || seen[item.BranchID] {
@@ -305,7 +307,7 @@ func validateChoosePrefix(evaluations []ChooseEvaluation, at time.Time, want Con
 		if index == len(evaluations)-1 {
 			rootWant = want
 		}
-		if err := validateTimedRoot(item.Evaluation, at, rootWant); err != nil {
+		if err := clock.validateTimedRoot(item.Evaluation, at, rootWant); err != nil {
 			return err
 		}
 	}
@@ -342,9 +344,11 @@ func isBranchValueFailureCode(code string) bool {
 	}
 }
 
-func validateTimedRoot(evaluation ConditionEvaluation, at time.Time, want ConditionResult) error {
+func (clock *decisionClock) validateTimedRoot(
+	evaluation ConditionEvaluation, at time.Time, want ConditionResult,
+) error {
 	if !evaluation.EvaluatedAt.Equal(at) || evaluation.Result != want {
 		return invalid("branch root result or time disagrees with outcome")
 	}
-	return validateConditionEvaluationShape(evaluation)
+	return clock.validateEvaluation(evaluation)
 }

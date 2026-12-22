@@ -6,6 +6,7 @@ import type {
   AutomationStep,
 } from "../../../api/types.ts";
 import { linkClass } from "../../../components/link-styles.ts";
+import { dateTimeSummary } from "../date-time-wording";
 import {
   assertNever,
   automationDurationText,
@@ -76,6 +77,9 @@ const conditionDescription = (
     case "any":
     case "not": {
       return null;
+    }
+    case "date_time": {
+      return ` · ${dateTimeSummary(node)}`;
     }
     case "trigger": {
       return <> matches {node.trigger_ids.join(", ")}</>;

@@ -33,7 +33,7 @@ type automationConditionEvaluationJSON struct {
 	Nodes       []json.RawMessage `json:"nodes"`
 }
 
-// Concrete leaf DTOs distinguish known State, unknown State, and Trigger matches.
+// Concrete leaf DTOs restrict each kind to its own evidence fields.
 type conditionLeafHeaderJSON struct {
 	ID     ConditionID     `json:"id"`
 	Kind   ConditionKind   `json:"kind"`
@@ -58,6 +58,13 @@ type triggerMatchEvidenceJSON struct {
 	conditionLeafHeaderJSON
 
 	MatchedTriggerIDs *[]TriggerID `json:"matched_trigger_ids"`
+}
+type dateTimeEvidenceJSON struct {
+	conditionLeafHeaderJSON
+
+	LocalTime     string `json:"local_time"`
+	Timezone      string `json:"timezone"`
+	OffsetSeconds *int   `json:"offset_seconds"`
 }
 type expressionMatchEvidenceJSON struct {
 	conditionLeafHeaderJSON
@@ -91,7 +98,7 @@ func EncodeConditionDecision(decision ConditionDecision) (json.RawMessage, error
 		snapshotJSON = rawSnapshot
 	}
 	if evaluation := decision.DecisionEvaluation(); evaluation != nil {
-		if err := rejectAdmissionTriggerEvidence(*evaluation); err != nil {
+		if err := validateConditionRootEvidence(*decision.DecisionSnapshot(), *evaluation, nil); err != nil {
 			return nil, err
 		}
 		rawEvaluation, err := encodeAutomationConditionEvaluation(*evaluation)
@@ -197,7 +204,7 @@ func decodeEvaluatedDecision(raw json.RawMessage) (ConditionDecision, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = rejectAdmissionTriggerEvidence(evaluation); err != nil {
+	if err = validateConditionRootEvidence(*snapshot, evaluation, nil); err != nil {
 		return nil, err
 	}
 	return EvaluatedDecision(*snapshot, evaluation), nil
@@ -271,6 +278,17 @@ func decodeConditionNode(raw json.RawMessage) (ConditionNodeResult, error) {
 	}
 	node := ConditionNodeResult{ID: header.ID}
 	switch header.Kind {
+	case ConditionDateTime:
+		var value dateTimeEvidenceJSON
+		if DecodeStrictJSONObject(raw, &value) != nil || value.OffsetSeconds == nil {
+			return ConditionNodeResult{}, invalid("date_time leaf requires exact clock evidence")
+		}
+		node.Evidence = DateTimeEvidence{
+			LocalTime:     value.LocalTime,
+			Timezone:      value.Timezone,
+			OffsetSeconds: *value.OffsetSeconds,
+			Matched:       header.Result == ConditionTrue,
+		}
 	case ConditionExpression:
 		var value expressionMatchEvidenceJSON
 		if DecodeStrictJSONObject(raw, &value) != nil || value.Value == nil {
@@ -284,26 +302,11 @@ func decodeConditionNode(raw json.RawMessage) (ConditionNodeResult, error) {
 		}
 		node.Evidence = TriggerMatchEvidence{MatchedTriggerIDs: *value.MatchedTriggerIDs}
 	case ConditionEntityState:
-		if header.Result == ConditionUnknown {
-			evidence, err := decodeUnknownStateEvidence(raw)
-			if err != nil {
-				return ConditionNodeResult{}, err
-			}
-			node.Evidence = evidence
-		} else {
-			var value knownStateEvidenceJSON
-			if DecodeStrictJSONObject(raw, &value) != nil {
-				return ConditionNodeResult{}, invalid("known State leaf requires exact State evidence")
-			}
-			node.Evidence = KnownStateEvidence{
-				Matched: header.Result == ConditionTrue,
-				Observation: ObservationEvidence{
-					ObservationID: value.ObservationID,
-					ObservedAt:    value.ObservedAt.UTC(),
-				},
-				SelectedValue: value.SelectedValue,
-			}
+		evidence, err := decodeStateEvidence(raw, header.Result)
+		if err != nil {
+			return ConditionNodeResult{}, err
 		}
+		node.Evidence = evidence
 	case ConditionAll, ConditionAny, ConditionNot:
 		return ConditionNodeResult{}, invalid("groups are not retained leaves")
 	default:
@@ -312,10 +315,25 @@ func decodeConditionNode(raw json.RawMessage) (ConditionNodeResult, error) {
 	if node.Result() != header.Result {
 		return ConditionNodeResult{}, invalid("leaf result disagrees with evidence")
 	}
-	if err := validateConditionLeafEvidence(node); err != nil {
-		return ConditionNodeResult{}, err
-	}
 	return node, nil
+}
+
+func decodeStateEvidence(raw json.RawMessage, result ConditionResult) (ConditionEvidence, error) {
+	if result == ConditionUnknown {
+		return decodeUnknownStateEvidence(raw)
+	}
+	var value knownStateEvidenceJSON
+	if DecodeStrictJSONObject(raw, &value) != nil {
+		return nil, invalid("known State leaf requires exact State evidence")
+	}
+	return KnownStateEvidence{
+		Matched: result == ConditionTrue,
+		Observation: ObservationEvidence{
+			ObservationID: value.ObservationID,
+			ObservedAt:    value.ObservedAt.UTC(),
+		},
+		SelectedValue: value.SelectedValue,
+	}, nil
 }
 
 func decodeUnknownStateEvidence(raw json.RawMessage) (UnknownStateEvidence, error) {
@@ -366,11 +384,16 @@ func encodeAutomationConditionEvaluation(evaluation ConditionEvaluation) (json.R
 }
 
 func encodeAutomationConditionNode(node ConditionNodeResult) (json.RawMessage, error) {
-	if err := validateConditionLeafEvidence(node); err != nil {
-		return nil, err
-	}
 	header := conditionLeafHeaderJSON{ID: node.ID, Kind: ConditionEntityState, Result: node.Result()}
 	switch evidence := node.Evidence.(type) {
+	case DateTimeEvidence:
+		header.Kind = ConditionDateTime
+		return marshalRetainedEvidence(dateTimeEvidenceJSON{
+			conditionLeafHeaderJSON: header,
+			LocalTime:               evidence.LocalTime,
+			Timezone:                evidence.Timezone,
+			OffsetSeconds:           &evidence.OffsetSeconds,
+		})
 	case ExpressionMatchEvidence:
 		header.Kind = ConditionExpression
 		return marshalRetainedEvidence(
@@ -404,18 +427,6 @@ func encodeAutomationConditionNode(node ConditionNodeResult) (json.RawMessage, e
 	default:
 		return nil, invalid("unsupported Condition evidence representation")
 	}
-}
-
-func rejectAdmissionTriggerEvidence(evaluation ConditionEvaluation) error {
-	for _, node := range evaluation.Nodes {
-		if _, expression := node.Evidence.(ExpressionMatchEvidence); expression {
-			return invalid("expression evidence is invalid at admission")
-		}
-		if _, trigger := node.Evidence.(TriggerMatchEvidence); trigger {
-			return invalid("condition decision: Trigger evidence is invalid at admission")
-		}
-	}
-	return nil
 }
 
 func marshalRetainedEvidence(value any) (json.RawMessage, error) {

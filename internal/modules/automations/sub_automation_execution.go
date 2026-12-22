@@ -38,6 +38,7 @@ func (service *Service) executeSubAutomation(ctx context.Context, parent Run, id
 			input,
 			snapshot,
 			service.dependencies.Now().UTC(),
+			service.dependencies.HouseholdLocation,
 		)
 	}
 	cancel()

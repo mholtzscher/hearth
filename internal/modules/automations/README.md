@@ -304,7 +304,8 @@ evidence without executing SQL.
   `history_model.go` carries Run-or-Skip value results and materialized summary
   bodies; listing does not decode full snapshots or Condition decisions.
 - `condition_evidence.go` derives leaf results from Known State, Unknown State,
-  or Trigger intersections. `condition_evidence_validation.go` enforces retained
+  Trigger intersections, or recorded household time.
+  `condition_evidence_validation.go` enforces retained
   evidence shape; branch validation additionally checks it against the snapshot.
   `conditions_decision_codec.go` selects concrete decision and leaf DTOs.
   `condition_summary.go` projects the four materialized explanation variants;
@@ -391,10 +392,10 @@ not read State or expand admission's requested Entity set. Condition IDs are
 root-local, Step IDs are globally unique, and alternative IDs are Choose-local.
 
 An Automation definition may carry one optional, bounded admission Condition
-tree whose nodes compare selected current Entity State or compose with `all`,
-`any`, and `not`. Conditions are optional per definition and preserve omission. Evaluation
-is pure and three-valued over an immutable State snapshot without
-short-circuiting; only a true root admits, and every `entity_state` leaf's
+tree. Its leaves check Entity State or household dates and times. Groups
+combine them with `all`, `any`, and `not`. Evaluation is pure and three-valued
+over an immutable State snapshot and a single evaluation instant without
+short-circuiting; only a true root admits, and every leaf's
 evidence is recorded so history explains a decision after State or the
 definition changes. Group and `not` results are derivable from their recorded
 children and are not duplicated as evidence. A decision is one of four
@@ -404,6 +405,12 @@ flags inconsistent with the mode. They preserve established admission evidence;
 branch reads also validate evidence relative to the immutable snapshot and match
 set. The transports, codecs, and persistence shapes for
 definitions, evaluations, and decisions live with this module.
+
+Admission and branch evaluation use the cron household location for
+`date_time` leaves. These leaves add no Entity references. History validation
+checks the local minute against the recorded instant and offset and verifies
+the result against the definition revision when available. It never consults
+the current household timezone.
 
 Conditions never initiate execution. Admission Conditions are evaluated once
 per admission.

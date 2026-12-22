@@ -450,7 +450,6 @@ const EditPanelBody = ({
             <Button
               size="touch"
               variant="outline"
-              disabled={!editContext.entityId}
               onClick={() => {
                 if (reshape((doc) => addOnlyIf(doc, editContext))) {
                   onInserted(graphAdmissionId);
@@ -719,7 +718,6 @@ const EditPanelBody = ({
               <Button
                 size="touch"
                 variant="outline"
-                disabled={!editContext.entityId}
                 onClick={() =>
                   reshape((doc) => addSide(doc, path, "branch", editContext))
                 }

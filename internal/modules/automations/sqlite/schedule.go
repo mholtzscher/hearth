@@ -95,7 +95,7 @@ func (repo *AutomationRepository) admitScheduleDefinition(
 	if err != nil || len(matched) == 0 {
 		return err
 	}
-	return repo.admitSchedule(ctx, queries, record, matched, snapshot, tick.At, result)
+	return repo.admitSchedule(ctx, queries, record, matched, snapshot, tick.At, tick.Location, result)
 }
 
 func scheduleWatermark(ctx context.Context, queries *dbsqlc.Queries) (time.Time, error) {
@@ -119,14 +119,14 @@ func scheduleWatermark(ctx context.Context, queries *dbsqlc.Queries) (time.Time,
 
 func (repo *AutomationRepository) admitSchedule(
 	ctx context.Context, queries *dbsqlc.Queries, record automations.Record,
-	matched []automations.TriggerID, snapshot devices.EntityStateSnapshot, at time.Time,
+	matched []automations.TriggerID, snapshot devices.EntityStateSnapshot, at time.Time, location *time.Location,
 	result *automations.AdmissionResult,
 ) error {
 	running, err := queries.CountRunningRuns(ctx, dbsqlc.CountRunningRunsParams{AutomationID: string(record.ID)})
 	if err != nil {
 		return err
 	}
-	decision, reason, err := automaticConditionDecision(record.Definition.Conditions, running, snapshot, at)
+	decision, reason, err := automaticConditionDecision(record.Definition.Conditions, running, snapshot, at, location)
 	if err != nil {
 		return err
 	}

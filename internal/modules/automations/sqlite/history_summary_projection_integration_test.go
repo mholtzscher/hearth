@@ -353,6 +353,7 @@ func assertMalformedHistoryDetail(t *testing.T, kind, assignment string) {
 			devices.EntityStateSnapshot{},
 			admissionNow,
 			admissionNow.Add(-time.Minute),
+			time.UTC,
 		)
 		if admitErr != nil {
 			t.Fatal(admitErr)

@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { z } from "zod";
 
+import { dateTimeEvidenceSchema } from "../../api/automation-date-time";
 import {
   automationFetch,
   jsonSourceAt,
@@ -184,6 +185,7 @@ const evaluation = z.object({
   result: z.string(),
   nodes: z.array(
     z.discriminatedUnion("kind", [
+      dateTimeEvidenceSchema,
       node.extend({ kind: z.literal("expression"), value: z.boolean() }),
       node.extend({
         kind: z.literal("trigger"),

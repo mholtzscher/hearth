@@ -41,6 +41,7 @@ func (repo *AutomationRepository) AdmitDeviceFact(
 	snapshot devices.EntityStateSnapshot,
 	admittedAt time.Time,
 	startupAt time.Time,
+	location *time.Location,
 ) (automations.AdmissionResult, error) {
 	if err := automations.ValidateDeviceFact(fact); err != nil {
 		return automations.AdmissionResult{}, err
@@ -65,7 +66,17 @@ func (repo *AutomationRepository) AdmitDeviceFact(
 	summary := automations.CloneDeviceFact(fact)
 	var result automations.AdmissionResult
 	err = repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
-		plans, planErr := repo.planDeviceFact(ctx, queries, entityID, fact, summary, snapshot, admittedAt, startupAt)
+		plans, planErr := repo.planDeviceFact(
+			ctx,
+			queries,
+			entityID,
+			fact,
+			summary,
+			snapshot,
+			admittedAt,
+			startupAt,
+			location,
+		)
 		if planErr != nil {
 			return planErr
 		}
@@ -86,6 +97,7 @@ func (repo *AutomationRepository) AdmitManualRun(
 	input automations.ManualRunInput,
 	snapshot devices.EntityStateSnapshot,
 	admittedAt time.Time,
+	location *time.Location,
 ) (automations.ManualAdmissionResult, error) {
 	if _, err := automations.ParseAutomationID(string(input.AutomationID)); err != nil {
 		return nil, err
@@ -95,7 +107,7 @@ func (repo *AutomationRepository) AdmitManualRun(
 	}
 	var result automations.ManualAdmissionResult
 	err := repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
-		return repo.admitManualRun(ctx, queries, input, snapshot, admittedAt, &result)
+		return repo.admitManualRun(ctx, queries, input, snapshot, admittedAt, location, &result)
 	})
 	if err != nil {
 		return nil, err
@@ -111,6 +123,7 @@ func (repo *AutomationRepository) admitManualRun(
 	input automations.ManualRunInput,
 	snapshot devices.EntityStateSnapshot,
 	admittedAt time.Time,
+	location *time.Location,
 	result *automations.ManualAdmissionResult,
 ) error {
 	row, err := queries.GetAutomation(ctx, dbsqlc.GetAutomationParams{ID: string(input.AutomationID)})
@@ -134,7 +147,7 @@ func (repo *AutomationRepository) admitManualRun(
 		return automations.ErrAutomationBusy
 	}
 	decision, blocked, err := manualConditionDecision(
-		record.Definition.Conditions, input.BypassConditions, snapshot, admittedAt,
+		record.Definition.Conditions, input.BypassConditions, snapshot, admittedAt, location,
 	)
 	if err != nil {
 		return err
@@ -172,6 +185,7 @@ func (repo *AutomationRepository) planDeviceFact(
 	snapshot devices.EntityStateSnapshot,
 	admittedAt time.Time,
 	startupAt time.Time,
+	location *time.Location,
 ) ([]plannedAutomation, error) {
 	snap, err := repo.loadEnabledSnapshot(ctx, queries)
 	if err != nil {
@@ -181,7 +195,7 @@ func (repo *AutomationRepository) planDeviceFact(
 	plans := make([]plannedAutomation, 0, len(records))
 	for _, record := range records {
 		plan, planErr := repo.planAutomationOutcome(
-			ctx, queries, record, fact, summary, snapshot, admittedAt, startupAt,
+			ctx, queries, record, fact, summary, snapshot, admittedAt, startupAt, location,
 		)
 		if planErr != nil {
 			return nil, planErr
@@ -204,6 +218,7 @@ func (repo *AutomationRepository) planAutomationOutcome(
 	snapshot devices.EntityStateSnapshot,
 	admittedAt time.Time,
 	startupAt time.Time,
+	location *time.Location,
 ) (*plannedAutomation, error) {
 	if observation, ok := fact.(automations.ObservationFact); ok {
 		if updateErr := updateSequenceFacts(
@@ -264,7 +279,7 @@ func (repo *AutomationRepository) planAutomationOutcome(
 			decision: automations.NotConfiguredDecision(),
 		}, nil
 	}
-	return planConditionalOutcome(record, matched, conditions, snapshot, admittedAt)
+	return planConditionalOutcome(record, matched, conditions, snapshot, admittedAt, location)
 }
 
 // planConditionalOutcome plans the admitted Run or Condition Skip that one
@@ -275,8 +290,9 @@ func planConditionalOutcome(
 	conditions *automations.Condition,
 	snapshot devices.EntityStateSnapshot,
 	admittedAt time.Time,
+	location *time.Location,
 ) (*plannedAutomation, error) {
-	decision, reason, err := automations.DecideConditions(conditions, snapshot, admittedAt)
+	decision, reason, err := automations.DecideConditions(conditions, snapshot, admittedAt, location)
 	if err != nil {
 		return nil, err
 	}
@@ -559,6 +575,7 @@ func manualConditionDecision(
 	bypass bool,
 	snapshot devices.EntityStateSnapshot,
 	admittedAt time.Time,
+	location *time.Location,
 ) (automations.ConditionDecision, automations.SkipReason, error) {
 	if bypass && conditions != nil {
 		return automations.BypassedDecision(*conditions), "", nil
@@ -566,7 +583,7 @@ func manualConditionDecision(
 	if conditions == nil {
 		return automations.NotConfiguredDecision(), "", nil
 	}
-	return automations.DecideConditions(conditions, snapshot, admittedAt)
+	return automations.DecideConditions(conditions, snapshot, admittedAt, location)
 }
 
 // automaticConditionDecision gives busy precedence over Conditions for temporal admission.
@@ -575,6 +592,7 @@ func automaticConditionDecision(
 	running int64,
 	snapshot devices.EntityStateSnapshot,
 	at time.Time,
+	location *time.Location,
 ) (automations.ConditionDecision, automations.SkipReason, error) {
 	switch {
 	case running > 0:
@@ -582,7 +600,7 @@ func automaticConditionDecision(
 	case conditions == nil:
 		return automations.NotConfiguredDecision(), "", nil
 	default:
-		return automations.DecideConditions(conditions, snapshot, at)
+		return automations.DecideConditions(conditions, snapshot, at, location)
 	}
 }
 

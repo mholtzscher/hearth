@@ -139,7 +139,10 @@ func (service *Service) evaluateReachedBranch(
 		}
 		return branchErrorDecision(step.Body, BranchDecision{StepID: step.ID, EvaluatedAt: readAt}, nil, code, err)
 	}
-	return evaluateBranch(step, roots, ids, run.MatchedTriggerIDs, snapshot, service.dependencies.Now().UTC(), values)
+	return evaluateBranch(
+		step, roots, ids, run.MatchedTriggerIDs, snapshot,
+		service.dependencies.Now().UTC(), service.dependencies.HouseholdLocation, values,
+	)
 }
 
 // interruptBranchRun never attributes a control-flow fault to a command attempt.
