@@ -12,28 +12,28 @@ import (
 )
 
 const (
-	heldStateScheduleInterval = time.Second
-	heldStateBatchLimit       = 100
-	// heldStateAdmissionDeadlineGrace bounds how long consecutive ticks may
+	sequenceScheduleInterval = time.Second
+	sequenceBatchLimit       = 100
+	// sequenceAdmissionDeadlineGrace bounds how long consecutive ticks may
 	// miss the admission budget before Core fails the stage; brief CPU
 	// starvation is retried, a sustained one is a fault.
-	heldStateAdmissionDeadlineGrace = 30 * time.Second
+	sequenceAdmissionDeadlineGrace = 30 * time.Second
 )
 
-type heldStateProcessor interface {
-	ProcessDueHeldStates(context.Context, time.Time, int) (int, error)
+type sequenceProcessor interface {
+	ProcessDueSequences(context.Context, time.Time, int) (int, error)
 	StopAdmission()
 }
 
-type heldStateTickSource func() (<-chan time.Time, func())
+type sequenceTickSource func() (<-chan time.Time, func())
 
-// startHeldStateScheduling owns the periodic expiry scan until Core shutdown.
-func startHeldStateScheduling(
+// startSequenceScheduling owns the periodic expiry scan until Core shutdown.
+func startSequenceScheduling(
 	ctx context.Context,
 	logger *slog.Logger,
-	processor heldStateProcessor,
+	processor sequenceProcessor,
 	now func() time.Time,
-	tickSource heldStateTickSource,
+	tickSource sequenceTickSource,
 ) *lifecycle.WorkerHandle {
 	if logger == nil {
 		logger = slog.Default()
@@ -43,27 +43,27 @@ func startHeldStateScheduling(
 	}
 	if tickSource == nil {
 		tickSource = func() (<-chan time.Time, func()) {
-			ticker := time.NewTicker(heldStateScheduleInterval)
+			ticker := time.NewTicker(sequenceScheduleInterval)
 			return ticker.C, ticker.Stop
 		}
 	}
-	scheduler := heldStateScheduler{
+	scheduler := sequenceScheduler{
 		logger: logger, processor: processor, now: now, tickSource: tickSource,
 	}
 	return lifecycle.StartWorker(ctx, scheduler.run)
 }
 
-type heldStateScheduler struct {
+type sequenceScheduler struct {
 	logger     *slog.Logger
-	processor  heldStateProcessor
+	processor  sequenceProcessor
 	now        func() time.Time
-	tickSource heldStateTickSource
+	tickSource sequenceTickSource
 	// deadlineMissedSince is when the current run of consecutive
 	// budget-expired ticks began; zero when the last tick did not expire.
 	deadlineMissedSince time.Time
 }
 
-func (scheduler *heldStateScheduler) run(ctx context.Context) error {
+func (scheduler *sequenceScheduler) run(ctx context.Context) error {
 	ticks, stop := scheduler.tickSource()
 	defer stop()
 	for {
@@ -97,45 +97,45 @@ func (scheduler *heldStateScheduler) run(ctx context.Context) error {
 }
 
 // retryAfterDeadline absorbs a tick whose admission budget expired. The
-// transaction rolled back, so the next tick re-reads the same due holds.
-func (scheduler *heldStateScheduler) retryAfterDeadline(ctx context.Context, err error) error {
+// transaction rolled back, so the next tick re-reads the same due sequences.
+func (scheduler *sequenceScheduler) retryAfterDeadline(ctx context.Context, err error) error {
 	at := scheduler.now()
 	if scheduler.deadlineMissedSince.IsZero() {
 		scheduler.deadlineMissedSince = at
 	}
-	if at.Sub(scheduler.deadlineMissedSince) >= heldStateAdmissionDeadlineGrace {
+	if at.Sub(scheduler.deadlineMissedSince) >= sequenceAdmissionDeadlineGrace {
 		return scheduler.fail(ctx, fmt.Errorf(
-			"held-state scheduler missed its admission deadline for %s: %w",
-			heldStateAdmissionDeadlineGrace, err,
+			"sequence scheduler missed its admission deadline for %s: %w",
+			sequenceAdmissionDeadlineGrace, err,
 		))
 	}
-	scheduler.logger.WarnContext(ctx, "held-state scheduler tick missed its admission deadline; retrying",
-		slog.String("event", "core.held_state_scheduler_deadline_missed"),
-		slog.String("error_code", "held_state_scheduler_deadline_missed"),
+	scheduler.logger.WarnContext(ctx, "sequence scheduler tick missed its admission deadline; retrying",
+		slog.String("event", "core.sequence_scheduler_deadline_missed"),
+		slog.String("error_code", "sequence_scheduler_deadline_missed"),
 	)
 	return nil
 }
 
-func (scheduler *heldStateScheduler) processDueBatches(ctx context.Context) error {
+func (scheduler *sequenceScheduler) processDueBatches(ctx context.Context) error {
 	for {
-		processed, err := scheduler.processor.ProcessDueHeldStates(ctx, scheduler.now().UTC(), heldStateBatchLimit)
+		processed, err := scheduler.processor.ProcessDueSequences(ctx, scheduler.now().UTC(), sequenceBatchLimit)
 		if errors.Is(err, automations.ErrAdmissionUnavailable) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if processed < heldStateBatchLimit {
+		if processed < sequenceBatchLimit {
 			return nil
 		}
 	}
 }
 
-func (scheduler *heldStateScheduler) fail(ctx context.Context, err error) error {
+func (scheduler *sequenceScheduler) fail(ctx context.Context, err error) error {
 	scheduler.processor.StopAdmission()
-	scheduler.logger.ErrorContext(ctx, "held-state scheduler failed",
-		slog.String("event", "core.held_state_scheduler_failed"),
-		slog.String("error_code", "held_state_scheduler_failed"),
+	scheduler.logger.ErrorContext(ctx, "sequence scheduler failed",
+		slog.String("event", "core.sequence_scheduler_failed"),
+		slog.String("error_code", "sequence_scheduler_failed"),
 	)
 	return err
 }

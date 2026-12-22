@@ -448,7 +448,11 @@ export const parseAutomationResponse = <T>(text: string): T => {
       }
     }
   };
-  const triggerOperands = (triggers: unknown, location?: Span) => {
+  const triggerOperands = (
+    triggers: unknown,
+    location?: Span,
+    stageList = false
+  ) => {
     if (!Array.isArray(triggers) || !location) {
       return;
     }
@@ -460,6 +464,10 @@ export const parseAutomationResponse = <T>(text: string): T => {
       // Older Skips reconstruct the drawn definition from these whole parts.
       save(trigger, span);
       const fields = members(text, span);
+      if (!stageList && trigger.kind === "sequence") {
+        triggerOperands(trigger.stages, fields.get("stages"), true);
+        continue;
+      }
       for (const key of ["comparisons", "previous_comparisons"]) {
         const comparisons = trigger[key];
         const list = fields.get(key);

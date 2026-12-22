@@ -30,18 +30,19 @@ func TestBranchMigrationPreservesVersionNineDataAndSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
-	definition := validDomainDefinition(t)
-	observation := definition.Triggers[0].Body.(automations.ObservationTrigger)
-
-	definition.Triggers[0].Body = automations.HeldStateTrigger{
-		EntityID: observation.EntityID, Comparisons: observation.Comparisons, ForSeconds: 60,
-	}
-	record, run := insertHistoricalStorageRun(t, database, definition, at)
+	record, run := insertHistoricalStorageRun(t, database, validDomainDefinition(t), at)
+	// Keep the v9 Trigger shape in both the live definition and its Run snapshot.
+	mustExec(t, database, `UPDATE automations SET definition_json = json_set(definition_json,
+		'$.triggers[0]', json_object('id', 'occupied_and_warm', 'kind', 'held_state',
+			'entity_id', ?, 'comparisons', json('[{"value_pointer":"/temperature","operator":"gt","operand":20}]'),
+			'for_seconds', 60)) WHERE id = ?`, string(newEntityID(t)), string(record.ID))
 	// Seed the old schema directly; current completion queries require migration 11.
 	mustExec(
 		t,
 		database,
-		`UPDATE automation_history SET run_status = 'succeeded', run_completed_at = run_started_at WHERE id = ?`,
+		`UPDATE automation_history SET run_status = 'succeeded', run_completed_at = run_started_at,
+			run_snapshot_json = (SELECT definition_json FROM automations WHERE id = ?) WHERE id = ?`,
+		string(record.ID),
 		string(run.ID),
 	)
 	// Populate a retained held-state Run from the valid flat snapshot, plus its

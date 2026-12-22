@@ -569,14 +569,18 @@ describe(admissionCardLine, () => {
 });
 
 describe(startCardLine, () => {
-  const held = {
-    id: "held",
-    kind: "held_state" as const,
-    entity_id: "lamp",
-    comparisons: [
-      { value_pointer: "", operator: "eq" as const, operand: true },
+  const single = {
+    id: "single",
+    kind: "sequence" as const,
+    stages: [
+      {
+        entity_id: "lamp",
+        comparisons: [
+          { value_pointer: "", operator: "eq" as const, operand: true },
+        ],
+        for_seconds: 60,
+      },
     ],
-    for_seconds: 60,
   };
 
   it.each<[string, Parameters<typeof startCardLine>, string[] | undefined]>([
@@ -605,36 +609,38 @@ describe(startCardLine, () => {
       undefined,
     ],
     [
-      "a listed held State",
+      "a listed single-stage sequence",
       [
         {
-          kind: "held_state",
+          kind: "sequence",
           evidence: {
-            trigger_id: "held",
-            started_at: started,
-            due_at: finished,
+            trigger_id: "single",
+            stages: [
+              { started_at: started, due_at: finished, confirmed_at: finished },
+            ],
           },
         },
-        [held],
+        [single],
         undefined,
       ],
       undefined,
     ],
     [
-      "a held State the card does not list",
+      "a sequence the card does not list",
       [
         {
-          kind: "held_state",
+          kind: "sequence",
           evidence: {
             trigger_id: "gone",
-            started_at: started,
-            due_at: finished,
+            stages: [
+              { started_at: started, due_at: finished, confirmed_at: finished },
+            ],
           },
         },
-        [held],
+        [single],
         undefined,
       ],
-      ["neutral", "Started after a held State"],
+      ["neutral", "Sequence completed"],
     ],
     [
       "a manual start",

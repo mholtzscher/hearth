@@ -9,7 +9,7 @@ import (
 type definitionValue struct{ value automations.Definition }
 
 func (value *definitionValue) UnmarshalJSON(raw []byte) error {
-	definition, err := automations.DecodeDefinition(raw)
+	definition, err := automations.DecodeDefinitionWrite(raw)
 	if err != nil {
 		return automationFailure(err, failureNone)
 	}

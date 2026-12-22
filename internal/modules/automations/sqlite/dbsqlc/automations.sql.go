@@ -27,117 +27,6 @@ func (q *Queries) AdvanceScheduleWatermark(ctx context.Context, arg AdvanceSched
 	return err
 }
 
-const advanceStaleHeldStateFact = `-- name: AdvanceStaleHeldStateFact :exec
-INSERT INTO automation_holds (automation_id, revision, trigger_id, last_receive_order, phase)
-VALUES (?, ?, ?, ?, 'idle')
-ON CONFLICT (automation_id, trigger_id) DO UPDATE SET
-    revision = excluded.revision,
-    last_receive_order = excluded.last_receive_order
-WHERE excluded.last_receive_order > automation_holds.last_receive_order
-`
-
-type AdvanceStaleHeldStateFactParams struct {
-	AutomationID     string
-	Revision         int64
-	TriggerID        string
-	LastReceiveOrder int64
-}
-
-func (q *Queries) AdvanceStaleHeldStateFact(ctx context.Context, arg AdvanceStaleHeldStateFactParams) error {
-	_, err := q.db.ExecContext(ctx, advanceStaleHeldStateFact,
-		arg.AutomationID,
-		arg.Revision,
-		arg.TriggerID,
-		arg.LastReceiveOrder,
-	)
-	return err
-}
-
-const cancelHeldStateFact = `-- name: CancelHeldStateFact :exec
-INSERT INTO automation_holds (automation_id, revision, trigger_id, last_receive_order, phase)
-VALUES (?, ?, ?, ?, 'idle')
-ON CONFLICT (automation_id, trigger_id) DO UPDATE SET
-    revision = excluded.revision,
-    last_receive_order = excluded.last_receive_order,
-    phase = 'idle', started_at = NULL, due_at = NULL
-WHERE excluded.last_receive_order > automation_holds.last_receive_order
-`
-
-type CancelHeldStateFactParams struct {
-	AutomationID     string
-	Revision         int64
-	TriggerID        string
-	LastReceiveOrder int64
-}
-
-func (q *Queries) CancelHeldStateFact(ctx context.Context, arg CancelHeldStateFactParams) error {
-	_, err := q.db.ExecContext(ctx, cancelHeldStateFact,
-		arg.AutomationID,
-		arg.Revision,
-		arg.TriggerID,
-		arg.LastReceiveOrder,
-	)
-	return err
-}
-
-const cancelHeldStateWithReceiveOrder = `-- name: CancelHeldStateWithReceiveOrder :exec
-UPDATE automation_holds SET phase = 'idle', started_at = NULL, due_at = NULL,
-    last_receive_order = MAX(last_receive_order, ?)
-WHERE automation_id = ? AND trigger_id = ?
-`
-
-type CancelHeldStateWithReceiveOrderParams struct {
-	MAX          interface{}
-	AutomationID string
-	TriggerID    string
-}
-
-func (q *Queries) CancelHeldStateWithReceiveOrder(ctx context.Context, arg CancelHeldStateWithReceiveOrderParams) error {
-	_, err := q.db.ExecContext(ctx, cancelHeldStateWithReceiveOrder, arg.MAX, arg.AutomationID, arg.TriggerID)
-	return err
-}
-
-const cancelHeldStateWithoutState = `-- name: CancelHeldStateWithoutState :exec
-UPDATE automation_holds SET phase = 'idle', started_at = NULL, due_at = NULL
-WHERE automation_id = ? AND trigger_id = ?
-`
-
-type CancelHeldStateWithoutStateParams struct {
-	AutomationID string
-	TriggerID    string
-}
-
-func (q *Queries) CancelHeldStateWithoutState(ctx context.Context, arg CancelHeldStateWithoutStateParams) error {
-	_, err := q.db.ExecContext(ctx, cancelHeldStateWithoutState, arg.AutomationID, arg.TriggerID)
-	return err
-}
-
-const consumeDueHeldState = `-- name: ConsumeDueHeldState :exec
-UPDATE automation_holds SET phase = 'consumed', started_at = NULL, due_at = NULL,
-    last_receive_order = MAX(last_receive_order, ?)
-WHERE automation_id = ? AND trigger_id = ? AND revision = ? AND phase = 'pending'
-    AND due_at <= ?
-`
-
-type ConsumeDueHeldStateParams struct {
-	MAX          interface{}
-	AutomationID string
-	TriggerID    string
-	Revision     int64
-	DueAt        sql.NullString
-}
-
-func (q *Queries) ConsumeDueHeldState(ctx context.Context, arg ConsumeDueHeldStateParams) error {
-	_, err := q.db.ExecContext(ctx, consumeDueHeldState,
-		arg.MAX,
-		arg.AutomationID,
-		arg.TriggerID,
-		arg.Revision,
-		arg.DueAt,
-	)
-	return err
-}
-
 const countFactReceipts = `-- name: CountFactReceipts :one
 SELECT count(*) FROM automation_fact_receipts
 WHERE fact_id = ? AND automation_id = ?
@@ -261,12 +150,11 @@ INSERT INTO automation_history (
     id, automation_id, automation_name, kind, revision, recorded_at,
     fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
     fact_value_json, fact_previous_value_json, fact_emitted_at,
-    hold_trigger_id, hold_started_at, hold_due_at,
     definition_revision, run_source, run_status, run_started_at,
     run_matched_trigger_ids_json,
     condition_mode, condition_bypassed, condition_result, condition_decision_json, data_evidence,
-    parent_automation_id, parent_run_id, parent_step_id
-) VALUES (?, ?, ?, 'run', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?)
+    parent_automation_id, parent_run_id, parent_step_id, sequence_evidence_json
+) VALUES (?, ?, ?, 'run', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?, ?)
 `
 
 type CreateHistoryRunParams struct {
@@ -283,9 +171,6 @@ type CreateHistoryRunParams struct {
 	FactValueJson            sql.NullString
 	FactPreviousValueJson    sql.NullString
 	FactEmittedAt            sql.NullString
-	HoldTriggerID            sql.NullString
-	HoldStartedAt            sql.NullString
-	HoldDueAt                sql.NullString
 	DefinitionRevision       sql.NullInt64
 	RunSource                sql.NullString
 	RunStartedAt             sql.NullString
@@ -297,6 +182,7 @@ type CreateHistoryRunParams struct {
 	ParentAutomationID       sql.NullString
 	ParentRunID              sql.NullString
 	ParentStepID             sql.NullString
+	SequenceEvidenceJson     sql.NullString
 }
 
 func (q *Queries) CreateHistoryRun(ctx context.Context, arg CreateHistoryRunParams) error {
@@ -314,9 +200,6 @@ func (q *Queries) CreateHistoryRun(ctx context.Context, arg CreateHistoryRunPara
 		arg.FactValueJson,
 		arg.FactPreviousValueJson,
 		arg.FactEmittedAt,
-		arg.HoldTriggerID,
-		arg.HoldStartedAt,
-		arg.HoldDueAt,
 		arg.DefinitionRevision,
 		arg.RunSource,
 		arg.RunStartedAt,
@@ -328,6 +211,7 @@ func (q *Queries) CreateHistoryRun(ctx context.Context, arg CreateHistoryRunPara
 		arg.ParentAutomationID,
 		arg.ParentRunID,
 		arg.ParentStepID,
+		arg.SequenceEvidenceJson,
 	)
 	return err
 }
@@ -337,10 +221,10 @@ INSERT INTO automation_history (
     id, automation_id, automation_name, kind, revision, recorded_at,
     fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
     fact_value_json, fact_previous_value_json, fact_emitted_at, skip_matched_triggers_json, skip_reason,
-    skip_source, hold_trigger_id, hold_started_at, hold_due_at,
+    skip_source,
     condition_mode, condition_bypassed, condition_result, condition_decision_json,
-    parent_automation_id, parent_run_id, parent_step_id
-) VALUES (?, ?, ?, 'skip', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    parent_automation_id, parent_run_id, parent_step_id, sequence_evidence_json
+) VALUES (?, ?, ?, 'skip', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type CreateHistorySkipParams struct {
@@ -360,9 +244,6 @@ type CreateHistorySkipParams struct {
 	SkipMatchedTriggersJson sql.NullString
 	SkipReason              sql.NullString
 	SkipSource              sql.NullString
-	HoldTriggerID           sql.NullString
-	HoldStartedAt           sql.NullString
-	HoldDueAt               sql.NullString
 	ConditionMode           string
 	ConditionBypassed       int64
 	ConditionResult         sql.NullString
@@ -370,6 +251,7 @@ type CreateHistorySkipParams struct {
 	ParentAutomationID      sql.NullString
 	ParentRunID             sql.NullString
 	ParentStepID            sql.NullString
+	SequenceEvidenceJson    sql.NullString
 }
 
 func (q *Queries) CreateHistorySkip(ctx context.Context, arg CreateHistorySkipParams) error {
@@ -390,9 +272,6 @@ func (q *Queries) CreateHistorySkip(ctx context.Context, arg CreateHistorySkipPa
 		arg.SkipMatchedTriggersJson,
 		arg.SkipReason,
 		arg.SkipSource,
-		arg.HoldTriggerID,
-		arg.HoldStartedAt,
-		arg.HoldDueAt,
 		arg.ConditionMode,
 		arg.ConditionBypassed,
 		arg.ConditionResult,
@@ -400,6 +279,7 @@ func (q *Queries) CreateHistorySkip(ctx context.Context, arg CreateHistorySkipPa
 		arg.ParentAutomationID,
 		arg.ParentRunID,
 		arg.ParentStepID,
+		arg.SequenceEvidenceJson,
 	)
 	return err
 }
@@ -422,31 +302,16 @@ func (q *Queries) DeleteAutomation(ctx context.Context, arg DeleteAutomationPara
 	return result.RowsAffected()
 }
 
-const deleteAutomationHolds = `-- name: DeleteAutomationHolds :exec
-DELETE FROM automation_holds
-WHERE automation_id = ?
+const deleteAutomationSequences = `-- name: DeleteAutomationSequences :exec
+DELETE FROM automation_sequences WHERE automation_id = ?
 `
 
-type DeleteAutomationHoldsParams struct {
+type DeleteAutomationSequencesParams struct {
 	AutomationID string
 }
 
-func (q *Queries) DeleteAutomationHolds(ctx context.Context, arg DeleteAutomationHoldsParams) error {
-	_, err := q.db.ExecContext(ctx, deleteAutomationHolds, arg.AutomationID)
-	return err
-}
-
-const deleteHeldState = `-- name: DeleteHeldState :exec
-DELETE FROM automation_holds WHERE automation_id = ? AND trigger_id = ?
-`
-
-type DeleteHeldStateParams struct {
-	AutomationID string
-	TriggerID    string
-}
-
-func (q *Queries) DeleteHeldState(ctx context.Context, arg DeleteHeldStateParams) error {
-	_, err := q.db.ExecContext(ctx, deleteHeldState, arg.AutomationID, arg.TriggerID)
+func (q *Queries) DeleteAutomationSequences(ctx context.Context, arg DeleteAutomationSequencesParams) error {
+	_, err := q.db.ExecContext(ctx, deleteAutomationSequences, arg.AutomationID)
 	return err
 }
 
@@ -521,6 +386,34 @@ func (q *Queries) GetAutomation(ctx context.Context, arg GetAutomationParams) (A
 	return i, err
 }
 
+const getAutomationSequence = `-- name: GetAutomationSequence :one
+SELECT automation_id, revision, trigger_id, activated_at, completed_json, started_at, due_at, deadline, last_receive_order, rearming FROM automation_sequences WHERE automation_id = ? AND revision = ? AND trigger_id = ?
+`
+
+type GetAutomationSequenceParams struct {
+	AutomationID string
+	Revision     int64
+	TriggerID    string
+}
+
+func (q *Queries) GetAutomationSequence(ctx context.Context, arg GetAutomationSequenceParams) (AutomationSequence, error) {
+	row := q.db.QueryRowContext(ctx, getAutomationSequence, arg.AutomationID, arg.Revision, arg.TriggerID)
+	var i AutomationSequence
+	err := row.Scan(
+		&i.AutomationID,
+		&i.Revision,
+		&i.TriggerID,
+		&i.ActivatedAt,
+		&i.CompletedJson,
+		&i.StartedAt,
+		&i.DueAt,
+		&i.Deadline,
+		&i.LastReceiveOrder,
+		&i.Rearming,
+	)
+	return i, err
+}
+
 const getDefinitionRevision = `-- name: GetDefinitionRevision :one
 SELECT definition_json FROM automation_definition_revisions
 WHERE automation_id = ? AND revision = ?
@@ -538,45 +431,8 @@ func (q *Queries) GetDefinitionRevision(ctx context.Context, arg GetDefinitionRe
 	return definition_json, err
 }
 
-const getHeldStateEntityState = `-- name: GetHeldStateEntityState :one
-SELECT value_json, receive_order FROM entity_states WHERE entity_id = ?
-`
-
-type GetHeldStateEntityStateParams struct {
-	EntityID string
-}
-
-type GetHeldStateEntityStateRow struct {
-	ValueJson    string
-	ReceiveOrder int64
-}
-
-func (q *Queries) GetHeldStateEntityState(ctx context.Context, arg GetHeldStateEntityStateParams) (GetHeldStateEntityStateRow, error) {
-	row := q.db.QueryRowContext(ctx, getHeldStateEntityState, arg.EntityID)
-	var i GetHeldStateEntityStateRow
-	err := row.Scan(&i.ValueJson, &i.ReceiveOrder)
-	return i, err
-}
-
-const getHeldStateObservationReceiveOrder = `-- name: GetHeldStateObservationReceiveOrder :one
-
-SELECT receive_order FROM observations WHERE observation_id = ?
-`
-
-type GetHeldStateObservationReceiveOrderParams struct {
-	ObservationID string
-}
-
-// Held-state cursor and deadline transitions run inside automation-owned transactions.
-func (q *Queries) GetHeldStateObservationReceiveOrder(ctx context.Context, arg GetHeldStateObservationReceiveOrderParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, getHeldStateObservationReceiveOrder, arg.ObservationID)
-	var receive_order int64
-	err := row.Scan(&receive_order)
-	return receive_order, err
-}
-
 const getHistoryEntry = `-- name: GetHistoryEntry :one
-SELECT id, automation_id, automation_name, kind, revision, recorded_at, fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id, fact_value_json, fact_emitted_at, fact_previous_value_json, definition_revision, run_source, run_status, run_failure_code, run_started_at, run_completed_at, run_matched_trigger_ids_json, skip_matched_triggers_json, skip_reason, skip_source, hold_trigger_id, hold_started_at, hold_due_at, condition_decision_json, condition_mode, condition_bypassed, condition_result, data_evidence, value_initialization_json, parent_automation_id, parent_run_id, parent_step_id FROM automation_history
+SELECT id, automation_id, automation_name, kind, revision, recorded_at, fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id, fact_value_json, fact_emitted_at, fact_previous_value_json, definition_revision, run_source, run_status, run_failure_code, run_started_at, run_completed_at, run_matched_trigger_ids_json, skip_matched_triggers_json, skip_reason, skip_source, condition_decision_json, condition_mode, condition_bypassed, condition_result, data_evidence, value_initialization_json, parent_automation_id, parent_run_id, parent_step_id, sequence_evidence_json FROM automation_history
 WHERE automation_id = ? AND id = ?
 `
 
@@ -613,9 +469,6 @@ func (q *Queries) GetHistoryEntry(ctx context.Context, arg GetHistoryEntryParams
 		&i.SkipMatchedTriggersJson,
 		&i.SkipReason,
 		&i.SkipSource,
-		&i.HoldTriggerID,
-		&i.HoldStartedAt,
-		&i.HoldDueAt,
 		&i.ConditionDecisionJson,
 		&i.ConditionMode,
 		&i.ConditionBypassed,
@@ -625,8 +478,24 @@ func (q *Queries) GetHistoryEntry(ctx context.Context, arg GetHistoryEntryParams
 		&i.ParentAutomationID,
 		&i.ParentRunID,
 		&i.ParentStepID,
+		&i.SequenceEvidenceJson,
 	)
 	return i, err
+}
+
+const getObservationReceiveOrder = `-- name: GetObservationReceiveOrder :one
+SELECT receive_order FROM observations WHERE observation_id = ?
+`
+
+type GetObservationReceiveOrderParams struct {
+	ObservationID string
+}
+
+func (q *Queries) GetObservationReceiveOrder(ctx context.Context, arg GetObservationReceiveOrderParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getObservationReceiveOrder, arg.ObservationID)
+	var receive_order int64
+	err := row.Scan(&receive_order)
+	return receive_order, err
 }
 
 const getScheduleWatermark = `-- name: GetScheduleWatermark :one
@@ -640,6 +509,26 @@ func (q *Queries) GetScheduleWatermark(ctx context.Context) (string, error) {
 	var highwater_at string
 	err := row.Scan(&highwater_at)
 	return highwater_at, err
+}
+
+const getSequenceEntityState = `-- name: GetSequenceEntityState :one
+SELECT value_json, receive_order FROM entity_states WHERE entity_id = ?
+`
+
+type GetSequenceEntityStateParams struct {
+	EntityID string
+}
+
+type GetSequenceEntityStateRow struct {
+	ValueJson    string
+	ReceiveOrder int64
+}
+
+func (q *Queries) GetSequenceEntityState(ctx context.Context, arg GetSequenceEntityStateParams) (GetSequenceEntityStateRow, error) {
+	row := q.db.QueryRowContext(ctx, getSequenceEntityState, arg.EntityID)
+	var i GetSequenceEntityStateRow
+	err := row.Scan(&i.ValueJson, &i.ReceiveOrder)
+	return i, err
 }
 
 const interruptRuns = `-- name: InterruptRuns :many
@@ -692,6 +581,48 @@ func (q *Queries) InterruptRuns(ctx context.Context, arg InterruptRunsParams) ([
 			&i.ParentAutomationID,
 			&i.ParentRunID,
 			&i.ParentStepID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAutomationSequences = `-- name: ListAutomationSequences :many
+SELECT automation_id, revision, trigger_id, activated_at, completed_json, started_at, due_at, deadline, last_receive_order, rearming FROM automation_sequences WHERE automation_id = ? ORDER BY revision, trigger_id
+`
+
+type ListAutomationSequencesParams struct {
+	AutomationID string
+}
+
+func (q *Queries) ListAutomationSequences(ctx context.Context, arg ListAutomationSequencesParams) ([]AutomationSequence, error) {
+	rows, err := q.db.QueryContext(ctx, listAutomationSequences, arg.AutomationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AutomationSequence
+	for rows.Next() {
+		var i AutomationSequence
+		if err := rows.Scan(
+			&i.AutomationID,
+			&i.Revision,
+			&i.TriggerID,
+			&i.ActivatedAt,
+			&i.CompletedJson,
+			&i.StartedAt,
+			&i.DueAt,
+			&i.Deadline,
+			&i.LastReceiveOrder,
+			&i.Rearming,
 		); err != nil {
 			return nil, err
 		}
@@ -788,79 +719,43 @@ func (q *Queries) ListAutomationsFirstPage(ctx context.Context, arg ListAutomati
 	return items, nil
 }
 
-const listDueHeldStateCandidates = `-- name: ListDueHeldStateCandidates :many
-SELECT automation_id, revision, trigger_id, due_at
-FROM automation_holds WHERE phase = 'pending' AND due_at <= ?
-ORDER BY due_at, automation_id, trigger_id LIMIT ?
+const listDueSequences = `-- name: ListDueSequences :many
+SELECT s.automation_id, s.revision, s.trigger_id, s.due_at
+FROM automation_sequences AS s
+WHERE s.due_at <= ?2 AND (s.deadline IS NULL OR s.due_at < s.deadline)
+UNION ALL
+SELECT s.automation_id, s.revision, s.trigger_id, s.deadline AS due_at
+FROM automation_sequences AS s
+WHERE s.deadline <= ?2 AND (s.due_at IS NULL OR s.deadline <= s.due_at)
+ORDER BY s.due_at, s.automation_id, s.trigger_id, s.revision LIMIT ?1
 `
 
-type ListDueHeldStateCandidatesParams struct {
-	DueAt sql.NullString
+type ListDueSequencesParams struct {
 	Limit int64
+	DueAt sql.NullString
 }
 
-type ListDueHeldStateCandidatesRow struct {
+type ListDueSequencesRow struct {
 	AutomationID string
 	Revision     int64
 	TriggerID    string
 	DueAt        sql.NullString
 }
 
-func (q *Queries) ListDueHeldStateCandidates(ctx context.Context, arg ListDueHeldStateCandidatesParams) ([]ListDueHeldStateCandidatesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listDueHeldStateCandidates, arg.DueAt, arg.Limit)
+// A timer and its deadline compete for one slot. Expiry wins ties.
+func (q *Queries) ListDueSequences(ctx context.Context, arg ListDueSequencesParams) ([]ListDueSequencesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listDueSequences, arg.Limit, arg.DueAt)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListDueHeldStateCandidatesRow
+	var items []ListDueSequencesRow
 	for rows.Next() {
-		var i ListDueHeldStateCandidatesRow
+		var i ListDueSequencesRow
 		if err := rows.Scan(
 			&i.AutomationID,
 			&i.Revision,
 			&i.TriggerID,
-			&i.DueAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listDueHeldStateRows = `-- name: ListDueHeldStateRows :many
-SELECT automation_id, revision, trigger_id, last_receive_order, phase, started_at, due_at
-FROM automation_holds WHERE phase = 'pending' AND due_at <= ?
-ORDER BY due_at, automation_id, trigger_id LIMIT ?
-`
-
-type ListDueHeldStateRowsParams struct {
-	DueAt sql.NullString
-	Limit int64
-}
-
-func (q *Queries) ListDueHeldStateRows(ctx context.Context, arg ListDueHeldStateRowsParams) ([]AutomationHold, error) {
-	rows, err := q.db.QueryContext(ctx, listDueHeldStateRows, arg.DueAt, arg.Limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []AutomationHold
-	for rows.Next() {
-		var i AutomationHold
-		if err := rows.Scan(
-			&i.AutomationID,
-			&i.Revision,
-			&i.TriggerID,
-			&i.LastReceiveOrder,
-			&i.Phase,
-			&i.StartedAt,
 			&i.DueAt,
 		); err != nil {
 			return nil, err
@@ -920,9 +815,8 @@ SELECT id, automation_id, automation_name, kind, revision, recorded_at,
     run_status, run_source, skip_reason, skip_source,
     fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
     fact_value_json, fact_previous_value_json, fact_emitted_at,
-    hold_trigger_id, hold_started_at, hold_due_at,
     condition_mode, condition_result, condition_bypassed, parent_automation_id, parent_run_id, parent_step_id,
-    run_started_at, run_completed_at, run_failure_code
+    run_started_at, run_completed_at, run_failure_code, sequence_evidence_json
 FROM automation_history
 WHERE automation_id = ?1
   AND CASE CAST(?2 AS TEXT)
@@ -967,9 +861,6 @@ type ListHistoryAfterRow struct {
 	FactValueJson         sql.NullString
 	FactPreviousValueJson sql.NullString
 	FactEmittedAt         sql.NullString
-	HoldTriggerID         sql.NullString
-	HoldStartedAt         sql.NullString
-	HoldDueAt             sql.NullString
 	ConditionMode         string
 	ConditionResult       sql.NullString
 	ConditionBypassed     int64
@@ -979,6 +870,7 @@ type ListHistoryAfterRow struct {
 	RunStartedAt          sql.NullString
 	RunCompletedAt        sql.NullString
 	RunFailureCode        sql.NullString
+	SequenceEvidenceJson  sql.NullString
 }
 
 func (q *Queries) ListHistoryAfter(ctx context.Context, arg ListHistoryAfterParams) ([]ListHistoryAfterRow, error) {
@@ -1015,9 +907,6 @@ func (q *Queries) ListHistoryAfter(ctx context.Context, arg ListHistoryAfterPara
 			&i.FactValueJson,
 			&i.FactPreviousValueJson,
 			&i.FactEmittedAt,
-			&i.HoldTriggerID,
-			&i.HoldStartedAt,
-			&i.HoldDueAt,
 			&i.ConditionMode,
 			&i.ConditionResult,
 			&i.ConditionBypassed,
@@ -1027,6 +916,7 @@ func (q *Queries) ListHistoryAfter(ctx context.Context, arg ListHistoryAfterPara
 			&i.RunStartedAt,
 			&i.RunCompletedAt,
 			&i.RunFailureCode,
+			&i.SequenceEvidenceJson,
 		); err != nil {
 			return nil, err
 		}
@@ -1098,9 +988,8 @@ SELECT id, automation_id, automation_name, kind, revision, recorded_at,
     run_status, run_source, skip_reason, skip_source,
     fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
     fact_value_json, fact_previous_value_json, fact_emitted_at,
-    hold_trigger_id, hold_started_at, hold_due_at,
     condition_mode, condition_result, condition_bypassed, parent_automation_id, parent_run_id, parent_step_id,
-    run_started_at, run_completed_at, run_failure_code
+    run_started_at, run_completed_at, run_failure_code, sequence_evidence_json
 FROM automation_history
 WHERE automation_id = ?1
   AND CASE CAST(?2 AS TEXT)
@@ -1142,9 +1031,6 @@ type ListHistoryFirstPageRow struct {
 	FactValueJson         sql.NullString
 	FactPreviousValueJson sql.NullString
 	FactEmittedAt         sql.NullString
-	HoldTriggerID         sql.NullString
-	HoldStartedAt         sql.NullString
-	HoldDueAt             sql.NullString
 	ConditionMode         string
 	ConditionResult       sql.NullString
 	ConditionBypassed     int64
@@ -1154,6 +1040,7 @@ type ListHistoryFirstPageRow struct {
 	RunStartedAt          sql.NullString
 	RunCompletedAt        sql.NullString
 	RunFailureCode        sql.NullString
+	SequenceEvidenceJson  sql.NullString
 }
 
 func (q *Queries) ListHistoryFirstPage(ctx context.Context, arg ListHistoryFirstPageParams) ([]ListHistoryFirstPageRow, error) {
@@ -1184,9 +1071,6 @@ func (q *Queries) ListHistoryFirstPage(ctx context.Context, arg ListHistoryFirst
 			&i.FactValueJson,
 			&i.FactPreviousValueJson,
 			&i.FactEmittedAt,
-			&i.HoldTriggerID,
-			&i.HoldStartedAt,
-			&i.HoldDueAt,
 			&i.ConditionMode,
 			&i.ConditionResult,
 			&i.ConditionBypassed,
@@ -1196,10 +1080,38 @@ func (q *Queries) ListHistoryFirstPage(ctx context.Context, arg ListHistoryFirst
 			&i.RunStartedAt,
 			&i.RunCompletedAt,
 			&i.RunFailureCode,
+			&i.SequenceEvidenceJson,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSequenceOwnerIDs = `-- name: ListSequenceOwnerIDs :many
+SELECT DISTINCT automation_id FROM automation_sequences ORDER BY automation_id
+`
+
+func (q *Queries) ListSequenceOwnerIDs(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listSequenceOwnerIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var automation_id string
+		if err := rows.Scan(&automation_id); err != nil {
+			return nil, err
+		}
+		items = append(items, automation_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -1228,49 +1140,70 @@ func (q *Queries) ReplaceAutomation(ctx context.Context, arg ReplaceAutomationPa
 	return err
 }
 
-const resetPendingHeldStates = `-- name: ResetPendingHeldStates :exec
-UPDATE automation_holds SET phase = 'idle', started_at = NULL, due_at = NULL
-WHERE phase = 'pending'
+const resetExpiredAutomationSequences = `-- name: ResetExpiredAutomationSequences :exec
+UPDATE automation_sequences SET activated_at = deadline, completed_json = '[]',
+    started_at = NULL, due_at = NULL, deadline = NULL, last_receive_order = NULL
+WHERE deadline <= CAST(?1 AS TEXT)
 `
 
-func (q *Queries) ResetPendingHeldStates(ctx context.Context) error {
-	_, err := q.db.ExecContext(ctx, resetPendingHeldStates)
+type ResetExpiredAutomationSequencesParams struct {
+	AtTime string
+}
+
+func (q *Queries) ResetExpiredAutomationSequences(ctx context.Context, arg ResetExpiredAutomationSequencesParams) error {
+	_, err := q.db.ExecContext(ctx, resetExpiredAutomationSequences, arg.AtTime)
 	return err
 }
 
-const startHeldStateFact = `-- name: StartHeldStateFact :exec
-INSERT INTO automation_holds (
-    automation_id, revision, trigger_id, last_receive_order, phase, started_at, due_at
-) VALUES (?, ?, ?, ?, 'pending', ?, ?)
-ON CONFLICT (automation_id, trigger_id) DO UPDATE SET
-    revision = excluded.revision,
-    last_receive_order = excluded.last_receive_order,
-    phase = CASE WHEN automation_holds.phase = 'idle' THEN 'pending'
-        ELSE automation_holds.phase END,
-    started_at = CASE WHEN automation_holds.phase = 'idle' THEN excluded.started_at
-        ELSE automation_holds.started_at END,
-    due_at = CASE WHEN automation_holds.phase = 'idle' THEN excluded.due_at
-        ELSE automation_holds.due_at END
-WHERE excluded.last_receive_order > automation_holds.last_receive_order
+const resetPendingAutomationSequences = `-- name: ResetPendingAutomationSequences :exec
+UPDATE automation_sequences SET started_at = NULL, due_at = NULL
+WHERE due_at IS NOT NULL
 `
 
-type StartHeldStateFactParams struct {
+func (q *Queries) ResetPendingAutomationSequences(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, resetPendingAutomationSequences)
+	return err
+}
+
+const upsertAutomationSequence = `-- name: UpsertAutomationSequence :exec
+INSERT INTO automation_sequences (
+    automation_id, revision, trigger_id, activated_at, completed_json, started_at, due_at, deadline, last_receive_order, rearming
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (automation_id, revision, trigger_id) DO UPDATE SET
+    activated_at = excluded.activated_at,
+    completed_json = excluded.completed_json,
+    started_at = excluded.started_at,
+    due_at = excluded.due_at,
+    deadline = excluded.deadline,
+    last_receive_order = excluded.last_receive_order,
+    rearming = excluded.rearming
+`
+
+type UpsertAutomationSequenceParams struct {
 	AutomationID     string
 	Revision         int64
 	TriggerID        string
-	LastReceiveOrder int64
+	ActivatedAt      string
+	CompletedJson    string
 	StartedAt        sql.NullString
 	DueAt            sql.NullString
+	Deadline         sql.NullString
+	LastReceiveOrder sql.NullInt64
+	Rearming         int64
 }
 
-func (q *Queries) StartHeldStateFact(ctx context.Context, arg StartHeldStateFactParams) error {
-	_, err := q.db.ExecContext(ctx, startHeldStateFact,
+func (q *Queries) UpsertAutomationSequence(ctx context.Context, arg UpsertAutomationSequenceParams) error {
+	_, err := q.db.ExecContext(ctx, upsertAutomationSequence,
 		arg.AutomationID,
 		arg.Revision,
 		arg.TriggerID,
-		arg.LastReceiveOrder,
+		arg.ActivatedAt,
+		arg.CompletedJson,
 		arg.StartedAt,
 		arg.DueAt,
+		arg.Deadline,
+		arg.LastReceiveOrder,
+		arg.Rearming,
 	)
 	return err
 }

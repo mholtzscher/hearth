@@ -51,8 +51,8 @@ func CauseSource(cause AdmissionCause) RunSource {
 		return RunSourceInvocation
 	case DeviceFactCause:
 		return RunSourceDeviceFact
-	case HeldStateCause:
-		return RunSourceHeldState
+	case SequenceCause:
+		return RunSourceSequence
 	case ScheduleCause:
 		return RunSourceSchedule
 	default:

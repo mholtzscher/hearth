@@ -23,8 +23,8 @@ func ValidateAdmissionCause(cause AdmissionCause, matched []Trigger) error {
 		}
 	case DeviceFactCause:
 		return validateFactCauseMatches(cause.Fact, matched)
-	case HeldStateCause:
-		return validateHeldCauseMatches(cause.Evidence, matched)
+	case SequenceCause:
+		return validateSequenceCauseMatches(cause.Evidence, matched)
 	case ScheduleCause:
 		if len(matched) == 0 {
 			return invalid("schedule admission lacks matched Triggers")
@@ -32,7 +32,7 @@ func ValidateAdmissionCause(cause AdmissionCause, matched []Trigger) error {
 		for _, trigger := range matched {
 			switch trigger.Body.(type) {
 			case CronTrigger:
-			case ObservationTrigger, EntityEventTrigger, HeldStateTrigger:
+			case ObservationTrigger, EntityEventTrigger, SequenceTrigger:
 				return invalid("schedule admission matched non-Cron Trigger")
 			default:
 				return invalid("unsupported matched Trigger")
@@ -80,21 +80,6 @@ func validateFactCauseTrigger(fact DeviceFact, trigger Trigger) error {
 		}
 	default:
 		return invalid("unsupported retained Fact")
-	}
-	return nil
-}
-
-func validateHeldCauseMatches(evidence HeldStateEvidence, matched []Trigger) error {
-	if len(matched) != 1 || matched[0].ID != evidence.TriggerID {
-		return invalid("held-state evidence disagrees with matched Trigger")
-	}
-	body, ok := matched[0].Body.(HeldStateTrigger)
-	if !ok || evidence.StartedAt.IsZero() || evidence.DueAt.IsZero() {
-		return invalid("invalid held-state evidence")
-	}
-	duration, err := HeldStateDuration(body.ForSeconds)
-	if err != nil || !evidence.DueAt.Equal(evidence.StartedAt.Add(duration)) {
-		return invalid("held-state window disagrees with Trigger duration")
 	}
 	return nil
 }

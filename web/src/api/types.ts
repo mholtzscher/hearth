@@ -171,9 +171,7 @@ export interface AutomationEntityEventTrigger {
   event_name: string;
 }
 
-export interface AutomationHeldStateTrigger {
-  id: string;
-  kind: "held_state";
+export interface AutomationSequenceStage {
   entity_id: string;
   comparisons: AutomationComparison[];
   for_seconds: number;
@@ -185,10 +183,17 @@ export interface AutomationCronTrigger {
   expression: string;
 }
 
+export interface AutomationSequenceTrigger {
+  id: string;
+  kind: "sequence";
+  stages: AutomationSequenceStage[];
+  within_seconds?: number;
+}
+
 export type AutomationTrigger =
+  | AutomationSequenceTrigger
   | AutomationObservationTrigger
   | AutomationEntityEventTrigger
-  | AutomationHeldStateTrigger
   | AutomationCronTrigger;
 
 export interface AutomationStateCondition extends AutomationComparison {
@@ -447,6 +452,15 @@ export interface Automation {
   created_at: string;
   updated_at: string;
   definition: AutomationDefinition;
+  sequence_statuses?: AutomationSequenceStatus[];
+}
+
+export interface AutomationSequenceStatus {
+  trigger_id: string;
+  stage: number;
+  rearming?: boolean;
+  due_at?: string;
+  deadline?: string;
 }
 
 /** Immutable Device Fact evidence retained in one Run or Skip. */
@@ -482,13 +496,13 @@ export type AutomationAdmissionCause =
       parent_step_id: string;
     }
   | { kind: "device_fact"; fact: AutomationDeviceFact }
-  | { kind: "held_state"; evidence: HeldStateEvidence }
+  | { kind: "sequence"; evidence: SequenceEvidence }
   | { kind: "schedule" };
 
-export interface HeldStateEvidence {
+export interface SequenceEvidence {
   trigger_id: string;
-  started_at: string;
-  due_at: string;
+  stages: { started_at: string; due_at: string; confirmed_at: string }[];
+  deadline?: string;
 }
 
 export type AutomationSkipReason =
@@ -796,7 +810,9 @@ interface AutomationHistorySummaryIdentity {
   automation_id: string;
   automation_name: string;
   revision: number;
-  cause: AutomationAdmissionCause;
+  cause:
+    | Exclude<AutomationAdmissionCause, { kind: "sequence" }>
+    | { kind: "sequence" };
   recorded_at: string;
 }
 export type AutomationConditionSummary =

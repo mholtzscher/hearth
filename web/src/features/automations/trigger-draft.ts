@@ -14,16 +14,32 @@ import {
 import type { AutomationDocument } from "./document";
 import type { FlowFacts } from "./flow/flow-facts";
 import {
-  canonicalNumber,
-  compatible,
-  displayNumber,
   eventNames,
-  eventSource,
   hasReadings,
   sameNumber,
   triggerReadings,
 } from "./reading-values";
-import type { Reading } from "./reading-values";
+import { openSequence, sequenceSource } from "./sequence-draft";
+import type { SequenceDraft, SequenceStageDraft } from "./sequence-draft";
+import {
+  availableEntity,
+  exactOperand,
+  invalid,
+  patchPredicate,
+  predicateAt,
+  predicateError,
+  readingAt,
+  resolveSource,
+  selectedEntity,
+  supportedPredicate,
+  triggerEntities,
+} from "./trigger-draft-fields";
+import type {
+  Group,
+  Invalid,
+  PredicateDraft,
+  Selection,
+} from "./trigger-draft-fields";
 import {
   clock,
   exactSchedule,
@@ -33,6 +49,12 @@ import {
 import type { ScheduleDraft } from "./trigger-schedule-values";
 
 export {
+  patchPredicate,
+  supportedPredicate,
+  triggerEntities,
+} from "./trigger-draft-fields";
+export type { PredicateDraft, Selection } from "./trigger-draft-fields";
+export {
   days,
   exactSchedule,
   scheduleExpression,
@@ -41,86 +63,24 @@ export {
 } from "./trigger-schedule-values";
 export type { Day, ScheduleDraft } from "./trigger-schedule-values";
 
-export interface PredicateDraft {
-  pointer?: string;
-  operator?: AutomationComparison["operator"];
-  operandSource?: string;
-  /** Uncommitted display text; only operandSource can enter the definition. */
-  operandText?: string;
-}
-export interface Selection {
-  deviceId?: string;
-  entityId?: string;
-}
 export type TriggerDraft =
   | ScheduleDraft
+  | SequenceDraft
+  | { kind: "advanced"; source: string }
+  | DeviceTriggerDraft;
+export type DeviceDraft = DeviceTriggerDraft | SequenceStageDraft;
+type DeviceTriggerDraft =
   | (Selection & { kind: "entity_event"; eventName?: string })
   | (Selection & {
       kind: "observation";
       match?: "first-or-changed" | "report" | "rise" | "fall" | "on" | "off";
       test?: PredicateDraft;
-    })
-  | (Selection & {
-      kind: "held_state";
-      test: PredicateDraft;
-      amount: string;
-      unit: DurationUnit;
-    })
-  | { kind: "advanced"; source: string };
-export type DeviceDraft = Exclude<TriggerDraft, { kind: "cron" | "advanced" }>;
-interface Invalid {
-  ok: false;
-  field: string;
-  message: string;
-}
+    });
 export type Candidate =
   | Invalid
   | { ok: true; source: string; trigger: AutomationTrigger };
 
-const invalid = (field: string, message: string): Invalid => ({
-  ok: false,
-  field,
-  message,
-});
-
-const digits = /^\d+$/u;
-const units = { days: 86_400, hours: 3600, minutes: 60, seconds: 1 };
-export type DurationUnit = keyof typeof units;
-
-export const durationSeconds = (amount: string, unit: DurationUnit) => {
-  if (!digits.test(amount)) {
-    return;
-  }
-  const seconds = Number(amount) * units[unit];
-  return seconds >= 1 && seconds <= 2_592_000 ? seconds : undefined;
-};
-
-export const durationParts = (seconds: number) => {
-  const unit =
-    (Object.keys(units) as DurationUnit[]).find(
-      (key) => seconds % units[key] === 0
-    ) ?? "seconds";
-  return { amount: String(seconds / units[unit]), unit };
-};
-
-export const convertDuration = (
-  amount: string,
-  from: DurationUnit,
-  to: DurationUnit
-): string | undefined => {
-  if (!amount) {
-    return "";
-  }
-  const seconds = durationSeconds(amount, from);
-  if (seconds !== undefined && seconds % units[to] === 0) {
-    return String(seconds / units[to]);
-  }
-};
-
 export const isSwitch = (entity: Entity) => entity.type === "hearth.power/v1";
-
-export const triggerEntities = (facts: FlowFacts, kind: DeviceDraft["kind"]) =>
-  facts.entities.filter(kind === "entity_event" ? eventSource : hasReadings);
 
 const labeledOptions = (items: { id: string; name: string }[]) => {
   const counts = new Map<string, number>();
@@ -163,45 +123,6 @@ export const sourceOptions = (facts: FlowFacts, draft: DeviceDraft) => {
   };
 };
 
-const selectedEntity = (facts: FlowFacts, selection: Selection) =>
-  facts.devices.some((device) => device.id === selection.deviceId)
-    ? facts.entities.find(
-        (entity) =>
-          entity.id === selection.entityId &&
-          entity.device_id === selection.deviceId
-      )
-    : undefined;
-
-const exactOperand = (reading: Reading, test: PredicateDraft) => {
-  const { operandSource, operator } = test;
-  if (!operator || operandSource === undefined) {
-    return false;
-  }
-  try {
-    const operand: unknown = JSON.parse(operandSource);
-    const comparison = { operator, operand, value_pointer: reading.path };
-    if (!compatible(reading, comparison, operandSource)) {
-      return false;
-    }
-    if (!reading.quantity) {
-      return true;
-    }
-    const shown = displayNumber(operandSource, reading.quantity);
-    const canonical = canonicalNumber(shown, reading);
-    return canonical !== undefined && sameNumber(canonical, operandSource);
-  } catch {
-    return false;
-  }
-};
-
-const readingAt = (entity: Entity | undefined, test: PredicateDraft) =>
-  triggerReadings(entity).find((item) => item.path === test.pointer);
-
-export const supportedPredicate = (entity: Entity, test: PredicateDraft) => {
-  const reading = readingAt(entity, test);
-  return Boolean(reading && exactOperand(reading, test));
-};
-
 const crossingTest = (
   test: PredicateDraft,
   match: "rise" | "fall"
@@ -235,36 +156,25 @@ export const retargetTrigger = (
     (next.match === "rise" || next.match === "fall")
       ? crossingTest(test, next.match)
       : test;
-  const before = readingAt(selectedEntity(facts, draft), test);
-  const after = readingAt(entity, test);
-  if (
-    before &&
-    after &&
-    before.field.value_type === after.field.value_type &&
-    before.quantity?.unit === after.quantity?.unit &&
-    exactOperand(after, predicate)
-  ) {
-    return next;
+  const previous = selectedEntity(facts, draft);
+  const canRetainPredicate = (reading: PredicateDraft, operand = reading) => {
+    const before = readingAt(previous, reading);
+    const after = readingAt(entity, reading);
+    return (
+      before &&
+      after &&
+      before.field.value_type === after.field.value_type &&
+      before.quantity?.unit === after.quantity?.unit &&
+      exactOperand(after, operand)
+    );
+  };
+  if (next.kind === "stage") {
+    next.additionalTests = next.additionalTests.filter((item) =>
+      canRetainPredicate(item)
+    );
   }
-  return { ...next, test: {} };
+  return canRetainPredicate(test, predicate) ? next : { ...next, test: {} };
 };
-
-type ReadingTrigger = Extract<
-  AutomationTrigger,
-  { kind: "observation" | "held_state" }
->;
-type Group = "comparisons" | "previous_comparisons";
-
-const predicateAt = (
-  source: string,
-  group: Group,
-  index: number,
-  comparison: AutomationComparison
-): PredicateDraft => ({
-  pointer: comparison.value_pointer,
-  operator: comparison.operator,
-  operandSource: jsonSourceAt(source, [group, index, "operand"]),
-});
 
 export const transition = (
   previous: PredicateDraft,
@@ -345,11 +255,11 @@ export const openTrigger = (
     return scheduleParts(trigger.expression);
   }
   const advanced = { kind: "advanced", source } as const;
-  const entity = facts.entities.find((item) => item.id === trigger.entity_id);
-  if (
-    !entity ||
-    !facts.devices.some((device) => device.id === entity.device_id)
-  ) {
+  if (trigger.kind === "sequence") {
+    return openSequence(trigger, source, facts) ?? advanced;
+  }
+  const entity = availableEntity(facts, trigger.entity_id);
+  if (!entity) {
     return advanced;
   }
   const selection = { deviceId: entity.device_id, entityId: entity.id };
@@ -368,19 +278,7 @@ export const openTrigger = (
   if (test && !supportedPredicate(entity, test)) {
     return advanced;
   }
-  if (trigger.kind === "observation") {
-    return openObservation(trigger, source, entity, test) ?? advanced;
-  }
-  const duration = jsonSourceAt(source, ["for_seconds"]);
-  if (!test || !digits.test(duration)) {
-    return advanced;
-  }
-  return {
-    ...selection,
-    kind: "held_state",
-    ...durationParts(trigger.for_seconds),
-    test,
-  };
+  return openObservation(trigger, source, entity, test) ?? advanced;
 };
 
 const eventError = (entity: Entity, name?: string): Invalid | undefined => {
@@ -403,24 +301,6 @@ const eventError = (entity: Entity, name?: string): Invalid | undefined => {
       name
         ? `“${name}” is unavailable. Choose a supported event.`
         : "Choose an event."
-    );
-  }
-};
-
-const predicateError = (
-  entity: Entity,
-  test: PredicateDraft
-): Invalid | undefined => {
-  if (!readingAt(entity, test)) {
-    return invalid("pointer", "Choose an available reading.");
-  }
-  if (!test.operator) {
-    return invalid("operator", "Choose how to compare the reading.");
-  }
-  if (!supportedPredicate(entity, test)) {
-    return invalid(
-      "operandSource",
-      "Enter an exact, supported value for this reading."
     );
   }
 };
@@ -469,38 +349,6 @@ const observationTests = (
   );
 };
 
-const sameScalar = (original: string, next: string) => {
-  if (original === next) {
-    return true;
-  }
-  if (original.startsWith('"') && next.startsWith('"')) {
-    return JSON.parse(original) === JSON.parse(next);
-  }
-  return sameNumber(original, next);
-};
-
-// Both editors patch supported comparisons one scalar at a time. Equivalent
-// strings and numbers keep their original escapes and decimal spelling.
-export const patchPredicate = (
-  original: string | undefined,
-  test: PredicateDraft
-) => {
-  let source = original ?? "{}";
-  for (const [field, raw] of [
-    ["value_pointer", JSON.stringify(test.pointer)],
-    ["operator", JSON.stringify(test.operator)],
-    ["operand", test.operandSource],
-  ] as const) {
-    if (raw === undefined) {
-      throw new Error("Complete each comparison with a supported value.");
-    }
-    if (!original || !sameScalar(jsonSourceAt(original, [field]), raw)) {
-      source = editJsonSource(source, [field], raw);
-    }
-  }
-  return source;
-};
-
 const patchGroup = (
   source: string,
   group: Group,
@@ -545,60 +393,8 @@ const observationSource = (
   );
 };
 
-const resolveSource = (
-  draft: DeviceDraft,
-  facts: FlowFacts
-): Entity | Invalid => {
-  const eligible = triggerEntities(facts, draft.kind);
-  if (!eligible.length) {
-    return invalid(
-      "deviceId",
-      draft.kind === "entity_event"
-        ? "No devices provide events."
-        : "No devices provide readings."
-    );
-  }
-  if (!facts.devices.some((device) => device.id === draft.deviceId)) {
-    return invalid("deviceId", "Choose an available device.");
-  }
-  const entity = selectedEntity(facts, draft);
-  if (!entity || !eligible.includes(entity)) {
-    return invalid("entityId", "Choose an available Entity on this device.");
-  }
-  return entity;
-};
-
-const heldSource = (
-  draft: Extract<DeviceDraft, { kind: "held_state" }>,
-  entity: Entity,
-  next: string,
-  held?: Extract<AutomationTrigger, { kind: "held_state" }>
-): string | Invalid => {
-  const error = predicateError(entity, draft.test);
-  if (error) {
-    return error;
-  }
-  const seconds = durationSeconds(draft.amount, draft.unit);
-  if (seconds === undefined) {
-    return invalid(
-      "amount",
-      "Enter a whole duration from 1 second to 30 days."
-    );
-  }
-  const updated = patchGroup(
-    next,
-    "comparisons",
-    held?.comparisons,
-    draft.test
-  );
-  return held?.for_seconds === seconds &&
-    digits.test(jsonSourceAt(updated, ["for_seconds"]))
-    ? updated
-    : editJsonSource(updated, ["for_seconds"], String(seconds));
-};
-
 const deviceSource = (
-  draft: DeviceDraft,
+  draft: DeviceTriggerDraft,
   facts: FlowFacts,
   source: string,
   prior?: AutomationTrigger
@@ -608,7 +404,7 @@ const deviceSource = (
     return entity;
   }
   const next =
-    prior && prior.kind !== "cron" && prior.entity_id === entity.id
+    prior && "entity_id" in prior && prior.entity_id === entity.id
       ? source
       : editJsonSource(source, ["entity_id"], JSON.stringify(entity.id));
   if (draft.kind === "entity_event") {
@@ -621,23 +417,15 @@ const deviceSource = (
       ? next
       : editJsonSource(next, ["event_name"], JSON.stringify(draft.eventName));
   }
-  if (draft.kind === "observation") {
-    const tests = observationTests(draft, entity);
-    return "ok" in tests
-      ? tests
-      : observationSource(
-          next,
-          prior?.kind === "observation" ? prior : undefined,
-          tests,
-          draft.match === "report"
-        );
-  }
-  return heldSource(
-    draft,
-    entity,
-    next,
-    prior?.kind === "held_state" ? prior : undefined
-  );
+  const tests = observationTests(draft, entity);
+  return "ok" in tests
+    ? tests
+    : observationSource(
+        next,
+        prior?.kind === "observation" ? prior : undefined,
+        tests,
+        draft.match === "report"
+      );
 };
 
 const scheduleSource = (
@@ -684,19 +472,45 @@ const fragment = (
       prior?.kind === "cron" ? prior.expression : undefined
     );
   }
+  if (draft.kind === "sequence") {
+    return sequenceSource(draft, facts, source);
+  }
   return deviceSource(draft, facts, source, prior);
 };
 
-const groups = (trigger: ReadingTrigger) =>
+const groups = (trigger: AutomationObservationTrigger) =>
   [
     ["comparisons", trigger.comparisons ?? []],
-    [
-      "previous_comparisons",
-      trigger.kind === "observation"
-        ? (trigger.previous_comparisons ?? [])
-        : [],
-    ],
+    ["previous_comparisons", trigger.previous_comparisons ?? []],
   ] as const;
+
+const advancedComparisonError = (
+  trigger: AutomationObservationTrigger,
+  source: string,
+  prior: AutomationObservationTrigger,
+  original: string,
+  entity: Entity
+): Invalid | undefined => {
+  for (const [group, values] of groups(trigger)) {
+    const retained =
+      groups(prior)
+        .find(([key]) => key === group)?.[1]
+        .map((_, index) => jsonSourceAt(original, [group, index])) ?? [];
+    for (const [index, value] of values.entries()) {
+      const found = retained.indexOf(jsonSourceAt(source, [group, index]));
+      if (found !== -1) {
+        retained.splice(found, 1);
+      } else if (
+        !supportedPredicate(entity, predicateAt(source, group, index, value))
+      ) {
+        return invalid(
+          group,
+          "Keep the exact comparison or edit it in Settings."
+        );
+      }
+    }
+  }
+};
 
 // Advanced controls may keep opaque comparisons verbatim while editing a
 // sibling. Never allow a new unsupported value through this path.
@@ -718,14 +532,16 @@ const advancedError = (
           "Enter a valid five-field schedule of at most 512 bytes."
         );
   }
+  if (trigger.kind === "sequence" || prior.kind === "sequence") {
+    return source === original
+      ? undefined
+      : invalid("stages", "Edit this sequence in Settings.");
+  }
   if (prior.kind === "cron" || prior.entity_id !== trigger.entity_id) {
     return invalid("entityId", "Choose a replacement Entity in the builder.");
   }
-  const entity = facts.entities.find((item) => item.id === trigger.entity_id);
-  if (
-    !entity ||
-    !facts.devices.some((device) => device.id === entity.device_id)
-  ) {
+  const entity = availableEntity(facts, trigger.entity_id);
+  if (!entity) {
     return invalid(
       "entityId",
       "This Entity is unavailable. Choose a replacement."
@@ -737,34 +553,7 @@ const advancedError = (
   if (prior.kind === "entity_event" || !hasReadings(entity)) {
     return invalid("entityId", "Choose an Entity with readings.");
   }
-  if (
-    trigger.kind === "held_state" &&
-    !digits.test(jsonSourceAt(source, ["for_seconds"]))
-  ) {
-    return invalid(
-      "amount",
-      "Enter a whole duration from 1 second to 30 days."
-    );
-  }
-  for (const [group, values] of groups(trigger)) {
-    const retained =
-      groups(prior)
-        .find(([key]) => key === group)?.[1]
-        .map((_, index) => jsonSourceAt(original, [group, index])) ?? [];
-    for (const [index, value] of values.entries()) {
-      const found = retained.indexOf(jsonSourceAt(source, [group, index]));
-      if (found !== -1) {
-        retained.splice(found, 1);
-      } else if (
-        !supportedPredicate(entity, predicateAt(source, group, index, value))
-      ) {
-        return invalid(
-          group,
-          "Keep the exact comparison or edit it in Settings."
-        );
-      }
-    }
-  }
+  return advancedComparisonError(trigger, source, prior, original, entity);
 };
 
 export const prepareTrigger = (
@@ -824,24 +613,11 @@ export const prepareTrigger = (
   }
 };
 
-export const requiresReplacement = (
-  original: TriggerDraft,
-  next: TriggerDraft,
+const requiresDeviceReplacement = (
+  original: DeviceTriggerDraft,
+  next: DeviceTriggerDraft,
   facts: FlowFacts
 ): boolean => {
-  if (original.kind !== next.kind || original.kind === "advanced") {
-    return true;
-  }
-  if (original.kind === "cron") {
-    return (
-      original.repeat === "advanced" &&
-      next.kind === "cron" &&
-      next.repeat !== "advanced"
-    );
-  }
-  if (next.kind === "advanced" || next.kind === "cron") {
-    return true;
-  }
   if (
     original.kind === "observation" &&
     next.kind === "observation" &&
@@ -867,4 +643,28 @@ export const requiresReplacement = (
       retained.kind === "observation" &&
       original.match !== retained.match)
   );
+};
+
+export const requiresReplacement = (
+  original: TriggerDraft,
+  next: TriggerDraft,
+  facts: FlowFacts
+): boolean => {
+  if (original.kind !== next.kind || original.kind === "advanced") {
+    return true;
+  }
+  if (original.kind === "sequence" || next.kind === "sequence") {
+    return false;
+  }
+  if (original.kind === "cron") {
+    return (
+      original.repeat === "advanced" &&
+      next.kind === "cron" &&
+      next.repeat !== "advanced"
+    );
+  }
+  if (next.kind === "advanced" || next.kind === "cron") {
+    return true;
+  }
+  return requiresDeviceReplacement(original, next, facts);
 };

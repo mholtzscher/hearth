@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { editJsonSource } from "../../api/automation-json";
 import type { Device, Entity } from "../../api/types";
@@ -15,6 +15,11 @@ import {
   convertDuration,
   durationParts,
   durationSeconds,
+  moveStage,
+  newSequenceDraft,
+  newSequenceStage,
+} from "./sequence-draft";
+import {
   exactSchedule,
   openTrigger,
   prepareTrigger,
@@ -333,8 +338,8 @@ describe("advertised events", () => {
   });
 });
 
-const hold = {
-  kind: "held_state",
+const stage = {
+  ...newSequenceStage(),
   entityId: "lamp",
   deviceId: "room",
   test: { pointer: "", operator: "eq", operandSource: "true" },
@@ -342,18 +347,54 @@ const hold = {
   unit: "minutes",
 } as const;
 
-describe("exact holds", () => {
+const hold = { kind: "sequence", stages: [stage] } satisfies TriggerDraft;
+
+describe("single-stage sequences", () => {
   it("emits the single current test and exact seconds", () => {
     const result = add(hold);
     expect(result.trigger).toStrictEqual({
       id: "trigger_1",
-      kind: "held_state",
-      entity_id: "lamp",
-      for_seconds: 300,
-      comparisons: [test("eq", true)],
+      kind: "sequence",
+      stages: [
+        {
+          entity_id: "lamp",
+          for_seconds: 300,
+          comparisons: [test("eq", true)],
+        },
+      ],
     });
-    expect(opened(result.source)).toStrictEqual(hold);
-    expect(prepareTrigger({ ...hold, test: {} }, facts, plan()).ok).toBeFalsy();
+    expect(opened(result.source)).toMatchObject({
+      kind: "sequence",
+      stages: [{ test: stage.test, amount: "5", unit: "minutes" }],
+    });
+    expect(
+      prepareTrigger(
+        { ...hold, stages: [{ ...stage, test: {} }] },
+        facts,
+        plan()
+      ).ok
+    ).toBeFalsy();
+  });
+
+  it("rejects a window with one stage and accepts eight repeated Entities", () => {
+    expect(
+      prepareTrigger(
+        {
+          ...hold,
+          within: { amount: "5", unit: "hours" },
+        },
+        facts,
+        plan()
+      )
+    ).toMatchObject({ ok: false, field: "within" });
+    const stages = Array.from({ length: 8 }, () => ({
+      ...stage,
+      key: newSequenceStage().key,
+    }));
+    const created = add({ kind: "sequence", stages });
+    expect(created.trigger).toMatchObject({
+      stages: stages.map(() => ({ entity_id: "lamp" })),
+    });
   });
 
   it("uses integral units without rounding", () => {
@@ -379,7 +420,11 @@ describe("exact holds", () => {
       "9".repeat(400),
     ]) {
       expect(
-        prepareTrigger({ ...hold, amount, unit: "seconds" }, facts, plan()).ok
+        prepareTrigger(
+          { ...hold, stages: [{ ...stage, amount, unit: "seconds" }] },
+          facts,
+          plan()
+        ).ok
       ).toBeFalsy();
     }
   });
@@ -396,15 +441,24 @@ describe("source-backed edits", () => {
     ["position", "5.0e1", "50"],
     ["motion", String.raw`"op\u0065ning"`, '"opening"'],
   ])("keeps equivalent %s tokens in guided edits", (field, saved, input) => {
-    const source = `{"id":"held","kind":"held_state","entity_id":"blind","for_seconds":61,"comparisons":[{"value_pointer":"/${field}","operator":"eq","operand":${saved}}]}`;
+    const source = `{"id":"held","kind":"sequence","stages":[{"entity_id":"blind","for_seconds":61,"comparisons":[{"value_pointer":"/${field}","operator":"eq","operand":${saved}}]}]}`;
     const draft = opened(source);
-    if (draft.kind !== "held_state") {
+    if (draft.kind !== "sequence") {
       throw new Error("Expected a guided hold");
     }
     const result = prepareTrigger(
       {
         ...draft,
-        test: { ...draft.test, operator: "ne", operandSource: input },
+        stages: [
+          {
+            ...draft.stages[0],
+            test: {
+              ...draft.stages[0].test,
+              operator: "ne",
+              operandSource: input,
+            },
+          },
+        ],
       },
       facts,
       plan(source),
@@ -440,23 +494,22 @@ describe("source-backed edits", () => {
     for (const source of [
       `{"id":"a","kind":"observation","entity_id":"Cel","dispositions":["applied"],"previous_comparisons":[${previous}],"comparisons":[${decimal}]}`,
       `{"id":"a","kind":"observation","entity_id":"lamp","dispositions":["applied"],"comparisons":[${JSON.stringify(test("eq", true))}]}`,
-      `{"id":"a","kind":"held_state","entity_id":"mm","for_seconds":61,"comparisons":[${previous}]}`,
-      `{"id":"a","kind":"held_state","entity_id":"Cel","for_seconds":61,"comparisons":[${previous},${decimal}]}`,
-      `{"id":"a","kind":"held_state","entity_id":"missing","for_seconds":61,"comparisons":[${previous}]}`,
+      `{"id":"a","kind":"sequence","stages":[{"entity_id":"mm","for_seconds":61,"comparisons":[${previous}]}]}`,
+      `{"id":"a","kind":"sequence","stages":[{"entity_id":"missing","for_seconds":61,"comparisons":[${previous}]}]}`,
     ]) {
       expect(opened(source)).toStrictEqual({ kind: "advanced", source });
     }
   });
 
   it("patches only the duration without rewriting an exact threshold or sibling Trigger", () => {
-    const source = `{"kind":"held_state","id":"held","entity_id":"Cel","comparisons":[${decimal}],"for_seconds":61}`;
+    const source = `{"kind":"sequence","id":"held","stages":[{"entity_id":"Cel","comparisons":[${decimal}],"for_seconds":61}]}`;
     const document = plan(`${custom},${source}`);
     const draft = opened(source);
-    if (draft.kind !== "held_state") {
+    if (draft.kind !== "sequence") {
       throw new Error("Expected a guided hold");
     }
     const candidate = prepareTrigger(
-      { ...draft, amount: "62" },
+      { ...draft, stages: [{ ...draft.stages[0], amount: "62" }] },
       facts,
       document,
       "held"
@@ -479,7 +532,7 @@ describe("source-backed edits", () => {
     const document = plan(custom, step);
     expect(prepareTrigger(hold, facts, document, "start")).toMatchObject({
       ok: true,
-      trigger: { id: "start", kind: "held_state" },
+      trigger: { id: "start", kind: "sequence" },
     });
     expect(prepareTrigger(hold, facts, document, "gone").ok).toBeFalsy();
     expect(() => sequenceDocument(document, ["triggers"], () => [])).toThrow(
@@ -495,5 +548,79 @@ describe("source-backed edits", () => {
       ok: false,
       field: "document",
     });
+  });
+});
+
+describe("sequence Triggers", () => {
+  const first = `{"entity_id":"Cel","comparisons":[${decimal},${decimal}],"for_seconds":15}`;
+  const second =
+    '{"entity_id":"lamp","comparisons":[{"value_pointer":"","operator":"eq","operand":false}],"for_seconds":60}';
+  const source = `{"kind":"sequence","id":"dryer","stages":[${first},${second}],"within_seconds":14400}`;
+
+  it("creates and reopens independently keyed stages without randomUUID", () => {
+    vi.stubGlobal("crypto", {});
+    try {
+      const created = newSequenceDraft();
+      const restored = opened(source);
+      if (restored.kind !== "sequence") {
+        throw new Error("Expected guided sequence");
+      }
+      const stages = [...created.stages, ...restored.stages];
+      expect(new Set(stages.map((item) => item.key)).size).toBe(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reopens, moves and submits exact operands without local keys", () => {
+    const draft = opened(source);
+    if (draft.kind !== "sequence") {
+      throw new Error("Expected guided sequence");
+    }
+    expect(draft.within).toStrictEqual({ amount: "4", unit: "hours" });
+    const moved = moveStage(draft, 1, 0);
+    const created = add(moved);
+    expect(created.source).toContain(`[${decimal},${decimal}]`);
+    expect(created.trigger).toMatchObject({
+      kind: "sequence",
+      stages: [{ entity_id: "lamp" }, { entity_id: "Cel" }],
+      within_seconds: 14_400,
+    });
+    expect(opened(created.source)).toMatchObject({ kind: "sequence" });
+  });
+
+  it("removes the window without persisting local keys", () => {
+    const moved = opened(source);
+    if (moved.kind !== "sequence") {
+      throw new Error("Expected guided sequence");
+    }
+    moved.within = undefined;
+    const edited = prepareTrigger(moved, facts, plan(source), "dryer");
+    expect(edited).toMatchObject({ ok: true, trigger: { id: "dryer" } });
+    if (!edited.ok) {
+      throw new Error(edited.message);
+    }
+    expect(edited.source).not.toContain("within_seconds");
+    expect(edited.source).not.toContain('"key"');
+  });
+
+  it("reports the displayed stage and validates the optional window", () => {
+    const draft = opened(source);
+    if (draft.kind !== "sequence") {
+      throw new Error("Expected guided sequence");
+    }
+    draft.within = { amount: "31", unit: "days" };
+    expect(prepareTrigger(draft, facts, plan())).toMatchObject({
+      ok: false,
+      field: "within",
+    });
+    draft.stages[0].amount = "0.5";
+    expect(prepareTrigger(moveStage(draft, 0, 1), facts, plan())).toMatchObject(
+      {
+        ok: false,
+        field: "stages[1].amount",
+        message: expect.stringContaining("Stage 2"),
+      }
+    );
   });
 });

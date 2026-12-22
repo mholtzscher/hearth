@@ -67,8 +67,8 @@ const (
 	RunSourceDeviceFact RunSource = "device_fact"
 	// RunSourceManual marks a Run admitted by an operator request.
 	RunSourceManual RunSource = "manual"
-	// RunSourceHeldState marks a Run admitted when a State predicate elapsed.
-	RunSourceHeldState RunSource = "held_state"
+	// RunSourceSequence marks a Run admitted after the final stage confirmation.
+	RunSourceSequence RunSource = "sequence"
 	// RunSourceSchedule marks a Run admitted by a household-local cron match.
 	RunSourceSchedule   RunSource = "schedule"
 	RunSourceInvocation RunSource = "invocation"
@@ -130,6 +130,10 @@ func NewRunSnapshot(
 	conditionDecision ConditionDecision,
 	admittedAt time.Time,
 ) Run {
+	if sequence, ok := cause.(SequenceCause); ok {
+		sequence.Evidence = sequence.Evidence.clone()
+		cause = sequence
+	}
 	return Run{
 		ID:                runID,
 		AutomationID:      record.ID,

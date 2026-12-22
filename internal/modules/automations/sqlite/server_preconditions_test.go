@@ -58,13 +58,13 @@ func TestCoreMetadataPreconditionsAreNotInvalidInput(t *testing.T) {
 			_, e := repository.AdmitDueSchedules(ctx, devices.EntityStateSnapshot{}, automations.ScheduleTick{At: at})
 			return e
 		},
-		"held selection time": func() error { _, e := repository.ListDueHeldStates(ctx, time.Time{}, 1); return e },
+		"held selection time": func() error { _, e := repository.ListDueSequenceConditions(ctx, time.Time{}, 1); return e },
 		"held admission cutoff": func() error {
-			_, _, e := repository.AdmitDueHeldStates(ctx, devices.EntityStateSnapshot{}, time.Time{}, at, 1)
+			_, _, e := repository.AdmitDueSequences(ctx, devices.EntityStateSnapshot{}, time.Time{}, at, 1)
 			return e
 		},
 		"held evaluation time": func() error {
-			_, _, e := repository.AdmitDueHeldStates(ctx, devices.EntityStateSnapshot{}, at, time.Time{}, 1)
+			_, _, e := repository.AdmitDueSequences(ctx, devices.EntityStateSnapshot{}, at, time.Time{}, 1)
 			return e
 		},
 		"interruption time": func() error { return repository.InterruptRun(ctx, runID, time.Time{}) },
@@ -112,9 +112,9 @@ func TestCoreMetadataChecksPreserveInputValidation(t *testing.T) {
 			_, e := repository.AdmitManualRun(ctx, automations.ManualRunInput{AutomationID: "bad"}, devices.EntityStateSnapshot{}, time.Time{})
 			return e
 		},
-		"held selection limit": func() error { _, e := repository.ListDueHeldStates(ctx, time.Time{}, 0); return e },
+		"held selection limit": func() error { _, e := repository.ListDueSequenceConditions(ctx, time.Time{}, 0); return e },
 		"held admission limit": func() error {
-			_, _, e := repository.AdmitDueHeldStates(ctx, devices.EntityStateSnapshot{}, time.Time{}, time.Time{}, 0)
+			_, _, e := repository.AdmitDueSequences(ctx, devices.EntityStateSnapshot{}, time.Time{}, time.Time{}, 0)
 			return e
 		},
 		"retention limit":       func() error { _, e := repository.DeleteHistoryBefore(ctx, time.Time{}, 0); return e },

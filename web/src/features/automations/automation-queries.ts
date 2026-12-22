@@ -60,6 +60,36 @@ const knownSteps = stepSequence(
   ])
 );
 
+const seconds = z.int().min(1).max(2_592_000);
+const comparisons = z.array(
+  z.object({ value_pointer: z.string(), operator: z.string() })
+);
+export const sequenceTriggerSchema = z
+  .object({
+    id: z.string(),
+    kind: z.literal("sequence"),
+    stages: z
+      .array(
+        z.strictObject({
+          entity_id: z.string(),
+          comparisons: comparisons.min(1).max(8),
+          for_seconds: seconds,
+        })
+      )
+      .min(1)
+      .max(8),
+    within_seconds: seconds.optional(),
+  })
+  .refine(
+    (trigger) =>
+      trigger.stages.length > 1 || trigger.within_seconds === undefined
+  );
+
+const trigger = z.union([
+  sequenceTriggerSchema,
+  z.object({ kind: z.enum(["observation", "entity_event", "cron"]) }),
+]);
+
 export const automationRowSchema = z.object({
   id: z.string(),
   revision: z.number(),
@@ -67,7 +97,7 @@ export const automationRowSchema = z.object({
   definition: z.object({
     name: z.string(),
     enabled: z.boolean(),
-    triggers: z.array(z.object({ kind: z.string() })),
+    triggers: z.array(trigger),
     conditions: condition.optional(),
     steps: knownSteps,
   }),
@@ -75,6 +105,17 @@ export const automationRowSchema = z.object({
 
 export const automationDetailSchema = automationRowSchema.extend({
   created_at: z.string(),
+  sequence_statuses: z
+    .array(
+      z.object({
+        trigger_id: z.string(),
+        stage: z.int().min(1).max(8),
+        rearming: z.boolean().optional(),
+        due_at: z.iso.datetime().optional(),
+        deadline: z.iso.datetime().optional(),
+      })
+    )
+    .optional(),
 });
 
 // The household drawing can explain an unsupported Step. Still validate every

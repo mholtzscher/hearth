@@ -275,7 +275,7 @@ func TestAdmitDeviceFactCoverageIgnoresIneligibleSiblings(t *testing.T) {
 	if automations.CauseSource(skipEntry(entry).Cause) != automations.RunSourceDeviceFact ||
 		causeFact(skipEntry(entry).Cause) == nil ||
 		automations.FactID(causeFact(skipEntry(entry).Cause)) != fact.FactID ||
-		heldEvidence(skipEntry(entry).Cause) != nil ||
+		sequenceEvidence(skipEntry(entry).Cause) != nil ||
 		len(skipEntry(entry).MatchedTriggers) != 1 ||
 		skipEntry(entry).MatchedTriggers[0].ID != "occupied_and_warm" {
 		t.Fatalf("busy Skip provenance = %#v", skipEntry(entry))
@@ -331,7 +331,7 @@ func TestAdmitDeviceFactStalePrecedesBusyAndConditions(t *testing.T) {
 		causeFact(
 			skipEntry(entry).Cause,
 		) == nil || automations.FactID(causeFact(skipEntry(entry).Cause)) != fact.FactID ||
-		heldEvidence(skipEntry(entry).Cause) != nil || len(skipEntry(entry).MatchedTriggers) != 1 ||
+		sequenceEvidence(skipEntry(entry).Cause) != nil || len(skipEntry(entry).MatchedTriggers) != 1 ||
 		skipEntry(entry).MatchedTriggers[0].ID != "occupied_and_warm" ||
 		skipEntry(entry).ConditionDecision.DecisionMode() != automations.ConditionDecisionNotEvaluated {
 		t.Fatalf("stored stale Skip = %#v", skipEntry(entry))
@@ -389,7 +389,7 @@ func TestAdmitDeviceFactEvaluatedRunCommitsWithSnapshotDecision(t *testing.T) {
 	if automations.CauseSource(runEntry(entry).Cause) != automations.RunSourceDeviceFact ||
 		causeFact(runEntry(entry).Cause) == nil ||
 		automations.FactID(causeFact(runEntry(entry).Cause)) != fact.FactID ||
-		heldEvidence(runEntry(entry).Cause) != nil ||
+		sequenceEvidence(runEntry(entry).Cause) != nil ||
 		runEntry(entry).Snapshot.Triggers[0].ID != runEntry(entry).MatchedTriggerIDs[0] {
 		t.Fatalf("stored Run provenance = %#v", runEntry(entry))
 	}
@@ -552,7 +552,7 @@ func requireManualSkipShape(
 	if skipEntry(entry) == nil || skipEntry(entry).Reason != wantReason || causeFact(skipEntry(entry).Cause) != nil ||
 		skipEntry(entry).ConditionDecision.DecisionEvaluation() == nil ||
 		skipEntry(entry).ConditionDecision.DecisionEvaluation().Result != wantResult ||
-		heldEvidence(skipEntry(entry).Cause) != nil || len(skipEntry(entry).MatchedTriggers) != 0 ||
+		sequenceEvidence(skipEntry(entry).Cause) != nil || len(skipEntry(entry).MatchedTriggers) != 0 ||
 		skipEntry(entry).ConditionDecision.DecisionMode() != automations.ConditionDecisionEvaluated {
 		t.Fatalf("stored manual Skip = %#v", skipEntry(entry))
 	}
@@ -573,7 +573,7 @@ func requireManualRunShape(t *testing.T, result automations.ManualAdmissionResul
 	}
 	if automations.CauseSource(runEntry(result).Cause) != automations.RunSourceManual ||
 		causeFact(runEntry(result).Cause) != nil ||
-		heldEvidence(runEntry(result).Cause) != nil ||
+		sequenceEvidence(runEntry(result).Cause) != nil ||
 		len(runEntry(result).MatchedTriggerIDs) != 0 {
 		t.Fatalf("manual Run = %#v", runEntry(result))
 	}
@@ -679,7 +679,7 @@ func TestAdmitManualRunBypassNeverReadsState(t *testing.T) {
 	}
 	if automations.CauseSource(runEntry(entry).Cause) != automations.RunSourceManual ||
 		causeFact(runEntry(entry).Cause) != nil ||
-		heldEvidence(runEntry(entry).Cause) != nil ||
+		sequenceEvidence(runEntry(entry).Cause) != nil ||
 		len(runEntry(entry).MatchedTriggerIDs) != 0 {
 		t.Fatalf("stored bypassed Run provenance = %#v", runEntry(entry))
 	}

@@ -2350,15 +2350,19 @@ describe("Automation detail page", () => {
       }
     );
 
-    it("shows held-State duration and comparisons in the definition and matched Trigger", async () => {
-      const heldTrigger = {
+    it("shows a one-stage sequence and its retained Skip confirmation", async () => {
+      const sequenceTrigger = {
         id: "light_on",
-        kind: "held_state" as const,
-        entity_id: ENTITY_ID,
-        comparisons: [
-          { value_pointer: "", operator: "eq" as const, operand: true },
+        kind: "sequence" as const,
+        stages: [
+          {
+            entity_id: ENTITY_ID,
+            comparisons: [
+              { value_pointer: "", operator: "eq" as const, operand: true },
+            ],
+            for_seconds: 60,
+          },
         ],
-        for_seconds: 60,
       };
       installAutomationFetch(
         detailRoutes([
@@ -2369,15 +2373,22 @@ describe("Automation detail page", () => {
               body: automationFixture({
                 definition: {
                   ...automationFixture().definition,
-                  triggers: [heldTrigger],
+                  triggers: [sequenceTrigger],
                 },
+                sequence_statuses: [
+                  { trigger_id: "light_on", stage: 1, rearming: true },
+                ],
               }),
             }),
           },
           {
             method: "GET",
             path: HISTORY_PATH,
-            respond: () => ({ body: { items: [skipSummary()] } }),
+            respond: () => ({
+              body: {
+                items: [{ ...skipSummary(), cause: { kind: "sequence" } }],
+              },
+            }),
           },
           {
             method: "GET",
@@ -2386,13 +2397,18 @@ describe("Automation detail page", () => {
               body: {
                 kind: "skip",
                 skip: skipFixture({
-                  matched_triggers: [heldTrigger],
+                  matched_triggers: [sequenceTrigger],
                   cause: {
-                    kind: "held_state",
+                    kind: "sequence",
                     evidence: {
                       trigger_id: "light_on",
-                      started_at: "2026-02-01T10:04:00Z",
-                      due_at: "2026-02-01T10:05:00Z",
+                      stages: [
+                        {
+                          started_at: "2026-02-01T10:04:00Z",
+                          due_at: "2026-02-01T10:05:00Z",
+                          confirmed_at: "2026-02-01T10:05:00.050Z",
+                        },
+                      ],
                     },
                   },
                 }),
@@ -2403,22 +2419,24 @@ describe("Automation detail page", () => {
       );
       renderDetailPage();
 
-      await expect(screen.findByText("60 seconds")).resolves.not.toBeNull();
+      await screen.findByText(/Waiting for this condition to clear/u);
       fireEvent.click(await screen.findByRole("button", { name: SKIP_ID }));
       await screen.findByText("Matched Triggers");
-      expect(screen.getAllByText("60 seconds")).toHaveLength(2);
+      expect(screen.getAllByText("1 minute")).toHaveLength(2);
       expect(screen.getAllByText("eq true")).toHaveLength(2);
-      expect({
-        heldTrigger:
-          screen.getByText("Held trigger").nextElementSibling?.textContent,
-        holdStarted:
-          screen.getByText("Hold started").nextElementSibling?.textContent,
-        holdDue: screen.getByText("Hold due").nextElementSibling?.textContent,
-      }).toStrictEqual({
-        heldTrigger: "light_on",
-        holdStarted: "2026-02-01T10:04:00Z",
-        holdDue: "2026-02-01T10:05:00Z",
-      });
+      expect(screen.getAllByText(/Waiting for this condition/u)).toHaveLength(
+        1
+      );
+      for (const [label, value] of [
+        ["Sequence trigger", "light_on"],
+        ["Stage 1 started", "2026-02-01T10:04:00Z"],
+        ["Stage 1 due", "2026-02-01T10:05:00Z"],
+        ["Stage 1 confirmed", "2026-02-01T10:05:00.050Z"],
+      ]) {
+        expect(screen.getByText(label).nextElementSibling?.textContent).toBe(
+          value
+        );
+      }
       expect({
         factId: screen.queryByText("Fact id"),
         dispositions: screen.queryByText(/dispositions/u),
@@ -2523,7 +2541,7 @@ describe("Automation detail page", () => {
         "Conditions could not be confirmed, so no Run started.",
       ],
     ] as const)(
-      "explains a held-State %s Skip without Fact evidence",
+      "explains a manual %s Skip without Fact evidence",
       async (reason, explanation) => {
         installAutomationFetch(
           detailRoutes([

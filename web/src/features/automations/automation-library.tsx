@@ -32,6 +32,7 @@ import {
   fetchAutomationHistoryPage,
   useAutomationEntityReferences,
 } from "./automation-requests";
+import { triggerEntityIds } from "./definition-tree";
 import { historyRowWords } from "./history-wording";
 import { automationPath } from "./paths";
 import { phraseText } from "./plain-run-wording";
@@ -87,7 +88,12 @@ export const triggerLine = (
   }
   return triggers
     .map((trigger, index) => {
-      const phrase = plainTrigger(facts, trigger) ?? [
+      const description = plainTrigger(facts, trigger);
+      if (!description && trigger.kind === "sequence") {
+        const stages = triggerEntityIds(trigger).map((id) => label(id) ?? id);
+        return stages.join(", then ");
+      }
+      const phrase = description ?? [
         trigger.kind === "cron" ? "On a schedule" : "When a device reports",
       ];
       const words = phraseText(phrase, label, unnamed);
@@ -213,13 +219,6 @@ const LoadingCards = () => (
   </>
 );
 
-const triggerEntityIds = (automations: readonly Automation[]) =>
-  automations.flatMap((automation) =>
-    automation.definition.triggers.flatMap((trigger) =>
-      trigger.kind === "cron" ? [] : [trigger.entity_id]
-    )
-  );
-
 const ConnectedLibrary = () => {
   const workspace = useOptionalWorkspace();
   const version = useBaseUrlVersion();
@@ -231,7 +230,9 @@ const ConnectedLibrary = () => {
     a.definition.name.localeCompare(b.definition.name)
   );
   const { entities, labels } = useAutomationEntityReferences(
-    triggerEntityIds(automations)
+    automations.flatMap(({ definition }) =>
+      definition.triggers.flatMap(triggerEntityIds)
+    )
   );
   const facts: PlainFacts = {
     entity: (id) => entities?.items.find((entity) => entity.id === id),

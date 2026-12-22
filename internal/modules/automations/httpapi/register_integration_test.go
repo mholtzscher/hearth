@@ -80,7 +80,7 @@ func TestAutomationAPICreateAndReplaceDefinitions(t *testing.T) {
 	}
 }
 
-func TestAutomationAPIHeldStateDefinitionCRUDRoundTripsPredicates(t *testing.T) {
+func TestAutomationAPISingleStageSequenceCRUDRoundTripsPredicates(t *testing.T) {
 	t.Parallel()
 	entity := func() devices.EntityID {
 		id, err := devices.NewEntityID()
@@ -91,8 +91,8 @@ func TestAutomationAPIHeldStateDefinitionCRUDRoundTripsPredicates(t *testing.T) 
 	}
 	triggerEntity, actionEntity := entity(), entity()
 	document := fmt.Sprintf(`{"name":"Held predicates","enabled":true,"triggers":[
-		{"id":"light_on","kind":"held_state","entity_id":%q,"comparisons":[{"value_pointer":"","operator":"eq","operand":true}],"for_seconds":60},
-		{"id":"warm","kind":"held_state","entity_id":%q,"comparisons":[{"value_pointer":"/temperature","operator":"gt","operand":21.5}],"for_seconds":3600}
+		{"id":"light_on","kind":"sequence","stages":[{"entity_id":%q,"comparisons":[{"value_pointer":"","operator":"eq","operand":true}],"for_seconds":60}]},
+		{"id":"warm","kind":"sequence","stages":[{"entity_id":%q,"comparisons":[{"value_pointer":"/temperature","operator":"gt","operand":21.5}],"for_seconds":3600}]}
 	],"steps":[{"kind":"command", "id":"step","entity_id":%q,"operation":"set","parameters":{"value":true}}]}`,
 		triggerEntity, triggerEntity, actionEntity)
 	router, _ := newAutomationHTTP(t, newAPIDevices())
@@ -101,14 +101,14 @@ func TestAutomationAPIHeldStateDefinitionCRUDRoundTripsPredicates(t *testing.T) 
 		t.Fatalf("create status %d: %s", createdResponse.Code, createdResponse.Body.String())
 	}
 	created := decodeAutomation(t, createdResponse)
-	assertHeldDefinition(t, created.Definition, "21.5")
+	assertSingleStageSequences(t, created.Definition, "21.5")
 	checkStored := func(threshold string) {
 		t.Helper()
 		getResponse := performJSON(router, http.MethodGet, "/v1/automations/"+created.ID, "")
 		if getResponse.Code != http.StatusOK {
 			t.Fatalf("get status %d: %s", getResponse.Code, getResponse.Body.String())
 		}
-		assertHeldDefinition(t, decodeAutomation(t, getResponse).Definition, threshold)
+		assertSingleStageSequences(t, decodeAutomation(t, getResponse).Definition, threshold)
 	}
 	checkStored("21.5")
 	document = strings.Replace(document, `"operand":21.5`, `"operand":23.5`, 1)
@@ -117,7 +117,7 @@ func TestAutomationAPIHeldStateDefinitionCRUDRoundTripsPredicates(t *testing.T) 
 	if updatedResponse.Code != http.StatusOK {
 		t.Fatalf("replace status %d: %s", updatedResponse.Code, updatedResponse.Body.String())
 	}
-	assertHeldDefinition(t, decodeAutomation(t, updatedResponse).Definition, "23.5")
+	assertSingleStageSequences(t, decodeAutomation(t, updatedResponse).Definition, "23.5")
 	checkStored("23.5")
 }
 

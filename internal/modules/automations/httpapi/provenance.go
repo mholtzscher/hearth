@@ -9,6 +9,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
+	"github.com/mholtzscher/hearth/internal/modules/automations/internal/wire"
 )
 
 // AdmissionCauseBody is one explicit public provenance variant.
@@ -35,16 +36,17 @@ type DeviceFactCauseBody struct {
 	Kind string         `json:"kind" enum:"device_fact"`
 	Fact DeviceFactBody `json:"fact"`
 }
-type HeldStateCauseBody struct {
-	Kind     string                `json:"kind"     enum:"held_state"`
-	Evidence HeldStateEvidenceBody `json:"evidence"`
+
+type SequenceCauseBody struct {
+	Kind     string                    `json:"kind"     enum:"sequence"`
+	Evidence wire.SequenceEvidenceBody `json:"evidence"`
 }
 
 func (ManualCauseBody) isAdmissionCauseBody()     {}
 func (ScheduleCauseBody) isAdmissionCauseBody()   {}
 func (InvocationCauseBody) isAdmissionCauseBody() {}
 func (DeviceFactCauseBody) isAdmissionCauseBody() {}
-func (HeldStateCauseBody) isAdmissionCauseBody()  {}
+func (SequenceCauseBody) isAdmissionCauseBody()   {}
 
 // DeviceFactBody retains the family-specific identity and complete evidence.
 type DeviceFactBody struct{ Variant DeviceFactVariant }
@@ -89,10 +91,10 @@ func admissionCauseBody(cause automations.AdmissionCause) AdmissionCauseBody {
 		}}
 	case automations.DeviceFactCause:
 		return AdmissionCauseBody{Variant: DeviceFactCauseBody{Kind: "device_fact", Fact: deviceFactBody(cause.Fact)}}
-	case automations.HeldStateCause:
-		return AdmissionCauseBody{
-			Variant: HeldStateCauseBody{Kind: "held_state", Evidence: heldStateEvidenceBody(cause.Evidence)},
-		}
+	case automations.SequenceCause:
+		return AdmissionCauseBody{Variant: SequenceCauseBody{
+			Kind: "sequence", Evidence: wire.SequenceEvidence(cause.Evidence),
+		}}
 	default:
 		panic("invalid retained admission cause")
 	}
@@ -137,7 +139,7 @@ func (AdmissionCauseBody) Schema(registry huma.Registry) *huma.Schema {
 		registry.Schema(reflect.TypeFor[ScheduleCauseBody](), true, ""),
 		registry.Schema(reflect.TypeFor[InvocationCauseBody](), true, ""),
 		registry.Schema(reflect.TypeFor[DeviceFactCauseBody](), true, ""),
-		registry.Schema(reflect.TypeFor[HeldStateCauseBody](), true, ""),
+		registry.Schema(reflect.TypeFor[SequenceCauseBody](), true, ""),
 	}}
 }
 
@@ -150,7 +152,7 @@ func (DeviceFactBody) Schema(registry huma.Registry) *huma.Schema {
 
 func (body AdmissionCauseBody) MarshalJSON() ([]byte, error) {
 	switch body.Variant.(type) {
-	case ManualCauseBody, ScheduleCauseBody, InvocationCauseBody, DeviceFactCauseBody, HeldStateCauseBody:
+	case ManualCauseBody, ScheduleCauseBody, InvocationCauseBody, DeviceFactCauseBody, SequenceCauseBody:
 		return json.Marshal(body.Variant)
 	default:
 		return nil, fmt.Errorf("invalid Cause DTO %T", body.Variant)
@@ -163,18 +165,5 @@ func (body DeviceFactBody) MarshalJSON() ([]byte, error) {
 		return json.Marshal(body.Variant)
 	default:
 		return nil, fmt.Errorf("invalid Fact DTO %T", body.Variant)
-	}
-}
-
-// HeldStateEvidenceBody records the Trigger and scheduled hold window.
-type HeldStateEvidenceBody struct {
-	TriggerID string    `json:"trigger_id"`
-	StartedAt time.Time `json:"started_at"`
-	DueAt     time.Time `json:"due_at"`
-}
-
-func heldStateEvidenceBody(evidence automations.HeldStateEvidence) HeldStateEvidenceBody {
-	return HeldStateEvidenceBody{
-		TriggerID: string(evidence.TriggerID), StartedAt: evidence.StartedAt, DueAt: evidence.DueAt,
 	}
 }

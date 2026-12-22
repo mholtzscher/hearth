@@ -287,11 +287,21 @@ export const HeldReading: Story = {
     await userEvent.click(
       await canvas.findByRole("button", { name: "Add Trigger" })
     );
-    await clickChoice(canvasElement, "Trigger type", "Reading stays…");
-    await clickChoice(canvasElement, "Device", "Garage door opener");
-    await clickChoice(canvasElement, "Entity", "Garage door");
-    await clickChoice(canvasElement, "Reading", "Position");
-    await clickChoice(canvasElement, "Comparison", "Above");
+    await clickChoice(canvasElement, "Trigger type", "Sequence");
+    await expect(
+      canvas.getAllByRole("group", { name: /^Stage \d+$/u })
+    ).toHaveLength(1);
+    await expect(canvas.queryByLabelText("Limit time to finish")).toBeNull();
+    const choose = async (name: string, option: string) => {
+      canvas
+        .getByRole("combobox", { name })
+        .scrollIntoView({ block: "center" });
+      await clickChoice(canvasElement, name, option);
+    };
+    await choose("Device", "Garage door opener");
+    await choose("Entity", "Garage door");
+    await choose("Reading", "Position");
+    await choose("Comparison", "Above");
     await userEvent.type(canvas.getByLabelText("Value · %"), "1");
     await userEvent.type(canvas.getByLabelText("Duration"), "61");
     const panel = await canvas.findByRole("region", { name: "Add Trigger" });

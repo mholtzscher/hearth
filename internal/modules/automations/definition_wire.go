@@ -372,12 +372,16 @@ type entityEventTriggerJSON struct {
 	EntityID  devices.EntityID        `json:"entity_id"`
 	EventName devices.EntityEventName `json:"event_name"`
 }
-type heldStateTriggerJSON struct {
-	ID          TriggerID                   `json:"id"`
-	Kind        TriggerKind                 `json:"kind"`
+type sequenceStageJSON struct {
 	EntityID    devices.EntityID            `json:"entity_id"`
 	Comparisons []observationComparisonJSON `json:"comparisons"`
 	ForSeconds  int64                       `json:"for_seconds"`
+}
+type sequenceTriggerJSON struct {
+	ID            TriggerID           `json:"id"`
+	Kind          TriggerKind         `json:"kind"`
+	Stages        []sequenceStageJSON `json:"stages"`
+	WithinSeconds *int64              `json:"within_seconds,omitempty"`
 }
 type cronTriggerJSON struct {
 	ID         TriggerID   `json:"id"`
@@ -387,7 +391,7 @@ type cronTriggerJSON struct {
 
 func (observationTriggerJSON) isTriggerJSONBody()                {}
 func (entityEventTriggerJSON) isTriggerJSONBody()                {}
-func (heldStateTriggerJSON) isTriggerJSONBody()                  {}
+func (sequenceTriggerJSON) isTriggerJSONBody()                   {}
 func (cronTriggerJSON) isTriggerJSONBody()                       {}
 func (value automationTriggerJSON) MarshalJSON() ([]byte, error) { return json.Marshal(value.body) }
 
@@ -411,8 +415,8 @@ func (value *automationTriggerJSON) UnmarshalJSON(raw []byte) error {
 			return err
 		}
 		value.body = body
-	case TriggerKindHeldState:
-		var body heldStateTriggerJSON
+	case TriggerKindSequence:
+		var body sequenceTriggerJSON
 		if err := decodeStrictDTO(raw, &body); err != nil {
 			return err
 		}
@@ -478,16 +482,17 @@ func encodeAutomationTrigger(trigger Trigger) automationTriggerJSON {
 				EventName: body.EventName,
 			},
 		}
-	case HeldStateTrigger:
-		return automationTriggerJSON{
-			body: heldStateTriggerJSON{
-				ID:          trigger.ID,
-				Kind:        TriggerKindHeldState,
-				EntityID:    body.EntityID,
-				Comparisons: encodeComparisons(body.Comparisons),
-				ForSeconds:  body.ForSeconds,
-			},
+	case SequenceTrigger:
+		stages := make([]sequenceStageJSON, len(body.Stages))
+		for i, stage := range body.Stages {
+			stages[i] = sequenceStageJSON{
+				EntityID:    stage.EntityID,
+				Comparisons: encodeComparisons(stage.Comparisons), ForSeconds: stage.ForSeconds,
+			}
 		}
+		return automationTriggerJSON{body: sequenceTriggerJSON{
+			ID: trigger.ID, Kind: TriggerKindSequence, Stages: stages, WithinSeconds: body.WithinSeconds,
+		}}
 	case CronTrigger:
 		return automationTriggerJSON{
 			body: cronTriggerJSON{ID: trigger.ID, Kind: TriggerKindCron, Expression: body.Expression},
@@ -510,15 +515,16 @@ func automationTriggerFromJSON(value automationTriggerJSON) Trigger {
 		}
 	case entityEventTriggerJSON:
 		return Trigger{ID: body.ID, Body: EntityEventTrigger{EntityID: body.EntityID, EventName: body.EventName}}
-	case heldStateTriggerJSON:
-		return Trigger{
-			ID: body.ID,
-			Body: HeldStateTrigger{
-				EntityID:    body.EntityID,
-				Comparisons: decodeComparisons(body.Comparisons),
-				ForSeconds:  body.ForSeconds,
-			},
+	case sequenceTriggerJSON:
+		stages := make([]SequenceStage, len(body.Stages))
+		for i, stage := range body.Stages {
+			stages[i] = SequenceStage{
+				EntityID:    stage.EntityID,
+				Comparisons: decodeComparisons(stage.Comparisons),
+				ForSeconds:  stage.ForSeconds,
+			}
 		}
+		return Trigger{ID: body.ID, Body: SequenceTrigger{Stages: stages, WithinSeconds: body.WithinSeconds}}
 	case cronTriggerJSON:
 		return Trigger{ID: body.ID, Body: CronTrigger{Expression: body.Expression}}
 	default:

@@ -45,13 +45,13 @@ func (repo *AutomationRepository) loadEnabledSnapshot(
 		}
 		snap.records = append(snap.records, record)
 		for _, trigger := range record.Definition.Triggers {
-			id := trigger.EntityID()
-			matches := snap.byEntity[id]
-			// All triggers of this record are processed together.
-			if id == "" || (len(matches) > 0 && matches[len(matches)-1].ID == record.ID) {
+			if sequence, ok := trigger.Body.(automations.SequenceTrigger); ok {
+				for _, stage := range sequence.Stages {
+					snap.indexEntity(record, stage.EntityID)
+				}
 				continue
 			}
-			snap.byEntity[id] = append(matches, record)
+			snap.indexEntity(record, trigger.EntityID())
 		}
 	}
 	repo.enabledMu.Lock()
@@ -67,4 +67,13 @@ func (repo *AutomationRepository) loadEnabledSnapshot(
 func (repo *AutomationRepository) invalidateEnabledCache() {
 	repo.enabledVersion++
 	repo.enabledCache = nil
+}
+
+func (snap *enabledAutomationsCache) indexEntity(record automations.Record, id devices.EntityID) {
+	matches := snap.byEntity[id]
+	// All Triggers and stages for one record are processed together.
+	if id == "" || (len(matches) > 0 && matches[len(matches)-1].ID == record.ID) {
+		return
+	}
+	snap.byEntity[id] = append(matches, record)
 }

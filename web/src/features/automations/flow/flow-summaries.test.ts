@@ -207,13 +207,12 @@ describe("starting a flow", () => {
   });
 
   it("shows all held tests, including literal null, and exact integral durations", () => {
-    const held = {
-      kind: "held_state" as const,
-      id: "hold",
+    const stage = {
       entity_id: "deck",
       comparisons: [comparison("eq", true)],
       for_seconds: 300,
     };
+    const held = { kind: "sequence" as const, id: "hold", stages: [stage] };
     expect(words.triggerCard(held)).toStrictEqual({
       subject: "Deck",
       detail: "stays on for 5 minutes",
@@ -221,8 +220,13 @@ describe("starting a flow", () => {
     expect(
       words.triggerCard({
         ...held,
-        for_seconds: 61,
-        comparisons: [comparison("eq", true), comparison("ne", null)],
+        stages: [
+          {
+            ...stage,
+            for_seconds: 61,
+            comparisons: [comparison("eq", true), comparison("ne", null)],
+          },
+        ],
       }).detail
     ).toBe("value = true and value ≠ null for 61 seconds");
   });
@@ -388,11 +392,15 @@ describe("starting a flow", () => {
     ).toStrictEqual({ subject: "Hall button", detail: "sends “Double press”" });
     expect(
       words.triggerCard({
-        kind: "held_state",
+        kind: "sequence",
         id: "d",
-        entity_id: "deck",
-        comparisons: [comparison("eq", true)],
-        for_seconds: 120,
+        stages: [
+          {
+            entity_id: "deck",
+            comparisons: [comparison("eq", true)],
+            for_seconds: 120,
+          },
+        ],
       }).detail
     ).toBe("stays on for 2 minutes");
   });

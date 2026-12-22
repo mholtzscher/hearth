@@ -21,8 +21,11 @@ type AutomationTriggerBody struct {
 	PreviousComparisons []AutomationComparisonBody `json:"previous_comparisons"`
 	Comparisons         []AutomationComparisonBody `json:"comparisons"`
 	EventName           string                     `json:"event_name"`
-	ForSeconds          *int64                     `json:"for_seconds"`
-	Expression          string                     `json:"expression"`
+	Stages              []struct {
+		ForSeconds  int64                      `json:"for_seconds"`
+		Comparisons []AutomationComparisonBody `json:"comparisons"`
+	} `json:"stages"`
+	Expression string `json:"expression"`
 }
 
 type AutomationConditionBody struct {

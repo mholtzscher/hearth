@@ -37,7 +37,7 @@ func TestEnabledTriggerlessDefinitionHasNoAutomaticAdmission(t *testing.T) {
 	if err != nil || result.Outcome.StartedRuns != 0 || len(result.Skips) != 0 {
 		t.Fatalf("fact = %#v, %v", result, err)
 	}
-	held, _, err := repository.AdmitDueHeldStates(ctx, stateSnapshotWith(), at.Add(time.Hour), at.Add(time.Hour), 32)
+	held, _, err := repository.AdmitDueSequences(ctx, stateSnapshotWith(), at.Add(time.Hour), at.Add(time.Hour), 32)
 	if err != nil || held.Outcome.StartedRuns != 0 || len(held.Skips) != 0 {
 		t.Fatalf("held = %#v, %v", held, err)
 	}

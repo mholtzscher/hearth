@@ -104,12 +104,23 @@ export const causeRows = (
     case "device_fact": {
       return deviceFactRows(cause.fact, labels);
     }
-    case "held_state": {
-      return [
-        ["Held trigger", cause.evidence.trigger_id],
-        ["Hold started", cause.evidence.started_at],
-        ["Hold due", cause.evidence.due_at],
+    case "sequence": {
+      const { evidence } = cause;
+      const rows: [string, ReactNode][] = [
+        ["Sequence trigger", evidence.trigger_id],
       ];
+      for (const [index, stage] of evidence.stages.entries()) {
+        const label = `Stage ${index + 1}`;
+        rows.push(
+          [`${label} started`, stage.started_at],
+          [`${label} due`, stage.due_at],
+          [`${label} confirmed`, stage.confirmed_at]
+        );
+      }
+      if (evidence.deadline) {
+        rows.push(["Sequence deadline", evidence.deadline]);
+      }
+      return rows;
     }
     default: {
       return assertNever(cause);

@@ -123,16 +123,39 @@ describe("exact Automation authoring document", () => {
     ).toThrow("must have required property 'name'");
   });
 
-  it("blocks duplicate IDs and oversized documents before writes", () => {
+  it("blocks duplicate IDs and invalid revisions before writes", () => {
     expect(() =>
       readAutomationDocument(source.replace('"id":"then"', '"id":"root"'))
     ).toThrow("/steps/1/then/0/id: Step IDs must be unique across all paths.");
-    expect(() => readAutomationDocument(" ".repeat(128 * 1024 + 1))).toThrow(
-      "128 KiB"
-    );
     expect(() =>
       serializeAutomationDocument(newAutomationDraft().document, 0)
     ).toThrow("revision");
+  });
+
+  it.each([undefined, 3])(
+    "limits writes to 131,072 UTF-8 bytes before revision wrapping (%s)",
+    (revision) => {
+      const named = source.replace("Exact", "Café");
+      const padded =
+        named + " ".repeat(131_072 - new TextEncoder().encode(named).length);
+      const exact = readAutomationDocument(padded);
+      expect(serializeAutomationDocument(exact, revision)).toContain(padded);
+      const oversized = readAutomationDocument(`${padded} `);
+      expect(() => serializeAutomationDocument(oversized, revision)).toThrow(
+        "Automation definitions must fit within 131,072 bytes."
+      );
+    }
+  );
+
+  it("allows the UTF-8 byte limit including 32 wrapped legacy stages", () => {
+    const named = source.replace("Exact", "Café");
+    const limit = 128 * 1024 + 32 * 11;
+    const padded =
+      named + " ".repeat(limit - new TextEncoder().encode(named).length);
+    expect(readAutomationDocument(padded).definition.name).toBe("Café");
+    expect(() => readAutomationDocument(`${padded} `)).toThrow(
+      "Automation definitions must fit within 131,424 bytes."
+    );
   });
 
   it("preserves every binding kind and all nine canonical Step variants during sibling edits", () => {

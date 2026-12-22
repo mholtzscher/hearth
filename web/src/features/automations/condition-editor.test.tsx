@@ -62,7 +62,9 @@ const Harness = ({ source }: { source: string }) => {
           : { ...previous, [key]: value }
       ),
   };
-  const { conditions } = document.definition;
+  const [first] = document.definition.steps;
+  const branch = first?.kind === "if";
+  const conditions = branch ? first.conditions : document.definition.conditions;
   return (
     <>
       {conditions && (
@@ -70,8 +72,8 @@ const Harness = ({ source }: { source: string }) => {
           <Condition
             ctx={ctx}
             value={conditions}
-            path={["conditions"]}
-            reached={false}
+            path={branch ? ["steps", 0, "conditions"] : ["conditions"]}
+            reached={branch}
           />
         </section>
       )}
@@ -86,6 +88,35 @@ const definition = (operand: string) =>
 
 describe("Condition editor", () => {
   afterEach(cleanup);
+
+  it("lists sequence devices in order under one trigger choice", () => {
+    const stages = ["ent_light", "ent_desk", "ent_light"].map((id) => ({
+      entity_id: id,
+      comparisons: [{ value_pointer: "", operator: "gt", operand: 0 }],
+      for_seconds: 5,
+    }));
+    render(
+      <Harness
+        source={`{
+          "name": "Lights",
+          "enabled": false,
+          "triggers": [{"kind":"sequence","id":"lights","stages":${JSON.stringify(stages)}}],
+          "steps": [{
+            "id":"check",
+            "kind":"if",
+            "conditions":{"id":"start","kind":"trigger","trigger_ids":["lights"]},
+            "then":[{"id":"wait","kind":"delay","duration_ms":1}]
+          }]
+        }`}
+      />
+    );
+    expect(
+      screen.getByRole("checkbox", {
+        name: /Light, then Desk, then Light/u,
+        checked: true,
+      })
+    ).toBeTruthy();
+  });
 
   it("resets a fractional sensor threshold that projects to a whole brightness", async () => {
     render(

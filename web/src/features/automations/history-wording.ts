@@ -1,5 +1,4 @@
 import type {
-  AutomationAdmissionCause,
   AutomationHistorySummary,
   AutomationSkipReason,
 } from "../../api/types";
@@ -36,14 +35,16 @@ const skipReasons = new Set<string>([
 ] satisfies AutomationSkipReason[]);
 
 /** Group device starts by the reporting Entity. */
-export const startSignature = (cause: AutomationAdmissionCause): string =>
+export const startSignature = (
+  cause: AutomationHistorySummary["cause"]
+): string =>
   cause.kind === "device_fact"
     ? `device_fact:${cause.fact.entity_id}`
     : cause.kind;
 
 /**
  * The start most entries share among those a Trigger began: a schedule, a
- * held State, or one Entity's reports. Manual and parent starts never count.
+ * sequence, or one Entity's reports. Manual and parent starts never count.
  */
 export const usualStart = (
   summaries: readonly AutomationHistorySummary[]

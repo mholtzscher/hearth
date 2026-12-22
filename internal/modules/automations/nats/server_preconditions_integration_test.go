@@ -19,8 +19,8 @@ func TestDeviceFactServerTimesDoNotTerminateValidFacts(t *testing.T) {
 	t.Run("admission time", func(t *testing.T) {
 		t.Parallel()
 		requireDeviceFactClockRetry(t, automations.Dependencies{
-			Now:                func() time.Time { return time.Time{} },
-			HeldStateStartupAt: testEmittedAt(),
+			Now:               func() time.Time { return time.Time{} },
+			SequenceStartupAt: testEmittedAt(),
 		})
 	})
 	t.Run("startup time", func(t *testing.T) {
@@ -87,8 +87,8 @@ func requireDeviceFactClockRetry(t *testing.T, dependencies automations.Dependen
 	requireReceipts(0)
 
 	acks, terms, delays = deliver(automations.Dependencies{
-		Now:                testEmittedAt,
-		HeldStateStartupAt: testEmittedAt(),
+		Now:               testEmittedAt,
+		SequenceStartupAt: testEmittedAt(),
 	})
 	if acks != 1 || terms != 0 || len(delays) != 0 {
 		t.Fatalf("retry: ack=%d term=%d delays=%v, want only Ack", acks, terms, delays)

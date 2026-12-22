@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import {
   automationFetch,
+  jsonSourceAt,
   serializeAutomationEnablement,
 } from "../../api/automation-json";
 import { ApiError, ReadFailure, useBaseUrlVersion } from "../../api/client";
@@ -27,9 +28,11 @@ import {
   automationDetailSchema,
   automationHistoryKey,
   automationRowSchema,
+  sequenceTriggerSchema,
 } from "./automation-queries";
 import { entityLabelText } from "./automation-read";
-import { automationEntityIds } from "./definition-tree";
+import { automationEntityIds, triggerEntityIds } from "./definition-tree";
+import { checkAutomationWriteSize } from "./document";
 
 /**
  * The requests an Automation's pages share: its history pages and entries,
@@ -62,21 +65,35 @@ const skipReason = z.enum([
   "conditions_false",
   "conditions_unknown",
 ]);
-const causeSchema = z.discriminatedUnion("kind", [
+const sequenceCause = z.object({
+  kind: z.literal("sequence"),
+  evidence: z
+    .object({
+      trigger_id: z.string(),
+      stages: z
+        .array(
+          z.object({
+            started_at: z.iso.datetime(),
+            due_at: z.iso.datetime(),
+            confirmed_at: z.iso.datetime(),
+          })
+        )
+        .min(1)
+        .max(8),
+      deadline: z.iso.datetime().optional(),
+    })
+    .refine(
+      (evidence) =>
+        evidence.stages.length > 1 || evidence.deadline === undefined
+    ),
+});
+const sharedCauses = [
   z.object({ kind: z.enum(["manual", "schedule"]) }),
   z.object({
     kind: z.literal("invocation"),
     parent_automation_id: z.string(),
     parent_run_id: z.string(),
     parent_step_id: z.string(),
-  }),
-  z.object({
-    kind: z.literal("held_state"),
-    evidence: z.object({
-      trigger_id: z.string(),
-      started_at: z.string(),
-      due_at: z.string(),
-    }),
   }),
   z.object({
     kind: z.literal("device_fact"),
@@ -91,11 +108,14 @@ const causeSchema = z.discriminatedUnion("kind", [
       name: z.string().optional(),
     }),
   }),
-]);
+] as const;
 const summarySchema = z.object({
   id: z.string(),
   recorded_at: z.string(),
-  cause: causeSchema,
+  cause: z.discriminatedUnion("kind", [
+    ...sharedCauses,
+    z.strictObject({ kind: z.literal("sequence") }),
+  ]),
 });
 const historySchema = z.object({
   items: z.array(
@@ -149,11 +169,7 @@ const triggers = z.array(
       kind: z.literal("entity_event"),
       event_name: z.string(),
     }),
-    entityTrigger.extend({
-      kind: z.literal("held_state"),
-      comparisons,
-      for_seconds: z.number(),
-    }),
+    sequenceTriggerSchema,
     entityTrigger.extend({
       kind: z.literal("observation"),
       dispositions: z.array(z.string()),
@@ -256,7 +272,7 @@ const retained = z.object({
   id: z.string(),
   automation_name: z.string(),
   revision: z.number(),
-  cause: causeSchema,
+  cause: z.discriminatedUnion("kind", [...sharedCauses, sequenceCause]),
   condition_decision: z.discriminatedUnion("mode", [
     z.object({ mode: z.enum(["not_configured", "not_evaluated", "bypassed"]) }),
     z.object({ mode: z.literal("evaluated"), evaluation }),
@@ -461,8 +477,8 @@ export const automationReferenceIds = (
   for (const trigger of entry?.kind === "skip"
     ? entry.skip.matched_triggers
     : []) {
-    if (trigger.kind !== "cron") {
-      ids.add(trigger.entity_id);
+    for (const id of triggerEntityIds(trigger)) {
+      ids.add(id);
     }
   }
   for (const cause of [
@@ -556,11 +572,13 @@ export const replaceEnablement = async (
   automation: Automation,
   enabled: boolean
 ): Promise<Automation> => {
+  const body = serializeAutomationEnablement(automation, enabled);
+  checkAutomationWriteSize(jsonSourceAt(body, ["definition"]));
   const updated = await automationFetch<Automation>(
     `/v1/automations/${automation.id}`,
     {
       method: "PUT",
-      body: serializeAutomationEnablement(automation, enabled),
+      body,
     }
   );
   return checked(

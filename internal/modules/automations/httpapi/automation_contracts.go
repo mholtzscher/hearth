@@ -16,6 +16,9 @@ import (
 // automationOutputSchema bundles both contracts under local definitions so HTTP
 // schema consumers can resolve recursive output without fetching a schema URN.
 func automationOutputSchema(name string) map[string]any {
+	const maxSequenceStatuses = 32
+	const maxSequenceStage = 8
+
 	definition := outputSchemaDocument(automations.AutomationDefinitionSchema())
 	history := outputSchemaDocument(automations.AutomationHistorySchema())
 	delete(definition, "$id")
@@ -24,6 +27,22 @@ func automationOutputSchema(name string) map[string]any {
 	relocateOutputReferences(history, "#/$defs/history", "#/$defs/definition")
 	definitions := map[string]any{"definition": definition, "history": history}
 	definitions["automation"] = automationRecordSchema("#/$defs/definition")
+	if name == "automation" {
+		record := outputSchemaObject(definitions, "automation")
+		outputSchemaObject(record, "properties")["sequence_statuses"] = map[string]any{
+			"type": "array", "minItems": 1, "maxItems": maxSequenceStatuses,
+			"items": map[string]any{
+				"type": "object", "additionalProperties": false, "required": []string{"trigger_id", "stage"},
+				"properties": map[string]any{
+					"trigger_id": map[string]any{"$ref": "#/$defs/history/$defs/slug"},
+					"stage":      map[string]any{"type": "integer", "minimum": 1, "maximum": maxSequenceStage},
+					"rearming":   map[string]any{"type": "boolean", "const": true},
+					"due_at":     map[string]any{"$ref": "#/$defs/history/$defs/time"},
+					"deadline":   map[string]any{"$ref": "#/$defs/history/$defs/time"},
+				},
+			},
+		}
+	}
 	definitions["automationCollection"] = outputPageSchema("#/$defs/automation")
 	collection := outputPageSchema("#/$defs/history/$defs/historySummary")
 	if name == "historySummary" || name == "historyCollection" {

@@ -13,8 +13,8 @@ import (
 func TestBranchingRepositoryDefinitionByteLimit(t *testing.T) {
 	t.Parallel()
 	checkStoredBranchBoundary(t,
-		sizedBranchDefinition(t, branchDefinitionByteLimit),
-		sizedBranchDefinition(t, branchDefinitionByteLimit+1),
+		sizedBranchDefinition(t, definitionByteLimit),
+		sizedBranchDefinition(t, definitionByteLimit+1),
 	)
 }
 
@@ -35,6 +35,17 @@ func checkStoredBranchBoundary(t *testing.T, d, tooLarge automations.Definition)
 	}
 	if _, err = repository.CreateAutomation(t.Context(), tooLarge); !errors.Is(err, automations.ErrInvalidAutomation) {
 		t.Fatalf("one beyond = %v", err)
+	}
+	if _, err = repository.ReplaceAutomation(
+		t.Context(),
+		created.ID,
+		created.Revision,
+		tooLarge,
+	); !errors.Is(
+		err,
+		automations.ErrInvalidAutomation,
+	) {
+		t.Fatalf("replace one beyond = %v", err)
 	}
 	stored, err := repository.GetAutomation(t.Context(), created.ID)
 	if err != nil {

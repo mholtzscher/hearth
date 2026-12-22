@@ -22,6 +22,8 @@ import type {
 
 // Synthetic HTTP JSON, deliberately never constructed from JavaScript numbers.
 const argumentsSource = String.raw`{"large":9007199254740993,"fraction":123.456789012345678901234,"exponents":[1E+003,1e-999,-2.500e+40,-0],"escaped":"\"9007199254740993\" \\ \u0031 [1e3],{}:","empty":[{},[]],"kind":"function","expr":"vendor data","arguments":{"vendor":9007199254740995},"steps":[{"kind":"function"}]}`;
+const stage = (operand: string) =>
+  `{"entity_id":"power","for_seconds":15,"comparisons":[{"value_pointer":"","operator":"gt","operand":${operand}}]}`;
 const step = (id: string) =>
   `{"id":"${id}","kind":"function","adapter_id":"example","function_key":"refresh","contract_fingerprint":"sha256-v1:${"a".repeat(64)}","arguments":${argumentsSource}}`;
 const condition = '{"id":"matched","kind":"trigger","trigger_ids":["morning"]}';
@@ -65,10 +67,38 @@ describe("Automation JSON source preservation", () => {
     );
   });
 
+  it("retains exact stage and operand tokens across definitions, Runs and Skips", () => {
+    const operands = ["9007199254740993", "1.0000000000000001"];
+    const trigger = `{"kind":"sequence","id":"dryer","stages":[${operands.map(stage).join(",")}]}`;
+    const plan = `{"triggers":[${trigger}],"steps":[]}`;
+    interface Sequence {
+      stages: { comparisons: object[] }[];
+    }
+    const parsed = parseAutomationResponse<{
+      definition: { triggers: Sequence[] };
+      run: { snapshot: { triggers: Sequence[] } };
+      skip: { matched_triggers: Sequence[] };
+    }>(
+      `{"definition":${plan},"run":{"snapshot":${plan}},"skip":{"matched_triggers":[${trigger}]}}`
+    );
+    for (const [sequence] of [
+      parsed.definition.triggers,
+      parsed.run.snapshot.triggers,
+      parsed.skip.matched_triggers,
+    ]) {
+      for (const [index, item] of sequence.stages.entries()) {
+        expect(automationJsonSource(item)).toBe(stage(operands[index]));
+        expect(automationJsonFieldSource(item.comparisons[0], "operand")).toBe(
+          operands[index]
+        );
+      }
+    }
+  });
+
   it("retains snapshot comparison tokens without changing parsed values", () => {
     const { snapshot } = parseAutomationResponse<{
       snapshot: { triggers: { comparisons: { operand: number }[] }[] };
-    }>(`{"snapshot":{"steps":[],"triggers":[{"kind":"held_state",
+    }>(`{"snapshot":{"steps":[],"triggers":[{"kind":"observation",
       "comparisons":[{"operand":1.0000000000000001}]}]}}`);
     const [comparison] = snapshot.triggers[0].comparisons;
     expect(comparison.operand).toBe(1);

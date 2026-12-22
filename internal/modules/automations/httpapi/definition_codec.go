@@ -19,7 +19,7 @@ func decodeDefinitionBodyAt(raw json.RawMessage, prefix string) (automations.Def
 			http.StatusBadRequest, "invalid_definition", "definition body is required",
 		)
 	}
-	definition, err := automations.DecodeDefinition(raw)
+	definition, err := automations.DecodeDefinitionWrite(raw)
 	if err != nil {
 		return automations.Definition{}, mapDomainErrorAt(err, prefix)
 	}

@@ -65,14 +65,14 @@ type Dependencies struct {
 	Now                      func() time.Time
 	// HouseholdLocation is required by schedule activation and processing.
 	HouseholdLocation *time.Location
-	// HeldStateStartupAt is the Core startup cutoff for buffered held-state Facts.
+	// SequenceStartupAt is the Core startup cutoff for buffered sequence Facts.
 	// When unset, NewService uses Now at construction time.
-	HeldStateStartupAt time.Time
-	NewAutomationID    func() (AutomationID, error)
-	NewRunID           func() (RunID, error)
-	NewSkipID          func() (SkipID, error)
-	NewCommandID       func() (devices.CommandID, error)
-	NewCorrelationID   func() (devices.CorrelationID, error)
+	SequenceStartupAt time.Time
+	NewAutomationID   func() (AutomationID, error)
+	NewRunID          func() (RunID, error)
+	NewSkipID         func() (SkipID, error)
+	NewCommandID      func() (devices.CommandID, error)
+	NewCorrelationID  func() (devices.CorrelationID, error)
 	// HistoryRetention is the terminal Automation history retention window
 	// PruneHistory applies. It must be at least
 	// MinimumAutomationHistoryRetention; zero is unconfigured and fails safely

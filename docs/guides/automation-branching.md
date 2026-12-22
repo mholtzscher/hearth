@@ -118,9 +118,10 @@ A `trigger` leaf is true when any configured `trigger_ids` ID belongs to the
 immutable Run match set. Its nonempty list contains unique IDs referencing Triggers
 in the same definition. Use `all` over separate leaves to require multiple
 matches, or `not` to negate a match. This leaf never returns unknown. It works
-with Observation, Entity Event, held-state, and scheduled admission alike,
-including multiple matched scheduled IDs. Trigger leaves are invalid anywhere
-in top-level admission `conditions`.
+with Observation, Entity Event, Sequence, and Scheduled Triggers,
+including multiple matched scheduled IDs. For a [Sequence Trigger](../reference/automation-conditions.md#sequence-triggers),
+use the outer Trigger ID. Individual stages have no IDs. Trigger leaves are
+invalid anywhere in top-level admission `conditions`.
 
 Start a manual Run with `POST /v1/automations/{automation_id}/runs`. Core
 answers 202 with a `Location` header naming the Run's history entry. Manual
@@ -264,7 +265,7 @@ SQLite definition/snapshot limit at that checkpoint was 66,080 bytes: exactly 64
 544 bytes needed for 32 new Command kinds. Tree and leaf limits are unchanged.
 This is a small size-policy expansion, not a legacy public decoder.
 
-The migration keeps checks and foreign keys enabled, preserving Holds and all
+The migration keeps checks and foreign keys enabled, preserving holds and all
 Run children during the table rebuilds. It does not repair arbitrary invalid
 documents or the former `pointer` alias. A failed rebuild or rewrite rolls back
 the entire migration. Down retains canonical kinds and the size allowance;
@@ -273,8 +274,9 @@ schema downgrade. Never truncate parameters or delete retained records to fit.
 
 History uses `urn:hearth:schema:automation-history:v1`. Run, Skip, and summary
 responses require `cause`: `manual`, `schedule`, `device_fact` with a `fact`,
-`held_state` with `evidence`, or `invocation` with parent Automation, Run, and
-Step IDs. Observation Facts expose `observation_id`,
+`sequence`, or `invocation` with parent Automation, Run, and
+Step IDs. Run and Skip detail includes `cause.evidence` for `sequence`.
+Observation Facts expose `observation_id`,
 `disposition`, `value`, and optional `previous_value`; Entity Event Facts expose
 `event_id` and `name`. An absent previous value differs from JSON null. State
 leaf evidence has `kind: "entity_state"`. Condition decisions require a

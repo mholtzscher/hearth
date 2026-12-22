@@ -497,20 +497,32 @@ export const AddReading: Story = {
   },
 };
 
-export const AddHold: Story = {
+const chooseStageField = async (
+  canvasElement: HTMLElement,
+  label: string,
+  option: string
+) => {
+  const control = await within(canvasElement).findByRole("combobox", {
+    name: label,
+  });
+  control.scrollIntoView({ block: "center" });
+  await clickChoice(canvasElement, label, option);
+};
+
+export const AddSingleStage: Story = {
   parameters: triggerHousehold,
   args: { document: manual, mode: "edit", onChange: fn() },
   play: async ({ args, canvas, canvasElement }) => {
     await placed(canvasElement);
     const { preview, confirm, panel } = await beginTrigger(
       canvasElement,
-      "Reading stays…"
+      "Sequence"
     );
-    await clickChoice(canvasElement, "Device", "Porch switch");
-    await clickChoice(canvasElement, "Entity", "Porch light");
-    await clickChoice(canvasElement, "Comparison", "Is");
-    await clickChoice(canvasElement, "Value", "On");
-    await clickChoice(canvasElement, "Unit", "Minutes");
+    await chooseStageField(canvasElement, "Device", "Porch switch");
+    await chooseStageField(canvasElement, "Entity", "Porch light");
+    await chooseStageField(canvasElement, "Comparison", "Is");
+    await chooseStageField(canvasElement, "Value", "On");
+    await chooseStageField(canvasElement, "Unit", "Minutes");
     await expect(confirm).toBeDisabled();
     await userEvent.type(panel.getByLabelText("Duration"), "5");
     const timing = panel.getByRole("button", { name: "Timing details" });
@@ -533,10 +545,14 @@ export const AddHold: Story = {
     await expect(args.onChange).toHaveBeenCalledTimes(1);
     await expect(args.onChange).toHaveBeenCalledWith(
       firstTrigger({
-        kind: "held_state",
-        entity_id: entityId(702),
-        for_seconds: 300,
-        comparisons: [{ value_pointer: "", operator: "eq", operand: true }],
+        kind: "sequence",
+        stages: [
+          {
+            entity_id: entityId(702),
+            for_seconds: 300,
+            comparisons: [{ value_pointer: "", operator: "eq", operand: true }],
+          },
+        ],
       })
     );
   },
@@ -736,8 +752,8 @@ export const IndependentSettings: Story = {
 const garage = readAutomationDocument(`{
   "name":"Check the garage",
   "enabled":true,
-  "triggers":[{"id":"garage","kind":"held_state","entity_id":"${entityId(706)}","for_seconds":60,
-    "comparisons":[{"value_pointer":"/position","operator":"gt","operand":0}]}],
+  "triggers":[{"id":"garage","kind":"sequence","stages":[{"entity_id":"${entityId(706)}","for_seconds":60,
+    "comparisons":[{"value_pointer":"/position","operator":"gt","operand":0}]}]}],
   "conditions":{"id":"check","kind":"entity_state","entity_id":"${entityId(705)}","value_pointer":"","operator":"ne","operand":"locked"},
   "steps":[{"id":"wait","kind":"delay","duration_ms":1000}]
 }`);
@@ -750,11 +766,11 @@ export const GarageMotion: Story = {
       await canvas.findByRole("article", { name: /^When: Garage door/u })
     );
     await expect(await canvas.findByLabelText("Value · %")).toHaveValue("0");
-    await clickChoice(canvasElement, "Reading", "Motion");
+    await chooseStageField(canvasElement, "Reading", "Motion");
     const replace = await canvas.findByRole("button", { name: "Replace" });
     await expect(replace).toBeDisabled();
-    await clickChoice(canvasElement, "Comparison", "Is");
-    await clickChoice(canvasElement, "Value", "Opening");
+    await chooseStageField(canvasElement, "Comparison", "Is");
+    await chooseStageField(canvasElement, "Value", "Opening");
     await expect(canvas.getByText("Original")).toBeVisible();
     await expect(canvas.getByText("Proposed")).toBeVisible();
     await expect(args.onChange).not.toHaveBeenCalled();
@@ -765,12 +781,16 @@ export const GarageMotion: Story = {
           definition: expect.objectContaining({
             triggers: [
               expect.objectContaining({
-                comparisons: [
-                  {
-                    value_pointer: "/motion",
-                    operator: "eq",
-                    operand: "opening",
-                  },
+                stages: [
+                  expect.objectContaining({
+                    comparisons: [
+                      {
+                        value_pointer: "/motion",
+                        operator: "eq",
+                        operand: "opening",
+                      },
+                    ],
+                  }),
                 ],
               }),
             ],
@@ -807,5 +827,38 @@ export const DoorCondition: Story = {
         })
       )
     );
+  },
+};
+
+export const AddSequence: Story = {
+  parameters: triggerHousehold,
+  args: { document: manual, mode: "edit", onChange: fn() },
+  play: async ({ canvasElement }) => {
+    await placed(canvasElement);
+    const { panel, confirm } = await beginTrigger(canvasElement, "Sequence");
+    const stages = () => panel.getAllByRole("group", { name: /^Stage \d+$/u });
+    await expect(stages()).toHaveLength(1);
+    await expect(panel.queryByLabelText("Limit time to finish")).toBeNull();
+    await userEvent.click(panel.getByRole("button", { name: "Add stage" }));
+    await expect(stages()).toHaveLength(2);
+    await userEvent.click(panel.getByLabelText("Limit time to finish"));
+    await userEvent.click(panel.getByRole("button", { name: "Add stage" }));
+    await expect(stages()).toHaveLength(3);
+    const last = within(stages()[2]);
+    await userEvent.type(last.getByLabelText("Duration"), "15");
+    await userEvent.click(last.getByRole("button", { name: "Move up" }));
+    await expect(within(stages()[1]).getByLabelText("Duration")).toHaveValue(
+      "15"
+    );
+    await userEvent.click(
+      within(stages()[0]).getByRole("button", { name: "Remove stage" })
+    );
+    await expect(stages()).toHaveLength(2);
+    await userEvent.click(
+      within(stages()[1]).getByRole("button", { name: "Remove stage" })
+    );
+    await expect(stages()).toHaveLength(1);
+    await expect(panel.queryByLabelText("Limit time to finish")).toBeNull();
+    await expect(confirm).toBeDisabled();
   },
 };

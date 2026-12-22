@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 
+import { jsonSourceAt } from "../../api/automation-json";
 import type { AutomationTrigger } from "../../api/types";
 import { Button } from "../../components/button";
 import { useHouseholdTime } from "../household/household-settings";
@@ -7,10 +8,11 @@ import type { Context } from "./condition-editor";
 import { documentValue } from "./document";
 import type { FlowWords } from "./flow/flow-summaries";
 import { Pick, hint } from "./reading-fields";
+import { newSequenceDraft } from "./sequence-draft";
+import { SequenceEditor } from "./sequence-editor";
 import { AdvancedFields } from "./trigger-advanced";
 import { DeviceFields } from "./trigger-device-fields";
 import {
-  durationParts,
   openTrigger,
   prepareTrigger,
   requiresReplacement,
@@ -24,7 +26,7 @@ const kinds = [
   { value: "cron", label: "Schedule" },
   { value: "observation", label: "Device reading" },
   { value: "entity_event", label: "Device event" },
-  { value: "held_state", label: "Reading stays…" },
+  { value: "sequence", label: "Sequence" },
 ];
 
 type Guided = Exclude<TriggerDraft, { kind: "advanced" }>;
@@ -44,13 +46,16 @@ const blank = (kind: string): Guided => {
       return { kind };
     }
     default: {
-      return { kind: "held_state", test: {}, amount: "", unit: "seconds" };
+      return newSequenceDraft();
     }
   }
 };
 
 const sentence = (words: FlowWords, trigger: AutomationTrigger) => {
   const { subject, detail } = words.triggerCard(trigger);
+  if (trigger.kind === "sequence" && trigger.stages.length > 1) {
+    return `When ${subject}: ${detail}.`;
+  }
   return `When ${subject}${detail ? ` ${detail}` : ""}.`;
 };
 
@@ -88,12 +93,27 @@ const GuidedFields = ({
   words: FlowWords;
   value: Guided;
   onChange: (next: Guided) => void;
-}) =>
-  value.kind === "cron" ? (
-    <Schedule value={value} onChange={onChange} />
-  ) : (
-    <DeviceFields facts={words.facts} value={value} onChange={onChange} />
+}) => {
+  if (value.kind === "sequence") {
+    return (
+      <SequenceEditor facts={words.facts} value={value} onChange={onChange} />
+    );
+  }
+  if (value.kind === "cron") {
+    return <Schedule value={value} onChange={onChange} />;
+  }
+  return (
+    <DeviceFields
+      facts={words.facts}
+      value={value}
+      onChange={(next) => {
+        if (next.kind !== "stage") {
+          onChange(next);
+        }
+      }}
+    />
   );
+};
 
 const NewTrigger = ({
   ctx,
@@ -170,6 +190,23 @@ const Advanced = ({
   words: FlowWords;
   change: (next: TriggerDraft, error?: string) => void;
 }) => {
+  if (trigger.kind === "sequence") {
+    return (
+      <>
+        <p className={hint}>
+          Edit this sequence in Settings or choose a replacement.
+        </p>
+        <code className="text-label wrap-anywhere">{source}</code>
+        <Button
+          variant="outline"
+          size="touch"
+          onClick={() => change(newSequenceDraft())}
+        >
+          Choose a replacement
+        </Button>
+      </>
+    );
+  }
   const entity = words.facts.entities.find(
     (item) => item.id === trigger.entity_id
   );
@@ -183,13 +220,6 @@ const Advanced = ({
         ...selection,
         kind: trigger.kind,
         eventName: trigger.event_name,
-      });
-    } else if (trigger.kind === "held_state") {
-      change({
-        ...selection,
-        kind: trigger.kind,
-        test: {},
-        ...durationParts(trigger.for_seconds),
       });
     } else {
       change({ ...selection, kind: trigger.kind });
@@ -222,7 +252,23 @@ const Advanced = ({
   );
 };
 
+const lostStageComparison = (before: TriggerDraft, after: TriggerDraft) => {
+  if (before.kind !== "sequence" || after.kind !== "sequence") {
+    return false;
+  }
+  return after.stages.some((stage) => {
+    const prior = before.stages.find((item) => item.key === stage.key);
+    return (
+      prior?.originalSource &&
+      prior.entityId !== stage.entityId &&
+      (prior.test !== stage.test ||
+        prior.additionalTests.length > stage.additionalTests.length)
+    );
+  });
+};
+
 interface Session {
+  lostComparison?: boolean;
   source: string;
   draft: TriggerDraft;
   error?: string;
@@ -234,17 +280,40 @@ type ExistingProps = EditorProps & {
   index: number;
 };
 
-const changesField = (before: TriggerDraft, after: TriggerDraft) =>
-  "test" in before &&
-  "test" in after &&
-  before.test?.pointer !== undefined &&
-  before.test.pointer !== after.test?.pointer;
+const changesField = (before: TriggerDraft, after: TriggerDraft) => {
+  if (before.kind === "sequence" && after.kind === "sequence") {
+    return after.stages.some((stage) => {
+      const original = before.stages.find(
+        (item) => item.originalSource === stage.originalSource
+      );
+      return (
+        original &&
+        (original.entityId !== stage.entityId ||
+          original.test.pointer !== stage.test.pointer)
+      );
+    });
+  }
+  return (
+    "test" in before &&
+    "test" in after &&
+    before.test?.pointer !== undefined &&
+    before.test.pointer !== after.test?.pointer
+  );
+};
 
 const useTriggerSession = ({ ctx, words, trigger, index }: ExistingProps) => {
   const path = ["triggers", index];
   const key = JSON.stringify(path);
   const source = documentValue(ctx.document, path);
   const original = openTrigger(trigger, source, words.facts);
+  const editorId = useId();
+  if (original.kind === "sequence") {
+    // Reopening unchanged JSON must not remount focused fields. Draft keys
+    // travel with their stages from the first edit onward.
+    for (const [i, stage] of original.stages.entries()) {
+      stage.key = `${editorId}-saved-${i}`;
+    }
+  }
   const [session, setSession] = useState<Session>();
   const [revision, setRevision] = useState(0);
   if (session && session.source !== source) {
@@ -260,7 +329,8 @@ const useTriggerSession = ({ ctx, words, trigger, index }: ExistingProps) => {
     requiresReplacement(original, next, words.facts) ||
     changesField(original, next);
   const replacing =
-    session?.pending && (candidate.ok || needsConfirmation(draft));
+    session?.pending &&
+    (candidate.ok || session.lostComparison || needsConfirmation(draft));
   const reset = () => {
     ctx.setInvalid(key, null);
     setSession(undefined);
@@ -275,6 +345,12 @@ const useTriggerSession = ({ ctx, words, trigger, index }: ExistingProps) => {
     }
     if (confirmed) {
       reset();
+    } else if (next.kind === "sequence") {
+      const stages = next.stages.map((stage, i) => ({
+        ...stage,
+        originalSource: jsonSourceAt(raw, ["stages", i]),
+      }));
+      setSession({ source: raw, draft: { ...next, stages } });
     } else {
       setSession({ source: raw, draft: next });
     }
@@ -296,12 +372,14 @@ const useTriggerSession = ({ ctx, words, trigger, index }: ExistingProps) => {
       return;
     }
     const ready = prepareTrigger(next, words.facts, ctx.document, trigger.id);
-    if (!error && ready.ok && !needsConfirmation(next)) {
+    const lostComparison =
+      session?.lostComparison || lostStageComparison(draft, next);
+    if (!error && ready.ok && !lostComparison && !needsConfirmation(next)) {
       apply(next, ready.source);
       return;
     }
     ctx.setInvalid(key, "");
-    setSession({ source, draft: next, pending: true, error });
+    setSession({ source, draft: next, pending: true, error, lostComparison });
   };
   const replace = () => {
     const ready = prepareTrigger(draft, words.facts, ctx.document, trigger.id);
@@ -390,13 +468,11 @@ const ExistingTrigger = (props: ExistingProps) => {
         </>
       ) : (
         <>
-          {draft.kind !== "advanced" &&
-            (trigger.kind === "observation" ||
-              trigger.kind === "held_state") && (
-              <Button variant="outline" size="touch" onClick={advanced}>
-                Advanced
-              </Button>
-            )}
+          {draft.kind !== "advanced" && trigger.kind === "observation" && (
+            <Button variant="outline" size="touch" onClick={advanced}>
+              Advanced
+            </Button>
+          )}
           <Button variant="ghost" size="touch" onClick={() => onRemove(index)}>
             Remove Trigger
           </Button>

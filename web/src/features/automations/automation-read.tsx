@@ -18,6 +18,7 @@ import {
 } from "../../components/collapsible";
 import { cn } from "../../lib/utils";
 import { ExpressionCode, JsonCode } from "./automation-code";
+import { automationDurationText } from "./definition-tree";
 import { documentValue } from "./document";
 import type { AutomationDocument } from "./document";
 
@@ -198,17 +199,33 @@ export const TriggerText = ({
         </>
       );
     }
-    case "held_state": {
+    case "sequence": {
       return (
         <>
-          <EntityRef ctx={ctx} id={trigger.entity_id} />{" "}
           {join(
-            trigger.comparisons.map((value, index) =>
-              comparisonText(ctx, value, [...path, "comparisons", index])
-            ),
-            " and "
-          )}{" "}
-          for {trigger.for_seconds} seconds
+            trigger.stages.map((stage, index) => (
+              <Fragment key={`${trigger.id}:${index}`}>
+                <EntityRef ctx={ctx} id={stage.entity_id} />{" "}
+                {join(
+                  stage.comparisons.map((value, position) =>
+                    comparisonText(ctx, value, [
+                      ...path,
+                      "stages",
+                      index,
+                      "comparisons",
+                      position,
+                    ])
+                  ),
+                  " and "
+                )}{" "}
+                for {automationDurationText(stage.for_seconds * 1000)}
+              </Fragment>
+            )),
+            ", then "
+          )}
+          {trigger.stages.length > 1 &&
+            trigger.within_seconds !== undefined &&
+            ` (finish within ${automationDurationText(trigger.within_seconds * 1000)} after stage 1 is confirmed)`}
         </>
       );
     }

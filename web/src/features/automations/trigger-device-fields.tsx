@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import type { Entity } from "../../api/types";
 import {
   Collapsible,
@@ -15,18 +17,10 @@ import {
   words,
 } from "./reading-values";
 import type { Reading } from "./reading-values";
-import {
-  convertDuration,
-  durationSeconds,
-  isSwitch,
-  retargetTrigger,
-  sourceOptions,
-} from "./trigger-draft";
-import type {
-  DeviceDraft,
-  DurationUnit,
-  PredicateDraft,
-} from "./trigger-draft";
+import { convertDuration, durationSeconds } from "./sequence-draft";
+import type { DurationUnit } from "./sequence-draft";
+import { isSwitch, retargetTrigger, sourceOptions } from "./trigger-draft";
+import type { DeviceDraft, PredicateDraft } from "./trigger-draft";
 
 const optionsFor = (
   options: { value: string; label: string }[],
@@ -187,46 +181,48 @@ export interface Duration {
 
 const units: DurationUnit[] = ["seconds", "minutes", "hours", "days"];
 
-export const HoldFields = ({
+export const DurationFields = ({
   value: { amount, unit },
   onChange,
 }: {
   value: Duration;
   onChange: (next: Duration) => void;
 }) => (
-  <>
-    <div className="grid grid-cols-2 gap-2">
-      <label className="text-label grid min-w-0 gap-1.5 font-medium">
-        Duration
-        <Input
-          size="auto"
-          inputMode="numeric"
-          value={amount}
-          aria-invalid={Boolean(amount && !durationSeconds(amount, unit))}
-          onChange={(event) =>
-            onChange({ amount: event.currentTarget.value, unit })
-          }
-        />
-      </label>
-      <Pick
-        label="Unit"
-        value={unit}
-        options={units.map((value) => ({
-          value,
-          label: words(value),
-          disabled:
-            value !== unit &&
-            convertDuration(amount, unit, value) === undefined,
-        }))}
-        change={(next) => {
-          const to = next as DurationUnit;
-          const converted = convertDuration(amount, unit, to);
-          if (converted !== undefined) {
-            onChange({ amount: converted, unit: to });
-          }
-        }}
+  <div className="grid grid-cols-2 gap-2">
+    <label className="text-label grid min-w-0 gap-1.5 font-medium">
+      Duration
+      <Input
+        size="auto"
+        inputMode="numeric"
+        value={amount}
+        aria-invalid={Boolean(amount && !durationSeconds(amount, unit))}
+        onChange={(event) =>
+          onChange({ amount: event.currentTarget.value, unit })
+        }
       />
-    </div>
+    </label>
+    <Pick
+      label="Unit"
+      value={unit}
+      options={units.map((value) => ({
+        value,
+        label: words(value),
+        disabled:
+          value !== unit && convertDuration(amount, unit, value) === undefined,
+      }))}
+      change={(next) => {
+        const to = next as DurationUnit;
+        const converted = convertDuration(amount, unit, to);
+        if (converted !== undefined) {
+          onChange({ amount: converted, unit: to });
+        }
+      }}
+    />
+  </div>
+);
+
+export const TimingDetails = () => (
+  <>
     <p className={hint}>
       A matching report starts the wait. Repeats leave it running. A nonmatch
       cancels it. At expiry, Hearth checks the last recorded State.
@@ -245,16 +241,13 @@ export const HoldFields = ({
             State, not continuous physical history.
           </p>
           <p>
-            If the reading still matches, the wait finishes even if the
-            Automation is busy or its Conditions aren’t met. To start another
-            wait, the reading must stop matching and then match again. This
-            still applies after a restart.
+            After a Run or Skip, the final reading must stop matching before the
+            sequence can start again. This still applies after a restart.
           </p>
           <p>
-            A restart cancels pending waits. For those waits, the next eligible
-            matching report starts the full wait again, even if the reading
-            hasn’t changed. Saving changes, including Steps or enablement,
-            clears all holds for this Automation.
+            A restart cancels pending waits. A fresh matching report starts the
+            full wait again. Confirmed stages and deadlines survive a restart.
+            Saving changes clears progress for this Automation.
           </p>
         </div>
       </CollapsiblePanel>
@@ -378,10 +371,12 @@ const EventFields = ({
 
 export const DeviceFields = ({
   facts,
+  stageFields,
   value,
   onChange,
 }: {
   facts: FlowFacts;
+  stageFields?: (entity: Entity) => ReactNode;
   value: DeviceDraft;
   onChange: (next: DeviceDraft) => void;
 }) => {
@@ -436,19 +431,7 @@ export const DeviceFields = ({
       {entity && value.kind === "observation" && (
         <ObservationFields value={value} entity={entity} onChange={onChange} />
       )}
-      {entity && value.kind === "held_state" && (
-        <>
-          <PredicateFields
-            entity={entity}
-            test={value.test}
-            onChange={(test) => onChange({ ...value, test })}
-          />
-          <HoldFields
-            value={value}
-            onChange={(duration) => onChange({ ...value, ...duration })}
-          />
-        </>
-      )}
+      {entity && stageFields?.(entity)}
     </>
   );
 };

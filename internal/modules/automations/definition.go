@@ -99,11 +99,12 @@ type Definition struct {
 
 // Record is one live definition at its current revision, which starts at 1 and increments on replacement.
 type Record struct {
-	ID         AutomationID
-	Revision   int64
-	Definition Definition
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
+	SequenceStatuses []SequenceStatus // Detail only; excluded from definition snapshots.
+	ID               AutomationID
+	Revision         int64
+	Definition       Definition
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 // ListAutomationsParams is an ascending-ID keyset position.

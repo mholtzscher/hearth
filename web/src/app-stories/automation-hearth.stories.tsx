@@ -223,7 +223,6 @@ export const RetryAfterRepair: ApplicationStory = {
     const body = within(canvasElement.ownerDocument.body);
     const card = node(canvasElement, "settle");
     await userEvent.click(card);
-    await userEvent.keyboard("{Enter}");
     await userEvent.click(await body.findByText("Edit as JSON"));
     const source = await body.findByRole("textbox", { name: "Edit as JSON" });
     await userEvent.clear(source);

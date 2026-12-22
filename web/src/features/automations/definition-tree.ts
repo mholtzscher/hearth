@@ -3,6 +3,7 @@ import type {
   AutomationCommandStep,
   AutomationDefinition,
   AutomationStep,
+  AutomationTrigger,
 } from "../../api/types.ts";
 
 export const assertNever = (value: never): never => {
@@ -157,6 +158,24 @@ export const describeAutomationCondition = (
   return nodes;
 };
 
+export const triggerEntityIds = (trigger: AutomationTrigger): string[] => {
+  switch (trigger.kind) {
+    case "sequence": {
+      return trigger.stages.map((stage) => stage.entity_id);
+    }
+    case "cron": {
+      return [];
+    }
+    case "observation":
+    case "entity_event": {
+      return [trigger.entity_id];
+    }
+    default: {
+      return assertNever(trigger);
+    }
+  }
+};
+
 /** Include every defined arm and predicate, not just recorded selections. */
 export const automationEntityIds = (
   definition: AutomationDefinition,
@@ -164,19 +183,8 @@ export const automationEntityIds = (
 ): string[] => {
   const ids = new Set<string>();
   for (const trigger of definition.triggers) {
-    switch (trigger.kind) {
-      case "observation":
-      case "entity_event":
-      case "held_state": {
-        ids.add(trigger.entity_id);
-        break;
-      }
-      case "cron": {
-        break;
-      }
-      default: {
-        assertNever(trigger);
-      }
+    for (const id of triggerEntityIds(trigger)) {
+      ids.add(id);
     }
   }
   const conditionIds = (condition: AutomationBranchCondition) => {

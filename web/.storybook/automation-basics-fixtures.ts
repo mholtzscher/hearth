@@ -120,14 +120,18 @@ export const entityEventTrigger = automation("Device event Trigger", {
   triggers: [press],
   steps: [lightOn],
 });
-export const heldStateTrigger = automation("Held State Trigger", {
+export const singleStageTrigger = automation("Single-stage sequence", {
   triggers: [
     {
       id: "left-open",
-      kind: "held_state",
-      entity_id: entityId(contact),
-      comparisons: [{ value_pointer: "", operator: "eq", operand: true }],
-      for_seconds: 300,
+      kind: "sequence",
+      stages: [
+        {
+          entity_id: entityId(contact),
+          comparisons: [{ value_pointer: "", operator: "eq", operand: true }],
+          for_seconds: 300,
+        },
+      ],
     },
   ],
   steps: [lightOn],

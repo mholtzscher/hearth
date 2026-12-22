@@ -49,12 +49,26 @@ func TestOpenAPIPublishesStrictCronDefinitionAndScheduleSources(t *testing.T) {
 		cause := properties["cause"]
 		for _, raw := range []string{
 			`{"kind":"manual"}`, `{"kind":"schedule"}`,
-			`{"kind":"held_state","evidence":{"trigger_id":"held","started_at":"2026-10-04T10:00:00Z","due_at":"2026-10-04T10:01:00Z"}}`,
 			`{"kind":"device_fact","fact":{"family":"entity_event","fact_id":"fact","entity_id":"entity","emitted_at":"2026-10-04T10:00:00Z","event_id":"event","name":"pressed"}}`,
 		} {
 			if err := cause.Validate(exactJSONObject(t, raw)); err != nil {
 				t.Errorf("%s rejects Cause %s: %v", name, raw, err)
 			}
+		}
+		legacy := exactJSONObject(
+			t,
+			`{"kind":"held_state","evidence":{"trigger_id":"held","started_at":"2026-10-04T10:00:00Z","due_at":"2026-10-04T10:01:00Z"}}`,
+		)
+		if cause.Validate(legacy) == nil {
+			t.Errorf("%s accepts a removed cause", name)
+		}
+		compact := map[string]any{"kind": "sequence"}
+		full := exactJSONObject(t, `{"kind":"sequence","evidence":{"trigger_id":"cycle","stages":[
+			{"started_at":"2026-10-04T10:00:00Z","due_at":"2026-10-04T10:01:00Z","confirmed_at":"2026-10-04T10:01:00Z"},
+			{"started_at":"2026-10-04T10:02:00Z","due_at":"2026-10-04T10:03:00Z","confirmed_at":"2026-10-04T10:03:00Z"}]}}`)
+		if (cause.Validate(compact) == nil) != (name == "historySummary") ||
+			(cause.Validate(full) == nil) != (name != "historySummary") {
+			t.Errorf("%s does not distinguish sequence summary and detail evidence", name)
 		}
 		if err := cause.Validate(map[string]any{"kind": "manual", "fact": nil}); err == nil {
 			t.Errorf("%s accepts contradictory Cause", name)

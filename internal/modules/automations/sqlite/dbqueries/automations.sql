@@ -47,81 +47,56 @@ SET revision = revision + 1,
     updated_at = ?
 WHERE id = ? AND revision = ?;
 
--- name: DeleteAutomationHolds :exec
-DELETE FROM automation_holds
-WHERE automation_id = ?;
-
--- Held-state cursor and deadline transitions run inside automation-owned transactions.
-
--- name: GetHeldStateObservationReceiveOrder :one
+-- name: GetObservationReceiveOrder :one
 SELECT receive_order FROM observations WHERE observation_id = ?;
 
--- name: StartHeldStateFact :exec
-INSERT INTO automation_holds (
-    automation_id, revision, trigger_id, last_receive_order, phase, started_at, due_at
-) VALUES (?, ?, ?, ?, 'pending', ?, ?)
-ON CONFLICT (automation_id, trigger_id) DO UPDATE SET
-    revision = excluded.revision,
+-- A timer and its deadline compete for one slot. Expiry wins ties.
+-- name: ListDueSequences :many
+SELECT s.automation_id, s.revision, s.trigger_id, s.due_at
+FROM automation_sequences AS s
+WHERE s.due_at <= sqlc.narg(due_at) AND (s.deadline IS NULL OR s.due_at < s.deadline)
+UNION ALL
+SELECT s.automation_id, s.revision, s.trigger_id, s.deadline AS due_at
+FROM automation_sequences AS s
+WHERE s.deadline <= sqlc.narg(due_at) AND (s.due_at IS NULL OR s.deadline <= s.due_at)
+ORDER BY s.due_at, s.automation_id, s.trigger_id, s.revision LIMIT sqlc.arg('limit');
+
+-- name: GetAutomationSequence :one
+SELECT * FROM automation_sequences WHERE automation_id = ? AND revision = ? AND trigger_id = ?;
+
+-- name: ListAutomationSequences :many
+SELECT * FROM automation_sequences WHERE automation_id = ? ORDER BY revision, trigger_id;
+
+-- name: ListSequenceOwnerIDs :many
+SELECT DISTINCT automation_id FROM automation_sequences ORDER BY automation_id;
+
+-- name: UpsertAutomationSequence :exec
+INSERT INTO automation_sequences (
+    automation_id, revision, trigger_id, activated_at, completed_json, started_at, due_at, deadline, last_receive_order, rearming
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (automation_id, revision, trigger_id) DO UPDATE SET
+    activated_at = excluded.activated_at,
+    completed_json = excluded.completed_json,
+    started_at = excluded.started_at,
+    due_at = excluded.due_at,
+    deadline = excluded.deadline,
     last_receive_order = excluded.last_receive_order,
-    phase = CASE WHEN automation_holds.phase = 'idle' THEN 'pending'
-        ELSE automation_holds.phase END,
-    started_at = CASE WHEN automation_holds.phase = 'idle' THEN excluded.started_at
-        ELSE automation_holds.started_at END,
-    due_at = CASE WHEN automation_holds.phase = 'idle' THEN excluded.due_at
-        ELSE automation_holds.due_at END
-WHERE excluded.last_receive_order > automation_holds.last_receive_order;
+    rearming = excluded.rearming;
 
--- name: AdvanceStaleHeldStateFact :exec
-INSERT INTO automation_holds (automation_id, revision, trigger_id, last_receive_order, phase)
-VALUES (?, ?, ?, ?, 'idle')
-ON CONFLICT (automation_id, trigger_id) DO UPDATE SET
-    revision = excluded.revision,
-    last_receive_order = excluded.last_receive_order
-WHERE excluded.last_receive_order > automation_holds.last_receive_order;
+-- name: DeleteAutomationSequences :exec
+DELETE FROM automation_sequences WHERE automation_id = ?;
 
--- name: CancelHeldStateFact :exec
-INSERT INTO automation_holds (automation_id, revision, trigger_id, last_receive_order, phase)
-VALUES (?, ?, ?, ?, 'idle')
-ON CONFLICT (automation_id, trigger_id) DO UPDATE SET
-    revision = excluded.revision,
-    last_receive_order = excluded.last_receive_order,
-    phase = 'idle', started_at = NULL, due_at = NULL
-WHERE excluded.last_receive_order > automation_holds.last_receive_order;
+-- name: ResetPendingAutomationSequences :exec
+UPDATE automation_sequences SET started_at = NULL, due_at = NULL
+WHERE due_at IS NOT NULL;
 
--- name: ListDueHeldStateCandidates :many
-SELECT automation_id, revision, trigger_id, due_at
-FROM automation_holds WHERE phase = 'pending' AND due_at <= ?
-ORDER BY due_at, automation_id, trigger_id LIMIT ?;
+-- name: ResetExpiredAutomationSequences :exec
+UPDATE automation_sequences SET activated_at = deadline, completed_json = '[]',
+    started_at = NULL, due_at = NULL, deadline = NULL, last_receive_order = NULL
+WHERE deadline <= CAST(sqlc.arg(at_time) AS TEXT);
 
--- name: ListDueHeldStateRows :many
-SELECT automation_id, revision, trigger_id, last_receive_order, phase, started_at, due_at
-FROM automation_holds WHERE phase = 'pending' AND due_at <= ?
-ORDER BY due_at, automation_id, trigger_id LIMIT ?;
-
--- name: GetHeldStateEntityState :one
+-- name: GetSequenceEntityState :one
 SELECT value_json, receive_order FROM entity_states WHERE entity_id = ?;
-
--- name: ConsumeDueHeldState :exec
-UPDATE automation_holds SET phase = 'consumed', started_at = NULL, due_at = NULL,
-    last_receive_order = MAX(last_receive_order, ?)
-WHERE automation_id = ? AND trigger_id = ? AND revision = ? AND phase = 'pending'
-    AND due_at <= ?;
-
--- name: CancelHeldStateWithoutState :exec
-UPDATE automation_holds SET phase = 'idle', started_at = NULL, due_at = NULL
-WHERE automation_id = ? AND trigger_id = ?;
-
--- name: CancelHeldStateWithReceiveOrder :exec
-UPDATE automation_holds SET phase = 'idle', started_at = NULL, due_at = NULL,
-    last_receive_order = MAX(last_receive_order, ?)
-WHERE automation_id = ? AND trigger_id = ?;
-
--- name: DeleteHeldState :exec
-DELETE FROM automation_holds WHERE automation_id = ? AND trigger_id = ?;
-
--- name: ResetPendingHeldStates :exec
-UPDATE automation_holds SET phase = 'idle', started_at = NULL, due_at = NULL
-WHERE phase = 'pending';
 
 -- name: DeleteAutomation :execrows
 DELETE FROM automations
@@ -149,22 +124,21 @@ INSERT INTO automation_history (
     id, automation_id, automation_name, kind, revision, recorded_at,
     fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
     fact_value_json, fact_previous_value_json, fact_emitted_at,
-    hold_trigger_id, hold_started_at, hold_due_at,
     definition_revision, run_source, run_status, run_started_at,
     run_matched_trigger_ids_json,
     condition_mode, condition_bypassed, condition_result, condition_decision_json, data_evidence,
-    parent_automation_id, parent_run_id, parent_step_id
-) VALUES (?, ?, ?, 'run', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?);
+    parent_automation_id, parent_run_id, parent_step_id, sequence_evidence_json
+) VALUES (?, ?, ?, 'run', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?, ?);
 
 -- name: CreateHistorySkip :exec
 INSERT INTO automation_history (
     id, automation_id, automation_name, kind, revision, recorded_at,
     fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
     fact_value_json, fact_previous_value_json, fact_emitted_at, skip_matched_triggers_json, skip_reason,
-    skip_source, hold_trigger_id, hold_started_at, hold_due_at,
+    skip_source,
     condition_mode, condition_bypassed, condition_result, condition_decision_json,
-    parent_automation_id, parent_run_id, parent_step_id
-) VALUES (?, ?, ?, 'skip', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+    parent_automation_id, parent_run_id, parent_step_id, sequence_evidence_json
+) VALUES (?, ?, ?, 'skip', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: CreateFactReceipt :exec
 INSERT INTO automation_fact_receipts (fact_id, automation_id)
@@ -189,9 +163,8 @@ SELECT id, automation_id, automation_name, kind, revision, recorded_at,
     run_status, run_source, skip_reason, skip_source,
     fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
     fact_value_json, fact_previous_value_json, fact_emitted_at,
-    hold_trigger_id, hold_started_at, hold_due_at,
     condition_mode, condition_result, condition_bypassed, parent_automation_id, parent_run_id, parent_step_id,
-    run_started_at, run_completed_at, run_failure_code
+    run_started_at, run_completed_at, run_failure_code, sequence_evidence_json
 FROM automation_history
 WHERE automation_id = sqlc.arg(automation_id)
   AND CASE CAST(sqlc.arg(activity_filter) AS TEXT)
@@ -212,9 +185,8 @@ SELECT id, automation_id, automation_name, kind, revision, recorded_at,
     run_status, run_source, skip_reason, skip_source,
     fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id,
     fact_value_json, fact_previous_value_json, fact_emitted_at,
-    hold_trigger_id, hold_started_at, hold_due_at,
     condition_mode, condition_result, condition_bypassed, parent_automation_id, parent_run_id, parent_step_id,
-    run_started_at, run_completed_at, run_failure_code
+    run_started_at, run_completed_at, run_failure_code, sequence_evidence_json
 FROM automation_history
 WHERE automation_id = sqlc.arg(automation_id)
   AND CASE CAST(sqlc.arg(activity_filter) AS TEXT)

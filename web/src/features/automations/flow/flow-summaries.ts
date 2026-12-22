@@ -3,7 +3,7 @@ import type { JsonPath } from "../../../api/automation-json";
 import type {
   AutomationBranchCondition,
   AutomationComparison,
-  AutomationHeldStateTrigger,
+  AutomationSequenceStage,
   AutomationObservationTrigger,
   AutomationStep,
   AutomationTrigger,
@@ -269,13 +269,13 @@ const reportDetail = (
 
 const readingDetail = (
   entity: Entity | undefined,
-  trigger: AutomationObservationTrigger | AutomationHeldStateTrigger
+  trigger: AutomationObservationTrigger | AutomationSequenceStage
 ): Phrase => {
   const readings = readingsFor(entity);
   const describe = (test: AutomationComparison) =>
     predicate(entity, readings, test);
   const current = trigger.comparisons?.map(describe) ?? [];
-  if (trigger.kind === "held_state") {
+  if ("for_seconds" in trigger) {
     const single = current.length === 1 ? current[0] : undefined;
     const held = single?.words
       ? [{ expression: `${single.prefix}stays ${single.words}` }]
@@ -352,6 +352,28 @@ export const flowSummaries = (
   };
 
   const triggerCard = (trigger: AutomationTrigger): FlowSummary => {
+    if (trigger.kind === "sequence") {
+      if (trigger.stages.length === 1) {
+        const [stage] = trigger.stages;
+        return {
+          ...entity(stage.entity_id),
+          detail: text(readingDetail(plain.entity(stage.entity_id), stage)),
+        };
+      }
+      const detail = trigger.stages
+        .map(
+          (stage) =>
+            `${entity(stage.entity_id).subject} ${text(readingDetail(plain.entity(stage.entity_id), stage))}`
+        )
+        .join(", then ");
+      const limit = trigger.within_seconds
+        ? ` within ${automationDurationText(trigger.within_seconds * 1000)} of stage 1`
+        : "";
+      return {
+        subject: `${trigger.stages.length} stages finish in order${limit}`,
+        detail,
+      };
+    }
     if (trigger.kind === "cron") {
       // The save dialog lists standalone changes; the flow completes “When …”.
       const schedule = namesOnly
@@ -379,6 +401,18 @@ export const flowSummaries = (
   };
 
   const inlineTrigger = (trigger: AutomationTrigger): Phrase => {
+    if (trigger.kind === "sequence") {
+      if (trigger.stages.length === 1) {
+        const [stage] = trigger.stages;
+        return [
+          { entity: stage.entity_id },
+          " ",
+          ...readingDetail(plain.entity(stage.entity_id), stage),
+        ];
+      }
+      const { subject, detail } = triggerCard(trigger);
+      return [`${subject}: ${detail}`];
+    }
     if (trigger.kind === "cron") {
       return [{ expression: triggerCard(trigger).subject }];
     }

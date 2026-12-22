@@ -10,13 +10,14 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
+	"github.com/mholtzscher/hearth/internal/modules/automations/internal/wire"
 	mcptools "github.com/mholtzscher/hearth/internal/platform/mcpapi"
 )
 
 func registerGetAutomationHistoryEntry(server *mcptools.Server, handler *handler) {
 	mcptools.Register(server, mcptools.Tool[getAutomationHistoryEntryToolInput, HistoryDetail]{
 		Name:        "get_automation_history_entry",
-		Description: "Inspect one direct Run or Skip history detail with its immutable snapshot and canonical evidence",
+		Description: "Inspect one direct Run or Skip history detail with its immutable snapshot and canonical evidence, including ordered sequence confirmations",
 		Handler:     handler.getAutomationHistoryEntry,
 	})
 }
@@ -190,23 +191,13 @@ func skipDetail(entry automations.Skip) (HistoryDetail, error) {
 	}}, nil
 }
 
-type HeldStateEvidence struct {
-	TriggerID string    `json:"trigger_id"`
-	StartedAt time.Time `json:"started_at"`
-	DueAt     time.Time `json:"due_at"`
-}
-
-func heldStateEvidence(value automations.HeldStateEvidence) HeldStateEvidence {
-	return HeldStateEvidence{TriggerID: string(value.TriggerID), StartedAt: value.StartedAt, DueAt: value.DueAt}
-}
-
 func (value AdmissionCauseEvidence) MarshalJSON() ([]byte, error) {
 	switch value.Variant.(type) {
 	case ManualCauseEvidence,
 		ScheduleCauseEvidence,
 		InvocationCauseEvidence,
 		DeviceFactCauseEvidence,
-		HeldStateCauseEvidence:
+		SequenceCauseEvidence:
 		return json.Marshal(value.Variant)
 	default:
 		return nil, fmt.Errorf("invalid retained cause %T", value.Variant)
@@ -250,9 +241,9 @@ type DeviceFactCauseEvidence struct {
 	Fact DeviceFactEvidence `json:"fact"`
 }
 
-type HeldStateCauseEvidence struct {
-	Kind     string            `json:"kind"     enum:"held_state"`
-	Evidence HeldStateEvidence `json:"evidence"`
+type SequenceCauseEvidence struct {
+	Kind     string                    `json:"kind"     enum:"sequence"`
+	Evidence wire.SequenceEvidenceBody `json:"evidence"`
 }
 
 func (ManualCauseEvidence) isAdmissionCauseEvidence() {}
@@ -263,7 +254,7 @@ func (InvocationCauseEvidence) isAdmissionCauseEvidence() {}
 
 func (DeviceFactCauseEvidence) isAdmissionCauseEvidence() {}
 
-func (HeldStateCauseEvidence) isAdmissionCauseEvidence() {}
+func (SequenceCauseEvidence) isAdmissionCauseEvidence() {}
 
 // DeviceFactEvidence retains the family-specific identity and complete evidence.
 type DeviceFactEvidence struct{ Variant DeviceFactVariant }
@@ -312,10 +303,10 @@ func admissionCauseEvidence(cause automations.AdmissionCause) AdmissionCauseEvid
 		return AdmissionCauseEvidence{
 			Variant: DeviceFactCauseEvidence{Kind: "device_fact", Fact: deviceFactEvidence(cause.Fact)},
 		}
-	case automations.HeldStateCause:
-		return AdmissionCauseEvidence{
-			Variant: HeldStateCauseEvidence{Kind: "held_state", Evidence: heldStateEvidence(cause.Evidence)},
-		}
+	case automations.SequenceCause:
+		return AdmissionCauseEvidence{Variant: SequenceCauseEvidence{
+			Kind: "sequence", Evidence: wire.SequenceEvidence(cause.Evidence),
+		}}
 	default:
 		panic("invalid retained admission cause")
 	}

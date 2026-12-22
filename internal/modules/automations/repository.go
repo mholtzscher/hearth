@@ -44,18 +44,16 @@ type Repository interface {
 	AdmitDeviceFact(
 		context.Context, DeviceFact, devices.EntityStateSnapshot, time.Time, time.Time,
 	) (AdmissionResult, error)
-	// ListDueHeldStates returns at most limit pending holds ordered by deadline and identity.
-	ListDueHeldStates(context.Context, time.Time, int) ([]HeldStateCandidate, error)
-	// AdmitDueHeldStates uses due cutoff for selection and evaluatedAt for Conditions and outcomes.
-	AdmitDueHeldStates(
+	// ListDueSequenceConditions returns Conditions for unexpired final stages among the first limit due sequences.
+	ListDueSequenceConditions(context.Context, time.Time, int) ([]Condition, error)
+	// AdmitDueSequences uses due cutoff for selection and evaluatedAt for Conditions and outcomes.
+	AdmitDueSequences(
 		context.Context,
 		devices.EntityStateSnapshot,
 		time.Time,
 		time.Time,
 		int,
 	) (AdmissionResult, int, error)
-	// ResetPendingHeldStates clears pending deadlines while retaining receive-order watermarks.
-	ResetPendingHeldStates(context.Context) error
 	// AdmitManualRun starts one Run, or commits one Condition Skip, from the
 	// current definition snapshot even when the Automation is disabled.
 	AdmitManualRun(

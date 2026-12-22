@@ -44,8 +44,8 @@ export const activityContext = (
     case "schedule": {
       return "Schedule";
     }
-    case "held_state": {
-      return "Held State";
+    case "sequence": {
+      return "Sequence completed";
     }
     default: {
       return labels?.get(cause.fact.entity_id) ?? "Device report";
