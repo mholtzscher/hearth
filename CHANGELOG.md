@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.45.0](https://github.com/mholtzscher/hearth/compare/v0.44.1...v0.45.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **automations:** Replace held_state with sequence and omit stage kind and id. Migration 36 converts stored definitions, progress and history.
+
+### Features
+
+* **automations:** use one sequence trigger for sustained readings ([#640](https://github.com/mholtzscher/hearth/issues/640)) ([50c3849](https://github.com/mholtzscher/hearth/commit/50c3849803ad638c56a78cc6ade5c1cb749e7c4d))
+
 ## [0.44.1](https://github.com/mholtzscher/hearth/compare/v0.44.0...v0.44.1) (2026-12-20)
 
 
