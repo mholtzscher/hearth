@@ -146,7 +146,7 @@ func runWithOptions(
 	automationRepository := automationssqlite.NewAutomationRepository(
 		database, automations.Dependencies{}, automations.NewRunCompleted(automationsLogger),
 	)
-	if err := automationRepository.ResetPendingHeldStatesAt(ctx, startupTime); err != nil {
+	if err := automationRepository.ResetPendingSequences(ctx, startupTime); err != nil {
 		return failStage("reset_held_states", fmt.Errorf("reset pending held states: %w", err))
 	}
 	if err := automationRepository.InterruptActiveRuns(
@@ -261,12 +261,12 @@ func runWithOptions(
 		automationRepository,
 		deviceService,
 		automations.Dependencies{
-			Functions:          functionService,
-			Notifications:      notificationService,
-			Logger:             automationsLogger,
-			HistoryRetention:   config.EffectiveAutomationHistoryRetention(),
-			HeldStateStartupAt: startupTime,
-			HouseholdLocation:  householdLocation,
+			Functions:         functionService,
+			Notifications:     notificationService,
+			Logger:            automationsLogger,
+			HistoryRetention:  config.EffectiveAutomationHistoryRetention(),
+			SequenceStartupAt: startupTime,
+			HouseholdLocation: householdLocation,
 		},
 	)
 	shutdown.automationService = automationService
@@ -356,7 +356,7 @@ func runWithOptions(
 			dependencyContext, agentLogger, agentService, config.EffectiveStarterQuestionRefreshInterval(),
 		)
 	}
-	shutdown.heldStateWorker = startHeldStateScheduling(
+	shutdown.sequenceWorker = startSequenceScheduling(
 		dependencyContext, automationsLogger, automationService, nil, nil,
 	)
 	scheduleWorker, scheduleErr := startScheduleScheduling(
@@ -481,7 +481,7 @@ func runWithOptions(
 		database, connection, js,
 		consumers.observations, consumers.entityEvents, deviceFactRelay,
 		automationFactConsumers,
-		shutdown.heldStateWorker,
+		shutdown.sequenceWorker,
 		shutdown.scheduleWorker,
 	)
 	healthSupervisor := startHealthSupervisor(

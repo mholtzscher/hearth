@@ -27,7 +27,7 @@ type Service struct {
 	// Function reservation commits and execution closure share one cutoff.
 	functionReservationMutex sync.Mutex
 
-	heldStateStartupAt time.Time
+	sequenceStartupAt time.Time
 }
 
 // NewService assembles the automation service from its persistence seam, the
@@ -39,18 +39,18 @@ func NewService(
 ) *Service {
 	dependencies = dependencies.WithDefaults()
 	executionStop, cancelExecution := context.WithCancelCause(context.Background())
-	startupAt := dependencies.HeldStateStartupAt
+	startupAt := dependencies.SequenceStartupAt
 	if startupAt.IsZero() {
 		startupAt = dependencies.Now()
 	}
 	service := &Service{
-		repository:         repository,
-		devices:            automationDevices,
-		dependencies:       dependencies,
-		admission:          lifecycle.NewAdmissionGroup(),
-		executionStop:      executionStop,
-		cancelExecution:    cancelExecution,
-		heldStateStartupAt: startupAt.UTC(),
+		repository:        repository,
+		devices:           automationDevices,
+		dependencies:      dependencies,
+		admission:         lifecycle.NewAdmissionGroup(),
+		executionStop:     executionStop,
+		cancelExecution:   cancelExecution,
+		sequenceStartupAt: startupAt.UTC(),
 	}
 	return service
 }
@@ -87,11 +87,6 @@ func (service *Service) AdmissionOpen() bool {
 func (service *Service) Drain(ctx context.Context) error {
 	service.StopAdmission()
 	return service.admission.Wait(ctx)
-}
-
-// ResetPendingHeldStates discards pre-restart elapsed time while preserving hold cursors.
-func (service *Service) ResetPendingHeldStates(ctx context.Context) error {
-	return service.repository.ResetPendingHeldStates(ctx)
 }
 
 // InterruptActiveRuns marks running Runs and Steps interrupted on restart. The

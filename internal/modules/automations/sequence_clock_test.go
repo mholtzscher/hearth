@@ -10,43 +10,42 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-type heldAdmissionProbe struct {
+type sequenceAdmissionProbe struct {
 	automations.Repository
 
 	listCutoff, cutoff, evaluatedAt time.Time
 }
 
-func (probe *heldAdmissionProbe) ListDueHeldStates(
+func (probe *sequenceAdmissionProbe) ListDueSequenceConditions(
 	_ context.Context,
 	at time.Time,
 	_ int,
-) ([]automations.HeldStateCandidate, error) {
+) ([]automations.Condition, error) {
 	probe.listCutoff = at
-	return []automations.HeldStateCandidate{{
-		FinalStage: true,
-		Conditions: &automations.Condition{ID: "present", Body: automations.EntityStateCondition{
+	return []automations.Condition{{
+		ID: "present", Body: automations.EntityStateCondition{
 			EntityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab",
 			Operator: automations.ComparisonEqual, Operand: json.RawMessage(`true`),
-		}},
+		},
 	}}, nil
 }
 
-func (probe *heldAdmissionProbe) AdmitDueHeldStates(
+func (probe *sequenceAdmissionProbe) AdmitDueSequences(
 	_ context.Context, _ devices.EntityStateSnapshot, cutoff, evaluatedAt time.Time, _ int,
 ) (automations.AdmissionResult, int, error) {
 	probe.cutoff, probe.evaluatedAt = cutoff, evaluatedAt
 	return automations.AdmissionResult{}, 0, nil
 }
 
-type heldSnapshotProbe struct {
+type sequenceSnapshotProbe struct {
 	automations.AutomationDevices
 
 	onRead func()
 }
 
-func (heldSnapshotProbe) CommandAdmissionOpen() bool { return true }
+func (sequenceSnapshotProbe) CommandAdmissionOpen() bool { return true }
 
-func (probe heldSnapshotProbe) GetEntityStateSnapshot(
+func (probe sequenceSnapshotProbe) GetEntityStateSnapshot(
 	_ context.Context,
 	_ []devices.EntityID,
 ) (devices.EntityStateSnapshot, error) {
@@ -54,16 +53,16 @@ func (probe heldSnapshotProbe) GetEntityStateSnapshot(
 	return devices.EntityStateSnapshot{Entries: map[devices.EntityID]devices.EntityStateSnapshotEntry{}}, nil
 }
 
-func TestHeldStateAdmissionSamplesClockAfterSnapshotAndPreservesCutoff(t *testing.T) {
+func TestSequenceAdmissionSamplesClockAfterSnapshotAndPreservesCutoff(t *testing.T) {
 	t.Parallel()
 	cutoff := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
 	startup := cutoff.Add(-time.Hour)
 	current := cutoff.Add(time.Second)
 	observedAt := current.Add(time.Second)
-	repository := &heldAdmissionProbe{}
-	service := automations.NewService(repository, heldSnapshotProbe{onRead: func() { current = observedAt }},
-		automations.Dependencies{Now: func() time.Time { return current }, HeldStateStartupAt: startup})
-	_, err := service.ProcessDueHeldStates(context.Background(), cutoff, 10)
+	repository := &sequenceAdmissionProbe{}
+	service := automations.NewService(repository, sequenceSnapshotProbe{onRead: func() { current = observedAt }},
+		automations.Dependencies{Now: func() time.Time { return current }, SequenceStartupAt: startup})
+	_, err := service.ProcessDueSequences(context.Background(), cutoff, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,13 +75,13 @@ func TestHeldStateAdmissionSamplesClockAfterSnapshotAndPreservesCutoff(t *testin
 	}
 }
 
-func TestHeldStateStartupCutoffIsConfiguredAtConstruction(t *testing.T) {
+func TestSequenceStartupCutoffIsConfiguredAtConstruction(t *testing.T) {
 	t.Parallel()
 	repository := &factAdmissionProbe{}
 	startupAt := runtimeTestNow.Add(-time.Hour)
 	current := runtimeTestNow
 	service := automations.NewService(repository, newScriptedDevices(), automations.Dependencies{
-		Now: func() time.Time { return current }, HeldStateStartupAt: startupAt,
+		Now: func() time.Time { return current }, SequenceStartupAt: startupAt,
 	})
 	entity := newEntityID(t)
 	current = current.Add(time.Minute)

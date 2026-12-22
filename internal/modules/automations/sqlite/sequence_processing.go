@@ -4,12 +4,50 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 	"github.com/mholtzscher/hearth/internal/modules/automations/sqlite/dbsqlc"
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
+
+// updateSequenceFacts applies one accepted Observation in the Fact transaction.
+func updateSequenceFacts(
+	ctx context.Context,
+	queries *dbsqlc.Queries,
+	record automations.Record,
+	fact *automations.ObservationFact,
+	admittedAt time.Time,
+	startupAt time.Time,
+) error {
+	sequences, err := activeSequences(ctx, queries, record, fact.EntityID, admittedAt)
+	if err != nil {
+		return err
+	}
+	if len(sequences) == 0 {
+		return nil
+	}
+	observation := dbsqlc.GetHeldStateObservationReceiveOrderParams{
+		ObservationID: string(fact.ObservationID),
+	}
+	receiveOrder, err := queries.GetHeldStateObservationReceiveOrder(ctx, observation)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			// Observation history may be pruned before a delayed Fact is delivered.
+			// Without its receive order it cannot safely advance a hold cursor;
+			// leave immediate Fact admission independent of history retention.
+			return nil
+		}
+		return err
+	}
+	for _, progress := range sequences {
+		if err = progress.observe(ctx, queries, fact, receiveOrder, admittedAt, startupAt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // The candidate, current revision and progress are read in the same transaction.
 func dueSequence(
@@ -117,5 +155,64 @@ func validateRetainedSequences(ctx context.Context, queries *dbsqlc.Queries) err
 			return storedDataErrorf("stored sequence has no owning Trigger on %q", id)
 		}
 	}
+	return nil
+}
+
+func (repo *AutomationRepository) persistSequenceOutcome(
+	ctx context.Context,
+	queries *dbsqlc.Queries,
+	record automations.Record,
+	cause automations.SequenceCause,
+	snapshot devices.EntityStateSnapshot,
+	at time.Time,
+	result *automations.AdmissionResult,
+) error {
+	running, err := queries.CountRunningRuns(ctx, dbsqlc.CountRunningRunsParams{AutomationID: string(record.ID)})
+	if err != nil {
+		return err
+	}
+	decision, reason, err := automaticConditionDecision(record.Definition.Conditions, running, snapshot, at)
+	if err != nil {
+		return err
+	}
+	triggerID := cause.Evidence.TriggerID
+	result.Outcome.MatchedAutomations++
+	if reason != "" {
+		skipID, idErr := repo.newSkipID()
+		if idErr != nil {
+			return fmt.Errorf("allocate automation skip ID: %w", idErr)
+		}
+		triggers, snapshotErr := automations.MatchedTriggerSnapshots(
+			record.Definition, []automations.TriggerID{triggerID},
+		)
+		if snapshotErr != nil {
+			return snapshotErr
+		}
+		skip := automations.Skip{
+			ID: skipID, AutomationID: record.ID, AutomationName: record.Definition.Name,
+			Revision: record.Revision, Cause: cause,
+			MatchedTriggers: triggers, Reason: reason, ConditionDecision: decision, SkippedAt: at.UTC(),
+		}
+		if err = repo.persistHistorySkip(ctx, queries, skip); err != nil {
+			return err
+		}
+		result.Skips = append(result.Skips, automations.AdmissionSkip{
+			SkipID: skipID, AutomationID: record.ID, Revision: record.Revision,
+			Cause: cause, Reason: reason,
+		})
+		result.Outcome.RecordedSkips++
+		return nil
+	}
+	runID, err := repo.newRunID()
+	if err != nil {
+		return fmt.Errorf("allocate automation run ID: %w", err)
+	}
+	run := automations.NewRunSnapshot(record, runID, cause,
+		[]automations.TriggerID{triggerID}, decision, at)
+	if err = repo.persistRun(ctx, queries, run); err != nil {
+		return err
+	}
+	result.StartedRuns = append(result.StartedRuns, run)
+	result.Outcome.StartedRuns++
 	return nil
 }

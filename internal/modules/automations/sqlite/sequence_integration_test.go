@@ -17,10 +17,10 @@ func TestSequenceDryerTrace(t *testing.T) {
 	f := newSequenceFixture(t, dryerTrigger(entity), nil)
 	f.status(t, 1, nil, nil)
 	f.report(t, entity, sequenceTime(0), "true")
-	f.tick(t, sequenceTime(15), 1, false)
+	f.tick(t, sequenceTime(15), 1, 0)
 	f.status(t, 2, nil, new(sequenceTime(14415)))
 	f.report(t, entity, sequenceTime(5473), "false")
-	first := f.tick(t, sequenceTime(5533), 1, true)
+	first := f.tick(t, sequenceTime(5533), 1, 1)
 	if len(first.StartedRuns) != 1 || !first.StartedRuns[0].StartedAt.Equal(sequenceTime(5533)) {
 		t.Fatalf("first decision: %+v", first.Outcome)
 	}
@@ -31,16 +31,16 @@ func TestSequenceDryerTrace(t *testing.T) {
 	f.report(t, entity, sequenceTime(6994), "true")
 	f.status(t, 1, new(sequenceTime(7009)), nil)
 	f.report(t, entity, sequenceTime(6997), "false")
-	f.tick(t, sequenceTime(7009), 0, false)
+	f.tick(t, sequenceTime(7009), 0, 0)
 	f.report(t, entity, sequenceTime(10368), "true")
-	f.tick(t, sequenceTime(10383), 1, false)
+	f.tick(t, sequenceTime(10383), 1, 0)
 	f.status(t, 2, nil, new(sequenceTime(24783)))
 	f.report(t, entity, sequenceTime(12424), "false")
-	second := f.tick(t, sequenceTime(12484), 1, true)
+	second := f.tick(t, sequenceTime(12484), 1, 1)
 	if len(second.StartedRuns) != 1 || !second.StartedRuns[0].StartedAt.Equal(sequenceTime(12484)) {
 		t.Fatalf("second decision: %+v", second.Outcome)
 	}
-	f.tick(t, sequenceTime(12485), 0, false)
+	f.tick(t, sequenceTime(12485), 0, 0)
 	f.waitingForRelease(t)
 	if _, err := f.repo.ReplaceAutomation(t.Context(), f.record.ID, 1, validDomainDefinition(t)); err != nil {
 		t.Fatal(err)
@@ -68,17 +68,17 @@ func TestSequenceRestartDiscardsTimersAndPreservesDeadline(t *testing.T) {
 	f.report(t, entity, sequenceTime(20), "true")
 	f.status(t, 1, nil, nil)
 	f.report(t, entity, sequenceTime(21), "true")
-	f.tick(t, sequenceTime(36), 1, false)
+	f.tick(t, sequenceTime(36), 1, 0)
 	deadline := sequenceTime(14436)
 	f.report(t, entity, sequenceTime(60), "false")
 	f.reopen(t, sequenceTime(90))
 	f.status(t, 2, nil, &deadline)
-	f.tick(t, sequenceTime(120), 0, false)
+	f.tick(t, sequenceTime(120), 0, 0)
 	f.report(t, entity, sequenceTime(121), "false")
 	f.status(t, 2, new(sequenceTime(181)), &deadline)
 	f.reopen(t, deadline.Add(time.Second))
 	f.status(t, 1, nil, nil)
-	f.tick(t, f.now, 0, false)
+	f.tick(t, f.now, 0, 0)
 }
 
 func TestSequenceOnlyFreshActiveReportsStartTimers(t *testing.T) {
@@ -90,7 +90,7 @@ func TestSequenceOnlyFreshActiveReportsStartTimers(t *testing.T) {
 	f := newSequenceFixture(t, body, nil)
 	f.report(t, b, sequenceTime(0), "false")
 	f.report(t, a, sequenceTime(1), "true")
-	f.tick(t, sequenceTime(16), 1, false)
+	f.tick(t, sequenceTime(16), 1, 0)
 	f.report(t, b, sequenceTime(16), "false")
 	f.status(t, 2, nil, nil)
 	old := f.seed(t, b, sequenceTime(25), "false")
@@ -117,7 +117,7 @@ func TestSequenceDefinitionChangesClearProgressOnlyOnCommit(t *testing.T) {
 	entity := newEntityID(t)
 	f := newSequenceFixture(t, dryerTrigger(entity), nil)
 	f.report(t, entity, sequenceTime(0), "true")
-	f.tick(t, sequenceTime(15), 1, false)
+	f.tick(t, sequenceTime(15), 1, 0)
 	def := f.record.Definition
 	def.Enabled = false
 	ctx := t.Context()
@@ -141,7 +141,7 @@ func TestSequenceDefinitionChangesClearProgressOnlyOnCommit(t *testing.T) {
 	if err = f.repo.DeleteAutomation(ctx, f.record.ID, 3); err != nil {
 		t.Fatal(err)
 	}
-	f.tick(t, sequenceTime(3615), 0, false)
+	f.tick(t, sequenceTime(3615), 0, 0)
 }
 
 func TestSequenceStartupRejectsCorruptionBeforeCleanup(t *testing.T) {
@@ -166,15 +166,15 @@ func TestSequenceStartupRejectsCorruptionBeforeCleanup(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.report(t, entity, sequenceTime(0), "true")
-			f.tick(t, sequenceTime(15), 1, false)
-			f.tick(t, sequenceTime(15), 1, false)
+			f.tick(t, sequenceTime(15), 1, 0)
+			f.tick(t, sequenceTime(15), 1, 0)
 			f.report(t, entity, sequenceTime(16), "false")
 			if test.name == "pending timer" {
 				mustExec(t, f.db, test.corrupt, encodeStoredTimestamp(sequenceTime(77)))
 			} else {
 				mustExec(t, f.db, test.corrupt)
 			}
-			err := f.repo.ResetPendingHeldStatesAt(ctx, sequenceTime(14416))
+			err := f.repo.ResetPendingSequences(ctx, sequenceTime(14416))
 			if err == nil || errors.Is(err, automations.ErrInvalidAutomation) {
 				t.Fatalf("startup must report internal corruption: %v", err)
 			}
@@ -197,18 +197,18 @@ func TestSequenceDuplicateCannotStartIdenticalNextStageOrNewAttempt(t *testing.T
 	f := newSequenceFixture(t, body, nil)
 	first := f.seed(t, entity, sequenceTime(0), "true")
 	f.deliver(t, first, sequenceTime(0))
-	f.tick(t, sequenceTime(15), 1, false)
+	f.tick(t, sequenceTime(15), 1, 0)
 	f.deliver(t, first, sequenceTime(16))
 	f.status(t, 2, nil, new(sequenceTime(14415)))
 	second := f.seed(t, entity, sequenceTime(17), "true")
 	f.deliver(t, second, sequenceTime(17))
-	result := f.tick(t, sequenceTime(32), 1, true)
+	result := f.tick(t, sequenceTime(32), 1, 1)
 	if len(result.StartedRuns) != 1 {
 		t.Fatalf("completion: %+v", result.Outcome)
 	}
 	f.deliver(t, second, sequenceTime(33))
 	f.waitingForRelease(t)
-	f.tick(t, sequenceTime(48), 0, false)
+	f.tick(t, sequenceTime(48), 0, 0)
 }
 
 func TestSequenceStepOnlyEditDiscardsEnabledProgress(t *testing.T) {
@@ -216,7 +216,7 @@ func TestSequenceStepOnlyEditDiscardsEnabledProgress(t *testing.T) {
 	entity := newEntityID(t)
 	f := newSequenceFixture(t, dryerTrigger(entity), nil)
 	f.report(t, entity, sequenceTime(0), "true")
-	f.tick(t, sequenceTime(15), 1, false)
+	f.tick(t, sequenceTime(15), 1, 0)
 	f.report(t, entity, sequenceTime(16), "false")
 	f.status(t, 2, new(sequenceTime(76)), new(sequenceTime(14415)))
 	def := f.record.Definition
@@ -226,5 +226,5 @@ func TestSequenceStepOnlyEditDiscardsEnabledProgress(t *testing.T) {
 		t.Fatalf("step edit: %+v, %v", updated, err)
 	}
 	f.status(t, 1, nil, nil)
-	f.tick(t, sequenceTime(76), 0, false)
+	f.tick(t, sequenceTime(76), 0, 0)
 }

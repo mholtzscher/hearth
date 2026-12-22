@@ -73,7 +73,7 @@ func (f *sequenceFixture) reopen(t *testing.T, at time.Time) {
 	f.repo = sqlite.NewAutomationRepository(f.db, automations.Dependencies{
 		Now: func() time.Time { return f.now },
 	}, automations.DiscardRunCompleted)
-	if err := f.repo.ResetPendingHeldStates(t.Context()); err != nil {
+	if err := f.repo.ResetPendingSequences(t.Context(), at); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -102,16 +102,13 @@ func (f *sequenceFixture) report(t *testing.T, entity devices.EntityID, at time.
 	f.deliver(t, f.seed(t, entity, at, value), at)
 }
 
-func (f *sequenceFixture) tick(t *testing.T, at time.Time, count int, final bool) automations.AdmissionResult {
+func (f *sequenceFixture) tick(t *testing.T, at time.Time, wantProcessed, wantMatches int) automations.AdmissionResult {
 	t.Helper()
 	f.now = at
-	candidates, err := f.repo.ListDueHeldStates(t.Context(), at, 1)
-	if err != nil || len(candidates) != count || (count > 0 && candidates[0].FinalStage != final) {
-		t.Fatalf("candidates at %v: %+v, %v", at, candidates, err)
-	}
-	result, processed, err := f.repo.AdmitDueHeldStates(t.Context(), stateSnapshotWith(), at, at, 1)
-	if err != nil || processed != count || (!final && result.Outcome.MatchedAutomations != 0) {
-		t.Fatalf("tick at %v: %d processed, %+v, %v", at, processed, result.Outcome, err)
+	result, processed, err := f.repo.AdmitDueSequences(t.Context(), stateSnapshotWith(), at, at, 1)
+	if err != nil || processed != wantProcessed || result.Outcome.MatchedAutomations != wantMatches {
+		t.Fatalf("tick at %v: %d processed, %+v, %v; want %d processed and %d matches",
+			at, processed, result.Outcome, err, wantProcessed, wantMatches)
 	}
 	return result
 }

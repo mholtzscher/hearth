@@ -56,8 +56,8 @@ func serveHTTP(
 			return failStage("serve_http", fmt.Errorf("serve HTTP: %w", err))
 		}
 		return nil
-	case <-shutdown.heldStateWorker.Closed():
-		workerErr := shutdown.heldStateWorker.Wait(context.Background())
+	case <-shutdown.sequenceWorker.Closed():
+		workerErr := shutdown.sequenceWorker.Wait(context.Background())
 		if workerErr == nil {
 			workerErr = errors.New("held-state scheduler stopped unexpectedly")
 		}

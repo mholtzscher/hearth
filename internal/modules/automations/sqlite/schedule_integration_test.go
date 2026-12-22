@@ -725,7 +725,7 @@ func TestScheduleFactSequenceAndManualAdmissionConcurrency(t *testing.T) {
 	go func() {
 		defer wait.Done()
 		<-start
-		sequence, _, sequenceErr = repository.AdmitDueHeldStates(
+		sequence, _, sequenceErr = repository.AdmitDueSequences(
 			ctx,
 			stateSnapshotWith(),
 			at.Add(time.Minute),

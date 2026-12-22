@@ -55,7 +55,7 @@ func TestScheduleWorkerFailureClosesAdmissionAndFailsReadiness(t *testing.T) {
 	if readinessErr := fixture.readiness.Check(context.Background()); readinessErr == nil {
 		t.Fatal("failed calendar left readiness healthy")
 	}
-	shutdown := &coreShutdown{heldStateWorker: held, scheduleWorker: worker}
+	shutdown := &coreShutdown{sequenceWorker: held, scheduleWorker: worker}
 	serveErr := serveHTTP(context.Background(), Config{HTTPAddr: "127.0.0.1:0"}, shutdown,
 		http.NewServeMux(), slog.New(slog.DiscardHandler), nil, noop.Span{})
 	t.Cleanup(func() { _ = shutdown.server.Close() })

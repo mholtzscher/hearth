@@ -64,7 +64,7 @@ type coreShutdown struct {
 	cancelDependencies        context.CancelFunc
 	historyPruneWorker        *lifecycle.WorkerHandle
 	starterQuestionWorker     *lifecycle.WorkerHandle
-	heldStateWorker           *lifecycle.WorkerHandle
+	sequenceWorker            *lifecycle.WorkerHandle
 	scheduleWorker            *lifecycle.WorkerHandle
 	healthSupervisor          *healthSupervisor
 	metrics                   metric.Registration
@@ -97,8 +97,8 @@ func (shutdown *coreShutdown) run() error {
 	if shutdown.scheduleWorker != nil {
 		fail("stop_automation_schedule", shutdown.scheduleWorker.Stop(context.Background()))
 	}
-	if shutdown.heldStateWorker != nil {
-		fail("stop_held_state_scheduler", shutdown.heldStateWorker.Stop(context.Background()))
+	if shutdown.sequenceWorker != nil {
+		fail("stop_held_state_scheduler", shutdown.sequenceWorker.Stop(context.Background()))
 	}
 	if shutdown.automationConsumers != nil {
 		shutdown.automationConsumers.close()

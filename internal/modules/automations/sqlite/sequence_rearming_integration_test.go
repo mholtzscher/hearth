@@ -16,9 +16,9 @@ func TestSequenceDifferentEntitiesRequireNewReportAfterRelease(t *testing.T) {
 	body.Stages[1].EntityID = last
 	f := newSequenceFixture(t, body, nil)
 	f.report(t, first, sequenceTime(0), "true")
-	f.tick(t, sequenceTime(15), 1, false)
+	f.tick(t, sequenceTime(15), 1, 0)
 	f.report(t, last, sequenceTime(16), "false")
-	if result := f.tick(t, sequenceTime(76), 1, true); len(result.StartedRuns) != 1 {
+	if result := f.tick(t, sequenceTime(76), 1, 1); len(result.StartedRuns) != 1 {
 		t.Fatalf("first cycle: %+v", result.Outcome)
 	}
 	f.waitingForRelease(t)
@@ -35,9 +35,9 @@ func TestSequenceDifferentEntitiesRequireNewReportAfterRelease(t *testing.T) {
 	f.status(t, 1, nil, nil)
 	f.report(t, first, sequenceTime(83), "true")
 	f.status(t, 1, new(sequenceTime(98)), nil)
-	f.tick(t, sequenceTime(98), 1, false)
+	f.tick(t, sequenceTime(98), 1, 0)
 	f.report(t, last, sequenceTime(99), "false")
-	result := f.tick(t, sequenceTime(159), 1, true)
+	result := f.tick(t, sequenceTime(159), 1, 1)
 	if len(result.Skips) != 1 || result.Skips[0].Reason != automations.SkipBusy {
 		t.Fatalf("second cycle: %+v", result.Outcome)
 	}
@@ -49,9 +49,9 @@ func TestSequenceSameEntityClearingReportStartsNextCycleOnlyWhenFresh(t *testing
 	entity := newEntityID(t)
 	f := newSequenceFixture(t, dryerTrigger(entity), nil)
 	f.report(t, entity, sequenceTime(0), "true")
-	f.tick(t, sequenceTime(15), 1, false)
+	f.tick(t, sequenceTime(15), 1, 0)
 	f.report(t, entity, sequenceTime(16), "false")
-	f.tick(t, sequenceTime(76), 1, true)
+	f.tick(t, sequenceTime(76), 1, 1)
 	f.waitingForRelease(t)
 	f.report(t, entity, sequenceTime(77), "false")
 	f.waitingForRelease(t)
@@ -59,9 +59,9 @@ func TestSequenceSameEntityClearingReportStartsNextCycleOnlyWhenFresh(t *testing
 	clearingReport.Disposition = devices.DispositionUnchanged
 	f.deliver(t, clearingReport, sequenceTime(79))
 	f.status(t, 1, new(sequenceTime(93)), nil)
-	f.tick(t, sequenceTime(93), 1, false)
+	f.tick(t, sequenceTime(93), 1, 0)
 	f.report(t, entity, sequenceTime(94), "false")
-	result := f.tick(t, sequenceTime(154), 1, true)
+	result := f.tick(t, sequenceTime(154), 1, 1)
 	if len(result.Skips) != 1 || result.Skips[0].Reason != automations.SkipBusy {
 		t.Fatalf("second cycle: %+v", result.Outcome)
 	}
@@ -81,12 +81,12 @@ func TestSequenceRearmingPreservesFinalStateCursorAcrossRestart(t *testing.T) {
 	// State has already incorporated both reports, but their Facts are delayed.
 	delayed := f.seed(t, entity, sequenceTime(11), "false")
 	f.seed(t, entity, sequenceTime(12), "true")
-	f.tick(t, sequenceTime(10), 1, true)
+	f.tick(t, sequenceTime(10), 1, 1)
 	f.reopen(t, sequenceTime(13))
 	f.deliver(t, delayed, sequenceTime(14))
 	f.waitingForRelease(t)
 	f.report(t, entity, sequenceTime(15), "true")
-	f.tick(t, sequenceTime(25), 0, false)
+	f.tick(t, sequenceTime(25), 0, 0)
 	f.waitingForRelease(t)
 	f.report(t, entity, sequenceTime(26), "false")
 	f.status(t, 1, nil, nil)

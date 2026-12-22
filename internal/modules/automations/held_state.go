@@ -6,12 +6,6 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-// HeldStateCandidate carries prepared Conditions only for an unexpired final stage.
-type HeldStateCandidate struct {
-	FinalStage bool
-	Conditions *Condition
-}
-
 // HeldStateDuration converts a validated held-state duration without allowing
 // an integer overflow in [time.Duration]'s nanosecond representation.
 func HeldStateDuration(seconds int64) (time.Duration, error) {

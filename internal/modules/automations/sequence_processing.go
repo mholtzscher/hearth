@@ -4,12 +4,10 @@ import (
 	"context"
 	"errors"
 	"time"
-
-	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-// ProcessDueHeldStates processes due sequence stages and starts committed Run workers.
-func (service *Service) ProcessDueHeldStates(ctx context.Context, at time.Time, limit int) (int, error) {
+// ProcessDueSequences processes due sequence stages and starts committed Run workers.
+func (service *Service) ProcessDueSequences(ctx context.Context, at time.Time, limit int) (int, error) {
 	reservation, admitted := service.admission.TryAcquire()
 	if !admitted {
 		return 0, ErrAdmissionUnavailable
@@ -20,7 +18,7 @@ func (service *Service) ProcessDueHeldStates(ctx context.Context, at time.Time, 
 	}
 
 	deadline := time.Now().Add(AdmissionTimeout)
-	result, processed, err := service.processDueHeldStateBatch(ctx, at, limit, deadline)
+	result, processed, err := service.processDueSequenceBatch(ctx, at, limit, deadline)
 	if err != nil {
 		return 0, err
 	}
@@ -38,7 +36,7 @@ func (service *Service) ProcessDueHeldStates(ctx context.Context, at time.Time, 
 	return processed, nil
 }
 
-func (service *Service) processDueHeldStateBatch(
+func (service *Service) processDueSequenceBatch(
 	ctx context.Context,
 	at time.Time,
 	limit int,
@@ -46,12 +44,12 @@ func (service *Service) processDueHeldStateBatch(
 ) (AdmissionResult, int, error) {
 	for {
 		admissionContext, cancel := context.WithDeadline(ctx, deadline)
-		candidates, err := service.repository.ListDueHeldStates(admissionContext, at, limit)
+		roots, err := service.repository.ListDueSequenceConditions(admissionContext, at, limit)
 		if err != nil {
 			cancel()
 			return AdmissionResult{}, 0, err
 		}
-		required, err := dueConditionEntityIDs(candidates)
+		required, err := requiredPreparedConditionEntityIDs(roots...)
 		if err != nil {
 			cancel()
 			return AdmissionResult{}, 0, err
@@ -64,7 +62,7 @@ func (service *Service) processDueHeldStateBatch(
 				return AdmissionResult{}, 0, err
 			}
 		}
-		result, processed, err := service.repository.AdmitDueHeldStates(
+		result, processed, err := service.repository.AdmitDueSequences(
 			admissionContext, snapshot, at, service.dependencies.Now(), limit,
 		)
 		cancel()
@@ -79,14 +77,4 @@ func (service *Service) processDueHeldStateBatch(
 		}
 		return result, processed, nil
 	}
-}
-
-func dueConditionEntityIDs(candidates []HeldStateCandidate) ([]devices.EntityID, error) {
-	var roots []Condition
-	for _, candidate := range candidates {
-		if candidate.Conditions != nil {
-			roots = append(roots, *candidate.Conditions)
-		}
-	}
-	return requiredPreparedConditionEntityIDs(roots...)
 }

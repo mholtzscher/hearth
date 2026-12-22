@@ -22,7 +22,7 @@ func TestSingleStageRestartAndRearmingRespectReceiveOrder(t *testing.T) {
 	f.status(t, 1, new(sequenceTime(11)), nil)
 
 	f.reopen(t, sequenceTime(12))
-	f.tick(t, sequenceTime(12), 0, false)
+	f.tick(t, sequenceTime(12), 0, 0)
 	unchanged := f.seed(t, entity, sequenceTime(13), "true")
 	unchanged.Disposition = devices.DispositionUnchanged
 	f.deliver(t, unchanged, sequenceTime(13))
@@ -31,7 +31,7 @@ func TestSingleStageRestartAndRearmingRespectReceiveOrder(t *testing.T) {
 	// State already reflects both reports when the decision commits.
 	off := f.seed(t, entity, sequenceTime(14), "false")
 	on := f.seed(t, entity, sequenceTime(15), "true")
-	result := f.tick(t, sequenceTime(23), 1, true)
+	result := f.tick(t, sequenceTime(23), 1, 1)
 	if len(result.StartedRuns) != 1 {
 		t.Fatalf("single-stage admission: %+v", result.Outcome)
 	}
@@ -41,7 +41,7 @@ func TestSingleStageRestartAndRearmingRespectReceiveOrder(t *testing.T) {
 	f.deliver(t, on, sequenceTime(26))
 	assertSingleStageCursor(t, f, 5, true)
 	f.report(t, entity, sequenceTime(27), "true")
-	f.tick(t, sequenceTime(37), 0, false)
+	f.tick(t, sequenceTime(37), 0, 0)
 	f.report(t, entity, sequenceTime(38), "false")
 	assertSingleStageCursor(t, f, 7, false)
 	f.report(t, entity, sequenceTime(39), "true")
@@ -54,7 +54,7 @@ func TestSingleStageCurrentNonmatchAdvancesCursorWithoutDecision(t *testing.T) {
 	f := newSequenceFixture(t, singleStageTrigger(entity), nil)
 	f.report(t, entity, sequenceTime(0), "true")
 	f.seed(t, entity, sequenceTime(1), "false")
-	result := f.tick(t, sequenceTime(10), 1, true)
+	result := f.tick(t, sequenceTime(10), 1, 0)
 	if len(result.StartedRuns) != 0 || len(result.Skips) != 0 {
 		t.Fatalf("nonmatching State: %+v", result)
 	}
@@ -87,13 +87,15 @@ func TestSingleStageEvaluatesFreshSnapshotWithoutMovingDueCutoff(t *testing.T) {
 	f.now = evaluated
 	snapshot := stateSnapshotWith(presentStateEntry(t, guard, "true", evaluated))
 	ctx := t.Context()
-	result, count, err := f.repo.AdmitDueHeldStates(ctx, snapshot, sequenceTime(9), evaluated, 1)
-	if err != nil || count != 0 || len(result.StartedRuns) != 0 || len(result.Skips) != 0 {
+	result, count, err := f.repo.AdmitDueSequences(ctx, snapshot, sequenceTime(9), evaluated, 1)
+	if err != nil || count != 0 || result.Outcome.MatchedAutomations != 0 ||
+		len(result.StartedRuns) != 0 || len(result.Skips) != 0 {
 		t.Fatalf("early cutoff: %d, %+v, %v", count, result.Outcome, err)
 	}
 	f.status(t, 1, &due, nil)
-	result, count, err = f.repo.AdmitDueHeldStates(ctx, snapshot, due, evaluated, 1)
-	if err != nil || count != 1 || len(result.StartedRuns) != 1 || len(result.Skips) != 0 {
+	result, count, err = f.repo.AdmitDueSequences(ctx, snapshot, due, evaluated, 1)
+	if err != nil || count != 1 || result.Outcome.MatchedAutomations != 1 ||
+		len(result.StartedRuns) != 1 || len(result.Skips) != 0 {
 		t.Fatalf("fresh snapshot: %d, %+v, %v", count, result.Outcome, err)
 	}
 	run := result.StartedRuns[0]
