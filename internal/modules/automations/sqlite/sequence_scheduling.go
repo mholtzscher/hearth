@@ -22,11 +22,11 @@ func (repo *AutomationRepository) ListDueSequenceConditions(
 		return nil, fmt.Errorf("%w: positive limit is required", automations.ErrInvalidAutomation)
 	}
 	if at.IsZero() {
-		return nil, errors.New("automation held-state due time is required")
+		return nil, errors.New("automation sequence due time is required")
 	}
 	var roots []automations.Condition
 	err := repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
-		rows, err := queries.ListDueHeldStateCandidates(ctx, dbsqlc.ListDueHeldStateCandidatesParams{
+		rows, err := queries.ListDueSequences(ctx, dbsqlc.ListDueSequencesParams{
 			DueAt: sql.NullString{String: encodeAutomationTimestamp(at), Valid: true}, Limit: int64(limit),
 		})
 		if err != nil {
@@ -64,13 +64,13 @@ func (repo *AutomationRepository) AdmitDueSequences(
 	}
 	if dueCutoff.IsZero() || evaluatedAt.IsZero() {
 		return automations.AdmissionResult{}, 0, errors.New(
-			"automation held-state due and evaluation times are required",
+			"automation sequence due and evaluation times are required",
 		)
 	}
 	var result automations.AdmissionResult
 	processed := 0
 	err := repo.transaction(ctx, func(queries *dbsqlc.Queries, _ *runCollector) error {
-		rows, queryErr := queries.ListDueHeldStateCandidates(ctx, dbsqlc.ListDueHeldStateCandidatesParams{
+		rows, queryErr := queries.ListDueSequences(ctx, dbsqlc.ListDueSequencesParams{
 			DueAt: sql.NullString{String: encodeAutomationTimestamp(dueCutoff), Valid: true}, Limit: int64(limit),
 		})
 		if queryErr != nil {

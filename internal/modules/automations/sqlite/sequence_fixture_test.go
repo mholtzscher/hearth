@@ -83,8 +83,8 @@ func (f *sequenceFixture) seed(
 ) automations.ObservationFact {
 	t.Helper()
 	f.order++
-	fact, order := heldObservationFact(t, entity, at, value, f.order)
-	seedHeldStateEntity(t, f.db, entity, fact, order)
+	fact, order := sequenceObservationFact(t, entity, at, value, f.order)
+	seedSequenceEntity(t, f.db, entity, fact, order)
 	return fact
 }
 

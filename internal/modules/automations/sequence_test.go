@@ -162,7 +162,7 @@ func TestSingleStageSequenceRejectsWindowAndDeadline(t *testing.T) {
 	}
 }
 
-func TestSequenceStageReportsFirstHeldStateFailure(t *testing.T) {
+func TestSequenceStageReportsFirstValidationFailure(t *testing.T) {
 	t.Parallel()
 	definition := sequenceDefinition(t, 2)
 	body := definition.Triggers[0].Body.(automations.SequenceTrigger)
@@ -176,7 +176,7 @@ func TestSequenceStageReportsFirstHeldStateFailure(t *testing.T) {
 		{automations.SequenceStage{EntityID: entity}, "comparisons", "sequence stage needs 1 to 8 comparisons"},
 		{automations.SequenceStage{
 			EntityID: entity, Comparisons: []automations.ObservationComparison{{}},
-		}, "for_seconds", "held state duration must be between 1 and 2592000 seconds"},
+		}, "for_seconds", "sequence duration must be between 1 and 2592000 seconds"},
 	} {
 		body.Stages[1] = test.stage
 		_, err := automations.NormalizeDefinition(definition)
@@ -285,12 +285,13 @@ func TestSequenceCauseRequiresOrderedConfirmationsBeforeDeadline(t *testing.T) {
 func TestSingleStageDefinitionRoundTripAndStrictValidation(t *testing.T) {
 	t.Parallel()
 	entity := newEntityID(t)
-	raw := json.RawMessage(
-		`{"name":"Held light","enabled":true,"triggers":[{"id":"held","kind":"sequence","stages":[{"entity_id":"` +
-			string(entity) + `","comparisons":[{"value_pointer":"/active","operator":"eq","operand":true}],` +
-			`"for_seconds":60}]}],"steps":[{"kind":"command", "id":"step","entity_id":"` +
-			string(entity) + `","operation":"set","parameters":{}}]}`,
-	)
+	raw := json.RawMessage(fmt.Sprintf(
+		`{"name":"Light sequence","enabled":true,"triggers":[{"id":"sequence","kind":"sequence",`+
+			`"stages":[{"entity_id":%[1]q,"comparisons":[{"value_pointer":"/active","operator":"eq","operand":true}],`+
+			`"for_seconds":60}]}],"steps":[{"kind":"command", "id":"step","entity_id":%[1]q,`+
+			`"operation":"set","parameters":{}}]}`,
+		entity,
+	))
 	definition, err := automations.DecodeDefinition(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -310,7 +311,7 @@ func TestSingleStageDefinitionRoundTripAndStrictValidation(t *testing.T) {
 		comparison := got.Comparisons[0]
 		if comparison.Pointer != "/active" || comparison.Operator != automations.ComparisonEqual ||
 			string(comparison.Operand) != "true" {
-			t.Fatalf("held comparison = %#v", comparison)
+			t.Fatalf("stage comparison = %#v", comparison)
 		}
 	}
 	checkTrigger(definition.Triggers[0])
@@ -385,7 +386,7 @@ func TestSequenceStageMatchAndImmediateAdmissionAreDistinct(t *testing.T) {
 	}
 	definition := automations.Definition{
 		Triggers: []automations.Trigger{
-			{ID: "held", Body: automations.SequenceTrigger{Stages: []automations.SequenceStage{stage}}},
+			{ID: "sequence", Body: automations.SequenceTrigger{Stages: []automations.SequenceStage{stage}}},
 		},
 	}
 	fact := automations.ObservationFact{

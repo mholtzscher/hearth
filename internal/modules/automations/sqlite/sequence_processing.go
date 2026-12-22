@@ -28,14 +28,14 @@ func updateSequenceFacts(
 	if len(sequences) == 0 {
 		return nil
 	}
-	observation := dbsqlc.GetHeldStateObservationReceiveOrderParams{
+	observation := dbsqlc.GetObservationReceiveOrderParams{
 		ObservationID: string(fact.ObservationID),
 	}
-	receiveOrder, err := queries.GetHeldStateObservationReceiveOrder(ctx, observation)
+	receiveOrder, err := queries.GetObservationReceiveOrder(ctx, observation)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			// Observation history may be pruned before a delayed Fact is delivered.
-			// Without its receive order it cannot safely advance a hold cursor;
+			// Without its receive order it cannot safely advance a sequence cursor;
 			// leave immediate Fact admission independent of history retention.
 			return nil
 		}
@@ -51,7 +51,7 @@ func updateSequenceFacts(
 
 // The candidate, current revision and progress are read in the same transaction.
 func dueSequence(
-	ctx context.Context, queries *dbsqlc.Queries, candidate dbsqlc.ListDueHeldStateCandidatesRow,
+	ctx context.Context, queries *dbsqlc.Queries, candidate dbsqlc.ListDueSequencesRow,
 ) (automations.Record, sequenceProgress, error) {
 	head, err := queries.GetAutomation(ctx, dbsqlc.GetAutomationParams{ID: candidate.AutomationID})
 	if err != nil {
@@ -72,7 +72,7 @@ func dueSequence(
 }
 
 func (repo *AutomationRepository) advanceSequence(
-	ctx context.Context, queries *dbsqlc.Queries, candidate dbsqlc.ListDueHeldStateCandidatesRow,
+	ctx context.Context, queries *dbsqlc.Queries, candidate dbsqlc.ListDueSequencesRow,
 	snapshot devices.EntityStateSnapshot, at time.Time, result *automations.AdmissionResult,
 ) error {
 	record, p, err := dueSequence(ctx, queries, candidate)
@@ -85,7 +85,7 @@ func (repo *AutomationRepository) advanceSequence(
 	if p.due == nil || at.Before(*p.due) {
 		return nil
 	}
-	state, err := queries.GetHeldStateEntityState(ctx, dbsqlc.GetHeldStateEntityStateParams{
+	state, err := queries.GetSequenceEntityState(ctx, dbsqlc.GetSequenceEntityStateParams{
 		EntityID: string(p.stage().EntityID),
 	})
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {

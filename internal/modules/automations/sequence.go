@@ -8,13 +8,13 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-// SequenceTrigger requires ordered holds, optionally bounded from the first confirmation.
+// SequenceTrigger requires stages to be confirmed in order, optionally bounded from the first confirmation.
 type SequenceTrigger struct {
 	Stages        []SequenceStage
 	WithinSeconds *int64
 }
 
-// StageEvidence records one confirmed hold in definition order.
+// StageEvidence records one confirmed stage in definition order.
 type StageEvidence struct {
 	StartedAt, DueAt, ConfirmedAt time.Time
 }
@@ -109,7 +109,7 @@ func validateSequenceStageFields(stage SequenceStage) (string, error) {
 // an integer overflow in [time.Duration]'s nanosecond representation.
 func SequenceDuration(seconds int64) (time.Duration, error) {
 	if seconds < 1 || seconds > 2_592_000 {
-		return 0, invalid("held state duration must be between 1 and 2592000 seconds")
+		return 0, invalid("sequence duration must be between 1 and 2592000 seconds")
 	}
 	return time.Duration(seconds) * time.Second, nil
 }

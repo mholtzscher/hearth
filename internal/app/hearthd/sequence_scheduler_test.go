@@ -101,8 +101,9 @@ func TestSequenceSchedulerFailureStopsAdmissionAndTerminates(t *testing.T) {
 		stopped: make(chan struct{}),
 	}
 	processor.results <- sequenceProcessResult{err: wantErr}
+	var logs bytes.Buffer
 	worker := startSequenceScheduling(
-		context.Background(), slog.New(slog.DiscardHandler), processor, time.Now,
+		context.Background(), slog.New(slog.NewJSONHandler(&logs, nil)), processor, time.Now,
 		func() (<-chan time.Time, func()) { return ticks, func() {} },
 	)
 	select {
@@ -112,6 +113,14 @@ func TestSequenceSchedulerFailureStopsAdmissionAndTerminates(t *testing.T) {
 	}
 	if err := worker.Wait(context.Background()); !errors.Is(err, wantErr) {
 		t.Fatalf("worker Wait() error = %v, want %v", err, wantErr)
+	}
+	var entry map[string]any
+	if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+		t.Fatalf("decode log line %q: %v", &logs, err)
+	}
+	if entry["level"] != "ERROR" || entry["event"] != "core.sequence_scheduler_failed" ||
+		entry["error_code"] != "sequence_scheduler_failed" {
+		t.Fatalf("log entry = %v", entry)
 	}
 }
 
@@ -264,7 +273,7 @@ func TestSequenceSchedulerSustainedBudgetExpiriesFailTheStageNamingTheDeadline(t
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("worker Wait() error = %v, want it to wrap context.DeadlineExceeded", err)
 	}
-	for _, want := range []string{"held-state scheduler", "admission deadline", sequenceAdmissionDeadlineGrace.String()} {
+	for _, want := range []string{"sequence scheduler", "admission deadline", sequenceAdmissionDeadlineGrace.String()} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("worker Wait() error = %q, want it to contain %q", err, want)
 		}
@@ -303,8 +312,8 @@ func TestSequenceSchedulerOneBudgetExpiryIsLoggedAndProcessesTheNextTick(t *test
 	if err := json.Unmarshal(bytes.SplitN(harness.logs.Bytes(), []byte("\n"), 2)[0], &entry); err != nil {
 		t.Fatalf("decode log line %q: %v", harness.logs, err)
 	}
-	if entry["level"] != "WARN" || entry["event"] != "core.held_state_scheduler_deadline_missed" ||
-		entry["error_code"] != "held_state_scheduler_deadline_missed" {
+	if entry["level"] != "WARN" || entry["event"] != "core.sequence_scheduler_deadline_missed" ||
+		entry["error_code"] != "sequence_scheduler_deadline_missed" {
 		t.Fatalf("log entry = %v", entry)
 	}
 }

@@ -22,7 +22,7 @@ func singleStageTrigger(entity devices.EntityID) automations.SequenceTrigger {
 	}}}
 }
 
-func heldObservationFact(
+func sequenceObservationFact(
 	t *testing.T,
 	entityID devices.EntityID,
 	emittedAt time.Time,
@@ -44,7 +44,7 @@ func heldObservationFact(
 	}, receiveOrder
 }
 
-func seedHeldStateEntity(
+func seedSequenceEntity(
 	t *testing.T,
 	database *sql.DB,
 	entityID devices.EntityID,

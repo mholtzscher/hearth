@@ -47,11 +47,11 @@ SET revision = revision + 1,
     updated_at = ?
 WHERE id = ? AND revision = ?;
 
--- name: GetHeldStateObservationReceiveOrder :one
+-- name: GetObservationReceiveOrder :one
 SELECT receive_order FROM observations WHERE observation_id = ?;
 
 -- A timer and its deadline compete for one slot. Expiry wins ties.
--- name: ListDueHeldStateCandidates :many
+-- name: ListDueSequences :many
 SELECT s.automation_id, s.revision, s.trigger_id, s.due_at
 FROM automation_sequences AS s
 WHERE s.due_at <= sqlc.narg(due_at) AND (s.deadline IS NULL OR s.due_at < s.deadline)
@@ -95,7 +95,7 @@ UPDATE automation_sequences SET activated_at = deadline, completed_json = '[]',
     started_at = NULL, due_at = NULL, deadline = NULL, last_receive_order = NULL
 WHERE deadline <= CAST(sqlc.arg(at_time) AS TEXT);
 
--- name: GetHeldStateEntityState :one
+-- name: GetSequenceEntityState :one
 SELECT value_json, receive_order FROM entity_states WHERE entity_id = ?;
 
 -- name: DeleteAutomation :execrows

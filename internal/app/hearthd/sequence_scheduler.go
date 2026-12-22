@@ -105,13 +105,13 @@ func (scheduler *sequenceScheduler) retryAfterDeadline(ctx context.Context, err 
 	}
 	if at.Sub(scheduler.deadlineMissedSince) >= sequenceAdmissionDeadlineGrace {
 		return scheduler.fail(ctx, fmt.Errorf(
-			"held-state scheduler missed its admission deadline for %s: %w",
+			"sequence scheduler missed its admission deadline for %s: %w",
 			sequenceAdmissionDeadlineGrace, err,
 		))
 	}
-	scheduler.logger.WarnContext(ctx, "held-state scheduler tick missed its admission deadline; retrying",
-		slog.String("event", "core.held_state_scheduler_deadline_missed"),
-		slog.String("error_code", "held_state_scheduler_deadline_missed"),
+	scheduler.logger.WarnContext(ctx, "sequence scheduler tick missed its admission deadline; retrying",
+		slog.String("event", "core.sequence_scheduler_deadline_missed"),
+		slog.String("error_code", "sequence_scheduler_deadline_missed"),
 	)
 	return nil
 }
@@ -133,9 +133,9 @@ func (scheduler *sequenceScheduler) processDueBatches(ctx context.Context) error
 
 func (scheduler *sequenceScheduler) fail(ctx context.Context, err error) error {
 	scheduler.processor.StopAdmission()
-	scheduler.logger.ErrorContext(ctx, "held-state scheduler failed",
-		slog.String("event", "core.held_state_scheduler_failed"),
-		slog.String("error_code", "held_state_scheduler_failed"),
+	scheduler.logger.ErrorContext(ctx, "sequence scheduler failed",
+		slog.String("event", "core.sequence_scheduler_failed"),
+		slog.String("error_code", "sequence_scheduler_failed"),
 	)
 	return err
 }

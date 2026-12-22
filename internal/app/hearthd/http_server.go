@@ -59,9 +59,9 @@ func serveHTTP(
 	case <-shutdown.sequenceWorker.Closed():
 		workerErr := shutdown.sequenceWorker.Wait(context.Background())
 		if workerErr == nil {
-			workerErr = errors.New("held-state scheduler stopped unexpectedly")
+			workerErr = errors.New("sequence scheduler stopped unexpectedly")
 		}
-		return failStage("held_state_scheduler", workerErr)
+		return failStage("sequence_scheduler", workerErr)
 	case <-shutdown.scheduleWorker.Closed():
 		select {
 		case <-ctx.Done():

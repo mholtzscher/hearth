@@ -677,13 +677,13 @@ func TestScheduleFactSequenceAndManualAdmissionConcurrency(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := at.Add(50 * time.Second)
-	report, order := heldObservationFact(t, sensor, started, `true`, 1)
-	seedHeldStateEntity(t, database, sensor, report, order)
+	report, order := sequenceObservationFact(t, sensor, started, `true`, 1)
+	seedSequenceEntity(t, database, sensor, report, order)
 	if _, err = repository.AdmitDeviceFact(ctx, report, stateSnapshotWith(), started, at); err != nil {
 		t.Fatal(err)
 	}
-	fact, receiveOrder := heldObservationFact(t, entityID, at.Add(time.Minute), `true`, 2)
-	seedHeldStateEntity(t, database, entityID, fact, receiveOrder)
+	fact, receiveOrder := sequenceObservationFact(t, entityID, at.Add(time.Minute), `true`, 2)
+	seedSequenceEntity(t, database, entityID, fact, receiveOrder)
 	// Core's single-connection database policy is shared by all admission sources.
 	manualRepo := scheduleRepo(database, &at)
 	start := make(chan struct{})

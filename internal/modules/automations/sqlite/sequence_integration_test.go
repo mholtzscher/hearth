@@ -97,7 +97,7 @@ func TestSequenceOnlyFreshActiveReportsStartTimers(t *testing.T) {
 	stale := f.seed(t, b, sequenceTime(17), "false")
 	f.deliver(t, stale, sequenceTime(48))
 	f.deliver(t, old, sequenceTime(49))
-	pruned, _ := heldObservationFact(t, b, sequenceTime(50), "false", 99)
+	pruned, _ := sequenceObservationFact(t, b, sequenceTime(50), "false", 99)
 	f.deliver(t, pruned, pruned.EmittedAt)
 	f.status(t, 2, nil, nil)
 	fact := f.seed(t, b, sequenceTime(60), "false")

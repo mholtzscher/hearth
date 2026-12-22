@@ -70,7 +70,7 @@ func (s *cacheStore) QueryContext(_ context.Context, query string, _ []driver.Na
 		return &cacheRows{}, nil
 	case strings.Contains(query, "GetAutomation"):
 		return &cacheRows{values: s.rows[:1]}, nil
-	case strings.Contains(query, "GetHeldStateObservationReceiveOrder"):
+	case strings.Contains(query, "GetObservationReceiveOrder"):
 		return &cacheRows{values: [][]driver.Value{{int64(1)}}}, nil
 	case strings.Contains(query, "CountFactReceipts"), strings.Contains(query, "CountRunningRuns"):
 		return &cacheRows{values: [][]driver.Value{{int64(0)}}}, nil

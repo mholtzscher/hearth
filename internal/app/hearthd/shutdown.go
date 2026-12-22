@@ -98,7 +98,7 @@ func (shutdown *coreShutdown) run() error {
 		fail("stop_automation_schedule", shutdown.scheduleWorker.Stop(context.Background()))
 	}
 	if shutdown.sequenceWorker != nil {
-		fail("stop_held_state_scheduler", shutdown.sequenceWorker.Stop(context.Background()))
+		fail("stop_sequence_scheduler", shutdown.sequenceWorker.Stop(context.Background()))
 	}
 	if shutdown.automationConsumers != nil {
 		shutdown.automationConsumers.close()

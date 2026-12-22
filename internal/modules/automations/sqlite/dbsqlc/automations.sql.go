@@ -431,41 +431,6 @@ func (q *Queries) GetDefinitionRevision(ctx context.Context, arg GetDefinitionRe
 	return definition_json, err
 }
 
-const getHeldStateEntityState = `-- name: GetHeldStateEntityState :one
-SELECT value_json, receive_order FROM entity_states WHERE entity_id = ?
-`
-
-type GetHeldStateEntityStateParams struct {
-	EntityID string
-}
-
-type GetHeldStateEntityStateRow struct {
-	ValueJson    string
-	ReceiveOrder int64
-}
-
-func (q *Queries) GetHeldStateEntityState(ctx context.Context, arg GetHeldStateEntityStateParams) (GetHeldStateEntityStateRow, error) {
-	row := q.db.QueryRowContext(ctx, getHeldStateEntityState, arg.EntityID)
-	var i GetHeldStateEntityStateRow
-	err := row.Scan(&i.ValueJson, &i.ReceiveOrder)
-	return i, err
-}
-
-const getHeldStateObservationReceiveOrder = `-- name: GetHeldStateObservationReceiveOrder :one
-SELECT receive_order FROM observations WHERE observation_id = ?
-`
-
-type GetHeldStateObservationReceiveOrderParams struct {
-	ObservationID string
-}
-
-func (q *Queries) GetHeldStateObservationReceiveOrder(ctx context.Context, arg GetHeldStateObservationReceiveOrderParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, getHeldStateObservationReceiveOrder, arg.ObservationID)
-	var receive_order int64
-	err := row.Scan(&receive_order)
-	return receive_order, err
-}
-
 const getHistoryEntry = `-- name: GetHistoryEntry :one
 SELECT id, automation_id, automation_name, kind, revision, recorded_at, fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id, fact_value_json, fact_emitted_at, fact_previous_value_json, definition_revision, run_source, run_status, run_failure_code, run_started_at, run_completed_at, run_matched_trigger_ids_json, skip_matched_triggers_json, skip_reason, skip_source, condition_decision_json, condition_mode, condition_bypassed, condition_result, data_evidence, value_initialization_json, parent_automation_id, parent_run_id, parent_step_id, sequence_evidence_json FROM automation_history
 WHERE automation_id = ? AND id = ?
@@ -518,6 +483,21 @@ func (q *Queries) GetHistoryEntry(ctx context.Context, arg GetHistoryEntryParams
 	return i, err
 }
 
+const getObservationReceiveOrder = `-- name: GetObservationReceiveOrder :one
+SELECT receive_order FROM observations WHERE observation_id = ?
+`
+
+type GetObservationReceiveOrderParams struct {
+	ObservationID string
+}
+
+func (q *Queries) GetObservationReceiveOrder(ctx context.Context, arg GetObservationReceiveOrderParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getObservationReceiveOrder, arg.ObservationID)
+	var receive_order int64
+	err := row.Scan(&receive_order)
+	return receive_order, err
+}
+
 const getScheduleWatermark = `-- name: GetScheduleWatermark :one
 
 SELECT highwater_at FROM automation_schedule_watermarks WHERE id = 'global'
@@ -529,6 +509,26 @@ func (q *Queries) GetScheduleWatermark(ctx context.Context) (string, error) {
 	var highwater_at string
 	err := row.Scan(&highwater_at)
 	return highwater_at, err
+}
+
+const getSequenceEntityState = `-- name: GetSequenceEntityState :one
+SELECT value_json, receive_order FROM entity_states WHERE entity_id = ?
+`
+
+type GetSequenceEntityStateParams struct {
+	EntityID string
+}
+
+type GetSequenceEntityStateRow struct {
+	ValueJson    string
+	ReceiveOrder int64
+}
+
+func (q *Queries) GetSequenceEntityState(ctx context.Context, arg GetSequenceEntityStateParams) (GetSequenceEntityStateRow, error) {
+	row := q.db.QueryRowContext(ctx, getSequenceEntityState, arg.EntityID)
+	var i GetSequenceEntityStateRow
+	err := row.Scan(&i.ValueJson, &i.ReceiveOrder)
+	return i, err
 }
 
 const interruptRuns = `-- name: InterruptRuns :many
@@ -719,7 +719,7 @@ func (q *Queries) ListAutomationsFirstPage(ctx context.Context, arg ListAutomati
 	return items, nil
 }
 
-const listDueHeldStateCandidates = `-- name: ListDueHeldStateCandidates :many
+const listDueSequences = `-- name: ListDueSequences :many
 SELECT s.automation_id, s.revision, s.trigger_id, s.due_at
 FROM automation_sequences AS s
 WHERE s.due_at <= ?2 AND (s.deadline IS NULL OR s.due_at < s.deadline)
@@ -730,12 +730,12 @@ WHERE s.deadline <= ?2 AND (s.due_at IS NULL OR s.deadline <= s.due_at)
 ORDER BY s.due_at, s.automation_id, s.trigger_id, s.revision LIMIT ?1
 `
 
-type ListDueHeldStateCandidatesParams struct {
+type ListDueSequencesParams struct {
 	Limit int64
 	DueAt sql.NullString
 }
 
-type ListDueHeldStateCandidatesRow struct {
+type ListDueSequencesRow struct {
 	AutomationID string
 	Revision     int64
 	TriggerID    string
@@ -743,15 +743,15 @@ type ListDueHeldStateCandidatesRow struct {
 }
 
 // A timer and its deadline compete for one slot. Expiry wins ties.
-func (q *Queries) ListDueHeldStateCandidates(ctx context.Context, arg ListDueHeldStateCandidatesParams) ([]ListDueHeldStateCandidatesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listDueHeldStateCandidates, arg.Limit, arg.DueAt)
+func (q *Queries) ListDueSequences(ctx context.Context, arg ListDueSequencesParams) ([]ListDueSequencesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listDueSequences, arg.Limit, arg.DueAt)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListDueHeldStateCandidatesRow
+	var items []ListDueSequencesRow
 	for rows.Next() {
-		var i ListDueHeldStateCandidatesRow
+		var i ListDueSequencesRow
 		if err := rows.Scan(
 			&i.AutomationID,
 			&i.Revision,

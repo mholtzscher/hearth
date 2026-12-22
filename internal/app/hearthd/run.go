@@ -147,7 +147,7 @@ func runWithOptions(
 		database, automations.Dependencies{}, automations.NewRunCompleted(automationsLogger),
 	)
 	if err := automationRepository.ResetPendingSequences(ctx, startupTime); err != nil {
-		return failStage("reset_held_states", fmt.Errorf("reset pending held states: %w", err))
+		return failStage("reset_sequences", fmt.Errorf("reset pending sequences: %w", err))
 	}
 	if err := automationRepository.InterruptActiveRuns(
 		ctx, startupTime, automations.FailureCoreRestarted,

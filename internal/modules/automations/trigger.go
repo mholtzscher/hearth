@@ -17,7 +17,7 @@ const (
 	TriggerKindObservation TriggerKind = "observation"
 	// TriggerKindEntityEvent matches one accepted Entity Event Fact.
 	TriggerKindEntityEvent TriggerKind = "entity_event"
-	// TriggerKindSequence completes an ordered series of held States.
+	// TriggerKindSequence completes when all stages are confirmed in order.
 	TriggerKindSequence TriggerKind = "sequence"
 	// TriggerKindCron matches a household-local minute, hour, and weekday rule.
 	TriggerKindCron TriggerKind = "cron"
