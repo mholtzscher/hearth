@@ -41,8 +41,7 @@ func (repo *AutomationRepository) advanceSequence(
 	if err != nil {
 		return err
 	}
-	if p.expired(at) {
-		p.reset(at)
+	if p.resetIfExpired(at) {
 		return p.save(ctx, queries)
 	}
 	if p.due == nil || at.Before(*p.due) {
@@ -84,10 +83,13 @@ func (repo *AutomationRepository) advanceSequence(
 	cause := automations.SequenceCause{Evidence: automations.SequenceEvidence{
 		TriggerID: id, Stages: p.completed, Deadline: p.deadline,
 	}}
-	if err = repo.persistDueHeldStateOutcome(ctx, queries, record, id, cause, snapshot, at, result); err != nil {
+	if err = repo.persistSequenceOutcome(ctx, queries, record, cause, snapshot, at, result); err != nil {
 		return err
 	}
+	// State may already include reports whose Facts are still in transit.
+	cursor := max(p.cursor, state.ReceiveOrder)
 	p.reset(at)
+	p.rearming, p.cursor = true, cursor
 	return p.save(ctx, queries)
 }
 

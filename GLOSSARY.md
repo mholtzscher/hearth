@@ -188,8 +188,7 @@ definition. The dashboard applies the changes together as one undoable edit to
 the current matching draft. Only the person's explicit Save persists the definition.
 
 **Trigger**: An identified reason for automatic Automation admission: a matching
-Device Fact, a completed hold, a completed sequence of holds or a scheduled
-occurrence.
+Device Fact, a completed sequence or a scheduled occurrence.
 Manual invocation does not have a Trigger. The Entity Operation named `trigger`
 is separate.
 
@@ -214,16 +213,10 @@ Entity and event name.
 Entity, disposition and configured value comparisons, optionally including
 preceding State. An `unchanged` Observation can match.
 
-**Held-State Trigger**: A Trigger requesting one admission decision when accepted
-State satisfies a predicate for a duration. It tracks a **Hold**, not a queued
-Run. Facts can lag, restart resets pending holds, and an admission decision
-consumes a hold even when it produces a Skip. See
-[Held-State Triggers](docs/reference/automation-conditions.md#held-state-triggers) for the hold and
-re-arming rules.
-
 **Sequence Trigger**: A Trigger requesting one admission decision after Hearth
-confirms two to eight held-State stages in order. Only the sequence has a
-Trigger ID. See [Sequence Triggers](docs/reference/automation-conditions.md#sequence-triggers).
+confirms one to eight timed State predicates in order. After a Run or Skip,
+a later accepted report must stop matching the final stage before the Trigger
+can start again. See [Sequence Triggers](docs/reference/automation-conditions.md#sequence-triggers).
 
 **Scheduled Trigger**: A Trigger requesting automatic admission for an eligible
 household-local clock occurrence. A **Cron Trigger** matches minute, hour and

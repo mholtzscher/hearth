@@ -5,7 +5,6 @@ package sqlite_test
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -324,7 +323,7 @@ func TestScheduleGroupedAdmissionAndConditionSkips(t *testing.T) {
 	}
 	skip := skipEntry(historyEntry(t, repository, record.ID, string(busy.Skips[0].SkipID)))
 	if skip.ConditionDecision.DecisionMode() != automations.ConditionDecisionNotEvaluated ||
-		causeFact(skip.Cause) != nil || heldEvidence(skip.Cause) != nil || len(skip.MatchedTriggers) != 2 {
+		causeFact(skip.Cause) != nil || sequenceEvidence(skip.Cause) != nil || len(skip.MatchedTriggers) != 2 {
 		t.Fatalf("Skip = %#v", skip)
 	}
 	if err = finishStorageCommandRun(t, repository, *run, at); err != nil {
@@ -357,7 +356,7 @@ func TestScheduleGroupedAdmissionAndConditionSkips(t *testing.T) {
 		if automations.CauseSource(entry.Cause) != automations.RunSourceSchedule ||
 			entry.ConditionDecision.DecisionMode() != automations.ConditionDecisionEvaluated ||
 			causeFact(entry.Cause) != nil ||
-			heldEvidence(entry.Cause) != nil {
+			sequenceEvidence(entry.Cause) != nil {
 			t.Fatalf("condition Skip = %#v", entry)
 		}
 	}
@@ -376,7 +375,7 @@ func assertGroupedScheduleHistory(t *testing.T, repository *automationssqlite.Au
 	t.Helper()
 	run := runEntry(historyEntry(t, repository, automationID, string(runID)))
 	if automations.CauseSource(run.Cause) != automations.RunSourceSchedule ||
-		causeFact(run.Cause) != nil || heldEvidence(run.Cause) != nil ||
+		causeFact(run.Cause) != nil || sequenceEvidence(run.Cause) != nil ||
 		!slices.Equal(run.MatchedTriggerIDs, []automations.TriggerID{"a", "b"}) ||
 		!run.StartedAt.Equal(at) ||
 		len(run.Executions) != 0 || len(automations.CommandLeaves(run.Snapshot.Steps)) != 1 {
@@ -384,7 +383,7 @@ func assertGroupedScheduleHistory(t *testing.T, repository *automationssqlite.Au
 	}
 	summary := firstHistorySummary(t, repository, automationID)
 	if automations.CauseSource(summary.Cause) != automations.RunSourceSchedule || causeFact(summary.Cause) != nil ||
-		heldEvidence(summary.Cause) != nil {
+		sequenceEvidence(summary.Cause) != nil {
 		t.Fatalf("summary = %#v", summary)
 	}
 	return run
@@ -654,27 +653,21 @@ func TestScheduleCurrentDefinitionRequiresSnapshotCoverage(t *testing.T) {
 }
 
 // A9: all four admission sources serialize through Core's SQLite connection policy.
-func TestScheduleFactHeldAndManualAdmissionConcurrency(t *testing.T) {
+func TestScheduleFactSequenceAndManualAdmissionConcurrency(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "hearth.db")
 	database := dbtest.OpenMigrated(t, path)
 	at := scheduleTime(t, "2026-10-02T08:59:00Z")
 	repository := scheduleRepo(database, &at)
-	entityID := newEntityID(t)
+	entityID, sensor := newEntityID(t), newEntityID(t)
 	definition := scheduleDefinition(t, "* * * * *")
 	definition.Triggers = append(
 		definition.Triggers,
 		automations.Trigger{ID: "fact", Body: automations.ObservationTrigger{
 			EntityID: entityID, Dispositions: []devices.ObservationDisposition{devices.DispositionApplied},
 		}},
-		automations.Trigger{ID: "held", Body: automations.HeldStateTrigger{
-			EntityID:   entityID,
-			ForSeconds: 1,
-			Comparisons: []automations.ObservationComparison{
-				{Operator: automations.ComparisonEqual, Operand: json.RawMessage(`true`)},
-			},
-		}},
+		automations.Trigger{ID: "sensor", Body: singleStageTrigger(sensor)},
 	)
 	record, err := repository.CreateAutomation(ctx, definition)
 	if err != nil {
@@ -683,18 +676,21 @@ func TestScheduleFactHeldAndManualAdmissionConcurrency(t *testing.T) {
 	if err = repository.InitializeScheduleWatermark(ctx, at); err != nil {
 		t.Fatal(err)
 	}
-	fact, receiveOrder := heldObservationFact(t, entityID, at.Add(time.Minute), `true`, 1)
+	started := at.Add(50 * time.Second)
+	report, order := heldObservationFact(t, sensor, started, `true`, 1)
+	seedHeldStateEntity(t, database, sensor, report, order)
+	if _, err = repository.AdmitDeviceFact(ctx, report, stateSnapshotWith(), started, at); err != nil {
+		t.Fatal(err)
+	}
+	fact, receiveOrder := heldObservationFact(t, entityID, at.Add(time.Minute), `true`, 2)
 	seedHeldStateEntity(t, database, entityID, fact, receiveOrder)
-	mustExec(t, database, `INSERT INTO automation_holds (
-		automation_id, revision, trigger_id, last_receive_order, phase, started_at, due_at)
-		VALUES (?, 1, 'held', 1, 'pending', ?, ?)`, string(record.ID), encodeStoredTimestamp(at), encodeStoredTimestamp(at.Add(time.Minute)))
 	// Core's single-connection database policy is shared by all admission sources.
 	manualRepo := scheduleRepo(database, &at)
 	start := make(chan struct{})
 	var wait sync.WaitGroup
 	var manual automations.ManualAdmissionResult
-	var manualErr, scheduleErr, factErr, heldErr error
-	var schedule, deviceFact, held automations.AdmissionResult
+	var manualErr, scheduleErr, factErr, sequenceErr error
+	var schedule, deviceFact, sequence automations.AdmissionResult
 	wait.Add(4)
 	go func() {
 		defer wait.Done()
@@ -729,7 +725,7 @@ func TestScheduleFactHeldAndManualAdmissionConcurrency(t *testing.T) {
 	go func() {
 		defer wait.Done()
 		<-start
-		held, _, heldErr = repository.AdmitDueHeldStates(
+		sequence, _, sequenceErr = repository.AdmitDueHeldStates(
 			ctx,
 			stateSnapshotWith(),
 			at.Add(time.Minute),
@@ -739,12 +735,12 @@ func TestScheduleFactHeldAndManualAdmissionConcurrency(t *testing.T) {
 	}()
 	close(start)
 	wait.Wait()
-	if scheduleErr != nil || factErr != nil || heldErr != nil {
-		t.Fatalf("schedule=%v, fact=%v, held=%v", scheduleErr, factErr, heldErr)
+	if scheduleErr != nil || factErr != nil || sequenceErr != nil {
+		t.Fatalf("schedule=%v, fact=%v, sequence=%v", scheduleErr, factErr, sequenceErr)
 	}
 	assertAutomaticDecision(t, database, "schedule", schedule)
 	assertAutomaticDecision(t, database, "device_fact", deviceFact)
-	assertAutomaticDecision(t, database, "held_state", held)
+	assertAutomaticDecision(t, database, "sequence", sequence)
 	wantManual := 0
 	if manualErr == nil {
 		if _, ok := manual.(automations.Run); !ok {

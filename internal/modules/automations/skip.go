@@ -25,15 +25,15 @@ const (
 
 // Skip is one recorded non-Run outcome with its admission provenance,
 // immutable matching Trigger snapshots, and an admission Condition decision. A
-// device-fact Skip carries complete Fact evidence; a held-state Skip carries
-// hold evidence and one matched Trigger; a manual Skip carries neither.
+// device-fact Skip carries complete Fact evidence; a sequence Skip carries
+// stage confirmations and one matched Trigger; a manual Skip carries neither.
 type Skip struct {
 	ID                SkipID
 	AutomationID      AutomationID
 	AutomationName    string
 	Revision          int64
 	Cause             AdmissionCause
-	MatchedTriggers   []Trigger // nonempty iff Source is RunSourceDeviceFact
+	MatchedTriggers   []Trigger
 	Reason            SkipReason
 	ConditionDecision ConditionDecision
 	SkippedAt         time.Time

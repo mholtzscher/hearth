@@ -17,8 +17,6 @@ const (
 	TriggerKindObservation TriggerKind = "observation"
 	// TriggerKindEntityEvent matches one accepted Entity Event Fact.
 	TriggerKindEntityEvent TriggerKind = "entity_event"
-	// TriggerKindHeldState starts an Automation after State has matched for a duration.
-	TriggerKindHeldState TriggerKind = "held_state"
 	// TriggerKindSequence completes an ordered series of held States.
 	TriggerKindSequence TriggerKind = "sequence"
 	// TriggerKindCron matches a household-local minute, hour, and weekday rule.
@@ -40,9 +38,8 @@ type EntityEventTrigger struct {
 	EventName devices.EntityEventName
 }
 
-// HeldStateTrigger matches the current State value while it remains equal to
-// every configured comparison for ForSeconds.
-type HeldStateTrigger struct {
+// SequenceStage requires the current State value to satisfy every comparison for ForSeconds.
+type SequenceStage struct {
 	EntityID    devices.EntityID
 	Comparisons []ObservationComparison
 	ForSeconds  int64
@@ -61,7 +58,6 @@ type TriggerBody interface{ isTriggerBody() }
 
 func (ObservationTrigger) isTriggerBody() {}
 func (EntityEventTrigger) isTriggerBody() {}
-func (HeldStateTrigger) isTriggerBody()   {}
 func (SequenceTrigger) isTriggerBody()    {}
 func (CronTrigger) isTriggerBody()        {}
 
@@ -73,8 +69,6 @@ func (trigger Trigger) EntityID() devices.EntityID {
 	case ObservationTrigger:
 		return body.EntityID
 	case EntityEventTrigger:
-		return body.EntityID
-	case HeldStateTrigger:
 		return body.EntityID
 	default:
 		return ""
@@ -96,8 +90,6 @@ func validateTriggerFamily(trigger Trigger) error {
 		return validateObservationTrigger(body)
 	case EntityEventTrigger:
 		return validateEntityEventTrigger(body)
-	case HeldStateTrigger:
-		return validateHeldStateTrigger(body)
 	case SequenceTrigger:
 		return validateSequenceTrigger(body)
 	case CronTrigger:
@@ -164,30 +156,22 @@ func validateEntityEventTrigger(trigger EntityEventTrigger) error {
 	return nil
 }
 
-func validateHeldStateTrigger(trigger HeldStateTrigger) error {
-	_, err := validateHeldStateFields(trigger)
-	return err
-}
+const sequenceStageEntityIDField = "entity_id"
 
-const heldStateEntityIDField = "entity_id"
-
-func validateHeldStateFields(trigger HeldStateTrigger) (string, error) {
-	if _, err := devices.ParseEntityID(string(trigger.EntityID)); err != nil {
-		return heldStateEntityIDField, fmt.Errorf("%w: held state trigger entity: %w", ErrInvalidAutomation, err)
+func validateSequenceStageFields(stage SequenceStage) (string, error) {
+	if _, err := devices.ParseEntityID(string(stage.EntityID)); err != nil {
+		return sequenceStageEntityIDField, fmt.Errorf("%w: sequence stage entity: %w", ErrInvalidAutomation, err)
 	}
-	if len(trigger.Comparisons) < 1 || len(trigger.Comparisons) > automationComparisonMaxCount {
+	if len(stage.Comparisons) < 1 || len(stage.Comparisons) > automationComparisonMaxCount {
 		return "comparisons", fmt.Errorf(
-			"%w: held state trigger needs 1 to %d comparisons",
+			"%w: sequence stage needs 1 to %d comparisons",
 			ErrInvalidAutomation, automationComparisonMaxCount,
 		)
 	}
-	if trigger.ForSeconds < 1 || trigger.ForSeconds > 2_592_000 {
-		return "for_seconds", fmt.Errorf(
-			"%w: held state duration must be between 1 and 2592000 seconds",
-			ErrInvalidAutomation,
-		)
+	if _, err := HeldStateDuration(stage.ForSeconds); err != nil {
+		return "for_seconds", err
 	}
-	for _, comparison := range trigger.Comparisons {
+	for _, comparison := range stage.Comparisons {
 		if err := ValidateObservationComparison(comparison); err != nil {
 			return "comparisons", err
 		}

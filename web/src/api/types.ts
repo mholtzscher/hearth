@@ -171,9 +171,7 @@ export interface AutomationEntityEventTrigger {
   event_name: string;
 }
 
-export interface AutomationHeldStateTrigger {
-  id: string;
-  kind: "held_state";
+export interface AutomationSequenceStage {
   entity_id: string;
   comparisons: AutomationComparison[];
   for_seconds: number;
@@ -188,7 +186,7 @@ export interface AutomationCronTrigger {
 export interface AutomationSequenceTrigger {
   id: string;
   kind: "sequence";
-  stages: Omit<AutomationHeldStateTrigger, "id">[];
+  stages: AutomationSequenceStage[];
   within_seconds?: number;
 }
 
@@ -196,7 +194,6 @@ export type AutomationTrigger =
   | AutomationSequenceTrigger
   | AutomationObservationTrigger
   | AutomationEntityEventTrigger
-  | AutomationHeldStateTrigger
   | AutomationCronTrigger;
 
 export interface AutomationStateCondition extends AutomationComparison {
@@ -461,6 +458,7 @@ export interface Automation {
 export interface AutomationSequenceStatus {
   trigger_id: string;
   stage: number;
+  rearming?: boolean;
   due_at?: string;
   deadline?: string;
 }
@@ -498,7 +496,6 @@ export type AutomationAdmissionCause =
       parent_step_id: string;
     }
   | { kind: "device_fact"; fact: AutomationDeviceFact }
-  | { kind: "held_state"; evidence: HeldStateEvidence }
   | { kind: "sequence"; evidence: SequenceEvidence }
   | { kind: "schedule" };
 
@@ -506,12 +503,6 @@ export interface SequenceEvidence {
   trigger_id: string;
   stages: { started_at: string; due_at: string; confirmed_at: string }[];
   deadline?: string;
-}
-
-export interface HeldStateEvidence {
-  trigger_id: string;
-  started_at: string;
-  due_at: string;
 }
 
 export type AutomationSkipReason =

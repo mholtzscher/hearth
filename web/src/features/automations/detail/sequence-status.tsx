@@ -10,16 +10,26 @@ export const SequenceStatus = ({
 }: {
   status: AutomationSequenceStatus;
   total: number;
-}) => (
-  <div className="text-label">
-    <strong>
-      Stage {status.stage} of {total}
-    </strong>
-    {status.due_at ? (
-      <p>Timing · Due {localTime(status.due_at)}</p>
-    ) : (
-      <p>Waiting for a report</p>
-    )}
-    {status.deadline && <p>Deadline {localTime(status.deadline)}</p>}
-  </div>
-);
+}) => {
+  if (status.rearming) {
+    return (
+      <p className="text-label">
+        {total === 1
+          ? "Waiting for this condition to clear before starting again."
+          : "Waiting for the final condition to clear before stage 1 can start again."}
+      </p>
+    );
+  }
+  return (
+    <div className="text-label">
+      {status.due_at ? (
+        <p>Timing · Due {localTime(status.due_at)}</p>
+      ) : (
+        <p>Waiting for a report</p>
+      )}
+      {total > 1 && status.deadline && (
+        <p>Deadline {localTime(status.deadline)}</p>
+      )}
+    </div>
+  );
+};

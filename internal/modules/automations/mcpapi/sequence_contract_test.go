@@ -14,7 +14,7 @@ import (
 	"github.com/mholtzscher/hearth/internal/platform/mcpapi/mcptest"
 )
 
-const sequenceStage = `{"kind":"held_state","entity_id":"ent_01980000-0000-7000-8000-000000000001","comparisons":[{"value_pointer":"","operator":"eq","operand":true}],"for_seconds":1}`
+const sequenceStage = `{"entity_id":"ent_01980000-0000-7000-8000-000000000001","comparisons":[{"value_pointer":"","operator":"eq","operand":true}],"for_seconds":1}`
 
 const sequenceDefinition = `{"name":"Cycle","enabled":true,"triggers":[{"id":"cycle","kind":"sequence","within_seconds":60,"stages":[` +
 	sequenceStage + "," + sequenceStage + `]}],"steps":[{"kind":"delay","id":"wait","duration_ms":1}]}`
@@ -116,6 +116,50 @@ func TestSequenceDetail(t *testing.T) {
 		"automation_id": string(service.record.ID),
 	})
 	assertSequenceProgress(t, doc)
+}
+
+func TestSequenceRearming(t *testing.T) {
+	t.Parallel()
+	record := sequenceRecord(t)
+	const single = `{"name":"Cycle","enabled":true,"triggers":[{"id":"cycle","kind":"sequence","stages":[` +
+		sequenceStage + `]}],"steps":[{"kind":"delay","id":"wait","duration_ms":1}]}`
+	definition, err := automations.DecodeDefinition([]byte(single))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Definition = definition
+	record.SequenceStatuses = []automations.SequenceStatus{{TriggerID: "cycle", Stage: 1, Rearming: true}}
+	at := record.CreatedAt.UTC()
+	skip := automations.Skip{
+		ID: "ask_01980000-0000-7000-8000-000000000002", AutomationID: record.ID, AutomationName: "Cycle",
+		Revision: 1, MatchedTriggers: definition.Triggers, Reason: automations.SkipBusy,
+		ConditionDecision: automations.NotConfiguredDecision(), SkippedAt: at.Add(time.Second),
+		Cause: automations.SequenceCause{Evidence: automations.SequenceEvidence{
+			TriggerID: "cycle", Stages: []automations.StageEvidence{{
+				StartedAt: at, DueAt: at.Add(time.Second), ConfirmedAt: at.Add(time.Second),
+			}},
+		}},
+	}
+	service := &sequenceReadService{record: record, skip: skip}
+	session := service.connect(t)
+	doc := sequenceDocument(t, session, "get_automation", "detail", map[string]any{
+		"automation_id": string(record.ID),
+	})
+	want := []any{map[string]any{"trigger_id": "cycle", "stage": json.Number("1"), "rearming": true}}
+	if !reflect.DeepEqual(doc["sequence_statuses"], want) {
+		t.Fatalf("rearming status = %v", doc)
+	}
+	entry := sequenceDocument(t, session, "get_automation_history_entry", "historyDetail", map[string]any{
+		"automation_id": string(record.ID), "entry_id": string(skip.ID),
+	})
+	evidence := entry["cause"].(map[string]any)["evidence"].(map[string]any)
+	if _, present := evidence["deadline"]; present || len(evidence["stages"].([]any)) != 1 {
+		t.Fatalf("single-stage evidence = %v", evidence)
+	}
+	evidence["deadline"] = "2026-12-21T12:01:01Z"
+	if err = compileResultContract(t, "historyDetail", "").Validate(entry); err == nil {
+		t.Fatal("single-stage history accepts a deadline")
+	}
 }
 
 func TestSequenceHistory(t *testing.T) {

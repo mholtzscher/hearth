@@ -333,13 +333,15 @@ func TestDecodeAutomationDefinitionConditionsAcceptsBoundaries(t *testing.T) {
 }
 
 // Raw size is bounded even when normalization would discard the padding.
-func TestDecodeAutomationDefinitionConditionsRejectsOversizeDefinition(t *testing.T) {
+func TestDecodeAutomationDefinitionConditionsRawByteLimit(t *testing.T) {
 	t.Parallel()
 	entity := newEntityID(t)
 	raw := conditionDefinitionJSON(entity, conditionLeafJSON(entity, ""))
-	if _, err := decodeDefinition(t, strings.Repeat(" ", 131_072)+raw); !errors.Is(
-		err, automations.ErrInvalidAutomation,
-	) {
+	atLimit := strings.Repeat(" ", storedDefinitionByteLimit-len(raw)) + raw
+	if _, err := decodeDefinition(t, atLimit); err != nil {
+		t.Fatalf("definition at raw byte limit rejected: %v", err)
+	}
+	if _, err := decodeDefinition(t, " "+atLimit); !errors.Is(err, automations.ErrInvalidAutomation) {
 		t.Fatalf("oversize definition error = %v, want ErrInvalidAutomation", err)
 	}
 }

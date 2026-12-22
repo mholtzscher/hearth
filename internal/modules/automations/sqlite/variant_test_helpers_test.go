@@ -26,7 +26,7 @@ func causeFact(cause automations.AdmissionCause) automations.DeviceFact {
 	switch cause := cause.(type) {
 	case automations.DeviceFactCause:
 		return cause.Fact
-	case automations.ManualCause, automations.HeldStateCause, automations.SequenceCause,
+	case automations.ManualCause, automations.SequenceCause,
 		automations.ScheduleCause, automations.InvocationCause:
 		return nil
 	default:
@@ -34,16 +34,12 @@ func causeFact(cause automations.AdmissionCause) automations.DeviceFact {
 	}
 }
 
-func heldEvidence(cause automations.AdmissionCause) *automations.HeldStateEvidence {
-	switch cause := cause.(type) {
-	case automations.HeldStateCause:
-		return &cause.Evidence
-	case automations.ManualCause, automations.DeviceFactCause, automations.SequenceCause,
-		automations.ScheduleCause, automations.InvocationCause:
-		return nil
-	default:
+func sequenceEvidence(cause automations.AdmissionCause) *automations.SequenceEvidence {
+	sequence, ok := cause.(automations.SequenceCause)
+	if !ok {
 		return nil
 	}
+	return &sequence.Evidence
 }
 
 func runFailure(state automations.RunState) *string {

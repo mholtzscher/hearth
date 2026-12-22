@@ -3,13 +3,12 @@ package automations
 import (
 	"context"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-// ProcessDueHeldStates commits due held-state Runs or Skips and starts committed Run workers.
+// ProcessDueHeldStates processes due sequence stages and starts committed Run workers.
 func (service *Service) ProcessDueHeldStates(ctx context.Context, at time.Time, limit int) (int, error) {
 	reservation, admitted := service.admission.TryAcquire()
 	if !admitted {
@@ -52,7 +51,7 @@ func (service *Service) processDueHeldStateBatch(
 			cancel()
 			return AdmissionResult{}, 0, err
 		}
-		required, err := service.dueConditionEntityIDs(admissionContext, candidates)
+		required, err := dueConditionEntityIDs(candidates)
 		if err != nil {
 			cancel()
 			return AdmissionResult{}, 0, err
@@ -82,37 +81,12 @@ func (service *Service) processDueHeldStateBatch(
 	}
 }
 
-func (service *Service) dueConditionEntityIDs(
-	ctx context.Context,
-	candidates []HeldStateCandidate,
-) ([]devices.EntityID, error) {
-	ids := make(map[devices.EntityID]struct{})
+func dueConditionEntityIDs(candidates []HeldStateCandidate) ([]devices.EntityID, error) {
+	var roots []Condition
 	for _, candidate := range candidates {
-		if !candidate.FinalStage {
-			continue
-		}
-		record, err := service.repository.GetAutomation(ctx, candidate.AutomationID)
-		if err != nil {
-			if errors.Is(err, ErrAutomationNotFound) {
-				continue
-			}
-			return nil, err
-		}
-		if record.Revision != candidate.Revision || record.Definition.Conditions == nil {
-			continue
-		}
-		conditionIDs, err := RequiredConditionEntityIDs(*record.Definition.Conditions)
-		if err != nil {
-			return nil, err
-		}
-		for _, id := range conditionIDs {
-			ids[id] = struct{}{}
+		if candidate.Conditions != nil {
+			roots = append(roots, *candidate.Conditions)
 		}
 	}
-	result := make([]devices.EntityID, 0, len(ids))
-	for id := range ids {
-		result = append(result, id)
-	}
-	slices.Sort(result)
-	return result, nil
+	return requiredPreparedConditionEntityIDs(roots...)
 }

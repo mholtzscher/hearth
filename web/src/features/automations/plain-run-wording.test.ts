@@ -749,6 +749,25 @@ describe(causeWords, () => {
     }
   );
 
+  it.each([
+    [1, "Sequence completed: 1 stage confirmed"],
+    [2, "Sequence completed: 2 stages confirmed"],
+  ] as const)(
+    "counts %i recorded stages without a Trigger description",
+    (count, expected) => {
+      const stages = Array.from({ length: count }, (_, i) => ({
+        started_at: `2026-11-09T09:58:0${i * 3}Z`,
+        due_at: `2026-11-09T09:58:0${i * 3 + 2}Z`,
+        confirmed_at: `2026-11-09T09:58:0${i * 3 + 2}Z`,
+      }));
+      const cause = {
+        kind: "sequence",
+        evidence: { trigger_id: "missing", stages },
+      } as const;
+      expect(text(causeWords(facts, cause, []))).toBe(expected);
+    }
+  );
+
   it.each<[string, Parameters<typeof causeWords>[1], string]>([
     ["a schedule", { kind: "schedule" }, "Started by its schedule"],
     ["a manual start", { kind: "manual" }, "Started by hand"],
@@ -826,10 +845,15 @@ describe(causeWords, () => {
       "Started by a report from unknown",
     ],
     [
-      "a held State",
+      "a single-stage sequence",
       {
-        kind: "held_state",
-        evidence: { trigger_id: "held", started_at: started, due_at: finished },
+        kind: "sequence",
+        evidence: {
+          trigger_id: "held",
+          stages: [
+            { started_at: started, due_at: finished, confirmed_at: finished },
+          ],
+        },
       },
       "Started: Lock has been unlocked for 5 minutes",
     ],
@@ -839,12 +863,16 @@ describe(causeWords, () => {
         causeWords(facts, cause, [
           {
             id: "held",
-            kind: "held_state",
-            entity_id: "lock",
-            comparisons: [
-              { value_pointer: "", operator: "eq", operand: "unlocked" },
+            kind: "sequence",
+            stages: [
+              {
+                entity_id: "lock",
+                comparisons: [
+                  { value_pointer: "", operator: "eq", operand: "unlocked" },
+                ],
+                for_seconds: 300,
+              },
             ],
-            for_seconds: 300,
           },
         ])
       )

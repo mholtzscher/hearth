@@ -244,7 +244,7 @@ func assertTriggerInputConstraints(t *testing.T, name string, triggers map[strin
 	t.Helper()
 	items := schemaObject(t, name+" triggers items", triggers["items"])
 	branches := schemaArray(t, name+" triggers oneOf", items["oneOf"])
-	observation, entityEvent, heldState, cron, sequence := false, false, false, false, false
+	observation, entityEvent, cron, sequence := false, false, false, false
 	for _, branch := range branches {
 		object := schemaObject(t, name+" trigger branch", branch)
 		branchProperties := schemaObject(
@@ -275,14 +275,10 @@ func assertTriggerInputConstraints(t *testing.T, name string, triggers map[strin
 		if _, present := branchProperties["event_name"]; present {
 			entityEvent = true
 		}
-		if _, present := branchProperties["for_seconds"]; present {
-			heldState = true
-			assertHeldStateInputConstraints(t, name, branchProperties)
-		}
 	}
-	if !observation || !entityEvent || !heldState || !cron || !sequence || len(branches) != 5 {
+	if !observation || !entityEvent || !cron || !sequence || len(branches) != 4 {
 		t.Fatalf(
-			"%s triggers schema branches = %#v, want Observation, Entity Event, held state, sequence, and cron",
+			"%s triggers schema branches = %#v, want Observation, Entity Event, sequence, and cron",
 			name,
 			branches,
 		)
@@ -298,21 +294,20 @@ func assertSequenceInputConstraints(
 	t.Helper()
 	stages := schemaObject(t, name+" stages", branchProperties["stages"])
 	kind := schemaObject(t, name+" sequence kind", branchProperties["kind"])
-	if kind["const"] != "sequence" || stages["minItems"] != float64(2) || stages["maxItems"] != float64(8) ||
+	if kind["const"] != "sequence" || stages["minItems"] != float64(1) || stages["maxItems"] != float64(8) ||
 		!schemaRejectsEveryValue(object["additionalProperties"]) || required["within_seconds"] {
 		t.Fatalf("%s sequence schema = %#v", name, object)
 	}
-}
-
-func assertHeldStateInputConstraints(t *testing.T, name string, properties map[string]any) {
-	t.Helper()
+	stage := schemaObject(t, name+" stage", stages["items"])
+	properties := schemaObject(t, name+" stage properties", stage["properties"])
+	fields := schemaStringSet(t, name+" required stage fields", stage["required"])
+	if len(properties) != 3 || !fields["entity_id"] || !fields["comparisons"] || !fields["for_seconds"] ||
+		!schemaRejectsEveryValue(stage["additionalProperties"]) {
+		t.Fatalf("%s sequence stage = %#v", name, stage)
+	}
 	forSeconds := schemaObject(t, name+" for_seconds", properties["for_seconds"])
 	if forSeconds["minimum"] != float64(1) || forSeconds["maximum"] != float64(2592000) {
-		t.Fatalf("%s held duration schema = %#v", name, forSeconds)
-	}
-	kind := schemaObject(t, name+" held kind", properties["kind"])
-	if kind["const"] != "held_state" {
-		t.Fatalf("%s held kind schema = %#v", name, kind)
+		t.Fatalf("%s stage duration schema = %#v", name, forSeconds)
 	}
 }
 

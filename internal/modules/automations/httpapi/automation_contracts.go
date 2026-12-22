@@ -36,6 +36,7 @@ func automationOutputSchema(name string) map[string]any {
 				"properties": map[string]any{
 					"trigger_id": map[string]any{"$ref": "#/$defs/history/$defs/slug"},
 					"stage":      map[string]any{"type": "integer", "minimum": 1, "maximum": maxSequenceStage},
+					"rearming":   map[string]any{"type": "boolean", "const": true},
 					"due_at":     map[string]any{"$ref": "#/$defs/history/$defs/time"},
 					"deadline":   map[string]any{"$ref": "#/$defs/history/$defs/time"},
 				},

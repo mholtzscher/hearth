@@ -122,13 +122,6 @@ export const causeRows = (
       }
       return rows;
     }
-    case "held_state": {
-      return [
-        ["Held trigger", cause.evidence.trigger_id],
-        ["Hold started", cause.evidence.started_at],
-        ["Hold due", cause.evidence.due_at],
-      ];
-    }
     default: {
       return assertNever(cause);
     }

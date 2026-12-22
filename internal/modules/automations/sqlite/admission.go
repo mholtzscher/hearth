@@ -206,7 +206,7 @@ func (repo *AutomationRepository) planAutomationOutcome(
 	startupAt time.Time,
 ) (*plannedAutomation, error) {
 	if observation, ok := fact.(automations.ObservationFact); ok {
-		if updateErr := repo.updateHeldStateFacts(
+		if updateErr := updateSequenceFacts(
 			ctx, queries, record, &observation, admittedAt, startupAt,
 		); updateErr != nil {
 			return nil, updateErr
@@ -368,7 +368,6 @@ func (repo *AutomationRepository) persistRun(
 		return err
 	}
 	fact := storedFactColumns(run.Cause)
-	heldState := storedCauseHeldStateColumns(run.Cause)
 	invocation := storedInvocationColumns(run.Cause)
 	recordedAt := encodeAutomationTimestamp(run.StartedAt)
 	if err = queries.CreateHistoryRun(ctx, dbsqlc.CreateHistoryRunParams{
@@ -386,9 +385,6 @@ func (repo *AutomationRepository) persistRun(
 		FactValueJson:            fact.valueJSON,
 		FactPreviousValueJson:    fact.previousValueJSON,
 		FactEmittedAt:            fact.emittedAt,
-		HoldTriggerID:            heldState.triggerID,
-		HoldStartedAt:            heldState.startedAt,
-		HoldDueAt:                heldState.dueAt,
 		DefinitionRevision:       sql.NullInt64{Int64: run.Revision, Valid: true},
 		RunSource:                sql.NullString{String: string(automations.CauseSource(run.Cause)), Valid: true},
 		RunStartedAt:             sql.NullString{String: recordedAt, Valid: true},
@@ -497,7 +493,6 @@ func (repo *AutomationRepository) persistHistorySkip(
 		return err
 	}
 	fact := storedFactColumns(skip.Cause)
-	heldState := storedCauseHeldStateColumns(skip.Cause)
 	invocation := storedInvocationColumns(skip.Cause)
 	return queries.CreateHistorySkip(ctx, dbsqlc.CreateHistorySkipParams{
 		SequenceEvidenceJson:    sequenceJSON,
@@ -514,9 +509,6 @@ func (repo *AutomationRepository) persistHistorySkip(
 		FactValueJson:           fact.valueJSON,
 		FactPreviousValueJson:   fact.previousValueJSON,
 		FactEmittedAt:           fact.emittedAt,
-		HoldTriggerID:           heldState.triggerID,
-		HoldStartedAt:           heldState.startedAt,
-		HoldDueAt:               heldState.dueAt,
 		SkipMatchedTriggersJson: sql.NullString{String: string(encodedTriggers), Valid: true},
 		SkipReason:              sql.NullString{String: string(skip.Reason), Valid: true},
 		SkipSource:              sql.NullString{String: string(automations.CauseSource(skip.Cause)), Valid: true},

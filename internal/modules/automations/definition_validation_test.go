@@ -23,12 +23,12 @@ func TestNormalizeAutomationDefinitionRejectsUnsupportedTriggerBodies(t *testing
 		"nil":                 nil,
 		"observation pointer": typedObservationTrigger(t),
 		"event pointer":       typedEntityEventTrigger(t),
-		"held pointer": &automations.HeldStateTrigger{
+		"sequence pointer": &automations.SequenceTrigger{Stages: []automations.SequenceStage{{
 			EntityID: newEntityID(t), ForSeconds: 60,
 			Comparisons: []automations.ObservationComparison{{
 				Pointer: "/on", Operator: automations.ComparisonEqual, Operand: json.RawMessage(`true`),
 			}},
-		},
+		}}},
 		"cron pointer":       &automations.CronTrigger{Expression: "* * * * *"},
 		"typed nil":          (*automations.CronTrigger)(nil),
 		"embedded interface": unsupportedTriggerBody{},
@@ -397,7 +397,7 @@ func TestNormalizeAutomationDefinitionOwnsCallerMemory(t *testing.T) {
 	}
 }
 
-func TestValidateAutomationDefinitionValidatesHeldStateEntityAndPointers(t *testing.T) {
+func TestValidateAutomationDefinitionValidatesSequenceStageEntityAndPointers(t *testing.T) {
 	t.Parallel()
 	stub := &stubAutomationDevices{}
 	triggerEntity := newEntityID(t)
@@ -405,12 +405,14 @@ func TestValidateAutomationDefinitionValidatesHeldStateEntityAndPointers(t *test
 	definition := automations.Definition{
 		Name:    "Held",
 		Enabled: true,
-		Triggers: []automations.Trigger{{ID: "held", Body: automations.HeldStateTrigger{
-			EntityID: triggerEntity, ForSeconds: 60,
-			Comparisons: []automations.ObservationComparison{{
-				Pointer: "/on", Operator: automations.ComparisonEqual, Operand: json.RawMessage(`true`),
-			}},
-		}}},
+		Triggers: []automations.Trigger{
+			{ID: "held", Body: automations.SequenceTrigger{Stages: []automations.SequenceStage{{
+				EntityID: triggerEntity, ForSeconds: 60,
+				Comparisons: []automations.ObservationComparison{{
+					Pointer: "/on", Operator: automations.ComparisonEqual, Operand: json.RawMessage(`true`),
+				}},
+			}}}},
+		},
 		Steps: []automations.Step{
 			{
 				ID: "step",
@@ -423,10 +425,10 @@ func TestValidateAutomationDefinitionValidatesHeldStateEntityAndPointers(t *test
 		},
 	}
 	if _, err := automations.ValidateDefinition(context.Background(), stub, definition); err != nil {
-		t.Fatalf("stateful held trigger should validate: %v", err)
+		t.Fatalf("stateful sequence stage should validate: %v", err)
 	}
 	if len(stub.observationCalls) != 1 || stub.observationCalls[0] != triggerEntity {
-		t.Fatalf("held trigger reference calls = %v, want entity pointer validation", stub.observationCalls)
+		t.Fatalf("sequence stage reference calls = %v, want entity pointer validation", stub.observationCalls)
 	}
 	if !slices.Equal(stub.observationPointers, []string{"/on"}) {
 		t.Fatalf("held comparison pointers = %v", stub.observationPointers)
@@ -435,6 +437,6 @@ func TestValidateAutomationDefinitionValidatesHeldStateEntityAndPointers(t *test
 	if _, err := automations.ValidateDefinition(
 		context.Background(), stub, definition,
 	); !errors.Is(err, automations.ErrInvalidAutomation) {
-		t.Fatalf("stateless held trigger error = %v, want invalid automation", err)
+		t.Fatalf("stateless sequence stage error = %v, want invalid automation", err)
 	}
 }

@@ -14,7 +14,7 @@ import (
 func registerGetAutomation(server *mcptools.Server, handler *handler) {
 	mcptools.Register(server, mcptools.Tool[getAutomationToolInput, AutomationDetail]{
 		Name:        "get_automation",
-		Description: "Inspect an Automation revision and its complete canonical definition and current sequence progress",
+		Description: "Inspect an Automation revision and its complete canonical definition and current sequence progress, including rearming while waiting for the final predicate to clear",
 		Handler:     handler.getAutomation,
 	})
 }
@@ -91,6 +91,7 @@ func detailSchema() *huma.Schema {
 							Minimum: new(float64(1)),
 							Maximum: new(float64(maxSequenceStage)),
 						},
+						"rearming": {Type: "boolean", Enum: []any{true}},
 						"due_at":   {Type: "string", Format: "date-time"},
 						"deadline": {Type: "string", Format: "date-time"},
 					},

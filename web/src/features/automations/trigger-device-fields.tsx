@@ -229,12 +229,8 @@ export const DurationFields = ({
   </div>
 );
 
-export const HoldFields = (props: {
-  value: Duration;
-  onChange: (next: Duration) => void;
-}) => (
+export const TimingDetails = () => (
   <>
-    <DurationFields {...props} />
     <p className={hint}>
       A matching report starts the wait. Repeats leave it running. A nonmatch
       cancels it. At expiry, Hearth checks the last recorded State.
@@ -253,16 +249,13 @@ export const HoldFields = (props: {
             State, not continuous physical history.
           </p>
           <p>
-            If the reading still matches, the wait finishes even if the
-            Automation is busy or its Conditions aren’t met. To start another
-            wait, the reading must stop matching and then match again. This
-            still applies after a restart.
+            After a Run or Skip, the final reading must stop matching before the
+            sequence can start again. This still applies after a restart.
           </p>
           <p>
-            A restart cancels pending waits. For those waits, the next eligible
-            matching report starts the full wait again, even if the reading
-            hasn’t changed. Saving changes, including Steps or enablement,
-            clears all holds for this Automation.
+            A restart cancels pending waits. A fresh matching report starts the
+            full wait again. Confirmed stages and deadlines survive a restart.
+            Saving changes clears progress for this Automation.
           </p>
         </div>
       </CollapsiblePanel>
@@ -447,19 +440,6 @@ export const DeviceFields = ({
         <ObservationFields value={value} entity={entity} onChange={onChange} />
       )}
       {entity && stageFields?.(entity)}
-      {entity && !stageFields && value.kind === "held_state" && (
-        <>
-          <PredicateFields
-            entity={entity}
-            test={value.test}
-            onChange={(test) => onChange({ ...value, test })}
-          />
-          <HoldFields
-            value={value}
-            onChange={(duration) => onChange({ ...value, ...duration })}
-          />
-        </>
-      )}
     </>
   );
 };

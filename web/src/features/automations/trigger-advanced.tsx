@@ -3,27 +3,17 @@ import { useState } from "react";
 import { editJsonSource, jsonSourceAt } from "../../api/automation-json";
 import type {
   AutomationComparison,
-  AutomationTrigger,
+  AutomationObservationTrigger,
   Entity,
 } from "../../api/types";
 import { Button } from "../../components/button";
 import { Checkbox } from "../../components/checkbox";
 import { hint } from "./reading-fields";
 import { readingsFor, triggerReadings } from "./reading-values";
-import { HoldFields, PredicateFields } from "./trigger-device-fields";
-import type { Duration } from "./trigger-device-fields";
-import {
-  durationParts,
-  durationSeconds,
-  patchPredicate,
-  supportedPredicate,
-} from "./trigger-draft";
+import { PredicateFields } from "./trigger-device-fields";
+import { patchPredicate, supportedPredicate } from "./trigger-draft";
 import type { PredicateDraft } from "./trigger-draft";
 
-type ReadingTrigger = Extract<
-  AutomationTrigger,
-  { kind: "observation" | "held_state" }
->;
 type Group = "comparisons" | "previous_comparisons";
 type Disposition = "applied" | "unchanged";
 
@@ -38,7 +28,6 @@ interface Form {
   comparisons: Row[];
   previous_comparisons: Row[];
   dispositions?: Disposition[];
-  duration?: Duration;
 }
 
 const rows = (source: string, group: Group, values?: AutomationComparison[]) =>
@@ -52,19 +41,17 @@ const rows = (source: string, group: Group, values?: AutomationComparison[]) =>
     },
   }));
 
-const initialForm = (trigger: ReadingTrigger, source: string): Form => ({
+const initialForm = (
+  trigger: AutomationObservationTrigger,
+  source: string
+): Form => ({
   comparisons: rows(source, "comparisons", trigger.comparisons),
   previous_comparisons: rows(
     source,
     "previous_comparisons",
-    trigger.kind === "observation" ? trigger.previous_comparisons : undefined
+    trigger.previous_comparisons
   ),
-  dispositions:
-    trigger.kind === "observation" ? trigger.dispositions : undefined,
-  duration:
-    trigger.kind === "held_state"
-      ? durationParts(trigger.for_seconds)
-      : undefined,
+  dispositions: trigger.dispositions,
 });
 
 const rowSource = ({ original, test, edited }: Row) =>
@@ -83,13 +70,6 @@ const encode = (
       ["dispositions"],
       JSON.stringify(form.dispositions)
     );
-  }
-  if (form.duration && form.duration !== initial.duration) {
-    const seconds = durationSeconds(form.duration.amount, form.duration.unit);
-    if (!seconds) {
-      return { error: "Enter a whole duration from 1 second to 30 days." };
-    }
-    source = editJsonSource(source, ["for_seconds"], String(seconds));
   }
   for (const group of ["comparisons", "previous_comparisons"] as const) {
     const items = form[group];
@@ -196,7 +176,7 @@ export const AdvancedFields = ({
   entity,
   onChange,
 }: {
-  trigger: ReadingTrigger;
+  trigger: AutomationObservationTrigger;
   source: string;
   entity?: Entity;
   onChange: (source: string, error?: string) => void;
@@ -248,7 +228,7 @@ export const AdvancedFields = ({
         label="Current reading"
         items={form.comparisons}
         entity={entity}
-        required={trigger.kind === "held_state"}
+        required={false}
         change={(comparisons) => update({ ...form, comparisons })}
       />
       {selected && (
@@ -260,12 +240,6 @@ export const AdvancedFields = ({
           change={(previous) =>
             update({ ...form, previous_comparisons: previous })
           }
-        />
-      )}
-      {form.duration && (
-        <HoldFields
-          value={form.duration}
-          onChange={(duration) => update({ ...form, duration })}
         />
       )}
     </>

@@ -28,6 +28,7 @@ describe("Automation queries", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it.each([
+    { stage: 1, rearming: "true" },
     { stage: 0 },
     { stage: 9 },
     { stage: 1.5 },
@@ -43,9 +44,37 @@ describe("Automation queries", () => {
     ).toBeFalsy();
   });
 
+  it("accepts one rearming stage and rejects windows and stage metadata", () => {
+    const stage = {
+      entity_id: "power",
+      for_seconds: 15,
+      comparisons: [{ value_pointer: "", operator: "eq", operand: true }],
+    };
+    const detail = JSON.parse(response(1, "3"));
+    const sequence = { id: "dryer", kind: "sequence", stages: [stage] };
+    const accepts = (trigger: unknown) =>
+      automationDetailSchema.safeParse({
+        ...detail,
+        definition: {
+          ...detail.definition,
+          enabled: true,
+          triggers: [trigger],
+        },
+        sequence_statuses: [{ trigger_id: "dryer", stage: 1, rearming: true }],
+      }).success;
+    expect(accepts(sequence)).toBeTruthy();
+    expect(accepts({ ...sequence, within_seconds: 5 })).toBeFalsy();
+    expect(
+      accepts({ ...sequence, stages: [{ ...stage, id: "x" }] })
+    ).toBeFalsy();
+    expect(
+      accepts({ ...sequence, stages: [{ ...stage, kind: "stage" }] })
+    ).toBeFalsy();
+  });
+
   it("reads timing progress while keeping exact stage values in edits", async () => {
     const stage =
-      '{"kind":"held_state","entity_id":"power","for_seconds":15,"comparisons":[{"value_pointer":"","operator":"gt","operand":1.0000000000000001}]}';
+      '{"entity_id":"power","for_seconds":15,"comparisons":[{"value_pointer":"","operator":"gt","operand":1.0000000000000001}]}';
     const status = {
       trigger_id: "dryer",
       stage: 2,

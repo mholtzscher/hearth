@@ -3,7 +3,7 @@ import type { JsonPath } from "../../../api/automation-json";
 import type {
   AutomationBranchCondition,
   AutomationComparison,
-  AutomationHeldStateTrigger,
+  AutomationSequenceStage,
   AutomationObservationTrigger,
   AutomationStep,
   AutomationTrigger,
@@ -269,13 +269,13 @@ const reportDetail = (
 
 const readingDetail = (
   entity: Entity | undefined,
-  trigger: AutomationObservationTrigger | Omit<AutomationHeldStateTrigger, "id">
+  trigger: AutomationObservationTrigger | AutomationSequenceStage
 ): Phrase => {
   const readings = readingsFor(entity);
   const describe = (test: AutomationComparison) =>
     predicate(entity, readings, test);
   const current = trigger.comparisons?.map(describe) ?? [];
-  if (trigger.kind === "held_state") {
+  if ("for_seconds" in trigger) {
     const single = current.length === 1 ? current[0] : undefined;
     const held = single?.words
       ? [{ expression: `${single.prefix}stays ${single.words}` }]
@@ -353,6 +353,13 @@ export const flowSummaries = (
 
   const triggerCard = (trigger: AutomationTrigger): FlowSummary => {
     if (trigger.kind === "sequence") {
+      if (trigger.stages.length === 1) {
+        const [stage] = trigger.stages;
+        return {
+          ...entity(stage.entity_id),
+          detail: text(readingDetail(plain.entity(stage.entity_id), stage)),
+        };
+      }
       const detail = trigger.stages
         .map(
           (stage) =>
@@ -395,6 +402,14 @@ export const flowSummaries = (
 
   const inlineTrigger = (trigger: AutomationTrigger): Phrase => {
     if (trigger.kind === "sequence") {
+      if (trigger.stages.length === 1) {
+        const [stage] = trigger.stages;
+        return [
+          { entity: stage.entity_id },
+          " ",
+          ...readingDetail(plain.entity(stage.entity_id), stage),
+        ];
+      }
       const { subject, detail } = triggerCard(trigger);
       return [`${subject}: ${detail}`];
     }

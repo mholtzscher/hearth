@@ -46,11 +46,15 @@ func (p *sequenceProgress) columns() (dbsqlc.UpsertAutomationSequenceParams, err
 	if err != nil {
 		return dbsqlc.UpsertAutomationSequenceParams{}, err
 	}
+	var rearming int64
+	if p.rearming {
+		rearming = 1
+	}
 	return dbsqlc.UpsertAutomationSequenceParams{
 		AutomationID: p.key.AutomationID, Revision: p.key.Revision, TriggerID: p.key.TriggerID,
 		ActivatedAt: encodeAutomationTimestamp(p.activated), CompletedJson: string(raw),
 		StartedAt: executionTime(p.started), DueAt: executionTime(p.due), Deadline: executionTime(p.deadline),
-		LastReceiveOrder: sql.NullInt64{Int64: p.cursor, Valid: p.cursor > 0},
+		LastReceiveOrder: sql.NullInt64{Int64: p.cursor, Valid: p.cursor > 0}, Rearming: rearming,
 	}, nil
 }
 
@@ -61,7 +65,7 @@ func sequenceFromRow(record automations.Record, row dbsqlc.AutomationSequence) (
 		key: dbsqlc.GetAutomationSequenceParams{
 			AutomationID: row.AutomationID, Revision: row.Revision, TriggerID: row.TriggerID,
 		},
-		cursor: row.LastReceiveOrder.Int64,
+		cursor: row.LastReceiveOrder.Int64, rearming: row.Rearming == 1,
 	}
 	p.body = sequenceBody(record.Definition, row.TriggerID)
 	if !record.Definition.Enabled || record.Revision != row.Revision || len(p.body.Stages) == 0 {
@@ -100,13 +104,24 @@ func sequenceFromRow(record automations.Record, row dbsqlc.AutomationSequence) (
 	if err = automations.ValidateSequenceProgress(p.body, p.completed, p.deadline); err != nil {
 		return p, storedDataErrorf("sequence progress: %w", err)
 	}
+	if err = p.validateTimer(); err != nil {
+		return p, err
+	}
+	return p, nil
+}
+
+// SQL forbids timers and completed stages while waiting for release.
+func (p *sequenceProgress) validateTimer() error {
+	if p.rearming && p.cursor == 0 {
+		return storedDataErrorf("rearming sequence lacks final receive order")
+	}
 	if p.started != nil {
 		duration, durationErr := automations.HeldStateDuration(p.stage().ForSeconds)
 		if durationErr != nil || p.cursor == 0 || !p.due.Equal(p.started.Add(duration)) {
-			return p, storedDataErrorf("invalid sequence timer")
+			return storedDataErrorf("invalid sequence timer")
 		}
 	}
-	return p, nil
+	return nil
 }
 
 func sequenceBody(definition automations.Definition, id string) automations.SequenceTrigger {

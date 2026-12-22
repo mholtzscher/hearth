@@ -596,7 +596,11 @@ func TestCronDefinitionRejectsInvalidJSONFamilies(t *testing.T) {
 		`{"id":"scheduled","kind":"time_pattern","expression":"0 7 * * *"}`,
 		`{"id":"event","kind":"entity_event","event_name":"press"}`,
 		`{"id":"observation","kind":"observation","dispositions":["applied"]}`,
-		`{"id":"held","kind":"held_state","comparisons":[{"value_pointer":"","operator":"eq","operand":true}],"for_seconds":60}`,
+		`{"id":"held","kind":"sequence","stages":[{"comparisons":[{"value_pointer":"","operator":"eq","operand":true}],"for_seconds":60}]}`,
+		fmt.Sprintf(
+			`{"id":"held","kind":"held_state","entity_id":%q,"comparisons":[{"value_pointer":"","operator":"eq","operand":true}],"for_seconds":60}`,
+			newEntityID(t),
+		),
 	}
 	for _, field := range []string{"entity_id", "local_time", "weekdays", "hours", "minutes", "seconds", "comparisons", "previous_comparisons", "dispositions", "for_seconds", "event_name", "extra"} {
 		triggers = append(

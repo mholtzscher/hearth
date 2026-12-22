@@ -91,7 +91,6 @@ describe("Condition editor", () => {
 
   it("lists sequence devices in order under one trigger choice", () => {
     const stages = ["ent_light", "ent_desk", "ent_light"].map((id) => ({
-      kind: "held_state",
       entity_id: id,
       comparisons: [{ value_pointer: "", operator: "gt", operand: 0 }],
       for_seconds: 5,

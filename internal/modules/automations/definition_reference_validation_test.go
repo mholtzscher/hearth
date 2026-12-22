@@ -15,7 +15,7 @@ import (
 func TestDefinitionReferenceFailureClassification(t *testing.T) {
 	t.Parallel()
 	for _, reference := range []string{
-		"observation", "held_state", "sequence", "entity_event", "literal_command", "expression_command",
+		"observation", "single stage", "sequence", "entity_event", "literal_command", "expression_command",
 		"condition", "read_state",
 	} {
 		for _, failure := range []struct {
@@ -103,14 +103,8 @@ func failingReferenceDefinition(
 	case "sequence":
 		definition = sequenceDefinition(t, 2)
 		stub.observationError = cause
-	case "held_state":
-		definition.Triggers[0].Body = automations.HeldStateTrigger{
-			EntityID:   entityID,
-			ForSeconds: 1,
-			Comparisons: []automations.ObservationComparison{
-				{Operator: automations.ComparisonEqual, Operand: []byte("true")},
-			},
-		}
+	case "single stage":
+		definition = sequenceDefinition(t, 1)
 		stub.observationError = cause
 	case "entity_event":
 		definition.Triggers = append(definition.Triggers, automations.Trigger{

@@ -25,7 +25,7 @@ func sequenceCauseFromRow(row historySummaryRow) (automations.AdmissionCause, er
 	if err != nil {
 		return nil, storedDataErrorf("stored history %q sequence Trigger: %w", row.ID, err)
 	}
-	if len(stored.Stages) < 2 || len(stored.Stages) > 8 {
+	if len(stored.Stages) < 1 || len(stored.Stages) > 8 {
 		return nil, storedDataErrorf("stored history %q invalid sequence stage count", row.ID)
 	}
 	evidence := automations.SequenceEvidence{
@@ -43,6 +43,9 @@ func sequenceCauseFromRow(row historySummaryRow) (automations.AdmissionCause, er
 		previous = stage.ConfirmedAt
 	}
 	if stored.Deadline != nil {
+		if len(stored.Stages) == 1 {
+			return nil, storedDataErrorf("stored history %q single-stage sequence has deadline", row.ID)
+		}
 		var deadline time.Time
 		if err = json.Unmarshal(stored.Deadline, &deadline); err != nil {
 			return nil, storedDataErrorf("stored history %q sequence deadline: %w", row.ID, err)

@@ -31,7 +31,7 @@ func TestAutomationMCPAcceptsLargeOuterWhitespace(t *testing.T) {
 
 func TestAutomationMCPCanonicalRawSizeSurvivesBinding(t *testing.T) {
 	t.Parallel()
-	const canonicalLimit = 128 * 1024
+	const canonicalLimit = 131_072
 	for _, tool := range []string{"create_automation", "replace_automation"} {
 		for _, test := range []struct {
 			name      string

@@ -5,6 +5,7 @@ import type {
   AutomationCommandStep,
   AutomationComparison,
   AutomationObservationTrigger,
+  AutomationSequenceStage,
   AutomationStep,
   AutomationTrigger,
   Entity,
@@ -629,6 +630,26 @@ const heldDetail = (
 /** Keep exact references for rich read views; inline the criteria on the flow. */
 type Fallback = "reference" | "inline" | "names";
 
+const describeStage = (
+  facts: PlainFacts,
+  stage: AutomationSequenceStage,
+  fallback: Fallback
+): Description | undefined => {
+  const entity = facts.entity(stage.entity_id);
+  const held = entity && heldDetail(entity, stage.comparisons);
+  if (!held && fallback === "reference") {
+    return undefined;
+  }
+  const detail = held ? [held] : criteria(entity, stage.comparisons);
+  return {
+    entity: stage.entity_id,
+    detail: [
+      ...detail,
+      ` for ${automationDurationText(stage.for_seconds * 1000)}`,
+    ],
+  };
+};
+
 export const describeTrigger = (
   facts: PlainFacts,
   trigger: AutomationTrigger,
@@ -654,13 +675,12 @@ export const describeTrigger = (
       };
     }
     case "sequence": {
+      if (trigger.stages.length === 1) {
+        return describeStage(facts, trigger.stages[0], fallback);
+      }
       const stages: Phrase[] = [];
       for (const stage of trigger.stages) {
-        const description = describeTrigger(
-          facts,
-          { ...stage, id: trigger.id },
-          fallback
-        );
+        const description = describeStage(facts, stage, fallback);
         if (!description) {
           return undefined;
         }
@@ -672,21 +692,6 @@ export const describeTrigger = (
         phrase.push(` (finish within ${window} after stage 1 is confirmed)`);
       }
       return { phrase };
-    }
-    case "held_state": {
-      const entity = facts.entity(trigger.entity_id);
-      const held = entity && heldDetail(entity, trigger.comparisons);
-      if (!held && fallback === "reference") {
-        return undefined;
-      }
-      const detail = held ? [held] : criteria(entity, trigger.comparisons);
-      return {
-        entity: trigger.entity_id,
-        detail: [
-          ...detail,
-          ` for ${automationDurationText(trigger.for_seconds * 1000)}`,
-        ],
-      };
     }
     case "observation": {
       const entity = facts.entity(trigger.entity_id);

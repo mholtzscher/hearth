@@ -16,12 +16,10 @@ func loadSequenceStatuses(
 		return err
 	}
 	for _, p := range positions {
-		if p.expired(at) {
-			p.reset(at)
-		}
+		p.resetIfExpired(at)
 		record.SequenceStatuses = append(record.SequenceStatuses, automations.SequenceStatus{
 			TriggerID: automations.TriggerID(p.key.TriggerID), Stage: len(p.completed) + 1,
-			DueAt: p.due, Deadline: p.deadline,
+			Rearming: p.rearming, DueAt: p.due, Deadline: p.deadline,
 		})
 	}
 	return nil

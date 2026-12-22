@@ -52,7 +52,7 @@ func causeFactLogAttributes(cause AdmissionCause, includeID bool) []slog.Attr {
 	switch cause := cause.(type) {
 	case DeviceFactCause:
 		fact = cause.Fact
-	case ManualCause, HeldStateCause, SequenceCause, ScheduleCause, InvocationCause:
+	case ManualCause, SequenceCause, ScheduleCause, InvocationCause:
 		return nil
 	default:
 		return nil

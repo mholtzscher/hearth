@@ -382,7 +382,7 @@ export const admissionCardLine = (
 
 /**
  * The start node's line, only when nothing on the card says how the entry
- * began: a manual or parent start, an unlisted held State, or a Skip that never
+ * began: a manual or parent start, a sequence completion, or a Skip that never
  * reached the admission check.
  */
 export const startCardLine = (
@@ -416,14 +416,10 @@ export const startCardLine = (
       };
     }
     case "sequence": {
-      return line("neutral", "Sequence completed");
-    }
-    case "held_state": {
-      return triggers.some(
-        (trigger) => trigger.id === cause.evidence.trigger_id
-      )
+      return cause.evidence.stages.length === 1 &&
+        triggers.some((trigger) => trigger.id === cause.evidence.trigger_id)
         ? undefined
-        : line("neutral", "Started after a held State");
+        : line("neutral", "Sequence completed");
     }
     case "device_fact":
     case "schedule": {

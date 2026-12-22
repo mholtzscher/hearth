@@ -83,7 +83,7 @@ func storedFactColumns(cause automations.AdmissionCause) storedFact {
 	switch cause := cause.(type) {
 	case automations.DeviceFactCause:
 		fact = cause.Fact
-	case automations.ManualCause, automations.HeldStateCause, automations.SequenceCause,
+	case automations.ManualCause, automations.SequenceCause,
 		automations.ScheduleCause, automations.InvocationCause:
 		return storedFact{}
 	default:
@@ -118,34 +118,26 @@ func causeFromRow(row historySummaryRow, source automations.RunSource) (automati
 	if err != nil {
 		return nil, err
 	}
-	held, err := heldStateEvidenceFromRow(row)
-	if err != nil {
-		return nil, err
-	}
-	if err = validateSequenceProvenance(row, source, fact, held); err != nil {
+	if err = validateSequenceProvenance(row, source, fact); err != nil {
 		return nil, err
 	}
 	switch source {
 	case automations.RunSourceSequence:
 		return sequenceCauseFromRow(row)
 	case automations.RunSourceInvocation:
-		if fact == nil && held == nil {
+		if fact == nil {
 			return invocationCauseFromRow(row)
 		}
 	case automations.RunSourceManual:
-		if fact == nil && held == nil {
+		if fact == nil {
 			return automations.ManualCause{}, nil
 		}
 	case automations.RunSourceDeviceFact:
-		if fact != nil && held == nil {
+		if fact != nil {
 			return automations.DeviceFactCause{Fact: fact}, nil
 		}
-	case automations.RunSourceHeldState:
-		if fact == nil && held != nil {
-			return automations.HeldStateCause{Evidence: *held}, nil
-		}
 	case automations.RunSourceSchedule:
-		if fact == nil && held == nil {
+		if fact == nil {
 			return automations.ScheduleCause{}, nil
 		}
 	}
@@ -159,12 +151,11 @@ func validateSequenceProvenance(
 	row historySummaryRow,
 	source automations.RunSource,
 	fact automations.DeviceFact,
-	held *automations.HeldStateEvidence,
 ) error {
 	if row.SequenceEvidenceJson.Valid != (source == automations.RunSourceSequence) {
 		return storedDataErrorf("stored history %q source disagrees with sequence evidence", row.ID)
 	}
-	if row.SequenceEvidenceJson.Valid && (fact != nil || held != nil ||
+	if row.SequenceEvidenceJson.Valid && (fact != nil ||
 		row.ParentAutomationID.Valid || row.ParentRunID.Valid || row.ParentStepID.Valid) {
 		return storedDataErrorf("stored history %q source disagrees with evidence", row.ID)
 	}

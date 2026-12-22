@@ -161,9 +161,6 @@ type AutomationHistory struct {
 	SkipMatchedTriggersJson  sql.NullString
 	SkipReason               sql.NullString
 	SkipSource               sql.NullString
-	HoldTriggerID            sql.NullString
-	HoldStartedAt            sql.NullString
-	HoldDueAt                sql.NullString
 	ConditionDecisionJson    string
 	ConditionMode            string
 	ConditionBypassed        int64
@@ -174,16 +171,6 @@ type AutomationHistory struct {
 	ParentRunID              sql.NullString
 	ParentStepID             sql.NullString
 	SequenceEvidenceJson     sql.NullString
-}
-
-type AutomationHold struct {
-	AutomationID     string
-	Revision         int64
-	TriggerID        string
-	LastReceiveOrder int64
-	Phase            string
-	StartedAt        sql.NullString
-	DueAt            sql.NullString
 }
 
 type AutomationScheduleWatermark struct {
@@ -201,6 +188,7 @@ type AutomationSequence struct {
 	DueAt            sql.NullString
 	Deadline         sql.NullString
 	LastReceiveOrder sql.NullInt64
+	Rearming         int64
 }
 
 type AutomationStepExecution struct {

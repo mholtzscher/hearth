@@ -313,34 +313,6 @@ func skipFromRow(row dbsqlc.AutomationHistory) (automations.Skip, error) {
 	return skip, nil
 }
 
-// heldStateEvidenceFromRow decodes the optional held-state provenance columns;
-// partially stored evidence is corruption rather than an absent hold.
-func heldStateEvidenceFromRow(row historySummaryRow) (*automations.HeldStateEvidence, error) {
-	if !row.HoldTriggerID.Valid && !row.HoldStartedAt.Valid && !row.HoldDueAt.Valid {
-		return nil, nil //nolint:nilnil // Absence of optional hold evidence is not an error.
-	}
-	if !row.HoldTriggerID.Valid || !row.HoldStartedAt.Valid || !row.HoldDueAt.Valid {
-		return nil, storedDataErrorf("stored history %q has incomplete held-state evidence", row.ID)
-	}
-	triggerID, err := automations.ParseTriggerID(row.HoldTriggerID.String)
-	if err != nil {
-		return nil, storedDataErrorf("stored history %q hold trigger: %w", row.ID, err)
-	}
-	startedAt, err := decodeAutomationTimestamp(row.HoldStartedAt.String)
-	if err != nil {
-		return nil, storedDataErrorf("stored history %q hold started_at: %w", row.ID, err)
-	}
-	dueAt, err := decodeAutomationTimestamp(row.HoldDueAt.String)
-	if err != nil {
-		return nil, storedDataErrorf("stored history %q hold due_at: %w", row.ID, err)
-	}
-	evidence := &automations.HeldStateEvidence{TriggerID: triggerID, StartedAt: startedAt, DueAt: dueAt}
-	if !dueAt.After(startedAt) {
-		return nil, storedDataErrorf("stored history %q held-state due time is not after its start", row.ID)
-	}
-	return evidence, nil
-}
-
 // decodeConditionDecisionColumn decodes one persisted Condition decision; a
 // missing payload is corruption, never a zero-valued mode.
 func decodeConditionDecisionColumn(

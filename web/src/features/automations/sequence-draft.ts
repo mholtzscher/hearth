@@ -1,16 +1,15 @@
-import type {
-  DeviceDraft,
-  DurationUnit,
-  PredicateDraft,
-} from "./trigger-draft";
+import type { DurationUnit, PredicateDraft, Selection } from "./trigger-draft";
 
-export type SequenceStageDraft = Extract<
-  DeviceDraft,
-  { kind: "held_state" }
-> & {
+export interface SequenceStageDraft extends Selection {
+  kind: "stage";
+  test: PredicateDraft;
+  amount: string;
+  unit: DurationUnit;
+  /** Travels with a moved stage so equivalent operands keep their exact spelling. */
+  originalSource?: string;
   key: string;
   additionalTests: PredicateDraft[];
-};
+}
 
 export interface SequenceDraft {
   kind: "sequence";
@@ -25,7 +24,7 @@ export const newSequenceStage = (): SequenceStageDraft => {
   nextStageKey += 1;
   return {
     key: `stage-${nextStageKey}`,
-    kind: "held_state",
+    kind: "stage",
     test: {},
     additionalTests: [],
     amount: "",
@@ -35,7 +34,7 @@ export const newSequenceStage = (): SequenceStageDraft => {
 
 export const newSequenceDraft = (): SequenceDraft => ({
   kind: "sequence",
-  stages: [newSequenceStage(), newSequenceStage()],
+  stages: [newSequenceStage()],
 });
 
 export const addStage = (draft: SequenceDraft): SequenceDraft =>
@@ -46,10 +45,15 @@ export const addStage = (draft: SequenceDraft): SequenceDraft =>
 export const removeStage = (
   draft: SequenceDraft,
   index: number
-): SequenceDraft =>
-  draft.stages.length <= 2
-    ? draft
-    : { ...draft, stages: draft.stages.filter((_, i) => i !== index) };
+): SequenceDraft => {
+  if (draft.stages.length <= 1 || !draft.stages[index]) {
+    return draft;
+  }
+  const stages = draft.stages.filter((_, i) => i !== index);
+  return stages.length === 1
+    ? { kind: "sequence", stages }
+    : { ...draft, stages };
+};
 
 export const moveStage = (
   draft: SequenceDraft,

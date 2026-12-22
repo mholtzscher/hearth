@@ -24,11 +24,11 @@ type cacheStore struct {
 	onList   func()
 	onCreate func()
 
-	rows          [][]driver.Value
-	lists         atomic.Int64
-	begins        atomic.Int64
-	holds         atomic.Int64
-	progressReads atomic.Int64
+	rows           [][]driver.Value
+	lists          atomic.Int64
+	begins         atomic.Int64
+	progressWrites atomic.Int64
+	progressReads  atomic.Int64
 }
 
 func (s *cacheStore) Connect(context.Context) (driver.Conn, error) { return s, nil }
@@ -50,8 +50,8 @@ func (s *cacheStore) ExecContext(_ context.Context, query string, _ []driver.Nam
 	if s.onCreate != nil && strings.Contains(query, "CreateAutomation") {
 		s.onCreate()
 	}
-	if strings.Contains(query, "StartHeldStateFact") {
-		s.holds.Add(1)
+	if strings.Contains(query, "UpsertAutomationSequence") {
+		s.progressWrites.Add(1)
 	}
 	return driver.RowsAffected(1), nil
 }
@@ -204,13 +204,18 @@ func TestEnabledCacheReloadsAfterEachDefinitionCommit(t *testing.T) {
 func TestEnabledCacheRoutesDeviceFacts(t *testing.T) {
 	t.Parallel()
 	def := cacheDefinition(1)
-	def.Triggers = append(def.Triggers, automations.Trigger{ID: "held", Body: automations.HeldStateTrigger{
+	stage := automations.SequenceStage{
 		EntityID: cacheEntity(2), ForSeconds: 10,
 		Comparisons: []automations.ObservationComparison{{
 			Operator: automations.ComparisonEqual, Operand: json.RawMessage("25"),
 		}},
-	}}, automations.Trigger{ID: "also_warm", Body: def.Triggers[0].Body})
-	repo, store := cacheRepository(t, def)
+	}
+	def.Triggers = append(def.Triggers, automations.Trigger{ID: "also_warm", Body: def.Triggers[0].Body})
+	sensor := cacheDefinition(2)
+	sensor.Triggers = []automations.Trigger{{
+		ID: "sensor", Body: automations.SequenceTrigger{Stages: []automations.SequenceStage{stage}},
+	}}
+	repo, store := cacheRepository(t, def, sensor)
 	admit := func(entity int) automations.AdmissionResult {
 		t.Helper()
 		fact := cacheFact(entity)
@@ -230,8 +235,13 @@ func TestEnabledCacheRoutesDeviceFacts(t *testing.T) {
 	if store.progressReads.Load() != 0 {
 		t.Fatal("ordinary Fact admission read sequence progress")
 	}
-	if got := admit(2); len(got.StartedRuns) != 0 || store.holds.Load() != 1 || store.lists.Load() != 1 {
-		t.Fatalf("held admission = %+v, holds = %d, reads = %d", got, store.holds.Load(), store.lists.Load())
+	if got := admit(2); len(got.StartedRuns) != 0 || store.progressWrites.Load() != 1 || store.lists.Load() != 1 {
+		t.Fatalf(
+			"sequence admission = %+v, progress writes = %d, reads = %d",
+			got,
+			store.progressWrites.Load(),
+			store.lists.Load(),
+		)
 	}
 }
 
@@ -347,7 +357,7 @@ func TestEnabledCacheReadsProgressOncePerRecord(t *testing.T) {
 	t.Parallel()
 	def := cacheDefinition(1)
 	def.Triggers = nil
-	stage := automations.HeldStateTrigger{
+	stage := automations.SequenceStage{
 		EntityID: cacheEntity(2), ForSeconds: 10,
 		Comparisons: []automations.ObservationComparison{{
 			Operator: automations.ComparisonEqual, Operand: json.RawMessage("25"),
@@ -356,7 +366,7 @@ func TestEnabledCacheReadsProgressOncePerRecord(t *testing.T) {
 	for i := range 32 {
 		def.Triggers = append(def.Triggers, automations.Trigger{
 			ID:   automations.TriggerID(fmt.Sprintf("seq_%d", i)),
-			Body: automations.SequenceTrigger{Stages: []automations.HeldStateTrigger{stage, stage}},
+			Body: automations.SequenceTrigger{Stages: []automations.SequenceStage{stage, stage}},
 		})
 	}
 	repo, store := cacheRepository(t, def)

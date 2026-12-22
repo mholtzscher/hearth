@@ -9,6 +9,7 @@ import (
 type SequenceStatus struct {
 	TriggerID string     `json:"trigger_id"`
 	Stage     int        `json:"stage"              minimum:"1" maximum:"8"`
+	Rearming  bool       `json:"rearming,omitempty"`
 	DueAt     *time.Time `json:"due_at,omitempty"`
 	Deadline  *time.Time `json:"deadline,omitempty"`
 }
@@ -17,7 +18,7 @@ func sequenceStatuses(statuses []automations.SequenceStatus) []SequenceStatus {
 	result := make([]SequenceStatus, len(statuses))
 	for i, status := range statuses {
 		result[i] = SequenceStatus{
-			TriggerID: string(status.TriggerID), Stage: status.Stage,
+			TriggerID: string(status.TriggerID), Stage: status.Stage, Rearming: status.Rearming,
 			DueAt: sequenceTime(status.DueAt), Deadline: sequenceTime(status.Deadline),
 		}
 	}
@@ -40,7 +41,7 @@ func (SequenceCauseEvidence) isAdmissionCauseEvidence() {}
 
 type SequenceEvidence struct {
 	TriggerID string          `json:"trigger_id"`
-	Stages    []StageEvidence `json:"stages"             minItems:"2" maxItems:"8"`
+	Stages    []StageEvidence `json:"stages"             minItems:"1" maxItems:"8"`
 	Deadline  *time.Time      `json:"deadline,omitempty"`
 }
 

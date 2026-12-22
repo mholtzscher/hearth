@@ -188,11 +188,22 @@ export const automationDocumentIssues = (
   return issues;
 };
 
+export const checkAutomationWriteSize = (source: string): void => {
+  if (new TextEncoder().encode(source).length > 131_072) {
+    throw new Error("Automation definitions must fit within 131,072 bytes.");
+  }
+};
+
 /** Source is authoritative; schema validation supplies the typed read projection. */
 export const readAutomationDocument = (source: string): AutomationDocument => {
-  if (new TextEncoder().encode(source).length > 128 * 1024) {
-    throw new Error("Automation definitions must fit within 128 KiB.");
+  // Migration can add an 11-byte stage wrapper to each of 32 Triggers.
+  if (new TextEncoder().encode(source).length > 131_424) {
+    throw new Error("Automation definitions must fit within 131,424 bytes.");
   }
+  return parseAutomationDocument(source);
+};
+
+const parseAutomationDocument = (source: string): AutomationDocument => {
   const value: unknown = JSON.parse(source);
   // Bound recursive schema evaluation before letting a recursive validator walk input.
   const pending: { value: unknown; depth: number }[] = [{ value, depth: 0 }];
@@ -316,7 +327,8 @@ export const serializeAutomationDocument = (
   ) {
     throw new Error("Invalid saved revision.");
   }
-  const validated = readAutomationDocument(document.source);
+  checkAutomationWriteSize(document.source);
+  const validated = parseAutomationDocument(document.source);
   return revision === undefined
     ? validated.source
     : `{"expected_revision":${revision},"definition":${validated.source}}`;

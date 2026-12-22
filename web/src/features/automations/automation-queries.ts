@@ -64,28 +64,30 @@ const seconds = z.int().min(1).max(2_592_000);
 const comparisons = z.array(
   z.object({ value_pointer: z.string(), operator: z.string() })
 );
-export const sequenceTriggerSchema = z.object({
-  id: z.string(),
-  kind: z.literal("sequence"),
-  stages: z
-    .array(
-      z.strictObject({
-        kind: z.literal("held_state"),
-        entity_id: z.string(),
-        comparisons: comparisons.min(1).max(8),
-        for_seconds: seconds,
-      })
-    )
-    .min(2)
-    .max(8),
-  within_seconds: seconds.optional(),
-});
+export const sequenceTriggerSchema = z
+  .object({
+    id: z.string(),
+    kind: z.literal("sequence"),
+    stages: z
+      .array(
+        z.strictObject({
+          entity_id: z.string(),
+          comparisons: comparisons.min(1).max(8),
+          for_seconds: seconds,
+        })
+      )
+      .min(1)
+      .max(8),
+    within_seconds: seconds.optional(),
+  })
+  .refine(
+    (trigger) =>
+      trigger.stages.length > 1 || trigger.within_seconds === undefined
+  );
 
-// Preserve the drawing fallback for unknown kinds while checking stage arrays
-// before readers traverse them.
 const trigger = z.union([
   sequenceTriggerSchema,
-  z.object({ kind: z.string().refine((kind) => kind !== "sequence") }),
+  z.object({ kind: z.enum(["observation", "entity_event", "cron"]) }),
 ]);
 
 export const automationRowSchema = z.object({
@@ -108,6 +110,7 @@ export const automationDetailSchema = automationRowSchema.extend({
       z.object({
         trigger_id: z.string(),
         stage: z.int().min(1).max(8),
+        rearming: z.boolean().optional(),
         due_at: z.iso.datetime().optional(),
         deadline: z.iso.datetime().optional(),
       })

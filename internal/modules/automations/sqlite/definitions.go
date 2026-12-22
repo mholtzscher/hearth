@@ -157,11 +157,6 @@ func (repo *AutomationRepository) ReplaceAutomation(
 		}); replaceErr != nil {
 			return replaceErr
 		}
-		if replaceErr := queries.DeleteAutomationHolds(ctx, dbsqlc.DeleteAutomationHoldsParams{
-			AutomationID: string(id),
-		}); replaceErr != nil {
-			return replaceErr
-		}
 		row, replaceErr := queries.GetAutomation(ctx, dbsqlc.GetAutomationParams{ID: string(id)})
 		if replaceErr != nil {
 			return replaceErr

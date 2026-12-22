@@ -18,14 +18,28 @@ type sequenceProgress struct {
 	due       *time.Time
 	deadline  *time.Time
 	cursor    int64
+	rearming  bool
 }
 
-func (p *sequenceProgress) stage() automations.HeldStateTrigger {
+// While rearming, only the final predicate can release the sequence.
+func (p *sequenceProgress) stage() automations.SequenceStage {
+	if p.rearming {
+		return p.body.Stages[len(p.body.Stages)-1]
+	}
 	return p.body.Stages[len(p.completed)]
 }
 
 func (p *sequenceProgress) expired(at time.Time) bool {
 	return p.deadline != nil && !at.Before(*p.deadline)
+}
+
+// Cleanup may run after the first eligible report was emitted.
+func (p *sequenceProgress) resetIfExpired(at time.Time) bool {
+	if !p.expired(at) {
+		return false
+	}
+	p.reset(*p.deadline)
+	return true
 }
 
 func (p *sequenceProgress) reset(at time.Time) {
@@ -90,8 +104,7 @@ func activeSequences(
 	}
 	active := positions[:0]
 	for _, p := range positions {
-		if p.expired(at) {
-			p.reset(at)
+		if p.resetIfExpired(at) {
 			if err = p.save(ctx, queries); err != nil {
 				return nil, err
 			}
@@ -115,8 +128,30 @@ func (p *sequenceProgress) observe(
 	if err != nil {
 		return err
 	}
-	// ValidateDeviceFact accepts only applied and unchanged Observations.
-	start := fact.EmittedAt.UTC()
+	if p.rearming {
+		if matched || !fact.EmittedAt.After(p.activated) {
+			return p.save(ctx, queries)
+		}
+		p.rearming = false
+		if p.stage().EntityID != fact.EntityID {
+			// Receive order is global across Entities. Keep this cursor and
+			// require a first-stage report emitted after release.
+			p.activated = admittedAt.UTC()
+			return p.save(ctx, queries)
+		}
+		// A clearing report may itself start the first stage.
+		matched, err = automations.MatchHeldState(p.stage(), fact.Value)
+		if err != nil {
+			return err
+		}
+	}
+	if err = p.applyReport(fact.EmittedAt.UTC(), admittedAt, startupAt, matched); err != nil {
+		return err
+	}
+	return p.save(ctx, queries)
+}
+
+func (p *sequenceProgress) applyReport(start, admittedAt, startupAt time.Time, matched bool) error {
 	if !matched {
 		p.started, p.due = nil, nil
 	} else if p.started == nil && start.After(p.activated) && start.After(startupAt) &&
@@ -127,5 +162,5 @@ func (p *sequenceProgress) observe(
 		}
 		p.started, p.due = &start, new(start.Add(duration))
 	}
-	return p.save(ctx, queries)
+	return nil
 }

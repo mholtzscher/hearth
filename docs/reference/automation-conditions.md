@@ -13,8 +13,8 @@ guide's admission, Skip, and bypass rules refer to Admission Conditions.
 Conditions are optional. Without `conditions`, admission requires no Condition
 evaluation. When an admission decision reaches Condition evaluation, Hearth
 evaluates the root once against a coherent batch of current State evidence read
-through the devices module. This applies to a Device Fact, completed Held-State
-or Sequence Trigger, scheduled occurrence, manual invocation, or child invocation from a
+through the devices module. This applies to a Device Fact, completed Sequence
+Trigger, scheduled occurrence, manual invocation, or child invocation from a
 SubAutomation Step. Earlier admission gates, such as a busy check, may prevent
 Condition evaluation.
 Later State changes never reopen a committed admission decision.
@@ -90,54 +90,10 @@ not necessarily a future Observation's predecessor. A matched outcome writes a
 receipt that suppresses redelivery. An unmatched evaluation writes none, so
 redelivery can evaluate the same Fact against a replacement definition.
 
-### Held-State Triggers
-
-A `held_state` Trigger uses one to eight comparisons against the accepted State
-value, all of which must match, and a `for_seconds` duration from 1 second to 30
-days. A matching Observation starts a hold only when its Device Fact is at most
-30 seconds old and its Core `emitted_at` is later than both the current
-definition's update time and Core's startup time. The hold starts at that
-emission time; matching re-reports, including `unchanged`, do not restart it. A
-processed accepted nonmatching value ends a pending hold. A held Trigger is not an
-immediate Device Fact match: after the deadline, a worker rechecks the current
-State and starts one admission decision only if it still matches.
-
-After confirming current State still matches at expiry, Hearth applies the
-ordinary busy check. If the Automation is busy, it records an `automation_busy`
-Skip without evaluating Conditions. Otherwise Conditions are evaluated once
-using the same coherent current-State snapshot semantics described below. A
-false or unknown root records the corresponding Condition Skip; a true or absent
-root admits the Run. Any such outcome consumes the hold, so a Conditions Skip
-does not retry at the next scheduler tick. No `stale_fact` Skip is created for
-an expired hold. A consumed hold cannot fire again until a later accepted
-nonmatching Observation returns it to idle.
-
-At expiry, the worker re-reads the definition, hold, and held Entity's State in
-one transaction. Missing or nonmatching State, a changed revision, a removed
-Trigger, or a disabled Automation ends the hold without a Run or Skip.
-Admission Conditions use the separately prepared coherent State snapshot.
-
-Each Fact with retained Observation history advances the hold's receive-order
-cursor, so duplicate or older Facts cannot rewind or reopen it. A stale
-nonmatching Fact still ends a pending hold when it advances the cursor; a stale
-matching Fact cannot start one. If the Observation history has already been
-pruned, the cursor cannot advance, but ordinary immediate Fact admission still
-proceeds.
-
-Holds are intentionally limited. Before Fact producers start, Core restart
-clears pending deadlines while retaining receive-order cursors. A subsequent
-eligible matching Observation, including `unchanged`, must begin a full new
-hold; consumed holds remain consumed until a later nonmatch. Facts emitted before
-startup cannot start a replacement hold. Definition replacement, including a
-Step-only edit or
-enablement change, clears that Automation's holds. The expiry check verifies
-current State, not every Observation since the hold began, so a brief
-nonmatching value hidden by Fact-delivery backlog can be missed. Availability or
-enablement changes alone neither cancel a hold nor remove retained State.
-
 ### Sequence Triggers
 
-A `sequence` Trigger requires two to eight holds in order. This example
+A `sequence` Trigger requires one to eight stages in order. A single stage checks
+how long one Entity matches its comparisons. This two-stage example
 requires a dryer to run for 15 seconds and then stay idle for 60 seconds.
 A three-second pulse leaves the Trigger at stage 1.
 
@@ -148,13 +104,11 @@ A three-second pulse leaves the Trigger at stage 1.
   "within_seconds": 14400,
   "stages": [
     {
-      "kind": "held_state",
       "entity_id": "ent_01950000-0000-7000-8000-000000000011",
       "comparisons": [{"value_pointer": "", "operator": "eq", "operand": true}],
       "for_seconds": 15
     },
     {
-      "kind": "held_state",
       "entity_id": "ent_01950000-0000-7000-8000-000000000011",
       "comparisons": [{"value_pointer": "", "operator": "eq", "operand": false}],
       "for_seconds": 60
@@ -164,30 +118,50 @@ A three-second pulse leaves the Trigger at stage 1.
 ```
 
 The sequence counts as one Trigger. Only the outer Trigger has an `id`.
-Each stage accepts exactly the four fields shown. Entities and stages may
+Each stage accepts exactly the three fields shown. Entities and stages may
 repeat. Each stage requires one to eight comparisons, all of which must match.
 Both `for_seconds` and `within_seconds` take whole seconds from 1 to 2,592,000.
-Omitting `within_seconds` leaves the sequence open indefinitely. `null` is invalid.
+Only sequences with at least two stages accept `within_seconds`. Omitting it
+leaves the sequence open indefinitely. `null` is invalid.
 
-Each Trigger tracks one active stage independently. The [Held-State report
-rules](#held-state-triggers) apply, with one additional requirement: Core must
-emit the matching `applied` or `unchanged` report strictly after stage activation.
-Hearth checks current State when the timer is due. A newer accepted nonmatch
-or a missing or nonmatching State at that check cancels only the active timer.
+Each Trigger tracks one active stage independently. A matching `applied` or
+`unchanged` Observation starts the timer at Core's `emitted_at` if the Fact
+is at most 30 seconds old. Emission must be strictly after the definition
+update, Core startup, and stage activation. Repeated matches leave the due
+time unchanged. Hearth ignores duplicate and older reports by receive order
+and reports whose Observation history has been pruned. A newer accepted
+nonmatch cancels only the active timer, even if the Fact is stale.
 
-Confirmation activates the next stage. It needs a fresh report even for
-identical stages. Hearth never reuses the confirming State or queues reports
+When the timer is due, Hearth checks current State. Missing or nonmatching
+State clears only the timer. A brief nonmatch hidden by delivery delays can
+go undetected. Changes in Entity availability or enablement alone do not
+cancel a timer or remove retained State.
+
+Each intermediate confirmation activates the next stage. Even identical
+stages need fresh reports. Hearth never reuses the confirming State or queues reports
 for later stages. In the example, the four-hour window starts when Hearth
 confirms stage 1. Hearth must confirm the last stage strictly before the
 deadline. A check at or after the deadline resets progress without history,
 even if the timer was due earlier.
 
-Only final confirmation triggers the ordinary Held-State busy and Condition
-checks. A Run or Skip resets the sequence to stage 1. A fresh matching report
-can start it again without an intervening nonmatch. Core restart discards
-pending timers, including overdue timers, but preserves unexpired progress
-and the original deadline. Replacing, disabling, or deleting the Automation
-clears progress.
+Only final confirmation starts admission. A busy Automation records an
+`automation_busy` Skip without evaluating Conditions. Otherwise Hearth
+evaluates Conditions once. A false or unknown root records `conditions_false`
+or `conditions_unknown`; a true or absent root admits a Run.
+
+After either outcome, status returns to stage 1 with `rearming: true`.
+Hearth waits for a later accepted report from the final Entity that no longer
+matches the final stage. It ignores reports from a different first Entity
+until then. If the first and final stages use the same Entity, that report can also start
+stage 1 when fresh and matching. For the dryer, repeated idle reports have
+no effect. The next fresh running report rearms the Trigger and starts the
+15-second timer.
+
+Core restart discards timers, including overdue timers, but preserves
+rearming, receive order, unexpired confirmations, and the original deadline.
+An interrupted stage needs a fresh report and its full duration again.
+Replacing the definition (even a Step-only edit), disabling the Automation,
+or deleting it clears progress.
 
 `GET /v1/automations/{automation_id}` and `get_automation` return read-only
 `sequence_statuses` beside the definition, one per enabled sequence in
@@ -226,8 +200,10 @@ Only `value_pointer` is accepted. The former `pointer` alias is invalid.
 `conditions` is optional and is preserved as omitted on an encoded round trip.
 Explicit JSON `null` is invalid, as are unknown fields, contradictory family
 fields, empty groups, duplicate IDs within a root, more than 64 nodes per root,
-more than 8 levels of depth, more than 256 Condition nodes across admission and
-all branch roots, and normalized definitions over 131,072 bytes. Trigger leaves are
+more than 8 levels of depth, and more than 256 Condition nodes across admission and
+all branch roots. Create and replace limit both raw and normalized definitions to
+131,072 bytes. Stored definitions can reach 131,424 bytes after migration to
+single-stage sequences. Trigger leaves are
 invalid anywhere inside admission Conditions. Each `entity_state` node is
 compared independently; there is no shared intermediate value.
 

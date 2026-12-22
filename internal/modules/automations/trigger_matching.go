@@ -60,9 +60,6 @@ func clonePreparedTrigger(trigger Trigger) (Trigger, error) {
 		trigger.Body = body
 	case SequenceTrigger:
 		trigger.Body = body.clone()
-	case HeldStateTrigger:
-		body.Comparisons = cloneObservationComparisons(body.Comparisons)
-		trigger.Body = body
 	case CronTrigger:
 		trigger.Body = body
 	default:
@@ -91,7 +88,7 @@ func matchAutomationTrigger(fact DeviceFact, trigger Trigger) (bool, error) {
 		default:
 			return false, invalidFact("unsupported Fact payload")
 		}
-	case HeldStateTrigger, SequenceTrigger, CronTrigger:
+	case SequenceTrigger, CronTrigger:
 		// Temporal Triggers are evaluated by their workers, never by immediate
 		// Device Fact admission.
 		return false, nil

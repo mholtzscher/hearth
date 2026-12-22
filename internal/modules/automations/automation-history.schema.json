@@ -330,12 +330,14 @@
       }
     },
     "sequenceEvidence": {
+      "if": {"properties": {"stages": {"maxItems": 1}}},
+      "then": {"properties": {"deadline": false}},
       "type": "object", "additionalProperties": false, "required": ["trigger_id", "stages"],
       "properties": {
         "trigger_id": {"$ref": "#/$defs/slug"},
         "deadline": {"$ref": "#/$defs/time"},
         "stages": {
-          "type": "array", "minItems": 2, "maxItems": 8,
+          "type": "array", "minItems": 1, "maxItems": 8,
           "items": {
             "type": "object", "additionalProperties": false, "required": ["started_at", "due_at", "confirmed_at"],
             "properties": {
@@ -347,19 +349,12 @@
         }
       }
     },
-    "heldStateEvidence": {
-      "type": "object", "additionalProperties": false, "required": ["trigger_id", "started_at", "due_at"],
-      "properties": {
-        "trigger_id": {"$ref": "#/$defs/slug"}, "started_at": {"$ref": "#/$defs/time"}, "due_at": {"$ref": "#/$defs/time"}
-      }
-    },
     "cause": {
       "oneOf": [
         {"type": "object", "additionalProperties": false, "required": ["kind"], "properties": {"kind": {"const": "manual"}}},
         {"type": "object", "additionalProperties": false, "required": ["kind"], "properties": {"kind": {"const": "schedule"}}},
         {"type": "object", "additionalProperties": false, "required": ["kind", "parent_automation_id", "parent_run_id", "parent_step_id"], "properties": {"kind": {"const": "invocation"}, "parent_automation_id": {"type":"string", "pattern":"^aut_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}, "parent_run_id": {"type":"string", "pattern":"^arn_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}, "parent_step_id": {"$ref":"#/$defs/slug"}}},
         {"type": "object", "additionalProperties": false, "required": ["kind", "fact"], "properties": {"kind": {"const": "device_fact"}, "fact": {"$ref": "#/$defs/fact"}}},
-        {"type": "object", "additionalProperties": false, "required": ["kind", "evidence"], "properties": {"kind": {"const": "held_state"}, "evidence": {"$ref": "#/$defs/heldStateEvidence"}}},
         {"type": "object", "additionalProperties": false, "required": ["kind", "evidence"], "properties": {"kind": {"const": "sequence"}, "evidence": {"$ref": "#/$defs/sequenceEvidence"}}}
       ]
     },

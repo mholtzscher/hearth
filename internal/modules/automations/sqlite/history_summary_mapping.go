@@ -21,7 +21,6 @@ func historySummaryColumns(row dbsqlc.AutomationHistory) historySummaryRow {
 		FactVariant: row.FactVariant, FactCausationID: row.FactCausationID,
 		FactValueJson: row.FactValueJson, FactPreviousValueJson: row.FactPreviousValueJson,
 		FactEmittedAt: row.FactEmittedAt,
-		HoldTriggerID: row.HoldTriggerID, HoldStartedAt: row.HoldStartedAt, HoldDueAt: row.HoldDueAt,
 		ConditionMode: row.ConditionMode, ConditionResult: row.ConditionResult,
 		ConditionBypassed:  row.ConditionBypassed,
 		ParentAutomationID: row.ParentAutomationID, ParentRunID: row.ParentRunID, ParentStepID: row.ParentStepID,

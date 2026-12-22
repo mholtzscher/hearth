@@ -18,6 +18,7 @@ import {
 } from "../../components/collapsible";
 import { cn } from "../../lib/utils";
 import { ExpressionCode, JsonCode } from "./automation-code";
+import { automationDurationText } from "./definition-tree";
 import { documentValue } from "./document";
 import type { AutomationDocument } from "./document";
 
@@ -203,31 +204,28 @@ export const TriggerText = ({
         <>
           {join(
             trigger.stages.map((stage, index) => (
-              <TriggerText
-                key={`${trigger.id}:${index}`}
-                ctx={ctx}
-                trigger={{ ...stage, id: trigger.id }}
-                path={[...path, "stages", index]}
-              />
+              <Fragment key={`${trigger.id}:${index}`}>
+                <EntityRef ctx={ctx} id={stage.entity_id} />{" "}
+                {join(
+                  stage.comparisons.map((value, position) =>
+                    comparisonText(ctx, value, [
+                      ...path,
+                      "stages",
+                      index,
+                      "comparisons",
+                      position,
+                    ])
+                  ),
+                  " and "
+                )}{" "}
+                for {automationDurationText(stage.for_seconds * 1000)}
+              </Fragment>
             )),
             ", then "
           )}
-          {trigger.within_seconds !== undefined &&
-            ` (finish within ${trigger.within_seconds} seconds after stage 1 is confirmed)`}
-        </>
-      );
-    }
-    case "held_state": {
-      return (
-        <>
-          <EntityRef ctx={ctx} id={trigger.entity_id} />{" "}
-          {join(
-            trigger.comparisons.map((value, index) =>
-              comparisonText(ctx, value, [...path, "comparisons", index])
-            ),
-            " and "
-          )}{" "}
-          for {trigger.for_seconds} seconds
+          {trigger.stages.length > 1 &&
+            trigger.within_seconds !== undefined &&
+            ` (finish within ${automationDurationText(trigger.within_seconds * 1000)} after stage 1 is confirmed)`}
         </>
       );
     }

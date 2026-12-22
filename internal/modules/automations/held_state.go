@@ -6,21 +6,10 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-// HeldStateCandidate identifies one due hold whose Condition entities the service must snapshot.
+// HeldStateCandidate carries prepared Conditions only for an unexpired final stage.
 type HeldStateCandidate struct {
-	Kind         TriggerKind
-	FinalStage   bool
-	AutomationID AutomationID
-	Revision     int64
-	TriggerID    TriggerID
-	DueAt        time.Time
-}
-
-// HeldStateEvidence records the scheduled window for a held-state outcome.
-type HeldStateEvidence struct {
-	TriggerID TriggerID
-	StartedAt time.Time
-	DueAt     time.Time
+	FinalStage bool
+	Conditions *Condition
 }
 
 // HeldStateDuration converts a validated held-state duration without allowing
@@ -33,13 +22,13 @@ func HeldStateDuration(seconds int64) (time.Duration, error) {
 }
 
 // MatchHeldState compares a retained State value with every predicate in one
-// held-state Trigger. Missing/incompatible selected values are non-matches;
+// sequence stage. Missing/incompatible selected values are non-matches;
 // malformed stored JSON remains a comparison error.
-func MatchHeldState(trigger HeldStateTrigger, value devices.Value) (bool, error) {
-	if err := validateHeldStateTrigger(trigger); err != nil {
+func MatchHeldState(stage SequenceStage, value devices.Value) (bool, error) {
+	if _, err := validateSequenceStageFields(stage); err != nil {
 		return false, err
 	}
-	for _, comparison := range trigger.Comparisons {
+	for _, comparison := range stage.Comparisons {
 		matched, err := MatchObservationComparison(comparison, value)
 		if err != nil || !matched {
 			return false, err

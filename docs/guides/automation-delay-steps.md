@@ -4,8 +4,9 @@ Delay Steps use the v1 Automation contract and remain literal-only.
 
 A Delay Step pauses an admitted Run for a fixed elapsed duration. Use it for
 Command-delay-Command sequences or inside selected If/Choose arms. It differs
-from a Held-State Trigger, which waits before considering admission, and a Cron
-Trigger, which considers admission at a household-local clock time.
+from a [Sequence Trigger](../reference/automation-conditions.md#sequence-triggers),
+which checks how long State matches before admission, and a Cron Trigger,
+which considers admission at a household-local clock time.
 
 ## Definition contract and bounds
 

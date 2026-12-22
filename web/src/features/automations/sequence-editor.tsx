@@ -6,7 +6,11 @@ import { hint } from "./reading-fields";
 import { addStage, moveStage, removeStage } from "./sequence-draft";
 import type { SequenceDraft, SequenceStageDraft } from "./sequence-draft";
 import { Comparisons } from "./trigger-advanced";
-import { DeviceFields, DurationFields } from "./trigger-device-fields";
+import {
+  DeviceFields,
+  DurationFields,
+  TimingDetails,
+} from "./trigger-device-fields";
 
 const stageComparisons = (
   stage: SequenceStageDraft,
@@ -44,15 +48,17 @@ export const SequenceEditor = ({
   onChange: (next: SequenceDraft) => void;
 }) => {
   const { stages, within } = value;
+  const multiple = stages.length > 1;
   const update = (index: number, next: SequenceStageDraft) =>
     onChange({ ...value, stages: stages.with(index, next) });
 
   return (
     <>
       <p className={hint}>
-        Complete the stages in order. Each stage needs a new matching report
-        after the previous stage finishes. All comparisons must match that
-        report.
+        {multiple
+          ? "Complete the stages in order. Each stage needs a new matching report after the previous stage finishes."
+          : "Choose a reading and how long it must stay matched. Add another stage to require a second reading."}{" "}
+        All comparisons must match the same report.
       </p>
       {stages.map((stage, index) => (
         <fieldset
@@ -62,45 +68,39 @@ export const SequenceEditor = ({
           <legend className="text-label font-semibold">
             Stage {index + 1}
           </legend>
-          <div className="flex flex-wrap gap-1">
-            <Button
-              variant="ghost"
-              size="touch"
-              disabled={index === 0}
-              onClick={() => onChange(moveStage(value, index, index - 1))}
-            >
-              Move up
-            </Button>
-            <Button
-              variant="ghost"
-              size="touch"
-              disabled={index === stages.length - 1}
-              onClick={() => onChange(moveStage(value, index, index + 1))}
-            >
-              Move down
-            </Button>
-            <Button
-              variant="ghost"
-              size="touch"
-              disabled={stages.length <= 2}
-              onClick={() => onChange(removeStage(value, index))}
-            >
-              Remove stage
-            </Button>
-          </div>
+          {multiple && (
+            <div className="flex flex-wrap gap-1">
+              <Button
+                variant="ghost"
+                size="touch"
+                disabled={index === 0}
+                onClick={() => onChange(moveStage(value, index, index - 1))}
+              >
+                Move up
+              </Button>
+              <Button
+                variant="ghost"
+                size="touch"
+                disabled={index === stages.length - 1}
+                onClick={() => onChange(moveStage(value, index, index + 1))}
+              >
+                Move down
+              </Button>
+              <Button
+                variant="ghost"
+                size="touch"
+                onClick={() => onChange(removeStage(value, index))}
+              >
+                Remove stage
+              </Button>
+            </div>
+          )}
           <DeviceFields
             facts={facts}
             value={stage}
             onChange={(next) => {
-              if (next.kind === "held_state") {
-                update(index, {
-                  ...stage,
-                  ...next,
-                  additionalTests:
-                    next.entityId === stage.entityId
-                      ? stage.additionalTests
-                      : [],
-                });
+              if (next.kind === "stage") {
+                update(index, next);
               }
             }}
             stageFields={stageComparisons(stage, (next) => update(index, next))}
@@ -119,32 +119,36 @@ export const SequenceEditor = ({
       >
         Add stage
       </Button>
-      <fieldset className="grid min-w-0 gap-2 border-t pt-3">
-        <legend className="text-label font-semibold">Sequence timeout</legend>
-        <label className="text-label flex min-h-9 items-center gap-2 pointer-coarse:min-h-11">
-          <Checkbox
-            size="auto"
-            checked={Boolean(within)}
-            onCheckedChange={(checked) =>
-              onChange({
-                ...value,
-                within: checked ? { amount: "", unit: "seconds" } : undefined,
-              })
-            }
-          />
-          Limit time to finish
-        </label>
-        <p className={hint}>
-          The window starts when stage 1 is confirmed. The final stage must
-          finish before it expires. Without a limit, Hearth waits indefinitely.
-        </p>
-        {within && (
-          <DurationFields
-            value={within}
-            onChange={(duration) => onChange({ ...value, within: duration })}
-          />
-        )}
-      </fieldset>
+      <TimingDetails />
+      {multiple && (
+        <fieldset className="grid min-w-0 gap-2 border-t pt-3">
+          <legend className="text-label font-semibold">Sequence timeout</legend>
+          <label className="text-label flex min-h-9 items-center gap-2 pointer-coarse:min-h-11">
+            <Checkbox
+              size="auto"
+              checked={Boolean(within)}
+              onCheckedChange={(checked) =>
+                onChange({
+                  ...value,
+                  within: checked ? { amount: "", unit: "seconds" } : undefined,
+                })
+              }
+            />
+            Limit time to finish
+          </label>
+          <p className={hint}>
+            The window starts when stage 1 is confirmed. The final stage must
+            finish before it expires. Without a limit, Hearth waits
+            indefinitely.
+          </p>
+          {within && (
+            <DurationFields
+              value={within}
+              onChange={(duration) => onChange({ ...value, within: duration })}
+            />
+          )}
+        </fieldset>
+      )}
     </>
   );
 };

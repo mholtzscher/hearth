@@ -238,7 +238,7 @@ func TestValidateAndMatchScheduledTriggersRejectsInvalidInputs(t *testing.T) {
 		{"family", minute, time.UTC, func(d *automations.Definition) { d.Triggers[0].Body = typedObservationTrigger(t) }},
 		{"oversized definition", minute, time.UTC, func(d *automations.Definition) {
 			command := d.Steps[0].Body.(automations.CommandStep)
-			// Each literal fits the 64 KiB value limit; together they exceed 128 KiB.
+			// Each literal fits the 64 KiB value limit; together they exceed the definition limit.
 			command.Parameters = literalJSON(`{"value":"` + strings.Repeat("a", 48*1024) + `"}`)
 			d.Steps = []automations.Step{
 				{ID: "first", Body: command}, {ID: "second", Body: command}, {ID: "third", Body: command},

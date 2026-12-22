@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mholtzscher/hearth/internal/modules/automations"
+	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
 func TestSequenceExpiryWinsAndReadOnlyStatusProjectsReset(t *testing.T) {
@@ -49,7 +50,48 @@ func TestSequenceExpiryWinsAndReadOnlyStatusProjectsReset(t *testing.T) {
 	}
 }
 
-func TestSequenceFinalDecisionRollsBackWithReset(t *testing.T) {
+func TestSequenceExpiryActivatesAtDeadline(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"intake", "delayed tick", "startup"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			entity := newEntityID(t)
+			f := newSequenceFixture(t, dryerTrigger(entity), nil)
+			f.report(t, entity, sequenceTime(0), "true")
+			f.tick(t, sequenceTime(15), 1, false)
+			expiry := sequenceTime(14415)
+			cleanup := expiry.Add(2 * time.Second)
+			switch mode {
+			case "delayed tick":
+				f.tick(t, cleanup, 1, false)
+			case "startup":
+				var deadline string
+				if err := f.db.QueryRowContext(t.Context(), "SELECT deadline FROM automation_sequences").
+					Scan(&deadline); err != nil {
+					t.Fatal(err)
+				}
+				f.reopen(t, cleanup)
+				var activated string
+				err := f.db.QueryRowContext(t.Context(), "SELECT activated_at FROM automation_sequences").
+					Scan(&activated)
+				if err != nil || activated != deadline {
+					t.Fatalf("activation %q, want expired deadline %q: %v", activated, deadline, err)
+				}
+				// Startup still requires a report strictly after restart.
+				expiry = cleanup
+			}
+			if mode != "intake" {
+				f.deliver(t, f.seed(t, entity, expiry, "true"), cleanup)
+				f.status(t, 1, nil, nil)
+			}
+			start := expiry.Add(time.Second)
+			f.deliver(t, f.seed(t, entity, start, "true"), cleanup.Add(time.Second))
+			f.status(t, 1, new(start.Add(15*time.Second)), nil)
+		})
+	}
+}
+
+func TestSequenceFinalDecisionRollsBackWithRearming(t *testing.T) {
 	t.Parallel()
 	entity := newEntityID(t)
 	f := newSequenceFixture(t, dryerTrigger(entity), nil)
@@ -58,7 +100,7 @@ func TestSequenceFinalDecisionRollsBackWithReset(t *testing.T) {
 	f.report(t, entity, sequenceTime(16), "false")
 	due := sequenceTime(76)
 	mustExec(t, f.db, `CREATE TRIGGER abort_reset BEFORE UPDATE ON automation_sequences
-		WHEN NEW.completed_json = '[]' BEGIN SELECT RAISE(ABORT, 'reset fault'); END`)
+		WHEN NEW.rearming = 1 BEGIN SELECT RAISE(ABORT, 'reset fault'); END`)
 	result, processed, err := f.repo.AdmitDueHeldStates(t.Context(), stateSnapshotWith(), due, due, 10)
 	if err == nil || processed != 0 || len(result.StartedRuns) != 0 {
 		t.Fatalf("failed reset: %+v, %d, %v", result.Outcome, processed, err)
@@ -96,7 +138,7 @@ func TestSequenceFinalStageRequiresConditionCoverageAndRetainsSkip(t *testing.T)
 			if !errors.Is(err, automations.ErrConditionSnapshotRequired) {
 				t.Fatalf("missing coverage: %v", err)
 			}
-			snapshot := stateSnapshotWith(absentEntityEntry(guard))
+			snapshot := stateSnapshotWith(devices.EntityStateSnapshotEntry{EntityID: guard})
 			if reason == automations.SkipConditionsFalse {
 				snapshot = stateSnapshotWith(presentStateEntry(t, guard, "false", due))
 			}
@@ -112,7 +154,7 @@ func TestSequenceFinalStageRequiresConditionCoverageAndRetainsSkip(t *testing.T)
 			if !ok || len(cause.Evidence.Stages) != 2 || !cause.Evidence.Stages[1].ConfirmedAt.Equal(due) {
 				t.Fatalf("retained Skip: %+v", cause)
 			}
-			f.status(t, 1, nil, nil)
+			f.waitingForRelease(t)
 		})
 	}
 }
@@ -145,7 +187,11 @@ func TestSequenceIndependentIdenticalStagesAndBusyDecision(t *testing.T) {
 		t.Fatalf("ordered decisions: %+v, %+v", first.Outcome, second.Skips)
 	}
 	f.report(t, entity, sequenceTime(76), "true")
-	f.tick(t, sequenceTime(91), 1, false)
+	f.tick(t, sequenceTime(91), 0, false)
+	f.report(t, entity, sequenceTime(92), "false")
+	f.report(t, entity, sequenceTime(93), "true")
+	f.tick(t, sequenceTime(108), 1, false)
+	f.tick(t, sequenceTime(108), 1, false)
 }
 
 func TestSequenceStateRecheckCancelsOnlyCurrentTimer(t *testing.T) {
@@ -172,27 +218,30 @@ func TestSequenceStateRecheckCancelsOnlyCurrentTimer(t *testing.T) {
 	}
 }
 
-func TestSequenceSharesOrderedBatchLimitWithStandaloneHolds(t *testing.T) {
+func TestSequenceLengthsShareOrderedBatchLimit(t *testing.T) {
 	t.Parallel()
 	entity := newEntityID(t)
 	f := newSequenceFixture(t, dryerTrigger(entity), nil)
 	def := f.record.Definition
-	def.Triggers = append(def.Triggers, heldStateDefinition(t, entity, nil).Triggers...)
+	def.Triggers = append(def.Triggers, automations.Trigger{ID: "short", Body: singleStageTrigger(entity)})
 	if _, err := f.repo.ReplaceAutomation(t.Context(), f.record.ID, 1, def); err != nil {
 		t.Fatal(err)
 	}
 	f.report(t, entity, sequenceTime(0), "true")
 	at := sequenceTime(15)
 	candidates, err := f.repo.ListDueHeldStates(t.Context(), at, 2)
-	if err != nil || len(candidates) != 2 || candidates[0].Kind != automations.TriggerKindHeldState ||
-		!candidates[0].FinalStage || candidates[1].Kind != automations.TriggerKindSequence || candidates[1].FinalStage {
+	if err != nil || len(candidates) != 2 || !candidates[0].FinalStage || candidates[1].FinalStage {
 		t.Fatalf("merged candidates: %+v, %v", candidates, err)
 	}
 	result, count, err := f.repo.AdmitDueHeldStates(t.Context(), stateSnapshotWith(), at, at, 1)
 	if err != nil || count != 1 || len(result.StartedRuns) != 1 ||
-		automations.CauseSource(result.StartedRuns[0].Cause) != automations.RunSourceHeldState {
+		result.StartedRuns[0].MatchedTriggerIDs[0] != "short" {
 		t.Fatalf("first batch: %+v, %d, %v", result.Outcome, count, err)
 	}
 	f.tick(t, at, 1, false)
-	f.status(t, 2, nil, new(sequenceTime(14415)))
+	record, err := f.repo.GetAutomation(t.Context(), f.record.ID)
+	if err != nil || len(record.SequenceStatuses) != 2 || record.SequenceStatuses[0].Stage != 2 ||
+		!record.SequenceStatuses[1].Rearming {
+		t.Fatalf("independent positions: %+v, %v", record.SequenceStatuses, err)
+	}
 }

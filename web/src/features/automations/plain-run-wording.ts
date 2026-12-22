@@ -653,16 +653,15 @@ export const causeWords = (
       ];
     }
     case "sequence": {
-      return [
-        `Sequence completed: ${cause.evidence.stages.length} stages confirmed`,
-      ];
-    }
-    case "held_state": {
-      const trigger = triggers.find(
-        (candidate) => candidate.id === cause.evidence.trigger_id
-      );
-      const phrase = trigger && plainTrigger(facts, trigger);
-      return phrase ? ["Started: ", ...phrase] : ["Started after a held State"];
+      const { stages, trigger_id: triggerId } = cause.evidence;
+      if (stages.length === 1) {
+        const trigger = triggers.find((item) => item.id === triggerId);
+        const phrase = trigger && plainTrigger(facts, trigger);
+        return phrase
+          ? ["Started: ", ...phrase]
+          : ["Sequence completed: 1 stage confirmed"];
+      }
+      return [`Sequence completed: ${stages.length} stages confirmed`];
     }
     case "device_fact": {
       const { fact } = cause;

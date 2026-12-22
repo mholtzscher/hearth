@@ -28,7 +28,7 @@ type sequenceFixture struct {
 func dryerTrigger(entity devices.EntityID) automations.SequenceTrigger {
 	return automations.SequenceTrigger{
 		WithinSeconds: new(int64(14400)),
-		Stages: []automations.HeldStateTrigger{
+		Stages: []automations.SequenceStage{
 			{EntityID: entity, ForSeconds: 15, Comparisons: []automations.ObservationComparison{
 				{Operator: automations.ComparisonEqual, Operand: json.RawMessage(`true`)},
 			}},
@@ -106,8 +106,7 @@ func (f *sequenceFixture) tick(t *testing.T, at time.Time, count int, final bool
 	t.Helper()
 	f.now = at
 	candidates, err := f.repo.ListDueHeldStates(t.Context(), at, 1)
-	if err != nil || len(candidates) != count || (count > 0 &&
-		(candidates[0].Kind != automations.TriggerKindSequence || candidates[0].FinalStage != final)) {
+	if err != nil || len(candidates) != count || (count > 0 && candidates[0].FinalStage != final) {
 		t.Fatalf("candidates at %v: %+v, %v", at, candidates, err)
 	}
 	result, processed, err := f.repo.AdmitDueHeldStates(t.Context(), stateSnapshotWith(), at, at, 1)
@@ -119,14 +118,24 @@ func (f *sequenceFixture) tick(t *testing.T, at time.Time, count int, final bool
 
 func (f *sequenceFixture) status(t *testing.T, stage int, due, deadline *time.Time) {
 	t.Helper()
+	f.checkStatus(t, stage, due, deadline, false)
+}
+
+func (f *sequenceFixture) waitingForRelease(t *testing.T) {
+	t.Helper()
+	f.checkStatus(t, 1, nil, nil, true)
+}
+
+func (f *sequenceFixture) checkStatus(t *testing.T, stage int, due, deadline *time.Time, rearming bool) {
+	t.Helper()
 	record, err := f.repo.GetAutomation(t.Context(), f.record.ID)
 	if err != nil || len(record.SequenceStatuses) != 1 {
 		t.Fatalf("detail: %+v, %v", record.SequenceStatuses, err)
 	}
 	s := record.SequenceStatuses[0]
-	if s.Stage != stage || s.TriggerID != "dryer" || !sameSequenceTime(s.DueAt, due) ||
+	if s.Rearming != rearming || s.Stage != stage || s.TriggerID != "dryer" || !sameSequenceTime(s.DueAt, due) ||
 		!sameSequenceTime(s.Deadline, deadline) {
-		t.Fatalf("status %+v, want stage %d due %v deadline %v", s, stage, due, deadline)
+		t.Fatalf("status %+v, want stage %d due %v deadline %v rearming %t", s, stage, due, deadline, rearming)
 	}
 }
 

@@ -27,7 +27,7 @@ type HistorySummary struct {
 	Kind         string    `json:"kind"                           enum:"run,skip"`
 	Revision     int64     `json:"revision"                                                                                             minimum:"1"`
 	RecordedAt   time.Time `json:"recorded_at"`
-	Source       string    `json:"source"                         enum:"manual,schedule,device_fact,held_state,sequence,invocation"`
+	Source       string    `json:"source"                         enum:"manual,schedule,device_fact,sequence,invocation"`
 	Status       string    `json:"status,omitempty"               enum:"running,succeeded,failed,interrupted"`
 	Reason       string    `json:"reason,omitempty"               enum:"automation_busy,stale_fact,conditions_false,conditions_unknown"`
 }
@@ -118,8 +118,6 @@ func causeSource(cause automations.AdmissionCause) string {
 		return "device_fact"
 	case automations.SequenceCause:
 		return "sequence"
-	case automations.HeldStateCause:
-		return "held_state"
 	default:
 		panic("invalid retained admission cause")
 	}

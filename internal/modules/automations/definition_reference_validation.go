@@ -250,10 +250,6 @@ func validateAutomationTriggerReference(
 		}
 	case SequenceTrigger:
 		return validateSequenceTriggerReferences(ctx, automationDevices, trigger.ID, index, body)
-	case HeldStateTrigger:
-		if err := validateHeldStateReference(ctx, automationDevices, body); err != nil {
-			return fmt.Errorf("trigger %q: %w", trigger.ID, err)
-		}
 	default:
 		return fmt.Errorf("%w: trigger %q has unknown kind %q", ErrInvalidAutomation, trigger.ID, trigger.Kind())
 	}
@@ -264,7 +260,7 @@ func validateSequenceTriggerReferences(
 	ctx context.Context, automationDevices AutomationDevices, id TriggerID, index int, body SequenceTrigger,
 ) error {
 	for i, stage := range body.Stages {
-		err := validateHeldStateReference(ctx, automationDevices, stage)
+		err := validateSequenceStageReference(ctx, automationDevices, stage)
 		if err == nil {
 			continue
 		}
@@ -277,7 +273,11 @@ func validateSequenceTriggerReferences(
 	return nil
 }
 
-func validateHeldStateReference(ctx context.Context, automationDevices AutomationDevices, body HeldStateTrigger) error {
+func validateSequenceStageReference(
+	ctx context.Context,
+	automationDevices AutomationDevices,
+	body SequenceStage,
+) error {
 	pointers := make([]string, len(body.Comparisons))
 	for index, comparison := range body.Comparisons {
 		pointers[index] = comparison.Pointer

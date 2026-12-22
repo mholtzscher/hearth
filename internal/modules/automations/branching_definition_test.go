@@ -755,7 +755,8 @@ func TestBranchingAllTriggerReferences(t *testing.T) {
 	checkBranchDefinitionBounds(t, d, nil)
 }
 
-const branchDefinitionByteLimit = 131072
+const definitionByteLimit = 131_072
+const storedDefinitionByteLimit = 131_424
 
 func sizedBranchDefinition(t *testing.T, size int) automations.Definition {
 	t.Helper()
@@ -772,24 +773,54 @@ func sizedBranchDefinition(t *testing.T, size int) automations.Definition {
 
 func TestBranchingNormalizedBytesLimitAndOneBeyond(t *testing.T) {
 	t.Parallel()
-	for _, size := range []int{branchDefinitionByteLimit, branchDefinitionByteLimit + 1} {
+	for _, size := range []int{definitionByteLimit, definitionByteLimit + 1} {
 		d := sizedBranchDefinition(t, size)
 		raw := wireDefinition(t, d)
 		if len(raw) != size {
 			t.Fatalf("fixture bytes = %d, want %d", len(raw), size)
 		}
 		_, normalized, domainErr := automations.NormalizeAndEncodeDefinition(d)
-		_, codecErr := automations.DecodeDefinition(raw)
+		_, codecErr := automations.DecodeDefinitionWrite(raw)
 		for boundary, err := range map[string]error{"domain": domainErr, "codec": codecErr} {
-			if size == branchDefinitionByteLimit && err != nil {
+			if size == definitionByteLimit && err != nil {
 				t.Fatalf("%s limit rejected: %v", boundary, err)
 			}
-			if size == branchDefinitionByteLimit+1 && !errors.Is(err, automations.ErrInvalidAutomation) {
+			if size == definitionByteLimit+1 && !errors.Is(err, automations.ErrInvalidAutomation) {
 				t.Fatalf("%s one beyond = %v", boundary, err)
 			}
 		}
-		if size == branchDefinitionByteLimit && len(normalized) != size {
+		if size == definitionByteLimit && len(normalized) != size {
 			t.Fatalf("normalized bytes = %d", len(normalized))
 		}
+	}
+}
+
+func TestStoredBranchDefinitionSize(t *testing.T) {
+	t.Parallel()
+	for _, size := range []int{storedDefinitionByteLimit, storedDefinitionByteLimit + 1} {
+		d := sizedBranchDefinition(t, size)
+		_, decodeErr := automations.DecodeDefinition(wireDefinition(t, d))
+		_, encodeErr := automations.EncodeDefinition(d)
+		_, scheduleErr := automations.ValidateAndMatchScheduledTriggers(d, time.Unix(60, 0), time.UTC)
+		for boundary, err := range map[string]error{"decode": decodeErr, "encode": encodeErr, "schedule": scheduleErr} {
+			if size == storedDefinitionByteLimit && err != nil {
+				t.Fatalf("%s rejected stored limit: %v", boundary, err)
+			}
+			if size > storedDefinitionByteLimit && !errors.Is(err, automations.ErrInvalidAutomation) {
+				t.Fatalf("%s one beyond stored limit = %v", boundary, err)
+			}
+		}
+	}
+}
+
+func TestWriteRejectsNormalizedBytesWithinMigrationAllowance(t *testing.T) {
+	t.Parallel()
+	raw := wireDefinition(t, sizedBranchDefinition(t, definitionByteLimit))
+	raw = bytes.Replace(raw, []byte("xxxx"), []byte("<xxx"), 1)
+	if _, err := automations.DecodeDefinition(raw); err != nil {
+		t.Fatalf("stored definition rejected: %v", err)
+	}
+	if _, err := automations.DecodeDefinitionWrite(raw); !errors.Is(err, automations.ErrInvalidAutomation) {
+		t.Fatalf("write exceeding limit after HTML escaping = %v", err)
 	}
 }

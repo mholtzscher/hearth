@@ -167,8 +167,7 @@ export const triggerEntityIds = (trigger: AutomationTrigger): string[] => {
       return [];
     }
     case "observation":
-    case "entity_event":
-    case "held_state": {
+    case "entity_event": {
       return [trigger.entity_id];
     }
     default: {

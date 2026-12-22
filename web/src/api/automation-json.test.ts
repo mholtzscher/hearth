@@ -23,7 +23,7 @@ import type {
 // Synthetic HTTP JSON, deliberately never constructed from JavaScript numbers.
 const argumentsSource = String.raw`{"large":9007199254740993,"fraction":123.456789012345678901234,"exponents":[1E+003,1e-999,-2.500e+40,-0],"escaped":"\"9007199254740993\" \\ \u0031 [1e3],{}:","empty":[{},[]],"kind":"function","expr":"vendor data","arguments":{"vendor":9007199254740995},"steps":[{"kind":"function"}]}`;
 const stage = (operand: string) =>
-  `{"kind":"held_state","entity_id":"power","for_seconds":15,"comparisons":[{"value_pointer":"","operator":"gt","operand":${operand}}]}`;
+  `{"entity_id":"power","for_seconds":15,"comparisons":[{"value_pointer":"","operator":"gt","operand":${operand}}]}`;
 const step = (id: string) =>
   `{"id":"${id}","kind":"function","adapter_id":"example","function_key":"refresh","contract_fingerprint":"sha256-v1:${"a".repeat(64)}","arguments":${argumentsSource}}`;
 const condition = '{"id":"matched","kind":"trigger","trigger_ids":["morning"]}';
@@ -98,7 +98,7 @@ describe("Automation JSON source preservation", () => {
   it("retains snapshot comparison tokens without changing parsed values", () => {
     const { snapshot } = parseAutomationResponse<{
       snapshot: { triggers: { comparisons: { operand: number }[] }[] };
-    }>(`{"snapshot":{"steps":[],"triggers":[{"kind":"held_state",
+    }>(`{"snapshot":{"steps":[],"triggers":[{"kind":"observation",
       "comparisons":[{"operand":1.0000000000000001}]}]}}`);
     const [comparison] = snapshot.triggers[0].comparisons;
     expect(comparison.operand).toBe(1);

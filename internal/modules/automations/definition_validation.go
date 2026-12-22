@@ -12,9 +12,9 @@ import (
 )
 
 const (
-	// automationDefinitionMaxBytes bounds one encoded definition after
-	// normalization, including expression source and variable bindings.
-	automationDefinitionMaxBytes = 131072
+	automationDefinitionWriteMaxBytes = 131_072
+	// Migrating v35 held-state Triggers adds 11 bytes per single-stage sequence.
+	automationDefinitionStoredMaxBytes = automationDefinitionWriteMaxBytes + 11*automationTriggerMaxCount
 	// automationNameMaxRunes bounds the trimmed definition name.
 	automationNameMaxRunes = 200
 	// automationTriggerMaxCount bounds the Trigger list.
@@ -59,22 +59,28 @@ func (*DefinitionError) Error() string {
 func (*DefinitionError) Is(target error) bool { return target == ErrInvalidAutomation }
 
 // NormalizeDefinition returns a structurally validated, canonical copy
-// without consulting devices. Its encoded form must fit the definition byte limit.
+// without consulting devices. Its encoded form must fit the write limit.
 func NormalizeDefinition(definition Definition) (Definition, error) {
 	normalized, _, err := NormalizeAndEncodeDefinition(definition)
 	return normalized, err
 }
 
 // NormalizeAndEncodeDefinition returns an owned, structurally valid canonical
-// definition and its size-checked encoding without consulting Devices.
+// definition and its encoding for create or replace without consulting Devices.
 func NormalizeAndEncodeDefinition(
 	definition Definition,
+) (Definition, json.RawMessage, error) {
+	return normalizeAndEncodeDefinition(definition, automationDefinitionWriteMaxBytes)
+}
+
+func normalizeAndEncodeDefinition(
+	definition Definition, maxBytes int,
 ) (Definition, json.RawMessage, error) {
 	normalized, err := prepareDefinition(definition)
 	if err != nil {
 		return Definition{}, nil, err
 	}
-	raw, err := encodePreparedDefinition(normalized)
+	raw, err := encodePreparedDefinition(normalized, maxBytes)
 	if err != nil {
 		return Definition{}, nil, err
 	}
@@ -190,12 +196,6 @@ func normalizeAutomationTriggerValue(trigger Trigger) (Trigger, error) {
 		}
 	case SequenceTrigger:
 		normalized.Body = body.clone()
-	case HeldStateTrigger:
-		heldState := body
-		normalized.Body = HeldStateTrigger{
-			EntityID: heldState.EntityID, Comparisons: cloneObservationComparisons(heldState.Comparisons),
-			ForSeconds: heldState.ForSeconds,
-		}
 	default:
 		return Trigger{}, invalid("unsupported Trigger body")
 	}

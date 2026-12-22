@@ -42,39 +42,42 @@ describe("Automation requests", () => {
     vi.restoreAllMocks();
   });
 
-  it("reads retained sequence confirmations and resolves all Skip Entities", async () => {
-    const stages = ["dryer", "door"].map((entity_id) => ({
-      kind: "held_state",
-      entity_id,
-      comparisons: [{ value_pointer: "", operator: "eq", operand: true }],
-      for_seconds: 1,
-    }));
-    const evidence = {
-      trigger_id: "done",
-      stages: [1, 3].map((second) => ({
-        started_at: `2026-12-21T10:00:0${second}Z`,
-        due_at: `2026-12-21T10:00:0${second + 1}Z`,
-        confirmed_at: `2026-12-21T10:00:0${second + 1}Z`,
-      })),
-    };
-    const entry = {
-      kind: "skip",
-      skip: {
-        ...skipFixture(),
-        cause: { kind: "sequence", evidence },
-        matched_triggers: [{ id: "done", kind: "sequence", stages }],
-      },
-    };
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(entry));
-    const { result } = renderHook(
-      () => useAutomationHistoryEntry(AUTOMATION_ID, SKIP_ID),
-      { wrapper: HearthQueryProvider }
-    );
-    await waitFor(() => expect(result.current.data).toStrictEqual(entry));
-    expect(
-      automationReferenceIds(undefined, result.current.data, null)
-    ).toStrictEqual(["dryer", "door"]);
-  });
+  it.each([1, 2])(
+    "reads %i confirmations and resolves Skip Entities",
+    async (count) => {
+      const ids = ["dryer", "door"].slice(0, count);
+      const stages = ids.map((entity_id) => ({
+        entity_id,
+        comparisons: [{ value_pointer: "", operator: "eq", operand: true }],
+        for_seconds: 1,
+      }));
+      const evidence = {
+        trigger_id: "done",
+        stages: [1, 3].slice(0, count).map((second) => ({
+          started_at: `2026-12-21T10:00:0${second}Z`,
+          due_at: `2026-12-21T10:00:0${second + 1}Z`,
+          confirmed_at: `2026-12-21T10:00:0${second + 1}Z`,
+        })),
+      };
+      const entry = {
+        kind: "skip",
+        skip: {
+          ...skipFixture(),
+          cause: { kind: "sequence", evidence },
+          matched_triggers: [{ id: "done", kind: "sequence", stages }],
+        },
+      };
+      vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(entry));
+      const { result } = renderHook(
+        () => useAutomationHistoryEntry(AUTOMATION_ID, SKIP_ID),
+        { wrapper: HearthQueryProvider }
+      );
+      await waitFor(() => expect(result.current.data).toStrictEqual(entry));
+      expect(
+        automationReferenceIds(undefined, result.current.data, null)
+      ).toStrictEqual(ids);
+    }
+  );
 
   it("reads a compact sequence cause on history summaries", async () => {
     const row = {
@@ -92,11 +95,27 @@ describe("Automation requests", () => {
     ).resolves.toStrictEqual({ items: [row] });
   });
 
-  it("requires sequence evidence on a full history entry", async () => {
+  it.each([
+    { kind: "sequence" },
+    {
+      kind: "sequence",
+      evidence: {
+        trigger_id: "done",
+        stages: [
+          {
+            started_at: "2026-12-21T10:00:01Z",
+            due_at: "2026-12-21T10:00:02Z",
+            confirmed_at: "2026-12-21T10:00:02Z",
+          },
+        ],
+        deadline: "2026-12-21T10:00:03Z",
+      },
+    },
+  ])("rejects missing or invalid full sequence evidence %#", async (cause) => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       Response.json({
         kind: "run",
-        run: { ...runFixture(), cause: { kind: "sequence" } },
+        run: { ...runFixture(), cause },
       })
     );
     const { result } = renderHook(
@@ -152,6 +171,24 @@ describe("Automation requests", () => {
       expect(result.current.error).toBeInstanceOf(ReadFailure)
     );
     expect(result.current.data).toBeNull();
+  });
+
+  it("blocks an enablement PUT when changing true to false exceeds the byte limit", async () => {
+    const definition = JSON.stringify({
+      ...automationFixture().definition,
+      enabled: true,
+    });
+    const padding = " ".repeat(
+      131_072 - new TextEncoder().encode(definition).length
+    );
+    const current = parseAutomationResponse<Automation>(
+      `{"revision":1,"definition":${definition.slice(0, -1)}${padding}}}`
+    );
+    const fetch = vi.spyOn(globalThis, "fetch");
+    await expect(replaceEnablement(current, false)).rejects.toThrow(
+      "Automation definitions must fit within 131,072 bytes."
+    );
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it.each([{}, automationFixture({ id: "another" })])(

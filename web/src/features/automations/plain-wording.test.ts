@@ -221,7 +221,6 @@ const keywords = (phrase: Phrase) =>
 describe(plainTrigger, () => {
   it("orders sequence predicates and anchors the window to confirmation", () => {
     const stage = {
-      kind: "held_state" as const,
       entity_id: "outside",
       for_seconds: 60,
     };
@@ -246,14 +245,18 @@ describe(plainTrigger, () => {
     expect(renderedText(phrase)).toBe("Illuminance changes and is above 10 lx");
   });
 
-  it("keeps and in held-state prose as plain text", () => {
+  it("keeps and in single-stage prose as plain text", () => {
     const phrase =
       plainTrigger(facts, {
         id: "held",
-        kind: "held_state",
-        entity_id: "outside",
-        comparisons: [compare("gt", 20_000), compare("lt", 30_000)],
-        for_seconds: 3600,
+        kind: "sequence",
+        stages: [
+          {
+            entity_id: "outside",
+            comparisons: [compare("gt", 20_000), compare("lt", 30_000)],
+            for_seconds: 3600,
+          },
+        ],
       }) ?? [];
     expect(keywords(phrase)).toStrictEqual([]);
     expect(renderedText(phrase)).toBe(
@@ -347,10 +350,14 @@ describe(plainTrigger, () => {
       "a held text State",
       {
         id: "held",
-        kind: "held_state",
-        entity_id: "lock",
-        comparisons: [compare("eq", "unlocked")],
-        for_seconds: 300,
+        kind: "sequence",
+        stages: [
+          {
+            entity_id: "lock",
+            comparisons: [compare("eq", "unlocked")],
+            for_seconds: 300,
+          },
+        ],
       },
       "Lock has been unlocked for 5 minutes",
     ],
@@ -358,10 +365,14 @@ describe(plainTrigger, () => {
       "a held numeric range",
       {
         id: "held",
-        kind: "held_state",
-        entity_id: "outside",
-        comparisons: [compare("gt", 20_000), compare("lt", 30_000)],
-        for_seconds: 3600,
+        kind: "sequence",
+        stages: [
+          {
+            entity_id: "outside",
+            comparisons: [compare("gt", 20_000), compare("lt", 30_000)],
+            for_seconds: 3600,
+          },
+        ],
       },
       "Outdoor temperature has been above 20 °C and below 30 °C for 1 hour",
     ],
@@ -413,10 +424,14 @@ describe(plainTrigger, () => {
       "a negated hold",
       {
         id: "held",
-        kind: "held_state",
-        entity_id: "lock",
-        comparisons: [compare("ne", "locked")],
-        for_seconds: 60,
+        kind: "sequence",
+        stages: [
+          {
+            entity_id: "lock",
+            comparisons: [compare("ne", "locked")],
+            for_seconds: 60,
+          },
+        ],
       },
     ],
   ])("leaves %s exact", (_, trigger) => {

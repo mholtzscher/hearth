@@ -52,8 +52,8 @@ Before changing schedule repository capabilities or worker ownership, read the
 
 The devices-facing `AutomationDevices` seam stays in the domain. SQLite never
 executes device Commands, publishes NATS messages, or starts Run workers.
-Conditions read a coherent State snapshot through that seam. For standalone holds and
-sequence stages, the repository reads device-owned `observations` for
+Conditions read a coherent State snapshot through that seam. For sequence
+stages, the repository reads device-owned `observations` for
 Observation identity and `receive_order` during Fact processing, and
 `entity_states` for current State at expiry, inside the shared SQLite transaction.
 It does not write device tables or maintain a second State projection.
@@ -267,8 +267,8 @@ evidence without executing SQL.
    Step reservations, atomic terminal Step/Run transitions, and row decoding.
   Adapters independently owns Invocation identity, routing, evidence, and pruning;
   Automation history never joins or writes Adapter-owned invocation records.
-- `fact_processing.go`, `manual_runs.go`, `held_state_processing.go`, and
-  `schedule_processing.go` own the admission workflows. `schedule_matching.go`
+- `fact_processing.go`, `manual_runs.go`, and
+  `schedule_processing.go` handle Fact, manual, and schedule admission. `schedule_matching.go`
   owns cron parsing and immutable prepared clock fields, and matches the sampled
   current minute in the household location. Normalization retains that preparation
   privately on `CronTrigger`; changing its expression requires normalization again.
@@ -282,7 +282,7 @@ evidence without executing SQL.
   prepares static notification Steps using Notifications-owned message validation.
   `admission_results.go` carries outcomes.
 - `fact.go` owns the concrete Observation and Entity Event Fact values and their
-  validation. `admission_cause.go` carries owned manual, invocation, Fact, held-state,
+  validation. `admission_cause.go` carries owned manual, invocation, Fact,
   sequence, or schedule provenance; `admission_cause_validation.go` checks retained provenance
   against matched Trigger snapshots without applying live Fact freshness limits.
   `fact_labels.go` derives existing receipt, SQL, and log labels.
@@ -334,12 +334,17 @@ evidence without executing SQL.
   decoding helpers; `pagination.go` owns shared page limits.
 - `httpapi/conditions.go` maps Conditions; `httpapi/start_automation_run.go`
   decodes manual HTTP requests. `mcpapi/automation_arguments.go` owns MCP scalar
-  arguments. `sqlite/held_state.go` persists holds and due outcomes, while
+  arguments. `sqlite/sequence.go` manages sequence progress, while
    `sqlite/execution.go` owns Run completion and one unified
    child-before-parent interruption transaction. A Run scope preserves terminal
   parents and sibling evidence; startup recovery interrupts all running rows.
 
 ## Development cutover
+
+The upgrade from database version 35 converts timed Trigger definitions and
+their Run and Skip history to single-stage sequences. Consumed holds become
+stage 1 with `rearming: true`. The runtime accepts only the sequence format
+for timed State Triggers.
 
 Current definition/history v1 adds pure expression value flow on this revision
 and unified-execution architecture. `internal/exprvalue` owns checked lookups,
@@ -361,7 +366,7 @@ identify logical fields or root-local Condition IDs; syntax diagnostics keep loc
 See [Automation expressions](../../../docs/reference/automation-expressions.md).
 
 Migrations 21 and 22 intentionally clear existing Automation definitions, history,
-held state, receipts, and schedule progress while leaving other modules' data
+hold records, receipts, and schedule progress while leaving other modules' data
 untouched. Those cutovers originally required re-entering definitions using v2;
 current authoring uses v1, with migration 23 preserving post-22 definitions/history.
 Public schema identifiers were reset to v1 before release; the frozen migration
@@ -538,21 +543,20 @@ File boundaries organize related code; they do not divide existing transactions.
   only for enabled matching definitions with Conditions. A definition edit that
   makes the supplied snapshot incomplete writes nothing and returns a coverage
   error; the Service does not retry the admission.
-- Standalone held-state Fact processing advances each hold's Observation receive-order
-  cursor in the admission transaction. At expiry, the transaction rechecks the
-  hold, definition, and current State before committing one Run or Skip and
-  consuming the hold. If Condition snapshot coverage is incomplete, the Service
-  rereads the candidates and evidence and retries within its two-second admission
-  bound. Ordinary Fact and manual coverage errors are returned without retry.
 - Sequence progress belongs to one Automation revision and Trigger ID. Fact
-  processing updates only the active stage's receive-order cursor and timer.
-  The held-state worker checks sequence deadlines even when no timer is
-  running. Expiry takes precedence over confirmation. Each intermediate
-  confirmation advances progress without checking busy status or Conditions.
-  Final confirmation commits the Run or Skip, stage evidence, and reset
-  together. Startup clears timers and retains unexpired confirmations,
-  deadlines, and receive-order cursors. Automation detail projects progress
-  separately from the definition and immutable Run snapshot.
+  processing tracks Observation receive order for the active stage. The worker
+  checks deadlines even without a running timer. Expiry takes precedence over
+  confirmation. At each due time the transaction rechecks the definition,
+  progress, and current State. Intermediate confirmations advance the stage
+  without checking busy status or Conditions. Only final confirmation needs
+  admission coverage. If coverage is incomplete, the Service rereads candidates
+  and evidence within its two-second retry bound.
+- Final confirmation commits the Run or Skip, evidence, and stage 1 rearming
+  state together. While rearming, only a later accepted nonmatch on the final
+  Entity releases the Trigger. That same report can start stage 1 if fresh
+  and matching. Startup clears timers and retains rearming, unexpired
+  confirmations, deadlines, and receive-order cursors. Automation detail
+  projects progress separately from the definition and immutable Run snapshot.
 - Manual admission checks the current definition and active Run before recording
   one immutable Run snapshot, its Condition decision, and its initial Steps.
   Disabled Automations still permit manual invocation.
@@ -563,7 +567,7 @@ File boundaries organize related code; they do not divide existing transactions.
   Condition snapshot coverage retries preparation within the two-second admission
   bound. `sqlite/schedule.go` owns the atomic tick and watermark.
 - Definition replacement and deletion enforce the expected revision atomically.
-  They also remove that Automation's held-state rows and sequence progress.
+  They also remove that Automation's sequence progress.
 - Step and Run writes preserve terminal-outcome checks. Startup interruption
   records interruption; it does not replay execution or infer Command success.
 - Branch decision writes validate the running parent and immutable snapshot, then
@@ -579,8 +583,6 @@ File boundaries organize related code; they do not divide existing transactions.
 
 Only after successful admission commits does the Service start Run workers.
 Consumer acknowledgement follows durable admission, not worker completion.
-See the [Held-State Trigger contract](../../../docs/reference/automation-conditions.md#held-state-triggers) for
-the hold cursor, expiry, and restart rules.
 See the [Sequence Trigger contract](../../../docs/reference/automation-conditions.md#sequence-triggers)
 for stage activation, deadlines, status, and history evidence.
 See the [Scheduled Trigger contract](../../../docs/reference/automation-schedules.md)

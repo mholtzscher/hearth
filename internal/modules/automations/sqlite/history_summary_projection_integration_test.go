@@ -36,7 +36,6 @@ func TestHistoryListingProjectsOnlySummaryColumns(t *testing.T) {
 			"run_status", "run_source", "skip_reason", "skip_source",
 			"fact_id", "fact_family", "fact_entity_id", "fact_variant", "fact_causation_id",
 			"fact_value_json", "fact_previous_value_json", "fact_emitted_at",
-			"hold_trigger_id", "hold_started_at", "hold_due_at",
 			"condition_mode", "condition_result", "condition_bypassed",
 			"parent_automation_id", "parent_run_id", "parent_step_id",
 			"run_started_at", "run_completed_at", "run_failure_code", "sequence_evidence_json",
@@ -85,11 +84,11 @@ func TestHistoryProjectionPreservesSummaryValuesOnBothPages(t *testing.T) {
 			assertProjectionSummaryPages(t, "invocation", outcome)
 		})
 	}
-	for _, source := range []string{"manual", "observation", "event", "held_state", "schedule"} {
+	for _, source := range []string{"manual", "observation", "event", "sequence", "schedule"} {
 		for _, outcome := range []string{"running", "succeeded", "failed", "interrupted", "automation_busy", "stale_fact", "conditions_false", "conditions_unknown", "bypassed"} {
 			if (source == "manual" && (outcome == "automation_busy" || outcome == "stale_fact")) ||
 				(source != "manual" && outcome == "bypassed") ||
-				((source == "schedule" || source == "held_state") && outcome == "stale_fact") {
+				((source == "schedule" || source == "sequence") && outcome == "stale_fact") {
 				continue
 			}
 			t.Run(source+"/"+outcome, func(t *testing.T) {
@@ -136,7 +135,7 @@ func insertProjectionSummary(
 		AutomationID: automations.AutomationID(parent), AutomationName: "Retained summary", Revision: 9,
 		RecordedAt: at, Cause: automations.ManualCause{}, ConditionSummary: automations.NotConfiguredSummary{},
 	}
-	var factID, family, entity, variant, causation, value, previous, emitted, holdID, start, due any
+	var factID, family, entity, variant, causation, value, previous, emitted, sequence any
 	var parentAutomation, parentRun, parentStep any
 	switch source {
 	case "invocation":
@@ -170,10 +169,12 @@ func insertProjectionSummary(
 			}}
 		}
 		source = "device_fact"
-	case "held_state":
-		holdID, start, due = "held", migrationTimestamp, encodeStoredTimestamp(at.Add(time.Minute))
-		want.Cause = automations.HeldStateCause{Evidence: automations.HeldStateEvidence{
-			TriggerID: "held", StartedAt: at, DueAt: at.Add(time.Minute),
+	case "sequence":
+		sequence = `{"trigger_id":"timer","stages":[{"started_at":"2026-08-31T23:59:00Z",
+			"due_at":"2026-09-01T00:00:00Z","confirmed_at":"2026-09-01T00:00:00Z"}]}`
+		want.Cause = automations.SequenceCause{Evidence: automations.SequenceEvidence{
+			TriggerID: "timer",
+			Stages:    []automations.StageEvidence{{StartedAt: at.Add(-time.Minute), DueAt: at, ConfirmedAt: at}},
 		}}
 	case "schedule":
 		want.Cause = automations.ScheduleCause{}
@@ -228,10 +229,10 @@ func insertProjectionSummary(
 		`INSERT INTO automation_history (
 		id, automation_id, automation_name, revision, recorded_at, kind,
 		fact_id, fact_family, fact_entity_id, fact_variant, fact_causation_id, fact_value_json, fact_previous_value_json, fact_emitted_at,
-		hold_trigger_id, hold_started_at, hold_due_at, parent_automation_id, parent_run_id, parent_step_id,
+		sequence_evidence_json, parent_automation_id, parent_run_id, parent_step_id,
 		definition_revision, run_source, run_status, run_failure_code, run_started_at, run_completed_at, run_matched_trigger_ids_json,
 		skip_source, skip_reason, skip_matched_triggers_json, condition_mode, condition_result, condition_bypassed, condition_decision_json
-	) VALUES (?, ?, 'Retained summary', 9, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	) VALUES (?, ?, 'Retained summary', 9, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		want.ID,
 		parent,
 		migrationTimestamp,
@@ -244,9 +245,7 @@ func insertProjectionSummary(
 		value,
 		previous,
 		emitted,
-		holdID,
-		start,
-		due,
+		sequence,
 		parentAutomation,
 		parentRun,
 		parentStep,
@@ -276,12 +275,13 @@ func TestHistoryProjectionRejectsContradictoryProvenanceOnBothPages(t *testing.T
 		{"manual", "recorded_at = '0000'"},
 		{"manual", "fact_previous_value_json = 'null'"},
 		{"manual", "fact_family = 'observation'"},
-		{"manual", "hold_trigger_id = 'held'"},
+		{"manual", "sequence_evidence_json = '{}'"},
 		{"manual", "run_source = 'device_fact'"},
-		{"manual", "run_source = 'held_state'"},
-		{"held_state", "hold_started_at = 'invalid'"},
-		{"held_state", "hold_due_at = 'invalid'"},
-		{"held_state", "hold_due_at = hold_started_at"},
+		{"manual", "run_source = 'sequence'"},
+		{"sequence", "sequence_evidence_json = json_set(sequence_evidence_json, '$.stages', json('[]'))"},
+		{"sequence", "sequence_evidence_json = json_set(sequence_evidence_json, '$.stages[0].due_at', 'invalid')"},
+		{"sequence", "sequence_evidence_json = json_set(sequence_evidence_json, '$.deadline', '2026-09-01T00:00:10Z')"},
+		{"sequence", "parent_step_id = 'call_child'"},
 		{"manual", "run_source = 'schedule', condition_mode = 'bypassed', condition_bypassed = 1"},
 		{"manual", "run_source = 'schedule', condition_mode = 'evaluated', condition_result = 'false'"},
 		{"manual", "condition_mode = 'evaluated', condition_result = NULL"},
@@ -295,8 +295,8 @@ func TestHistoryProjectionRejectsContradictoryProvenanceOnBothPages(t *testing.T
 			repository := newAutomationRepository(t, database)
 			parent := newAutomationIDString(t)
 			var id string
-			if test.source == "held_state" {
-				id = insertProjectionSummary(t, database, parent, "held_state", "running").ID
+			if test.source == "sequence" {
+				id = insertProjectionSummary(t, database, parent, "sequence", "running").ID
 			} else {
 				id = insertRetainedHistoryRun(t, database, parent, "succeeded", admissionNow)
 			}

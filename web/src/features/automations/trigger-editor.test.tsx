@@ -190,6 +190,7 @@ describe(TriggerEditor, () => {
     await pick(1, "Entity", "Desk lamp");
     await pick(1, "Comparison", "Is");
     await pick(1, "Value", "On");
+    fireEvent.click(screen.getByRole("button", { name: "Add stage" }));
     await pick(2, "Device", "Hall");
     await pick(2, "Entity", "Bedroom temperature");
     await pick(2, "Comparison", "Above");
@@ -210,12 +211,53 @@ describe(TriggerEditor, () => {
     });
   });
 
+  const rangeStage = {
+    entity_id: "temp",
+    for_seconds: 15,
+    comparisons: [
+      { value_pointer: "", operator: "gt", operand: 20_000 },
+      { value_pointer: "", operator: "lt", operand: 25_000 },
+    ],
+  };
+
+  it("retains both bounds when replacing a stage with a compatible Entity", async () => {
+    render(
+      <Harness
+        entities={[
+          ...fixtures,
+          { ...fixtures[4], id: "outside", name: "Outside temperature" },
+        ]}
+        trigger={{ kind: "sequence", stages: [rangeStage] }}
+      />
+    );
+    await choose("Entity", "Outside temperature");
+    fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+    expect(saved().stages).toStrictEqual([
+      { ...rangeStage, entity_id: "outside" },
+    ]);
+  });
+
+  it("requires confirmation after losing a bound on an Entity round trip", async () => {
+    render(<Harness trigger={{ kind: "sequence", stages: [rangeStage] }} />);
+    await choose("Entity", "Garage door");
+    await choose("Entity", "Bedroom temperature");
+    await choose("Comparison", "Above");
+    fireEvent.change(screen.getByLabelText("Value · °C"), {
+      target: { value: "20" },
+    });
+    expect(saved().stages).toStrictEqual([rangeStage]);
+    fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+    expect(saved().stages[0].comparisons).toStrictEqual([
+      rangeStage.comparisons[0],
+    ]);
+  });
+
   it("keeps an incomplete stage and exact operands through moves", () => {
     render(
       <Harness
         trigger={`{"id":"start","kind":"sequence","stages":[
-        {"kind":"held_state","entity_id":"temp","for_seconds":15,"comparisons":[{"value_pointer":"","operator":"gt","operand":25.00}]},
-        {"kind":"held_state","entity_id":"lamp","for_seconds":10,"comparisons":[{"value_pointer":"","operator":"eq","operand":true}]}
+        {"entity_id":"temp","for_seconds":15,"comparisons":[{"value_pointer":"","operator":"gt","operand":25.00}]},
+        {"entity_id":"lamp","for_seconds":10,"comparisons":[{"value_pointer":"","operator":"eq","operand":true}]}
       ]}`}
       />
     );
@@ -232,9 +274,46 @@ describe(TriggerEditor, () => {
     expect(screen.getByTestId("source").textContent).toContain("25.00");
   });
 
+  it("keeps focus on a saved stage when the Entity list refreshes", () => {
+    const trigger = {
+      kind: "sequence",
+      stages: [
+        {
+          entity_id: "lamp",
+          for_seconds: 15,
+          comparisons: [{ value_pointer: "", operator: "eq", operand: true }],
+        },
+      ],
+    };
+    const { rerender } = render(<Harness trigger={trigger} />);
+    screen.getByLabelText("Duration").focus();
+    rerender(<Harness trigger={trigger} entities={[...fixtures]} />);
+    expect(document.activeElement).toBe(screen.getByLabelText("Duration"));
+  });
+
+  it("drops the deadline when removing the second stage", () => {
+    const stage = {
+      entity_id: "lamp",
+      for_seconds: 15,
+      comparisons: [{ value_pointer: "", operator: "eq", operand: true }],
+    };
+    render(
+      <Harness
+        trigger={{
+          kind: "sequence",
+          stages: [stage, stage],
+          within_seconds: 90,
+        }}
+      />
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: "Remove stage" })[1]);
+    expect(screen.queryByLabelText("Limit time to finish")).toBeNull();
+    expect(saved().stages).toStrictEqual([stage]);
+    expect(saved().within_seconds).toBeUndefined();
+  });
+
   it("sets and clears the sequence timeout", () => {
     const stage = {
-      kind: "held_state",
       entity_id: "lamp",
       for_seconds: 15,
       comparisons: [{ value_pointer: "", operator: "eq", operand: true }],
@@ -529,7 +608,7 @@ describe(TriggerEditor, () => {
 
   it("requires an explicit hold and converts only exact units", async () => {
     render(<Harness />);
-    await choose("Trigger type", "Reading stays…");
+    await choose("Trigger type", "Sequence");
     await choose("Device", "Desk");
     await choose("Entity", "Desk lamp");
     await choose("Comparison", "Is");
@@ -546,7 +625,8 @@ describe(TriggerEditor, () => {
     await choose("Unit", "Seconds");
     expect(screen.getByLabelText("Duration")).toHaveProperty("value", "300");
     fireEvent.click(submit);
-    expect(saved()).toMatchObject({
+    expect(saved().stages[0]).toStrictEqual({
+      entity_id: "lamp",
       for_seconds: 300,
       comparisons: [{ value_pointer: "", operator: "eq", operand: true }],
     });
@@ -556,17 +636,23 @@ describe(TriggerEditor, () => {
     render(
       <Harness
         trigger={{
-          kind: "held_state",
-          entity_id: "lamp",
-          for_seconds: 61,
-          comparisons: [{ value_pointer: "", operator: "eq", operand: true }],
+          kind: "sequence",
+          stages: [
+            {
+              entity_id: "lamp",
+              for_seconds: 61,
+              comparisons: [
+                { value_pointer: "", operator: "eq", operand: true },
+              ],
+            },
+          ],
         }}
       />
     );
     const duration = screen.getByLabelText("Duration");
     expect(duration).toHaveProperty("value", "61");
     fireEvent.change(duration, { target: { value: "1.5" } });
-    expect(saved().for_seconds).toBe(61);
+    expect(saved().stages[0].for_seconds).toBe(61);
     expect(screen.getByTestId("guard").textContent).toBe("held");
     fireEvent.click(screen.getByRole("button", { name: "Reset" }));
     expect(screen.getByTestId("guard").textContent).toBe("free");

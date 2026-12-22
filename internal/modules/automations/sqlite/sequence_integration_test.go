@@ -27,7 +27,9 @@ func TestSequenceDryerTrace(t *testing.T) {
 	if err := f.repo.InterruptActiveRuns(t.Context(), sequenceTime(5572), automations.FailureCoreStopping); err != nil {
 		t.Fatal(err)
 	}
+	f.waitingForRelease(t)
 	f.report(t, entity, sequenceTime(6994), "true")
+	f.status(t, 1, new(sequenceTime(7009)), nil)
 	f.report(t, entity, sequenceTime(6997), "false")
 	f.tick(t, sequenceTime(7009), 0, false)
 	f.report(t, entity, sequenceTime(10368), "true")
@@ -39,7 +41,7 @@ func TestSequenceDryerTrace(t *testing.T) {
 		t.Fatalf("second decision: %+v", second.Outcome)
 	}
 	f.tick(t, sequenceTime(12485), 0, false)
-	f.status(t, 1, nil, nil)
+	f.waitingForRelease(t)
 	if _, err := f.repo.ReplaceAutomation(t.Context(), f.record.ID, 1, validDomainDefinition(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +207,7 @@ func TestSequenceDuplicateCannotStartIdenticalNextStageOrNewAttempt(t *testing.T
 		t.Fatalf("completion: %+v", result.Outcome)
 	}
 	f.deliver(t, second, sequenceTime(33))
-	f.status(t, 1, nil, nil)
+	f.waitingForRelease(t)
 	f.tick(t, sequenceTime(48), 0, false)
 }
 

@@ -22,19 +22,13 @@ func (probe *heldAdmissionProbe) ListDueHeldStates(
 	_ int,
 ) ([]automations.HeldStateCandidate, error) {
 	probe.listCutoff = at
-	return []automations.HeldStateCandidate{{AutomationID: "held-automation", Revision: 1, FinalStage: true}}, nil
-}
-
-func (*heldAdmissionProbe) GetAutomation(context.Context, automations.AutomationID) (automations.Record, error) {
-	return automations.Record{
-		Revision: 1,
-		Definition: automations.Definition{
-			Conditions: &automations.Condition{ID: "present", Body: automations.EntityStateCondition{
-				EntityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab",
-				Operator: automations.ComparisonEqual, Operand: json.RawMessage(`true`),
-			}},
-		},
-	}, nil
+	return []automations.HeldStateCandidate{{
+		FinalStage: true,
+		Conditions: &automations.Condition{ID: "present", Body: automations.EntityStateCondition{
+			EntityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab",
+			Operator: automations.ComparisonEqual, Operand: json.RawMessage(`true`),
+		}},
+	}}, nil
 }
 
 func (probe *heldAdmissionProbe) AdmitDueHeldStates(

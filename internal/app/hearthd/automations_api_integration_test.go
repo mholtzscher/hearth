@@ -175,10 +175,10 @@ func assertRuntimeScheduleDetail(t *testing.T, response *httptest.ResponseRecord
 		t.Fatal(err)
 	}
 	cause, ok := body["cause"].(map[string]any)
-	if !ok || cause["kind"] != "schedule" {
+	if !ok || len(cause) != 1 || cause["kind"] != "schedule" {
 		t.Fatalf("detail cause = %v", body)
 	}
-	for _, field := range []string{"fact", "held_state"} {
+	for _, field := range []string{"fact", "sequence", "evidence"} {
 		if _, present := body[field]; present {
 			t.Fatalf("schedule detail contains %s", field)
 		}

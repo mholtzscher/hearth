@@ -9,13 +9,13 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/devices"
 )
 
-func TestHeldStateDefinitionRoundTripAndStrictValidation(t *testing.T) {
+func TestSingleStageDefinitionRoundTripAndStrictValidation(t *testing.T) {
 	t.Parallel()
 	entity := newEntityID(t)
 	raw := json.RawMessage(
-		`{"name":"Held light","enabled":true,"triggers":[{"id":"held","kind":"held_state","entity_id":"` +
+		`{"name":"Held light","enabled":true,"triggers":[{"id":"held","kind":"sequence","stages":[{"entity_id":"` +
 			string(entity) + `","comparisons":[{"value_pointer":"/active","operator":"eq","operand":true}],` +
-			`"for_seconds":60}],"steps":[{"kind":"command", "id":"step","entity_id":"` +
+			`"for_seconds":60}]}],"steps":[{"kind":"command", "id":"step","entity_id":"` +
 			string(entity) + `","operation":"set","parameters":{}}]}`,
 	)
 	definition, err := automations.DecodeDefinition(raw)
@@ -24,10 +24,15 @@ func TestHeldStateDefinitionRoundTripAndStrictValidation(t *testing.T) {
 	}
 	checkTrigger := func(trigger automations.Trigger) {
 		t.Helper()
-		got, ok := trigger.Body.(automations.HeldStateTrigger)
-		if !ok || trigger.Kind() != automations.TriggerKindHeldState || got.EntityID != entity ||
+		body, ok := trigger.Body.(automations.SequenceTrigger)
+		if !ok || trigger.Kind() != automations.TriggerKindSequence || len(body.Stages) != 1 ||
+			body.WithinSeconds != nil {
+			t.Fatalf("single stage sequence = %#v", trigger)
+		}
+		got := body.Stages[0]
+		if got.EntityID != entity ||
 			got.ForSeconds != 60 || len(got.Comparisons) != 1 {
-			t.Fatalf("held trigger = %#v", trigger)
+			t.Fatalf("sequence stage = %#v", trigger)
 		}
 		comparison := got.Comparisons[0]
 		if comparison.Pointer != "/active" || comparison.Operator != automations.ComparisonEqual ||
@@ -75,7 +80,7 @@ func TestHeldStateDefinitionRoundTripAndStrictValidation(t *testing.T) {
 			)
 		}
 		if _, err = automations.DecodeDefinition(json.RawMessage(bad)); err == nil {
-			t.Errorf("DecodeDefinition accepted invalid held trigger %s", bad)
+			t.Errorf("DecodeDefinition accepted invalid sequence stage %s", bad)
 		}
 	}
 }
@@ -94,24 +99,26 @@ func TestHeldStateMatchAndImmediateAdmissionAreDistinct(t *testing.T) {
 	comparison := automations.ObservationComparison{
 		Pointer: "/on", Operator: automations.ComparisonEqual, Operand: json.RawMessage(`true`),
 	}
-	trigger := automations.HeldStateTrigger{
+	stage := automations.SequenceStage{
 		EntityID: newEntityID(t), Comparisons: []automations.ObservationComparison{comparison}, ForSeconds: 10,
 	}
-	matched, err := automations.MatchHeldState(trigger, devices.Value(`{"on":true}`))
+	matched, err := automations.MatchHeldState(stage, devices.Value(`{"on":true}`))
 	if err != nil || !matched {
 		t.Fatalf("MatchHeldState = %v, %v", matched, err)
 	}
-	matched, err = automations.MatchHeldState(trigger, devices.Value(`{"on":false}`))
+	matched, err = automations.MatchHeldState(stage, devices.Value(`{"on":false}`))
 	if err != nil || matched {
 		t.Fatalf("nonmatching State = %v, %v", matched, err)
 	}
 	definition := automations.Definition{
-		Triggers: []automations.Trigger{{ID: "held", Body: trigger}},
+		Triggers: []automations.Trigger{
+			{ID: "held", Body: automations.SequenceTrigger{Stages: []automations.SequenceStage{stage}}},
+		},
 	}
 	fact := automations.ObservationFact{
 		FactID:        "dfc_01890f47-7a6b-7c4d-8e9f-0123456789ab",
 		ObservationID: "obs_01890f47-7a6b-7c4d-8e9f-0123456789ab",
-		EntityID:      trigger.EntityID,
+		EntityID:      stage.EntityID,
 		Disposition:   devices.DispositionApplied,
 		Value:         devices.Value(`{"on":true}`),
 		EmittedAt:     time.Now(),

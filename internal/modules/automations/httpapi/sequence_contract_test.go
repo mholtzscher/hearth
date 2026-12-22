@@ -18,10 +18,13 @@ import (
 	"github.com/mholtzscher/hearth/internal/modules/automations"
 )
 
-const sequenceStage = `{"kind":"held_state","entity_id":"ent_01980000-0000-7000-8000-000000000001","comparisons":[{"value_pointer":"","operator":"eq","operand":true}],"for_seconds":1}`
+const sequenceStage = `{"entity_id":"ent_01980000-0000-7000-8000-000000000001","comparisons":[{"value_pointer":"","operator":"eq","operand":true}],"for_seconds":1}`
 
 const sequenceDefinition = `{"name":"Cycle","enabled":true,"triggers":[{"id":"cycle","kind":"sequence","within_seconds":60,"stages":[` +
 	sequenceStage + "," + sequenceStage + `]}],"steps":[{"kind":"delay","id":"wait","duration_ms":1}]}`
+
+const singleStageDefinition = `{"name":"Cycle","enabled":true,"triggers":[{"id":"cycle","kind":"sequence","stages":[` +
+	sequenceStage + `]}],"steps":[{"kind":"delay","id":"wait","duration_ms":1}]}`
 
 func sequenceRecord(t *testing.T) automations.Record {
 	t.Helper()
@@ -100,13 +103,18 @@ func TestSequenceAuthoringAndDetail(t *testing.T) {
 	router := echo.New()
 	Register(humaecho.New(router, huma.DefaultConfig("Sequence", "test")), service, nil)
 	path := "/automations/" + string(record.ID)
+	eight := strings.Replace(sequenceDefinition, sequenceStage, sequenceStage+strings.Repeat(","+sequenceStage, 6), 1)
 	for _, test := range []struct {
 		method, path, body string
-		status             int
+		status, count      int
 	}{
-		{http.MethodPost, "/automations", sequenceDefinition, http.StatusCreated},
-		{http.MethodPut, path, `{"expected_revision":1,"definition":` + sequenceDefinition + "}", http.StatusOK},
-		{http.MethodGet, path, "", http.StatusOK},
+		{http.MethodPost, "/automations", singleStageDefinition, http.StatusCreated, 1},
+		{http.MethodPost, "/automations", sequenceDefinition, http.StatusCreated, 2},
+		{http.MethodPost, "/automations", eight, http.StatusCreated, 8},
+		{http.MethodPut, path, `{"expected_revision":1,"definition":` + singleStageDefinition + "}", http.StatusOK, 1},
+		{http.MethodPut, path, `{"expected_revision":1,"definition":` + sequenceDefinition + "}", http.StatusOK, 2},
+		{http.MethodPut, path, `{"expected_revision":1,"definition":` + eight + "}", http.StatusOK, 8},
+		{http.MethodGet, path, "", http.StatusOK, 2},
 	} {
 		request := httptest.NewRequest(test.method, test.path, strings.NewReader(test.body))
 		request.Header.Set("Content-Type", "application/json")
@@ -116,13 +124,17 @@ func TestSequenceAuthoringAndDetail(t *testing.T) {
 			t.Fatalf("%s: %d %s", test.method, response.Code, response.Body)
 		}
 		doc := sequenceDocument(t, "automation", json.RawMessage(response.Body.Bytes()))
+		triggers := doc["definition"].(map[string]any)["triggers"].([]any)
+		if len(triggers) != 1 || len(triggers[0].(map[string]any)["stages"].([]any)) != test.count {
+			t.Fatalf("expected %d stages: %v", test.count, triggers)
+		}
 		if test.method == http.MethodGet {
 			assertSequenceProgress(t, doc)
 		} else if _, found := doc["sequence_statuses"]; found {
 			t.Fatalf("write returned progress: %v", doc)
 		}
 	}
-	if service.writes != 2 {
+	if service.writes != 6 {
 		t.Fatalf("writes = %d", service.writes)
 	}
 }
@@ -134,23 +146,28 @@ func TestSequenceInvalidDefinitions(t *testing.T) {
 	service := &sequenceService{}
 	Register(api, service, nil)
 	for _, test := range []struct {
-		field, replacement, path string
+		field, replacement, path, code string
 	}{
-		{`"name"`, `"sequence_statuses":["private"],"name"`, ""},
-		{`"within_seconds":60`, `"evidence":"private"`, "/triggers/0"},
-		{`"kind":"held_state"`, `"id":"private","kind":"held_state"`, "/triggers/0/stages/0"},
+		{`"name"`, `"sequence_statuses":["private"],"name"`, "", "unknown_property"},
+		{`"within_seconds":60`, `"evidence":"private"`, "/triggers/0", "unknown_property"},
+		{`"entity_id"`, `"id":"private","entity_id"`, "/triggers/0/stages/0", "unknown_property"},
+		{`"entity_id"`, `"kind":"held_state","entity_id"`, "/triggers/0/stages/0", "unknown_property"},
+		{`"sequence"`, `"held_state"`, "/triggers/0/kind", "unknown_kind"},
+		{"," + sequenceStage, "", "/triggers/0/within_seconds", "invalid_definition"},
+		{`"within_seconds":60,"stages":[` + sequenceStage + "," + sequenceStage, `"stages":[`, "/triggers/0/stages", "invalid_definition"},
+		{sequenceStage, sequenceStage + strings.Repeat(","+sequenceStage, 7), "/triggers/0/stages", "invalid_definition"},
 	} {
 		body := strings.Replace(sequenceDefinition, test.field, test.replacement, 1)
-		assertSequenceProblem(t, api, router, http.MethodPost, body, test.path)
+		assertSequenceProblem(t, api, router, http.MethodPost, body, test.path, test.code)
 		assertSequenceProblem(t, api, router, http.MethodPut,
-			`{"expected_revision":1,"definition":`+body+"}", "/definition"+test.path)
+			`{"expected_revision":1,"definition":`+body+"}", "/definition"+test.path, test.code)
 	}
 	if service.writes != 0 {
 		t.Fatalf("invalid writes reached service: %d", service.writes)
 	}
 }
 
-func assertSequenceProblem(t *testing.T, api huma.API, router http.Handler, method, body, path string) {
+func assertSequenceProblem(t *testing.T, api huma.API, router http.Handler, method, body, path, code string) {
 	t.Helper()
 	url, schemaPath := "/automations", "/automations"
 	if method == http.MethodPut {
@@ -175,8 +192,31 @@ func assertSequenceProblem(t *testing.T, api huma.API, router http.Handler, meth
 	}
 	diagnostics := problem["diagnostics"].([]any)
 	if len(diagnostics) != 1 || diagnostics[0].(map[string]any)["path"] != path ||
-		diagnostics[0].(map[string]any)["code"] != "unknown_property" {
-		t.Fatalf("%s: expected unknown property at %q: %s", method, path, response.Body)
+		diagnostics[0].(map[string]any)["code"] != code {
+		t.Fatalf("%s: expected %s at %q: %s", method, code, path, response.Body)
+	}
+}
+
+func TestSequenceRearming(t *testing.T) {
+	t.Parallel()
+	record := sequenceRecord(t)
+	definition, err := automations.DecodeDefinition([]byte(singleStageDefinition))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Definition = definition
+	record.SequenceStatuses = []automations.SequenceStatus{{TriggerID: "cycle", Stage: 1, Rearming: true}}
+	router := echo.New()
+	Register(humaecho.New(router, huma.DefaultConfig("Sequence", "test")), &sequenceService{record: record}, nil)
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/automations/"+string(record.ID), nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("get: %d %s", response.Code, response.Body)
+	}
+	doc := sequenceDocument(t, "automation", json.RawMessage(response.Body.Bytes()))
+	want := []any{map[string]any{"trigger_id": "cycle", "stage": float64(1), "rearming": true}}
+	if !reflect.DeepEqual(doc["sequence_statuses"], want) {
+		t.Fatalf("rearming status = %v", doc)
 	}
 }
 

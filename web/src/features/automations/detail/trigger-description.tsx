@@ -10,7 +10,7 @@ import type {
 import { Card } from "../../../components/card.tsx";
 import { linkClass } from "../../../components/link-styles.ts";
 import { StatusChip } from "../../../components/status-chip.tsx";
-import { assertNever } from "../definition-tree";
+import { assertNever, automationDurationText } from "../definition-tree";
 import { unsafeNumber } from "../plain-wording";
 import { SequenceStatus } from "./sequence-status";
 
@@ -54,14 +54,6 @@ const triggerDescription = (
     }
     case "entity_event": {
       return <>event name {trigger.event_name}</>;
-    }
-    case "held_state": {
-      return (
-        <>
-          held for <span>{trigger.for_seconds} seconds</span> · comparisons{" "}
-          <span>{trigger.comparisons.map(comparisonText).join(" and ")}</span>
-        </>
-      );
     }
     case "observation": {
       return (
@@ -126,29 +118,31 @@ export const AutomationTriggerList = ({
           </div>
           {trigger.kind === "sequence" ? (
             <>
-              {trigger.within_seconds !== undefined && (
-                <p className="text-label">
-                  Finish within {trigger.within_seconds} seconds after stage 1
-                  is confirmed.
-                </p>
-              )}
+              {trigger.stages.length > 1 &&
+                trigger.within_seconds !== undefined && (
+                  <p className="text-label">
+                    Finish within{" "}
+                    {automationDurationText(trigger.within_seconds * 1000)}{" "}
+                    after stage 1 is confirmed.
+                  </p>
+                )}
               <ol className="text-label grid gap-2 [overflow-wrap:anywhere]">
                 {trigger.stages.map((stage, index) => {
                   const number = index + 1;
-                  const active = statuses?.find(
-                    (status) =>
-                      status.trigger_id === trigger.id &&
-                      status.stage === number
+                  const total = trigger.stages.length;
+                  const status = statuses?.find(
+                    (item) =>
+                      item.trigger_id === trigger.id &&
+                      (item.rearming ? total : item.stage) === number
                   );
+                  const active = status && !status.rearming;
                   return (
                     <li key={number} aria-current={active ? "step" : undefined}>
-                      {active ? (
-                        <SequenceStatus
-                          status={active}
-                          total={trigger.stages.length}
-                        />
-                      ) : (
-                        <strong>Stage {number}</strong>
+                      {total > 1 && (
+                        <strong>
+                          Stage {number}
+                          {active && ` of ${total}`}
+                        </strong>
                       )}
                       <div>
                         <AutomationEntityLink
@@ -156,7 +150,18 @@ export const AutomationTriggerList = ({
                           labels={labels}
                         />
                       </div>
-                      <p>{triggerDescription({ ...stage, id: trigger.id })}</p>
+                      <p>
+                        <span>
+                          {stage.comparisons.map(comparisonText).join(" and ")}
+                        </span>{" "}
+                        for{" "}
+                        <span>
+                          {automationDurationText(stage.for_seconds * 1000)}
+                        </span>
+                      </p>
+                      {status && (
+                        <SequenceStatus status={status} total={total} />
+                      )}
                     </li>
                   );
                 })}

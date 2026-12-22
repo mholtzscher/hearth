@@ -65,14 +65,23 @@ func AutomationDefinitionSchema() json.RawMessage {
 	return bytes.Clone(automationDefinitionSchema)
 }
 
-// DecodeDefinition validates and normalizes JSON against the strict schema and structural rules.
+// DecodeDefinitionWrite bounds both input and normalized JSON for create and replace.
+func DecodeDefinitionWrite(raw json.RawMessage) (Definition, error) {
+	return decodeDefinition(raw, automationDefinitionWriteMaxBytes)
+}
+
+// DecodeDefinition validates stored JSON, including definitions expanded by migration.
 func DecodeDefinition(raw json.RawMessage) (Definition, error) {
+	return decodeDefinition(raw, automationDefinitionStoredMaxBytes)
+}
+
+func decodeDefinition(raw json.RawMessage, maxBytes int) (Definition, error) {
 	if len(raw) == 0 {
 		return Definition{}, definitionIssue("", "definition is required")
 	}
-	if len(raw) > automationDefinitionMaxBytes {
+	if len(raw) > maxBytes {
 		return Definition{}, definitionIssue(
-			"", fmt.Sprintf("definition exceeds %d bytes", automationDefinitionMaxBytes),
+			"", fmt.Sprintf("definition exceeds %d bytes", maxBytes),
 		)
 	}
 	codec, err := automationDefinitionCodec()
@@ -98,7 +107,7 @@ func DecodeDefinition(raw json.RawMessage) (Definition, error) {
 		return Definition{}, definitionIssue("", "definition cannot be bound")
 	}
 	// Check normalized bytes as well as the input size.
-	normalized, _, err := NormalizeAndEncodeDefinition(automationDefinitionFromJSON(value))
+	normalized, _, err := normalizeAndEncodeDefinition(automationDefinitionFromJSON(value), maxBytes)
 	return normalized, err
 }
 
@@ -184,15 +193,12 @@ func boundChooseBranchesJSON(branches []any, depth int, count *int, path string)
 // Recursive depth/count bounds also
 // terminate cyclic Go values before copying or encoding them.
 func EncodeDefinition(definition Definition) (json.RawMessage, error) {
-	normalized, err := prepareDefinition(definition)
-	if err != nil {
-		return nil, err
-	}
-	return encodePreparedDefinition(normalized)
+	_, raw, err := normalizeAndEncodeDefinition(definition, automationDefinitionStoredMaxBytes)
+	return raw, err
 }
 
 // encodePreparedDefinition consumes an unchanged, structurally normalized value.
-func encodePreparedDefinition(definition Definition) (json.RawMessage, error) {
+func encodePreparedDefinition(definition Definition, maxBytes int) (json.RawMessage, error) {
 	value := automationDefinitionJSON{
 		Name:       definition.Name,
 		Enabled:    definition.Enabled,
@@ -211,8 +217,8 @@ func encodePreparedDefinition(definition Definition) (json.RawMessage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: definition cannot be encoded: %w", ErrInvalidAutomation, err)
 	}
-	if len(raw) > automationDefinitionMaxBytes {
-		return nil, definitionIssue("", fmt.Sprintf("definition exceeds %d bytes", automationDefinitionMaxBytes))
+	if len(raw) > maxBytes {
+		return nil, definitionIssue("", fmt.Sprintf("definition exceeds %d bytes", maxBytes))
 	}
 	return raw, nil
 }

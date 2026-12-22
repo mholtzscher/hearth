@@ -16,14 +16,14 @@ import (
 func sequenceDefinition(t *testing.T, count int) automations.Definition {
 	t.Helper()
 	definition := validDomainDefinition(t)
-	stage := automations.HeldStateTrigger{
+	stage := automations.SequenceStage{
 		EntityID:   newEntityID(t),
 		ForSeconds: 1,
 		Comparisons: []automations.ObservationComparison{
 			{Operator: automations.ComparisonEqual, Operand: []byte("true")},
 		},
 	}
-	trigger := automations.SequenceTrigger{Stages: slices.Repeat([]automations.HeldStateTrigger{stage}, count)}
+	trigger := automations.SequenceTrigger{Stages: slices.Repeat([]automations.SequenceStage{stage}, count)}
 	if count == 2 {
 		trigger.WithinSeconds = new(int64(10))
 	}
@@ -33,7 +33,7 @@ func sequenceDefinition(t *testing.T, count int) automations.Definition {
 
 func TestSequenceDefinitionAndSnapshotOwnership(t *testing.T) {
 	t.Parallel()
-	for _, count := range []int{2, 8} {
+	for _, count := range []int{1, 2, 8} {
 		definition := sequenceDefinition(t, count)
 		raw, err := automations.EncodeDefinition(definition)
 		if err != nil {
@@ -81,6 +81,7 @@ func TestSequenceDefinitionLimits(t *testing.T) {
 	}
 	body := trigger.Body.(automations.SequenceTrigger)
 	for i := range body.Stages {
+		body.Stages[i].Comparisons[0].Pointer = "/appliance/active"
 		body.Stages[i].Comparisons = slices.Repeat(body.Stages[i].Comparisons, 8)
 	}
 	if _, err := automations.EncodeDefinition(definition); !errors.Is(err, automations.ErrInvalidAutomation) {
@@ -90,7 +91,7 @@ func TestSequenceDefinitionLimits(t *testing.T) {
 
 func TestSequenceDefinitionRejectsInvalidStagesAndWindow(t *testing.T) {
 	t.Parallel()
-	for _, count := range []int{1, 9} {
+	for _, count := range []int{0, 9} {
 		_, err := automations.EncodeDefinition(sequenceDefinition(t, count))
 		if !errors.Is(err, automations.ErrInvalidAutomation) {
 			t.Fatalf("stage count %d: %v", count, err)
@@ -101,11 +102,12 @@ func TestSequenceDefinitionRejectsInvalidStagesAndWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, test := range []struct{ field, replacement, path string }{
-		{`"held_state"`, `"sequence"`, "stages/0/kind"},
-		{`"held_state"`, `"held_state","id":"nested"`, "stages/0"},
-		{`"held_state"`, `"held_state","dispositions":[]`, "stages/0"},
-		{`"held_state"`, `"held_state","previous_comparisons":[]`, "stages/0"},
-		{`"held_state"`, `"held_state","unknown":1`, "stages/0"},
+		{`"for_seconds":1`, `"for_seconds":1,"kind":"held_state"`, "stages/0"},
+		{`"for_seconds":1`, `"for_seconds":1,"kind":"sequence"`, "stages/0"},
+		{`"for_seconds":1`, `"for_seconds":1,"id":"nested"`, "stages/0"},
+		{`"for_seconds":1`, `"for_seconds":1,"dispositions":[]`, "stages/0"},
+		{`"for_seconds":1`, `"for_seconds":1,"previous_comparisons":[]`, "stages/0"},
+		{`"for_seconds":1`, `"for_seconds":1,"unknown":1`, "stages/0"},
 		{`"for_seconds":1`, `"for_seconds":1.5`, "stages/0/for_seconds"},
 		{`"for_seconds":1`, `"for_seconds":0`, "stages/0/for_seconds"},
 		{`"for_seconds":1`, `"for_seconds":2592001`, "stages/0/for_seconds"},
@@ -123,19 +125,55 @@ func TestSequenceDefinitionRejectsInvalidStagesAndWindow(t *testing.T) {
 	}
 }
 
+func TestSingleStageSequenceRejectsWindowAndDeadline(t *testing.T) {
+	t.Parallel()
+	definition := sequenceDefinition(t, 1)
+	raw, err := automations.EncodeDefinition(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid := strings.Replace(string(raw), `"stages":`, `"within_seconds":10,"stages":`, 1)
+	_, err = automations.DecodeDefinition([]byte(invalid))
+	failure, ok := errors.AsType[*automations.DefinitionError](err)
+	if !ok || len(failure.Issues) != 1 || failure.Issues[0].Path != "/triggers/0/within_seconds" {
+		t.Fatalf("single-stage window diagnostic = %#v", err)
+	}
+	at := time.Unix(60, 0).UTC()
+	cause := automations.SequenceCause{Evidence: automations.SequenceEvidence{
+		TriggerID: "dryer",
+		Stages: []automations.StageEvidence{{
+			StartedAt: at, DueAt: at.Add(time.Second), ConfirmedAt: at.Add(2 * time.Second),
+		}},
+	}}
+	if err = automations.ValidateAdmissionCause(cause, definition.Triggers); err != nil {
+		t.Fatal(err)
+	}
+	cause.Evidence.Deadline = new(at.Add(12 * time.Second))
+	err = automations.ValidateAdmissionCause(cause, definition.Triggers)
+	if !errors.Is(err, automations.ErrInvalidAutomation) {
+		t.Fatalf("single-stage deadline = %v", err)
+	}
+	body := definition.Triggers[0].Body.(automations.SequenceTrigger)
+	body.WithinSeconds = new(int64(10))
+	definition.Triggers[0].Body = body
+	if _, err = automations.NormalizeDefinition(definition); !errors.Is(err, automations.ErrInvalidAutomation) {
+		t.Fatalf("typed single-stage window = %v", err)
+	}
+}
+
 func TestSequenceStageReportsFirstHeldStateFailure(t *testing.T) {
 	t.Parallel()
 	definition := sequenceDefinition(t, 2)
 	body := definition.Triggers[0].Body.(automations.SequenceTrigger)
 	entity := body.Stages[1].EntityID
 	for _, test := range []struct {
-		stage automations.HeldStateTrigger
+		stage automations.SequenceStage
 		field string
 		want  string
 	}{
-		{automations.HeldStateTrigger{}, "entity_id", "held state trigger entity"},
-		{automations.HeldStateTrigger{EntityID: entity}, "comparisons", "held state trigger needs 1 to 8 comparisons"},
-		{automations.HeldStateTrigger{
+		{automations.SequenceStage{}, "entity_id", "sequence stage entity"},
+		{automations.SequenceStage{EntityID: entity}, "comparisons", "sequence stage needs 1 to 8 comparisons"},
+		{automations.SequenceStage{
 			EntityID: entity, Comparisons: []automations.ObservationComparison{{}},
 		}, "for_seconds", "held state duration must be between 1 and 2592000 seconds"},
 	} {
@@ -145,9 +183,9 @@ func TestSequenceStageReportsFirstHeldStateFailure(t *testing.T) {
 		if !ok || len(failure.Issues) != 1 || failure.Issues[0].Path != "/triggers/0/stages/1/"+test.field {
 			t.Errorf("stage field %s: got %#v", test.field, err)
 		}
-		err = automations.ValidateTrigger(automations.Trigger{ID: "held", Body: test.stage})
+		_, err = automations.MatchHeldState(test.stage, devices.Value("true"))
 		if !errors.Is(err, automations.ErrInvalidAutomation) || !strings.Contains(err.Error(), test.want) {
-			t.Errorf("standalone hold: got %v, want %s", err, test.want)
+			t.Errorf("stage match: got %v, want %s", err, test.want)
 		}
 	}
 }

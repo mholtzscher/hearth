@@ -7,9 +7,9 @@ import type { AutomationTrigger } from "../../../api/types";
 import { AutomationTriggerList } from "./trigger-description";
 
 const triggers = `[{"kind":"sequence","id":"meter","stages":[
-  {"kind":"held_state","entity_id":"ent_a","for_seconds":5,
+  {"entity_id":"ent_a","for_seconds":5,
    "comparisons":[{"value_pointer":"/count","operator":"gt","operand":9007199254740993}]},
-  {"kind":"held_state","entity_id":"ent_b","for_seconds":10,
+  {"entity_id":"ent_b","for_seconds":10,
    "comparisons":[{"value_pointer":"/rate","operator":"lt","operand":1e-999}]}
 ]}]`;
 

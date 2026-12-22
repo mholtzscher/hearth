@@ -16,7 +16,6 @@ const triggers: AutomationSequenceTrigger[] = [
     within_seconds: 300,
     stages: [
       {
-        kind: "held_state",
         entity_id: "ent_door",
         comparisons: [
           { value_pointer: "/value", operator: "eq", operand: true },
@@ -24,7 +23,6 @@ const triggers: AutomationSequenceTrigger[] = [
         for_seconds: 5,
       },
       {
-        kind: "held_state",
         entity_id: "ent_motion",
         comparisons: [
           { value_pointer: "/value", operator: "eq", operand: true },
@@ -79,6 +77,48 @@ const meta = {
 } satisfies Meta<typeof AutomationTriggerList>;
 export default meta;
 type Story = StoryObj<typeof meta>;
+
+export const SingleStage: Story = {
+  args: {
+    triggers: [
+      {
+        kind: "sequence",
+        id: "door",
+        stages: [
+          {
+            entity_id: "ent_door",
+            comparisons: [
+              { value_pointer: "/value", operator: "eq", operand: true },
+            ],
+            for_seconds: 1,
+          },
+        ],
+      },
+    ],
+    statuses: [{ trigger_id: "door", stage: 1 }],
+  },
+  play: async ({ canvas }) => {
+    await expect(canvas.getByText("1 second")).toBeVisible();
+    await expect(canvas.getByText("Waiting for a report")).toBeVisible();
+    await expect(
+      canvas.queryByText(/Stage 1|Deadline|Finish within/u)
+    ).toBeNull();
+  },
+};
+
+export const Rearming: Story = {
+  args: {
+    statuses: [{ trigger_id: "arrival", stage: 1, rearming: true }],
+  },
+  play: async ({ canvas }) => {
+    const message = canvas.getByText(/Waiting for the final condition/u);
+    await expect(message.closest("li")).toHaveTextContent("Hall motion");
+    await expect(
+      canvas.queryByText(/Waiting for a report|Timing|Deadline/u)
+    ).toBeNull();
+    await expect(canvas.queryByText("Stage 1 of 2")).toBeNull();
+  },
+};
 
 export const Waiting: Story = {
   args: {

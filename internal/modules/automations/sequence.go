@@ -8,7 +8,7 @@ import (
 
 // SequenceTrigger requires ordered holds, optionally bounded from the first confirmation.
 type SequenceTrigger struct {
-	Stages        []HeldStateTrigger
+	Stages        []SequenceStage
 	WithinSeconds *int64
 }
 
@@ -28,6 +28,7 @@ type SequenceEvidence struct {
 type SequenceStatus struct {
 	TriggerID TriggerID
 	Stage     int
+	Rearming  bool // Waiting for the final stage to stop matching.
 	DueAt     *time.Time
 	Deadline  *time.Time
 }
@@ -52,19 +53,22 @@ func (evidence SequenceEvidence) clone() SequenceEvidence {
 }
 
 func validateSequenceTrigger(trigger SequenceTrigger) error {
-	if len(trigger.Stages) < 2 || len(trigger.Stages) > 8 {
-		return definitionIssue("/stages", "sequence needs 2 to 8 stages")
+	if len(trigger.Stages) < 1 || len(trigger.Stages) > 8 {
+		return definitionIssue("/stages", "sequence needs 1 to 8 stages")
 	}
 	if trigger.WithinSeconds != nil {
+		if len(trigger.Stages) == 1 {
+			return definitionIssue("/within_seconds", "a sequence window requires at least two stages")
+		}
 		if _, err := HeldStateDuration(*trigger.WithinSeconds); err != nil {
 			return definitionIssue("/within_seconds", "sequence window must be between 1 and 2592000 seconds")
 		}
 	}
 	for i, stage := range trigger.Stages {
-		if field, err := validateHeldStateFields(stage); err != nil {
+		if field, err := validateSequenceStageFields(stage); err != nil {
 			path := fmt.Sprintf("/stages/%d/%s", i, field)
 			switch field {
-			case heldStateEntityIDField:
+			case sequenceStageEntityIDField:
 				return definitionIssue(path, "invalid stage Entity ID")
 			case "for_seconds":
 				return definitionIssue(path, "stage duration must be between 1 and 2592000 seconds")
@@ -84,7 +88,7 @@ func validateSequenceCauseMatches(evidence SequenceEvidence, matched []Trigger) 
 	if !ok || len(evidence.Stages) != len(body.Stages) {
 		return invalid("sequence evidence disagrees with Trigger stages")
 	}
-	if err := ValidateTrigger(matched[0]); err != nil {
+	if _, err := ParseTriggerID(string(evidence.TriggerID)); err != nil {
 		return err
 	}
 	return ValidateSequenceProgress(body, evidence.Stages, evidence.Deadline)
@@ -92,6 +96,9 @@ func validateSequenceCauseMatches(evidence SequenceEvidence, matched []Trigger) 
 
 // ValidateSequenceProgress checks a retained prefix or a complete series of confirmations.
 func ValidateSequenceProgress(body SequenceTrigger, stages []StageEvidence, deadline *time.Time) error {
+	if err := validateSequenceTrigger(body); err != nil {
+		return err
+	}
 	if len(stages) > len(body.Stages) {
 		return invalid("too many sequence confirmations")
 	}

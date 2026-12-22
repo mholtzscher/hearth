@@ -69,8 +69,6 @@ const (
 	RunSourceManual RunSource = "manual"
 	// RunSourceSequence marks a Run admitted after the final stage confirmation.
 	RunSourceSequence RunSource = "sequence"
-	// RunSourceHeldState marks a Run admitted when a State predicate elapsed.
-	RunSourceHeldState RunSource = "held_state"
 	// RunSourceSchedule marks a Run admitted by a household-local cron match.
 	RunSourceSchedule   RunSource = "schedule"
 	RunSourceInvocation RunSource = "invocation"

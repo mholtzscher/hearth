@@ -190,23 +190,12 @@ func skipDetail(entry automations.Skip) (HistoryDetail, error) {
 	}}, nil
 }
 
-type HeldStateEvidence struct {
-	TriggerID string    `json:"trigger_id"`
-	StartedAt time.Time `json:"started_at"`
-	DueAt     time.Time `json:"due_at"`
-}
-
-func heldStateEvidence(value automations.HeldStateEvidence) HeldStateEvidence {
-	return HeldStateEvidence{TriggerID: string(value.TriggerID), StartedAt: value.StartedAt, DueAt: value.DueAt}
-}
-
 func (value AdmissionCauseEvidence) MarshalJSON() ([]byte, error) {
 	switch value.Variant.(type) {
 	case ManualCauseEvidence,
 		ScheduleCauseEvidence,
 		InvocationCauseEvidence,
 		DeviceFactCauseEvidence,
-		HeldStateCauseEvidence,
 		SequenceCauseEvidence:
 		return json.Marshal(value.Variant)
 	default:
@@ -251,11 +240,6 @@ type DeviceFactCauseEvidence struct {
 	Fact DeviceFactEvidence `json:"fact"`
 }
 
-type HeldStateCauseEvidence struct {
-	Kind     string            `json:"kind"     enum:"held_state"`
-	Evidence HeldStateEvidence `json:"evidence"`
-}
-
 func (ManualCauseEvidence) isAdmissionCauseEvidence() {}
 
 func (ScheduleCauseEvidence) isAdmissionCauseEvidence() {}
@@ -263,8 +247,6 @@ func (ScheduleCauseEvidence) isAdmissionCauseEvidence() {}
 func (InvocationCauseEvidence) isAdmissionCauseEvidence() {}
 
 func (DeviceFactCauseEvidence) isAdmissionCauseEvidence() {}
-
-func (HeldStateCauseEvidence) isAdmissionCauseEvidence() {}
 
 // DeviceFactEvidence retains the family-specific identity and complete evidence.
 type DeviceFactEvidence struct{ Variant DeviceFactVariant }
@@ -315,10 +297,6 @@ func admissionCauseEvidence(cause automations.AdmissionCause) AdmissionCauseEvid
 		}
 	case automations.SequenceCause:
 		return AdmissionCauseEvidence{Variant: sequenceCause(cause.Evidence)}
-	case automations.HeldStateCause:
-		return AdmissionCauseEvidence{
-			Variant: HeldStateCauseEvidence{Kind: "held_state", Evidence: heldStateEvidence(cause.Evidence)},
-		}
 	default:
 		panic("invalid retained admission cause")
 	}

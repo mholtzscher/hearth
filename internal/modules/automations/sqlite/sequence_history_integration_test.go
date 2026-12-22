@@ -19,7 +19,7 @@ func TestRetainedSequenceHistoryUsesImmutableTriggers(t *testing.T) {
 	id := automations.AutomationID(parent)
 	runID, skipID := newRunIDString(t), newSkipIDString(t)
 	definition := validDomainDefinition(t)
-	stage := automations.HeldStateTrigger{
+	stage := automations.SequenceStage{
 		EntityID:   newEntityID(t),
 		ForSeconds: 1,
 		Comparisons: []automations.ObservationComparison{
@@ -27,7 +27,7 @@ func TestRetainedSequenceHistoryUsesImmutableTriggers(t *testing.T) {
 		},
 	}
 	definition.Triggers = []automations.Trigger{{ID: "dryer", Body: automations.SequenceTrigger{
-		Stages: []automations.HeldStateTrigger{stage, stage}, WithinSeconds: new(int64(10)),
+		Stages: []automations.SequenceStage{stage, stage}, WithinSeconds: new(int64(10)),
 	}}}
 	snapshot, err := automations.EncodeDefinition(definition)
 	if err != nil {

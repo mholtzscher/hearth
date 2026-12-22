@@ -18,6 +18,7 @@ import (
 type sequenceSliceStatus struct {
 	TriggerID string     `json:"trigger_id"`
 	Stage     int        `json:"stage"`
+	Rearming  bool       `json:"rearming"`
 	DueAt     *time.Time `json:"due_at"`
 	Deadline  *time.Time `json:"deadline"`
 }
@@ -33,7 +34,17 @@ func TestSequenceObservationsProduceOneRunThroughCore(t *testing.T) {
 	device := startSliceAdapter(ctx, t, server, address)
 	defer device.stop()
 
-	id := createSequenceSliceAutomation(ctx, t, address, device.powerEntityID)
+	definition := fmt.Sprintf(`{
+		"name":"Power cycle","enabled":true,
+		"triggers":[{"id":"cycle","kind":"sequence","within_seconds":60,"stages":[
+			{"entity_id":%[1]q,"for_seconds":1,
+			 "comparisons":[{"value_pointer":"","operator":"eq","operand":true}]},
+			{"entity_id":%[1]q,"for_seconds":1,
+			 "comparisons":[{"value_pointer":"","operator":"eq","operand":false}]}
+		]}],
+		"steps":[{"id":"wait","kind":"delay","duration_ms":1}]
+	}`, device.powerEntityID)
+	id := createSequenceSliceAutomation(ctx, t, address, definition)
 	path := "/v1/automations/" + id
 	status := func() sequenceSliceStatus {
 		t.Helper()
@@ -57,7 +68,7 @@ func TestSequenceObservationsProduceOneRunThroughCore(t *testing.T) {
 		waiting = status()
 		return waiting.Stage == 2, nil
 	})
-	if waiting.Deadline == nil || waiting.DueAt != nil {
+	if waiting.Rearming || waiting.Deadline == nil || waiting.DueAt != nil {
 		t.Fatalf("want stage 2 awaiting a report within the window, got %+v", waiting)
 	}
 	if count := conditionsHistoryCount(ctx, t, address, id); count != 0 {
@@ -70,31 +81,33 @@ func TestSequenceObservationsProduceOneRunThroughCore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	summary := waitForConditionsHistoryEntry(ctx, t, address, id, 0)
-	if summary.Kind != "run" || summary.Cause.Kind != "sequence" {
-		t.Fatalf("want sequence Run, got %+v", summary)
+	_, evidence := waitForSequenceSliceRun(ctx, t, address, id, "cycle", 2)
+	first, last := evidence.Stages[0], evidence.Stages[1]
+	if evidence.Deadline == nil || !evidence.Deadline.Equal(*waiting.Deadline) ||
+		evidence.Deadline.Sub(first.ConfirmedAt) != time.Minute || !last.StartedAt.After(first.ConfirmedAt) ||
+		!last.ConfirmedAt.Before(*evidence.Deadline) {
+		t.Fatalf("want ordered stages within original deadline %s, got %+v", waiting.Deadline, evidence)
 	}
-	assertSequenceSliceRun(ctx, t, address, path+"/history/"+summary.ID, *waiting.Deadline)
-	if reset := status(); reset.Stage != 1 || reset.DueAt != nil || reset.Deadline != nil {
-		t.Fatalf("want reset after completion, got %+v", reset)
+	if reset := status(); reset.Stage != 1 || !reset.Rearming || reset.DueAt != nil || reset.Deadline != nil {
+		t.Fatalf("want stage 1 rearming after completion, got %+v", reset)
 	}
+
+	// One true report stops matching the final stage and starts the first.
+	if _, err := device.publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitForMatrixCondition(t, 20*time.Second, func() (bool, error) {
+		next := status()
+		return next.Stage == 2 && !next.Rearming && next.Deadline != nil &&
+			next.Deadline.After(*waiting.Deadline), nil
+	})
 	if count := conditionsHistoryCount(ctx, t, address, id); count != 1 {
 		t.Fatalf("cycle produced %d decisions, want one", count)
 	}
 }
 
-func createSequenceSliceAutomation(ctx context.Context, t *testing.T, address, entityID string) string {
+func createSequenceSliceAutomation(ctx context.Context, t *testing.T, address, definition string) string {
 	t.Helper()
-	definition := fmt.Sprintf(`{
-		"name":"Power cycle","enabled":true,
-		"triggers":[{"id":"cycle","kind":"sequence","within_seconds":60,"stages":[
-			{"kind":"held_state","entity_id":%[1]q,"for_seconds":1,
-			 "comparisons":[{"value_pointer":"","operator":"eq","operand":true}]},
-			{"kind":"held_state","entity_id":%[1]q,"for_seconds":1,
-			 "comparisons":[{"value_pointer":"","operator":"eq","operand":false}]}
-		]}],
-		"steps":[{"id":"wait","kind":"delay","duration_ms":1}]
-	}`, entityID)
 	response := sliceRequest(ctx, t, http.MethodPost, address, "/v1/automations", bytes.NewBufferString(definition))
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusCreated {
@@ -124,39 +137,68 @@ func readSequenceSliceDetail(ctx context.Context, t *testing.T, address, path st
 	}
 }
 
-func assertSequenceSliceRun(ctx context.Context, t *testing.T, address, path string, deadline time.Time) {
+type sequenceSliceEvidence struct {
+	TriggerID string     `json:"trigger_id"`
+	Deadline  *time.Time `json:"deadline"`
+	Stages    []struct {
+		StartedAt   time.Time `json:"started_at"`
+		DueAt       time.Time `json:"due_at"`
+		ConfirmedAt time.Time `json:"confirmed_at"`
+	} `json:"stages"`
+}
+
+func waitForSequenceSliceRun(
+	ctx context.Context, t *testing.T, address, id, triggerID string, stages int,
+) (branchingHistoryRun, sequenceSliceEvidence) {
 	t.Helper()
-	var entry struct {
-		Kind string `json:"kind"`
-		Run  struct {
-			Status            string   `json:"status"`
-			MatchedTriggerIDs []string `json:"matched_trigger_ids"`
-			Cause             struct {
-				Kind     string `json:"kind"`
-				Evidence struct {
-					TriggerID string    `json:"trigger_id"`
-					Deadline  time.Time `json:"deadline"`
-					Stages    []struct {
-						StartedAt   time.Time `json:"started_at"`
-						DueAt       time.Time `json:"due_at"`
-						ConfirmedAt time.Time `json:"confirmed_at"`
-					} `json:"stages"`
-				} `json:"evidence"`
-			} `json:"cause"`
-		} `json:"run"`
-	}
+	path := "/v1/automations/" + id + "/history"
+	var historyID string
 	waitForMatrixCondition(t, 20*time.Second, func() (bool, error) {
-		readSequenceSliceDetail(ctx, t, address, path, &entry)
-		return entry.Run.Status != "running", nil
+		var page struct {
+			Items []struct {
+				ID     string                     `json:"id"`
+				Kind   string                     `json:"kind"`
+				Status string                     `json:"status"`
+				Cause  map[string]json.RawMessage `json:"cause"`
+			} `json:"items"`
+		}
+		readSequenceSliceDetail(ctx, t, address, path, &page)
+		if len(page.Items) == 0 {
+			return false, nil
+		}
+		item := page.Items[0]
+		if len(page.Items) != 1 || item.ID == "" || item.Kind != "run" ||
+			len(item.Cause) != 1 || string(item.Cause["kind"]) != `"sequence"` {
+			t.Fatalf("want one Run with compact sequence cause, got %+v", page)
+		}
+		historyID = item.ID
+		return item.Status != "running", nil
 	})
-	run := entry.Run
-	if entry.Kind != "run" || run.Status != "succeeded" || run.Cause.Kind != "sequence" ||
-		len(run.MatchedTriggerIDs) != 1 || run.MatchedTriggerIDs[0] != "cycle" {
-		t.Fatalf("want successful cycle Run, got %+v", entry)
+	var entry struct {
+		Kind string          `json:"kind"`
+		Run  json.RawMessage `json:"run"`
 	}
-	evidence := run.Cause.Evidence
-	if evidence.TriggerID != "cycle" || !evidence.Deadline.Equal(deadline) || len(evidence.Stages) != 2 {
-		t.Fatalf("want both stages and original deadline %s, got %+v", deadline, evidence)
+	readSequenceSliceDetail(ctx, t, address, path+"/"+historyID, &entry)
+	var run branchingHistoryRun
+	if err := json.Unmarshal(entry.Run, &run); err != nil {
+		t.Fatal(err)
+	}
+	if entry.Kind != "run" || run.ID != historyID || run.Status != "succeeded" ||
+		run.Cause.Kind != "sequence" || run.Cause.Fact != nil ||
+		len(run.MatchedTriggerIDs) != 1 || run.MatchedTriggerIDs[0] != triggerID {
+		t.Fatalf("want successful sequence Run for %s, got %s", triggerID, entry.Run)
+	}
+	var detail struct {
+		Cause struct {
+			Evidence sequenceSliceEvidence `json:"evidence"`
+		} `json:"cause"`
+	}
+	if err := json.Unmarshal(entry.Run, &detail); err != nil {
+		t.Fatal(err)
+	}
+	evidence := detail.Cause.Evidence
+	if evidence.TriggerID != triggerID || len(evidence.Stages) != stages {
+		t.Fatalf("want %d stages for %s, got %+v", stages, triggerID, evidence)
 	}
 	for i, stage := range evidence.Stages {
 		if stage.StartedAt.IsZero() || stage.DueAt.Sub(stage.StartedAt) != time.Second ||
@@ -164,9 +206,5 @@ func assertSequenceSliceRun(ctx context.Context, t *testing.T, address, path str
 			t.Fatalf("invalid hold evidence for stage %d: %+v", i+1, stage)
 		}
 	}
-	first, last := evidence.Stages[0], evidence.Stages[1]
-	if deadline.Sub(first.ConfirmedAt) != time.Minute || !last.StartedAt.After(first.ConfirmedAt) ||
-		!last.ConfirmedAt.Before(deadline) {
-		t.Fatalf("stages out of order or outside window: %+v", evidence)
-	}
+	return run, evidence
 }

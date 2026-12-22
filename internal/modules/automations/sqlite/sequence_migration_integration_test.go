@@ -3,8 +3,10 @@
 package sqlite_test
 
 import (
+	"fmt"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,66 +25,90 @@ func TestSequenceMigrationDecodesLegacyHeldStateRunAndSkip(t *testing.T) {
 	}
 	owner := newAutomationIDString(t)
 	runID, skipID := newRunIDString(t), newSkipIDString(t)
-	definition := heldStateDefinition(t, newEntityID(t), nil)
-	snapshot, err := automations.EncodeDefinition(definition)
-	if err != nil {
-		t.Fatal(err)
-	}
-	matched, err := automations.EncodeMatchedTriggers(definition.Triggers)
-	if err != nil {
-		t.Fatal(err)
-	}
-	insertDefinitionRevision(t, database, owner, 1, string(snapshot))
+	// Seed the v35 wire format directly. The retained revision has no current head.
+	entity := newEntityID(t)
+	legacy := fmt.Sprintf(`{"id":"held","kind":"held_state","entity_id":%q,
+		"comparisons":[{"value_pointer":"","operator":"eq","operand":true}],"for_seconds":10}`, entity)
+	const definition = `{"name":"Laundry","enabled":%t,"triggers":[%s],
+		"steps":[{"id":"wait","kind":"delay","duration_ms":30000}]}`
+	insertDefinitionRevision(t, database, owner, 1, fmt.Sprintf(definition, true, legacy))
+	active, disabled := newAutomationIDString(t), newAutomationIDString(t)
+	triggers := legacy + "," + strings.Replace(legacy, `"held"`, `"pending"`, 1) +
+		"," + strings.Replace(legacy, `"held"`, `"idle"`, 1)
+	insertDefinitionRevision(t, database, active, 2, fmt.Sprintf(definition, true, triggers))
+	insertDefinitionRevision(t, database, disabled, 1, fmt.Sprintf(definition, false, legacy))
+	mustExec(t, database, `INSERT INTO automations (id, revision, created_at, updated_at)
+		VALUES (?, 2, ?, ?), (?, 1, ?, ?)`, active, migrationTimestamp, migrationTimestamp,
+		disabled, migrationTimestamp, migrationTimestamp)
+	mustExec(t, database, `INSERT INTO automation_holds
+		(automation_id, revision, trigger_id, last_receive_order, phase, started_at, due_at)
+		VALUES (?, 2, 'held', 11, 'consumed', NULL, NULL),
+		       (?, 2, 'pending', 12, 'pending', ?, '2026-09-01T00:00:10.000000000Z'),
+		       (?, 2, 'idle', 13, 'idle', NULL, NULL)`, active, active, migrationTimestamp, active)
 
-	// A second hold confirms while the first Run is still active. Retain only
-	// the revision and history, as after deletion of the Automation.
 	start := time.Date(2026, time.September, 1, 0, 0, 0, 0, time.UTC)
-	first := automations.HeldStateCause{Evidence: automations.HeldStateEvidence{
-		TriggerID: "held", StartedAt: start, DueAt: start.Add(10 * time.Second),
-	}}
-	second := automations.HeldStateCause{Evidence: automations.HeldStateEvidence{
-		TriggerID: "held", StartedAt: start.Add(15 * time.Second), DueAt: start.Add(25 * time.Second),
-	}}
+	stage := func(at time.Time) automations.StageEvidence {
+		return automations.StageEvidence{
+			StartedAt: at, DueAt: at.Add(10 * time.Second), ConfirmedAt: at.Add(11*time.Second + time.Nanosecond),
+		}
+	}
+	first, second := stage(start), stage(start.Add(15*time.Second))
 	const decision = `{"mode":"not_configured","bypass_requested":false}`
 	mustExec(t, database, `INSERT INTO automation_history (
 		id, automation_id, automation_name, kind, revision, recorded_at, definition_revision,
 		run_source, run_status, run_started_at, run_matched_trigger_ids_json,
 		hold_trigger_id, hold_started_at, hold_due_at, condition_decision_json, data_evidence
-	) VALUES (?, ?, ?, 'run', 1, ?, 1, 'held_state', 'running', ?, '["held"]', 'held', ?, ?, ?, 'recorded')`,
-		runID, owner, definition.Name, encodeStoredTimestamp(first.Evidence.DueAt),
-		encodeStoredTimestamp(first.Evidence.DueAt), encodeStoredTimestamp(first.Evidence.StartedAt),
-		encodeStoredTimestamp(first.Evidence.DueAt), decision)
+	) VALUES (?, ?, 'Laundry', 'run', 1, ?, 1, 'held_state', 'running', ?, '["held"]', 'held', ?, ?, ?, 'recorded')`,
+		runID, owner, encodeStoredTimestamp(first.ConfirmedAt), encodeStoredTimestamp(first.ConfirmedAt),
+		encodeStoredTimestamp(first.StartedAt), encodeStoredTimestamp(first.DueAt), decision)
 	mustExec(t, database, `INSERT INTO automation_history (
 		id, automation_id, automation_name, kind, revision, recorded_at, skip_source, skip_reason,
 		skip_matched_triggers_json, hold_trigger_id, hold_started_at, hold_due_at, condition_decision_json
-	) VALUES (?, ?, ?, 'skip', 1, ?, 'held_state', 'automation_busy', ?, 'held', ?, ?, ?)`,
-		skipID, owner, definition.Name, encodeStoredTimestamp(second.Evidence.DueAt), string(matched),
-		encodeStoredTimestamp(second.Evidence.StartedAt), encodeStoredTimestamp(second.Evidence.DueAt), decision)
+	) VALUES (?, ?, 'Laundry', 'skip', 1, ?, 'held_state', 'automation_busy', ?, 'held', ?, ?, ?)`,
+		skipID, owner, encodeStoredTimestamp(second.ConfirmedAt), "["+legacy+"]",
+		encodeStoredTimestamp(second.StartedAt), encodeStoredTimestamp(second.DueAt), decision)
 
 	if _, err = provider.UpTo(ctx, 36); err != nil {
 		t.Fatal(err)
 	}
 	repo := newAutomationRepository(t, database)
+	wantTriggers := []automations.Trigger{{ID: "held", Body: singleStageTrigger(entity)}}
+	wantCause := func(stage automations.StageEvidence) automations.SequenceCause {
+		return automations.SequenceCause{Evidence: automations.SequenceEvidence{
+			TriggerID: "held", Stages: []automations.StageEvidence{stage},
+		}}
+	}
 	entry, err := repo.GetHistoryEntry(ctx, automations.AutomationID(owner), runID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	run := runEntry(entry)
-	if run == nil || run.Cause != first || !run.StartedAt.Equal(first.Evidence.DueAt) ||
+	if run == nil || !reflect.DeepEqual(run.Cause, wantCause(first)) || !run.StartedAt.Equal(first.ConfirmedAt) ||
+		!reflect.DeepEqual(run.Snapshot.Triggers, wantTriggers) ||
 		!reflect.DeepEqual(run.MatchedTriggerIDs, []automations.TriggerID{"held"}) {
-		t.Fatalf("migrated held-state Run = %#v", entry)
-	}
-	retained, err := automations.EncodeDefinition(run.Snapshot)
-	if err != nil || string(retained) != string(snapshot) {
-		t.Fatalf("migrated Run snapshot = %s, %v; want %s", retained, err, snapshot)
+		t.Fatalf("migrated Run = %#v", entry)
 	}
 	entry, err = repo.GetHistoryEntry(ctx, automations.AutomationID(owner), skipID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	skip := skipEntry(entry)
-	if skip == nil || skip.Cause != second || !skip.SkippedAt.Equal(second.Evidence.DueAt) ||
-		skip.Reason != automations.SkipBusy || !reflect.DeepEqual(skip.MatchedTriggers, definition.Triggers) {
-		t.Fatalf("migrated held-state Skip = %#v", entry)
+	if skip == nil || !reflect.DeepEqual(skip.Cause, wantCause(second)) || !skip.SkippedAt.Equal(second.ConfirmedAt) ||
+		skip.Reason != automations.SkipBusy || !reflect.DeepEqual(skip.MatchedTriggers, wantTriggers) {
+		t.Fatalf("migrated Skip = %#v", entry)
+	}
+	record, err := repo.GetAutomation(ctx, automations.AutomationID(active))
+	wantStatuses := []automations.SequenceStatus{
+		{TriggerID: "held", Stage: 1, Rearming: true},
+		{TriggerID: "pending", Stage: 1},
+		{TriggerID: "idle", Stage: 1},
+	}
+	if err != nil || record.Revision != 2 || !reflect.DeepEqual(record.SequenceStatuses, wantStatuses) {
+		t.Fatalf("migrated active Automation = %#v, %v", record, err)
+	}
+	record, err = repo.GetAutomation(ctx, automations.AutomationID(disabled))
+	if err != nil || record.Definition.Enabled || len(record.SequenceStatuses) != 0 ||
+		!reflect.DeepEqual(record.Definition.Triggers, wantTriggers) {
+		t.Fatalf("migrated disabled Automation = %#v, %v", record, err)
 	}
 }

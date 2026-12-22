@@ -68,16 +68,9 @@ func ValidateAndMatchScheduledTriggers(
 	if err := validateScheduleMinute(minute, location); err != nil {
 		return nil, err
 	}
-	prepared, err := prepareDefinition(definition)
+	prepared, _, err := normalizeAndEncodeDefinition(definition, automationDefinitionStoredMaxBytes)
 	if err != nil {
 		return nil, err
-	}
-	raw, err := EncodeDefinition(prepared)
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > automationDefinitionMaxBytes {
-		return nil, invalid("schedule definition exceeds %d bytes", automationDefinitionMaxBytes)
 	}
 	return matchPreparedScheduledTriggers(prepared, minute, location)
 }
@@ -119,7 +112,7 @@ func matchPreparedScheduledTriggers(
 				return nil, invalid("trigger %q schedule must be normalized before matching", trigger.ID)
 			}
 			schedule = body.schedule
-		case ObservationTrigger, EntityEventTrigger, HeldStateTrigger, SequenceTrigger:
+		case ObservationTrigger, EntityEventTrigger, SequenceTrigger:
 			continue
 		default:
 			return nil, invalid("trigger %q has unsupported body", trigger.ID)
