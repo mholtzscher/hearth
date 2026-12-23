@@ -250,7 +250,12 @@ const choicePaths = (
       continue;
     }
     const summary = edge.branch
-      ? words.conditionCard(edge.branch.condition, edge.branch.path, triggers)
+      ? words.conditionCard(
+          edge.branch.condition,
+          edge.branch.path,
+          triggers,
+          true
+        )
       : undefined;
     const label = summary
       ? [summary.subject, summary.detail].filter(Boolean).join(" ")

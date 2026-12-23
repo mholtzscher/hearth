@@ -39,6 +39,7 @@ import {
 import type { Reading } from "../reading-values";
 import { isSwitch, transition } from "../trigger-draft";
 import { scheduleParts, weekdayNames } from "../trigger-schedule-values";
+import { binaryLabel, binaryReading } from "./binary-trigger-wording";
 import type { FlowFacts } from "./flow-facts";
 
 export interface FlowSummary {
@@ -269,35 +270,51 @@ const reportDetail = (
 
 const readingDetail = (
   entity: Entity | undefined,
-  trigger: AutomationObservationTrigger | AutomationSequenceStage
+  trigger: AutomationObservationTrigger | AutomationSequenceStage,
+  binary?: ReturnType<typeof binaryReading>
 ): Phrase => {
+  if (binary?.edge) {
+    return [binary.edge.action];
+  }
   const readings = readingsFor(entity);
   const describe = (test: AutomationComparison) =>
     predicate(entity, readings, test);
   const current = trigger.comparisons?.map(describe) ?? [];
   if ("for_seconds" in trigger) {
+    const duration = ` for ${automationDurationText(trigger.for_seconds * 1000)}`;
+    if (binary) {
+      return [{ expression: `Stays ${binary.state}` }, duration];
+    }
     const single = current.length === 1 ? current[0] : undefined;
     const held = single?.words
       ? [{ expression: `${single.prefix}stays ${single.words}` }]
       : criteria(current);
-    return [
-      ...held,
-      ` for ${automationDurationText(trigger.for_seconds * 1000)}`,
-    ];
+    return [...held, duration];
   }
 
   const previous = trigger.previous_comparisons?.map(describe) ?? [];
+  if (binary) {
+    current[0].words = binary.state;
+    current[0].technical = () => binary.state;
+    const before = binary.previous;
+    if (before) {
+      previous[0].technical = () => before;
+    }
+  }
   return reportDetail(trigger, current, previous);
 };
+
+const sequenceLimit = (seconds?: number) =>
+  seconds ? ` within ${automationDurationText(seconds * 1000)} of stage 1` : "";
 
 const eventDetail = (name: string) => `sends “${words(name)}”`;
 
 /** Plain household wording from the read view, with a terse exact fallback. */
 export const flowSummaries = (
   facts: FlowFacts,
-  references: "exact" | "names" = "exact"
+  referenceMode: "exact" | "names" = "exact"
 ) => {
-  const namesOnly = references === "names";
+  const namesOnly = referenceMode === "names";
   const plain: PlainFacts = {
     entity: (id) => facts.entities.find((item) => item.id === id),
     destinationName: (id) => {
@@ -351,7 +368,82 @@ export const flowSummaries = (
     return description.code ? { subject, code: true } : { subject };
   };
 
-  const triggerCard = (trigger: AutomationTrigger): FlowSummary => {
+  const canvasReading = (
+    trigger: AutomationObservationTrigger | AutomationSequenceStage
+  ) => {
+    const sensor = plain.entity(trigger.entity_id);
+    const binary = binaryReading(sensor, trigger);
+    const label = sensor && binary && binaryLabel(facts, sensor);
+    const subject = label ?? entity(trigger.entity_id).subject;
+    const detail = readingDetail(sensor, trigger, binary);
+    return { subject, binary, detail, part: { entity: trigger.entity_id } };
+  };
+
+  const canvasTrigger = (trigger: AutomationTrigger) => {
+    if (trigger.kind === "observation") {
+      const reading = canvasReading(trigger);
+      if (!reading.binary) {
+        return;
+      }
+      const { subject, detail, part, binary } = reading;
+      const event = binary.edge ? [binary.edge.event] : detail;
+      return {
+        summary: { subject, detail: text(detail) },
+        phrase: [part, " ", ...event],
+        labels: new Map([[part, subject]]),
+      };
+    }
+    if (trigger.kind !== "sequence") {
+      return;
+    }
+    const stages = trigger.stages.map(canvasReading);
+    if (!stages.some((stage) => stage.binary)) {
+      return;
+    }
+    const [first] = stages;
+    const sameBinarySensor = stages.every(
+      (stage) => stage.binary && stage.part.entity === first.part.entity
+    );
+    const limit = sequenceLimit(trigger.within_seconds);
+    const labels = new Map(stages.map(({ part, subject }) => [part, subject]));
+    const phrase: Phrase[number][] = [];
+    const details = stages.map(({ part, subject, binary, detail }, index) => {
+      if (index) {
+        phrase.push(" → ");
+      }
+      if (!sameBinarySensor || !index) {
+        phrase.push(part, " ");
+      }
+      if (!binary) {
+        phrase.push(...detail);
+        return `${subject} ${text(detail)}`;
+      }
+      const { state } = binary;
+      const duration = detail.slice(1);
+      phrase.push(state, ...duration);
+      const title = state.charAt(0).toUpperCase() + state.slice(1);
+      return `${sameBinarySensor ? title : `${subject} ${state}`}${text(duration)}`;
+    });
+    phrase.push(limit);
+    const summary = {
+      subject: sameBinarySensor
+        ? first.subject
+        : `${stages.length} stages finish in order`,
+      detail:
+        (stages.length === 1 ? text(first.detail) : details.join(" → ")) +
+        limit,
+    };
+    return { summary, phrase, labels };
+  };
+
+  const triggerCard = (
+    trigger: AutomationTrigger,
+    canvas = false
+  ): FlowSummary => {
+    const wording = canvas && canvasTrigger(trigger);
+    if (wording) {
+      return wording.summary;
+    }
     if (trigger.kind === "sequence") {
       if (trigger.stages.length === 1) {
         const [stage] = trigger.stages;
@@ -366,9 +458,7 @@ export const flowSummaries = (
             `${entity(stage.entity_id).subject} ${text(readingDetail(plain.entity(stage.entity_id), stage))}`
         )
         .join(", then ");
-      const limit = trigger.within_seconds
-        ? ` within ${automationDurationText(trigger.within_seconds * 1000)} of stage 1`
-        : "";
+      const limit = sequenceLimit(trigger.within_seconds);
       return {
         subject: `${trigger.stages.length} stages finish in order${limit}`,
         detail,
@@ -423,30 +513,85 @@ export const flowSummaries = (
     return [{ entity: trigger.entity_id }, " ", ...detail];
   };
 
+  // Label specific Phrase parts so State conditions for the same Entity keep
+  // their usual wording, even alongside a Trigger reference.
+  const triggerReferences = (triggers: readonly AutomationTrigger[]) => {
+    const readings = new Map<
+      AutomationTrigger,
+      ReturnType<typeof canvasTrigger>
+    >();
+    const labels = new Map<Phrase[number], string>();
+    const counts = new Map<string, number>();
+    const render = (part: Phrase[number]) => labels.get(part) ?? text([part]);
+    for (const trigger of triggers) {
+      const reading = canvasTrigger(trigger);
+      if (reading) {
+        readings.set(trigger, reading);
+        for (const [part, label] of reading.labels) {
+          labels.set(part, label);
+        }
+        const key = reading.phrase.map(render).join("");
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+    const describe = (trigger: AutomationTrigger): Phrase => {
+      const reading = readings.get(trigger);
+      if (!reading) {
+        return inlineTrigger(trigger);
+      }
+      const key = reading.phrase.map(render).join("");
+      return counts.get(key) === 1 ? reading.phrase : [trigger.id];
+    };
+    return { describe, render, labels };
+  };
+
   const conditionCard = (
     condition: AutomationBranchCondition,
     path: JsonPath,
-    triggers: readonly AutomationTrigger[]
+    triggers: readonly AutomationTrigger[],
+    canvas = false
   ): FlowSummary => {
+    let references: ReturnType<typeof triggerReferences> | undefined;
+    const describe = (trigger: AutomationTrigger) => {
+      references ??= triggerReferences(triggers);
+      return references.describe(trigger);
+    };
     const description = describeCondition(
       plain,
       condition,
       path,
       triggers,
       namesOnly ? "names" : "inline",
-      inlineTrigger
+      canvas ? describe : inlineTrigger
     );
     const summary = card(description);
     if (summary.code) {
       return summary;
     }
-    return {
-      ...summary,
-      parts: sentence(description).map((part) => ({
-        part,
-        text: text([part]),
-      })),
-    };
+    const parts = sentence(description).map((part) => ({
+      part,
+      text: references?.render(part) ?? text([part]),
+    }));
+    // describeCondition emits one keyword before each resolved Trigger group.
+    let prefix: (typeof parts)[number] | undefined;
+    for (const item of parts) {
+      const { part } = item;
+      if (
+        typeof part !== "string" &&
+        "keyword" in part &&
+        part.keyword === "started by"
+      ) {
+        prefix = item;
+      }
+      if (prefix && references?.labels.has(part)) {
+        prefix.text = "Started by:";
+        prefix = undefined;
+      }
+    }
+    if (references?.labels.size && "phrase" in description) {
+      return { subject: parts.map((item) => item.text).join(""), parts };
+    }
+    return { ...summary, parts };
   };
 
   const stepCard = (step: AutomationStep): FlowSummary => {

@@ -80,6 +80,284 @@ const on: AutomationObservationTrigger = {
   previous_comparisons: [comparison("eq", false)],
 };
 
+describe("binary sensors on the canvas", () => {
+  const pantry = {
+    id: "pantry",
+    name: "Kitchen Pantry Door",
+    kind: "sensor",
+    adapter_name: "Pantry",
+    name_override: null,
+  };
+  const dryer = { ...pantry, id: "dryer", name: "Dryer" };
+  const door = fixtureEntity(1, {
+    id: "door",
+    device_id: pantry.id,
+    name: "Contact",
+    type: "hearth.binarysensor/v1",
+    support: { state: { binary_kind: "contact" } },
+  });
+  const drum = {
+    ...door,
+    id: "drum",
+    device_id: dryer.id,
+    name: "Vibration",
+    support: { state: { binary_kind: "vibration" } },
+  };
+  const sensors = {
+    ...facts,
+    devices: [pantry, dryer],
+    entities: [door, drum],
+  };
+  const canvas = flowSummaries(sensors);
+  const opening = { ...on, id: "open", entity_id: door.id };
+  const closing = {
+    ...opening,
+    id: "close",
+    comparisons: [comparison("eq", false)],
+    previous_comparisons: [comparison("eq", true)],
+  };
+  const source = {
+    kind: "trigger" as const,
+    id: "source",
+    trigger_ids: [opening.id],
+  };
+  const held = {
+    kind: "sequence" as const,
+    id: "hold",
+    stages: [
+      { entity_id: door.id, comparisons: closing.comparisons, for_seconds: 1 },
+    ],
+  };
+
+  it.each([
+    ["opens", opening, door, pantry.name, "opening"],
+    ["closes", closing, door, pantry.name, "closing"],
+    ["starts vibrating", opening, drum, dryer.name, "starting to vibrate"],
+    ["stops vibrating", closing, drum, dryer.name, "stopping vibration"],
+  ] as const)(
+    "describes %s and its reference",
+    (action, edge, sensor, name, event) => {
+      const trigger = { ...edge, entity_id: sensor.id };
+      const card = canvas.triggerCard(trigger, true);
+      expect(card.subject).toBe(name);
+      expect(card.detail?.toLowerCase()).toBe(action);
+      const reference = canvas.conditionCard(
+        { ...source, trigger_ids: [trigger.id] },
+        [],
+        [trigger],
+        true
+      );
+      expect(reference.subject).toBe(`Started by: ${name} ${event}`);
+      expect(reference.parts).toContainEqual({
+        part: { entity: sensor.id },
+        text: name,
+      });
+    }
+  );
+
+  it("keeps shared summaries unchanged", () => {
+    const detail =
+      "reports a change to the whole State · value = true · previously value = false";
+    expect(canvas.triggerCard(opening)).toMatchObject({
+      subject: "Contact",
+      detail,
+    });
+    expect(canvas.conditionCard(source, [], [opening]).subject).toBe(
+      `started by Contact ${detail}`
+    );
+    expect(canvas.triggerCard(held).detail).toBe("stays false for 1 second");
+  });
+
+  it("keeps classified sensor wording out of Trigger and Check panels", () => {
+    const triggers = [opening];
+    const step = parseAutomationResponse<AutomationIfStep>(
+      `{"id":"check","kind":"if","then":[],"conditions":${JSON.stringify(source)}}`
+    );
+    const definition = {
+      name: "Pantry",
+      enabled: true,
+      triggers,
+      steps: [step],
+    };
+    const title =
+      "Contact reports a change to the whole State · value = true · previously value = false";
+    expect(
+      panelTitle(
+        { kind: "start", definition, trigger: opening },
+        canvas,
+        triggers
+      ).title
+    ).toBe(title);
+    expect(
+      panelTitle({ kind: "check", path: ["steps", 0], step }, canvas, triggers)
+        .title
+    ).toBe(`started by ${title}`);
+  });
+
+  it("keeps current State separate from grouped Trigger references", () => {
+    const state = {
+      kind: "entity_state" as const,
+      id: "current",
+      entity_id: door.id,
+      ...comparison("eq", true),
+    };
+    expect(canvas.conditionCard(state, [], [], true)).toStrictEqual(
+      canvas.conditionCard(state, [], [])
+    );
+    const group = canvas.conditionCard(
+      {
+        kind: "all",
+        id: "group",
+        children: [state, { ...source, trigger_ids: ["open", "close"] }],
+      },
+      [],
+      [opening, closing],
+      true
+    );
+    expect(group.subject).toContain(
+      "and (Started by: Kitchen Pantry Door opening or Kitchen Pantry Door closing)"
+    );
+    expect(group.parts?.map(({ text }) => text).join("")).toBe(group.subject);
+  });
+
+  it("distinguishes duplicate devices and channels in references", () => {
+    const twin = { ...door, id: "twin", device_id: "other" };
+    const side = { ...door, id: "side", name: "Side" };
+    const labels = flowSummaries({
+      ...sensors,
+      devices: [pantry, { ...pantry, id: twin.device_id }],
+      entities: [door, twin, side],
+    });
+    for (const sensor of [door, twin]) {
+      expect(
+        labels.triggerCard({ ...opening, entity_id: sensor.id }, true).subject
+      ).toContain(sensor.id);
+    }
+    for (const sensor of [door, twin, side]) {
+      const trigger = { ...opening, entity_id: sensor.id };
+      const { subject } = labels.triggerCard(trigger, true);
+      expect(subject).toContain(pantry.name);
+      expect(subject).toContain(sensor.name);
+
+      expect(labels.conditionCard(source, [], [trigger], true).subject).toBe(
+        `Started by: ${subject} opening`
+      );
+    }
+  });
+
+  it.each(["duplicate", "missing"])("retains IDs for a %s reference", (id) => {
+    const triggers =
+      id === "missing" ? [opening] : [opening, { ...opening, id }];
+    const { subject } = canvas.conditionCard(
+      { ...source, trigger_ids: [opening.id, id] },
+      [],
+      triggers,
+      true
+    );
+    expect(subject).toContain(`open or ${id}`);
+  });
+
+  it("distinguishes first and unchanged reports from proven edges", () => {
+    const first = { ...opening, previous_comparisons: [] };
+    expect(canvas.triggerCard(first, true).detail).toContain(
+      "reports for the first time or its whole State changes"
+    );
+    expect(
+      canvas.triggerCard({ ...first, dispositions: ["unchanged"] }, true).detail
+    ).toContain("reports an unchanged State");
+    const repeats: AutomationObservationTrigger = {
+      ...first,
+      dispositions: ["applied", "unchanged"],
+    };
+    expect(canvas.triggerCard(repeats, true).detail).toBe(
+      "reports open, including repeats"
+    );
+    expect(canvas.conditionCard(source, [], [repeats], true).subject).toContain(
+      "including repeats"
+    );
+    expect(
+      canvas.triggerCard(
+        { ...opening, dispositions: repeats.dispositions },
+        true
+      ).detail
+    ).toContain("reports a reading, including repeats");
+  });
+
+  it("keeps holds and limits and collapses only a single sensor's stages", () => {
+    expect(canvas.triggerCard(held, true).detail?.toLowerCase()).toBe(
+      "stays closed for 1 second"
+    );
+    const vibrating = {
+      entity_id: drum.id,
+      comparisons: [comparison("eq", true)],
+      for_seconds: 15,
+    };
+    const cycle = {
+      ...held,
+      stages: [
+        vibrating,
+        { ...vibrating, comparisons: closing.comparisons, for_seconds: 60 },
+      ],
+    };
+    const card = canvas.triggerCard(cycle, true);
+    expect(card.subject).toBe("Dryer");
+    expect(card.detail).toMatch(
+      /^vibrating for 15 seconds → still for 1 minute$/iu
+    );
+    const mixed = {
+      ...held,
+      stages: [...held.stages, vibrating],
+      within_seconds: 120,
+    };
+    const { subject, detail } = canvas.triggerCard(mixed, true);
+    const reference = canvas.conditionCard(
+      { ...source, trigger_ids: [mixed.id] },
+      [],
+      [mixed],
+      true
+    );
+    for (const text of [`${subject} ${detail}`, reference.subject]) {
+      expect(text).toContain("within 2 minutes");
+      expect(text).toMatch(/Kitchen Pantry Door.*closed for 1 second/iu);
+      expect(text).toMatch(/Dryer.*vibrating for 15 seconds/iu);
+    }
+  });
+
+  it.each([
+    { support: {} },
+    { support: { state: { binary_kind: "motion" } } },
+    { type: "hearth.power/v1" },
+  ])("preserves existing predicates for %o", (overrides) => {
+    const fallback = flowSummaries({
+      ...sensors,
+      entities: [{ ...door, ...overrides }],
+    });
+    expect(fallback.triggerCard(opening, true)).toStrictEqual(
+      fallback.triggerCard(opening)
+    );
+    expect(fallback.triggerCard(held, true)).toStrictEqual(
+      fallback.triggerCard(held)
+    );
+  });
+
+  it.each([
+    { comparisons: [comparison("eq", "true")] },
+    { comparisons: [comparison("ne", false)] },
+    { comparisons: [comparison("eq", true, "/other")] },
+    { comparisons: [comparison("eq", true), comparison("ne", null)] },
+  ])("keeps exact criteria for $comparisons", ({ comparisons }) => {
+    for (const trigger of [
+      { ...opening, comparisons },
+      { ...opening, previous_comparisons: comparisons },
+      { ...held, stages: [{ ...held.stages[0], comparisons }] },
+    ]) {
+      expect(canvas.triggerCard(trigger, true).detail).toBe(
+        canvas.triggerCard(trigger).detail
+      );
+    }
+  });
+});
+
 describe("starting a flow", () => {
   it("distinguishes changes from reports, even with explicit previous state", () => {
     expect(words.triggerCard(on)).toStrictEqual({

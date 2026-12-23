@@ -10,12 +10,17 @@ import {
   within,
 } from "storybook/test";
 
+import { destinationId } from "../../../../.storybook/automation-fixtures";
 import {
   goodnightDocument,
   hallwayDocument,
   porchDocument,
 } from "../../../../.storybook/automation-graph-fixtures";
-import { entityId, fixtureEntity } from "../../../../.storybook/fixtures";
+import {
+  deviceId,
+  entityId,
+  fixtureEntity,
+} from "../../../../.storybook/fixtures";
 import { coreFixture } from "../../../../.storybook/msw-handlers";
 import { editAutomationDocument, readAutomationDocument } from "../document";
 import { AutomationFlow } from "./automation-flow";
@@ -648,5 +653,165 @@ export const IndependentChoiceDrafts: Story = {
     await expect(args.onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ source: expect.stringContaining(b) })
     );
+  },
+};
+
+const contact = (id: number, device: number, name: string) =>
+  fixtureEntity(1, {
+    id: entityId(id),
+    device_id: deviceId(device),
+    name,
+    adapter_name: name,
+    support: { state: { binary_kind: "contact" }, operations: {} },
+  });
+
+const doorDevice = (id: number, name: string) => ({
+  id: deviceId(id),
+  kind: "device" as const,
+  name,
+  adapter_name: name,
+  name_override: null,
+});
+
+const pantry = readAutomationDocument(`{
+  "name": "Light the pantry while the door is open",
+  "enabled": true,
+  "triggers": [
+    {
+      "id": "open-801", "kind": "observation", "entity_id": "${entityId(801)}",
+      "dispositions": ["applied"],
+      "previous_comparisons": [{"value_pointer": "", "operator": "eq", "operand": false}],
+      "comparisons": [{"value_pointer": "", "operator": "eq", "operand": true}]
+    },
+    {
+      "id": "closed", "kind": "sequence",
+      "stages": [{
+        "entity_id": "${entityId(801)}", "for_seconds": 1,
+        "comparisons": [{"value_pointer": "", "operator": "eq", "operand": false}]
+      }]
+    }
+  ],
+  "steps": [{
+    "id": "check-door", "kind": "if",
+    "conditions": {"id": "is-opening", "kind": "trigger", "trigger_ids": ["open-801"]},
+    "then": [{
+      "id": "light-on", "kind": "command", "entity_id": "${entityId(2)}",
+      "operation": "set", "parameters": {"value": true}
+    }],
+    "else": [{
+      "id": "light-off", "kind": "command", "entity_id": "${entityId(2)}",
+      "operation": "set", "parameters": {"value": false}
+    }]
+  }]
+}`);
+const pantryDefinition = structuredClone(pantry.definition);
+
+export const PantryDoor: Story = {
+  args: { document: pantry, mode: "view" },
+  parameters: coreFixture({
+    entities: [
+      contact(801, 801, "Contact"),
+      fixtureEntity(2, { name: "Pantry light" }),
+    ],
+    extraDevices: [doorDevice(801, "Kitchen Pantry Door")],
+  }),
+  play: async ({ args, canvasElement }) => {
+    await placed(canvasElement);
+    await waitFor(() => {
+      expect(
+        node(canvasElement, "#start/trigger/open-801")
+      ).toHaveAccessibleName("When: Kitchen Pantry Door, Opens");
+      expect(node(canvasElement, "#start/trigger/closed")).toHaveAccessibleName(
+        "When: Kitchen Pantry Door, Stays closed for 1 second"
+      );
+      expect(node(canvasElement, "check-door")).toHaveTextContent(
+        "Started by: Kitchen Pantry Door opening"
+      );
+    });
+    await expect(args.document.definition).toEqual(pantryDefinition);
+  },
+};
+
+const windows = readAutomationDocument(`{
+  "name": "Report which window opened",
+  "enabled": true,
+  "triggers": [
+    {
+      "id": "open-811", "kind": "observation", "entity_id": "${entityId(811)}",
+      "dispositions": ["applied"],
+      "previous_comparisons": [{"value_pointer": "", "operator": "eq", "operand": false}],
+      "comparisons": [{"value_pointer": "", "operator": "eq", "operand": true}]
+    },
+    {
+      "id": "open-812", "kind": "observation", "entity_id": "${entityId(812)}",
+      "dispositions": ["applied"],
+      "previous_comparisons": [{"value_pointer": "", "operator": "eq", "operand": false}],
+      "comparisons": [{"value_pointer": "", "operator": "eq", "operand": true}]
+    },
+    {
+      "id": "open-813", "kind": "observation", "entity_id": "${entityId(813)}",
+      "dispositions": ["applied"],
+      "previous_comparisons": [{"value_pointer": "", "operator": "eq", "operand": false}],
+      "comparisons": [{"value_pointer": "", "operator": "eq", "operand": true}]
+    }
+  ],
+  "steps": [{
+    "id": "which-window", "kind": "choose",
+    "branches": [
+      {
+        "id": "kitchen", "conditions": {
+          "id": "either-pane", "kind": "trigger", "trigger_ids": ["open-811", "open-812"]
+        },
+        "steps": [{
+          "id": "kitchen-alert", "kind": "notification", "destination_id": "${destinationId}",
+          "title": "Kitchen", "message": "A kitchen window opened."
+        }]
+      },
+      {
+        "id": "office", "conditions": {
+          "id": "office-pane", "kind": "trigger", "trigger_ids": ["open-813"]
+        },
+        "steps": [{
+          "id": "office-alert", "kind": "notification", "destination_id": "${destinationId}",
+          "title": "Office", "message": "The office window opened."
+        }]
+      }
+    ]
+  }]
+}`);
+const windowsDefinition = structuredClone(windows.definition);
+
+export const WindowChannels: Story = {
+  args: { document: windows, mode: "view" },
+  parameters: coreFixture({
+    entities: [
+      contact(811, 811, "Kitchen left"),
+      contact(812, 811, "Kitchen right"),
+      contact(813, 813, "Office"),
+    ],
+    extraDevices: [doorDevice(811, "Window"), doorDevice(813, "Window")],
+  }),
+  play: async ({ args, canvasElement }) => {
+    await placed(canvasElement);
+    await waitFor(() => {
+      const [kitchen, officeWindow] = choiceLabels(canvasElement);
+      expect(kitchen.textContent).toBe(
+        "Started by: Window (Kitchen left) opening or Window (Kitchen right) opening"
+      );
+      expect(officeWindow.textContent).toBe(
+        "Started by: Window (Office) opening"
+      );
+      for (const [id, channel] of [
+        [811, "Kitchen left"],
+        [812, "Kitchen right"],
+        [813, "Office"],
+      ] as const) {
+        const card = node(canvasElement, `#start/trigger/open-${id}`);
+        expect(card).toHaveTextContent("Window");
+        expect(card).toHaveTextContent(channel);
+        expect(card).toHaveTextContent("Opens");
+      }
+    });
+    await expect(args.document.definition).toEqual(windowsDefinition);
   },
 };
