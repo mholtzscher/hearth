@@ -116,9 +116,28 @@ scalars, not an assumed boolean, define decoding: `true`/`false`, `"ON"`/`"OFF"`
 and `1`/`0` each decode exactly when the expose declares them, and any other
 value is a per-property decode issue that leaves valid siblings intact.
 
-The plan builds support `{"state":{},"operations":{}}` through
-`newBinarySensorPlan`, forbids set access, and creates no command route; get
-access alone controls startup `/get`. An absent, non-scalar, or identical on/off
+`binarySensorSupport` sets [`state.binary_kind`](../../sdk/entitytypes/README.md#binary-sensor-state)
+only for these exact expose names and boolean pairs, including on named endpoints:
+
+| `mapping.exposeName` | `value_on` (Hearth `true`) | `value_off` (Hearth `false`) | `binary_kind` |
+| --- | --- | --- | --- |
+| `contact` | `false` (open) | `true` (closed) | `contact` |
+| `vibration` | `true` (vibrating) | `false` (still) | `vibration` |
+
+For every other eligible expose, including reversed pairs, numbers, and strings,
+the adapter sends `{"state":{},"operations":{}}`. It still decodes `value_on`
+as `true` and `value_off` as `false`.
+
+Back up SQLite before upgrading. Upgrade Core first because older Core versions
+reject registrations that include `binary_kind`. Once Core accepts a kind,
+an older adapter or changed inventory that omits it causes the entire registration
+batch to fail. Restore the verified expose declarations or use an adapter that
+preserves the kind. To downgrade to the old contract, restore the pre-upgrade
+backup with matching Core, adapters, and web versions. Account for writes since
+the backup before restoring it.
+
+`newBinarySensorPlan` creates no command route. Get access alone controls
+startup `/get`. An absent, non-scalar, or identical on/off
 pair, an empty property, a foreign claim on the property, or set access omits
 only that Entity without affecting valid siblings. The contribution is
 supplemental, so a light or relay that also reports a binary reading keeps its

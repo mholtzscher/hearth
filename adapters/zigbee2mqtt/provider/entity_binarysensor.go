@@ -8,6 +8,7 @@ import (
 
 	"github.com/mholtzscher/hearth/sdk/adapter"
 	sdkbinarysensorv1 "github.com/mholtzscher/hearth/sdk/adapter/binarysensorv1"
+	"github.com/mholtzscher/hearth/sdk/entitytypes/binarykind"
 	contractbinarysensorv1 "github.com/mholtzscher/hearth/sdk/entitytypes/binarysensorv1"
 )
 
@@ -21,11 +22,12 @@ import (
 // route.
 func newBinarySensorPlan(
 	metadata adapter.EntityMetadata,
+	mapping binarySensorMapping,
 	property string,
 	on, off scalarValue,
 	gettable bool,
 ) (entityPlan, error) {
-	support := binarySensorSupport()
+	support := binarySensorSupport(mapping, on, off)
 	descriptor, descriptorErr := sdkbinarysensorv1.NewEntityDescriptor(metadata, support)
 	if descriptorErr != nil {
 		return entityPlan{}, descriptorErr
@@ -64,9 +66,16 @@ func newBinarySensorPlan(
 	}, nil
 }
 
-func binarySensorSupport() contractbinarysensorv1.Support {
+func binarySensorSupport(mapping binarySensorMapping, on, off scalarValue) contractbinarysensorv1.Support {
+	var state contractbinarysensorv1.StateSupport
+	switch {
+	case mapping.exposeName == binarykind.Contact && on.canonical == "bool:false" && off.canonical == "bool:true":
+		state.BinaryKind = new(binarykind.Contact)
+	case mapping.exposeName == binarykind.Vibration && on.canonical == "bool:true" && off.canonical == "bool:false":
+		state.BinaryKind = new(binarykind.Vibration)
+	}
 	return contractbinarysensorv1.Support{
-		State:      contractbinarysensorv1.StateSupport{},
+		State:      state,
 		Operations: contractbinarysensorv1.OperationSupport{},
 	}
 }
@@ -150,7 +159,7 @@ func planBinarySensorRoot(
 		Key:        key,
 		ExternalID: input.IEEE + "/" + entityLocation(root) + "/" + mapping.key,
 		Name:       name,
-	}, expose.Property, on, off, exposeCanGet(expose))
+	}, mapping, expose.Property, on, off, exposeCanGet(expose))
 	if err != nil {
 		return nil
 	}

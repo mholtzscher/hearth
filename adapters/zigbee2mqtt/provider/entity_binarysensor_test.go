@@ -364,3 +364,42 @@ func TestOccupancyPlanSeparatesGetFromCommand(t *testing.T) {
 		t.Fatalf("gettable occupancy plan = %#v", occupancy)
 	}
 }
+
+func TestScopedBinarySensorRediscoveryOmitsUnverifiedKind(t *testing.T) {
+	t.Parallel()
+	const generic = `{"state":{},"operations":{}}`
+	for _, sensor := range []struct {
+		name, on, off, support string
+	}{
+		{"contact", "false", "true", `{"state":{"binary_kind":"contact"},"operations":{}}`},
+		{"vibration", "true", "false", `{"state":{"binary_kind":"vibration"},"operations":{}}`},
+	} {
+		t.Run(sensor.name, func(t *testing.T) {
+			t.Parallel()
+			device := occupancyOnlyDevice()
+			device.Endpoints = map[string]upstreamEndpoint{"1": {Name: "left"}}
+			root := &device.Definition.Exposes[0]
+			root.Name, root.Endpoint, root.Property = sensor.name, "left", "channel_left"
+			for _, step := range []struct {
+				name, on, off, support string
+			}{
+				{"verified", sensor.on, sensor.off, sensor.support},
+				{"reversed", sensor.off, sensor.on, generic},
+				{"numeric", "1", "0", generic},
+				{"string", `"ON"`, `"OFF"`, generic},
+			} {
+				root.ValueOn, root.ValueOff = json.RawMessage(step.on), json.RawMessage(step.off)
+				discovered, rejection := discoverDevice(device)
+				if rejection != nil || len(discovered.Entities) != 1 {
+					t.Fatalf("%s discovery: rejection = %#v, want one Entity", step.name, rejection)
+				}
+				got := discovered.Entities[0].Descriptor
+				if got.Key != sensor.name+"-ep1" || got.ExternalID != "0x00124b0024abcdef/ep1/"+sensor.name ||
+					string(got.Support) != step.support {
+					t.Fatalf("%s descriptor: %s %s %s, want support %s",
+						step.name, got.Key, got.ExternalID, got.Support, step.support)
+				}
+			}
+		})
+	}
+}
