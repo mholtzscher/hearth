@@ -262,6 +262,91 @@ func TestKindRegistrationIsAddOnceAndRejectsBatchAtomically(t *testing.T) {
 	}
 }
 
+func TestBinaryKindRegistrationIsAddOnceAndRejectsBatchAtomically(t *testing.T) {
+	t.Parallel()
+	const (
+		generic   = `{"state":{},"operations":{}}`
+		contact   = `{"state":{"binary_kind":"contact"},"operations":{}}`
+		vibration = `{"state":{"binary_kind":"vibration"},"operations":{}}`
+		unknown   = `{"state":{"binary_kind":"unknown"},"operations":{}}`
+	)
+	for _, test := range []struct{ name, assigned, changed string }{
+		{"contact", contact, vibration},
+		{"vibration", vibration, contact},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := openRegistrationDatabase(t, filepath.Join(t.TempDir(), "hearth.db"))
+			catalog := firstLightCatalog(t)
+			repository := NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
+			service := newTestService(repository, nil, catalog, devices.Dependencies{})
+			registration := multiEntityRegistration()
+			registration.Entities[1].TypeID = "hearth.binarysensor/v1"
+			registration.Entities[1].Support = devices.EntitySupport(generic)
+			assertBinaryKindPreservesState(t, service, registration, generic, test.assigned)
+			before := registrationSnapshot(t, database)
+			registration.Entities[0].Name = "Renamed sibling"
+			for _, rejected := range []struct {
+				support string
+				code    devices.RegistrationRejectionCode
+			}{
+				{test.changed, devices.RegistrationImmutableInterpretationChange},
+				{generic, devices.RegistrationImmutableInterpretationChange},
+				{unknown, devices.RegistrationInvalidDescriptor},
+			} {
+				registration.Entities[1].Support = devices.EntitySupport(rejected.support)
+				_, registerErr := service.Register(ctx, "simulator", testRuntimeID, registration)
+				assertRegistrationRejection(t, registerErr, rejected.code)
+				if after := registrationSnapshot(t, database); !reflect.DeepEqual(before, after) {
+					t.Fatalf("rejected %s changed persisted data: before=%v after=%v", rejected.support, before, after)
+				}
+			}
+		})
+	}
+}
+
+func assertBinaryKindPreservesState(
+	t *testing.T,
+	service *devices.Service,
+	registration devices.Registration,
+	generic, assigned string,
+) {
+	t.Helper()
+	ctx := context.Background()
+	first, err := service.Register(ctx, "simulator", testRuntimeID, registration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerAgain := func(support string) {
+		t.Helper()
+		registration.Entities[1].Support = devices.EntitySupport(support)
+		next, registerErr := service.Register(ctx, "simulator", testRuntimeID, registration)
+		if registerErr != nil || !reflect.DeepEqual(first, next) {
+			t.Fatalf("re-register %s = %+v, %v; original = %+v", support, next, registerErr, first)
+		}
+	}
+	registerAgain(generic)
+	at := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
+	id := first.Entities[1].EntityID
+	observation := newObservation(t, id, `true`, at)
+	result, err := service.ProjectObservation(ctx, "simulator", testRuntimeID, observation, at)
+	if err != nil || result.Disposition != devices.DispositionApplied {
+		t.Fatalf("observation = %+v, %v", result, err)
+	}
+	for range 2 {
+		registerAgain(assigned)
+		view, readErr := service.GetEntity(ctx, id)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if view.State == nil || view.State.ObservationID != observation.ID ||
+			string(view.State.Value) != "true" {
+			t.Fatalf("retained State = %+v", view.State)
+		}
+	}
+}
+
 func registrationSnapshot(t *testing.T, database *sql.DB) map[string]string {
 	t.Helper()
 	snapshot := map[string]string{}

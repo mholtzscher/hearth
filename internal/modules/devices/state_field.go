@@ -53,7 +53,10 @@ type NumericField struct {
 	Scale *SupportReference
 }
 
-type BooleanField struct{}
+type BooleanField struct {
+	BinaryKind *SupportReference
+}
+
 type StringField struct{ Enum []string }
 
 func (NumericField) stateFieldValue() {}
@@ -117,6 +120,12 @@ func BuiltinStateFields(id EntityTypeID) []StateField {
 
 func copyStateField(field StateField) StateField {
 	switch value := field.Value.(type) {
+	case BooleanField:
+		if value.BinaryKind != nil {
+			kind := *value.BinaryKind
+			value.BinaryKind = &kind
+			field.Value = value
+		}
 	case StringField:
 		value.Enum = append([]string(nil), value.Enum...)
 		field.Value = value

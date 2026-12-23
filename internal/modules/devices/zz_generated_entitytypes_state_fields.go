@@ -5,7 +5,7 @@ package devices
 //nolint:gochecknoglobals // Generated immutable lookup.
 var builtinStateFields = map[EntityTypeID][]StateField{
 	EntityTypeBinarysensorV1: {
-		{Path: "", Presence: "always", Value: BooleanField{}},
+		{Path: "", Presence: "always", Value: BooleanField{BinaryKind: &SupportReference{Path: "/state/binary_kind"}}},
 	},
 	EntityTypeBrightnessV1: {
 		{Path: "", Presence: "always", Value: NumericField{ValueType: "integer", Unit: FixedUnit{Code: "%"}, Kind: FixedKind{Code: "brightness"}, Range: &QuantityRange{Minimum: LiteralBound{Value: 0}, Maximum: LiteralBound{Value: 100}}}},
@@ -102,6 +102,7 @@ var builtinStateFields = map[EntityTypeID][]StateField{
 
 //nolint:gochecknoglobals // Generated immutable interpretation references.
 var builtinInterpretationReferences = map[EntityTypeID][]interpretationReference{
+	EntityTypeBinarysensorV1:   {{Path: "/state/binary_kind", Optional: true, AllowInitial: true}},
 	EntityTypeNumericsensorV1:  {{Path: "/state/quantity_kind", Optional: true, AllowInitial: true}, {Path: "/state/unit", Optional: false}},
 	EntityTypeNumericsettingV1: {{Path: "/state/quantity_kind", Optional: true, AllowInitial: true}, {Path: "/state/unit", Optional: true}},
 }

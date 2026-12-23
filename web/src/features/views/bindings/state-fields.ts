@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import catalog from "../../../../../contracts/state-fields/v1/state-fields.json";
+import type { Entity } from "../../../api/types";
 import type { EntitySource } from "./types";
 
 const reference = z.strictObject({
@@ -27,6 +28,7 @@ const numericField = z.strictObject({
 const booleanField = z.strictObject({
   value_type: z.literal("boolean"),
   presence,
+  binary_kind: reference.optional(),
 });
 const stringField = z.strictObject({
   value_type: z.literal("string"),
@@ -110,6 +112,24 @@ export const pointer = (value: unknown, path: string): unknown => {
   }
   return current;
 };
+export const binaryKind = (
+  entity: Pick<Entity, "id" | "type" | "support">
+): "contact" | "vibration" | undefined => {
+  if (entity.type !== "hearth.binarysensor/v1") {
+    return undefined;
+  }
+  const field = stateField({ entity_id: entity.id, entity_type: entity.type });
+  if (field?.value_type !== "boolean" || !field.binary_kind) {
+    return undefined;
+  }
+  try {
+    const kind = pointer(entity.support, field.binary_kind.path);
+    return kind === "contact" || kind === "vibration" ? kind : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 export const resolveQuantity = (
   field: QuantityField,
   support: unknown

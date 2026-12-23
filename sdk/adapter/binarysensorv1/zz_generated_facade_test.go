@@ -105,6 +105,124 @@ func TestGeneratedObservationConformance(t *testing.T) {
 			}
 		}
 	})
+	t.Run("contact", func(t *testing.T) {
+		support, _, err := codecs.Support.Decode(json.RawMessage("{\"state\": {\"binary_kind\": \"contact\"}, \"operations\": {}}"))
+		if err != nil {
+			t.Fatalf("support: %v", err)
+		}
+		{
+			raw := json.RawMessage("true")
+			state, _, codecErr := codecs.State.Decode(raw)
+			if codecErr != nil {
+				t.Errorf("State example 1 marked valid but rejected by State codec: %v", codecErr)
+			}
+			if codecErr == nil {
+				if _, observationErr := NewObservation(ObservationInput{EntityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab", Support: support, State: state, AdapterReceivedAt: time.Unix(0, 0).UTC()}); observationErr != nil {
+					t.Errorf("State example 1 marked valid but rejected by Observation constructor: %v", observationErr)
+				}
+			}
+		}
+		{
+			raw := json.RawMessage("false")
+			state, _, codecErr := codecs.State.Decode(raw)
+			if codecErr != nil {
+				t.Errorf("State example 2 marked valid but rejected by State codec: %v", codecErr)
+			}
+			if codecErr == nil {
+				if _, observationErr := NewObservation(ObservationInput{EntityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab", Support: support, State: state, AdapterReceivedAt: time.Unix(0, 0).UTC()}); observationErr != nil {
+					t.Errorf("State example 2 marked valid but rejected by Observation constructor: %v", observationErr)
+				}
+			}
+		}
+		{
+			raw := json.RawMessage("\"contact\"")
+			state, _, codecErr := codecs.State.Decode(raw)
+			var plainState State
+			plainErr := json.Unmarshal(raw, &plainState)
+			if codecErr == nil {
+				if _, observationErr := NewObservation(ObservationInput{EntityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab", Support: support, State: state, AdapterReceivedAt: time.Unix(0, 0).UTC()}); observationErr == nil {
+					t.Errorf("State example 3 marked invalid was accepted by Observation constructor")
+				} else {
+					adaptertest.RequireValidationError(t, observationErr, "reject support-incompatible State")
+				}
+			} else if plainErr == nil {
+				// Schema-invalid but Go-representable values must reach the
+				// Observation constructor through ordinary JSON and be
+				// rejected there. Wire-only values that Go cannot represent
+				// stay in contract-test territory. Ordinary JSON construction
+				// may drop authored invalidity (a missing required field
+				// becomes a valid zero-filled field); only inputs that survive
+				// an ordinary JSON roundtrip carry a constructor claim, judged
+				// without production validation.
+				if entitytypetest.CanonicalValue(t, plainState) == entitytypetest.CanonicalJSON(t, raw) {
+					if _, observationErr := NewObservation(ObservationInput{EntityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab", Support: support, State: plainState, AdapterReceivedAt: time.Unix(0, 0).UTC()}); observationErr == nil {
+						t.Errorf("typed-invalid State example 3 was accepted by Observation constructor")
+					} else {
+						adaptertest.RequireValidationError(t, observationErr, "reject typed-invalid State")
+					}
+				}
+			}
+		}
+	})
+	t.Run("vibration", func(t *testing.T) {
+		support, _, err := codecs.Support.Decode(json.RawMessage("{\"state\": {\"binary_kind\": \"vibration\"}, \"operations\": {}}"))
+		if err != nil {
+			t.Fatalf("support: %v", err)
+		}
+		{
+			raw := json.RawMessage("true")
+			state, _, codecErr := codecs.State.Decode(raw)
+			if codecErr != nil {
+				t.Errorf("State example 1 marked valid but rejected by State codec: %v", codecErr)
+			}
+			if codecErr == nil {
+				if _, observationErr := NewObservation(ObservationInput{EntityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab", Support: support, State: state, AdapterReceivedAt: time.Unix(0, 0).UTC()}); observationErr != nil {
+					t.Errorf("State example 1 marked valid but rejected by Observation constructor: %v", observationErr)
+				}
+			}
+		}
+		{
+			raw := json.RawMessage("false")
+			state, _, codecErr := codecs.State.Decode(raw)
+			if codecErr != nil {
+				t.Errorf("State example 2 marked valid but rejected by State codec: %v", codecErr)
+			}
+			if codecErr == nil {
+				if _, observationErr := NewObservation(ObservationInput{EntityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab", Support: support, State: state, AdapterReceivedAt: time.Unix(0, 0).UTC()}); observationErr != nil {
+					t.Errorf("State example 2 marked valid but rejected by Observation constructor: %v", observationErr)
+				}
+			}
+		}
+		{
+			raw := json.RawMessage("\"vibration\"")
+			state, _, codecErr := codecs.State.Decode(raw)
+			var plainState State
+			plainErr := json.Unmarshal(raw, &plainState)
+			if codecErr == nil {
+				if _, observationErr := NewObservation(ObservationInput{EntityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab", Support: support, State: state, AdapterReceivedAt: time.Unix(0, 0).UTC()}); observationErr == nil {
+					t.Errorf("State example 3 marked invalid was accepted by Observation constructor")
+				} else {
+					adaptertest.RequireValidationError(t, observationErr, "reject support-incompatible State")
+				}
+			} else if plainErr == nil {
+				// Schema-invalid but Go-representable values must reach the
+				// Observation constructor through ordinary JSON and be
+				// rejected there. Wire-only values that Go cannot represent
+				// stay in contract-test territory. Ordinary JSON construction
+				// may drop authored invalidity (a missing required field
+				// becomes a valid zero-filled field); only inputs that survive
+				// an ordinary JSON roundtrip carry a constructor claim, judged
+				// without production validation.
+				if entitytypetest.CanonicalValue(t, plainState) == entitytypetest.CanonicalJSON(t, raw) {
+					if _, observationErr := NewObservation(ObservationInput{EntityID: "ent_01890f47-7a6b-7c4d-8e9f-0123456789ab", Support: support, State: plainState, AdapterReceivedAt: time.Unix(0, 0).UTC()}); observationErr == nil {
+						t.Errorf("typed-invalid State example 3 was accepted by Observation constructor")
+					} else {
+						adaptertest.RequireValidationError(t, observationErr, "reject typed-invalid State")
+					}
+				}
+			}
+		}
+	})
 }
 
 func TestGeneratedObservationMetadata(t *testing.T) {

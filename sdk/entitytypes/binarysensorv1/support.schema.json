@@ -9,7 +9,9 @@
     "state": {
       "type": "object",
       "additionalProperties": false,
-      "maxProperties": 0
+      "properties": {
+        "binary_kind": {"type": "string", "minLength": 1, "maxLength": 32}
+      }
     },
     "operations": {
       "type": "object",

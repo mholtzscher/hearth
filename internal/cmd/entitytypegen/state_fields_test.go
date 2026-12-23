@@ -85,7 +85,7 @@ func TestStateFieldAnnotationsRejectInvalidShapesAndReferences(t *testing.T) {
 			"string support",
 		},
 		{"string annotation", `{"type":"string","hearth":{"unit":"1"}}`, "numeric scalar"},
-		{"boolean annotation", `{"type":"boolean","hearth":{}}`, "numeric scalar"},
+		{"boolean annotation", `{"type":"boolean","hearth":{}}`, "requires binary_kind"},
 		{"container annotation", `{"type":"object","hearth":{}}`, "numeric scalar"},
 		{"array annotation", `{"type":"array","items":{"type":"number","hearth":{"unit":"1"}}}`, "array paths"},
 		{
@@ -337,5 +337,74 @@ func TestScaleAnnotationsRequireOptionalSupportObjectAndRange(t *testing.T) {
 				t.Fatalf("derive = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestBinaryKindRequiresOptionalStringReferenceOnBoolean(t *testing.T) {
+	t.Parallel()
+	const ref = `{"root":"support","path":"/meaning"}`
+	const state = `{"type":"boolean","hearth":{"binary_kind":` + ref + `}}`
+	const support = `{"type":"object","properties":{"meaning":{"type":"string"}}}`
+	fields, err := deriveStateFields(repoRoot(t), fieldSchema(t, state), fieldSchema(t, support), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(fields)
+	if err != nil || string(data) != `[{"value_type":"boolean","presence":"always","binary_kind":`+ref+`}]` {
+		t.Fatalf("boolean field = %s, %v", data, err)
+	}
+	behavior := renderBehavior(entityTypeModel{Package: "fixture", StateFields: fields})
+	if !strings.Contains(string(behavior.content), `binarykind.ValidateSupport(support, "/meaning")`) {
+		t.Fatalf("missing binary kind validation: %s", behavior.content)
+	}
+	for _, tc := range []struct{ name, state, support string }{
+		{"numeric", strings.Replace(state, "boolean", "number", 1), support},
+		{"fixed", strings.Replace(state, ref, `"contact"`, 1), support},
+		{"mixed", strings.Replace(state, `"binary_kind"`, `"unit":"1","binary_kind"`, 1), support},
+		{"missing", state, `{"type":"object"}`},
+		{"required", state, strings.Replace(support, `"properties"`, `"required":["meaning"],"properties"`, 1)},
+		{"wrong type", state, strings.Replace(support, "string", "number", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, deriveErr := deriveStateFields(repoRoot(t), fieldSchema(t, tc.state), fieldSchema(t, tc.support), false)
+			if deriveErr == nil {
+				t.Fatal("accepted invalid binary kind annotation")
+			}
+		})
+	}
+}
+
+func TestBinaryKindCannotShareNumericInterpretationPaths(t *testing.T) {
+	t.Parallel()
+	support := fieldSchema(t, `{"type":"object","properties":{"shared":{"type":"string"}}}`)
+	for _, tc := range []struct{ key, role string }{
+		{"unit", "unit"},
+		{"quantity_kind", "quantity kind"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			t.Parallel()
+			state := fieldSchema(t, `{"type":"object","properties":{
+				"flag":{"type":"boolean","hearth":{"binary_kind":{"root":"support","path":"/shared"}}},
+				"value":{"type":"number","hearth":{"`+tc.key+`":{"root":"support","path":"/shared"}}}
+			}}`)
+			_, err := deriveStateFields(repoRoot(t), state, support, false)
+			want := `support reference "/shared" cannot be both ` + tc.role + " and binary kind"
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("error = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
+func TestOnlyBinaryKindCodecsValidateSupport(t *testing.T) {
+	t.Parallel()
+	model := entityTypeModel{Package: "fixture", StateFields: []stateFieldModel{{ValueType: "boolean"}}}
+	if strings.Contains(string(renderCodecs(model).content), "ValidateSupport") {
+		t.Error("plain boolean codec gained support validation")
+	}
+	model.StateFields[0].BinaryKind = &referenceManifest{Root: "support", Path: "/meaning"}
+	if !strings.Contains(string(renderCodecs(model).content), "json.RawMessage(raw), ValidateSupport)") {
+		t.Error("binary kind codec lacks support validation")
 	}
 }

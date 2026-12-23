@@ -291,9 +291,16 @@ func renderCodecs(model entityTypeModel) output {
 	source.WriteString(
 		"\tstate, err := compileCodec[State](StateSchemaID, SchemaFiles()[StateSchemaID])\n\tif err != nil { return nil, err }\n",
 	)
-	source.WriteString(
-		"\tsupport, err := compileCodec[Support](SupportSchemaID, SchemaFiles()[SupportSchemaID])\n\tif err != nil { return nil, err }\n",
-	)
+	if hasBinaryKind(model.StateFields) {
+		source.WriteString(`	supportPath := SchemaFiles()[SupportSchemaID]
+	raw, err := FS.ReadFile(supportPath)
+	if err != nil { return nil, fmt.Errorf("read %s: %w", supportPath, err) }
+	support, err := entitytypes.CompileJSONCodec[Support](SupportSchemaID, json.RawMessage(raw), ValidateSupport)
+`)
+	} else {
+		source.WriteString("\tsupport, err := compileCodec[Support](SupportSchemaID, SchemaFiles()[SupportSchemaID])\n")
+	}
+	source.WriteString("\tif err != nil { return nil, err }\n")
 	for _, operation := range model.Operations {
 		variable := lowerFirst(operation.GoName) + "Parameters"
 		fmt.Fprintf(

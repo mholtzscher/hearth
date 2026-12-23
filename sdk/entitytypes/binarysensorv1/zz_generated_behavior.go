@@ -2,11 +2,18 @@
 
 package binarysensorv1
 
+import (
+	"github.com/mholtzscher/hearth/sdk/entitytypes/binarykind"
+)
+
 func ValidateState(support Support, state State) error {
 	return nil
 }
 
 func ValidateSupport(support Support) error {
+	if err := binarykind.ValidateSupport(support, "/state/binary_kind"); err != nil {
+		return err
+	}
 	return nil
 }
 

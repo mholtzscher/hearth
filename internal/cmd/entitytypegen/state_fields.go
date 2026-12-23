@@ -20,11 +20,12 @@ import (
 var fieldTokenPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 type stateFieldModel struct {
-	Path      string         `json:"-"`
-	ValueType string         `json:"value_type"`
-	Presence  string         `json:"presence"`
-	Enum      []string       `json:"enum,omitempty"`
-	Quantity  *quantityModel `json:"quantity,omitempty"`
+	Path       string             `json:"-"`
+	ValueType  string             `json:"value_type"`
+	Presence   string             `json:"presence"`
+	Enum       []string           `json:"enum,omitempty"`
+	BinaryKind *referenceManifest `json:"binary_kind,omitempty"`
+	Quantity   *quantityModel     `json:"quantity,omitempty"`
 }
 
 type quantityModel struct {
@@ -45,9 +46,10 @@ type rangeModel struct {
 }
 
 type fieldAnnotation struct {
-	Unit  json.RawMessage `json:"unit"`
-	Kind  json.RawMessage `json:"quantity_kind"`
-	Range *struct {
+	BinaryKind *referenceManifest `json:"binary_kind"`
+	Unit       json.RawMessage    `json:"unit"`
+	Kind       json.RawMessage    `json:"quantity_kind"`
+	Range      *struct {
 		Minimum json.RawMessage `json:"minimum"`
 		Maximum json.RawMessage `json:"maximum"`
 	} `json:"range"`
@@ -77,8 +79,8 @@ func deriveStateFields(root string, state, support schemaNode, stateless bool) (
 			return fmt.Errorf("field %q: %w", path, err)
 		}
 		numeric := node.Type == string(kindInteger) || node.Type == string(kindNumber)
-		if len(node.Hearth) > 0 && !numeric {
-			return fmt.Errorf("field %q: hearth requires a numeric scalar", path)
+		if len(node.Hearth) > 0 && !numeric && node.Type != string(kindBoolean) {
+			return fmt.Errorf("field %q: hearth requires a numeric scalar or boolean", path)
 		}
 		switch node.Type {
 		case schemaTypeObject:
@@ -111,12 +113,10 @@ func deriveStateFields(root string, state, support schemaNode, stateless bool) (
 				return fmt.Errorf("field %q: string enum: %w", path, enumErr)
 			}
 		}
-		if numeric {
-			quantity, err := deriveQuantity(node.Hearth, support, annotationSchema)
-			if err != nil {
+		if numeric || len(node.Hearth) > 0 {
+			if err := deriveFieldAnnotation(&field, node.Hearth, support, annotationSchema); err != nil {
 				return fmt.Errorf("field %q: %w", path, err)
 			}
-			field.Quantity = quantity
 		}
 		fields = append(fields, field)
 		return nil
@@ -130,11 +130,15 @@ func deriveStateFields(root string, state, support schemaNode, stateless bool) (
 	return fields, nil
 }
 
-// A support reference cannot be both immutable from registration and add-once.
+// Each support path has one interpretation role, even across State fields.
 func validateInterpretationRoles(fields []stateFieldModel) error {
 	units := map[string]bool{}
-	kinds := map[string]bool{}
+	quantityKinds := map[string]bool{}
+	binaryKinds := map[string]bool{}
 	for _, field := range fields {
+		if field.BinaryKind != nil {
+			binaryKinds[field.BinaryKind.Path] = true
+		}
 		if field.Quantity == nil {
 			continue
 		}
@@ -142,12 +146,20 @@ func validateInterpretationRoles(fields []stateFieldModel) error {
 			units[unit.Path] = true
 		}
 		if kind, ok := field.Quantity.Kind.(referenceManifest); ok {
-			kinds[kind.Path] = true
+			quantityKinds[kind.Path] = true
 		}
 	}
 	for path := range units {
-		if kinds[path] {
+		if quantityKinds[path] {
 			return fmt.Errorf("support reference %q cannot be both unit and quantity kind", path)
+		}
+		if binaryKinds[path] {
+			return fmt.Errorf("support reference %q cannot be both unit and binary kind", path)
+		}
+	}
+	for path := range quantityKinds {
+		if binaryKinds[path] {
+			return fmt.Errorf("support reference %q cannot be both quantity kind and binary kind", path)
 		}
 	}
 	return nil
@@ -324,27 +336,50 @@ func hasFieldAnnotation(node schemaNode) bool {
 	return false
 }
 
-//nolint:nestif // Kind and unit source validation follows the annotation shape.
-func deriveQuantity(
+func deriveFieldAnnotation(
+	field *stateFieldModel,
 	raw json.RawMessage,
 	support schemaNode,
 	annotationSchema *jsonschema.Schema,
-) (*quantityModel, error) {
-	quantity := &quantityModel{Unit: "1"}
-	if len(raw) == 0 {
-		return quantity, nil
-	}
-	value, decodeErr := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
-	if decodeErr != nil {
-		return nil, decodeErr
-	}
-	if err := annotationSchema.Validate(value); err != nil {
-		return nil, fmt.Errorf("invalid hearth annotation: %w", err)
-	}
+) error {
 	var annotation fieldAnnotation
-	if err := json.Unmarshal(raw, &annotation); err != nil {
-		return nil, err
+	if len(raw) > 0 {
+		value, decodeErr := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+		if decodeErr != nil {
+			return decodeErr
+		}
+		if err := annotationSchema.Validate(value); err != nil {
+			return fmt.Errorf("invalid hearth annotation: %w", err)
+		}
+		if err := json.Unmarshal(raw, &annotation); err != nil {
+			return err
+		}
 	}
+	if field.ValueType == string(kindBoolean) {
+		if annotation.BinaryKind == nil {
+			return errors.New("boolean annotation requires binary_kind")
+		}
+		target, always, err := resolveInterpretationReference(support, *annotation.BinaryKind)
+		if err != nil {
+			return err
+		}
+		if always || target.Type != string(kindString) {
+			return errors.New("binary_kind must target an optional string support property")
+		}
+		field.BinaryKind = annotation.BinaryKind
+		return nil
+	}
+	if annotation.BinaryKind != nil {
+		return errors.New("binary_kind requires a boolean")
+	}
+	quantity, err := deriveQuantity(annotation, support)
+	field.Quantity = quantity
+	return err
+}
+
+//nolint:nestif // Kind and unit source validation follows the annotation shape.
+func deriveQuantity(annotation fieldAnnotation, support schemaNode) (*quantityModel, error) {
+	quantity := &quantityModel{}
 	unit, optional, unitErr := deriveUnitSource(annotation.Unit, support)
 	if unitErr != nil {
 		return nil, unitErr
@@ -567,7 +602,13 @@ func renderStateField(source *strings.Builder, field stateFieldModel, immutable 
 	fmt.Fprintf(source, "{Path: %q, Presence: %q, Value: ", field.Path, field.Presence)
 	switch field.ValueType {
 	case string(kindBoolean):
-		source.WriteString("BooleanField{}")
+		if field.BinaryKind == nil {
+			source.WriteString("BooleanField{}")
+			break
+		}
+		path := field.BinaryKind.Path
+		fmt.Fprintf(source, "BooleanField{BinaryKind: &SupportReference{Path: %q}}", path)
+		immutable[path] = fmt.Sprintf("{Path: %q, Optional: true, AllowInitial: true}", path)
 	case string(kindString):
 		fmt.Fprintf(source, "StringField{Enum: %#v}", field.Enum)
 	default:
