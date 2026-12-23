@@ -4,7 +4,11 @@
     "hearth.binarysensor/v1": {
       "": {
         "value_type": "boolean",
-        "presence": "always"
+        "presence": "always",
+        "binary_kind": {
+          "root": "support",
+          "path": "/state/binary_kind"
+        }
       }
     },
     "hearth.brightness/v1": {

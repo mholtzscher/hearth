@@ -70,6 +70,29 @@ binds to `map[string]T`, so State can key values by data, such as the series
 keys of a daily outlook. Every other object must set `additionalProperties` to
 `false`.
 
+## Binary sensor State
+
+`hearth.binarysensor/v1` reports a JSON boolean. Its root State annotation
+`{"hearth":{"binary_kind":{"root":"support","path":"/state/binary_kind"}}}`
+points to an optional string in support. Both `state` and `operations` are
+required, and `operations` stays empty.
+
+The [binarykind catalog](binarykind/binarykind.go) accepts exactly two values:
+
+| `state.binary_kind` | State `true` | State `false` |
+| --- | --- | --- |
+| `contact` | Open | Closed |
+| `vibration` | Vibrating | Still |
+
+For a generic reading, leave `StateSupport.BinaryKind` nil to send
+`{"state":{},"operations":{}}`. Explicit `null`, empty strings, and unknown
+kinds are invalid (`RegistrationInvalidDescriptor`).
+
+An Entity can stay generic or acquire a kind once without changing its ID or
+retained State. Every later registration must repeat that kind. If the adapter
+changes it to another valid kind or omits it, Core rejects the entire batch,
+including unrelated edits (`RegistrationImmutableInterpretationChange`).
+
 ## Numeric State annotations
 
 Numeric scalar schemas may carry one `hearth` object:

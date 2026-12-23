@@ -169,7 +169,8 @@ export const kindLook: Record<
 export const cardIdentity = (
   data: FlowNodeData,
   words: FlowWords,
-  triggers: readonly AutomationTrigger[]
+  triggers: readonly AutomationTrigger[],
+  canvas = false
 ):
   | { kind: keyof typeof kindLook; label: string; summary: FlowSummary }
   | undefined => {
@@ -179,7 +180,7 @@ export const cardIdentity = (
         kind: data.kind,
         label: "When",
         summary: data.trigger
-          ? words.triggerCard(data.trigger)
+          ? words.triggerCard(data.trigger, canvas)
           : { subject: "Only when started by hand or by another Automation" },
       };
     }
@@ -187,7 +188,12 @@ export const cardIdentity = (
       return {
         kind: data.kind,
         label: "Only if",
-        summary: words.conditionCard(data.condition, data.path, triggers),
+        summary: words.conditionCard(
+          data.condition,
+          data.path,
+          triggers,
+          canvas
+        ),
       };
     }
     case "step":
@@ -201,7 +207,8 @@ export const cardIdentity = (
             ? words.conditionCard(
                 step.conditions,
                 [...data.path, "conditions"],
-                triggers
+                triggers,
+                canvas
               )
             : words.stepCard(step),
       };
@@ -305,7 +312,12 @@ const NodeCard = ({
   editor?: ReactNode;
 }) => {
   const run = useRunNode(id);
-  const identity = cardIdentity(data, useFlowWords(), data.triggers ?? []);
+  const identity = cardIdentity(
+    data,
+    useFlowWords(),
+    data.triggers ?? [],
+    true
+  );
   if (!identity) {
     return null;
   }
@@ -481,7 +493,7 @@ const choiceLabel = ({ label, mark, parts }: ChoiceLane) => {
                     : "text-success"
                 )}
               >
-                {keyword}
+                {text}
               </span>
             </span>
           );

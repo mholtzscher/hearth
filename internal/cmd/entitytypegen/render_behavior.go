@@ -34,6 +34,15 @@ func renderBehavior(model entityTypeModel) output {
 	source.WriteString("\treturn nil\n}\n\n")
 	source.WriteString("func ValidateSupport(support Support) error {\n")
 	writeValidationRules(&source, model.SupportValidation, "\t")
+	for _, field := range model.StateFields {
+		if kind := field.BinaryKind; kind != nil {
+			fmt.Fprintf(
+				&source,
+				"\tif err := binarykind.ValidateSupport(support, %q); err != nil { return err }\n",
+				kind.Path,
+			)
+		}
+	}
 	writeQuantityValidation(&source, model.StateFields)
 	writeScaleValidation(&source, model.StateFields)
 	writePackageValidation(&source, model.ValidationPackage, "ValidateSupport(support)")
@@ -93,6 +102,9 @@ func renderBehavior(model entityTypeModel) output {
 // they are written.
 func behaviorImports(model entityTypeModel, hasValidation, isComparable bool) []string {
 	var imports []string
+	if hasBinaryKind(model.StateFields) {
+		imports = append(imports, "github.com/mholtzscher/hearth/sdk/entitytypes/binarykind")
+	}
 	if hasQuantityReference(model.StateFields) {
 		imports = append(imports, "github.com/mholtzscher/hearth/sdk/entitytypes/quantitykind")
 	}
@@ -124,6 +136,15 @@ func writePackageValidation(source *strings.Builder, importPath, call string) {
 		return
 	}
 	fmt.Fprintf(source, "\tif err := %s.%s; err != nil { return err }\n", path.Base(importPath), call)
+}
+
+func hasBinaryKind(fields []stateFieldModel) bool {
+	for _, field := range fields {
+		if field.BinaryKind != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func hasQuantityReference(fields []stateFieldModel) bool {

@@ -8,11 +8,17 @@ import {
   within,
 } from "storybook/test";
 
+import { destinationId } from "../../../../.storybook/automation-fixtures";
 import {
   hallwayDocument,
   triggerHousehold,
 } from "../../../../.storybook/automation-graph-fixtures";
-import { entityId } from "../../../../.storybook/fixtures";
+import {
+  deviceId,
+  entityId,
+  fixtureEntity,
+} from "../../../../.storybook/fixtures";
+import { coreFixture } from "../../../../.storybook/msw-handlers";
 import { expectNoHorizontalOverflow } from "../../../../.storybook/play";
 import { readAutomationDocument } from "../document";
 import { AutomationFlow } from "./automation-flow";
@@ -860,5 +866,64 @@ export const AddSequence: Story = {
     await expect(stages()).toHaveLength(1);
     await expect(panel.queryByLabelText("Limit time to finish")).toBeNull();
     await expect(confirm).toBeDisabled();
+  },
+};
+
+const dryer = readAutomationDocument(`{
+  "name": "Let me know when the dryer finishes",
+  "enabled": true,
+  "triggers": [{
+    "id": "cycle", "kind": "sequence", "within_seconds": 14400,
+    "stages": [
+      {
+        "entity_id": "${entityId(821)}", "for_seconds": 15,
+        "comparisons": [{"value_pointer": "", "operator": "eq", "operand": true}]
+      },
+      {
+        "entity_id": "${entityId(821)}", "for_seconds": 60,
+        "comparisons": [{"value_pointer": "", "operator": "eq", "operand": false}]
+      }
+    ]
+  }],
+  "steps": [{
+    "id": "laundry-ready", "kind": "notification", "destination_id": "${destinationId}",
+    "title": "Laundry", "message": "The dryer has stopped."
+  }]
+}`);
+const dryerDefinition = structuredClone(dryer.definition);
+
+export const DryerCycle: Story = {
+  args: { document: dryer },
+  parameters: coreFixture({
+    entities: [
+      fixtureEntity(1, {
+        id: entityId(821),
+        device_id: deviceId(821),
+        name: "Vibration",
+        adapter_name: "Vibration",
+        support: { state: { binary_kind: "vibration" }, operations: {} },
+      }),
+    ],
+    extraDevices: [
+      {
+        id: deviceId(821),
+        kind: "device",
+        name: "Dryer",
+        adapter_name: "Dryer",
+        name_override: null,
+      },
+    ],
+  }),
+  play: async ({ args, canvasElement }) => {
+    await placed(canvasElement);
+    await waitFor(() => {
+      const card = node(canvasElement, "#start");
+      expect(card.textContent?.match(/Dryer/gu)).toHaveLength(1);
+      expect(card).toHaveTextContent(
+        "Vibrating for 15 seconds → Still for 1 minute"
+      );
+      expect(card).toHaveTextContent(/within 4 hours of stage 1/iu);
+    });
+    await expect(args.document.definition).toEqual(dryerDefinition);
   },
 };

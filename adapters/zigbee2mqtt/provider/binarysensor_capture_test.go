@@ -22,6 +22,7 @@ import (
 
 type capturedBinarySensor struct {
 	key, name, property string
+	kind                string
 	want                bool
 	oppositeRaw         string
 }
@@ -43,7 +44,7 @@ func TestCapturedBinarySensorsReportDeclaredOnAsTrue(t *testing.T) {
 			fixture: "mccgq11lm", ieee: "0x00124b0024abcd06",
 			keys: []string{"battery", "contact", "linkquality"},
 			sensors: []capturedBinarySensor{
-				{key: "contact", name: "Contact Open", property: "contact", want: false, oppositeRaw: "false"},
+				{key: "contact", name: "Contact Open", property: "contact", kind: "contact", want: false, oppositeRaw: "false"},
 			},
 		},
 		{
@@ -58,7 +59,7 @@ func TestCapturedBinarySensorsReportDeclaredOnAsTrue(t *testing.T) {
 			fixture: "mct-340e", ieee: "0x00124b0024abcd08",
 			keys: []string{"temperature", "battery", "contact", "batterylow", "tamper", "linkquality"},
 			sensors: []capturedBinarySensor{
-				{key: "contact", name: "Contact Open", property: "contact", want: true, oppositeRaw: "true"},
+				{key: "contact", name: "Contact Open", property: "contact", kind: "contact", want: true, oppositeRaw: "true"},
 				batteryLow,
 				tamper,
 			},
@@ -67,7 +68,7 @@ func TestCapturedBinarySensorsReportDeclaredOnAsTrue(t *testing.T) {
 			fixture: "f-mlt-us-2", ieee: "0x00124b0024abcd09",
 			keys: []string{"temperature", "battery", "contact", "batterylow", "tamper", "linkquality"},
 			sensors: []capturedBinarySensor{
-				{key: "contact", name: "Contact Open", property: "contact", want: false, oppositeRaw: "false"},
+				{key: "contact", name: "Contact Open", property: "contact", kind: "contact", want: false, oppositeRaw: "false"},
 				batteryLow,
 				tamper,
 			},
@@ -76,7 +77,7 @@ func TestCapturedBinarySensorsReportDeclaredOnAsTrue(t *testing.T) {
 			fixture: "3rvs01031z", ieee: "0x00124b0024abcd0a",
 			keys: []string{"battery", "vibration", "linkquality"},
 			sensors: []capturedBinarySensor{
-				{key: "vibration", name: "Vibration", property: "vibration", want: false, oppositeRaw: "true"},
+				{key: "vibration", name: "Vibration", property: "vibration", kind: "vibration", want: false, oppositeRaw: "true"},
 			},
 		},
 	} {
@@ -111,6 +112,9 @@ func checkCapturedBinarySensor(
 		Type:    "hearth.binarysensor/v1",
 		Support: json.RawMessage(`{"state":{},"operations":{}}`),
 	}
+	if sensor.kind != "" {
+		want.Support = json.RawMessage(`{"state":{"binary_kind":"` + sensor.kind + `"},"operations":{}}`)
+	}
 	if !reflect.DeepEqual(plan.Descriptor, want) {
 		t.Fatalf("descriptor = %#v, want %#v", plan.Descriptor, want)
 	}
@@ -130,7 +134,7 @@ func checkCapturedBinarySensor(
 		t.Fatalf("captured %s = %#v, want %t", sensor.key, report, sensor.want)
 	}
 	opposite := contractDecode(t, plan, sensor.property, sensor.oppositeRaw)
-	if opposite.semantic != !sensor.want {
+	if opposite.semantic != !sensor.want || string(opposite.Observation.Value) != strconv.FormatBool(!sensor.want) {
 		t.Fatalf("%s raw %s = %v, want %t", sensor.key, sensor.oppositeRaw, opposite.semantic, !sensor.want)
 	}
 }

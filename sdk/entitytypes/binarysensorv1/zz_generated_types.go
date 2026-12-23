@@ -8,6 +8,7 @@ const TypeID = "hearth.binarysensor/v1"
 type State bool
 
 type StateSupport struct {
+	BinaryKind *string `json:"binary_kind,omitempty"`
 }
 
 type OperationSupport struct {

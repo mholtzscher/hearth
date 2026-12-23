@@ -54,7 +54,12 @@ func compileCodecs() (*Codecs, error) {
 	if err != nil {
 		return nil, err
 	}
-	support, err := compileCodec[Support](SupportSchemaID, SchemaFiles()[SupportSchemaID])
+	supportPath := SchemaFiles()[SupportSchemaID]
+	raw, err := FS.ReadFile(supportPath)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", supportPath, err)
+	}
+	support, err := entitytypes.CompileJSONCodec[Support](SupportSchemaID, json.RawMessage(raw), ValidateSupport)
 	if err != nil {
 		return nil, err
 	}

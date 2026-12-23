@@ -344,3 +344,40 @@ func TestInterpretationValidatesIncomingQuantityAfterTransitions(t *testing.T) {
 		}
 	}
 }
+
+func TestBinarySensorKindReferenceIsIsolated(t *testing.T) {
+	t.Parallel()
+	field, ok := devices.BuiltinStateField(devices.EntityTypeBinarysensorV1, "")
+	boolean, isBoolean := field.Value.(devices.BooleanField)
+	if !ok || !isBoolean || boolean.BinaryKind == nil || boolean.BinaryKind.Path != "/state/binary_kind" {
+		t.Fatalf("binary sensor root = %+v", field)
+	}
+	boolean.BinaryKind.Path = "/changed"
+	fields := devices.BuiltinStateFields(devices.EntityTypeBinarysensorV1)
+	again, ok := fields[0].Value.(devices.BooleanField)
+	if !ok || again.BinaryKind == nil || again.BinaryKind.Path != "/state/binary_kind" {
+		t.Fatalf("mutated catalog: %+v", fields)
+	}
+}
+
+func TestBinarySensorKindCanOnlyBeAssignedOnce(t *testing.T) {
+	t.Parallel()
+	generic := json.RawMessage(`{"state":{},"operations":{}}`)
+	contact := json.RawMessage(`{"state":{"binary_kind":"contact"},"operations":{}}`)
+	vibration := json.RawMessage(`{"state":{"binary_kind":"vibration"},"operations":{}}`)
+	for _, tc := range []struct {
+		before, after json.RawMessage
+		want          error
+	}{
+		{generic, generic, nil},
+		{generic, contact, nil},
+		{contact, contact, nil},
+		{contact, vibration, devices.ErrEntityInterpretationImmutable},
+		{contact, generic, devices.ErrEntityInterpretationImmutable},
+	} {
+		err := devices.ValidateInterpretationUnchanged(devices.EntityTypeBinarysensorV1, tc.before, tc.after)
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s to %s: got %v, want %v", tc.before, tc.after, err, tc.want)
+		}
+	}
+}
