@@ -32,17 +32,22 @@ before. Set the standard OpenTelemetry variables in the environment of
 
 | Variable | Effect |
 | --- | --- |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Base OTLP/HTTP URL, such as `http://clickstack:4318`. Traces go to `/v1/traces` and logs to `/v1/logs` under it. |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | Full traces URL, used as given. Either endpoint variable turns telemetry on. |
-| `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | Full logs URL, used as given. Without it or the base endpoint, logs go to `localhost:4318`, so set it whenever you set only the traces endpoint. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Base OTLP/HTTP URL, such as `http://clickstack:4318`. Exporters append `/v1/traces`, `/v1/logs`, or `/v1/metrics`. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | Full URL for one signal. Without a base URL, other enabled signals default to `localhost:4318`. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | Request headers, such as `authorization=<ingestion key>` for ClickStack. |
 | `OTEL_LOGS_EXPORTER=none` | Keeps traces on but stops log export. |
 | `OTEL_METRICS_EXPORTER=none` | Keeps traces on but stops metric export. |
 | `OTEL_METRIC_EXPORT_INTERVAL` | Milliseconds between metric exports. The default is 60000. |
 | `OTEL_SDK_DISABLED=true` | Turns telemetry off even when an endpoint is set. |
-| `OTEL_SERVICE_NAME` | Overrides `service.name`, which defaults to the binary name, such as `hearthd` or `hearth-adapter-august`. |
+| `OTEL_SERVICE_NAME` | Overrides `service.name`, which defaults to the application name. Go and Blood Adapters both use `hearth-adapter-<adapter>`. |
 | `OTEL_RESOURCE_ATTRIBUTES` | Adds or overrides resource attributes, such as `deployment.environment=wanda` or `service.version=0.38.0`. |
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Override the SDK's export sampler. The default records every trace (`parentbased_always_on`); the Collector decides what it keeps. |
+
+Go processes require the base or traces endpoint and send OTLP/HTTP protobuf.
+Blood Adapters accept any of the four endpoints and send **OTLP/HTTP JSON
+only**. Leave `OTEL_EXPORTER_OTLP_PROTOCOL` unset or set it to `http/json`
+for Blood. A protobuf setting for any enabled signal disables export and
+reports `telemetry.start_failed` on stderr.
 
 Hearth adds no YAML keys or flags for telemetry: the `OTEL_*` variables are
 its only telemetry configuration, and a Collector config decides trace
@@ -51,13 +56,14 @@ logs `telemetry.enabled` at Info once export is installed. If the backend is
 unreachable, the process keeps running, logs `telemetry.export_failed` at Warn on
 the first failure, and logs `telemetry.export_failures` with a count once a
 minute while failures continue. These records stay on stderr and are never
-exported, and they carry no endpoint or error text. At exit, logs and then
-traces get five seconds in total to flush.
+exported, and they carry no endpoint or error text. At exit, processes allow
+up to five seconds to flush queued logs and traces.
 
-Every span and log carries `service.name` (the binary name),
+Every exported span and log carries `service.name` (the application name by default),
 `service.instance.id` (new on each start), `service.version`, and `host.name`.
 `service.version` is the Hearth release version in
-`internal/process/telemetry/version.go`, the same value Adapters and the
+`internal/process/telemetry/version.go` for Go or
+`blood/settings/src/version.blood` for Blood, the same value Adapters and the
 simulator report when they register a Session. Release-please updates it in each
 release pull request. `OTEL_RESOURCE_ATTRIBUTES` overrides it for telemetry
 only.
@@ -66,8 +72,8 @@ Exported logs are the stderr records at the `--log-level` threshold, starting
 with `process.starting`. A record's `event` field stays a log attribute, so
 ClickStack queries filter with `LogAttributes['event']`, such as
 `LogAttributes['event'] = 'command.completed'`. No record sets an OTel
-EventName. Only a telemetry startup failure, which prevents export entirely,
-stays on stderr alone. Stderr remains the source of truth for supervisors.
+EventName. Telemetry startup and export failures stay on stderr alone.
+Stderr remains the source of truth for supervisors.
 
 ## Run a local ClickStack
 
@@ -139,8 +145,8 @@ returns one trace as a span tree with its log lines,
 `clickstack_trace_top_time_consuming_ops` ranks the child operations of slow
 spans, and `clickstack_search` browses log or span rows.
 
-Every exported log record carries the trace and span of the operation that wrote
-it. On stderr, records written inside a recording span carry `trace_id` and
+Logs written with a recording span carry its trace and span IDs on export.
+On stderr, these records carry `trace_id` and
 `span_id`, so a trace ID from a log capture finds the trace in ClickStack,
 unless the Collector dropped it. A consume trace that matched nothing is kept
 one in ten, so its log rows can name a trace ClickStack does not hold.
@@ -347,7 +353,8 @@ completion counters above, so there are no duplicate request histograms.
 
 | Metric | Process | Shows |
 | --- | --- | --- |
-| `go.*` (for example `go.goroutine.count`, `go.memory.used`) | All | Go runtime state. |
+| `go.*` (for example `go.goroutine.count`, `go.memory.used`) | Go processes | Go runtime state. |
+| `process.uptime` | Blood Adapters | Seconds since the telemetry worker started. |
 | `hearth.telemetry.export.failures` | All | Failed OpenTelemetry exports. |
 | `db.sql.connection.*` | Core | SQLite pool state and wait time by `hearth.sqlite.pool`: `write` for the single writer and `read` for the read-only WAL pool on file-backed databases. |
 | `hearth.outbox.pending`, `hearth.outbox.oldest_age` | Core | Unpublished Device Facts and Adapter health updates (`hearth.outbox`), and the age of the oldest. |
@@ -398,10 +405,12 @@ failed span records a fixed `error.type`. Exported logs are the
 same records as stderr, so the same rules already cover them. Keep the
 ClickStack UI and MCP endpoint on the trusted network, as with Core's HTTP API.
 
-An Adapter author writes no span code. The SDK spans the NATS boundaries, and
+Blood Adapters use [blood/telemetry](../../blood/telemetry) for span creation
+and pass trace context through the standalone SDK.
+The Go SDK spans the NATS boundaries, and Go
 upstream HTTP clients are wrapped with
 `internal/process/telemetry.HTTPTransport`. The HomeKit Fact consumer,
-`adapter.homekit.fact.apply`, is the one hand-written Adapter span. Do not add
+`adapter.homekit.fact.apply`, is the one hand-written Go Adapter span. Do not add
 poll, connect, reconcile, or Command-write spans.
 
 To add a span in Core:

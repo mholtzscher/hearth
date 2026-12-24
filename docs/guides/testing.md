@@ -141,6 +141,36 @@ The Testcontainers core dependency is pinned to an unreleased commit containing
 the [Ryuk lifecycle fix](https://github.com/testcontainers/testcontainers-go/pull/3868).
 Replace the pseudo-version with a tagged release once it includes that fix.
 
+### Verify the native Blood Adapters
+
+Run `mise run blood-verify` from the repository root with Docker BuildKit
+and the project's Go toolchain. [scripts/verify-blood](../../scripts/verify-blood)
+defaults to the host architecture. To check both platforms, use matching
+runners or Docker with emulation:
+
+```sh
+BLOOD_ARCH=arm64 mise run blood-verify
+BLOOD_ARCH=amd64 mise run blood-verify
+```
+
+For a focused check, build either stage of [blood/Dockerfile](../../blood/Dockerfile):
+
+```sh
+docker build -f blood/Dockerfile --target standalone .
+docker build -f blood/Dockerfile --target verify .
+```
+
+The Dockerfile pins Blood 0.0.22. The `standalone` stage copies only
+`blood/sdk` and runs native tests, checks, and lint without network access.
+The `verify` stage builds both release binaries and checks the full Blood
+workspace, including native tests and lockfile integrity.
+
+The mise task also runs the Go `TestBlood` journeys in each read-only runtime
+image with external networking disabled. Skipped tests fail verification.
+Synthetic responses cannot establish live provider compatibility. Only an
+operator should run the [WhatsApp send](whatsapp.md#operator-only-live-smoke-check)
+or [AccuWeather poll](accuweather.md#operator-only-live-check).
+
 ### Production dashboard browser journey
 
 Run `mise run browser-e2e` with Chromium installed as above. It builds the

@@ -44,6 +44,10 @@ Configuration fields are:
 | `location.longitude` | Required finite number between -180 and 180; zero is valid |
 | `poll_interval` | Go duration, default `1h`, range `15m`–`24h` |
 
+If AccuWeather returns HTTP 429, wait until the provider's retry time before
+restarting or switching between Go and Blood. Either action clears the local
+cooldown and triggers an immediate poll.
+
 Restart to apply configuration or credential changes. The CLI also accepts
 `--adapter-id`, `--nats-url`, `--log-level`, and `--log-format`. Environment sources
 use `HEARTH_ADAPTER_ACCUWEATHER_` followed by `CONFIG`, `ADAPTER_ID`, `NATS_URL`,
@@ -51,8 +55,10 @@ use `HEARTH_ADAPTER_ACCUWEATHER_` followed by `CONFIG`, `ADAPTER_ID`, `NATS_URL`
 
 The companion reads `HEARTH_ACCUWEATHER_API_KEY` once at startup. The
 value must be nonempty single-line text of at most 4096 bytes after trimming. It
-has no YAML field or CLI option, and startup errors name the variable without its
-value.
+has no YAML field or CLI option. If the key is missing or invalid, Go's
+`loadAPIKey` returns an error naming the variable. Blood logs `process.failed`
+with `error_code=api_key_unavailable` and `stage=load_api_key`. Neither
+diagnostic includes the key.
 
 The companion converts the coordinates to an AccuWeather location key with one
 geoposition search on its first request, then reuses it until restart. The stable
@@ -60,11 +66,54 @@ Binding key is `location`, so renaming the location or correcting its coordinate
 preserves canonical IDs and Entity enablement. For a different meaningful
 location, use a different Adapter ID so histories do not mix.
 
+## Run the native Blood Adapter
+
+From the repository root, build for your Docker host (`linux/arm64` or
+`linux/amd64`):
+
+```sh
+docker build --load -f blood/Dockerfile --target accuweather -t hearth-accuweather-blood:local .
+```
+
+Set `HEARTH_CONFIG_DIR` to the absolute path of your private configuration
+directory. Prepare `accuweather.yaml` from [the example](../../configs/accuweather.example.yaml)
+as described above. Replace `hearth` with your existing Docker network and
+set `nats_url` to Core's trusted private broker on that network (for example,
+`nats://nats:4222`). Export `HEARTH_ACCUWEATHER_API_KEY` from your secret
+manager. The first poll uses live quota.
+
+Allow UID 65532 to read the mounted files. The container needs no inbound
+ports. Allow outbound HTTPS to the fixed host `dataservice.accuweather.com`.
+
+If you export [Telemetry](telemetry.md#turn-telemetry-on), switch any
+OTLP/protobuf settings to OTLP/HTTP JSON (`http/json`) for Blood. Pass each
+required environment variable to `docker run` explicitly, for example
+`-e OTEL_EXPORTER_OTLP_ENDPOINT -e OTEL_EXPORTER_OTLP_PROTOCOL`.
+
+Record the Device and Entity IDs in Core. Keep the same `adapter_id` and
+location. Stop the Go instance and disable its automatic restart before
+starting Blood.
+
+```sh
+docker run -d --name hearth-accuweather-blood --network hearth \
+  --read-only --user 65532:65532 --stop-signal SIGTERM --stop-timeout 20 \
+  --mount "type=bind,src=$HEARTH_CONFIG_DIR/accuweather.yaml,dst=/etc/hearth/accuweather.yaml,readonly" \
+  -e HEARTH_ACCUWEATHER_API_KEY \
+  hearth-accuweather-blood:local --config /etc/hearth/accuweather.yaml
+```
+
+Wait for a fresh heartbeat and a successful poll in Core. Check Adapter
+health, Entity availability, and the original IDs before switching another
+Adapter. Retained State alone can hide a failed poll.
+
+To roll back, run `docker stop hearth-accuweather-blood` and wait for exit.
+Restart Go with the original settings and verify a fresh poll.
+
 ## Entities
 
-One virtual Device of kind `sensor` contains a level Entity for each item, a
-count Entity for each pollen and mold item, and an outlook Entity for every
-forecast day (see [Allergy outlook](#allergy-outlook)):
+One virtual Device of kind `sensor` contains ten Entities: five levels,
+four counts, and one [Allergy outlook](#allergy-outlook) covering up to
+five days.
 
 | Item | Level (`numericsensor/v1`) | Count (`numericsensor/v1`) |
 | --- | --- | --- |
@@ -185,7 +234,11 @@ GO_PACKAGES='./adapters/accuweather/... ./tests/journeys/accuweather' mise run t
 ```
 
 The tests use synthetic responses shaped like AccuWeather's documented ones, so
-they do not establish live compatibility. For a live smoke
-test, set an authorized key and location, start the companion, read its
+they do not establish live compatibility.
+
+## Operator-only live check
+
+This check consumes provider quota. Set an authorized key and location,
+start the companion, read its
 Entities through `/v1/entities`, and compare today's levels and the outlook with
 AccuWeather's website for the same location.

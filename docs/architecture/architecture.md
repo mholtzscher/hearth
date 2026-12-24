@@ -51,6 +51,9 @@ consume it, not the reverse. Regeneration runs at the repository root because
 one set of manifests produces both SDK code and the Core catalog.
 See [Entity types](../../sdk/entitytypes/) and [wire schemas](../../sdk/contracts/v1/).
 
+The [standalone Blood SDK](../../README.md#reuse-the-blood-sdk) implements
+the typed sensor and Notification subset of the Adapter protocol over nats.c.
+
 ### Identity and Adapter Sessions
 
 A Device groups independently addressable Entities. Hearth assigns stable
@@ -72,7 +75,7 @@ active runtime. Only the supervisor expires leases, so an active runtime may
 renew an elapsed lease before expiry commits. Runtime-scoped subjects fence
 subsequent writes and Commands. The runtime ID is neither the stable Adapter
 identity nor an authentication credential. Fencing terminates the SDK Session.
-The SDK can read only its Adapter's persisted mappings in non-snapshot keyset
+The Go SDK can read only its Adapter's persisted mappings in non-snapshot keyset
 pages, not other Adapter metadata or State.
 
 Adapter retirement hides an offline Adapter instance that owns nothing by setting
@@ -84,7 +87,7 @@ ID clears it. The ownership count is read before that transaction, so a rare
 claim and Binding registration in between can hide an owning Adapter until its
 next claim. See [Adapters](../reference/adapters.md).
 
-The SDK owns Session claim, heartbeat, transient registration retry and release.
+The Go SDK owns Session claim, heartbeat, transient registration retry and release.
 It provides typed registration, reporting and Command handling without owning
 durable state, a local outbox, or availability and mapping caches. A successful
 one-shot Command acceptance grants the only capability that can publish
@@ -94,8 +97,8 @@ including on one Entity; Adapters must be concurrency-safe and may serialize
 when their upstream requires it.
 
 Version 1 uses versioned schema-validated envelopes, runtime-scoped subjects,
-UTC timestamps and W3C trace context. Core and the SDK validate the same embedded
-schemas. The runtime-scoped route cutover is incompatible with the former
+UTC timestamps and W3C trace context. Core and the Go SDK validate messages
+against the same embedded schemas. The runtime-scoped route cutover is incompatible with the former
 stable-slug-only routes: Core, contracts, SDK, first-party Adapters and NATS
 resources must be deployed together; mixed versions are unsupported.
 
@@ -332,7 +335,7 @@ limits. See [platform lifecycle](../reference/platform.md) and
 
 ### External system boundaries
 
-First-party Adapters use the SDK and normally keep no local durable state.
+First-party Adapters use the Go or Blood SDK and normally keep no local durable state.
 Their external systems and specialist brokers remain operator-managed.
 Detailed capabilities, configuration, evidence rules and limitations belong
 in their guides, not in Core's Entity model. The
