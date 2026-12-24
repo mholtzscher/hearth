@@ -1,0 +1,102 @@
+namespace telemetry;
+
+test "notification continues a sampled NATS parent and honors unsampled requests" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let p = fixture()
+        let prefix = "00-1234567890abcdef1234567890abcdef-1111111111111111-"
+        let .Some(s) = notification(p, "${prefix}01") else { assert false; return }
+        assert s.id.trace_id.to_hex() == "1234567890abcdef1234567890abcdef"
+        let .Some(reply) = std.log.parse_traceparent(context(.Some(s))) else { assert false; return }
+        assert reply == s.id
+        assert context(.None).is_empty()
+        assert s.parent.to_hex() == "1111111111111111"
+        assert notification(p, "${prefix}00").is_none()
+        let .Some(root) = notification(p, "bogus") else { assert false; return }
+        assert !root.parent.is_valid()
+        let .Some(child) = http(p, .Some(s)) else { assert false; return }
+        assert child.parent == s.id.span_id && child.id.trace_id == s.id.trace_id
+        assert http(p, .None).is_none()
+    }
+}
+
+test "upstream HTTP errors distinguish 4xx from failures and exclude URL data" {
+    let (method, attrs, reason, failed) = http_fields("POST", "api.example.org", 403)
+    assert method == "POST" && reason == "403" && !failed
+    assert attrs.contains(attr("server.address", "api.example.org"))
+    assert attrs.contains(integer("http.response.status_code", 403))
+    let (_, _, code, server) = http_fields("GET", "localhost", 502)
+    assert server && code == "502"
+    let (other, fields, error, transport) = http_fields("GET /SECRET", "https://user:SECRET@example.org/?token=SECRET", 0)
+    assert transport && error == "request_failed"
+    assert other == "_OTHER" && !std.text.join(fields, ",").contains("secret")
+}
+
+test "OTLP server span carries parent and reason without failing a modeled outcome" {
+    let ctx = std.log.parse_traceparent("00-1234567890abcdef1234567890abcdef-1111111111111111-01") ?? { assert false; return }
+    let s = Span { id: ctx, parent: std.log.SpanId.from_u64(10), start_ns: 123 }
+    let attrs: Vec<str> = []
+    let record = span_record(s, "adapter.notification.handle", 2, mut attrs, "invalid_message", false, 456)
+    let doc = std.json.Cursor.new(record)
+    assert doc.field("kind")?.as_u64()? == 2
+    assert doc.field("parentSpanId")?.as_str()? == "000000000000000a"
+    assert doc.field("endTimeUnixNano")?.as_str()? == "456"
+    assert doc.field("attributes")?.index(0)?.field("key")?.as_str()? == "error.type"
+    assert !record.contains("status")
+}
+
+test "NATS request headers identify the client span and heartbeats stay untraced" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let p = fixture()
+        let heartbeat = issue(p, .Heartbeat)
+        assert traceparent(heartbeat).is_empty()
+        assert issued_record(heartbeat, .Some(.Timeout), "desk", 10).is_empty()
+        let call = issue(p, .Claim)
+        let .Some(ctx) = std.log.parse_traceparent(traceparent(call)) else { assert false; return }
+        let body = issued_record(call, .None, "desk", 10)
+        let doc = std.json.Cursor.new(body)
+        assert doc.field("name")?.as_str()? == "adapter.claim.request"
+        assert doc.field("kind")?.as_u64()? == 3
+        assert doc.field("spanId")?.as_str()? == ctx.span_id.to_hex()
+        assert doc.field("traceId")?.as_str()? == ctx.trace_id.to_hex()
+        assert body.contains(attr("hearth.adapter.id", "desk"))
+        assert !body.contains("status") && !body.contains("error.type")
+        p.traces = false
+        assert traceparent(issue(p, .Release)).is_empty()
+    }
+}
+
+test "observation producer and request failures use fixed transport codes" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let p = fixture()
+        let publish = issue(p, .Observation)
+        let body = issued_record(publish, .Some(.Disconnected), "https://SECRET", 10)
+        let doc = std.json.Cursor.new(body)
+        assert doc.field("name")?.as_str()? == "adapter.observation.publish"
+        assert doc.field("kind")?.as_u64()? == 4
+        assert doc.field("status")?.field("code")?.as_u64()? == 2
+        assert !body.contains("SECRET") && body.contains(attr("error.type", "nats_disconnected"))
+        let reply = issued_record(issue(p, .NotificationRegistration), .Some(.InvalidResponse), "", 10)
+        assert reply.contains("adapter.notification_registration.request")
+        assert reply.contains(attr("error.type", "invalid_response"))
+    }
+}
+
+test "lifecycle requests use the documented span and error vocabulary" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let p = fixture()
+        let cases = [
+            (Operation.Release, "adapter.release.request", TransportError.Timeout, "request_timeout"),
+            (Operation.Registration, "adapter.registration.request", TransportError.NoResponders, "no_responders"),
+            (Operation.EntityAvailability, "adapter.entity_availability.request", TransportError.RequestFailed, "request_failed"),
+        ]
+        for item in cases {
+            let (op, name, failure, code) = item
+            let body = issued_record(issue(p, op), .Some(failure), "", 10)
+            let doc = std.json.Cursor.new(body)
+            assert doc.field("name")?.as_str()? == name
+            assert doc.field("kind")?.as_u64()? == 3
+            assert doc.field("status")?.field("code")?.as_u64()? == 2
+            assert body.contains(attr("error.type", code))
+        }
+    }
+}

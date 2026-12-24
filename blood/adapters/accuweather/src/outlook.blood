@@ -1,0 +1,42 @@
+namespace accuweather
+
+/// None leaves the previous state unobserved; Some("0") reports a real zero.
+pub struct Snapshot {
+    pub key: str,
+    pub state_json: Option<str>,
+}
+
+priv fn outlook(days: Vec<Day>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("periods")
+    w.begin_array()
+    for day in days {
+        w.begin_object()
+        w.field_str("date", day.date)
+        if day.details.len() > 0 { w.field("details", day.details) }
+        w.field("values", day.values)
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+priv fn observations(catalog: Vec<Item>, days: Vec<Day>, starts_today: bool) -> Vec<Snapshot> {
+    let result: Vec<Snapshot> = []
+    for item in catalog {
+        let level: Option<str> = .None
+        let count: Option<str> = .None
+        if starts_today {
+            if days[0].values.lookup(item.field) is .Some(n) { level = .Some("$n") }
+            if days[0].details.lookup(item.field) is .Some(n) { count = .Some("$n") }
+        }
+        result.push(Snapshot { key: "${item.key}-level", state_json: move level })
+        if item.counted {
+            result.push(Snapshot { key: "${item.key}-count", state_json: move count })
+        }
+    }
+    result.push(Snapshot { key: OUTLOOK, state_json: .Some(outlook(days)) })
+    result
+}

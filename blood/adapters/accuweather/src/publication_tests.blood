@@ -1,0 +1,85 @@
+namespace accuweather
+
+test "registration uses the configured location and the complete sensor catalog" {
+    let device = location_device(test_config()?)
+    assert device.key == "location" && device.external_id == "location"
+    assert device.name == "Ottawa" && device.kind == "sensor"
+    let keys: Vec<str> = ["tree-pollen-level", "tree-pollen-count", "grass-pollen-level", "grass-pollen-count",
+        "ragweed-pollen-level", "ragweed-pollen-count", "mold-level", "mold-count", "air-quality-level", "allergy-outlook"]
+    assert device.entities.len() == keys.len()
+    for i in 0..keys.len() {
+        let entity = device.entities[i]
+        assert entity.key == keys[i] && entity.external_id == "location/${keys[i]}"
+        assert entity.initially_enabled
+        let support = std.json.Cursor.new(entity.support_json)
+        let state = support.field("state")?
+        if entity.key == "allergy-outlook" {
+            assert entity.name == "Allergy Outlook" && entity.type_id == "hearth.dailyoutlook/v1"
+            assert state.field("series")?.index(4)?.field("key")?.as_str()? == "air_quality"
+        } else {
+            assert entity.type_id == "hearth.numericsensor/v1"
+            if entity.key.ends_with("-count") {
+                assert entity.name.ends_with(" Count") && state.field("unit")?.as_str()? == "/m³"
+            } else {
+                assert entity.name.ends_with(" Level") && state.field("unit")?.as_str()? == "1"
+            }
+        }
+    }
+}
+
+priv fn publication_binding() -> hearth.Binding {
+    let catalog = descriptors()
+    let entities: Vec<hearth.EntityBinding> = []
+    for i in 0..catalog.len() {
+        let index = catalog.len() - i - 1
+        entities.push(hearth.EntityBinding {
+            key: catalog[index].key.clone(), entity_id: "ent_018f0123-1234-7123-8123-123456789ab$index",
+            enabled: index != 1,
+        })
+    }
+    hearth.Binding { key: "location", device_id: "dev_018f0123-1234-7123-8123-123456789abc", entities }
+}
+
+test "publication resolves reordered keys and preserves zero even when registration returned disabled" {
+    let body = response_with(r#"{"Name":"Tree","Value":0,"Category":"Low","CategoryValue":1},{"Name":"Grass","Category":"High","CategoryValue":4}"#)
+    let states = snapshots(body, received())?
+    let batch = prepare_publication(publication_binding(), states, received())?
+    assert batch.readings.len() == 4 && batch.reports.len() == 10
+    assert batch.readings[0].value_json == "1"
+    assert batch.readings[1].value_json == "0"
+    assert batch.readings[2].value_json == "4"
+    assert batch.readings[3].value_json.contains("periods")
+    for i in 0..batch.reports.len() {
+        let report = batch.reports[i]
+        assert report.entity_id == "ent_018f0123-1234-7123-8123-123456789ab$i"
+        assert report.source_observed_at == received()
+        if i < 3 || i == 9 {
+            assert report.status is .Available
+            let reading = batch.readings[if i == 9 { 3 } else { i }]
+            assert reading.entity_id == report.entity_id && reading.adapter_received_at == received()
+        } else {
+            let .Unavailable { reason } = report.status else { fail hearth.Error.Protocol }
+            assert reason == "adapter.hearth-adapter-accuweather.level_unavailable"
+        }
+    }
+}
+
+test "publication rejects incomplete or ambiguous mappings before sending" {
+    let body = response_with(r#"{"Name":"Tree","Category":"Low","CategoryValue":1}"#)
+    let states = snapshots(body, received())?
+    let binding = publication_binding()
+    for fault in ["duplicate-key", "duplicate-id", "missing-id", "wrong-key", "missing", "wrong-location"] {
+        let bad = binding.clone()
+        if fault == "wrong-location" { bad.key = "other" }
+        let entity = bad.entities.pop()?
+        if fault == "duplicate-key" { entity.key = bad.entities[0].key.clone() }
+        if fault == "duplicate-id" { entity.entity_id = bad.entities[0].entity_id.clone() }
+        if fault == "missing-id" { entity.entity_id = "" }
+        if fault == "wrong-key" { entity.key = "other" }
+        if fault != "missing" { bad.entities.push(move entity) }
+        assert (try prepare_publication(bad, states, received())) is .Err(.Protocol)
+    }
+    let _ = states.pop()?
+    states.push(Snapshot { key: "tree-pollen-level", state_json: .None })
+    assert (try prepare_publication(binding, states, received())) is .Err(.Protocol)
+}

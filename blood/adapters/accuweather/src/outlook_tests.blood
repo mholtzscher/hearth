@@ -1,0 +1,37 @@
+namespace accuweather
+
+test "today and outlook agree on all series including reported zero" {
+    let body = response_with(r#"{"Name":"Tree","Value":120,"Category":"High","CategoryValue":4},{"Name":"Grass","Value":3,"Category":"Low","CategoryValue":1},{"Name":"Ragweed","Value":0,"Category":"Low","CategoryValue":1},{"Name":"Mold","Value":1000000,"Category":"Moderate","CategoryValue":2},{"Name":"AirQuality","Value":41,"Category":"Good","CategoryValue":1,"Type":"Ozone"}"#)
+    let result = snapshots(body, received()) ?? []
+    let entities = descriptors()
+    let numbers: Vec<str> = ["4", "120", "1", "3", "1", "0", "2", "1000000", "1"]
+    assert result.len() == 10
+    for i in 0..result.len() {
+        assert result[i].key == entities[i].key
+        if i < numbers.len() { assert (result[i].state_json ?? "") == numbers[i] }
+    }
+    assert result[9].state_json == .Some(r#"{"periods":[{"date":"2026-05-01","details":{"tree_pollen":120,"grass_pollen":3,"ragweed_pollen":0,"mold":1000000},"values":{"tree_pollen":4,"grass_pollen":1,"ragweed_pollen":1,"mold":2,"air_quality":1}}]}"#)
+}
+
+test "drop past before limiting to five local dates and retain empty days" {
+    let body = r#"{"DailyForecasts":[
+        {"Date":"2026-05-01T00:00:00+05:30"},
+        {"Date":"2026-05-02T00:00:00+05:30","AirAndPollen":[{"Name":"Tree","Category":"Extreme","CategoryValue":5}]},
+        {"Date":"2026-05-03T00:00:00+05:30","AirAndPollen":null},
+        {"Date":"2026-05-04T00:00:00+05:30"},
+        {"Date":"2026-05-05T00:00:00+05:30"},
+        {"Date":"2026-05-06T00:00:00+05:30"},
+        {"Date":"2026-05-07T00:00:00+05:30"}]}"#
+    let result = snapshots(body, received()) ?? []
+    assert result.len() == 10
+    assert result[0].state_json == .Some("5") && result[1].state_json.is_none()
+    assert result[9].state_json == .Some(r#"{"periods":[{"date":"2026-05-02","values":{"tree_pollen":5}},{"date":"2026-05-03","values":{}},{"date":"2026-05-04","values":{}},{"date":"2026-05-05","values":{}},{"date":"2026-05-06","values":{}}]}"#)
+}
+
+test "future days only publish outlook" {
+    let body = r#"{"DailyForecasts":[{"Date":"2026-05-03T00:00:00Z","AirAndPollen":[{"Name":"Mold","Category":"Low","CategoryValue":1,"Value":0}]}]}"#
+    let result = snapshots(body, received()) ?? []
+    assert result.len() == 10
+    for i in 0..9 { assert result[i].state_json.is_none() }
+    assert result[9].state_json == .Some(r#"{"periods":[{"date":"2026-05-03","details":{"mold":0},"values":{"mold":1}}]}"#)
+}

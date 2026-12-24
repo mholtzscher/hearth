@@ -1,0 +1,134 @@
+namespace telemetry;
+
+pub extern service Native {
+    fn route(index: u64, url: [u8], headers: [u8], timeout: u64) -> u64 = "hearth_otlp_route"
+    fn launch(app: [u8], warnings: u64, interval: u64, prefix: [u8], suffix: [u8]) -> u64 = "hearth_otlp_launch"
+    fn send(index: u64, body: [u8]) = "hearth_otlp_send"
+    fn stop() = "hearth_otlp_stop"
+}
+
+priv fn attr(key: str, value: str) -> str {
+    "{\"key\":${std.json.encode(key)},\"value\":{\"stringValue\":${std.json.encode(value)}}}"
+}
+
+priv fn integer(key: str, value: u64) -> str {
+    "{\"key\":\"$key\",\"value\":{\"intValue\":\"$value\"}}"
+}
+
+@derive(Copy)
+priv enum Signal { Logs, Spans, Metrics }
+
+priv fn envelope(resource: str, kind: Signal, record: str) -> str {
+    let (signal, field) = match kind {
+        .Logs => ("Logs", "logRecords"),
+        .Spans => ("Spans", "spans"),
+        .Metrics => ("Metrics", "metrics"),
+    }
+    "{\"resource$signal\":[{\"resource\":{\"attributes\":[$resource]},\"scope$signal\":[{\"scope\":{\"name\":\"hearth.telemetry\"},\"$field\":[$record]}]}]}"
+}
+
+priv fn submit(index: u64, body: str) needs { Native } {
+    Native.send(index, body)
+}
+
+priv fn env(key: str, fallback: str = "") -> str needs { std.sys.Env } {
+    let value = std.sys.Env.var(key) ?? ""
+    if value.is_empty() { fallback.clone() } else { value }
+}
+
+priv fn pairs(raw: str) -> Map<str, str> fails { std.Malformed } {
+    let values: Map<str, str> = Map.new()
+    if raw.len() > 8192 { fail std.Malformed { at: 0 } }
+    if raw.is_empty() { return move values }
+    for pair in raw.split(",") {
+        let pos = pair.find("=") ?? { fail std.Malformed { at: 0 } }
+        let key = pair[0..pos].trim()
+        if !token(std.text.ascii_lower_str(key)) { fail std.Malformed { at: 0 } }
+        let value = ""
+        std.enc.push_percent_decode(mut value, pair[pos + 1..].trim())?
+        for c in value.chars() {
+            if c < 32 || c == 127 { fail std.Malformed { at: 0 } }
+        }
+        values.insert(move key, move value)
+    }
+    move values
+}
+
+priv fn headers(raw: str) -> str fails { std.Malformed } {
+    let values = pairs(raw)?
+    let result = ""
+    for key in values.keys_view() {
+        let name = std.text.ascii_lower_str(key)
+        if name == "host" || name == "content-length" || name == "transfer-encoding" || name == "content-type" {
+            fail std.Malformed { at: 0 }
+        }
+        result.push("$key: ${values.lookup(key) ?? ""}\n")
+    }
+    result
+}
+
+priv fn resource(app: str, version: str) -> str needs { std.sys.Env, std.sys.Random } {
+    let values = pairs(env("OTEL_RESOURCE_ATTRIBUTES")) ?? Map.new()
+    let instance = std.Uuid.v4() ?? { return "" }
+    if !values.contains("host.name") {
+        values.insert("host.name", std.sys.Env.hostname() ?? "unknown")
+    }
+    if !values.contains("service.version") { values.insert("service.version", version.clone()) }
+    if !values.contains("service.instance.id") { values.insert("service.instance.id", instance.text()) }
+    values.insert("service.name", env("OTEL_SERVICE_NAME", values.lookup("service.name") ?? app.clone()))
+    let attrs: Vec<str> = []
+    for key in values.keys_view() { attrs.push(attr(key, values.lookup(key) ?? "")) }
+    std.text.join(attrs, ",")
+}
+
+priv fn setting(signal: str, key: str, fallback: str) -> str needs { std.sys.Env } {
+    env("OTEL_EXPORTER_OTLP_${signal}_$key", env("OTEL_EXPORTER_OTLP_$key", fallback))
+}
+
+priv fn route(index: u64, signal: str, base: str) -> bool needs { Native, std.sys.Env } fails { std.Malformed } {
+    if env("OTEL_${signal}_EXPORTER", "otlp") != "otlp" { return false }
+    if setting(signal, "PROTOCOL", "http/json") != "http/json" { fail std.Malformed { at: 0 } }
+    let path = std.text.ascii_lower_str(signal)
+    let sep = if base.ends_with("/") { "" } else { "/" }
+    let url = env("OTEL_EXPORTER_OTLP_${signal}_ENDPOINT", "$base${sep}v1/$path")
+    if !url.starts_with("http://") && !url.starts_with("https://") { fail std.Malformed { at: 0 } }
+    let fields = headers(setting(signal, "HEADERS", ""))?
+    let timeout = std.num.parse_u64(setting(signal, "TIMEOUT", "2000")) ?? 2000
+    if Native.route(index, url, fields, std.num.clamp(timeout, 1, 5000)) == 0 { fail std.Malformed { at: 0 } }
+    true
+}
+
+// The native worker fills in both data points at the same collection time.
+priv fn metric_template(res: str) -> (str, str) {
+    let uptime = r#"{"name":"process.uptime","unit":"s","gauge":{"dataPoints":[{"#
+    let errors = r#"{"name":"hearth.telemetry.export.failures","unit":"{failure}","sum":{"isMonotonic":true,"aggregationTemporality":2,"dataPoints":[{"#
+    let parts = envelope(res, .Metrics, "$uptime\n}]}},$errors\n}]}}").split("\n")
+    (parts[0].clone(), "${parts[1]}\n${parts[2]}")
+}
+
+priv fn configure(mut p: Process, version: str) -> bool needs { Native, std.sys.Env, std.sys.Random } fails { std.Malformed } {
+    if std.text.ascii_lower_str(env("OTEL_SDK_DISABLED")) == "true" { return false }
+    let endpoint = env("OTEL_EXPORTER_OTLP_ENDPOINT")
+    if endpoint.is_empty() && env("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT").is_empty()
+        && env("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT").is_empty() && env("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT").is_empty() {
+        return false
+    }
+    let base = if endpoint.is_empty() { "http://localhost:4318" } else { endpoint }
+    let res = resource(p.app, version)
+    if res.is_empty() || res.len() > 16384 { fail std.Malformed { at: 0 } }
+    let logs = route(0, "LOGS", base)?
+    let traces = route(1, "TRACES", base)?
+    let metrics = route(2, "METRICS", base)?
+    if !logs && !traces && !metrics { return false }
+    let warnings: u64 = if p.threshold > 13 { 0 } else if p.json { 2 } else { 1 }
+    let interval = std.num.parse_u64(env("OTEL_METRIC_EXPORT_INTERVAL")) ?? 60000
+    let (prefix, suffix) = metric_template(res)
+    let ok = Native.launch(p.app, warnings, std.num.clamp(interval, 1, 86400000), prefix, suffix)
+    if ok == 0 { fail std.Malformed { at: 0 } }
+    p.resource = move res
+    p.logs = logs
+    p.traces = traces
+    p.sampler = env("OTEL_TRACES_SAMPLER")
+    p.ratio = std.num.parse_f64(env("OTEL_TRACES_SAMPLER_ARG")) ?? 1.0
+    true
+}

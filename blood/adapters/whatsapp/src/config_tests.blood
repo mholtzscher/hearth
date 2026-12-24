@@ -1,0 +1,92 @@
+namespace whatsapp.config
+
+priv fn options(source: str) -> settings.Options fails { settings.Error } {
+    settings.Options {
+        config_path: "", adapter_id: "whatsapp-main", nats_url: "nats://localhost:4222",
+        log_level: "info", log_format: "text", fields: settings.parse_yaml(source, keys())?,
+    }
+}
+
+priv fn source() -> str {
+    "recipient_id: user:creator\ndestination:\n  key: home\n  name: Alerts\n"
+}
+
+priv fn failure(input: settings.Options) -> Error needs { std.sys.Env, settings.File } {
+    let result: Result<Config, Error> = try prepare(input)
+    let .Err(err) = result else { assert false; return .InvalidConfig }
+    err
+}
+
+test "invalid settings fail before unavailable credentials" {
+    let env = std.sys.EnvMap.from([])?
+    provide { std.sys.Env.Fixed(move env), settings.File } {
+        let base = source()
+        for yaml in ["", base.replace("user:creator", "15551234567"), base.replace("user:creator", "agent:a"),
+            base.replace("home", "Bad Key"), base.replace("Alerts", "'　 '"),
+            base.replace("Alerts", std.text.repeat("🌙", 201)), "${base}token_file: '　 '\n"] {
+            assert failure(options(yaml)?) == .InvalidConfig
+        }
+        let input = options(base)?
+        input.adapter_id = "Bad ID"
+        assert failure(input) == .InvalidConfig
+        input.adapter_id = "valid"
+        input.nats_url = "http://localhost"
+        assert failure(input) == .InvalidConfig
+        assert failure(options(base)?) == .TokenUnavailable
+        let forbidden: Option<settings.Options> = try options("${base}token: forbidden\n")
+        assert forbidden.is_none()
+    }
+}
+
+test "environment credentials stay raw and destination name is stored trimmed" {
+    for value in ["", "two words", "padded\n", " prefix", std.text.repeat("a", 4097)] {
+        let env = std.sys.EnvMap.from([("WHATSAPP_AGENT_TOKEN", value.clone())])?
+        provide { std.sys.Env.Fixed(move env), settings.File } {
+            assert failure(options(source())?) == .TokenUnavailable
+        }
+    }
+    let env = std.sys.EnvMap.from([("WHATSAPP_AGENT_TOKEN", "env-fixture")])?
+    provide { std.sys.Env.Fixed(move env), settings.File } {
+        let name = "　${std.text.repeat("🌙", 200)} "
+        let config = prepare(options(source().replace("Alerts", "'$name'"))?)?
+        assert config.name == std.text.repeat("🌙", 200) && config.key == "home"
+        assert config.token == "env-fixture" && config.recipient_id == "user:creator"
+    }
+}
+
+test "explicit token file wins and all failures stay token unavailable" {
+    provide { std.sys.Host, settings.File } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("token")?
+        let env = std.sys.EnvMap.from([("WHATSAPP_AGENT_TOKEN", "ambient-fixture")])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let input = options("${source()}token_file: '$path'\n")?
+            assert failure(input) == .TokenUnavailable
+            assert failure(options("${source()}token_file: '${dir.path()}'\n")?) == .TokenUnavailable
+            for value in ["two words", "${std.text.repeat("a", 4096)}\n"] {
+                std.sys.write_text(path, value)?
+                assert failure(input) == .TokenUnavailable
+            }
+            std.sys.Fs.write(path, [255])?
+            assert failure(input) == .TokenUnavailable
+            std.sys.write_text(path, "　file-fixture\r\n ")?
+            assert prepare(input)?.token == "file-fixture"
+        }
+    }
+}
+
+test "CLI options supply the resolved adapter and NATS values" {
+    provide { std.sys.Host, settings.File } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("config.yaml")?
+        std.sys.write_text(path, "adapter_id: original\n${source()}")?
+        provide { std.sys.Env.Test } {
+            let args: Vec<str> = ["--config", path.clone(), "--adapter-id=alerts", "--nats-url=nats://localhost:4223"]
+            let .Run { flags } = settings.parse(args, "whatsapp")? else { assert false; return }
+            let opts = settings.resolve(flags, keys())?
+            assert opts.adapter_id == "alerts" && opts.nats_url == "nats://localhost:4223"
+        }
+    }
+}

@@ -1,0 +1,106 @@
+namespace accuweather
+
+pub const API_KEY_VARIABLE: str = "HEARTH_ACCUWEATHER_API_KEY"
+
+pub fn allowed_keys() -> Vec<str> {
+    ["location.name", "location.latitude", "location.longitude", "poll_interval"]
+}
+
+pub struct Config {
+    pub location_name: str,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub poll_interval: std.time.Duration,
+    priv query: str,
+}
+
+@derive(Copy, Eq)
+pub enum ConfigError { LocationName, Coordinates, PollInterval }
+
+priv const DAY_NS: u64 = 86_400_000_000_000
+
+priv fn unit_ns(unit: str) -> u64 fails { ConfigError } {
+    match unit {
+        "h" => 3_600_000_000_000,
+        "m" => 60_000_000_000,
+        "s" => 1_000_000_000,
+        "ms" => 1_000_000,
+        "us" => 1000,
+        "µs" => 1000,
+        "μs" => 1000,
+        "ns" => 1,
+        _ => fail .PollInterval,
+    }
+}
+
+priv fn digit(text: str, i: u64) -> bool {
+    i < text.len() && std.text.is_ascii_digit(text.byte(i))
+}
+
+// Go duration components each truncate independently to whole nanoseconds.
+priv fn interval(text: str) -> std.time.Duration fails { ConfigError } {
+    let total: u64 = 0
+    let i: u64 = if text.starts_with("+") { 1 } else { 0 }
+    while i < text.len() {
+        let start = i
+        let whole: u64 = 0
+        while digit(text, i) {
+            whole = whole * 10 + (text.byte(i) - 48).to_u64()
+            if whole > DAY_NS { fail .PollInterval }
+            i += 1
+        }
+        let integer = i > start
+        if i < text.len() && text.byte(i) == 46 { i += 1 }
+        let point = i
+        while digit(text, i) { i += 1 }
+        if !integer && point == i { fail .PollInterval }
+        let end = i
+        while i < text.len() && !digit(text, i) && text.byte(i) != 46 { i += 1 }
+        let scale = unit_ns(text[end..i])?
+        if whole > DAY_NS / scale { fail .PollInterval }
+        // Multiply right-to-left to avoid floating point rounding at the bounds.
+        let fraction: u64 = 0
+        let j = end
+        while j > point {
+            j -= 1
+            fraction = (fraction + (text.byte(j) - 48).to_u64() * scale) / 10
+        }
+        total += whole * scale + fraction
+        if total > DAY_NS { fail .PollInterval }
+    }
+    if total < 900_000_000_000 { fail .PollInterval }
+    std.time.Duration { ns: total.to_i64() }
+}
+
+// Coordinates are bounded by 180, so only tiny magnitudes need expansion
+// from scientific notation to the provider's fixed point spelling.
+priv fn decimal(value: f64) -> str {
+    let text = ""
+    std.text.push_f64_shortest_compact(mut text, value)
+    let e = text.find("e-") ?? return text
+    let exponent = std.num.parse_u64(text[e + 2..]) ?? return text
+    let result = if value < 0.0 { "-0." } else { "0." }
+    for _ in 1..exponent { result.push("0") }
+    result.push(text[0..e].clone().replace("-", "").replace(".", ""))
+    result
+}
+
+pub fn config(fields: settings.Fields) -> Config fails { ConfigError } {
+    let name = settings.trim_space(fields.text("location.name") ?? "")
+    let length: u64 = 0
+    for _ in name.chars() { length += 1 }
+    if length == 0 || length > 128 { fail .LocationName }
+    let lat = fields.number("location.latitude") ?? fail .Coordinates
+    let lon = fields.number("location.longitude") ?? fail .Coordinates
+    let .Some(latitude) = lat else { fail .Coordinates }
+    let .Some(longitude) = lon else { fail .Coordinates }
+    if !(latitude >= -90.0 && latitude <= 90.0 && longitude >= -180.0 && longitude <= 180.0) {
+        fail .Coordinates
+    }
+    let query = ""
+    std.url.encode_form(mut query, "${decimal(latitude)},${decimal(longitude)}")
+    Config {
+        location_name: move name, latitude, longitude, query: move query,
+        poll_interval: interval(fields.text("poll_interval") ?? "1h")?,
+    }
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "telemetry"
+    ffi: Ffi {
+        symbols: ["hearth_otlp_*"]
+        common: Link { c_sources: ["native/otlp.c"], libs: ["curl", "pthread"] }
+    }
+}

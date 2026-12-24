@@ -1,0 +1,167 @@
+namespace telemetry;
+
+@derive(Copy)
+pub struct Span {
+    priv id: std.log.SpanContext
+    priv parent: std.log.SpanId
+    priv start_ns: i64
+}
+
+priv fn ids(id: std.log.SpanContext) -> str {
+    ",\"traceId\":\"${id.trace_id.to_hex()}\",\"spanId\":\"${id.span_id.to_hex()}\",\"flags\":1"
+}
+
+priv fn sampled(sampler: str, ratio: f64, trace: std.log.TraceId, parent: Option<std.log.SpanContext>) -> bool {
+    if parent is .Some(ctx) {
+        if sampler != "always_on" && sampler != "always_off" && sampler != "traceidratio" { return ctx.is_sampled() }
+    }
+    if sampler == "always_off" || sampler == "parentbased_always_off" { return false }
+    if sampler == "traceidratio" || sampler == "parentbased_traceidratio" {
+        return ratio >= 1.0 || (trace.lo() >> 1).to_f64() < ratio * 9223372036854775808.0
+    }
+    true
+}
+
+priv fn begin(p: Process, parent: Option<std.log.SpanContext>) -> Option<Span>
+needs { std.sys.Clock, std.sys.Random } {
+    if !p.traces { return .None }
+    let bytes = std.sys.Random.bytes(24) ?? { return .None }
+    let trace = if parent is .Some(ctx) { ctx.trace_id } else {
+        std.log.TraceId.from_hex(std.enc.hex_str(bytes.view_of()[0..16]))?
+    }
+    if !sampled(p.sampler, p.ratio, trace, parent) { return .None }
+    let id = std.log.SpanId.from_hex(std.enc.hex_str(bytes.view_of()[16..24]))?
+    let previous = if parent is .Some(ctx) { ctx.span_id } else { std.log.SpanId.zero() }
+    .Some(Span {
+        id: std.log.SpanContext { trace_id: trace, span_id: id, flags: 1 },
+        parent: previous, start_ns: std.sys.Clock.wall().ns,
+    })
+}
+
+/// Call after validating the request. A missing or malformed header starts a root.
+pub fn notification(p: Process, traceparent: str) -> Option<Span> needs { std.sys.Clock, std.sys.Random } {
+    begin(p, std.log.parse_traceparent(traceparent))
+}
+
+priv fn finish(p: Process, s: Span, name: str, kind: u64, mut attrs: Vec<str>, reason: str, failed: bool)
+needs { Native, std.sys.Clock } {
+    let record = span_record(s, name, kind, mut attrs, reason, failed, std.sys.Clock.wall().ns)
+    submit(1, envelope(p.resource, .Spans, record))
+}
+
+priv fn span_record(s: Span, name: str, kind: u64, mut attrs: Vec<str>, reason: str, failed: bool, now: i64) -> str {
+    if token(reason) { attrs.push(attr("error.type", reason)) }
+    let parent = if s.parent.is_valid() { ",\"parentSpanId\":\"${s.parent.to_hex()}\"" } else { "" }
+    let status = if failed { ",\"status\":{\"code\":2}" } else { "" }
+    let end = std.num.max(s.start_ns, now)
+    "{\"name\":\"$name\",\"kind\":$kind${ids(s.id)}$parent,\"startTimeUnixNano\":\"${s.start_ns}\",\"endTimeUnixNano\":\"$end\",\"attributes\":[${std.text.join(attrs, ",")}]$status}"
+}
+
+pub fn end_notification(p: Process, span: Option<Span>, attempt_id: str, reason: str = "") needs { Native, std.sys.Clock } {
+    let .Some(s) = span else { return }
+    let attrs: Vec<str> = []
+    if attempt_id.starts_with("ntf_") && attempt_id.len() == 40 {
+        let parsed: Option<std.Uuid> = try std.Uuid.parse(attempt_id[4..])
+        if parsed.is_some() { attrs.push(attr("hearth.notification.attempt.id", attempt_id)) }
+    }
+    finish(p, s, "adapter.notification.handle", 2, mut attrs, reason, false)
+}
+
+/// Use root_http for independent calls. An unsampled notification suppresses children.
+pub fn http(p: Process, parent: Option<Span>) -> Option<Span> needs { std.sys.Clock, std.sys.Random } {
+    let .Some(s) = parent else { return .None }
+    begin(p, .Some(s.id))
+}
+
+pub fn root_http(p: Process) -> Option<Span> needs { std.sys.Clock, std.sys.Random } {
+    begin(p, .None)
+}
+
+priv fn http_fields(method: str, host: str, status: u64) -> (str, Vec<str>, str, bool) {
+    let verb = match method {
+        "GET" | "POST" | "PUT" | "DELETE" | "HEAD" | "PATCH" | "OPTIONS" => method.clone(),
+        _ => "_OTHER",
+    }
+    let attrs: Vec<str> = [attr("http.request.method", verb)]
+    let address = std.text.ascii_lower_str(host)
+    if token(address) { attrs.push(attr("server.address", address)) }
+    if status < 100 || status > 599 { return (verb, move attrs, "request_failed", true) }
+    attrs.push(integer("http.response.status_code", status))
+    let reason = if status >= 400 { "$status" } else { "" }
+    (verb, move attrs, reason, status >= 500)
+}
+
+/// Pass only a hostname and numeric response status (zero for transport failure).
+pub fn end_http(p: Process, span: Option<Span>, method: str, host: str, status: u64) needs { Native, std.sys.Clock } {
+    let .Some(s) = span else { return }
+    let (verb, attrs, reason, failed) = http_fields(method, host, status)
+    finish(p, s, "HTTP $verb", 3, mut attrs, reason, failed)
+}
+
+@derive(Copy)
+pub enum Operation {
+    Claim, Release, Registration, NotificationRegistration, EntityAvailability,
+    Observation, Heartbeat,
+}
+
+@derive(Copy)
+pub enum TransportError { Disconnected, NoResponders, Timeout, RequestFailed, InvalidResponse }
+
+@derive(Copy)
+pub struct Issued {
+    pub span: Option<Span>
+    priv operation: Operation
+}
+
+/// Start once per logical SDK call, keeping the same header across retries.
+pub fn issue(p: Process, operation: Operation) -> Issued needs { std.sys.Clock, std.sys.Random } {
+    let span: Option<Span> = match operation {
+        .Heartbeat => .None,
+        _ => begin(p, .None),
+    }
+    Issued { span: span, operation: operation }
+}
+
+/// An empty string means the SDK must omit the header.
+pub fn context(span: Option<Span>) -> str {
+    let .Some(s) = span else { return "" }
+    s.id.to_traceparent() ?? ""
+}
+
+pub fn traceparent(call: Issued) -> str {
+    context(call.span)
+}
+
+priv fn issued_record(call: Issued, failure: Option<TransportError>, adapter_id: str, now: i64) -> str {
+    let .Some(s) = call.span else { return "" }
+    let (name, kind): (str, u64) = match call.operation {
+        .Claim => ("adapter.claim.request", 3),
+        .Release => ("adapter.release.request", 3),
+        .Registration => ("adapter.registration.request", 3),
+        .NotificationRegistration => ("adapter.notification_registration.request", 3),
+        .EntityAvailability => ("adapter.entity_availability.request", 3),
+        .Observation => ("adapter.observation.publish", 4),
+        .Heartbeat => { return "" },
+    }
+    let code = if failure is .Some(error) {
+        match error {
+            .Disconnected => "nats_disconnected",
+            .NoResponders => "no_responders",
+            .Timeout => "request_timeout",
+            .RequestFailed => "request_failed",
+            .InvalidResponse => "invalid_response",
+        }
+    } else { "" }
+    let attrs: Vec<str> = []
+    if token(adapter_id) { attrs.push(attr("hearth.adapter.id", adapter_id)) }
+    span_record(s, name, kind, mut attrs, code, failure.is_some(), now)
+}
+
+/// Pass only a validated canonical adapter ID. Leave failure unset for
+/// successful replies, modeled rejections and owner cancellation.
+pub fn end_issue(p: Process, call: Issued, failure: Option<TransportError> = .None, adapter_id: str = "")
+needs { Native, std.sys.Clock } {
+    if call.span.is_none() { return }
+    let record = issued_record(call, failure, adapter_id, std.sys.Clock.wall().ns)
+    if !record.is_empty() { submit(1, envelope(p.resource, .Spans, record)) }
+}

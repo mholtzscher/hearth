@@ -1,0 +1,45 @@
+namespace transport;
+
+test "close and cancel queued requests before network access" {
+    provide { Live } {
+        let get = Https.start(.Get, "https://example.invalid/", "key", [], 1024, 1000)?
+        defer Https.close(move get)
+        let post = Https.start(.Post, "https://example.invalid/", "key", std.bytes.of_str("{}"), 1024, 1000)?
+        cancel(move post)
+    }
+}
+
+priv fn rejected(url: str, bearer: str, limit: u64, timeout: u64) -> bool needs { Https } {
+    let handle = Https.start(.Get, url, bearer, [], limit, timeout) catch {
+        StartError {} => { return true }
+    }
+    Https.close(move handle)
+    false
+}
+
+test "reject unsafe or unbounded requests before admission" {
+    provide { Live } {
+        let url = "https://example.invalid/"
+        assert rejected("http://example.invalid/", "key", 10, 100)
+        assert rejected(url, "key\r\nOther: bad", 10, 100)
+        assert rejected(url, "key", std.u64.MAX, 100)
+        assert rejected(url, "key", 10, 0)
+        assert rejected(url, "key", 10, std.u64.MAX)
+    }
+}
+
+test "malformed IPv6 URL completes without DNS or an HTTP status" {
+    provide { Live } {
+        let handle = Https.start(.Get, "https://[", "key", [], 1024, 1000)?
+        defer Https.close(move handle)
+        let result = Https.poll(mut handle)
+        assert result.is_some()
+        if result is .Some(response) {
+            assert response.status == 0
+            assert response.read_error
+            assert !response.over_limit
+            assert response.body.is_empty()
+            assert response.retry_after.is_empty()
+        }
+    }
+}

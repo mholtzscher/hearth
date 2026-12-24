@@ -1,0 +1,161 @@
+namespace accuweather
+
+pub const HOST: str = "dataservice.accuweather.com"
+priv const MAX_BODY: u64 = 1_048_576
+priv const MAX_WAIT: i64 = 2_678_400
+
+/// One client per configured location, kept across scheduled polls.
+pub struct Client {
+    priv query: str,
+    priv interval: std.time.Duration,
+    priv key: str,
+    priv until: std.time.Timestamp,
+}
+
+pub fn Client.new(cfg: Config) -> Client {
+    Client {
+        query: cfg.query.clone(), interval: cfg.poll_interval, key: "",
+        until: std.time.Timestamp { ns: std.i64.MIN },
+    }
+}
+
+pub struct Request {
+    priv url: str,
+    priv lookup: bool,
+}
+
+pub enum Action {
+    Fetch { request: Request },
+    Ready { states: Vec<Snapshot>, received: std.time.Timestamp },
+    Failed { reason: str },
+}
+
+/// Call once per scheduled poll. A shorter Retry-After never schedules an
+/// extra poll. Only a successful location lookup calls begin again immediately.
+pub fn Client.begin(client: Client, now: std.time.Timestamp) -> Action {
+    if now < client.until { return .Failed { reason: "provider_throttled" } }
+    let lookup = client.key.is_empty()
+    let url = if lookup {
+        "https://$HOST/locations/v1/cities/geoposition/search?q=${client.query}"
+    } else {
+        "https://$HOST/forecasts/v1/daily/5day/${client.key}?details=true&language=en-us"
+    }
+    .Fetch { request: Request { url: move url, lookup } }
+}
+
+pub linear struct Transfer {
+    priv handle: transport.Handle,
+    priv lookup: bool,
+    priv started: u64,
+}
+
+pub struct Completion {
+    pub status: u64,
+    pub duration: std.time.Duration,
+    pub action: Action,
+}
+
+/// On admission failure report provider_unavailable with HTTP status zero.
+pub fn start(request: Request, bearer: str) -> Transfer needs { transport.Https, std.sys.Clock } fails { transport.StartError } {
+    let started = std.sys.Clock.now()
+    let handle = transport.Https.start(.Get, request.url, bearer, [], MAX_BODY, 10_000)?
+    Transfer { handle: move handle, lookup: request.lookup, started }
+}
+
+/// Poll until Some, servicing stop and heartbeat between calls. Close the
+/// transfer after completion or to cancel; only status and duration are HTTP metadata.
+pub fn Client.poll(mut client: Client, mut transfer: Transfer) -> Option<Completion> needs { transport.Https, std.sys.Clock } {
+    let .Some(response) = transport.Https.poll(mut transfer.handle) else { return .None }
+    let received = std.sys.Clock.wall()
+    let duration = std.time.since(std.time.Instant { ns: transfer.started }, std.time.Instant { ns: std.sys.Clock.now() })
+    .Some(Completion {
+        status: response.status, duration,
+        action: finish(mut client, transfer.lookup, response, received),
+    })
+}
+
+pub fn close(move transfer: Transfer) needs { transport.Https } {
+    let Transfer { handle, lookup: _, started: _ } = move transfer
+    transport.Https.close(move handle)
+}
+
+priv fn finish(mut client: Client, lookup: bool, response: transport.Response, now: std.time.Timestamp) -> Action {
+    if response.status == 429 {
+        let wait = retry_after(response.retry_after, now) ?? client.interval
+        let until = std.time.add(now, wait) ?? std.time.Timestamp { ns: std.i64.MAX }
+        if until > client.until { client.until = until }
+        return .Failed { reason: "provider_throttled" }
+    }
+    if response.status == 401 || response.status == 403 {
+        return .Failed { reason: "provider_authentication" }
+    }
+    if response.status != 200 || response.read_error { return .Failed { reason: "provider_unavailable" } }
+    if response.over_limit || response.body.len() > MAX_BODY { return .Failed { reason: "invalid_response" } }
+    let body = std.text.from_utf8(response.body) ?? return .Failed { reason: "invalid_response" }
+    if lookup {
+        let key = location_key(body) ?? return .Failed { reason: "invalid_response" }
+        client.key = move key
+        return client.begin(now)
+    }
+    let states = snapshots(body, now) catch {
+        Error.NoAllergyData => return .Failed { reason: "allergy_data_missing" },
+        Error.InvalidResponse => return .Failed { reason: "invalid_response" },
+    }
+    .Ready { states: move states, received: now }
+}
+
+priv fn retry_after(value: str, now: std.time.Timestamp) -> Option<std.time.Duration> {
+    let delta: Option<i64> = try std.num.parse_i64(value)
+    if delta is .Some(seconds) {
+        if seconds < 0 || seconds > MAX_WAIT { return .None }
+        return .Some(std.time.seconds(seconds))
+    }
+    let .Some(at) = http_date(value) else { return .None }
+    let wait = std.time.between(now, at)
+    if wait.ns < 0 || wait > std.time.seconds(MAX_WAIT) { return .None }
+    .Some(wait)
+}
+
+// HTTP permits IMF-fixdate, the older RFC 850 form and ANSI C asctime.
+priv fn http_date(value: str) -> Option<std.time.Timestamp> {
+    if !std.text.is_ascii(value) { return .None }
+    let parts = value.split(" ")
+    let day = ""
+    let month = ""
+    let year = ""
+    let time = ""
+    let short: Vec<str> = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    if parts.len() == 6 && parts[0].len() == 4 && parts[0].ends_with(",") && parts[5] == "GMT" {
+        if !short.contains(parts[0][0..3]) { return .None }
+        day = parts[1].clone()
+        month = parts[2].clone()
+        year = parts[3].clone()
+        time = parts[4].clone()
+    } else if parts.len() == 4 && parts[3] == "GMT" {
+        let long: Vec<str> = ["Monday,", "Tuesday,", "Wednesday,", "Thursday,", "Friday,", "Saturday,", "Sunday,"]
+        if !long.contains(parts[0]) { return .None }
+        let date = parts[1].split("-")
+        if date.len() != 3 || date[2].len() != 2 { return .None }
+        day = date[0].clone()
+        month = date[1].clone()
+        year = if date[2] >= "69" { "19${date[2]}" } else { "20${date[2]}" }
+        time = parts[2].clone()
+    } else if (parts.len() == 5 || parts.len() == 6) && short.contains(parts[0]) {
+        month = parts[1].clone()
+        if parts.len() == 6 && !parts[2].is_empty() { return .None }
+        day = parts[parts.len() - 3].clone()
+        if day.len() == 1 { day = "0$day" }
+        time = parts[parts.len() - 2].clone()
+        year = parts[parts.len() - 1].clone()
+    } else { return .None }
+    if year.len() != 4 || day.len() != 2 || time.len() != 8 || time.ends_with(":60") { return .None }
+    let months: Vec<str> = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    for i in 0..months.len() {
+        if month == months[i] {
+            let m = if i < 9 { "0${i + 1}" } else { "${i + 1}" }
+            let at = std.time.parse_rfc3339("$year-$m-${day}T${time}Z") ?? return .None
+            return .Some(at)
+        }
+    }
+    .None
+}

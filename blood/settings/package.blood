@@ -1,0 +1,8 @@
+Package {
+    name: "settings"
+    deps: [Dep { name: "yaml", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["hearth_settings_read"]
+        common: Link { c_sources: ["native/file.c"] }
+    }
+}

@@ -1,0 +1,204 @@
+namespace settings;
+
+@derive(Copy, Eq)
+pub enum Error {
+    FileUnavailable
+    InvalidYaml
+    InvalidFlag
+    InvalidLogging
+    InvalidAdapter
+    InvalidNats
+    SecretUnavailable
+}
+
+pub struct Fields {
+    priv values: Map<str, str>
+    priv plain: Set<str>
+}
+
+/// Dotted leaf paths. Missing or null yields None.
+pub fn Fields.text(fields: Fields, key: str) -> Option<str> {
+    fields.values.lookup(key)
+}
+
+/// Plain numeric scalars only. Range checks belong to the adapter.
+pub fn Fields.number(fields: Fields, key: str) -> Option<f64> fails { Error } {
+    let .Some(value) = fields.text(key) else { return .None }
+    if !fields.plain.contains(key) { fail .InvalidYaml }
+    let n = std.num.parse_f64(value) ?? { fail .InvalidYaml }
+    .Some(n)
+}
+
+priv fn collect(doc: yaml.Doc, node: yaml.NodeId, prefix: str, allowed: Vec<str>, mut fields: Fields) fails { Error } {
+    if doc.kind(node) != .Map || doc.tag(node).is_some() { fail .InvalidYaml }
+    let next = doc.first_child(node)
+    while next is .Some(key) {
+        if doc.kind(key) != .Scalar || doc.tag(key).is_some() { fail .InvalidYaml }
+        let name = doc.as_str(key) ?? { fail .InvalidYaml }
+        if name.is_empty() || name.contains(".") { fail .InvalidYaml }
+        let path = "$prefix$name"
+        let value = doc.next_child(node, key) ?? { fail .InvalidYaml }
+        next = doc.next_child(node, value)
+        if doc.tag(value).is_some() { fail .InvalidYaml }
+        if doc.kind(value) == .Map {
+            let section = "$path."
+            let known = false
+            for item in allowed {
+                if item.starts_with(section) { known = true }
+            }
+            if !known { fail .InvalidYaml }
+            collect(doc, value, section, allowed, mut fields)?
+        } else {
+            if !allowed.contains(path) || doc.kind(value) != .Scalar { fail .InvalidYaml }
+            let text = doc.as_str(value) ?? { fail .InvalidYaml }
+            if doc.scalar_style(value) == .Plain {
+                if text == "" || text == "~" || text == "null" || text == "Null" || text == "NULL" { continue }
+                let _ = fields.plain.insert(path.clone())
+            }
+            fields.values.insert(path.clone(), text.clone())
+        }
+    }
+}
+
+/// Parse one mapping. List allowed leaf paths, e.g. ["label", "point.x"].
+pub fn parse_yaml(source: str, allowed: Vec<str>) -> Fields fails { Error } {
+    let doc = yaml.Doc.parse_all_with(source, yaml.Options { allow_duplicate_keys: false }) ?? { fail .InvalidYaml }
+    let fields = Fields { values: Map.new(), plain: Set.new() }
+    if doc.doc_count() == 0 { return fields }
+    if doc.doc_count() != 1 { fail .InvalidYaml }
+    let root = doc.doc_root(0) ?? { fail .InvalidYaml }
+    collect(doc, root, "", allowed, mut fields)?
+    fields
+}
+
+pub fn slug(s: str) -> bool {
+    if s.is_empty() || s.len() > 63 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || (i > 0 && (b == 95 || b == 45))) { return false }
+    }
+    true
+}
+
+pub fn valid_nats_url(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c <= 32 || c == 127 { return false }
+        if c == 37 && (i + 2 >= s.len() || !std.text.is_ascii_hexdigit(s.byte(i + 1)) ||
+            !std.text.is_ascii_hexdigit(s.byte(i + 2))) { return false }
+    }
+    let url = std.url.parse(s) ?? { return false }
+    url.scheme == "nats" && !url.host.is_empty()
+}
+
+pub struct Options {
+    pub config_path: str
+    pub adapter_id: str
+    pub nats_url: str
+    pub log_level: str
+    pub log_format: str
+    pub fields: Fields
+}
+
+/// Validated logging settings and deferred configuration overrides.
+pub struct Flags {
+    pub log_level: str
+    pub log_format: str
+    priv path: str
+    priv explicit: bool
+    priv adapter_id: Option<str>
+    priv nats_url: Option<str>
+}
+
+pub fn usage(adapter: str) -> str {
+    std.text.join([
+        "Usage: hearth-adapter-$adapter [options]",
+        "  --config PATH       YAML file (default: configs/$adapter.yaml)",
+        "  --adapter-id ID     Adapter slug (required via flag, environment or YAML)",
+        "  --nats-url URL      NATS endpoint (default: nats://127.0.0.1:4222)",
+        "  --log-level LEVEL   debug, info, warn, error (default: info)",
+        "  --log-format FORMAT text, json (default: text)",
+        "  -h, --help          Show help",
+        "  -v, --version       Show version",
+        ""
+    ], "\n")
+}
+
+pub enum Command {
+    Help
+    Version
+    Run { flags: Flags }
+}
+
+priv fn flag_values(args: Vec<str>, adapter: str) -> Map<str, str> needs { std.sys.Env } fails { Error } {
+    let prefix = "HEARTH_ADAPTER_${std.text.ascii_upper_str(adapter)}_"
+    let names: Vec<str> = ["config", "adapter-id", "nats-url", "log-level", "log-format"]
+    let values: Map<str, str> = Map.new()
+    for name in names {
+        let suffix = std.text.ascii_upper_str(name.replace("-", "_"))
+        let value = std.sys.Env.var_strict("$prefix$suffix") ?? { fail .InvalidFlag }
+        if value is .Some(v) { values.insert(name.clone(), v.clone()) }
+    }
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--help" || arg == "-h" || arg == "--version" || arg == "-v" {
+            values.insert("action", arg.clone())
+            continue
+        }
+        if !arg.starts_with("--") { fail .InvalidFlag }
+        let split = arg.find("=") ?? arg.len()
+        let key = arg[2..split].clone()
+        if !names.contains(key) { fail .InvalidFlag }
+        if split < arg.len() {
+            values.insert(key.clone(), arg[split + 1..].clone())
+        } else {
+            if i == args.len() || args[i].starts_with("-") { fail .InvalidFlag }
+            values.insert(key.clone(), args[i].clone())
+            i += 1
+        }
+    }
+    values
+}
+
+/// Parse std.os.args() and the lowercase adapter name before opening files.
+/// Display usage(adapter) for Help and version() for Version.
+pub fn parse(args: Vec<str>, adapter: str) -> Command needs { std.sys.Env } fails { Error } {
+    let values = flag_values(args, adapter)?
+    if values.lookup("action") is .Some(action) {
+        if action == "--help" || action == "-h" { return .Help }
+        return .Version
+    }
+    let level = values.lookup("log-level") ?? "info"
+    let format = values.lookup("log-format") ?? "text"
+    if level == "" { level = "info" }
+    if format == "" { format = "text" }
+    if level != "info" && level != "debug" && level != "warn" && level != "error" { fail .InvalidLogging }
+    if format != "text" && format != "json" { fail .InvalidLogging }
+    .Run { flags: Flags {
+        log_level: level, log_format: format,
+        path: values.lookup("config") ?? "configs/$adapter.yaml",
+        explicit: values.contains("config"),
+        adapter_id: values.lookup("adapter-id"), nats_url: values.lookup("nats-url")
+    } }
+}
+
+/// Resolve after logging is ready. Supply only adapter-specific YAML leaf
+/// paths. Config files must be regular UTF-8 files of at most 1 MiB.
+pub fn resolve(flags: Flags, keys: Vec<str>) -> Options needs { File } fails { Error } {
+    let source = read_file(flags.path, 1_048_576, !flags.explicit)?
+    let allowed = keys.clone()
+    allowed.push("adapter_id")
+    allowed.push("nats_url")
+    let fields = parse_yaml(source, allowed)?
+    let id = flags.adapter_id.clone() ?? (fields.text("adapter_id") ?? "")
+    if !slug(id) { fail .InvalidAdapter }
+    let url = flags.nats_url.clone() ?? (fields.text("nats_url") ?? "")
+    if url.is_empty() && flags.nats_url.is_none() { url = "nats://127.0.0.1:4222" }
+    if !valid_nats_url(url) { fail .InvalidNats }
+    Options {
+        config_path: flags.path.clone(), adapter_id: id, nats_url: url,
+        log_level: flags.log_level.clone(), log_format: flags.log_format.clone(), fields: fields
+    }
+}

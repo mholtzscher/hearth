@@ -1,0 +1,6 @@
+namespace settings;
+
+/// Returns the Hearth release this build belongs to.
+pub fn version() -> str {
+    "0.46.0" // x-release-please-version
+}
