@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+root=$(pwd -P)
+case "$(uname -m)" in
+  x86_64|amd64) host=amd64 ;;
+  aarch64|arm64) host=arm64 ;;
+  *) host=$(uname -m) ;;
+esac
+arch=${BLOOD_ARCH-$host}
+case "$arch" in
+  amd64|arm64) ;;
+  *) echo "Expected BLOOD_ARCH=amd64 or arm64, got '$arch'" >&2; exit 1 ;;
+esac
+
+mkdir -p "$root/.data"
+tmp=$(mktemp -d "$root/.data/blood-verify.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+build() {
+  docker build --platform "linux/$arch" -f blood/Dockerfile --target "$@" .
+}
+
+build standalone
+build verify
+
+# Keep the test task's race detector in native CI. Cross builds lack a target C toolchain.
+if [[ $(uname -s) != Linux || $host != "$arch" ]]; then
+  export CGO_ENABLED=0 CI=false
+fi
+GO_PACKAGES='./tests/journeys/whatsapp ./tests/journeys/accuweather' \
+  GOOS=linux GOARCH="$arch" mise run --skip-deps test -- -tags=integration -c -o "$tmp/"
+
+verify() {
+  local app=$1 variable=$2
+  shift 2
+  build "$app" --load --iidfile "$tmp/$app.id"
+  # Allow four 1 GiB stream reservations plus headroom; tmpfs allocates on demand.
+  docker run --rm --platform "linux/$arch" --network none --read-only \
+    --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=8g --cap-drop ALL --security-opt no-new-privileges \
+    --mount "type=bind,src=$tmp/$app.test,dst=/journey.test,readonly" \
+    --entrypoint /journey.test \
+    -e HEARTH_BLOOD_REQUIRED=1 -e "$variable=/usr/local/bin/$app" \
+    "$@" "$(cat "$tmp/$app.id")" -test.run '^TestBlood' -test.timeout=4m -test.v |
+    awk -v app="$app" '
+      { print; fflush() }
+      /^--- PASS: TestBlood/ { passed[$3] = 1 }
+      /^[[:space:]]*--- SKIP:/ { skipped = 1 }
+      END {
+        if (app == "whatsapp")
+          complete = passed["TestBloodWhatsAppDeliveryAndRestart"] && passed["TestBloodWhatsAppGoRollback"]
+        else if (app == "accuweather")
+          complete = passed["TestBloodAccuWeatherRollback"]
+        if (!complete || skipped) {
+          print "Expected " app " Blood tests to pass without skips" > "/dev/stderr"
+          exit 1
+        }
+      }'
+}
+
+verify whatsapp HEARTH_BLOOD_WHATSAPP
+verify accuweather HEARTH_BLOOD_ACCUWEATHER \
+  --mount "type=bind,src=$root/configs/accuweather.example.yaml,dst=/configs/accuweather.example.yaml,readonly"
