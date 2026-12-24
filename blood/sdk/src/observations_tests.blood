@@ -1,0 +1,133 @@
+namespace hearth;
+
+test "publication binds the subject message ID trace and typed observation envelope" {
+    provide { std.sys.Host } {
+        let trace = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+        let reading = Observation { entity_id: "ent_018f0123-1234-7123-8123-123456789abc",
+            value_json: r#"{"value":17}"#, adapter_received_at: utc("2026-01-01T00:00:00Z")? }
+        let p = prepare_observation("route", reading, trace)?
+        assert p.subject == "route.observation.ent_018f0123-1234-7123-8123-123456789abc"
+        assert p.headers.trace == trace && valid_id(p.headers.msg_id, "obs_")
+        let doc = std.json.Cursor.new(p.body)
+        assert doc.field("id")?.as_str()? == p.headers.msg_id
+        assert doc.field("schema")?.as_str()? == "urn:hearth:schema:observation:v1"
+        assert valid_id(doc.field("correlation_id")?.as_str()?, "cor_")
+        let data = doc.field("data")?
+        assert data.field("entity_id")?.as_str()? == reading.entity_id
+        assert data.field("value")?.field("value")?.as_u64()? == 17
+        assert data.field("adapter_received_at")?.as_str()? == "2026-01-01T00:00:00Z"
+        for bad in ["", "not-json", "true false", "1,\"value\":2", "[1,]"] {
+            reading.value_json = bad.clone()
+            let invalid: Option<Publication> = try prepare_observation("route", reading, trace)
+            assert invalid.is_none()
+        }
+        reading.value_json = "true"
+        reading.entity_id = "ent_*"
+        let invalid: Option<Publication> = try prepare_observation("route", reading, trace)
+        assert invalid.is_none()
+    }
+}
+
+test "JetStream accepts duplicate storage acknowledgements with a positive sequence only" {
+    let ok = r#"{"stream":"HEARTH_OBSERVATIONS_V1","seq":31}"#
+    observation_ack(ok)?
+    observation_ack(ok.replace("31", "31,\"duplicate\":true"))?
+    observation_ack(r#"{"stream":"HEARTH_OBSERVATIONS_V1","seq":31,"domain":"local","duplicate":false}"#)?
+    for bad in ["{}", ok.replace("31", "0"), ok.replace("31", "-1"), ok.replace("V1", "V2"),
+        ok.replace("31", "31,\"seq\":32"), ok.replace("31", "31,\"duplicate\":1"),
+        ok.replace("31", "31,\"error\":{\"code\":400}"), "$ok$ok"] {
+        let invalid: Option<()> = try observation_ack(bad)
+        assert invalid.is_none()
+    }
+}
+
+test "ack loss retries the same bytes and message ID until duplicate confirmation" {
+    provide { std.sys.Host, Native } {
+        let p = Publication { subject: "route.observation.id", body: "stable", headers: Headers { msg_id: "same" } }
+        let s = sensor_session()
+        defer { discard_fixture(move s) }
+        let attempts: u64 = 0
+        let id = retry_observation(mut s, p, std.sys.Clock.now() + 5000000000) { _, sent =>
+            attempts += 1
+            assert sent.body == "stable" && sent.headers.msg_id == "same"
+            if attempts == 1 { return .Err(.Timeout) }
+            .Ok(r#"{"stream":"HEARTH_OBSERVATIONS_V1","seq":7,"duplicate":true}"#)
+        }?
+        assert attempts == 2 && id == "same"
+        let expired = try {
+            let _ = retry_observation(mut s, p, 0) { _, _ => .Err(.Timeout) }?
+            false
+        } catch { Error.Timeout => true, _ => ? }
+        assert expired
+    }
+}
+
+test "a fenced session stops all sensor operations before transport" {
+    provide { std.sys.Host, Native } {
+        let s = sensor_session()
+        s.terminal = .Some(.Fenced)
+        defer { discard_fixture(move s) }
+        let registered = try {
+            let _ = s.register_device(sensor_device())?
+            true
+        } catch { Error.Fenced => false, _ => ? }
+        let reported = try {
+            s.report_availability([available_report()?])?
+            true
+        } catch { Error.Fenced => false, _ => ? }
+        let published = try {
+            let reading = Observation { entity_id: available_report()?.entity_id, value_json: "42",
+                adapter_received_at: std.sys.Clock.wall() }
+            let _ = s.publish_observation(reading, std.sys.Clock.now() + 1000000000)?
+            true
+        } catch { Error.Fenced => false, _ => ? }
+        assert !registered && !reported && !published
+    }
+}
+
+priv fn discard_fixture(move s: Session) {
+    match s { Session { .. } => () }
+}
+
+priv fn sensor_session() -> Session needs { std.sys.Clock } {
+    Session { handle: 0, route: "route", health: "", pending: .None, known: false, due: 0,
+        lease: std.time.Timestamp { ns: std.sys.Clock.wall().ns + 60000000000 },
+        terminal: .None, subscribed: false, keys: [] }
+}
+
+test "sensor calls honor an expired caller deadline before transport" {
+    provide { std.sys.Host, Native } {
+        let s = sensor_session()
+        defer { discard_fixture(move s) }
+        let trace = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+        let report = available_report()?
+        let reading = Observation { entity_id: report.entity_id.clone(), value_json: "42",
+            adapter_received_at: report.source_observed_at }
+        let expired = try {
+            s.report_availability([report], trace, 0)?
+            false
+        } catch { Error.Timeout => true, _ => ? }
+        assert expired
+        let late = try {
+            let _ = s.publish_observation(reading, 0, trace)?
+            false
+        } catch { Error.Timeout => true, _ => ? }
+        assert late && s.terminal.is_none()
+    }
+}
+
+test "a lease expiring during publication fences even a successful acknowledgement" {
+    provide { std.sys.Host, Native } {
+        let s = sensor_session()
+        defer { discard_fixture(move s) }
+        let p = Publication { subject: "route.observation.id", body: "stable", headers: Headers { msg_id: "same" } }
+        let fenced = try {
+            let _ = retry_observation(mut s, p, std.u64.MAX) { session, _ =>
+                session.lease = std.sys.Clock.wall()
+                .Ok(r#"{"stream":"HEARTH_OBSERVATIONS_V1","seq":7}"#)
+            }?
+            false
+        } catch { Error.Fenced => true, _ => ? }
+        assert fenced && s.terminal == Option.Some(Error.Fenced)
+    }
+}

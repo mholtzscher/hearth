@@ -1,0 +1,34 @@
+namespace hearth;
+
+priv fn fixture_reply(data: str) -> str {
+    let prefix = r#"{"id":"rep_018f0123-1234-7123-8123-123456789abc","schema":"urn:hearth:schema:adapter-claim-response:v1","emitted_at":"2026-01-01T00:00:00Z","correlation_id":"cor_x","causation_id":"clm_x","data":"#
+    "$prefix$data}"
+}
+
+test "replies require a complete matching envelope" {
+    let req = Request { operation: "adapter-claim", id: "clm_x", correlation: "cor_x" }
+    let body = fixture_reply(r#"{"status":"accepted"}"#)
+    assert lifecycle_reply(req, body)?.is_none()
+    for field in ["cor_x", "clm_x", "accepted", "adapter-claim", "rep_", "2026", "emitted_at"] {
+        let result: Option<Option<std.time.Timestamp>> = try lifecycle_reply(req, body.replace(field, "wrong"))
+        assert result.is_none()
+    }
+}
+
+test "active lease requires a UTC retry time" {
+    let req = Request { operation: "adapter-claim", id: "clm_x", correlation: "cor_x" }
+    let body = fixture_reply(r#"{"status":"rejected","error":{"code":"adapter_active","message":"busy","retry_after":"2026-01-01T00:00:10Z"}}"#)
+    assert lifecycle_reply(req, body)? == Option.Some(utc("2026-01-01T00:00:10Z")?)
+    let result: Option<Option<std.time.Timestamp>> = try lifecycle_reply(req, body.replace("retry_after", "unexpected"))
+    assert result.is_none()
+}
+
+test "fenced heartbeat is terminal" {
+    let req = Request { operation: "adapter-heartbeat", id: "hbt_x", correlation: "cor_x" }
+    let body = fixture_reply(r#"{"status":"rejected","error":{"code":"runtime_fenced","message":"expired"}}"#)
+    let fenced = try {
+        let _ = lifecycle_reply(req, body.replace("adapter-claim", "adapter-heartbeat").replace("clm_x", "hbt_x"))?
+        false
+    } catch { Error.Fenced => true, _ => ? }
+    assert fenced
+}

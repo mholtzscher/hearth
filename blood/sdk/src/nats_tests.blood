@@ -1,0 +1,9 @@
+namespace hearth;
+
+test "native signal installation is idempotent" {
+    provide { Native } {
+        assert Native.signals() == 0
+        assert Native.signals() == 0
+    }
+    provide { Native } { assert !stopping() }
+}

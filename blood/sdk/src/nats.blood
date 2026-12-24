@@ -1,0 +1,39 @@
+namespace hearth;
+
+pub extern service Native {
+    priv fn signals() -> i32 = "hearth_signals";
+    priv fn stopping() -> i32 = "hearth_stopping";
+    priv fn connect(url: [u8]) -> i64 = "hearth_connect";
+    priv fn state(handle: i64) -> i32 = "hearth_state";
+    priv fn subscribe(handle: i64, subject: [u8]) -> i32 = "hearth_subscribe";
+    priv fn pending(handle: i64) -> i32 = "hearth_pending";
+    priv fn next(handle: i64, ms: i64) -> i32 = "hearth_next";
+    priv fn send(handle: i64, subject: [u8], body: [u8], trace: [u8], id: [u8], ms: i64) -> i32 = "hearth_send";
+    priv fn read(handle: i64, field: i32, mut out: [u8]) -> i32 = "hearth_read";
+    priv fn unsubscribe(handle: i64) -> i32 = "hearth_unsubscribe";
+    priv fn destroy(handle: i64) -> i32 = "hearth_destroy";
+}
+
+pub fn stopping() -> bool needs { Native } {
+    Native.stopping() != 0
+}
+
+priv fn checked(status: i32) fails { Error } {
+    if status == -1 { fail .Timeout }
+    if status != 0 { fail .Transport }
+}
+
+priv fn read_field(handle: i64, field: i32, capacity: u64) -> str needs { Native } fails { Error } {
+    let buf = Vec.filled<u8>(capacity, 0)
+    let n = Native.read(handle, field, mut buf.items.slice_mut(0, capacity))
+    if n < 0 { fail .Protocol }
+    std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) catch { std.Malformed { .. } => fail .Protocol }
+}
+
+priv struct Headers { trace: str = "", msg_id: str = "" }
+
+priv fn exchange(handle: i64, subject: str, body: str, headers: Headers, ms: i64) -> str needs { Native } fails { Error } {
+    checked(Native.send(handle, subject, body, headers.trace, headers.msg_id, ms))?
+    if ms == 0 { return "" }
+    read_field(handle, 0, 1048576)?
+}

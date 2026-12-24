@@ -1,0 +1,72 @@
+namespace hearth;
+
+pub enum Availability { Available, Unavailable { reason: str } }
+
+pub struct AvailabilityReport {
+    pub entity_id: str,
+    pub status: Availability,
+    pub source_observed_at: std.time.Timestamp,
+}
+
+priv fn availability_data(reports: Vec<AvailabilityReport>) -> str fails { Error } {
+    if reports.is_empty() || reports.len() > 256 { fail .InvalidConfig }
+    let ids = std.Set.new<str>()
+    let entries: Vec<str> = []
+    for report in reports {
+        if !valid_id(report.entity_id, "ent_") || !ids.insert(report.entity_id.clone()) { fail .InvalidConfig }
+        let observed = std.time.format_rfc3339(report.source_observed_at)
+        let status = match report.status {
+            .Available => "\"status\":\"available\"",
+            .Unavailable { reason } => {
+                if !valid_reason(reason) { fail .InvalidConfig }
+                "\"status\":\"unavailable\",\"reason\":{\"code\":\"$reason\"}"
+            },
+        }
+        entries.push("{\"entity_id\":\"${report.entity_id}\",$status,\"source_observed_at\":\"$observed\"}")
+    }
+    let entities = std.text.join(entries, ",")
+    "{\"entities\":[$entities]}"
+}
+
+priv fn availability_reply(body: str, reports: Vec<AvailabilityReport>) fails { Error, std.json.Bad } {
+    let data = std.json.Cursor.new(body).field("data")?
+    let status = data.field("status")?.as_str()?
+    if status == "rejected" {
+        fields(data, ["status", "error"])?
+        let error = data.field("error")?
+        let code = error.field("code")?.as_str()?
+        let message = error.field("message")?.as_str()?
+        if message.is_empty() || count(message) > 512 { fail .Protocol }
+        if code == "unknown_entity" || code == "wrong_adapter" {
+            fields(error, ["code", "message", "entity_id"])?
+            let id = error.field("entity_id")?.as_str()?
+            for report in reports {
+                if report.entity_id == id { fail .Rejected }
+            }
+            fail .Protocol
+        }
+        fields(error, ["code", "message"])?
+        if code == "runtime_fenced" { fail .Fenced }
+        if code == "invalid_request" || code == "adapter_unhealthy" { fail .Rejected }
+        fail .Protocol
+    }
+    fields(data, ["status", "count", "reported_at"])?
+    if status != "accepted" || data.field("count")?.as_u64()? != reports.len() { fail .Protocol }
+    let _ = utc(data.field("reported_at")?.as_str()?)?
+}
+
+/// Optional absolute Clock.now() deadline in nanoseconds; defaults to the session request timeout.
+pub fn Session.report_availability(mut s: Session, reports: Vec<AvailabilityReport>, traceparent: str = "",
+    until: u64 = std.u64.MAX)
+needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let op = Operation { prefix: "avl", schema: "entity-availability", data: availability_data(reports)? }
+    let body = request(mut s, "availability", op, traceparent, until)?
+    availability_reply(body, reports) catch {
+        std.json.Bad { .. } => fail .Protocol,
+        Error.Fenced => {
+            s.terminal = .Some(.Fenced)
+            fail .Fenced
+        },
+        _ => ?,
+    }
+}

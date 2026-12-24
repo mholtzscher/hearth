@@ -1,0 +1,150 @@
+namespace hearth;
+
+test "send preserves escaped text and response identity" {
+    let body = r#"{"schema":"urn:hearth:schema:notification-send-request:v1","id":"ntf_018f0123-1234-7123-8123-123456789abc","emitted_at":"2026-01-01T00:00:00Z","correlation_id":"cor_018f0123-1234-7123-8123-123456789abc","data":{"attempt_id":"ntf_018f0123-1234-7123-8123-123456789abc","local_key":"desk","message":"line\n二","deadline":"2026-01-01T00:00:01.123456789Z"}}"#
+    let context = Delivery { owner: "route", inbox: "_INBOX.a.b", trace: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" }
+    let note = decode_send(body, context)?
+    let cor = note.correlation.clone()
+    assert note.traceparent == context.trace
+    assert note.attempt_id == "ntf_018f0123-1234-7123-8123-123456789abc"
+    let child = "00-4bf92f3577b34da6a3ce929d0e0e4736-0123456789abcdef-01"
+    assert reply_trace(note, child) == child
+    assert reply_trace(note, "") == context.trace
+    assert reply_trace(note, "bad").is_empty()
+    for inbox in ["", "other.subject", "_INBOX.*", "_INBOX.a b"] {
+        let invalid: Option<Notification> = try decode_send(body, Delivery {
+            owner: "route", inbox: inbox.clone(), trace: "",
+        })
+        assert invalid.is_none()
+    }
+    for invalid in [body.replace("emitted_at", "bad"), body.replace("00Z", "00+00:00"),
+        body.replace("desk", "desk.*"), body.replace("cor_", "run_"), body.replace("ntf_", "ntf_!"),
+        body.replace("message", "title\":null,\"message"), body.replace("message", "message\":\"x\",\"message"),
+        "$body x"] {
+        let bad: Option<Notification> = try decode_send(invalid, context)
+        assert bad.is_none()
+    }
+    assert note.message == "line\n二"
+    assert note.title.is_empty()
+    let result = encode_outcome(.Accepted { receipt: .None })
+    let reply = response("rep_x", cor, note, result, "now")
+    let doc = std.json.Cursor.new(reply)
+    assert doc.field("correlation_id")?.as_str()? == cor
+    assert doc.field("causation_id")?.as_str()? == note.attempt_id
+    assert doc.field("data")?.field("attempt_id")?.as_str()? == note.attempt_id
+    assert doc.field("data")?.field("outcome")?.as_str()? == "accepted"
+}
+
+test "accepted receipts round trip JSON and may be absent" {
+    let receipt = "id\"\\\n雪"
+    let fields = encode_outcome(.Accepted { receipt: .Some(receipt.clone()) })
+    let body = test_reply(fields)
+    let data = std.json.Cursor.new(body).field("data")?
+    assert data.field("receipt")?.as_str()? == receipt
+    assert data.field("outcome")?.as_str()? == "accepted"
+    assert data.get_field("reason_code")?.is_none()
+    let bare = encode_outcome(.Accepted { receipt: .None })
+    assert bare == r#""outcome":"accepted""#
+    assert encode_outcome(.Accepted { receipt: .Some("") }) == invalid_response()
+}
+
+priv fn check_reason(outcome: Outcome, expected: str, code: str) fails { std.json.Bad } {
+    let fields = encode_outcome(outcome)
+    let body = test_reply(fields)
+    let data = std.json.Cursor.new(body).field("data")?
+    assert data.field("outcome")?.as_str()? == expected
+    assert data.field("reason_code")?.as_str()? == code
+    assert data.get_field("receipt")?.is_none()
+}
+
+test "all v1 reasons retain the supplied outcome and code" {
+    for code in ["destination_unknown", "invalid_message", "provider_forbidden", "provider_rate_limited", "provider_rejected"] {
+        check_reason(.Rejected { reason_code: code.clone() }, "rejected", code)?
+    }
+    for code in ["destination_unavailable", "adapter_busy", "deadline_expired"] {
+        check_reason(.NotSent { reason_code: code.clone() }, "not_sent", code)?
+    }
+    for code in ["outcome_timeout", "invalid_response", "transport_error", "core_restarted", "provider_error"] {
+        check_reason(.Unknown { reason_code: code.clone() }, "unknown", code)?
+    }
+    check_reason(.Rejected { reason_code: "adapter_busy" }, "unknown", "invalid_response")?
+}
+
+priv fn test_reply(fields: str) -> str {
+    let note = Notification {
+        attempt_id: "ntf_x", inbox: "", correlation: "", owner: "", traceparent: "", local_key: "desk", title: "", message: "hello",
+        deadline: std.time.Timestamp { ns: 100 },
+    }
+    response("rep_x", "cor_x", note, fields, "now")
+}
+
+test "registration and send validate dynamic fields" {
+    assert !valid_name("Desk　")
+    assert !valid_message(" 　")
+    assert valid_name("雪")
+    assert !valid_inbox("hearth.v1.adapter")
+    assert !valid_inbox("_INBOX.*")
+    assert trace_context("00-00000000000000000000000000000000-00f067aa0ba902b7-01").is_empty()
+    registration_reply(r#"{"data":{"status":"accepted","destination_id":"ndst_018f0123-1234-7123-8123-123456789abc"}}"#)?
+    let err = try {
+        registration_reply(r#"{"data":{"status":"rejected","reason_code":"stale_runtime"}}"#)?
+        false
+    } catch { Error.Fenced => true, _ => ? }
+    assert err
+}
+
+test "eligibility precedes the first registration attempt and survives ambiguous failure" {
+    provide { std.sys.Host, Native } {
+        let s = sensor_session()
+        defer { discard_fixture(move s) }
+        s.subscribed = true
+        let trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-0123456789abcdef-01"
+        let start = std.sys.Clock.now()
+        let registration = s.begin_notification_registration("desk", "My \"Desk\"", trace)?
+        assert eligible(s, "desk") && !s.keys[0].accepted
+        assert registration.owner == s.route && registration.headers.trace == trace
+        assert registration.until >= start + 15000000000
+        assert registration.until <= std.sys.Clock.now() + 15000000000
+        let doc = std.json.Cursor.new(registration.body)
+        assert doc.field("id")?.as_str()? == registration.req.id
+        assert doc.field("correlation_id")?.as_str()? == registration.req.correlation
+        assert doc.field("data")?.field("name")?.as_str()? == "My \"Desk\""
+        let original = registration.body.clone()
+        registration.until = 0
+        for _ in 0..2 {
+            let result = try s.poll_notification_registration(registration)
+            assert result == Result.Err(Error.Timeout)
+            assert eligible(s, "desk") && registration.body == original && registration.until == 0
+        }
+        let malformed = try finish_registration(mut s, 0, "{}")
+        assert malformed.is_err() && eligible(s, "desk")
+        let rejected = try finish_registration(mut s, 0,
+            r#"{"data":{"status":"rejected","reason_code":"invalid_registration"}}"#)
+        assert rejected.err() == Option.Some(Error.Rejected)
+        assert !eligible(s, "desk")
+    }
+}
+
+test "registration ownership and rejection are scoped to one attempt" {
+    provide { std.sys.Host, Native } {
+        let s = sensor_session()
+        defer { discard_fixture(move s) }
+        s.subscribed = true
+        let first = s.begin_notification_registration("desk", "Desk")?
+        let second = s.begin_notification_registration("door", "Door")?
+        finish_registration(mut s, 0,
+            r#"{"data":{"status":"accepted","destination_id":"ndst_018f0123-1234-7123-8123-123456789abc"}}"#)?
+        assert s.poll_notification_registration(first)?
+        second.owner = "other"
+        let wrong = try s.poll_notification_registration(second)
+        assert wrong == Result.Err(Error.InvalidConfig)
+        let stale = try finish_registration(mut s, 1,
+            r#"{"data":{"status":"rejected","reason_code":"stale_runtime"}}"#)
+        assert stale.err() == Option.Some(Error.Fenced)
+        assert eligible(s, "desk") && !eligible(s, "door")
+        let pending = try s.pending_sends()
+        assert pending == Result.Err(Error.Fenced)
+        let poll = try s.next_send(0)
+        assert poll.is_err()
+    }
+}

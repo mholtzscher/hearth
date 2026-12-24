@@ -1,0 +1,222 @@
+namespace hearth;
+
+priv fn open_connection(url: str, until: u64) -> i64 needs { Native, std.sys.Clock } fails { Error } {
+    loop {
+        if stopping() { fail .Stopping }
+        if std.sys.Clock.now() >= until { fail .Timeout }
+        let handle = Native.connect(url)
+        if handle > 0 { return handle }
+        if handle != -1 { fail .Transport }
+        pause_retry(until)
+    }
+}
+
+/// Installs process-wide stop handlers before connecting. Startup has a
+/// one-minute budget including active-lease waits.
+pub fn connect(cfg: Config, traceparent: str = "") -> Session needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    if !valid_config(cfg) { fail .InvalidConfig }
+    checked(Native.signals())?
+    let until = std.sys.Clock.now() + 60000000000
+    let runtime = identity("run")?
+    let base = "hearth.v1.adapter.${cfg.adapter_id}"
+    let route = "$base.runtime.$runtime"
+    let data = "{\"adapter_id\":\"${cfg.adapter_id}\",\"runtime_id\":\"$runtime\",\"software_name\":\"${cfg.software_name}\",\"software_version\":${std.json.encode(cfg.software_version)}}"
+    let handle = open_connection(normalized_url(cfg.nats_url), until)?
+    errdefer { let _ = Native.destroy(handle) }
+    let _ = lifecycle(handle, "$base.claim", Operation { prefix: "clm", schema: "adapter-claim", data }, until, traceparent)?
+    let health = health_data(.Unknown, stamp())?
+    let lease = heartbeat(handle, route, health, until) catch {
+        e => {
+            if e != Error.Fenced { release(handle, route) ?? () }
+            fail e
+        },
+    }
+    Session { handle, route, health, lease, pending: .None, known: false, due: std.sys.Clock.now() + 5000000000,
+        terminal: .None, subscribed: false, keys: [] }
+}
+
+/// Canonical runtime identity assigned to this claim.
+pub fn Session.runtime_id(s: Session) -> str {
+    let parts = s.route.split(".")
+    parts[parts.len() - 1].clone()
+}
+
+priv fn live(s: Session) needs { Native } fails { Error } {
+    if s.terminal is .Some(e) { fail e }
+    if stopping() { fail .Stopping }
+}
+
+priv struct PendingHeartbeat { req: Request, body: str }
+
+// Limit each blocking operation by both clocks. Recompute after I/O so an
+// expired lease cannot be revived by a delayed acknowledgement.
+priv fn lease_limit(lease: std.time.Timestamp, until: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let wall = std.sys.Clock.wall()
+    if lease <= wall { return now }
+    let remaining = (lease.ns - wall.ns).to_u64()
+    std.num.min(until, now + remaining)
+}
+
+priv fn budget(mut s: Session, until: u64) -> u64 needs { Native, std.sys.Clock } fails { Error } {
+    live(s)?
+    let limit = lease_limit(s.lease, until)
+    if std.sys.Clock.now() >= limit {
+        if std.sys.Clock.wall() >= s.lease {
+            s.terminal = .Some(.Fenced)
+            fail .Fenced
+        }
+        fail .Timeout
+    }
+    limit
+}
+
+priv fn queue_heartbeat(mut pending: Option<PendingHeartbeat>, health: str) needs { std.sys.Clock, std.sys.Random } fails { Error } {
+    if pending.is_some() { return }
+    let (req, body) = prepare("hbt", "adapter-heartbeat", health)?
+    pending = .Some(PendingHeartbeat { req, body })
+}
+
+// One attempt per tick. A timeout leaves the exact bytes and identity queued.
+priv fn maintain(mut s: Session, until: u64) -> bool
+needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let _ = budget(mut s, until)?
+    if s.pending.is_some() && std.sys.Clock.now() < s.due { return false }
+    let state = Native.state(s.handle)
+    if state == -1 {
+        s.due = 0
+        return false
+    }
+    if state != 0 { fail .Transport }
+    if std.sys.Clock.now() < s.due { return s.pending.is_none() }
+    queue_heartbeat(mut s.pending, s.health)?
+    let .Some(pending) = s.pending else { fail .Protocol }
+    let limit = budget(mut s, until)?
+    let reply = exchange(s.handle, "${s.route}.heartbeat", pending.body, Headers {}, request_ms(limit)?) catch {
+        Error.Timeout => {
+            s.due = std.sys.Clock.now() + 100000000
+            let _ = budget(mut s, until)?
+            return false
+        },
+        _ => ?,
+    }
+    let result = lifecycle_reply(pending.req, reply) catch { std.json.Bad { .. } => fail .Protocol, _ => ? }
+    let .Some(lease) = result else { fail .Protocol }
+    let _ = budget(mut s, until)?
+    if lease <= std.sys.Clock.wall() { fail .Fenced }
+    s.lease = lease
+    s.pending = .None
+    s.due = std.sys.Clock.now() + 5000000000
+    true
+}
+
+priv fn tick_until(mut s: Session, until: u64) -> bool
+needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    maintain(mut s, until) catch {
+        Error.Timeout => fail .Timeout,
+        Error.Stopping => fail .Stopping,
+        e => {
+            s.terminal = .Some(e)
+            fail e
+        },
+    }
+}
+
+/// Call frequently, including while provider requests are in flight.
+pub fn Session.tick(mut s: Session) needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let _ = tick_until(mut s, std.u64.MAX)?
+}
+
+priv fn schedule_health(mut s: Session, health: Health, observed_at: std.time.Timestamp)
+needs { std.sys.Clock, std.sys.Random } fails { Error } {
+    if s.known && health is .Unknown { fail .InvalidConfig }
+    let data = health_data(health, std.time.format_rfc3339(observed_at))?
+    if data != s.health {
+        s.health = data
+        s.pending = .None
+    }
+    s.known = !(health is .Unknown)
+    if s.pending.is_none() { s.due = 0 }
+    queue_heartbeat(mut s.pending, s.health)?
+}
+
+/// Queue evidence for the next tick without waiting for a heartbeat reply.
+pub fn Session.announce_health(mut s: Session, health: Health)
+needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let _ = budget(mut s, std.u64.MAX)?
+    schedule_health(mut s, health, std.sys.Clock.wall())?
+}
+
+/// Await Core's acknowledgement of this exact observation. The absolute
+/// deadline uses Clock.now() nanoseconds. On timeout tick keeps retrying it
+/// until superseded by newer evidence, stopped, or fenced.
+pub fn Session.set_health_at(mut s: Session, health: Health, observed_at: std.time.Timestamp, until: u64)
+needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let _ = budget(mut s, until)?
+    schedule_health(mut s, health, observed_at)?
+    loop {
+        if tick_until(mut s, until)? { return }
+        pause_retry(budget(mut s, until)?)
+    }
+}
+
+pub fn Session.set_health(mut s: Session, health: Health)
+needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    s.set_health_at(health, std.sys.Clock.wall(), std.sys.Clock.now() + 15000000000)?
+}
+
+// One stable envelope per operation. The caller validates operation-specific
+// data after this common envelope check.
+priv fn request(mut s: Session, suffix: str, op: Operation, trace: str, until: u64 = std.u64.MAX)
+-> str needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let deadline = if until == std.u64.MAX { std.sys.Clock.now() + 15000000000 } else { until }
+    let (req, body) = prepare(op.prefix, op.schema, op.data)?
+    let subject = "${s.route}.$suffix"
+    let headers = Headers { trace: trace_context(trace) }
+    loop {
+        if !tick_until(mut s, deadline)? {
+            pause_retry(budget(mut s, deadline)?)
+            continue
+        }
+        let .Some(reply) = request_attempt(mut s, subject, req, body, headers, deadline)? else {
+            pause_retry(budget(mut s, deadline)?)
+            continue
+        }
+        return reply
+    }
+}
+
+priv fn request_attempt(mut s: Session, subject: str, req: Request, body: str, headers: Headers,
+    until: u64) -> Option<str> needs { Native, std.sys.Clock } fails { Error } {
+    let limit = budget(mut s, until)?
+    let ms = request_ms(limit)?
+    let reply = exchange(s.handle, subject, body, headers, ms) catch {
+        Error.Timeout => {
+            let _ = budget(mut s, until)?
+            return .None
+        },
+        _ => ?,
+    }
+    validate_reply(req, reply) catch { std.json.Bad { .. } => fail .Protocol, _ => ? }
+    let _ = budget(mut s, until)?
+    .Some(reply)
+}
+
+/// Join provider work first. Stop routing before release, flush outstanding
+/// publishes, and always destroy the connection even on release failure.
+pub fn Session.close(move s: Session, traceparent: str = "") needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    match s {
+        Session { handle, route, terminal, lease, .. } => {
+            let unsub = Native.unsubscribe(handle)
+            let result = try {
+                if terminal != Option.Some(Error.Fenced) && std.sys.Clock.wall() < lease {
+                    release(handle, route, lease_limit(lease, std.u64.MAX), traceparent)?
+                }
+            }
+            let flushed = Native.destroy(handle)
+            if result is .Err(e) { fail e }
+            checked(unsub)?
+            checked(flushed)?
+        },
+    }
+}

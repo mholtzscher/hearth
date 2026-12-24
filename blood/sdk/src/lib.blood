@@ -1,0 +1,47 @@
+namespace hearth;
+
+@derive(Copy, std.Eq)
+pub enum Error { Protocol, Timeout, Rejected, InvalidConfig, Fenced, Transport, Stopping }
+
+pub struct Config {
+    pub adapter_id: str,
+    pub nats_url: str,
+    pub software_name: str,
+    pub software_version: str,
+}
+
+pub struct Notification {
+    pub attempt_id: str,
+    priv correlation: str,
+    priv inbox: str,
+    priv owner: str,
+    pub traceparent: str,
+    pub local_key: str,
+    pub title: str,
+    pub message: str,
+    pub deadline: std.time.Timestamp,
+}
+
+/// Invalid receipt lengths or outcome/reason combinations become unknown/invalid_response.
+pub enum Outcome {
+    Accepted { receipt: Option<str> = .None },
+    Rejected { reason_code: str },
+    NotSent { reason_code: str },
+    Unknown { reason_code: str },
+}
+
+pub enum Health { Unknown, Healthy, Unhealthy { reason: str } }
+
+/// A single event loop owns the session. Consume it with close on every exit.
+pub linear struct Session {
+    priv handle: i64,
+    priv route: str,
+    priv health: str,
+    priv pending: Option<PendingHeartbeat>,
+    priv known: bool,
+    priv due: u64,
+    priv lease: std.time.Timestamp,
+    priv terminal: Option<Error>,
+    priv subscribed: bool,
+    priv keys: Vec<NotificationKey>,
+}

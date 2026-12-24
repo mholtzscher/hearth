@@ -1,0 +1,147 @@
+namespace hearth;
+
+pub struct DeviceDescriptor {
+    pub key: str,
+    pub external_id: str = "",
+    pub name: str,
+    pub kind: str,
+    pub entities: Vec<EntityDescriptor>,
+}
+
+pub struct EntityDescriptor {
+    pub key: str,
+    pub external_id: str,
+    pub name: str,
+    pub type_id: str,
+    pub support_json: str,
+    pub initially_enabled: bool = true,
+}
+
+pub struct Binding {
+    pub key: str,
+    pub device_id: str,
+    pub entities: Vec<EntityBinding>,
+}
+
+pub struct EntityBinding {
+    pub key: str,
+    pub entity_id: str,
+    pub enabled: bool,
+}
+
+priv fn catalog_type(value: str) -> bool {
+    let parts = value.split("/v")
+    if value.len() > 128 || parts.len() != 2 || parts[0].is_empty() ||
+        parts[1].is_empty() || parts[1].starts_with("0") { return false }
+    for i in 0..parts[0].len() {
+        let b = parts[0].byte(i)
+        if !(b >= 97 && b <= 122) && !(b >= 48 && b <= 57) &&
+            (i == 0 || (b != 46 && b != 95 && b != 45)) { return false }
+    }
+    for b in parts[1].chars() {
+        if b < 48 || b > 57 { return false }
+    }
+    true
+}
+
+priv fn validate_support(json: str) fails { Error, std.json.Bad } {
+    let doc = std.json.Cursor.new(json)
+    fields(doc, ["state", "operations", "events"])?
+    if doc.field("state")?.kind()? != std.json.Kind.Object { fail .InvalidConfig }
+    let ops = doc.field("operations")?
+    let keys: Vec<str> = []
+    loop {
+        let .Some(op) = ops.next_field()? else { break }
+        let key = std.text.from_utf8_slice(op.key_raw) catch { std.Malformed { .. } => fail .InvalidConfig }
+        if !slug(key) || keys.contains(key) || op.value.kind()? != std.json.Kind.Object { fail .InvalidConfig }
+        keys.push(move key)
+    }
+    if doc.get_field("events")? is .Some(events) {
+        fields(events, ["names"])?
+        let names = events.field("names")?
+        let seen: Vec<str> = []
+        loop {
+            let .Some(item) = names.next_elem()? else { break }
+            let name = item.as_str()?
+            if !slug(name) || seen.contains(name) || seen.len() >= 64 { fail .InvalidConfig }
+            seen.push(move name)
+        }
+        if seen.is_empty() { fail .InvalidConfig }
+    }
+}
+
+priv fn registration_data(d: DeviceDescriptor) -> str fails { Error } {
+    if !slug(d.key) || d.name.is_empty() || count(d.name) > 128 || d.kind.is_empty() ||
+        count(d.kind) > 128 || count(d.external_id) > 256 || d.entities.is_empty() ||
+        d.entities.len() > 64 { fail .InvalidConfig }
+    let device = "\"name\":${std.json.encode(d.name)},\"kind\":${std.json.encode(d.kind)}"
+    if !d.external_id.is_empty() { device.push(",\"external_id\":${std.json.encode(d.external_id)}") }
+    let entries: Vec<str> = []
+    let keys: Vec<str> = []
+    let ids: Vec<str> = []
+    for e in d.entities {
+        if !slug(e.key) || keys.contains(e.key) || ids.contains(e.external_id) ||
+            e.external_id.is_empty() || count(e.external_id) > 256 || e.name.is_empty() ||
+            count(e.name) > 128 || !catalog_type(e.type_id) { fail .InvalidConfig }
+        validate_support(e.support_json) catch { _ => fail .InvalidConfig }
+        keys.push(e.key.clone())
+        ids.push(e.external_id.clone())
+        let labels = "\"key\":\"${e.key}\",\"external_id\":${std.json.encode(e.external_id)},\"name\":${std.json.encode(e.name)}"
+        entries.push("{$labels,\"type\":\"${e.type_id}\",\"initially_enabled\":${e.initially_enabled},\"support\":${e.support_json}}")
+    }
+    let entities = std.text.join(entries, ",")
+    "{\"binding_key\":\"${d.key}\",\"device\":{$device},\"entities\":[$entities]}"
+}
+
+priv fn binding_reply(body: str, d: DeviceDescriptor) -> Binding fails { Error, std.json.Bad } {
+    let data = std.json.Cursor.new(body).field("data")?
+    let status = data.field("status")?.as_str()?
+    if status == "rejected" {
+        fields(data, ["status", "error"])?
+        let error = data.field("error")?
+        fields(error, ["code", "message"])?
+        let message = error.field("message")?.as_str()?
+        if message.is_empty() || count(message) > 512 { fail .Protocol }
+        let code = error.field("code")?.as_str()?
+        if code == "runtime_fenced" { fail .Fenced }
+        if code == "invalid_descriptor" || code == "immutable_type_change" ||
+            code == "immutable_interpretation_change" || code == "identity_conflict" { fail .Rejected }
+        fail .Protocol
+    }
+    fields(data, ["status", "binding"])?
+    let binding = data.field("binding")?
+    fields(binding, ["binding_key", "device_id", "entities"])?
+    let key = binding.field("binding_key")?.as_str()?
+    let device_id = binding.field("device_id")?.as_str()?
+    if status != "accepted" || key != d.key || !valid_id(device_id, "dev_") { fail .Protocol }
+    let pending = std.Set.new<str>()
+    let ids = std.Set.new<str>()
+    for e in d.entities { let _ = pending.insert(e.key.clone()) }
+    let items = binding.field("entities")?
+    let entities: Vec<EntityBinding> = []
+    loop {
+        let .Some(item) = items.next_elem()? else { break }
+        fields(item, ["key", "entity_id", "enabled"])?
+        let local = item.field("key")?.as_str()?
+        let entity_id = item.field("entity_id")?.as_str()?
+        let enabled = item.field("enabled")?.as_bool()?
+        if !pending.remove(local) || !valid_id(entity_id, "ent_") || !ids.insert(entity_id.clone()) { fail .Protocol }
+        entities.push(EntityBinding { key: local, entity_id, enabled })
+    }
+    if pending.len() != 0 { fail .Protocol }
+    Binding { key, device_id, entities }
+}
+
+pub fn Session.register_device(mut s: Session, descriptor: DeviceDescriptor, traceparent: str = "")
+-> Binding needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let op = Operation { prefix: "reg", schema: "registration", data: registration_data(descriptor)? }
+    let body = request(mut s, "register", op, traceparent)?
+    binding_reply(body, descriptor) catch {
+        std.json.Bad { .. } => fail .Protocol,
+        Error.Fenced => {
+            s.terminal = .Some(.Fenced)
+            fail .Fenced
+        },
+        _ => ?,
+    }
+}
