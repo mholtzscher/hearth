@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.46.0](https://github.com/mholtzscher/hearth/compare/v0.45.0...v0.46.0) (2026-12-24)
+
+
+### Features
+
+* **automations:** describe door and vibration triggers on the canvas ([#643](https://github.com/mholtzscher/hearth/issues/643)) ([634eecc](https://github.com/mholtzscher/hearth/commit/634eecca9a8869aca251dc3f0b080470144d3e3b))
+
 ## [0.45.0](https://github.com/mholtzscher/hearth/compare/v0.44.1...v0.45.0) (2026-12-22)
 
 
