@@ -1,0 +1,68 @@
+namespace mqtt;
+
+priv fn invalid(host: str, port: u64, client_id: str, topic: str) -> bool needs { Subscriber } {
+    let handle = Handle.new()
+    defer Subscriber.close(move handle)
+    Subscriber.open(mut handle, host, port, client_id, topic) catch {
+        OpenError.InvalidConfig => { return Subscriber.sealed(handle) },
+        OpenError.AlreadyOpen => { return false },
+        OpenError.Unavailable => { return false },
+    }
+    false
+}
+
+test "reject wildcard, shared and truncated topics before connecting" {
+    provide { Live } {
+        for topic in ["", "a/+", "#", "a\0b", r"$share/group/a"] {
+            assert invalid("localhost", 1883, "client", topic)
+        }
+    }
+}
+
+test "require a TCP endpoint and an explicit client identity" {
+    provide { Live } {
+        assert invalid("", 1883, "client", "a")
+        assert invalid("/socket", 1883, "client", "a")
+        assert invalid("host\0other", 1883, "client", "a")
+        assert invalid("host", 0, "client", "a")
+        assert invalid("host", 65536, "client", "a")
+        assert invalid("host", 1883, "", "a")
+        assert invalid("host", 1883, "id\0other", "a")
+    }
+}
+
+test "stop and close an unopened handle" {
+    provide { Live } {
+        let handle = Handle.new()
+        defer Subscriber.close(move handle)
+        assert Subscriber.sealed(handle)
+        Subscriber.stop(mut handle)
+        assert Subscriber.sealed(handle)
+        assert Subscriber.poll(mut handle, 0) is .Stopped
+    }
+}
+
+test "one asynchronous generation reports failed resolution and stays ended" {
+    provide { Live } {
+        let handle = Handle.new()
+        defer Subscriber.close(move handle)
+        Subscriber.open(mut handle, ":::", 1883, "client", "a")?
+        let duplicate = false
+        Subscriber.open(mut handle, ":::", 1883, "client", "a") catch {
+            OpenError.AlreadyOpen => { duplicate = true },
+            OpenError.InvalidConfig => { assert false },
+            OpenError.Unavailable => { assert false },
+        }
+        assert duplicate
+        for _ in 0..50 {
+            let event = Subscriber.poll(mut handle, 100)
+            if event is .Disconnected {
+                assert Subscriber.sealed(handle)
+                assert Subscriber.poll(mut handle, 0) is .Disconnected
+                return
+            }
+            assert event is .Idle
+        }
+        assert false
+    }
+}

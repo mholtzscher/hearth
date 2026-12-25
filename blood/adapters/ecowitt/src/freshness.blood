@@ -1,0 +1,120 @@
+namespace ecowitt
+
+@derive(Copy, Eq)
+priv enum Condition { Unknown, Healthy, Silent, Offline }
+
+@derive(Copy, Eq)
+priv enum Announced { Unknown, Available, Stale }
+
+@derive(Copy)
+priv struct Field {
+    due: u64 = 0,
+    announced: Announced = .Unknown,
+}
+
+// Measurement anchors survive reconnects and silence. Core clears the
+// announcements on unhealthy, so only a new sample may restore Available.
+priv struct Station {
+    routes: Vec<Route>,
+    fields: Vec<Field>,
+    window: u64,
+    condition: Condition = .Unknown,
+    silence: u64 = std.u64.MAX,
+    subscribed: bool = false,
+    live_since: u64 = 0,
+    signature: Option<ReportSignature> = .None,
+}
+
+priv fn new_station(move plan: Vec<Route>, seconds: u64) -> Station {
+    let fields = Vec.filled(plan.len(), Field {})
+    Station { routes: move plan, fields, window: seconds * 3_000_000_000 }
+}
+
+priv fn begin_generation(mut s: Station) {
+    s.subscribed = false
+    s.signature = .None
+}
+
+priv fn ready(mut s: Station, now: u64) {
+    s.subscribed = true
+    s.silence = now + s.window
+}
+
+priv fn invalidate(mut s: Station, condition: Condition) -> bool {
+    if condition == .Offline { s.subscribed = false }
+    if condition == .Silent { s.live_since = s.silence }
+    s.silence = std.u64.MAX
+    if s.condition == condition { return false }
+    s.condition = condition
+    for field in mut s.fields { field.announced = .Unknown }
+    true
+}
+
+priv fn deadline(s: Station) -> u64 {
+    let due = s.silence
+    if s.condition == .Healthy {
+        for field in s.fields {
+            if field.announced != .Stale { due = std.num.min(due, field.due) }
+        }
+    }
+    due
+}
+
+priv struct Ignored { code: str }
+
+priv fn accept(mut s: Station, message: mqtt.Message, passkey: str) -> Projection
+needs { Identity } fails { Ignored } {
+    if message.retained { fail Ignored { code: "retained_report" } }
+    let report = parse_report(message.payload, message.received_at, passkey) catch {
+        ReportError.WrongPasskey => fail Ignored { code: "wrong_passkey" },
+        ReportError.MissingIdentity => fail Ignored { code: "missing_station_identity" },
+        ReportError.UnexpectedStationType => fail Ignored { code: "unexpected_station_type" },
+        ReportError.DuplicateField => fail Ignored { code: "duplicate_field" },
+        ReportError.FieldLimit => fail Ignored { code: "field_limit_reached" },
+        ReportError.TooLarge => fail Ignored { code: "report_too_large" },
+        ReportError.Malformed => fail Ignored { code: "malformed_report" },
+    }
+    if s.signature is .Some(last) {
+        if last == report.signature { fail Ignored { code: "duplicate_report" } }
+    }
+    s.signature = .Some(report.signature.clone())
+    project(s.routes, report.fields, message.received_at, report.source_at)
+}
+
+priv fn live(s: Station, received: u64, now: u64) -> bool {
+    s.subscribed && received >= s.live_since && now < received + s.window
+}
+
+priv fn refresh(mut s: Station, readings: [Measurement], received: u64,
+    at: std.time.Timestamp) -> Vec<hearth.AvailabilityReport> {
+    s.condition = .Healthy
+    s.silence = received + s.window
+    for field in mut s.fields {
+        if field.due == 0 { field.due = s.silence }
+    }
+    let batch: Vec<hearth.AvailabilityReport> = []
+    for reading in readings {
+        let i = reading.index
+        s.fields[i].due = s.silence
+        if s.fields[i].announced == .Available { continue }
+        s.fields[i].announced = .Available
+        batch.push(hearth.AvailabilityReport {
+            entity_id: reading.observation.entity_id.clone(), status: .Available, source_observed_at: at,
+        })
+    }
+    batch
+}
+
+priv fn stale(mut s: Station, now: u64, at: std.time.Timestamp) -> Vec<hearth.AvailabilityReport> {
+    let batch: Vec<hearth.AvailabilityReport> = []
+    if s.condition != .Healthy || now >= s.silence { return batch }
+    for i in 0..s.fields.len() {
+        if s.fields[i].due > now || s.fields[i].announced == .Stale { continue }
+        s.fields[i].announced = .Stale
+        batch.push(hearth.AvailabilityReport {
+            entity_id: s.routes[i].entity_id.clone(), source_observed_at: at,
+            status: .Unavailable { reason: "adapter.hearth-adapter-ecowitt.measurement_stale" },
+        })
+    }
+    batch
+}

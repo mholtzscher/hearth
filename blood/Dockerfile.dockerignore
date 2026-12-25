@@ -13,6 +13,10 @@
 !blood/transport/src/*.blood
 !blood/transport/native/*.c
 !blood/transport/native/*.h
+!blood/mqtt/package.blood
+!blood/mqtt/src/*.blood
+!blood/mqtt/native/*.c
+!blood/mqtt/native/*.h
 !blood/telemetry/package.blood
 !blood/telemetry/src/*.blood
 !blood/telemetry/native/*.c
@@ -27,3 +31,7 @@
 !blood/adapters/accuweather/src/*.blood
 !blood/adapters/accuweather/native/*.c
 !blood/adapters/accuweather/native/*.h
+!blood/adapters/ecowitt/package.blood
+!blood/adapters/ecowitt/src/*.blood
+!blood/adapters/ecowitt/native/*.c
+!blood/adapters/ecowitt/native/*.h

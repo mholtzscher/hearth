@@ -1,0 +1,152 @@
+namespace ecowitt
+
+priv const MIN_RETRY_MS: u64 = 250
+priv const POLL_MS: u64 = 150
+
+priv fn retry_limit(previous: u64, established: bool) -> u64 {
+    if established { return MIN_RETRY_MS }
+    std.num.min(previous * 2, 5000)
+}
+
+priv fn jitter(limit: u64) -> u64 needs { std.sys.Random } {
+    let bytes = std.sys.Random.bytes(2) ?? { return limit }
+    let sample = bytes[0].to_u64() * 256 + bytes[1].to_u64()
+    limit / 2 + sample * (limit / 2 + 1) / 65536
+}
+
+priv fn pause(mut session: hearth.Session, ms: u64)
+needs { hearth.Native, std.sys.Clock, std.sys.Random } fails { hearth.Error } {
+    let until = std.sys.Clock.now() + ms * 1_000_000
+    loop {
+        session.tick()?
+        let left = until.saturating_sub(std.sys.Clock.now())
+        if left == 0 { return }
+        std.sys.Clock.sleep(std.time.nanos(std.num.min(left, POLL_MS * 1_000_000)))
+    }
+}
+
+priv fn poll_ms(now: u64, due: u64) -> u64 {
+    let left = std.num.min(due.saturating_sub(now), POLL_MS * 1_000_000)
+    (left + 999_999) / 1_000_000
+}
+
+// Check loss before silence. This guard also runs between ACK attempts, so
+// it must never start another availability batch.
+priv fn current(mut session: hearth.Session, p: companion.Program, mut station: Station, handle: mqtt.Handle)
+-> bool needs { hearth.Native, telemetry.Native, mqtt.Subscriber, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+fails { hearth.Error } {
+    if mqtt.Subscriber.sealed(handle) {
+        offline(mut session, mut station)?
+        return false
+    }
+    if std.sys.Clock.now() >= station.silence {
+        if invalidate(mut station, .Silent) {
+            telemetry.event(p.log, .Warn, "adapter.unhealthy", "station_silent")
+            session.set_health(.Unhealthy { reason: "adapter.hearth-adapter-ecowitt.station_silent" })?
+        }
+        return false
+    }
+    station.condition == .Healthy && station.subscribed
+}
+
+priv fn service_station(mut session: hearth.Session, p: companion.Program, mut station: Station, handle: mqtt.Handle)
+needs { hearth.Native, telemetry.Native, mqtt.Subscriber, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+fails { hearth.Error } {
+    if !current(mut session, p, mut station, handle)? { return }
+    let now = std.sys.Clock.now()
+    if now >= deadline(station) {
+        let batch = stale(mut station, now, std.sys.Clock.wall())
+        availability(mut session, p, mut station, handle, batch)?
+    }
+}
+
+priv fn offline(mut session: hearth.Session, mut station: Station)
+needs { hearth.Native, std.sys.Clock, std.sys.Random } fails { hearth.Error } {
+    if invalidate(mut station, .Offline) {
+        session.set_health(.Unhealthy { reason: "hearth.external_system_unavailable" })?
+    }
+}
+
+// The subscriber seals admission and exposes buffered deliveries before the
+// terminal event. A timed-out handshake must also drain while ticking the SDK.
+priv fn generation(mut session: hearth.Session, p: companion.Program, cfg: Config,
+    mut station: Station, mut handle: mqtt.Handle, id: str) -> bool
+needs { hearth.Native, telemetry.Native, mqtt.Subscriber, Identity, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+fails { hearth.Error } {
+    begin_generation(mut station)
+    let establish_by = std.sys.Clock.now() + 10_000_000_000
+    mqtt.Subscriber.open(mut handle, cfg.host, cfg.port.to_u64(), id, cfg.topic) catch {
+        mqtt.OpenError.Unavailable => {
+            telemetry.event(p.log, .Warn, "adapter.upstream_unavailable", "upstream_connection_failed")
+            return false
+        },
+        mqtt.OpenError.InvalidConfig | mqtt.OpenError.AlreadyOpen => fail .InvalidConfig,
+    }
+    let established = false
+    let draining = false
+    loop {
+        session.tick()?
+        let now = std.sys.Clock.now()
+        if !established && !draining && now >= establish_by {
+            mqtt.Subscriber.stop(mut handle)
+            draining = true
+            offline(mut session, mut station)?
+        }
+        let due = if established || draining { deadline(station) } else { establish_by }
+        let event = mqtt.Subscriber.poll(mut handle, poll_ms(now, due))
+        service_station(mut session, p, mut station, handle)?
+        match event {
+            .Idle => (),
+            .Ready => {
+                let subscribed = std.sys.Clock.now()
+                if subscribed < establish_by && !draining && !mqtt.Subscriber.sealed(handle) {
+                    established = true
+                    ready(mut station, subscribed)
+                    telemetry.event(p.log, .Info, "adapter.mqtt_subscribed")
+                }
+            },
+            .Delivery { message } => deliver(mut session, p, mut station, message, cfg.passkey, handle)?,
+            .Oversized { retained } => {
+                let code = if retained { "retained_report" } else { "report_too_large" }
+                telemetry.event(p.log, .Warn, "adapter.report_ignored", code)
+            },
+            .Overflow => {
+                telemetry.event(p.log, .Warn, "adapter.upstream_unavailable", "relay_overflow")
+                return established
+            },
+            .Disconnected | .Rejected | .Stopped => {
+                telemetry.event(p.log, .Warn, "adapter.upstream_unavailable", "upstream_connection_failed")
+                return established
+            },
+        }
+    }
+}
+
+priv fn connections(mut session: hearth.Session, p: companion.Program, cfg: Config, mut station: Station)
+needs { hearth.Native, telemetry.Native, mqtt.Subscriber, Identity, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+fails { hearth.Error } {
+    let id = client_id(p.options.adapter_id)
+    let limit = MIN_RETRY_MS
+    while true {
+        let handle = mqtt.Handle.new()
+        let result = try generation(mut session, p, cfg, mut station, mut handle, id)
+        mqtt.Subscriber.close(move handle)
+        let established = result?
+        offline(mut session, mut station)?
+        if established { limit = MIN_RETRY_MS }
+        pause(mut session, jitter(limit))?
+        limit = retry_limit(limit, established)
+    }
+}
+
+priv fn run(mut session: hearth.Session, p: companion.Program, cfg: Config) -> u8
+needs { hearth.Native, telemetry.Native, mqtt.Subscriber, Identity, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let plan = register(mut session, p, cfg) catch {
+        e => { return companion.session_exit(p, "register", e) },
+    }
+    let station = new_station(move plan, cfg.upload_interval_seconds)
+    connections(mut session, p, cfg, mut station) catch {
+        e => { return companion.session_exit(p, "runtime", e) },
+    }
+    0
+}

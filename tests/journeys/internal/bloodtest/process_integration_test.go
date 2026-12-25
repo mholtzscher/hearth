@@ -3,6 +3,7 @@
 package bloodtest_test
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"os"
@@ -49,26 +50,39 @@ func TestProcessStop(t *testing.T) {
 	binary := filepath.Join(dir, "adapter")
 	const script = `#!/bin/sh
 trap 'echo stopped; exit 0' TERM
-: > "$0.ready"
+echo "ready $WHATSAPP_AGENT_TOKEN" >&2
 while :; do /bin/sleep 0.05; done
 `
 	if err = os.WriteFile(binary, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	proc := bloodtest.Start(t, binary, p, "{}", nil)
-	deadline := time.After(3 * time.Second)
-	for {
-		if _, err = os.Stat(binary + ".ready"); err == nil {
-			break
-		}
-		select {
-		case <-deadline:
-			t.Fatal("waiting for adapter readiness")
-		case <-time.After(10 * time.Millisecond):
-		}
+	proc := bloodtest.Start(t, binary, p, "{}", map[string]string{"WHATSAPP_AGENT_TOKEN": "synthetic"})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if !proc.WaitForOutput(ctx, func(output string) bool { return output == "ready [redacted]\n" }) {
+		t.Fatal("waiting for redacted adapter readiness")
 	}
 	proc.Stop(t)
-	if output, exitErr := proc.Wait(t); output != "stopped\n" || exitErr != nil {
+	if output, exitErr := proc.Wait(t); output != "ready [redacted]\nstopped\n" || exitErr != nil {
 		t.Fatalf("shutdown: %q, %v", output, exitErr)
+	}
+}
+
+func TestBrokerProcessIsolatesEnvironment(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "adapter")
+	const script = `#!/bin/sh
+[ "$1" = --config ] && [ -z "${HTTPS_PROXY+x}${SSL_CERT_FILE+x}${WHATSAPP_AGENT_TOKEN+x}" ] || exit 2
+read -r config < "$2"
+echo "$config"
+`
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HEARTH_BLOOD_ECOWITT", binary)
+	t.Setenv("WHATSAPP_AGENT_TOKEN", "synthetic")
+	path := bloodtest.Binary(t, "HEARTH_BLOOD_ECOWITT")
+	proc := bloodtest.StartBrokerOnly(t, path, "broker\n")
+	if output, err := proc.Wait(t); err != nil || output != "broker\n" {
+		t.Fatalf("broker-only launch: %v, output %q", err, output)
 	}
 }

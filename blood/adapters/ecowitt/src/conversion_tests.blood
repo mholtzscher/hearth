@@ -1,0 +1,44 @@
+namespace ecowitt
+
+test "temperature rounds exact signed halves before checking limits" {
+    let q = catalog()[0].quantity
+    assert state_json(q, "32.0009") == .Some("1")
+    assert state_json(q, "31.9991") == .Some("-1")
+    assert state_json(q, "32.0008999999999999999") == .Some("0")
+    assert state_json(q, "31.9991000000000000001") == .Some("0")
+    assert state_json(q, "-40") == .Some("-40000")
+    assert state_json(q, "-459.6708999999999999999") == .Some("-273150")
+    assert state_json(q, "-459.6709").is_none()
+    assert state_json(q, "1832.0008999999999999999") == .Some("1000000")
+    assert state_json(q, "1832.0009").is_none()
+}
+
+test "plain decimals require digits and reject trailing data" {
+    let q = catalog()[1].quantity
+    let invalid: Vec<str> = ["", "-", "+", ".1", "1.", "1.0.", "1e2", "NaN", "Inf", "0x10", " 1", "1 ", "1/2", "３", "--0"]
+    for raw in invalid { assert state_json(q, raw).is_none() }
+    assert state_json(q, "-0.00") == .Some("0")
+    assert state_json(q, "+007.50") == .Some("7.5")
+}
+
+test "exact decimal comparisons precede binary rounding even for scaled quantities" {
+    let c = catalog()
+    assert state_json(c[1].quantity, "100") == .Some("100")
+    assert state_json(c[1].quantity, "100.0000000000000000001").is_none()
+    assert state_json(c[6].quantity, "360.0000000000000000001").is_none()
+    assert state_json(c[2].quantity, "59.05996614283194115").is_some()
+    assert state_json(c[2].quantity, "59.05996614283194116").is_none()
+    assert state_json(c[7].quantity, "447.38725841088045812").is_some()
+    assert state_json(c[7].quantity, "447.38725841088045813").is_none()
+    assert state_json(c[12].quantity, "393.7007874015748").is_some()
+    assert state_json(c[12].quantity, "393.70078740157482").is_none()
+    assert state_json(c[13].quantity, "393700.7874015748").is_some()
+    assert state_json(c[13].quantity, "393700.78740157481").is_none()
+    let zeros = ""
+    for i in 0..2000 { zeros.push("00000") }
+    assert state_json(c[1].quantity, "100.${zeros}1").is_none()
+    assert state_json(c[1].quantity, "0.${zeros}1").is_some()
+    assert state_json(c[1].quantity, "-0.${zeros}1").is_none()
+    assert state_json(c[1].quantity, "${zeros}1.25${zeros}1") == .Some("1.25")
+    assert state_json(c[0].quantity, "9999999999999999999999999").is_none()
+}

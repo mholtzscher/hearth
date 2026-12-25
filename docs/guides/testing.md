@@ -162,11 +162,19 @@ docker build -f blood/Dockerfile --target verify .
 
 The Dockerfile pins Blood 0.0.22. The `standalone` stage copies only
 `blood/sdk` and runs native tests, checks, and lint without network access.
-The `verify` stage builds both release binaries and checks the full Blood
+The `verify` stage builds all three release binaries and checks the full Blood
 workspace, including native tests and lockfile integrity.
 
-The mise task also runs the Go `TestBlood` journeys in each read-only runtime
-image with external networking disabled. Skipped tests fail verification.
+The mise task also runs the Go `TestBlood` journeys in the read-only WhatsApp,
+AccuWeather, and Ecowitt runtime images with external networking disabled.
+Skipped tests fail verification.
+
+The Ecowitt journey uses real Core services and a Mosquitto broker pinned to
+`eclipse-mosquitto:2.1.2-alpine`. The broker and test process share the
+loopback interface of a container started with `--network none`. The journey
+publishes a [sanitized gateway report](../../adapters/ecowitt/provider/testdata/gw2000-ws90-report.txt)
+over MQTT. It requires no live station.
+
 Synthetic responses cannot establish live provider compatibility. Only an
 operator should run the [WhatsApp send](whatsapp.md#operator-only-live-smoke-check)
 or [AccuWeather poll](accuweather.md#operator-only-live-check).

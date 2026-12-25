@@ -1,0 +1,144 @@
+namespace ecowitt
+
+priv fn test_station() -> Station {
+    let plan = (try routes(reversed_bindings())).ok() ?? []
+    new_station(move plan, 8)
+}
+
+priv fn upload(body: str, ns: u64) -> mqtt.Message {
+    mqtt.Message {
+        payload: std.bytes.of_str(body), retained: false, received_ns: ns,
+        received_at: std.time.Timestamp { ns: 1789223404000000000 },
+    }
+}
+
+test "retained, rejected and consecutive duplicate messages cannot postpone silence" {
+    provide { Identity } {
+        let station = test_station()
+        ready(mut station, 10)
+        assert station.condition == .Unknown && deadline(station) == 24_000_000_010
+        let key = "0123456789abcdef0123456789abcdef"
+        let message = upload("${sample_body()}&tempinf=68", 20)
+        message.retained = true
+        assert (try accept(mut station, message, key)).is_err()
+        message.retained = false
+        assert (try accept(mut station, message, "1123456789abcdef0123456789abcdef")).is_err()
+        let first = accept(mut station, message, key) ?? { assert false; return }
+        let batch = refresh(mut station, first.measurements, message.received_ns, message.received_at)
+        assert batch.len() == 1
+        assert (try accept(mut station, upload("bad", 30), key)).is_err()
+        assert (try accept(mut station, message, key)).is_err()
+        assert deadline(station) == 24_000_000_020
+        assert stale(mut station, deadline(station), message.received_at).is_empty()
+        assert invalidate(mut station, .Silent)
+        assert (try accept(mut station, message, key)).is_err()
+        assert invalidate(mut station, .Offline)
+        assert !invalidate(mut station, .Offline)
+        begin_generation(mut station)
+        ready(mut station, 50_000_000_000)
+        assert station.condition == .Offline
+        assert (try accept(mut station, message, key)).is_ok()
+    }
+}
+
+test "partial reports refresh valid siblings; unknown and missing fields expire once in catalog order" {
+    provide { Identity } {
+        let station = test_station()
+        ready(mut station, 0)
+        let key = "0123456789abcdef0123456789abcdef"
+        let a = upload("${sample_body()}&tempinf=68&humidity=50", 10)
+        let b = upload("${sample_body()}&tempinf=68&humidity=bad", 20)
+        let first = accept(mut station, a, key) ?? { assert false; return }
+        let initial = refresh(mut station, first.measurements, a.received_ns, a.received_at)
+        assert initial.len() == 2 && initial[0].status is .Available
+        let partial = accept(mut station, b, key) ?? { assert false; return }
+        assert partial.measurements.len() == 1 && partial.invalid == 1
+        assert refresh(mut station, partial.measurements, b.received_ns, b.received_at).is_empty()
+        let due = deadline(station)
+        assert due == 24_000_000_010
+        assert stale(mut station, due - 1, b.received_at).is_empty()
+        let expired = stale(mut station, due, b.received_at)
+        assert expired.len() == 18
+        assert expired[0].entity_id == "canonical-indoor-humidity"
+        assert expired[4].entity_id == "canonical-outdoor-humidity"
+        assert stale(mut station, due, b.received_at).is_empty()
+        assert deadline(station) == 24_000_000_020
+        let again = accept(mut station, a, key) ?? { assert false; return }
+        assert refresh(mut station, again.measurements, due + 1, a.received_at).len() == 1
+        assert invalidate(mut station, .Silent)
+        assert deadline(station) == std.u64.MAX
+        assert refresh(mut station, partial.measurements, due * 3, b.received_at).len() == 1
+        assert stale(mut station, due * 3, b.received_at).len() == 18
+    }
+}
+
+test "polling respects deadlines and reconnect delays saturate until SUBACK" {
+    assert poll_ms(42, 42) == 0
+    assert poll_ms(42, 43) == 1
+    assert poll_ms(42, std.u64.MAX) == 150
+    let limit = MIN_RETRY_MS
+    provide { std.sys.Random.Fixed } {
+        let limits: Vec<u64> = [500, 1000, 2000, 4000, 5000, 5000]
+        for expected in limits {
+            let wait = jitter(limit)
+            assert wait >= limit / 2 && wait <= limit
+            limit = retry_limit(limit, false)
+            assert limit == expected
+        }
+    }
+    assert retry_limit(limit, true) == 250
+}
+
+test "a queued receipt before silence cannot restore health even if younger than the window" {
+    let station = test_station()
+    ready(mut station, 10)
+    let due = deadline(station)
+    assert invalidate(mut station, .Silent)
+    assert !live(station, due - 1, due + 1)
+    assert live(station, due, due + 1)
+    assert !live(station, due, due + station.window)
+}
+
+test "loss during recovery revokes announcements but queued reports still project in order" {
+    provide { Identity } {
+        let station = test_station()
+        let key = "0123456789abcdef0123456789abcdef"
+        assert invalidate(mut station, .Offline)
+        begin_generation(mut station)
+        assert !live(station, 10, 11)
+        ready(mut station, 10)
+        assert live(station, 11, 12)
+        let first = upload("${sample_body()}&humidity=50&tempinf=68", 11)
+        let recovery = accept(mut station, first, key) ?? { assert false; return }
+        assert refresh(mut station, recovery.measurements, 11, first.received_at).len() == 2
+        let due = deadline(station)
+        assert invalidate(mut station, .Offline)
+        assert !live(station, 12, 13)
+        assert deadline(station) == std.u64.MAX
+        assert stale(mut station, due, first.received_at).is_empty()
+        assert (try accept(mut station, first, key)).is_err()
+        for value in ["51", "52"] {
+            let queued = upload("${sample_body()}&humidity=$value&tempinf=68", 12)
+            let result = accept(mut station, queued, key) ?? { assert false; return }
+            assert result.measurements.len() == 2
+            assert result.measurements[0].index == 0
+            assert result.measurements[1].observation.value_json == value
+            assert !live(station, queued.received_ns, 13)
+            assert station.condition == .Offline
+        }
+        begin_generation(mut station)
+        ready(mut station, 14)
+        assert station.condition == .Offline
+        assert live(station, 15, 16)
+        assert refresh(mut station, recovery.measurements, 15, first.received_at).len() == 2
+    }
+}
+
+test "loss clears a new subscription even when Core already knows offline" {
+    let station = test_station()
+    assert invalidate(mut station, .Offline)
+    ready(mut station, 1)
+    assert !invalidate(mut station, .Offline)
+    assert !live(station, 2, 3)
+    assert deadline(station) == std.u64.MAX
+}

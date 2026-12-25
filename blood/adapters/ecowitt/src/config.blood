@@ -1,0 +1,80 @@
+namespace ecowitt
+
+pub fn allowed_keys() -> Vec<str> {
+    ["mqtt.url", "mqtt.topic", "station.gateway_name", "station.outdoor_array_name",
+     "station.passkey_file", "station.upload_interval_seconds"]
+}
+
+pub fn overrides() -> settings.Overrides {
+    settings.Overrides { keys: allowed_keys(), require_nats: true }
+}
+
+/// Contains station identifiers and credentials. Never log this value.
+pub struct Config {
+    pub host: str
+    pub port: u16
+    pub topic: str
+    pub gateway_name: str
+    pub outdoor_array_name: str
+    pub upload_interval_seconds: u64
+    pub passkey: str
+}
+
+@derive(Copy, Eq)
+pub enum ConfigError { Adapter, Nats, Broker, Topic, StationName, Interval, Passkey }
+
+priv fn broker(value: str) -> (str, u16) fails { ConfigError } {
+    if !(value.starts_with("tcp://") || value.starts_with("mqtt://")) || value.contains("@") {
+        fail .Broker
+    }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b <= 32 || b >= 127 { fail .Broker }
+    }
+    let url = std.url.parse(value) ?? fail .Broker
+    let .Some(port) = url.port else { fail .Broker }
+    if port == 0 || url.host.is_empty() || !url.path.is_empty() ||
+        url.query.is_some() || url.fragment.is_some() { fail .Broker }
+    if url.host.starts_with("[") { return (url.host[1..url.host.len() - 1].clone(), port) }
+    for i in 0..url.host.len() {
+        let b = url.host.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != 45 && b != 46 && b != 95 { fail .Broker }
+    }
+    (url.host.clone(), port)
+}
+
+priv fn station_name(fields: settings.Fields, key: str) -> str fails { ConfigError } {
+    let name = settings.trim_space(fields.text(key) ?? "")
+    let count: u64 = 0
+    for _ in name.chars() { count += 1 }
+    if count == 0 || count > 128 { fail .StationName }
+    name
+}
+
+priv fn load_passkey(fields: settings.Fields) -> str needs { settings.File, std.sys.Env } fails { ConfigError } {
+    let path = settings.trim_space(fields.text("station.passkey_file") ?? "")
+    if path.is_empty() { fail .Passkey }
+    let value = settings.secret(path, "") ?? fail .Passkey
+    if value.len() != 32 || value == "00000000000000000000000000000000" { fail .Passkey }
+    for i in 0..value.len() {
+        if !std.text.is_ascii_hexdigit(value.byte(i)) { fail .Passkey }
+    }
+    std.text.ascii_lower_str(value)
+}
+
+pub fn config(options: settings.Options) -> Config needs { settings.File, std.sys.Env } fails { ConfigError } {
+    if !settings.slug(options.adapter_id) { fail .Adapter }
+    if !settings.valid_nats_url(options.nats_url) { fail .Nats }
+    let (host, port) = broker(options.fields.text("mqtt.url") ?? "")?
+    let topic = options.fields.text("mqtt.topic") ?? ""
+    let parts = topic.split("/")
+    if parts.len() != 2 || !settings.slug(parts[0]) || !settings.slug(parts[1]) { fail .Topic }
+    let gateway_name = station_name(options.fields, "station.gateway_name")?
+    let outdoor_array_name = station_name(options.fields, "station.outdoor_array_name")?
+    let interval = options.fields.integer("station.upload_interval_seconds") ?? fail .Interval
+    if interval < 8 || interval > 600 { fail .Interval }
+    Config {
+        host, port, topic, gateway_name, outdoor_array_name,
+        upload_interval_seconds: interval, passkey: load_passkey(options.fields)?,
+    }
+}

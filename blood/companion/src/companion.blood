@@ -7,9 +7,9 @@ pub struct Program {
 }
 
 /// Defer shutdown on success. Validate credentials before connecting.
-pub fn boot(adapter: str, keys: Vec<str>) -> Result<Program, u8>
+pub fn boot(adapter: str, keys: Vec<str>, overrides: settings.Overrides = settings.Overrides {}) -> Result<Program, u8>
 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random, settings.File, telemetry.Native } {
-    command(std.os.args(), adapter, keys)
+    command(std.os.args(), adapter, keys, overrides)
 }
 
 priv fn display(text: str) -> Result<Program, u8> needs { std.sys.Stdio } {
@@ -17,15 +17,15 @@ priv fn display(text: str) -> Result<Program, u8> needs { std.sys.Stdio } {
     .Err(0)
 }
 
-priv fn command(args: Vec<str>, adapter: str, keys: Vec<str>) -> Result<Program, u8>
+priv fn command(args: Vec<str>, adapter: str, keys: Vec<str>, overrides: settings.Overrides = settings.Overrides {}) -> Result<Program, u8>
 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random, settings.File, telemetry.Native } {
     let software = "hearth-adapter-$adapter"
-    let parsed: Option<settings.Command> = try settings.parse(args, adapter)
+    let parsed: Option<settings.Command> = try settings.parse(args, adapter, overrides)
     let config = telemetry.Config { app: software.clone(), version: settings.version() }
     let run: Option<settings.Flags> = .None
     if parsed is .Some(action) {
         match action {
-            .Help => { return display(settings.usage(adapter)) },
+            .Help => { return display(settings.usage(adapter, overrides)) },
             .Version => { return display("${settings.version()}\n") },
             .Run { flags } => {
                 config.level = flags.log_level.clone()

@@ -1,0 +1,173 @@
+namespace ecowitt
+
+priv fn options(args: Vec<str>) -> settings.Options needs { std.sys.Env, settings.File } fails { settings.Error } {
+    let cmd = settings.parse(args, "ecowitt", overrides())?
+    let .Run { flags } = cmd else { fail .InvalidFlag }
+    settings.resolve(flags, allowed_keys())?
+}
+
+test "explicit flags override provider environment and strict YAML before validation" {
+    provide { std.sys.Host, settings.File } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("config")?
+        let key = dir.join("key")?
+        std.sys.write_text(key, " 0123456789ABCDEF0123456789ABCDEF\r\n")?
+        std.sys.write_text(path, "adapter_id: eco\nmqtt: {url: tcp://old:1, topic: a/b}\nstation: {gateway_name: old, outdoor_array_name: old, upload_interval_seconds: 16}\n")?
+        let env = std.sys.EnvMap.from([
+            ("HEARTH_ADAPTER_ECOWITT_CONFIG", path),
+            ("HEARTH_ADAPTER_ECOWITT_MQTT_URL", "mqtt://broker:1883"),
+            ("HEARTH_ADAPTER_ECOWITT_MQTT_TOPIC", "env/station"),
+            ("HEARTH_ADAPTER_ECOWITT_STATION_GATEWAY_NAME", " Gateway "),
+            ("HEARTH_ADAPTER_ECOWITT_STATION_OUTDOOR_ARRAY_NAME", " Array "),
+            ("HEARTH_ADAPTER_ECOWITT_STATION_PASSKEY_FILE", key),
+            ("HEARTH_ADAPTER_ECOWITT_STATION_UPLOAD_INTERVAL_SECONDS", "invalid")
+        ])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let missing: Result<settings.Options, settings.Error> = try options([])
+            assert missing.err() == .Some(.InvalidNats)
+            let bad: Result<Config, ConfigError> = try config(options(["--nats-url=nats://local"])?)
+            assert bad.err() == .Some(.Interval)
+            let cfg = config(options(["--nats-url=nats://local", "--mqtt-topic=flag/1_a-b",
+                "--station-upload-interval-seconds", "600"])?)?
+            assert cfg.host == "broker" && cfg.port == 1883 && cfg.topic == "flag/1_a-b"
+            assert cfg.gateway_name == "Gateway" && cfg.outdoor_array_name == "Array"
+            assert cfg.upload_interval_seconds == 600
+            assert cfg.passkey == "0123456789abcdef0123456789abcdef"
+        }
+    }
+}
+
+test "YAML and explicit cadence overrides use Go integer bases" {
+    provide { std.sys.Host, settings.File } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("config")?
+        let key = dir.join("key")?
+        std.sys.write_text(key, "00000000000000000000000000000001")?
+        provide { std.sys.Env.Empty } {
+            let cases: Vec<(str, u64)> = [("010", 8), ("0x10", 16), ("0o10", 8), ("0b1000", 8),
+                                          ("+16", 16), ("1_6", 16), ("+0X_2_58", 600), ("0_10", 8)]
+            let yaml_cases = cases.clone()
+            yaml_cases.push(("08", 8))
+            yaml_cases.push(("09", 9))
+            yaml_cases.push(("018", 18))
+            for (value, expected) in yaml_cases {
+                std.sys.write_text(path, "adapter_id: eco\nnats_url: nats://local\nmqtt: {url: tcp://broker:1883, topic: a/b}\nstation: {gateway_name: g, outdoor_array_name: o, passkey_file: '$key', upload_interval_seconds: $value}\n")?
+                let yaml = config(options(["--config", path.clone()])?)?
+                assert yaml.upload_interval_seconds == expected
+            }
+            for (value, expected) in cases {
+                let cli = config(options(["--config", path.clone(), "--station-upload-interval-seconds=$value"])?)?
+                assert cli.upload_interval_seconds == expected
+            }
+            for value in ["08", "09", "018"] {
+                let flags = options(["--config", path.clone(), "--station-upload-interval-seconds=$value"])?
+                let cli: Result<Config, ConfigError> = try config(flags)
+                assert cli.err() == .Some(.Interval)
+                let invalid = std.sys.EnvMap.from([("HEARTH_ADAPTER_ECOWITT_STATION_UPLOAD_INTERVAL_SECONDS", value.clone())])?
+                provide { std.sys.Env.Fixed(move invalid) } {
+                    let result: Result<Config, ConfigError> = try config(options(["--config", path.clone()])?)
+                    assert result.err() == .Some(.Interval)
+                }
+            }
+            let env = std.sys.EnvMap.from([("HEARTH_ADAPTER_ECOWITT_STATION_UPLOAD_INTERVAL_SECONDS", "020")])?
+            provide { std.sys.Env.Fixed(move env) } {
+                let cfg = config(options(["--config", path.clone()])?)?
+                assert cfg.upload_interval_seconds == 16
+            }
+            std.sys.write_text(key, "00000000000000000000000000000000\n")?
+            let zero: Result<Config, ConfigError> = try config(options(["--config", path.clone()])?)
+            assert zero.err() == .Some(.Passkey)
+        }
+    }
+}
+
+test "only opted-in flags are advertised and accepted" {
+    provide { std.sys.Env.Empty } {
+        let help = settings.usage("ecowitt", overrides())
+        assert !help.contains("nats://127.0.0.1")
+        assert help.contains("\n\nProvider flags override these YAML fields:\n")
+        assert help.contains("  --mqtt-url VALUE                          mqtt.url\n")
+        assert help.contains("  --station-upload-interval-seconds VALUE   station.upload_interval_seconds\n")
+        assert settings.usage("other").ends_with("Show version\n")
+        for flag in ["--mqtt-url", "--mqtt-topic", "--station-gateway-name", "--station-outdoor-array-name",
+                     "--station-passkey-file", "--station-upload-interval-seconds"] {
+            assert help.contains(flag)
+            assert settings.parse([flag.clone(), "value"], "ecowitt", overrides())? is .Run { .. }
+            let other: Option<settings.Command> = try settings.parse([flag.clone(), "value"], "other")
+            assert other.is_none()
+        }
+        let secret: Option<settings.Command> = try settings.parse(["--station-passkey=value"], "ecowitt", overrides())
+        assert secret.is_none()
+    }
+}
+
+test "only plain MQTT authorities with explicit ports are allowed" {
+    let (host, port) = broker("tcp://[::1]:65535")?
+    assert host == "::1" && port == 65535
+    for url in ["MQTT://a:1", "tls://a:1", "tcp://a", "tcp://:1", "tcp://a:0", "tcp://a:65536",
+                "tcp://user@a:1", "tcp://@a:1", "tcp://a:1/", "tcp://a:1?", "tcp://a:1#", "tcp://a b:1"] {
+        let result: Option<(str, u16)> = try broker(url)
+        assert result.is_none()
+    }
+}
+
+test "invalid station fields fail before reading credentials" {
+    provide { std.sys.Env.Empty, settings.File } {
+        let args: Vec<str> = ["--adapter-id=eco", "--nats-url=nats://local", "--mqtt-url=tcp://localhost:1883",
+                    "--mqtt-topic=a/b", "--station-gateway-name=g", "--station-outdoor-array-name=o",
+                    "--station-upload-interval-seconds=8"]
+        for topic in ["a", "a/b/c", "a/", "/b", "a/+", "a/#", "a/B", "a/-b", "a/b.c"] {
+            let flags = args.clone()
+            flags.push("--mqtt-topic=$topic")
+            let invalid: Result<Config, ConfigError> = try config(options(flags)?)
+            assert invalid.err() == .Some(.Topic)
+        }
+        for n in ["7", "601", "0x259", "0b111", "1__6", "_16", "16_", "0x+10", "++16", "16.0", "1e2", "-8", "18446744073709551616"] {
+            let flags = args.clone()
+            flags.push("--station-upload-interval-seconds=$n")
+            let invalid: Result<Config, ConfigError> = try config(options(flags)?)
+            assert invalid.err() == .Some(.Interval)
+        }
+        let long = ""
+        for _ in 0..128 { long.push("🌙") }
+        args.push("--station-gateway-name=$long")
+        let missing: Result<Config, ConfigError> = try config(options(args)?)
+        assert missing.err() == .Some(.Passkey)
+        for name in ["　", "${long}a"] {
+            args.push("--station-outdoor-array-name=$name")
+            let invalid: Result<Config, ConfigError> = try config(options(args)?)
+            assert invalid.err() == .Some(.StationName)
+        }
+    }
+}
+
+test "PASSKEY requires a regular file containing exactly one hexadecimal value" {
+    provide { std.sys.Host, settings.File } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let key = dir.join("key")?
+        for path in ["", key.clone(), dir.path()] {
+            let fields = settings.parse_yaml("station: {passkey_file: '$path'}", allowed_keys())?
+            let invalid: Option<str> = try load_passkey(fields)
+            assert invalid.is_none()
+        }
+        for text in ["", "abc", "00000000000000000000000000000000", "0123456789abcdef0123456789abcdeg", "0123456789abcdef\n0123456789abcdef"] {
+            std.sys.write_text(key, text)?
+            let fields = settings.parse_yaml("station: {passkey_file: '$key'}", allowed_keys())?
+            let invalid: Option<str> = try load_passkey(fields)
+            assert invalid.is_none()
+        }
+    }
+}
+
+test "YAML cadence is an unquoted integer and inline secrets are unknown keys" {
+    for value in ["'16'", "'010'", "'08'", "0o08", "16.0", "1e2", "null"] {
+        let fields = settings.parse_yaml("station: {upload_interval_seconds: $value}", allowed_keys())?
+        let n: Option<u64> = try fields.integer("station.upload_interval_seconds")
+        assert n.is_none()
+    }
+    let unknown: Option<settings.Fields> = try settings.parse_yaml("station: {passkey: forbidden}", allowed_keys())
+    assert unknown.is_none()
+}

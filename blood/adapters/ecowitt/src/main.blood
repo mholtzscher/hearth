@@ -1,0 +1,32 @@
+namespace ecowitt
+
+priv fn launch(p: companion.Program) -> u8
+needs { hearth.Native, telemetry.Native, settings.File, mqtt.Subscriber, Identity, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let cfg = config(p.options) catch {
+        ConfigError.Passkey => return companion.failed(p, "config", "passkey_unavailable"),
+        ConfigError.Adapter | ConfigError.Nats | ConfigError.Broker | ConfigError.Topic |
+        ConfigError.StationName | ConfigError.Interval => return companion.failed(p, "config", "config_invalid"),
+    }
+    telemetry.event(p.log, .Info, "process.config_loaded")
+    let session = companion.connect(p) catch {
+        e => { return companion.session_exit(p, "claim", e) },
+    }
+    let status = run(mut session, p, cfg)
+    let closed = companion.close(p, move session)
+    if status != 0 { return status }
+    closed
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, hearth.Native, settings.File, telemetry.Native, mqtt.Live, Identity } {
+        match companion.boot("ecowitt", allowed_keys(), overrides()) {
+            .Err(status) => status,
+            .Ok(p) => {
+                defer { companion.shutdown(p) }
+                let status = launch(p)
+                if status == 0 { telemetry.event(p.log, .Info, "process.stopped") }
+                status
+            },
+        }
+    }
+}

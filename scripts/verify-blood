@@ -16,7 +16,17 @@ esac
 
 mkdir -p "$root/.data"
 tmp=$(mktemp -d "$root/.data/blood-verify.XXXXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+broker=
+cleanup() {
+  rm -rf "$tmp"
+  if [[ -n $broker ]]; then
+    docker rm -fv "$broker" >/dev/null
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 build() {
   docker build --platform "linux/$arch" -f blood/Dockerfile --target "$@" .
@@ -29,15 +39,31 @@ build verify
 if [[ $(uname -s) != Linux || $host != "$arch" ]]; then
   export CGO_ENABLED=0 CI=false
 fi
-GO_PACKAGES='./tests/journeys/whatsapp ./tests/journeys/accuweather' \
+GO_PACKAGES='./tests/journeys/whatsapp ./tests/journeys/accuweather ./tests/journeys/ecowitt' \
   GOOS=linux GOARCH="$arch" mise run --skip-deps test -- -tags=integration -c -o "$tmp/"
 
 verify() {
-  local app=$1 variable=$2
+  local app=$1 variable=$2 network=none
   shift 2
   build "$app" --load --iidfile "$tmp/$app.id"
+  if [[ $app == ecowitt ]]; then
+    # Share only the broker's isolated loopback interface.
+    broker=$(docker run -d --network none --read-only --user 1883:1883 \
+      --cap-drop ALL --security-opt no-new-privileges --entrypoint /usr/sbin/mosquitto \
+      eclipse-mosquitto:2.1.2-alpine@sha256:75d6662dee52c947dc9dd9c29f1d8d7ffef78ddaf38001caa09755681e8bbc98)
+    local deadline=$((SECONDS + 15))
+    until docker exec "$broker" timeout 2 mosquitto_pub -h 127.0.0.1 -t readiness -n -q 1; do
+      if (( SECONDS >= deadline )); then
+        echo "Isolated MQTT broker failed to become ready" >&2
+        docker logs "$broker" >&2
+        exit 1
+      fi
+      sleep 1
+    done
+    network="container:$broker"
+  fi
   # Allow four 1 GiB stream reservations plus headroom; tmpfs allocates on demand.
-  docker run --rm --platform "linux/$arch" --network none --read-only \
+  docker run --rm --platform "linux/$arch" --network "$network" --read-only \
     --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=8g --cap-drop ALL --security-opt no-new-privileges \
     --mount "type=bind,src=$tmp/$app.test,dst=/journey.test,readonly" \
     --entrypoint /journey.test \
@@ -52,6 +78,12 @@ verify() {
           complete = passed["TestBloodWhatsAppDeliveryAndRestart"] && passed["TestBloodWhatsAppGoRollback"]
         else if (app == "accuweather")
           complete = passed["TestBloodAccuWeatherRollback"]
+        else if (app == "ecowitt")
+          complete = passed["TestBloodEcowittRollback"] &&
+                     passed["TestBloodEcowittStationEvidence"] &&
+                     passed["TestBloodEcowittPendingObservations"] &&
+                     passed["TestBloodEcowittPendingRecovery"] &&
+                     passed["TestBloodEcowittRejectsConfigBeforeClaim"]
         if (!complete || skipped) {
           print "Expected " app " Blood tests to pass without skips" > "/dev/stderr"
           exit 1
@@ -62,3 +94,7 @@ verify() {
 verify whatsapp HEARTH_BLOOD_WHATSAPP
 verify accuweather HEARTH_BLOOD_ACCUWEATHER \
   --mount "type=bind,src=$root/configs/accuweather.example.yaml,dst=/configs/accuweather.example.yaml,readonly"
+report=/adapters/ecowitt/provider/testdata/gw2000-ws90-report.txt
+verify ecowitt HEARTH_BLOOD_ECOWITT \
+  -e HEARTH_BLOOD_MQTT_URL=tcp://127.0.0.1:1883 \
+  --mount "type=bind,src=$root$report,dst=$report,readonly"

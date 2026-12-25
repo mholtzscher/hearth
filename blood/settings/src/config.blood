@@ -14,17 +14,43 @@ pub enum Error {
 pub struct Fields {
     priv values: Map<str, str>
     priv plain: Set<str>
+    priv overrides: Map<str, str>
 }
 
 /// Dotted leaf paths. Missing or null yields None.
 pub fn Fields.text(fields: Fields, key: str) -> Option<str> {
+    if fields.overrides.lookup(key) is .Some(value) { return .Some(value) }
     fields.values.lookup(key)
+}
+
+/// Unquoted nonnegative integers with Go base prefixes and separators.
+pub fn Fields.integer(fields: Fields, key: str) -> u64 fails { Error } {
+    if !fields.plain.contains(key) && !fields.overrides.contains(key) { fail .InvalidYaml }
+    let text = fields.text(key) ?? fail .InvalidYaml
+    let start: u64 = if text.starts_with("+") { 1 } else { 0 }
+    let number = text[start..]
+    if number.is_empty() || !std.text.is_ascii_digit(number.byte(0)) ||
+        number.ends_with("_") || number.contains("__") { fail .InvalidYaml }
+    let base: u8 = if number.starts_with("0x") || number.starts_with("0X") { 16 }
+        else if number.starts_with("0o") || number.starts_with("0O") { 8 }
+        else if number.starts_with("0b") || number.starts_with("0B") { 2 }
+        else { 10 }
+    let offset: u64 = if base == 10 { 0 } else { 2 }
+    let digits = number[offset..].clone()
+    if digits.contains("+") { fail .InvalidYaml }
+    // yaml.v3 treats 08 and 09 as decimal. Base-zero flags and environment
+    // values require octal digits after a leading zero.
+    if base == 10 && number.starts_with("0") {
+        let decimal = !fields.overrides.contains(key) && (digits.contains("8") || digits.contains("9"))
+        if !decimal { base = 8 }
+    }
+    std.num.parse_u64_radix(digits.replace("_", ""), base) ?? fail .InvalidYaml
 }
 
 /// Plain numeric scalars only. Range checks belong to the adapter.
 pub fn Fields.number(fields: Fields, key: str) -> Option<f64> fails { Error } {
     let .Some(value) = fields.text(key) else { return .None }
-    if !fields.plain.contains(key) { fail .InvalidYaml }
+    if !fields.plain.contains(key) && !fields.overrides.contains(key) { fail .InvalidYaml }
     let n = std.num.parse_f64(value) ?? { fail .InvalidYaml }
     .Some(n)
 }
@@ -63,7 +89,7 @@ priv fn collect(doc: yaml.Doc, node: yaml.NodeId, prefix: str, allowed: Vec<str>
 /// Parse one mapping. List allowed leaf paths, e.g. ["label", "point.x"].
 pub fn parse_yaml(source: str, allowed: Vec<str>) -> Fields fails { Error } {
     let doc = yaml.Doc.parse_all_with(source, yaml.Options { allow_duplicate_keys: false }) ?? { fail .InvalidYaml }
-    let fields = Fields { values: Map.new(), plain: Set.new() }
+    let fields = Fields { values: Map.new(), plain: Set.new(), overrides: Map.new() }
     if doc.doc_count() == 0 { return fields }
     if doc.doc_count() != 1 { fail .InvalidYaml }
     let root = doc.doc_root(0) ?? { fail .InvalidYaml }
@@ -108,20 +134,45 @@ pub struct Flags {
     priv explicit: bool
     priv adapter_id: Option<str>
     priv nats_url: Option<str>
+    priv require_nats: bool
+    priv overrides: Map<str, str>
 }
 
-pub fn usage(adapter: str) -> str {
-    std.text.join([
+/// Only listed YAML leaves get matching flags and environment variables.
+pub struct Overrides {
+    pub keys: Vec<str> = []
+    pub require_nats: bool = false
+}
+
+priv fn flag_name(key: str) -> str {
+    key.replace(".", "-").replace("_", "-")
+}
+
+/// Show common options followed by any enabled provider flags and their YAML fields.
+pub fn usage(adapter: str, overrides: Overrides = Overrides {}) -> str {
+    let nats = if overrides.require_nats { "required" } else { "default: nats://127.0.0.1:4222" }
+    let text = std.text.join([
         "Usage: hearth-adapter-$adapter [options]",
         "  --config PATH       YAML file (default: configs/$adapter.yaml)",
         "  --adapter-id ID     Adapter slug (required via flag, environment or YAML)",
-        "  --nats-url URL      NATS endpoint (default: nats://127.0.0.1:4222)",
+        "  --nats-url URL      NATS endpoint ($nats)",
         "  --log-level LEVEL   debug, info, warn, error (default: info)",
         "  --log-format FORMAT text, json (default: text)",
         "  -h, --help          Show help",
         "  -v, --version       Show version",
         ""
     ], "\n")
+    if overrides.keys.is_empty() { return text }
+    text.push("\nProvider flags override these YAML fields:\n")
+    let width: u64 = 0
+    for key in overrides.keys { width = std.num.max(width, flag_name(key).len()) }
+    for key in overrides.keys {
+        let flag = flag_name(key)
+        text.push("  --$flag VALUE")
+        for _ in flag.len()..width { text.push(" ") }
+        text.push("   $key\n")
+    }
+    text
 }
 
 pub enum Command {
@@ -130,9 +181,10 @@ pub enum Command {
     Run { flags: Flags }
 }
 
-priv fn flag_values(args: Vec<str>, adapter: str) -> Map<str, str> needs { std.sys.Env } fails { Error } {
+priv fn flag_values(args: Vec<str>, adapter: str, overrides: Overrides) -> Map<str, str> needs { std.sys.Env } fails { Error } {
     let prefix = "HEARTH_ADAPTER_${std.text.ascii_upper_str(adapter)}_"
     let names: Vec<str> = ["config", "adapter-id", "nats-url", "log-level", "log-format"]
+    for key in overrides.keys { names.push(flag_name(key)) }
     let values: Map<str, str> = Map.new()
     for name in names {
         let suffix = std.text.ascii_upper_str(name.replace("-", "_"))
@@ -163,9 +215,9 @@ priv fn flag_values(args: Vec<str>, adapter: str) -> Map<str, str> needs { std.s
 }
 
 /// Parse std.os.args() and the lowercase adapter name before opening files.
-/// Display usage(adapter) for Help and version() for Version.
-pub fn parse(args: Vec<str>, adapter: str) -> Command needs { std.sys.Env } fails { Error } {
-    let values = flag_values(args, adapter)?
+/// Display usage(adapter, overrides) for Help and version() for Version.
+pub fn parse(args: Vec<str>, adapter: str, overrides: Overrides = Overrides {}) -> Command needs { std.sys.Env } fails { Error } {
+    let values = flag_values(args, adapter, overrides)?
     if values.lookup("action") is .Some(action) {
         if action == "--help" || action == "-h" { return .Help }
         return .Version
@@ -176,7 +228,12 @@ pub fn parse(args: Vec<str>, adapter: str) -> Command needs { std.sys.Env } fail
     if format == "" { format = "text" }
     if level != "info" && level != "debug" && level != "warn" && level != "error" { fail .InvalidLogging }
     if format != "text" && format != "json" { fail .InvalidLogging }
+    let extra: Map<str, str> = Map.new()
+    for key in overrides.keys {
+        if values.lookup(flag_name(key)) is .Some(value) { extra.insert(key.clone(), value.clone()) }
+    }
     .Run { flags: Flags {
+        overrides: move extra, require_nats: overrides.require_nats,
         log_level: level, log_format: format,
         path: values.lookup("config") ?? "configs/$adapter.yaml",
         explicit: values.contains("config"),
@@ -192,10 +249,14 @@ pub fn resolve(flags: Flags, keys: Vec<str>) -> Options needs { File } fails { E
     allowed.push("adapter_id")
     allowed.push("nats_url")
     let fields = parse_yaml(source, allowed)?
+    for key in flags.overrides.keys_view() {
+        if !keys.contains(key) { fail .InvalidFlag }
+    }
+    fields.overrides = flags.overrides.clone()
     let id = flags.adapter_id.clone() ?? (fields.text("adapter_id") ?? "")
     if !slug(id) { fail .InvalidAdapter }
     let url = flags.nats_url.clone() ?? (fields.text("nats_url") ?? "")
-    if url.is_empty() && flags.nats_url.is_none() { url = "nats://127.0.0.1:4222" }
+    if !flags.require_nats && url.is_empty() && flags.nats_url.is_none() { url = "nats://127.0.0.1:4222" }
     if !valid_nats_url(url) { fail .InvalidNats }
     Options {
         config_path: flags.path.clone(), adapter_id: id, nats_url: url,

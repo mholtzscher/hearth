@@ -1,0 +1,30 @@
+namespace ecowitt
+
+pub struct Measurement {
+    pub index: u64,
+    pub observation: hearth.Observation,
+}
+
+pub struct Projection {
+    pub measurements: Vec<Measurement>,
+    pub invalid: u64,
+}
+
+pub fn project(routes: [Route], fields: Map<str, str>, received: std.time.Timestamp,
+    source: Option<std.time.Timestamp>) -> Projection {
+    let measurements: Vec<Measurement> = []
+    let invalid: u64 = 0
+    for route in routes {
+        let .Some(raw) = fields.get_view(route.sensor.field) else { continue }
+        let .Some(value_json) = state_json(route.sensor.quantity, raw) else {
+            invalid += 1
+            continue
+        }
+        let observation = hearth.Observation {
+            entity_id: route.entity_id.clone(), value_json,
+            adapter_received_at: received, source_updated_at: source,
+        }
+        measurements.push(Measurement { index: route.index, observation })
+    }
+    Projection { measurements, invalid }
+}

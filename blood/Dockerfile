@@ -30,7 +30,7 @@ RUN --network=none blood test --engine native && blood check && blood lint
 
 FROM tools AS build
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libcurl4-openssl-dev \
+    && apt-get install -y --no-install-recommends libcurl4-openssl-dev libmosquitto-dev libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src/blood
 # Require the committed lock even on a clean build.
@@ -38,6 +38,7 @@ COPY blood/workspace.blood blood/package.lock ./
 COPY blood/sdk/ sdk/
 COPY blood/settings/ settings/
 COPY blood/transport/ transport/
+COPY blood/mqtt/ mqtt/
 COPY blood/telemetry/ telemetry/
 COPY blood/companion/ companion/
 COPY blood/adapters/ adapters/
@@ -46,6 +47,7 @@ RUN test -s package.lock && sha256sum package.lock > /tmp/lock.sha256 \
 RUN --network=none mkdir /out \
     && blood build --release whatsapp.main -o /out/whatsapp \
     && blood build --release accuweather.main -o /out/accuweather \
+    && blood build --release ecowitt.main -o /out/ecowitt \
     && sha256sum -c /tmp/lock.sha256
 
 FROM build AS verify
@@ -86,9 +88,39 @@ mkdir -m 1777 /rootfs/tmp
 find /rootfs -exec touch -h -d @0 {} +
 EOF
 
+# Only Ecowitt needs MQTT. Verify its entire dependency graph against the
+# shared scratch filesystem plus the files supplied by this overlay.
+FROM runtime-files AS ecowitt-files
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libmosquitto1 \
+    && rm -rf /var/lib/apt/lists/*
+RUN --network=none --mount=type=bind,from=build,source=/out,target=/out <<'EOF'
+set -eu
+export LC_ALL=C
+mkdir /overlay
+ldd /out/ecowitt > /tmp/dependencies
+awk '
+    /not found/ { print > "/dev/stderr"; exit 1 }
+    { for (i = 1; i <= NF; i++) if ($i ~ /^\//) print $i }
+' /tmp/dependencies > /tmp/paths
+grep -q '/libmosquitto\.so\.' /tmp/paths
+while read -r path; do
+    if ! test -f "/rootfs$path"; then
+        cp -L --parents "$path" /overlay
+    fi
+done < /tmp/paths
+cp -L --parents /usr/share/doc/libmosquitto1/copyright /overlay
+find /overlay -exec touch -h -d @0 {} +
+EOF
+
 FROM scratch AS runtime
 COPY --from=runtime-files /rootfs/ /
 USER 65532:65532
+
+FROM runtime AS ecowitt
+COPY --from=ecowitt-files /overlay/ /
+COPY --from=build /out/ecowitt /usr/local/bin/ecowitt
+ENTRYPOINT ["/usr/local/bin/ecowitt"]
 
 FROM runtime AS whatsapp
 COPY --from=build /out/whatsapp /usr/local/bin/whatsapp
