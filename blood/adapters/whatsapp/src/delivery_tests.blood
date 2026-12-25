@@ -78,8 +78,8 @@ test "overlap and preflight expiry remain not sent" {
 }
 
 priv layer InspectPost: transport.Https needs { transport.Https } {
-    fn start(method: transport.Method, url: str, bearer: str, json: [u8], max_bytes: u64, timeout_ms: u64)
-    -> transport.Handle fails { transport.StartError } {
+    fn start(mut handle: transport.Handle, method: transport.Method, url: str, bearer: str, json: [u8], max_bytes: u64, timeout_ms: u64)
+    fails { transport.StartError } {
         assert method is .Post
         assert url == "https://api.whatsapp.com/agent/v1/messages"
         assert bearer == "fixture"
@@ -88,24 +88,24 @@ priv layer InspectPost: transport.Https needs { transport.Https } {
         fail transport.StartError {}
     }
 
-    fn poll(mut handle: transport.Handle) -> Option<transport.Response> {
+    fn poll(mut handle: transport.Handle, max_wait_ms: u64) -> Option<transport.Response> {
         assert false
         .None
     }
 
     fn close(move handle: transport.Handle) {
         transport.cancel(move handle)
-        assert false
     }
 }
 
 test "transport admission receives a bounded POST with separate bearer and body" {
     provide { transport.Live } {
         provide { InspectPost } {
-            let handle = start_post("fixture", r#"{"body":"test"}"#, 4321) catch {
+            let handle = transport.Handle.new()
+            defer transport.Https.close(move handle)
+            start_post(mut handle, "fixture", r#"{"body":"test"}"#, 4321) catch {
                 transport.StartError {} => { return },
             }
-            transport.Https.close(move handle)
             assert false
         }
     }

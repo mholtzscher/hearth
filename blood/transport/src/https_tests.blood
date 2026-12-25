@@ -1,19 +1,31 @@
 namespace transport;
 
-test "close and cancel queued requests before network access" {
+test "reject a second GET while the first is pending" {
     provide { Live } {
-        let get = Https.start(.Get, "https://example.invalid/", "key", [], 1024, 1000)?
+        let get = Handle.new()
         defer Https.close(move get)
-        let post = Https.start(.Post, "https://example.invalid/", "key", std.bytes.of_str("{}"), 1024, 1000)?
-        cancel(move post)
+        Https.start(mut get, .Get, "https://example.invalid/", "key", [], 1024, 1000)?
+        Https.start(mut get, .Get, "https://example.invalid/next", "key", [], 1024, 1000) catch {
+            StartError {} => { return },
+        }
+        assert false
+    }
+}
+
+test "cancel a queued POST before network access" {
+    provide { Live } {
+        let post = Handle.new()
+        defer cancel(move post)
+        Https.start(mut post, .Post, "https://example.invalid/", "key", std.bytes.of_str("{}"), 1024, 1000)?
     }
 }
 
 priv fn rejected(url: str, bearer: str, limit: u64, timeout: u64) -> bool needs { Https } {
-    let handle = Https.start(.Get, url, bearer, [], limit, timeout) catch {
+    let handle = Handle.new()
+    defer Https.close(move handle)
+    Https.start(mut handle, .Get, url, bearer, [], limit, timeout) catch {
         StartError {} => { return true }
     }
-    Https.close(move handle)
     false
 }
 
@@ -30,9 +42,10 @@ test "reject unsafe or unbounded requests before admission" {
 
 test "malformed IPv6 URL completes without DNS or an HTTP status" {
     provide { Live } {
-        let handle = Https.start(.Get, "https://[", "key", [], 1024, 1000)?
+        let handle = Handle.new()
         defer Https.close(move handle)
-        let result = Https.poll(mut handle)
+        Https.start(mut handle, .Get, "https://[", "key", [], 1024, 1000)?
+        let result = Https.poll(mut handle, 0)
         assert result.is_some()
         if result is .Some(response) {
             assert response.status == 0

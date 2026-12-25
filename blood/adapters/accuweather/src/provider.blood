@@ -55,17 +55,21 @@ pub struct Completion {
     pub action: Action,
 }
 
-/// On admission failure report provider_unavailable with HTTP status zero.
-pub fn start(request: Request, bearer: str) -> Transfer needs { transport.Https, std.sys.Clock } fails { transport.StartError } {
-    let started = std.sys.Clock.now()
-    let handle = transport.Https.start(.Get, request.url, bearer, [], MAX_BODY, 10_000)?
-    Transfer { handle: move handle, lookup: request.lookup, started }
+pub fn Transfer.new() -> Transfer {
+    Transfer { handle: transport.Handle.new(), lookup: false, started: 0 }
 }
 
-/// Poll until Some, servicing stop and heartbeat between calls. Close the
-/// transfer after completion or to cancel; only status and duration are HTTP metadata.
-pub fn Client.poll(mut client: Client, mut transfer: Transfer) -> Option<Completion> needs { transport.Https, std.sys.Clock } {
-    let .Some(response) = transport.Https.poll(mut transfer.handle) else { return .None }
+/// On admission failure report provider_unavailable with HTTP status zero.
+pub fn start(mut transfer: Transfer, request: Request, bearer: str) needs { transport.Https, std.sys.Clock } fails { transport.StartError } {
+    transfer.started = std.sys.Clock.now()
+    transport.Https.start(mut transfer.handle, .Get, request.url, bearer, [], MAX_BODY, 10_000)?
+    transfer.lookup = request.lookup
+}
+
+/// Poll until Some, servicing stop and heartbeat between calls. Close after
+/// the final request or to cancel; only status and duration are HTTP metadata.
+pub fn Client.poll(mut client: Client, mut transfer: Transfer, max_wait_ms: u64) -> Option<Completion> needs { transport.Https, std.sys.Clock } {
+    let .Some(response) = transport.Https.poll(mut transfer.handle, max_wait_ms) else { return .None }
     let received = std.sys.Clock.wall()
     let duration = std.time.since(std.time.Instant { ns: transfer.started }, std.time.Instant { ns: std.sys.Clock.now() })
     .Some(Completion {

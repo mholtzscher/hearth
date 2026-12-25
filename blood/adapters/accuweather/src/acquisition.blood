@@ -16,24 +16,22 @@ priv fn http_status(done: Completion) -> u64 {
     done.status
 }
 
-// Each call owns exactly one transfer and span, including on a terminal tick.
-priv fn fetch(mut client: Client, mut session: hearth.Session, log: telemetry.Process, api_key: str, request: Request) -> Action
+// Each attempt has its own span, including on a terminal tick.
+priv fn fetch(mut client: Client, mut transfer: Transfer, mut session: hearth.Session, log: telemetry.Process, api_key: str, request: Request) -> Action
 needs { hearth.Native, transport.Https, telemetry.Native, std.sys.Clock, std.sys.Random } fails { hearth.Error } {
     let span = telemetry.root_http(log)
-    let transfer = start(request, api_key) catch {
+    start(mut transfer, request, api_key) catch {
         transport.StartError {} => {
             telemetry.end_http(log, span, "GET", HOST, 0)
             return .Failed { reason: "provider_unavailable" }
         },
     }
-    defer close(move transfer)
     errdefer telemetry.end_http(log, span, "GET", HOST, 0)
     loop {
-        if client.poll(mut transfer) is .Some(done) {
+        if client.poll(mut transfer, 20) is .Some(done) {
             telemetry.end_http(log, span, "GET", HOST, http_status(done))
             return done.action
         }
-        std.sys.Clock.sleep(std.time.millis(20))
         session.tick()?
     }
 }
@@ -42,10 +40,12 @@ needs { hearth.Native, transport.Https, telemetry.Native, std.sys.Clock, std.sys
 /// before handing the caller a result for publication.
 pub fn acquire(mut client: Client, mut session: hearth.Session, log: telemetry.Process, api_key: str) -> Acquisition
 needs { hearth.Native, transport.Https, telemetry.Native, std.sys.Clock, std.sys.Random } fails { hearth.Error } {
+    let transfer = Transfer.new()
+    defer close(move transfer)
     loop (action: Action = client.begin(std.sys.Clock.wall())) {
         session.tick()?
         match action {
-            .Fetch { request } => continue(fetch(mut client, mut session, log, api_key, request)?),
+            .Fetch { request } => continue(fetch(mut client, mut transfer, mut session, log, api_key, request)?),
             .Ready { states, received } => return .Ready { states: move states, received },
             .Failed { reason } => return .Failed { reason: move reason },
         }

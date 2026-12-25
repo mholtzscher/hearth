@@ -57,15 +57,20 @@ func assertPrivateOutput(t *testing.T, output string) {
 	}
 }
 
-func assertThrottled(t *testing.T, base, id string, before allergySnapshot) {
+func waitBloodProviderFailure(t *testing.T, base, id, reason string) {
 	t.Helper()
 	waitAllergyCondition(t, func() bool {
 		var instance adaptersapi.AdapterBody
 		allergyJSON(t, base, http.MethodGet, "/v1/adapters/"+id, "", &instance)
 		health := instance.Health
 		return health.Status == "unhealthy" && health.Reason != nil &&
-			health.Reason.Code == "adapter.hearth-adapter-accuweather.provider_throttled"
+			health.Reason.Code == "adapter.hearth-adapter-accuweather."+reason
 	})
+}
+
+func assertThrottled(t *testing.T, base, id string, before allergySnapshot) {
+	t.Helper()
+	waitBloodProviderFailure(t, base, id, "provider_throttled")
 	var page devicesapi.EntityCollectionBody
 	allergyJSON(t, base, http.MethodGet, "/v1/entities?units=canonical", "", &page)
 	if len(page.Items) != len(before) {

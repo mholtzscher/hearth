@@ -6,6 +6,8 @@ pub enum Method { Get, Post }
 pub struct StartError {}
 pub linear struct Handle { priv id: u64 }
 
+pub fn Handle.new() -> Handle { Handle { id: 0 } }
+
 pub struct Response {
     pub status: u64,
     pub body: Vec<u8>,
@@ -15,19 +17,24 @@ pub struct Response {
 }
 
 priv extern service Native {
-    fn start(post: u64, url: [u8], bearer: [u8], json: [u8], limit: u64, timeout: u64) -> u64 = "hearth_https_start";
-    fn poll(id: u64) -> u64 = "hearth_https_poll";
+    fn start(id: u64, post: u64, url: [u8], bearer: [u8], json: [u8], limit: u64, timeout: u64) -> u64 = "hearth_https_start";
+    fn poll(id: u64, max_wait_ms: u64) -> u64 = "hearth_https_poll";
     fn status(id: u64) -> u64 = "hearth_https_status";
     fn bytes(id: u64, retry: u64, mut out: [u8]) -> u64 = "hearth_https_bytes";
     fn close(id: u64) = "hearth_https_close";
 }
 
-/// Start queues one transfer. Poll regularly to drive it; None means pending.
+/// Start queues one transfer on a new handle. A used handle accepts another
+/// GET only after a GET completed without a read error or overflow, regardless
+/// of HTTP status.
+/// Close even if start fails. Poll advances it once, then waits only
+/// while pending (zero skips the wait). On None, service cancellation and
+/// deadlines before polling again, even when the socket is ready.
 /// Status zero means no HTTP response. Only process a body if both flags are false.
 /// Always close the handle, including after completion; closing early cancels it.
 pub service Https {
-    fn start(method: Method, url: str, bearer: str, json: [u8], max_bytes: u64, timeout_ms: u64) -> Handle fails { StartError };
-    fn poll(mut handle: Handle) -> Option<Response>;
+    fn start(mut handle: Handle, method: Method, url: str, bearer: str, json: [u8], max_bytes: u64, timeout_ms: u64) fails { StartError };
+    fn poll(mut handle: Handle, max_wait_ms: u64) -> Option<Response>;
     fn close(move handle: Handle);
 }
 
@@ -40,17 +47,17 @@ priv fn copy_bytes(id: u64, retry: u64) -> Vec<u8> needs { Native } {
 }
 
 priv layer Curl: Https needs { Native } {
-    fn start(method: Method, url: str, bearer: str, json: [u8], max_bytes: u64, timeout_ms: u64) -> Handle fails { StartError } {
+    fn start(mut handle: Handle, method: Method, url: str, bearer: str, json: [u8], max_bytes: u64, timeout_ms: u64) fails { StartError } {
         if url.len() > 8192 || bearer.len() > 4096 { fail StartError {} }
         let post: u64 = if method is .Post { 1 } else { 0 }
-        let id = Native.start(post, std.bytes.of_str(url), std.bytes.of_str(bearer), json, max_bytes, timeout_ms)
+        let id = Native.start(handle.id, post, std.bytes.of_str(url), std.bytes.of_str(bearer), json, max_bytes, timeout_ms)
         if id == 0 { fail StartError {} }
-        Handle { id }
+        handle.id = id
     }
 
-    fn poll(mut handle: Handle) -> Option<Response> {
+    fn poll(mut handle: Handle, max_wait_ms: u64) -> Option<Response> {
         let id = handle.id
-        let result = Native.poll(id)
+        let result = Native.poll(id, max_wait_ms)
         if result == 0 { return .None }
         .Some(Response {
             status: Native.status(id),

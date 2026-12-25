@@ -96,8 +96,9 @@ test "live transfer can be canceled before polling without a network request" {
     let client = Client.new(test_config()?)
     let .Fetch { request } = client.begin(received()) else { assert false; return }
     provide { transport.Live, std.sys.Clock.Fixed } {
-        let transfer = start(request, "fixture")?
-        close(move transfer)
+        let transfer = Transfer.new()
+        defer close(move transfer)
+        start(mut transfer, request, "fixture")?
     }
 }
 
@@ -106,10 +107,11 @@ test "poll reports transport failure timing and status without DNS or a network 
     // libcurl rejects this malformed IPv6 literal locally on the first poll.
     let request = Request { url: "https://[", lookup: true }
     provide { transport.Live, std.sys.Clock.Test } {
-        let transfer = start(request, "fixture")?
+        let transfer = Transfer.new()
         defer close(move transfer)
+        start(mut transfer, request, "fixture")?
         std.sys.Clock.Test.advance(std.time.millis(15))
-        let .Some(done) = client.poll(mut transfer) else { assert false; return }
+        let .Some(done) = client.poll(mut transfer, 20) else { assert false; return }
         assert done.status == 0 && done.duration == std.time.millis(15)
         assert failure(done.action) == "provider_unavailable"
     }

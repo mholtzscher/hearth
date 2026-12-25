@@ -57,6 +57,11 @@ func TestBloodAccuWeatherRollback(t *testing.T) {
 	assertThrottled(t, base, cfg.AdapterID, missing)
 	throttled()
 
+	// The provider received the forecast GET. Losing the reply must not replay it.
+	noReply := startBloodForecast(t, binary, string(raw), "no-reply")
+	waitBloodProviderFailure(t, base, cfg.AdapterID, "provider_unavailable")
+	noReply()
+
 	allergyJSON(t, base, http.MethodPatch, path, `{"enabled":true}`, &patched)
 	recovery := startBloodForecast(t, binary, string(raw), "complete")
 	recovered := waitAllergyRefresh(t, base, missing, false)
@@ -122,32 +127,7 @@ func startBloodForecast(t *testing.T, binary, config, mode string) func() {
 	t.Helper()
 	var calls atomic.Int32
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+syntheticAPIKey ||
-			r.Header.Get("Accept") != "application/json" {
-			t.Error("unexpected provider method or headers")
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch calls.Add(1) {
-		case 1:
-			if r.URL.Path != "/locations/v1/cities/geoposition/search" || r.URL.Query().Encode() != "q=45.42%2C-75.69" {
-				t.Error("unexpected geoposition lookup")
-			}
-			_, _ = io.WriteString(w, `{"Key":"55487"}`)
-		case 2:
-			if r.URL.Path != "/forecasts/v1/daily/5day/55487" ||
-				r.URL.Query().Encode() != "details=true&language=en-us" {
-				t.Error("unexpected daily forecast query")
-			}
-			if mode == "throttled" {
-				w.Header().Set("Retry-After", "3600")
-				http.Error(w, privateResponse, http.StatusTooManyRequests)
-				return
-			}
-			_, _ = io.WriteString(w, fiveDayAllergyForecast(mode == "partial"))
-		default:
-			t.Error("unexpected extra provider call")
-			w.WriteHeader(http.StatusBadRequest)
-		}
+		serveBloodForecast(t, w, r, mode, calls.Add(1))
 	})
 	provider := bloodtest.NewProvider(t, providerHost, handler)
 	env := map[string]string{accuweatherapp.APIKeyVariable: syntheticAPIKey}
@@ -159,6 +139,52 @@ func startBloodForecast(t *testing.T, binary, config, mode string) func() {
 		if calls.Load() != 2 {
 			t.Errorf("%s: expected one lookup and one forecast", mode)
 		}
+		if mode == "no-reply" {
+			return // Only HTTP requests count against quota.
+		}
+		want := int64(1)
+		if mode == "partial" {
+			want = 2
+		}
+		if got, rejected := provider.Connections(); got != want || rejected != 0 {
+			t.Errorf("%s: CONNECTs: %d accepted, %d rejected; want %d and 0", mode, got, rejected, want)
+		}
+	}
+}
+
+func serveBloodForecast(t *testing.T, w http.ResponseWriter, r *http.Request, mode string, call int32) {
+	t.Helper()
+	if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+syntheticAPIKey ||
+		r.Header.Get("Accept") != "application/json" {
+		t.Error("unexpected provider method or headers")
+	}
+	w.Header().Set("Content-Type", "application/json")
+	switch call {
+	case 1:
+		if r.URL.Path != "/locations/v1/cities/geoposition/search" || r.URL.Query().Encode() != "q=45.42%2C-75.69" {
+			t.Error("unexpected geoposition lookup")
+		}
+		if mode == "partial" {
+			w.Header().Set("Connection", "close")
+		}
+		_, _ = io.WriteString(w, `{"Key":"55487"}`)
+	case 2:
+		if r.URL.Path != "/forecasts/v1/daily/5day/55487" ||
+			r.URL.Query().Encode() != "details=true&language=en-us" {
+			t.Error("unexpected daily forecast query")
+		}
+		switch mode {
+		case "no-reply":
+			panic(http.ErrAbortHandler)
+		case "throttled":
+			w.Header().Set("Retry-After", "3600")
+			http.Error(w, privateResponse, http.StatusTooManyRequests)
+			return
+		}
+		_, _ = io.WriteString(w, fiveDayAllergyForecast(mode == "partial"))
+	default:
+		t.Error("unexpected extra provider call")
+		w.WriteHeader(http.StatusBadRequest)
 	}
 }
 

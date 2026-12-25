@@ -72,6 +72,17 @@ func TestBloodAdmissionRejectsOverlapDuringRenewal(t *testing.T) {
 	case <-time.After(4 * time.Second):
 		t.Fatal("original POST never started")
 	}
+	// A stalled POST must not consume the last send's deadline while rejecting the burst.
+	var burst [110]func(string, string)
+	for i := range burst {
+		burst[i] = p.send(4 + i)
+	}
+	last := p.sendWithTimeout(4+len(burst), 800*time.Millisecond)
+	for _, reply := range burst {
+		reply("not_sent", "adapter_busy")
+	}
+	last("not_sent", "adapter_busy")
+
 	renewal := p.heartbeat()
 	second, third := p.send(2), p.send(3)
 	if err := p.core.FlushTimeout(time.Second); err != nil {
@@ -136,6 +147,11 @@ func (p *bloodPeer) healthy() *natsgo.Msg {
 // Publish immediately; callers can keep multiple sends outstanding before checking replies.
 func (p *bloodPeer) send(number int) func(string, string) {
 	p.t.Helper()
+	return p.sendWithTimeout(number, 15*time.Second)
+}
+
+func (p *bloodPeer) sendWithTimeout(number int, timeout time.Duration) func(string, string) {
+	p.t.Helper()
 	suffix := fmt.Sprintf("018f0000-0000-7000-8000-%012x", number)
 	id, correlation := "ntf_"+suffix, "cor_"+suffix
 	now := time.Now().UTC()
@@ -144,7 +160,7 @@ func (p *bloodPeer) send(number int) func(string, string) {
 		ID: id, Schema: schema, EmittedAt: now.Format(time.RFC3339Nano), CorrelationID: correlation,
 		Data: map[string]string{
 			"attempt_id": id, "local_key": "household", "title": "Freezer", "message": "Too warm",
-			"deadline": now.Add(15 * time.Second).Format(time.RFC3339Nano),
+			"deadline": now.Add(timeout).Format(time.RFC3339Nano),
 		},
 	})
 	if err != nil {
