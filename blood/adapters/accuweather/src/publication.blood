@@ -1,0 +1,86 @@
+namespace accuweather
+
+priv const LOCATION_KEY: str = "location"
+priv const LEVEL_UNAVAILABLE: str = "adapter.hearth-adapter-accuweather.level_unavailable"
+
+priv fn location_device(cfg: Config) -> hearth.DeviceDescriptor {
+    hearth.DeviceDescriptor {
+        key: LOCATION_KEY, external_id: LOCATION_KEY, name: cfg.location_name.clone(), kind: "sensor",
+        entities: descriptors(),
+    }
+}
+
+priv fn register(mut session: hearth.Session, p: companion.Program, cfg: Config) -> hearth.Binding
+needs { hearth.Native, telemetry.Native, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    let device = location_device(cfg)
+    let call = telemetry.issue(p.log, .Registration)
+    let binding = session.register_device(device, telemetry.traceparent(call)) catch {
+        e => {
+            telemetry.end_issue(p.log, call, companion.transport_error(e), p.options.adapter_id)
+            fail e
+        },
+    }
+    companion.milestone(p, session, "adapter.registration_completed", call)
+    telemetry.end_issue(p.log, call, .None, p.options.adapter_id)
+    binding
+}
+
+priv struct Publication {
+    readings: Vec<hearth.Observation>,
+    reports: Vec<hearth.AvailabilityReport>,
+}
+
+// Resolve the complete snapshot before sending anything. Core evaluates live
+// enablement; the registration response only supplies the identities here.
+priv fn prepare_publication(binding: hearth.Binding, states: Vec<Snapshot>, received: std.time.Timestamp)
+-> Publication fails { hearth.Error } {
+    if binding.key != LOCATION_KEY || states.is_empty() || states.len() != binding.entities.len() { fail .Protocol }
+    let pending = Map.new<str, str>()
+    let ids = std.Set.new<str>()
+    for entity in binding.entities {
+        if entity.key.is_empty() || pending.contains(entity.key) ||
+            entity.entity_id.is_empty() || !ids.insert(entity.entity_id.clone()) { fail .Protocol }
+        pending.insert(entity.key.clone(), entity.entity_id.clone())
+    }
+    let readings: Vec<hearth.Observation> = []
+    let reports: Vec<hearth.AvailabilityReport> = []
+    for state in states {
+        let .Some(entity_id) = pending.remove(state.key) else { fail .Protocol }
+        let status: hearth.Availability = if state.state_json is .Some(value) {
+            readings.push(hearth.Observation {
+                entity_id: entity_id.clone(), value_json: value.clone(), adapter_received_at: received,
+            })
+            .Available
+        } else {
+            .Unavailable { reason: LEVEL_UNAVAILABLE }
+        }
+        reports.push(hearth.AvailabilityReport { entity_id, status, source_observed_at: received })
+    }
+    Publication { readings, reports }
+}
+
+// The caller has already obtained the healthy heartbeat acknowledgement.
+priv fn publish(mut session: hearth.Session, p: companion.Program, binding: hearth.Binding,
+    states: Vec<Snapshot>, received: std.time.Timestamp, until: u64)
+needs { hearth.Native, telemetry.Native, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    let batch = prepare_publication(binding, states, received)?
+    for reading in batch.readings {
+        let call = telemetry.issue(p.log, .Observation)
+        let _ = session.publish_observation(reading, until, telemetry.traceparent(call)) catch {
+            e => {
+                telemetry.end_issue(p.log, call, companion.transport_error(e), p.options.adapter_id)
+                fail e
+            },
+        }
+        telemetry.end_issue(p.log, call, .None, p.options.adapter_id)
+    }
+    let call = telemetry.issue(p.log, .EntityAvailability)
+    session.report_availability(batch.reports, telemetry.traceparent(call), until) catch {
+        e => {
+            telemetry.end_issue(p.log, call, companion.transport_error(e), p.options.adapter_id)
+            fail e
+        },
+    }
+    telemetry.end_issue(p.log, call, .None, p.options.adapter_id)
+    telemetry.event(p.log, .Debug, "accuweather.publication_completed")
+}

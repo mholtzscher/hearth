@@ -1,0 +1,44 @@
+namespace companion;
+
+test "display commands skip missing config and process startup" {
+    provide { settings.File, telemetry.Native, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        assert command(["--config", "/missing", "--help"], "example", []) is .Err(0)
+        assert command(["--version"], "example", []) is .Err(0)
+        assert std.sys.Stdio.Capture.stdout_text()? == "${settings.usage("example")}${settings.version()}\n"
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+    }
+}
+
+test "startup and config failure respect JSON without exposing the path" {
+    provide { settings.File, telemetry.Native, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        assert command(["--config", "/missing/SECRET", "--log-format=json"], "example", []) is .Err(1)
+        let text = std.sys.Stdio.Capture.stderr_text()?
+        assert !text.contains("SECRET")
+        let lines = text.lines()
+        assert std.json.Cursor.new(lines[0]).field("event")?.as_str()? == "process.starting"
+        let failure = std.json.Cursor.new(lines[1])
+        assert failure.field("event")?.as_str()? == "process.failed"
+        assert failure.field("error_code")?.as_str()? == "config_invalid"
+        assert failure.field("stage")?.as_str()? == "config"
+    }
+}
+
+test "stopping is quiet and fencing fails without a transport error" {
+    provide { settings.File, telemetry.Native, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let .Ok(p) = command(["--adapter-id=test"], "example", []) else { assert false; return }
+        defer { shutdown(p) }
+        assert p.software == "hearth-adapter-example"
+        assert p.options.adapter_id == "test"
+        std.sys.Stdio.Capture.clear_stderr()
+        assert session_exit(p, "run", .Stopping) == 0
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+        assert session_exit(p, "run", .Fenced) == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("error_code=session_fenced")
+    }
+    assert transport_error(.Rejected).is_none()
+    assert transport_error(.Stopping).is_none()
+    assert transport_error(.Fenced).is_none()
+    assert transport_error(.Protocol) is .Some(.InvalidResponse)
+    assert transport_error(.Timeout) is .Some(.Timeout)
+    assert transport_error(.Transport) is .Some(.RequestFailed)
+}

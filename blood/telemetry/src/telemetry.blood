@@ -1,0 +1,150 @@
+namespace telemetry;
+
+@derive(Copy)
+pub enum Level { Debug, Info, Warn, Error }
+
+pub struct Process {
+    priv app: str
+    priv pid: u64
+    priv threshold: u64
+    priv json: bool
+    priv resource: str
+    priv logs: bool
+    priv traces: bool
+    priv sampler: str
+    priv ratio: f64
+}
+
+priv fn severity(level: Level) -> (u64, str) {
+    match level {
+        .Debug => (5, "DEBUG"),
+        .Info => (9, "INFO"),
+        .Warn => (13, "WARN"),
+        .Error => (17, "ERROR"),
+    }
+}
+
+priv fn options(level: str, format: str) -> (u64, bool) fails { std.Malformed } {
+    let threshold: u64 = match level {
+        "debug" => 5,
+        "info" => 9,
+        "warn" => 13,
+        "error" => 17,
+        _ => { fail std.Malformed { at: 0 } },
+    }
+    if format != "text" && format != "json" { fail std.Malformed { at: 0 } }
+    (threshold, format == "json")
+}
+
+priv fn token(s: str) -> bool {
+    if s.is_empty() || s.len() > 128 { return false }
+    for c in s.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') { return false }
+    }
+    true
+}
+
+pub struct Config {
+    pub app: str
+    pub version: str
+    pub level: str = "info"
+    pub format: str = "text"
+}
+
+/// Initialize once per executable, after parsing flags and before reading config.
+pub fn start(config: Config) -> Process
+needs { Native, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.Malformed } {
+    let (threshold, json) = options(config.level, config.format)?
+    if !token(config.app) { fail std.Malformed { at: 0 } }
+    let pid = std.os.current_pid().to_u64()
+    let p = Process {
+        app: config.app.clone(), pid: pid, threshold: threshold, json: json,
+        resource: "", logs: false, traces: false, sampler: "", ratio: 1.0,
+    }
+    let enabled: Option<bool> = try configure(mut p, config.version)
+    event(p, .Info, "process.starting")
+    if enabled.is_none() { event(p, .Warn, "telemetry.start_failed") }
+    if enabled == .Some(true) { event(p, .Info, "telemetry.enabled") }
+    p
+}
+
+pub fn shutdown(p: Process) needs { Native } {
+    if !p.resource.is_empty() { Native.stop() }
+}
+
+pub struct SessionIDs {
+    pub adapter_id: str
+    pub runtime_id: str
+}
+
+// Match the slug and runtime ID contracts in sdk/contracts/v1/common.schema.json.
+priv fn canonical(session: SessionIDs) -> bool {
+    let adapter = session.adapter_id
+    if adapter.len() > 63 || !token(adapter) || adapter.contains(".") ||
+        adapter.starts_with("-") || adapter.starts_with("_") { return false }
+    let runtime = session.runtime_id
+    if runtime.len() != 40 || !runtime.starts_with("run_") { return false }
+    let uuid = std.Uuid.parse(runtime[4..]) ?? { return false }
+    uuid.version() == 7 && uuid.text() == runtime[4..] && "89ab".contains(runtime[23..24])
+}
+
+priv fn log_fields(code: str, stage: str, session: Option<SessionIDs>) -> Vec<(str, str)> {
+    let fields: Vec<(str, str)> = []
+    if token(code) { fields.push(("error_code", code.clone())) }
+    if token(stage) { fields.push(("stage", stage.clone())) }
+    if session is .Some(pair) {
+        if canonical(pair) {
+            fields.push(("adapter_id", pair.adapter_id.clone()))
+            fields.push(("runtime_id", pair.runtime_id.clone()))
+        }
+    }
+    move fields
+}
+
+priv fn line(p: Process, stamp: str, level: str, ctx: Option<Span>, name: str, fields: Vec<(str, str)>) -> str {
+    let component = name.split(".")[0].clone()
+    let out = if p.json {
+        "{\"time\":\"$stamp\",\"level\":\"$level\",\"msg\":\"$name\",\"app\":\"${p.app}\",\"pid\":${p.pid},\"component\":\"$component\",\"event\":\"$name\""
+    } else {
+        "time=$stamp level=$level msg=$name app=${p.app} pid=${p.pid} component=$component event=$name"
+    }
+    for field in fields {
+        let (key, value) = field
+        out.push(if p.json { ",\"$key\":\"$value\"" } else { " $key=$value" })
+    }
+    if ctx is .Some(s) {
+        let trace = s.id.trace_id.to_hex()
+        let span = s.id.span_id.to_hex()
+        out.push(if p.json { ",\"trace_id\":\"$trace\",\"span_id\":\"$span\"" } else { " trace_id=$trace span_id=$span" })
+    }
+    if p.json { out.push("}") }
+    out
+}
+
+/// Only pass fixed dotted literals and fixed diagnostic codes and stages. Never pass error text.
+pub fn event(p: Process, level: Level, name: str, code: str = "", span: Option<Span> = .None, stage: str = "", ids: Option<SessionIDs> = .None)
+needs { Native, std.sys.Clock, std.sys.Stdio } {
+    let (number, label) = severity(level)
+    if number < p.threshold || !token(name) || !name.contains(".") { return }
+    let fields = log_fields(code, stage, ids)
+    let now = std.sys.Clock.wall()
+    std.sys.Stdio.eprintln(line(p, std.time.format_rfc3339(now), label, span, name, fields))
+    if !p.logs { return }
+    let attrs = log_attributes(p, name, fields)
+    let correlation = log_context(span)
+    let record = "{\"timeUnixNano\":\"${now.ns}\",\"severityNumber\":$number,\"severityText\":\"$label\",\"body\":{\"stringValue\":\"$name\"},\"attributes\":[${std.text.join(attrs, ",")}]$correlation}"
+    submit(0, envelope(p.resource, .Logs, record))
+}
+
+priv fn log_context(span: Option<Span>) -> str {
+    if span is .Some(s) { ids(s.id) } else { "" }
+}
+
+priv fn log_attributes(p: Process, name: str, fields: Vec<(str, str)>) -> Vec<str> {
+    let attrs: Vec<str> = [attr("event", name), attr("app", p.app), integer("pid", p.pid), attr("component", name.split(".")[0])]
+    for field in fields {
+        let (key, value) = field
+        attrs.push(attr(key, value))
+    }
+    move attrs
+}

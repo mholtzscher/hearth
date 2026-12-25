@@ -1,0 +1,63 @@
+namespace whatsapp
+
+priv fn register(mut session: hearth.Session, p: companion.Program, cfg: config.Config, call: telemetry.Issued)
+needs { hearth.Native, telemetry.Native, transport.Https, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    let registration = session.begin_notification_registration(cfg.key, cfg.name, telemetry.traceparent(call))?
+    while !session.poll_notification_registration(registration)? {
+        telemetry.event(p.log, .Debug, "adapter.registration_retry", "", call.span)
+        // Core may already route sends while the registration reply is outstanding.
+        if session.next_send(75)? is .Some(note) {
+            deliver(mut session, cfg, p.log, move note)?
+        }
+    }
+}
+
+priv fn run(mut session: hearth.Session, p: companion.Program, cfg: config.Config) -> u8
+needs { hearth.Native, telemetry.Native, transport.Https, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let call = telemetry.issue(p.log, .NotificationRegistration)
+    register(mut session, p, cfg, call) catch {
+        e => {
+            telemetry.end_issue(p.log, call, companion.transport_error(e), p.options.adapter_id)
+            return companion.session_exit(p, "register_notification", e)
+        },
+    }
+    companion.milestone(p, session, "adapter.registration_completed", call)
+    telemetry.end_issue(p.log, call, .None, p.options.adapter_id)
+    session.announce_health(.Healthy) catch {
+        e => { return companion.session_exit(p, "health", e) },
+    }
+    serve(mut session, cfg, p.log) catch {
+        e => { return companion.session_exit(p, "run", e) },
+    }
+    0
+}
+
+priv fn start(p: companion.Program) -> u8
+needs { settings.File, hearth.Native, telemetry.Native, transport.Https, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let cfg = config.prepare(p.options) catch {
+        config.Error.TokenUnavailable => { return companion.failed(p, "load_token", "token_unavailable") },
+        config.Error.InvalidConfig => { return companion.failed(p, "config", "config_invalid") },
+    }
+    telemetry.event(p.log, .Info, "process.config_loaded")
+    let session = companion.connect(p) catch {
+        e => { return companion.session_exit(p, "claim", e) },
+    }
+    let status = run(mut session, p, cfg)
+    let closed = companion.close(p, move session)
+    if status != 0 { return status }
+    closed
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, settings.File, hearth.Native, telemetry.Native, transport.Live } {
+        match companion.boot("whatsapp", config.keys()) {
+            .Err(status) => status,
+            .Ok(p) => {
+                defer { companion.shutdown(p) }
+                let status = start(p)
+                if status == 0 { telemetry.event(p.log, .Info, "process.stopped") }
+                status
+            },
+        }
+    }
+}

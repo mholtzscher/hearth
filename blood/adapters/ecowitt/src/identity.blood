@@ -1,0 +1,25 @@
+namespace ecowitt
+
+pub extern service Identity {
+    fn sha256(data: [u8], mut digest: [u8]) = "hearth_ecowitt_sha256"
+    fn equal(a: [u8], b: [u8]) -> i32 = "hearth_ecowitt_equal"
+}
+
+priv fn fingerprint(data: [u8]) -> Vec<u8> needs { Identity } {
+    let digest: Vec<u8> = Vec.filled(32, 0)
+    Identity.sha256(data, mut digest.items.slice_mut(0, 32))
+    digest
+}
+
+pub fn client_id(adapter_id: str) -> str needs { Identity } {
+    let digest = fingerprint(adapter_id)
+    "hearth-eco-${std.enc.hex_str(digest.view_of()[0..6])}"
+}
+
+priv fn check_passkey(value: str, expected: str) needs { Identity } fails { ReportError } {
+    if value.is_empty() { fail .MissingIdentity }
+    if value.len() != 32 { fail .Malformed }
+    let decoded = std.enc.hex_decode_vec(value) ?? { fail .Malformed }
+    let normalized = std.enc.hex_str(decoded)
+    if Identity.equal(normalized, expected) == 0 { fail .WrongPasskey }
+}

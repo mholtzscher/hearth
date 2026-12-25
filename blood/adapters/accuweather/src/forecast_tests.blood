@@ -1,0 +1,71 @@
+namespace accuweather
+
+priv fn received() -> std.time.Timestamp {
+    // 2026-05-02 02:00 UTC, still May 1 in Ottawa.
+    std.time.Timestamp { ns: 1777687200000000000 }
+}
+
+priv fn response_with(entries: str) -> str {
+    "{\"DailyForecasts\":[{\"Date\":\"2026-05-01T07:00:00-04:00\",\"AirAndPollen\":[$entries]}]}"
+}
+
+test "location accepts only bounded path keys" {
+    assert (location_key(r#"{"Version":1,"Key":"55487_a-Z"}"#) ?? "") == "55487_a-Z"
+    for body in ["{}", "null", r#"{"Key":3}"#, r#"{"Key":"../x"}"#, r#"{"Key":""}"#,
+        r#"{"Key":"ä"}"#, r#"{"Key":"12345678901234567890123456789012345678901234567890123456789012345"}"#] {
+        assert (try location_key(body)) is .Err(.InvalidResponse)
+    }
+}
+
+test "malformed structure, missing days, stale days and unordered local dates are invalid" {
+    for body in ["{", "{}", r#"{"DailyForecasts":[]}"#, r#"{"DailyForecasts":{}}"#,
+        r#"{"DailyForecasts":[{"Date":"2026-02-30T00:00:00Z"}]}"#,
+        r#"{"DailyForecasts":[{"Date":"2026-05-01T00:00:00Z"}]}"#,
+        r#"{"DailyForecasts":[{"Date":"2026-05-02T00:00:00Z"},{"Date":"2026-05-02T14:00:00Z"}]}"#,
+        r#"{"DailyForecasts":[{"Date":"2026-05-02T00:00:00Z"},{"Date":"2026-05-01T00:00:00Z"}]}"#,
+        response_with(r#"{"Name":"Tree","CategoryValue":"1"}"#)] {
+        assert (try snapshots(body, received())) is .Err(.InvalidResponse)
+    }
+}
+
+test "days without usable categories signal no allergy data" {
+    for entries in ["", "null", r#"{"Name":"UVIndex","Category":"High","CategoryValue":2}"#,
+        r#"{"Name":"Tree","Category":"High","CategoryValue":6},{"Name":"Grass","Category":"Low","CategoryValue":1.5},{"Name":"Mold","CategoryValue":2},{"Name":"Ragweed","Category":"","CategoryValue":1},{"Name":"AirQuality","Category":"Bad","CategoryValue":7}"#,
+        r#"{"Name":"Tree","Category":null,"CategoryValue":1},{"Name":"Mold","Category":"Low","CategoryValue":0}"#] {
+        assert (try snapshots(response_with(entries), received())) is .Err(.NoAllergyData)
+    }
+}
+
+test "invalid counts leave valid levels and air quality has no count" {
+    let body = response_with(r#"{"Name":"Tree","Category":"High","CategoryValue":4,"Value":-1},{"Name":"Grass","Category":"Low","CategoryValue":1,"Value":2.5},{"Name":"Mold","Category":"Low","CategoryValue":1,"Value":1000001},{"Name":"AirQuality","Category":"Hazardous","CategoryValue":6,"Value":41}"#)
+    let result = snapshots(body, received()) ?? []
+    assert result.len() == 10
+    assert result[0].state_json == .Some("4") && result[1].state_json.is_none()
+    assert result[2].state_json == .Some("1") && result[3].state_json.is_none()
+    assert result[6].state_json == .Some("1") && result[7].state_json.is_none()
+    assert result[8].state_json == .Some("6")
+    assert result[9].state_json == .Some(r#"{"periods":[{"date":"2026-05-01","values":{"tree_pollen":4,"grass_pollen":1,"mold":1,"air_quality":6}}]}"#)
+}
+
+test "category length counts Unicode characters and a repeated level replaces its count" {
+    let category = ""
+    for _ in 0..128 { category.push("é") }
+    let entry = "{\"Name\":\"Tree\",\"Category\":\"$category\",\"CategoryValue\":2.0}"
+    let body = response_with("{\"Name\":\"Tree\",\"Category\":\"Low\",\"CategoryValue\":1,\"Value\":3},$entry")
+    let result = snapshots(body, received()) ?? []
+    assert result.len() == 10
+    assert result[0].state_json == .Some("2") && result[1].state_json.is_none()
+    let long = response_with(entry.replace(category, "${category}é"))
+    assert (try snapshots(long, received())) is .Err(.NoAllergyData)
+}
+
+test "only retained days contribute data but later dates must still be ordered" {
+    let body = r#"{"DailyForecasts":[
+        {"Date":"2026-05-01T00:00:00Z","AirAndPollen":[{"Name":"Tree","Category":"Low","CategoryValue":1}]},
+        {"Date":"2026-05-02T00:00:00Z"},{"Date":"2026-05-03T00:00:00Z"},
+        {"Date":"2026-05-04T00:00:00Z"},{"Date":"2026-05-05T00:00:00Z"},
+        {"Date":"2026-05-06T00:00:00Z"},
+        {"Date":"2026-05-07T00:00:00Z","AirAndPollen":[{"Name":"Tree","Category":"Low","CategoryValue":1}]}]}"#
+    assert (try snapshots(body, received())) is .Err(.NoAllergyData)
+    assert (try snapshots(body.replace("05-07", "05-06"), received())) is .Err(.InvalidResponse)
+}

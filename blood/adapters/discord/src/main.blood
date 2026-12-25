@@ -1,0 +1,79 @@
+namespace discord;
+
+// Poll control replies before servicing work so a stale runtime stops immediately.
+// The SDK owns retries; each pending poll yields one paced pass on both routes.
+priv fn register(mut s: hearth.Session, p: companion.Program, cfg: Vec<Route>, mut active: Vec<Transfer>,
+    call: telemetry.Issued, destination: Option<u64>)
+needs { hearth.Native, telemetry.Native, transport.Https, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    let idle_ms: u64 = 1
+    let trace = telemetry.traceparent(call)
+    if destination is .Some(index) {
+        let r = cfg[index]
+        let registration = s.begin_notification_registration(r.key, r.name, trace)?
+        while !s.poll_notification_registration(registration)? {
+            service(mut s, p.log, cfg, mut active, mut idle_ms)?
+        }
+    } else {
+        let registration = s.begin_function_registration([descriptor(cfg)], trace)?
+        while !s.poll_function_registration(registration)? {
+            service(mut s, p.log, cfg, mut active, mut idle_ms)?
+        }
+    }
+    companion.milestone(p, s, "adapter.registration_completed", call)
+}
+
+priv fn register_one(mut s: hearth.Session, p: companion.Program, cfg: Vec<Route>, mut active: Vec<Transfer>,
+    destination: Option<u64>)
+needs { hearth.Native, telemetry.Native, transport.Https, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    let operation: telemetry.Operation = if destination.is_some() { .NotificationRegistration } else { .FunctionRegistration }
+    let call = telemetry.issue(p.log, operation)
+    register(mut s, p, cfg, mut active, call, destination) catch {
+        e => {
+            telemetry.end_issue(p.log, call, companion.transport_error(e), p.options.adapter_id)
+            fail e
+        },
+    }
+    telemetry.end_issue(p.log, call, .None, p.options.adapter_id)
+}
+
+priv fn run(mut s: hearth.Session, p: companion.Program, cfg: Vec<Route>, mut active: Vec<Transfer>)
+needs { hearth.Native, telemetry.Native, transport.Https, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    s.listen_notifications()?
+    register_one(mut s, p, cfg, mut active, .None)?
+    for i in 0..cfg.len() {
+        register_one(mut s, p, cfg, mut active, .Some(i))?
+    }
+    s.announce_health(.Healthy)?
+    let idle_ms: u64 = 1
+    while !hearth.stopping() { service(mut s, p.log, cfg, mut active, mut idle_ms)? }
+}
+
+priv fn start(p: companion.Program) -> u8
+needs { settings.File, hearth.Native, telemetry.Native, transport.Https, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let cfg = routes(p.options.fields) ?? return companion.failed(p, "config", "config_invalid")
+    telemetry.event(p.log, .Info, "process.config_loaded")
+    let session = companion.connect(p) catch {
+        e => { return companion.session_exit(p, "claim", e) },
+    }
+    let active = Vec.new_linear<Transfer>()
+    let result: Result<(), hearth.Error> = try run(mut session, p, cfg, mut active)
+    let cause = match result { .Err(e) => e, .Ok(_) => hearth.Error.Stopping }
+    let status = companion.session_exit(p, "run", join(session, p.log, move active, cause))
+    let closed = companion.close(p, move session)
+    if status != 0 { return status }
+    closed
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, settings.File, hearth.Native, telemetry.Native, transport.Live } {
+        match companion.boot("discord", keys()) {
+            .Err(status) => status,
+            .Ok(p) => {
+                defer { companion.shutdown(p) }
+                let status = start(p)
+                if status == 0 { telemetry.event(p.log, .Info, "process.stopped") }
+                status
+            },
+        }
+    }
+}

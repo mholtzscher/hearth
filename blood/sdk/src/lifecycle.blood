@@ -1,0 +1,161 @@
+namespace hearth;
+
+priv fn normalized_url(url: str) -> str {
+    if url.ends_with("/") { return url[0..url.len() - 1].clone() }
+    url.clone()
+}
+
+priv fn valid_config(cfg: Config) -> bool {
+    let url = normalized_url(cfg.nats_url)
+    if !slug(cfg.adapter_id) || !slug(cfg.software_name) ||
+        cfg.software_version.is_empty() || count(cfg.software_version) > 128 ||
+        cfg.nats_url.len() > 4096 || !url.starts_with("nats://") { return false }
+    for b in url.chars() {
+        if b <= 32 || b == 127 { return false }
+    }
+    let parts = url.split("://")
+    if parts.len() != 2 || parts[1].contains("/") { return false }
+    let host = parts[1].split("@")
+    if host.len() > 2 || host[0].is_empty() { return false }
+    let address = host[host.len() - 1]
+    if address.is_empty() || address.contains("?") || address.contains("#") || address.contains(",") { return false }
+    if address.starts_with("[") {
+        let ipv6 = address.split("]")
+        if ipv6.len() != 2 || !ipv6[0].contains(":") { return false }
+        if ipv6[1].is_empty() { return true }
+        return ipv6[1].starts_with(":") && valid_port(ipv6[1][1..])
+    }
+    let endpoint = address.split(":")
+    !endpoint[0].is_empty() && (endpoint.len() == 1 || (endpoint.len() == 2 && valid_port(endpoint[1])))
+}
+
+priv fn valid_port(value: str) -> bool {
+    if value.len() > 5 { return false }
+    for c in value.chars() {
+        if c < 48 || c > 57 { return false }
+    }
+    let port = std.num.parse_u64(value) ?? 0
+    port > 0 && port <= 65535
+}
+
+priv fn valid_reason(code: str) -> bool {
+    if code.len() > 128 || !(code.starts_with("adapter.") || code.starts_with("hearth.")) { return false }
+    let first = true
+    for b in code.chars() {
+        if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) {
+            first = false
+        } else if first {
+            return false
+        } else if b == 46 {
+            first = true
+        } else if b != 95 && b != 45 {
+            return false
+        }
+    }
+    !first
+}
+
+priv fn health_data(health: Health, now: str) -> str fails { Error } {
+    let value = match health {
+        .Healthy => r#""status":"healthy""#,
+        .Unknown => r#""status":"unknown""#,
+        .Unhealthy { reason } => {
+            if !valid_reason(reason) { fail .InvalidConfig }
+            "\"status\":\"unhealthy\",\"reason\":{\"code\":\"$reason\"}"
+        },
+    }
+    "{\"external_system\":{$value,\"source_observed_at\":\"$now\"}}"
+}
+
+// Accepted heartbeats return the lease deadline; a competing claim returns
+// the earliest time to repeat exactly the same serialized claim.
+priv fn lifecycle_reply(req: Request, body: str) -> Option<std.time.Timestamp> fails { Error, std.json.Bad } {
+    validate_reply(req, body)?
+    let data = std.json.Cursor.new(body).field("data")?
+    let status = data.field("status")?.as_str()?
+    if status == "accepted" {
+        if req.operation == "adapter-heartbeat" {
+            fields(data, ["status", "lease_expires_at"])?
+            return .Some(utc(data.field("lease_expires_at")?.as_str()?)?)
+        }
+        fields(data, ["status"])?
+        return .None
+    }
+    if status != "rejected" { fail .Protocol }
+    fields(data, ["status", "error"])?
+    let err = data.field("error")?
+    let code = err.field("code")?.as_str()?
+    let message = err.field("message")?.as_str()?
+    if message.is_empty() || count(message) > 512 { fail .Protocol }
+    if req.operation == "adapter-claim" && code == "adapter_active" {
+        fields(err, ["code", "message", "retry_after"])?
+        return .Some(utc(err.field("retry_after")?.as_str()?)?)
+    }
+    fields(err, ["code", "message"])?
+    if req.operation != "adapter-claim" && code == "runtime_fenced" { fail .Fenced }
+    if (req.operation == "adapter-claim" && code == "claim_conflict") ||
+        (req.operation == "adapter-heartbeat" && code == "invalid_transition") { fail .Rejected }
+    fail .Protocol
+}
+
+priv fn attempt_ms(until: u64) -> i64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= until { return 1 }
+    std.num.clamp((until - now) / 1000000, 1, 1000).to_i64()
+}
+
+priv fn request_ms(until: u64) -> i64 needs { std.sys.Clock } fails { Error } {
+    let now = std.sys.Clock.now()
+    // Zero selects one-way publish in the shim, never use it for requests.
+    if now >= until || until - now < 1000000 { fail .Timeout }
+    attempt_ms(until)
+}
+
+priv fn pause_retry(until: u64 = std.u64.MAX) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= until { return }
+    std.sys.Clock.sleep(std.time.Duration { ns: std.num.min(until - now, 100000000).to_i64() })
+}
+
+priv struct Operation { prefix: str, schema: str, data: str }
+
+priv fn lifecycle(handle: i64, subject: str, op: Operation, until: u64, traceparent: str = "")
+-> Option<std.time.Timestamp> needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let (req, body) = prepare(op.prefix, op.schema, op.data)?
+    loop {
+        if op.schema != "adapter-release" && stopping() { fail .Stopping }
+        if std.sys.Clock.now() >= until { fail .Timeout }
+        let reply = exchange(handle, subject, body, Headers { trace: trace_context(traceparent) }, request_ms(until)?) catch {
+            Error.Timeout => {
+                pause_retry(until)
+                continue
+            },
+            _ => ?,
+        }
+        let result = lifecycle_reply(req, reply) catch { std.json.Bad { .. } => fail .Protocol, _ => ? }
+        if op.schema != "adapter-claim" { return result }
+        let .Some(retry_at) = result else { return .None }
+        loop {
+            pause_retry(until)
+            if stopping() { fail .Stopping }
+            if std.sys.Clock.now() >= until { fail .Timeout }
+            if std.sys.Clock.wall() >= retry_at { break }
+        }
+    }
+}
+
+priv fn heartbeat(handle: i64, route: str, health: str, until: u64) -> std.time.Timestamp
+needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let result = lifecycle(handle, "$route.heartbeat", Operation {
+        prefix: "hbt", schema: "adapter-heartbeat", data: health.clone(),
+    }, until)?
+    let .Some(lease) = result else { fail .Protocol }
+    if lease <= std.sys.Clock.wall() { fail .Fenced }
+    lease
+}
+
+priv fn release(handle: i64, route: str, until: u64 = std.u64.MAX, traceparent: str = "") needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let _ = lifecycle(handle, "$route.release", Operation {
+        prefix: "rel", schema: "adapter-release", data: "{}",
+    }, std.num.min(until, std.sys.Clock.now() + 5000000000), traceparent)?
+}

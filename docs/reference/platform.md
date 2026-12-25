@@ -71,11 +71,11 @@ dispositions and their verified blocking/readiness consequences, see
   Public health-delivery readiness is composed separately from the existing
   supervisor's base readiness, so derived failure cannot suppress lease expiry.
   See [health projection](../architecture/adapter-health-projection.md) for recovery and drain order.
-- The public Adapter SDK owns its Session and Command-serving lifecycle in
+- The public Go Adapter SDK owns its Session and Command-serving lifecycle in
   [`sdk/adapter`](../../sdk/adapter). A Core server is not interchangeable with a
   concurrent SDK handler merely because both use plain NATS subscriptions.
 - Function catalog registration uses the Core `RequestReplyServer`; invocation
-  uses one runtime-pinned plain request without application retry. The SDK's
+  uses one runtime-pinned plain request without application retry. The Go SDK's
   [FunctionServer](../../sdk/adapter/function_server.go) owns concurrent handlers and
   joins their actual returns, even after replying at a deadline. Its descriptor
   preparation and immutable Session catalog remain Function policy.

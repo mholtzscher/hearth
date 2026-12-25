@@ -19,8 +19,26 @@ jobs:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
         with:
-          install_args: github:leostera/semguard
+          install_args: github:leostera/semguard@0.8
       - run: mise run --skip-tools semguard
+
+  blood:
+    name: Blood / ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      - run: mise run blood-verify
+        env:
+          BLOOD_ARCH: ${{ matrix.arch }}
 
   matrix:
     runs-on: ubuntu-latest
@@ -122,14 +140,15 @@ jobs:
 
   # Stable required check: a failed or cancelled shard must not turn into a skip.
   backend:
-    needs: go
+    needs: [go, blood]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Require all Go checks to pass
+      - name: Require all Go and Blood checks to pass
         env:
-          RESULT: ${{ needs.go.result }}
-        run: test "$RESULT" = success
+          GO_RESULT: ${{ needs.go.result }}
+          BLOOD_RESULT: ${{ needs.blood.result }}
+        run: test "$GO_RESULT" = success && test "$BLOOD_RESULT" = success
 
   # Keep cache deletion permission out of jobs that execute PR code. Limit all
   # namespaces across toolchain/dependency revisions, not just the current key.

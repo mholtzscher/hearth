@@ -1,0 +1,45 @@
+namespace whatsapp.config
+
+pub fn keys() -> Vec<str> {
+    ["recipient_id", "token_file", "destination.key", "destination.name"]
+}
+
+@derive(Copy, Eq)
+pub enum Error {
+    InvalidConfig
+    TokenUnavailable
+}
+
+pub struct Config {
+    pub recipient_id: str,
+    pub key: str,
+    pub name: str,
+    pub token: str,
+}
+
+priv fn valid_name(value: str) -> bool {
+    let count: u64 = 0
+    for _ in value.chars() {
+        count += 1
+        if count > 200 { return false }
+    }
+    count > 0
+}
+
+/// Resolve credentials only after validation. Start claims only on success.
+pub fn prepare(options: settings.Options) -> Config needs { std.sys.Env, settings.File } fails { Error } {
+    let recipient = options.fields.text("recipient_id") ?? ""
+    let path = options.fields.text("token_file") ?? ""
+    let key = options.fields.text("destination.key") ?? ""
+    let name = settings.trim_space(options.fields.text("destination.name") ?? "")
+    if !settings.slug(options.adapter_id) || !settings.valid_nats_url(options.nats_url) ||
+        !whatsapp.provider.valid_recipient_id(recipient) || (!path.is_empty() && settings.trim_space(path).is_empty()) ||
+        !settings.slug(key) || !valid_name(name) {
+        fail .InvalidConfig
+    }
+    let token = settings.secret(path, "WHATSAPP_AGENT_TOKEN") ?? { fail .TokenUnavailable }
+    if !whatsapp.provider.valid_token(token) { fail .TokenUnavailable }
+    Config {
+        recipient_id: move recipient, key: move key, name: move name, token: move token,
+    }
+}

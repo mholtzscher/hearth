@@ -1,0 +1,94 @@
+namespace mqtt;
+
+pub linear struct Handle { priv id: u64 }
+pub fn Handle.new() -> Handle { Handle { id: 0 } }
+
+@derive(Copy)
+pub enum OpenError { InvalidConfig, AlreadyOpen, Unavailable }
+
+pub struct Message {
+    pub payload: Vec<u8>,
+    pub retained: bool,
+    pub received_ns: u64,
+    pub received_at: std.time.Timestamp,
+}
+
+pub enum Event {
+    Idle, Ready, Delivery { message: Message }, Oversized { retained: bool },
+    Disconnected, Rejected, Overflow, Stopped,
+}
+
+priv extern service Native {
+    fn open(host: [u8], port: u64, client_id: [u8], topic: [u8]) -> u64 = "hearth_mqtt_open";
+    fn poll(id: u64, wait_ms: u64, mut metadata: [u64]) -> u64 = "hearth_mqtt_poll";
+    fn take(id: u64, mut payload: [u8]) = "hearth_mqtt_take";
+    fn sealed(id: u64) -> u64 = "hearth_mqtt_sealed";
+    fn stop(id: u64) = "hearth_mqtt_stop";
+    fn close(id: u64) = "hearth_mqtt_close";
+}
+
+/// One clean MQTT 3.1.1 session. Open starts the worker; impose an establishment
+/// deadline until Ready (QoS 1 requested, grant 0 or 1). Poll waits at most
+/// min(wait_ms, 1000) ms; zero drains without waiting. Deliveries carry
+/// Clock.now() nanoseconds and UTC receipt time. Payloads over 64 KiB occupy
+/// one queue slot as an ordered Oversized event with only the retained flag.
+/// Sealed is true before open, after open failure, or once admission ends for
+/// any reason. A sealed handle can still have queued events to drain.
+/// Stop seals admission. Keep polling alongside lease work until a terminal
+/// event (Disconnected, Rejected, Overflow or Stopped) after queued deliveries.
+/// Always close, even on open failure. Early close discards unread deliveries
+/// and joins synchronously, including any outstanding system DNS lookup.
+pub service Subscriber {
+    fn open(mut handle: Handle, host: str, port: u64, client_id: str, topic: str) fails { OpenError };
+    fn poll(mut handle: Handle, wait_ms: u64) -> Event;
+    fn sealed(handle: Handle) -> bool;
+    fn stop(mut handle: Handle);
+    fn close(move handle: Handle);
+}
+
+priv fn valid(value: str) -> bool {
+    !value.is_empty() && value.len() <= 65535 && !value.contains("\0")
+}
+
+priv layer Mosquitto: Subscriber needs { Native } {
+    fn open(mut handle: Handle, host: str, port: u64, client_id: str, topic: str) fails { OpenError } {
+        if handle.id != 0 { fail .AlreadyOpen }
+        if !valid(host) || host.contains("/") || host.contains("@") || port == 0 || port > 65535 ||
+            !valid(client_id) || !valid(topic) || topic.contains("+") || topic.contains("#") ||
+            topic.starts_with(r"$share/") { fail .InvalidConfig }
+        handle.id = Native.open(std.bytes.of_str(host), port, std.bytes.of_str(client_id), std.bytes.of_str(topic))
+        if handle.id == 0 { fail .Unavailable }
+    }
+
+    fn poll(mut handle: Handle, wait_ms: u64) -> Event {
+        if handle.id == 0 { return .Stopped }
+        let info = Vec.filled<u64>(4, 0)
+        let code = Native.poll(handle.id, std.num.min(wait_ms, 1000), mut info)
+        if code == 0 { return .Idle }
+        if code == 1 { return .Ready }
+        if code == 2 {
+            let payload = Vec.filled<u8>(info[0], 0)
+            Native.take(handle.id, mut payload)
+            return .Delivery { message: Message {
+                payload, retained: info[1] != 0, received_ns: info[2],
+                received_at: std.time.Timestamp { ns: info[3].to_i64() },
+            } }
+        }
+        if code == 3 { return .Rejected }
+        if code == 4 { return .Overflow }
+        if code == 5 { return .Stopped }
+        if code == 7 { return .Oversized { retained: info[1] != 0 } }
+        .Disconnected
+    }
+
+    fn sealed(handle: Handle) -> bool { Native.sealed(handle.id) != 0 }
+
+    fn stop(mut handle: Handle) { Native.stop(handle.id) }
+
+    fn close(move handle: Handle) {
+        let Handle { id } = move handle
+        Native.close(id)
+    }
+}
+
+pub bundle Live = { Native, Mosquitto }

@@ -1,0 +1,45 @@
+namespace accuweather
+
+priv fn test_config() -> Config fails { settings.Error, ConfigError } {
+    config(settings.parse_yaml("location: {name: '　 Ottawa  ', latitude: 45.42, longitude: -75.69}", allowed_keys())?)?
+}
+
+test "configuration trims the device name and defaults the poll interval independently of credentials" {
+    let cfg = test_config()?
+    assert cfg.location_name == "Ottawa"
+    assert cfg.poll_interval == std.time.seconds(3600)
+    assert cfg.query == "45.42%2C-75.69"
+    let zero = config(settings.parse_yaml("location: {name: Home, latitude: 0, longitude: -1.5e-7}\npoll_interval: 15m", allowed_keys())?)?
+    assert zero.query == "0%2C-0.00000015"
+    assert zero.poll_interval == std.time.seconds(900)
+    assert (try settings.parse_yaml("api_key: forbidden", allowed_keys())).is_err()
+}
+
+test "location name length counts only trimmed code points" {
+    let name = std.text.repeat("🌙", 128)
+    let fields = settings.parse_yaml("location: {name: '　$name ', latitude: 0, longitude: 0}", allowed_keys())?
+    assert config(fields)?.location_name == name
+}
+
+test "coordinates must be present, plain, finite and in range" {
+    for location in ["name: A, latitude: 0", "name: A, longitude: 0", "name: A, latitude: '1', longitude: 0",
+        "name: A, latitude: 91, longitude: 0", "name: A, latitude: 90, longitude: -181",
+        "name: A, latitude: NaN, longitude: 0", "name: A, latitude: 0, longitude: inf"] {
+        let fields = settings.parse_yaml("location: {$location}", allowed_keys())?
+        assert (try config(fields)) is .Err(.Coordinates)
+    }
+    let fields = settings.parse_yaml("location: {name: '　  ', latitude: 0, longitude: 0}", allowed_keys())?
+    assert (try config(fields)) is .Err(.LocationName)
+}
+
+test "Go duration components respect both production limits down to nanoseconds" {
+    for text in ["15m", "+.25h", "900s", "14m59.5s500ms", "899s500000us500000µs", "900000000000ns"] {
+        assert interval(text)? == std.time.seconds(900)
+    }
+    assert interval("24h")? == std.time.seconds(86400)
+    assert interval("1h.5m1ns")?.ns == 3630000000001
+    for text in ["", "0", "0s", "-15m", "14m59.999999999s", "1d", "1h ", "900", "24h1ns",
+        "1h.μs", "1e3s", "999999999999999999999h", "86400000000000h"] {
+        assert (try interval(text)) is .Err(.PollInterval)
+    }
+}

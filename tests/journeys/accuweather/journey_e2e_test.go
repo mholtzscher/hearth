@@ -297,6 +297,9 @@ func allergyRequest(ctx context.Context, base, method, path, body string) (int, 
 		return 0, nil, err
 	}
 	request.Header.Set("Content-Type", "application/json")
+	if method == http.MethodPatch {
+		request.Header.Set("Content-Type", "application/merge-patch+json")
+	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		return 0, nil, err

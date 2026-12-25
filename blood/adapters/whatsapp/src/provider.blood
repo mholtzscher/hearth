@@ -1,0 +1,130 @@
+namespace whatsapp.provider
+
+pub struct Outcome {
+    pub outcome: str,
+    pub reason_code: str = "",
+    pub receipt: str = "",
+}
+
+priv fn rejected(reason: str) -> Outcome {
+    Outcome { outcome: "rejected", reason_code: reason.clone() }
+}
+
+priv fn unknown(reason: str) -> Outcome {
+    Outcome { outcome: "unknown", reason_code: reason.clone() }
+}
+
+priv fn opaque(value: str) -> bool {
+    for c in value.chars() {
+        if std.text.is_whitespace(c) || c < 32 || (c >= 127 && c <= 159) { return false }
+    }
+    !value.is_empty()
+}
+
+pub fn valid_token(token: str) -> bool {
+    token.len() <= 4096 && opaque(token)
+}
+
+pub fn valid_recipient_id(value: str) -> bool {
+    value.starts_with("user:") && value.len() > 5 && opaque(value)
+}
+
+priv fn too_long(value: str, limit: u64) -> bool {
+    let count: u64 = 0
+    for _ in value.chars() {
+        count += 1
+        if count > limit { return true }
+    }
+    false
+}
+
+pub fn render(title: str, text: str) -> Option<str> {
+    if too_long(title, 256) || too_long(text, 2000) { return .None }
+    for c in text.chars() {
+        if !std.text.is_whitespace(c) {
+            if title.is_empty() { return .Some(text.clone()) }
+            return .Some("$title\n\n$text")
+        }
+    }
+    .None
+}
+
+@derive(std.Json)
+priv struct Receipt { id: str }
+
+@derive(std.Json)
+priv struct Success { messages: Vec<Receipt> }
+
+priv fn accepted(body: str) -> Option<str> {
+    let response = std.json.decode<Success>(body) ?? return .None
+    if response.messages.len() != 1 { return .None }
+    let id = response.messages[0].id
+    if !id.starts_with("wamid.") || id.len() == 6 || too_long(id, 256) { return .None }
+    if !opaque(id) { return .None }
+    .Some(id.clone())
+}
+
+@derive(std.Json)
+priv struct Detail { code: i64, message: Option<str> }
+
+@derive(std.Json)
+priv struct Failure { error: Detail }
+
+/// Retry-After never changes the outcome: this adapter does not retry.
+pub fn classify(response: transport.Response) -> Outcome {
+    let status = response.status
+    if status == 0 { return unknown("transport_error") }
+    let oversized = response.over_limit || response.body.len() > 65536
+    if status == 200 {
+        if oversized { return unknown("invalid_response") }
+        if response.read_error { return unknown("transport_error") }
+        let text = std.text.from_utf8(response.body) ?? return unknown("invalid_response")
+        let .Some(id) = accepted(text) else { return unknown("invalid_response") }
+        return Outcome { outcome: "accepted", receipt: move id }
+    }
+    if status == 401 || status == 403 { return rejected("provider_forbidden") }
+    if status == 429 { return rejected("provider_rate_limited") }
+    if (status == 400 || status == 503) && !oversized && !response.read_error {
+        let text = std.text.from_utf8(response.body) ?? ""
+        let failure = std.json.decode<Failure>(text) ?? Failure { error: Detail { code: 0, message: .None } }
+        let code = failure.error.code
+        if status == 503 {
+            if code == 131016 { return rejected("provider_rejected") }
+        } else {
+            if code == 131009 || (code == 100 && (failure.error.message ?? "") == "text.body") {
+                return rejected("invalid_message")
+            }
+            if code == 190 || code == 100 { return rejected("provider_forbidden") }
+        }
+    }
+    if status >= 400 && status < 500 { return rejected("provider_rejected") }
+    unknown("provider_error")
+}
+
+@derive(std.Json)
+priv struct Text { body: str }
+
+@derive(std.Json)
+priv struct Payload {
+    messaging_product: str,
+    to: str,
+    r#type: str,
+    text: Text,
+}
+
+pub struct Message {
+    pub title: str = "",
+    pub text: str,
+}
+
+pub fn payload(recipient: str, message: Message) -> Option<str> {
+    if !valid_recipient_id(recipient) { return .None }
+    let .Some(body) = render(message.title, message.text) else { return .None }
+    let request = Payload {
+        messaging_product: "whatsapp", to: recipient.clone(), r#type: "text", text: Text { body: move body },
+    }
+    // Match encoding/json's HTML and JavaScript separator escapes.
+    let json = std.json.encode(request)
+    .Some(json.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+        .replace("\u{2028}", "\\u2028").replace("\u{2029}", "\\u2029"))
+}

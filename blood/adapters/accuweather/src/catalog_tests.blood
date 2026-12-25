@@ -1,0 +1,42 @@
+namespace accuweather
+
+test "registration metadata and scales match Hearth contracts" {
+    let entities = descriptors()
+    let keys: Vec<str> = ["tree-pollen-level", "tree-pollen-count", "grass-pollen-level", "grass-pollen-count",
+        "ragweed-pollen-level", "ragweed-pollen-count", "mold-level", "mold-count", "air-quality-level", "allergy-outlook"]
+    let names: Vec<str> = ["Tree Pollen Level", "Tree Pollen Count", "Grass Pollen Level", "Grass Pollen Count",
+        "Ragweed Pollen Level", "Ragweed Pollen Count", "Mold Level", "Mold Count", "Air Quality Level", "Allergy Outlook"]
+    let pollen = r#"{"bands":[{"concern":"normal","from":1,"words":"Low"},{"concern":"elevated","from":2,"words":"Moderate"},{"concern":"elevated","from":3,"words":"High"},{"concern":"high","from":4,"words":"Very high"},{"concern":"high","from":5,"words":"Extreme"}],"kind":"category"}"#
+    let air = r#"{"bands":[{"concern":"normal","from":1,"words":"Good"},{"concern":"elevated","from":2,"words":"Moderate"},{"concern":"elevated","from":3,"words":"Unhealthy for sensitive groups"},{"concern":"high","from":4,"words":"Unhealthy"},{"concern":"high","from":5,"words":"Very unhealthy"},{"concern":"high","from":6,"words":"Hazardous"}],"kind":"category"}"#
+    assert entities.len() == 10
+    for i in 0..entities.len() {
+        let entity = entities[i]
+        assert entity.key == keys[i] && entity.name == names[i]
+        assert entity.external_id == "location/${keys[i]}"
+        if i == 9 {
+            assert entity.type_id == "hearth.dailyoutlook/v1"
+            continue
+        }
+        assert entity.type_id == "hearth.numericsensor/v1"
+        if i % 2 == 1 {
+            assert entity.support_json == r#"{"state":{"maximum":1000000,"minimum":0,"quantity_kind":"allergen_concentration","unit":"/m³"},"operations":{}}"#
+        } else {
+            let scale = if i == 8 { air } else { pollen }
+            let top: u64 = if i == 8 { 6 } else { 5 }
+            assert entity.support_json == "{\"state\":{\"maximum\":$top,\"minimum\":1,\"quantity_kind\":\"category_level\",\"scale\":$scale,\"unit\":\"1\"},\"operations\":{}}"
+        }
+    }
+    let fields: Vec<str> = ["tree_pollen", "grass_pollen", "ragweed_pollen", "mold", "air_quality"]
+    let labels: Vec<str> = ["Tree Pollen", "Grass Pollen", "Ragweed Pollen", "Mold", "Air Quality"]
+    let series: Vec<str> = []
+    for i in 0..fields.len() {
+        let detail = if i == 4 { "" } else {
+            r#""detail":{"maximum":1000000,"minimum":0,"name":"Count","quantity_kind":"allergen_concentration","unit":"/m³"},"#
+        }
+        let scale = if i == 4 { air } else { pollen }
+        let top: u64 = if i == 4 { 6 } else { 5 }
+        series.push("{$detail\"key\":\"${fields[i]}\",\"maximum\":$top,\"minimum\":1,\"name\":\"${labels[i]}\",\"quantity_kind\":\"category_level\",\"scale\":$scale,\"unit\":\"1\"}")
+    }
+    let expected = std.text.join(series, ",")
+    assert entities[9].support_json == "{\"state\":{\"series\":[$expected]},\"operations\":{}}"
+}

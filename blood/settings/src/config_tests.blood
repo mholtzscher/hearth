@@ -1,0 +1,147 @@
+namespace settings;
+
+test "nested fields preserve zero, missing, quoted null and decoded text" {
+    let fields = parse_yaml("point: {x: 0, y: -2.5}\nlabel: 'null'\nextra: null\n", ["point.x", "point.y", "label", "extra"])?
+    assert fields.number("point.x")? == .Some(0.0)
+    assert fields.number("point.y")? == .Some(-2.5)
+    assert fields.number("point.z")?.is_none()
+    assert fields.text("label") == .Some("null")
+    assert fields.text("extra").is_none()
+    let quoted = parse_yaml("x: '0'", ["x"])?
+    let invalid: Option<Option<f64>> = try quoted.number("x")
+    assert invalid.is_none()
+}
+
+test "strict mapping rejects unknown, duplicate, multi-document and nonscalar fields" {
+    for source in [
+        "x: [", "x: []", "x: {}", "x: a\n'x': b", "x: a\n---\nx: b",
+        "y: a", "point: {z: a}", "point.x: b", "point: {x: a, x: b}", "other: {}", "point: b"
+    ] {
+        let result: Option<Fields> = try parse_yaml(source, ["x", "point.x"])
+        assert result.is_none()
+    }
+}
+
+test "flags override environment and environment overrides file" {
+    provide { std.sys.Host, File } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("input")?
+        std.sys.write_text(path, "adapter_id: from-file\nnats_url: nats://local\npoint:\n  x: 0\n")?
+        let env = std.sys.EnvMap.from([
+            ("HEARTH_ADAPTER_SAMPLE_CONFIG", path),
+            ("HEARTH_ADAPTER_SAMPLE_ADAPTER_ID", "from-env"),
+            ("HEARTH_ADAPTER_SAMPLE_NATS_URL", "nats://env:4222"),
+            ("HEARTH_ADAPTER_SAMPLE_LOG_FORMAT", "json")
+        ])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let cmd = parse(["--adapter-id=from-flag", "--log-level", "debug"], "sample")?
+            let .Run { flags } = cmd else { assert false; return }
+            let options = resolve(flags, ["point.x"])?
+            assert options.adapter_id == "from-flag"
+            assert options.nats_url == "nats://env:4222"
+            assert options.log_level == "debug" && options.log_format == "json"
+            assert options.fields.number("point.x")? == .Some(0.0)
+        }
+    }
+}
+
+test "missing implicit file is optional and defaults apply" {
+    provide { std.sys.Env.Empty, File } {
+        let cmd = parse(["--adapter-id", "sample_1"], "absent-example")?
+        let .Run { flags } = cmd else { assert false; return }
+        let options = resolve(flags, [])?
+        assert options.config_path == "configs/absent-example.yaml"
+        assert options.nats_url == "nats://127.0.0.1:4222"
+        assert options.log_level == "info" && options.log_format == "text"
+        for flag in ["--config=/absent/settings", "--config=", "--nats-url=", "--adapter-id=", "--adapter-id=_bad"] {
+            let run = parse(["--adapter-id=ok", flag.clone()], "absent-example")?
+            let .Run { flags: overrides } = run else { assert false; return }
+            let result: Option<Options> = try resolve(overrides, [])
+            assert result.is_none()
+        }
+    }
+}
+
+test "help, version and invalid flags require no file access" {
+    provide { std.sys.Env.Empty } {
+        assert parse(["--help"], "sample")? is .Help
+        assert parse(["-v"], "sample")? is .Version
+        let help = usage("sample")
+        for item in ["--config", "configs/sample.yaml", "--adapter-id", "--nats-url", "nats://127.0.0.1:4222",
+                     "--log-level", "default: info", "--log-format", "default: text", "--help", "--version"] {
+            assert help.contains(item)
+        }
+        for flag in ["--log-level=INFO", "--log-format=bad", "--unknown", "--config", "positional"] {
+            let result: Option<Command> = try parse([flag.clone()], "sample")
+            assert result.is_none()
+        }
+    }
+}
+
+test "JSON logging is ready before malformed YAML fails resolution" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("invalid")?
+        std.sys.write_text(path, "adapter_id: [")?
+        provide { std.sys.Env.Empty } {
+            let cmd = parse(["--config", path, "--log-format", "json", "--adapter-id=ok"], "sample")?
+            let .Run { flags } = cmd else { assert false; return }
+            assert flags.log_format == "json" && flags.log_level == "info"
+            provide { File } {
+                let result: Result<Options, Error> = try resolve(flags, [])
+                assert result.err() == .Some(.InvalidYaml)
+            }
+        }
+    }
+}
+
+test "NATS requires an absolute URL and nonempty host" {
+    assert valid_nats_url("nats://[::1]:4222")
+    for url in ["", "localhost:4222", "http://localhost", "nats://", "nats:///path", "nats://host:bad", "nats://a b", "nats://host/%"] {
+        assert !valid_nats_url(url)
+    }
+}
+
+test "resolution keeps empty and null mapping members alongside populated members" {
+    provide { std.sys.Host, File } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = dir.join("config")?
+        std.sys.write_text(path, "adapter_id: sample\ngroups:\n  empty: {}\n  'A B': {label: hello, file: /fixture}\n  absent: {label: null, file: ~}\n")?
+        let env = std.sys.EnvMap.from([
+            ("HEARTH_ADAPTER_SAMPLE_CONFIG", path),
+            ("HEARTH_ADAPTER_SAMPLE_GROUPS_EMPTY_LABEL", "ignored")
+        ])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let invalid: Option<Command> = try parse(["--groups-empty-label=x"], "sample")
+            assert invalid.is_none()
+            let .Run { flags } = parse([], "sample")? else { assert false; return }
+            let options = resolve(flags, ["groups.*.label", "groups.*.file"])?
+            assert options.fields.children("groups") == ["empty", "A B", "absent"]
+            assert options.fields.children("missing").is_empty()
+            assert options.fields.text("groups.A B.label") == .Some("hello")
+            assert options.fields.text("groups.A B.file") == .Some("/fixture")
+            assert options.fields.text("groups.empty.label").is_none()
+            assert options.fields.text("groups.absent.file").is_none()
+        }
+    }
+}
+
+test "wildcards match one mapping segment and keep leaf checks strict" {
+    for source in [
+        "groups: []", "groups: null", "groups: {a: null}", "groups: {a: []}", "groups: {a: text}",
+        "groups: {'': {}}", "groups: {a.b: {}}", "groups: {a: {}, 'a': {}}",
+        "groups: {a: {label: x, label: y}}", "groups: {a: {other: null}}",
+        "groups: {a: {label: {}}}", "groups: {a: {label: []}}", "groups: {a: {b: {label: x}}}",
+        "groups: {a: &ref {}, b: *ref}", "groups: {a: !tag {}}", "groups: {!tag a: {}}"
+    ] {
+        let result: Result<Fields, Error> = try parse_yaml(source, ["groups.*.label"])
+        assert result.err() == .Some(.InvalidYaml)
+    }
+    for source in ["groups: {other: {label: x}}", "groups: {'*': {label: x}}"] {
+        let result: Result<Fields, Error> = try parse_yaml(source, ["groups.fixed.label"])
+        assert result.err() == .Some(.InvalidYaml)
+    }
+}

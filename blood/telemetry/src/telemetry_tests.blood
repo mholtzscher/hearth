@@ -1,0 +1,205 @@
+namespace telemetry;
+
+priv fn fixture() -> Process {
+    Process {
+        app: "hearth-test", pid: 42, threshold: 9, json: true, resource: "",
+        logs: false, traces: true, sampler: "", ratio: 1.0,
+    }
+}
+
+test "logging flags are case sensitive" {
+    let (level, json) = options("warn", "json")?
+    assert level == 13 && json
+    let bad: Option<(u64, bool)> = try options("WARN", "text")
+    assert bad.is_none()
+    let other: Option<(u64, bool)> = try options("info", "yaml")
+    assert other.is_none()
+}
+
+test "log context is flat and event remains an OTLP attribute" {
+    let ctx = std.log.parse_traceparent("00-1234567890abcdef1234567890abcdef-1111111111111111-01") ?? { assert false; return }
+    let span = Span { id: ctx, parent: std.log.SpanId.zero(), start_ns: 0 }
+    let record = line(fixture(), "now", "WARN", .Some(span), "adapter.failed", log_fields("unavailable", "", .None))
+    let doc = std.json.Cursor.new(record)
+    assert doc.field("event")?.as_str()? == "adapter.failed"
+    assert doc.field("pid")?.as_u64()? == 42
+    assert doc.field("trace_id")?.as_str()? == "1234567890abcdef1234567890abcdef"
+    assert doc.field("span_id")?.as_str()? == "1111111111111111"
+    assert !token("error\nsecret")
+    assert !token("https://host/secret")
+}
+
+test "headers decode percent escapes and reject framing and newline injection" {
+    assert headers("authorization=Bearer%20abc%3D")? == "authorization: Bearer abc=\n"
+    for raw in ["a=x%0d%0aInjected:bad", "Content-Length=7", "bad", "a=%00", "a=%zz"] {
+        let parsed: Option<str> = try headers(raw)
+        assert parsed.is_none()
+    }
+}
+
+test "OTLP JSON uses resource and scope wrappers with escaped string attributes" {
+    let payload = envelope(attr("service.version", "v\"1"), .Logs, "{\"attributes\":[${attr("event", "process.starting")}]}")
+    let root = std.json.Cursor.new(payload).field("resourceLogs")?.index(0)?
+    assert root.field("resource")?.field("attributes")?.index(0)?.field("value")?.field("stringValue")?.as_str()? == "v\"1"
+    let log = root.field("scopeLogs")?.index(0)?.field("logRecords")?.index(0)?
+    assert log.field("attributes")?.index(0)?.field("key")?.as_str()? == "event"
+}
+
+test "disabled process keeps filtered stderr without exporting config or raw errors" {
+    provide { Native, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let off = start(Config { app: "hearth-test", version: "v1" })?
+        assert !off.logs && !off.traces && off.resource.is_empty()
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector.invalid/SECRET")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_HEADERS", "authorization=SECRET")
+        std.sys.Env.Test.set("OTEL_SDK_DISABLED", "TRUE")
+        let p = start(Config { app: "hearth-test", version: "v1", level: "warn", format: "json" })?
+        assert !p.logs && !p.traces && p.resource.is_empty()
+        std.sys.Stdio.Capture.clear_stderr()
+        event(p, .Info, "process.hidden")
+        event(p, .Warn, "adapter.failed", "GET /SECRET\nbody", .None, "https://SECRET")
+        let text = std.sys.Stdio.Capture.stderr_text()?
+        assert !text.contains("SECRET") && !text.contains("hidden")
+        assert std.json.Cursor.new(text).field("event")?.as_str()? == "adapter.failed"
+        shutdown(p)
+    }
+}
+
+test "resource identity honors overrides without copying exporter headers" {
+    provide { std.sys.Env.Test, std.sys.Random.Fixed } {
+        std.sys.Env.Test.set_hostname("example")
+        std.sys.Env.Test.set("OTEL_RESOURCE_ATTRIBUTES", "service.name=override,service.version=v2")
+        std.sys.Env.Test.set("OTEL_SERVICE_NAME", "weather")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_HEADERS", "authorization=SECRET")
+        let res = resource("app", "v1")
+        assert res.contains(attr("service.name", "weather"))
+        assert res.contains(attr("service.version", "v2"))
+        assert res.contains(attr("host.name", "example"))
+        assert res.contains("service.instance.id") && !res.contains("SECRET")
+    }
+}
+
+test "unsupported exporter protocol warns locally without revealing the endpoint" {
+    provide { Native, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_ENDPOINT", "https://example.invalid/SECRET")
+        std.sys.Env.Test.set("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
+        let p = start(Config { app: "hearth-test", version: "v1" })?
+        let text = std.sys.Stdio.Capture.stderr_text()?
+        assert !p.logs && !p.traces && p.resource.is_empty()
+        assert text.contains("telemetry.start_failed") && !text.contains("SECRET")
+    }
+}
+
+priv extern service Format {
+    fn samples(mut out: [u8], tail: [u8], start: u64, now: u64, elapsed_ms: u64, total: u64) -> u64 = "hearth_otlp_samples"
+    fn warning(mut out: [u8], app: [u8], mode: u64, seconds: u64, summary: u64, count: u64) -> u64 = "hearth_otlp_warning"
+}
+
+test "native exporter warnings respect the configured format and threshold" {
+    provide { Format } {
+        let bytes: Vec<u8> = Vec.filled(512, 0)
+        let n = Format.warning(mut bytes.items.slice_mut(0, 512), "weather", 2, 0, 1, 23)
+        let line = std.text.from_utf8_slice(bytes.view_of()[0..n])?
+        assert line.ends_with("\n") && line.lines().len() == 1
+        let doc = std.json.Cursor.new(line)
+        assert doc.field("time")?.as_str()? == "1970-01-01T00:00:00Z"
+        assert doc.field("app")?.as_str()? == "weather"
+        assert doc.field("event")?.as_str()? == "telemetry.export_failures"
+        assert doc.field("failures")?.as_u64()? == 23
+        assert doc.field("error_code")?.as_str()? == "otlp_export_failed"
+        let m = Format.warning(mut bytes.items.slice_mut(0, 512), "weather", 1, 0, 0, 1)
+        let text = std.text.from_utf8_slice(bytes.view_of()[0..m])?
+        assert text.contains("level=WARN") && text.contains("event=telemetry.export_failed ")
+        assert Format.warning(mut bytes.items.slice_mut(0, 512), "weather", 0, 0, 0, 1) == 0
+    }
+}
+
+test "uptime and cumulative export failures share a resource and sample time" {
+    provide { Format } {
+        let (prefix, suffix) = metric_template(attr("service.name", "weather"))
+        let bytes: Vec<u8> = Vec.filled(512, 0)
+        let n = Format.samples(mut bytes.items.slice_mut(0, 512), suffix, 100, 1250000100, 1250, 19)
+        let body = prefix.clone()
+        body.push(std.text.from_utf8_slice(bytes.view_of()[0..n])?)
+        let root = std.json.Cursor.new(body).field("resourceMetrics")?.index(0)?
+        assert root.field("resource")?.field("attributes")?.index(0)?.field("value")?.field("stringValue")?.as_str()? == "weather"
+        let metrics = root.field("scopeMetrics")?.index(0)?.field("metrics")?
+        assert metrics.index(0)?.field("name")?.as_str()? == "process.uptime"
+        let point = metrics.index(0)?.field("gauge")?.field("dataPoints")?.index(0)?
+        assert point.field("asDouble")?.as_f64()? == 1.25
+        assert metrics.index(1)?.field("name")?.as_str()? == "hearth.telemetry.export.failures"
+        let sum = metrics.index(1)?.field("sum")?
+        assert sum.field("aggregationTemporality")?.as_u64()? == 2
+        assert sum.field("isMonotonic")?.as_bool()?
+        let count = sum.field("dataPoints")?.index(0)?
+        assert count.field("asInt")?.as_str()? == "19"
+        assert count.field("startTimeUnixNano")?.as_str()? == "100"
+        assert count.field("timeUnixNano")?.as_str()? == point.field("timeUnixNano")?.as_str()?
+    }
+}
+
+test "process failures carry fixed error_code and stage in stderr and OTLP" {
+    provide { Native, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let p = fixture()
+        event(p, .Error, "process.failed", "config_invalid", .None, "config")
+        let json = std.sys.Stdio.Capture.stderr_text()?
+        let doc = std.json.Cursor.new(json)
+        assert doc.field("error_code")?.as_str()? == "config_invalid"
+        assert doc.field("stage")?.as_str()? == "config"
+        assert !json.contains("\"code\":")
+        std.sys.Stdio.Capture.clear_stderr()
+        p.json = false
+        event(p, .Error, "process.failed", "config_invalid", .None, "config")
+        let text = std.sys.Stdio.Capture.stderr_text()?
+        assert text.contains(" error_code=config_invalid stage=config")
+        let attrs = log_attributes(p, "process.failed", log_fields("config_invalid", "config", .None))
+        assert attrs.contains(attr("error_code", "config_invalid"))
+        assert attrs.contains(attr("stage", "config"))
+        assert !attrs.contains(attr("code", "config_invalid"))
+    }
+}
+
+test "session identifiers stay flat alongside trace context in stderr and OTLP" {
+    provide { Native, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let p = fixture()
+        let session = SessionIDs { adapter_id: "whatsapp-test", runtime_id: "run_018f0123-1234-7123-8123-123456789abc" }
+        let ctx = std.log.parse_traceparent("00-1234567890abcdef1234567890abcdef-1111111111111111-01") ?? { assert false; return }
+        let span = Span { id: ctx, parent: std.log.SpanId.zero(), start_ns: 0 }
+        event(p, .Error, "process.failed", "register_failed", .Some(span), "register", .Some(session.clone()))
+        let json = std.sys.Stdio.Capture.stderr_text()?
+        let doc = std.json.Cursor.new(json)
+        assert doc.field("adapter_id")?.as_str()? == session.adapter_id
+        assert doc.field("runtime_id")?.as_str()? == session.runtime_id
+        assert doc.field("span_id")?.as_str()? == "1111111111111111"
+        assert doc.field("stage")?.as_str()? == "register"
+        std.sys.Stdio.Capture.clear_stderr()
+        p.json = false
+        event(p, .Info, "adapter.ready", "", .None, "", .Some(session.clone()))
+        let text = std.sys.Stdio.Capture.stderr_text()?
+        assert text.contains(" adapter_id=whatsapp-test runtime_id=${session.runtime_id}")
+        let attrs = log_attributes(p, "adapter.ready", log_fields("", "", .Some(session.clone())))
+        assert attrs.contains(attr("adapter_id", session.adapter_id))
+        assert attrs.contains(attr("runtime_id", session.runtime_id))
+    }
+}
+
+test "invalid session identity omits both fields without suppressing the event" {
+    provide { Native, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let p = fixture()
+        let runtime = "run_018f0123-1234-7123-8123-123456789abc"
+        for pair in [
+            ("-desk", runtime.clone()), ("desk.room", runtime.clone()), ("desk\nSECRET", runtime),
+            ("desk", "run_SECRET"), ("desk", "run_018f0123-1234-7123-8123-123456789abC"),
+            ("desk", "run_018f0123-1234-4123-8123-123456789abc"),
+            ("desk", "run_018f0123-1234-7123-0123-123456789abc"),
+        ] {
+            let (adapter, id) = pair
+            let session = SessionIDs { adapter_id: adapter.clone(), runtime_id: id.clone() }
+            event(p, .Warn, "adapter.failed", "unavailable", .None, "", .Some(session.clone()))
+            let text = std.sys.Stdio.Capture.stderr_text()?
+            assert text.contains("unavailable") && !text.contains("SECRET")
+            assert !text.contains("adapter_id") && !text.contains("runtime_id")
+            assert log_fields("", "", .Some(session.clone())).is_empty()
+            std.sys.Stdio.Capture.clear_stderr()
+        }
+    }
+}

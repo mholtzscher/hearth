@@ -1,0 +1,16 @@
+Package {
+    name: "ecowitt"
+    entry: "ecowitt.main"
+    ffi: Ffi {
+        symbols: ["hearth_ecowitt_sha256", "hearth_ecowitt_equal"]
+        common: Link { c_sources: ["native/identity.c"] }
+        linux: Link { libs: ["crypto"] }
+    }
+    deps: [
+        Dep { name: "hearth", source: .Path { path: "../../sdk" }, allow_ffi: true }
+        Dep { name: "settings", source: .Path { path: "../../settings" }, allow_ffi: true }
+        Dep { name: "mqtt", source: .Path { path: "../../mqtt" }, allow_ffi: true }
+        Dep { name: "telemetry", source: .Path { path: "../../telemetry" }, allow_ffi: true }
+        Dep { name: "companion", source: .Path { path: "../../companion" }, allow_ffi: true }
+    ]
+}

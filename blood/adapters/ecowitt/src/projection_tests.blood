@@ -1,0 +1,44 @@
+namespace ecowitt
+
+test "GW2000B V3.3.2 captured measurements project in catalog order despite reversed bindings" {
+    let plan = (try routes(reversed_bindings())).ok() ?? []
+    let fields: Map<str, str> = Map.new()
+    let captured = "tempinf=71.96&humidityin=43&baromrelin=29.046&baromabsin=29.046&tempf=65.84&humidity=85&winddir=44&windspeedmph=3.13&windgustmph=4.03&maxdailygust=6.04&solarradiation=98.26&uv=0&rrain_piezo=0.000&erain_piezo=0.150&hrain_piezo=0.000&drain_piezo=0.000&wrain_piezo=0.000&mrain_piezo=1.390&yrain_piezo=32.866"
+    for pair in captured.split("&") {
+        let parts = pair.split("=")
+        fields.insert(parts[0].clone(), parts[1].clone())
+    }
+    let keys: Vec<str> = ["indoor-temperature", "indoor-humidity", "relative-pressure", "absolute-pressure",
+        "outdoor-temperature", "outdoor-humidity", "wind-direction", "wind-speed", "wind-gust", "maximum-daily-gust",
+        "solar-radiation", "uv-index", "rain-rate", "event-rain", "hourly-rain", "daily-rain", "weekly-rain",
+        "monthly-rain", "yearly-rain"]
+    let values: Vec<str> = ["22200", "43", "983.6104521209681", "983.6104521209681", "18800", "85", "44",
+        "1.3992352", "1.8015712", "2.7001216", "98.26", "0", "0", "3.81", "0", "0", "0", "35.306", "834.7964"]
+    let received = std.time.Timestamp { ns: 500 }
+    let source = std.time.Timestamp { ns: 400 }
+    let result = project(plan, fields, received, .Some(source))
+    assert result.invalid == 0 && result.measurements.len() == 19
+    for i in 0..19 {
+        let m = result.measurements[i]
+        assert m.index == i && m.observation.entity_id == "canonical-${keys[i]}"
+        assert m.observation.value_json == values[i]
+        assert m.observation.adapter_received_at.ns == 500
+        assert m.observation.source_updated_at == .Some(source)
+    }
+}
+
+test "missing and unknown fields do not count as invalid or disturb sibling indices" {
+    let plan = (try routes(reversed_bindings())).ok() ?? []
+    let fields: Map<str, str> = Map.new()
+    fields.insert("yrain_piezo", "1")
+    fields.insert("humidity", "150")
+    fields.insert("uv", "")
+    fields.insert("tempf", "bad")
+    fields.insert("winddir_avg10m", "58")
+    fields.insert("humidityin", "43")
+    let result = project(plan, fields, std.time.Timestamp { ns: 1 }, .None)
+    assert result.invalid == 3 && result.measurements.len() == 2
+    assert result.measurements[0].index == 1 && result.measurements[1].index == 18
+    assert result.measurements[1].observation.value_json == "25.4"
+    assert result.measurements[1].observation.source_updated_at.is_none()
+}

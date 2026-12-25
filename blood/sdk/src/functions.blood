@@ -1,0 +1,193 @@
+namespace hearth;
+
+/// Validated work for one Session. Honor the absolute deadline during work
+/// and join all outstanding work before closing the Session.
+pub struct Invocation {
+    pub invocation_id: str,
+    pub function_key: str,
+    pub arguments: Map<str, str>,
+    pub deadline: std.time.Timestamp,
+    pub traceparent: str,
+    priv delivery: Delivery,
+    priv correlation: str,
+    priv original_id: str,
+    priv expires: std.time.Timestamp,
+    priv output: Vec<FunctionField>,
+}
+
+/// Use NotExecuted only when no work began. Supply safe, bounded reason
+/// codes; Core retains successful results and failure codes.
+pub enum FunctionResult {
+    Succeeded { result: Map<str, str> },
+    Failed { reason_code: str },
+    NotExecuted { reason_code: str },
+    Unknown { reason_code: str },
+}
+
+priv fn function_reason(code: str) -> bool {
+    if code.is_empty() || code.len() > 128 { return false }
+    for i in 0..code.len() {
+        let c = code.byte(i)
+        if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) { continue }
+        if i == 0 || (c != 95 && c != 45 && c != 46) { return false }
+    }
+    true
+}
+
+// Duplicate members invalidate the wire document even when the argument
+// would independently fail the advertised flat record schema.
+priv fn unique_members(doc: std.json.Cursor) fails { Error, std.json.Bad } {
+    let cursor = doc
+    match doc.kind()? {
+        .Object => {
+            let names = std.Set.new<str>()
+            loop {
+                let .Some(field) = cursor.next_field()? else { break }
+                if !names.insert(field.key_str()?) { fail .Protocol }
+                unique_members(field.value)?
+            }
+        },
+        .Array => {
+            loop {
+                let .Some(item) = cursor.next_elem()? else { break }
+                unique_members(item)?
+            }
+        },
+        _ => (),
+    }
+}
+
+priv fn decode_invocation(body: str, delivery: Delivery, catalog: FunctionCatalog, now: std.time.Timestamp)
+-> (Invocation, str) fails { Error, std.json.Bad } {
+    if body.len() > 131072 || !valid_inbox(delivery.inbox) { fail .Protocol }
+    let doc = std.json.Cursor.new(body)
+    fields(doc, ["id", "schema", "correlation_id", "emitted_at", "data"])?
+    let id = doc.field("id")?.as_str()?
+    let correlation = doc.field("correlation_id")?.as_str()?
+    let _ = utc(doc.field("emitted_at")?.as_str()?)?
+    let data = doc.field("data")?
+    fields(data, ["invocation_id", "catalog_revision", "function_key", "arguments", "deadline"])?
+    let revision = data.field("catalog_revision")?.as_str()?
+    let key = data.field("function_key")?.as_str()?
+    let timestamp = data.field("deadline")?.as_str()?
+    let deadline = utc(timestamp)?
+    // Go's RFC3339Nano parser requires uppercase T and rejects leap seconds.
+    if timestamp.byte(10) != 84 || timestamp.byte(17) == 54 { fail .Protocol }
+    let args = std.json.Cursor.new(data.field("arguments")?.raw()?)
+    if doc.field("schema")?.as_str()? != "urn:hearth:schema:adapter-function-invoke-request:v1" ||
+        !valid_id(id, "afi_") || !valid_id(correlation, "cor_") || !valid_id(revision, "afc_") ||
+        data.field("invocation_id")?.as_str()? != id || !slug(key) || args.kind()? != .Object { fail .Protocol }
+    unique_members(args)?
+    let call = Invocation { invocation_id: id.clone(), original_id: id, function_key: key.clone(),
+        correlation, deadline, expires: deadline, arguments: Map.new(), output: [],
+        traceparent: trace_context(delivery.trace), delivery: delivery.clone() }
+    if revision != catalog.revision { return (call, "catalog_changed") }
+    let .Some(index) = catalog.functions.find_index { f => f.key == key }
+        else { return (call, "function_unavailable") }
+    if now >= deadline { return (call, "deadline_expired") }
+    let values: Option<Map<str, str>> = try function_arguments(catalog.functions[index].input, args)
+    let .Some(arguments) = values else { return (call, "invalid_input") }
+    call.arguments = arguments
+    call.output = catalog.functions[index].output.clone()
+    (call, "")
+}
+
+priv fn serving_functions(s: Session) fails { Error } {
+    if s.catalog.revision.is_empty() { fail .InvalidConfig }
+    if s.catalog.state is .Rejected { fail .Rejected }
+}
+
+/// Snapshot the backlog for a bounded pass of next_invocation(0).
+pub fn Session.pending_invocations(s: Session) -> u64 needs { Native, std.sys.Clock } fails { Error } {
+    live(s)?
+    if std.sys.Clock.wall() >= s.lease { fail .Fenced }
+    serving_functions(s)?
+    let n = Native.pending(s.handle, FUNCTION_SLOT)
+    if n < 0 { checked(n)? }
+    n.to_u64()
+}
+
+priv fn incoming_invocation(s: Session) -> (Invocation, str)
+needs { Native, std.sys.Clock } fails { Error, std.json.Bad } {
+    let delivery = Delivery { owner: s.route.clone(), inbox: read_field(s.handle, 1, 1024)?,
+        trace: read_field(s.handle, 2, 512) ?? "" }
+    decode_invocation(read_field(s.handle, 0, 131072)?, delivery, s.catalog, std.sys.Clock.wall())?
+}
+
+/// Wait at most 250 ms plus a heartbeat attempt. Malformed messages are
+/// dropped; well-formed calls that cannot run receive a one-shot refusal.
+pub fn Session.next_invocation(mut s: Session, timeout_ms: u64) -> Option<Invocation>
+needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let admission = s.receive_invocation(timeout_ms)?
+    auto_answer(s, move admission)?
+}
+
+/// Like next_invocation, but return validated refusals for the caller to trace and answer.
+pub fn Session.receive_invocation(mut s: Session, timeout_ms: u64) -> Option<Admission<Invocation>>
+needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let _ = budget(mut s, std.u64.MAX)?
+    serving_functions(s)?
+    if timeout_ms > 0 { s.tick()? }
+    let status = Native.next(s.handle, FUNCTION_SLOT, std.num.min(timeout_ms, 250).to_i64())
+    if status == -1 { return .None }
+    checked(status)?
+    let (call, refusal) = incoming_invocation(s) catch {
+        Error.Protocol | std.json.Bad { .. } => { return .None },
+        _ => ?,
+    }
+    let _ = budget(mut s, std.u64.MAX)?
+    if refusal.is_empty() && std.sys.Clock.wall() < call.deadline { return .Some(.Ready(call)) }
+    let reason_code = if refusal.is_empty() { "deadline_expired" } else { refusal }
+    .Some(.Refused(Refusal {
+        id: call.invocation_id.clone(), function_key: call.function_key.clone(),
+        traceparent: call.traceparent.clone(), reason_code: reason_code.clone(),
+        reply: .Invoke(call, reason_code),
+    }))
+}
+
+priv fn function_outcome(output: Vec<FunctionField>, result: FunctionResult) -> (str, str, str) {
+    let invalid = ("unknown", "", "invalid_response")
+    let (status, code) = match result {
+        .Succeeded { result: values } => {
+            let encoded: Option<str> = try function_result(output, values)
+            let .Some(json) = encoded else { return invalid }
+            return ("succeeded", json, "")
+        },
+        .Failed { reason_code } => ("failed", reason_code.clone()),
+        .NotExecuted { reason_code } => ("not_executed", reason_code.clone()),
+        .Unknown { reason_code } => ("unknown", reason_code.clone()),
+    }
+    if !function_reason(code) { return invalid }
+    (status, "", code)
+}
+
+priv fn function_response(call: Invocation, result: FunctionResult, id: str)
+-> (str, str) needs { std.sys.Clock } {
+    let (status, json, code) = function_outcome(call.output, result)
+    let now = std.sys.Clock.wall()
+    if status != "not_executed" && now >= call.expires {
+        status = "unknown"
+        code = "outcome_timeout"
+    }
+    let detail = if code.is_empty() { "\"result\":$json" } else { "\"reason_code\":\"$code\"" }
+    let fields = "\"status\":\"$status\",$detail"
+    let key = call.original_id.clone()
+    // The validated result is at most 64 KiB, leaving another 64 KiB for
+    // the fixed-size envelope.
+    let body = "{\"id\":\"$id\",\"schema\":\"urn:hearth:schema:adapter-function-invoke-response:v1\",\"emitted_at\":\"${std.time.format_rfc3339(now)}\",\"correlation_id\":\"${call.correlation}\",\"causation_id\":\"$key\",\"data\":{\"invocation_id\":\"$key\",$fields}}"
+    (body, code)
+}
+
+/// Consume the invocation once. Invalid results become unknown/invalid_response.
+/// Return the published reason code, or an empty string for success.
+/// Never repeat work after a reply failure.
+pub fn Session.respond_function(s: Session, move call: Invocation, result: FunctionResult, traceparent: str = "")
+-> str needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    if s.terminal is .Some(e) { fail e }
+    if std.sys.Clock.wall() >= s.lease { fail .Fenced }
+    if call.delivery.owner != s.route || call.invocation_id != call.original_id { fail .InvalidConfig }
+    let (body, code) = function_response(call, result, identity("rep")?)
+    let trace = if traceparent.is_empty() { trace_context(call.delivery.trace) } else { trace_context(traceparent) }
+    let _ = exchange(s.handle, call.delivery.inbox, body, Headers { trace }, 0)?
+    code
+}

@@ -1,0 +1,116 @@
+namespace whatsapp.provider
+
+priv fn response(status: u64, body: str) -> Outcome {
+    classify(transport.Response {
+        status, body: std.bytes.of_str(body), read_error: false, over_limit: false, retry_after: "",
+    })
+}
+
+test "credential validation limits only token bytes" {
+    assert valid_token("token-with.punctuation_123")
+    assert valid_token(std.text.repeat("é", 2048))
+    assert !valid_token("${std.text.repeat("é", 2048)}a")
+    assert !valid_token("")
+    assert valid_recipient_id("user:${std.text.repeat("a", 5000)}")
+    for value in ["", "user:", "123456", "agent:a"] {
+        assert !valid_recipient_id(value)
+    }
+    for c in [" ", "\n", "\t", " ", "　", "\u{1}", "\u{7f}", "\u{9f}"] {
+        assert !valid_token("a${c}b")
+        assert !valid_recipient_id("user:a${c}b")
+    }
+}
+
+test "payload contains only the supplied recipient and rendered message fields" {
+    assert payload("user:creator", Message { title: "Freezer", text: "Too \"warm\"" }) ==
+        .Some(r#"{"messaging_product":"whatsapp","to":"user:creator","type":"text","text":{"body":"Freezer\n\nToo \"warm\""}}"#)
+    assert payload("user:é\"", Message { text: " <&>\u{2028}\u{2029} " }) ==
+        .Some(r#"{"messaging_product":"whatsapp","to":"user:é\"","type":"text","text":{"body":" \u003c\u0026\u003e\u2028\u2029 "}}"#)
+    assert payload("user:a", Message { text: "\u{8}\u{c}\u{1f}" }) ==
+        .Some(r#"{"messaging_product":"whatsapp","to":"user:a","type":"text","text":{"body":"\b\f\u001f"}}"#)
+    assert payload("user:", Message { text: "x" }).is_none()
+}
+
+test "message limits count Unicode code points and require nonblank text" {
+    assert render("title", "　\n ").is_none()
+    assert render(std.text.repeat("é", 257), "x").is_none()
+    assert render("", std.text.repeat("🌙", 2001)).is_none()
+    assert render(std.text.repeat("é", 256), std.text.repeat("🌙", 2000)).is_some()
+}
+
+test "invalid receipt evidence stays unknown" {
+    for body in ["", "{}", r#"{"messages":[]}"#, r#"{"messages":[{"id":"wamid.a"},{"id":"wamid.b"}]}"#,
+        r#"{"messages":[{"id":123}]}"#, r#"{"messages":null}"#, r#"{"messages":[{"id":"wamid.one"}]}{}"#,
+        r#"{"messages":[{"id":"wamid.a\nb"}]}"#, r#"{"messages":[{"id":"wamid.a b"}]}"#,
+        r#"{"messages":[{"id":"wamid."}]}"#, r#"{"messages":[{"id":"wamid.a\u0080"}]}"#,
+        r#"{"messages":[{"id":"wamid.a　b"}]}"#, r#"{"messages":[{"id":"other"}]}"#] {
+        let result = response(200, body)
+        assert result.outcome == "unknown" && result.reason_code == "invalid_response"
+    }
+    let suffix = std.text.repeat("é", 250)
+    assert response(200, "{\"messages\":[{\"id\":\"wamid.$suffix\"}]}").outcome == "accepted"
+    assert response(200, "{\"messages\":[{\"id\":\"wamid.${suffix}a\"}]}").outcome == "unknown"
+}
+
+test "only documented evidence proves rejection" {
+    assert response(400, r#"{"error":{"code":100,"message":"text.body"}}"#).reason_code == "invalid_message"
+    assert response(400, r#"{"error":{"code":100}}"#).reason_code == "provider_forbidden"
+    assert response(400, r#"{"error":{"code":190}}"#).reason_code == "provider_forbidden"
+    assert response(400, r#"{"error":{"code":131009}}"#).reason_code == "invalid_message"
+    assert response(400, r#"{"error":{"code":100,"message":"expired","error_data":{"details":"text.body"}}}"#).reason_code == "provider_forbidden"
+    assert response(400, r#"{"error":{"code":"190"}}"#).reason_code == "provider_rejected"
+    assert response(401, "").reason_code == "provider_forbidden"
+    assert response(307, "").reason_code == "provider_error"
+    assert response(204, "").reason_code == "provider_error"
+    assert response(403, "").reason_code == "provider_forbidden"
+    assert response(429, "").reason_code == "provider_rate_limited"
+    assert response(404, "").reason_code == "provider_rejected"
+    let denied = r#"{"error":{"code":131016}}"#
+    assert response(503, denied).outcome == "rejected"
+    assert response(503, "$denied${std.text.repeat(" ", 65536)}").outcome == "unknown"
+    assert response(503, "malformed").reason_code == "provider_error"
+    assert response(500, denied).outcome == "unknown"
+}
+
+test "only complete bounded UTF-8 responses can establish receipts or error details" {
+    let ok = r#"{"messages":[{"id":"wamid.ok"}]}"#
+    let bytes = std.bytes.of_str(ok)
+    let result = response(200, "$ok${std.text.repeat(" ", 65536 - ok.len())}")
+    assert result.outcome == "accepted" && result.receipt == "wamid.ok" && result.reason_code == ""
+    assert response(200, "$ok${std.text.repeat(" ", 65537 - ok.len())}").reason_code == "invalid_response"
+    assert classify(transport.Response {
+        status: 200, body: bytes.clone(), read_error: true, over_limit: false, retry_after: "",
+    }).reason_code == "transport_error"
+    assert classify(transport.Response {
+        status: 200, body: bytes, read_error: true, over_limit: true, retry_after: "",
+    }).reason_code == "invalid_response"
+    let denied = std.bytes.of_str(r#"{"error":{"code":131016}}"#)
+    assert classify(transport.Response {
+        status: 503, body: denied.clone(), read_error: true, over_limit: false, retry_after: "",
+    }).reason_code == "provider_error"
+    assert classify(transport.Response {
+        status: 503, body: denied.clone(), read_error: false, over_limit: true, retry_after: "",
+    }).reason_code == "provider_error"
+    let invalid = std.bytes.of_str(r#"{"error":{"code":190}}"#)
+    assert classify(transport.Response {
+        status: 400, body: invalid.clone(), read_error: true, over_limit: false, retry_after: "",
+    }).reason_code == "provider_rejected"
+    assert classify(transport.Response {
+        status: 429, body: invalid.clone(), read_error: true, over_limit: true, retry_after: "60",
+    }).reason_code == "provider_rate_limited"
+    assert classify(transport.Response {
+        status: 200, body: [255], read_error: false, over_limit: false, retry_after: "",
+    }).reason_code == "invalid_response"
+    assert classify(transport.Response {
+        status: 503, body: [255], read_error: false, over_limit: false, retry_after: "",
+    }).reason_code == "provider_error"
+}
+
+test "missing HTTP response is ambiguous even with apparent receipt evidence" {
+    let result = response(0, r#"{"messages":[{"id":"wamid.ok"}]}"#)
+    assert result.outcome == "unknown" && result.reason_code == "transport_error" && result.receipt == ""
+    let failed = classify(transport.Response {
+        status: 0, body: [], read_error: true, over_limit: false, retry_after: "",
+    })
+    assert failed.outcome == "unknown" && failed.reason_code == "transport_error"
+}

@@ -1,0 +1,290 @@
+namespace hearth;
+
+priv fn count(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+priv fn reason(outcome: str, code: str, allowed: Vec<str>) -> str {
+    if !allowed.contains(code) { return invalid_response() }
+    "\"outcome\":\"$outcome\",\"reason_code\":${std.json.encode(code)}"
+}
+
+priv fn invalid_response() -> str {
+    r#""outcome":"unknown","reason_code":"invalid_response""#
+}
+
+priv fn encode_outcome(outcome: Outcome) -> str {
+    match outcome {
+        .Accepted { receipt } => {
+            let .Some(value) = receipt else { return r#""outcome":"accepted""# }
+            if value.is_empty() || count(value) > 256 { return invalid_response() }
+            "\"outcome\":\"accepted\",\"receipt\":${std.json.encode(value)}"
+        },
+        .Rejected { reason_code } => reason("rejected", reason_code, [
+            "destination_unknown", "invalid_message", "provider_forbidden", "provider_rate_limited", "provider_rejected",
+        ]),
+        .NotSent { reason_code } => reason("not_sent", reason_code, [
+            "destination_unavailable", "adapter_busy", "deadline_expired",
+        ]),
+        .Unknown { reason_code } => reason("unknown", reason_code, [
+            "outcome_timeout", "invalid_response", "transport_error", "core_restarted", "provider_error",
+        ]),
+    }
+}
+
+priv fn response(id: str, cor: str, note: Notification, result: str, now: str) -> str {
+    "{\"id\":\"$id\",\"schema\":\"urn:hearth:schema:notification-send-response:v1\",\"emitted_at\":\"$now\",\"correlation_id\":\"$cor\",\"causation_id\":\"${note.attempt_id}\",\"data\":{\"attempt_id\":\"${note.attempt_id}\",$result}}"
+}
+
+priv fn whitespace(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 133 || c == 160 || c == 5760 ||
+        (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288
+}
+
+priv fn valid_name(name: str) -> bool {
+    let n: u64 = 0
+    let space = true
+    for c in name.chars() {
+        space = whitespace(c)
+        if n == 0 && space { return false }
+        n += 1
+    }
+    !space && n <= 200
+}
+
+priv fn valid_message(message: str) -> bool {
+    let visible = false
+    let n: u64 = 0
+    for c in message.chars() {
+        if !whitespace(c) { visible = true }
+        n += 1
+    }
+    visible && n <= 2000
+}
+
+priv fn trace_context(value: str) -> str {
+    if value.len() != 55 || !value.starts_with("00-") { return "" }
+    for i in 3..55 {
+        let b = value.byte(i)
+        if i == 35 || i == 52 {
+            if b != 45 { return "" }
+        } else if !(b >= 48 && b <= 57) && !(b >= 97 && b <= 102) { return "" }
+    }
+    if value[3..35] == "00000000000000000000000000000000" || value[36..52] == "0000000000000000" { return "" }
+    value.clone()
+}
+
+priv fn valid_inbox(inbox: str) -> bool {
+    if !inbox.starts_with("_INBOX.") || inbox.ends_with(".") || inbox.contains("..") { return false }
+    for b in inbox.chars() {
+        if b <= 32 || b > 126 || b == 42 || b == 62 { return false }
+    }
+    true
+}
+
+priv struct Delivery { owner: str, inbox: str, trace: str }
+
+priv fn decode_send(body: str, context: Delivery) -> Notification fails { Error, std.json.Bad } {
+    if !valid_inbox(context.inbox) { fail .Protocol }
+    let doc = std.json.Cursor.new(body)
+    fields(doc, ["schema", "id", "emitted_at", "correlation_id", "data"])?
+    let id = doc.field("id")?.as_str()?
+    let cor = doc.field("correlation_id")?.as_str()?
+    let _ = utc(doc.field("emitted_at")?.as_str()?)?
+    let data = doc.field("data")?
+    fields(data, ["attempt_id", "local_key", "title", "message", "deadline"])?
+    let key = data.field("local_key")?.as_str()?
+    let title = match data.get_field("title")? {
+        .Some(t) => t.as_str()?,
+        .None => "",
+    }
+    let message = data.field("message")?.as_str()?
+    let deadline = utc(data.field("deadline")?.as_str()?)?
+    if doc.field("schema")?.as_str()? != "urn:hearth:schema:notification-send-request:v1" ||
+        !valid_id(id, "ntf_") || !valid_id(cor, "cor_") || id != data.field("attempt_id")?.as_str()? ||
+        !slug(key) || count(title) > 256 || !valid_message(message) { fail .Protocol }
+    Notification { attempt_id: id, correlation: cor, local_key: key, title, message, deadline,
+        owner: context.owner.clone(), inbox: context.inbox.clone(), traceparent: trace_context(context.trace) }
+}
+
+priv fn registration_reply(body: str) fails { Error, std.json.Bad } {
+    let data = std.json.Cursor.new(body).field("data")?
+    let status = data.field("status")?.as_str()?
+    if status == "accepted" {
+        fields(data, ["status", "destination_id"])?
+        if !valid_id(data.field("destination_id")?.as_str()?, "ndst_") { fail .Protocol }
+        return
+    }
+    if status != "rejected" { fail .Protocol }
+    fields(data, ["status", "reason_code"])?
+    let code = data.field("reason_code")?.as_str()?
+    if code == "stale_runtime" { fail .Fenced }
+    if code == "invalid_registration" { fail .Rejected }
+    fail .Protocol
+}
+
+priv struct NotificationKey { key: str, registration_id: str, accepted: bool }
+
+/// Poll this handle on its originating session until acknowledged or failed.
+pub struct NotificationRegistration {
+    priv owner: str,
+    priv req: Request,
+    priv body: str,
+    priv headers: Headers,
+    priv until: u64,
+}
+
+priv fn eligible(s: Session, key: str) -> bool {
+    for entry in s.keys {
+        if entry.key == key { return true }
+    }
+    false
+}
+
+/// Subscribe and flush once before polling either capability's registration.
+pub fn Session.listen_notifications(mut s: Session) needs { Native, std.sys.Clock } fails { Error } {
+    let _ = budget(mut s, std.u64.MAX)?
+    if !s.subscribed {
+        checked(Native.subscribe(s.handle, NOTIFICATION_SLOT, "${s.route}.notification.send"))?
+        s.subscribed = true
+    }
+}
+
+/// Install and flush the subscription before making the key eligible. Core
+/// can route sends as soon as it commits, even if the reply is lost.
+pub fn Session.begin_notification_registration(mut s: Session, key: str, name: str, traceparent: str = "")
+-> NotificationRegistration needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let _ = budget(mut s, std.u64.MAX)?
+    if !slug(key) || !valid_name(name) || eligible(s, key) { fail .InvalidConfig }
+    let until = std.sys.Clock.now() + 15000000000
+    let data = "{\"key\":\"$key\",\"name\":${std.json.encode(name)}}"
+    let (req, body) = prepare("reg", "notification-registration", data)?
+    s.listen_notifications()?
+    let _ = budget(mut s, until)?
+    s.keys.push(NotificationKey { key: key.clone(), registration_id: req.id.clone(), accepted: false })
+    NotificationRegistration { owner: s.route.clone(), req, body, headers: Headers { trace: trace_context(traceparent) }, until }
+}
+
+priv fn finish_registration(mut s: Session, index: u64, reply: str) fails { Error } {
+    registration_reply(reply) catch {
+        std.json.Bad { .. } => fail .Protocol,
+        Error.Fenced => {
+            let _ = s.keys.try_remove(index)
+            s.terminal = .Some(.Fenced)
+            fail .Fenced
+        },
+        Error.Rejected => {
+            let _ = s.keys.try_remove(index)
+            fail .Rejected
+        },
+        _ => ?,
+    }
+    s.keys[index].accepted = true
+}
+
+/// With a Function catalog, poll without waiting; otherwise wait up to one
+/// second per attempt. While false, tick and serve routes between polls.
+/// Ambiguous failures leave the key eligible because Core may have committed.
+pub fn Session.poll_notification_registration(mut s: Session, registration: NotificationRegistration)
+-> bool needs { Native, std.sys.Clock } fails { Error } {
+    if registration.owner != s.route { fail .InvalidConfig }
+    let limit = budget(mut s, registration.until)?
+    let .Some(index) = s.keys.find_index { entry => entry.registration_id == registration.req.id }
+        else { fail .InvalidConfig }
+    if s.keys[index].accepted { return true }
+    let subject = "${s.route}.notification-destination.register"
+    let cooperative = !s.catalog.revision.is_empty()
+    let response = if !cooperative {
+        request_attempt(mut s, subject, registration.req, registration.body, registration.headers, registration.until)?
+    } else {
+        poll_registration(mut s, subject, registration.req, registration.body,
+            registration.headers, registration.until, limit)?
+    }
+    let .Some(reply) = response else { return false }
+    try {
+        if cooperative { validate_reply(registration.req, reply)? }
+        finish_registration(mut s, index, reply)?
+        true
+    } catch {
+        std.json.Bad { .. } | Error.Protocol => {
+            if !cooperative { fail .Protocol }
+            retry_reply(mut s.registration, registration.req.id, registration.until)
+            false
+        },
+        _ => ?,
+    }
+}
+
+/// Snapshot the synchronous subscription's current backlog. Consume at most
+/// this many next_send(0) calls to leave later arrivals for the next pass.
+pub fn Session.pending_sends(s: Session) -> u64 needs { Native, std.sys.Clock } fails { Error } {
+    live(s)?
+    if std.sys.Clock.wall() >= s.lease { fail .Fenced }
+    if !s.subscribed { fail .InvalidConfig }
+    let count = Native.pending(s.handle, NOTIFICATION_SLOT)
+    if count < 0 { checked(count)? }
+    count.to_u64()
+}
+
+priv fn incoming(handle: i64, route: str) -> Notification needs { Native } fails { Error, std.json.Bad } {
+    let context = Delivery { owner: route.clone(), inbox: read_field(handle, 1, 1024)?,
+        trace: read_field(handle, 2, 512) ?? "" }
+    decode_send(read_field(handle, 0, 65536)?, context)?
+}
+
+/// A poll waits at most 250 ms for new work. Heartbeat I/O has a separate
+/// one-second attempt budget. Expired and unknown deliveries are answered here.
+pub fn Session.next_send(mut s: Session, timeout_ms: u64) -> Option<Notification>
+needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let admission = s.receive_send(timeout_ms)?
+    auto_answer(s, move admission)?
+}
+
+/// Like next_send, but return validated refusals for the caller to trace and answer.
+pub fn Session.receive_send(mut s: Session, timeout_ms: u64) -> Option<Admission<Notification>>
+needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let _ = budget(mut s, std.u64.MAX)?
+    if !s.subscribed { fail .InvalidConfig }
+    if timeout_ms > 0 { s.tick()? }
+    let wait = std.num.min(timeout_ms, 250)
+    let status = Native.next(s.handle, NOTIFICATION_SLOT, wait.to_i64())
+    if status == -1 { return .None }
+    checked(status)?
+    // Invalid wire messages have no trustworthy reply context.
+    let note = incoming(s.handle, s.route) catch {
+        Error.Protocol | std.json.Bad { .. } => { return .None },
+        _ => ?,
+    }
+    let _ = budget(mut s, std.u64.MAX)?
+    let expired = std.sys.Clock.wall() >= note.deadline
+    if !expired && eligible(s, note.local_key) { return .Some(.Ready(note)) }
+    let reason_code = if expired { "deadline_expired" } else { "destination_unknown" }
+    let outcome: Outcome = if expired {
+        .NotSent { reason_code: reason_code.clone() }
+    } else {
+        .Rejected { reason_code: reason_code.clone() }
+    }
+    .Some(.Refused(Refusal {
+        id: note.attempt_id.clone(), function_key: "", traceparent: note.traceparent.clone(),
+        reason_code, reply: .Send(note, outcome),
+    }))
+}
+
+priv fn reply_trace(note: Notification, traceparent: str) -> str {
+    if traceparent.is_empty() { return trace_context(note.traceparent) }
+    trace_context(traceparent)
+}
+
+/// Replies are one-shot; never retry provider work on a reply failure.
+pub fn Session.respond(s: Session, move note: Notification, outcome: Outcome, traceparent: str = "")
+needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    if s.terminal is .Some(e) { fail e }
+    if std.sys.Clock.wall() >= s.lease { fail .Fenced }
+    if note.owner != s.route { fail .InvalidConfig }
+    if !valid_id(note.attempt_id, "ntf_") { fail .InvalidConfig }
+    let body = response(identity("rep")?, note.correlation, note, encode_outcome(outcome), stamp())
+    let trace = reply_trace(note, traceparent)
+    let _ = exchange(s.handle, note.inbox, body, Headers { trace }, 0)?
+}

@@ -76,39 +76,10 @@ func TestRunConnectsNATSAndMosquitto(t *testing.T) {
 	server := startTestNATSServer(t)
 	brokerURL := mosquittotest.StartMosquitto(t).URL()
 	proxy := startBrokerProxy(t, brokerURL)
-	coreConnection, err := natsgo.Connect(server.ClientURL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(coreConnection.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "hearth.db"))
-	catalog, err := devices.NewBuiltinTypeCatalog()
-	if err != nil {
-		t.Fatal(err)
-	}
-	repository := devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
-	validator, err := contractsv1.Compile()
-	if err != nil {
-		t.Fatal(err)
-	}
-	js, err := jetstream.New(coreConnection)
-	if err != nil {
-		t.Fatal(err)
-	}
-	durable, err := devicesnats.ProvisionObservationResources(ctx, js)
-	if err != nil {
-		t.Fatal(err)
-	}
-	service := newCoreService(database,
-		devicessqlite.DeviceStores(repository),
-		devicesnats.NewCommandSender(coreConnection, validator),
-		catalog,
-	)
-	startCoreTransports(ctx, t, coreConnection, durable, validator, service, slog.New(slog.DiscardHandler))
-
+	service, database := startProcessCore(ctx, t, server.ClientURL())
 	passkeyFile := writeProcessPasskey(t)
 	config := ecowittapp.Config{
 		AdapterID: processAdapterID,
@@ -138,7 +109,7 @@ func TestRunConnectsNATSAndMosquitto(t *testing.T) {
 	runErrors := make(chan error, 1)
 	go func() { runErrors <- ecowittapp.Run(runContext, config, logger) }()
 
-	registered := waitForEntities(ctx, t, service, runErrors, processEntityCount)
+	registered := waitForEntities(ctx, t, service, runErrors)
 	assertDeviceSlots(ctx, t, service)
 	assertRetainedAndHealthUnknown(ctx, t, service, registered)
 
@@ -203,6 +174,41 @@ func TestRunConnectsNATSAndMosquitto(t *testing.T) {
 		t.Fatalf("released Adapter instance = %#v", instance)
 	}
 	assertDiagnosticsHideSecrets(t, logs, fixture, passkeyFile)
+}
+
+// startProcessCore shares the same real Core transports and persistence across implementations.
+func startProcessCore(ctx context.Context, t *testing.T, natsURL string) (*testCoreService, *sql.DB) {
+	t.Helper()
+	coreConnection, err := natsgo.Connect(natsURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(coreConnection.Close)
+	database := dbtest.OpenMigrated(t, filepath.Join(t.TempDir(), "hearth.db"))
+	catalog, err := devices.NewBuiltinTypeCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repository := devicessqlite.NewDeviceRepository(database, catalog, devices.DiscardCommandCompleted)
+	validator, err := contractsv1.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := jetstream.New(coreConnection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	durable, err := devicesnats.ProvisionObservationResources(ctx, js)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := newCoreService(database,
+		devicessqlite.DeviceStores(repository),
+		devicesnats.NewCommandSender(coreConnection, validator),
+		catalog,
+	)
+	startCoreTransports(ctx, t, coreConnection, durable, validator, service, slog.New(slog.DiscardHandler))
+	return service, database
 }
 
 // assertDeviceSlots protects the two static Device slots and fails if the
@@ -421,17 +427,16 @@ func waitForEntities(
 	t *testing.T,
 	service *testCoreService,
 	runErrors <-chan error,
-	want int,
 ) []devices.EntityWithState {
 	t.Helper()
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		page, err := service.ListEntities(ctx, devices.ListEntitiesParams{Limit: want + 1})
+		page, err := service.ListEntities(ctx, devices.ListEntitiesParams{Limit: processEntityCount + 1})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(page.Items) == want {
+		if len(page.Items) == processEntityCount {
 			owned := true
 			for _, entity := range page.Items {
 				if entity.Entity.AdapterID != processAdapterID {
@@ -445,9 +450,9 @@ func waitForEntities(
 		}
 		select {
 		case runErr := <-runErrors:
-			t.Fatalf("Run exited before %d Entities registered: %v", want, runErr)
+			t.Fatalf("Run exited before %d Entities registered: %v", processEntityCount, runErr)
 		case <-ctx.Done():
-			t.Fatalf("waiting for %d registered Entities: %v", want, ctx.Err())
+			t.Fatalf("waiting for %d registered Entities: %v", processEntityCount, ctx.Err())
 		case <-ticker.C:
 		}
 	}

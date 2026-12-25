@@ -1,0 +1,119 @@
+namespace hearth;
+
+priv fn test_functions() -> Vec<FunctionDescriptor> {
+    [FunctionDescriptor { key: "probe", description: "Read status.", timeout_ms: 1000,
+        input: [FunctionField { name: "zone", max_length: 1 }],
+        output: [FunctionField { name: "state", constant: .Some("ok") }] }]
+}
+
+priv fn catalog_ack(req: Request, data: str) -> str {
+    "{\"id\":\"rep_018f0123-1234-7123-8123-123456789abc\",\"schema\":\"urn:hearth:schema:adapter-function-registration-response:v1\",\"emitted_at\":\"2026-01-01T00:00:00Z\",\"correlation_id\":\"${req.correlation}\",\"causation_id\":\"${req.id}\",\"data\":$data}"
+}
+
+test "registration limits the complete catalog envelope to 262144 bytes" {
+    provide { std.sys.Host } {
+        let value = std.text.from_utf8(Vec.filled<u8>(8192, 120))?
+        let catalog: Vec<FunctionDescriptor> = []
+        for i in 0..32 {
+            catalog.push(FunctionDescriptor {
+                key: "echo_$i", description: "Echo.", timeout_ms: 100, input: [],
+                output: [FunctionField { name: "data", constant: .Some(value.clone()) }],
+            })
+        }
+        // The constants alone fill the entire budget before JSON framing.
+        assert function_descriptors(catalog)?.len() > 262144
+        let rejected = try prepare_catalog("sensor", catalog, "")
+        assert rejected.err() == Option.Some(Error.InvalidConfig)
+        let smaller = prepare_catalog("sensor", catalog.slice(0, 30), "")?
+        assert smaller.body.len() <= 262144
+    }
+}
+
+test "pending catalog keeps identity through ambiguity and requires the accepted revision" {
+    provide { std.sys.Host, Native } {
+        let s = sensor_session()
+        defer { discard_fixture(move s) }
+        s.subscribed = true
+        s.listen_notifications()?
+        let trace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+        let registration = prepare_catalog(s.route, test_functions(), trace)?
+        let req = registration.req.clone()
+        let body = registration.body.clone()
+        let doc = std.json.Cursor.new(body)
+        assert valid_id(req.id, "afc_") && registration.headers.trace == trace
+        assert doc.field("id")?.as_str()? == req.id
+        assert doc.field("data")?.field("catalog_revision")?.as_str()? == req.id
+        assert doc.field("schema")?.as_str()? == "urn:hearth:schema:adapter-function-registration-request:v1"
+        s.catalog = FunctionCatalog { revision: req.id.clone(), functions: test_functions() }
+        serving_functions(s)?
+        let second = try s.begin_function_registration(test_functions())
+        assert second.err() == Option.Some(Error.InvalidConfig)
+        registration.owner = "another"
+        let wrong = try s.poll_function_registration(registration)
+        assert wrong == Result.Err(Error.InvalidConfig)
+        registration.owner = s.route.clone()
+        let until = registration.until
+        registration.until = 0
+        let late = try s.poll_function_registration(registration)
+        assert late == Result.Err(Error.Timeout)
+        registration.until = until
+        let ack = catalog_ack(req, "{\"status\":\"accepted\",\"catalog_revision\":\"${req.id}\"}")
+        let padding = std.text.from_utf8(Vec.filled<u8>(262144 - ack.len(), 32))?
+        for bad in ["{}", "$ack {}", ack.replace("cor_", "bad_"), ack.replace("accepted", "other"),
+            ack.replace("accepted", "accepted\",\"status\":\"accepted"), "$ack$padding "] {
+            assert !finish_catalog(mut s, req, bad)?
+            assert s.catalog.state is .Pending
+            assert registration.body == body
+        }
+        let mismatch = try finish_catalog(mut s, req, catalog_ack(req,
+            r#"{"status":"accepted","catalog_revision":"afc_018f0123-1234-7123-8123-123456789abc"}"#))
+        assert mismatch == Result.Err(Error.Protocol)
+        assert finish_catalog(mut s, req, "$ack$padding")?
+        assert s.poll_function_registration(registration)?
+    }
+}
+
+test "registration refusal disables functions and only stale runtime fences notifications" {
+    provide { std.sys.Host, Native } {
+        for code in ["catalog_conflict", "stale_runtime"] {
+            let s = sensor_session()
+            defer { discard_fixture(move s) }
+            let registration = prepare_catalog(s.route, test_functions(), "")?
+            s.catalog = FunctionCatalog { revision: registration.req.id.clone(), functions: test_functions() }
+            let reply = catalog_ack(registration.req, "{\"status\":\"rejected\",\"reason_code\":\"$code\"}")
+            let result = try finish_catalog(mut s, registration.req, reply)
+            let expected = if code == "stale_runtime" { Error.Fenced } else { Error.Rejected }
+            assert result == Result.Err(expected)
+            let pending = try s.pending_invocations()
+            assert pending == Result.Err(expected)
+            let poll = try s.next_invocation(0)
+            assert poll.err() == Option.Some(expected)
+            let notifications = try s.pending_sends()
+            if code == "stale_runtime" { assert notifications == Result.Err(Error.Fenced) }
+            else { assert notifications == Result.Err(Error.InvalidConfig) }
+        }
+    }
+}
+
+test "registration backoff holds one identity independently of superseded health" {
+    provide { std.sys.Host, Native } {
+        let s = sensor_session()
+        defer { discard_fixture(move s) }
+        let registration = prepare_catalog(s.route, test_functions(), "")?
+        s.catalog = FunctionCatalog { revision: registration.req.id.clone(), functions: test_functions() }
+        s.registration = ReplyAttempt { id: registration.req.id.clone(), until: registration.until,
+            retry_at: registration.until }
+        assert !s.poll_function_registration(registration)?
+        s.subscribed = true
+        let other = s.begin_notification_registration("alerts", "Alerts")?
+        let conflict = try s.poll_notification_registration(other)
+        assert conflict == Result.Err(Error.InvalidConfig)
+        s.announce_health(.Healthy)?
+        let .Some(first) = s.pending.clone() else { fail Error.Protocol }
+        retry_reply(mut s.renewal, first.req.id, std.u64.MAX)
+        s.announce_health(.Unhealthy { reason: "adapter.link.down" })?
+        assert s.renewal.id.is_empty()
+        assert s.registration.id == registration.req.id
+        assert !s.poll_function_registration(registration)?
+    }
+}

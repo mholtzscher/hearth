@@ -1,0 +1,126 @@
+namespace companion;
+
+pub struct Program {
+    pub options: settings.Options
+    pub log: telemetry.Process
+    pub software: str
+}
+
+/// Defer shutdown on success. Validate credentials before connecting.
+pub fn boot(adapter: str, keys: Vec<str>, overrides: settings.Overrides = settings.Overrides {}) -> Result<Program, u8>
+needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random, settings.File, telemetry.Native } {
+    command(std.os.args(), adapter, keys, overrides)
+}
+
+priv fn display(text: str) -> Result<Program, u8> needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(text) ?? { return .Err(1) }
+    .Err(0)
+}
+
+priv fn command(args: Vec<str>, adapter: str, keys: Vec<str>, overrides: settings.Overrides = settings.Overrides {}) -> Result<Program, u8>
+needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random, settings.File, telemetry.Native } {
+    let software = "hearth-adapter-$adapter"
+    let parsed: Option<settings.Command> = try settings.parse(args, adapter, overrides)
+    let config = telemetry.Config { app: software.clone(), version: settings.version() }
+    let run: Option<settings.Flags> = .None
+    if parsed is .Some(action) {
+        match action {
+            .Help => { return display(settings.usage(adapter, overrides)) },
+            .Version => { return display("${settings.version()}\n") },
+            .Run { flags } => {
+                config.level = flags.log_level.clone()
+                config.format = flags.log_format.clone()
+                run = .Some(flags)
+            },
+        }
+    }
+    let log = telemetry.start(config) ?? {
+        std.sys.Stdio.eprintln("event=process.failed error_code=config_invalid stage=logging")
+        return .Err(1)
+    }
+    let .Some(flags) = run else {
+        telemetry.event(log, .Error, "process.failed", "config_invalid", .None, "flags")
+        telemetry.shutdown(log)
+        return .Err(1)
+    }
+    let options = settings.resolve(flags, keys) ?? {
+        telemetry.event(log, .Error, "process.failed", "config_invalid", .None, "config")
+        telemetry.shutdown(log)
+        return .Err(1)
+    }
+    .Ok(Program { options, log, software })
+}
+
+pub fn shutdown(p: Program) needs { telemetry.Native } {
+    telemetry.shutdown(p.log)
+}
+
+/// Supply fixed tokens only, never input or upstream errors.
+pub fn failed(p: Program, stage: str, code: str) -> u8 needs { telemetry.Native, std.sys.Clock, std.sys.Stdio } {
+    telemetry.event(p.log, .Error, "process.failed", code, .None, stage)
+    1
+}
+
+pub fn transport_error(e: hearth.Error) -> Option<telemetry.TransportError> {
+    match e {
+        .Protocol => .Some(.InvalidResponse),
+        .Timeout => .Some(.Timeout),
+        .Transport => .Some(.RequestFailed),
+        .InvalidConfig => .None,
+        .Rejected => .None,
+        .Fenced => .None,
+        .Stopping => .None,
+    }
+}
+
+pub fn session_exit(p: Program, stage: str, e: hearth.Error) -> u8 needs { telemetry.Native, std.sys.Clock, std.sys.Stdio } {
+    let code = match e {
+        .Stopping => { return 0 },
+        .InvalidConfig => "config_invalid",
+        .Protocol => "invalid_response",
+        .Timeout => "timeout",
+        .Transport => "request_failed",
+        .Rejected => "rejected",
+        .Fenced => "session_fenced",
+    }
+    failed(p, stage, code)
+}
+
+pub fn milestone(p: Program, session: hearth.Session, name: str, call: telemetry.Issued)
+needs { telemetry.Native, std.sys.Clock, std.sys.Stdio } {
+    telemetry.event(p.log, .Info, name, "", call.span, "", .Some(telemetry.SessionIDs {
+        adapter_id: p.options.adapter_id.clone(), runtime_id: session.runtime_id()
+    }))
+}
+
+pub fn connect(p: Program) -> hearth.Session
+needs { hearth.Native, telemetry.Native, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    let cfg = hearth.Config {
+        adapter_id: p.options.adapter_id.clone(), nats_url: p.options.nats_url.clone(),
+        software_name: p.software.clone(), software_version: settings.version()
+    }
+    let call = telemetry.issue(p.log, .Claim)
+    let session = hearth.connect(cfg, telemetry.traceparent(call)) catch {
+        e => {
+            telemetry.end_issue(p.log, call, transport_error(e), cfg.adapter_id)
+            fail e
+        },
+    }
+    milestone(p, session, "adapter.session_claimed", call)
+    telemetry.end_issue(p.log, call, .None, cfg.adapter_id)
+    session
+}
+
+/// Join app work before releasing the session.
+pub fn close(p: Program, move session: hearth.Session) -> u8
+needs { hearth.Native, telemetry.Native, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let call = telemetry.issue(p.log, .Release)
+    hearth.Session.close(move session, telemetry.traceparent(call)) catch {
+        e => {
+            telemetry.end_issue(p.log, call, transport_error(e), p.options.adapter_id)
+            return session_exit(p, "release", e)
+        },
+    }
+    telemetry.end_issue(p.log, call, .None, p.options.adapter_id)
+    0
+}

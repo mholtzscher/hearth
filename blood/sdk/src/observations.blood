@@ -1,0 +1,99 @@
+namespace hearth;
+
+pub struct Observation {
+    pub entity_id: str,
+    pub value_json: str,
+    pub adapter_received_at: std.time.Timestamp,
+    pub source_updated_at: Option<std.time.Timestamp> = .None,
+}
+
+priv struct Publication { subject: str, body: str, headers: Headers }
+
+priv fn prepare_observation(route: str, observation: Observation, traceparent: str)
+-> Publication needs { std.sys.Clock, std.sys.Random } fails { Error } {
+    if !valid_id(observation.entity_id, "ent_") { fail .InvalidConfig }
+    let cursor = std.json.Cursor.new(observation.value_json)
+    cursor.skip_value() catch { std.json.Bad { .. } => fail .InvalidConfig }
+    if !cursor.at_end() { fail .InvalidConfig }
+    let id = identity("obs")?
+    let correlation = identity("cor")?
+    let received = std.time.format_rfc3339(observation.adapter_received_at)
+    let data = "\"entity_id\":\"${observation.entity_id}\",\"value\":${observation.value_json},\"adapter_received_at\":\"$received\""
+    if observation.source_updated_at is .Some(updated) {
+        data.push(",\"source_updated_at\":\"${std.time.format_rfc3339(updated)}\"")
+    }
+    let body = "{\"id\":\"$id\",\"schema\":\"urn:hearth:schema:observation:v1\",\"emitted_at\":\"${stamp()}\",\"correlation_id\":\"$correlation\",\"data\":{$data}}"
+    let headers = Headers { msg_id: id, trace: trace_context(traceparent) }
+    Publication { subject: "$route.observation.${observation.entity_id}", body, headers }
+}
+
+priv fn observation_ack(body: str) fails { Error, std.json.Bad } {
+    let doc = std.json.Cursor.new(body)
+    fields(doc, ["stream", "seq", "duplicate", "domain", "error"])?
+    if doc.get_field("error")?.is_some() { fail .Rejected }
+    if doc.field("stream")?.as_str()? != "HEARTH_OBSERVATIONS_V1" || doc.field("seq")?.as_u64()? == 0 { fail .Protocol }
+    if doc.get_field("duplicate")? is .Some(flag) { let _ = flag.as_bool()? }
+    if doc.get_field("domain")? is .Some(domain) { let _ = domain.as_str()? }
+}
+
+pub struct PendingObservation {
+    priv owner: str,
+    priv publication: Publication,
+}
+
+/// Prepare one publication for repeated polls on this session.
+pub fn Session.begin_observation(mut s: Session, observation: Observation, traceparent: str = "")
+-> PendingObservation needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let _ = budget(mut s, std.u64.MAX)?
+    PendingObservation { owner: s.route.clone(), publication: prepare_observation(s.route, observation, traceparent)? }
+}
+
+/// Tick and attempt publication once. On None, service other work before
+/// polling the same publication again. Discard it after confirmation or error.
+pub fn Session.poll_observation(mut s: Session, pending: PendingObservation)
+-> Option<str> needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    if pending.owner != s.route { fail .InvalidConfig }
+    let result = poll_observation_until(mut s, pending.publication, std.u64.MAX)?
+    if result.is_none() { let _ = budget(mut s, std.u64.MAX)? }
+    result
+}
+
+/// Deadline is an absolute std.sys.Clock.now() reading in nanoseconds.
+/// Return the Observation ID after JetStream confirms storage or deduplication.
+pub fn Session.publish_observation(mut s: Session, observation: Observation, deadline: u64, traceparent: str = "")
+-> str needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let publication = prepare_observation(s.route, observation, traceparent)?
+    loop {
+        if poll_observation_until(mut s, publication, deadline)? is .Some(id) { return id }
+    }
+}
+
+priv fn poll_observation_until(mut s: Session, publication: Publication, deadline: u64)
+-> Option<str> needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    poll_observation_with(mut s, publication, deadline) { session, p =>
+        try observation_attempt(mut session, p, deadline)
+    }?
+}
+
+priv fn poll_observation_with(mut s: Session, publication: Publication, deadline: u64,
+    send: (mut Session, Publication) -> Result<str, Error>)
+-> Option<str> needs { Native, std.sys.Clock } fails { Error } {
+    let reply = match send(mut s, publication) {
+        .Ok(body) => body,
+        .Err(Error.Timeout) => {
+            pause_retry(budget(mut s, deadline)?)
+            return .None
+        },
+        .Err(e) => fail e,
+    }
+    observation_ack(reply) catch { std.json.Bad { .. } => fail .Protocol, _ => ? }
+    let _ = budget(mut s, deadline)?
+    .Some(publication.headers.msg_id.clone())
+}
+
+priv fn observation_attempt(mut s: Session, p: Publication, deadline: u64)
+-> str needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    if !tick_until(mut s, deadline)? { fail .Timeout }
+    let limit = budget(mut s, deadline)?
+    exchange(s.handle, p.subject, p.body, p.headers, request_ms(limit)?)?
+}

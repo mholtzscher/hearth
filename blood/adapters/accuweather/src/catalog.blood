@@ -1,0 +1,115 @@
+namespace accuweather
+
+priv const MAX_COUNT: u64 = 1_000_000
+priv const OUTLOOK: str = "allergy-outlook"
+
+priv struct Item {
+    key: str,
+    field: str,
+    provider: str,
+    name: str,
+    counted: bool = true,
+}
+
+priv fn items() -> Vec<Item> {
+    [
+        Item { key: "tree-pollen", field: "tree_pollen", provider: "Tree", name: "Tree Pollen" },
+        Item { key: "grass-pollen", field: "grass_pollen", provider: "Grass", name: "Grass Pollen" },
+        Item { key: "ragweed-pollen", field: "ragweed_pollen", provider: "Ragweed", name: "Ragweed Pollen" },
+        Item { key: "mold", field: "mold", provider: "Mold", name: "Mold" },
+        Item { key: "air-quality", field: "air_quality", provider: "AirQuality", name: "Air Quality", counted: false },
+    ]
+}
+
+priv fn maximum(item: Item) -> u64 {
+    if item.counted { 5 } else { 6 }
+}
+
+priv fn write_count(mut w: std.json.Writer, detail: bool) {
+    w.field_u64("maximum", MAX_COUNT)
+    w.field_u64("minimum", 0)
+    if detail { w.field_str("name", "Count") }
+    w.field_str("quantity_kind", "allergen_concentration")
+    w.field_str("unit", "/m³")
+}
+
+priv fn write_level(mut w: std.json.Writer, item: Item, series: bool) {
+    let words: Vec<str> = if item.counted {
+        ["Low", "Moderate", "High", "Very high", "Extreme"]
+    } else {
+        ["Good", "Moderate", "Unhealthy for sensitive groups", "Unhealthy", "Very unhealthy", "Hazardous"]
+    }
+    if series {
+        if item.counted {
+            w.key("detail")
+            w.begin_object()
+            write_count(mut w, true)
+            w.end_object()
+        }
+        w.field_str("key", item.field)
+    }
+    w.field_u64("maximum", maximum(item))
+    w.field_u64("minimum", 1)
+    if series { w.field_str("name", item.name) }
+    w.field_str("quantity_kind", "category_level")
+    w.key("scale")
+    w.begin_object()
+    w.key("bands")
+    w.begin_array()
+    for i in 0..words.len() {
+        let concern = if i == 0 { "normal" } else if i < 3 { "elevated" } else { "high" }
+        w.begin_object()
+        w.field_str("concern", concern)
+        w.field_u64("from", i + 1)
+        w.field_str("words", words[i])
+        w.end_object()
+    }
+    w.end_array()
+    w.field_str("kind", "category")
+    w.end_object()
+    w.field_str("unit", "1")
+}
+
+priv fn descriptor(key: str, name: str, type_id: str, state: (mut std.json.Writer) -> ()) -> hearth.EntityDescriptor {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("state")
+    w.begin_object()
+    state(mut w)
+    w.end_object()
+    w.key("operations")
+    w.begin_object()
+    w.end_object()
+    w.end_object()
+    hearth.EntityDescriptor {
+        key: key.clone(), external_id: "location/$key", name: name.clone(),
+        type_id: type_id.clone(), support_json: w.finish(),
+    }
+}
+
+pub fn descriptors() -> Vec<hearth.EntityDescriptor> {
+    let catalog = items()
+    let result: Vec<hearth.EntityDescriptor> = []
+    let numeric = "hearth.numericsensor/v1"
+    for item in catalog {
+        result.push(descriptor("${item.key}-level", "${item.name} Level", numeric) { mut w =>
+            write_level(mut w, item, false)
+        })
+        if item.counted {
+            result.push(descriptor("${item.key}-count", "${item.name} Count", numeric) { mut w =>
+                write_count(mut w, false)
+            })
+        }
+    }
+    result.push(descriptor(OUTLOOK, "Allergy Outlook", "hearth.dailyoutlook/v1") { mut w =>
+        w.key("series")
+        w.begin_array()
+        for item in catalog {
+            w.begin_object()
+            write_level(mut w, item, true)
+            w.end_object()
+        }
+        w.end_array()
+    })
+    result
+}

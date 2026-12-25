@@ -183,6 +183,52 @@ port, writable persistent volume, or delivery queue. A read-only filesystem and
 no-new-privileges are supported. Restarting never replays sends; Core retains
 attempt history.
 
+## Run the native Blood Adapter
+
+From the repository root, build for your Docker host (`linux/arm64` or
+`linux/amd64`):
+
+```sh
+docker build --load -f blood/Dockerfile --target whatsapp -t hearth-whatsapp-blood:local .
+```
+
+Set `HEARTH_CONFIG_DIR` to the absolute path of your private configuration
+directory. Prepare `whatsapp.yaml` from [the example](../../configs/whatsapp.example.yaml)
+as described above. Replace `hearth` with your existing Docker network and
+set `nats_url` to Core's trusted private broker on that network (for example,
+`nats://nats:4222`). Put `whatsapp-agent-token` in the same directory and keep
+the example's `token_file` path. To use `WHATSAPP_AGENT_TOKEN` instead, omit
+`token_file` and replace the token mount with `-e WHATSAPP_AGENT_TOKEN`
+after exporting the secret.
+
+Allow UID 65532 to read the mounted files. The container needs no inbound
+ports. Allow outbound HTTPS to the fixed host `api.whatsapp.com`.
+
+If you export [Telemetry](telemetry.md#turn-telemetry-on), switch any
+OTLP/protobuf settings to OTLP/HTTP JSON (`http/json`) for Blood. Pass each
+required environment variable to `docker run` explicitly, for example
+`-e OTEL_EXPORTER_OTLP_ENDPOINT -e OTEL_EXPORTER_OTLP_PROTOCOL`.
+
+Pause sends and let active attempts finish. Record the destination ID and
+keep the same `adapter_id` and `destination.key`. Disable automatic restart
+and stop the Go instance before starting Blood.
+
+```sh
+docker run -d --name hearth-whatsapp-blood --network hearth \
+  --read-only --user 65532:65532 --stop-signal SIGTERM --stop-timeout 20 \
+  --mount "type=bind,src=$HEARTH_CONFIG_DIR/whatsapp.yaml,dst=/etc/hearth/whatsapp.yaml,readonly" \
+  --mount "type=bind,src=$HEARTH_CONFIG_DIR/whatsapp-agent-token,dst=/run/secrets/whatsapp-agent-token,readonly" \
+  hearth-whatsapp-blood:local --config /etc/hearth/whatsapp.yaml
+```
+
+Wait for a fresh heartbeat, healthy status, and the same destination ID in
+Core before resuming sends. Readiness does not verify the token with WhatsApp.
+
+To roll back, pause sends again and let active attempts finish. Run
+`docker stop hearth-whatsapp-blood` and wait for exit. Restart Go with the
+original settings and repeat the readiness checks. Neither restart replays
+messages. Never resubmit an uncertain attempt to test recovery.
+
 ## Operator-only live smoke check
 
 **Not executed as part of automated validation: sends a real WhatsApp message

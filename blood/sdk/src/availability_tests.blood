@@ -1,0 +1,88 @@
+namespace hearth;
+
+priv fn available_report() -> AvailabilityReport fails { Error } {
+    AvailabilityReport { entity_id: "ent_018f0123-1234-7123-8123-123456789abc",
+        status: .Available, source_observed_at: utc("2026-01-01T00:00:00Z")? }
+}
+
+test "availability associates reasons and source times with unique entities" {
+    let down = available_report()?
+    down.entity_id = down.entity_id.replace("abc", "def")
+    down.status = .Unavailable { reason: "adapter.link.down" }
+    let body = availability_data([available_report()?, down])?
+    let entries = std.json.Cursor.new(body).field("entities")?
+    assert entries.index(0)?.field("status")?.as_str()? == "available"
+    assert entries.index(0)?.get_field("reason")?.is_none()
+    assert entries.index(1)?.field("status")?.as_str()? == "unavailable"
+    assert entries.index(1)?.field("reason")?.field("code")?.as_str()? == "adapter.link.down"
+    assert entries.index(1)?.field("source_observed_at")?.as_str()? == "2026-01-01T00:00:00Z"
+    let empty: Option<str> = try availability_data([])
+    assert empty.is_none()
+    let duplicate: Option<str> = try availability_data([available_report()?, available_report()?])
+    assert duplicate.is_none()
+}
+
+test "availability requires matching count UTC time and well formed rejection" {
+    let reports: Vec<AvailabilityReport> = [available_report()?]
+    let ok = r#"{"data":{"status":"accepted","count":1,"reported_at":"2026-01-01T00:00:00Z"}}"#
+    availability_reply(ok, reports)?
+    for bad in [ok.replace(":1,", ":2,"), ok.replace("Z", ""), ok.replace("count", "size"),
+        ok.replace(":1,", ":1,\"count\":1,"), r#"{"data":{"status":"rejected","error":{"code":"unknown_entity","message":"unknown"}}}"#] {
+        let result: Option<()> = try availability_reply(bad, reports)
+        assert result.is_none()
+    }
+    let fenced = try {
+        availability_reply(r#"{"data":{"status":"rejected","error":{"code":"runtime_fenced","message":"expired"}}}"#, reports)?
+        false
+    } catch { Error.Fenced => true, _ => ? }
+    assert fenced
+}
+
+test "availability accepts 256 distinct entities and rejects the next entry" {
+    provide { std.sys.Host } {
+        let reports: Vec<AvailabilityReport> = []
+        for _ in 0..256 {
+            let report = available_report()?
+            report.entity_id = identity("ent")?
+            reports.push(move report)
+        }
+        let body = availability_data(reports)?
+        assert std.json.Cursor.new(body).field("entities")?.index(255)?.field("entity_id")?.as_str()? == reports[255].entity_id
+        reports.push(available_report()?)
+        let oversized: Option<str> = try availability_data(reports)
+        assert oversized.is_none()
+    }
+}
+
+test "unavailability requires a namespaced reason" {
+    let report = available_report()?
+    for code in ["", "unknown", "other.down", "adapter.bad..reason", "hearth.BAD"] {
+        report.status = .Unavailable { reason: code.clone() }
+        let invalid = try {
+            let _ = availability_data([report.clone()])?
+            false
+        } catch { Error.InvalidConfig => true, _ => ? }
+        assert invalid
+    }
+}
+
+test "availability polling yields for a pending heartbeat and rejects a different runtime" {
+    provide { std.sys.Host, Native } {
+        let s = sensor_session()
+        defer { discard_fixture(move s) }
+        let trace = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+        let pending = s.begin_availability([available_report()?], trace)?
+        let id = pending.req.id.clone()
+        let body = pending.body.clone()
+        s.announce_health(.Healthy)?
+        s.due = std.u64.MAX
+        assert !s.poll_availability(pending)?
+        assert pending.req.id == id && pending.body == body && pending.headers.trace == trace
+        s.route = "another.runtime"
+        let wrong = try {
+            let _ = s.poll_availability(pending)?
+            false
+        } catch { Error.InvalidConfig => true, _ => ? }
+        assert wrong
+    }
+}

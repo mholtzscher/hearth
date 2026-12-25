@@ -1,0 +1,112 @@
+namespace whatsapp
+
+test "provider budget rounds down and caps even extreme clock differences" {
+    assert timeout_ms(std.i64.MIN, std.i64.MAX) == 0
+    assert timeout_ms(1, 1) == 0
+    assert timeout_ms(999_999, 0) == 0
+    assert timeout_ms(1_000_000, 0) == 1
+    assert timeout_ms(9_999_999_999, 0) == 9999
+    assert timeout_ms(10_000_000_000, 0) == 10_000
+    assert timeout_ms(std.i64.MAX, std.i64.MIN) == 10_000
+}
+
+test "receipts and refusal codes reach the SDK without turning ambiguity into rejection" {
+    let ok = provider.classify(transport.Response {
+        status: 200, body: std.bytes.of_str(r#"{"messages":[{"id":"wamid.a"}]}"#),
+        read_error: false, over_limit: false, retry_after: "",
+    })
+    let .Accepted { receipt } = translate(ok) else { assert false; return }
+    assert receipt == .Some("wamid.a")
+    let refused = provider.classify(transport.Response {
+        status: 429, body: [], read_error: true, over_limit: false, retry_after: "30",
+    })
+    let .Rejected { reason_code } = translate(refused) else { assert false; return }
+    assert reason_code == "provider_rate_limited"
+    let lost = provider.classify(transport.Response {
+        status: 0, body: [], read_error: true, over_limit: false, retry_after: "",
+    })
+    let .Unknown { reason_code: reason } = translate(lost) else { assert false; return }
+    assert reason == "transport_error"
+    let unexpected = translate(provider.Outcome { outcome: "unexpected" })
+    let .Unknown { reason_code: fallback } = unexpected else { assert false; return }
+    assert fallback == "invalid_response"
+}
+
+test "a truncated success is a transport failure but invalid receipt evidence retains HTTP 200" {
+    let response = transport.Response {
+        status: 200, body: [], read_error: true, over_limit: false, retry_after: "",
+    }
+    let (truncated, failed_status) = classify_http(response)
+    assert truncated.outcome == "unknown" && truncated.reason_code == "transport_error"
+    assert failed_status == 0
+
+    response.over_limit = true
+    let (oversized, large_status) = classify_http(response)
+    assert oversized.reason_code == "invalid_response" && large_status == 200
+
+    response.read_error = false
+    response.over_limit = false
+    let (malformed, malformed_status) = classify_http(response)
+    assert malformed.reason_code == "invalid_response" && malformed_status == 200
+}
+
+test "incomplete error bodies preserve the HTTP status for tracing" {
+    let response = transport.Response {
+        status: 429, body: [], read_error: true, over_limit: false, retry_after: "",
+    }
+    let (limited, client_status) = classify_http(response)
+    assert limited.reason_code == "provider_rate_limited" && client_status == 429
+    response.status = 503
+    let (unavailable, server_status) = classify_http(response)
+    assert unavailable.reason_code == "provider_error" && server_status == 503
+}
+
+test "preflight expiry takes precedence over cancellation" {
+    assert stopped(1, false).is_none()
+    let .Some(expired) = stopped(0, true) else { assert false; return }
+    assert expired.outcome == "not_sent" && expired.reason_code == "deadline_expired"
+    let .Some(cancelled) = stopped(1, true) else { assert false; return }
+    assert cancelled.outcome == "not_sent" && cancelled.reason_code == "destination_unavailable"
+}
+
+test "overlap and preflight expiry remain not sent" {
+    for code in ["adapter_busy", "deadline_expired", "destination_unavailable"] {
+        let outcome = translate(provider.Outcome { outcome: "not_sent", reason_code: code.clone() })
+        let .NotSent { reason_code } = outcome else { assert false; return }
+        assert reason_code == code
+    }
+}
+
+priv layer InspectPost: transport.Https needs { transport.Https } {
+    fn start(mut handle: transport.Handle, method: transport.Method, url: str, bearer: str, json: [u8], max_bytes: u64, timeout_ms: u64)
+    fails { transport.StartError } {
+        assert method is .Post
+        assert url == "https://api.whatsapp.com/agent/v1/messages"
+        assert bearer == "fixture"
+        assert (std.text.from_utf8_slice(json) ?? "") == r#"{"body":"test"}"#
+        assert max_bytes == 65536 && timeout_ms == 4321
+        fail transport.StartError {}
+    }
+
+    fn poll(mut handle: transport.Handle, max_wait_ms: u64) -> Option<transport.Response> {
+        assert false
+        .None
+    }
+
+    fn close(move handle: transport.Handle) {
+        transport.cancel(move handle)
+    }
+}
+
+test "transport admission receives a bounded POST with separate bearer and body" {
+    provide { transport.Live } {
+        provide { InspectPost } {
+            let handle = transport.Handle.new()
+            defer transport.Https.close(move handle)
+            start_post(mut handle, "fixture", r#"{"body":"test"}"#, 4321) catch {
+                transport.StartError {} => { return },
+            }
+            assert false
+        }
+    }
+}

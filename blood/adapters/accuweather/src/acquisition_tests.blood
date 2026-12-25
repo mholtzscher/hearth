@@ -1,0 +1,30 @@
+namespace accuweather
+
+test "interval sleep is bounded and includes heartbeat time without overshooting the deadline" {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.advance(std.time.seconds(120))
+        let started = std.sys.Clock.now()
+        let interval = std.time.seconds(900)
+        assert next_sleep(started, interval) == std.time.millis(200)
+        std.sys.Clock.Test.advance(std.time.millis(899_975))
+        let last = next_sleep(started, interval)
+        assert last == std.time.millis(25)
+        std.sys.Clock.sleep(last)
+        assert next_sleep(started, interval).ns == 0
+        std.sys.Clock.Test.advance(std.time.millis(5))
+        assert next_sleep(started, interval).ns == 0
+    }
+}
+
+test "a failed HTTP body read is distinct from a complete but invalid forecast" {
+    let done = Completion {
+        status: 200, duration: std.time.millis(25),
+        action: .Failed { reason: "provider_unavailable" },
+    }
+    assert http_status(done) == 0
+    done.status = 503
+    assert http_status(done) == 503
+    done.status = 200
+    done.action = .Failed { reason: "invalid_response" }
+    assert http_status(done) == 200
+}

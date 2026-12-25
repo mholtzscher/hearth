@@ -1,0 +1,59 @@
+namespace ecowitt
+
+test "device slots and support match the GW2000 and WS90 contracts" {
+    let devices = descriptors("Upstairs", "Roof")
+    assert devices.len() == 2
+    assert devices[0].name == "Upstairs" && devices[0].key == "gateway" && devices[0].entities.len() == 4
+    assert devices[1].name == "Roof" && devices[1].key == "outdoor-array" && devices[1].entities.len() == 15
+    let names: Vec<str> = ["Indoor Temperature", "Indoor Humidity", "Relative Pressure", "Absolute Pressure",
+        "Outdoor Temperature", "Outdoor Humidity", "Wind Direction", "Wind Speed", "Wind Gust", "Maximum Daily Gust",
+        "Solar Radiation", "UV Index", "Rain Rate", "Event Rain", "Hourly Rain", "Daily Rain", "Weekly Rain",
+        "Monthly Rain", "Yearly Rain"]
+    let types: Vec<str> = ["temperature", "relativehumidity", "pressure", "pressure", "temperature",
+        "relativehumidity", "numericsensor", "speed", "speed", "speed"]
+    let i: u64 = 0
+    for d in devices {
+        assert d.kind == "sensor" && d.external_id == d.key
+        for e in d.entities {
+            assert e.name == names[i] && e.initially_enabled
+            assert e.external_id == "${d.key}/${e.key}"
+            let kind = if i < types.len() { types[i].clone() } else { "numericsensor" }
+            assert e.type_id == "hearth.$kind/v1"
+            let state = match i {
+                6 => r#"{"maximum":360,"minimum":0,"quantity_kind":"wind_direction","unit":"deg"}"#,
+                10 => r#"{"maximum":10000,"minimum":0,"quantity_kind":"solar_irradiance","unit":"W/m²"}"#,
+                11 => r#"{"maximum":100,"minimum":0,"quantity_kind":"uv_index","unit":"index"}"#,
+                12 => r#"{"maximum":10000,"minimum":0,"quantity_kind":"precipitation_rate","unit":"mm/h"}"#,
+                _ if i >= 13 => r#"{"maximum":10000000,"minimum":0,"quantity_kind":"precipitation_depth","unit":"mm"}"#,
+                _ => "{}",
+            }
+            assert e.support_json == "{\"state\":$state,\"operations\":{}}"
+            i += 1
+        }
+    }
+}
+
+priv fn reversed_bindings() -> Vec<hearth.Binding> {
+    let devices = descriptors("Inside", "Outside")
+    let result: Vec<hearth.Binding> = []
+    for i in 0..2 {
+        let d = devices[1 - i]
+        let entities: Vec<hearth.EntityBinding> = []
+        for j in 0..d.entities.len() {
+            let e = d.entities[d.entities.len() - j - 1]
+            entities.push(hearth.EntityBinding { key: e.key.clone(), entity_id: "canonical-${e.key}", enabled: false })
+        }
+        result.push(hearth.Binding { key: d.key.clone(), device_id: "device-$i", entities })
+    }
+    result
+}
+
+test "route mapping rejects missing duplicate and blank mappings" {
+    let bindings = reversed_bindings()
+    assert (try routes(bindings[0..1])).is_err()
+    bindings[1].entities[0].key = "relative-pressure"
+    assert (try routes(bindings)).is_err()
+    bindings[1].entities[0].key = "absolute-pressure"
+    bindings[1].entities[0].entity_id = ""
+    assert (try routes(bindings)).is_err()
+}

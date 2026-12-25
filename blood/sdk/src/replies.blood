@@ -1,0 +1,93 @@
+namespace hearth;
+
+// Only an active attempt owns an inbox. Keep its operation ID during backoff.
+priv struct ReplyAttempt {
+    id: str = "",
+    until: u64 = 0,
+    deadline: u64 = 0,
+    retry_at: u64 = 0,
+}
+
+priv fn abandon(mut a: ReplyAttempt, handle: i64, slot: i32) needs { Native } {
+    if a.deadline != 0 { Native.end_reply(handle, slot) }
+    a = ReplyAttempt {}
+}
+
+priv fn retry_reply(mut a: ReplyAttempt, id: str, until: u64) needs { std.sys.Clock } {
+    a = ReplyAttempt { id: id.clone(), until, retry_at: std.sys.Clock.now() + 100000000 }
+}
+
+priv fn poll_attempt(mut a: ReplyAttempt, handle: i64, slot: i32, id: str, subject: str,
+    body: str, headers: Headers, until: u64, limit: u64)
+-> Option<str> needs { Native, std.sys.Clock } fails { Error } {
+    let now = std.sys.Clock.now()
+    if !a.id.is_empty() && a.id != id { fail .InvalidConfig }
+    if now < a.retry_at { return .None }
+    if a.deadline == 0 {
+        if now >= limit { fail .Timeout }
+        let status = Native.begin_reply(handle, slot, subject, body, headers.trace)
+        if status == -1 {
+            retry_reply(mut a, id, until)
+            return .None
+        }
+        checked(status)?
+        a = ReplyAttempt { id: id.clone(), until, deadline: std.num.min(limit, now + 1000000000) }
+        return .None
+    }
+    let deadline = std.num.min(a.deadline, limit)
+    let status = if now >= deadline { -1 } else { Native.poll_reply(handle, slot) }
+    if status == 1 { return .None }
+    if status == 0 {
+        let reply = try read_field(handle, 0, 1048576)
+        abandon(mut a, handle, slot)
+        if std.sys.Clock.now() < deadline {
+            let .Ok(text) = reply else { fail .Protocol }
+            return .Some(text)
+        }
+    } else {
+        abandon(mut a, handle, slot)
+        if status != -1 { fail .Transport }
+    }
+    retry_reply(mut a, id, until)
+    .None
+}
+
+priv fn poll_registration(mut s: Session, subject: str, req: Request, body: str, headers: Headers,
+    until: u64, limit: u64) -> Option<str> needs { Native, std.sys.Clock } fails { Error } {
+    let reply = poll_attempt(mut s.registration, s.handle, REGISTRATION_SLOT, req.id, subject,
+        body, headers, until, limit) catch {
+        Error.Protocol => {
+            retry_reply(mut s.registration, req.id, until)
+            return .None
+        },
+        _ => ?,
+    }
+    let _ = budget(mut s, until)?
+    reply
+}
+
+priv fn auto_answer<T>(s: Session, move admission: Option<Admission<T>>) -> Option<T>
+needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    match move admission {
+        .None => .None,
+        .Some(.Ready(work)) => .Some(work),
+        .Some(.Refused(refusal)) => {
+            s.reply_refusal(move refusal)?
+            .None
+        },
+    }
+}
+
+/// Answer once on the originating session, optionally with a child trace.
+/// The requester may already be gone. Ignore timeout and never retry.
+pub fn Session.reply_refusal(s: Session, move refusal: Refusal, traceparent: str = "")
+needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    try {
+        match move refusal.reply {
+            .Send(note, outcome) => s.respond(move note, outcome, traceparent)?,
+            .Invoke(call, reason_code) => {
+                let _ = s.respond_function(move call, .NotExecuted { reason_code }, traceparent)?
+            },
+        }
+    } catch { Error.Timeout => { return }, _ => ? }
+}

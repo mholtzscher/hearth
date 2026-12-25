@@ -1,0 +1,11 @@
+Package {
+    name: "whatsapp"
+    entry: "whatsapp.main"
+    deps: [
+        Dep { name: "hearth", source: .Path { path: "../../sdk" }, allow_ffi: true }
+        Dep { name: "settings", source: .Path { path: "../../settings" }, allow_ffi: true }
+        Dep { name: "transport", source: .Path { path: "../../transport" }, allow_ffi: true }
+        Dep { name: "telemetry", source: .Path { path: "../../telemetry" }, allow_ffi: true }
+        Dep { name: "companion", source: .Path { path: "../../companion" }, allow_ffi: true }
+    ]
+}

@@ -1,0 +1,66 @@
+namespace hearth;
+
+priv fn slug(s: str) -> bool {
+    if s.is_empty() || s.len() > 63 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || (i > 0 && (b == 95 || b == 45))) { return false }
+    }
+    true
+}
+
+priv fn valid_id(id: str, prefix: str) -> bool {
+    if !id.starts_with(prefix) || id.len() != prefix.len() + 36 { return false }
+    let uuid = std.Uuid.parse(id[prefix.len()..]) catch { std.Malformed { .. } => { return false } }
+    uuid.version() == 7 && uuid.text() == id[prefix.len()..] && "89ab".contains(id[prefix.len() + 19..prefix.len() + 20])
+}
+
+priv fn stamp() -> str needs { std.sys.Clock } {
+    std.time.format_rfc3339(std.sys.Clock.wall())
+}
+
+priv fn identity(prefix: str) -> str needs { std.sys.Clock, std.sys.Random } fails { Error } {
+    let uuid = std.Uuid.v7() catch { std.os.Errno { .. } => fail .Transport }
+    "${prefix}_${uuid.text()}"
+}
+
+priv struct Request { id: str, correlation: str, operation: str }
+
+priv fn envelope(req: Request, data: str, now: str) -> str {
+    "{\"id\":\"${req.id}\",\"schema\":\"urn:hearth:schema:${req.operation}-request:v1\",\"emitted_at\":\"$now\",\"correlation_id\":\"${req.correlation}\",\"data\":$data}"
+}
+
+priv fn fields(doc: std.json.Cursor, allowed: Vec<str>) fails { Error, std.json.Bad } {
+    let cursor = doc
+    let seen: Vec<str> = []
+    loop {
+        let .Some(field) = cursor.next_field()? else { break }
+        let name = std.text.from_utf8_slice(field.key_raw) catch { std.Malformed { .. } => fail .Protocol }
+        if seen.contains(name) || !allowed.contains(name) { fail .Protocol }
+        seen.push(move name)
+    }
+    if doc.offset() == 0 && !cursor.at_end() { fail .Protocol }
+}
+
+priv fn utc(value: str) -> std.time.Timestamp fails { Error } {
+    if !value.ends_with("Z") { fail .Protocol }
+    std.time.parse_rfc3339(value) catch { std.Malformed { .. } => fail .Protocol }
+}
+
+priv fn validate_reply(req: Request, body: str) fails { Error, std.json.Bad } {
+    let doc = std.json.Cursor.new(body)
+    fields(doc, ["id", "schema", "emitted_at", "correlation_id", "causation_id", "data"])?
+    if !valid_id(doc.field("id")?.as_str()?, "rep_") ||
+        doc.field("schema")?.as_str()? != "urn:hearth:schema:${req.operation}-response:v1" ||
+        doc.field("correlation_id")?.as_str()? != req.correlation ||
+        doc.field("causation_id")?.as_str()? != req.id { fail .Protocol }
+    let _ = utc(doc.field("emitted_at")?.as_str()?)?
+    let _ = doc.field("data")?
+}
+
+priv fn prepare(prefix: str, operation: str, data: str) -> (Request, str)
+needs { std.sys.Clock, std.sys.Random } fails { Error } {
+    let req = Request { id: identity(prefix)?, correlation: identity("cor")?, operation: operation.clone() }
+    let body = envelope(req, data, stamp())
+    (req, body)
+}

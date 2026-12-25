@@ -1,0 +1,151 @@
+namespace whatsapp
+
+priv const ENDPOINT: str = "https://api.whatsapp.com/agent/v1/messages"
+
+// Round down: zero means there is no whole millisecond left for curl.
+priv fn timeout_ms(deadline: i64, now: i64) -> u64 {
+    if deadline <= now { return 0 }
+    std.num.min(std.i64.saturating_sub(deadline, now).to_u64() / 1_000_000, 10_000)
+}
+
+priv fn stopped(timeout: u64, stopping: bool) -> Option<provider.Outcome> {
+    if timeout == 0 { return .Some(provider.Outcome { outcome: "not_sent", reason_code: "deadline_expired" }) }
+    if stopping { return .Some(provider.Outcome { outcome: "not_sent", reason_code: "destination_unavailable" }) }
+    .None
+}
+
+priv fn translate(result: provider.Outcome) -> hearth.Outcome {
+    match result.outcome {
+        "accepted" => .Accepted { receipt: .Some(result.receipt.clone()) },
+        "rejected" => .Rejected { reason_code: result.reason_code.clone() },
+        "not_sent" => .NotSent { reason_code: result.reason_code.clone() },
+        "unknown" => .Unknown { reason_code: result.reason_code.clone() },
+        _ => .Unknown { reason_code: "invalid_response" },
+    }
+}
+
+priv fn reply(session: hearth.Session, move note: hearth.Notification, log: telemetry.Process,
+    span: Option<telemetry.Span>, result: provider.Outcome)
+needs { hearth.Native, telemetry.Native, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    telemetry.end_notification(log, span, note.attempt_id, result.reason_code)
+    session.respond(move note, translate(result), telemetry.context(span)) catch {
+        hearth.Error.Timeout => {
+            // The one-shot reply was lost. Repeating the provider send is unsafe.
+            telemetry.event(log, .Warn, "adapter.notification_reply_failed", "timeout", span)
+        },
+        _ => ?,
+    }
+}
+
+priv fn answer_busy(mut session: hearth.Session, log: telemetry.Process)
+needs { hearth.Native, telemetry.Native, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    if session.next_send(0)? is .Some(other) {
+        let span = telemetry.notification(log, other.traceparent)
+        reply(session, move other, log, span, provider.Outcome {
+            outcome: "not_sent", reason_code: "adapter_busy",
+        })?
+    }
+}
+
+priv fn classify_http(response: transport.Response) -> (provider.Outcome, u64) {
+    let result = provider.classify(response)
+    // A truncated success is a failed transfer, even though headers arrived.
+    let status = if result.reason_code == "transport_error" { 0 } else { response.status }
+    (move result, status)
+}
+
+priv fn start_post(mut handle: transport.Handle, token: str, body: [u8], timeout: u64)
+needs { transport.Https } fails { transport.StartError } {
+    transport.Https.start(mut handle, .Post, ENDPOINT, token, body, 65536, timeout)?
+}
+
+// A single stack frame owns the POST. No overlap can reach start, and every
+// exit closes the handle before replying to the original request or releasing.
+priv fn post(mut session: hearth.Session, log: telemetry.Process, token: str, body: [u8], timeout: u64, until: u64)
+-> Option<transport.Response>
+needs { hearth.Native, telemetry.Native, transport.Https, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    let handle = transport.Handle.new()
+    defer transport.Https.close(move handle)
+    start_post(mut handle, token, body, timeout) ?? return .None
+    loop {
+        if hearth.stopping() { fail .Stopping }
+        let now = std.sys.Clock.now()
+        if now >= until { return .None }
+        let wait = if session.pending_sends()? > 0 {
+            0
+        } else {
+            std.num.clamp((until - now) / 1_000_000, 1, 10)
+        }
+        let response = transport.Https.poll(mut handle, wait)
+        if response.is_some() { return move response }
+        // Nonblocking next_send skips heartbeat and lease renewal.
+        session.tick()?
+        answer_busy(mut session, log)?
+    }
+}
+
+priv fn deliver(mut session: hearth.Session, cfg: config.Config, log: telemetry.Process, move note: hearth.Notification)
+needs { hearth.Native, telemetry.Native, transport.Https, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    let span = telemetry.notification(log, note.traceparent)
+    if note.local_key != cfg.key {
+        return reply(session, move note, log, span, provider.Outcome {
+            outcome: "rejected", reason_code: "destination_unknown",
+        })?
+    }
+    let message = provider.Message { title: note.title.clone(), text: note.message.clone() }
+    let .Some(json) = provider.payload(cfg.recipient_id, message) else {
+        return reply(session, move note, log, span, provider.Outcome {
+            outcome: "rejected", reason_code: "invalid_message",
+        })?
+    }
+    let start = std.sys.Clock.now()
+    let timeout = timeout_ms(note.deadline.ns, std.sys.Clock.wall().ns)
+    if stopped(timeout, hearth.stopping()) is .Some(result) {
+        return reply(session, move note, log, span, result)?
+    }
+    let until = std.u64.saturating_add(start, timeout * 1_000_000)
+    let http = telemetry.http(log, span)
+    let ambiguous = provider.Outcome { outcome: "unknown", reason_code: "transport_error" }
+    let response = post(mut session, log, cfg.token, json, timeout, until) catch {
+        err => {
+            telemetry.end_http(log, http, "POST", "api.whatsapp.com", 0)
+            if err == hearth.Error.Fenced {
+                telemetry.end_notification(log, span, note.attempt_id, "transport_error")
+            } else {
+                reply(session, move note, log, span, ambiguous) ?? ()
+            }
+            fail err
+        },
+    }
+    // Freeze admission before replying. Even a failed snapshot must not
+    // discard a known provider result; respond checks the lease itself.
+    let pending: Result<u64, hearth.Error> = try session.pending_sends()
+    let (result, status): (provider.Outcome, u64) = if response is .Some(r) {
+        classify_http(r)
+    } else {
+        (move ambiguous, 0)
+    }
+    telemetry.end_http(log, http, "POST", "api.whatsapp.com", status)
+    if result.reason_code == "transport_error" {
+        telemetry.event(log, .Warn, "whatsapp.request_failed", "transport_error", span)
+    }
+    reply(session, move note, log, span, result)?
+    // Consume only the overlap snapshot. Later arrivals get a fresh admission.
+    match pending {
+        .Err(e) => fail e,
+        .Ok(count) => {
+            for _ in 0..count { answer_busy(mut session, log)? }
+        },
+    }
+}
+
+// next_send drives the scheduled health announcement and subsequent renewals.
+priv fn serve(mut session: hearth.Session, cfg: config.Config, log: telemetry.Process)
+needs { hearth.Native, telemetry.Native, transport.Https, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    while !hearth.stopping() {
+        if session.next_send(250)? is .Some(note) {
+            deliver(mut session, cfg, log, move note)?
+        }
+    }
+    fail .Stopping
+}

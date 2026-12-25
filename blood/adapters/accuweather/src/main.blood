@@ -1,0 +1,75 @@
+namespace accuweather
+
+// Health acknowledgement and all evidence share one publication budget.
+priv fn report(mut session: hearth.Session, p: companion.Program, binding: hearth.Binding, result: Acquisition)
+needs { hearth.Native, telemetry.Native, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    let until = std.sys.Clock.now() + 30_000_000_000
+    match result {
+        .Ready { states, received } => {
+            session.set_health_at(.Healthy, received, until)?
+            publish(mut session, p, binding, states, received, until)?
+        },
+        .Failed { reason } => {
+            telemetry.event(p.log, .Warn, "accuweather.request_failed", reason)
+            let health = hearth.Health.Unhealthy { reason: "adapter.hearth-adapter-accuweather.$reason" }
+            session.set_health_at(health, std.sys.Clock.wall(), until)?
+        },
+    }
+}
+
+priv fn run(mut session: hearth.Session, p: companion.Program, cfg: Config, key: str) -> u8
+needs { hearth.Native, telemetry.Native, transport.Https, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let binding = register(mut session, p, cfg) catch {
+        e => { return companion.session_exit(p, "register", e) },
+    }
+    let client = Client.new(cfg)
+    loop {
+        let result = acquire(mut client, mut session, p.log, key) catch {
+            e => { return companion.session_exit(p, "acquire", e) },
+        }
+        report(mut session, p, binding, result) catch {
+            e => {
+                if e == hearth.Error.Fenced || e == hearth.Error.Stopping {
+                    return companion.session_exit(p, "publish", e)
+                }
+                // Leave partial evidence in place and wait for the next scheduled poll.
+                telemetry.event(p.log, .Warn, "accuweather.publication_failed", "sdk_failed")
+            },
+        }
+        wait_interval(mut session, cfg.poll_interval) catch {
+            e => { return companion.session_exit(p, "wait", e) },
+        }
+    }
+}
+
+priv fn launch(p: companion.Program) -> u8
+needs { hearth.Native, telemetry.Native, transport.Https, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let cfg = config(p.options.fields) catch {
+        ConfigError.LocationName => return companion.failed(p, "config", "location_name"),
+        ConfigError.Coordinates => return companion.failed(p, "config", "coordinates"),
+        ConfigError.PollInterval => return companion.failed(p, "config", "poll_interval"),
+    }
+    let key = settings.env_secret(API_KEY_VARIABLE, true) ?? return companion.failed(p, "load_api_key", "api_key_unavailable")
+    telemetry.event(p.log, .Info, "process.config_loaded")
+    let session = companion.connect(p) catch {
+        e => { return companion.session_exit(p, "claim", e) },
+    }
+    let status = run(mut session, p, cfg, key)
+    let closed = companion.close(p, move session)
+    if status != 0 { return status }
+    closed
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, hearth.Native, settings.File, telemetry.Native, transport.Live } {
+        match companion.boot("accuweather", allowed_keys()) {
+            .Err(status) => status,
+            .Ok(p) => {
+                defer { companion.shutdown(p) }
+                let status = launch(p)
+                if status == 0 { telemetry.event(p.log, .Info, "process.stopped") }
+                status
+            },
+        }
+    }
+}

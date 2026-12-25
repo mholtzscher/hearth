@@ -69,7 +69,15 @@ jq -c 'select(.level == "ERROR" or .level == "WARN")' "$log_dir/core.log" "$log_
 jq -c --arg id 'cmd_...' 'select(.command_id == $id)' "$log_dir/core.log" "$log_dir/simulator.log"
 ```
 
-Debug adds routine transport/Observation progress and retry attempts. There is no retry-episode warning/recovery summary. Restart the affected process with `--log-level debug` for focused investigation; restarting an Adapter creates a new runtime ID and may wait for its previous lease.
+At Debug, the Go SDK logs routine transport retries and Observation publication.
+It emits no warning or recovery summary for a series of retries.
+Blood Adapters log `adapter.session_claimed` and `adapter.registration_completed`
+with `adapter_id` and `runtime_id`. The standalone Blood SDK emits no logs.
+The WhatsApp Blood Adapter logs `adapter.registration_retry` at Debug.
+The Discord Blood Adapter omits this event because a pending registration
+poll can still be waiting for the first reply.
+For focused investigation, restart the affected process with `--log-level debug`.
+Restarting an Adapter creates a new runtime ID and may wait for its previous lease.
 
 ## Use APIs for outcomes and health
 

@@ -1,0 +1,74 @@
+namespace discord;
+
+priv fn descriptor(routes: Vec<Route>) -> hearth.FunctionDescriptor {
+    let choices: Vec<str> = []
+    for route in routes { choices.push(route.key.clone()) }
+    hearth.FunctionDescriptor {
+        key: "send_message",
+        description: "Send a one-off message to a configured Discord destination. Reuses the notification webhook path with one POST and no retry.",
+        timeout_ms: 10000,
+        input: [
+            hearth.FunctionField {
+                name: "destination", min_length: 1, max_length: 63, choices: move choices,
+                description: "Local destination key from the adapter configuration; notification destination display names are not accepted.",
+            },
+            hearth.FunctionField { name: "text", min_length: 1, max_length: 2000 },
+            hearth.FunctionField { name: "title", required: false, max_length: 256 },
+        ],
+        output: [
+            hearth.FunctionField { name: "destination", min_length: 1, max_length: 63 },
+            hearth.FunctionField { name: "receipt", min_length: 1, max_length: 256 },
+            hearth.FunctionField { name: "status", constant: .Some("sent") },
+        ],
+    }
+}
+
+priv fn fits(value: str, points: u64, units: u64) -> bool {
+    let count: u64 = 0
+    let length: u64 = 0
+    for c in value.chars() {
+        count += 1
+        length += 1
+        if c > 65535 { length += 1 }
+        if count > points || length > units { return false }
+    }
+    true
+}
+
+priv fn payload(title: str, text: str) -> Option<Vec<u8>> {
+    if !fits(title, 256, 256) || !fits(text, 2000, 4096) || settings.trim_space(text).is_empty() {
+        return .None
+    }
+    let json = r#"{"embeds":[{"#
+    if !title.is_empty() { json.push("\"title\":${std.json.encode(title)},") }
+    json.push("\"description\":${std.json.encode(text)}")
+    json.push(r#"}],"allowed_mentions":{"parse":[]}}"#)
+    .Some(std.bytes.of_str(json))
+}
+
+@derive(std.Json)
+priv struct Receipt { id: str }
+
+priv fn classify(response: transport.Response) -> hearth.Outcome {
+    let status = response.status
+    if status == 0 { return .Unknown { reason_code: "transport_error" } }
+    // Only HTTP 200 requires a body. A failed read cannot undo a refusal.
+    if status != 200 {
+        if status < 400 || status >= 500 { return .Unknown { reason_code: "provider_error" } }
+        let reason = match status {
+            400 => "invalid_message",
+            401 => "provider_forbidden",
+            403 => "provider_forbidden",
+            404 => "destination_unknown",
+            429 => "provider_rate_limited",
+            _ => "provider_rejected",
+        }
+        return .Rejected { reason_code: move reason }
+    }
+    if response.read_error { return .Unknown { reason_code: "transport_error" } }
+    if response.over_limit || response.body.len() > 65536 { return .Unknown { reason_code: "invalid_response" } }
+    let body = std.text.from_utf8(response.body) ?? return .Unknown { reason_code: "invalid_response" }
+    let receipt = std.json.decode<Receipt>(body) ?? return .Unknown { reason_code: "invalid_response" }
+    if receipt.id.len() > 256 || !decimal(receipt.id) { return .Unknown { reason_code: "invalid_response" } }
+    .Accepted { receipt: .Some(receipt.id.clone()) }
+}

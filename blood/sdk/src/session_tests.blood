@@ -1,0 +1,111 @@
+namespace hearth;
+
+test "invalid settings fail before transport startup" {
+    provide { std.sys.Host, Native } {
+        let cfg = Config { adapter_id: "bad.id", nats_url: "nats://localhost:4222", software_name: "test", software_version: "1" }
+        let invalid = try {
+            let session = connect(cfg)?
+            Session.close(move session)?
+            false
+        } catch { Error.InvalidConfig => true, _ => ? }
+        assert invalid
+        cfg.adapter_id = "desk"
+        assert valid_config(cfg)
+        cfg.software_name = "bad name"
+        assert !valid_config(cfg)
+        cfg.software_name = "sdk"
+        cfg.software_version = ""
+        assert !valid_config(cfg)
+        cfg.software_version = "v1"
+        cfg.nats_url = "nats://host:4222/"
+        assert valid_config(cfg)
+        assert normalized_url(cfg.nats_url) == "nats://host:4222"
+        assert normalized_url("nats://host:4222") == "nats://host:4222"
+        for url in ["nats://host:4222//", "nats://host:4222/path", "nats://host:4222/path/", "", "nats://", "nats://:4222", "https://host", "tls://host:4222", "nats://ho st",
+            "nats://host:0", "nats://host:65536", "nats://host:nats"] {
+            cfg.nats_url = url.clone()
+            assert !valid_config(cfg)
+        }
+    }
+}
+
+test "health requires a namespaced dotted reason only when unhealthy" {
+    let now = "2026-01-01T00:00:00Z"
+    assert health_data(.Unknown, now)?.contains("unknown")
+    assert health_data(.Healthy, now)?.contains("healthy")
+    assert health_data(.Unhealthy { reason: "adapter.link.down" }, now)?.contains("adapter.link.down")
+    for reason in ["", "other.down", "adapter..down", "adapter._bad", "hearth.BAD", "adapter."] {
+        assert !valid_reason(reason)
+    }
+}
+
+test "lost heartbeat replies retain exact identity and source timestamp" {
+    provide { std.sys.Host } {
+        let source = "2026-12-24T12:34:56.123456789Z"
+        let observed = utc(source)?
+        let health = health_data(.Healthy, std.time.format_rfc3339(observed))?
+        let pending: Option<PendingHeartbeat> = .None
+        queue_heartbeat(mut pending, health)?
+        let .Some(first) = pending.clone() else { fail Error.Protocol }
+        queue_heartbeat(mut pending, health)?
+        let .Some(second) = pending else { fail Error.Protocol }
+        assert first.body == second.body
+        assert first.req.id == second.req.id
+        assert first.req.correlation == second.req.correlation
+        let data = std.json.Cursor.new(second.body).field("data")?.field("external_system")?
+        assert data.field("source_observed_at")?.as_str()? == source
+        pending = .None
+        queue_heartbeat(mut pending, health)?
+        let .Some(next) = pending else { fail Error.Protocol }
+        assert next.req.id != first.req.id
+    }
+}
+
+test "lease and request budgets cap blocking attempts without falling back to publish" {
+    provide { std.sys.Clock.Fixed } {
+        let lease = std.time.Timestamp { ns: 55200000 }
+        assert request_ms(lease_limit(lease, 23000000))? == 23
+        assert request_ms(lease_limit(lease, 90000000))? == 55
+        assert request_ms(2000000000)? == 1000
+        assert lease_limit(std.time.Timestamp { ns: -1 }, 90000000) == 0
+        for deadline in [0u64, 999999] {
+            let result = try request_ms(deadline)
+            assert result.is_err()
+        }
+    }
+}
+
+test "announcing health queues immediately and backoff never acknowledges pending evidence" {
+    provide { std.sys.Host, Native } {
+        let s = sensor_session()
+        defer { discard_fixture(move s) }
+        s.announce_health(.Healthy)?
+        let .Some(first) = s.pending.clone() else { fail Error.Protocol }
+        assert s.known && s.due == 0
+        assert first.body.contains("healthy")
+        s.due = std.sys.Clock.now() + 10000000000
+        assert !tick_until(mut s, std.u64.MAX)?
+        let .Some(retry) = s.pending.clone() else { fail Error.Protocol }
+        assert retry.body == first.body
+        let invalid = try s.announce_health(.Unknown)
+        assert invalid.is_err()
+        s.announce_health(.Unhealthy { reason: "adapter.link.down" })?
+        let .Some(next) = s.pending else { fail Error.Protocol }
+        assert next.req.id != first.req.id && next.body.contains("adapter.link.down")
+        assert s.due == 0
+        s.lease = std.sys.Clock.wall()
+        let fenced = try s.announce_health(.Healthy)
+        assert fenced.err() == Option.Some(Error.Fenced)
+    }
+}
+
+test "runtime identity is the canonical claim ID" {
+    provide { std.sys.Host } {
+        let s = sensor_session()
+        defer { discard_fixture(move s) }
+        let runtime = identity("run")?
+        s.route = "hearth.v1.adapter.desk.runtime.$runtime"
+        assert s.runtime_id() == runtime
+        assert valid_id(s.runtime_id(), "run_")
+    }
+}

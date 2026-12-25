@@ -1,0 +1,122 @@
+namespace ecowitt
+
+priv fn register_device(mut session: hearth.Session, p: companion.Program, device: hearth.DeviceDescriptor) -> hearth.Binding
+needs { hearth.Native, telemetry.Native, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    let call = telemetry.issue(p.log, .Registration)
+    let binding = session.register_device(device, telemetry.traceparent(call)) catch {
+        e => {
+            telemetry.end_issue(p.log, call, companion.transport_error(e), p.options.adapter_id)
+            fail e
+        },
+    }
+    companion.milestone(p, session, "adapter.registration_completed", call)
+    telemetry.end_issue(p.log, call, .None, p.options.adapter_id)
+    binding
+}
+
+priv fn register(mut session: hearth.Session, p: companion.Program, cfg: Config) -> Vec<Route>
+needs { hearth.Native, telemetry.Native, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    let bindings: Vec<hearth.Binding> = []
+    for device in descriptors(cfg.gateway_name, cfg.outdoor_array_name) {
+        bindings.push(register_device(mut session, p, device)?)
+    }
+    routes(bindings)?
+}
+
+// The SDK keeps a pending heartbeat on Timeout. Reuse its exact receipt
+// timestamp until acknowledged or superseded by silence or loss.
+priv fn recover(mut session: hearth.Session, p: companion.Program, mut station: Station,
+    handle: mqtt.Handle, received: std.time.Timestamp)
+needs { hearth.Native, telemetry.Native, mqtt.Subscriber, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+fails { hearth.Error } {
+    while current(mut session, p, mut station, handle)? {
+        let until = std.num.min(station.silence, std.sys.Clock.now() + 1_000_000_000)
+        session.set_health_at(.Healthy, received, until) catch {
+            hearth.Error.Timeout => { continue },
+            _ => ?,
+        }
+        return
+    }
+}
+
+priv fn send_availability(mut session: hearth.Session, p: companion.Program, mut station: Station,
+    handle: mqtt.Handle, reports: Vec<hearth.AvailabilityReport>, trace: str)
+-> bool needs { hearth.Native, telemetry.Native, mqtt.Subscriber, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+fails { hearth.Error } {
+    let pending = session.begin_availability(reports, trace)?
+    while current(mut session, p, mut station, handle)? {
+        if session.poll_availability(pending)? { return true }
+    }
+    false
+}
+
+priv fn availability(mut session: hearth.Session, p: companion.Program, mut station: Station,
+    handle: mqtt.Handle, reports: Vec<hearth.AvailabilityReport>)
+needs { hearth.Native, telemetry.Native, mqtt.Subscriber, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+fails { hearth.Error } {
+    if reports.is_empty() || !current(mut session, p, mut station, handle)? { return }
+    let call = telemetry.issue(p.log, .EntityAvailability)
+    let acknowledged = send_availability(mut session, p, mut station, handle, reports, telemetry.traceparent(call)) catch {
+        e => {
+            let failure = companion.transport_error(e) ?? telemetry.TransportError.RequestFailed
+            telemetry.end_issue(p.log, call, .Some(failure), p.options.adapter_id)
+            fail e
+        },
+    }
+    // Supersession can happen before the first poll; only a validated ACK succeeds.
+    let failure: Option<telemetry.TransportError> = if acknowledged { .None } else { .Some(.RequestFailed) }
+    telemetry.end_issue(p.log, call, failure, p.options.adapter_id)
+}
+
+// Keep the same envelope and trace across ambiguous JetStream attempts.
+// The SDK ticks the lease and pauses after a timeout.
+priv fn observe(mut session: hearth.Session, p: companion.Program, mut station: Station,
+    handle: mqtt.Handle, reading: hearth.Observation, trace: str)
+needs { hearth.Native, telemetry.Native, mqtt.Subscriber, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+fails { hearth.Error } {
+    let pending = session.begin_observation(reading, trace)?
+    loop {
+        if session.poll_observation(pending)?.is_some() { return }
+        service_station(mut session, p, mut station, handle)?
+    }
+}
+
+// No optimistic changes survive a failed SDK call: the session exits on error.
+// Expired deliveries still carry historical observations, never live evidence.
+priv fn deliver(mut session: hearth.Session, p: companion.Program, mut station: Station,
+    message: mqtt.Message, passkey: str, handle: mqtt.Handle)
+needs { hearth.Native, telemetry.Native, mqtt.Subscriber, Identity, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { hearth.Error } {
+    let result = accept(mut station, message, passkey) catch {
+        ignored => {
+            telemetry.event(p.log, .Warn, "adapter.report_ignored", ignored.code)
+            return
+        },
+    }
+    if result.invalid > 0 {
+        telemetry.event(p.log, .Debug, "adapter.measurements_isolated", "invalid_measurement")
+    }
+    if mqtt.Subscriber.sealed(handle) { offline(mut session, mut station)? }
+    let now = std.sys.Clock.now()
+    if live(station, message.received_ns, now) {
+        let recovering = station.condition != .Healthy
+        // Record the new silence anchor before waiting. Loss during the ACK
+        // must reassert offline even if recovery started from Offline.
+        let batch = refresh(mut station, result.measurements, message.received_ns, message.received_at)
+        if recovering {
+            recover(mut session, p, mut station, handle, message.received_at)?
+        }
+        availability(mut session, p, mut station, handle, batch)?
+    }
+    service_station(mut session, p, mut station, handle)?
+    for reading in result.measurements {
+        let call = telemetry.issue(p.log, .Observation)
+        observe(mut session, p, mut station, handle, reading.observation, telemetry.traceparent(call)) catch {
+            e => {
+                telemetry.end_issue(p.log, call, companion.transport_error(e), p.options.adapter_id)
+                fail e
+            },
+        }
+        telemetry.end_issue(p.log, call, .None, p.options.adapter_id)
+        service_station(mut session, p, mut station, handle)?
+    }
+}

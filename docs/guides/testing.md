@@ -141,6 +141,49 @@ The Testcontainers core dependency is pinned to an unreleased commit containing
 the [Ryuk lifecycle fix](https://github.com/testcontainers/testcontainers-go/pull/3868).
 Replace the pseudo-version with a tagged release once it includes that fix.
 
+### Verify the native Blood Adapters
+
+Run `mise run blood-verify` from the repository root with Docker BuildKit
+and the project's Go toolchain. [scripts/verify-blood](../../scripts/verify-blood)
+defaults to the host architecture. To check both platforms, use matching
+runners or Docker with emulation:
+
+```sh
+BLOOD_ARCH=arm64 mise run blood-verify
+BLOOD_ARCH=amd64 mise run blood-verify
+```
+
+For a focused check, build either stage of [blood/Dockerfile](../../blood/Dockerfile):
+
+```sh
+docker build -f blood/Dockerfile --target standalone .
+docker build -f blood/Dockerfile --target verify .
+```
+
+The Dockerfile pins Blood 0.0.22. The `standalone` stage copies only
+`blood/sdk` and runs native tests, checks, and lint without network access.
+The `verify` stage builds all four release binaries and checks the full Blood
+workspace, including native tests and lockfile integrity.
+
+The mise task also runs the Go `TestBlood` journeys in the read-only WhatsApp,
+Discord, AccuWeather, and Ecowitt runtime images with external networking disabled.
+Skipped tests fail verification.
+
+The Discord journeys use a local HTTPS fixture for Notifications and
+`send_message`. They cover concurrent delivery, provider outcomes, admission,
+invalid startup, and rollback to Go without a live webhook.
+
+The Ecowitt journey uses real Core services and a Mosquitto broker pinned to
+`eclipse-mosquitto:2.1.2-alpine`. The broker and test process share the
+loopback interface of a container started with `--network none`. The journey
+publishes a [sanitized gateway report](../../adapters/ecowitt/provider/testdata/gw2000-ws90-report.txt)
+over MQTT. It requires no live station.
+
+Synthetic responses cannot establish live provider compatibility. Only an
+operator should run the [WhatsApp send](whatsapp.md#operator-only-live-smoke-check),
+[Discord send](discord.md#operator-only-a4-smoke-check), or
+[AccuWeather poll](accuweather.md#operator-only-live-check).
+
 ### Production dashboard browser journey
 
 Run `mise run browser-e2e` with Chromium installed as above. It builds the

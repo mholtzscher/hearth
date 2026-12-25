@@ -1,0 +1,57 @@
+namespace hearth;
+
+priv fn sensor_descriptor(key: str) -> EntityDescriptor {
+    EntityDescriptor { key: key.clone(), external_id: "sensor-$key", name: "Outdoor \"$key\"",
+        type_id: "sensor.temperature/v1", support_json: r#"{"state":{"unit":"C"},"operations":{}}"# }
+}
+
+priv fn sensor_device() -> DeviceDescriptor {
+    DeviceDescriptor { key: "station", name: "Station", kind: "weather",
+        entities: [sensor_descriptor("east"), sensor_descriptor("west")] }
+}
+
+test "registration encodes descriptors with escaped labels and structured support" {
+    let d = sensor_device()
+    for i in 2..10 { d.entities.push(sensor_descriptor("sensor$i")) }
+    let body = registration_data(d)?
+    let doc = std.json.Cursor.new(body)
+    assert doc.field("binding_key")?.as_str()? == "station"
+    assert doc.field("device")?.get_field("external_id")?.is_none()
+    let entities = doc.field("entities")?
+    let first = entities.index(0)?
+    assert first.field("name")?.as_str()? == "Outdoor \"east\""
+    assert first.field("type")?.as_str()? == "sensor.temperature/v1"
+    assert first.field("support")?.field("state")?.field("unit")?.as_str()? == "C"
+    assert entities.index(9)?.field("initially_enabled")?.as_bool()?
+    d.entities.push(sensor_descriptor("east"))
+    let duplicate: Option<str> = try registration_data(d)
+    assert duplicate.is_none()
+    for bad in ["{}", "[]", r#"{"state":{},"operations":[]} "#, r#"{"state":{},"operations":{}}{}"#] {
+        let invalid: Option<()> = try validate_support(bad)
+        assert invalid.is_none()
+    }
+}
+
+test "binding accepts reordered mappings and rejects missing extra or conflicting identities" {
+    let d = sensor_device()
+    let west = r#"{"key":"west","entity_id":"ent_018f0123-1234-7123-8123-123456789abc","enabled":false}"#
+    let east = r#"{"key":"east","entity_id":"ent_018f0123-1234-7123-8123-123456789def","enabled":true}"#
+    let prefix = r#"{"data":{"status":"accepted","binding":{"binding_key":"station","device_id":"dev_018f0123-1234-7123-8123-123456789abc","entities":["#
+    let body = "$prefix$west,$east]}}}"
+    let binding = binding_reply(body, d)?
+    assert binding.entities.len() == 2
+    assert binding.entities[0].key == "west" && !binding.entities[0].enabled
+    assert binding.entities[1].enabled && binding.entities[1].entity_id.ends_with("def")
+    for bad in [body.replace("station", "other"), body.replace("west", "east"), body.replace("east", "north"),
+        body.replace("def", "abc"), body.replace("dev_", "ent_"), body.replace("ent_", "dev_"),
+        body.replace("true", "1"), body.replace("false", "false,\"enabled\":true"),
+        "$prefix$west]}}}", "$prefix$west,$east,$east]}}}"] {
+        let result: Option<Binding> = try binding_reply(bad, d)
+        assert result.is_none()
+    }
+    let fenced = try {
+        let _ = binding_reply(r#"{"data":{"status":"rejected","error":{"code":"runtime_fenced","message":"expired"}}}"#, d)?
+        false
+    } catch { Error.Fenced => true, _ => ? }
+    assert fenced
+}

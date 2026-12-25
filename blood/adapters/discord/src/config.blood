@@ -1,0 +1,53 @@
+namespace discord;
+
+priv struct Route { key: str, name: str, url: str }
+
+priv fn keys() -> Vec<str> {
+    ["destinations.*.name", "destinations.*.webhook_url_file"]
+}
+
+priv fn decimal(value: str) -> bool {
+    for c in value.chars() {
+        if c < '0' || c > '9' { return false }
+    }
+    !value.is_empty()
+}
+
+// Match the literal authority and path grammar before any URL normalization.
+priv fn webhook_url(value: str) -> str fails { settings.Error } {
+    let prefix = "https://discord.com/api/"
+    if !value.starts_with(prefix) { fail .SecretUnavailable }
+    let parts = value[prefix.len()..].clone().split("/")
+    let start: u64 = if parts.len() == 4 {
+        if !parts[0].starts_with("v") || !decimal(parts[0][1..]) { fail .SecretUnavailable }
+        1
+    } else { 0 }
+    if parts.len() != start + 3 || parts[start] != "webhooks" ||
+        !decimal(parts[start + 1]) || parts[start + 2].is_empty() { fail .SecretUnavailable }
+    for c in parts[start + 2].chars() {
+        if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' ||
+            c >= '0' && c <= '9' || c == '_' || c == '-') { fail .SecretUnavailable }
+    }
+    "$value?wait=true"
+}
+
+priv fn routes(fields: settings.Fields) -> Vec<Route> needs { settings.File } fails { settings.Error } {
+    let names = fields.children("destinations")
+    if names.is_empty() || names.len() > 64 { fail .InvalidYaml }
+    names.sort()
+    let result: Vec<Route> = []
+    for key in names {
+        if !settings.slug(key) { fail .InvalidYaml }
+        let name = settings.trim_space(fields.text("destinations.${key}.name") ?? "")
+        let path = fields.text("destinations.${key}.webhook_url_file") ?? ""
+        if name.is_empty() || settings.trim_space(path).is_empty() { fail .InvalidYaml }
+        let count: u64 = 0
+        for _ in name.chars() {
+            count += 1
+            if count > 200 { fail .InvalidYaml }
+        }
+        let url = webhook_url(settings.file_secret(path)?)?
+        result.push(Route { key: key.clone(), name: move name, url: move url })
+    }
+    result
+}

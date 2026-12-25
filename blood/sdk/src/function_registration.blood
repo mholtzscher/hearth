@@ -1,0 +1,96 @@
+namespace hearth;
+
+/// Poll on the originating Session to reuse the exact request and trace.
+pub struct FunctionRegistration {
+    priv owner: str,
+    priv req: Request,
+    priv body: str,
+    priv headers: Headers,
+    priv until: u64,
+}
+
+@derive(Copy)
+priv enum CatalogState { Pending, Accepted, Rejected }
+
+priv struct FunctionCatalog {
+    revision: str = "",
+    functions: Vec<FunctionDescriptor> = [],
+    state: CatalogState = .Pending,
+}
+
+priv fn prepare_catalog(owner: str, functions: Vec<FunctionDescriptor>, traceparent: str)
+-> FunctionRegistration needs { std.sys.Clock, std.sys.Random } fails { Error } {
+    let descriptors = function_descriptors(functions)?
+    let until = std.sys.Clock.now() + 15000000000
+    let req = Request { id: identity("afc")?, correlation: identity("cor")?, operation: "adapter-function-registration" }
+    let body = envelope(req, "{\"catalog_revision\":\"${req.id}\",\"functions\":$descriptors}", stamp())
+    if body.len() > 262144 { fail .InvalidConfig }
+    FunctionRegistration { owner: owner.clone(), req, body, headers: Headers { trace: trace_context(traceparent) }, until }
+}
+
+/// Install one immutable catalog per Session. Subscription and flush finish
+/// here; the first poll sends the registration. Serve calls between polls,
+/// since Core may commit before its acknowledgement arrives.
+pub fn Session.begin_function_registration(mut s: Session, functions: Vec<FunctionDescriptor>, traceparent: str = "")
+-> FunctionRegistration needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let _ = budget(mut s, std.u64.MAX)?
+    if !s.catalog.revision.is_empty() { fail .InvalidConfig }
+    let registration = prepare_catalog(s.route, functions, traceparent)?
+    checked(Native.subscribe(s.handle, FUNCTION_SLOT, "${s.route}.function-invoke"))?
+    s.catalog = FunctionCatalog { revision: registration.req.id.clone(), functions: functions.clone() }
+    let _ = budget(mut s, registration.until)?
+    registration
+}
+
+priv fn catalog_reply(req: Request, body: str) -> bool fails { Error, std.json.Bad } {
+    if body.len() > 262144 { fail .Protocol }
+    validate_reply(req, body)?
+    let data = std.json.Cursor.new(body).field("data")?
+    let status = data.field("status")?.as_str()?
+    if status == "accepted" {
+        fields(data, ["status", "catalog_revision"])?
+        let revision = data.field("catalog_revision")?.as_str()?
+        if !valid_id(revision, "afc_") { fail .Protocol }
+        return revision == req.id
+    }
+    if status != "rejected" { fail .Protocol }
+    fields(data, ["status", "reason_code"])?
+    let code = data.field("reason_code")?.as_str()?
+    if !function_reason(code) { fail .Protocol }
+    if code == "stale_runtime" { fail .Fenced }
+    fail .Rejected
+}
+
+priv fn finish_catalog(mut s: Session, req: Request, body: str) -> bool fails { Error } {
+    let matched = catalog_reply(req, body) catch {
+        std.json.Bad { .. } | Error.Protocol => { return false },
+        Error.Fenced => {
+            s.terminal = .Some(.Fenced)
+            fail .Fenced
+        },
+        Error.Rejected => {
+            s.catalog.state = .Rejected
+            fail .Rejected
+        },
+        _ => ?,
+    }
+    if !matched { fail .Protocol }
+    s.catalog.state = .Accepted
+    true
+}
+
+/// Poll without waiting. While false, tick and serve both routes between
+/// polls of this registration. The SDK paces retries for up to 15 seconds.
+pub fn Session.poll_function_registration(mut s: Session, registration: FunctionRegistration)
+-> bool needs { Native, std.sys.Clock } fails { Error } {
+    if registration.owner != s.route || registration.req.id != s.catalog.revision { fail .InvalidConfig }
+    let limit = budget(mut s, registration.until)?
+    if s.catalog.state is .Accepted { return true }
+    if s.catalog.state is .Rejected { fail .Rejected }
+    let response = poll_registration(mut s, "${s.route}.function-register", registration.req,
+        registration.body, registration.headers, registration.until, limit)?
+    let .Some(reply) = response else { return false }
+    if finish_catalog(mut s, registration.req, reply)? { return true }
+    retry_reply(mut s.registration, registration.req.id, registration.until)
+    false
+}

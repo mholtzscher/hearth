@@ -125,6 +125,32 @@ Choose the setup guide for your companion:
 | Music Assistant | [Discover players and library media, or play a track](docs/reference/adapter-functions.md#music-assistant-discovery-and-playback) |
 | August | [Read-only lock monitoring; controls remain blocked](docs/guides/august.md) |
 
+### Opt in to native Blood Adapters
+
+Go remains the default. To switch one Adapter at a time, follow the local
+build and rollback instructions for [WhatsApp](docs/guides/whatsapp.md#run-the-native-blood-adapter),
+[Discord](docs/guides/discord.md#run-the-native-blood-adapter),
+[AccuWeather](docs/guides/accuweather.md#run-the-native-blood-adapter),
+or [Ecowitt](docs/guides/ecowitt.md#run-the-native-blood-adapter).
+All four use the [standalone Blood SDK](blood/sdk) and nats.c for private
+NATS. WhatsApp, Discord, and AccuWeather use libcurl for HTTPS to fixed
+provider hosts.
+Only Ecowitt uses [blood/mqtt](blood/mqtt) and libmosquitto to subscribe
+to a private MQTT broker. None uses Blood TLS.
+
+The [release workflow](.github/workflows/release.yml) can publish images for
+`linux/amd64` and `linux/arm64` only when it creates a release with the
+repository variable `PUBLISH_BLOOD_IMAGES=true`. Check GHCR for the exact
+tag before deploying:
+
+- `ghcr.io/mholtzscher/hearth/hearth-adapter-whatsapp-blood:<release-tag>`
+- `ghcr.io/mholtzscher/hearth/hearth-adapter-discord-blood:<release-tag>`
+- `ghcr.io/mholtzscher/hearth/hearth-adapter-accuweather-blood:<release-tag>`
+- `ghcr.io/mholtzscher/hearth/hearth-adapter-ecowitt-blood:<release-tag>`
+
+See [native verification](docs/guides/testing.md#verify-the-native-blood-adapters)
+for both Linux architectures.
+
 ## Development
 
 The [Go workspace](go.work) lists the first-party modules checked together.
@@ -154,6 +180,43 @@ the platform-specific setup in the [Storybook guide](docs/guides/storybook.md).
   bounded simulator journeys, including Core-only recovery.
 - [Walkthrough videos](.agents/skills/hearth-walkthrough-video/SKILL.md) cover
   narrated videos of Hearth changes built from real screens and live data.
+
+### Reuse the Blood SDK
+
+The [Blood SDK](blood/sdk) supports typed sensors, Notifications, and
+[Functions with flat string records](docs/reference/adapter-functions.md#standalone-blood-sdk).
+Copy only `blood/sdk` into a separate Blood 0.0.22 workspace
+as `sdk`. List `sdk` and your sibling Adapter package in `workspace.blood`.
+Add this entry to `deps` in the Adapter's `package.blood`:
+
+```blood
+Dep { name: "hearth", source: .Path { path: "../sdk" }, allow_ffi: true }
+```
+
+The SDK needs only the nats.c development headers and library. It has no
+dependency on Hearth applications, Go, YAML, libcurl, MQTT, credentials, or logging.
+
+At the process root, call `hearth.connect` inside
+`provide { std.sys.Host, hearth.Native } { ... }`. It installs process-wide
+`SIGINT` and `SIGTERM` handlers that request shutdown. Use one event loop.
+Call `Session.tick` frequently, even during provider work.
+
+For sensors, call `Session.begin_observation` once per Observation and pass
+the returned handle to `Session.poll_observation`. On `.None`, handle other
+input and tick the Session before polling the same handle again. This keeps
+the Observation ID stable across retries. `.Some(id)` means JetStream stored
+or deduplicated the Observation. If you can block until a deadline, use
+`Session.publish_observation` instead.
+
+For Notifications, call `Session.begin_notification_registration`, then call
+`Session.poll_notification_registration` until Core acknowledges registration.
+Serve sends between polls with `Session.next_send` and a positive timeout
+to keep the Session ticking. `next_send(0)` reads the backlog without waiting
+or ticking. Call `Session.respond` once per returned Notification. Never
+replay a send if the reply fails.
+
+On every exit after connecting, including `.Stopping`, consume the linear
+Session once with `Session.close`.
 
 ## Documentation
 

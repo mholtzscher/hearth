@@ -1,0 +1,129 @@
+namespace hearth;
+
+/// A Function with closed, flat string records for arguments and results.
+/// Keys and field names are Hearth slugs. Field order determines required order.
+pub struct FunctionDescriptor {
+    pub key: str,
+    pub description: str,
+    pub timeout_ms: u64,
+    pub input: Vec<FunctionField>,
+    pub output: Vec<FunctionField>,
+}
+
+/// Specify a positive maximum in Unicode code points and optionally restrict
+/// choices. A constant instead takes only a name and the required flag.
+pub struct FunctionField {
+    pub name: str,
+    pub required: bool = true,
+    pub min_length: u64 = 0,
+    pub max_length: u64 = 0,
+    pub choices: Vec<str> = [],
+    pub description: str = "",
+    pub constant: Option<str> = .None,
+}
+
+// Core measures normalized JSON using Go's encoding/json string escaping.
+priv fn function_json(json: str) -> str {
+    json.replace("&", r"\u0026").replace("<", r"\u003c").replace(">", r"\u003e")
+        .replace("\u{2028}", r"\u2028").replace("\u{2029}", r"\u2029")
+}
+
+priv fn fits_field(field: FunctionField, value: str) -> bool {
+    if field.constant is .Some(expected) { return value == expected }
+    let n = count(value)
+    n >= field.min_length && n <= field.max_length &&
+        (field.choices.is_empty() || field.choices.contains(value))
+}
+
+priv fn function_property(f: FunctionField) -> str fails { Error } {
+    if f.constant is .Some(value) {
+        if f.min_length != 0 || f.max_length != 0 || !f.choices.is_empty() ||
+            !f.description.is_empty() { fail .InvalidConfig }
+        return "{\"const\":${std.json.encode(value)}}"
+    }
+    if f.max_length == 0 || f.min_length > f.max_length ||
+        f.choices.len() > 64 || count(f.description) > 2000 { fail .InvalidConfig }
+    let property = "{\"type\":\"string\""
+    if f.min_length > 0 { property.push(",\"minLength\":${f.min_length}") }
+    property.push(",\"maxLength\":${f.max_length}")
+    if !f.choices.is_empty() {
+        let seen = std.Set.new<str>()
+        for choice in f.choices {
+            if !seen.insert(choice.clone()) || !fits_field(f, choice) { fail .InvalidConfig }
+        }
+        property.push(",\"enum\":${std.json.encode(f.choices)}")
+    }
+    if !f.description.is_empty() { property.push(",\"description\":${std.json.encode(f.description)}") }
+    property.push("}")
+    property
+}
+
+priv fn function_schema(record: Vec<FunctionField>) -> str fails { Error } {
+    if record.len() > 255 { fail .InvalidConfig }
+    let names = std.Set.new<str>()
+    let required: Vec<str> = []
+    let properties: Vec<str> = []
+    for f in record {
+        if !slug(f.name) || !names.insert(f.name.clone()) { fail .InvalidConfig }
+        if f.required { required.push(f.name.clone()) }
+        properties.push("\"${f.name}\":${function_property(f)?}")
+    }
+    if required.len() > 64 { fail .InvalidConfig }
+    let schema = function_json("{\"type\":\"object\",\"additionalProperties\":false,\"required\":${std.json.encode(required)},\"properties\":{${std.text.join(properties, ",")}}}")
+    if schema.len() > 16384 { fail .InvalidConfig }
+    schema
+}
+
+priv fn function_descriptors(functions: Vec<FunctionDescriptor>) -> str fails { Error } {
+    if functions.is_empty() || functions.len() > 64 { fail .InvalidConfig }
+    let keys: Vec<str> = []
+    let entries = Map.new<str, str>()
+    for f in functions {
+        if !slug(f.key) || entries.contains(f.key) || !valid_message(f.description) ||
+            f.timeout_ms < 100 || f.timeout_ms > 60000 { fail .InvalidConfig }
+        let description = function_json(std.json.encode(f.description))
+        let input = function_schema(f.input)?
+        let output = function_schema(f.output)?
+        keys.push(f.key.clone())
+        entries.insert(f.key.clone(), "{\"key\":\"${f.key}\",\"description\":$description,\"input_schema\":$input,\"output_schema\":$output,\"timeout_ms\":${f.timeout_ms}}")
+    }
+    keys.sort()
+    let items: Vec<str> = []
+    for key in keys {
+        let .Some(item) = entries.remove(key) else { fail .InvalidConfig }
+        items.push(move item)
+    }
+    "[${std.text.join(items, ",")}]"
+}
+
+priv fn function_arguments(input: Vec<FunctionField>, doc: std.json.Cursor)
+-> Map<str, str> fails { Error, std.json.Bad } {
+    if doc.raw()?.len > 65536 { fail .Protocol }
+    let cursor = doc
+    let values = Map.new<str, str>()
+    loop {
+        let .Some(member) = cursor.next_field()? else { break }
+        let key = member.key_str()?
+        if values.len() >= input.len() || values.contains(key) { fail .Protocol }
+        values.insert(move key, member.value.as_str()?)
+    }
+    if !cursor.at_end() { fail .Protocol }
+    let _ = function_result(input, values)?
+    values
+}
+
+priv fn function_result(output: Vec<FunctionField>, values: Map<str, str>) -> str fails { Error } {
+    let matched: u64 = 0
+    for field in output {
+        let .Some(value) = values.get_view(field.name) else {
+            if field.required { fail .Protocol }
+            continue
+        }
+        if !fits_field(field, value) { fail .Protocol }
+        matched += 1
+    }
+    if matched != values.len() { fail .Protocol }
+    let json = function_json(std.json.encode(values))
+    if json.len() > 65536 { fail .Protocol }
+    json
+}

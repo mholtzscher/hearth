@@ -1,0 +1,120 @@
+namespace ecowitt
+
+priv const GATEWAY: str = "gateway"
+priv const ARRAY: str = "outdoor-array"
+
+priv struct Quantity {
+    type_name: str,
+    maximum: u64,
+    factor: u64 = 1,
+    places: u64 = 0,
+    unit: str = "",
+    semantic: str = "",
+}
+
+priv struct Sensor {
+    slot: str,
+    field: str,
+    key: str,
+    name: str,
+    quantity: Quantity,
+}
+
+priv fn sensor(field: str, key: str, name: str, quantity: Quantity, slot: str = ARRAY) -> Sensor {
+    Sensor { slot: slot.clone(), field: field.clone(), key: key.clone(), name: name.clone(), quantity: quantity.clone() }
+}
+
+priv fn catalog() -> Vec<Sensor> {
+    let temperature = Quantity { type_name: "temperature", maximum: 1000000 }
+    let humidity = Quantity { type_name: "relativehumidity", maximum: 100 }
+    let pressure = Quantity { type_name: "pressure", maximum: 2000, factor: 338638866667, places: 10 }
+    let speed = Quantity { type_name: "speed", maximum: 200, factor: 44704, places: 5 }
+    let direction = Quantity { type_name: "numericsensor", maximum: 360, unit: "deg", semantic: "wind_direction" }
+    let solar = Quantity { type_name: "numericsensor", maximum: 10000, unit: "W/m²", semantic: "solar_irradiance" }
+    let uv = Quantity { type_name: "numericsensor", maximum: 100, unit: "index", semantic: "uv_index" }
+    let rate = Quantity { type_name: "numericsensor", maximum: 10000, unit: "mm/h", semantic: "precipitation_rate", factor: 254, places: 1 }
+    let rain = Quantity { type_name: "numericsensor", maximum: 10000000, unit: "mm", semantic: "precipitation_depth", factor: 254, places: 1 }
+    [
+        sensor("tempinf", "indoor-temperature", "Indoor Temperature", temperature, GATEWAY),
+        sensor("humidityin", "indoor-humidity", "Indoor Humidity", humidity, GATEWAY),
+        sensor("baromrelin", "relative-pressure", "Relative Pressure", pressure, GATEWAY),
+        sensor("baromabsin", "absolute-pressure", "Absolute Pressure", pressure, GATEWAY),
+        sensor("tempf", "outdoor-temperature", "Outdoor Temperature", temperature),
+        sensor("humidity", "outdoor-humidity", "Outdoor Humidity", humidity),
+        sensor("winddir", "wind-direction", "Wind Direction", direction),
+        sensor("windspeedmph", "wind-speed", "Wind Speed", speed),
+        sensor("windgustmph", "wind-gust", "Wind Gust", speed),
+        sensor("maxdailygust", "maximum-daily-gust", "Maximum Daily Gust", speed),
+        sensor("solarradiation", "solar-radiation", "Solar Radiation", solar),
+        sensor("uv", "uv-index", "UV Index", uv),
+        sensor("rrain_piezo", "rain-rate", "Rain Rate", rate),
+        sensor("erain_piezo", "event-rain", "Event Rain", rain),
+        sensor("hrain_piezo", "hourly-rain", "Hourly Rain", rain),
+        sensor("drain_piezo", "daily-rain", "Daily Rain", rain),
+        sensor("wrain_piezo", "weekly-rain", "Weekly Rain", rain),
+        sensor("mrain_piezo", "monthly-rain", "Monthly Rain", rain),
+        sensor("yrain_piezo", "yearly-rain", "Yearly Rain", rain),
+    ]
+}
+
+priv fn support(q: Quantity) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("state")
+    w.begin_object()
+    if !q.unit.is_empty() {
+        w.field_u64("maximum", q.maximum)
+        w.field_u64("minimum", 0)
+        w.field_str("quantity_kind", q.semantic)
+        w.field_str("unit", q.unit)
+    }
+    w.end_object()
+    w.key("operations")
+    w.begin_object()
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn device(slot: str, name: str, sensors: [Sensor]) -> hearth.DeviceDescriptor {
+    let entities: Vec<hearth.EntityDescriptor> = []
+    for s in sensors {
+        if s.slot != slot { continue }
+        entities.push(hearth.EntityDescriptor {
+            key: s.key.clone(), external_id: "$slot/${s.key}", name: s.name.clone(),
+            type_id: "hearth.${s.quantity.type_name}/v1", support_json: support(s.quantity),
+        })
+    }
+    hearth.DeviceDescriptor { key: slot.clone(), external_id: slot.clone(), name: name.clone(), kind: "sensor", entities }
+}
+
+pub fn descriptors(gateway_name: str, outdoor_array_name: str) -> Vec<hearth.DeviceDescriptor> {
+    let sensors = catalog()
+    [device(GATEWAY, gateway_name, sensors), device(ARRAY, outdoor_array_name, sensors)]
+}
+
+pub struct Route {
+    pub index: u64,
+    pub entity_id: str,
+    sensor: Sensor,
+}
+
+pub fn routes(bindings: [hearth.Binding]) -> Vec<Route> fails { hearth.Error } {
+    if bindings.len() != 2 { fail .Protocol }
+    let result: Vec<Route> = []
+    let sensors = catalog()
+    if bindings[0].entities.len() + bindings[1].entities.len() != sensors.len() { fail .Protocol }
+    for i in 0..sensors.len() {
+        let s = sensors[i]
+        for b in bindings {
+            if b.key != s.slot { continue }
+            for e in b.entities {
+                if e.key == s.key && !e.entity_id.is_empty() {
+                    result.push(Route { index: result.len(), entity_id: e.entity_id.clone(), sensor: s.clone() })
+                }
+            }
+        }
+        if result.len() != i + 1 { fail .Protocol }
+    }
+    result
+}

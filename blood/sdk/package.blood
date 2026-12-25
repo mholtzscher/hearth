@@ -1,0 +1,7 @@
+Package {
+    name: "hearth",
+    ffi: Ffi {
+        symbols: ["hearth_*"],
+        common: Link { c_sources: ["native/nats.c"], libs: ["nats"] },
+    },
+}

@@ -1,0 +1,8 @@
+namespace ecowitt
+
+test "client ID uses the first six SHA-256 bytes in lowercase" {
+    provide { Identity } {
+        assert client_id("ecowitt") == "hearth-eco-e96cdbf2d100"
+        assert std.enc.hex_str(fingerprint("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    }
+}
