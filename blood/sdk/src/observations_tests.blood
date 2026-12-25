@@ -43,19 +43,24 @@ test "JetStream accepts duplicate storage acknowledgements with a positive seque
 
 test "ack loss retries the same bytes and message ID until duplicate confirmation" {
     provide { std.sys.Host, Native } {
-        let p = Publication { subject: "route.observation.id", body: "stable", headers: Headers { msg_id: "same" } }
         let s = sensor_session()
         defer { discard_fixture(move s) }
-        let attempts: u64 = 0
-        let id = retry_observation(mut s, p, std.sys.Clock.now() + 5000000000) { _, sent =>
-            attempts += 1
-            assert sent.body == "stable" && sent.headers.msg_id == "same"
-            if attempts == 1 { return .Err(.Timeout) }
+        let trace = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+        let pending = s.begin_observation(Observation { entity_id: available_report()?.entity_id,
+            value_json: "42", adapter_received_at: std.sys.Clock.wall() }, trace)?
+        let p = pending.publication
+        let first = poll_observation_with(mut s, p, std.u64.MAX) { _, sent =>
+            assert sent.body == p.body && sent.headers.msg_id == p.headers.msg_id && sent.headers.trace == trace
+            .Err(.Timeout)
+        }?
+        assert first.is_none()
+        let confirmed = poll_observation_with(mut s, p, std.u64.MAX) { _, sent =>
+            assert sent.body == p.body && sent.headers.msg_id == p.headers.msg_id && sent.headers.trace == trace
             .Ok(r#"{"stream":"HEARTH_OBSERVATIONS_V1","seq":7,"duplicate":true}"#)
         }?
-        assert attempts == 2 && id == "same"
+        assert confirmed == Option.Some(p.headers.msg_id.clone())
         let expired = try {
-            let _ = retry_observation(mut s, p, 0) { _, _ => .Err(.Timeout) }?
+            let _ = poll_observation_with(mut s, p, 0) { _, _ => .Err(.Timeout) }?
             false
         } catch { Error.Timeout => true, _ => ? }
         assert expired
@@ -116,13 +121,32 @@ test "sensor calls honor an expired caller deadline before transport" {
     }
 }
 
+test "polling yields for a pending heartbeat and rejects a different runtime" {
+    provide { std.sys.Host, Native } {
+        let s = sensor_session()
+        defer { discard_fixture(move s) }
+        let reading = Observation { entity_id: available_report()?.entity_id, value_json: "42",
+            adapter_received_at: std.sys.Clock.wall() }
+        let pending = s.begin_observation(reading)?
+        s.announce_health(.Healthy)?
+        s.due = std.u64.MAX
+        assert s.poll_observation(pending)?.is_none()
+        s.route = "another.runtime"
+        let wrong = try {
+            let _ = s.poll_observation(pending)?
+            false
+        } catch { Error.InvalidConfig => true, _ => ? }
+        assert wrong
+    }
+}
+
 test "a lease expiring during publication fences even a successful acknowledgement" {
     provide { std.sys.Host, Native } {
         let s = sensor_session()
         defer { discard_fixture(move s) }
         let p = Publication { subject: "route.observation.id", body: "stable", headers: Headers { msg_id: "same" } }
         let fenced = try {
-            let _ = retry_observation(mut s, p, std.u64.MAX) { session, _ =>
+            let _ = poll_observation_with(mut s, p, std.u64.MAX) { session, _ =>
                 session.lease = std.sys.Clock.wall()
                 .Ok(r#"{"stream":"HEARTH_OBSERVATIONS_V1","seq":7}"#)
             }?

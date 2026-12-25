@@ -36,32 +36,59 @@ priv fn observation_ack(body: str) fails { Error, std.json.Bad } {
     if doc.get_field("domain")? is .Some(domain) { let _ = domain.as_str()? }
 }
 
+pub struct PendingObservation {
+    priv owner: str,
+    priv publication: Publication,
+}
+
+/// Prepare one publication for repeated polls on this session.
+pub fn Session.begin_observation(mut s: Session, observation: Observation, traceparent: str = "")
+-> PendingObservation needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    let _ = budget(mut s, std.u64.MAX)?
+    PendingObservation { owner: s.route.clone(), publication: prepare_observation(s.route, observation, traceparent)? }
+}
+
+/// Tick and attempt publication once. On None, service other work before
+/// polling the same publication again. Discard it after confirmation or error.
+pub fn Session.poll_observation(mut s: Session, pending: PendingObservation)
+-> Option<str> needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    if pending.owner != s.route { fail .InvalidConfig }
+    let result = poll_observation_until(mut s, pending.publication, std.u64.MAX)?
+    if result.is_none() { let _ = budget(mut s, std.u64.MAX)? }
+    result
+}
+
 /// Deadline is an absolute std.sys.Clock.now() reading in nanoseconds.
 /// Return the Observation ID after JetStream confirms storage or deduplication.
 pub fn Session.publish_observation(mut s: Session, observation: Observation, deadline: u64, traceparent: str = "")
 -> str needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
     let publication = prepare_observation(s.route, observation, traceparent)?
-    retry_observation(mut s, publication, deadline) { session, p =>
+    loop {
+        if poll_observation_until(mut s, publication, deadline)? is .Some(id) { return id }
+    }
+}
+
+priv fn poll_observation_until(mut s: Session, publication: Publication, deadline: u64)
+-> Option<str> needs { Native, std.sys.Clock, std.sys.Random } fails { Error } {
+    poll_observation_with(mut s, publication, deadline) { session, p =>
         try observation_attempt(mut session, p, deadline)
     }?
 }
 
-priv fn retry_observation(mut s: Session, publication: Publication, deadline: u64,
+priv fn poll_observation_with(mut s: Session, publication: Publication, deadline: u64,
     send: (mut Session, Publication) -> Result<str, Error>)
--> str needs { Native, std.sys.Clock } fails { Error } {
-    loop {
-        let reply = match send(mut s, publication) {
-            .Ok(body) => body,
-            .Err(Error.Timeout) => {
-                pause_retry(budget(mut s, deadline)?)
-                continue
-            },
-            .Err(e) => fail e,
-        }
-        observation_ack(reply) catch { std.json.Bad { .. } => fail .Protocol, _ => ? }
-        let _ = budget(mut s, deadline)?
-        return publication.headers.msg_id.clone()
+-> Option<str> needs { Native, std.sys.Clock } fails { Error } {
+    let reply = match send(mut s, publication) {
+        .Ok(body) => body,
+        .Err(Error.Timeout) => {
+            pause_retry(budget(mut s, deadline)?)
+            return .None
+        },
+        .Err(e) => fail e,
     }
+    observation_ack(reply) catch { std.json.Bad { .. } => fail .Protocol, _ => ? }
+    let _ = budget(mut s, deadline)?
+    .Some(publication.headers.msg_id.clone())
 }
 
 priv fn observation_attempt(mut s: Session, p: Publication, deadline: u64)

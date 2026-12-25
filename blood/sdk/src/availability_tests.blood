@@ -65,3 +65,24 @@ test "unavailability requires a namespaced reason" {
         assert invalid
     }
 }
+
+test "availability polling yields for a pending heartbeat and rejects a different runtime" {
+    provide { std.sys.Host, Native } {
+        let s = sensor_session()
+        defer { discard_fixture(move s) }
+        let trace = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+        let pending = s.begin_availability([available_report()?], trace)?
+        let id = pending.req.id.clone()
+        let body = pending.body.clone()
+        s.announce_health(.Healthy)?
+        s.due = std.u64.MAX
+        assert !s.poll_availability(pending)?
+        assert pending.req.id == id && pending.body == body && pending.headers.trace == trace
+        s.route = "another.runtime"
+        let wrong = try {
+            let _ = s.poll_availability(pending)?
+            false
+        } catch { Error.InvalidConfig => true, _ => ? }
+        assert wrong
+    }
+}
